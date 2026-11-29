@@ -29,7 +29,7 @@
 
 ### 共享指南专题注册表
 
-门诊与住院共用经逐字核对且版本固定的 `Guideline Topic` 注册表，专题定义全部由已激活的纯数据 `Disease Pack` 动态装配（其中心血管五项专题归属 `coronary-cad`，`t2dm-renal-medication` 专题归属独立合入的 `t2dm-renal-care`，`BASELINE_TOPICS_LIST` 已清空），按专题标识与内容指纹校验注册专题（未注册返回 `404`），并与医院层（ClinMesh 通用检验组合等全科室能力）隔离。
+门诊与住院共用经逐字核对且版本固定的 `Guideline Topic` 注册表，专题定义全部由已激活的纯数据 `Disease Pack` 动态装配（其中心血管五项专题归属 `coronary-cad`，`t2dm-renal-medication` 专题归属独立合入的 `t2dm-renal-care`），按专题标识与内容指纹校验注册专题（未注册返回 `404`），并与医院层（ClinMesh 通用检验组合等全科室能力）隔离。
 
 每个注册专题绑定来源身份、版本、SHA-256、物理页码、必须完整保留的原文条款与限定语片段（兼容 PDF 软连字符与断行连字符规范化校验）及适用限制说明，同样受最多 8 段、48 KiB 预算约束。门诊（`doctor.case.guideline-topics.read`）与住院（`inpatient.guideline-topics.read`）提供零模型调用的同步专题依据读取，直接返回核验通过的原文段落、限定语、当前患者已落库客观指标（复用六项确定性临床评分及已签发心电图、心超 LVEF、冠脉造影狭窄率／FFR、糖化血红蛋白与有效 PCI 选型计划）与具体缺项清单；一旦来源缺失、撤回、人群隔离不匹配或页码限定语残缺，立即明确降级为 `unavailable` 并说明原因，严禁截断限定语输出残缺依据。门诊诊疗建议在可见病例命中注册专题时优先并入已核验专题段落并按正文去重，剩余预算再补充常规全文检索。专题注册表与手术单解耦见[共享指南专题注册表决策](../decisions/implemented/architecture/2026-11-17-shared-guideline-topic-registry.md)。
 
@@ -82,13 +82,13 @@
 
 ### 纯数据专病包格式、三层叠覆与受控运行时
 
-平台合同（`@clinmesh/contracts/guideline-topics`、`@clinmesh/contracts/order-set-templates` 与 `@clinmesh/contracts/inpatient-guideline-advice`）已解除专题、科室与组套 ID 的封闭枚举耦合，改由纯数据文件夹形式的 `Disease Pack`（支持 `full` 与 `recognition` 两种类型，`@clinmesh/contracts/disease-pack` 与 `@clinmesh/core/disease-pack`）及运行期注册表校验已注册条目（未注册标识返回 `404`）。包加载器在入库前强制校验数据指纹、拦截任何可执行代码片段（`PACK_CODE_FORBIDDEN`）并核对版本化平台公式库引用（`PACK_FORMULA_VERSION_NOT_FOUND`）；公共层、病种包与医院适配层按“本地化映射与模板可替换、安全类条款（红线、禁止动作、有效期上限、触发条件与考卷门槛）只准收紧不准放宽”的规则合并三层配置，试图削弱安全限制时立即拒绝加载并指明越界字段（`HOSPITAL_OVERLAY_SAFETY_RELAXATION_FORBIDDEN`）。
+平台合同（`@clinmesh/contracts/guideline-topics`、`@clinmesh/contracts/order-set-templates` 与 `@clinmesh/contracts/inpatient-guideline-advice`）对专题、科室与组套 ID 采用开放字符串标识，由纯数据文件夹形式的 `Disease Pack`（支持 `full` 与 `recognition` 两种类型，`@clinmesh/contracts/disease-pack` 与 `@clinmesh/core/disease-pack`）及运行期注册表校验已注册条目（未注册标识返回 `404`）。包加载器在入库前强制校验数据指纹、拦截任何可执行代码片段（`PACK_CODE_FORBIDDEN`）并核对版本化平台公式库引用（`PACK_FORMULA_VERSION_NOT_FOUND`）；公共层、病种包与医院适配层按“本地化映射与模板可替换、安全类条款（红线、禁止动作、有效期上限、触发条件与考卷门槛）只准收紧不准放宽”的规则合并三层配置，试图削弱安全限制时立即拒绝加载并指明越界字段（`HOSPITAL_OVERLAY_SAFETY_RELAXATION_FORBIDDEN`）。
 
 专病包运行时（`DiseasePackRuntimeService`）基于 `Clinical Fact Ledger` 自动求值跨时间、跨就诊结构化触发条件（显式指定比较时间戳字段）与诊疗阶段切换（阶段变化自动审计），并合并医生通过受审计 Command 提交的手动启停覆写；同时提供按任务声明过滤最小必要字段的只读任务视图（仅返回当前任务声明的关键项与次要项，隐藏无关护理与费用明细）、三档就绪门禁（`ready` / `missing-secondary` / `missing-critical`，其中被标为可疑、冲突或未核实的外院事实按缺项处理，缺关键项时直接拒绝 `PCI 术前指南参考意见` 等任务起草，仅缺次要项时允许带缺项批注起草）以及挂载在业务与 DSH 工具入口上的包工具白名单与禁止动作网关（越权调用返回 `403` 并记录 `AuditEvent`；详细取舍见[专病包格式、三层叠覆与受控运行时决策](../decisions/implemented/architecture/2026-11-24-disease-pack-format-and-runtime.md)）。
 
 ### 概念词表映射门禁、知识主张发布与离线知识治理
 
-平台以本院目录项、平台概念与国家/国际标准三层受控词表（`@clinmesh/contracts/concept-vocabulary` 与 `@clinmesh/core/concept-vocabulary`）统一药物与检验概念语义（既有药理分类已迁移为受控词表节点并保留兼容导出；医院适配层可通过 `HospitalOverlay.conceptVocabulary` 挂载仅限叶节点的本院扩展词表并与公共层、病种包层共同完成三层确定性合并），显式声明 SKOS 四类映射关系（`exact`、`close`、`broader`、`narrower`）与四态复核生命周期（`proposed`、`reviewed`、`approved`、`deprecated`）。临床评分与第一层药事/肾功能安全红线仅放行 `approved + exact` 映射，`close`、`broader`、`narrower` 或未完成批准与已弃用映射一律给出结构化拒绝原因码，仅在检索召回场景使用已批准同义扩展；词表结构通过全平台只读入口 `catalog.concept-vocabulary.read` 对外查询（支持按 `hospitalId` 过滤叠加本院适配层词表）。
+平台以本院目录项、平台概念与国家/国际标准三层受控词表（`@clinmesh/contracts/concept-vocabulary` 与 `@clinmesh/core/concept-vocabulary`）统一药物与检验概念语义（药理分类统一定义为受控词表节点，并保留兼容导出；医院适配层可通过 `HospitalOverlay.conceptVocabulary` 挂载仅限叶节点的本院扩展词表并与公共层、病种包层共同完成三层确定性合并），显式声明 SKOS 四类映射关系（`exact`、`close`、`broader`、`narrower`）与四态复核生命周期（`proposed`、`reviewed`、`approved`、`deprecated`）。临床评分与第一层药事/肾功能安全红线仅放行 `approved + exact` 映射，`close`、`broader`、`narrower` 或未完成批准与已弃用映射一律给出结构化拒绝原因码，仅在检索召回场景使用已批准同义扩展；词表结构通过全平台只读入口 `catalog.concept-vocabulary.read` 对外查询（支持按 `hospitalId` 过滤叠加本院适配层词表）。
 
 专病知识采用“专题导航 + 原子知识主张”双层结构（`@clinmesh/contracts/knowledge-claims` 与 `@clinmesh/core/knowledge-claims`），绑定结构化适用条件、概念编码与带来源 `sha256` 及页码定位的逐字引文锚点，并以九状态发布状态机（`imported` -> `draft` -> `concept-mapped` -> `auto-verified` -> `clinician-reviewed` -> `published`，以及 `rejected`、`superseded`、`retracted`）与不可变 `KnowledgeSnapshot` 版本快照管理生命周期：推进至 `clinician-reviewed` 或 `published` 强制核验已登记执业医生审核记录，自动校对态 `auto-verified` 仅以 `试用版` 展示并强制携带 `未经医生检查，仅用于仿真` 免责声明；门诊与住院只读操作（`doctor.case.disease-pack-knowledge.read` 与 `inpatient.disease-pack-knowledge.read`）支持按任意 `asOf` 截止时间重放历史生效快照及对比最新版差异，一旦底层指南来源撤回、段落失配或哈希变化，关联引文与主张立即判定为失活（`anchorValid: false`、`active: false`）并附带停用原因，不篡改既有快照历史。
 

@@ -137,7 +137,7 @@ function buildFhGoldenLikeCandidates(): TranscribedFactCandidate[] {
   return [...externalCandidates, ...localCandidates]
 }
 
-describe('matchPhenotypeCandidates deterministic cross-time phenotype matcher (AC30)', () => {
+describe('matchPhenotypeCandidates deterministic cross-time phenotype matcher', () => {
   it('detects cross-time FH clues across 2023-2026 without E78.01, converts units, preserves >180d verified longitudinal labs, and produces non-blocking cards', () => {
     const ledger = buildEvaluatedLedger({
       candidates: buildFhGoldenLikeCandidates(),
@@ -185,6 +185,7 @@ describe('matchPhenotypeCandidates deterministic cross-time phenotype matcher (A
     expect(fh.crossTimeTimeline[0]?.observedAt.startsWith('2023-09-12')).toBe(true)
     expect(fh.crossTimeTimeline.some(entry => entry.observedAt.startsWith('2025-07-18'))).toBe(true)
     expect(fh.crossTimeTimeline.some(entry => entry.observedAt.startsWith('2026-08-24'))).toBe(true)
+    expect(fh.crossTimeTimeline.every(entry => typeof entry.factSummaryZh === 'string' && entry.factSummaryZh.length > 0)).toBe(true)
     expect(fh.recommendedWorkupZh.some(text => text.includes('LDLR'))).toBe(true)
 
     // Non-blocking prompt cards pass filterPromptCardsBeforeDisplay cleanly
@@ -193,6 +194,7 @@ describe('matchPhenotypeCandidates deterministic cross-time phenotype matcher (A
     expect(card.category).toBe('phenotype-candidate')
     expect(card.blockingTier).toBe('none')
     expect(card.deliveryMode).toBe('display')
+    expect(card.factSummaryZh).toBeTruthy()
     expect(card.knowledgeStatus).toBe('auto-verified')
     expect(card.trialBadgeZh).toBe('试用版')
     expect(card.trialDisclaimerZh).toBe(SIMULATION_TRIAL_DISCLAIMER_ZH)

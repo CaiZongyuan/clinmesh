@@ -253,8 +253,8 @@ export const confirmDoctorPreparationRequestSchema = z.object({
     if (new Set(input.selections.map(selection => selection.kind)).size !== 1) {
       context.addIssue({ code: 'custom', path: ['selections'], message: 'Confirm one recommendation kind at a time' })
     }
-    if (input.clinicalOverride !== undefined && input.selections[0]?.kind !== 'prescription') {
-      context.addIssue({ code: 'custom', path: ['clinicalOverride'], message: 'Clinical override is supported only for prescription confirmation' })
+    if (input.clinicalOverride !== undefined && input.selections[0]?.kind === 'diagnosis') {
+      context.addIssue({ code: 'custom', path: ['clinicalOverride'], message: 'Clinical override is not supported for diagnosis confirmation' })
     }
     if (input.selections.some(selection => selection.source === 'agent')
       && (input.generation === undefined || input.inputFingerprint === undefined)) {

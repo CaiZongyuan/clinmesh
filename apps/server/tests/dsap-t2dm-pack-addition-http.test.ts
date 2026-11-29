@@ -163,7 +163,7 @@ function findPackAdditionCommitChangedFiles(): string[] | undefined {
   }
 }
 
-describe('DSAP Slice S13: Standalone Pure-JSON T2DM Renal Care Pack Addition (#566)', () => {
+describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -172,7 +172,7 @@ describe('DSAP Slice S13: Standalone Pure-JSON T2DM Renal Care Pack Addition (#5
     }
   })
 
-  it('AC12: proves t2dm-renal-care is pure JSON, loads as an unseen pack slug without platform edits', async () => {
+  it('proves t2dm-renal-care is pure JSON, loads as an unseen pack slug without platform edits', async () => {
     const packDir = resolve(REPOSITORY_ROOT, 'apps/server/disease-packs/t2dm-renal-care')
     const dirEntries = await readdir(packDir, { withFileTypes: true })
     expect(dirEntries.length).toBeGreaterThanOrEqual(8)
@@ -255,7 +255,7 @@ describe('DSAP Slice S13: Standalone Pure-JSON T2DM Renal Care Pack Addition (#5
     },
   )
 
-  it('AC3b, AC10, AC13 & AC15: activates T2DM pack without CAD, shows side-by-side multi-pack cards for CAD+T2DM, keeps ortho at 0 packs with general panels, and passes all exams with 0 LLM calls', async () => {
+  it('activates T2DM pack without CAD, shows side-by-side multi-pack cards for CAD+T2DM, keeps ortho at 0 packs with general panels, and passes all exams with 0 LLM calls', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     const guidelineDbPath = join(prepared.directory, 'guidelines.sqlite')

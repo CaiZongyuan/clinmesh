@@ -33,6 +33,7 @@ import {
   type FhirProcedureLike,
   type TranscribedClinicalFactCandidate,
 } from '@clinmesh/core/clinical-fact-ledger'
+import { isAtOrBeforeCutoff } from '@clinmesh/core/as-of-cutoff'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -197,6 +198,31 @@ const fhirHistoryContentRowSchema = z.object({
   last_updated: z.string().min(1),
   content_json: z.string().min(1),
 }).strict()
+
+const allergyIntoleranceHistoryRowSchema = fhirHistoryContentRowSchema.extend({
+  deleted: z.number().int(),
+}).strict()
+
+const fhirCodingCodeSchema = z.object({
+  code: z.string().optional(),
+}).loose()
+
+const fhirCodeableConceptSchema = z.object({
+  coding: z.array(fhirCodingCodeSchema).optional(),
+}).loose()
+
+const allergyIntoleranceHistoryPayloadSchema = z.object({
+  category: z.array(z.string()).optional(),
+  clinicalStatus: fhirCodeableConceptSchema.optional(),
+  code: fhirCodeableConceptSchema.optional(),
+  id: z.string().optional(),
+  meta: z.object({ lastUpdated: z.string().optional() }).loose().optional(),
+  patient: z.object({ reference: z.string().optional() }).loose().optional(),
+  recordedDate: z.string().optional(),
+  resourceType: z.literal('AllergyIntolerance').optional(),
+  subject: z.object({ reference: z.string().optional() }).loose().optional(),
+  verificationStatus: fhirCodeableConceptSchema.optional(),
+}).loose()
 
 export class ClinicalFactLedgerService {
   #activePromptsResolver: ActivePackPromptsResolver | undefined
@@ -527,6 +553,82 @@ export class ClinicalFactLedgerService {
       ...filterProps,
       candidates: [...baseCandidates, ...unaskedCandidates],
     })
+  }
+
+  /** 按历史 `asOf` 时点检索患者所有有效已确认药物过敏编码（Zod 校验 + 游标分页，Fail-Closed 拦截未来或异常时间戳版本）。 */
+  activeMedicationAllergyCodesAt(
+    context: RepositoryContext,
+    patientId: string,
+    asOf: string,
+  ): Set<string> {
+    const patientRef = `Patient/${patientId}`
+    const historyRows = z.array(allergyIntoleranceHistoryRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT resource_id, version_id, last_updated, deleted, content_json
+        FROM fhir_history
+        WHERE workspace_id = ? AND epoch = ?
+          AND resource_type = 'AllergyIntolerance'
+          AND (
+            json_extract(content_json, '$.patient.reference') = ?
+            OR json_extract(content_json, '$.subject.reference') = ?
+          )
+        ORDER BY resource_id ASC, version_id ASC
+      `).all(context.workspaceId, context.epoch, patientRef, patientRef),
+    )
+
+    type AllergyPayload = z.infer<typeof allergyIntoleranceHistoryPayloadSchema>
+    const latestByResourceId = new Map<string, { content: AllergyPayload; deleted: boolean }>()
+    const firstRecordedByResourceId = new Map<string, string | undefined>()
+    const seenResourceIds = new Set<string>()
+    for (const row of historyRows) {
+      seenResourceIds.add(row.resource_id)
+      const parsed = allergyIntoleranceHistoryPayloadSchema.parse(JSON.parse(row.content_json) as unknown)
+      const recordedDate = parsed.recordedDate
+      if (!firstRecordedByResourceId.has(row.resource_id)) {
+        firstRecordedByResourceId.set(row.resource_id, recordedDate)
+      }
+      const recordedChanged = row.version_id > 1
+        && recordedDate !== undefined
+        && recordedDate !== firstRecordedByResourceId.get(row.resource_id)
+      const effectiveTimestamp = (row.version_id === 1 || recordedChanged) && recordedDate !== undefined
+        ? recordedDate
+        : row.last_updated
+      if (!isAtOrBeforeCutoff(effectiveTimestamp, asOf)) {
+        continue
+      }
+      latestByResourceId.set(row.resource_id, {
+        content: parsed,
+        deleted: row.deleted === 1,
+      })
+    }
+
+    for (const entry of this.#searchAllFhirIdsForPatient(context, 'AllergyIntolerance', patientId)) {
+      if (seenResourceIds.has(entry.id)) continue
+      const parsed = allergyIntoleranceHistoryPayloadSchema.parse(entry.resource)
+      const effectiveTimestamp = parsed.recordedDate ?? parsed.meta?.lastUpdated
+      if (!isAtOrBeforeCutoff(effectiveTimestamp, asOf)) {
+        continue
+      }
+      latestByResourceId.set(entry.id, { content: parsed, deleted: false })
+    }
+
+    const extractStatusCode = (concept: z.infer<typeof fhirCodeableConceptSchema> | undefined): string | undefined => (
+      concept?.coding?.find(candidate => typeof candidate.code === 'string')?.code
+    )
+
+    const codes = new Set<string>()
+    for (const entry of latestByResourceId.values()) {
+      if (entry.deleted) continue
+      if (!(entry.content.category?.includes('medication') ?? false)) continue
+      if (extractStatusCode(entry.content.clinicalStatus) !== 'active') continue
+      if (extractStatusCode(entry.content.verificationStatus) !== 'confirmed') continue
+      for (const candidate of entry.content.code?.coding ?? []) {
+        if (typeof candidate.code === 'string') {
+          codes.add(candidate.code)
+        }
+      }
+    }
+    return codes
   }
 
   #safeReadPatient(context: RepositoryContext, patientId: string): Record<string, unknown> | null {

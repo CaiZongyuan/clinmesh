@@ -94,7 +94,7 @@ function buildSignedPack(unsigned: Record<string, unknown> & { manifest: Record<
   }
 }
 
-describe('Concept Vocabulary & Knowledge Claims HTTP Contracts (AC8, AC9, AC15)', () => {
+describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -149,7 +149,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts (AC8, AC9, AC15)'
     return row?.epoch ?? 'epoch-1'
   }
 
-  it('exposes 3-layer concept vocabulary catalog with AC9 eligibility rules, synonym query expansion & role gate', async () => {
+  it('exposes 3-layer concept vocabulary catalog with eligibility rules, synonym query expansion & role gate', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
 
     // Role isolation: pharmacist and registrar cannot read clinical concept vocabulary catalog
@@ -190,7 +190,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts (AC8, AC9, AC15)'
     expect(proposedRule.reasonCode).toBe('MAPPING_NOT_APPROVED')
   })
 
-  it('AC9 runtime trigger gate: close mapping 10839-9 never triggers hs-cTnI rule while approved exact mapping activates', async () => {
+  it('runtime trigger gate: close mapping 10839-9 never triggers hs-cTnI rule while approved exact mapping activates', async () => {
     const hsTnPack = buildSignedPack({
       conceptVocabulary: {
         mappings: [
@@ -373,7 +373,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts (AC8, AC9, AC15)'
     expect(apiErrorSchema.parse(await authForbiddenRes.json()).error.code).toBe('DSAP_TOOL_POLICY_DENIED')
   })
 
-  it('AC8 & historical asOf replay + recheckLatest diff over inpatient & outpatient HTTP routes with zero Case Truth leakage (AC15)', async () => {
+  it('historical asOf replay + recheckLatest diff over inpatient & outpatient HTTP routes with zero Case Truth leakage', async () => {
     const brokenTopicAndClaimPack = buildSignedPack({
       examSuite: {
         cases: [{ caseId: 'ac8-case-1', expectedActive: true, titleZh: 'AC8 校验例' }],
@@ -641,7 +641,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts (AC8, AC9, AC15)'
     expect(inpatientAudits.some(a => a.outcome === 'success')).toBe(true)
   })
 
-  it('AC15 & outpatient role isolation: evaluates outpatient pack knowledge without leaking Case Truth', async () => {
+  it('outpatient role isolation: evaluates outpatient pack knowledge without leaking Case Truth', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
     const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
     await parsePciResponse(

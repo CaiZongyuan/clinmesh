@@ -283,7 +283,7 @@ describe('concept-vocabulary core engine', () => {
     })).toThrow(ConceptVocabularyError)
   })
 
-  it('AC9: restricts scoring/red-line strictly to approved+exact+effective mappings while close/broader/unapproved never qualify', () => {
+  it('restricts scoring/red-line strictly to approved+exact+effective mappings while close/broader/unapproved never qualify', () => {
     const vocab = mergeThreeLayerConceptVocabulary({
       packLayer: {
         mappings: [

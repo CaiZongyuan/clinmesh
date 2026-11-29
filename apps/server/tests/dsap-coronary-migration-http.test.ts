@@ -231,7 +231,7 @@ describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Quest
     return id
   }
 
-  it('AC3 & AC3b: triggers coronary-cad from structured cues despite free-text denial, activates stable CAD without chest pain, and isolates hospital general layer for orthopedic patients', async () => {
+  it('triggers coronary-cad from structured cues despite free-text denial, activates stable CAD without chest pain, and isolates hospital general layer for orthopedic patients', async () => {
     const registry = new DiseasePackRegistry()
     const coronary = registry.getEffective('coronary-cad')
     expect(coronary.pack.manifest.status).toBe('active')
@@ -306,7 +306,7 @@ describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Quest
     expect(orthoDrafts.sourcePacks).toBeUndefined()
   })
 
-  it('AC1: excludes external unverified creatinine from CKD-EPI, Cockcroft-Gault, GRACE, and renal quality checks until verified', async () => {
+  it('excludes external unverified creatinine from CKD-EPI, Cockcroft-Gault, GRACE, and renal quality checks until verified', async () => {
     const { fixture } = await setupFixture()
     const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
     const pciSource = (await parsePciResponse(
@@ -465,7 +465,7 @@ describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Quest
     expect(draftsAfter.patientFacts.egfr.status).toBe('present')
   })
 
-  it('AC3c: deduplicates multi-pack questionnaire items by code, emits unrecorded items as 没问到 / not-asked, and stays bidirectional with 9-field risk-assessment', async () => {
+  it('deduplicates multi-pack questionnaire items by code, emits unrecorded items as 没问到 / not-asked, and stays bidirectional with 9-field risk-assessment', async () => {
     const { fixture } = await setupFixture({ withSyntheticPack: true })
     const p = await createOutpatientPatient(fixture)
     const visit = await startOutpatientVisitForPatient(fixture, p, '冠心病稳定期复诊')
@@ -573,7 +573,7 @@ describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Quest
     expect(await promptCodes()).toEqual([...missingCodesOf(after)].sort())
   })
 
-  it('AC14 & AC23: populates source pack provenance on all 8 specialist tools and tracks full NSTEMI -> PCI -> discharge -> 1-month outpatient follow-up journey with longitudinal LDL-C', async () => {
+  it('populates source pack provenance on all 8 specialist tools and tracks full NSTEMI -> PCI -> discharge -> 1-month outpatient follow-up journey with longitudinal LDL-C', async () => {
     const { fixture } = await setupFixture()
     const patient = await createOutpatientPatient(fixture, '1962-04-15')
 

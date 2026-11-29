@@ -21,6 +21,7 @@ import {
   type PhenotypeTermMatch,
   type PhenotypeTimelineEntry,
 } from '@clinmesh/contracts/phenotype-matcher'
+import { formatShanghaiDateBucket, isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
 import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import { clampPromptRefToken } from './clinical-prompt-cards.ts'
 import {
@@ -59,11 +60,7 @@ interface ResolvedFactContext {
   readonly resolvedConceptCodes: ReadonlySet<string>
 }
 
-function parseIsoMs(iso: string | null | undefined): number | null {
-  if (!iso) return null
-  const ms = Date.parse(iso)
-  return Number.isFinite(ms) ? ms : null
-}
+const parseIsoMs = parseIsoTimestampMs
 
 function completedYearsBetween(birthDate: string | undefined, referenceIso: string): number | null {
   if (!birthDate || !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) return null
@@ -180,7 +177,7 @@ function resolveEncounterLabel(
 
 function partitionLedgerFacts(
   ledger: ClinicalFactLedger,
-  asOfMs: number | null,
+  evaluatedAsOf: string,
 ): { eligibleFacts: ClinicalFact[]; excludedSummary: PhenotypeExcludedFactSummary } {
   const eligibleFacts: ClinicalFact[] = []
   let conflictCount = 0
@@ -214,12 +211,8 @@ function partitionLedgerFacts(
       conflictCount += 1
       continue
     }
-    if (asOfMs !== null) {
-      const ingestedMs = parseIsoMs(fact.ingestedAt)
-      if (ingestedMs !== null && ingestedMs > asOfMs) continue
-      const effectiveMs = parseIsoMs(fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt)
-      if (effectiveMs !== null && effectiveMs > asOfMs) continue
-    }
+    if (!isAtOrBeforeCutoff(fact.ingestedAt, evaluatedAsOf)) continue
+    if (!isAtOrBeforeCutoff(fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt, evaluatedAsOf)) continue
     eligibleFacts.push(fact)
   }
 
@@ -384,9 +377,15 @@ function buildCrossTimeTimeline(
       const key = `${term.phenotypeCode}::${ev.factId}`
       if (seen.has(key)) continue
       seen.add(key)
+      const dateStr = formatShanghaiDateBucket(ev.observedAt)
+      const valStr = ev.valueText.trim()
+      const factSummaryZh = valStr.length === 0 || valStr === ev.itemDisplay || valStr.includes(ev.itemDisplay)
+        ? `${ev.itemDisplay}（${dateStr}）`
+        : `${ev.itemDisplay} ${valStr}（${dateStr}）`
       entries.push({
         encounterLabel: ev.encounterLabel,
         factId: ev.factId,
+        factSummaryZh,
         institutionScope: ev.institutionScope,
         itemCode: ev.itemCode,
         itemDisplay: ev.itemDisplay,
@@ -431,6 +430,12 @@ function projectCandidateToPromptCard(
     .slice(0, 6)
     .map(item => `${item.observedAt.slice(0, 10)} ${item.phenotypeLabelZh}（${item.itemDisplay}: ${item.valueText}）`)
     .join('；')
+  const timelineFactSummaries = [...new Set(
+    candidate.crossTimeTimeline
+      .map(item => item.factSummaryZh)
+      .filter((value): value is string => value !== undefined && value.length > 0),
+  )].slice(0, 3)
+  const factSummaryZh = timelineFactSummaries.length > 0 ? timelineFactSummaries.join('；') : null
   const confidencePct = Math.round(candidate.confidenceScore * 100)
   const workupText = candidate.recommendedWorkupZh.join('；')
 
@@ -443,6 +448,7 @@ function projectCandidateToPromptCard(
     detail: `跨时间表型识别发现疑似${candidate.titleZh}线索（匹配 ${candidate.matchedPhenotypeCount} 项特征，置信度 ${confidencePct}%）：${timelineText}。建议复核与确认检查：${workupText}。${candidate.referralSuggestionZh}`,
     diffStatus: null,
     dismissal: null,
+    factSummaryZh,
     indicator: candidate.confidenceScore >= 0.75 ? 'warning' : 'info',
     knowledgeSnapshotVersion: null,
     knowledgeStatus: 'auto-verified',
@@ -480,13 +486,12 @@ function projectCandidateToPromptCard(
  */
 export function matchPhenotypeCandidates(rawInput: MatchPhenotypeCandidatesInput): PhenotypeMatchResult {
   const evaluatedAsOf = rawInput.asOf ?? rawInput.ledger.trace.evaluatedAsOf
-  const asOfMs = parseIsoMs(evaluatedAsOf)
   const asOfDate = evaluatedAsOf.slice(0, 10)
   const vocabulary = rawInput.vocabulary ?? PUBLIC_CONCEPT_VOCABULARY
   const knowledgeBase = rawInput.knowledgeBase
   const timing: ClinicalPromptTiming = rawInput.timing ?? 'encounter-open'
 
-  const { eligibleFacts, excludedSummary } = partitionLedgerFacts(rawInput.ledger, asOfMs)
+  const { eligibleFacts, excludedSummary } = partitionLedgerFacts(rawInput.ledger, evaluatedAsOf)
 
   const resolvedFacts: ResolvedFactContext[] = eligibleFacts.map(fact => {
     const observedAt = fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt

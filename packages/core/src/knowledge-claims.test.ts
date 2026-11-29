@@ -125,7 +125,7 @@ function validAnchor(overrides: Partial<KnowledgeAnchorCitation> = {}): Knowledg
   }
 }
 
-describe('knowledge-claims state machine and AC8 evaluation', () => {
+describe('knowledge-claims state machine and evaluation', () => {
   it('enforces publication FSM and clinician reviewer gate (developers/pipeline max out at auto-verified)', () => {
     expect(transitionKnowledgePublicationStatus({
       actorKind: 'pipeline',
@@ -227,7 +227,7 @@ describe('knowledge-claims state machine and AC8 evaluation', () => {
     }
   })
 
-  it('AC8: deactivates entire topic card on invalid topic reference, isolates invalid claim anchor to that claim only, and enforces trial disclaimer', () => {
+  it('deactivates entire topic card on invalid topic reference, isolates invalid claim anchor to that claim only, and enforces trial disclaimer', () => {
     expect(verifyKnowledgeAnchor(validAnchor(), corpusVerifier).valid).toBe(true)
     expect(verifyKnowledgeAnchor(validAnchor({ quoteFragment: 'nonexistent quote' }), corpusVerifier)).toEqual({
       reason: 'quote-fragment-mismatch',

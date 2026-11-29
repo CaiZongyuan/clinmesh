@@ -280,8 +280,8 @@ function makeSyntheticEffectivePack(vocabulary?: ConceptVocabulary) {
   return mergeThreeLayerPack({ diseasePack: parsed })
 }
 
-describe('knowledge-pipeline core engine (AC33–AC36)', () => {
-  it('AC33: verifies 0 online knowledge/vocabulary write tools and runs deterministic pipeline capping at auto-verified without reviewer', () => {
+describe('knowledge-pipeline core engine', () => {
+  it('verifies 0 online knowledge/vocabulary write tools and runs deterministic pipeline capping at auto-verified without reviewer', () => {
     expect(countOnlineKnowledgeAndVocabularyWriteTools()).toBe(0)
 
     const v1Doc = makeSyntheticV1Doc()
@@ -467,7 +467,7 @@ describe('knowledge-pipeline core engine (AC33–AC36)', () => {
     expect(emptyAccepted.publishedSnapshot).toBeUndefined()
   })
 
-  it('AC34: computes guideline diff impact report and queues conflicts without altering existing claims before adjudication', () => {
+  it('computes guideline diff impact report and queues conflicts without altering existing claims before adjudication', () => {
     const v1Doc = makeSyntheticV1Doc()
     const v2Passages = [
       {
@@ -709,7 +709,7 @@ describe('knowledge-pipeline core engine (AC33–AC36)', () => {
     })).toThrow(KnowledgePipelineError)
   })
 
-  it('AC35: reports historical facts, rules, claims & exam cases impacted when a mapping downgrades from exact to close', () => {
+  it('reports historical facts, rules, claims & exam cases impacted when a mapping downgrades from exact to close', () => {
     const beforePackVocab: ConceptVocabulary = {
       mappings: [
         {
@@ -884,7 +884,7 @@ describe('knowledge-pipeline core engine (AC33–AC36)', () => {
     ).matched).toBe(false)
   })
 
-  it('AC36: resolves structured synonym expansions using only approved exact mappings', () => {
+  it('resolves structured synonym expansions using only approved exact mappings', () => {
     const vocab = mergeThreeLayerConceptVocabulary({
       packLayer: {
         mappings: [

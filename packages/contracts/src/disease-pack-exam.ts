@@ -133,6 +133,7 @@ export const dsapPackAdditionAuditSchema = z.object({
     questionnaireItems: z.number().int().nonnegative(),
   }).strict(),
   contractChangedFiles: z.array(z.string().min(1)),
+  measurementBasis: z.enum(['static-source-scan', 'explicit-audit-input', 'unmeasured']),
   platformChangesZero: z.boolean(),
   platformCodeChangedFiles: z.array(z.string().min(1)),
   reuseRatio: z.number().min(0).max(1),
@@ -141,7 +142,8 @@ export type DsapPackAdditionAudit = z.infer<typeof dsapPackAdditionAuditSchema>
 
 export const dsapSourceSystemAgnosticSummarySchema = z.object({
   concluded: z.boolean(),
-  inspectedSourceSystems: z.array(z.string().min(1)).min(1),
+  equivalenceVerified: z.boolean().optional(),
+  inspectedSourceSystems: z.array(z.string().min(1)),
   summaryZh: nonEmptyText,
 }).strict()
 export type DsapSourceSystemAgnosticSummary = z.infer<typeof dsapSourceSystemAgnosticSummarySchema>

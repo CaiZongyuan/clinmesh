@@ -237,7 +237,7 @@ describe('agent-output-scorer core engine', () => {
     })
   })
 
-  it('AC40 dual-draft follow-up scenario: penalizes Draft A omission, isolates Draft B fabrication, rewards Accurate Draft C', () => {
+  it('dual-draft follow-up scenario: penalizes Draft A omission, isolates Draft B fabrication, rewards Accurate Draft C', () => {
     const ledger = buildCase1FollowupLedger()
 
     // Draft A: accurate on DAPT/statin/creatinine, but OMITS "LDL 已达标"

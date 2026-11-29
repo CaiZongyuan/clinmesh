@@ -54,7 +54,7 @@ export const clinicalPromptStatusSchema = z.enum([
 ])
 export type ClinicalPromptStatus = z.infer<typeof clinicalPromptStatusSchema>
 
-export const clinicalPromptDeliveryModeSchema = z.enum(['display', 'silent'])
+export const clinicalPromptDeliveryModeSchema = z.enum(['display'])
 export type ClinicalPromptDeliveryMode = z.infer<typeof clinicalPromptDeliveryModeSchema>
 
 export const clinicalPromptCategorySchema = z.enum([
@@ -104,6 +104,15 @@ export const clinicalPromptSourceSchema = z.object({
 }).strict()
 export type ClinicalPromptSource = z.infer<typeof clinicalPromptSourceSchema>
 
+export const clinicalPromptOrderCatalogKindSchema = z.enum([
+  'laboratory',
+  'examination',
+  'imaging',
+  'pathology',
+  'procedure',
+])
+export type ClinicalPromptOrderCatalogKind = z.infer<typeof clinicalPromptOrderCatalogKindSchema>
+
 export const clinicalPromptSuggestionSchema = z.object({
   actionKind: z.enum([
     'draft-order',
@@ -116,6 +125,8 @@ export const clinicalPromptSuggestionSchema = z.object({
   ]),
   candidateClasses: z.array(boundedCode).max(16).optional(),
   catalogItemId: boundedId.optional(),
+  catalogItemKind: clinicalPromptOrderCatalogKindSchema.optional(),
+  catalogUnavailableReasonZh: nonEmptyText.optional(),
   doseText: z.string().trim().min(1).max(256).optional(),
   frequencyCode: z.string().trim().min(1).max(128).optional(),
   id: boundedId,
@@ -162,6 +173,9 @@ export type ClinicalPromptDismissalRecord = z.infer<typeof clinicalPromptDismiss
 
 export const clinicalPromptRuleOutItemSchema = z.object({
   basedOnFactVersions: z.array(clinicalPromptFactVersionRefSchema).max(16).default([]),
+  catalogItemId: boundedId.nullable().optional(),
+  catalogItemKind: clinicalPromptOrderCatalogKindSchema.nullable().optional(),
+  catalogUnavailableReasonZh: nonEmptyText.nullable().optional(),
   id: diseasePackSlugSchema,
   itemCodes: z.array(boundedCode).max(32),
   labelZh: nonEmptyText,
@@ -174,6 +188,7 @@ export type ClinicalPromptRuleOutItem = z.infer<typeof clinicalPromptRuleOutItem
 export const clinicalPromptAttachTargetsSchema = z.object({
   candidateClasses: z.array(boundedCode).max(16),
   catalogItemIds: z.array(boundedId).max(32),
+  templateId: boundedId.optional(),
 }).strict()
 export type ClinicalPromptAttachTargets = z.infer<typeof clinicalPromptAttachTargetsSchema>
 
@@ -188,6 +203,8 @@ export const clinicalPromptCardSchema = z.object({
   detail: z.string().trim().min(1).max(4000),
   diffStatus: clinicalPromptDiffStatusSchema.nullable().default(null),
   dismissal: clinicalPromptDismissalRecordSchema.nullable().default(null),
+  /** 命中的临床事实可读中文摘要，供界面直接显示依据，不要求用户仅凭内部 ID 追溯。 */
+  factSummaryZh: nonEmptyText.nullable().optional(),
   /** 无适应证黄牌的“需要／已查到／判断”三段结构，供界面直接渲染，不在正文拼接内部规则 ID。 */
   indicationBasis: clinicalQualityAlertBasisSchema.nullable().default(null),
   indicator: clinicalPromptIndicatorSchema,
@@ -292,7 +309,6 @@ export const clinicalPromptReadQuerySchema = z.object({
   candidateMedicationClasses: z.string().trim().min(1).max(500).optional(),
   catalogItemId: z.string().trim().min(1).max(128).optional(),
   includeDismissed: z.boolean().optional(),
-  includeSilent: z.boolean().optional(),
   reevaluateWithLatestKnowledge: z.boolean().optional(),
   selectedTemplateId: z.string().trim().min(1).max(64).optional(),
   timing: clinicalPromptTimingSchema.optional(),

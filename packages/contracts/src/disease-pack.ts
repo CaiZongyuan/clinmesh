@@ -505,6 +505,7 @@ export type FollowUpLdlSummary = z.infer<typeof followUpLdlSummarySchema>
 export const diseasePackMatchedConditionSchema = z.object({
   basedOnFactVersions: z.array(clinicalPromptFactVersionRefSchema).max(16),
   descriptionZh: nonEmptyText,
+  factSummaryZh: nonEmptyText.optional(),
   id: diseasePackSlugSchema,
 }).strict()
 export type DiseasePackMatchedCondition = z.infer<typeof diseasePackMatchedConditionSchema>

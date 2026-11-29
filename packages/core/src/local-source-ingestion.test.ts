@@ -323,7 +323,7 @@ describe('local-source-ingestion core adapters, patient matching, and batch comp
     expect(badFact.eligibleForScoringAndRedLine).toBe(false)
   })
 
-  describe('AC38: deterministic patient identity matching & quarantine rules', () => {
+  describe('deterministic patient identity matching & quarantine rules', () => {
     const localPatients: readonly LocalPatientIndexEntry[] = [
       {
         localPatientId: 'pat-local-100',

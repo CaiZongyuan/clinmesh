@@ -194,6 +194,7 @@ export type PhenotypeCandidateTermMatch = z.infer<typeof phenotypeCandidateTermM
 export const phenotypeTimelineEntrySchema = z.object({
   encounterLabel: nonEmptyText,
   factId: boundedId,
+  factSummaryZh: nonEmptyText.optional(),
   institutionScope: clinicalFactInstitutionScopeSchema,
   itemCode: boundedCode,
   itemDisplay: nonEmptyText,

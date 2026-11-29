@@ -234,8 +234,8 @@ function insertLabReport(
   return { obsIds, reportId: report.id, requestId, specimenId }
 }
 
-describe('Clinical Fact Ledger & Fact Verification HTTP integration (S2 #555)', () => {
-  it('transcribes all 8 categories, protects Case Truth (AC15), enforces QC flags & external verification into scores and metformin red-line (AC21)', async () => {
+describe('Clinical Fact Ledger & Fact Verification HTTP integration', () => {
+  it('transcribes all 8 categories, protects Case Truth, enforces QC flags & external verification into scores and metformin red-line', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     const fixture = await createPciPaymentDrgFixture(prepared)
     fixtures.push(fixture)
@@ -602,7 +602,7 @@ describe('Clinical Fact Ledger & Fact Verification HTTP integration (S2 #555)', 
     expect(apiErrorSchema.parse(await issueBlocked.json()).error.code).toBe('CLINICAL_QUALITY_RED_LINE')
   })
 
-  it('handles intra-specimen conflicts, point-in-time asOf report amendments (AC2), and inpatient ledger & verification', async () => {
+  it('handles intra-specimen conflicts, point-in-time asOf report amendments, and inpatient ledger & verification', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     const fixture = await createPciPaymentDrgFixture(prepared)
     fixtures.push(fixture)

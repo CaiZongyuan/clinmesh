@@ -26,7 +26,9 @@ import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts/guideline-topics'
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
+import { isAtOrBeforeCutoff } from '@clinmesh/core/as-of-cutoff'
 import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
+import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
 import {
   calculateCkdEpi2021Egfr,
   evaluateClinicalScores,
@@ -666,9 +668,7 @@ export class ClinicalScoreService {
     caseId: string,
     cutoffIso?: string,
   ): ClinicalRiskAssessmentRecord {
-    const cutoffMs = cutoffIso !== undefined ? Date.parse(cutoffIso) : Number.NaN
-    const hasCutoff = Number.isFinite(cutoffMs)
-    const row = hasCutoff
+    const row = cutoffIso !== undefined
       ? z.array(riskAssessmentRowSchema).parse(
           this.#database.driver.prepare(`
             SELECT revision, assessment_json, observation_id, observation_version, provenance_id, recorded_at, recorded_by
@@ -676,10 +676,7 @@ export class ClinicalScoreService {
             WHERE workspace_id = ? AND epoch = ? AND case_id = ?
             ORDER BY revision DESC
           `).all(context.workspaceId, context.epoch, caseId),
-        ).find(item => {
-          const ts = Date.parse(item.recorded_at)
-          return !Number.isFinite(ts) || ts <= cutoffMs
-        })
+        ).find(item => isAtOrBeforeCutoff(item.recorded_at, cutoffIso))
       : riskAssessmentRowSchema.optional().parse(
           this.#database.driver.prepare(`
             SELECT revision, assessment_json, observation_id, observation_version, provenance_id, recorded_at, recorded_by
@@ -697,7 +694,7 @@ export class ClinicalScoreService {
       caseId,
       values,
       row === undefined ? null : { observationId: row.observation_id, observationVersion: row.observation_version },
-      hasCutoff ? cutoffMs : undefined,
+      cutoffIso,
     )
     return {
       effectiveStSegmentDeviation,
@@ -1431,7 +1428,7 @@ export class ClinicalScoreService {
       if (itemsByCode.has(code)) continue
       pushItemState({
         code,
-        labelZh: code,
+        labelZh: this.#resolveStoredBedsideLabelZh(code),
         packIds: ['hospital-baseline'],
         valueType: ans.booleanValue != null ? 'boolean' : ans.numberValue != null ? 'number' : 'text',
       })
@@ -1479,7 +1476,7 @@ export class ClinicalScoreService {
     context: ActorContext,
     caseId: string,
     referenceCutoffIso?: string,
-    archivedCutoffOverride?: boolean,
+    enforceAsOfCutoff?: boolean,
   ): ClinicalScoreBundle {
     this.#outpatientContext.requireDoctorCase(context, caseId)
     this.#outpatientContext.assertCaseResponsibility(context, caseId)
@@ -1514,7 +1511,7 @@ export class ClinicalScoreService {
     if (row === undefined) throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     const encounter = this.#fhir.read(context, 'Encounter', row.encounter_id)
     const virtualNow = this.#outpatientContext.virtualTime(context)
-    const isArchivedCutoff = archivedCutoffOverride ?? (encounter.status === 'completed')
+    const isArchivedCutoff = enforceAsOfCutoff ?? (encounter.status === 'completed')
     const derivedCutoffIso =
       isArchivedCutoff
         ? (extractEncounterEndIso(encounter) ?? (row.visit_date ? `${row.visit_date}T23:59:59.999+08:00` : virtualNow))
@@ -1566,7 +1563,7 @@ export class ClinicalScoreService {
     context: ActorContext,
     admissionId: string,
     referenceTimeIso?: string,
-    archivedCutoffOverride?: boolean,
+    enforceAsOfCutoff?: boolean,
   ): ClinicalScoreBundle {
     inpatient.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
     const binding = inpatient.readAdmissionBinding(context, admissionId)
@@ -1574,7 +1571,7 @@ export class ClinicalScoreService {
     const virtualNow = inpatient.virtualTime(context)
     const departureIso = inpatient.discharge.activeDeparture(context, admissionId)?.virtualTime
     const isArchivedCutoff =
-      archivedCutoffOverride
+      enforceAsOfCutoff
       ?? (departureIso !== undefined || binding.status === 'departed' || binding.status === 'cleared')
     const departedAt = isArchivedCutoff ? (departureIso ?? extractEncounterEndIso(encounter)) : undefined
     const now = normalizeCutoffIso(referenceTimeIso ?? departedAt ?? virtualNow)
@@ -1986,7 +1983,7 @@ export class ClinicalScoreService {
     caseId: string,
     values: ClinicalRiskAssessmentValues,
     bedsideObservation: { observationId: string; observationVersion: string } | null,
-    cutoffMs?: number,
+    cutoffIso?: string,
   ): EffectiveStSegmentDeviation | null {
     const revisionIndex = this.#buildReportRevisionIndex(context)
     const ecgRows = z.array(z.object({
@@ -2026,12 +2023,13 @@ export class ClinicalScoreService {
         const tsMs = effStr ? Date.parse(effStr) : Number.NaN
         return {
           ecgRow,
+          effStr,
           report,
           seq,
           timestampMs: Number.isFinite(tsMs) ? tsMs : undefined,
         }
       })
-      .filter(candidate => cutoffMs === undefined || candidate.timestampMs === undefined || candidate.timestampMs <= cutoffMs)
+      .filter(candidate => cutoffIso === undefined || isAtOrBeforeCutoff(candidate.effStr, cutoffIso))
       .sort((a, b) => {
         if (a.timestampMs !== undefined && b.timestampMs !== undefined && a.timestampMs !== b.timestampMs) {
           return a.timestampMs - b.timestampMs
@@ -4563,5 +4561,28 @@ export class ClinicalScoreService {
       }
     }
     return LIPID_LOWERING_TEXT_PATTERN.test(display)
+  }
+
+  #resolveStoredBedsideLabelZh(code: string): string {
+    const normalized = normalizeBedsideItemCode(code)
+    for (const effective of this.#diseasePacks?.registry.listEffective() ?? []) {
+      const qItem = (effective.pack.questionnaireItems ?? []).find(
+        item => normalizeBedsideItemCode(item.code) === normalized,
+      )
+      if (qItem !== undefined) return qItem.labelZh
+      const packNode = effective.pack.conceptVocabulary?.nodes.find(
+        node => normalizeBedsideItemCode(node.code) === normalized,
+      )
+      if (packNode !== undefined) return packNode.displayZh
+      const overlayNode = effective.hospitalOverlay?.conceptVocabulary?.nodes.find(
+        node => normalizeBedsideItemCode(node.code) === normalized,
+      )
+      if (overlayNode !== undefined) return overlayNode.displayZh
+    }
+    const publicNode = PUBLIC_CONCEPT_VOCABULARY.nodes.find(
+      node => normalizeBedsideItemCode(node.code) === normalized,
+    )
+    if (publicNode !== undefined) return publicNode.displayZh
+    return '未命名床旁问诊项'
   }
 }

@@ -36,7 +36,8 @@ type Props = {
   initialTopicId?: GuidelineTopicId | undefined
 }
 
-const kinds: Record<string, readonly [string, string]> = {
+// Bilingual display labels per conclusion kind, stored as [Chinese label, English label].
+const kinds: Readonly<Record<string, readonly [string, string]>> = {
   'stent-category': ['支架类别', 'Stent category'],
   'imaging-guidance': ['IVUS／OCT 指导条件', 'IVUS / OCT guidance conditions'],
   'measurement-requirements': ['尺寸与测量要求', 'Sizing and measurement requirements'],

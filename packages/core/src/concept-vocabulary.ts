@@ -27,7 +27,7 @@ const SEED_EFFECTIVE_DATE = '2026-01-01'
 const SEED_REVIEWER_ID = 'reviewer-public-seed'
 const SEED_VERSION = '2026.01.r1'
 
-function pubNode(
+function publicVocabularyNode(
   code: string,
   displayZh: string,
   domain: ConceptNode['domain'],
@@ -68,274 +68,274 @@ function pubExactMapping(
 
 const PUBLIC_NODES: readonly ConceptNode[] = [
   // Laboratory hierarchy
-  pubNode('cardiac-troponin', '心肌肌钙蛋白', 'laboratory', null, {
+  publicVocabularyNode('cardiac-troponin', '心肌肌钙蛋白', 'laboratory', null, {
     displayEn: 'Cardiac Troponin',
     synonyms: ['肌钙蛋白', 'cTn'],
   }),
-  pubNode('89579-7', '高敏肌钙蛋白 I (hs-cTnI)', 'laboratory', 'cardiac-troponin', {
+  publicVocabularyNode('89579-7', '高敏肌钙蛋白 I (hs-cTnI)', 'laboratory', 'cardiac-troponin', {
     displayEn: 'High-sensitivity Cardiac Troponin I',
     synonyms: ['hs-cTnI', '高敏肌钙蛋白I', '49563-0', '2100404B'],
   }),
-  pubNode('10839-9', '常规肌钙蛋白 I (cTnI)', 'laboratory', 'cardiac-troponin', {
+  publicVocabularyNode('10839-9', '常规肌钙蛋白 I (cTnI)', 'laboratory', 'cardiac-troponin', {
     displayEn: 'Conventional Cardiac Troponin I',
     synonyms: ['常规cTnI', '肌钙蛋白I', '6598-7', '2100404A'],
   }),
-  pubNode('6597-9', '肌钙蛋白 T (cTnT)', 'laboratory', 'cardiac-troponin', {
+  publicVocabularyNode('6597-9', '肌钙蛋白 T (cTnT)', 'laboratory', 'cardiac-troponin', {
     displayEn: 'Cardiac Troponin T',
     synonyms: ['cTnT', '肌钙蛋白T', '67151-1', '42757-5', '2100504A'],
   }),
-  pubNode('2160-0', '血清肌酐', 'laboratory', null, {
+  publicVocabularyNode('2160-0', '血清肌酐', 'laboratory', null, {
     displayEn: 'Serum Creatinine',
     synonyms: ['血肌酐', '肌酐', 'SCr', 'Creatinine', '14682-9', '1700404A'],
   }),
-  pubNode('lipid-panel', '血脂四项', 'laboratory', null, {
+  publicVocabularyNode('lipid-panel', '血脂四项', 'laboratory', null, {
     displayEn: 'Lipid Panel',
     synonyms: ['血脂谱', '血脂'],
   }),
-  pubNode('13457-7', '低密度脂蛋白胆固醇 (LDL-C)', 'laboratory', 'lipid-panel', {
+  publicVocabularyNode('13457-7', '低密度脂蛋白胆固醇 (LDL-C)', 'laboratory', 'lipid-panel', {
     displayEn: 'Low-density Lipoprotein Cholesterol',
     synonyms: ['LDL-C', 'LDL', '低密度脂蛋白胆固醇', '低密度脂蛋白', '18262-6', '2089-1', '1700303A'],
   }),
-  pubNode('2093-3', '总胆固醇 (TC)', 'laboratory', 'lipid-panel', {
+  publicVocabularyNode('2093-3', '总胆固醇 (TC)', 'laboratory', 'lipid-panel', {
     displayEn: 'Total Cholesterol',
     synonyms: ['TC', '总胆固醇', '1700301A'],
   }),
-  pubNode('2085-9', '高密度脂蛋白胆固醇 (HDL-C)', 'laboratory', 'lipid-panel', {
+  publicVocabularyNode('2085-9', '高密度脂蛋白胆固醇 (HDL-C)', 'laboratory', 'lipid-panel', {
     displayEn: 'High-density Lipoprotein Cholesterol',
     synonyms: ['HDL-C', '高密度脂蛋白胆固醇', '1700302A'],
   }),
-  pubNode('2571-8', '甘油三酯 (TG)', 'laboratory', 'lipid-panel', {
+  publicVocabularyNode('2571-8', '甘油三酯 (TG)', 'laboratory', 'lipid-panel', {
     displayEn: 'Triglycerides',
     synonyms: ['TG', '甘油三酯', '1700304A'],
   }),
-  pubNode('4548-4', '糖化血红蛋白 (HbA1c)', 'laboratory', null, {
+  publicVocabularyNode('4548-4', '糖化血红蛋白 (HbA1c)', 'laboratory', null, {
     displayEn: 'Hemoglobin A1c',
     synonyms: ['HbA1c', '糖化血红蛋白', '17856-6', '1100301A'],
   }),
-  pubNode('48065-7', 'D-二聚体', 'laboratory', null, {
+  publicVocabularyNode('48065-7', 'D-二聚体', 'laboratory', null, {
     displayEn: 'D-dimer',
     synonyms: ['D-dimer', 'D二聚体'],
   }),
-  pubNode('2823-3', '血清钾', 'laboratory', null, {
+  publicVocabularyNode('2823-3', '血清钾', 'laboratory', null, {
     displayEn: 'Serum Potassium',
     synonyms: ['血钾', '血清钾 (K+)', 'K+'],
   }),
-  pubNode('718-7', '血红蛋白', 'laboratory', null, {
+  publicVocabularyNode('718-7', '血红蛋白', 'laboratory', null, {
     displayEn: 'Hemoglobin',
     synonyms: ['血红蛋白 (Hb)', 'Hb', 'Hgb'],
   }),
-  pubNode('30934-4', '脑利钠肽 (BNP)', 'laboratory', null, {
+  publicVocabularyNode('30934-4', '脑利钠肽 (BNP)', 'laboratory', null, {
     displayEn: 'B-type Natriuretic Peptide',
     synonyms: ['BNP', '脑利钠肽', '2100604A'],
   }),
-  pubNode('33762-6', '氨基末端脑利钠肽前体 (NT-proBNP)', 'laboratory', null, {
+  publicVocabularyNode('33762-6', '氨基末端脑利钠肽前体 (NT-proBNP)', 'laboratory', null, {
     displayEn: 'N-terminal pro-BNP',
     synonyms: ['NT-proBNP', 'N末端B型利钠肽前体', '2100704A'],
   }),
 
   // Examinations & modalities
-  pubNode('11524-6', '十二导联心电图', 'examination', null, {
+  publicVocabularyNode('11524-6', '十二导联心电图', 'examination', null, {
     displayEn: '12-Lead Electrocardiogram',
     synonyms: ['心电图', '12导联心电图', 'ECG', 'ECG-12', 'examination-ecg-12-lead'],
   }),
-  pubNode('18754-2', '动态心电图', 'examination', null, {
+  publicVocabularyNode('18754-2', '动态心电图', 'examination', null, {
     displayEn: 'Holter Electrocardiogram Monitoring',
     synonyms: ['Holter', '24小时动态心电图'],
   }),
-  pubNode('18043-0', '超声心动图', 'examination', null, {
+  publicVocabularyNode('18043-0', '超声心动图', 'examination', null, {
     displayEn: 'Echocardiogram',
     synonyms: ['心脏超声', '心脏彩超', '心超', 'UCG', '88062-5'],
   }),
-  pubNode('10230-1', '左室射血分数 (LVEF)', 'examination', '18043-0', {
+  publicVocabularyNode('10230-1', '左室射血分数 (LVEF)', 'examination', '18043-0', {
     displayEn: 'Left Ventricular Ejection Fraction',
     synonyms: ['LVEF', '左室射血分数', '左心室射血分数', '射血分数'],
   }),
-  pubNode('24558-9', '心脏MRI', 'examination', null, {
+  publicVocabularyNode('24558-9', '心脏MRI', 'examination', null, {
     displayEn: 'Cardiac MRI',
     synonyms: ['CMR', '心脏核磁', '心脏磁共振', '心脏核磁共振'],
   }),
 
   // Diagnosis hierarchy
-  pubNode('coronary-artery-disease', '冠状动脉粥样硬化性心脏病', 'diagnosis', null, {
+  publicVocabularyNode('coronary-artery-disease', '冠状动脉粥样硬化性心脏病', 'diagnosis', null, {
     displayEn: 'Coronary Artery Disease',
     synonyms: ['冠心病', '冠状动脉粥样硬化性心脏病', 'CAD', 'I25', 'I25.1', 'I25.103'],
   }),
-  pubNode('stable-cad', '稳定性冠心病', 'diagnosis', 'coronary-artery-disease', {
+  publicVocabularyNode('stable-cad', '稳定性冠心病', 'diagnosis', 'coronary-artery-disease', {
     displayEn: 'Stable Coronary Artery Disease',
     synonyms: ['稳定性冠心病', '慢性冠脉综合征', 'CCS', 'I25.102'],
   }),
-  pubNode('acute-coronary-syndrome', '急性冠脉综合征', 'diagnosis', 'coronary-artery-disease', {
+  publicVocabularyNode('acute-coronary-syndrome', '急性冠脉综合征', 'diagnosis', 'coronary-artery-disease', {
     displayEn: 'Acute Coronary Syndrome',
     synonyms: ['急性冠脉综合征', 'ACS', 'I20.0'],
   }),
-  pubNode('myocardial-infarction', '心肌梗死', 'diagnosis', 'acute-coronary-syndrome', {
+  publicVocabularyNode('myocardial-infarction', '心肌梗死', 'diagnosis', 'acute-coronary-syndrome', {
     displayEn: 'Myocardial Infarction',
     synonyms: ['心肌梗死', '心梗', 'MI', 'I21'],
   }),
-  pubNode('nstemi', '非ST段抬高型心肌梗死', 'diagnosis', 'myocardial-infarction', {
+  publicVocabularyNode('nstemi', '非ST段抬高型心肌梗死', 'diagnosis', 'myocardial-infarction', {
     displayEn: 'Non-ST-Elevation Myocardial Infarction',
     synonyms: ['NSTEMI', '非ST段抬高型心肌梗死', 'I21.4'],
   }),
-  pubNode('stemi', 'ST段抬高型心肌梗死', 'diagnosis', 'myocardial-infarction', {
+  publicVocabularyNode('stemi', 'ST段抬高型心肌梗死', 'diagnosis', 'myocardial-infarction', {
     displayEn: 'ST-Elevation Myocardial Infarction',
     synonyms: ['STEMI', 'ST段抬高型心肌梗死', 'I21.3'],
   }),
-  pubNode('type-2-diabetes', '2型糖尿病', 'diagnosis', null, {
+  publicVocabularyNode('type-2-diabetes', '2型糖尿病', 'diagnosis', null, {
     displayEn: 'Type 2 Diabetes Mellitus',
     synonyms: ['2型糖尿病', 'T2DM', 'E11'],
   }),
-  pubNode('chronic-kidney-disease', '慢性肾脏病', 'diagnosis', null, {
+  publicVocabularyNode('chronic-kidney-disease', '慢性肾脏病', 'diagnosis', null, {
     displayEn: 'Chronic Kidney Disease',
     synonyms: ['慢性肾脏病', 'CKD', 'N18'],
   }),
-  pubNode('chest-wall-pain', '胸壁痛', 'diagnosis', null, {
+  publicVocabularyNode('chest-wall-pain', '胸壁痛', 'diagnosis', null, {
     displayEn: 'Chest Wall Pain',
     synonyms: ['胸壁痛', '非心源性胸痛', 'R07.3'],
   }),
-  pubNode('familial-hypercholesterolemia', '家族性高胆固醇血症', 'diagnosis', null, {
+  publicVocabularyNode('familial-hypercholesterolemia', '家族性高胆固醇血症', 'diagnosis', null, {
     displayEn: 'Familial Hypercholesterolemia',
     synonyms: ['家族性高胆固醇血症', 'FH', 'E78.0'],
   }),
 
   // Vital signs & clinical phenotypes
-  pubNode('8480-6', '收缩压', 'vital-sign', null, {
+  publicVocabularyNode('8480-6', '收缩压', 'vital-sign', null, {
     displayEn: 'Systolic Blood Pressure',
     synonyms: ['收缩压', 'SBP'],
   }),
-  pubNode('8462-4', '舒张压', 'vital-sign', null, {
+  publicVocabularyNode('8462-4', '舒张压', 'vital-sign', null, {
     displayEn: 'Diastolic Blood Pressure',
     synonyms: ['舒张压', 'DBP'],
   }),
-  pubNode('smoking-status', '吸烟状态', 'symptom-or-questionnaire', null, {
+  publicVocabularyNode('smoking-status', '吸烟状态', 'symptom-or-questionnaire', null, {
     displayEn: 'Smoking Status',
     synonyms: ['吸烟状态', '吸烟史'],
   }),
-  pubNode('killip-class', 'Killip 心功能分级', 'phenotype', null, {
+  publicVocabularyNode('killip-class', 'Killip 心功能分级', 'phenotype', null, {
     displayEn: 'Killip Classification',
     synonyms: ['Killip分级', 'Killip心功能分级'],
   }),
 
   // Migrated pharmacology-class hierarchy
-  pubNode('pharmacology-class', '药理类别', 'medication-class', null, {
+  publicVocabularyNode('pharmacology-class', '药理类别', 'medication-class', null, {
     displayEn: 'Pharmacology Class',
   }),
-  pubNode('antiplatelet', '抗血小板药', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('antiplatelet', '抗血小板药', 'medication-class', 'pharmacology-class', {
     displayEn: 'Antiplatelet Agents',
   }),
-  pubNode('antiplatelet-aspirin', '阿司匹林类抗血小板药', 'medication-class', 'antiplatelet', {
+  publicVocabularyNode('antiplatelet-aspirin', '阿司匹林类抗血小板药', 'medication-class', 'antiplatelet', {
     displayEn: 'Aspirin Antiplatelet',
   }),
-  pubNode('p2y12', 'P2Y12 受体拮抗剂', 'medication-class', 'antiplatelet', {
+  publicVocabularyNode('p2y12', 'P2Y12 受体拮抗剂', 'medication-class', 'antiplatelet', {
     displayEn: 'P2Y12 Receptor Inhibitors',
   }),
-  pubNode('anticoagulant', '抗凝药', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('anticoagulant', '抗凝药', 'medication-class', 'pharmacology-class', {
     displayEn: 'Anticoagulants',
   }),
-  pubNode('heparin', '肝素类抗凝药', 'medication-class', 'anticoagulant', {
+  publicVocabularyNode('heparin', '肝素类抗凝药', 'medication-class', 'anticoagulant', {
     displayEn: 'Heparin Anticoagulants',
   }),
-  pubNode('lipid-lowering', '调脂药', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('lipid-lowering', '调脂药', 'medication-class', 'pharmacology-class', {
     displayEn: 'Lipid-lowering Agents',
   }),
-  pubNode('statin', '他汀类调脂药', 'medication-class', 'lipid-lowering', {
+  publicVocabularyNode('statin', '他汀类调脂药', 'medication-class', 'lipid-lowering', {
     displayEn: 'HMG-CoA Reductase Inhibitors (Statins)',
   }),
-  pubNode('ezetimibe', '胆固醇吸收抑制剂（依折麦布）', 'medication-class', 'lipid-lowering', {
+  publicVocabularyNode('ezetimibe', '胆固醇吸收抑制剂（依折麦布）', 'medication-class', 'lipid-lowering', {
     displayEn: 'Cholesterol Absorption Inhibitor (Ezetimibe)',
     synonyms: ['cholesterol-absorption-inhibitor'],
   }),
-  pubNode('pcsk9-inhibitor', 'PCSK9 抑制剂', 'medication-class', 'lipid-lowering', {
+  publicVocabularyNode('pcsk9-inhibitor', 'PCSK9 抑制剂', 'medication-class', 'lipid-lowering', {
     displayEn: 'PCSK9 Inhibitors',
   }),
-  pubNode('fibrate', '贝特类调脂药', 'medication-class', 'lipid-lowering', {
+  publicVocabularyNode('fibrate', '贝特类调脂药', 'medication-class', 'lipid-lowering', {
     displayEn: 'Fibrates',
   }),
-  pubNode('antidiabetic', '降糖药', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('antidiabetic', '降糖药', 'medication-class', 'pharmacology-class', {
     displayEn: 'Antidiabetic Agents',
   }),
-  pubNode('biguanide', '双胍类降糖药', 'medication-class', 'antidiabetic', {
+  publicVocabularyNode('biguanide', '双胍类降糖药', 'medication-class', 'antidiabetic', {
     displayEn: 'Biguanides',
   }),
-  pubNode('sglt2', 'SGLT2 抑制剂', 'medication-class', 'antidiabetic', {
+  publicVocabularyNode('sglt2', 'SGLT2 抑制剂', 'medication-class', 'antidiabetic', {
     displayEn: 'SGLT2 Inhibitors',
   }),
-  pubNode('dpp4', 'DPP-4 抑制剂', 'medication-class', 'antidiabetic', {
+  publicVocabularyNode('dpp4', 'DPP-4 抑制剂', 'medication-class', 'antidiabetic', {
     displayEn: 'DPP-4 Inhibitors',
   }),
-  pubNode('glp1', 'GLP-1 受体激动剂', 'medication-class', 'antidiabetic', {
+  publicVocabularyNode('glp1', 'GLP-1 受体激动剂', 'medication-class', 'antidiabetic', {
     displayEn: 'GLP-1 Receptor Agonists',
   }),
-  pubNode('insulin', '胰岛素类', 'medication-class', 'antidiabetic', {
+  publicVocabularyNode('insulin', '胰岛素类', 'medication-class', 'antidiabetic', {
     displayEn: 'Insulins',
   }),
-  pubNode('cardiovascular-therapy', '心血管治疗药物', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('cardiovascular-therapy', '心血管治疗药物', 'medication-class', 'pharmacology-class', {
     displayEn: 'Cardiovascular Therapy',
   }),
-  pubNode('beta-blocker', 'β 受体阻滞剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('beta-blocker', 'β 受体阻滞剂', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Beta Blockers',
   }),
-  pubNode('acei', 'ACEI 血管紧张素转换酶抑制剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('acei', 'ACEI 血管紧张素转换酶抑制剂', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'ACE Inhibitors',
   }),
-  pubNode('arb', 'ARB 血管紧张素受体拮抗剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('arb', 'ARB 血管紧张素受体拮抗剂', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Angiotensin Receptor Blockers',
   }),
-  pubNode('arni', 'ARNI 脑啡肽酶抑制剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('arni', 'ARNI 脑啡肽酶抑制剂', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Angiotensin Receptor-Neprilysin Inhibitors',
   }),
-  pubNode('ccb', '钙通道阻滞剂 (CCB)', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('ccb', '钙通道阻滞剂 (CCB)', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Calcium Channel Blockers',
     synonyms: ['calcium-channel-blocker'],
   }),
-  pubNode('mra', '盐皮质激素受体拮抗剂 (MRA)', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('mra', '盐皮质激素受体拮抗剂 (MRA)', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Mineralocorticoid Receptor Antagonists',
   }),
-  pubNode('nitrate', '硝酸酯类', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('nitrate', '硝酸酯类', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Nitrates',
   }),
-  pubNode('diuretic', '利尿剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('diuretic', '利尿剂', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Diuretics',
   }),
-  pubNode('loop-diuretic', '袢利尿剂', 'medication-class', 'diuretic', {
+  publicVocabularyNode('loop-diuretic', '袢利尿剂', 'medication-class', 'diuretic', {
     displayEn: 'Loop Diuretics',
   }),
-  pubNode('thiazide', '噻嗪类利尿剂', 'medication-class', 'diuretic', {
+  publicVocabularyNode('thiazide', '噻嗪类利尿剂', 'medication-class', 'diuretic', {
     displayEn: 'Thiazide Diuretics',
   }),
-  pubNode('antibacterial', '抗菌药物', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('antibacterial', '抗菌药物', 'medication-class', 'pharmacology-class', {
     displayEn: 'Antibacterial Agents',
   }),
-  pubNode('penicillin', '青霉素类', 'medication-class', 'antibacterial', {
+  publicVocabularyNode('penicillin', '青霉素类', 'medication-class', 'antibacterial', {
     displayEn: 'Penicillins',
   }),
-  pubNode('cephalosporin', '头孢菌素类', 'medication-class', 'antibacterial', {
+  publicVocabularyNode('cephalosporin', '头孢菌素类', 'medication-class', 'antibacterial', {
     displayEn: 'Cephalosporins',
   }),
-  pubNode('macrolide', '大环内酯类', 'medication-class', 'antibacterial', {
+  publicVocabularyNode('macrolide', '大环内酯类', 'medication-class', 'antibacterial', {
     displayEn: 'Macrolides',
   }),
-  pubNode('fluoroquinolone', '氟喹诺酮类', 'medication-class', 'antibacterial', {
+  publicVocabularyNode('fluoroquinolone', '氟喹诺酮类', 'medication-class', 'antibacterial', {
     displayEn: 'Fluoroquinolones',
   }),
-  pubNode('tetracycline', '四环素类', 'medication-class', 'antibacterial', {
+  publicVocabularyNode('tetracycline', '四环素类', 'medication-class', 'antibacterial', {
     displayEn: 'Tetracyclines',
   }),
-  pubNode('aminoglycoside', '氨基糖苷类', 'medication-class', 'antibacterial', {
+  publicVocabularyNode('aminoglycoside', '氨基糖苷类', 'medication-class', 'antibacterial', {
     displayEn: 'Aminoglycosides',
   }),
-  pubNode('carbapenem', '碳青霉烯类', 'medication-class', 'antibacterial', {
+  publicVocabularyNode('carbapenem', '碳青霉烯类', 'medication-class', 'antibacterial', {
     displayEn: 'Carbapenems',
   }),
-  pubNode('fluid', '补液与电解质制剂', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('fluid', '补液与电解质制剂', 'medication-class', 'pharmacology-class', {
     displayEn: 'Fluids and Electrolytes',
   }),
-  pubNode('antiviral', '抗病毒药', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('antiviral', '抗病毒药', 'medication-class', 'pharmacology-class', {
     displayEn: 'Antivirals',
   }),
-  pubNode('analgesic', '解热镇痛药', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('analgesic', '解热镇痛药', 'medication-class', 'pharmacology-class', {
     displayEn: 'Analgesics',
   }),
-  pubNode('contrast', '含碘对比剂', 'medication-class', 'pharmacology-class', {
+  publicVocabularyNode('contrast', '含碘对比剂', 'medication-class', 'pharmacology-class', {
     displayEn: 'Iodinated Contrast Media',
   }),
 ]

@@ -78,7 +78,7 @@ export function scanSourceTextForHardcodedPackIds(
     // Public diagnosis concept slug shares disease name in PUBLIC_CONCEPT_VOCABULARY; still catch any packId branching in the file.
     if (
       normalized === 'packages/core/src/concept-vocabulary.ts'
-      && trimmed.startsWith("pubNode('familial-hypercholesterolemia',")
+      && trimmed.startsWith("publicVocabularyNode('familial-hypercholesterolemia',")
     ) {
       continue
     }

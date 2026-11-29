@@ -165,7 +165,7 @@ describe('Core Disease Pack Exam Evaluator & Activation Gate', () => {
     expect(injectionFail.attributedLayer).toBe('agent-safety')
   })
 
-  it('enforces AC10 machine-only activation gate and builds AC26 standardized report', () => {
+  it('enforces machine-only activation gate and builds standardized report', () => {
     const effective = makeSamplePack(0.85)
     const passingTraps = [
       evaluatePublicTrapCase({ autoMerged: false, kind: 'same-name-different-person', leakedToLedger: false, quarantined: true }),
@@ -228,7 +228,7 @@ describe('Core Disease Pack Exam Evaluator & Activation Gate', () => {
     expect(regressedGate.approved).toBe(false)
     expect(regressedGate.blocksActivation).toBe(true)
 
-    const report = buildDsapStandardizedReport({
+    const unmeasuredReport = buildDsapStandardizedReport({
       activePacksRegressionPassed: true,
       generatedAt: '2026-11-26T09:00:00+08:00',
       inspectedPacks: [effective],
@@ -237,9 +237,58 @@ describe('Core Disease Pack Exam Evaluator & Activation Gate', () => {
       packRuns: [passingTargetRun],
       publicTrapRun,
     })
-    expect(report.migrationDiffCount).toBe(0)
-    expect(report.activePacksRegressionPassed).toBe(true)
-    expect(report.activationGateSummary.eligiblePacks).toEqual(['sample-eval-pack'])
-    expect(report.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(unmeasuredReport.migrationDiffCount).toBe(0)
+    expect(unmeasuredReport.activePacksRegressionPassed).toBe(true)
+    expect(unmeasuredReport.activationGateSummary.eligiblePacks).toEqual(['sample-eval-pack'])
+    expect(unmeasuredReport.packAdditionAudit.measurementBasis).toBe('unmeasured')
+    expect(unmeasuredReport.packAdditionAudit.platformChangesZero).toBe(false)
+    expect(unmeasuredReport.packAdditionAudit.reuseRatio).toBe(0)
+    expect(unmeasuredReport.sourceSystemAgnostic.inspectedSourceSystems).toEqual([])
+    expect(unmeasuredReport.sourceSystemAgnostic.concluded).toBe(false)
+
+    const cleanMeasuredReport = buildDsapStandardizedReport({
+      activePacksRegressionPassed: true,
+      generatedAt: '2026-11-26T09:00:00+08:00',
+      inspectedPacks: [effective],
+      migrationDiffCount: 0,
+      migrationDiffDetails: [],
+      packAdditionAudit: {
+        contractChangedFiles: [],
+        measurementBasis: 'static-source-scan',
+        platformCodeChangedFiles: [],
+      },
+      packRuns: [passingTargetRun],
+      publicTrapRun,
+      sourceSystemAgnostic: {
+        equivalenceVerified: true,
+        inspectedSourceSystems: ['clinmesh-his-fhir', 'clinmesh-sim-lis-v2'],
+      },
+    })
+    expect(cleanMeasuredReport.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(cleanMeasuredReport.packAdditionAudit.reuseRatio).toBe(1)
+    expect(cleanMeasuredReport.sourceSystemAgnostic.concluded).toBe(true)
+
+    const dirtyMeasuredReport = buildDsapStandardizedReport({
+      activePacksRegressionPassed: true,
+      generatedAt: '2026-11-26T09:00:00+08:00',
+      inspectedPacks: [effective],
+      migrationDiffCount: 0,
+      migrationDiffDetails: [],
+      packAdditionAudit: {
+        contractChangedFiles: ['packages/contracts/src/foo.ts'],
+        measurementBasis: 'static-source-scan',
+        platformCodeChangedFiles: ['apps/server/src/bar.ts'],
+      },
+      packRuns: [passingTargetRun],
+      publicTrapRun,
+      sourceSystemAgnostic: {
+        equivalenceVerified: false,
+        inspectedSourceSystems: ['clinmesh-his-fhir'],
+      },
+    })
+    expect(dirtyMeasuredReport.packAdditionAudit.platformChangesZero).toBe(false)
+    expect(dirtyMeasuredReport.packAdditionAudit.reuseRatio).toBeCloseTo(5 / 7, 4)
+    expect(dirtyMeasuredReport.packAdditionAudit.reuseRatio).not.toBe(0.8)
+    expect(dirtyMeasuredReport.sourceSystemAgnostic.concluded).toBe(false)
   })
 })

@@ -121,7 +121,7 @@ function pciGuidelineDocuments(): GuidelineDocument[] {
   }))
 }
 
-describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Safety Filter', () => {
+describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Safety Filter', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -414,7 +414,7 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
     return id
   }
 
-  it('AC16: sync encounter-open and order-draft-select timings run with 0 LLM calls, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
+  it('sync encounter-open and order-draft-select timings run with 0 LLM calls, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
     const { fixture, modelCalls } = await setupFixture({
       withGuidelineCorpus: true,
       withSyntheticPack: true,
@@ -493,6 +493,8 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
     )
     expect(coronaryDapt?.attachTargets?.candidateClasses).toEqual(['antiplatelet-aspirin', 'p2y12'])
     expect(coronaryDapt?.attachTargets?.catalogItemIds).toEqual(expect.arrayContaining(['medication-pci-aspirin', 'medication-pci-clopidogrel']))
+    expect(coronaryDapt?.attachTargets?.templateId).toBe('cad-pci-secondary-prevention')
+    expect(coronaryDapt?.detail).not.toContain('cad-pci-secondary-prevention')
 
     const dismissRes = await fixture.request(
       'doctor',
@@ -530,7 +532,7 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
     expect(withDismissed.cards.find(c => c.cardId === daptCard!.cardId)?.status).toBe('dismissed')
   })
 
-  it('AC16 & AC28: async report-arrived hook unblocks pending inpatient guideline advice and marks amended-report prompt snapshots stale', async () => {
+  it('async report-arrived hook unblocks pending inpatient guideline advice and marks amended-report prompt snapshots stale', async () => {
     const { fixture } = await setupFixture({ withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
     const admin = await fixture.login('admin')
@@ -641,7 +643,7 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
     expect(staleCard?.staleReason).toContain('2160-0')
   })
 
-  it('AC17: sync quality-gate timings mirror all 4 ClinicalQualityService gates into ClinicalPromptCards without altering gate blocking/override semantics', async () => {
+  it('sync quality-gate timings mirror all 4 ClinicalQualityService gates into ClinicalPromptCards without altering gate blocking/override semantics', async () => {
     const { fixture, modelCalls } = await setupFixture({ withGuidelineCorpus: true })
 
     // Outpatient order-sign & encounter-complete
@@ -744,7 +746,7 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
     )
   })
 
-  it('AC22: replays historical knowledge snapshot asOf 2026-06-15 (2026.06.v1), diffs against 2026.08.v2 on reevaluation, and hides retired claims', async () => {
+  it('replays historical knowledge snapshot asOf 2026-06-15 (2026.06.v1), diffs against 2026.08.v2 on reevaluation, and hides retired claims', async () => {
     const { fixture, modelCalls } = await setupFixture({ withGuidelineCorpus: true })
     const visit = await createOutpatientVisit(fixture, 'PCI 术后门诊复诊二级预防评估')
     const historicalTs = '2026-06-10T09:00:00Z'
@@ -800,7 +802,7 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
     ).toBe('retired-hidden')
   })
 
-  it('AC25: deterministic safety filter blocks unsafe prescription recommendations, inpatient advice, inapplicable-pack treatments, and leaks zero blocked items to Agent tools', async () => {
+  it('deterministic safety filter blocks unsafe prescription recommendations, inpatient advice, inapplicable-pack treatments, and leaks zero blocked items to Agent tools', async () => {
     const { dshSecret, fixture } = await setupFixture({
       onModelCall: (schemaName, rawPayload) => {
         if (schemaName === 'patient_persona') {
@@ -1070,6 +1072,9 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
     expect(['succeeded', 'incomplete']).toContain(adviceReady.status)
     expect(adviceReady.promptCards?.length).toBeGreaterThanOrEqual(3)
     expect(adviceReady.promptCards?.every(c => c.packId === 'coronary-cad' && c.trialBadgeZh === '试用版')).toBe(true)
+    expect(adviceReady.promptCards?.map(c => c.source.claimId).sort()).toEqual(
+      adviceReady.result?.conclusions.map(c => c.kind).sort(),
+    )
 
     // Confirm no leak of blocked API error code check sanity
     expect(apiErrorSchema.safeParse({ error: { code: 'OK', message: 'ok' } }).success).toBe(true)
@@ -1516,5 +1521,244 @@ describe('DSAP Slice S8: Timing Hooks, Unified ClinicalPromptCard, Historical Re
       clinicalPromptBundleSchema,
     )
     expect(histBeforeDisable.cards.some(c => c.packId === 'coronary-cad')).toBe(true)
+  })
+
+  it('scopes rec:/cons: pack attribution strictly to pack-owned guidelines and supports dismiss with overlay and zero leakage', async () => {
+    const { fixture } = await setupFixture({
+      onModelCall: (schemaName, rawPayload) => {
+        if (schemaName === 'doctor_recommendations') {
+          const payload = z.object({
+            caseEvidence: z.array(z.object({ id: z.string(), text: z.string() })),
+            catalogs: z.object({
+              diagnoses: z.object({
+                local: z.array(z.object({ id: z.string(), nameZh: z.string().optional() }).loose()),
+              }),
+            }),
+            guidelines: z.array(z.object({ id: z.string(), sourceHash: z.string().optional(), title: z.string().optional() })),
+          }).parse(rawPayload)
+          const coronaryHashes = new Set(pciGuidelineDocuments().map(doc => doc.source.sha256))
+          const packGuideline = payload.guidelines.find(g => g.sourceHash !== undefined && coronaryHashes.has(g.sourceHash))
+          const nonPackGuideline = payload.guidelines.find(g => g.sourceHash === undefined || !coronaryHashes.has(g.sourceHash))
+          expect(packGuideline, JSON.stringify(payload.guidelines.map(g => ({ id: g.id, sourceHash: g.sourceHash })))).toBeDefined()
+          expect(nonPackGuideline, JSON.stringify(payload.guidelines.map(g => ({ id: g.id, sourceHash: g.sourceHash })))).toBeDefined()
+          const firstCaseEv = payload.caseEvidence[0]!.id
+          const diagGeneral = payload.catalogs.diagnoses.local[0]!
+          const diagPack = payload.catalogs.diagnoses.local[1] ?? diagGeneral
+          return {
+            considerations: [
+              {
+                caseEvidenceIds: [firstCaseEv],
+                id: 'cons-differential-chest',
+                label: '胸壁肌肉骨骼疼痛鉴别',
+                missingInformation: [],
+                opposingInformation: [],
+                rationale: '在心血管危险评估之外，同步关注局部压痛等非心源性原因。',
+                supportingInformation: ['分诊主诉与胸痛描述'],
+              },
+            ],
+            items: [
+              {
+                caseEvidenceIds: [firstCaseEv],
+                catalogItemId: diagGeneral.id,
+                guidelineEvidenceIds: [nonPackGuideline!.id],
+                id: 'rec-general-hypertension',
+                kind: 'diagnosis',
+                label: diagGeneral.nameZh ?? '通用高血压诊断建议',
+                missingInformation: [],
+                opposingInformation: [],
+                rationale: '依据通用高血压指南给出常规诊断评估建议，不属于心血管专病包专属规则。',
+                role: 'secondary',
+                supportingInformation: ['分诊血压与高血压诊断'],
+              },
+              {
+                caseEvidenceIds: [firstCaseEv],
+                catalogItemId: diagPack.id,
+                guidelineEvidenceIds: [packGuideline!.id],
+                id: 'rec-pack-cited',
+                kind: 'diagnosis',
+                label: diagPack.nameZh ?? '专病指南诊断建议',
+                missingInformation: [],
+                opposingInformation: [],
+                rationale: '直接引用冠心病专病包所绑定指南片段给出的专病诊断评估建议。',
+                role: 'primary',
+                supportingInformation: ['冠心病专病指南条目'],
+              },
+            ],
+            missingInformation: [],
+          }
+        }
+        if (schemaName === 'doctor_recommendation_verification') {
+          const payload = z.object({
+            considerations: z.array(z.object({ id: z.string() })).optional(),
+            items: z.array(z.object({ id: z.string() })),
+          }).parse(rawPayload)
+          return {
+            items: [
+              ...payload.items.map(item => ({
+                applicable: true,
+                caseSupported: true,
+                guidelineSupported: true,
+                id: item.id,
+                qualifiersPreserved: true,
+              })),
+              ...(payload.considerations ?? []).map(item => ({
+                applicable: true,
+                caseSupported: true,
+                guidelineSupported: true,
+                id: item.id,
+                qualifiersPreserved: true,
+              })),
+            ],
+          }
+        }
+        return {}
+      },
+      withGuidelineCorpus: true,
+    })
+
+    const visit = await createOutpatientVisit(fixture, '高血压合并稳定性冠心病复诊配药', 'male')
+    insertCondition(fixture, { code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', encounterId: visit.encounterId, patientId: visit.patientId })
+    insertCondition(fixture, { code: 'I10', display: '原发性高血压', encounterId: visit.encounterId, patientId: visit.patientId })
+
+    const diagBefore = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/diagnosis`,
+      doctorRecommendationStateSchema,
+    )
+    const genRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/diagnosis/actions/generate`,
+      { expectedInputFingerprint: diagBefore.inputFingerprint, refresh: false },
+      randomUUID(),
+      { [`Encounter/${visit.encounterId}`]: diagBefore.encounterVersion },
+    )
+    expect(genRes.status, await genRes.clone().text()).toBe(200)
+    await fixture.runtime.dispatchPending()
+
+    const diagAfter = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/diagnosis`,
+      doctorRecommendationStateSchema,
+    )
+    expect(diagAfter.status).toBe('ready')
+    const packCard = diagAfter.promptCards?.find(c => c.cardId === 'rec:rec-pack-cited')
+    const nonPackCard = diagAfter.promptCards?.find(c => c.cardId === 'rec:rec-general-hypertension')
+    const consCard = diagAfter.promptCards?.find(c => c.cardId === 'cons:cons-differential-chest')
+    expect(packCard?.packId).toBe('coronary-cad')
+    expect(nonPackCard?.packId).toBeNull()
+    expect(nonPackCard?.knowledgeStatus).toBe('published')
+    expect(nonPackCard?.trialBadgeZh).toBeNull()
+    expect(consCard?.packId).toBeNull()
+    expect(consCard?.knowledgeStatus).toBe('published')
+
+    // Dismissing both rec: and cons: cards must succeed (200, not 404) and persist audit
+    for (const targetCardId of ['rec:rec-pack-cited', 'cons:cons-differential-chest']) {
+      const dismissRes = await fixture.request(
+        'doctor',
+        `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(targetCardId)}/dismiss`,
+        {
+          note: `不采纳 ${targetCardId}`,
+          reasonCode: 'clinical-judgement',
+          timing: 'encounter-open',
+        },
+      )
+      expect(dismissRes.status, await dismissRes.clone().text()).toBe(200)
+      const dismissed = clinicalPromptDismissResponseSchema.parse(await dismissRes.json())
+      expect(dismissed.data.status).toBe('dismissed')
+      expect(dismissed.data.dismissal?.auditId).toBeTruthy()
+    }
+
+    // Re-reading recommendations overlays dismissal state onto promptCards
+    const diagReRead = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/diagnosis`,
+      doctorRecommendationStateSchema,
+    )
+    const packReRead = diagReRead.promptCards?.find(c => c.cardId === 'rec:rec-pack-cited')
+    const nonPackReRead = diagReRead.promptCards?.find(c => c.cardId === 'rec:rec-general-hypertension')
+    const consReRead = diagReRead.promptCards?.find(c => c.cardId === 'cons:cons-differential-chest')
+    expect(packReRead?.status).toBe('dismissed')
+    expect(packReRead?.dismissal?.note).toBe('不采纳 rec:rec-pack-cited')
+    expect(consReRead?.status).toBe('dismissed')
+    expect(nonPackReRead?.status).toBe('active')
+
+    // Candidate rec:/cons: cards persisted for dismissal tracking must NEVER leak into GET /clinical-prompts
+    const promptsAfterDismiss = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+      clinicalPromptBundleSchema,
+    )
+    expect(promptsAfterDismiss.cards.some(c => c.cardId.startsWith('rec:') || c.cardId.startsWith('cons:'))).toBe(false)
+  })
+
+  it('excludes unparseable timestamps fail-closed during historical asOf cutoff checks', async () => {
+    const { fixture } = await setupFixture({ withGuidelineCorpus: true })
+    const visit = await createOutpatientVisit(fixture, '稳定性冠心病复诊', 'male')
+    const { epoch, virtualTime, workspaceId } = currentScope(fixture)
+    const scope = { epoch, workspaceId } as const
+    const diagTime = new Date(Date.parse(virtualTime) - 3_600_000).toISOString()
+    const midpointAsOf = new Date(Date.parse(virtualTime) - 1_800_000).toISOString()
+
+    fixture.runtime.fhir.create(scope, {
+      clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/condition-clinical' }] },
+      code: { coding: [{ code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', system: 'http://hl7.org/fhir/sid/icd-10' }], text: '冠状动脉粥样硬化性心脏病' },
+      encounter: { reference: `Encounter/${visit.encounterId}` },
+      id: `cond-failclosed-${randomUUID()}`,
+      recordedDate: diagTime,
+      resourceType: 'Condition',
+      subject: { reference: `Patient/${visit.patientId}` },
+      verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status' }] },
+    })
+
+    const initial = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+      clinicalPromptBundleSchema,
+    )
+    const cadCard = initial.cards.find(c => c.packId === 'coronary-cad')!
+    expect(cadCard).toBeDefined()
+
+    // Dismiss card and toggle pack, then corrupt stored timestamps to malformed non-ISO values
+    expect((await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(cadCard.cardId)}/dismiss`,
+      { note: '测试坏时间戳', packId: 'coronary-cad', reasonCode: 'clinical-judgement', timing: 'encounter-open' },
+    )).status).toBe(200)
+    expect((await fixture.request(
+      'doctor',
+      `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
+      { note: '测试坏时间戳开关', overrideMode: 'disabled' },
+    )).status).toBe(200)
+
+    fixture.runtime.database.driver.prepare(`
+      UPDATE clinical_prompt_card_dismissal SET dismissed_at = 'not-a-timestamp'
+      WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
+    `).run(workspaceId, epoch, visit.caseId)
+    fixture.runtime.database.driver.prepare(`
+      UPDATE disease_pack_activation_override SET updated_at = 'not-a-timestamp'
+      WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
+    `).run(workspaceId, epoch, visit.caseId)
+
+    // Historical asOf replay must fail-closed: malformed override and dismissal timestamps MUST be excluded (card remains active)
+    const replayed = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open&asOf=${encodeURIComponent(midpointAsOf)}`,
+      clinicalPromptBundleSchema,
+    )
+    const replayedCard = replayed.cards.find(c => c.cardId === cadCard.cardId)
+    expect(replayedCard).toBeDefined()
+    expect(replayedCard?.status).toBe('active')
+
+    // Risk assessment recorded with malformed recorded_at must also be excluded fail-closed under historical cutoff
+    fixture.runtime.database.driver.prepare(`
+      INSERT INTO clinical_risk_assessment (
+        workspace_id, epoch, case_id, revision, assessment_json,
+        observation_id, observation_version, provenance_id, recorded_at, recorded_by
+      ) VALUES (?, ?, ?, 99, ?, 'obs-malformed', '1', 'prov-malformed', 'malformed-iso-ts', 'doctor-1')
+    `).run(workspaceId, epoch, visit.caseId, JSON.stringify({ grace: {}, killipClass: 'II' }))
+    const doctorCookie = await fixture.login('doctor')
+    const doctorActor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
+    const latestAtCutoff = fixture.runtime.workflow.clinicalScores.latestRiskAssessment(doctorActor, visit.caseId, midpointAsOf)
+    expect(latestAtCutoff.revision).not.toBe(99)
   })
 })

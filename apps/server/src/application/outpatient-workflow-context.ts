@@ -900,6 +900,7 @@ export interface PathologyWorkflowPort {
   applyIssue(
     transaction: CommandTransaction,
     input: {
+      clinicalOverride?: ClinicalOverrideInput | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -909,6 +910,7 @@ export interface PathologyWorkflowPort {
       sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
     },
   ): {
+    clinicalQuality?: ClinicalQualityReceipt | undefined
     data: z.infer<typeof issuePathologyRequestResponseSchema.shape.data>
     effects: CommandEffect[]
   }

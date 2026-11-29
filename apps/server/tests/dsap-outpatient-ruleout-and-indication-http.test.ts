@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
+import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
   clinicalQualityCheckSchema,
@@ -430,8 +431,8 @@ async function confirmOutpatientDiagnoses(
   expect(confirmRes.status, await confirmRes.clone().text()).toBe(200)
 }
 
-describe('DSAP Slice S9: Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapplicable Boundary & Indication Yellow Cards', () => {
-  it('AC18, AC24 & AC31: executes rule-out checklist, audited SQLite pack exit & re-enable, pregnancy inapplicable boundary, CTA yellow card, and inpatient CAG without LLM calls', async () => {
+describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapplicable Boundary & Indication Yellow Cards', () => {
+  it('executes rule-out checklist, audited SQLite pack exit & re-enable, pregnancy inapplicable boundary, CTA yellow card, and inpatient CAG without LLM calls', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-s9-'))
     const databasePath = join(directory, 'operational.sqlite')
     const referenceDatabasePath = await buildDsapReferenceDb(directory)
@@ -532,6 +533,7 @@ describe('DSAP Slice S9: Outpatient Rule-Out, Pack Exit & Silence, Confusable Pa
     ).all()
     expect(packsAfterEcg.packs[0]?.activationStatus, JSON.stringify({ packsAfterEcg, promptsAfterEcg, epiFactsDbg })).toBe('active')
     expect(packsAfterEcg.packs[0]?.exited).not.toBe(true)
+    expect(packsAfterEcg.packs[0]?.matchedTriggers[0]?.factSummaryZh).toBeTruthy()
 
     const ruleOutAfterEcg = promptsAfterEcg.cards.find(c => c.category === 'rule-out-checklist')
     expect(ruleOutAfterEcg).toBeDefined()
@@ -552,7 +554,13 @@ describe('DSAP Slice S9: Outpatient Rule-Out, Pack Exit & Silence, Confusable Pa
     ])
     expect(ruleOutItems[0]?.resultText).toBeTruthy()
     expect(ruleOutItems[0]?.basedOnFactVersions.length).toBeGreaterThan(0)
+    expect(ruleOutItems[0]?.catalogItemId).toBe('examination-ecg-12-lead')
+    expect(ruleOutItems[0]?.catalogItemKind).toBe('examination')
     expect(ruleOutItems[1]?.itemCodes).toEqual(['89579-7', '2100404B'])
+    expect(ruleOutItems[1]?.catalogItemId).toBeTruthy()
+    expect(ruleOutItems[1]?.catalogItemKind).toBe('laboratory')
+    expect(ruleOutItems[2]?.catalogItemId).toBeTruthy()
+    expect(ruleOutItems[2]?.catalogItemKind).toBe('laboratory')
 
     // Order & complete 1st troponin + D-dimer
     const epiLabs = caseLaboratoryCatalogSearchSchema.parse(await (await runtime.app.request(
@@ -1040,7 +1048,7 @@ describe('DSAP Slice S9: Outpatient Rule-Out, Pack Exit & Silence, Confusable Pa
     expect(llmCallCount).toBe(0)
   }, 90_000)
 
-  it('AC18 pointScales & AC19 mutually-confusable packs emit low-risk skip guidance and suppress conflicting treatments with one merged differential card', async () => {
+  it('pointScales & mutually-confusable packs emit low-risk skip guidance and suppress conflicting treatments with one merged differential card', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-s9-syn-'))
     const packAlpha = diseasePackSchema.parse({
       confusablePacks: [{ differentialHintZh: '需同步鉴别非心源性急性肺栓塞', packId: 'synthetic-diff-beta' }],
@@ -1324,5 +1332,175 @@ describe('DSAP Slice S9: Outpatient Rule-Out, Pack Exit & Silence, Confusable Pa
     expect(diffCard?.detail).toContain('需同步鉴别非心源性急性肺栓塞')
     expect(diffCard?.detail).toContain('需先排除急性冠脉缺血事件')
     expect(dualPrompts.cards.some(c => c.category === 'order-set-risk' || c.category === 'guideline-advice')).toBe(false)
+  }, 60_000)
+
+  it('supports clinicalOverride on non-prescription investigation confirmation after indication alert 409', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-rec-override-'))
+    const referenceDatabasePath = await buildDsapReferenceDb(directory)
+    const packIndication = diseasePackSchema.parse({
+      examSuite: { cases: [{ caseId: 'rec-ov-1', expectedActive: true, titleZh: '合成测试' }], passThreshold: 0.8 },
+      exitCriteria: [],
+      formulaRefs: [],
+      inapplicablePopulations: [],
+      indicationRules: [
+        {
+          condition: { category: 'diagnosis', itemCodes: ['I26.9'], kind: 'fact', presence: 'present', requireEligible: true },
+          id: 'syn-d-dimer-pe-indication',
+          itemCodePattern: '^(?:0501703A|48065-7)$',
+          orderKind: 'laboratory',
+          rationaleZh: '仅限怀疑肺栓塞时具备常规 D-二聚体检查适应症',
+          requiredItemCodes: ['R07.3'],
+        },
+      ],
+      knowledgeSnapshots: [],
+      manifest: {
+        dependencies: [],
+        fingerprint: SHA_A,
+        id: 'synthetic-rec-override-pack',
+        packType: 'full',
+        specialty: 'synthetic',
+        status: 'active',
+        supportedTasks: ['pci-preop-guideline-advice'],
+        titleEn: 'Synthetic Recommendation Override Pack',
+        titleZh: '合成推荐越权检验包',
+        version: '1.0.0',
+      },
+      orderSets: [],
+      pointScales: [],
+      qualityTightenings: { examPassThreshold: 0.8, redLineRules: [], validityOverrides: [] },
+      questionnaireItems: [],
+      readinessTasks: [{ criticalItems: [], secondaryItems: [], taskId: 'pci-preop-guideline-advice', titleZh: '评估' }],
+      riskTags: [],
+      ruleOutChecklist: [],
+      stages: [
+        {
+          entryCondition: { category: 'diagnosis', itemCodes: ['R07.3'], kind: 'fact', presence: 'present', requireEligible: true },
+          id: 'syn-init',
+          order: 1,
+          orderSetIds: [],
+          questionnaireItemCodes: [],
+          taskIds: ['pci-preop-guideline-advice'],
+          titleZh: '初诊',
+          topicIds: [],
+        },
+      ],
+      toolPolicy: { allowedTools: [], forbiddenActions: [] },
+      triggers: [
+        {
+          condition: { category: 'diagnosis', itemCodes: ['R07.3'], kind: 'fact', presence: 'present', requireEligible: true },
+          descriptionZh: '胸痛触发',
+          id: 'trigger-r07',
+        },
+      ],
+    })
+
+    const runtime = await createClinMeshRuntime({
+      activeReferenceReleaseId: 'dsap-s9-pack-reference-v1',
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'rec-ov.sqlite'),
+      demoPassword,
+      diseasePacks: [packIndication],
+      diseasePackVerifyFingerprint: false,
+      migrationMode: 'apply',
+      referenceDatabasePath,
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(async () => {
+      await runtime.close()
+      await rm(directory, { force: true, recursive: true })
+    })
+
+    const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const triage = await signIn(runtime, 'triage@demo.clinmesh.local')
+    const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const scenario = scenarioStateSchema.parse(await (await runtime.app.request(
+      '/api/sim/v1/scenario-runs/current',
+      { headers: { cookie: admin } },
+    )).json())
+    const preparedRes = await postJson(
+      runtime,
+      '/api/sim/v1/synthetic-cases/golden-pack/prepare',
+      admin,
+      { input: { expectedEpoch: scenario.epoch } },
+    )
+    expect(preparedRes.status, await preparedRes.clone().text()).toBe(200)
+    const prepared = authoredCasePackPrepareResponseSchema.parse(await preparedRes.json()).data
+    const startedVisit = await startGoldenOutpatientVisit(
+      runtime,
+      { admin, doctor, triage },
+      prepared.cases,
+      'trap-low-risk-chest-wall-pain-v1',
+      '非心源性胸痛待查',
+    )
+    const reg = { encounterId: startedVisit.encounterId }
+    const regCaseId = startedVisit.outpatientCaseId
+    await confirmOutpatientDiagnoses(runtime, doctor, regCaseId, reg.encounterId, [
+      { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' },
+    ])
+
+    const labs = caseLaboratoryCatalogSearchSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${regCaseId}/reference-catalogs/laboratory?page=1&pageSize=30`,
+      { headers: { cookie: doctor } },
+    )).json())
+    const dDimerItem = labs.items.find(item => item.referenceConcept.code === '0501703A')!
+    expect(dDimerItem).toBeDefined()
+
+    const detailBefore = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${regCaseId}`,
+      { headers: { cookie: doctor } },
+    )).json())
+    const selection = {
+      catalogItemId: dDimerItem.id,
+      indicationCode: dDimerItem.allowedIndicationCodes[0]!,
+      kind: 'laboratory' as const,
+      reviewedService: { id: dDimerItem.id, outpatientBilling: dDimerItem.outpatientBilling ?? null, version: dDimerItem.version },
+      source: 'manual' as const,
+    }
+
+    // Without clinicalOverride -> 409 CLINICAL_QUALITY_ALERT
+    const blockedRes = await postJson(
+      runtime,
+      `/api/his/v1/doctor/cases/${regCaseId}/recommendations/laboratory/actions/confirm`,
+      doctor,
+      {
+        expectedVersions: { [`Encounter/${reg.encounterId}`]: detailBefore.encounter.versionId },
+        input: { expectedDraftVersion: 0, selections: [selection] },
+      },
+    )
+    expect(blockedRes.status, await blockedRes.clone().text()).toBe(409)
+    const blockedBody = z.object({
+      error: z.object({ clinicalQuality: clinicalQualityCheckSchema, code: z.string() }),
+    }).parse(await blockedRes.json())
+    expect(blockedBody.error.code).toBe('CLINICAL_QUALITY_ALERT')
+    expect(blockedBody.error.clinicalQuality.alerts[0]?.code).toBe('INVESTIGATION_WITHOUT_INDICATION')
+
+    // With clinicalOverride -> 200 & clinicalQuality override receipt
+    const overrideRes = await postJson(
+      runtime,
+      `/api/his/v1/doctor/cases/${regCaseId}/recommendations/laboratory/actions/confirm`,
+      doctor,
+      {
+        expectedVersions: { [`Encounter/${reg.encounterId}`]: detailBefore.encounter.versionId },
+        input: {
+          clinicalOverride: {
+            acknowledgedAlerts: ['INVESTIGATION_WITHOUT_INDICATION'],
+            note: '虽无典型肺栓塞表现，结合病程仍需 D-二聚体排查',
+            reasonCode: clinicalOverrideReasonSchema.options[0]!,
+          },
+          expectedDraftVersion: 0,
+          selections: [selection],
+        },
+      },
+    )
+    expect(overrideRes.status, await overrideRes.clone().text()).toBe(200)
+    const confirmed = confirmDoctorPreparationResponseSchema.parse(await overrideRes.json())
+    expect(confirmed.data.recordIds).toHaveLength(1)
+    expect(confirmed.clinicalQuality?.alerts.some(a => a.code === 'INVESTIGATION_WITHOUT_INDICATION')).toBe(true)
+    const overrideRows = runtime.database.driver.prepare(
+      "SELECT operation FROM clinical_quality_override WHERE operation = 'laboratory-request.issue'",
+    ).all()
+    expect(overrideRows.length).toBeGreaterThanOrEqual(1)
   }, 60_000)
 })

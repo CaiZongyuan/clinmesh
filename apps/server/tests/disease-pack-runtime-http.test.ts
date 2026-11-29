@@ -297,7 +297,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     return id
   }
 
-  it('AC4 & AC6: accepts open slugs in contracts, validates unregistered topics/templates cleanly (404), and rejects executable pack files', async () => {
+  it('accepts open slugs in contracts, validates unregistered topics/templates cleanly (404), and rejects executable pack files', async () => {
     expect(guidelineTopicIdSchema.parse('synthetic-custom-topic-01')).toBe('synthetic-custom-topic-01')
     expect(orderSetTemplateIdSchema.parse('synthetic-custom-orderset-01')).toBe('synthetic-custom-orderset-01')
 
@@ -367,7 +367,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       .toThrow(DiseasePackValidationError)
   })
 
-  it('AC5: applies 3-layer overlay localization & safety tightening, rejects overlay weakening', async () => {
+  it('applies 3-layer overlay localization & safety tightening, rejects overlay weakening', async () => {
     const { fixture } = await setupRuntimeWithSyntheticPack({
       verifyFingerprint: true,
       withOverlay: {
@@ -502,7 +502,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(auditCount.cnt).toBeGreaterThanOrEqual(1)
   })
 
-  it('AC20 & AC32: enforces PCI pre-op creatinine red-line refusal, pre-LLM automatic block, suspicious rejection, smoking annotation & task-scoped filtering', async () => {
+  it('enforces PCI pre-op creatinine red-line refusal, pre-LLM automatic block, suspicious rejection, smoking annotation & task-scoped filtering', async () => {
     const { fixture, modelCalls } = await setupRuntimeWithSyntheticPack({ withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
 
@@ -721,7 +721,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(readyNow.annotations).toEqual([])
   })
 
-  it('AC7 & AC15: enforces pack toolPolicy whitelist & forbiddenActions with AuditEvent, binds DSH Agent tools, and leaks zero Case Truth', async () => {
+  it('enforces pack toolPolicy whitelist & forbiddenActions with AuditEvent, binds DSH Agent tools, and leaks zero Case Truth', async () => {
     const { dshSecret, fixture } = await setupRuntimeWithSyntheticPack({ verifyFingerprint: true })
     const visit = await startOutpatientVisitForDoctor(fixture)
 

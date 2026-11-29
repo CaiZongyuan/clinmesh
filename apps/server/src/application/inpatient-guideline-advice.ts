@@ -759,8 +759,12 @@ export class InpatientGuidelineAdvice {
       { id: admissionId, kind: 'inpatient', patientId },
       asOf,
     )
+    const ownerPack = meta.activePacks.find(packMeta => (
+      (packMeta.effective.pack.guidelineTopics ?? []).some(topic => topic.id === topicId)
+      || (packMeta.effective.pack.knowledgeSnapshots ?? []).some(snap => snap.topics.some(topic => topic.id === topicId))
+    ))
     const timing = requestId !== null ? 'pci-plan' as const : 'report-arrived' as const
-    const knowledgeStatus = meta.primaryPack ? 'auto-verified' as const : 'published' as const
+    const knowledgeStatus = ownerPack ? ownerPack.knowledgeStatus : 'published' as const
     const badge = knowledgeStatus === 'auto-verified'
       ? { trialBadgeZh: '试用版' as const, trialDisclaimerZh: SIMULATION_TRIAL_DISCLAIMER_ZH }
       : { trialBadgeZh: null, trialDisclaimerZh: null }
@@ -773,14 +777,15 @@ export class InpatientGuidelineAdvice {
       deliveryMode: 'display',
       detail: conclusion.text,
       indicator: conclusion.applicability === 'conditional' ? 'warning' : 'info',
-      knowledgeSnapshotVersion: meta.primaryPack?.knowledgeSnapshotVersion ?? null,
+      knowledgeSnapshotVersion: ownerPack?.knowledgeSnapshotVersion ?? null,
       knowledgeStatus,
       overrideReasons: [...clinicalOverrideReasonSchema.options],
-      packId: meta.primaryPack?.packId ?? null,
-      packVersion: meta.primaryPack?.packVersion ?? null,
+      packId: ownerPack?.effective.pack.manifest.id ?? null,
+      packVersion: ownerPack?.effective.pack.manifest.version ?? null,
       riskTags: [],
       sideBySideGroupKey: `${timing}:guideline-advice`,
       source: {
+        claimId: conclusion.kind,
         label: guidelines.map(g => `${g.title} (${g.version})`).join('；').slice(0, 900) || topicId,
         topicId,
       },
@@ -800,7 +805,20 @@ export class InpatientGuidelineAdvice {
       subject: { id: admissionId, kind: 'inpatient', patientId },
       timing,
     })
-    return { blockedCount: evaluated.blockedRecords.length, visibleCards: evaluated.visibleCards }
+    if (recordAudit) {
+      this.owner.workflow.promptCards.persistCandidateCardSnapshots(
+        context,
+        { encounterId: admissionId, id: admissionId, kind: 'inpatient', patientId },
+        evaluated.visibleCards,
+        asOf,
+      )
+    }
+    const visibleCards = this.owner.workflow.promptCards.applyDismissalsToCards(
+      context,
+      { id: admissionId, kind: 'inpatient' },
+      evaluated.visibleCards,
+    )
+    return { blockedCount: evaluated.blockedRecords.length, visibleCards }
   }
 
   /** 报告到达或更正后非阻塞重检已有阻塞（缺关键资料）住院指南任务并按需重新入队（0 LLM 调用）。 */

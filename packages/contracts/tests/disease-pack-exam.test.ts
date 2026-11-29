@@ -157,6 +157,7 @@ describe('Disease Pack Exam & Standardized Report Contracts', () => {
       packAdditionAudit: {
         addedEntriesCount: { examCases: 1, knowledgeClaims: 2, mappings: 3, questionnaireItems: 1 },
         contractChangedFiles: [],
+        measurementBasis: 'explicit-audit-input',
         platformChangesZero: true,
         platformCodeChangedFiles: [],
         reuseRatio: 1,

@@ -1278,3 +1278,17 @@ it('publishes narrow read-only order set template and draft operations without r
   expect(packPrepare.http.encodeBody?.({ expectedEpoch: 'epoch-1' })).toEqual({ input: { expectedEpoch: 'epoch-1' } })
   expect(packPrepare.input.safeParse({ expectedEpoch: 'epoch-1', rawBundle: {} }).success).toBe(false)
 })
+
+it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss operations with expectedVersions false', () => {
+  for (const operationId of [
+    'inpatient.clinical-fact-verification.record',
+    'inpatient.disease-packs.toggle',
+    'inpatient.clinical-prompts.dismiss',
+  ] as const) {
+    const operation = getHisOperation(operationId)
+    expect(operation.requirements).toEqual({
+      expectedVersions: false,
+      idempotency: 'required',
+    })
+  }
+})

@@ -813,6 +813,11 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
     const line = commandLines(referenceSkill).find(line => line.startsWith(`clinmesh reference ${kind} search `))!
     expect(inspectExample(program, line).operation?.id).toBe(operation.id)
   }
+  const versionlessInpatientCommands = new Set([
+    'inpatient.clinical-fact-verification.record',
+    'inpatient.disease-packs.toggle',
+    'inpatient.clinical-prompts.dismiss',
+  ])
   for (const operation of listHisOperations().filter(operation => operation.id.startsWith('inpatient.'))) {
     const prefix = `clinmesh ${operation.cliPath.join(' ')}`
     const line = examples.find(line => line === prefix || line.startsWith(`${prefix} `))!
@@ -821,7 +826,9 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
     expect(operation.handlerOwner).toBe('InpatientService')
       expect(operation.skill).toBe('clinmesh-inpatient')
       if (operation.mode === 'command') expect(operation.requirements).toEqual({
-        expectedVersions: !operation.id.startsWith('inpatient.financial.insurance.'), idempotency: 'required',
+        expectedVersions: !operation.id.startsWith('inpatient.financial.insurance.')
+          && !versionlessInpatientCommands.has(operation.id),
+        idempotency: 'required',
       })
   }
   expect(skill).toContain('criticalMinimum')
@@ -1398,4 +1405,34 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
     expect(skill).toContain('--recheck-latest')
     expect(skill).toContain('--include-retired')
   }
+})
+
+it('keeps readiness annotations, pending indications, and indication basis aligned between catalog summaries and skills', async () => {
+  const doctorSkill = await readFile(resolve(import.meta.dirname, '../../../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const inpatientSkill = await readFile(resolve(import.meta.dirname, '../../../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+  const administratorSkill = await readFile(resolve(import.meta.dirname, '../../../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  expect(getHisOperation('doctor.case.disease-pack-tools.authorize').summary).toContain('readinessAnnotations')
+  expect(getHisOperation('inpatient.disease-pack-tools.authorize').summary).toContain('readinessAnnotations')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('pendingIndications')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('pendingIndications')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('indicationBasis')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('ruleId')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('indicationBasis')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('ruleId')
+  expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('basis')
+  expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('ruleId')
+  expect(getHisOperation('inpatient.clinical-quality.read').summary).toContain('basis')
+  expect(getHisOperation('inpatient.clinical-quality.read').summary).toContain('ruleId')
+
+  for (const skill of [doctorSkill, inpatientSkill]) {
+    expect(skill).toContain('readinessAnnotations')
+    expect(skill).toContain('pendingIndications')
+    expect(skill).toContain('indicationBasis')
+    expect(skill).toContain('ruleId')
+  }
+
+  expect(administratorSkill).toContain('activePacksRegressionPassed')
+  expect(administratorSkill).not.toContain('coronaryRegressionPassed')
+  expect(administratorSkill).not.toMatch(/\bAC\d+\b/)
 })

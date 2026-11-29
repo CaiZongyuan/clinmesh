@@ -61,7 +61,7 @@ const panelSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/labo
 const datasetReleaseId = 'laboratory-cn@2026-09-01.r1'
 const demoPassword = 'Synthetic-Demo-Password-2026!'
 
-describe('DSAP FH Recognition Pack (AC29) & Cross-Time Phenotype Matcher HTTP (AC30)', () => {
+describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
   let directory = ''
   let referenceDatabasePath = ''
   let runtime: Runtime | undefined

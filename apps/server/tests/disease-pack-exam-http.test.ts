@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -17,6 +17,8 @@ import {
 import { apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { diseasePackKnowledgeEvaluationSchema } from '@clinmesh/contracts/knowledge-claims'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
+import { CommandExecutor } from '../src/application/command-executor.ts'
+import { DiseasePackExamService } from '../src/application/disease-pack-exam-service.ts'
 import { computeDiseasePackFingerprint } from '../src/application/disease-pack-runtime-service.ts'
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
@@ -62,7 +64,7 @@ async function recomputeDirManifestFingerprint(packDir: string, mutate?: (rawPac
   await writeFile(manifestPath, `${JSON.stringify(rawPack.manifest, null, 2)}\n`)
 }
 
-describe('DSAP Slice S11: Exam Runner, 7 Public Traps, 5-Layer Attribution, AC10 Gate, AC26 Report, AC27 & AC28', () => {
+describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate, Standardized Report & Pack Format', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -102,7 +104,7 @@ describe('DSAP Slice S11: Exam Runner, 7 Public Traps, 5-Layer Attribution, AC10
     })
   }
 
-  it('AC10 & AC26: runs machine-only exam & 7 public traps via HTTP, blocks failing pack activation (409 DSAP_EXAM_GATE_FAILED), and attributes unit faults to data-normalization', async () => {
+  it('runs machine-only exam & 7 public traps via HTTP, blocks failing pack activation (409 DSAP_EXAM_GATE_FAILED), and attributes unit faults to data-normalization', async () => {
     const { fixture, prepared } = await setupFixture()
 
     // Non-admin role cannot invoke admin exam runner
@@ -122,7 +124,15 @@ describe('DSAP Slice S11: Exam Runner, 7 Public Traps, 5-Layer Attribution, AC10
     expect(report.migrationDiffCount).toBe(0)
     expect(report.activePacksRegressionPassed).toBe(true)
     expect(report.sourceSystemAgnostic.concluded).toBe(true)
+    expect(report.sourceSystemAgnostic.equivalenceVerified).toBe(true)
+    expect(report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
+      expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
+    )
+    expect(report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
     expect(report.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(report.packAdditionAudit.platformCodeChangedFiles).toEqual([])
+    expect(report.packAdditionAudit.contractChangedFiles).toEqual([])
+    expect(report.packAdditionAudit.reuseRatio).toBe(1)
     expect(Object.keys(report.failureSummaryByLayer).sort()).toEqual([...EXAM_FAILURE_LAYERS].sort())
     expect(report.publicTrapRun.passed).toBe(true)
     expect(report.publicTrapRun.passedTraps).toBe(7)
@@ -299,7 +309,7 @@ describe('DSAP Slice S11: Exam Runner, 7 Public Traps, 5-Layer Attribution, AC10
     expect(prepared.modelCalls).toBe(0)
   }, 60_000)
 
-  it('AC27, AC28 & AC15: loads full synthetic-test-syndrome-pack dynamically, proves all format reservations over HTTP, isolates default runtime, and leaks zero Case Truth', async () => {
+  it('loads full synthetic-test-syndrome-pack dynamically, proves all format reservations over HTTP, isolates default runtime, and leaks zero Case Truth', async () => {
     // 1. Default runtime NEVER loads or exposes synthetic-test-syndrome-pack
     const { fixture: defaultFixture } = await setupFixture({ withSyntheticPack: false })
     const defaultCatalog = await defaultFixture.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
@@ -485,7 +495,7 @@ describe('DSAP Slice S11: Exam Runner, 7 Public Traps, 5-Layer Attribution, AC10
     }
   })
 
-  it('AC10 Startup Gate: demotes an active pack to draft on runtime startup when a clinical threshold is tampered', async () => {
+  it('Startup Gate: demotes an active pack to draft on runtime startup when a clinical threshold is tampered', async () => {
     const tamperedDir = await mkdtemp(join(tmpdir(), 'clinmesh-startup-tampered-'))
     cleanups.push(() => rm(tamperedDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, tamperedDir, { recursive: true })
@@ -596,4 +606,46 @@ describe('DSAP Slice S11: Exam Runner, 7 Public Traps, 5-Layer Attribution, AC10
     const catalogAfterTamper = await fixture3.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
     expect(catalogAfterTamper.items.find(i => i.id === 'synthetic-draft-restart')).toBeUndefined()
   })
+
+  it('detects real hardcoded pack violations in source scan and reports non-zero changes with exact reuseRatio', async () => {
+    const { fixture } = await setupFixture()
+    const tempRoot = await mkdtemp(join(tmpdir(), 'clinmesh-scan-dirty-'))
+    cleanups.push(() => rm(tempRoot, { recursive: true, force: true }))
+    await mkdir(join(tempRoot, 'packages/contracts/src'), { recursive: true })
+    await mkdir(join(tempRoot, 'apps/server/src'), { recursive: true })
+    await writeFile(join(tempRoot, 'packages/contracts/src/clean.ts'), 'export const ok = true\n')
+    await writeFile(join(tempRoot, 'apps/server/src/bad.ts'), "export const leakyPack = 'coronary-cad'\n")
+
+    const scopeRow = fixture.runtime.database.driver.prepare(`
+      SELECT workspace_id, epoch, scenario_run_id FROM scenario_run WHERE status = 'active' ORDER BY started_at DESC LIMIT 1
+    `).get() as { epoch: string; scenario_run_id: string; workspace_id: string }
+
+    const dirtyExamService = new DiseasePackExamService({
+      commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
+      database: fixture.runtime.database,
+      diseasePacks: fixture.runtime.diseasePacks,
+      sourceScanRoot: tempRoot,
+      tokenSecret: 'test-secret',
+    })
+    const dirtyRes = dirtyExamService.runExamSuite(
+      {
+        actorId: 'actor-administrator',
+        epoch: scopeRow.epoch,
+        locationId: 'dept-cardiology',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-administrator',
+        practitionerRoleId: 'practitioner-role-administrator',
+        roleCode: 'administrator',
+        scenarioRunId: scopeRow.scenario_run_id,
+        workspaceId: scopeRow.workspace_id,
+      },
+      { packId: 'coronary-cad' },
+    )
+    expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
+    expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
+    expect(dirtyRes.report.packAdditionAudit.platformCodeChangedFiles).toEqual(['apps/server/src/bad.ts'])
+    expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeGreaterThan(0.9)
+  }, 30_000)
 })

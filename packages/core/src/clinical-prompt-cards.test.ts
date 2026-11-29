@@ -7,7 +7,7 @@ import {
   clinicalPromptCardSchema,
   type ClinicalPromptCard,
 } from '@clinmesh/contracts/clinical-prompt-cards'
-import type { EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
+import type { DiseasePackRuntimeEntry, EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import { PUBLIC_CONCEPT_VOCABULARY } from './concept-vocabulary.ts'
 import {
@@ -643,6 +643,7 @@ describe('ClinicalPromptCard core engine', () => {
     expect(daptCard?.attachTargets).toEqual({
       candidateClasses: ['antiplatelet-aspirin', 'p2y12'],
       catalogItemIds: ['med-aspirin', 'med-ticagrelor'],
+      templateId: 'cad-pci-secondary-prevention',
     })
 
     // Mark stale when referenced Observation is superseded in ledger
@@ -684,7 +685,7 @@ describe('ClinicalPromptCard core engine', () => {
     expect(staleRiskCard?.staleReason).toBeTruthy()
   })
 
-  it('computes historical knowledge replay diffs and hides retired claims (AC22)', () => {
+  it('computes historical knowledge replay diffs and hides retired claims', () => {
     const snapshots: KnowledgeSnapshot[] = [
       {
         claims: [
@@ -808,7 +809,7 @@ describe('ClinicalPromptCard core engine', () => {
     expect(diff.diffs.find(d => d.claimId === 'claim-legacy')?.diffStatus).toBe('retired-hidden')
   })
 
-  it('tracks dynamic rule-out missing checks, exit summary silencing, and point-scale skip-test guidance (AC18)', () => {
+  it('tracks dynamic rule-out missing checks, exit summary silencing, and point-scale skip-test guidance', () => {
     const pack = makeEffectivePack('synthetic-ruleout-pack', {
       exitCriteria: [
         {
@@ -1098,7 +1099,7 @@ describe('ClinicalPromptCard core engine', () => {
     expect(builtExitedLater.cards).toEqual([])
   })
 
-  it('suppresses treatment cards from mutually-confusable packs and emits one merged differential card (AC19)', () => {
+  it('suppresses treatment cards from mutually-confusable packs and emits one merged differential card', () => {
     const packA = makeEffectivePack('confusable-pack-a', {
       confusablePacks: [{ differentialHintZh: '鉴别急性肺栓塞或大血管夹层', packId: 'confusable-pack-b' }],
       orderSets: [
@@ -1213,7 +1214,7 @@ describe('ClinicalPromptCard core engine', () => {
     expect(filtered.visibleCards.some(c => c.cardId === differentialCards[0]?.cardId)).toBe(true)
   })
 
-  it('emits boundary prompt, preserves rule-out checklist and missing bedside items, and blocks treatments on inapplicable population (AC24)', () => {
+  it('emits boundary prompt, preserves rule-out checklist and missing bedside items, and blocks treatments on inapplicable population', () => {
     const pack = makeEffectivePack('synthetic-inapplicable-pack', {
       ruleOutChecklist: [
         {
@@ -1397,13 +1398,14 @@ describe('ClinicalPromptCard core engine', () => {
     expect(filtered.visibleCards.some(c => c.category === 'recognition')).toBe(true)
   })
 
-  it('merges phenotype candidate evidence and suggested workup into the same-pack recognition card (AC29, AC30)', () => {
+  it('merges phenotype candidate evidence and suggested workup into the same-pack recognition card', () => {
     const ref = (recordId: string) => ({ factId: `fact-${recordId}`, itemCode: '13457-7', recordId, recordType: 'Observation', recordVersion: '1' })
     const recognition = makeCard({
       basedOnFactVersions: [ref('ldl-1')],
       cardId: 'encounter-open:recognition:fh-pack:fh-clue',
       category: 'recognition',
       detail: '识别线索摘要；建议转诊评估',
+      factSummaryZh: 'LDL-C 5.2 mmol/L（2026-08-24）',
       indicator: 'warning',
       knowledgeStatus: 'published',
       packId: 'fh-pack',
@@ -1414,6 +1416,7 @@ describe('ClinicalPromptCard core engine', () => {
       cardId: 'encounter-open:phenotype-candidate:fh',
       category: 'phenotype-candidate',
       detail: '跨时间表型识别发现疑似线索：2023 年 LDL-C 5.2。建议复核与确认检查：基因检测',
+      factSummaryZh: 'LDL-C 5.2 mmol/L（2026-08-24）；早发心肌梗死家族史（2025-07-18）',
       knowledgeStatus: 'auto-verified',
       packId: 'fh-pack',
       suggestions: [{ actionKind: 'review-differential', id: 'review-phenotype-fh', isDraftOnly: true, itemCodes: ['GENE-FH'], labelZh: '复核表型线索及建议检查' }],
@@ -1425,9 +1428,130 @@ describe('ClinicalPromptCard core engine', () => {
     expect(merged.category).toBe('recognition')
     expect(merged.detail).toContain('识别线索摘要')
     expect(merged.detail).toContain('基因检测')
+    expect(merged.factSummaryZh).toBe('LDL-C 5.2 mmol/L（2026-08-24）；早发心肌梗死家族史（2025-07-18）')
     expect(merged.basedOnFactVersions.map(r => r.recordId)).toEqual(['ldl-1', 'ldl-2'])
     expect(merged.suggestions.map(s => s.id)).toEqual(['review-phenotype-fh'])
     expect(merged.trialBadgeZh).toBe('试用版')
+  })
+
+  it('populates factSummaryZh, ruleOut catalogItemId/unavailable reason, and clean order-set-risk attachTargets.templateId', () => {
+    const fact = makeFact({
+      effectiveAt: '2026-08-24T09:00:00+08:00',
+      factId: 'fact-o99',
+      itemCode: { code: 'O99.8', display: '妊娠状态', system: 'http://hl7.org/fhir/sid/icd-10' },
+      provenance: {
+        recordId: 'Condition/cond-o99',
+        recordType: 'Condition',
+        recordVersion: '1',
+        sourceSystemId: 'his-1',
+      },
+      value: { normalizedValue: { code: 'O99.8', display: '妊娠状态', system: 'http://hl7.org/fhir/sid/icd-10' }, rawText: '妊娠状态' },
+    })
+    const ledger = makeLedger([fact])
+    const pack = makeEffectivePack('synthetic-ui-gap-pack', {
+      inapplicablePopulations: [{
+        condition: { category: 'diagnosis', itemCodes: ['O99.8'], kind: 'fact', presence: 'present', requireEligible: true },
+        descriptionZh: '妊娠合并症患者超出本包常规管理边界',
+        id: 'preg-boundary',
+      }],
+      riskTags: [{
+        candidateMedicationClasses: ['antiplatelet-aspirin'],
+        condition: { category: 'diagnosis', itemCodes: ['O99.8'], kind: 'fact', presence: 'present', requireEligible: true },
+        descriptionZh: '合并高风险情况，谨慎核对抗血小板用药',
+        id: 'bleed-tag',
+        labelZh: '高风险用药提示',
+        severity: 'warning',
+      }],
+      ruleOutChecklist: [{
+        actionHintZh: '排查关键指标',
+        checkItems: [
+          { id: 'item-ecg', labelZh: '心电图', purposeZh: '排查心肌缺血', requiredItemCodes: ['11524-6'] },
+          { id: 'item-unmapped', labelZh: '院外特殊检查', purposeZh: '排查罕见病因', requiredItemCodes: ['UNMAPPED-999'] },
+        ],
+        id: 'gap-ruleout',
+        requiredTestCodes: [],
+        targetConditionCodes: ['I21.4'],
+        titleZh: '重点病因排查',
+        trigger: { category: 'diagnosis', itemCodes: ['O99.8'], kind: 'fact', presence: 'present', requireEligible: true },
+      }],
+    })
+    const makeEntry = (
+      targetPack: EffectiveDiseasePack,
+      overrides: Partial<DiseasePackRuntimeEntry> = {},
+    ): DiseasePackRuntimeEntry => ({
+      activationReason: 'trigger-matched',
+      activationStatus: 'active',
+      allowedTools: [],
+      currentStageId: null,
+      forbiddenActions: [],
+      localizations: {},
+      manualOverride: null,
+      manualOverrideVersion: 0,
+      matchedInapplicableIds: [],
+      matchedInapplicables: [],
+      matchedTriggerIds: [],
+      matchedTriggers: [],
+      packId: targetPack.pack.manifest.id,
+      packType: 'full',
+      readinessTasks: [],
+      recognitionCard: null,
+      specialty: 'synthetic',
+      stages: [],
+      status: 'active',
+      titleEn: 'Gap Test Pack',
+      titleZh: '缺口测试包',
+      version: '1.0.0',
+      ...overrides,
+    })
+    const entry = makeEntry(pack, {
+      activationStatus: 'inapplicable',
+      matchedInapplicableIds: ['preg-boundary'],
+      matchedInapplicables: [{
+        basedOnFactVersions: [{ factId: 'fact-o99', itemCode: 'O99.8', recordId: 'Condition/cond-o99', recordType: 'Condition', recordVersion: '1' }],
+        descriptionZh: '妊娠合并症患者超出本包常规管理边界',
+        factSummaryZh: '妊娠状态（2026-08-24）',
+        id: 'preg-boundary',
+      }],
+    })
+    const lookup = (codes: readonly string[]) => codes.includes('11524-6')
+      ? { catalogItemId: 'examination-ecg-12-lead', catalogItemKind: 'examination' as const }
+      : { unavailableReasonZh: '本院当前目录暂无对应可开立检查/检验项，请医生手动检索目录或转诊处理' }
+
+    const openBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T10:00:00+08:00',
+      evaluatedPacks: [{ effective: pack, entry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger,
+      resolveCatalogItemForCodes: lookup,
+      subjectKind: 'outpatient',
+      timing: 'encounter-open',
+    })
+    const inappCard = openBuilt.cards.find(c => c.category === 'inapplicable-population')
+    expect(inappCard?.factSummaryZh).toBe('妊娠状态（2026-08-24）')
+    const ruleOutCard = openBuilt.cards.find(c => c.category === 'rule-out-checklist')
+    expect(ruleOutCard?.ruleOutItems).toEqual([
+      expect.objectContaining({ catalogItemId: 'examination-ecg-12-lead', catalogItemKind: 'examination', id: 'item-ecg' }),
+      expect.objectContaining({
+        catalogItemId: null,
+        catalogItemKind: null,
+        catalogUnavailableReasonZh: '本院当前目录暂无对应可开立检查/检验项，请医生手动检索目录或转诊处理',
+        id: 'item-unmapped',
+      }),
+    ])
+
+    const activeEntry = makeEntry(pack, { activationStatus: 'active' })
+    const orderDraftBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T10:00:00+08:00',
+      candidateMedicationClasses: ['antiplatelet-aspirin'],
+      evaluatedPacks: [{ effective: pack, entry: activeEntry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger,
+      selectedTemplateId: 'tpl-secret-internal-id',
+      subjectKind: 'outpatient',
+      timing: 'order-draft-select',
+    })
+    const riskCard = orderDraftBuilt.cards.find(c => c.category === 'order-set-risk')
+    expect(riskCard?.detail).toBe('合并高风险情况，谨慎核对抗血小板用药')
+    expect(riskCard?.detail).not.toContain('tpl-secret-internal-id')
+    expect(riskCard?.attachTargets?.templateId).toBe('tpl-secret-internal-id')
   })
 
   it('maps INVESTIGATION_WITHOUT_INDICATION alert to indication-alert card carrying structured basis and ruleId', () => {

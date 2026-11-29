@@ -16,6 +16,7 @@ import {
   type ClinicalFactVerificationStatus,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ClinicalRiskAssessmentValues } from '@clinmesh/contracts/clinical-scores'
+import { formatShanghaiDateBucket } from './as-of-cutoff.ts'
 
 export const CLINICAL_FACT_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 const LOINC_SYSTEM = 'http://loinc.org'
@@ -40,28 +41,43 @@ interface CanonicalConceptSpec {
   aliases: readonly string[]
 }
 
+const UNIT_TOKEN_ALIASES: Readonly<Record<string, string>> = {
+  '/min': '/min',
+  '%': '%',
+  '10*12/l': '10*12/L',
+  '10*9/l': '10*9/L',
+  '10^12/l': '10*12/L',
+  '10^9/l': '10*9/L',
+  'beats/min': '/min',
+  bpm: '/min',
+  'breaths/min': '/min',
+  c: 'Cel',
+  cel: 'Cel',
+  cm: 'cm',
+  'g/dl': 'g/dL',
+  'g/l': 'g/L',
+  'iu/l': 'U/L',
+  'k/ul': '10*9/L',
+  kg: 'kg',
+  'meq/l': 'mEq/L',
+  'mg/dl': 'mg/dL',
+  'miu/ml': 'mIU/mL',
+  'mm[hg]': 'mmHg',
+  mmhg: 'mmHg',
+  'mmol/l': 'mmol/L',
+  'ng/l': 'ng/L',
+  'ng/ml': 'ng/mL',
+  'pg/ml': 'ng/L',
+  'u/l': 'U/L',
+  'ug/l': 'ng/mL',
+  'umol/l': 'umol/L',
+  'x10^9/l': '10*9/L',
+  '°c': 'Cel',
+}
+
 function normalizeUnitToken(rawUnit: string): string {
   const trimmed = rawUnit.trim().replaceAll('µ', 'u').replaceAll('μ', 'u')
-  const lower = trimmed.toLowerCase()
-  if (lower === 'mg/dl') return 'mg/dL'
-  if (lower === 'umol/l') return 'umol/L'
-  if (lower === 'mmol/l') return 'mmol/L'
-  if (lower === 'meq/l') return 'mEq/L'
-  if (lower === 'g/dl') return 'g/dL'
-  if (lower === 'g/l') return 'g/L'
-  if (lower === 'ng/l' || lower === 'pg/ml') return 'ng/L'
-  if (lower === 'ng/ml' || lower === 'ug/l') return 'ng/mL'
-  if (lower === 'iu/l' || lower === 'u/l') return 'U/L'
-  if (lower === 'miu/ml') return 'mIU/mL'
-  if (lower === '10*9/l' || lower === '10^9/l' || lower === 'x10^9/l' || lower === 'k/ul') return '10*9/L'
-  if (lower === '10*12/l' || lower === '10^12/l') return '10*12/L'
-  if (lower === 'mm[hg]' || lower === 'mmhg') return 'mmHg'
-  if (lower === 'cel' || lower === '°c' || lower === 'c') return 'Cel'
-  if (lower === '/min' || lower === 'beats/min' || lower === 'bpm' || lower === 'breaths/min') return '/min'
-  if (lower === '%') return '%'
-  if (lower === 'kg') return 'kg'
-  if (lower === 'cm') return 'cm'
-  return trimmed
+  return UNIT_TOKEN_ALIASES[trimmed.toLowerCase()] ?? trimmed
 }
 
 const CANONICAL_CONCEPT_SPECS: readonly CanonicalConceptSpec[] = [
@@ -2316,4 +2332,25 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       notAskedCount: evaluatedFacts.filter(f => f.presence === 'not-asked').length,
     },
   }
+}
+
+/** 将命中的临床事实列表格式化为简洁可读中文摘要（最多 3 条，供触发依据与提示卡展示）。 */
+export function formatClinicalFactSummaryZh(facts: readonly ClinicalFact[]): string | undefined {
+  const parts: string[] = []
+  const seen = new Set<string>()
+  for (const fact of facts) {
+    if (seen.has(fact.factId)) continue
+    seen.add(fact.factId)
+    const date = formatShanghaiDateBucket(fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt)
+    const display = fact.itemCode.display.trim()
+    const rawText = fact.value.rawText.trim()
+    const phrase = rawText.length === 0 || rawText === display || rawText.includes(display)
+      ? `${display}（${date}）`
+      : `${display} ${rawText}（${date}）`
+    parts.push(phrase)
+    if (parts.length >= 3) break
+  }
+  if (parts.length === 0) return undefined
+  const joined = parts.join('；')
+  return joined.length <= 900 ? joined : `${joined.slice(0, 897)}...`
 }

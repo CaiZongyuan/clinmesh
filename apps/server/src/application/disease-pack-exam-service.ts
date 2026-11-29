@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import { z } from 'zod'
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type {
@@ -328,6 +329,7 @@ function createOutpatientOrInpatientSubject(
     gender?: 'male' | 'female'
     kind: 'outpatient' | 'inpatient'
     name?: string
+    nationalId?: string
     nowIso: string
   },
 ) {
@@ -340,7 +342,12 @@ function createOutpatientOrInpatientSubject(
     birthDate: options.birthDate ?? '1964-06-15',
     gender: options.gender ?? 'male',
     id: patientId,
-    identifier: [{ system: 'urn:clinmesh:exam', value: patientId }],
+    identifier: [
+      { system: 'urn:clinmesh:exam', value: patientId },
+      ...(options.nationalId === undefined
+        ? []
+        : [{ system: 'urn:oid:1.2.156.112605.1.1', value: options.nationalId }]),
+    ],
     name: [{ text: options.name ?? '合成评测患者' }],
     resourceType: 'Patient',
   })
@@ -590,6 +597,15 @@ function normalizeScoreFormulaId(rawId: string): string {
   return rawId
 }
 
+const SCAN_ALLOWED_NON_PRODUCTION_PATHS = [
+  /\.test\.tsx?$/,
+  /\.spec\.tsx?$/,
+  /\.browser\.test\.tsx?$/,
+  /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
+  /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
+  /^packages\/core\/src\/phenotype-synthetic-kb\.ts$/,
+]
+
 const startupPackExamCache = new Map<string, { passed: boolean; reasonsZh: string[] }>()
 
 /**
@@ -609,6 +625,7 @@ export class DiseasePackExamService {
   readonly #diseasePacks: DiseasePackRuntimeService
   readonly #now: () => Date
   readonly #referenceData: ReferenceDataService | undefined
+  readonly #sourceScanRoot: string
   readonly #tokenSecret: string
 
   constructor(options: {
@@ -617,6 +634,7 @@ export class DiseasePackExamService {
     diseasePacks: DiseasePackRuntimeService
     now?: () => Date
     referenceData?: ReferenceDataService
+    sourceScanRoot?: string
     tokenSecret: string
   }) {
     this.#commands = options.commands
@@ -624,6 +642,7 @@ export class DiseasePackExamService {
     this.#diseasePacks = options.diseasePacks
     this.#now = options.now ?? (() => new Date())
     this.#referenceData = options.referenceData
+    this.#sourceScanRoot = options.sourceScanRoot ?? resolve(import.meta.dirname, '../../../..')
     this.#tokenSecret = options.tokenSecret
   }
 
@@ -805,6 +824,10 @@ export class DiseasePackExamService {
       })
 
       let publicTrapRun: PublicTrapSuiteResult
+      let sourceAgnosticMeasurement: {
+        equivalenceVerified: boolean
+        inspectedSourceSystems: string[]
+      }
       try {
         for (const effective of effectivePacks) {
           const { ledgers, run } = this.#evaluateSinglePackExamSuite(harness, registry, effective, {
@@ -813,6 +836,13 @@ export class DiseasePackExamService {
           })
           inspectedLedgers.push(...ledgers)
           packRuns.push(run)
+        }
+
+        const measuredSources = this.#measureSourceSystemAgnosticism(harness, nowIso)
+        inspectedLedgers.push(...measuredSources.ledgers)
+        sourceAgnosticMeasurement = {
+          equivalenceVerified: measuredSources.equivalenceVerified,
+          inspectedSourceSystems: measuredSources.inspectedSourceSystems,
         }
 
         publicTrapRun = input.includePublicTraps
@@ -842,6 +872,7 @@ export class DiseasePackExamService {
       }))
 
       const migrationCheck = this.#verifyFrozenBaselineReferenceIntegrity()
+      const packAdditionAudit = this.#measurePackAdditionAudit(effectivePacks)
       const report = buildDsapStandardizedReport({
         activePacksRegressionPassed: migrationCheck.diffCount === 0 && adjustedPackRuns.filter(r => r.packStatus === 'active' && r.packType === 'full').every(r => r.passed),
         generatedAt: nowIso,
@@ -849,8 +880,16 @@ export class DiseasePackExamService {
         inspectedPacks: effectivePacks,
         migrationDiffCount: migrationCheck.diffCount,
         migrationDiffDetails: migrationCheck.details,
+        packAdditionAudit,
         packRuns: adjustedPackRuns,
         publicTrapRun,
+        sourceSystemAgnostic: {
+          concluded: sourceAgnosticMeasurement.equivalenceVerified
+            && sourceAgnosticMeasurement.inspectedSourceSystems.length >= 2
+            && publicTrapRun.passed,
+          equivalenceVerified: sourceAgnosticMeasurement.equivalenceVerified,
+          inspectedSourceSystems: sourceAgnosticMeasurement.inspectedSourceSystems,
+        },
       })
 
       const allPassed = adjustedPackRuns.every(run => run.passed) && publicTrapRun.passed && migrationCheck.diffCount === 0
@@ -2094,6 +2133,208 @@ export class DiseasePackExamService {
       passed: summary.failedCount === 0 && trapResults.length === 7,
       passedTraps: summary.passedCount,
       totalTraps: trapResults.length,
+    }
+  }
+
+  #measurePackAdditionAudit(effectivePacks: readonly EffectiveDiseasePack[]) {
+    const contractsDir = resolve(this.#sourceScanRoot, 'packages/contracts/src')
+    const serverSrcDir = resolve(this.#sourceScanRoot, 'apps/server/src')
+    if (!existsSync(contractsDir) || !existsSync(serverSrcDir)) {
+      return {
+        contractChangedFiles: [],
+        measurementBasis: 'unmeasured' as const,
+        platformChangesZero: false,
+        platformCodeChangedFiles: [],
+      }
+    }
+
+    const forbiddenIds = new Set<string>()
+    for (const effective of [...this.#diseasePacks.registry.listEffective(), ...effectivePacks]) {
+      forbiddenIds.add(effective.pack.manifest.id)
+      for (const topic of effective.pack.guidelineTopics ?? []) {
+        forbiddenIds.add(topic.id)
+      }
+    }
+
+    const contractChangedSet = new Set<string>()
+    const platformChangedSet = new Set<string>()
+    if (forbiddenIds.size > 0) {
+      const escapedIds = [...forbiddenIds]
+        .sort()
+        .map(id => id.replace(/[.*+?^${}()|[\]\\]/g, ch => `\\${ch}`))
+      const pattern = new RegExp(`(?<![a-z0-9-])(?:${escapedIds.join('|')})(?![a-z0-9-])`, 'g')
+      const files = globSync('{apps,packages}/*/src/**/*.{ts,tsx}', { cwd: this.#sourceScanRoot })
+        .map(item => item.split(sep).join('/'))
+        .filter(rel => !SCAN_ALLOWED_NON_PRODUCTION_PATHS.some(rule => rule.test(rel)))
+        .sort()
+
+      for (const relativePath of files) {
+        const content = readFileSync(resolve(this.#sourceScanRoot, relativePath), 'utf8')
+        const lines = content.split('\n')
+        let hasViolation = false
+        for (const lineText of lines) {
+          const trimmed = lineText.trim()
+          if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
+          if (
+            relativePath === 'packages/core/src/concept-vocabulary.ts'
+            && trimmed.startsWith('publicVocabularyNode(')
+          ) {
+            continue
+          }
+          pattern.lastIndex = 0
+          if (pattern.test(lineText)) {
+            hasViolation = true
+            break
+          }
+        }
+        if (hasViolation) {
+          if (relativePath.startsWith('packages/contracts/')) {
+            contractChangedSet.add(relativePath)
+          } else {
+            platformChangedSet.add(relativePath)
+          }
+        }
+      }
+    }
+
+    const contractChangedFiles = [...contractChangedSet].sort()
+    const platformCodeChangedFiles = [...platformChangedSet].sort()
+    return {
+      contractChangedFiles,
+      measurementBasis: 'static-source-scan' as const,
+      platformChangesZero: contractChangedFiles.length === 0 && platformCodeChangedFiles.length === 0,
+      platformCodeChangedFiles,
+    }
+  }
+
+  #measureSourceSystemAgnosticism(
+    harness: EphemeralExamHarness,
+    nowIso: string,
+  ): {
+    equivalenceVerified: boolean
+    inspectedSourceSystems: string[]
+    ledgers: ClinicalFactLedger[]
+  } {
+    const natIdPrimary = '110101196505200017'
+    const natIdSecond = '110101196505200025'
+    const subjectPrimary = createOutpatientOrInpatientSubject(harness, {
+      birthDate: '1965-05-20',
+      gender: 'male',
+      kind: 'outpatient',
+      name: '多源对比甲',
+      nationalId: natIdPrimary,
+      nowIso,
+    })
+    const subjectSecond = createOutpatientOrInpatientSubject(harness, {
+      birthDate: '1965-05-20',
+      gender: 'male',
+      kind: 'outpatient',
+      name: '多源对比乙',
+      nationalId: natIdSecond,
+      nowIso,
+    })
+
+    // Primary HIS: LOINC 2160-0 reported in umol/L (176.8 umol/L === 2.0 mg/dL)
+    harness.fhir.create(harness.context, {
+      category: [{ coding: [{ code: 'laboratory', system: 'http://terminology.hl7.org/CodeSystem/observation-category' }] }],
+      code: { coding: [{ code: '2160-0', display: '血清肌酐', system: 'http://loinc.org' }], text: '血清肌酐' },
+      effectiveDateTime: nowIso,
+      encounter: { reference: `Encounter/${subjectPrimary.encounterId}` },
+      id: `obs-agnostic-primary-${randomUUID()}`,
+      issued: nowIso,
+      resourceType: 'Observation',
+      status: 'final',
+      subject: { reference: `Patient/${subjectPrimary.patientId}` },
+      valueQuantity: { code: 'umol/L', system: 'http://unitsofmeasure.org', unit: 'umol/L', value: 176.8 },
+    })
+
+    // Second LIS: local code CREA reported in mg/dL (2.0 mg/dL === 176.8 umol/L) with different payload keys
+    const ingestResult = harness.localIngestion.ingestBatch({
+      body: {
+        batchId: `batch-agnostic-${randomUUID()}`,
+        expectedItemCount: 1,
+        hospitalId: 'hospital-synthetic-clinmesh',
+        patient_ref: {
+          birthDate: '1965-05-20',
+          externalPatientId: `EXT-AGN-${randomUUID()}`,
+          fullName: '多源对比乙',
+          localPatientId: subjectSecond.patientId,
+          nationalId: natIdSecond,
+        },
+        records: [
+          {
+            analyte_label: '肌酐',
+            analyte_local_code: 'CREA',
+            collected_ts: nowIso,
+            externalReportId: `RPT-AGN-${randomUUID()}`,
+            orderId: `ORD-AGN-${randomUUID()}`,
+            released_ts: nowIso,
+            report_status: 'final',
+            result_num: 2.0,
+            uom_text: 'mg/dL',
+            version: 1,
+          },
+        ],
+        sourceSystemId: 'clinmesh-sim-lis-v2',
+        specimen_barcode: `SPEC-AGN-${randomUUID()}`,
+      },
+      context: harness.context,
+      idempotencyKey: `idem-agnostic-${randomUUID()}`,
+    })
+
+    const ledgerPrimary = harness.factLedger.buildInternalLedger(
+      harness.context,
+      { id: subjectPrimary.subjectId, kind: 'outpatient', patientId: subjectPrimary.patientId },
+      { asOf: nowIso, includeSuperseded: false },
+    )
+    const ledgerSecond = harness.factLedger.buildInternalLedger(
+      harness.context,
+      { id: subjectSecond.subjectId, kind: 'outpatient', patientId: subjectSecond.patientId },
+      { asOf: nowIso, includeSuperseded: false },
+    )
+
+    const factPrimary = ledgerPrimary.facts.find(
+      f => f.category === 'laboratory' && f.itemCode.code === '2160-0' && f.eligibleForScoringAndRedLine,
+    )
+    const factSecond = ledgerSecond.facts.find(
+      f => f.category === 'laboratory' && f.itemCode.code === '2160-0' && f.eligibleForScoringAndRedLine,
+    )
+
+    const extractNormalizedNumeric = (fact: typeof factPrimary): { unit: string | null; value: number } | null => {
+      if (fact === undefined) return null
+      const norm = fact.value.normalizedValue
+      if (typeof norm === 'number' && Number.isFinite(norm)) return { unit: null, value: norm }
+      if (typeof norm === 'object' && norm !== null && 'value' in norm && typeof norm.value === 'number' && Number.isFinite(norm.value)) {
+        return { unit: typeof norm.unit === 'string' ? norm.unit : null, value: norm.value }
+      }
+      return null
+    }
+
+    const valPrimary = extractNormalizedNumeric(factPrimary)
+    const valSecond = extractNormalizedNumeric(factSecond)
+    const equivalenceVerified = Boolean(
+      ingestResult.data.visibleInClinicalLedger
+      && factPrimary !== undefined
+      && factSecond !== undefined
+      && factPrimary.presence === 'present'
+      && factSecond.presence === 'present'
+      && factPrimary.institutionScope === 'local'
+      && factSecond.institutionScope === 'local'
+      && factPrimary.provenance.sourceSystemId === 'clinmesh-his-fhir'
+      && factSecond.provenance.sourceSystemId === 'clinmesh-sim-lis-v2'
+      && valPrimary !== null
+      && valSecond !== null
+      && valPrimary.unit === valSecond.unit
+      && Math.abs(valPrimary.value - valSecond.value) <= 0.01,
+    )
+
+    const sourceSet = new Set<string>()
+    if (factPrimary) sourceSet.add(factPrimary.provenance.sourceSystemId)
+    if (factSecond) sourceSet.add(factSecond.provenance.sourceSystemId)
+    return {
+      equivalenceVerified,
+      inspectedSourceSystems: [...sourceSet].sort((a, b) => a.localeCompare(b)),
+      ledgers: [ledgerPrimary, ledgerSecond],
     }
   }
 

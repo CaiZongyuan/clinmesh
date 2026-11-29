@@ -20,7 +20,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 
-describe('AC40 Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contract', () => {
+describe('Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contract', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -222,7 +222,7 @@ describe('AC40 Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contra
     version: '1.0.0',
   }
 
-  it('scores AC40 controlled drafts against real outpatient ledger, tracks clinician edits, and enforces live-model gate & AC15', async () => {
+  it('scores controlled drafts against real outpatient ledger, tracks clinician edits, and enforces live-model gate & Case Truth isolation', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     const fixture = await createPciPaymentDrgFixture(prepared)

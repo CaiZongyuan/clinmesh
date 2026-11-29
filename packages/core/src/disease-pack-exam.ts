@@ -583,18 +583,55 @@ export function buildDsapStandardizedReport(input: BuildDsapStandardizedReportIn
     }),
     { examCases: 0, knowledgeClaims: 0, mappings: 0, questionnaireItems: 0 },
   )
+  const computedDeclarationCount = inspectedPacks.reduce((sum, effective) => {
+    const p = effective.pack
+    return sum
+      + p.examSuite.cases.length
+      + (p.knowledgeSnapshots ?? []).reduce((acc, snap) => acc + snap.claims.length, 0)
+      + (p.conceptVocabulary?.mappings.length ?? 0)
+      + (p.questionnaireItems?.length ?? 0)
+      + p.triggers.length
+      + p.stages.length
+      + p.readinessTasks.length
+      + (p.guidelineTopics?.length ?? 0)
+      + (p.orderSets?.length ?? 0)
+      + (p.indicationRules?.length ?? 0)
+      + (p.ruleOutChecklist?.length ?? 0)
+      + (p.pointScales?.length ?? 0)
+  }, 0)
 
-  const platformCodeChangedFiles = [...(input.packAdditionAudit?.platformCodeChangedFiles ?? [])]
-  const contractChangedFiles = [...(input.packAdditionAudit?.contractChangedFiles ?? [])]
-  const platformChangesZero = input.packAdditionAudit?.platformChangesZero
-    ?? (platformCodeChangedFiles.length === 0 && contractChangedFiles.length === 0)
+  const addedEntriesCount = input.packAdditionAudit?.addedEntriesCount ?? computedAddedCounts
+  const addedEntriesTotal = addedEntriesCount.examCases
+    + addedEntriesCount.knowledgeClaims
+    + addedEntriesCount.mappings
+    + addedEntriesCount.questionnaireItems
+  const reusedCount = Math.max(computedDeclarationCount, addedEntriesTotal)
+
+  const auditInput = input.packAdditionAudit
+  const measurementBasis: DsapPackAdditionAudit['measurementBasis'] =
+    auditInput === undefined
+      ? 'unmeasured'
+      : (auditInput.measurementBasis ?? 'explicit-audit-input')
+  const platformCodeChangedFiles = [...(auditInput?.platformCodeChangedFiles ?? [])]
+  const contractChangedFiles = [...(auditInput?.contractChangedFiles ?? [])]
+  const platformChangesZero = auditInput !== undefined
+    && measurementBasis !== 'unmeasured'
+    && platformCodeChangedFiles.length === 0
+    && contractChangedFiles.length === 0
+    && (auditInput.platformChangesZero ?? true)
+
+  const violationCount = platformCodeChangedFiles.length + contractChangedFiles.length
+  const computedReuseRatio = measurementBasis === 'unmeasured' || reusedCount + violationCount === 0
+    ? 0
+    : Number((reusedCount / (reusedCount + violationCount)).toFixed(4))
 
   const packAdditionAudit: DsapPackAdditionAudit = {
-    addedEntriesCount: input.packAdditionAudit?.addedEntriesCount ?? computedAddedCounts,
+    addedEntriesCount,
     contractChangedFiles,
+    measurementBasis,
     platformChangesZero,
     platformCodeChangedFiles,
-    reuseRatio: input.packAdditionAudit?.reuseRatio ?? (platformChangesZero ? 1 : 0.8),
+    reuseRatio: measurementBasis === 'unmeasured' ? 0 : (auditInput?.reuseRatio ?? computedReuseRatio),
   }
 
   const inspectedSourceSet = new Set<string>(input.sourceSystemAgnostic?.inspectedSourceSystems ?? [])
@@ -606,15 +643,23 @@ export function buildDsapStandardizedReport(input: BuildDsapStandardizedReportIn
     }
   }
   const inspectedSourceSystems = [...inspectedSourceSet].sort((a, b) => a.localeCompare(b))
-  if (inspectedSourceSystems.length === 0) {
-    inspectedSourceSystems.push('clinmesh-his-fhir')
-  }
+  const equivalenceVerified = input.sourceSystemAgnostic?.equivalenceVerified
+  const callerConcluded = input.sourceSystemAgnostic?.concluded
+  const concluded =
+    inspectedSourceSystems.length >= 2
+    && input.publicTrapRun.passed
+    && equivalenceVerified !== false
+    && (callerConcluded === true || equivalenceVerified === true)
+
+  const defaultSummaryZh = concluded
+    ? `实测对比 ${inspectedSourceSystems.join('、')} 共 ${inspectedSourceSystems.length} 套来源系统的同一检验事实，总账规范化结果与适用性完全一致且出处独立追溯，确认不依赖特定数据来源系统。`
+    : `未完成多来源系统等价实测（已观测来源：${inspectedSourceSystems.length === 0 ? '无' : inspectedSourceSystems.join('、')}），暂不能得出不依赖数据来源系统的结论。`
 
   const sourceSystemAgnostic: DsapSourceSystemAgnosticSummary = {
-    concluded: input.sourceSystemAgnostic?.concluded ?? (inspectedSourceSystems.length >= 1 && input.publicTrapRun.passed),
+    concluded,
+    ...(equivalenceVerified === undefined ? {} : { equivalenceVerified }),
     inspectedSourceSystems,
-    summaryZh: input.sourceSystemAgnostic?.summaryZh
-      ?? `专病评估引擎仅依赖统一临床事实总账与概念词表接口，已覆盖 ${inspectedSourceSystems.join('、')} 等多来源系统且无需修改平台核心代码。`,
+    summaryZh: input.sourceSystemAgnostic?.summaryZh ?? defaultSummaryZh,
   }
 
   const activeFullRuns = input.packRuns.filter(run => run.packStatus === 'active' && run.packType === 'full')

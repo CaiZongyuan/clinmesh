@@ -5,6 +5,7 @@ import {
   type ClinicalPromptBundle,
   type ClinicalPromptCard,
   type ClinicalPromptHistoricalReplay,
+  type ClinicalPromptOrderCatalogKind,
   type ClinicalPromptReadQuery,
   type ClinicalPromptReevaluateDiff,
   type ClinicalPromptRiskTag,
@@ -22,21 +23,30 @@ import type {
 } from '@clinmesh/contracts/clinical-quality'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
-import type { DiseasePackRuntimeEntry } from '@clinmesh/contracts/disease-pack'
+import type { DiseasePackRuntimeEntry, EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
 import type {
   KnowledgeAnchorCitation,
   KnowledgeVersionComparison,
 } from '@clinmesh/contracts/knowledge-claims'
 import { medicationSafetyRuleSchema } from '@clinmesh/contracts/medication-safety'
 import {
+  type AsOfEvaluationContext,
+  isAfterCutoff,
+  isAtOrBeforeCutoff,
+} from '@clinmesh/core/as-of-cutoff'
+import { resolveCanonicalItemCode } from '@clinmesh/core/clinical-fact-ledger'
+import {
   attachRiskTagsAndSideBySide,
   buildTimingPromptCards,
   compareKnowledgeEvaluations,
   computePromptCardKnowledgeDiff,
+  enrichPromptSuggestionCatalog,
   filterPromptCardsBeforeDisplay,
   markStalePromptCardsForLedger,
   mergePhenotypeIntoRecognitionCard,
+  resolvePackCardKnowledgeStatus,
   type EvaluatedPackForPromptBuild,
+  type OrderCatalogLookupResult,
   type PromptMedicationDescriptor,
 } from '@clinmesh/core/clinical-prompt-cards'
 import type { QualityMedication, RenalFunctionFact } from '@clinmesh/core/clinical-quality'
@@ -80,7 +90,7 @@ const snapshotRowSchema = z.object({
   card_json: z.string(),
   created_as_of: z.string(),
   created_at: z.string(),
-  delivery_mode: z.enum(['display', 'silent']),
+  delivery_mode: z.enum(['display']),
   encounter_id: z.string(),
   knowledge_snapshot_version: z.string().nullable(),
   pack_id: z.string().nullable(),
@@ -112,6 +122,43 @@ const medicationCatalogRowSchema = z.object({
   name_zh: z.string(),
 }).strict()
 
+const hospitalServiceCatalogRowSchema = z.object({
+  code: z.string(),
+  config_json: z.string(),
+  name_zh: z.string(),
+  service_id: z.string(),
+}).strict()
+
+const outpatientOrderCatalogRowSchema = z.object({
+  code: z.string(),
+  config_json: z.string(),
+  item_id: z.string(),
+  kind: z.string(),
+  name_zh: z.string(),
+}).strict()
+
+const orderCatalogServiceConfigSchema = z.object({
+  category: z.object({ code: z.string() }).optional(),
+  examinationService: z.object({ code: z.string().optional(), examCode: z.string().optional(), id: z.string().optional() }).loose().optional(),
+  imagingService: z.object({ code: z.string().optional(), examCode: z.string().optional(), id: z.string().optional() }).loose().optional(),
+  laboratoryService: z.object({
+    componentServiceIds: z.array(z.string()).optional(),
+    doctorOrderable: z.boolean().optional(),
+    id: z.string().optional(),
+    localCode: z.string().optional(),
+    referenceConcept: z.object({ code: z.string().optional(), kind: z.string().optional() }).loose().optional(),
+    reportDefinition: z.object({
+      results: z.array(z.object({
+        alternateCodings: z.array(z.object({ code: z.string().optional() }).loose()).optional(),
+        referenceConcept: z.object({ code: z.string().optional() }).loose().optional(),
+      }).loose()).optional(),
+    }).loose().optional(),
+  }).loose().optional(),
+  nationalService: z.object({ code: z.string().optional() }).loose().optional(),
+  pathologyService: z.object({ code: z.string().optional(), examCode: z.string().optional(), id: z.string().optional() }).loose().optional(),
+  referenceConcept: z.object({ code: z.string().optional(), kind: z.string().optional() }).loose().optional(),
+}).loose()
+
 const catalogSafetyWrapperSchema = z.object({
   safety: medicationSafetyRuleSchema.optional(),
 }).loose()
@@ -126,7 +173,6 @@ const rawQueryInputSchema = z.object({
   candidateMedicationClasses: z.string().optional(),
   catalogItemId: z.string().optional(),
   includeDismissed: optionalBooleanOrFlag,
-  includeSilent: optionalBooleanOrFlag,
   reevaluateWithLatestKnowledge: optionalBooleanOrFlag,
   selectedTemplateId: z.string().optional(),
   timing: z.string().optional(),
@@ -150,9 +196,6 @@ export function parsePromptReadQuery(raw: unknown): ClinicalPromptReadQuery {
     ...(parseQueryBoolean(checked.includeDismissed) === undefined
       ? {}
       : { includeDismissed: parseQueryBoolean(checked.includeDismissed) }),
-    ...(parseQueryBoolean(checked.includeSilent) === undefined
-      ? {}
-      : { includeSilent: parseQueryBoolean(checked.includeSilent) }),
     ...(parseQueryBoolean(checked.reevaluateWithLatestKnowledge) === undefined
       ? {}
       : { reevaluateWithLatestKnowledge: parseQueryBoolean(checked.reevaluateWithLatestKnowledge) }),
@@ -364,6 +407,7 @@ export class ClinicalPromptCardService {
     const virtualNow = this.#outpatient.virtualTime(input.context)
     const asOf = input.asOf ?? virtualNow
     const historicalAsOf = input.asOf !== undefined && Date.parse(input.asOf) < Date.parse(virtualNow)
+    const asOfCtx: AsOfEvaluationContext = { asOf, isHistorical: historicalAsOf }
     const ledger = input.ledger ?? this.#factLedger.buildInternalLedger(input.context, input.subject, {
       asOf,
       includeSuperseded: false,
@@ -374,19 +418,19 @@ export class ClinicalPromptCardService {
     const needsMedicationContext = (
       input.medicationCandidatesByCardId !== undefined && input.medicationCandidatesByCardId.size > 0
     ) || input.cards.some(card => card.suggestions.length > 0)
-    const archivedCutoffOverride = historicalAsOf ? true : undefined
+    const enforceAsOfCutoff = historicalAsOf ? true : undefined
     const scores: ClinicalScoreBundle | undefined = !needsMedicationContext
       ? undefined
       : input.subject.kind === 'outpatient'
-        ? this.#clinicalScores.outpatientSnapshot(input.context, input.subject.id, input.asOf, archivedCutoffOverride)
+        ? this.#clinicalScores.outpatientSnapshot(input.context, input.subject.id, input.asOf, enforceAsOfCutoff)
         : effectiveInpatient
-          ? this.#clinicalScores.inpatientSnapshot(effectiveInpatient, input.context, input.subject.id, input.asOf, archivedCutoffOverride)
+          ? this.#clinicalScores.inpatientSnapshot(effectiveInpatient, input.context, input.subject.id, input.asOf, enforceAsOfCutoff)
           : undefined
     const activeMedications: QualityMedication[] = needsMedicationContext
-      ? this.#activeMedications(input.context, input.subject, effectiveInpatient, asOf, historicalAsOf)
+      ? this.#activeMedications(input.context, input.subject, effectiveInpatient, asOfCtx)
       : []
     const allergyCodes: ReadonlySet<string> = needsMedicationContext
-      ? this.#allergyCodesAt(input.context, input.subject.patientId, asOf, historicalAsOf)
+      ? this.#allergyCodesAt(input.context, input.subject.patientId, asOfCtx)
       : new Set<string>()
     const medicationCatalog = needsMedicationContext
       ? this.#buildMedicationCatalog(input.context)
@@ -429,12 +473,17 @@ export class ClinicalPromptCardService {
     }
   }
 
-  /** 对外暴露患者激活主专病包及当前生效知识快照版本供推荐/建议模块附着元数据。 */
+  /** 对外暴露患者激活专病包、主专病包及当前生效知识快照版本供推荐/建议模块附着元数据。 */
   activePackMetadata(
     context: ActorContext,
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
     asOfInput?: string,
   ): {
+    activePacks: Array<{
+      effective: EffectiveDiseasePack
+      knowledgeSnapshotVersion: string | null
+      knowledgeStatus: ClinicalPromptCard['knowledgeStatus']
+    }>
     ledger: ClinicalFactLedger
     primaryPack: { knowledgeSnapshotVersion: string | null; packId: string; packVersion: string } | undefined
     snapshotVersionsByPackId: Map<string, string>
@@ -446,18 +495,64 @@ export class ClinicalPromptCardService {
     })
     const { evaluatedPacks, snapshotVersionsByPackId } =
       this.#evaluatePacksForSubject(context, subject, ledger, asOf)
-    const firstActive = evaluatedPacks.find(item => item.entry.activationStatus === 'active')
+    const activePacks = evaluatedPacks
+      .filter(item => item.entry.activationStatus === 'active')
+      .map(item => ({
+        effective: item.effective,
+        knowledgeSnapshotVersion: snapshotVersionsByPackId.get(item.effective.pack.manifest.id) ?? null,
+        knowledgeStatus: resolvePackCardKnowledgeStatus(item.effective),
+      }))
+    const firstActive = activePacks[0]
     return {
+      activePacks,
       ledger,
       primaryPack: firstActive === undefined
         ? undefined
         : {
-            knowledgeSnapshotVersion: snapshotVersionsByPackId.get(firstActive.effective.pack.manifest.id) ?? null,
+            knowledgeSnapshotVersion: firstActive.knowledgeSnapshotVersion,
             packId: firstActive.effective.pack.manifest.id,
             packVersion: firstActive.effective.pack.manifest.version,
           },
       snapshotVersionsByPackId,
     }
+  }
+
+  /** 将已生成的门诊推荐或住院指南意见候选项卡片持久化至快照表，以支持受审计不采纳（dismiss）。 */
+  persistCandidateCardSnapshots(
+    context: ActorContext,
+    subject: PromptSubject,
+    cards: readonly ClinicalPromptCard[],
+    asOf: string,
+  ): void {
+    if (cards.length === 0) return
+    this.#persistSnapshots(context, subject, cards, asOf, asOf)
+  }
+
+  /** 将已记录的医生不采纳状态叠加到候选项提示卡列表中。 */
+  applyDismissalsToCards(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    subject: { id: string; kind: 'outpatient' | 'inpatient' },
+    cards: readonly ClinicalPromptCard[],
+    asOf?: string,
+  ): ClinicalPromptCard[] {
+    if (cards.length === 0) return []
+    const dismissals = this.#loadDismissals(context, subject, asOf)
+    if (dismissals.size === 0) return [...cards]
+    return cards.map(card => {
+      const dismissal = dismissals.get(card.cardId)
+      if (!dismissal) return card
+      return clinicalPromptCardSchema.parse({
+        ...card,
+        dismissal: {
+          auditId: dismissal.audit_id,
+          dismissedAt: dismissal.dismissed_at,
+          dismissedByActorId: dismissal.actor_id,
+          note: dismissal.note,
+          reasonCode: dismissal.reason_code,
+        },
+        status: 'dismissed',
+      })
+    })
   }
 
   /**
@@ -529,7 +624,7 @@ export class ClinicalPromptCardService {
     const evaluated = this.#evaluatePromptsForSubject(
       context,
       subject,
-      { includeSilent: true, timing: 'report-arrived' },
+      { timing: 'report-arrived' },
       asOf,
       false,
       this.#inpatient,
@@ -693,6 +788,160 @@ export class ClinicalPromptCardService {
     return map
   }
 
+  #buildOrderCatalogLookup(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+  ): (codes: readonly string[]) => OrderCatalogLookupResult {
+    type CatalogEntry = { catalogItemId: string; catalogItemKind: ClinicalPromptOrderCatalogKind }
+    const preferredByCode = new Map<string, CatalogEntry>()
+    const panelFallbackByCode = new Map<string, CatalogEntry>()
+
+    const registerCode = (targetMap: Map<string, CatalogEntry>, rawCode: string | undefined, entry: CatalogEntry) => {
+      if (typeof rawCode !== 'string') return
+      const trimmed = rawCode.trim()
+      if (trimmed.length === 0) return
+      const canonical = resolveCanonicalItemCode(trimmed)
+      for (const token of [trimmed, trimmed.toLowerCase(), canonical, canonical.toLowerCase()]) {
+        if (!targetMap.has(token)) targetMap.set(token, entry)
+      }
+    }
+
+    const categoryToKind = (categoryCode: string | undefined): ClinicalPromptOrderCatalogKind => {
+      const map: Record<string, ClinicalPromptOrderCatalogKind> = {
+        EXAMINATION: 'examination',
+        IMAGING: 'imaging',
+        LABORATORY: 'laboratory',
+        PATHOLOGY: 'pathology',
+      }
+      return categoryCode !== undefined ? (map[categoryCode] ?? 'procedure') : 'procedure'
+    }
+
+    const hospitalRows = z.array(hospitalServiceCatalogRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT service_id, code, name_zh, config_json
+        FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ? AND active = 1
+        ORDER BY name_zh ASC, code ASC, service_id ASC
+      `).all(context.workspaceId, context.epoch),
+    )
+    for (const row of hospitalRows) {
+      const parsed = orderCatalogServiceConfigSchema.safeParse(JSON.parse(row.config_json) as unknown)
+      const config = parsed.success ? parsed.data : undefined
+      if (config?.laboratoryService !== undefined) {
+        const lab = config.laboratoryService
+        if (lab.doctorOrderable === false) continue
+        const isPanel = (lab.componentServiceIds?.length ?? 0) > 0
+          || (lab.reportDefinition?.results?.length ?? 0) > 1
+          || lab.referenceConcept?.kind === 'laboratory-cn-panel'
+        const targetMap = isPanel ? panelFallbackByCode : preferredByCode
+        const entry: CatalogEntry = { catalogItemId: lab.id ?? row.service_id, catalogItemKind: 'laboratory' }
+        for (const candidateCode of [
+          row.service_id,
+          row.code,
+          lab.id,
+          lab.localCode,
+          lab.referenceConcept?.code,
+          config.nationalService?.code,
+          ...(lab.reportDefinition?.results ?? []).flatMap(result => [
+            result.referenceConcept?.code,
+            ...(result.alternateCodings ?? []).map(alt => alt.code),
+          ]),
+        ]) {
+          registerCode(targetMap, candidateCode, entry)
+        }
+        continue
+      }
+      if (config?.imagingService !== undefined) {
+        const img = config.imagingService
+        const entry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: 'imaging' }
+        for (const candidateCode of [row.service_id, row.code, img.id, img.code, img.examCode, config.nationalService?.code]) {
+          registerCode(preferredByCode, candidateCode, entry)
+        }
+        continue
+      }
+      if (config?.examinationService !== undefined) {
+        const exam = config.examinationService
+        const entry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: 'examination' }
+        for (const candidateCode of [row.service_id, row.code, exam.id, exam.code, exam.examCode, config.nationalService?.code]) {
+          registerCode(preferredByCode, candidateCode, entry)
+        }
+        continue
+      }
+      if (config?.pathologyService !== undefined) {
+        const path = config.pathologyService
+        const entry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: 'pathology' }
+        for (const candidateCode of [row.service_id, row.code, path.id, path.code, path.examCode, config.nationalService?.code]) {
+          registerCode(preferredByCode, candidateCode, entry)
+        }
+        continue
+      }
+      const fallbackKind = categoryToKind(config?.category?.code)
+      const fallbackEntry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: fallbackKind }
+      for (const candidateCode of [row.service_id, row.code, config?.nationalService?.code]) {
+        registerCode(preferredByCode, candidateCode, fallbackEntry)
+      }
+    }
+
+    const outpatientRows = z.array(outpatientOrderCatalogRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, kind, code, name_zh, config_json
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND kind IN ('laboratory', 'examination', 'imaging', 'pathology', 'procedure') AND active = 1
+        ORDER BY name_zh ASC, code ASC, item_id ASC
+      `).all(context.workspaceId, context.epoch),
+    )
+    for (const row of outpatientRows) {
+      const kindMap: Record<string, ClinicalPromptOrderCatalogKind> = {
+        examination: 'examination',
+        imaging: 'imaging',
+        laboratory: 'laboratory',
+        pathology: 'pathology',
+        procedure: 'procedure',
+      }
+      const catalogItemKind = kindMap[row.kind] ?? 'procedure'
+      const parsed = orderCatalogServiceConfigSchema.safeParse(JSON.parse(row.config_json) as unknown)
+      const config = parsed.success ? parsed.data : undefined
+      const lab = config?.laboratoryService
+      const isPanel = lab !== undefined && (
+        (lab.componentServiceIds?.length ?? 0) > 0
+        || (lab.reportDefinition?.results?.length ?? 0) > 1
+        || lab.referenceConcept?.kind === 'laboratory-cn-panel'
+      )
+      const targetMap = isPanel ? panelFallbackByCode : preferredByCode
+      const entry: CatalogEntry = { catalogItemId: row.item_id, catalogItemKind }
+      for (const candidateCode of [
+        row.item_id,
+        row.code,
+        lab?.localCode,
+        lab?.referenceConcept?.code,
+        config?.referenceConcept?.code,
+      ]) {
+        registerCode(targetMap, candidateCode, entry)
+      }
+    }
+
+    return (codes: readonly string[]): OrderCatalogLookupResult => {
+      for (const raw of codes) {
+        const trimmed = raw.trim()
+        if (trimmed.length === 0) continue
+        const canonical = resolveCanonicalItemCode(trimmed)
+        for (const token of [trimmed, trimmed.toLowerCase(), canonical, canonical.toLowerCase()]) {
+          const hit = preferredByCode.get(token)
+          if (hit !== undefined) return hit
+        }
+      }
+      for (const raw of codes) {
+        const trimmed = raw.trim()
+        if (trimmed.length === 0) continue
+        const canonical = resolveCanonicalItemCode(trimmed)
+        for (const token of [trimmed, trimmed.toLowerCase(), canonical, canonical.toLowerCase()]) {
+          const hit = panelFallbackByCode.get(token)
+          if (hit !== undefined) return hit
+        }
+      }
+      return { unavailableReasonZh: '本院当前目录暂无对应可开立检查/检验项，请医生手动检索目录或转诊处理' }
+    }
+  }
+
   #resolveTemplateMedicationMaps(
     medicationCatalog: ReadonlyMap<string, PromptMedicationDescriptor>,
   ): {
@@ -730,13 +979,10 @@ export class ClinicalPromptCardService {
     context: ActorContext,
     subject: { id: string; kind: 'outpatient' | 'inpatient' },
     inpatient?: InpatientService,
-    asOf?: string,
-    historicalAsOf?: boolean,
+    asOfCtx?: AsOfEvaluationContext,
   ): QualityMedication[] {
     if (subject.kind === 'inpatient' && inpatient !== undefined) {
-      const cutoffMs = asOf !== undefined ? Date.parse(asOf) : Number.NaN
-      const hasCutoff = Number.isFinite(cutoffMs)
-      const completedAtStmt = historicalAsOf && hasCutoff
+      const completedAtStmt = asOfCtx?.isHistorical
         ? this.#database.driver.prepare(`
             SELECT MIN(last_updated) AS completed_at
             FROM fhir_history
@@ -749,28 +995,23 @@ export class ClinicalPromptCardService {
       return inpatient.orders.facts(context, subject.id).orders
         .filter(order => {
           if (order.kind !== 'medication') return false
-          if (hasCutoff) {
-            const signedMs = Date.parse(order.signedAt)
-            if (Number.isFinite(signedMs) && signedMs > cutoffMs) return false
+          if (asOfCtx !== undefined && !isAtOrBeforeCutoff(order.signedAt, asOfCtx.asOf)) {
+            return false
           }
           if (order.state === 'signed' || order.state === 'verified') {
             return true
           }
-          if (!historicalAsOf || !hasCutoff) {
+          if (!asOfCtx?.isHistorical) {
             return false
           }
           if (order.state === 'stop-requested' || order.state === 'stopped') {
-            if (order.stoppedAt === undefined) return false
-            const stoppedMs = Date.parse(order.stoppedAt)
-            return Number.isFinite(stoppedMs) && stoppedMs > cutoffMs
+            return isAfterCutoff(order.stoppedAt, asOfCtx.asOf)
           }
           if (order.state === 'completed' && completedAtStmt !== undefined) {
             const row = z.object({ completed_at: z.string().nullable() }).optional().parse(
               completedAtStmt.get(context.workspaceId, context.epoch, order.id),
             )
-            if (!row?.completed_at) return false
-            const completedMs = Date.parse(row.completed_at)
-            return Number.isFinite(completedMs) && completedMs > cutoffMs
+            return isAfterCutoff(row?.completed_at, asOfCtx.asOf)
           }
           return false
         })
@@ -787,108 +1028,12 @@ export class ClinicalPromptCardService {
   #allergyCodesAt(
     context: ActorContext,
     patientId: string,
-    asOf: string,
-    historicalAsOf?: boolean,
+    asOfCtx: AsOfEvaluationContext,
   ): Set<string> {
-    if (!historicalAsOf) {
+    if (!asOfCtx.isHistorical) {
       return this.#outpatient.patientAllergyCodes(context, patientId)
     }
-    const cutoffMs = Date.parse(asOf)
-    if (!Number.isFinite(cutoffMs)) {
-      return this.#outpatient.patientAllergyCodes(context, patientId)
-    }
-    const patientRef = `Patient/${patientId}`
-    const historyRows = z.array(z.object({
-      content_json: z.string(),
-      deleted: z.number().int(),
-      last_updated: z.string(),
-      resource_id: z.string(),
-      version_id: z.number().int().positive(),
-    }).strict()).parse(
-      this.#database.driver.prepare(`
-        SELECT resource_id, version_id, last_updated, deleted, content_json
-        FROM fhir_history
-        WHERE workspace_id = ? AND epoch = ?
-          AND resource_type = 'AllergyIntolerance'
-          AND json_extract(content_json, '$.patient.reference') = ?
-        ORDER BY resource_id ASC, version_id ASC
-      `).all(context.workspaceId, context.epoch, patientRef),
-    )
-
-    const latestByResourceId = new Map<string, { content: Record<string, unknown>; deleted: boolean }>()
-    const firstRecordedByResourceId = new Map<string, string | undefined>()
-    const seenResourceIds = new Set<string>()
-    for (const row of historyRows) {
-      seenResourceIds.add(row.resource_id)
-      const parsed = JSON.parse(row.content_json) as Record<string, unknown>
-      const recordedDate = typeof parsed['recordedDate'] === 'string' ? parsed['recordedDate'] : undefined
-      if (!firstRecordedByResourceId.has(row.resource_id)) {
-        firstRecordedByResourceId.set(row.resource_id, recordedDate)
-      }
-      const recordedChanged = row.version_id > 1
-        && recordedDate !== undefined
-        && recordedDate !== firstRecordedByResourceId.get(row.resource_id)
-      const effectiveTimestamp = (row.version_id === 1 || recordedChanged) && recordedDate !== undefined
-        ? recordedDate
-        : row.last_updated
-      const effectiveMs = Date.parse(effectiveTimestamp)
-      if (Number.isFinite(effectiveMs) && effectiveMs > cutoffMs) {
-        continue
-      }
-      latestByResourceId.set(row.resource_id, {
-        content: parsed,
-        deleted: row.deleted === 1,
-      })
-    }
-
-    const fallbackResources = this.#fhir.search(
-      context,
-      'AllergyIntolerance',
-      new URLSearchParams({ _count: '100', patient: patientRef }),
-    ).resources
-    for (const resource of fallbackResources) {
-      if (seenResourceIds.has(resource.id)) continue
-      const record = resource as Record<string, unknown>
-      const effectiveTimestamp = typeof record['recordedDate'] === 'string'
-        ? record['recordedDate']
-        : resource.meta?.lastUpdated
-      const effectiveMs = effectiveTimestamp !== undefined ? Date.parse(effectiveTimestamp) : Number.NaN
-      if (Number.isFinite(effectiveMs) && effectiveMs > cutoffMs) {
-        continue
-      }
-      latestByResourceId.set(resource.id, { content: record, deleted: false })
-    }
-
-    const extractStatusCode = (value: unknown): string | undefined => {
-      if (typeof value !== 'object' || value === null) return undefined
-      const coding = (value as Record<string, unknown>)['coding']
-      if (!Array.isArray(coding)) return undefined
-      for (const candidate of coding) {
-        if (typeof candidate !== 'object' || candidate === null) continue
-        const code = (candidate as Record<string, unknown>)['code']
-        if (typeof code === 'string') return code
-      }
-      return undefined
-    }
-
-    const codes = new Set<string>()
-    for (const entry of latestByResourceId.values()) {
-      if (entry.deleted) continue
-      const category = Array.isArray(entry.content['category']) ? entry.content['category'] : []
-      if (!category.includes('medication')) continue
-      if (extractStatusCode(entry.content['clinicalStatus']) !== 'active') continue
-      if (extractStatusCode(entry.content['verificationStatus']) !== 'confirmed') continue
-      const codeObj = typeof entry.content['code'] === 'object' && entry.content['code'] !== null
-        ? entry.content['code'] as Record<string, unknown>
-        : undefined
-      const coding = Array.isArray(codeObj?.['coding']) ? codeObj['coding'] : []
-      for (const candidate of coding) {
-        if (typeof candidate !== 'object' || candidate === null) continue
-        const code = (candidate as Record<string, unknown>)['code']
-        if (typeof code === 'string') codes.add(code)
-      }
-    }
-    return codes
+    return this.#factLedger.activeMedicationAllergyCodesAt(context, patientId, asOfCtx.asOf)
   }
 
   #evaluatePacksForSubject(
@@ -1177,6 +1322,7 @@ export class ClinicalPromptCardService {
     evaluatedPacks: readonly EvaluatedPackForPromptBuild[]
     ledger: ClinicalFactLedger
     patientId: string
+    resolveCatalogItemForCodes?: ((codes: readonly string[]) => OrderCatalogLookupResult | undefined) | undefined
     timing: ClinicalPromptTiming
   }): ClinicalPromptCard[] {
     if (input.timing !== 'encounter-open' && input.timing !== 'report-arrived') {
@@ -1231,7 +1377,15 @@ export class ClinicalPromptCardService {
     }
     const seenCardIds = new Set(combined.map(card => card.cardId))
     const packEntryById = new Map(input.evaluatedPacks.map(item => [item.effective.pack.manifest.id, item]))
-    for (const candidateCard of matchResult.promptCards) {
+    for (const rawCandidateCard of matchResult.promptCards) {
+      const candidateCard = input.resolveCatalogItemForCodes === undefined
+        ? rawCandidateCard
+        : clinicalPromptCardSchema.parse({
+            ...rawCandidateCard,
+            suggestions: rawCandidateCard.suggestions.map(s =>
+              enrichPromptSuggestionCatalog(s, input.resolveCatalogItemForCodes),
+            ),
+          })
       if (seenCardIds.has(candidateCard.cardId)) continue
       const targetPack = candidateCard.packId ? packEntryById.get(candidateCard.packId) : undefined
       if (targetPack) {
@@ -1281,12 +1435,15 @@ export class ClinicalPromptCardService {
     const medicationCatalog = this.#buildMedicationCatalog(input.context)
     const { classesByTemplateId: templateClassesByTemplateId, itemsByTemplateId: templateMedicationItemsByTemplateId } =
       this.#resolveTemplateMedicationMaps(medicationCatalog)
+    const asOfCtx: AsOfEvaluationContext = {
+      asOf: input.asOf,
+      isHistorical: Boolean(input.historicalAsOf),
+    }
     const activeMedications = this.#activeMedications(
       input.context,
       input.subject,
       input.inpatient,
-      input.asOf,
-      input.historicalAsOf,
+      asOfCtx,
     )
     const activeMedicationClasses = [...new Set(activeMedications.flatMap(m => [...m.pharmacologyClasses]))]
     const candidateMedicationClasses = input.query.candidateMedicationClasses
@@ -1303,6 +1460,7 @@ export class ClinicalPromptCardService {
       input.inpatient,
     )
     const verifySourcePassage = this.#sourceVerifier(input.context, input.subject.patientId, input.asOf)
+    const resolveCatalogItemForCodes = this.#buildOrderCatalogLookup(input.context)
 
     const built = buildTimingPromptCards({
       activeMedicationClasses,
@@ -1311,6 +1469,7 @@ export class ClinicalPromptCardService {
       encounterIdByRecordId: encounterMap,
       evaluatedPacks,
       ledger,
+      resolveCatalogItemForCodes,
       subjectKind: input.subject.kind,
       ...(qualityCheck === undefined ? {} : { qualityCheck }),
       satisfiedBedsideCodes: input.subject.kind === 'inpatient'
@@ -1335,24 +1494,24 @@ export class ClinicalPromptCardService {
       evaluatedPacks,
       ledger,
       patientId: input.subject.patientId,
+      resolveCatalogItemForCodes,
       timing: input.timing,
     })
 
     const allergyCodes = this.#allergyCodesAt(
       input.context,
       input.subject.patientId,
-      input.asOf,
-      input.historicalAsOf,
+      asOfCtx,
     )
     let scores: ClinicalScoreBundle | undefined
     try {
-      const archivedCutoffOverride = input.historicalAsOf ? true : undefined
+      const enforceAsOfCutoff = input.historicalAsOf ? true : undefined
       scores = input.subject.kind === 'outpatient'
         ? this.#clinicalScores.outpatientSnapshot(
             input.context,
             input.subject.id,
             input.asOf,
-            archivedCutoffOverride,
+            enforceAsOfCutoff,
           )
         : input.inpatient
           ? this.#clinicalScores.inpatientSnapshot(
@@ -1360,7 +1519,7 @@ export class ClinicalPromptCardService {
               input.context,
               input.subject.id,
               input.asOf,
-              archivedCutoffOverride,
+              enforceAsOfCutoff,
             )
           : undefined
     } catch (error) {
@@ -1555,29 +1714,14 @@ export class ClinicalPromptCardService {
 
     // Apply clinician dismissals effective at the evaluated timestamp
     const effectiveAsOf = query.reevaluateWithLatestKnowledge ? virtualNow : baselineAsOf
-    const dismissals = this.#loadDismissals(
+    const withDismissals = this.applyDismissalsToCards(
       context,
       subject,
+      workingCards,
       query.asOf !== undefined && query.reevaluateWithLatestKnowledge !== true ? effectiveAsOf : undefined,
     )
-    const withDismissals = workingCards.map(card => {
-      const dismissal = dismissals.get(card.cardId)
-      if (!dismissal) return card
-      return clinicalPromptCardSchema.parse({
-        ...card,
-        dismissal: {
-          auditId: dismissal.audit_id,
-          dismissedAt: dismissal.dismissed_at,
-          dismissedByActorId: dismissal.actor_id,
-          note: dismissal.note,
-          reasonCode: dismissal.reason_code,
-        },
-        status: 'dismissed',
-      })
-    })
 
     const filteredVisibility = withDismissals.filter(card => {
-      if (card.deliveryMode === 'silent' && query.includeSilent !== true) return false
       if (card.status === 'dismissed' && query.includeDismissed !== true) return false
       return true
     })
@@ -1630,6 +1774,11 @@ export class ClinicalPromptCardService {
     const staleById = new Map<string, ClinicalPromptCard>()
     for (const row of persistedRows) {
       const card = clinicalPromptCardSchema.parse(JSON.parse(row.card_json))
+      // Candidate cards owned by recommendation / guideline-advice views are persisted solely for dismiss tracking
+      // and must never re-enter GET /clinical-prompts even when marked stale.
+      if (card.cardId.startsWith('rec:') || card.cardId.startsWith('cons:') || card.category === 'guideline-advice') {
+        continue
+      }
       if (card.stale) staleById.set(card.cardId, card)
     }
     if (staleById.size === 0) return [...freshCards]
@@ -1761,12 +1910,8 @@ export class ClinicalPromptCardService {
         WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
       `).all(context.workspaceId, context.epoch, subject.kind, subject.id),
     )
-    const cutoffMs = asOf !== undefined ? Date.parse(asOf) : Number.NaN
-    const filteredRows = Number.isFinite(cutoffMs)
-      ? rows.filter(row => {
-          const dismissedMs = Date.parse(row.dismissed_at)
-          return !Number.isFinite(dismissedMs) || dismissedMs <= cutoffMs
-        })
+    const filteredRows = asOf !== undefined
+      ? rows.filter(row => isAtOrBeforeCutoff(row.dismissed_at, asOf))
       : rows
     return new Map(filteredRows.map(row => [row.card_id, row]))
   }
@@ -1800,13 +1945,32 @@ export class ClinicalPromptCardService {
         const bundle = this.#evaluatePromptsForSubject(
           context,
           subject,
-          { includeDismissed: true, includeSilent: true, timing },
+          { includeDismissed: true, timing },
           now,
           false,
           inpatient,
         )
         const found = bundle.cards.find(c => c.cardId === input.cardId)
         if (found) {
+          targetCard = found
+          break
+        }
+      }
+    }
+
+    if (!targetCard && subject.kind === 'outpatient' && (input.cardId.startsWith('rec:') || input.cardId.startsWith('cons:'))) {
+      const recStateRows = z.array(z.object({ state_json: z.string() }).strict()).parse(
+        this.#database.driver.prepare(`
+          SELECT state_json FROM doctor_recommendation_state
+          WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+        `).all(context.workspaceId, context.epoch, subject.id),
+      )
+      const recPromptStateSchema = z.object({ promptCards: z.array(clinicalPromptCardSchema).optional() }).loose()
+      for (const recRow of recStateRows) {
+        const parsedRec = recPromptStateSchema.safeParse(JSON.parse(recRow.state_json) as unknown)
+        if (!parsedRec.success) continue
+        const found = parsedRec.data.promptCards?.find(c => c.cardId === input.cardId)
+        if (found !== undefined) {
           targetCard = found
           break
         }

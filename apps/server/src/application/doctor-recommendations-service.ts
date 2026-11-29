@@ -681,7 +681,11 @@ export class DoctorRecommendationsService {
       const available = this.#withAvailableGuidelines({ ...state, inputFingerprint, encounterVersion: snapshot.encounter.versionId,
         ...(execution === undefined ? {} : { recovery: { ...execution.status, canContinue: execution.status.canContinue && row.input_fingerprint === inputFingerprint } }),
         stale: row.input_fingerprint !== inputFingerprint }, snapshot.guidelines)
+      const promptCardsWithDismissals = available.promptCards !== undefined && this.options.promptCards !== undefined
+        ? this.options.promptCards.applyDismissalsToCards(context, { id: caseId, kind: 'outpatient' }, available.promptCards)
+        : available.promptCards
       return this.#withDispositions(context, caseId, kind, { ...available,
+        ...(promptCardsWithDismissals === undefined ? {} : { promptCards: promptCardsWithDismissals }),
         ...(kind !== 'laboratory' ? {} : { laboratoryServices: (snapshot.catalogs.laboratory?.items ?? [])
           .filter(service => available.items.some(item => item.kind === 'laboratory' && item.catalogItemId === service.id))
           .map(({ id, version, allowedIndicationCodes, outpatientBilling }) => ({ id, version, allowedIndicationCodes, outpatientBilling })) }),
@@ -954,9 +958,25 @@ export class DoctorRecommendationsService {
           throw new WorkflowError('WORKFLOW_CONFLICT', 'An existing investigation draft needs explicit resolution before confirming prepared items')
         }
         assertOutpatientOrderPrerequisites(this.options.database, context, caseId)
+        const mergeClinicalQuality = (next: ClinicalQualityReceipt | undefined) => {
+          if (next === undefined) return
+          if (clinicalQuality === undefined) {
+            clinicalQuality = next
+            return
+          }
+          const seen = new Set<string>()
+          const alerts: ClinicalQualityReceipt['alerts'] = []
+          for (const alert of [...clinicalQuality.alerts, ...next.alerts]) {
+            const key = `${alert.code}|${alert.catalogItemId ?? ''}|${alert.ruleId ?? ''}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            alerts.push(alert)
+          }
+          clinicalQuality = { ...next, alerts }
+        }
         let resolvedDraft = currentDraft === undefined
         for (const [selectionIndex, selection] of selections.entries()) {
-          const previousVersion = draftVersion, previousEffects = effects.length, previousRecords = recordIds.length
+          const previousVersion = draftVersion, previousEffects = effects.length, previousRecords = recordIds.length, previousQuality = clinicalQuality
           this.options.database.driver.exec('SAVEPOINT doctor_preparation_item')
           try {
             validateService(selection)
@@ -972,21 +992,28 @@ export class DoctorRecommendationsService {
               const saved = this.options.workflow.applySaveLaboratoryRequestDraft(transaction, {
                 ...base, expectedDraftVersion: draftVersion, catalogItemId: selection.catalogItemId, indicationCode: selection.indicationCode,
               })
-              const issued = this.options.workflow.applyIssueLaboratoryRequest(transaction, { ...base, expectedDraftVersion: saved.data.draftVersion })
+              const issued = this.options.workflow.applyIssueLaboratoryRequest(transaction, {
+                ...base,
+                expectedDraftVersion: saved.data.draftVersion,
+                clinicalOverride: request.input.clinicalOverride,
+              })
               draftVersion = issued.data.draftVersion
               recordIds.push(issued.data.request.id)
               effects.push(...issued.effects)
+              mergeClinicalQuality(issued.clinicalQuality)
             } else if (selection.kind === 'imaging') {
               const saved = this.options.workflow.imaging.applySaveDraft(transaction, {
                 ...base, expectedDraftVersion: draftVersion, serviceId: selection.serviceId, indication: selection.indication,
               })
               const issued = this.options.workflow.imaging.applyIssue(transaction, {
                 ...base, expectedDraftVersion: saved.data.draftVersion,
+                clinicalOverride: request.input.clinicalOverride,
                 readyExamCodes: new Set(offerings.imaging?.items.filter(item => item.available).map(item => item.service.examCode)),
               })
               draftVersion = issued.data.draftVersion
               recordIds.push(issued.data.request.id)
               effects.push(...issued.effects)
+              mergeClinicalQuality(issued.clinicalQuality)
             } else if (selection.kind === 'pathology') {
               const saved = this.options.workflow.pathology.applySaveDraft(transaction, {
                 ...base, expectedDraftVersion: draftVersion, serviceId: selection.serviceId,
@@ -995,12 +1022,14 @@ export class DoctorRecommendationsService {
               })
               const issued = this.options.workflow.pathology.applyIssue(transaction, {
                 ...base, expectedDraftVersion: saved.data.draftVersion,
+                clinicalOverride: request.input.clinicalOverride,
                 readyExamCodes: new Set(offerings.pathology?.items.filter(item => item.available).map(item => item.service.examCode)),
                 sourceProcedures: new Map(offerings.pathology?.items.map(item => [item.service.examCode, item.sourceProcedures])),
               })
               draftVersion = issued.data.draftVersion
               recordIds.push(issued.data.request.id)
               effects.push(...issued.effects)
+              mergeClinicalQuality(issued.clinicalQuality)
             }
             this.options.database.driver.exec('RELEASE doctor_preparation_item')
             resolvedDraft = true
@@ -1008,7 +1037,7 @@ export class DoctorRecommendationsService {
           } catch (error) {
             this.options.database.driver.exec('ROLLBACK TO doctor_preparation_item')
             this.options.database.driver.exec('RELEASE doctor_preparation_item')
-            draftVersion = previousVersion; effects.length = previousEffects; recordIds.length = previousRecords
+            draftVersion = previousVersion; effects.length = previousEffects; recordIds.length = previousRecords; clinicalQuality = previousQuality
             if (!(error instanceof WorkflowError) || error.code === 'ROLE_NOT_ALLOWED') throw error
             results.push({ selectionIndex, status: 'failed', code: error.code, message: error.message,
               ...(error.reason === undefined ? {} : { reason: error.reason }) })
@@ -1353,11 +1382,80 @@ export class DoctorRecommendationsService {
             context,
             { id: payload.caseId, kind: 'outpatient', patientId: patientRow.patient_id },
           )
-          const knowledgeStatus = meta.primaryPack ? 'auto-verified' as const : 'published' as const
-          const badge = knowledgeStatus === 'auto-verified'
-            ? { trialBadgeZh: '试用版' as const, trialDisclaimerZh: SIMULATION_TRIAL_DISCLAIMER_ZH }
-            : { trialBadgeZh: null, trialDisclaimerZh: null }
-          const guidelineLabel = snapshot.guidelines.map(g => `${g.title} (${g.version})`).join('；').slice(0, 900) || '门诊指南证据'
+          type ActivePackMeta = (typeof meta)['activePacks'][number]
+          const packByGuidelineRefKey = new Map<string, ActivePackMeta>()
+          const packBySourceHash = new Map<string, ActivePackMeta>()
+          const packByTopicId = new Map<string, ActivePackMeta>()
+          for (const packMeta of meta.activePacks) {
+            for (const topic of packMeta.effective.pack.guidelineTopics ?? []) {
+              packByTopicId.set(topic.id, packMeta)
+              for (const ref of topic.references) {
+                packByGuidelineRefKey.set(`${ref.sha256}|${ref.version}`, packMeta)
+                if (ref.sha256.length > 0 && !packBySourceHash.has(ref.sha256)) {
+                  packBySourceHash.set(ref.sha256, packMeta)
+                }
+              }
+            }
+            for (const snap of packMeta.effective.pack.knowledgeSnapshots ?? []) {
+              for (const topic of snap.topics) {
+                packByTopicId.set(topic.id, packMeta)
+                for (const ref of topic.references) {
+                  packByGuidelineRefKey.set(`${ref.sha256}|${ref.version}`, packMeta)
+                  if (ref.sha256.length > 0 && !packBySourceHash.has(ref.sha256)) {
+                    packBySourceHash.set(ref.sha256, packMeta)
+                  }
+                }
+              }
+              for (const claim of snap.claims) {
+                packByGuidelineRefKey.set(`${claim.anchor.sha256}|${claim.anchor.version}`, packMeta)
+                if (claim.anchor.sha256.length > 0 && !packBySourceHash.has(claim.anchor.sha256)) {
+                  packBySourceHash.set(claim.anchor.sha256, packMeta)
+                }
+              }
+            }
+          }
+          const guidelineById = new Map(snapshot.guidelines.map(g => [g.id, g]))
+          const resolveOwningPackForGuidelines = (guidelineIds: readonly string[]): ActivePackMeta | undefined => {
+            for (const id of guidelineIds) {
+              const ev = guidelineById.get(id)
+              if (ev === undefined) continue
+              const byRef = packByGuidelineRefKey.get(`${ev.sourceHash}|${ev.version}`)
+              if (byRef !== undefined) return byRef
+              if (ev.sourceHash.length > 0) {
+                const byHash = packBySourceHash.get(ev.sourceHash)
+                if (byHash !== undefined) return byHash
+              }
+              const topicIdPrefix = id.split(':')[0]
+              if (topicIdPrefix !== undefined) {
+                const byTopic = packByTopicId.get(topicIdPrefix)
+                if (byTopic !== undefined) return byTopic
+              }
+            }
+            return undefined
+          }
+          const packCardMetadata = (ownerPack: ActivePackMeta | undefined) => {
+            const knowledgeStatus = ownerPack ? ownerPack.knowledgeStatus : 'published' as const
+            const badge = knowledgeStatus === 'auto-verified'
+              ? { trialBadgeZh: '试用版' as const, trialDisclaimerZh: SIMULATION_TRIAL_DISCLAIMER_ZH }
+              : { trialBadgeZh: null, trialDisclaimerZh: null }
+            return {
+              knowledgeSnapshotVersion: ownerPack?.knowledgeSnapshotVersion ?? null,
+              knowledgeStatus,
+              packId: ownerPack?.effective.pack.manifest.id ?? null,
+              packVersion: ownerPack?.effective.pack.manifest.version ?? null,
+              ...badge,
+            }
+          }
+          const formatSourceLabel = (guidelineIds: readonly string[]): string => (
+            guidelineIds
+              .map(id => guidelineById.get(id))
+              .filter((g): g is GuidelineEvidence => g !== undefined)
+              .map(g => `${g.title} (${g.version})`)
+              .join('；')
+              .slice(0, 900)
+            || snapshot.guidelines.map(g => `${g.title} (${g.version})`).join('；').slice(0, 900)
+            || '门诊指南证据'
+          )
           const candidatesCards: ClinicalPromptCard[] = [
             ...finalItems.map(item => clinicalPromptCardSchema.parse({
               basedOnFactVersions: [],
@@ -1367,14 +1465,10 @@ export class DoctorRecommendationsService {
               deliveryMode: 'display',
               detail: item.rationale,
               indicator: 'info',
-              knowledgeSnapshotVersion: meta.primaryPack?.knowledgeSnapshotVersion ?? null,
-              knowledgeStatus,
               overrideReasons: [...clinicalOverrideReasonSchema.options],
-              packId: meta.primaryPack?.packId ?? null,
-              packVersion: meta.primaryPack?.packVersion ?? null,
               riskTags: [],
               sideBySideGroupKey: 'encounter-open:recommendation',
-              source: { label: guidelineLabel },
+              source: { label: formatSourceLabel(item.guidelineEvidenceIds) },
               suggestions: [
                 item.kind === 'prescription'
                   ? {
@@ -1397,7 +1491,7 @@ export class DoctorRecommendationsService {
               ],
               summary: item.label,
               timing: 'encounter-open',
-              ...badge,
+              ...packCardMetadata(resolveOwningPackForGuidelines(item.guidelineEvidenceIds)),
             })),
             ...finalConsiderations.map(item => clinicalPromptCardSchema.parse({
               basedOnFactVersions: [],
@@ -1407,18 +1501,14 @@ export class DoctorRecommendationsService {
               deliveryMode: 'display',
               detail: item.rationale,
               indicator: 'info',
-              knowledgeSnapshotVersion: meta.primaryPack?.knowledgeSnapshotVersion ?? null,
-              knowledgeStatus,
               overrideReasons: [...clinicalOverrideReasonSchema.options],
-              packId: meta.primaryPack?.packId ?? null,
-              packVersion: meta.primaryPack?.packVersion ?? null,
               riskTags: [],
               sideBySideGroupKey: 'encounter-open:recommendation',
-              source: { label: guidelineLabel },
+              source: { label: '门诊病例临床推理思路' },
               suggestions: [],
               summary: item.label,
               timing: 'encounter-open',
-              ...badge,
+              ...packCardMetadata(undefined),
             })),
           ]
           const filtered = this.options.promptCards.filterCandidateCardsForSubject({
@@ -1447,7 +1537,22 @@ export class DoctorRecommendationsService {
               return false
             })
           }
-          promptCards = filtered.visibleCards
+          this.options.promptCards.persistCandidateCardSnapshots(
+            context,
+            {
+              encounterId: snapshot.encounter.id,
+              id: payload.caseId,
+              kind: 'outpatient',
+              patientId: patientRow.patient_id,
+            },
+            filtered.visibleCards,
+            meta.ledger.trace.evaluatedAsOf,
+          )
+          promptCards = this.options.promptCards.applyDismissalsToCards(
+            context,
+            { id: payload.caseId, kind: 'outpatient' },
+            filtered.visibleCards,
+          )
         }
       }
 

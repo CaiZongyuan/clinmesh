@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { v7 as uuidv7 } from 'uuid'
 import {
+  bedsideQuestionnaireStateSchema,
   clinicalScoreBundleSchema,
   outpatientRiskAssessmentResponseSchema,
 } from '@clinmesh/contracts/clinical-scores'
@@ -1704,5 +1705,27 @@ describe('Clinical Risk Assessment & Deterministic Clinical Scores HTTP', () => 
     }
     const archivedPostHandoverScores = await fixture.read('doctor', `/api/his/v1/doctor/cases/${lipidCase.caseId}/clinical-scores`, clinicalScoreBundleSchema)
     expect(archivedPostHandoverScores.scores.find(s => s.id === 'precise-dapt')?.missingInputs).toContain('pciDaptIndication')
+
+    // Unknown stored bedside questionnaire codes fall back to '未命名床旁问诊项' instead of leaking raw code strings
+    fixture.runtime.database.driver.prepare(`
+      INSERT INTO bedside_questionnaire_answers (
+        workspace_id, epoch, subject_kind, subject_id, patient_id, revision,
+        answers_json, recorded_by_actor_id, recorded_at
+      ) VALUES (?, ?, 'outpatient', ?, ?, 99, ?, 'practitioner-role-doctor', '2026-08-24T12:00:00+08:00')
+    `).run(
+      scenario.workspaceId,
+      scenario.epoch,
+      lipidCase.caseId,
+      lipidPatient.id,
+      JSON.stringify([{ code: 'unmapped_bedside_code_999', textValue: '偶有心悸' }]),
+    )
+    const bedsideWithUnknown = await fixture.read(
+      'doctor',
+      `/api/his/v1/outpatient/cases/${lipidCase.caseId}/bedside-questionnaire`,
+      bedsideQuestionnaireStateSchema,
+    )
+    const unknownItem = bedsideWithUnknown.items.find(item => item.code === 'unmapped_bedside_code_999')
+    expect(unknownItem).toBeDefined()
+    expect(unknownItem?.labelZh).toBe('未命名床旁问诊项')
   }, 120_000)
 })

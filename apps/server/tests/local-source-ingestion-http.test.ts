@@ -153,8 +153,8 @@ async function registerAndStartVisit(
   }
 }
 
-describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Completeness (S3 #556)', () => {
-  it('enforces AC37 source agnosticism across primary HIS and clinmesh-sim-lis-v2, AC38 quarantine/homonym safety, AC39 batch completeness, and AC15 truth isolation', async () => {
+describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Completeness', () => {
+  it('enforces source agnosticism across primary HIS and clinmesh-sim-lis-v2, quarantine/homonym safety, batch completeness, and truth isolation', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     const fixture = await createPciPaymentDrgFixture(prepared)
     fixtures.push(fixture)

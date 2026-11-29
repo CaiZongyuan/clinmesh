@@ -119,7 +119,6 @@ export function doctorWorkspaceAgentActions({
         candidateMedicationClasses: { type: 'string' },
         catalogItemId: { type: 'string' },
         includeDismissed: { type: 'boolean' },
-        includeSilent: { type: 'boolean' },
         reevaluateWithLatestKnowledge: { type: 'boolean' },
         selectedTemplateId: { type: 'string' },
         timing: { type: 'string', enum: [...SYNC_CLINICAL_PROMPT_TIMINGS, ...ASYNC_CLINICAL_PROMPT_TIMINGS] },

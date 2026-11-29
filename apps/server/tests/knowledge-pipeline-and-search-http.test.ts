@@ -48,7 +48,7 @@ function buildSignedPack(unsigned: Record<string, unknown> & { manifest: Record<
   }
 }
 
-describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search (AC33–AC36)', () => {
+describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -101,7 +101,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search (AC33
     return row?.epoch ?? 'epoch-1'
   }
 
-  it('AC33: guarantees 0 online write-knowledge/vocabulary tools and enforces controlled deterministic offline pipeline', async () => {
+  it('guarantees 0 online write-knowledge/vocabulary tools and enforces controlled deterministic offline pipeline', async () => {
     // Verify online catalogs contain ZERO knowledge/vocabulary write operations or agent tools
     expect(countOnlineKnowledgeAndVocabularyWriteTools()).toBe(0)
     const nonReadAgentKnowledgeTools = agentToolCatalog.filter(tool => (
@@ -312,7 +312,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search (AC33
     expect(auditRows.some(r => r.outcome === 'success')).toBe(true)
   })
 
-  it('AC34: builds synthetic v1 -> v2 guideline diff report and holds conflicts in expert adjudication queue without overwriting existing claims', async () => {
+  it('builds synthetic v1 -> v2 guideline diff report and holds conflicts in expert adjudication queue without overwriting existing claims', async () => {
     const { fixture } = await setupRuntime({ registeredClinicianReviewers: [REVIEWER] })
     const v1Doc = syntheticTestGuidelineDocSchema.parse(
       JSON.parse(readFileSync(join(SYNTHETIC_GUIDELINES_DIR, 'synthetic-syndrome-guideline-v1.json'), 'utf8')),
@@ -465,7 +465,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search (AC33
     })
   })
 
-  it('AC35: reports historical facts, pack rules, claims & exam cases affected when exact mapping downgrades to close and excludes it from runtime scoring/red-line', async () => {
+  it('reports historical facts, pack rules, claims & exam cases affected when exact mapping downgrades to close and excludes it from runtime scoring/red-line', async () => {
     const exactPackVocab = {
       mappings: [
         {
@@ -682,7 +682,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search (AC33
     ).matched).toBe(false)
   })
 
-  it('AC36: expands GuidelineCorpus.search("心梗") to match "心肌梗死" passages via approved exact synonyms only', async () => {
+  it('expands GuidelineCorpus.search("心梗") to match "心肌梗死" passages via approved exact synonyms only', async () => {
     const miDoc: GuidelineDocument = {
       passages: [
         {

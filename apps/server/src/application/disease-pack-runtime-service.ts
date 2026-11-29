@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ClinicalFactCategory, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
+import type { ClinicalFact, ClinicalFactCategory, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import {
   diseasePackRuntimeBundleSchema,
@@ -24,6 +24,8 @@ import {
 } from '@clinmesh/contracts/disease-pack'
 import { type PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
+import { formatClinicalFactSummaryZh } from '@clinmesh/core/clinical-fact-ledger'
 import {
   resolveEffectiveConceptVocabulary,
 } from '@clinmesh/core/concept-vocabulary'
@@ -1366,12 +1368,8 @@ export class DiseasePackRuntimeService {
     if (row === undefined || row.status !== 'exited') {
       return { exited: false, exitSummaryDelivered: false, matchedFactIds: [] }
     }
-    if (asOf !== undefined) {
-      const asOfMs = Date.parse(asOf)
-      const exitedMs = Date.parse(row.exited_at)
-      if (Number.isFinite(asOfMs) && Number.isFinite(exitedMs) && exitedMs > asOfMs) {
-        return { exited: false, exitSummaryDelivered: false, matchedFactIds: [] }
-      }
+    if (asOf !== undefined && !isAtOrBeforeCutoff(row.exited_at, asOf)) {
+      return { exited: false, exitSummaryDelivered: false, matchedFactIds: [] }
     }
     const matchedFactIds = z.array(z.string()).catch([]).parse(JSON.parse(row.matched_fact_ids_json))
     return {
@@ -1416,10 +1414,8 @@ export class DiseasePackRuntimeService {
       return { ...activation, exitReasonZh: null, exited: false }
     }
     const existingExit = this.#loadExitState(context, subject.kind, subject.id, packId)
-    const asOfMs = Date.parse(asOf)
-    const existingExitedAtMs = existingExit !== undefined ? Date.parse(existingExit.exited_at) : Number.NaN
     const existingExitAppliesAtAsOf = existingExit?.status === 'exited'
-      && (!Number.isFinite(asOfMs) || !Number.isFinite(existingExitedAtMs) || existingExitedAtMs <= asOfMs)
+      && isAtOrBeforeCutoff(existingExit.exited_at, asOf)
     if (existingExitAppliesAtAsOf && existingExit !== undefined) {
       return {
         ...activation,
@@ -1433,8 +1429,9 @@ export class DiseasePackRuntimeService {
     if (activation.active && existingExit?.status !== 're-enabled') {
       const exitEval = evaluatePackExit(effective, ledger, evalOptions)
       if (exitEval.exited) {
-        const currentVirtualMs = Date.parse(this.#outpatient.virtualTime(context))
-        const isHistoricalAsOf = Number.isFinite(asOfMs) && Number.isFinite(currentVirtualMs) && asOfMs < currentVirtualMs
+        const asOfMs = parseIsoTimestampMs(asOf)
+        const currentVirtualMs = parseIsoTimestampMs(this.#outpatient.virtualTime(context))
+        const isHistoricalAsOf = asOfMs === null || (currentVirtualMs !== null && asOfMs < currentVirtualMs)
         if (!this.#database.driver.inTransaction && !isHistoricalAsOf && existingExit?.status !== 'exited') {
           this.#persistExitedState(context, subject, packId, exitEval, asOf)
         }
@@ -1534,11 +1531,18 @@ export class DiseasePackRuntimeService {
     ))
     const followUpLdlSummary = evaluateLongitudinalLdlComparison(ledger)
     const factsById = new Map(ledger.facts.map(fact => [fact.factId, fact]))
-    const withFactRefs = (condition: PackMatchedCondition): DiseasePackMatchedCondition => ({
-      basedOnFactVersions: toFactVersionRefs(condition.matchedFactIds, factsById).slice(0, 16),
-      descriptionZh: condition.descriptionZh,
-      id: condition.id,
-    })
+    const withFactRefs = (condition: PackMatchedCondition): DiseasePackMatchedCondition => {
+      const matchedFacts = condition.matchedFactIds
+        .map(id => factsById.get(id))
+        .filter((fact): fact is ClinicalFact => fact !== undefined)
+      const factSummaryZh = formatClinicalFactSummaryZh(matchedFacts)
+      return {
+        basedOnFactVersions: toFactVersionRefs(condition.matchedFactIds, factsById).slice(0, 16),
+        descriptionZh: condition.descriptionZh,
+        ...(factSummaryZh === undefined ? {} : { factSummaryZh }),
+        id: condition.id,
+      }
+    }
 
     return diseasePackRuntimeEntrySchema.parse({
       activationReason: activation.activationReason,
@@ -1599,12 +1603,8 @@ export class DiseasePackRuntimeService {
       `).get(context.workspaceId, context.epoch, subjectKind, subjectId, packId),
     )
     if (row === undefined) return undefined
-    if (asOf !== undefined) {
-      const asOfMs = Date.parse(asOf)
-      const updatedMs = Date.parse(row.updated_at)
-      if (Number.isFinite(asOfMs) && Number.isFinite(updatedMs) && updatedMs > asOfMs) {
-        return undefined
-      }
+    if (asOf !== undefined && !isAtOrBeforeCutoff(row.updated_at, asOf)) {
+      return undefined
     }
     return row
   }

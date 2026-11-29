@@ -3,6 +3,7 @@ import {
   type ClinicalPromptCard,
   type ClinicalPromptDiffStatus,
   type ClinicalPromptFactVersionRef,
+  type ClinicalPromptOrderCatalogKind,
   type ClinicalPromptReevaluateDiff,
   type ClinicalPromptRiskTag,
   type ClinicalPromptRuleOutItem,
@@ -30,6 +31,7 @@ import {
   type KnowledgeVersionComparison,
 } from '@clinmesh/contracts/knowledge-claims'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
+import { formatClinicalFactSummaryZh } from './clinical-fact-ledger.ts'
 import {
   classDuplicationFindings,
   doseLimitFindings,
@@ -723,6 +725,40 @@ export interface EvaluatedPackForPromptBuild {
   exitMatchedFactIds?: readonly string[] | undefined
 }
 
+export type OrderCatalogLookupResult =
+  | { catalogItemId: string; catalogItemKind: ClinicalPromptOrderCatalogKind }
+  | { unavailableReasonZh: string }
+
+/** 用编码解析可开立医嘱目录项或返回未开展/无目录说明。 */
+export function enrichPromptSuggestionCatalog(
+  suggestion: ClinicalPromptSuggestion,
+  resolveCatalogItemForCodes?: ((codes: readonly string[]) => OrderCatalogLookupResult | undefined) | undefined,
+): ClinicalPromptSuggestion {
+  if (
+    suggestion.catalogItemId !== undefined
+    || resolveCatalogItemForCodes === undefined
+    || suggestion.itemCodes === undefined
+    || suggestion.itemCodes.length === 0
+    || suggestion.actionKind === 'record-bedside-item'
+    || suggestion.actionKind === 'draft-order-set'
+  ) {
+    return suggestion
+  }
+  const resolved = resolveCatalogItemForCodes(suggestion.itemCodes)
+  if (resolved === undefined) return suggestion
+  if ('catalogItemId' in resolved) {
+    return {
+      ...suggestion,
+      catalogItemId: resolved.catalogItemId,
+      catalogItemKind: resolved.catalogItemKind,
+    }
+  }
+  return {
+    ...suggestion,
+    catalogUnavailableReasonZh: resolved.unavailableReasonZh,
+  }
+}
+
 export interface BuildTimingPromptCardsInput {
   activeMedicationClasses?: readonly string[] | undefined
   asOf: string
@@ -731,6 +767,8 @@ export interface BuildTimingPromptCardsInput {
   evaluatedPacks: readonly EvaluatedPackForPromptBuild[]
   ledger: ClinicalFactLedger
   qualityCheck?: ClinicalQualityCheck | undefined
+  /** 按标准/本地编码解析医院目录项（优先单项、其次组合；无匹配则返回不可开立原因）。 */
+  resolveCatalogItemForCodes?: ((codes: readonly string[]) => OrderCatalogLookupResult | undefined) | undefined
   /** 已由其他来源（如首份已签 12 导联心电图的 ST 结论）回答、不应再算缺项的床旁项目代码。 */
   satisfiedBedsideCodes?: readonly string[] | undefined
   selectedTemplateId?: string | undefined
@@ -817,6 +855,7 @@ function evaluateRuleOutItems(
   ledger: ClinicalFactLedger,
   evalOptions: TriggerEvaluationOptions,
   factsById: ReadonlyMap<string, ClinicalFact>,
+  resolveCatalogItemForCodes?: BuildTimingPromptCardsInput['resolveCatalogItemForCodes'],
 ): ClinicalPromptRuleOutItem[] {
   const orderedCodes = new Set(
     ledger.facts
@@ -832,8 +871,17 @@ function evaluateRuleOutItems(
       ? res.matchedFactIds.map(id => factsById.get(id)).filter((fact): fact is ClinicalFact => fact !== undefined)
       : []
     const resultText = matchedFacts.slice(-3).map(fact => `${fact.itemCode.display}：${fact.value.rawText}`).join('；')
+    const catalogMatch = resolveCatalogItemForCodes !== undefined && spec.itemCodes.length > 0
+      ? resolveCatalogItemForCodes(spec.itemCodes)
+      : undefined
+    const catalogFields = catalogMatch === undefined
+      ? {}
+      : 'catalogItemId' in catalogMatch
+        ? { catalogItemId: catalogMatch.catalogItemId, catalogItemKind: catalogMatch.catalogItemKind }
+        : { catalogItemId: null, catalogItemKind: null, catalogUnavailableReasonZh: catalogMatch.unavailableReasonZh }
     return {
       basedOnFactVersions: res.matched ? toFactVersionRefs(res.matchedFactIds, factsById).slice(0, 16) : [],
+      ...catalogFields,
       id: spec.id,
       itemCodes: [...spec.itemCodes],
       labelZh: spec.labelZh,
@@ -942,6 +990,7 @@ function buildConfusableDifferentialCard(
   ledger: ClinicalFactLedger,
   factsById: ReadonlyMap<string, ClinicalFact>,
   snapshotVersionsByPackId: ReadonlyMap<string, string>,
+  resolveCatalogItemForCodes?: BuildTimingPromptCardsInput['resolveCatalogItemForCodes'],
 ): ClinicalPromptCard {
   const clusterSet = new Set(cluster.packIds)
   const groupKey = `confusable-differential:${cluster.packIds.join('+')}`
@@ -971,16 +1020,17 @@ function buildConfusableDifferentialCard(
       if (res.matched) {
         for (const fid of res.matchedFactIds) matchedFactIds.add(fid)
       }
-      const pendingItems = evaluateRuleOutItems(ruleOut, ledger, evalOpts, factsById).filter(item => item.status !== 'resulted')
+      const pendingItems = evaluateRuleOutItems(ruleOut, ledger, evalOpts, factsById, resolveCatalogItemForCodes)
+        .filter(item => item.status !== 'resulted')
       const missingCodes = pendingItems.flatMap(item => item.itemCodes)
       missingItemLabels.push(...pendingItems.map(item => item.labelZh))
-      suggestions.push({
+      suggestions.push(enrichPromptSuggestionCatalog({
         actionKind: 'review-differential',
         id: `differential-${pid}-${ruleOut.id}`,
         isDraftOnly: true,
         itemCodes: [...new Set([...ruleOut.targetConditionCodes, ...missingCodes])].slice(0, 16),
         labelZh: `${packItem.effective.pack.manifest.titleZh}：核对${ruleOut.titleZh}`,
-      })
+      }, resolveCatalogItemForCodes !== undefined && missingCodes.length > 0 ? () => resolveCatalogItemForCodes(missingCodes) : undefined))
     }
   }
 
@@ -1147,6 +1197,23 @@ function claimToPromptCard(
   })
 }
 
+function mergeFactSummaryTexts(values: ReadonlyArray<string | null | undefined>): string | null {
+  const seen = new Set<string>()
+  const parts: string[] = []
+  for (const value of values) {
+    if (value === null || value === undefined) continue
+    for (const part of value.split('；')) {
+      const trimmed = part.trim()
+      if (trimmed.length === 0 || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      parts.push(trimmed)
+    }
+  }
+  if (parts.length === 0) return null
+  const joined = parts.join('；')
+  return joined.length <= 950 ? joined : `${joined.slice(0, 947)}...`
+}
+
 /** 按指定触发时机与只读临床事实总账构建统一 ClinicalPromptCard 集合（零模型调用）。 */
 /** 把同包表型候选卡的依据事实、建议检查与跨时间线索并入识别卡，二者合成一条提示。 */
 export function mergePhenotypeIntoRecognitionCard(
@@ -1162,6 +1229,7 @@ export function mergePhenotypeIntoRecognitionCard(
     ...recognition,
     basedOnFactVersions: [...factsByKey.values()].slice(0, 64),
     detail: `${recognition.detail}。${phenotype.detail}`,
+    factSummaryZh: mergeFactSummaryTexts([recognition.factSummaryZh, phenotype.factSummaryZh]),
     indicator: recognition.indicator === 'warning' || phenotype.indicator === 'warning' ? 'warning' : recognition.indicator,
     knowledgeStatus: trial ? 'auto-verified' : recognition.knowledgeStatus,
     overrideReasons: [...new Set([...recognition.overrideReasons, ...phenotype.overrideReasons])],
@@ -1174,6 +1242,8 @@ export function mergePhenotypeIntoRecognitionCard(
 function buildRecognitionPromptCard(input: {
   activeRiskTags: readonly ClinicalPromptRiskTag[]
   effective: EffectiveDiseasePack
+  entry: DiseasePackRuntimeEntry
+  factsById?: ReadonlyMap<string, ClinicalFact> | undefined
   packKnowledgeStatus: ClinicalPromptCard['knowledgeStatus']
   snapshotVersion: string | null
   timing: 'encounter-open' | 'report-arrived'
@@ -1181,13 +1251,26 @@ function buildRecognitionPromptCard(input: {
   const rc = input.effective.pack.recognitionCard!
   const packId = input.effective.pack.manifest.id
   const badge = knowledgeBadgeFields(input.packKnowledgeStatus)
+  const triggerFacts = input.entry.matchedTriggers.flatMap(item => item.basedOnFactVersions).slice(0, 64)
+  const fallbackSummary = input.factsById !== undefined && triggerFacts.length > 0
+    ? formatClinicalFactSummaryZh(
+        triggerFacts
+          .map(ref => input.factsById!.get(ref.factId))
+          .filter((fact): fact is ClinicalFact => fact !== undefined),
+      )
+    : undefined
+  const factSummaryZh = mergeFactSummaryTexts([
+    ...input.entry.matchedTriggers.map(item => item.factSummaryZh),
+    fallbackSummary,
+  ])
   return clinicalPromptCardSchema.parse({
-    basedOnFactVersions: [],
+    basedOnFactVersions: triggerFacts,
     blockingTier: 'none',
     cardId: `${input.timing}:recognition:${packId}:${rc.id}`,
     category: 'recognition',
     deliveryMode: 'display',
     detail: `${rc.summaryZh}；${rc.escalationGuidanceZh}`,
+    factSummaryZh,
     indicator: 'warning',
     knowledgeSnapshotVersion: input.snapshotVersion,
     knowledgeStatus: input.packKnowledgeStatus,
@@ -1337,15 +1420,26 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         .filter(item => entry.matchedInapplicableIds.includes(item.id))
         .map(item => item.descriptionZh)
       const matchedConditionText = matchedLabels.join('；') || '命中专病包不适用条件'
+      const inapplicableMatched = entry.matchedInapplicables
+        .filter(item => entry.matchedInapplicableIds.includes(item.id))
+      const inapplicableFactRefs = inapplicableMatched.flatMap(item => item.basedOnFactVersions)
+      const fallbackInappSummary = formatClinicalFactSummaryZh(
+        inapplicableFactRefs
+          .map(ref => factsById.get(ref.factId))
+          .filter((fact): fact is ClinicalFact => fact !== undefined),
+      )
+      const factSummaryZh = mergeFactSummaryTexts([
+        ...inapplicableMatched.map(item => item.factSummaryZh),
+        fallbackInappSummary,
+      ])
       cards.push(clinicalPromptCardSchema.parse({
-        basedOnFactVersions: entry.matchedInapplicables
-          .filter(item => entry.matchedInapplicableIds.includes(item.id))
-          .flatMap(item => item.basedOnFactVersions),
+        basedOnFactVersions: inapplicableFactRefs,
         blockingTier: 'none',
         cardId: `encounter-open:inapplicable:${packId}`,
         category: 'inapplicable-population',
         deliveryMode: 'display',
         detail: `${effective.pack.manifest.titleZh}命中不适用人群条件（${matchedConditionText}），已超出本包范围，请医生自行决策。已停用该包治疗、用药与血运重建建议，仅保留高危病因排查与关键缺项核对边界。`,
+        factSummaryZh,
         indicator: 'warning',
         knowledgeSnapshotVersion: snapshotVersion,
         knowledgeStatus: packStatus,
@@ -1414,7 +1508,13 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         for (const ruleOut of effective.pack.ruleOutChecklist ?? []) {
           const res = evaluatePackTrigger(ruleOut.trigger, input.ledger, evalOptions)
           if (!res.matched) continue
-          const ruleOutItems = evaluateRuleOutItems(ruleOut, input.ledger, evalOptions, factsById)
+          const ruleOutItems = evaluateRuleOutItems(
+            ruleOut,
+            input.ledger,
+            evalOptions,
+            factsById,
+            input.resolveCatalogItemForCodes,
+          )
           const pending = ruleOutItems.filter(item => item.status !== 'resulted')
           const missingLabels = pending.map(item => item.labelZh)
           const missingCodes = pending.flatMap(item => item.itemCodes)
@@ -1424,6 +1524,20 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
           const missingText = missingLabels.length > 0
             ? `；尚缺排查项：${missingLabels.join('、')}`
             : (ruleOut.checkItems && ruleOut.checkItems.length > 0 ? '；必备排查项已齐备' : '')
+          const suggestionCodes = [...new Set([...ruleOut.targetConditionCodes, ...missingCodes])].slice(0, 16)
+          const baseSuggestion: ClinicalPromptSuggestion = {
+            actionKind: 'review-differential',
+            id: `differential-${ruleOut.id}`,
+            isDraftOnly: true,
+            itemCodes: suggestionCodes,
+            labelZh: `核对${ruleOut.titleZh}`,
+          }
+          const enrichedSuggestion = enrichPromptSuggestionCatalog(
+            baseSuggestion,
+            input.resolveCatalogItemForCodes !== undefined && missingCodes.length > 0
+              ? () => input.resolveCatalogItemForCodes!(missingCodes)
+              : undefined,
+          )
           cards.push(clinicalPromptCardSchema.parse({
             basedOnFactVersions: toFactVersionRefs(res.matchedFactIds, factsById),
             blockingTier: 'none',
@@ -1441,15 +1555,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             ruleOutItems,
             sideBySideGroupKey: 'encounter-open:rule-out-checklist',
             source: { label: `${effective.pack.manifest.titleZh} · 鉴别排查清单` },
-            suggestions: [
-              {
-                actionKind: 'review-differential',
-                id: `differential-${ruleOut.id}`,
-                isDraftOnly: true,
-                itemCodes: [...new Set([...ruleOut.targetConditionCodes, ...missingCodes])].slice(0, 16),
-                labelZh: `核对${ruleOut.titleZh}`,
-              },
-            ],
+            suggestions: [enrichedSuggestion],
             summary: missingLabels.length > 0 ? `${ruleOut.titleZh}（尚缺：${missingLabels.join('、')}）` : ruleOut.titleZh,
             timing: 'encounter-open',
             ...packBadge,
@@ -1514,6 +1620,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
           cards.push(buildRecognitionPromptCard({
             activeRiskTags,
             effective,
+            entry,
+            factsById,
             packKnowledgeStatus: packStatus,
             snapshotVersion,
             timing: 'encounter-open',
@@ -1539,20 +1647,23 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         cards.push(clinicalPromptCardSchema.parse({
           basedOnFactVersions: toFactVersionRefs(evaluated.matchedFactIds, factsById),
           blockingTier: tag.severity === 'critical' ? 'alert' : 'none',
-          attachTargets: tag.candidateMedicationClasses === undefined || tag.candidateMedicationClasses.length === 0
+          attachTargets: (tag.candidateMedicationClasses === undefined || tag.candidateMedicationClasses.length === 0) && input.selectedTemplateId === undefined
             ? null
             : {
-                candidateClasses: [...tag.candidateMedicationClasses],
+                candidateClasses: [...(tag.candidateMedicationClasses ?? [])],
                 catalogItemIds: [...new Set(
-                  (input.selectedTemplateId ? input.templateMedicationItemsByTemplateId?.get(input.selectedTemplateId) ?? [] : [])
+                  (input.selectedTemplateId && tag.candidateMedicationClasses !== undefined && tag.candidateMedicationClasses.length > 0
+                    ? input.templateMedicationItemsByTemplateId?.get(input.selectedTemplateId) ?? []
+                    : [])
                     .filter(item => item.classes.some(cls => tag.candidateMedicationClasses?.includes(cls)))
                     .map(item => item.catalogItemId),
                 )],
+                ...(input.selectedTemplateId === undefined ? {} : { templateId: input.selectedTemplateId }),
               },
           cardId: `order-draft-select:risk-tag:${packId}:${tag.id}`,
           category: 'order-set-risk',
           deliveryMode: 'display',
-          detail: `${tag.descriptionZh ?? tag.labelZh}${input.selectedTemplateId ? `（所选组套：${input.selectedTemplateId}）` : ''}`,
+          detail: tag.descriptionZh ?? tag.labelZh,
           indicator: tag.severity,
           knowledgeSnapshotVersion: snapshotVersion,
           knowledgeStatus: packStatus,
@@ -1611,6 +1722,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
           cards.push(buildRecognitionPromptCard({
             activeRiskTags,
             effective,
+            entry,
+            factsById,
             packKnowledgeStatus: packStatus,
             snapshotVersion,
             timing: 'report-arrived',
@@ -1688,6 +1801,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         input.ledger,
         factsById,
         snapshotVersionsByPackId,
+        input.resolveCatalogItemForCodes,
       ))
     }
   }
