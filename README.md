@@ -2,7 +2,7 @@
 
 # ClinMesh
 
-ClinMesh 是面向 Agent 评测、产品验证和医疗信息系统研究的中国公立医院仿真 HIS。系统以 FHIR R5 作为标准互操作接口，以显式业务命令承载挂号、医嘱、药房、收费、医保、库存和病案等医院流程。
+ClinMesh 是面向 Agent 评测、产品验证和医疗信息系统研究的中国公立医院仿真 HIS。系统以 FHIR R5 作为只读标准互操作接口，以显式业务命令承载挂号、分诊、诊疗、医技检查、处方医嘱、药房、收费、医保、住院、手术、DRG 与病案等医院流程，并在 Web 工作台内直接集成 `pi-durable` 临床助手、实时语音交互与 `@ui-sdk/react` 原位协作能力。
 
 项目只处理虚构、合成或不可逆脱敏的演示数据，不用于真实诊疗、真实医保结算或真实患者信息存储。
 
@@ -11,23 +11,24 @@ ClinMesh 是面向 Agent 评测、产品验证和医疗信息系统研究的中�
 ClinMesh 使用 pnpm workspace 和 Turborepo 组织 TypeScript monorepo：
 
 ```text
-Browser
+Browser (apps/web: React 19 + @ui-sdk/react + Tailwind CSS 4)
    |
-   +-- Web static assets
-   +-- /api/*
-   +-- /fhir/R5/*
+   +-- Web static assets & multi-space AppRail (/chat · /agents · /research · /settings)
+   +-- /api/his/v1/* · /api/sim/v1/* · /api/auth/*
+   +-- /api/agents/*  (pi-durable SSE + Park/Signal UI bridge & approvals)
+   +-- /api/voice/*   (Bailian Paraformer realtime STT WS + Sambert TTS)
+   +-- /fhir/R5/*     (FHIR R5 5.0.0 read-only interoperability)
             |
             v
-    apps/server (Hono on Node.js)
-
-DSH Web -- React Surface --> apps/web application/runtime
-        -- browser Tools --> /api/agent/v1/*
-        -- /clinmesh-api --> fixed loopback Hono
+    apps/server (Hono on Node.js + single-writer SQLite)
+            ^
+            |
+    apps/cli (clinmesh CLI + Agent Capability Grant)
 ```
 
-当前工程具备可持久运行的单实例 Web 发布和 DSH 原生 React Surface adapter：同一个 Hono 服务提供 Web 静态资源、SPA fallback、健康检查、会话认证、岗位业务 API、Agent Page Context 和 FHIR R5 只读接口。挂号员、分诊护士、门诊医生、收费员和药师通过共享 Command 推进普通门诊 Encounter；登记员、住院医生与病区护士完成住院建档入科、医嘱执行、检查送检、手术、转科及出院结算清床，病案人员审核并归档医生提交的病案首页，能力边界见[住院与手术流程](docs/architecture/inpatient-workflows.md)。SQLite 保存 FHIR current/history、业务事实、审计、Action Trace、outbox 和 Agent Tool/proposal/review 关联。管理员从中文化 Synthea 纵向病历生成患者，查看可见来源历史，生成 Patient Brief，再将不可变 Synthetic Case Instance 直接开始为普通 HIS 就诊；新 Epoch reset 重放同一病例 revision。
+当前工程具备可持久运行的单实例 Web + Server 发布与独立 Agent CLI：同一个 Hono 服务提供 Web 静态资源、SPA fallback、健康检查、会话认证、十岗位业务 API、内置 `pi-durable` 双智能体会话与审批桥接、阿里云百炼语音接口以及 FHIR R5 只读接口。挂号员、分诊护士、门诊医生、收费员和药师通过共享 Command 推进普通门诊 Encounter；登记员、住院医生、病区护士、病案人员与医保办完成住院建档入科、医嘱执行、按采血管合管送检、手术与同台造影转 PCI、转科、出院结算清床、病案首页归档及 CHS-DRG 3.0 核定，能力边界见[住院与手术流程](docs/architecture/inpatient-workflows.md)。SQLite 保存 FHIR current/history、业务事实、审计、Action Trace、outbox、模型用量账本与智能体持久化会话状态。
 
-DSH 拥有原生模型 Session 与 transcript；ClinMesh Agent Tools 只能读取当前受信页面上下文、导航、编辑草稿和准备人工审阅。正式挂号、分诊、临床、支付和药房 Command 的最终 Actor 始终是点击原生审阅框的登录人类。
+内置 `Clinician Assistant` 运行在服务端 `pi-durable` 持久化运行时中，采用「黑名单 + 高危确认红线，其余默认放行」策略（`GET /api/agents/capabilities`），经 `hisOperationCatalog` 延迟发现、QuickJS `codemode`、临床工作流宏及 `@ui-sdk/react` 浏览器桥接协同起草与导航；所有高风险正式临床与财务提交均自动挂起，等待登录人类医生一键审阅确认后再以登录人类身份执行共享 Command。门诊问诊与助手输入框支持内置阿里云百炼 Paraformer 实时语音转写与 Sambert 患者语音合成（未配置密钥时自动降级浏览器 Web Speech API）。
 
 FHIR 公开面固定为 R5 `5.0.0`，当前只声明并实现资源 read、vread、instance history 和白名单 Search。业务写入只走 `/api/his/v1` 与 `/api/sim/v1` 的受控 Command；服务器不宣告通用 FHIR create/update/delete、自定义 FHIR Operation、项目 Profile 或 Implementation Guide 一致性。
 
@@ -35,47 +36,40 @@ FHIR 公开面固定为 R5 `5.0.0`，当前只声明并实现资源 read、vread
 
 ```text
 apps/
-  web/          Vite + React Web 工作台
-  dsh-web/      DSH Host proxy、execution proof 与 React Surface adapter
-  server/       Node.js Hono 后端、FHIR/HTTP adapter 和 Web 静态资源入口
-  cli/          Agent 原生 HIS CLI、human profile 与 Agent task runtime
-  desktop/      Electron main、preload 和共享 React renderer
-  mobile/       Expo / React Native 移动端
-  docs/         VitePress 文档站配置和公开页面清单
+  web/            Vite + React 19 多空间医院工作台（@ui-sdk/react + 外观主题引擎 + 临床助手 + 语音交互）
+  server/         Node.js Hono 后端、FHIR/HTTP adapter、pi-durable 运行时、语音代理与 config/drg/ 配置
+  cli/            Agent 原生 HIS CLI、human profile、Agent task runtime 与 skills/ 运行时 Skills
+  docs/           Rspress 交互式文档门户配置、公开白名单（public-manifest.ts）与 scripts/ 投影校验脚本
 packages/
-  contracts/    Zod schema、DTO 和 FHIR 辅助类型
-  core/         无平台依赖的领域纯函数和客户端规则
-  ui/           Web/Desktop 视觉 primitives 和设计 token
-  views/        当前 Desktop 工程壳与未来共享业务视图边界
-imaging-assets/ 影像素材清单、匹配规则与报告整理规则（不含像素）
+  contracts/      Zod schema、DTO、HIS Operation Catalog、Agent 能力清单、语音与 FHIR 辅助类型
+  core/           无平台依赖的领域纯函数、临床评分、组套预筛与客户端规则
+  ui/             基于 @ui-sdk/react 与 Tailwind CSS 4 的交互原语、主题引擎与语义 token
+  ontology/       自包含业务本体解析、跨模型校验与图谱查询包
+docs/             8 份顶层全大写核心文档，以及 guides/、architecture/、engineering/、ontology/、glossaries/、decisions/、memory/、research/ 等二级目录
+imaging-assets/   影像素材清单、匹配规则与报告整理规则（不含像素）
 pathology-assets/ 病理切片素材清单与报告整理规则（不含像素）
-docs/           架构、测试、Agent 工程规范和研究记录
-scripts/        文档投影、依赖边界和质量检查
-skills/         项目启动后供运行时 Agent 使用的 ClinMesh CLI skills
-vendor/         固定 commit 的外部源码 submodule
-docs/decisions/ 共享 Agent Notes（架构、流程与测试决策）
+scripts/          ci/、dev/、verify/ 分类的 CI 编排、本地开发与边界／UI／文档／本体校验脚本
 ```
 
-`packages/ui` 是 Web 与 Desktop 当前共同依赖的视觉层；`packages/views` 当前只承载 Desktop 工程壳。Web 工作台保留在 `apps/web`，只有出现第二个实际消费者后才提取共享业务视图。Mobile 只可复用 `contracts` 和 `core` 中的协议、类型、schema 与纯函数，独立管理 React Native UI、导航、安全存储、QueryClient 和发布周期。
+包之间的依赖方向是 `contracts -> core` 与 `ontology`，`ui` 保持独立（不依赖 `core`、`ontology` 或医院业务概念），详细前端架构见[前端架构](docs/architecture/frontend-architecture.md)。
 
 ## 快速开始
 
 需要 Node.js `>=24.9.0` 与 pnpm `11.17.0`（由 `packageManager` 固定，可经 corepack 切换）。
 
 ```sh
-git submodule update --init --recursive
 pnpm install
 cp .env.example .env
 pnpm dev:server
 ```
 
-子模块初始化必须在 `pnpm install` 之前：`apps/dsh-web` 以 `file:` 依赖 `vendor/dsh-react-surface`，缺失时安装失败。`pnpm dev:server` 会自动构建 Web、迁移 SQLite、准备参考资料、seed 演示账号并监听 http://127.0.0.1:51868/ ；需要热更新开发入口时另开终端运行 `pnpm dev:web`（http://127.0.0.1:51888/ ）。
+`pnpm dev:server` 会自动构建 Web、迁移 SQLite、准备参考目录与指南资料、seed 演示账号并监听 `http://127.0.0.1:51868/`；需要前端热更新时另开终端运行 `pnpm dev:web`（`http://127.0.0.1:51888/`），局域网体验运行 `pnpm dev:lan`。
 
-打开 http://127.0.0.1:51868/ ，以 `doctor@demo.clinmesh.local` 和 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（从 `.env.example` 复制时默认为 `ClinMesh-demo-password-2026!`）登录。全部合成岗位账号与密码约定见 [部署指南](docs/deployment.md)。
+打开 `http://127.0.0.1:51868/`，以 `doctor@demo.clinmesh.local` 和 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（从 `.env.example` 复制时默认为 `ClinMesh-demo-password-2026!`）登录。全部十个合成岗位账号与环境配置见 [部署指南](docs/guides/deployment.md)。
 
-默认环境首次启动需要联网，自动同步疾病、药品与检验目录，并取得固定版本的五目录 r3 和 OpenDRG 2026-10-20 完整 DRG 资料；无需人工复制目录或另跑导入。后续启动复用已核验资料，缺失或损坏时重新获取，失败保留既有资料并停止准备。默认安装只准备并核验 DRG 资料，不启用住院分组；按[运行时 DRG 规则启用](docs/deployment.md#运行时-drg-规则启用)物化规则包、提供部署审核并配置环境变量后，住院可进行 CHS-DRG 3.0 预分组与费用推演，归档时冻结分组，医保办以合成支付参数模拟核定。该能力仅用于仿真，不代表地方正式医保分组或结算。
+默认环境首次启动需要联网，自动同步疾病、药品与检验目录，并取得固定版本的五目录 r3 和 OpenDRG 2026-10-20 完整 DRG 资料及 58 份锁定临床指南快照；无需人工复制目录或另跑导入。固定 PCI 病例与五例心肾专病 `Authored Case Pack` 无需配置外部模型即可离线跑通完整门诊与住院流程。默认安装只准备并核验 DRG 资料，不启用住院分组；按[运行时 DRG 规则启用](docs/guides/deployment.md#运行时-drg-规则启用)配置后，住院可进行 CHS-DRG 3.0 预分组、归档冻结与医保办模拟核定。该能力仅用于仿真，不代表地方正式医保分组或结算。
 
-`pnpm dsh:setup`、`pnpm dev:dsh` 和 `pnpm dev:lan` 同样自动准备 DRG 资料。Docker 在镜像构建时取得完整参考资料，容器可离线启动。独立 Node.js 生产部署与其他配置步骤见 [部署指南](docs/deployment.md)。
+独立 Node.js 生产直跑、局域网访问、AI 模型与语音密钥配置步骤见 [部署指南](docs/guides/deployment.md)。
 
 ## Agent CLI
 
@@ -109,49 +103,41 @@ pnpm clinmesh command receipt get \
 
 成功默认输出 JSON；human mode 可显式使用 `--output table`。复杂诊断、处方、检验结果和结构化病历通过 `--input @<workspace-file>` 或 `--input -` 提交。CLI 不提供任意 URL、method/body、SQL、FHIR write、Bundle 或通用 operation invoke。
 
-八个运行时 Agent Skills 位于 [`skills/`](skills)，供项目启动后操作 HIS 的 Agent 使用，按 administrator、registration、triage、doctor、billing、pharmacy 和 FHIR 分域；`clinmesh-shared` 统一说明 context、schema、幂等和错误恢复。命令路径与 Skill 示例由同一测试约束。
+九个运行时 Agent Skills 位于 [`apps/cli/skills/`](apps/cli/skills)，供项目启动后操作 HIS 的 Agent 使用，按 administrator、registration、triage、doctor、billing、pharmacy、inpatient 和 FHIR 分域；`clinmesh-shared` 统一说明 context、schema、幂等和错误恢复。命令路径与 Skill 示例由同一测试约束。
 
 ## 质量检查
 
-主检查集合覆盖共享包、Web、Server、Desktop、文档投影、测试和生产构建：
+主检查集合覆盖边界检查、类型检查、lint、UI 一致性检查、单元／浏览器／E2E 测试、短性能门禁、文档校验与生产构建：
 
 ```sh
 pnpm check
 ```
 
-移动端使用独立检查，避免 Expo 和 React Native 工具链影响其他目标：
-
-```sh
-pnpm check:mobile
-```
-
 常用的窄检查：
 
 ```sh
+pnpm verify:boundaries
 pnpm typecheck
 pnpm lint
+pnpm lint:ui-consistency
 pnpm test
 pnpm doc-sync
-pnpm verify:boundaries
+pnpm verify:ontology
+pnpm docs:check
 pnpm --filter @clinmesh/server test
-pnpm --filter @clinmesh/dsh-web test
-pnpm --filter @clinmesh/dsh-web build
+pnpm --filter @clinmesh/web test
 ```
-
-`pnpm check` 同时构建 standalone Web、DSH Surface artifact 与 Server，并验证 Node.js Server 生产 bundle 可以读取 Web 静态资源；构建 DSH Surface artifact 需要 Bun `1.4.2`。
 
 ## 文档与决策
 
-- [项目介绍与架构概览](docs/overview.md)：新同事入门，先读这一篇。
-- [文档入口](docs/index.md)：按运行使用、当前合同、工程协作和研究导航。
-- [部署指南](docs/deployment.md)、[Agent 操作与反馈](docs/agent-capabilities.md)、[影像检查](docs/imaging.md)与[病理切片会诊](docs/pathology.md)：真实运行与岗位操作。
-- [系统架构](docs/architecture.md)（含[门诊](docs/architecture/outpatient-workflows.md)、[住院与手术](docs/architecture/inpatient-workflows.md)、[处方医嘱与药事](docs/architecture/orders-and-pharmacy.md)、[检验检查与报告](docs/architecture/examinations-and-reports.md)、[收费结算与医保](docs/architecture/billing-and-insurance.md)与[临床决策支持与质控](docs/architecture/clinical-decision-support.md)）、[跨端前端架构](docs/frontend-architecture.md)、[临床 UI 合同](docs/ui/design.md)与[领域词汇](CONTEXT.md)：当前边界与统一语言。
-- [Agent 工程开发](docs/agent-development.md)、[测试策略](docs/testing.md)与[文档规则](docs/AGENTS.md)：协作与验证。
-- [Issue 规格规则](docs/agents/issue-tracker.md)、[Agent Notes](docs/decisions/README.md)、[工程记忆](docs/memory/memory.md)与[研究索引](docs/research/README.md)：需求规格、决策、操作经验和外部证据。
+- [产品定位与架构概览](docs/PRODUCT.md)：新同事入门，先读这一篇。
+- [医院业务全景](docs/BUSINESS.md)、[数据架构与素材边界](docs/DATA.md)、[演进路线图](docs/ROADMAP.md)与[词汇表索引](GLOSSARY-MAP.md)：三上下文领域语言、门诊本体切片与规划方向。
+- [部署指南](docs/guides/deployment.md)、[临床助手能力与协作指南](docs/guides/agent-capabilities.md)、[PCI 黄金病例演示](docs/guides/pci-demo.md)、[影像检查](docs/guides/imaging.md)与[病理切片会诊](docs/guides/pathology.md)：真实运行与岗位操作。
+- [系统架构](docs/ARCHITECTURE.md)（含[门诊](docs/architecture/outpatient-workflows.md)、[住院与手术](docs/architecture/inpatient-workflows.md)、[处方医嘱与药事](docs/architecture/orders-and-pharmacy.md)、[检验检查与报告](docs/architecture/examinations-and-reports.md)、[收费结算与医保](docs/architecture/billing-and-insurance.md)与[临床决策支持与质控](docs/architecture/clinical-decision-support.md)）、[前端架构](docs/architecture/frontend-architecture.md)与[临床 UI 设计合同](docs/DESIGN.md)：当前边界与交互规范。
+- [Agent 工程开发](docs/engineering/agent-development.md)、[测试策略](docs/TESTING.md)与[文档治理规则](docs/AGENTS.md)：协作、目录铁律与验证。
+- [Issue 规格规则](docs/engineering/agents/issue-tracker.md)、[Agent Notes](docs/decisions/README.md)、[工程记忆](docs/memory/memory.md)与[研究索引](docs/research/README.md)：需求规格、决策、操作经验和外部证据。
 
-仓库 Markdown 是唯一可编辑文档来源。`apps/docs/docs.ts` 是公开页面 allowlist，`scripts/project-doc-site.ts` 将文档投影到不会提交的 `apps/docs/.generated`，VitePress 从该目录构建站点。
-
-`.github/workflows/docs.yml` 在默认分支更新后构建并发布 GitHub Pages。仓库需要在 Settings → Pages 中将发布来源设置为 GitHub Actions。
+仓库 Markdown 与 `docs/ontology/` 是唯一可编辑文档与本体来源。`apps/docs/public-manifest.ts` 是公开页面与本体切片白名单（`Public Manifest`），Rspress 门户从中构建静态交互式文档站点（落地页 `/` 与 `docs/PRODUCT.md` 承担门户导航），并由 `.github/workflows/docs.yml` 发布到 GitHub Pages。
 
 影响架构、协议、持久化、工程流程或测试策略的非平凡决策使用 `docs/decisions/` 记录，格式见 [Agent Notes](docs/decisions/README.md)。
 

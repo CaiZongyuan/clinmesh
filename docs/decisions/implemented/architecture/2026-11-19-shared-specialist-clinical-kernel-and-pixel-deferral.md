@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-心内科与肾内科慢病专病流程横跨门诊首诊、急查功能检查与生物标志物、住院接诊分床、风险评分、指南核对、医嘱组套预筛、多支冠脉造影与 FFR 生理学决策、围术期水化、双层临床质控门禁、品规级甲乙丙医保结算以及出院后门诊随访。若把评分公式、指南检索、组套禁忌剔除或质控规则分散在前端组件、DSH 页面工具或 CLI 脚本中各自实现，人类工作台、DSH Surface 与 Agent CLI 将出现不一致的临床结论或越权空洞；同时 DSH browser Tool broker 严格限制单次注册不超过 32 个 Tool，门诊“检验检查”栏目已达 31 个 Tool，且客户端单文件包 `apps/dsh-web/lib/client.js` 受 5,500,000 字节硬上限约束（[DSH 客户端语法压缩与体积预算](../testing/2026-11-13-dsh-client-syntax-compaction.md)）。此外，心电图波形、超声心动图动态切面与冠脉造影电影序列缺乏像放射 DICOM 或乳腺 H&E 切片那样已完成公开许可核验、去标识与报告逐项核对的真实像素资产链，若强行伪造合成波形／造影图像或依赖多模态模型看图判读，既破坏确定性验收，也会引入未经核实的医学视觉信号。
+心内科与肾内科慢病专病流程横跨门诊首诊、急查功能检查与生物标志物、住院接诊分床、风险评分、指南核对、医嘱组套预筛、多支冠脉造影与 FFR 生理学决策、围术期水化、双层临床质控门禁、品规级甲乙丙医保结算以及出院后门诊随访。若把评分公式、指南检索、组套禁忌剔除或质控规则分散在前端组件、页面工具或 CLI 脚本中各自实现，人类工作台与各 Agent 入口将出现不一致的临床结论或越权空洞；交付当时 DSH browser Tool broker 亦限制单次注册不超过 32 个 Tool 且客户端单文件包体受 5,500,000 字节上限约束。此外，心电图波形、超声心动图动态切面与冠脉造影电影序列缺乏像放射 DICOM 或乳腺 H&E 切片那样已完成公开许可核验、去标识与报告逐项核对的真实像素资产链，若强行伪造合成波形／造影图像或依赖多模态模型看图判读，既破坏确定性验收，也会引入未经核实的医学视觉信号。
 
 ## Decision
 
@@ -30,4 +30,4 @@ Status: implemented
 
 - 人类工作台、DSH Surface 与 Agent CLI 在五例代表性心肾专病全链路（NSTEMI 急诊转住院血运重建与随访、择期缺血性 LAD 单支架 PCI、临界病变阴性 FFR 拦截转保守 GDMT、CKD G3b 围术期水化护肾 PCI、2 型糖尿病合并 CKD G4 红线拦截与甲乙丙混合处方结算）上共享完全一致的领域规则、审计链与回执恢复语义。
 - DSH 全角色全栏目／阶段 Tool 数量保持 `<= 32`，`apps/dsh-web/lib/client.js` 保持在 5,500,000 字节上限内，且不依赖外部模型即可完成端到端回归验收。
-- 当前词汇归 [领域词汇](../../../../CONTEXT.md)，Agent 能力与目录边界归 [Agent 集成](../../../architecture/agent-integration.md)与 [DSH 页面操作](../../../agent-capabilities.md)，临床与仿真规则归 [临床决策支持与质控](../../../architecture/clinical-decision-support.md)、[检验、检查与报告](../../../architecture/examinations-and-reports.md)与 [仿真、病例与素材](../../../architecture/simulation.md)。
+- 当前词汇归 [词汇表索引](../../../../GLOSSARY-MAP.md)，Agent 能力与目录边界归 [Agent 集成](../../../architecture/agent-integration.md)与 [临床助手能力与协作指南](../../../guides/agent-capabilities.md)，临床与仿真规则归 [临床决策支持与质控](../../../architecture/clinical-decision-support.md)、[检验、检查与报告](../../../architecture/examinations-and-reports.md)与 [仿真、病例与素材](../../../architecture/simulation.md)。

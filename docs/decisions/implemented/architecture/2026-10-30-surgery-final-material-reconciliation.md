@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-以单一手术与计费 owner 串联术前不可变快照、术中逐笔／术后补录更正、完术净差额核实及按偏离裁决的留痕规则，详细业务与界面合同见[住院与手术流程](../../../architecture/inpatient-workflows.md)及[临床 UI 设计](../../../ui/design.md)：
+以单一手术与计费 owner 串联术前不可变快照、术中逐笔／术后补录更正、完术净差额核实及按偏离裁决的留痕规则，详细业务与界面合同见[住院与手术流程](../../../architecture/inpatient-workflows.md)及[临床 UI 设计](../../../DESIGN.md)：
 
 1. **术前不可变确认基线（`inpatient_material_plan_confirmation`）**：单次耗材清单确认在替换预留的同一 Command 事务内追加不可变术前快照，冻结确认人、依据指纹、材料目录版本、规格、单位、数量与单价；预留消耗或释放不改变该基线，无跨来源明确取代关系时如实并列保留供术后核查比对，绝不从剩余预留或当前草稿反推历史计划。
 2. **单 `Procedure` 分阶段生命周期、追加更正与术后独立补录**：手术以同一实际 `Procedure` 区分 `in-progress` 与 `completed`（分组与病案首页只消费已完成集合）。术中耗材登记不可覆盖：纠错通过 `correct-material` 追加原使用说明、共用 `InpatientBilling.reverse` 精确冲正引用及可选替代使用；完术后在院、未封账且未归档窗口内发现漏记全新耗材时，通过独立窄命令 `inpatient.surgery.supplement-material` 追加 `recordingKind=postoperative-addendum` 记录与材料费（校验医生审阅的 `expectedCharge` 单价与单位断言，保留原完成时间与唯一术式费）。

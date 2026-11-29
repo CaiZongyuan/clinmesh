@@ -1,0 +1,137 @@
+# M4 业务联动模型 (Automation) - m4-scenario-model.yaml
+model_type: SCENARIO
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+event_scenarios:
+  - id: AUTO-REG-ATOMIC-MATERIALIZE
+    name: 现场挂号原子物化候诊、账目与问诊上下文
+    description: 挂号员提交合成病例现场挂号并在事务内分配耐用门诊号后，同步原子创建分诊 QueueTask、Account、挂号 ChargeItem 与受控 Consultation 对话聚合。
+    sourceObjectRef: AGG-REGISTRATION
+    targetObjectRefs:
+      - AGG-ENCOUNTER
+      - AGG-QUEUE-TASK
+      - AGG-CHARGE-ITEM
+      - AGG-CONSULTATION
+    triggerBehaviorRef: BEH-REG-START-SYNTHETIC-CASE
+    triggerEventRef: EVT-REG-CREATED
+    involvedAggregates:
+      - AGG-REGISTRATION
+      - AGG-ENCOUNTER
+      - AGG-QUEUE-TASK
+      - AGG-CHARGE-ITEM
+      - AGG-CONSULTATION
+    preconditions:
+      - 合成病例处于 brief-ready 状态且已选定不可变 Patient Persona Revision
+      - 挂号发号器处于 active 状态且未达容量上限
+    postconditions:
+      - 病例移出待挂号列表并置为 awaiting-triage
+      - 挂号记录、Encounter、分诊队列任务、挂号费用与问诊聚合在同一 SQLite 事务提交
+    steps:
+      - stepOrder: 1
+        stepId: STEP-REG-1
+        stepType: RULE_EVALUATE
+        refId: RULE-REG-CONCURRENT-MUTEX
+        nextSteps:
+          - STEP-REG-2
+        targetAggregate: AGG-REGISTRATION
+        description: 校验病例 revision 乐观锁与发号权威完整性。
+      - stepOrder: 2
+        stepId: STEP-REG-2
+        stepType: EVENT_EMIT
+        refId: EVT-REG-CREATED
+        nextSteps:
+          - STEP-REG-3
+        targetAggregate: AGG-REGISTRATION
+        description: 挂号记录落库并产出 Registration.Created 事件。
+      - stepOrder: 3
+        stepId: STEP-REG-3
+        stepType: BEHAVIOR_CALL
+        refId: BEH-SYS-MATERIALIZE-VISIT-ARTIFACTS
+        targetAggregate: AGG-ENCOUNTER
+        description: 同步原子物化分诊任务、门诊账户、挂号应收账项与受控问诊聚合。
+    uiTriggerScreen: SCR-REGISTRAR-WORKBENCH
+
+  - id: AUTO-PREPAID-LAB-LIS-RELEASE
+    name: 检验预付费足额确定后 outbox 触发 LIS 受理与报告签发
+    description: 收费员确认收款或从未知结果恢复收敛后，若原检验费用满足 prepaid-v1 确定足额覆盖且无未决资金，经持久 outbox 驱动 lis-system 冻结首次放行快照并签发不可变诊断报告。
+    sourceObjectRef: AGG-PAYMENT-TRANSACTION
+    targetObjectRefs:
+      - AGG-CHARGE-ITEM
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-DIAGNOSTIC-REPORT
+    triggerBehaviorRef: BEH-PAY-CONFIRM
+    triggerEventRef: EVT-PAY-CONFIRMED
+    involvedAggregates:
+      - AGG-PAYMENT-TRANSACTION
+      - AGG-CHARGE-ITEM
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-DIAGNOSTIC-REPORT
+    preconditions:
+      - 原检验费用净实收加有效医保覆盖已足额覆盖净应收
+      - 关联收款与退款尝试不存在任何 unknown 未决状态
+    postconditions:
+      - 检验申请冻结首次放行快照并推进至 reported
+      - 原子签发不可变 Specimen、Observation、DiagnosticReport 与 Provenance
+    steps:
+      - stepOrder: 1
+        stepId: STEP-LIS-1
+        stepType: RULE_EVALUATE
+        refId: RULE-INV-PREPAID-RELEASE-GATE
+        nextSteps:
+          - STEP-LIS-2
+        targetAggregate: AGG-CHARGE-ITEM
+        description: 在受理事务内重验资金确定性与未取消状态。
+      - stepOrder: 2
+        stepId: STEP-LIS-2
+        stepType: BEHAVIOR_CALL
+        refId: BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+        nextSteps:
+          - STEP-LIS-3
+        targetAggregate: AGG-DIAGNOSTIC-REPORT
+        description: 受控系统执行者 lis-system 受理申请并生成确定性结果报告。
+      - stepOrder: 3
+        stepId: STEP-LIS-3
+        stepType: EVENT_EMIT
+        refId: EVT-REPORT-PUBLISHED
+        targetAggregate: AGG-DIAGNOSTIC-REPORT
+        description: 签发 DiagnosticReport.Published 事件等待负责医生阅读并确认已阅。
+    uiTriggerScreen: SCR-BILLING-WORKBENCH
+
+  - id: AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE
+    name: 完诊后药房发药与取消检查退款收敛推进 Scenario Run
+    description: 临床完诊（Encounter completed）后，本院处方完成调剂发药或已取消检查完成原路退款时，统一评估当前 Epoch 收敛条件并仅在全部责任归零时将 Scenario Run 推进至 completed。
+    sourceObjectRef: AGG-DISPENSE
+    targetObjectRefs:
+      - AGG-PRESCRIPTION
+      - AGG-ENCOUNTER
+      - AGG-PAYMENT-TRANSACTION
+    triggerBehaviorRef: BEH-RX-DISPENSE
+    triggerEventRef: EVT-RX-DISPENSED
+    involvedAggregates:
+      - AGG-DISPENSE
+      - AGG-PRESCRIPTION
+      - AGG-ENCOUNTER
+      - AGG-PAYMENT-TRANSACTION
+    preconditions:
+      - 门诊 Encounter 已临床完诊（Encounter.status == completed）
+      - 本院处方已全额结清并完成药房调剂发药
+    postconditions:
+      - 若当前 Epoch 无未完诊门诊、无未归档住院且取消检查退款责任归零，Scenario Run 转为 completed
+      - 绝不回写既有临床 Encounter、病历或费用历史
+    steps:
+      - stepOrder: 1
+        stepId: STEP-CONV-1
+        stepType: EVENT_EMIT
+        refId: EVT-RX-DISPENSED
+        nextSteps:
+          - STEP-CONV-2
+        targetAggregate: AGG-DISPENSE
+        description: 药房发药提交 MedicationDispense 与 InventoryMovement 并产出 Dispense.Completed。
+      - stepOrder: 2
+        stepId: STEP-CONV-2
+        stepType: BEHAVIOR_CALL
+        refId: BEH-SYS-EVALUATE-SCENARIO-CONVERGENCE
+        targetAggregate: AGG-ENCOUNTER
+        description: 复核当前 Epoch 全部门诊完诊与取消检查退款归零条件，决定是否收敛 Scenario Run。
+    uiTriggerScreen: SCR-PHARMACY-WORKBENCH

@@ -1,0 +1,435 @@
+# M7 临床只读视图与查询模型 (Clinical Read View & Query) - m7-report-model.yaml
+model_type: QUERY_REPORT
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+query_reports:
+  - id: RPT-READY-SYNTHETIC-CASES
+    name: 待挂号合成病例列表视图
+    alias: 待挂号病例列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-READY-CASES
+    description: 仅返回当前 Workspace 处于 brief-ready 且未开始的合成病例安全人口学与修订版本投影，严格排除仿真私有真值与隐藏病史。
+    primarySource:
+      aggregateRef: AGG-REGISTRATION
+      alias: reg
+    joins:
+      - joinId: JN-READY-PATIENT
+        joinType: LEFT
+        aggregateRef: AGG-PATIENT
+        alias: pat
+        relationRef: ASSOC-REG-PATIENT
+        onCondition: reg.patientId = pat.id
+    parameters:
+      - name: search
+        label: 姓名或病例检索关键词
+        type: String
+        required: false
+      - name: page
+        label: 页码
+        type: Integer
+        required: false
+        defaultValue: 1
+      - name: pageSize
+        label: 每页条数
+        type: Integer
+        required: false
+        defaultValue: 20
+    conditions:
+      - conditionId: COND-SEARCH
+        field: pat.fullName
+        operator: LIKE
+        parameterRef: search
+        skipWhenParameterEmpty: true
+    resultColumns:
+      - name: syntheticCaseId
+        label: 合成病例标识
+        sourceExpr: reg.syntheticCaseId
+        dataType: String
+      - name: fullName
+        label: 患者姓名
+        sourceExpr: pat.fullName
+        dataType: String
+      - name: status
+        label: 就绪状态
+        sourceExpr: reg.status
+        dataType: String
+    groupBy: []
+    orderBy:
+      - field: reg.visitDate
+        direction: DESC
+    pagination:
+      enabled: true
+      defaultPageSize: 20
+      maxPageSize: 100
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT sci.id AS syntheticCaseId, spp.display_name AS fullName, sci.status FROM synthetic_case_instance sci JOIN synthetic_patient_profile spp ON sci.profile_id = spp.id WHERE sci.status = 'brief-ready' AND (:search IS NULL OR spp.display_name LIKE '%' || :search || '%') LIMIT :pageSize OFFSET (:page - 1) * :pageSize"
+      parameterMappings:
+        - search
+        - page
+        - pageSize
+      resultMappings:
+        - syntheticCaseId
+        - fullName
+        - status
+    uiScreenRefs:
+      - SCR-REGISTRAR-WORKBENCH
+
+  - id: RPT-TRIAGE-QUEUE
+    name: 门诊分诊候诊工作队列视图
+    alias: 分诊候诊队列
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-TRIAGE-QUEUE
+    description: 展示当前 Workspace/Epoch 待分诊与已分诊患者队列、挂号信息及已录入体征摘要。
+    primarySource:
+      aggregateRef: AGG-TRIAGE
+      alias: tri
+    joins:
+      - joinId: JN-TRI-ENC
+        joinType: INNER
+        aggregateRef: AGG-ENCOUNTER
+        alias: enc
+        relationRef: ASSOC-TRIAGE-ENCOUNTER
+        onCondition: tri.encounterId = enc.id
+    parameters:
+      - name: status
+        label: 分诊任务状态
+        type: String
+        required: true
+    conditions:
+      - conditionId: COND-TRI-STATUS
+        field: enc.workflowStage
+        operator: "="
+        parameterRef: status
+    resultColumns:
+      - name: encounterId
+        label: 就诊标识
+        sourceExpr: enc.id
+        dataType: String
+      - name: registrationNumber
+        label: 门诊号
+        sourceExpr: enc.registrationNumber
+        dataType: String
+      - name: acuityCode
+        label: 分诊分级
+        sourceExpr: tri.acuityCode
+        dataType: String
+    groupBy: []
+    orderBy:
+      - field: tri.recordedAt
+        direction: DESC
+    pagination:
+      enabled: true
+      defaultPageSize: 20
+      maxPageSize: 100
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT oc.encounter_id AS encounterId, oc.registration_number AS registrationNumber, tr.acuity_code AS acuityCode FROM outpatient_case oc LEFT JOIN triage_record tr ON tr.encounter_id = oc.encounter_id WHERE oc.triage_status = :status"
+      parameterMappings:
+        - status
+      resultMappings:
+        - encounterId
+        - registrationNumber
+        - acuityCode
+    uiScreenRefs:
+      - SCR-TRIAGE-WORKBENCH
+
+  - id: RPT-DOCTOR-QUEUE
+    name: 门诊医生候诊与在诊工作队列视图
+    alias: 医生候诊队列
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-DOCTOR-QUEUE
+    description: 返回待接诊与本人负责的在诊病例列表、门诊号、分诊急危重分级与生命体征摘要。
+    primarySource:
+      aggregateRef: AGG-ENCOUNTER
+      alias: enc
+    joins:
+      - joinId: JN-DOC-PAT
+        joinType: INNER
+        aggregateRef: AGG-PATIENT
+        alias: pat
+        relationRef: ASSOC-ENCOUNTER-PATIENT
+        onCondition: enc.patientId = pat.id
+    parameters:
+      - name: view
+        label: 队列视图筛选
+        type: String
+        required: false
+    conditions:
+      - conditionId: COND-DOC-VIEW
+        field: enc.workflowStage
+        operator: "="
+        parameterRef: view
+        skipWhenParameterEmpty: true
+    resultColumns:
+      - name: outpatientCaseId
+        label: 病例编号
+        sourceExpr: enc.outpatientCaseId
+        dataType: String
+      - name: registrationNumber
+        label: 门诊号
+        sourceExpr: enc.registrationNumber
+        dataType: String
+      - name: patientName
+        label: 患者姓名
+        sourceExpr: pat.fullName
+        dataType: String
+      - name: status
+        label: 就诊状态
+        sourceExpr: enc.status
+        dataType: String
+    groupBy: []
+    orderBy:
+      - field: enc.outpatientCaseId
+        direction: ASC
+    pagination:
+      enabled: true
+      defaultPageSize: 20
+      maxPageSize: 100
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT oc.id AS outpatientCaseId, oc.registration_number AS registrationNumber, oc.patient_name AS patientName, oc.status FROM outpatient_case oc WHERE (:view IS NULL OR oc.workflow_stage = :view)"
+      parameterMappings:
+        - view
+      resultMappings:
+        - outpatientCaseId
+        - registrationNumber
+        - patientName
+        - status
+    uiScreenRefs:
+      - SCR-DOCTOR-CASE-WORKBENCH
+
+  - id: RPT-COMPLETION-PREVIEW
+    name: 门诊七项完诊门禁检查预览视图
+    alias: 完诊七项门禁预览
+    queryType: DETAIL_QUERY
+    behaviorRef: BEH-QRY-COMPLETION-PREVIEW
+    description: 实时评估并返回主诊断已确认、病历已签署、必要报告已阅、用药结论已记录、无未处理草稿（含签后修订差异）、处置完整与随访完整七项检查结果。
+    primarySource:
+      aggregateRef: AGG-ENCOUNTER
+      alias: enc
+    joins: []
+    parameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+    conditions:
+      - conditionId: COND-COMP-ENC
+        field: enc.id
+        operator: "="
+        parameterRef: encounterId
+    resultColumns:
+      - name: encounterId
+        label: 门诊就诊标识
+        sourceExpr: enc.id
+        dataType: String
+      - name: status
+        label: 当前就诊状态
+        sourceExpr: enc.status
+        dataType: String
+    groupBy: []
+    orderBy: []
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT oc.encounter_id AS encounterId, oc.status FROM outpatient_case oc WHERE oc.encounter_id = :encounterId"
+      parameterMappings:
+        - encounterId
+      resultMappings:
+        - encounterId
+        - status
+    uiScreenRefs:
+      - SCR-DOCTOR-CASE-WORKBENCH
+
+  - id: RPT-COMPLETED-CASES
+    name: 已完诊门诊病例库检索视图
+    alias: 已完诊病例库检索
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-COMPLETED-CASES
+    description: 按患者、完诊日期闭区间与主次诊断分页检索当前主接诊医生负责的已完诊病例，按 actualPeriod.end 降序、病例 ID 升序输出。
+    primarySource:
+      aggregateRef: AGG-ENCOUNTER
+      alias: enc
+    joins:
+      - joinId: JN-DONE-PAT
+        joinType: INNER
+        aggregateRef: AGG-PATIENT
+        alias: pat
+        relationRef: ASSOC-ENCOUNTER-PATIENT
+        onCondition: enc.patientId = pat.id
+    parameters:
+      - name: completedFrom
+        label: 完诊起始日期
+        type: Date
+        required: false
+      - name: completedTo
+        label: 完诊截止日期
+        type: Date
+        required: false
+    conditions:
+      - conditionId: COND-DONE-FROM
+        field: enc.completedAt
+        operator: ">="
+        parameterRef: completedFrom
+        skipWhenParameterEmpty: true
+      - conditionId: COND-DONE-TO
+        field: enc.completedAt
+        operator: "<="
+        parameterRef: completedTo
+        skipWhenParameterEmpty: true
+    resultColumns:
+      - name: outpatientCaseId
+        label: 病例编号
+        sourceExpr: enc.outpatientCaseId
+        dataType: String
+      - name: patientName
+        label: 患者姓名
+        sourceExpr: pat.fullName
+        dataType: String
+      - name: completedAt
+        label: 完诊时间
+        sourceExpr: enc.completedAt
+        dataType: DateTime
+    groupBy: []
+    orderBy:
+      - field: enc.completedAt
+        direction: DESC
+    pagination:
+      enabled: true
+      defaultPageSize: 20
+      maxPageSize: 100
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT oc.id AS outpatientCaseId, oc.patient_name AS patientName, oc.completed_at AS completedAt FROM outpatient_case oc WHERE oc.status = 'completed' AND (:completedFrom IS NULL OR oc.completed_at >= :completedFrom) AND (:completedTo IS NULL OR oc.completed_at <= :completedTo) ORDER BY oc.completed_at DESC, oc.id ASC"
+      parameterMappings:
+        - completedFrom
+        - completedTo
+      resultMappings:
+        - outpatientCaseId
+        - patientName
+        - completedAt
+    uiScreenRefs:
+      - SCR-DOCTOR-CASE-WORKBENCH
+
+  - id: RPT-BILLING-QUEUE
+    name: 门诊收费与待恢复交易工作队列视图
+    alias: 门诊收费队列
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-BILLING-QUEUE
+    description: 按费用类别（laboratory/examination/imaging/pathology/medication）与财务状态（pending/paid/ambiguous/declined）列出原 ChargeItem 及待恢复未知支付。
+    primarySource:
+      aggregateRef: AGG-CHARGE-ITEM
+      alias: chg
+    joins:
+      - joinId: JN-CHG-ENC
+        joinType: INNER
+        aggregateRef: AGG-ENCOUNTER
+        alias: enc
+        relationRef: ASSOC-CHARGE-ENCOUNTER
+        onCondition: chg.encounterId = enc.id
+    parameters:
+      - name: category
+        label: 费用类别
+        type: String
+        required: true
+      - name: status
+        label: 财务状态
+        type: String
+        required: true
+    conditions:
+      - conditionId: COND-CHG-CAT
+        field: chg.category
+        operator: "="
+        parameterRef: category
+      - conditionId: COND-CHG-STAT
+        field: chg.status
+        operator: "="
+        parameterRef: status
+    resultColumns:
+      - name: chargeItemId
+        label: 费用账项标识
+        sourceExpr: chg.id
+        dataType: String
+      - name: netReceivableFen
+        label: 净应收金额（分）
+        sourceExpr: chg.netReceivableFen
+        dataType: Integer
+      - name: status
+        label: 财务状态
+        sourceExpr: chg.status
+        dataType: String
+    groupBy: []
+    orderBy:
+      - field: chg.id
+        direction: DESC
+    pagination:
+      enabled: true
+      defaultPageSize: 20
+      maxPageSize: 100
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT cr.id AS chargeItemId, cr.net_receivable_fen AS netReceivableFen, cr.status FROM charge_record cr WHERE cr.category = :category AND cr.status = :status"
+      parameterMappings:
+        - category
+        - status
+      resultMappings:
+        - chargeItemId
+        - netReceivableFen
+        - status
+    uiScreenRefs:
+      - SCR-BILLING-WORKBENCH
+
+  - id: RPT-PHARMACY-QUEUE
+    name: 门诊药房待审方与发药工作队列视图
+    alias: 药房待发药队列
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-PHARMACY-QUEUE
+    description: 按调剂状态列出已完诊、未撤回且费用结清的本院药房处方、给药途径 routeCode 及可用批次库存。
+    primarySource:
+      aggregateRef: AGG-DISPENSE
+      alias: disp
+    joins:
+      - joinId: JN-DISP-RX
+        joinType: INNER
+        aggregateRef: AGG-PRESCRIPTION
+        alias: rx
+        relationRef: ASSOC-DISPENSE-RX
+        onCondition: disp.prescriptionId = rx.id
+    parameters:
+      - name: status
+        label: 调剂状态
+        type: String
+        required: true
+    conditions:
+      - conditionId: COND-DISP-STAT
+        field: disp.status
+        operator: "="
+        parameterRef: status
+    resultColumns:
+      - name: prescriptionNumber
+        label: 处方编号
+        sourceExpr: rx.prescriptionNumber
+        dataType: String
+      - name: status
+        label: 调剂状态
+        sourceExpr: disp.status
+        dataType: String
+    groupBy: []
+    orderBy:
+      - field: disp.id
+        direction: DESC
+    pagination:
+      enabled: true
+      defaultPageSize: 20
+      maxPageSize: 100
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT p.prescription_number AS prescriptionNumber, d.status FROM dispense d JOIN prescription p ON d.prescription_id = p.id WHERE d.status = :status"
+      parameterMappings:
+        - status
+      resultMappings:
+        - prescriptionNumber
+        - status
+    uiScreenRefs:
+      - SCR-PHARMACY-WORKBENCH

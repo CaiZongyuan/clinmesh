@@ -1,0 +1,172 @@
+@import "@clinmesh/ui/styles.css";
+@import "@xyflow/react/dist/style.css";
+
+@custom-variant dark (&:is(.dark *, .rp-dark *));
+
+@source "../../src/**/*.{ts,tsx}";
+@source "../../.generated/docs/**/*.{md,mdx}";
+
+/* 桥接 Rspress v2 亮暗主题变量到 ClinMesh 临床语义色板 */
+:root {
+  --rp-c-brand: #1764c0;
+  --rp-c-brand-light: #2b7bd9;
+  --rp-c-brand-lighter: #dce9fa;
+  --rp-c-brand-dark: #114e98;
+  --rp-c-brand-darker: #0c3b75;
+  --rp-c-brand-tint: rgba(23, 100, 192, 0.12);
+  --rp-c-bg: #ffffff;
+  --rp-c-bg-soft: #f5f6f7;
+  --rp-c-bg-mute: #ebeef2;
+  --rp-c-divider-light: #dce0e5;
+  --rp-c-text-1: #0f1115;
+  --rp-c-text-2: #4b525a;
+}
+
+html.rp-dark {
+  color-scheme: dark;
+  --rp-c-brand: #8dbbff;
+  --rp-c-brand-light: #a7caff;
+  --rp-c-brand-lighter: #24344c;
+  --rp-c-brand-dark: #6ba5f7;
+  --rp-c-brand-darker: #4e8de8;
+  --rp-c-brand-tint: rgba(141, 187, 255, 0.14);
+  --rp-c-bg: #151517;
+  --rp-c-bg-soft: #1d1e21;
+  --rp-c-bg-mute: #2c2c2e;
+  --rp-c-divider-light: rgba(255, 255, 255, 0.12);
+  --rp-c-text-1: #f9fafb;
+  --rp-c-text-2: #cfd3d6;
+
+  /* 镜像 @clinmesh/ui .dark 变量，保证切换 Rspress 暗色时真实临床组件自动同步 */
+  --background: #151517;
+  --app-shell: #101012;
+  --foreground: #f9fafb;
+  --card: #232324;
+  --card-foreground: #f9fafb;
+  --popover: #353638;
+  --popover-foreground: #f9fafb;
+  --primary: #f9fafb;
+  --primary-foreground: #151517;
+  --secondary: #43454a;
+  --secondary-foreground: var(--foreground);
+  --muted: #2c2c2e;
+  --muted-foreground: #cfd3d6;
+  --accent: #24344c;
+  --accent-foreground: #a7caff;
+  --destructive: #ff9b9b;
+  --destructive-foreground: #151517;
+  --success: #7ddba4;
+  --success-foreground: #151517;
+  --warning: #f4ca7b;
+  --warning-foreground: #151517;
+  --info: #8dbbff;
+  --info-foreground: #151517;
+  --border: #ffffff1f;
+  --input: #848b96;
+  --sidebar: #1b1b1c;
+  --ui-background: var(--background);
+  --ui-foreground: var(--foreground);
+  --ui-muted: var(--muted);
+  --ui-muted-foreground: var(--muted-foreground);
+  --ui-border: var(--border);
+  --ui-input: var(--input);
+  --ui-primary: var(--primary);
+  --ui-primary-foreground: var(--primary-foreground);
+  --ui-destructive: var(--destructive);
+  --ui-ring: var(--ring);
+  --ui-ring-border: var(--ring);
+}
+
+/* 允许 ComponentPreview 舞台在全局暗色模式下独立切回临床亮色主题 */
+[data-preview-theme="light"] {
+  color-scheme: light;
+  --background: #f5f6f7;
+  --app-shell: #eceff3;
+  --foreground: #0f1115;
+  --card: #ffffff;
+  --card-foreground: #0f1115;
+  --popover: #ffffff;
+  --popover-foreground: #0f1115;
+  --primary: #0f1115;
+  --primary-foreground: #ffffff;
+  --secondary: #ebeef2;
+  --secondary-foreground: #0f1115;
+  --muted: #f5f6f7;
+  --muted-foreground: #61666b;
+  --accent: #e9f0fc;
+  --accent-foreground: #175fb8;
+  --destructive: #b4232c;
+  --destructive-foreground: #ffffff;
+  --success: #187442;
+  --success-foreground: #ffffff;
+  --warning: #875b0c;
+  --warning-foreground: #ffffff;
+  --info: #1764c0;
+  --info-foreground: #ffffff;
+  --border: #dce0e5;
+  --input: #7e8793;
+  --sidebar: #f9fafb;
+  --ui-background: var(--background);
+  --ui-foreground: var(--foreground);
+  --ui-muted: var(--muted);
+  --ui-muted-foreground: var(--muted-foreground);
+  --ui-border: var(--border);
+  --ui-input: var(--input);
+  --ui-primary: var(--primary);
+  --ui-primary-foreground: var(--primary-foreground);
+  --ui-destructive: var(--destructive);
+}
+
+/* 保持文档页正文背景与 Rspress 壳一致，避免 @clinmesh/ui base layer 的 body 背景干扰 */
+body {
+  background-color: var(--rp-c-bg);
+  color: var(--rp-c-text-1);
+}
+
+/* 交互式探索器与真实组件预览舞台：隔离 .rp-doc 排版的 ul/li/p/table 侵入 */
+.clinmesh-portal-stage {
+  font-family: var(--font-ui);
+  color: var(--foreground);
+}
+
+.clinmesh-portal-stage ul,
+.clinmesh-portal-stage ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.clinmesh-portal-stage li {
+  margin: 0;
+}
+
+.clinmesh-portal-stage p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.clinmesh-portal-stage table {
+  margin: 0;
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+/* React Flow 暗色模式适配 */
+html.rp-dark .react-flow__controls button {
+  background-color: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+html.rp-dark .react-flow__controls button:hover {
+  background-color: var(--muted);
+}
+
+html.rp-dark .react-flow__minimap {
+  background-color: var(--card);
+}
+
+.react-flow__attribution {
+  display: none;
+}

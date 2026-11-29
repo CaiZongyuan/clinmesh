@@ -1,0 +1,299 @@
+# ME 业务事件模型 (Domain Event) - me-event-model.yaml
+model_type: EVENT
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+events:
+  - id: EVT-REG-CREATED
+    name: Registration.Created
+    label: 现场挂号已受理
+    description: 挂号员或管理员通过 registration.synthetic-case.start 成功受理待挂号病例并分配耐用门诊号。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-REG-START-SYNTHETIC-CASE
+    sourceAggregate: AGG-REGISTRATION
+    orderingSemantic: EXACTLY_ONCE
+    idempotencyKey: workspaceId:epoch:registrationId
+    payload:
+      - name: registrationId
+        label: 挂号记录标识
+        type: String
+        required: true
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: registrationNumber
+        label: 门诊号
+        type: String
+        required: true
+    subscribers:
+      - subscriberType: BEHAVIOR
+        subscriberRef: BEH-SYS-MATERIALIZE-VISIT-ARTIFACTS
+        subscriberEntityRef: AGG-ENCOUNTER
+        deliveryMode: SYNC
+        idempotencyStrategy: same-sqlite-transaction
+        description: 同一写事务内原子物化候诊 Task、Account、挂号 ChargeItem 与 Consultation 对话聚合。
+    uiEventPath: SCR-REGISTRAR-WORKBENCH -> EV-REG-START-VISIT -> BEH-REG-START-SYNTHETIC-CASE -> EVT-REG-CREATED
+
+  - id: EVT-TRIAGE-RECORDED
+    name: TriageRecord.Recorded
+    label: 门诊分诊体征已录入
+    description: 分诊护士完成结构化生命体征与分级录入并交接至医生待诊队列。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-TRIAGE-RECORD
+    sourceAggregate: AGG-TRIAGE
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: acuityCode
+        label: 分诊分级
+        type: String
+        required: true
+    subscribers: []
+    uiEventPath: SCR-TRIAGE-WORKBENCH -> EV-TRIAGE-SUBMIT -> BEH-TRIAGE-RECORD -> EVT-TRIAGE-RECORDED
+
+  - id: EVT-CONSULT-REPLIED
+    name: Consultation.Replied
+    label: 受控问诊患者已回复
+    description: 医生提问落库并通过隐藏诊断出口检查获得患者应答后产出，供实时病历整理来源入队。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-CONSULT-ASK
+    sourceAggregate: AGG-CONSULTATION
+    orderingSemantic: AT_LEAST_ONCE
+    payload:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: turnIndex
+        label: 对话轮次号
+        type: Integer
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-ASK-CONSULT -> BEH-CONSULT-ASK -> EVT-CONSULT-REPLIED
+
+  - id: EVT-DOC-SIGNED
+    name: ClinicalDocument.Signed
+    label: 首版结构化门诊病历已签署
+    description: 负责医生提交不可变 FHIR Composition 与 document Bundle，解除现代 Consultation 门诊首版病历前置开单门禁。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-DOC-SIGN
+    sourceAggregate: AGG-CLINICAL-DOCUMENT
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: compositionId
+        label: 已签署文书标识
+        type: String
+        required: true
+      - name: revisionNumber
+        label: 文书修订号
+        type: Integer
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-SIGN-CLINICAL-DOC -> BEH-DOC-SIGN -> EVT-DOC-SIGNED
+
+  - id: EVT-DIAG-CONFIRMED
+    name: DiagnosisConfirmation.Confirmed
+    label: 门诊主次诊断已确认
+    description: 负责医生正式确认包含唯一主诊断的受控 ICD-10 诊断集合并创建 FHIR Condition。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-DIAG-CONFIRM
+    sourceAggregate: AGG-DIAGNOSIS
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: primaryDiagnosisCode
+        label: 主诊断编码
+        type: String
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-CONFIRM-DIAG -> BEH-DIAG-CONFIRM -> EVT-DIAG-CONFIRMED
+
+  - id: EVT-INV-ISSUED
+    name: InvestigationRequest.Issued
+    label: 门诊检验申请已签发
+    description: 通过双前置开单门禁后原子创建 ServiceRequest、Task 与唯一 prepaid-v1 原 ChargeItem。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-LAB-ISSUE
+    sourceAggregate: AGG-INVESTIGATION-REQUEST
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: requestId
+        label: 检验申请标识
+        type: String
+        required: true
+      - name: chargeItemId
+        label: 原费用账项标识
+        type: String
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-ISSUE-LAB -> BEH-LAB-ISSUE -> EVT-INV-ISSUED
+
+  - id: EVT-PAY-CONFIRMED
+    name: PaymentTransaction.Confirmed
+    label: 门诊收款已确认足额覆盖
+    description: 收费员确认收款或从未知结果恢复收敛后，若原费用已足额覆盖且无未决资金，通过 outbox 通知受控医技系统放行受理。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-PAY-CONFIRM
+    sourceAggregate: AGG-PAYMENT-TRANSACTION
+    orderingSemantic: AT_LEAST_ONCE
+    idempotencyKey: workspaceId:epoch:chargeItemId:firstRelease
+    payload:
+      - name: paymentId
+        label: 原收款交易标识
+        type: String
+        required: true
+      - name: chargeItemId
+        label: 结清费用账项标识
+        type: String
+        required: true
+    subscribers:
+      - subscriberType: BEHAVIOR
+        subscriberRef: BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+        subscriberEntityRef: AGG-DIAGNOSTIC-REPORT
+        deliveryMode: ASYNC
+        condition: charge.category == "laboratory" && charge.isFullyFunded && unknownFundsCount == 0
+        idempotencyStrategy: outbox-dedup-per-request-first-release
+        description: 检验费用足额确定后经 outbox 触发 LIS 受理、冻结首放快照并签发不可变诊断报告。
+    uiEventPath: SCR-BILLING-WORKBENCH -> EV-BILL-CONFIRM-PAYMENT -> BEH-PAY-CONFIRM -> EVT-PAY-CONFIRMED
+
+  - id: EVT-REPORT-PUBLISHED
+    name: DiagnosticReport.Published
+    label: 门诊检验报告已签发
+    description: LIS 受控系统执行者原子签发 Specimen、Observation、DiagnosticReport 与 Provenance，将申请推进至 reported。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+    sourceAggregate: AGG-DIAGNOSTIC-REPORT
+    orderingSemantic: AT_LEAST_ONCE
+    payload:
+      - name: diagnosticReportId
+        label: 诊断报告标识
+        type: String
+        required: true
+      - name: investigationRequestId
+        label: 来源申请标识
+        type: String
+        required: true
+    subscribers: []
+
+  - id: EVT-REPORT-ACKNOWLEDGED
+    name: DiagnosticReport.Acknowledged
+    label: 门诊检验报告已阅确认
+    description: 主接诊负责医生针对固定版本正式报告写入 Report Acknowledgement，将申请推进至 acknowledged。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-LAB-REPORT-ACK
+    sourceAggregate: AGG-DIAGNOSTIC-REPORT
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: diagnosticReportId
+        label: 已阅报告标识
+        type: String
+        required: true
+      - name: investigationRequestId
+        label: 来源申请标识
+        type: String
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-ACK-LAB-REPORT -> BEH-LAB-REPORT-ACK -> EVT-REPORT-ACKNOWLEDGED
+
+  - id: EVT-RX-ISSUED
+    name: Prescription.Issued
+    label: 门诊处方已签发
+    description: 通过双前置门禁与声明式药事安全规则后签发本院药房或国家参考目录单源处方。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-RX-ISSUE
+    sourceAggregate: AGG-PRESCRIPTION
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: prescriptionId
+        label: 处方标识
+        type: String
+        required: true
+      - name: catalogSource
+        label: 处方来源
+        type: String
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-ISSUE-RX -> BEH-RX-ISSUE -> EVT-RX-ISSUED
+
+  - id: EVT-ENCOUNTER-COMPLETED
+    name: Encounter.Completed
+    label: 门诊临床责任已完诊
+    description: 通过七项完诊门禁与临床质控后将 Encounter.status 置为 completed，不自动改动收费、发药或 Scenario Run。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-ENCOUNTER-COMPLETE
+    sourceAggregate: AGG-ENCOUNTER
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: completedAt
+        label: 完诊虚拟时间
+        type: DateTime
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-COMPLETE-ENCOUNTER -> BEH-ENCOUNTER-COMPLETE -> EVT-ENCOUNTER-COMPLETED
+
+  - id: EVT-RX-DISPENSED
+    name: Dispense.Completed
+    label: 本院处方已发药完成
+    description: 药师按版本化库存批次完成发药并写入 MedicationDispense 与 InventoryMovement，随后评估 Scenario Run 收敛条件。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-RX-DISPENSE
+    sourceAggregate: AGG-DISPENSE
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: dispenseId
+        label: 发药记录标识
+        type: String
+        required: true
+      - name: prescriptionId
+        label: 已发处方标识
+        type: String
+        required: true
+    subscribers:
+      - subscriberType: BEHAVIOR
+        subscriberRef: BEH-SYS-EVALUATE-SCENARIO-CONVERGENCE
+        subscriberEntityRef: AGG-ENCOUNTER
+        deliveryMode: SYNC
+        idempotencyStrategy: same-sqlite-transaction
+        description: 发药后复核当前 Epoch 门诊完诊、住院归档与取消检查退款归零条件，决定是否推进 Scenario Run 为 completed。
+    uiEventPath: SCR-PHARMACY-WORKBENCH -> EV-PHARM-DISPENSE-RX -> BEH-RX-DISPENSE -> EVT-RX-DISPENSED
+
+  - id: EVT-REFUND-CONFIRMED
+    name: PaymentTransaction.Refunded
+    label: 原路退款已确认收敛
+    description: 收费员完成取消检查的逐分配原路退款后触发 Scenario Run 退款责任归零评估。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-REFUND-CONFIRM
+    sourceAggregate: AGG-PAYMENT-TRANSACTION
+    orderingSemantic: EXACTLY_ONCE
+    payload:
+      - name: refundId
+        label: 退款交易标识
+        type: String
+        required: true
+      - name: chargeItemId
+        label: 原费用账项标识
+        type: String
+        required: true
+    subscribers:
+      - subscriberType: BEHAVIOR
+        subscriberRef: BEH-SYS-EVALUATE-SCENARIO-CONVERGENCE
+        subscriberEntityRef: AGG-ENCOUNTER
+        deliveryMode: SYNC
+        idempotencyStrategy: same-sqlite-transaction
+        description: 退款收敛后检查取消检查退款责任是否归零。
+    uiEventPath: SCR-BILLING-WORKBENCH -> EV-BILL-CONFIRM-REFUND -> BEH-REFUND-CONFIRM -> EVT-REFUND-CONFIRMED

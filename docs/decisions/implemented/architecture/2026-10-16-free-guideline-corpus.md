@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-在独立指南 SQLite（FTS5 trigram）上建立分层用途治理、锁定包叠加安装、共享正文去重与上海日历年龄人群隔离机制，当前运行与运维合同分别见[临床决策支持与质控](../../../architecture/clinical-decision-support.md)、[存储与事务](../../../architecture/storage.md)及[部署指南](../../../deployment.md)，版权与取证核验见[临床推荐指南研究](../../../research/2026-10-13-clinical-recommendation-guidelines.md)：
+在独立指南 SQLite（FTS5 trigram）上建立分层用途治理、锁定包叠加安装、共享正文去重与上海日历年龄人群隔离机制，当前运行与运维合同分别见[临床决策支持与质控](../../../architecture/clinical-decision-support.md)、[存储与事务](../../../architecture/storage.md)及[部署指南](../../../guides/deployment.md)，版权与取证核验见[临床推荐指南研究](../../../research/2026-10-13-clinical-recommendation-guidelines.md)：
 
 1. **来源许可与部署用途四层隔离及维护者停用优先**：严格区分文献原始许可与部署启用策略——默认策略仅放行已核实开放用途；非商业来源（如 WHO）须显式声明适用非商业部署才启用；显式 `internal-testing` 策略启用锁定固定包中正文核验通过的 `active` 资料（未确认控制字符异常段落在限额前隔离）；`local-evaluation-` 独立命名空间支持受控本地流程验证而不扩大官方 HTTPS 下载白名单。副本通过 `derivedFromSourceId` 继承原来源撤回／替代限制；维护者发布的停用限制独立持久化且优先级高于固定包重导，任一引用依据失活时读取与幂等重放立即携带 `hidePreviousResults: true` 隐藏旧派生建议。
 2. **锁定资料包事务导入、静态叠加校验与共享正文去重**：原件、派生正文与校对定位由 [`guideline-release.lock.json`](../../../../apps/server/reference-data/guideline-release.lock.json) 与清单锁定，安装时在保持已打开只读连接可用的单事务内整包导入并执行 FTS 完整性核验（准备器在临时目录复制稳定主库与 WAL 校验，不污染运行连接）。在不改动锁定归档字节的前提下，准备阶段应用 [`guideline-release-overlay.json`](../../../../apps/server/reference-data/guideline-release-overlay.json) 强制 1:1 补齐全部 58 项来源的 `population`／`specialty`，并以 `beforeSha256`／`afterSha256` 校验修复 `coronary-20-2021` 第 4 页矢量字体乱码。数据库将来源记录与按“格式 + 原件哈希 + 版本 + 有序定位与精确正文”确定的物理正文分离，多入口同文只存一份正文与索引，检索在同一相关性层按独立正文分轮覆盖多病种来源。

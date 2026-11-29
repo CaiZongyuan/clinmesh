@@ -1,0 +1,367 @@
+# MI 对外契约面模型 (External Contract & Operation Surface) - mi-interface-model.yaml
+model_type: INTERFACE
+version: "1.0"
+domain: clinmesh-outpatient-walkin
+
+interfaces:
+  - interfaceId: INTF-HIS-START-SYNTHETIC-CASE
+    name: HIS Command API — 合成病例现场门诊挂号
+    direction: PROVIDED
+    providerSystem: ClinMesh HIS Server
+    consumerSystem: Web Workbench & Controlled Agent CLI
+    interfaceCategory: COMMAND
+    businessPurpose: 从就绪合成病例原子开启现场普通门诊就诊并分配耐用门诊号。
+    invokeScenario: 挂号员或管理员通过受控现场门诊挂号契约提交开诊请求。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_OR_CAPABILITY_GRANT_WITH_IDEMPOTENCY_KEY
+    timeoutMs: 1000
+    idempotency: IDEMPOTENT
+    contractNote: "具体协议路径、CLI 映射与输入输出 Schema 通过独立 Implementation Binding 关联权威 Operation Catalog，要求携带幂等键与 expectedCaseRevision。"
+    relatedBehaviorRef: BEH-REG-START-SYNTHETIC-CASE
+    relatedEntityRef: AGG-REGISTRATION
+    relatedEventRef: EVT-REG-CREATED
+    inputFields:
+      - name: caseId
+        label: 合成病例标识
+        type: String
+        required: true
+        mappedRef: Registration.syntheticCaseId
+      - name: expectedCaseRevision
+        label: 病例预期修订号
+        type: Integer
+        required: true
+      - name: activeBriefRevision
+        label: 选定患者档案修订号
+        type: Integer
+        required: true
+      - name: departmentId
+        label: 科室标识
+        type: String
+        required: true
+        mappedRef: Registration.departmentId
+      - name: locationId
+        label: 诊室标识
+        type: String
+        required: true
+        mappedRef: Registration.locationId
+      - name: visitTypeId
+        label: 号别标识
+        type: String
+        required: true
+        mappedRef: Registration.visitTypeId
+      - name: visitDate
+        label: 就诊日期
+        type: Date
+        required: true
+        mappedRef: Registration.visitDate
+    outputFields:
+      - name: registrationId
+        label: 挂号记录标识
+        type: String
+        required: true
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: queueTaskId
+        label: 分诊队列任务标识
+        type: String
+        required: true
+    returnRules:
+      - code: "200"
+        scenario: 挂号成功或同幂等键无写重放
+        httpStatus: 200
+        message: 返回原子创建的挂号、就诊、分诊任务与 AuditEvent 引用。
+        handlingStrategy: 前端刷新待挂号列表并展示耐用门诊号。
+      - code: WORKFLOW_CONFLICT
+        scenario: 同病例并发挂号版本冲突
+        httpStatus: 409
+        message: expectedCaseRevision 已过期或病例已被其他挂号员受理。
+        handlingStrategy: 刷新待挂号病例列表，不盲目用新键重试。
+
+  - interfaceId: INTF-HIS-ISSUE-PRESCRIPTION
+    name: HIS Command API — 门诊单源处方签发
+    direction: PROVIDED
+    providerSystem: ClinMesh HIS Server
+    consumerSystem: Doctor Workbench & Controlled Agent CLI
+    interfaceCategory: COMMAND
+    businessPurpose: 校验首版病历已签署、主诊断已确认与共享药事安全规则后签发本院药房或国家外延处方。
+    invokeScenario: 主接诊医生调用 encounter.prescription.issue 正式签发已保存的处方草稿。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_OR_CAPABILITY_GRANT_WITH_IDEMPOTENCY_KEY
+    timeoutMs: 1000
+    idempotency: IDEMPOTENT
+    contractNote: "对应 hisOperationCatalog 的 encounter.prescription.issue（risk: high-risk-write），严格前置校验 CLINICAL_DOCUMENT_UNSIGNED 与 DIAGNOSIS_UNCONFIRMED。"
+    relatedBehaviorRef: BEH-RX-ISSUE
+    relatedEntityRef: AGG-PRESCRIPTION
+    relatedEventRef: EVT-RX-ISSUED
+    inputFields:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+        mappedRef: Prescription.encounterId
+      - name: encounterVersion
+        label: 就诊预期版本
+        type: String
+        required: true
+      - name: expectedDraftVersion
+        label: 处方草稿预期版本
+        type: Integer
+        required: true
+    outputFields:
+      - name: prescriptionId
+        label: 处方标识
+        type: String
+        required: true
+      - name: draftVersion
+        label: 更新后草稿版本
+        type: Integer
+        required: true
+    returnRules:
+      - code: CLINICAL_DOCUMENT_UNSIGNED
+        scenario: 现代 Consultation 门诊未签署首版病历
+        httpStatus: 409
+        message: 正式签发处方前必须先签署首版结构化门诊病历。
+        handlingStrategy: 引导医生前往病历页签完成首次签署。
+      - code: DIAGNOSIS_UNCONFIRMED
+        scenario: 已签首版病历但未确认有效主诊断
+        httpStatus: 409
+        message: 正式签发处方前必须先确认唯一主诊断。
+        handlingStrategy: 引导医生前往诊断页签确认主诊断。
+      - code: FORBIDDEN
+        scenario: 非授权岗位或非主接诊责任医生调用
+        httpStatus: 403
+        message: 仅本病例主接诊门诊医生可签发处方。
+        handlingStrategy: 拒绝执行并记录安全审计事件。
+
+  - interfaceId: INTF-HIS-CONFIRM-PAYMENT
+    name: HIS Command API — 门诊单项收款确认与未知恢复
+    direction: PROVIDED
+    providerSystem: ClinMesh HIS Server
+    consumerSystem: Billing Workbench & Controlled Agent CLI
+    interfaceCategory: COMMAND
+    businessPurpose: 按五分钟有效预览确认单项收款，并在足额覆盖后放行原医技申请或完诊处方。
+    invokeScenario: 收费员调用 payment.confirm；若发生未知结果则阻断重收并转由 payment.recover 按原交易查回执收敛。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_OR_CAPABILITY_GRANT_WITH_IDEMPOTENCY_KEY
+    timeoutMs: 5000
+    idempotency: IDEMPOTENT
+    contractNote: "对应 hisOperationCatalog 的 payment.confirm（previewToken: required, risk: high-risk-write）。"
+    relatedBehaviorRef: BEH-PAY-CONFIRM
+    relatedEntityRef: AGG-PAYMENT-TRANSACTION
+    relatedEventRef: EVT-PAY-CONFIRMED
+    inputFields:
+      - name: previewId
+        label: 支付预览标识
+        type: String
+        required: true
+      - name: commitToken
+        label: 确认提交令牌
+        type: String
+        required: true
+      - name: chargeItemId
+        label: 原费用账项标识
+        type: String
+        required: true
+      - name: chargeVersion
+        label: 原费用预期版本
+        type: Integer
+        required: true
+    outputFields:
+      - name: paymentId
+        label: 收款交易标识
+        type: String
+        required: true
+      - name: outcome
+        label: 渠道结果终态
+        type: String
+        required: true
+    returnRules:
+      - code: PAYMENT_OUTCOME_AMBIGUOUS
+        scenario: 模拟支付通道返回未知结果
+        httpStatus: 200
+        message: 原收款记录为 unknown（version=1），已冻结该费用新收退款。
+        handlingStrategy: 严禁重收，收费员必须查询原 Command 回执并调用 payment.recover 恢复确定终态。
+
+  - interfaceId: INTF-HIS-RECOVER-PAYMENT
+    name: HIS Command API — 未知支付结果按原交易恢复
+    direction: PROVIDED
+    providerSystem: ClinMesh HIS Server
+    consumerSystem: Billing Workbench & Controlled Agent CLI
+    interfaceCategory: COMMAND
+    businessPurpose: 按原 paymentId、expectedPaymentVersion 与原 ChargeItem 版本查询原冻结渠道结果并追加唯一终态。
+    invokeScenario: 收款返回 unknown 或响应丢失后，收费员经支付历史调用 payment.recover 恢复收敛。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_OR_CAPABILITY_GRANT_WITH_IDEMPOTENCY_KEY
+    timeoutMs: 5000
+    idempotency: IDEMPOTENT
+    contractNote: 对应 hisOperationCatalog 的 payment.recover，绝不接受新金额或新渠道覆盖。
+    relatedBehaviorRef: BEH-PAY-RECOVER
+    relatedEntityRef: AGG-PAYMENT-TRANSACTION
+    inputFields:
+      - name: paymentId
+        label: 原支付交易标识
+        type: String
+        required: true
+      - name: expectedPaymentVersion
+        label: 原支付预期版本
+        type: Integer
+        required: true
+      - name: chargeItemId
+        label: 原费用账项标识
+        type: String
+        required: true
+      - name: chargeVersion
+        label: 原费用预期版本
+        type: Integer
+        required: true
+    outputFields:
+      - name: resolutionStatus
+        label: 收敛后渠道终态
+        type: String
+        required: true
+      - name: paymentVersion
+        label: 更新后支付版本号
+        type: Integer
+        required: true
+    returnRules:
+      - code: "200"
+        scenario: 原支付通道终态收敛成功
+        httpStatus: 200
+        message: 追加唯一 collection_resolution 并将支付版本推进至 2；足额结清时放行一次原检查。
+        handlingStrategy: 刷新收费账单并推进下游流程。
+
+  - interfaceId: INTF-FHIR-R5-ENCOUNTER-READ
+    name: Read-Only FHIR R5 API — 门诊资源只读互操作面
+    direction: PROVIDED
+    providerSystem: ClinMesh FHIR R5 Store (5.0.0)
+    consumerSystem: Interop Clients & Controlled Agent CLI
+    interfaceCategory: QUERY
+    businessPurpose: 提供符合 FHIR R5 5.0.0 的只读 read/vread/history/search 互操作查询（严禁直接写 FHIR 或暴露仿真私有真值）。
+    invokeScenario: 授权参与者通过 GET /fhir/R5/Encounter/:id 或白名单 SearchParameter 查询本 Workspace/Epoch 门诊资源。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_OR_CAPABILITY_GRANT
+    timeoutMs: 1000
+    idempotency: IDEMPOTENT
+    contractNote: 仅声明 read / vread / history-instance / search-type；任何通用写入返回 405 OperationOutcome。
+    relatedBehaviorRef: BEH-QRY-DOCTOR-QUEUE
+    relatedEntityRef: AGG-ENCOUNTER
+    relatedReportRef: RPT-DOCTOR-QUEUE
+    inputFields:
+      - name: resourceType
+        label: FHIR R5 资源类型
+        type: String
+        required: true
+        allowedValues:
+          - Patient
+          - Encounter
+          - Task
+          - Observation
+          - Condition
+          - Composition
+          - ServiceRequest
+          - DiagnosticReport
+          - MedicationRequest
+          - ChargeItem
+          - MedicationDispense
+      - name: resourceId
+        label: FHIR 逻辑标识
+        type: String
+        required: true
+    outputFields:
+      - name: resource
+        label: FHIR R5 资源正文
+        type: Object
+        required: true
+    returnRules:
+      - code: "405"
+        scenario: 客户端尝试直接执行通用 FHIR PUT/POST 写入
+        httpStatus: 405
+        message: 返回 OperationOutcome 提示必须通过受控 HIS Command API 变更业务状态。
+        handlingStrategy: 改用对应 HIS Command Operation。
+
+  - interfaceId: INTF-AGENT-CLI-OUTPATIENT-SURFACE
+    name: Agent CLI / Operation Surface — 门诊完诊受控命令面
+    direction: PROVIDED
+    providerSystem: ClinMesh Operation Surface (clinmesh CLI)
+    consumerSystem: Authorized Agent Clients & Clinician Assistant
+    interfaceCategory: COMMAND
+    businessPurpose: 通过窄 Schema、受信 Context Binding、预期版本与幂等键暴露与 Web 完全一致的门诊业务能力。
+    invokeScenario: 受控 Agent 通过 clinmesh encounter complete 执行七项完诊门禁检验与临床完诊提交。
+    protocol: RPC
+    format: JSON
+    authMethod: AGENT_CAPABILITY_GRANT_WITH_EXECUTION_PROOF
+    timeoutMs: 2000
+    idempotency: IDEMPOTENT
+    contractNote: 具体命令路径、输入输出 Schema 与错误合同由权威 Operation Catalog 经独立 Implementation Binding 绑定；高风险写入受 Clinical Risk Tier 与人工确认门禁约束。
+    relatedBehaviorRef: BEH-ENCOUNTER-COMPLETE
+    relatedEntityRef: AGG-ENCOUNTER
+    relatedEventRef: EVT-ENCOUNTER-COMPLETED
+    inputFields:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: encounterVersion
+        label: 就诊预期版本
+        type: String
+        required: true
+    outputFields:
+      - name: encounterStatus
+        label: 完诊状态
+        type: String
+        required: true
+    returnRules:
+      - code: ENCOUNTER_COMPLETION_BLOCKED
+        scenario: 七项完诊门禁任一项未满足
+        httpStatus: 409
+        message: 返回缺失的稳定检查编码清单，禁止强制绕过。
+        handlingStrategy: 逐项补齐缺失临床事实或提交签后病历修订后再重试完诊。
+
+  - interfaceId: INTF-EXT-PAYMENT-CHANNEL
+    name: Simulated Payment Channel Adapter — 外部支付通道结果提交与查询
+    direction: DEPENDENT
+    providerSystem: Simulated Payment Channel
+    consumerSystem: ClinMesh PaymentCollection Kernel
+    interfaceCategory: COMMAND
+    businessPurpose: 模拟现金/银行卡/移动支付渠道确定结果、拒付或网络超时后的未知结果，并提供按原交易 ID 只读对账查询。
+    invokeScenario: PaymentCollection 在 payment.confirm 与 payment.recover 期间调用受控支付通道适配器。
+    protocol: REST
+    format: JSON
+    authMethod: WORKSPACE_INTERNAL_SIGNED
+    timeoutMs: 5000
+    idempotency: IDEMPOTENT
+    contractNote: 外部渠道返回 ambiguous/unknown 时绝不自动重试扣款，必须由收费员经 payment.recover 发起只读对账查询收敛终态。
+    relatedBehaviorRef: BEH-PAY-RECOVER
+    relatedEntityRef: AGG-PAYMENT-TRANSACTION
+    relatedExternalEntityRef: ACT-EXT-PAYMENT-CHANNEL
+    inputFields:
+      - name: paymentId
+        label: 原交易标识
+        type: String
+        required: true
+      - name: amountFen
+        label: 金额（整数分）
+        type: Integer
+        required: true
+    outputFields:
+      - name: channelStatus
+        label: 渠道确定结果
+        type: String
+        required: true
+        allowedValues:
+          - succeeded
+          - declined
+          - ambiguous
+    returnRules:
+      - code: AMBIGUOUS
+        scenario: 渠道超时或响应丢失
+        httpStatus: 503
+        message: 资金结果未知，保留未决状态并阻断新收退款。
+        handlingStrategy: 保留原幂等键与交易版本，通过 payment.recover 查询渠道最终回执。

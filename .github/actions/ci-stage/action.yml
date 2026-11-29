@@ -12,7 +12,7 @@ runs:
   using: composite
   steps:
     - id: fingerprint
-      run: node scripts/ci.ts fingerprint "$CI_STAGE" "$CI_SHARD"
+      run: node scripts/ci/ci.ts fingerprint "$CI_STAGE" "$CI_SHARD"
       shell: bash
       env:
         CI_STAGE: ${{ inputs.stage }}
@@ -25,7 +25,7 @@ runs:
         path: ${{ runner.temp }}/ci-success
         key: ${{ steps.fingerprint.outputs.key }}
     - id: run
-      run: node scripts/ci.ts run "$CI_STAGE" "$CI_SHARD"
+      run: node scripts/ci/ci.ts run "$CI_STAGE" "$CI_SHARD"
       shell: bash
       env:
         CI_STAGE: ${{ inputs.stage }}

@@ -1,6 +1,6 @@
 # GitHub 与交付排障
 
-处理 GitHub 连接、Actions 日志、PR 操作、分支合并清理或媒体与升级自动化时查阅；授权与提交规范见 [`docs/agent-development.md`](../agent-development.md#实施与交付)。其他主题见[工程记忆入口](memory.md)。
+处理 GitHub 连接、Actions 日志、PR 操作、分支合并清理或媒体与升级自动化时查阅；授权与提交规范见 [`docs/engineering/agent-development.md`](../engineering/agent-development.md#实施与交付)。其他主题见[工程记忆入口](memory.md)。
 
 <a id="连接权限与-pr-操作"></a>
 

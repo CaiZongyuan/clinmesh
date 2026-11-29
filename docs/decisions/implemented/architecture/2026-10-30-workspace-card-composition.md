@@ -8,9 +8,9 @@ Status: implemented
 
 ## Decision
 
-以 `apps/web` 共用卡片工作台组合、控制器边界、正式事实阶段派生与两栏开具器统一跨岗位体验，详细规范见[临床 UI 设计](../../../ui/design.md)、[前端架构](../../../frontend-architecture.md)及[Agent 集成](../../../architecture/agent-integration.md)：
+以 `apps/web` 共用卡片工作台组合、控制器边界、正式事实阶段派生与两栏开具器统一跨岗位体验，详细规范见[临床 UI 设计](../../../DESIGN.md)、[前端架构](../../../architecture/frontend-architecture.md)及[Agent 集成](../../../architecture/agent-integration.md)：
 
-1. **共用卡片壳层、岗位模式绑定与原位冻结审阅**：`workspace-card-layout.tsx` 统一组织流程指示、可收起／窄屏浮层队列（`QueuePatientRow` 统一患者姓名、状态、补充信息与可复制完整单号排版）、患者头部、业务页签与底部主操作栏（DSH 宽度适配、800px 队列浮层与提交 `inert`/交接播报见[DSH 原生 Surface 与壳层协同](2026-08-30-dsh-native-clinmesh-surface.md)）。挂号、收费与药房通过 `WorkspaceModeProvider` 绑定门诊／住院模式与可见上下文。`.propose` 提案由单一 Agent review controller 投影至目标行或底部原位审阅条，严格锁定准备提案时的输入、预期版本、预览令牌与幂等键，绝不在批准时从变化后的表单重新组装命令；异步成功后的自动导航额外校验原病例控制器仍挂载。
+1. **共用卡片壳层、岗位模式绑定与原位冻结审阅**：`workspace-card-layout.tsx` 统一组织流程指示、可收起／窄屏浮层队列（`QueuePatientRow` 统一患者姓名、状态、补充信息与可复制完整单号排版）、患者头部、业务页签与底部主操作栏（含 800px 窄容器队列浮层与提交 `inert`／交接播报）。挂号、收费与药房通过 `WorkspaceModeProvider` 绑定门诊／住院模式与可见上下文。原位冻结审阅条严格锁定准备时的输入、预期版本、预览令牌与幂等键，绝不在批准时从变化后的表单重新组装命令；异步成功后的自动导航额外校验原病例控制器仍挂载。
 2. **`DoctorCaseController` 集中协调与 `moveBefore` 连续导航**：门诊医生工作台保持在 `apps/web`，由 `DoctorCaseController` 统一收敛病例查询、预期版本、幂等键、精确缓存失效与按病例隔离的检查分类／申请选择；`DoctorWorkspaceScope` 持有跨“在诊工作台／完诊病例库”共享的唯一导航宿主，树切换时通过保持连接与布局的同作用域容器执行 DOM `moveBefore`（不支持时回退 `append`），在 React 18/19 StrictMode 下保留滑块 CSS 过渡与键盘焦点。患者头部内联汇总确定性的七项完诊进度、病历质控与诊疗建议状态，彻底移除独立业务右栏与抽屉。
 3. **正式事实派生两阶段视图与确认版本门禁**：诊断、处方与四类检查的“开具态／管理态”纯由服务端正式事实（是否存在 `diagnosis_confirmation`、正式 `Prescription` 或已签发检查申请集合）在前端派生，不新增服务端阶段列，筛选为空、草稿保存或取消记录均不回退阶段；检查分类切换保持已访问表单挂载以保护未保存输入，放射／病理已阅资格继续绑定实际显示的 `DiagnosticReport` ID。药房操作以成功回执记录的确认版本约束后续查询投影，防止刷新暂败留下的旧待发缓存重新放开已执行动作。
 4. **`OrderComposerLayout` 五类共用两栏开具窗口**：诊断、药品、检验、放射与病理开具弹窗共用 `OrderComposerLayout`（容器足够宽时 `5:6` 左目录右表单独立滚动，过窄时上下堆叠；住院证因字段极简保持单栏）。候选采用统一整行选择按钮并保留禁用原因，药品包装选择器作为独立表单控件置于行按钮之外，布局层不接管领域查询或临床草稿状态。

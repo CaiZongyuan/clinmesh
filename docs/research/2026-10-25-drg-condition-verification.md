@@ -1,6 +1,6 @@
 # CHS-DRG 3.0 官方规则、OpenDRG 资料包与完整条件核验
 
-本文汇总国家医保局 CHS-DRG 3.0 与医保结算清单官方规范依据、`opendrg-public-data-2026-10-20.zip` 离线资料包核验，以及 ClinMesh 声明式分组引擎与上游程序的 13,784 例完整条件对照证据。现行运行时合同归 [`drg-grouping.md`](../architecture/drg-grouping.md) 与 [`drg-reference-storage.md`](../drg-reference-storage.md)。
+本文汇总国家医保局 CHS-DRG 3.0 与医保结算清单官方规范依据、`opendrg-public-data-2026-10-20.zip` 离线资料包核验，以及 ClinMesh 声明式分组引擎与上游程序的 13,784 例完整条件对照证据。现行运行时合同归 [`drg-grouping.md`](../architecture/drg-grouping.md) 与 [`drg-reference-storage.md`](../architecture/drg-reference-storage.md)。
 
 ## 一、国家官方政策与清单规范依据（2026-10-15 核验）
 

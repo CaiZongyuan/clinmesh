@@ -8,7 +8,7 @@ CHS-DRG 3.0 参考资料既包含数百 MB 的多地区同内容副本、派生�
 
 ## Decision
 
-将 DRG 参考资料的固定分发、无损精简储存与声明式条件分组程序分层解耦，当前合同分别见[DRG 条件分组](../../../architecture/drg-grouping.md)、[DRG 离线精简储存](../../../drg-reference-storage.md)、[FHIR 与参考数据策略](../../../architecture/fhir-and-commands.md)及[部署指南](../../../deployment.md)，完整原程序对照见[DRG 条件核验研究](../../../research/2026-10-25-drg-condition-verification.md)：
+将 DRG 参考资料的固定分发、无损精简储存与声明式条件分组程序分层解耦，当前合同分别见[DRG 条件分组](../../../architecture/drg-grouping.md)、[DRG 离线精简储存](../../../architecture/drg-reference-storage.md)、[FHIR 与参考数据策略](../../../architecture/fhir-and-commands.md)及[部署指南](../../../guides/deployment.md)，完整原程序对照见[DRG 条件核验研究](../../../research/2026-10-25-drg-condition-verification.md)：
 
 1. **独立离线资料清单与固定 Release 自动获取**：DRG 参考资料在 Reference SQLite 中拥有独立于临床目录的清单表与维护审计，默认保持离线核对用途而不自动启用分组业务。完整快照通过 GitHub Release 固定归档分发（Git 仅锁定 URL、规模与解析后规范 JSON 哈希以消除跨平台换行差异），开发与容器构建准备阶段先校验归档、拦截路径穿越与链接，再经单轮完整核验后原子安装目录并登记清单，失败保留旧版本不变。
 2. **`clinmesh.drg-compact.v1` 逻辑与物理储存分离**：保留原始 manifest/checksums 对每个完整逻辑文件的逐字节权威 SHA-256（含 JSON 数字词法、字段顺序、BOM 与换行语义），通过锁定的物理储存索引表达多地区文件别名、内建派生配方、状态模板与原文页行引用（只维护当前精简格式见[DRG 只维护当前精简格式](../simplification/2026-10-25-drg-current-format-only.md)）。制包、安装核验（对缓冲文本惰性逐行解析以避免 Node.js 24 `readline` 迭代器重开异常）与按需显式导出共用同一无损只读读取器，常驻磁盘不物化重复派生副本。

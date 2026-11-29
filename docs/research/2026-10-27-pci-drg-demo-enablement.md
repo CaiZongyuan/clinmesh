@@ -1,6 +1,6 @@
 # PCI 演示环境完整 DRG 包与耗材证据边界核验
 
-本文保存固定 CHS-DRG 3.0 v2 规则包在本机 PCI 演示环境中的来源用途核验、固定编码兼容复核，以及 PCI 耗材推荐的临床输入与证据边界（2026-10-27 核验）。部署步骤与署名文件归 [`deployment/drg/README.md`](../../deployment/drg/README.md)、[`pci-demo-review.json`](../../deployment/drg/pci-demo-review.json) 与 [`NOTICE.md`](../../deployment/drg/NOTICE.md)。
+本文保存固定 CHS-DRG 3.0 v2 规则包在本机 PCI 演示环境中的来源用途核验、固定编码兼容复核，以及 PCI 耗材推荐的临床输入与证据边界（2026-10-27 核验）。部署步骤与署名文件归 [`apps/server/config/drg/README.md`](../../apps/server/config/drg/README.md)、[`pci-demo-review.json`](../../apps/server/config/drg/pci-demo-review.json) 与 [`NOTICE.md`](../../apps/server/config/drg/NOTICE.md)。
 
 ## 来源用途
 
