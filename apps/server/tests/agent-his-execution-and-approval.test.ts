@@ -16,6 +16,7 @@ import {
   resolveAgentDevReflectionResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
 import { createDevReflectionRuntime } from '../src/application/agent-dev-reflection.ts'
+import { createProductionHisToolsBundle } from '../src/application/agent-his-tools.ts'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
@@ -973,5 +974,44 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(toolErrors.find(e => e.toolName === 'doctor_case_get')?.text).toContain('AGENT_SCOPE_CONFLICT')
     expect(toolErrors.find(e => e.toolName === 'encounter_clinical_document_sign')?.text).toContain('AGENT_SCOPE_CONFLICT')
     expect(toolErrors.find(e => e.toolName === 'batch_confirm_clinical_orders')?.text).toContain('AGENT_SCOPE_CONFLICT')
+  })
+
+  it('derives deterministic idempotency keys from durable tool call scope so retries replay receipts safely', async () => {
+    const seenKeys: string[] = []
+    const bundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (request) => {
+          seenKeys.push(request.headers.get('idempotency-key') ?? '')
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        },
+      }),
+      getAuthContext: () => ({
+        origin: 'http://localhost',
+        roleCode: 'outpatient-doctor',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        caseId: 'case-idem-1',
+        encounterId: 'enc-idem-1',
+        patientId: 'pat-idem-1',
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+
+    const payload = {
+      encounterId: 'enc-idem-1',
+      encounterVersion: '3',
+      expectedDraftVersion: 1,
+    }
+    await bundle.executeHisOperation(42, 'encounter.diagnosis.confirm', payload, 'tool:10:call-A')
+    await bundle.executeHisOperation(42, 'encounter.diagnosis.confirm', payload, 'tool:10:call-A')
+    await bundle.executeHisOperation(42, 'encounter.diagnosis.confirm', payload, 'tool:10:call-B')
+
+    expect(seenKeys).toHaveLength(3)
+    expect(seenKeys[0]).toMatch(/^agent-encounter\.diagnosis\.confirm-[0-9a-f]{16}$/)
+    expect(seenKeys[0]).toBe(seenKeys[1])
+    expect(seenKeys[2]).not.toBe(seenKeys[0])
   })
 })

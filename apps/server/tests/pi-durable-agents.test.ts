@@ -1756,4 +1756,90 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(afterT2).toContain(turnTwoSecret)
     expect(afterT2).not.toContain(serverSecret)
   })
+
+  it('applies a queued follow-up turn model, provider, thinking level, and credentials when it promotes to active', async () => {
+    const registry = new ClinMeshProviderRegistry()
+    const seenDispatches: Array<{ url: string; auth: string; xApiKey: string; model: string }> = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const url = typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+      const headers = new Headers(init?.headers)
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) as { model?: string } : {}
+      seenDispatches.push({
+        url,
+        auth: headers.get('authorization') ?? '',
+        xApiKey: headers.get('x-api-key') ?? '',
+        model: parsedBody.model ?? '',
+      })
+      const sseBody = url.includes('/messages')
+        ? [
+            `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'msg-1', type: 'message', role: 'assistant', model: parsedBody.model ?? 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`,
+            `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } })}\n\n`,
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+          ].join('')
+        : [
+            `data: ${JSON.stringify({ id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: parsedBody.model ?? 'gpt-4o-mini', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] })}\n\n`,
+            'data: [DONE]\n\n',
+          ].join('')
+      return new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch
+
+    try {
+      const sid = `prov-switch-${randomUUID()}`
+      const turn1Cfg = registry.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn1-openai',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://openai.example.invalid/v1',
+      }))!
+      const turn2Cfg = registry.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'anthropic',
+        [LLM_RUNTIME_HEADERS.modelId]: 'claude-sonnet-4-5',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn2-anthropic',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://anthropic.example.invalid',
+        [LLM_RUNTIME_HEADERS.reasoningEffort]: 'high',
+      }))!
+
+      const tok1 = registry.bindTurn(sid, turn1Cfg)
+      const tok2 = registry.bindTurn(sid, turn2Cfg)
+
+      // Durable conversation is still configured with Turn 1's OpenAI model reference
+      const turn1ModelRef = registry.models.getModel(turn1Cfg.internalProviderId, turn1Cfg.modelId)!
+
+      // Turn 1 dispatches to OpenAI with Turn 1 credentials
+      for await (const _e of registry.models.streamSimple(
+        turn1ModelRef,
+        { messages: [{ role: 'user', content: 'first', timestamp: Date.now() }] },
+        { sessionId: sid },
+      )) {
+        // drain
+      }
+      expect(seenDispatches[0]?.url).toContain('openai.example.invalid')
+      expect(seenDispatches[0]?.auth).toBe('Bearer sk-turn1-openai')
+      expect(seenDispatches[0]?.model).toBe('gpt-4o-mini')
+
+      // Turn 1 finishes -> Turn 2 promotes; even if caller still passes turn1ModelRef, proxy dispatches to Anthropic with Turn 2's model & key!
+      registry.releaseTurn(sid, tok1)
+      for await (const _e of registry.models.streamSimple(
+        turn1ModelRef,
+        { messages: [{ role: 'user', content: 'second', timestamp: Date.now() }] },
+        { sessionId: sid },
+      )) {
+        // drain
+      }
+      expect(seenDispatches[1]?.url).toContain('anthropic.example.invalid')
+      expect(seenDispatches[1]?.xApiKey).toBe('sk-turn2-anthropic')
+      expect(seenDispatches[1]?.model).toBe('claude-sonnet-4-5')
+
+      registry.releaseTurn(sid, tok2)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })

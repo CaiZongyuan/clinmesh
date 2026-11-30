@@ -618,6 +618,7 @@ export interface ProductionHisToolsBundle {
     conversationId: number,
     operationId: string,
     rawArgs: unknown,
+    idempotencyScope?: string,
   ) => Promise<unknown>
 }
 
@@ -672,6 +673,7 @@ export function createProductionHisToolsBundle(
     conversationId: number,
     operationId: string,
     rawArgs: unknown,
+    idempotencyScope?: string,
   ): Promise<unknown> => {
     const dispatcher = options.getDispatcher()
     if (dispatcher === undefined) {
@@ -701,7 +703,13 @@ export function createProductionHisToolsBundle(
     if (auth.cookie) headers.set('cookie', auth.cookie)
     if (auth.authorization) headers.set('authorization', auth.authorization)
     if (op.requirements.idempotency === 'required') {
-      headers.set('idempotency-key', `agent-${op.id}-${sha256Short(JSON.stringify(input))}-${randomUUID().slice(0, 6)}`)
+      const stableKey = sha256Short(JSON.stringify({
+        conversationId,
+        scope: idempotencyScope ?? 'default',
+        operationId: op.id,
+        input,
+      }))
+      headers.set('idempotency-key', `agent-${op.id}-${stableKey}`)
     }
 
     let body: string | undefined
@@ -992,7 +1000,12 @@ export function createProductionHisToolsBundle(
 
         // Execute real HIS operation through in-process Hono app (full RBAC + Zod + FHIR + Audit)
         try {
-          const raw = await executeHisOperation(api.conversationId, op.id, rawArgs)
+          const raw = await executeHisOperation(
+            api.conversationId,
+            op.id,
+            rawArgs,
+            `tool:${api.taskId}:${api.callId}`,
+          )
           const compact = compactHisOperationOutput(op.id, raw)
           const structured = (compact !== null && typeof compact === 'object' && !Array.isArray(compact))
             ? toJsonValue(compact)
@@ -1277,7 +1290,7 @@ export function createProductionHisToolsBundle(
             await executeHisOperation(api.conversationId, 'encounter.consultation.reply.retry', {
               encounterId,
               expectedConsultationVersion: consultationVersion,
-            })
+            }, `macro-ask:${api.taskId}:${api.callId}:retry`)
             const refreshed = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as typeof rawCase
             const nextConsultVersion = refreshed.consultation?.version ?? consultationVersion
             const askRes = await executeHisOperation(api.conversationId, 'encounter.consultation.ask', {
@@ -1287,7 +1300,7 @@ export function createProductionHisToolsBundle(
               taskId: refreshed.taskId ?? taskId,
               taskVersion: refreshed.taskVersion ?? taskVersion,
               message,
-            }) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
+            }, `macro-ask:${api.taskId}:${api.callId}:ask`) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
             return {
               output: [{
                 type: 'text',
@@ -1308,7 +1321,7 @@ export function createProductionHisToolsBundle(
             taskId,
             taskVersion,
             message,
-          }) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
+          }, `macro-ask:${api.taskId}:${api.callId}:ask`) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
 
           return {
             output: [{
@@ -1664,6 +1677,7 @@ export function createProductionHisToolsBundle(
             medicationConclusion?: { draftVersion?: number }
           }>
 
+          const batchScopePrefix = `batch:${api.taskId}:${api.callId}`
           const receipt: Array<{ step: string; ok: boolean; detail?: string; error?: string }> = []
 
           // 1. Sign clinical document first (unlocks outpatient order gate!)
@@ -1679,14 +1693,14 @@ export function createProductionHisToolsBundle(
                   encounterId: fresh.encounter.id,
                   encounterVersion: fresh.encounter.versionId,
                   expectedDraftVersion: draftVersion,
-                }) as { data?: { previewId?: string; commitToken?: string } }
+                }, `${batchScopePrefix}:sign-preview`) as { data?: { previewId?: string; commitToken?: string } }
                 const fresh2 = await readFresh()
                 await executeHisOperation(api.conversationId, 'encounter.clinical-document.sign', {
                   encounterId: fresh2.encounter.id,
                   encounterVersion: fresh2.encounter.versionId,
                   previewId: preview.data?.previewId ?? '',
                   commitToken: preview.data?.commitToken ?? '',
-                })
+                }, `${batchScopePrefix}:sign`)
                 receipt.push({ step: '签署门诊病历', ok: true, detail: '已正式电子签名' })
               }
             } catch (err) {
@@ -1705,7 +1719,7 @@ export function createProductionHisToolsBundle(
                   encounterId: fresh.encounter.id,
                   encounterVersion: fresh.encounter.versionId,
                   expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 1,
-                })
+                }, `${batchScopePrefix}:diagnosis`)
                 receipt.push({ step: '确认临床诊断', ok: true, detail: '已确认落库' })
               }
             } catch (err) {
@@ -1714,7 +1728,7 @@ export function createProductionHisToolsBundle(
           }
 
           // 3. Issue examination requests (ECG / TTE)
-          for (const exam of input.examinationRequests ?? []) {
+          for (const [idx, exam] of (input.examinationRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
               const saved = await executeHisOperation(api.conversationId, 'encounter.examination-request.draft.set', {
@@ -1723,13 +1737,13 @@ export function createProductionHisToolsBundle(
                 expectedDraftVersion: fresh.examinationRequests?.draftVersion ?? 0,
                 serviceId: exam.serviceId,
                 indication: exam.indication,
-              }) as { data?: { draftVersion?: number } }
+              }, `${batchScopePrefix}:exam-${idx}-draft`) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
               await executeHisOperation(api.conversationId, 'encounter.examination-request.issue', {
                 encounterId: freshAfterDraft.encounter.id,
                 encounterVersion: freshAfterDraft.encounter.versionId,
                 expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.examinationRequests?.draftVersion ?? 1,
-              })
+              }, `${batchScopePrefix}:exam-${idx}-issue`)
               receipt.push({ step: `功能检查：${exam.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `功能检查：${exam.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1737,7 +1751,7 @@ export function createProductionHisToolsBundle(
           }
 
           // 4. Issue imaging requests
-          for (const img of input.imagingRequests ?? []) {
+          for (const [idx, img] of (input.imagingRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
               const saved = await executeHisOperation(api.conversationId, 'encounter.imaging-request.draft.set', {
@@ -1746,13 +1760,13 @@ export function createProductionHisToolsBundle(
                 expectedDraftVersion: fresh.imagingRequests?.draftVersion ?? 0,
                 serviceId: img.serviceId,
                 indication: img.indication,
-              }) as { data?: { draftVersion?: number } }
+              }, `${batchScopePrefix}:img-${idx}-draft`) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
               await executeHisOperation(api.conversationId, 'encounter.imaging-request.issue', {
                 encounterId: freshAfterDraft.encounter.id,
                 encounterVersion: freshAfterDraft.encounter.versionId,
                 expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.imagingRequests?.draftVersion ?? 1,
-              })
+              }, `${batchScopePrefix}:img-${idx}-issue`)
               receipt.push({ step: `影像检查：${img.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `影像检查：${img.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1760,7 +1774,7 @@ export function createProductionHisToolsBundle(
           }
 
           // 5. Issue laboratory requests sequentially with fresh draftVersion each time
-          for (const lab of input.laboratoryRequests ?? []) {
+          for (const [idx, lab] of (input.laboratoryRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
               const saved = await executeHisOperation(api.conversationId, 'encounter.laboratory-request.draft.set', {
@@ -1769,13 +1783,13 @@ export function createProductionHisToolsBundle(
                 expectedDraftVersion: fresh.laboratoryRequests?.draftVersion ?? 0,
                 catalogItemId: lab.catalogItemId,
                 indicationCode: lab.indicationCode ?? 'clinical-evaluation',
-              }) as { data?: { draftVersion?: number } }
+              }, `${batchScopePrefix}:lab-${idx}-draft`) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
               await executeHisOperation(api.conversationId, 'encounter.laboratory-request.issue', {
                 encounterId: freshAfterDraft.encounter.id,
                 encounterVersion: freshAfterDraft.encounter.versionId,
                 expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.laboratoryRequests?.draftVersion ?? 1,
-              })
+              }, `${batchScopePrefix}:lab-${idx}-issue`)
               receipt.push({ step: `检验：${lab.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `检验：${lab.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1783,7 +1797,7 @@ export function createProductionHisToolsBundle(
           }
 
           // 6. Issue pathology requests
-          for (const path of input.pathologyRequests ?? []) {
+          for (const [idx, path] of (input.pathologyRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
               const saved = await executeHisOperation(api.conversationId, 'encounter.pathology-request.draft.set', {
@@ -1793,13 +1807,13 @@ export function createProductionHisToolsBundle(
                 serviceId: path.serviceId,
                 purpose: path.purpose,
                 sourceProcedureReference: path.sourceProcedureReference,
-              }) as { data?: { draftVersion?: number } }
+              }, `${batchScopePrefix}:path-${idx}-draft`) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
               await executeHisOperation(api.conversationId, 'encounter.pathology-request.issue', {
                 encounterId: freshAfterDraft.encounter.id,
                 encounterVersion: freshAfterDraft.encounter.versionId,
                 expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.pathologyRequests?.draftVersion ?? 1,
-              })
+              }, `${batchScopePrefix}:path-${idx}-issue`)
               receipt.push({ step: `病理：${path.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `病理：${path.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1814,7 +1828,7 @@ export function createProductionHisToolsBundle(
                 encounterId: fresh.encounter.id,
                 encounterVersion: fresh.encounter.versionId,
                 expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 1,
-              })
+              }, `${batchScopePrefix}:prescription`)
               receipt.push({ step: '签发门诊处方', ok: true, detail: '已签发' })
             } catch (err) {
               receipt.push({ step: '签发门诊处方', ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1827,7 +1841,7 @@ export function createProductionHisToolsBundle(
                 encounterVersion: fresh.encounter.versionId,
                 expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
                 reason: input.confirmNoMedicationReason,
-              })
+              }, `${batchScopePrefix}:no-medication`)
               receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
             } catch (err) {
               receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1841,7 +1855,7 @@ export function createProductionHisToolsBundle(
               await executeHisOperation(api.conversationId, 'encounter.complete', {
                 encounterId: fresh.encounter.id,
                 encounterVersion: fresh.encounter.versionId,
-              })
+              }, `${batchScopePrefix}:complete`)
               receipt.push({ step: '门诊完诊', ok: true, detail: '已完成接诊' })
             } catch (err) {
               receipt.push({ step: '门诊完诊', ok: false, error: err instanceof Error ? err.message : String(err) })

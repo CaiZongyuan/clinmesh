@@ -532,7 +532,39 @@ export class ClinMeshProviderRegistry {
     this.#baseModels = mutable
 
     const localMetaMap = this.#localModelMetaById
-    // Proxy Models so getModel() accepts arbitrary user-entered or local CLI model IDs on our dynamic providers.
+    const getActiveBinding = (providerSessionId: string | undefined) => this.#activeBinding(providerSessionId)
+    const resolveEffectiveDispatch = <TOptions extends SimpleStreamOptions | undefined>(
+      model: Model<Api>,
+      options: TOptions,
+    ): { model: Model<Api>; options: TOptions } => {
+      const binding = getActiveBinding(options?.sessionId)
+      if (binding === undefined) {
+        return { model, options }
+      }
+      const targetProvider = binding.config.internalProviderId
+      const targetModelId = binding.config.modelId
+      const overrides = targetProvider === INTERNAL_PROVIDER_IDS.local
+        ? localMetaMap.get(targetModelId)
+        : {
+            ...(binding.config.baseUrl === undefined ? {} : { baseUrl: binding.config.baseUrl }),
+            thinkingMode: binding.config.thinkingMode,
+            supportsAdaptiveThinking: binding.config.publicProvider === 'anthropic',
+          }
+      const effectiveModel = buildDynamicModel(targetProvider, targetModelId, overrides)
+      const nextOptions = options === undefined ? ({} as Record<string, unknown>) : { ...options } as Record<string, unknown>
+      if (binding.config.thinkingLevel === 'off') {
+        delete nextOptions.reasoning
+      } else {
+        nextOptions.reasoning = binding.config.thinkingLevel
+      }
+      return {
+        model: effectiveModel,
+        options: nextOptions as TOptions,
+      }
+    }
+
+    // Proxy Models so getModel() accepts arbitrary user-entered or local CLI model IDs on our dynamic providers,
+    // and stream/streamSimple honor the active FIFO turn binding's provider, modelId, and thinkingLevel even for queued followUp turns.
     this.models = new Proxy(mutable, {
       get(target, prop, receiver) {
         if (prop === 'getModel') {
@@ -542,6 +574,18 @@ export class ClinMeshProviderRegistry {
               return buildDynamicModel(provider as InternalProviderId, id, overrides)
             }
             return target.getModel(provider, id)
+          }
+        }
+        if (prop === 'streamSimple') {
+          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
+            const resolved = resolveEffectiveDispatch(model, options)
+            return target.streamSimple(resolved.model, context, resolved.options)
+          }
+        }
+        if (prop === 'stream') {
+          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
+            const resolved = resolveEffectiveDispatch(model, options)
+            return target.stream(resolved.model, context, resolved.options)
           }
         }
         const value = Reflect.get(target, prop, receiver)
@@ -744,6 +788,10 @@ export class ClinMeshProviderRegistry {
     } else {
       this.#ephemeralBySession.set(providerSessionId, next)
     }
+  }
+
+  peekActiveTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
+    return this.#activeBinding(providerSessionId)?.config
   }
 
   #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
