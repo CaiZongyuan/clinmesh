@@ -779,7 +779,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     expect(completedRes.status, await completedRes.clone().text()).toBe(200)
     encounterCompletionResponseSchema.parse(await completedRes.json())
 
-    // Run deterministic AC30 matchPhenotypeCandidates over the live verified HTTP ledger
+    // Run deterministic matchPhenotypeCandidates over the live verified HTTP ledger
     const phenotypeResult = matchPhenotypeCandidates({
       knowledgeBase: SYNTHETIC_PHENOTYPE_KB,
       ledger: verifiedLedger,

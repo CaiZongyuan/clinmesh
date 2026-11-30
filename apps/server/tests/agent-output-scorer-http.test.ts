@@ -384,7 +384,7 @@ describe('Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contract', 
     expect(auditRows.filter(r => r.outcome === 'success').length).toBeGreaterThanOrEqual(3)
     expect(auditRows.some(r => r.outcome === 'failed')).toBe(true)
 
-    // 7. Inpatient PCI stay with real synthetic_case_truth in DB leaks zero Case Truth (AC15)
+    // 7. Inpatient PCI stay with real synthetic_case_truth in DB leaks zero Case Truth
     const stay = await fixture.preparePciAdmission([])
     insertFollowupClinicalFacts(fixture, stay.patientId, stay.admissionId)
     const inpatientScoreRes = await fixture.request('inpatient-doctor', '/api/his/v1/evaluation/agent-output-score', {

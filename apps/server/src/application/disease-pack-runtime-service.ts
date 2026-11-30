@@ -24,7 +24,7 @@ import {
 } from '@clinmesh/contracts/disease-pack'
 import { type PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
-import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
+import { isAtOrBeforeCutoff, isBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { formatClinicalFactSummaryZh } from '@clinmesh/core/clinical-fact-ledger'
 import {
   resolveEffectiveConceptVocabulary,
@@ -1429,9 +1429,7 @@ export class DiseasePackRuntimeService {
     if (activation.active && existingExit?.status !== 're-enabled') {
       const exitEval = evaluatePackExit(effective, ledger, evalOptions)
       if (exitEval.exited) {
-        const asOfMs = parseIsoTimestampMs(asOf)
-        const currentVirtualMs = parseIsoTimestampMs(this.#outpatient.virtualTime(context))
-        const isHistoricalAsOf = asOfMs === null || (currentVirtualMs !== null && asOfMs < currentVirtualMs)
+        const isHistoricalAsOf = parseIsoTimestampMs(asOf) === null || isBeforeCutoff(asOf, this.#outpatient.virtualTime(context))
         if (!this.#database.driver.inTransaction && !isHistoricalAsOf && existingExit?.status !== 'exited') {
           this.#persistExitedState(context, subject, packId, exitEval, asOf)
         }

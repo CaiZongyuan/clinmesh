@@ -8,6 +8,7 @@ import {
   adminDiseasePackExamRunInputSchema,
   diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
+  dsapPackAdditionAuditSchema,
   dsapStandardizedReportSchema,
   examCaseResultSchema,
   examCategorySchema,
@@ -179,6 +180,20 @@ describe('Disease Pack Exam & Standardized Report Contracts', () => {
       },
     })
     expect(dsapExamRunResponseSchema.parse({ llmInvocationCount: 0, passed: true, report }).passed).toBe(true)
+
+    const gitAudited = dsapPackAdditionAuditSchema.parse({
+      addedEntriesCount: { examCases: 6, knowledgeClaims: 3, mappings: 2, questionnaireItems: 1 },
+      auditedCommitSha: 'be19a7565fc62cd0e814eb6eaf31cdd29b3a9711',
+      contractChangedFiles: [],
+      legacyCleanupFiles: ['apps/server/src/application/guideline-topic-registry.ts'],
+      measurementBasis: 'git-commit-audit',
+      packDataFileCount: 8,
+      platformChangesZero: true,
+      platformCodeChangedFiles: [],
+      reuseRatio: 1,
+    })
+    expect(gitAudited.measurementBasis).toBe('git-commit-audit')
+    expect(gitAudited.packDataFileCount).toBe(8)
 
     const gateRes = diseasePackActivationGateResponseSchema.parse({
       activated: true,

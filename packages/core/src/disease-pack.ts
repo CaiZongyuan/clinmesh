@@ -17,6 +17,7 @@ import {
   type FollowUpLdlSummary,
   type HospitalOverlay,
 } from '@clinmesh/contracts/disease-pack'
+import { parseIsoTimestampMs } from './as-of-cutoff.ts'
 import {
   PUBLIC_VALIDITY_DAYS_BY_ITEM_CODE,
   getPublicValidityDays,
@@ -438,9 +439,7 @@ export interface TriggerEvaluationResult {
 const MS_PER_DAY = 86_400_000
 
 function parseTimestampMs(iso: string | null | undefined): number | null {
-  if (!iso) return null
-  const ms = Date.parse(iso)
-  return Number.isFinite(ms) ? ms : null
+  return parseIsoTimestampMs(iso)
 }
 
 function readFactTimestampIso(fact: ClinicalFact, field: DiseasePackTimestampField): string | null {

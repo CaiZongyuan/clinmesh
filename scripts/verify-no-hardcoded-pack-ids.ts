@@ -1,20 +1,14 @@
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import {
+  isPackIdScanTarget,
+  scanSourceTextForHardcodedPackIds as coreScanSourceTextForHardcodedPackIds,
+  type HardcodedPackIdViolation,
+} from '../packages/core/src/disease-pack-exam.ts'
+
+export { isPackIdScanTarget, type HardcodedPackIdViolation }
 
 const REPOSITORY_ROOT = resolve(import.meta.dirname, '..')
-
-const ALLOWED_NON_PRODUCTION_PATHS = [
-  /\.test\.tsx?$/,
-  /\.spec\.tsx?$/,
-  /\.browser\.test\.tsx?$/,
-  /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
-  /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
-  /^packages\/core\/src\/phenotype-synthetic-kb\.ts$/,
-]
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, ch => `\\${ch}`)
-}
 
 /**
  * Dynamically collect all pack IDs and pack-owned guideline topic IDs declared under
@@ -43,55 +37,19 @@ export function loadForbiddenPackAndTopicIds(root: string = REPOSITORY_ROOT): re
 
 export const FORBIDDEN_DISEASE_PACK_IDS: readonly string[] = loadForbiddenPackAndTopicIds(REPOSITORY_ROOT)
 
-function buildIdPattern(ids: readonly string[]): RegExp {
-  return new RegExp(
-    `(?<![a-z0-9-])(?:${ids.map(escapeRegExp).join('|')})(?![a-z0-9-])`,
-    'g',
-  )
-}
-
-export interface HardcodedPackIdViolation {
-  readonly line: number
-  readonly packId: string
-  readonly path: string
-}
-
-export function isPackIdScanTarget(relativePath: string): boolean {
-  const normalized = relativePath.split(sep).join('/')
-  return !ALLOWED_NON_PRODUCTION_PATHS.some(pattern => pattern.test(normalized))
-}
-
 export function scanSourceTextForHardcodedPackIds(
   relativePath: string,
   content: string,
   forbiddenIds: readonly string[] = FORBIDDEN_DISEASE_PACK_IDS,
 ): HardcodedPackIdViolation[] {
-  if (!isPackIdScanTarget(relativePath) || forbiddenIds.length === 0) return []
-  const normalized = relativePath.split(sep).join('/')
-  const pattern = buildIdPattern(forbiddenIds)
-  const violations: HardcodedPackIdViolation[] = []
-  const lines = content.split('\n')
-  for (let index = 0; index < lines.length; index += 1) {
-    const lineText = lines[index]!
-    const trimmed = lineText.trim()
-    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
-    // Public diagnosis concept slug shares disease name in PUBLIC_CONCEPT_VOCABULARY; still catch any packId branching in the file.
-    if (
+  return coreScanSourceTextForHardcodedPackIds(
+    relativePath,
+    content,
+    forbiddenIds,
+    (normalized, trimmed) =>
       normalized === 'packages/core/src/concept-vocabulary.ts'
-      && trimmed.startsWith("publicVocabularyNode('familial-hypercholesterolemia',")
-    ) {
-      continue
-    }
-    pattern.lastIndex = 0
-    for (const match of lineText.matchAll(pattern)) {
-      violations.push({
-        line: index + 1,
-        packId: match[0],
-        path: normalized,
-      })
-    }
-  }
-  return violations
+      && trimmed.startsWith("publicVocabularyNode('familial-hypercholesterolemia',"),
+  )
 }
 
 export function findHardcodedPackIdViolations(root: string = REPOSITORY_ROOT): HardcodedPackIdViolation[] {

@@ -12,6 +12,8 @@ import { z } from 'zod'
 import { DshModelProvider } from '../src/infrastructure/ai/dsh-model-provider.ts'
 import { encodeModelRoute, modelBridgeErrorSchema, modelBridgeRequestSchema } from '@clinmesh/contracts/model-bridge'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { clinicalOverrideReasonSchema, clinicalQualityCheckSchema } from '@clinmesh/contracts/clinical-quality'
+import { diseasePackSchema, type DiseasePack } from '@clinmesh/contracts/disease-pack'
 import type { JsonChatCompletionResult } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
@@ -28,7 +30,7 @@ const disposals: Array<() => Promise<void>> = []
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose() })
 
 type Complete = (input: Parameters<JsonChatCompletionsProvider['completeJson']>[0]) => Promise<JsonChatCompletionResult | Response>
-async function setup(complete?: Complete, options: { syntheaProvider?: StubSyntheaProvider; route?: () => string; timeoutMs?: number; referenceDiagnoses?: boolean; deploymentAutomaticRetries?: boolean } = {}) {
+async function setup(complete?: Complete, options: { syntheaProvider?: StubSyntheaProvider; route?: () => string; timeoutMs?: number; referenceDiagnoses?: boolean; deploymentAutomaticRetries?: boolean; diseasePacks?: readonly DiseasePack[] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-recommendations-'))
   disposals.push(() => rm(directory, { recursive: true, force: true }))
   const bridge = { origin: 'http://127.0.0.1:1', secret: 'synthetic-bridge-secret-at-least-32-characters', timeoutMs: options.timeoutMs ?? 1000, maxResponseBytes: 256 * 1024 }
@@ -69,6 +71,7 @@ async function setup(complete?: Complete, options: { syntheaProvider?: StubSynth
         throw new Error('This read must not generate suggestions')
       } }),
     syntheaProvider: options.syntheaProvider ?? new StubSyntheaProvider(), trustedOrigins: ['http://localhost'],
+    ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks, diseasePackVerifyFingerprint: false }),
   }
   let runtime = await createClinMeshRuntime(runtimeOptions)
   disposals.push(() => runtime.close())
@@ -2194,6 +2197,143 @@ it.each(['laboratory', 'imaging', 'pathology'] as const)('requires a new review 
   expect(requests?.requests[0]?.billing?.remainingFen).toBe(1600)
   const after = await countResources()
   expect(after).toEqual(before.map(total => total + 1))
+})
+
+it.each(['imaging', 'pathology'] as const)('blocks unindicated %s recommendation confirmation with 409 CLINICAL_QUALITY_ALERT and succeeds with clinicalOverride', async kind => {
+  const packIndication = diseasePackSchema.parse({
+    examSuite: { cases: [{ caseId: 'rec-img-path-1', expectedActive: true, titleZh: '合成影像病理检验' }], passThreshold: 0.8 },
+    exitCriteria: [],
+    formulaRefs: [],
+    inapplicablePopulations: [],
+    indicationRules: [
+      {
+        condition: { category: 'diagnosis', itemCodes: ['I26.9'], kind: 'fact', presence: 'present', requireEligible: true },
+        id: 'syn-imaging-override-indication',
+        itemCodePattern: '^(?:CT-CHEST-PLAIN|chest-ct-plain|imaging-chest-ct-plain)$',
+        orderKind: 'imaging',
+        rationaleZh: '仅限特定肺血管适应证时常规开立胸部 CT 平扫',
+        requiredItemCodes: ['J10.1'],
+      },
+      {
+        condition: { category: 'diagnosis', itemCodes: ['I26.9'], kind: 'fact', presence: 'present', requireEligible: true },
+        id: 'syn-pathology-override-indication',
+        itemCodePattern: '^(?:PATH-BREAST-SLIDE-CONSULT|breast-slide-consultation|pathology-breast-slide-consultation)$',
+        orderKind: 'pathology',
+        rationaleZh: '仅限指定随访指征时常规开立乳腺切片病理会诊',
+        requiredItemCodes: ['J10.1'],
+      },
+    ],
+    knowledgeSnapshots: [],
+    manifest: {
+      dependencies: [],
+      fingerprint: 'a'.repeat(64),
+      id: 'synthetic-img-path-override-pack',
+      packType: 'full',
+      specialty: 'synthetic',
+      status: 'active',
+      supportedTasks: ['pci-preop-guideline-advice'],
+      titleEn: 'Synthetic Imaging Pathology Override Pack',
+      titleZh: '合成影像病理推荐越权包',
+      version: '1.0.0',
+    },
+    orderSets: [],
+    pointScales: [],
+    qualityTightenings: { examPassThreshold: 0.8, redLineRules: [], validityOverrides: [] },
+    questionnaireItems: [],
+    readinessTasks: [{ criticalItems: [], secondaryItems: [], taskId: 'pci-preop-guideline-advice', titleZh: '评估' }],
+    riskTags: [],
+    ruleOutChecklist: [],
+    stages: [
+      {
+        entryCondition: { category: 'diagnosis', itemCodes: ['J10.1'], kind: 'fact', presence: 'present', requireEligible: true },
+        id: 'syn-init',
+        order: 1,
+        orderSetIds: [],
+        questionnaireItemCodes: [],
+        taskIds: ['pci-preop-guideline-advice'],
+        titleZh: '初诊',
+        topicIds: [],
+      },
+    ],
+    toolPolicy: { allowedTools: [], forbiddenActions: [] },
+    triggers: [
+      {
+        condition: { category: 'diagnosis', itemCodes: ['J10.1'], kind: 'fact', presence: 'present', requireEligible: true },
+        descriptionZh: '流感触发测试包',
+        id: 'trigger-j10',
+      },
+    ],
+  })
+  const syntheaProvider = new class extends StubSyntheaProvider {
+    override async generate() {
+      const corpus = await super.generate()
+      const raw = breastCaseBundle({ name: '合成影像病理越权患者' })
+      return { ...corpus, sources: [{ ...corpus.sources[0]!, raw, hash: sourceArtifactHash(raw) }] }
+    }
+  }()
+  const fixture = await setup(undefined, { diseasePacks: [packIndication], syntheaProvider })
+  if (kind === 'imaging') {
+    await installSyntheticImagingAssets({
+      assetDirectory: join(fixture.directory, 'imaging-assets'),
+      catalogDirectory: join(fixture.directory, 'imaging-catalog'),
+      assets: [{ assetId: 'synthetic-ct', examCode: 'chest-ct-plain' }],
+    })
+  } else {
+    await installSyntheticPathologySlides({
+      assetDirectory: join(fixture.directory, 'pathology-assets'),
+      catalogDirectory: join(fixture.directory, 'pathology-catalog'),
+      slides: [{ assetId: 'synthetic-breast-slide' }],
+    })
+  }
+  await satisfyOutpatientOrderPrerequisites(fixture.runtime, fixture.cookie, fixture.started.outpatientCaseId)
+  await fixture.runtime.dispatchPending()
+  const clinical = await fixture.readCase()
+  const serviceId = kind === 'imaging' ? 'imaging-chest-ct-plain' : 'pathology-breast-slide-consultation'
+  const reviewedService = await reviewedInvestigation(fixture, kind, serviceId)
+  const selection = kind === 'imaging'
+    ? { kind: 'imaging' as const, source: 'manual' as const, reviewedService, serviceId, indication: '结合症状排查胸部病变。' }
+    : {
+        kind: 'pathology' as const,
+        source: 'manual' as const,
+        reviewedService,
+        serviceId,
+        sourceProcedureReference: 'urn:uuid:procedure-0',
+        purpose: '复核既往手术切片。',
+      }
+  const expectedVersions = { [`Encounter/${clinical.encounter.id}`]: clinical.encounter.versionId }
+
+  const blockedRes = await confirmPreparation(fixture, kind, {
+    expectedVersions,
+    input: { expectedDraftVersion: 0, selections: [selection] },
+  })
+  expect(blockedRes.status, await blockedRes.clone().text()).toBe(409)
+  const blockedBody = z.object({
+    error: z.object({ clinicalQuality: clinicalQualityCheckSchema, code: z.string() }),
+  }).parse(await blockedRes.json())
+  expect(blockedBody.error.code).toBe('CLINICAL_QUALITY_ALERT')
+  expect(blockedBody.error.clinicalQuality.alerts[0]?.code).toBe('INVESTIGATION_WITHOUT_INDICATION')
+
+  const overrideRes = await confirmPreparation(fixture, kind, {
+    expectedVersions,
+    input: {
+      clinicalOverride: {
+        acknowledgedAlerts: ['INVESTIGATION_WITHOUT_INDICATION'],
+        note: '结合病史确认仍需开具检查',
+        reasonCode: clinicalOverrideReasonSchema.options[0]!,
+      },
+      expectedDraftVersion: 0,
+      selections: [selection],
+    },
+  })
+  expect(overrideRes.status, await overrideRes.clone().text()).toBe(200)
+  const confirmed = confirmDoctorPreparationResponseSchema.parse(await overrideRes.json())
+  expect(confirmed.data.recordIds).toHaveLength(1)
+  expect(confirmed.clinicalQuality?.alerts.some(a => a.code === 'INVESTIGATION_WITHOUT_INDICATION')).toBe(true)
+  const expectedOp = kind === 'imaging' ? 'imaging-request.issue' : 'pathology-request.issue'
+  const overrideRows = fixture.runtime.database.driver.prepare(
+    'SELECT operation FROM clinical_quality_override WHERE operation = ?',
+  ).all(expectedOp)
+  expect(overrideRows.length).toBeGreaterThanOrEqual(1)
 })
 
 it('confirms manual diagnosis without reading or generating recommendations and replays the same audited receipt', async () => {

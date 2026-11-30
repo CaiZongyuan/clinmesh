@@ -26,7 +26,7 @@ import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts/guideline-topics'
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
-import { isAtOrBeforeCutoff } from '@clinmesh/core/as-of-cutoff'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
 import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
 import {
@@ -2020,13 +2020,13 @@ export class ClinicalScoreService {
             ? report.issued
             : (ecgRow.issued_at ?? ecgRow.authored_at ?? undefined)
         const effStr = revisionIndex.resolveReportOriginalIso(ecgRow.diagnostic_report_id, fallbackEffStr)
-        const tsMs = effStr ? Date.parse(effStr) : Number.NaN
+        const tsMs = parseIsoTimestampMs(effStr)
         return {
           ecgRow,
           effStr,
           report,
           seq,
-          timestampMs: Number.isFinite(tsMs) ? tsMs : undefined,
+          timestampMs: tsMs ?? undefined,
         }
       })
       .filter(candidate => cutoffIso === undefined || isAtOrBeforeCutoff(candidate.effStr, cutoffIso))
@@ -2311,7 +2311,7 @@ export class ClinicalScoreService {
           }
 
     const birthDateStr = typeof patient.birthDate === 'string' ? patient.birthDate : undefined
-    const cutoffMs = Date.parse(options.now)
+    const cutoffMs = parseIsoTimestampMs(options.now) ?? Number.NaN
     const evaluatedLedger = this.#factLedger?.buildInternalLedger(
       context,
       { kind: options.inpatient ? 'inpatient' : 'outpatient', id: options.caseId, patientId: options.patientId },
@@ -2632,8 +2632,8 @@ export class ClinicalScoreService {
           ? (report.data.effectiveDateTime ?? report.data.issued ?? row.issued_at ?? row.authored_at ?? undefined)
           : (row.issued_at ?? row.authored_at ?? undefined)
         const effStr = revisionIndex.resolveReportOriginalIso(row.diagnostic_report_id, fallbackEffStr)
-        const tsMs = effStr ? Date.parse(effStr) : Number.NaN
-        return { report, row, seq, timestampMs: Number.isFinite(tsMs) ? tsMs : undefined }
+        const tsMs = parseIsoTimestampMs(effStr)
+        return { report, row, seq, timestampMs: tsMs ?? undefined }
       })
       .sort((a, b) => {
         if (a.timestampMs !== undefined && b.timestampMs !== undefined && a.timestampMs !== b.timestampMs) {
@@ -2733,7 +2733,7 @@ export class ClinicalScoreService {
         : (uaNstemiSource ?? (genericAcsSource !== undefined && hasExplicitNonStElevationEcg ? genericAcsSource : undefined))
 
     // 3. Check PCI / coronary stenting + DAPT indication for PRECISE-DAPT
-    const nowMs = Date.parse(nowIso)
+    const nowMs = parseIsoTimestampMs(nowIso) ?? Number.NaN
     const encounterTimeCache = new Map<string, number | undefined>()
     let pciStentEncounterSource: ClinicalScoreSourceReference | undefined
     let priorCoronaryStentSource: ClinicalScoreSourceReference | undefined
@@ -3908,7 +3908,7 @@ export class ClinicalScoreService {
       }
     }
 
-    const nowMs = Date.parse(nowIso)
+    const nowMs = parseIsoTimestampMs(nowIso) ?? Number.NaN
     const encounterTimeCache = new Map<string, number | undefined>()
     const localPrescriptionByMedReqId = this.#readLocalPrescriptionMetaByMedicationRequestId(context)
     const withdrawnIds = new Set(
@@ -4053,7 +4053,7 @@ export class ClinicalScoreService {
     pretreatmentSameSpecimenTcHdl?: boolean
     pretreatmentTotalCholesterol?: { source: ClinicalScoreSourceReference; value: { unit: string; value: number } }
   } {
-    const nowMs = Date.parse(nowIso)
+    const nowMs = parseIsoTimestampMs(nowIso) ?? Number.NaN
     const encounterTimeCache = new Map<string, number | undefined>()
     const exposures: Array<{
       endMs: number
@@ -4088,8 +4088,7 @@ export class ClinicalScoreService {
               ?? admin.data.effectiveDateTime
               ?? admin.data.recorded
             )
-        const parsed = adminIso ? Date.parse(adminIso) : Number.NaN
-        return Number.isFinite(parsed) ? parsed : undefined
+        return parseIsoTimestampMs(adminIso) ?? undefined
       } catch {
         return undefined
       }
@@ -4135,8 +4134,7 @@ export class ClinicalScoreService {
       let startMs: number | undefined
       let maxDoseEndMs: number | undefined
       for (const exec of completedExecs) {
-        const schedMs = Date.parse(exec.scheduled_for)
-        const fallbackSched = Number.isFinite(schedMs) ? schedMs : undefined
+        const fallbackSched = parseIsoTimestampMs(exec.scheduled_for) ?? undefined
         const doseStart = readAdminTimestampMs(exec.administration_id, false) ?? fallbackSched
         const doseEnd = readAdminTimestampMs(exec.administration_id, true) ?? fallbackSched
         if (doseStart !== undefined && (startMs === undefined || doseStart < startMs)) {
@@ -4149,7 +4147,7 @@ export class ClinicalScoreService {
       if (order.admission_id !== caseId && Number.isFinite(nowMs) && startMs !== undefined && startMs > nowMs) {
         continue
       }
-      const parsedStop = order.stopped_at ? Date.parse(order.stopped_at) : Number.NaN
+      const parsedStop = parseIsoTimestampMs(order.stopped_at) ?? Number.NaN
       const terminalMs = maxDoseEndMs !== undefined ? maxDoseEndMs : parsedStop
       const endMs =
         (order.state === 'stopped' || order.state === 'completed') && Number.isFinite(terminalMs)
@@ -4319,7 +4317,7 @@ export class ClinicalScoreService {
         const explicitPeriodEndIso =
           parsed.data.effectiveDosePeriod?.end
           ?? parsed.data.dosageInstruction?.[0]?.timing?.repeat?.boundsPeriod?.end
-        const parsedExplicitEnd = explicitPeriodEndIso ? Date.parse(explicitPeriodEndIso) : Number.NaN
+        const parsedExplicitEnd = parseIsoTimestampMs(explicitPeriodEndIso) ?? Number.NaN
         const source: ClinicalScoreSourceReference = {
           label: `降脂处方 ${display || parsed.data.id}`,
           reference: `MedicationRequest/${parsed.data.id}`,
@@ -4343,7 +4341,7 @@ export class ClinicalScoreService {
         } else if (!allDeliveriesCoveredBySupplyWindows) {
           let fallbackEndMs = Number.POSITIVE_INFINITY
           if (status === 'completed' || status === 'stopped') {
-            let completionEvidenceMs = parsed.data.statusChanged ? Date.parse(parsed.data.statusChanged) : Number.NaN
+            let completionEvidenceMs = parseIsoTimestampMs(parsed.data.statusChanged) ?? Number.NaN
             if (!Number.isFinite(completionEvidenceMs) && latestAdminMs !== undefined) {
               completionEvidenceMs = latestAdminMs
             }

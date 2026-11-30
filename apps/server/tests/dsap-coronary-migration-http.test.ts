@@ -282,7 +282,7 @@ describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Quest
     const packs2 = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${v2.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(packs2.packs.find(p => p.packId === 'coronary-cad')?.activationStatus).toBe('inactive')
 
-    // Case 3: Stable CAD (I25.103) without chest pain activates coronary-cad (`AC3b`)
+    // Case 3: Stable CAD (I25.103) without chest pain activates coronary-cad
     const p3 = await createOutpatientPatient(fixture)
     const v3 = await startOutpatientVisitForPatient(fixture, p3, '择期冠脉评估')
     insertCondition(fixture, { code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', encounterId: v3.encounterId, patientId: p3.id })
@@ -292,7 +292,7 @@ describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Quest
       matchedTriggerIds: expect.arrayContaining(['cad-or-acs-diagnosis']),
     })
 
-    // Case 4: Orthopedic patient (non-CAD) activates 0 packs, yet hospital baseline templates remain available without pack provenance (`AC3b`)
+    // Case 4: Orthopedic patient (non-CAD) activates 0 packs, yet hospital baseline templates remain available without pack provenance
     const orthoStay = await fixture.admitSyntheticCase(['I10.x09'], 'bed-general-1')
     insertCondition(fixture, { code: 'S72.0', display: '股骨颈骨折', encounterId: orthoStay.admissionId, patientId: orthoStay.patientId })
     const orthoPacks = await fixture.read('inpatient-doctor', `${orthoStay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
@@ -683,7 +683,7 @@ describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Quest
     `).all(scopeBeforeAdvance.workspaceId, scopeBeforeAdvance.epoch, followUpVisit.caseId) as Array<{ to_stage_id: string }>
     expect(stageAuditRows.map(r => r.to_stage_id)).toContain('follow-up')
 
-    // Follow-up restricts pack topics & order sets to secondary prevention only (`AC23`)
+    // Follow-up restricts pack topics & order sets to secondary prevention only
     const followUpTopics = await fixture.read('doctor', `/api/his/v1/doctor/cases/${followUpVisit.caseId}/guideline-topics`, guidelineTopicBundleSchema)
     const packOwnedTopics = followUpTopics.items.filter(item => item.packId === 'coronary-cad').map(item => item.topic.id)
     expect(packOwnedTopics).toEqual(['cad-dapt-and-secondary-prevention'])

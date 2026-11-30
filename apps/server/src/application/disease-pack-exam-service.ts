@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
@@ -41,6 +42,8 @@ import {
   evaluateActivationGate,
   evaluatePackExamCase,
   evaluatePublicTrapCase,
+  isPackIdScanTarget,
+  scanSourceTextForHardcodedPackIds,
   summarizeExamCaseResults,
 } from '@clinmesh/core/disease-pack-exam'
 import { evaluateOrderIndicationRules, type OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
@@ -597,15 +600,6 @@ function normalizeScoreFormulaId(rawId: string): string {
   return rawId
 }
 
-const SCAN_ALLOWED_NON_PRODUCTION_PATHS = [
-  /\.test\.tsx?$/,
-  /\.spec\.tsx?$/,
-  /\.browser\.test\.tsx?$/,
-  /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
-  /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
-  /^packages\/core\/src\/phenotype-synthetic-kb\.ts$/,
-]
-
 const startupPackExamCache = new Map<string, { passed: boolean; reasonsZh: string[] }>()
 
 /**
@@ -618,6 +612,13 @@ const persistedPackActivationRowSchema = z.object({
   pack_version: z.string().min(1),
   source_fingerprint: z.string().min(1),
 }).strict()
+
+interface GitPackManifestCommitInfo {
+  readonly commitTimestamp: number
+  readonly entries: ReadonlyArray<{ readonly added: number; readonly deleted: number; readonly filePath: string }>
+  readonly packId: string
+  readonly sha: string
+}
 
 export class DiseasePackExamService {
   readonly #commands: CommandExecutor
@@ -2136,6 +2137,182 @@ export class DiseasePackExamService {
     }
   }
 
+  #collectPackIdScanViolations(sortedForbiddenIds: readonly string[]): {
+    contractChangedFiles: string[]
+    platformCodeChangedFiles: string[]
+  } {
+    const contractChangedSet = new Set<string>()
+    const platformChangedSet = new Set<string>()
+    if (sortedForbiddenIds.length === 0) {
+      return { contractChangedFiles: [], platformCodeChangedFiles: [] }
+    }
+
+    const files = globSync('{apps,packages}/*/src/**/*.{ts,tsx}', { cwd: this.#sourceScanRoot })
+      .map(item => item.split(sep).join('/'))
+      .filter(isPackIdScanTarget)
+      .sort()
+
+    for (const relativePath of files) {
+      const content = readFileSync(resolve(this.#sourceScanRoot, relativePath), 'utf8')
+      const violations = scanSourceTextForHardcodedPackIds(relativePath, content, sortedForbiddenIds)
+      if (violations.length === 0) continue
+      if (relativePath.startsWith('packages/contracts/')) {
+        contractChangedSet.add(relativePath)
+      } else {
+        platformChangedSet.add(relativePath)
+      }
+    }
+
+    return {
+      contractChangedFiles: [...contractChangedSet].sort(),
+      platformCodeChangedFiles: [...platformChangedSet].sort(),
+    }
+  }
+
+  #countPackDataJsonFiles(effectivePacks: readonly EffectiveDiseasePack[]): number {
+    const fallbackRoot = resolveServerPackageAsset('disease-packs')
+    const seenPackIds = new Set<string>()
+    let totalFiles = 0
+    for (const effective of effectivePacks) {
+      const packId = effective.pack.manifest.id
+      if (seenPackIds.has(packId)) continue
+      seenPackIds.add(packId)
+      const rootPackDir = resolve(this.#sourceScanRoot, 'apps/server/disease-packs', packId)
+      const targetDir = existsSync(rootPackDir) ? rootPackDir : resolve(fallbackRoot, packId)
+      if (existsSync(targetDir)) {
+        totalFiles += globSync('**/*.json', { cwd: targetDir }).length
+      }
+    }
+    return totalFiles
+  }
+
+  #readGitPackManifestCommit(packId: string): GitPackManifestCommitInfo | null {
+    try {
+      const logOutput = execFileSync(
+        'git',
+        [
+          'log',
+          '-n',
+          '1',
+          '--diff-filter=A',
+          '--format=%H\t%ct\t%P',
+          '--',
+          `apps/server/disease-packs/${packId}/manifest.json`,
+        ],
+        { cwd: this.#sourceScanRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      )
+      const firstLine = logOutput.split('\n').map(line => line.trim()).find(line => line.length > 0)
+      if (firstLine === undefined) return null
+      const [sha, rawTimestamp, rawParents = ''] = firstLine.split('\t')
+      const parents = rawParents.trim()
+      // Require a single-parent focused pack addition commit (exclude merges and root/squash commits).
+      if (!sha || !rawTimestamp || parents.length === 0 || parents.includes(' ')) return null
+      const commitTimestamp = Number.parseInt(rawTimestamp, 10)
+      if (!Number.isFinite(commitTimestamp)) return null
+
+      const numstatOutput = execFileSync(
+        'git',
+        ['show', '--numstat', '--pretty=format:', sha],
+        { cwd: this.#sourceScanRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      )
+      const entries: Array<{ added: number; deleted: number; filePath: string }> = []
+      for (const line of numstatOutput.split('\n')) {
+        const trimmed = line.trim()
+        if (trimmed.length === 0) continue
+        const parts = trimmed.split('\t')
+        if (parts.length < 3) continue
+        const added = parts[0] === '-' ? 0 : Number.parseInt(parts[0]!, 10)
+        const deleted = parts[1] === '-' ? 0 : Number.parseInt(parts[1]!, 10)
+        const filePath = parts.slice(2).join('\t').replaceAll('\\', '/')
+        if (!Number.isFinite(added) || !Number.isFinite(deleted) || filePath.length === 0) continue
+        entries.push({ added, deleted, filePath })
+      }
+      if (entries.length === 0 || entries.length > 40) return null
+      return { commitTimestamp, entries, packId, sha }
+    } catch {
+      return null
+    }
+  }
+
+  #tryInspectGitPackAdditionAudit(
+    effectivePacks: readonly EffectiveDiseasePack[],
+    sortedForbiddenIds: readonly string[],
+    scanResult: { readonly contractChangedFiles: readonly string[]; readonly platformCodeChangedFiles: readonly string[] },
+  ) {
+    if (!existsSync(resolve(this.#sourceScanRoot, '.git'))) return null
+
+    let latestCandidate: GitPackManifestCommitInfo | null = null
+    const seenPackIds = new Set<string>()
+    for (const effective of effectivePacks) {
+      const packId = effective.pack.manifest.id
+      if (seenPackIds.has(packId)) continue
+      seenPackIds.add(packId)
+      if (!existsSync(resolve(this.#sourceScanRoot, 'apps/server/disease-packs', packId, 'manifest.json'))) {
+        continue
+      }
+      const candidate = this.#readGitPackManifestCommit(packId)
+      if (candidate === null) continue
+      if (latestCandidate === null || candidate.commitTimestamp > latestCandidate.commitTimestamp) {
+        latestCandidate = candidate
+      }
+    }
+    if (latestCandidate === null) return null
+
+    const packDirPrefix = `apps/server/disease-packs/${latestCandidate.packId}/`
+    const packDataFileCount = latestCandidate.entries.filter(
+      entry => entry.filePath.startsWith(packDirPrefix) && entry.filePath.endsWith('.json'),
+    ).length
+    if (packDataFileCount === 0) return null
+
+    const contractSet = new Set<string>(scanResult.contractChangedFiles)
+    const platformSet = new Set<string>(scanResult.platformCodeChangedFiles)
+    const legacyCleanupSet = new Set<string>()
+
+    for (const entry of latestCandidate.entries) {
+      if (entry.filePath.startsWith(packDirPrefix)) continue
+      if (!/^(?:apps|packages)\/[^/]+\/src\/.+\.tsx?$/.test(entry.filePath) || !isPackIdScanTarget(entry.filePath)) {
+        continue
+      }
+      if (entry.deleted >= 10 && entry.added <= 3) {
+        try {
+          const patch = execFileSync(
+            'git',
+            ['show', latestCandidate.sha, '--', entry.filePath],
+            { cwd: this.#sourceScanRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+          )
+          const addedCodeText = patch
+            .split('\n')
+            .filter(line => line.startsWith('+') && !line.startsWith('+++'))
+            .map(line => line.slice(1))
+            .join('\n')
+          if (scanSourceTextForHardcodedPackIds(entry.filePath, addedCodeText, sortedForbiddenIds).length === 0) {
+            legacyCleanupSet.add(entry.filePath)
+            continue
+          }
+        } catch {
+          // Fall through and record the touched file if patch inspection fails.
+        }
+      }
+      if (entry.filePath.startsWith('packages/contracts/')) {
+        contractSet.add(entry.filePath)
+      } else {
+        platformSet.add(entry.filePath)
+      }
+    }
+
+    const contractChangedFiles = [...contractSet].sort()
+    const platformCodeChangedFiles = [...platformSet].sort()
+    return {
+      auditedCommitSha: latestCandidate.sha,
+      contractChangedFiles,
+      legacyCleanupFiles: [...legacyCleanupSet].sort(),
+      measurementBasis: 'git-commit-audit' as const,
+      packDataFileCount,
+      platformChangesZero: contractChangedFiles.length === 0 && platformCodeChangedFiles.length === 0,
+      platformCodeChangedFiles,
+    }
+  }
+
   #measurePackAdditionAudit(effectivePacks: readonly EffectiveDiseasePack[]) {
     const contractsDir = resolve(this.#sourceScanRoot, 'packages/contracts/src')
     const serverSrcDir = resolve(this.#sourceScanRoot, 'apps/server/src')
@@ -2143,6 +2320,7 @@ export class DiseasePackExamService {
       return {
         contractChangedFiles: [],
         measurementBasis: 'unmeasured' as const,
+        packDataFileCount: 0,
         platformChangesZero: false,
         platformCodeChangedFiles: [],
       }
@@ -2155,55 +2333,18 @@ export class DiseasePackExamService {
         forbiddenIds.add(topic.id)
       }
     }
+    const sortedForbiddenIds = [...forbiddenIds].sort()
+    const scanResult = this.#collectPackIdScanViolations(sortedForbiddenIds)
 
-    const contractChangedSet = new Set<string>()
-    const platformChangedSet = new Set<string>()
-    if (forbiddenIds.size > 0) {
-      const escapedIds = [...forbiddenIds]
-        .sort()
-        .map(id => id.replace(/[.*+?^${}()|[\]\\]/g, ch => `\\${ch}`))
-      const pattern = new RegExp(`(?<![a-z0-9-])(?:${escapedIds.join('|')})(?![a-z0-9-])`, 'g')
-      const files = globSync('{apps,packages}/*/src/**/*.{ts,tsx}', { cwd: this.#sourceScanRoot })
-        .map(item => item.split(sep).join('/'))
-        .filter(rel => !SCAN_ALLOWED_NON_PRODUCTION_PATHS.some(rule => rule.test(rel)))
-        .sort()
+    const gitAudit = this.#tryInspectGitPackAdditionAudit(effectivePacks, sortedForbiddenIds, scanResult)
+    if (gitAudit !== null) return gitAudit
 
-      for (const relativePath of files) {
-        const content = readFileSync(resolve(this.#sourceScanRoot, relativePath), 'utf8')
-        const lines = content.split('\n')
-        let hasViolation = false
-        for (const lineText of lines) {
-          const trimmed = lineText.trim()
-          if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
-          if (
-            relativePath === 'packages/core/src/concept-vocabulary.ts'
-            && trimmed.startsWith('publicVocabularyNode(')
-          ) {
-            continue
-          }
-          pattern.lastIndex = 0
-          if (pattern.test(lineText)) {
-            hasViolation = true
-            break
-          }
-        }
-        if (hasViolation) {
-          if (relativePath.startsWith('packages/contracts/')) {
-            contractChangedSet.add(relativePath)
-          } else {
-            platformChangedSet.add(relativePath)
-          }
-        }
-      }
-    }
-
-    const contractChangedFiles = [...contractChangedSet].sort()
-    const platformCodeChangedFiles = [...platformChangedSet].sort()
     return {
-      contractChangedFiles,
+      contractChangedFiles: scanResult.contractChangedFiles,
       measurementBasis: 'static-source-scan' as const,
-      platformChangesZero: contractChangedFiles.length === 0 && platformCodeChangedFiles.length === 0,
-      platformCodeChangedFiles,
+      packDataFileCount: this.#countPackDataJsonFiles(effectivePacks),
+      platformChangesZero: scanResult.contractChangedFiles.length === 0 && scanResult.platformCodeChangedFiles.length === 0,
+      platformCodeChangedFiles: scanResult.platformCodeChangedFiles,
     }
   }
 

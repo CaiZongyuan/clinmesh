@@ -618,7 +618,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(draftedAdvice.missing).toContain('缺吸烟状态')
     expect(draftedAdvice.result?.limitations).toContain('资料缺项标注：缺吸烟状态')
 
-    // AC32: Task-scoped ledger filtering excludes all 60 unrelated UNREL-* labs!
+    // Task-scoped ledger filtering excludes all 60 unrelated UNREL-* labs!
     const scopedFacts = await fixture.read(
       'inpatient-doctor',
       `${stay.path}/disease-packs/synthetic-test-syndrome/tasks/pci-preop-guideline-advice/facts`,
@@ -631,7 +631,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(scopedFacts.ledger.summary.totalFacts).toBe(scopedFacts.ledger.facts.length)
     expect(scopedFacts.ledger.summary.totalFacts).toBeLessThan(15)
 
-    // AC32 followup-review scope: includes LDL-C, BP, discharge-time & active meds, strictly excludes creatinine & 60 UNREL-* labs!
+    // Followup-review scope includes LDL-C, BP, discharge-time & active meds, strictly excludes creatinine & 60 UNREL-* labs!
     insertLocalObservation(fixture, {
       code: '13457-7',
       display: '低密度脂蛋白胆固醇 (LDL-C)',

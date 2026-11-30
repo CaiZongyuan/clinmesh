@@ -708,7 +708,7 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
     expect(ready.canProceed).toBe(true)
     expect(ready.annotations).toEqual([])
 
-    // AC32: Task-scoped ledger filtering excludes unrelated lab facts and returns declaredItemCodes
+    // Task-scoped ledger filtering excludes unrelated lab facts and returns declaredItemCodes
     expect(collectDeclaredTaskItemCodes(merged, 'pci-preop-guideline-advice')).toEqual(
       expect.arrayContaining(['2160-0', 'smoking-status', '89579-7']),
     )

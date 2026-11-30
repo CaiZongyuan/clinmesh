@@ -85,7 +85,7 @@ _Avoid_: Synthetic Patient Profile, local Encounter, Scenario Dataset
 _Avoid_: Seed script, fixture dump, runtime clinical record, Synthea batch
 
 **Golden Case**:
-用于验证专病能力搬迁前后一致性与异常陷阱防线的版本冻结合成病例集合，全部预期检验检查结果预先写入 `Case Truth` 并在开单后按阶段精确显现；未预置项目不兜底生成正常参考值或调用模型。
+用于验证专病包临床一致性和异常陷阱防线的版本冻结合成病例集合，全部预期检验检查结果预先写入 `Case Truth` 并在开单后按阶段精确显现；未预置项目不兜底生成正常参考值或调用模型。
 _Avoid_: Ad-hoc demo seed, mutable test patient, model-guessed fallback
 
 **Patient Persona**:
@@ -471,7 +471,7 @@ _Avoid_: Cross-pack winner arbitration, hidden alert suppression
 _Avoid_: LLM judge, runtime live exam
 
 **Standardized Exam Report**:
-每次运行包考卷门禁时由平台确定性生成的结构化审计报告，汇总搬迁前后零差异校验、独立加包对平台与合同的零改动审计、已有包回退检查、不挑来源系统结论及按五层归类的失败明细。
+每次运行包考卷门禁时由平台确定性生成的结构化审计报告，汇总黄金基准零差异校验、独立加包对平台与合同的零改动审计、已有包回退检查、不挑来源系统结论及按五层归类的失败明细。
 _Avoid_: Prose summary, subjective score blend
 
 ## 互操作与审计

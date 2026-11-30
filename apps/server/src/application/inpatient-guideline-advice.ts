@@ -785,7 +785,7 @@ export class InpatientGuidelineAdvice {
       riskTags: [],
       sideBySideGroupKey: `${timing}:guideline-advice`,
       source: {
-        claimId: conclusion.kind,
+        conclusionKind: conclusion.kind,
         label: guidelines.map(g => `${g.title} (${g.version})`).join('；').slice(0, 900) || topicId,
         topicId,
       },

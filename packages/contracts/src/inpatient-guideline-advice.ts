@@ -74,7 +74,7 @@ export const inpatientGuidelineAdviceSchema = z.object({
   message: text,
   missing: z.array(text).max(24),
   failureCode: z.string().nullable(),
-  /** 每张提示卡以 `source.claimId === result.conclusions[].kind` 作为稳定对应标识。 */
+  /** 每张提示卡以 `source.conclusionKind === result.conclusions[].kind` 作为稳定对应标识。 */
   promptCards: z.array(clinicalPromptCardSchema).max(64).optional(),
   result: inpatientGuidelineAdviceResultSchema.nullable(),
 }).strict()

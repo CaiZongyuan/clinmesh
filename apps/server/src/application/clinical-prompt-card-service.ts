@@ -33,6 +33,7 @@ import {
   type AsOfEvaluationContext,
   isAfterCutoff,
   isAtOrBeforeCutoff,
+  isBeforeCutoff,
 } from '@clinmesh/core/as-of-cutoff'
 import { resolveCanonicalItemCode } from '@clinmesh/core/clinical-fact-ledger'
 import {
@@ -406,7 +407,7 @@ export class ClinicalPromptCardService {
   } {
     const virtualNow = this.#outpatient.virtualTime(input.context)
     const asOf = input.asOf ?? virtualNow
-    const historicalAsOf = input.asOf !== undefined && Date.parse(input.asOf) < Date.parse(virtualNow)
+    const historicalAsOf = input.asOf !== undefined && isBeforeCutoff(input.asOf, virtualNow)
     const asOfCtx: AsOfEvaluationContext = { asOf, isHistorical: historicalAsOf }
     const ledger = input.ledger ?? this.#factLedger.buildInternalLedger(input.context, input.subject, {
       asOf,
@@ -1057,7 +1058,6 @@ export class ClinicalPromptCardService {
     const snapshotVersionsByPackId = new Map<string, string>()
     const retiredClaimIds = new Set<string>()
     const riskTagsByPackId = new Map<string, ClinicalPromptRiskTag[]>()
-    const asOfMs = Date.parse(asOf)
     const verifySourcePassage = this.#sourceVerifier(context, subject.patientId, asOf)
 
     for (const effective of this.#diseasePacks.registry.listEffective()) {
@@ -1079,7 +1079,7 @@ export class ClinicalPromptCardService {
       })
 
       const snapshots = effective.pack.knowledgeSnapshots ?? []
-      if (snapshots.some(s => { const t = Date.parse(s.effectiveFrom); return !Number.isNaN(t) && t <= asOfMs })) {
+      if (snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, asOf))) {
         const evalRes = evaluateKnowledgeSnapshotForPatient({
           asOf,
           encounterIdByRecordId: encounterMap,
@@ -1610,8 +1610,7 @@ export class ClinicalPromptCardService {
       for (const item of latest.evaluatedPacks) {
         const snapshots = item.effective.pack.knowledgeSnapshots ?? []
         if (snapshots.length === 0) continue
-        const baselineMs = Date.parse(baselineAsOf)
-        if (!snapshots.some(s => Date.parse(s.effectiveFrom) <= baselineMs)) continue
+        if (!snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, baselineAsOf))) continue
         const evalBase = evaluateKnowledgeSnapshotForPatient({
           asOf: baselineAsOf,
           encounterIdByRecordId: baselineEncounterMap,

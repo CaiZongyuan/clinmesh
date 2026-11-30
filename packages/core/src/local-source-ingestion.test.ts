@@ -167,7 +167,7 @@ describe('local-source-ingestion core adapters, patient matching, and batch comp
       expectedCode: '4548-4',
       expectedNormalized: { value: 7.4, unit: '%' },
     },
-  ])('AC37: produces identical normalized facts across sources while preserving provenance.sourceSystemId ($name)', ({
+  ])('produces identical normalized facts across sources while preserving provenance.sourceSystemId ($name)', ({
     simRecord,
     primaryRecord,
     expectedCode,
@@ -494,7 +494,7 @@ describe('local-source-ingestion core adapters, patient matching, and batch comp
     { expected: 10, received: 11, complete: false },
     { expected: 0, received: 0, complete: false },
     { expected: -1, received: -1, complete: false },
-  ])('AC39: isBatchComplete($expected, $received) -> $complete', ({ expected, received, complete }) => {
+  ])('isBatchComplete($expected, $received) -> $complete', ({ expected, received, complete }) => {
     expect(isBatchComplete(expected, received)).toBe(complete)
   })
 })

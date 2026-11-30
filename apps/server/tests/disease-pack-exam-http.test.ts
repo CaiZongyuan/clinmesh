@@ -128,7 +128,14 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
       expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
     )
-    expect(report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
+    expect(['git-commit-audit', 'static-source-scan']).toContain(report.packAdditionAudit.measurementBasis)
+    if (report.packAdditionAudit.measurementBasis === 'git-commit-audit') {
+      expect(report.packAdditionAudit.auditedCommitSha).toMatch(/^[0-9a-f]{40}$/)
+      expect(report.packAdditionAudit.legacyCleanupFiles).toEqual([
+        'apps/server/src/application/guideline-topic-registry.ts',
+      ])
+    }
+    expect(report.packAdditionAudit.packDataFileCount).toBeGreaterThan(0)
     expect(report.packAdditionAudit.platformChangesZero).toBe(true)
     expect(report.packAdditionAudit.platformCodeChangedFiles).toEqual([])
     expect(report.packAdditionAudit.contractChangedFiles).toEqual([])
@@ -166,7 +173,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
         .every(c => c.attributedLayer === 'data-normalization'),
     ).toBe(true)
 
-    // 3. AC10 Activation Gate: passing draft pack activates cleanly; corrupted draft pack returns 409 DSAP_EXAM_GATE_FAILED
+    // 3. Activation Gate: passing draft pack activates cleanly; corrupted draft pack returns 409 DSAP_EXAM_GATE_FAILED
     const passingDraftDir = await mkdtemp(join(tmpdir(), 'clinmesh-draft-pass-'))
     cleanups.push(() => rm(passingDraftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, passingDraftDir, { recursive: true })
@@ -273,7 +280,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(blockPayload.error.details.failedCases.length).toBeGreaterThan(0)
     expect(blockPayload.error.details.layerFailures.workflow).toBeGreaterThan(0)
 
-    // AC10: Corrupting a clinical rule threshold (maxGapDays: 30 -> 1) WITHOUT changing examSuite fails exam & blocks activation
+    // Corrupting a clinical rule threshold (maxGapDays: 30 -> 1) WITHOUT changing examSuite fails exam & blocks activation
     const thresholdFailDir = await mkdtemp(join(tmpdir(), 'clinmesh-threshold-fail-'))
     cleanups.push(() => rm(thresholdFailDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, thresholdFailDir, { recursive: true })
@@ -371,7 +378,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       'retracted',
     ]))
 
-    // 3. AC28 HTTP runtime format reservations verification
+    // 3. HTTP runtime format reservations verification
     // 3a. Concept vocabulary 4 review statuses + effectiveDate check over HTTP
     const vocabCatalog = await fixture.read(
       'doctor',
@@ -383,13 +390,13 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(vocabCatalog.mappingEligibility.find(e => e.mappingId === 'syn-map-reviewed-broader')?.reasonCode).toBe('MAPPING_NOT_APPROVED')
     expect(vocabCatalog.mappingEligibility.find(e => e.mappingId === 'syn-map-hs-ctni-exact')?.reasonCode).toBe('ELIGIBLE_EXACT')
 
-    // 3b. Outpatient visit -> ledger provenance + hospitalId + knowledge lifecycle + prompt card deliveryMode/stale + AC15 zero CaseTruth leakage
+    // 3b. Outpatient visit -> ledger provenance + hospitalId + knowledge lifecycle + prompt card deliveryMode/stale + zero CaseTruth leakage
     const patient = (await parsePciResponse(
       createPatientResponseSchema,
       await fixture.request('registrar', '/api/his/v1/patients', {
         birthDate: '1965-05-10',
         gender: 'male',
-        identifier: `SYN-AC28-${randomUUID()}`,
+        identifier: `SYN-FORMAT-${randomUUID()}`,
         name: '合成格式预留验证患者',
       }, randomUUID(), {}),
     )).data.patient
@@ -438,7 +445,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/condition-clinical' }] },
       code: { coding: [{ code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', system: 'http://hl7.org/fhir/sid/icd-10' }], text: '冠心病' },
       encounter: { reference: `Encounter/${reg.encounterId}` },
-      id: `cond-ac28-${randomUUID()}`,
+      id: `cond-format-${randomUUID()}`,
       recordedDate: '2026-08-24T09:00:00+08:00',
       resourceType: 'Condition',
       subject: { reference: `Patient/${patient.id}` },
@@ -468,7 +475,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(prompts.llmInvocationCount).toBe(0)
     expect(prompts.cards.every(c => c.deliveryMode === 'display')).toBe(true)
 
-    // AC15: CaseTruth never appears on clinician endpoints
+    // CaseTruth never appears on clinician endpoints
     const detail = await fixture.read('doctor', `/api/his/v1/doctor/cases/${caseId}`, doctorCaseDetailSchema)
     expect(JSON.stringify(detail)).not.toContain('caseTruth')
     expect(JSON.stringify(packsBundle)).not.toContain('caseTruth')
@@ -642,10 +649,11 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       { packId: 'coronary-cad' },
     )
     expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
+    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(8)
     expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
     expect(dirtyRes.report.packAdditionAudit.platformCodeChangedFiles).toEqual(['apps/server/src/bad.ts'])
     expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
     expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
-    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeGreaterThan(0.9)
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(8 / 9, 4)
   }, 30_000)
 })

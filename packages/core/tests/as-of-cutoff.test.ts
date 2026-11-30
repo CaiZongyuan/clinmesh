@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  escapeRegExp,
-  formatShanghaiDateBucket,
   isAfterCutoff,
   isAtOrBeforeCutoff,
+  isBeforeCutoff,
   parseIsoTimestampMs,
 } from '../src/as-of-cutoff.ts'
 
@@ -17,8 +16,14 @@ describe('as-of-cutoff helpers', () => {
     expect(parseIsoTimestampMs('not-a-timestamp')).toBeNull()
   })
 
-  it('fails closed on malformed timestamps in isAtOrBeforeCutoff and isAfterCutoff', () => {
+  it('fails closed on malformed timestamps across cutoff comparators', () => {
     const cutoff = '2026-08-24T09:00:00+08:00'
+    expect(isBeforeCutoff('2026-08-24T08:59:59+08:00', cutoff)).toBe(true)
+    expect(isBeforeCutoff('2026-08-24T09:00:00+08:00', cutoff)).toBe(false)
+    expect(isBeforeCutoff('bad-date', cutoff)).toBe(false)
+    expect(isBeforeCutoff(null, cutoff)).toBe(false)
+    expect(isBeforeCutoff('2026-08-24T08:00:00Z', 'bad-cutoff')).toBe(false)
+
     expect(isAtOrBeforeCutoff('2026-08-24T08:59:59+08:00', cutoff)).toBe(true)
     expect(isAtOrBeforeCutoff('2026-08-24T09:00:00+08:00', cutoff)).toBe(true)
     expect(isAtOrBeforeCutoff('2026-08-24T09:00:01+08:00', cutoff)).toBe(false)
@@ -32,13 +37,5 @@ describe('as-of-cutoff helpers', () => {
     expect(isAfterCutoff('2026-08-24T09:00:00+08:00', cutoff)).toBe(false)
     expect(isAfterCutoff('bad-date', cutoff)).toBe(false)
     expect(isAfterCutoff('2026-08-24T09:00:01+08:00', 'bad-cutoff')).toBe(false)
-  })
-
-  it('formats Shanghai date buckets across UTC day boundaries and escapes regex metacharacters', () => {
-    // 2026-08-24T17:30:00Z is 2026-08-25 01:30+08:00 in Shanghai
-    expect(formatShanghaiDateBucket('2026-08-24T17:30:00.000Z')).toBe('2026-08-25')
-    expect(formatShanghaiDateBucket('2026-08-24T09:00:00+08:00')).toBe('2026-08-24')
-    expect(formatShanghaiDateBucket('not-a-date')).toBe('not-a-date')
-    expect(escapeRegExp('a+b(c)[d].*?^$|\\')).toBe('a\\+b\\(c\\)\\[d\\]\\.\\*\\?\\^\\$\\|\\\\')
   })
 })

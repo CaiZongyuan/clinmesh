@@ -196,8 +196,8 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
 
     expect(findHardcodedPackIdViolations(REPOSITORY_ROOT)).toEqual([])
 
-    const ephemeralSlug = 'ac12-ephemeral-renal-pack'
-    const ephemeralParentDir = await mkdtemp(join(tmpdir(), 'clinmesh-ac12-ephemeral-pack-'))
+    const ephemeralSlug = 'ephemeral-renal-pack'
+    const ephemeralParentDir = await mkdtemp(join(tmpdir(), 'clinmesh-ephemeral-renal-pack-'))
     cleanups.push(() => rm(ephemeralParentDir, { recursive: true, force: true }))
     const ephemeralPackDir = join(ephemeralParentDir, ephemeralSlug)
     await mkdir(ephemeralPackDir, { recursive: true })
@@ -241,14 +241,14 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
   // 纯 JSON 与未见包加载的断言由上面的用例在 CI 上执行。
   const packAdditionChangedFiles = findPackAdditionCommitChangedFiles()
   it.skipIf(packAdditionChangedFiles === undefined)(
-    'AC12: the pack-addition commit only touches the pack directory and the old topic registry (skipped without the original PR commit in git history)',
+    'the pack-addition commit only touches the pack directory and the old topic registry (skipped without the original PR commit in git history)',
     () => {
       const changedFiles = packAdditionChangedFiles!
       expect(changedFiles.length).toBeGreaterThanOrEqual(8)
       for (const filePath of changedFiles) {
         const allowed = filePath.startsWith('apps/server/disease-packs/t2dm-renal-care/')
           || filePath === 'apps/server/src/application/guideline-topic-registry.ts'
-        expect(allowed, `Unexpected file changed in AC12 S13 pack-addition commit: ${filePath}`).toBe(true)
+        expect(allowed, `Unexpected file changed in T2DM pack-addition commit: ${filePath}`).toBe(true)
       }
       expect(changedFiles.some(f => f.startsWith('packages/contracts/'))).toBe(false)
       expect(changedFiles.some(f => f.startsWith('packages/core/'))).toBe(false)
@@ -310,7 +310,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     const t2dmEffective = fixture.runtime.workflow.diseasePacks.registry.getEffective('t2dm-renal-care')
     expect(computeDiseasePackFingerprint(t2dmEffective.pack)).toBe(t2dmEffective.pack.manifest.fingerprint)
 
-    // 1. AC3b: T2DM-only CKD patient (no CAD) activates t2dm-renal-care (coronary-cad inactive) and displays glucose-lowering renal knowledge card
+    // 1. T2DM-only CKD patient (no CAD) activates t2dm-renal-care (coronary-cad inactive) and displays glucose-lowering renal knowledge card
     const t2dmPatient = await createOutpatientPatient(fixture, '单纯糖肾')
     const t2dmVisit = await startOutpatientVisitForPatient(fixture, t2dmPatient, '2 型糖尿病伴肾功能异常门诊随诊')
     insertCondition(fixture, { code: 'E11.2', display: '2 型糖尿病伴肾病并发症', encounterId: t2dmVisit.encounterId, patientId: t2dmPatient.id })
@@ -342,7 +342,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
       ),
     ).toBe(true)
 
-    // 2. AC3b: Stable CAD without chest pain activates ONLY coronary-cad; orthopedic control activates 0 packs yet keeps hospital general lab panels & templates
+    // 2. Stable CAD without chest pain activates ONLY coronary-cad; orthopedic control activates 0 packs yet keeps hospital general lab panels & templates
     const stableCadPatient = await createOutpatientPatient(fixture, '无胸痛稳定冠心病')
     const stableCadVisit = await startOutpatientVisitForPatient(fixture, stableCadPatient, '择期拟行 PCI，目前无胸痛')
     insertCondition(fixture, { code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', encounterId: stableCadVisit.encounterId, patientId: stableCadPatient.id })
@@ -372,7 +372,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
       'CN-LAB-COAGULATION',
     ])
 
-    // 3. AC13: CAD + T2DM comorbidity activates BOTH coronary-cad and t2dm-renal-care and renders side-by-side cards with packId & riskTags
+    // 3. CAD + T2DM comorbidity activates BOTH coronary-cad and t2dm-renal-care and renders side-by-side cards with packId & riskTags
     const dualPatient = await createOutpatientPatient(fixture, '冠心病合并糖肾')
     const dualVisit = await startOutpatientVisitForPatient(fixture, dualPatient, '稳定性冠心病合并 2 型糖尿病肾病复查')
     insertCondition(fixture, { code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', encounterId: dualVisit.encounterId, patientId: dualPatient.id })
@@ -401,7 +401,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     expect(cadCards.some(c => c.sideBySideGroupKey !== null)).toBe(true)
     expect(dmCards.some(c => c.sideBySideGroupKey !== null)).toBe(true)
 
-    // 4. AC10: Full exam suite & 7 public traps pass across all active packs with 0 coronary regression and 0 LLM calls
+    // 4. Full exam suite & 7 public traps pass across all active packs with 0 coronary regression and 0 LLM calls
     const adminCookie = await fixture.login('admin')
     const examRes = await fixture.runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
       body: JSON.stringify({}),

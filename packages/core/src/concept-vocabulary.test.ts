@@ -373,7 +373,7 @@ describe('concept-vocabulary core engine', () => {
           },
         ],
         nodes: [],
-        version: 'ac9-test',
+        version: 'vocab-test',
       },
     })
 

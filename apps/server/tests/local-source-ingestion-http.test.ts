@@ -170,7 +170,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     )).data
     const regCatalog = await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
 
-    // Materialize Patient A (from fixed PCI case) + inject Case Truth sentinel for AC15
+    // Materialize Patient A (from fixed PCI case) + inject Case Truth sentinel
     const startedOut = commandResponseSchema(startSyntheticCaseResultSchema).parse(
       await (await postRawJson(
         fixture,
@@ -319,7 +319,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     )
     expect(doctorIngestForbidden.status).toBe(403)
 
-    // --- 2. AC37: Compare Primary HIS vs clinmesh-sim-lis-v2 on identical clinical measurements ---
+    // --- 2. Compare Primary HIS vs clinmesh-sim-lis-v2 on identical clinical measurements ---
     const visitPrimary = await registerAndStartVisit(fixture, regCatalog, {
       name: '刘建国',
       birthDate: '1964-06-18',
@@ -335,10 +335,10 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
 
     const primaryRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: PRIMARY_LOCAL_SOURCE_SYSTEM_ID,
-      batchId: 'batch-ac37-primary',
+      batchId: 'batch-multi-primary',
       expectedItemCount: 4,
       ingestedAt: '2026-08-24T09:10:00+08:00',
-      specimenBarcode: 'SB-AC37-001',
+      specimenBarcode: 'SB-MULTI-001',
       patientRef: {
         externalPatientId: visitPrimary.patientId,
         localPatientId: visitPrimary.patientId,
@@ -349,7 +349,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       records: [
         {
           externalReportId: 'his-cr-1',
-          orderId: 'ord-ac37-1',
+          orderId: 'ord-multi-1',
           loincCode: '2160-0',
           display: '血清肌酐',
           value: 117.572,
@@ -364,7 +364,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
         },
         {
           externalReportId: 'his-tn-1',
-          orderId: 'ord-ac37-2',
+          orderId: 'ord-multi-2',
           loincCode: '89579-7',
           display: '高敏肌钙蛋白I (hs-cTnI)',
           value: 52,
@@ -379,7 +379,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
         },
         {
           externalReportId: 'his-ldl-1',
-          orderId: 'ord-ac37-3',
+          orderId: 'ord-multi-3',
           loincCode: '13457-7',
           display: '低密度脂蛋白胆固醇 (LDL-C)',
           value: 2,
@@ -391,7 +391,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
         },
         {
           externalReportId: 'his-hba1c-1',
-          orderId: 'ord-ac37-4',
+          orderId: 'ord-multi-4',
           loincCode: '4548-4',
           display: '糖化血红蛋白 (HbA1c)',
           value: 7.4,
@@ -411,10 +411,10 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
 
     const simV2Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
-      batchId: 'batch-ac37-simv2',
+      batchId: 'batch-multi-simv2',
       expectedItemCount: 4,
       ingestedAt: '2026-08-24T09:10:00+08:00',
-      specimen_barcode: 'SB-AC37-001',
+      specimen_barcode: 'SB-MULTI-001',
       patient_ref: {
         externalPatientId: visitSimV2.patientId,
         localPatientId: visitSimV2.patientId,
@@ -425,7 +425,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       records: [
         {
           externalReportId: 'lis2-cr-1',
-          orderId: 'ord-ac37-1',
+          orderId: 'ord-multi-1',
           analyte_local_code: 'CREA',
           analyte_label: '肌酐',
           result_num: 1.33,
@@ -440,7 +440,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
         },
         {
           externalReportId: 'lis2-tn-1',
-          orderId: 'ord-ac37-2',
+          orderId: 'ord-multi-2',
           analyte_local_code: 'HS-CTNI',
           analyte_label: '高敏肌钙蛋白I',
           result_num: 0.052,
@@ -455,7 +455,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
         },
         {
           externalReportId: 'lis2-ldl-1',
-          orderId: 'ord-ac37-3',
+          orderId: 'ord-multi-3',
           analyte_local_code: 'LDL-C',
           analyte_label: '低密度脂蛋白',
           result_num: 77.34,
@@ -467,7 +467,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
         },
         {
           externalReportId: 'lis2-hba1c-1',
-          orderId: 'ord-ac37-4',
+          orderId: 'ord-multi-4',
           analyte_local_code: 'HBA1C',
           analyte_label: '糖化血红蛋白',
           result_num: 7.4,
@@ -497,29 +497,29 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(primaryLedger.facts).toHaveLength(4)
     expect(simV2Ledger.facts).toHaveLength(4)
 
-    // Verify AC37: completed & matched ingested batches are persisted into L1 FHIR Repository (Observation + Provenance) without ledger duplication
-    const ac37Scope = { workspaceId: scenario.workspaceId, epoch: scenario.epoch } as const
+    // Verify completed & matched ingested batches are persisted into L1 FHIR Repository (Observation + Provenance) without ledger duplication
+    const multiSourceScope = { workspaceId: scenario.workspaceId, epoch: scenario.epoch } as const
     const primaryFhirObs = fixture.runtime.fhir.search(
-      ac37Scope,
+      multiSourceScope,
       'Observation',
       new URLSearchParams({ _count: '100', patient: `Patient/${visitPrimary.patientId}` }),
     ).resources.filter(r => r.id.startsWith('l0-'))
     expect(primaryFhirObs).toHaveLength(4)
     const primaryFhirProv = fixture.runtime.fhir.search(
-      ac37Scope,
+      multiSourceScope,
       'Provenance',
       new URLSearchParams({ _count: '100', target: `Observation/${primaryFhirObs[0]!.id}` }),
     ).resources
     expect(primaryFhirProv).toHaveLength(1)
 
-    const ac37Result = compareSourceSystemLedgers({
+    const comparisonResult = compareSourceSystemLedgers({
       leftSourceSystemId: PRIMARY_LOCAL_SOURCE_SYSTEM_ID,
       leftLedger: primaryLedger,
       rightSourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       rightLedger: simV2Ledger,
       categories: ['laboratory'],
     })
-    expect(ac37Result).toEqual({
+    expect(comparisonResult).toEqual({
       identicalNormalizedFacts: true,
       mismatches: [],
       sourceSystemsCompared: [PRIMARY_LOCAL_SOURCE_SYSTEM_ID, SIM_LIS_V2_SOURCE_SYSTEM_ID],
@@ -549,7 +549,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(simV2Grace.missingInputs).not.toContain('serumCreatinine')
     expect(simV2Grace.missingInputs).not.toContain('elevatedCardiacBiomarker')
 
-    // --- 3. AC38 Rule 1: Homonym & external/local ID collision with different birthDate MUST NEVER merge ---
+    // --- 3. Homonym & external/local ID collision with different birthDate MUST NEVER merge ---
     const homonymRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-homonym-collision',
@@ -592,7 +592,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     )
     expect(patientALedgerAfterHomonym.facts.some(f => f.provenance.sourceSystemId === SIM_LIS_V2_SOURCE_SYSTEM_ID)).toBe(false)
 
-    // --- 4. AC39: Incomplete batch (6/10 -> 0 visible in ledger, agent tool, scores; 10/10 -> all 10 visible) ---
+    // --- 4. Incomplete batch (6/10 -> 0 visible in ledger, agent tool, scores; 10/10 -> all 10 visible) ---
     const firstSixRecords = Array.from({ length: 6 }, (_, idx) => ({
       externalReportId: `chunk-rep-${idx + 1}`,
       orderId: `chunk-ord-${idx + 1}`,
@@ -614,9 +614,9 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
 
     const chunk1Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
-      batchId: 'batch-ac39-ten',
+      batchId: 'batch-chunk-ten',
       expectedItemCount: 10,
-      specimen_barcode: 'SB-AC39',
+      specimen_barcode: 'SB-CHUNK-TEN',
       patient_ref: {
         externalPatientId: patientADemographics.id,
         localPatientId: patientADemographics.id,
@@ -635,9 +635,9 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(chunk1Data.visibleInClinicalLedger).toBe(false)
 
     // Verify 0 records from incomplete batch are visible to doctor, L1 FHIR Observation, agent ledger tool, or scores
-    const ac39Scope = { workspaceId: scenario.workspaceId, epoch: scenario.epoch } as const
+    const incompleteBatchScope = { workspaceId: scenario.workspaceId, epoch: scenario.epoch } as const
     const fhirObsWhileIncomplete = fixture.runtime.fhir.search(
-      ac39Scope,
+      incompleteBatchScope,
       'Observation',
       new URLSearchParams({ _count: '100', patient: `Patient/${patientADemographics.id}` }),
     ).resources.filter(r => r.id.startsWith('l0-'))
@@ -656,7 +656,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     )
     expect(agentLedgerWhileIncompleteRes.status).toBe(200)
     const agentRawTextWhileIncomplete = await agentLedgerWhileIncompleteRes.clone().text()
-    expect(agentRawTextWhileIncomplete).not.toContain(caseTruthSentinel) // AC15
+    expect(agentRawTextWhileIncomplete).not.toContain(caseTruthSentinel)
     const agentLedgerWhileIncomplete = clinicalFactLedgerSchema.parse(await agentLedgerWhileIncompleteRes.json())
     expect(agentLedgerWhileIncomplete.facts.some(f => f.provenance.sourceSystemId === SIM_LIS_V2_SOURCE_SYSTEM_ID)).toBe(false)
 
@@ -675,9 +675,9 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     // Deliver chunk 2 (remaining 4/10) -> batch becomes 'complete' and all 10 appear!
     const chunk2Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
-      batchId: 'batch-ac39-ten',
+      batchId: 'batch-chunk-ten',
       expectedItemCount: 10,
-      specimen_barcode: 'SB-AC39',
+      specimen_barcode: 'SB-CHUNK-TEN',
       patient_ref: {
         externalPatientId: patientADemographics.id,
         localPatientId: patientADemographics.id,
@@ -723,10 +723,10 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(graceComplete.missingInputs).not.toContain('serumCreatinine')
     expect(graceComplete.missingInputs).not.toContain('elevatedCardiacBiomarker')
 
-    // --- 5. AC38 Rule 3: Unlinked second-system patient below threshold -> quarantine until registrar/admin confirm-merge ---
+    // --- 5. Unlinked second-system patient below threshold -> quarantine until registrar/admin confirm-merge ---
     const quarantinedIngestRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
-      batchId: 'batch-ac38-quarantine',
+      batchId: 'batch-quarantine',
       expectedItemCount: 1,
       specimen_barcode: 'SB-QUAR-1',
       patient_ref: {
@@ -881,7 +881,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     // Subsequent batch with the same confirmed externalPatientId + matching demographics auto-matches
     const followUpMatchedRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
-      batchId: 'batch-ac38-after-link',
+      batchId: 'batch-after-link',
       expectedItemCount: 1,
       specimen_barcode: 'SB-LINKED-2',
       patient_ref: {
@@ -910,7 +910,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(followUpData.identityCandidate.confidenceScore).toBeGreaterThanOrEqual(0.9)
     expect(followUpData.visibleInClinicalLedger).toBe(true)
 
-    // AC15 sentinel check across identity-quarantine & clinical-scores
+    // Case Truth sentinel check across identity-quarantine & clinical-scores
     const quarantineText = await (await fixture.request('registrar', '/api/his/v1/identity-quarantine')).text()
     const adminQuarantineRes = await fixture.request('admin', '/api/his/v1/identity-quarantine')
     expect(adminQuarantineRes.status).toBe(200)
@@ -921,7 +921,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     // Reject-distinct keeps quarantined records excluded from patient ledger permanently
     const rejectCandidateIngest = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
-      batchId: 'batch-ac38-reject-case',
+      batchId: 'batch-reject-case',
       expectedItemCount: 1,
       specimen_barcode: 'SB-REJECT-1',
       patient_ref: {

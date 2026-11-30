@@ -8,6 +8,8 @@ import {
   evaluateActivationGate,
   evaluatePackExamCase,
   evaluatePublicTrapCase,
+  isPackIdScanTarget,
+  scanSourceTextForHardcodedPackIds,
   summarizeExamCaseResults,
 } from '@clinmesh/core/disease-pack-exam'
 import { mergeThreeLayerPack, validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
@@ -287,8 +289,44 @@ describe('Core Disease Pack Exam Evaluator & Activation Gate', () => {
       },
     })
     expect(dirtyMeasuredReport.packAdditionAudit.platformChangesZero).toBe(false)
-    expect(dirtyMeasuredReport.packAdditionAudit.reuseRatio).toBeCloseTo(5 / 7, 4)
-    expect(dirtyMeasuredReport.packAdditionAudit.reuseRatio).not.toBe(0.8)
+    expect(dirtyMeasuredReport.packAdditionAudit.packDataFileCount).toBe(1)
+    expect(dirtyMeasuredReport.packAdditionAudit.reuseRatio).toBeCloseTo(1 / 3, 4)
     expect(dirtyMeasuredReport.sourceSystemAgnostic.concluded).toBe(false)
+
+    const fileUnitMeasuredReport = buildDsapStandardizedReport({
+      activePacksRegressionPassed: true,
+      generatedAt: '2026-11-26T09:00:00+08:00',
+      inspectedPacks: [effective],
+      migrationDiffCount: 0,
+      migrationDiffDetails: [],
+      packAdditionAudit: {
+        auditedCommitSha: 'be19a7565fc62cd0e814eb6eaf31cdd29b3a9711',
+        contractChangedFiles: ['packages/contracts/src/foo.ts'],
+        legacyCleanupFiles: ['apps/server/src/application/guideline-topic-registry.ts'],
+        measurementBasis: 'git-commit-audit',
+        packDataFileCount: 8,
+        platformCodeChangedFiles: ['apps/server/src/bar.ts'],
+      },
+      packRuns: [passingTargetRun],
+      publicTrapRun,
+    })
+    expect(fileUnitMeasuredReport.packAdditionAudit.packDataFileCount).toBe(8)
+    expect(fileUnitMeasuredReport.packAdditionAudit.reuseRatio).toBe(0.8)
+    expect(fileUnitMeasuredReport.packAdditionAudit.auditedCommitSha).toBe('be19a7565fc62cd0e814eb6eaf31cdd29b3a9711')
+    expect(fileUnitMeasuredReport.packAdditionAudit.legacyCleanupFiles).toEqual([
+      'apps/server/src/application/guideline-topic-registry.ts',
+    ])
+  })
+
+  it('provides shared pack-ID source scanner helpers without duplicating boundary rules', () => {
+    expect(isPackIdScanTarget('apps/server/src/example.ts')).toBe(true)
+    expect(isPackIdScanTarget('apps/server/tests/example.test.ts')).toBe(false)
+    expect(
+      scanSourceTextForHardcodedPackIds(
+        'apps/server/src/example.ts',
+        "// 'sample-pack' comment ignored\nconst id = 'sample-pack'",
+        ['sample-pack'],
+      ),
+    ).toEqual([{ line: 2, packId: 'sample-pack', path: 'apps/server/src/example.ts' }])
   })
 })

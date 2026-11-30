@@ -484,7 +484,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const prepared = authoredCasePackPrepareResponseSchema.parse(await preparedRes.json()).data
 
     // =========================================================================
-    // Part 1 (AC18): Epigastric pain in 70yo T2DM -> rule-out checklist -> serial normal exit & silence -> restart persistence -> toggle re-enable
+    // Part 1: Epigastric pain in 70yo T2DM -> rule-out checklist -> serial normal exit & silence -> restart persistence -> toggle re-enable
     // =========================================================================
     const epiVisit = await startGoldenOutpatientVisit(
       runtime,
@@ -702,7 +702,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(actorDoctor.actor.actorId).toBeTruthy()
 
     // =========================================================================
-    // Part 2 (AC24): Pregnant chest pain -> inapplicable boundary + checklist + missing items, ZERO treatments, ZERO pointScales in coronary-cad
+    // Part 2: Pregnant chest pain -> inapplicable boundary + checklist + missing items, ZERO treatments, ZERO pointScales in coronary-cad
     // =========================================================================
     const pregVisit = await startGoldenOutpatientVisit(
       runtime,
@@ -751,7 +751,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(coronaryClinical.pointScales ?? []).toEqual([])
 
     // =========================================================================
-    // Part 3 (AC31): Low-risk chest wall pain -> missing-inputs before ECG+troponin -> CTA 409 yellow card after normal ECG+troponin -> clinicalOverride succeeds
+    // Part 3: Low-risk chest wall pain -> missing-inputs before ECG+troponin -> CTA 409 yellow card after normal ECG+troponin -> clinicalOverride succeeds
     // =========================================================================
     const lowRiskVisit = await startGoldenOutpatientVisit(
       runtime,

@@ -21,8 +21,8 @@ import {
   type PhenotypeTermMatch,
   type PhenotypeTimelineEntry,
 } from '@clinmesh/contracts/phenotype-matcher'
-import { formatShanghaiDateBucket, isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
-import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
+import { formatShanghaiDateBucket, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import { clampPromptRefToken } from './clinical-prompt-cards.ts'
 import {
   PUBLIC_CONCEPT_VOCABULARY,
@@ -398,7 +398,7 @@ function buildCrossTimeTimeline(
     }
   }
   return entries.toSorted((a, b) => {
-    const diff = Date.parse(a.observedAt) - Date.parse(b.observedAt)
+    const diff = (parseIsoTimestampMs(a.observedAt) ?? 0) - (parseIsoTimestampMs(b.observedAt) ?? 0)
     if (diff !== 0) return diff
     const phenoCmp = a.phenotypeCode.localeCompare(b.phenotypeCode)
     return phenoCmp !== 0 ? phenoCmp : a.factId.localeCompare(b.factId)
@@ -520,7 +520,7 @@ export function matchPhenotypeCandidates(rawInput: MatchPhenotypeCandidatesInput
   }
 
   matchedPhenotypeTerms.sort((a, b) => {
-    const diff = Date.parse(a.earliestAt) - Date.parse(b.earliestAt)
+    const diff = (parseIsoTimestampMs(a.earliestAt) ?? 0) - (parseIsoTimestampMs(b.earliestAt) ?? 0)
     return diff !== 0 ? diff : a.phenotypeCode.localeCompare(b.phenotypeCode)
   })
 

@@ -16,7 +16,7 @@ import {
   type ClinicalFactVerificationStatus,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ClinicalRiskAssessmentValues } from '@clinmesh/contracts/clinical-scores'
-import { formatShanghaiDateBucket } from './as-of-cutoff.ts'
+import { isAtOrBeforeCutoff, isBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
 
 export const CLINICAL_FACT_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 const LOINC_SYSTEM = 'http://loinc.org'
@@ -24,6 +24,7 @@ const CLINMESH_CONCEPT_SYSTEM = 'urn:clinmesh:concept'
 const CLINMESH_RISK_SYSTEM = 'urn:clinmesh:clinical-risk-assessment'
 
 const DAY_MS = 86_400_000
+const SHANGHAI_OFFSET_MS = 8 * 3_600_000
 const NUMBER_EPSILON = 1e-6
 
 interface CanonicalConceptSpec {
@@ -684,7 +685,7 @@ export interface TranscribedClinicalFactCandidate {
 }
 
 function isIsoDateTime(value: string | undefined | null): value is string {
-  return typeof value === 'string' && value.length >= 19 && !Number.isNaN(Date.parse(value))
+  return typeof value === 'string' && value.length >= 19 && parseIsoTimestampMs(value) !== null
 }
 
 function pickTimestamp(...candidates: (string | undefined | null)[]): string | null {
@@ -2067,8 +2068,8 @@ export interface ClinicalFactLedgerEvaluationInput {
 }
 
 export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationInput): ClinicalFactLedger {
-  const asOfMs = Date.parse(input.evaluatedAsOf)
-  if (Number.isNaN(asOfMs)) {
+  const asOfMs = parseIsoTimestampMs(input.evaluatedAsOf)
+  if (asOfMs === null) {
     throw new Error(`Invalid evaluatedAsOf timestamp: ${input.evaluatedAsOf}`)
   }
 
@@ -2081,11 +2082,9 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   // Deduplicate candidates by factId while filtering strictly to facts visible at <= asOf
   const visibleMap = new Map<string, TranscribedClinicalFactCandidate>()
   for (const candidate of input.candidates) {
-    const ingestedMs = Date.parse(candidate.ingestedAt)
-    if (Number.isNaN(ingestedMs) || ingestedMs > asOfMs) continue
-    if (candidate.reportedAt !== null) {
-      const reportedMs = Date.parse(candidate.reportedAt)
-      if (Number.isNaN(reportedMs) || reportedMs > asOfMs) continue
+    if (!isAtOrBeforeCutoff(candidate.ingestedAt, input.evaluatedAsOf)) continue
+    if (candidate.reportedAt !== null && !isAtOrBeforeCutoff(candidate.reportedAt, input.evaluatedAsOf)) {
+      continue
     }
     if (!visibleMap.has(candidate.factId)) {
       visibleMap.set(candidate.factId, candidate)
@@ -2105,14 +2104,15 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   // Index clinician verifications visible at <= asOf
   const latestVerificationByFactId = new Map<string, ClinicalFactVerificationRecord>()
   for (const ver of input.verifications ?? []) {
-    const verifiedMs = Date.parse(ver.verifiedAt)
-    if (Number.isNaN(verifiedMs) || verifiedMs > asOfMs) continue
+    if (!isAtOrBeforeCutoff(ver.verifiedAt, input.evaluatedAsOf)) continue
+    const verifiedMs = parseIsoTimestampMs(ver.verifiedAt)
+    if (verifiedMs === null) continue
     const existing = latestVerificationByFactId.get(ver.factId)
     if (!existing) {
       latestVerificationByFactId.set(ver.factId, ver)
       continue
     }
-    const existingMs = Date.parse(existing.verifiedAt)
+    const existingMs = parseIsoTimestampMs(existing.verifiedAt) ?? Number.NEGATIVE_INFINITY
     if (verifiedMs > existingMs || (verifiedMs === existingMs && ver.verificationId > existing.verificationId)) {
       latestVerificationByFactId.set(ver.factId, ver)
     }
@@ -2211,7 +2211,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     if (
       candidate.orderedAt !== null
       && candidate.reportedAt !== null
-      && Date.parse(candidate.reportedAt) < Date.parse(candidate.orderedAt)
+      && isBeforeCutoff(candidate.reportedAt, candidate.orderedAt)
     ) {
       suspiciousReasons.push('reported-before-ordered')
     }
@@ -2238,8 +2238,8 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     const canonicalCode = resolveCanonicalItemCode(candidate.itemCode.code)
     const validityDays = normalizedOverrides.get(canonicalCode) ?? getPublicValidityDays(canonicalCode)
     const anchorIso = candidate.effectiveAt ?? candidate.reportedAt ?? candidate.ingestedAt
-    const anchorMs = Date.parse(anchorIso)
-    const isExpiredAtAsOf = validityDays !== null && !Number.isNaN(anchorMs)
+    const anchorMs = parseIsoTimestampMs(anchorIso)
+    const isExpiredAtAsOf = validityDays !== null && anchorMs !== null
       ? (asOfMs - anchorMs) > validityDays * DAY_MS
       : false
 
@@ -2302,7 +2302,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   }
 
   evaluatedFacts.sort((a, b) => {
-    const tDiff = Date.parse(a.ingestedAt) - Date.parse(b.ingestedAt)
+    const tDiff = (parseIsoTimestampMs(a.ingestedAt) ?? 0) - (parseIsoTimestampMs(b.ingestedAt) ?? 0)
     if (tDiff !== 0) return tDiff
     if (a.category !== b.category) return a.category.localeCompare(b.category)
     if (a.itemCode.code !== b.itemCode.code) return a.itemCode.code.localeCompare(b.itemCode.code)
@@ -2332,6 +2332,16 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       notAskedCount: evaluatedFacts.filter(f => f.presence === 'not-asked').length,
     },
   }
+}
+
+/** 按中国医院当地时间（Asia/Shanghai, UTC+8）格式化为 `YYYY-MM-DD`；无法解析时原样截断前 10 位或返回 `日期未知`。 */
+export function formatShanghaiDateBucket(isoTimestamp: string): string {
+  const ms = parseIsoTimestampMs(isoTimestamp)
+  if (ms === null) {
+    const trimmed = isoTimestamp.trim()
+    return trimmed.length >= 10 ? trimmed.slice(0, 10) : '日期未知'
+  }
+  return new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
 }
 
 /** 将命中的临床事实列表格式化为简洁可读中文摘要（最多 3 条，供触发依据与提示卡展示）。 */

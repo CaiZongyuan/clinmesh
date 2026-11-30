@@ -267,7 +267,7 @@ describe('Clinical Fact Ledger & Fact Verification HTTP integration', () => {
       )).json(),
     ).data
 
-    // Inject Case Truth hidden sentinel and verify AC15 non-leakage, plus inject an external severe creatinine (3.8 mg/dL)
+    // Inject Case Truth hidden sentinel and verify non-leakage, plus inject an external severe creatinine (3.8 mg/dL)
     const caseTruthSentinel = 'CASE_TRUTH_SECRET_SENTINEL_NEVER_EXPOSE_987654'
     fixture.runtime.database.driver.prepare(`
       UPDATE synthetic_case_truth
@@ -424,7 +424,7 @@ describe('Clinical Fact Ledger & Fact Verification HTTP integration', () => {
     const ledgerRes = await fixture.request('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-ledger`)
     expect(ledgerRes.status).toBe(200)
     const rawLedgerText = await ledgerRes.clone().text()
-    expect(rawLedgerText).not.toContain(caseTruthSentinel) // AC15
+    expect(rawLedgerText).not.toContain(caseTruthSentinel)
     const ledger = clinicalFactLedgerSchema.parse(await ledgerRes.json())
 
     // All 8 categories represented
@@ -747,7 +747,7 @@ describe('Clinical Fact Ledger & Fact Verification HTTP integration', () => {
     const ipScores = await fixture.read('inpatient-doctor', `${conflictStay.path}/clinical-scores`, clinicalScoreBundleSchema)
     expect(ipScores.scores.find(s => s.id === 'ckd-epi-2021-egfr')?.status).toBe('complete')
 
-    // Expired local observation is marked isExpiredAtAsOf & excluded from eligibleForScoringAndRedLine (AC2 / D1)
+    // Expired local observation is marked isExpiredAtAsOf & excluded from eligibleForScoringAndRedLine
     insertLabReport(fixture, {
       workspaceId: scenario.workspaceId,
       epoch: scenario.epoch,
@@ -811,5 +811,43 @@ describe('Clinical Fact Ledger & Fact Verification HTTP integration', () => {
     expect(aFactsForObs).toHaveLength(1)
     expect(aFactsForObs[0]?.provenance.recordVersion).toBe('1')
     expect(aFactsForObs[0]?.value.normalizedValue).toEqual({ unit: 'mg/dL', value: 6.5 })
-  })
+
+    // Cursor pagination in #searchAllFhirIdsForPatient continues past 2000 records (20+ pages) without silent truncation
+    fixture.runtime.database.driver.exec('BEGIN')
+    try {
+      for (let i = 1; i <= 2050; i += 1) {
+        const isLast = i === 2050
+        fixture.runtime.fhir.create(scope, {
+          category: ['medication'],
+          clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical' }] },
+          code: {
+            coding: [{ code: isLast ? 'ALLERGY-PAGE21-TARGET' : 'ALLERGY-FILLER', display: isLast ? '第21页靶标药物' : '常规占位过敏药物' }],
+            text: isLast ? '第21页靶标药物' : '常规占位过敏药物',
+          },
+          id: `bulk-allergy-${String(i).padStart(4, '0')}`,
+          patient: { reference: `Patient/${stay.patientId}` },
+          recordedDate: '2026-08-24T09:00:00+08:00',
+          resourceType: 'AllergyIntolerance',
+          verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification' }] },
+        })
+      }
+      fixture.runtime.database.driver.exec('COMMIT')
+    } catch (error) {
+      if (fixture.runtime.database.driver.inTransaction) {
+        fixture.runtime.database.driver.exec('ROLLBACK')
+      }
+      throw error
+    }
+    fixture.runtime.database.driver.prepare(
+      "DELETE FROM fhir_history WHERE workspace_id = ? AND epoch = ? AND resource_type = 'AllergyIntolerance' AND resource_id LIKE 'bulk-allergy-%'",
+    ).run(scenario.workspaceId, scenario.epoch)
+
+    const allAllergyCodes = fixture.runtime.workflow.clinicalFactLedger.activeMedicationAllergyCodesAt(
+      scope,
+      stay.patientId,
+      '2026-08-25T00:00:00+08:00',
+    )
+    expect(allAllergyCodes.has('ALLERGY-FILLER')).toBe(true)
+    expect(allAllergyCodes.has('ALLERGY-PAGE21-TARGET')).toBe(true)
+  }, 60_000)
 })

@@ -153,7 +153,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
     // Online Agent capability grant is rejected with 403 on offline pipeline endpoints
     const adminCookie = await fixture.login('admin')
     const clientRes = await fixture.runtime.app.request('/api/agent/v1/clients', {
-      body: JSON.stringify({ name: 'ac33-check-agent' }),
+      body: JSON.stringify({ name: 'knowledge-check-agent' }),
       headers: {
         'content-type': 'application/json',
         cookie: adminCookie,

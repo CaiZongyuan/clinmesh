@@ -18,6 +18,67 @@ import {
   type PublicTrapSuiteResult,
 } from '@clinmesh/contracts/disease-pack-exam'
 
+export interface HardcodedPackIdViolation {
+  readonly line: number
+  readonly packId: string
+  readonly path: string
+}
+
+export const ALLOWED_NON_PRODUCTION_PACK_SCAN_PATHS: readonly RegExp[] = [
+  /\.test\.tsx?$/,
+  /\.spec\.tsx?$/,
+  /\.browser\.test\.tsx?$/,
+  /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
+  /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
+  /^packages\/core\/src\/phenotype-synthetic-kb\.ts$/,
+]
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, ch => `\\${ch}`)
+}
+
+/** Return whether a repository-relative source path is covered by production hardcoded-pack-ID enforcement. */
+export function isPackIdScanTarget(relativePath: string): boolean {
+  const normalized = relativePath.replaceAll('\\', '/')
+  return !ALLOWED_NON_PRODUCTION_PACK_SCAN_PATHS.some(pattern => pattern.test(normalized))
+}
+
+/** Scan source file text for forbidden hardcoded disease pack or pack-owned guideline topic identifiers. */
+export function scanSourceTextForHardcodedPackIds(
+  relativePath: string,
+  content: string,
+  forbiddenIds: readonly string[],
+  isExemptLine?: (normalizedPath: string, trimmedLine: string) => boolean,
+): HardcodedPackIdViolation[] {
+  if (!isPackIdScanTarget(relativePath) || forbiddenIds.length === 0) return []
+  const normalized = relativePath.replaceAll('\\', '/')
+  const pattern = new RegExp(
+    `(?<![a-z0-9-])(?:${forbiddenIds.map(escapeRegExp).join('|')})(?![a-z0-9-])`,
+    'g',
+  )
+  const violations: HardcodedPackIdViolation[] = []
+  const lines = content.split('\n')
+  for (let index = 0; index < lines.length; index += 1) {
+    const lineText = lines[index]!
+    const trimmed = lineText.trim()
+    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
+    // Public diagnosis concept slug shares disease name in PUBLIC_CONCEPT_VOCABULARY; still catch any packId branching in the file.
+    const lineExempt = isExemptLine !== undefined
+      ? isExemptLine(normalized, trimmed)
+      : (normalized === 'packages/core/src/concept-vocabulary.ts' && trimmed.startsWith("publicVocabularyNode('"))
+    if (lineExempt) continue
+    pattern.lastIndex = 0
+    for (const match of lineText.matchAll(pattern)) {
+      violations.push({
+        line: index + 1,
+        packId: match[0],
+        path: normalized,
+      })
+    }
+  }
+  return violations
+}
+
 export interface EvaluatePackExamCaseInput {
   readonly examCase: DiseasePackExamCase
   readonly effectivePack: EffectiveDiseasePack
@@ -583,52 +644,37 @@ export function buildDsapStandardizedReport(input: BuildDsapStandardizedReportIn
     }),
     { examCases: 0, knowledgeClaims: 0, mappings: 0, questionnaireItems: 0 },
   )
-  const computedDeclarationCount = inspectedPacks.reduce((sum, effective) => {
-    const p = effective.pack
-    return sum
-      + p.examSuite.cases.length
-      + (p.knowledgeSnapshots ?? []).reduce((acc, snap) => acc + snap.claims.length, 0)
-      + (p.conceptVocabulary?.mappings.length ?? 0)
-      + (p.questionnaireItems?.length ?? 0)
-      + p.triggers.length
-      + p.stages.length
-      + p.readinessTasks.length
-      + (p.guidelineTopics?.length ?? 0)
-      + (p.orderSets?.length ?? 0)
-      + (p.indicationRules?.length ?? 0)
-      + (p.ruleOutChecklist?.length ?? 0)
-      + (p.pointScales?.length ?? 0)
-  }, 0)
-
-  const addedEntriesCount = input.packAdditionAudit?.addedEntriesCount ?? computedAddedCounts
-  const addedEntriesTotal = addedEntriesCount.examCases
-    + addedEntriesCount.knowledgeClaims
-    + addedEntriesCount.mappings
-    + addedEntriesCount.questionnaireItems
-  const reusedCount = Math.max(computedDeclarationCount, addedEntriesTotal)
-
   const auditInput = input.packAdditionAudit
+  const addedEntriesCount = auditInput?.addedEntriesCount ?? computedAddedCounts
   const measurementBasis: DsapPackAdditionAudit['measurementBasis'] =
     auditInput === undefined
       ? 'unmeasured'
       : (auditInput.measurementBasis ?? 'explicit-audit-input')
   const platformCodeChangedFiles = [...(auditInput?.platformCodeChangedFiles ?? [])]
   const contractChangedFiles = [...(auditInput?.contractChangedFiles ?? [])]
+  const auditedCommitSha = auditInput?.auditedCommitSha
+  const legacyCleanupFiles = auditInput?.legacyCleanupFiles === undefined
+    ? undefined
+    : [...auditInput.legacyCleanupFiles]
+  const packDataFileCount = auditInput?.packDataFileCount ?? inspectedPacks.length
   const platformChangesZero = auditInput !== undefined
     && measurementBasis !== 'unmeasured'
     && platformCodeChangedFiles.length === 0
     && contractChangedFiles.length === 0
     && (auditInput.platformChangesZero ?? true)
 
-  const violationCount = platformCodeChangedFiles.length + contractChangedFiles.length
-  const computedReuseRatio = measurementBasis === 'unmeasured' || reusedCount + violationCount === 0
+  const changedSourceFileCount = platformCodeChangedFiles.length + contractChangedFiles.length
+  const computedReuseRatio = measurementBasis === 'unmeasured' || packDataFileCount + changedSourceFileCount === 0
     ? 0
-    : Number((reusedCount / (reusedCount + violationCount)).toFixed(4))
+    : Number((packDataFileCount / (packDataFileCount + changedSourceFileCount)).toFixed(4))
 
   const packAdditionAudit: DsapPackAdditionAudit = {
     addedEntriesCount,
+    ...(auditedCommitSha === undefined ? {} : { auditedCommitSha }),
     contractChangedFiles,
+    ...(legacyCleanupFiles === undefined ? {} : { legacyCleanupFiles }),
     measurementBasis,
+    packDataFileCount,
     platformChangesZero,
     platformCodeChangedFiles,
     reuseRatio: measurementBasis === 'unmeasured' ? 0 : (auditInput?.reuseRatio ?? computedReuseRatio),

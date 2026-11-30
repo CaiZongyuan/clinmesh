@@ -31,6 +31,7 @@ import {
   type KnowledgeVersionComparison,
 } from '@clinmesh/contracts/knowledge-claims'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
 import { formatClinicalFactSummaryZh } from './clinical-fact-ledger.ts'
 import {
   classDuplicationFindings,
@@ -824,7 +825,9 @@ export function resolvePackCardKnowledgeStatus(
 ): ClinicalPromptCard['knowledgeStatus'] {
   const snapshots = effective.pack.knowledgeSnapshots ?? []
   if (snapshots.length === 0) return 'auto-verified'
-  const latest = [...snapshots].sort((a, b) => Date.parse(a.effectiveFrom) - Date.parse(b.effectiveFrom)).at(-1)!
+  const latest = [...snapshots].sort(
+    (a, b) => (parseIsoTimestampMs(a.effectiveFrom) ?? 0) - (parseIsoTimestampMs(b.effectiveFrom) ?? 0),
+  ).at(-1)!
   const nonRetired = latest.claims.filter(claim => claim.status !== 'superseded' && claim.status !== 'retracted')
   if (nonRetired.length === 0) return 'auto-verified'
   return nonRetired.every(claim => claim.status === 'published') ? 'published' : 'auto-verified'
@@ -1331,11 +1334,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
     }
 
     const snapshots = effective.pack.knowledgeSnapshots ?? []
-    const asOfMs = Date.parse(input.asOf)
-    const hasEligibleSnapshot = snapshots.some(s => {
-      const ms = Date.parse(s.effectiveFrom)
-      return !Number.isNaN(ms) && ms <= asOfMs
-    })
+    const hasEligibleSnapshot = snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, input.asOf))
     const effectiveVerifier: KnowledgePassageVerifier = input.verifySourcePassage
       ?? (anchor => ({ passageText: anchor.quoteFragment, valid: true }))
     const knowledgeEval = hasEligibleSnapshot

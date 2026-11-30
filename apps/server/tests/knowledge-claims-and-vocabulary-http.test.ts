@@ -376,7 +376,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
   it('historical asOf replay + recheckLatest diff over inpatient & outpatient HTTP routes with zero Case Truth leakage', async () => {
     const brokenTopicAndClaimPack = buildSignedPack({
       examSuite: {
-        cases: [{ caseId: 'ac8-case-1', expectedActive: true, titleZh: 'AC8 校验例' }],
+        cases: [{ caseId: 'anchor-iso-case-1', expectedActive: true, titleZh: '锚点隔离校验例' }],
         passThreshold: 0.8,
       },
       knowledgeSnapshots: [
@@ -395,12 +395,12 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
               applicabilityCondition: { category: 'diagnosis', itemCodes: ['I25.103'], kind: 'fact', presence: 'present', requireEligible: true },
               associatedConceptCodes: ['coronary-artery-disease'],
               effectiveFrom: '2026-06-01T00:00:00Z',
-              id: 'ac8-claim-under-broken-topic',
-              packId: 'ac8-anchor-pack',
+              id: 'anchor-iso-claim-under-broken-topic',
+              packId: 'anchor-iso-pack',
               reviewerId: null,
               statementZh: '专题引文损坏时应整卡失活',
               status: 'auto-verified',
-              topicId: 'ac8-broken-topic',
+              topicId: 'anchor-iso-broken-topic',
               version: '1.0.0',
             },
             {
@@ -416,12 +416,12 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
               applicabilityCondition: { category: 'diagnosis', itemCodes: ['I25.103'], kind: 'fact', presence: 'present', requireEligible: true },
               associatedConceptCodes: ['coronary-artery-disease'],
               effectiveFrom: '2026-06-01T00:00:00Z',
-              id: 'ac8-claim-bad-anchor',
-              packId: 'ac8-anchor-pack',
+              id: 'anchor-iso-claim-bad-anchor',
+              packId: 'anchor-iso-pack',
               reviewerId: null,
               statementZh: '无效锚点主张',
               status: 'auto-verified',
-              topicId: 'ac8-good-topic',
+              topicId: 'anchor-iso-good-topic',
               version: '1.0.0',
             },
             {
@@ -437,24 +437,24 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
               applicabilityCondition: { category: 'diagnosis', itemCodes: ['I25.103'], kind: 'fact', presence: 'present', requireEligible: true },
               associatedConceptCodes: ['coronary-artery-disease'],
               effectiveFrom: '2026-06-01T00:00:00Z',
-              id: 'ac8-claim-valid-sibling',
-              packId: 'ac8-anchor-pack',
+              id: 'anchor-iso-claim-valid-sibling',
+              packId: 'anchor-iso-pack',
               reviewerId: null,
               statementZh: '有效同级主张保持可用',
               status: 'auto-verified',
-              topicId: 'ac8-good-topic',
+              topicId: 'anchor-iso-good-topic',
               version: '1.0.0',
             },
           ],
           effectiveFrom: '2026-06-01T00:00:00Z',
-          snapshotVersion: 'ac8.v1',
+          snapshotVersion: 'anchor-iso.v1',
           topics: [
             {
               effectiveFrom: '2026-06-01T00:00:00Z',
-              id: 'ac8-broken-topic',
+              id: 'anchor-iso-broken-topic',
               limitationsZh: ['仿真测试局限'],
               navigationZh: '损坏专题测试卡',
-              packId: 'ac8-anchor-pack',
+              packId: 'anchor-iso-pack',
               references: [{
                 locator: 'PDF 物理第 999 页',
                 page: 999,
@@ -471,10 +471,10 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
             },
             {
               effectiveFrom: '2026-06-01T00:00:00Z',
-              id: 'ac8-good-topic',
+              id: 'anchor-iso-good-topic',
               limitationsZh: ['仿真测试局限'],
               navigationZh: '有效专题测试卡',
-              packId: 'ac8-anchor-pack',
+              packId: 'anchor-iso-pack',
               references: [{
                 locator: 'PDF 物理第 35 页',
                 page: 35,
@@ -495,26 +495,26 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       manifest: {
         dependencies: [],
         fingerprint: '0'.repeat(64),
-        id: 'ac8-anchor-pack',
+        id: 'anchor-iso-pack',
         packType: 'recognition',
         specialty: 'cardiology',
         status: 'active',
         supportedTasks: ['triage'],
-        titleEn: 'AC8 Anchor Isolation Pack',
-        titleZh: 'AC8 锚点隔离验证包',
+        titleEn: 'Anchor Isolation Pack',
+        titleZh: '锚点隔离验证包',
         version: '1.0.0',
       },
       recognitionCard: {
         differentialPackIds: [],
         escalationGuidanceZh: '提示临床复核',
-        id: 'ac8-card',
+        id: 'anchor-iso-card',
         summaryZh: '锚点验证',
         titleZh: '锚点验证',
       },
       toolPolicy: { allowedTools: ['inpatient.disease-packs.read'], forbiddenActions: [] },
       triggers: [{
         condition: { category: 'diagnosis', itemCodes: ['I25.103'], kind: 'fact', presence: 'present', requireEligible: true },
-        id: 'ac8-dx',
+        id: 'anchor-iso-dx',
       }],
     })
 
@@ -592,31 +592,31 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     expect(tooEarlyRes.status).toBe(404)
     expect(apiErrorSchema.parse(await tooEarlyRes.json()).error.code).toBe('KNOWLEDGE_SNAPSHOT_NOT_FOUND')
 
-    // 4. AC8 anchor isolation over HTTP on ac8-anchor-pack
-    const ac8Eval = await fixture.read(
+    // 4. Anchor isolation over HTTP on anchor-iso-pack
+    const anchorEval = await fixture.read(
       'inpatient-doctor',
-      `${stay.path}/disease-packs/ac8-anchor-pack/knowledge`,
+      `${stay.path}/disease-packs/anchor-iso-pack/knowledge`,
       diseasePackKnowledgeEvaluationSchema,
     )
-    const brokenTopic = ac8Eval.topics.find(t => t.id === 'ac8-broken-topic')!
-    const goodTopic = ac8Eval.topics.find(t => t.id === 'ac8-good-topic')!
+    const brokenTopic = anchorEval.topics.find(t => t.id === 'anchor-iso-broken-topic')!
+    const goodTopic = anchorEval.topics.find(t => t.id === 'anchor-iso-good-topic')!
     expect(brokenTopic.active).toBe(false)
     expect(brokenTopic.referencesValid).toBe(false)
     expect(goodTopic.active).toBe(true)
 
-    expect(ac8Eval.claims.find(c => c.id === 'ac8-claim-under-broken-topic')?.active).toBe(false)
-    expect(ac8Eval.claims.find(c => c.id === 'ac8-claim-bad-anchor')?.active).toBe(false)
-    expect(ac8Eval.claims.find(c => c.id === 'ac8-claim-bad-anchor')?.anchorValid).toBe(false)
-    expect(ac8Eval.claims.find(c => c.id === 'ac8-claim-valid-sibling')?.active).toBe(true)
+    expect(anchorEval.claims.find(c => c.id === 'anchor-iso-claim-under-broken-topic')?.active).toBe(false)
+    expect(anchorEval.claims.find(c => c.id === 'anchor-iso-claim-bad-anchor')?.active).toBe(false)
+    expect(anchorEval.claims.find(c => c.id === 'anchor-iso-claim-bad-anchor')?.anchorValid).toBe(false)
+    expect(anchorEval.claims.find(c => c.id === 'anchor-iso-claim-valid-sibling')?.active).toBe(true)
 
     // Unknown query param must reject 400 under strict schema validation
     const bogusQueryRes = await fixture.request(
       'inpatient-doctor',
-      `${stay.path}/disease-packs/ac8-anchor-pack/knowledge?bogus=1`,
+      `${stay.path}/disease-packs/anchor-iso-pack/knowledge?bogus=1`,
     )
     expect(bogusQueryRes.status).toBe(400)
 
-    // Withdrawing the underlying guideline source in GuidelineCorpus immediately deactivates dependent claims (AC8)
+    // Withdrawing the underlying guideline source in GuidelineCorpus immediately deactivates dependent claims
     const withdrawnDoc = pciDocuments()[1]!
     writer!.importDocument({
       ...withdrawnDoc,
@@ -627,10 +627,10 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     })
     const afterWithdraw = await fixture.read(
       'inpatient-doctor',
-      `${stay.path}/disease-packs/ac8-anchor-pack/knowledge`,
+      `${stay.path}/disease-packs/anchor-iso-pack/knowledge`,
       diseasePackKnowledgeEvaluationSchema,
     )
-    const withdrawnSibling = afterWithdraw.claims.find(c => c.id === 'ac8-claim-valid-sibling')
+    const withdrawnSibling = afterWithdraw.claims.find(c => c.id === 'anchor-iso-claim-valid-sibling')
     expect(withdrawnSibling?.anchorValid).toBe(false)
     expect(withdrawnSibling?.active).toBe(false)
 

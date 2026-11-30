@@ -99,6 +99,7 @@ export type ClinicalPromptKnowledgeStatus = z.infer<typeof clinicalPromptKnowled
 export const clinicalPromptSourceSchema = z.object({
   citation: knowledgeAnchorCitationSchema.optional(),
   claimId: boundedId.optional(),
+  conclusionKind: boundedCode.optional(),
   label: nonEmptyText,
   topicId: boundedId.optional(),
 }).strict()

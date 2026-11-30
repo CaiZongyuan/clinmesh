@@ -33,7 +33,7 @@ import {
   type FhirProcedureLike,
   type TranscribedClinicalFactCandidate,
 } from '@clinmesh/core/clinical-fact-ledger'
-import { isAtOrBeforeCutoff } from '@clinmesh/core/as-of-cutoff'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -645,8 +645,9 @@ export class ClinicalFactLedgerService {
     patientId: string,
   ): Array<{ id: string; resource: Record<string, unknown> }> {
     const results: Array<{ id: string; resource: Record<string, unknown> }> = []
+    const seenCursors = new Set<string>()
     let cursor: string | undefined
-    for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+    while (true) {
       const params = new URLSearchParams({ _count: '100', patient: `Patient/${patientId}` })
       if (cursor) params.set('_cursor', cursor)
       const bundle = this.#fhir.search(context, resourceType, params)
@@ -657,7 +658,11 @@ export class ClinicalFactLedgerService {
         }
       }
       const nextCursor = bundle.nextCursor
-      if (!nextCursor || nextCursor === cursor) break
+      if (!nextCursor) break
+      if (seenCursors.has(nextCursor)) {
+        throw new Error(`Repeated FHIR search cursor detected for ${resourceType} (${patientId})`)
+      }
+      seenCursors.add(nextCursor)
       cursor = nextCursor
     }
     return results
@@ -762,10 +767,10 @@ export class ClinicalFactLedgerService {
         existingObsVersionKeys.add(versionKey)
       }
       const existingIngestedAt = ingestedAtByObservationId[versionKey]
-      const existingMs = existingIngestedAt !== undefined ? Date.parse(existingIngestedAt) : Number.NaN
-      const candidateMs = Date.parse(entry.ingestedAt)
+      const existingMs = parseIsoTimestampMs(existingIngestedAt)
+      const candidateMs = parseIsoTimestampMs(entry.ingestedAt)
       const isEarlier = existingIngestedAt === undefined
-        || (!Number.isNaN(candidateMs) && (Number.isNaN(existingMs) || candidateMs < existingMs))
+        || (candidateMs !== null && (existingMs === null || candidateMs < existingMs))
       if (isEarlier) {
         ingestedAtByObservationId[versionKey] = entry.ingestedAt
         sourceSystemIdByObservationId[versionKey] = entry.sourceSystemId
@@ -957,7 +962,7 @@ export class ClinicalFactLedgerService {
       ) as unknown as EligibleEntry['observation']
       const prov = ingestedProvenancePayloadSchema.parse(JSON.parse(row.provenance_json))
       const ingestedAt = prov.ingestedAt ?? row.ingested_at
-      const ingestedMs = Date.parse(ingestedAt)
+      const ingestedMs = parseIsoTimestampMs(ingestedAt) ?? Number.NaN
       const orderedAt = prov.orderedAt ?? null
       const existing = dedupedByProvenanceId.get(prov.id)
       if (existing === undefined) {

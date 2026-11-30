@@ -971,7 +971,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(rxAfter.items.some(i => i.kind === 'prescription' && i.catalogItemId === 'medication-amlodipine')).toBe(true)
     expect(rxAfter.promptCards?.some(c => c.cardId === 'rec:safe-amlodipine-rec')).toBe(true)
     expect(rxAfter.promptCards?.some(c => c.cardId === 'rec:unsafe-metformin-rec')).toBe(false)
-    // Pregnancy diagnosis O99.8 also makes coronary-cad inapplicable per AC24, so outpatient primaryPack is null (Part C verifies non-pregnant coronary-cad provenance)
+    // Pregnancy diagnosis O99.8 also makes coronary-cad inapplicable, so outpatient primaryPack is null (Part C verifies non-pregnant coronary-cad provenance)
     expect(rxAfter.promptCards?.[0]?.packId).toBeNull()
     expect(rxAfter.promptCards?.[0]?.trialBadgeZh).toBeNull()
 
@@ -1072,7 +1072,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(['succeeded', 'incomplete']).toContain(adviceReady.status)
     expect(adviceReady.promptCards?.length).toBeGreaterThanOrEqual(3)
     expect(adviceReady.promptCards?.every(c => c.packId === 'coronary-cad' && c.trialBadgeZh === '试用版')).toBe(true)
-    expect(adviceReady.promptCards?.map(c => c.source.claimId).sort()).toEqual(
+    expect(adviceReady.promptCards?.every(c => c.source.claimId === undefined)).toBe(true)
+    expect(adviceReady.promptCards?.map(c => c.source.conclusionKind).sort()).toEqual(
       adviceReady.result?.conclusions.map(c => c.kind).sort(),
     )
 

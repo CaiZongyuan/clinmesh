@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   evaluateClinicalFactLedger,
+  formatShanghaiDateBucket,
   getPublicValidityDays,
   tightenValidityDays,
   transcribeBedsideQuestionnaireFacts,
@@ -735,5 +736,12 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     expect(candidates).toHaveLength(6)
     expect(candidates.every(c => c.provenance.sourceSystemId === 'custom-ward-lis')).toBe(true)
     expect(candidates.every(c => c.factId.startsWith('fact:custom-ward-lis:'))).toBe(true)
+  })
+
+  it('formats Shanghai date buckets across UTC day boundaries', () => {
+    expect(formatShanghaiDateBucket('2026-08-24T17:30:00.000Z')).toBe('2026-08-25')
+    expect(formatShanghaiDateBucket('2026-08-24T09:00:00+08:00')).toBe('2026-08-24')
+    expect(formatShanghaiDateBucket('not-a-date')).toBe('not-a-date')
+    expect(formatShanghaiDateBucket('bad')).toBe('日期未知')
   })
 })
