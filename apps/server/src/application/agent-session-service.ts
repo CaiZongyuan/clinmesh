@@ -116,6 +116,7 @@ import {
 import type { ActorContext } from './command-executor.ts'
 
 export type AgentSessionErrorCode =
+  | 'AGENT_AUTH_CONTEXT_EXPIRED'
   | 'LLM_PROVIDER_UNCONFIGURED'
   | 'LLM_AUTH_FAILED'
   | 'LLM_RATE_LIMITED'
@@ -130,22 +131,24 @@ export type AgentSessionErrorCode =
 
 export class AgentSessionError extends Error {
   readonly code: AgentSessionErrorCode
-  readonly status: 400 | 403 | 404 | 409 | 503
+  readonly status: 400 | 401 | 403 | 404 | 409 | 503
 
-  constructor(code: AgentSessionErrorCode, message: string, status?: 400 | 403 | 404 | 409 | 503) {
+  constructor(code: AgentSessionErrorCode, message: string, status?: 400 | 401 | 403 | 404 | 409 | 503) {
     super(message)
     this.name = 'AgentSessionError'
     this.code = code
     this.status = status ?? (
-      code === 'LLM_PROVIDER_UNCONFIGURED' || code === 'LLM_TIMEOUT' || code === 'LLM_REQUEST_FAILED' || code === 'LLM_RATE_LIMITED' || code === 'LLM_AUTH_FAILED'
-        ? 503
-        : code === 'AGENT_SESSION_NOT_FOUND'
-          ? 404
-          : code === 'AGENT_SESSION_FORBIDDEN'
-            ? 403
-            : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE'
-              ? 409
-              : 400
+      code === 'AGENT_AUTH_CONTEXT_EXPIRED'
+        ? 401
+        : code === 'LLM_PROVIDER_UNCONFIGURED' || code === 'LLM_TIMEOUT' || code === 'LLM_REQUEST_FAILED' || code === 'LLM_RATE_LIMITED' || code === 'LLM_AUTH_FAILED'
+          ? 503
+          : code === 'AGENT_SESSION_NOT_FOUND'
+            ? 404
+            : code === 'AGENT_SESSION_FORBIDDEN'
+              ? 403
+              : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE'
+                ? 409
+                : 400
     )
   }
 }
@@ -685,18 +688,27 @@ function projectCompactionState(
   }
 }
 
+const DEFAULT_HIS_AUTH_TTL_MS = 30 * 60 * 1_000
+
+interface TimedEphemeralHisAuthContext {
+  readonly context: EphemeralHisAuthContext
+  readonly boundAt: number
+}
+
 export interface AgentSessionServiceOptions {
   database: ClinMeshDatabase
   providers: ClinMeshProviderRegistry
   visibleCaseReader?: VisibleCaseSummaryReader
   devReflection?: DevReflectionConfig
+  hisAuthTtlMs?: number
   onReport?: (message: string, error: unknown) => void
 }
 
 /**
  * Unified pi-durable runtime service mounted on ClinMesh's workspace SQLite database
- * using the `pi_` table prefix. Hosts both Clinician Assistant sessions and strictly
- * isolated Patient Agent sessions (one per outpatient Encounter).
+ * using the `pi_` table prefix (via an isolated WAL connection for file-backed databases).
+ * Hosts both Clinician Assistant sessions and strictly isolated Patient Agent sessions
+ * (one per outpatient Encounter).
  */
 export class AgentSessionService {
   readonly #harness: Harness
@@ -710,7 +722,8 @@ export class AgentSessionService {
   readonly #hisBundle: ProductionHisToolsBundle
   readonly #devReflection: DevReflectionRuntime
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
-  readonly #hisAuthByConversation: Map<number, EphemeralHisAuthContext>
+  readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
+  readonly #hisAuthTtlMs: number
   readonly #visibleCaseReader: VisibleCaseReader | undefined
   readonly #shutdown = new AbortController()
   readonly #activeWatchers = new Set<AbortController>()
@@ -728,7 +741,8 @@ export class AgentSessionService {
     hisBundle: ProductionHisToolsBundle,
     devReflection: DevReflectionRuntime,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
-    hisAuthByConversation: Map<number, EphemeralHisAuthContext>,
+    hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
+    hisAuthTtlMs: number,
     visibleCaseReader: VisibleCaseReader | undefined,
   ) {
     this.#harness = harness
@@ -743,33 +757,44 @@ export class AgentSessionService {
     this.#devReflection = devReflection
     this.#httpDispatcherRef = httpDispatcherRef
     this.#hisAuthByConversation = hisAuthByConversation
+    this.#hisAuthTtlMs = hisAuthTtlMs
     this.#visibleCaseReader = visibleCaseReader
   }
 
   static async open(options: AgentSessionServiceOptions): Promise<AgentSessionService> {
-    const adapter = new BetterSqliteAdapter(options.database.driver)
-    const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
-    const registry = createRegistry()
+    const adapter = BetterSqliteAdapter.openForDatabase(options.database)
+    try {
+      const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
+      const registry = createRegistry()
 
-    let harnessRef: Harness | undefined
-    const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
-    const hisAuthByConversation = new Map<number, EphemeralHisAuthContext>()
-    const devReflection = createDevReflectionRuntime(options.devReflection)
+      let harnessRef: Harness | undefined
+      const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
+      const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
+      const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
+      const devReflection = createDevReflectionRuntime(options.devReflection)
 
-    const hisBundle = createProductionHisToolsBundle({
-      getDispatcher: () => httpDispatcherRef.current,
-      getAuthContext: conversationId => hisAuthByConversation.get(conversationId),
-      devReflection,
-      onMutationCommitted: async (conversationId) => {
-        if (harnessRef === undefined) return
-        const conv = await harnessRef.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT)
-        if (conv === undefined) return
-        await conv.commit(async (tx) => {
-          const doc = await tx.doc(ClinMeshPendingApprovalsDoc, conversationId as ConversationId)
-          doc.mutationVersion += 1
-        }, BACKGROUND_CONTEXT)
-      },
-    })
+      const hisBundle = createProductionHisToolsBundle({
+        getDispatcher: () => httpDispatcherRef.current,
+        getAuthContext: (conversationId) => {
+          const entry = hisAuthByConversation.get(conversationId)
+          if (entry === undefined) return undefined
+          if (Date.now() - entry.boundAt > hisAuthTtlMs) {
+            hisAuthByConversation.delete(conversationId)
+            return undefined
+          }
+          return entry.context
+        },
+        devReflection,
+        onMutationCommitted: async (conversationId) => {
+          if (harnessRef === undefined) return
+          const conv = await harnessRef.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT)
+          if (conv === undefined) return
+          await conv.commit(async (tx) => {
+            const doc = await tx.doc(ClinMeshPendingApprovalsDoc, conversationId as ConversationId)
+            doc.mutationVersion += 1
+          }, BACKGROUND_CONTEXT)
+        },
+      })
 
     const makeVisibleClinicalTool = (
       name: string,
@@ -1081,21 +1106,26 @@ export class AgentSessionService {
     harnessRef = harness
     harness.resume()
 
-    return new AgentSessionService(
-      harness,
-      adapter,
-      options.providers,
-      assistantExtension,
-      allAssistantExtensions,
-      baseAssistantTools,
-      toolSearchExtension.tools ?? [],
-      codemodeExtension.tools ?? [],
-      hisBundle,
-      devReflection,
-      httpDispatcherRef,
-      hisAuthByConversation,
-      options.visibleCaseReader,
-    )
+      return new AgentSessionService(
+        harness,
+        adapter,
+        options.providers,
+        assistantExtension,
+        allAssistantExtensions,
+        baseAssistantTools,
+        toolSearchExtension.tools ?? [],
+        codemodeExtension.tools ?? [],
+        hisBundle,
+        devReflection,
+        httpDispatcherRef,
+        hisAuthByConversation,
+        hisAuthTtlMs,
+        options.visibleCaseReader,
+      )
+    } catch (error) {
+      await adapter.close().catch(() => undefined)
+      throw error
+    }
   }
 
   attachHttpDispatcher(dispatcher: InProcessHisDispatcher): void {
@@ -1130,7 +1160,17 @@ export class AgentSessionService {
     }
   }
 
+  #pruneExpiredHisAuth(now = Date.now()): void {
+    for (const [conversationId, entry] of this.#hisAuthByConversation) {
+      if (now - entry.boundAt > this.#hisAuthTtlMs) {
+        this.#hisAuthByConversation.delete(conversationId)
+      }
+    }
+  }
+
   #bindEphemeralHisAuth(conversationId: number, meta: StoredSessionMeta, headers: Headers): void {
+    const now = Date.now()
+    this.#pruneExpiredHisAuth(now)
     const cookie = headers.get('cookie')?.trim()
     const authorization = headers.get('authorization')?.trim()
     const originHeader = headers.get('origin')?.trim()
@@ -1141,15 +1181,25 @@ export class AgentSessionService {
         ? `http://${hostHeader}`
         : 'http://localhost'
     this.#hisAuthByConversation.set(conversationId, {
-      ...(cookie ? { cookie } : {}),
-      ...(authorization ? { authorization } : {}),
-      origin,
-      roleCode: meta.roleCode,
-      workspaceId: meta.workspaceId,
-      epoch: meta.epoch,
-      caseId: meta.caseId,
-      encounterId: meta.encounterId,
+      boundAt: now,
+      context: {
+        ...(cookie ? { cookie } : {}),
+        ...(authorization ? { authorization } : {}),
+        origin,
+        roleCode: meta.roleCode,
+        workspaceId: meta.workspaceId,
+        epoch: meta.epoch,
+        caseId: meta.caseId,
+        encounterId: meta.encounterId,
+      },
     })
+  }
+
+  async #refreshProviderBindingIfProvided(conversation: Conversation, headers: Headers): Promise<void> {
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    if (resolved === null) return
+    const providerSessionId = await this.#ensureProviderSessionId(conversation)
+    this.#providers.bindTurn(providerSessionId, resolved)
   }
 
   get providers(): ClinMeshProviderRegistry {
@@ -1158,6 +1208,19 @@ export class AgentSessionService {
 
   get harness(): Harness {
     return this.#harness
+  }
+
+  get sqliteIsolatedConnection(): boolean {
+    return this.#adapter.isolatedConnection
+  }
+
+  get sqliteAdapter(): BetterSqliteAdapter {
+    return this.#adapter
+  }
+
+  get activeHisAuthCount(): number {
+    this.#pruneExpiredHisAuth()
+    return this.#hisAuthByConversation.size
   }
 
   async close(): Promise<void> {
@@ -1169,6 +1232,7 @@ export class AgentSessionService {
     }
     this.#activeWatchers.clear()
     this.#hisAuthByConversation.clear()
+    this.#providers.close()
     await this.#harness.close(BACKGROUND_CONTEXT)
     await this.#adapter.close()
   }
@@ -1338,6 +1402,11 @@ export class AgentSessionService {
 
   async deleteClinicianSession(actor: ActorContext, sessionId: string): Promise<void> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    const providerDoc = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
+    this.#hisAuthByConversation.delete(conversation.id)
+    if (providerDoc?.sessionId !== undefined) {
+      this.#providers.clearSession(providerDoc.sessionId)
+    }
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
     await this.#harness.commit(async (tx) => {
       const meta = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
@@ -1926,8 +1995,9 @@ export class AgentSessionService {
       throw new AgentSessionError('AGENT_APPROVAL_NOT_FOUND', '未找到待确认的高危操作，可能已处理或已超时。', 404)
     }
 
-    // Refresh ephemeral clinician cookie/origin from the explicit approval click request
+    // Refresh ephemeral clinician cookie/origin (and LLM binding if headers provided) before waking
     this.#bindEphemeralHisAuth(conversation.id, meta, headers)
+    await this.#refreshProviderBindingIfProvided(conversation, headers)
 
     const delivery = await this.#harness.signal(
       pending.taskId as TaskId,
@@ -1953,13 +2023,19 @@ export class AgentSessionService {
     sessionId: string,
     requestId: string,
     input: SubmitAgentUiBridgeResultRequest,
+    headers: Headers,
   ): Promise<{ delivered: boolean }> {
-    const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
     const bridgeDoc = await this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT)
     const pending = bridgeDoc?.requests.find(item => item.requestId === requestId)
     if (pending === undefined) {
       return { delivered: false }
     }
+
+    // Refresh ephemeral clinician cookie/origin (and LLM binding if headers provided) before waking
+    this.#bindEphemeralHisAuth(conversation.id, meta, headers)
+    await this.#refreshProviderBindingIfProvided(conversation, headers)
+
     const delivery = await this.#harness.signal(
       pending.taskId as TaskId,
       UiBridgeResultSignal,

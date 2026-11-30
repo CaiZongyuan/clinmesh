@@ -61,9 +61,16 @@ export type StoredPendingApproval = {
   expiresAt: string
 }
 
+export type StoredCompletedBatchResult = {
+  isError: boolean
+  text: string
+  completedAt: string
+}
+
 export type StoredPendingApprovalsDoc = {
   items: StoredPendingApproval[]
   mutationVersion: number
+  completedBatches?: Record<string, StoredCompletedBatchResult>
 }
 
 export type StoredUiBridgeDoc = {
@@ -218,6 +225,50 @@ function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
 
 function sha256Short(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(item => canonicalJson(item)).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+  return `{${entries.join(',')}}`
+}
+
+export function deriveDeterministicIdempotencyKey(parts: {
+  operationId: string
+  approvalId?: string
+  callId?: string
+  stepKey?: string
+  canonicalInputHash?: string
+}): string {
+  const scope = parts.approvalId?.trim() || parts.callId?.trim() || 'call'
+  const material = [
+    parts.operationId,
+    scope,
+    parts.stepKey ?? '',
+    parts.canonicalInputHash ?? '',
+  ].join('|')
+  const digest = createHash('sha256').update(material).digest('hex').slice(0, 24)
+  const opSlug = parts.operationId.replace(/[^a-zA-Z0-9.-]/g, '-').slice(0, 48)
+  return `agent-${opSlug}-${digest}`.slice(0, 128)
+}
+
+export function formatAuthContextExpiredError(): string {
+  return JSON.stringify({
+    status: 401,
+    error: {
+      code: 'AGENT_AUTH_CONTEXT_EXPIRED',
+      recoverable: true,
+      message: '当前会话的登录凭据上下文已过期或因服务重启失效，请重新发送消息、点击“重试”或刷新页面后再试。',
+    },
+  })
 }
 
 function encodePath(template: string, input: Record<string, unknown>): { path: string; remaining: Record<string, unknown> } {
@@ -786,6 +837,10 @@ export interface HisToolsBundleOptions {
   readonly devReflection?: DevReflectionRuntime
 }
 
+export interface ExecuteHisOperationOptions {
+  readonly idempotencyKey?: string
+}
+
 export interface ProductionHisToolsBundle {
   readonly domainExtensions: readonly Extension[]
   readonly macroExtension: Extension
@@ -798,6 +853,7 @@ export interface ProductionHisToolsBundle {
     conversationId: number,
     operationId: string,
     rawArgs: unknown,
+    execOptions?: ExecuteHisOperationOptions,
   ) => Promise<unknown>
 }
 
@@ -820,6 +876,7 @@ export function createProductionHisToolsBundle(
     conversationId: number,
     operationId: string,
     rawArgs: unknown,
+    execOptions?: ExecuteHisOperationOptions,
   ): Promise<unknown> => {
     const dispatcher = options.getDispatcher()
     if (dispatcher === undefined) {
@@ -827,7 +884,7 @@ export function createProductionHisToolsBundle(
     }
     const auth = options.getAuthContext(conversationId)
     if (auth === undefined) {
-      throw new Error('当前会话缺少有效的登录凭据上下文，请重新发送消息或刷新页面后再试。')
+      throw new Error(formatAuthContextExpiredError())
     }
     const op = getHisOperation(operationId)
     const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
@@ -842,7 +899,14 @@ export function createProductionHisToolsBundle(
     if (auth.cookie) headers.set('cookie', auth.cookie)
     if (auth.authorization) headers.set('authorization', auth.authorization)
     if (op.requirements.idempotency === 'required') {
-      headers.set('idempotency-key', `agent-${op.id}-${sha256Short(JSON.stringify(input))}-${randomUUID().slice(0, 6)}`)
+      const explicitKey = execOptions?.idempotencyKey?.trim()
+      const idempotencyKey = explicitKey && explicitKey.length >= 8
+        ? explicitKey.slice(0, 128)
+        : deriveDeterministicIdempotencyKey({
+            operationId: op.id,
+            canonicalInputHash: sha256Short(canonicalJson(input)),
+          })
+      headers.set('idempotency-key', idempotencyKey)
     }
 
     let body: string | undefined
@@ -1238,7 +1302,21 @@ export function createProductionHisToolsBundle(
 
         // Execute real HIS operation through in-process Hono app (full RBAC + Zod + FHIR + Audit)
         try {
-          const raw = await executeHisOperation(api.conversationId, op.id, rawArgs)
+          const approvalId = needsApproval ? api.checkpoint?.approvalId : undefined
+          const idempotencyKey = op.requirements.idempotency === 'required'
+            ? deriveDeterministicIdempotencyKey({
+                operationId: op.id,
+                ...(approvalId ? { approvalId } : {}),
+                callId: api.callId,
+                canonicalInputHash: sha256Short(canonicalJson(rawArgs ?? {})),
+              })
+            : undefined
+          const raw = await executeHisOperation(
+            api.conversationId,
+            op.id,
+            rawArgs,
+            idempotencyKey === undefined ? undefined : { idempotencyKey },
+          )
           const compact = compactHisOperationOutput(op.id, raw)
           const structured = (compact !== null && typeof compact === 'object' && !Array.isArray(compact))
             ? toJsonValue(compact)
@@ -1303,9 +1381,12 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) {
+          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
+        }
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
-        const caseId = args.caseId ?? auth?.caseId
-        const encounterId = args.encounterId ?? auth?.encounterId
+        const caseId = args.caseId ?? auth.caseId
+        const encounterId = args.encounterId ?? auth.encounterId
         if (!caseId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId，请打开一个门诊病例或在参数中传入 caseId。' }] }
         }
@@ -1347,9 +1428,12 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) {
+          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
+        }
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
-        const caseId = args.caseId ?? auth?.caseId
-        const encounterId = args.encounterId ?? auth?.encounterId
+        const caseId = args.caseId ?? auth.caseId
+        const encounterId = args.encounterId ?? auth.encounterId
         if (!caseId || !encounterId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或 encounterId。' }] }
         }
@@ -1395,9 +1479,12 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) {
+          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
+        }
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
-        const caseId = args.caseId ?? auth?.caseId
-        const encounterId = args.encounterId ?? auth?.encounterId
+        const caseId = args.caseId ?? auth.caseId
+        const encounterId = args.encounterId ?? auth.encounterId
         if (!caseId || !encounterId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或 encounterId。' }] }
         }
@@ -1484,8 +1571,11 @@ export function createProductionHisToolsBundle(
       replay: 'unsafe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) {
+          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
+        }
         const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
-        const caseId = args.caseId ?? auth?.caseId
+        const caseId = args.caseId ?? auth.caseId
         const message = args.message?.trim() ?? ''
         if (!caseId || !message) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或提问内容 message。' }] }
@@ -1497,7 +1587,7 @@ export function createProductionHisToolsBundle(
             taskVersion?: string
             consultation?: { version?: number; turns?: Array<{ kind?: string; speaker?: string; messageText?: string }> }
           }
-          const encounterId = args.encounterId ?? rawCase.encounter?.id ?? auth?.encounterId
+          const encounterId = args.encounterId ?? rawCase.encounter?.id ?? auth.encounterId
           const encounterVersion = rawCase.encounter?.versionId
           const taskId = rawCase.taskId
           const taskVersion = rawCase.taskVersion
@@ -1513,20 +1603,42 @@ export function createProductionHisToolsBundle(
           const turns = rawCase.consultation?.turns ?? []
           const lastText = [...turns].reverse().find(t => t.kind === 'text')
           if (lastText?.speaker === 'doctor') {
-            await executeHisOperation(api.conversationId, 'encounter.consultation.reply.retry', {
-              encounterId,
-              expectedConsultationVersion: consultationVersion,
-            })
+            await executeHisOperation(
+              api.conversationId,
+              'encounter.consultation.reply.retry',
+              {
+                encounterId,
+                expectedConsultationVersion: consultationVersion,
+              },
+              {
+                idempotencyKey: deriveDeterministicIdempotencyKey({
+                  operationId: 'encounter.consultation.reply.retry',
+                  callId: api.callId,
+                  stepKey: 'retry-pending-reply',
+                }),
+              },
+            )
             const refreshed = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as typeof rawCase
             const nextConsultVersion = refreshed.consultation?.version ?? consultationVersion
-            const askRes = await executeHisOperation(api.conversationId, 'encounter.consultation.ask', {
-              encounterId,
-              encounterVersion: refreshed.encounter?.versionId ?? encounterVersion,
-              expectedConsultationVersion: nextConsultVersion,
-              taskId: refreshed.taskId ?? taskId,
-              taskVersion: refreshed.taskVersion ?? taskVersion,
-              message,
-            }) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
+            const askRes = await executeHisOperation(
+              api.conversationId,
+              'encounter.consultation.ask',
+              {
+                encounterId,
+                encounterVersion: refreshed.encounter?.versionId ?? encounterVersion,
+                expectedConsultationVersion: nextConsultVersion,
+                taskId: refreshed.taskId ?? taskId,
+                taskVersion: refreshed.taskVersion ?? taskVersion,
+                message,
+              },
+              {
+                idempotencyKey: deriveDeterministicIdempotencyKey({
+                  operationId: 'encounter.consultation.ask',
+                  callId: api.callId,
+                  stepKey: 'ask-after-retry',
+                }),
+              },
+            ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
             return {
               output: [{
                 type: 'text',
@@ -1540,14 +1652,25 @@ export function createProductionHisToolsBundle(
             }
           }
 
-          const askRes = await executeHisOperation(api.conversationId, 'encounter.consultation.ask', {
-            encounterId,
-            encounterVersion,
-            expectedConsultationVersion: consultationVersion,
-            taskId,
-            taskVersion,
-            message,
-          }) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
+          const askRes = await executeHisOperation(
+            api.conversationId,
+            'encounter.consultation.ask',
+            {
+              encounterId,
+              encounterVersion,
+              expectedConsultationVersion: consultationVersion,
+              taskId,
+              taskVersion,
+              message,
+            },
+            {
+              idempotencyKey: deriveDeterministicIdempotencyKey({
+                operationId: 'encounter.consultation.ask',
+                callId: api.callId,
+                stepKey: 'ask',
+              }),
+            },
+          ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
 
           return {
             output: [{
@@ -1589,8 +1712,11 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) {
+          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
+        }
         const args = (raw ?? {}) as { kind: string; queries?: string[]; caseId?: string }
-        const caseId = args.caseId ?? auth?.caseId
+        const caseId = args.caseId ?? auth.caseId
         const queries = (args.queries ?? []).map(q => q.trim()).filter(Boolean)
 
         try {
@@ -1750,8 +1876,11 @@ export function createProductionHisToolsBundle(
         replay: 'unsafe',
         execute: async (raw, api: ToolExecutionApi<JsonValue, BatchCheckpoint>, context) => {
           const auth = options.getAuthContext(api.conversationId)
+          if (auth === undefined) {
+            return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
+          }
           const input = (raw ?? {}) as BatchConfirmInput
-          const caseId = input.caseId ?? auth?.caseId
+          const caseId = input.caseId ?? auth.caseId
           if (!caseId) {
             return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
           }
@@ -1857,6 +1986,14 @@ export function createProductionHisToolsBundle(
 
           const approvalId = api.checkpoint?.approvalId ?? ''
           if (approvalId) {
+            const approvalsSnap = await api.snapshot(ClinMeshPendingApprovalsDoc, api.conversationId, context)
+            const priorBatch = approvalsSnap?.completedBatches?.[approvalId]
+            if (priorBatch !== undefined) {
+              return {
+                isError: priorBatch.isError,
+                output: [{ type: 'text', text: priorBatch.text }],
+              }
+            }
             await api.commit(async (tx) => {
               const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
               doc.items = doc.items.filter(i => i.approvalId !== approvalId)
@@ -1881,7 +2018,17 @@ export function createProductionHisToolsBundle(
             }
           }
 
-          // Clinician approved ONCE -> execute every item in clinical gate order with fresh versions!
+          // Clinician approved ONCE -> execute every item in clinical gate order with fresh versions
+          // and deterministic per-step idempotency keys derived from approvalId/callId + stepKey.
+          const batchScope = approvalId || api.callId
+          const stepIdempotency = (operationId: string, stepKey: string): ExecuteHisOperationOptions => ({
+            idempotencyKey: deriveDeterministicIdempotencyKey({
+              operationId,
+              approvalId: batchScope,
+              stepKey,
+            }),
+          })
+
           const readFresh = async () => executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as Promise<{
             encounter: { id: string; versionId: string }
             clinicalDocument?: { draft?: { version?: number }; signed?: unknown[] }
@@ -1893,7 +2040,7 @@ export function createProductionHisToolsBundle(
             medicationConclusion?: { draftVersion?: number }
           }>
 
-          const receipt: Array<{ step: string; ok: boolean; detail?: string; error?: string }> = []
+          const receipt: Array<{ step: string; ok: boolean; skipped?: boolean; detail?: string; error?: string }> = []
 
           // 1. Sign clinical document first (unlocks outpatient order gate!)
           if (input.signClinicalDocument) {
@@ -1904,18 +2051,28 @@ export function createProductionHisToolsBundle(
                 receipt.push({ step: '签署门诊病历', ok: true, detail: '病历已签署，自动跳过' })
               } else {
                 const draftVersion = fresh.clinicalDocument?.draft?.version ?? 1
-                const preview = await executeHisOperation(api.conversationId, 'encounter.clinical-document.sign.preview', {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: draftVersion,
-                }) as { data?: { previewId?: string; commitToken?: string } }
+                const preview = await executeHisOperation(
+                  api.conversationId,
+                  'encounter.clinical-document.sign.preview',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                    expectedDraftVersion: draftVersion,
+                  },
+                  stepIdempotency('encounter.clinical-document.sign.preview', 'step-1-doc-preview'),
+                ) as { data?: { previewId?: string; commitToken?: string } }
                 const fresh2 = await readFresh()
-                await executeHisOperation(api.conversationId, 'encounter.clinical-document.sign', {
-                  encounterId: fresh2.encounter.id,
-                  encounterVersion: fresh2.encounter.versionId,
-                  previewId: preview.data?.previewId ?? '',
-                  commitToken: preview.data?.commitToken ?? '',
-                })
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.clinical-document.sign',
+                  {
+                    encounterId: fresh2.encounter.id,
+                    encounterVersion: fresh2.encounter.versionId,
+                    previewId: preview.data?.previewId ?? '',
+                    commitToken: preview.data?.commitToken ?? '',
+                  },
+                  stepIdempotency('encounter.clinical-document.sign', 'step-1-doc-sign'),
+                )
                 receipt.push({ step: '签署门诊病历', ok: true, detail: '已正式电子签名' })
               }
             } catch (err) {
@@ -1930,11 +2087,16 @@ export function createProductionHisToolsBundle(
               if (fresh.diagnosis?.confirmation) {
                 receipt.push({ step: '确认临床诊断', ok: true, detail: '诊断已确认，自动跳过' })
               } else {
-                await executeHisOperation(api.conversationId, 'encounter.diagnosis.confirm', {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 1,
-                })
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.diagnosis.confirm',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                    expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 1,
+                  },
+                  stepIdempotency('encounter.diagnosis.confirm', 'step-2-diagnosis-confirm'),
+                )
                 receipt.push({ step: '确认临床诊断', ok: true, detail: '已确认落库' })
               }
             } catch (err) {
@@ -1943,22 +2105,32 @@ export function createProductionHisToolsBundle(
           }
 
           // 3. Issue examination requests (ECG / TTE)
-          for (const exam of input.examinationRequests ?? []) {
+          for (const [index, exam] of (input.examinationRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.examination-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.examinationRequests?.draftVersion ?? 0,
-                serviceId: exam.serviceId,
-                indication: exam.indication,
-              }) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.examination-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.examinationRequests?.draftVersion ?? 0,
+                  serviceId: exam.serviceId,
+                  indication: exam.indication,
+                },
+                stepIdempotency('encounter.examination-request.draft.set', `step-3-exam-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.examination-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.examinationRequests?.draftVersion ?? 1,
-              })
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.examination-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.examinationRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.examination-request.issue', `step-3-exam-${index}-issue`),
+              )
               receipt.push({ step: `功能检查：${exam.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `功能检查：${exam.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1966,22 +2138,32 @@ export function createProductionHisToolsBundle(
           }
 
           // 4. Issue imaging requests
-          for (const img of input.imagingRequests ?? []) {
+          for (const [index, img] of (input.imagingRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.imaging-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.imagingRequests?.draftVersion ?? 0,
-                serviceId: img.serviceId,
-                indication: img.indication,
-              }) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.imaging-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.imagingRequests?.draftVersion ?? 0,
+                  serviceId: img.serviceId,
+                  indication: img.indication,
+                },
+                stepIdempotency('encounter.imaging-request.draft.set', `step-4-img-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.imaging-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.imagingRequests?.draftVersion ?? 1,
-              })
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.imaging-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.imagingRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.imaging-request.issue', `step-4-img-${index}-issue`),
+              )
               receipt.push({ step: `影像检查：${img.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `影像检查：${img.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1989,22 +2171,32 @@ export function createProductionHisToolsBundle(
           }
 
           // 5. Issue laboratory requests sequentially with fresh draftVersion each time
-          for (const lab of input.laboratoryRequests ?? []) {
+          for (const [index, lab] of (input.laboratoryRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.laboratory-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.laboratoryRequests?.draftVersion ?? 0,
-                catalogItemId: lab.catalogItemId,
-                indicationCode: lab.indicationCode ?? 'clinical-evaluation',
-              }) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.laboratory-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.laboratoryRequests?.draftVersion ?? 0,
+                  catalogItemId: lab.catalogItemId,
+                  indicationCode: lab.indicationCode ?? 'clinical-evaluation',
+                },
+                stepIdempotency('encounter.laboratory-request.draft.set', `step-5-lab-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.laboratory-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.laboratoryRequests?.draftVersion ?? 1,
-              })
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.laboratory-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.laboratoryRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.laboratory-request.issue', `step-5-lab-${index}-issue`),
+              )
               receipt.push({ step: `检验：${lab.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `检验：${lab.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -2012,23 +2204,33 @@ export function createProductionHisToolsBundle(
           }
 
           // 6. Issue pathology requests
-          for (const path of input.pathologyRequests ?? []) {
+          for (const [index, path] of (input.pathologyRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.pathology-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.pathologyRequests?.draftVersion ?? 0,
-                serviceId: path.serviceId,
-                purpose: path.purpose,
-                sourceProcedureReference: path.sourceProcedureReference,
-              }) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.pathology-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.pathologyRequests?.draftVersion ?? 0,
+                  serviceId: path.serviceId,
+                  purpose: path.purpose,
+                  sourceProcedureReference: path.sourceProcedureReference,
+                },
+                stepIdempotency('encounter.pathology-request.draft.set', `step-6-path-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.pathology-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.pathologyRequests?.draftVersion ?? 1,
-              })
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.pathology-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.pathologyRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.pathology-request.issue', `step-6-path-${index}-issue`),
+              )
               receipt.push({ step: `病理：${path.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `病理：${path.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -2039,11 +2241,16 @@ export function createProductionHisToolsBundle(
           if (input.issuePrescription) {
             try {
               const fresh = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.prescription.issue', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 1,
-              })
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.prescription.issue',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.prescription.issue', 'step-7-rx-issue'),
+              )
               receipt.push({ step: '签发门诊处方', ok: true, detail: '已签发' })
             } catch (err) {
               receipt.push({ step: '签发门诊处方', ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -2051,45 +2258,99 @@ export function createProductionHisToolsBundle(
           } else if (input.confirmNoMedicationReason) {
             try {
               const fresh = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.medication-conclusion.confirm-none', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
-                reason: input.confirmNoMedicationReason,
-              })
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.medication-conclusion.confirm-none',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
+                  reason: input.confirmNoMedicationReason,
+                },
+                stepIdempotency('encounter.medication-conclusion.confirm-none', 'step-7-no-med'),
+              )
               receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
             } catch (err) {
               receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
             }
           }
 
-          // 8. Complete encounter
+          // 8. Complete encounter (short-circuit if any prerequisite clinical step failed!)
+          const hasPrerequisiteFailure = receipt.some(item => !item.ok)
           if (input.completeEncounter) {
-            try {
-              const fresh = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.complete', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
+            if (hasPrerequisiteFailure) {
+              receipt.push({
+                step: '门诊完诊',
+                ok: false,
+                skipped: true,
+                error: '前置临床提交存在失败项，已自动短路阻断完诊步骤，请核对失败项并补齐后再办理完诊。',
               })
-              receipt.push({ step: '门诊完诊', ok: true, detail: '已完成接诊' })
-            } catch (err) {
-              receipt.push({ step: '门诊完诊', ok: false, error: err instanceof Error ? err.message : String(err) })
+            } else {
+              try {
+                const fresh = await readFresh()
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.complete',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                  },
+                  stepIdempotency('encounter.complete', 'step-8-complete'),
+                )
+                receipt.push({ step: '门诊完诊', ok: true, detail: '已完成接诊' })
+              } catch (err) {
+                receipt.push({ step: '门诊完诊', ok: false, error: err instanceof Error ? err.message : String(err) })
+              }
             }
           }
 
           const succeededCount = receipt.filter(r => r.ok).length
-          const failedCount = receipt.length - succeededCount
+          const failedCount = receipt.filter(r => !r.ok).length
+          const skippedCount = receipt.filter(r => r.skipped === true).length
+          const status: 'succeeded' | 'partial_failed' | 'failed' = failedCount === 0
+            ? 'succeeded'
+            : succeededCount > 0
+              ? 'partial_failed'
+              : 'failed'
+          const payload = {
+            ok: failedCount === 0,
+            status,
+            succeededCount,
+            failedCount,
+            skippedCount,
+            items: receipt,
+          }
+          const serialized = JSON.stringify(payload)
+          const isError = failedCount > 0
+
+          if (approvalId) {
+            await api.commit(async (tx) => {
+              const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
+              const nextCompleted: Record<string, StoredCompletedBatchResult> = {
+                ...(doc.completedBatches ?? {}),
+                [approvalId]: {
+                  isError,
+                  text: serialized,
+                  completedAt: new Date(api.now()).toISOString(),
+                },
+              }
+              const keys = Object.keys(nextCompleted)
+              if (keys.length > 32) {
+                for (const staleKey of keys.slice(0, keys.length - 32)) {
+                  Reflect.deleteProperty(nextCompleted, staleKey)
+                }
+              }
+              doc.completedBatches = nextCompleted
+            }, context).catch(() => undefined)
+          }
+
           return {
-            isError: succeededCount === 0 && failedCount > 0,
+            isError,
             output: [{
               type: 'text',
-              text: JSON.stringify({
-                ok: failedCount === 0,
-                succeededCount,
-                failedCount,
-                items: receipt,
-              }),
+              text: serialized,
             }],
+            structuredOutput: toJsonValue(payload),
           }
         },
         cancel: async (_args, api, context) => {

@@ -115,6 +115,7 @@ describe('Node.js server configuration', () => {
       // 影像素材默认位置：清单在仓库根目录，像素安装在 .data 下。
       imagingAssetDirectory: defaultImagingAssetDirectory,
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
+      localCliProvidersEnabled: true,
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
@@ -283,6 +284,20 @@ describe('Node.js server configuration', () => {
         })
     } finally {
       await rm(workspace, { recursive: true })
+    }
+  })
+
+  it('rejects in-memory SQLite database paths in server startup configuration', () => {
+    const baseEnvironment = {
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+    }
+    for (const invalidPath of [':memory:', 'file::memory:?cache=shared', 'file:clinmesh.sqlite?mode=memory']) {
+      expect(() => readServerConfig({
+        ...baseEnvironment,
+        CLINMESH_DATABASE_PATH: invalidPath,
+      })).toThrow(/in-memory SQLite|:memory:/i)
     }
   })
 })

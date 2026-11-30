@@ -26,7 +26,14 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
+import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
+import {
+  classifyLlmError,
+  ClinMeshProviderRegistry,
+  INTERNAL_PROVIDER_IDS,
+  type CustomMockResponder,
+} from '../src/infrastructure/agents/byok-provider-resolver.ts'
+import { openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import {
   persona,
   signIn,
@@ -1214,5 +1221,201 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(finalDetail.messages.some(
       m => m.role === 'user' && m.blocks.some(b => b.type === 'text' && b.text.includes('排队追问')),
     )).toBe(false)
+  })
+
+  it('isolates pi-durable SQLite connection on file WAL databases across interleaved async/sync transactions and closes cleanly', async () => {
+    const { runtime } = await createTestRuntime()
+    const agentSessions = runtime.agentSessions!
+    const adapter = agentSessions.sqliteAdapter
+
+    // 1. File-backed WAL uses an isolated connection while keeping pi_* tables in the same SQLite file
+    expect(agentSessions.sqliteIsolatedConnection).toBe(true)
+    expect(adapter.isDriverOpen).toBe(true)
+    expect(runtime.database.databasePath).toMatch(/clinmesh\.sqlite$/)
+    expect(runtime.database.busyTimeoutMs).toBeGreaterThan(0)
+    expect(runtime.database.diagnostics().journalMode).toBe('wal')
+
+    // 2. Interleave async adapter.transaction() awaits with main HIS synchronous BEGIN IMMEDIATE writes
+    runtime.database.driver.exec(`
+      CREATE TABLE IF NOT EXISTS _test_his_sync_writes (id INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS _test_pi_async_writes (id INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT NOT NULL);
+    `)
+
+    let releaseAsyncBarrier!: () => void
+    const asyncBarrier = new Promise<void>((resolve) => {
+      releaseAsyncBarrier = resolve
+    })
+    let asyncTxStarted!: () => void
+    const asyncTxStartedPromise = new Promise<void>((resolve) => {
+      asyncTxStarted = resolve
+    })
+
+    const heldAsyncTx = adapter.transaction(async (tx) => {
+      await tx.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM _test_pi_async_writes')
+      await tx.run('INSERT INTO _test_pi_async_writes (tag) VALUES (?)', 'before-await')
+      asyncTxStarted()
+      await asyncBarrier
+      await tx.run('INSERT INTO _test_pi_async_writes (tag) VALUES (?)', 'after-await')
+      return 'committed'
+    })
+
+    await asyncTxStartedPromise
+
+    // While BetterSqliteAdapter.transaction() is parked on an async await, execute 25 synchronous HIS writes
+    const syncErrors: unknown[] = []
+    for (let i = 0; i < 25; i++) {
+      try {
+        runtime.database.driver.exec('BEGIN IMMEDIATE')
+        runtime.database.driver.prepare('INSERT INTO _test_his_sync_writes (tag) VALUES (?)').run(`sync-${i}`)
+        runtime.database.driver.exec('COMMIT')
+      } catch (error) {
+        if (runtime.database.driver.inTransaction) runtime.database.driver.exec('ROLLBACK')
+        syncErrors.push(error)
+      }
+    }
+    expect(syncErrors).toEqual([])
+
+    // Also verify interleaved microtask stress: concurrent adapter transactions + synchronous HIS writes
+    releaseAsyncBarrier()
+    await expect(heldAsyncTx).resolves.toBe('committed')
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const interleavedResults = await Promise.all([
+      ...Array.from({ length: 8 }, async (_, idx) => {
+        const res = await runtime.app.request('/api/agents/sessions', {
+          method: 'POST',
+          headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+          body: JSON.stringify({ title: `并发会话-${idx}` }),
+        })
+        expect(res.status).toBe(201)
+      }),
+      ...Array.from({ length: 12 }, async (_, idx) => {
+        await Promise.resolve()
+        runtime.database.driver.exec('BEGIN IMMEDIATE')
+        runtime.database.driver.prepare('INSERT INTO _test_his_sync_writes (tag) VALUES (?)').run(`burst-${idx}`)
+        runtime.database.driver.exec('COMMIT')
+      }),
+    ])
+    expect(interleavedResults).toHaveLength(20)
+
+    const hisCount = (runtime.database.driver.prepare('SELECT COUNT(*) AS cnt FROM _test_his_sync_writes').get() as { cnt: number }).cnt
+    const piCount = (runtime.database.driver.prepare('SELECT COUNT(*) AS cnt FROM _test_pi_async_writes').get() as { cnt: number }).cnt
+    expect(hisCount).toBe(37)
+    expect(piCount).toBe(2)
+    expect(runtime.database.diagnostics().integrity).toBe('ok')
+
+    // 3. Closing AgentSessionService closes ONLY the isolated adapter connection, leaving main DB handle open until runtime.close()
+    await agentSessions.close()
+    expect(adapter.isDriverOpen).toBe(false)
+    expect(runtime.database.driver.open).toBe(true)
+
+    // 4. Explicit :memory: fallback reuses single connection and does not close shared driver on adapter.close()
+    const memDb = openClinMeshDatabase({ databasePath: ':memory:', busyTimeoutMs: 1_000 })
+    try {
+      const memAdapter = BetterSqliteAdapter.openForDatabase(memDb)
+      expect(memAdapter.isolatedConnection).toBe(false)
+      expect(memAdapter.isDriverOpen).toBe(true)
+      await memAdapter.close()
+      expect(memDb.driver.open).toBe(true)
+    } finally {
+      memDb.close()
+    }
+  })
+
+  it('returns structured AGENT_AUTH_CONTEXT_EXPIRED when EphemeralTurnBinding expires or is lost, recovers on re-bind, and cleans memory maps on delete/close', async () => {
+    // 1. Unit check on EphemeralTurnBinding TTL expiration + structured recoverable error + re-bind recovery
+    const registry = new ClinMeshProviderRegistry({ ephemeralBindingTtlMs: 25 })
+    const model = registry.models.getModel(INTERNAL_PROVIDER_IDS.openaiCompatible, 'gpt-4.1-mini')!
+    const sessionKey = 'prov-session-expired-1'
+    registry.bindTurn(sessionKey, {
+      internalProviderId: INTERNAL_PROVIDER_IDS.openaiCompatible,
+      publicProvider: 'openai-compatible',
+      modelId: 'gpt-4.1-mini',
+      thinkingLevel: 'off',
+      thinkingMode: 'auto',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-ephemeral-ttl-test-123456',
+      isMock: false,
+      isInjected: false,
+      role: 'assistant',
+    })
+    expect(registry.hasEphemeralBinding(sessionKey)).toBe(true)
+
+    await new Promise(resolve => setTimeout(resolve, 45))
+    expect(registry.hasEphemeralBinding(sessionKey)).toBe(false)
+    expect(registry.activeEphemeralBindingCount).toBe(0)
+
+    const expiredResult = await registry.models.completeSimple(
+      model,
+      { systemPrompt: 'test', messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+      { sessionId: sessionKey },
+    )
+    expect(expiredResult.stopReason).toBe('error')
+    expect(expiredResult.errorMessage).toContain('AGENT_AUTH_CONTEXT_EXPIRED')
+    expect(classifyLlmError(expiredResult.errorMessage ?? '').code).toBe('AGENT_AUTH_CONTEXT_EXPIRED')
+
+    // Local CLI provider with missing session binding also emits AGENT_AUTH_CONTEXT_EXPIRED
+    const localModel = registry.models.getModel(INTERNAL_PROVIDER_IDS.local, 'local-model-1')!
+    const localExpired = await registry.models.completeSimple(
+      localModel,
+      { systemPrompt: 'test', messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+      { sessionId: 'prov-local-missing-1' },
+    )
+    expect(localExpired.stopReason).toBe('error')
+    expect(classifyLlmError(localExpired.errorMessage ?? '').code).toBe('AGENT_AUTH_CONTEXT_EXPIRED')
+
+    // Re-binding with a fresh turn restores binding cleanly
+    const freshToken = registry.bindTurn(sessionKey, {
+      internalProviderId: INTERNAL_PROVIDER_IDS.openaiCompatible,
+      publicProvider: 'openai-compatible',
+      modelId: 'gpt-4.1-mini',
+      thinkingLevel: 'off',
+      thinkingMode: 'auto',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-ephemeral-rebound-654321',
+      isMock: false,
+      isInjected: false,
+      role: 'assistant',
+    })
+    expect(registry.hasEphemeralBinding(sessionKey)).toBe(true)
+    registry.releaseTurn(sessionKey, freshToken)
+    expect(registry.hasEphemeralBinding(sessionKey)).toBe(false)
+    registry.close()
+
+    // 2. End-to-end session delete and service close clean up #hisAuthByConversation & provider bindings
+    const { runtime } = await createTestRuntime()
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const mockHeaders = {
+      cookie: doctorCookie,
+      origin,
+      'content-type': 'application/json',
+      [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      [LLM_RUNTIME_HEADERS.provider]: 'mock',
+      [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+    }
+    const created = agentSessionDetailSchema.parse(
+      await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '内存清理验证' }),
+      })).json(),
+    )
+    const sessionId = created.session.sessionId
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders,
+      body: JSON.stringify({ content: '简单问候' }),
+    })
+    expect(sendRes.status).toBe(202)
+    await waitForSessionIdle(runtime, doctorCookie, sessionId)
+    expect(runtime.agentSessions!.activeHisAuthCount).toBe(1)
+
+    const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+      method: 'DELETE',
+      headers: { cookie: doctorCookie, origin },
+    })
+    expect(delRes.status).toBe(200)
+    expect(runtime.agentSessions!.activeHisAuthCount).toBe(0)
+    expect(runtime.agentSessions!.providers.activeEphemeralBindingCount).toBe(0)
   })
 })

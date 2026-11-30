@@ -80,11 +80,25 @@ export class RegistrationNumberRecoveryError extends Error {
   }
 }
 
+export function isInMemorySqlitePath(databasePath: string): boolean {
+  const trimmed = databasePath.trim()
+  if (trimmed === '' || trimmed === ':memory:') return true
+  const lower = trimmed.toLowerCase()
+  return lower.startsWith('file::memory:') || /[?&]mode=memory(?:&|$)/.test(lower)
+}
+
 export class ClinMeshDatabase {
   readonly driver: Database.Database
+  readonly databasePath: string
+  readonly busyTimeoutMs: number
 
-  constructor(driver: Database.Database) {
+  constructor(
+    driver: Database.Database,
+    metadata: { databasePath?: string; busyTimeoutMs?: number } = {},
+  ) {
     this.driver = driver
+    this.databasePath = metadata.databasePath ?? driver.name
+    this.busyTimeoutMs = metadata.busyTimeoutMs ?? Number(driver.pragma('busy_timeout', { simple: true }))
   }
 
   close(): void {
@@ -229,15 +243,25 @@ async function removeDatabaseArtifacts(databasePath: string): Promise<void> {
 }
 
 export function openClinMeshDatabase(options: OpenDatabaseOptions): ClinMeshDatabase {
-  mkdirSync(dirname(resolve(options.databasePath)), { recursive: true })
-  const driver = new Database(options.databasePath)
+  const inMemory = isInMemorySqlitePath(options.databasePath)
+  const resolvedPath = inMemory ? options.databasePath : resolve(options.databasePath)
+  if (!inMemory) {
+    mkdirSync(dirname(resolvedPath), { recursive: true })
+  }
+  const driver = new Database(resolvedPath)
   try {
     driver.pragma('foreign_keys = ON')
     driver.pragma('journal_mode = WAL')
     driver.pragma(`busy_timeout = ${options.busyTimeoutMs}`)
-    return new ClinMeshDatabase(options.performanceObserver === undefined
-      ? driver
-      : instrumentSqliteDriver(driver, options.performanceObserver))
+    return new ClinMeshDatabase(
+      options.performanceObserver === undefined
+        ? driver
+        : instrumentSqliteDriver(driver, options.performanceObserver),
+      {
+        databasePath: resolvedPath,
+        busyTimeoutMs: options.busyTimeoutMs,
+      },
+    )
   } catch (error) {
     driver.close()
     throw error
