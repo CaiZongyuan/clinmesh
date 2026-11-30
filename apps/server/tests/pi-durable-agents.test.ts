@@ -1665,4 +1665,54 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(adminInstructions).toContain(secretPref)
     expect(doctorInstructions).not.toContain(secretPref)
   })
+
+  it('releases ephemeral turn secrets from redaction immediately once turns finish', () => {
+    const serverSecret = 'srv-constant-secret-111'
+    const turnOneSecret = 'ephemeral-byok-alpha-778899'
+    const turnTwoSecret = 'ephemeral-byok-beta-445566'
+
+    const registry = new ClinMeshProviderRegistry({
+      serverDefault: {
+        provider: 'openai-compatible',
+        baseUrl: 'https://trusted-provider.example.invalid/v1',
+        apiKey: serverSecret,
+        defaultModel: 'gpt-4o-mini',
+        timeoutMs: 10_000,
+      },
+    })
+
+    const cfg1 = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.apiKey]: turnOneSecret,
+    }))!
+    const cfg2 = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.apiKey]: turnTwoSecret,
+    }))!
+
+    const t1 = registry.bindTurn('sess-redact-1', cfg1)
+    const t2 = registry.bindTurn('sess-redact-2', cfg2)
+
+    // While bound, both active turn secrets and serverDefault secret are redacted
+    const during = registry.redact(`a=${turnOneSecret} b=${turnTwoSecret} s=${serverSecret}`)
+    expect(during).not.toContain(turnOneSecret)
+    expect(during).not.toContain(turnTwoSecret)
+    expect(during).not.toContain(serverSecret)
+
+    // Releasing Turn 1 drops turnOneSecret immediately while Turn 2 and serverDefault stay protected
+    registry.releaseTurn('sess-redact-1', t1)
+    const afterT1 = registry.redact(`a=${turnOneSecret} b=${turnTwoSecret} s=${serverSecret}`)
+    expect(afterT1).toContain(turnOneSecret)
+    expect(afterT1).not.toContain(turnTwoSecret)
+    expect(afterT1).not.toContain(serverSecret)
+
+    // Releasing Turn 2 drops turnTwoSecret too; serverDefault remains redacted
+    registry.releaseTurn('sess-redact-2', t2)
+    const afterT2 = registry.redact(`a=${turnOneSecret} b=${turnTwoSecret} s=${serverSecret}`)
+    expect(afterT2).toContain(turnOneSecret)
+    expect(afterT2).toContain(turnTwoSecret)
+    expect(afterT2).not.toContain(serverSecret)
+  })
 })

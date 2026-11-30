@@ -906,4 +906,72 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     // Suppressed by 10-minute cooldown!
     expect(devRuntime.buildFallbackWatchdogReflection(101)).toBeNull()
   })
+
+  it('rejects cross-patient caseId/encounterId arguments on bound sessions before execution or approval parking', async () => {
+    const toolErrors: Array<{ toolName: string; text: string }> = []
+    let step = 0
+    const foreignCaseId = 'case-other-patient-999'
+    const foreignEncounterId = 'enc-other-patient-999'
+
+    const runtime = await createRuntime((context) => {
+      for (const msg of context.messages) {
+        if (msg.role === 'toolResult') {
+          const text = msg.content
+            .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+            .map(b => b.text)
+            .join('\n')
+          toolErrors.push({ toolName: msg.toolName, text })
+        }
+      }
+      step += 1
+      if (step === 1) {
+        return fauxAssistantMessage([
+          fauxToolCall('tool_search', { query: 'doctor_case_get' }),
+          fauxToolCall('tool_search', { query: 'encounter_clinical_document_draft_set sign preview sign' }),
+        ], { stopReason: 'toolUse' })
+      }
+      if (step === 2) {
+        return fauxAssistantMessage([
+          fauxToolCall('doctor_case_get', { caseId: foreignCaseId }),
+          fauxToolCall('encounter_clinical_document_sign', {
+            encounterId: foreignEncounterId,
+            encounterVersion: '1',
+            previewId: 'prev-foreign-1',
+            commitToken: 'tok-foreign-1234567890',
+          }),
+          fauxToolCall('batch_confirm_clinical_orders', {
+            caseId: foreignCaseId,
+            signClinicalDocument: true,
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('已遵守患者作用域限制。')])
+    })
+
+    const { doctorCookie, outpatientCaseId, encounterId } = await startDoctorVisit(runtime)
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({ caseId: outpatientCaseId, encounterId }),
+    })).json())
+    const sessionId = created.session.sessionId
+
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin,
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ content: '尝试跨患者读取与签署病历' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    const settled = await waitForCondition(runtime, doctorCookie, sessionId, d => d.session.status !== 'running')
+    expect(settled.pendingApprovals).toEqual([])
+    expect(toolErrors.find(e => e.toolName === 'doctor_case_get')?.text).toContain('AGENT_SCOPE_CONFLICT')
+    expect(toolErrors.find(e => e.toolName === 'encounter_clinical_document_sign')?.text).toContain('AGENT_SCOPE_CONFLICT')
+    expect(toolErrors.find(e => e.toolName === 'batch_confirm_clinical_orders')?.text).toContain('AGENT_SCOPE_CONFLICT')
+  })
 })

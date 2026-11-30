@@ -38,6 +38,7 @@ export interface EphemeralHisAuthContext {
   readonly epoch: string
   readonly caseId: string | null
   readonly encounterId: string | null
+  readonly patientId?: string | null
 }
 
 export type StoredApprovalDetailItem = {
@@ -632,6 +633,38 @@ function formatHttpError(status: number, bodyText: string): string {
   return JSON.stringify({ status, error: { code: `HTTP_${status}`, message: bodyText.slice(0, 600) } })
 }
 
+function assertBoundPatientScope(auth: EphemeralHisAuthContext, rawArgs: unknown): void {
+  if (rawArgs === null || rawArgs === undefined || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return
+  }
+  const boundAdmissionId = auth.encounterId ?? auth.caseId
+  const boundPatientId = auth.patientId ?? null
+  const inspectRecord = (record: Record<string, unknown>, depth: number): void => {
+    if (depth > 3) return
+    const checkId = (field: string, expected: string | null) => {
+      if (expected === null) return
+      const value = record[field]
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (trimmed.length > 0 && trimmed !== expected) {
+          throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域（${field}=${expected}），禁止跨患者读取或修改 ${field}=${trimmed}。`)
+        }
+      }
+    }
+    checkId('caseId', auth.caseId)
+    checkId('outpatientCaseId', auth.caseId)
+    checkId('encounterId', auth.encounterId)
+    checkId('admissionId', boundAdmissionId)
+    checkId('patientId', boundPatientId)
+
+    const nestedInput = record.input
+    if (nestedInput !== null && nestedInput !== undefined && typeof nestedInput === 'object' && !Array.isArray(nestedInput)) {
+      inspectRecord(nestedInput as Record<string, unknown>, depth + 1)
+    }
+  }
+  inspectRecord(rawArgs as Record<string, unknown>, 0)
+}
+
 export function createProductionHisToolsBundle(
   options: HisToolsBundleOptions,
 ): ProductionHisToolsBundle {
@@ -650,6 +683,13 @@ export function createProductionHisToolsBundle(
     }
     const op = getHisOperation(operationId)
     const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
+    try {
+      assertBoundPatientScope(auth, input)
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error)
+      const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
+      throw new Error(watchdogHint ? `${errMsg}\n${watchdogHint}` : errMsg)
+    }
     const { path, remaining } = encodePath(op.http.path, input)
     const url = new URL(path, auth.origin)
     if (op.http.method === 'GET') {
@@ -856,6 +896,19 @@ export function createProductionHisToolsBundle(
       callers: needsApproval ? ['model'] : ['model', 'tools'],
       replay: op.risk === 'read' ? 'safe' : 'unsafe',
       execute: async (rawArgs, api: ToolExecutionApi<JsonValue, ApprovalCheckpoint>, context) => {
+        const auth = options.getAuthContext(api.conversationId)
+        if (auth !== undefined) {
+          try {
+            assertBoundPatientScope(auth, rawArgs)
+          } catch (error) {
+            const errText = error instanceof Error ? error.message : String(error)
+            const watchdogHint = options.devReflection?.recordToolOutcome(api.conversationId, op.id, false, errText)
+            return {
+              isError: true,
+              output: [{ type: 'text', text: watchdogHint ? `${errText}\n${watchdogHint}` : errText }],
+            }
+          }
+        }
         if (needsApproval) {
           if (api.wake === undefined) {
             // Park until the clinician explicitly approves or rejects in the sidebar!
@@ -1186,6 +1239,13 @@ export function createProductionHisToolsBundle(
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
         const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
+        if (auth !== undefined) {
+          try {
+            assertBoundPatientScope(auth, args)
+          } catch (error) {
+            return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          }
+        }
         const caseId = args.caseId ?? auth?.caseId
         const message = args.message?.trim() ?? ''
         if (!caseId || !message) {
@@ -1452,6 +1512,16 @@ export function createProductionHisToolsBundle(
         execute: async (raw, api: ToolExecutionApi<JsonValue, BatchCheckpoint>, context) => {
           const auth = options.getAuthContext(api.conversationId)
           const input = (raw ?? {}) as BatchConfirmInput
+          if (auth !== undefined) {
+            try {
+              assertBoundPatientScope(auth, input)
+            } catch (error) {
+              return {
+                isError: true,
+                output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+              }
+            }
+          }
           const caseId = input.caseId ?? auth?.caseId
           if (!caseId) {
             return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }

@@ -217,7 +217,13 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await expect(page.getByText('病例时间轴与复盘纪要')).toBeVisible()
     await expect(page.getByText('DRG 付费原理可视化学习笔记')).toBeVisible()
 
-    // 7. Navigate to /settings/developer/reflections -> inspect calm defaults & update cooldown setting!
+    // 7. Sign in as administrator (global reflection & Open Artifact settings require administrator role),
+    //    then navigate to /settings/developer/reflections -> inspect calm defaults & update duration setting!
+    const signInAdminRes = await page.request.post(`${server.origin}/api/auth/sign-in/email`, {
+      headers: { origin: server.origin },
+      data: { email: 'admin@demo.clinmesh.local', password: server.password },
+    })
+    expect(signInAdminRes.ok()).toBe(true)
     await page.goto(`${server.origin}/settings/developer/reflections`)
     await expect(page.getByTestId('dev-reflections-settings-page')).toBeVisible({ timeout: 10_000 })
     const durationInput = page.getByTestId('dev-reflection-max-duration-input')

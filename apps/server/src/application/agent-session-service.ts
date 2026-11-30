@@ -1511,6 +1511,7 @@ export class AgentSessionService {
       epoch: meta.epoch,
       caseId: meta.caseId,
       encounterId: meta.encounterId,
+      patientId: meta.patientId,
     })
   }
 

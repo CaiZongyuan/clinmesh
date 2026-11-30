@@ -496,7 +496,6 @@ export class ClinMeshProviderRegistry {
   readonly #injectedChatCompletions: JsonChatCompletionsProvider | undefined
   readonly #localProviders: LocalCliProviderStore
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
-  readonly #ephemeralSecrets = new Set<string>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
   readonly #faux: ReturnType<typeof fauxProvider>
@@ -699,13 +698,7 @@ export class ClinMeshProviderRegistry {
 
   bindTurn(providerSessionId: string, config: ResolvedTurnConfig): string {
     const token = `${providerSessionId}:${Date.now()}:${Math.random().toString(36).slice(2)}`
-    if (config.apiKey !== undefined && config.apiKey.length >= 4) {
-      this.#ephemeralSecrets.add(config.apiKey)
-    }
     if (config.localRuntime !== undefined) {
-      for (const secret of config.localRuntime.secrets) {
-        if (secret.length >= 4) this.#ephemeralSecrets.add(secret)
-      }
       this.#localModelMetaById.set(config.modelId, {
         api: config.localRuntime.api,
         baseUrl: config.localRuntime.baseUrl,
@@ -747,10 +740,28 @@ export class ClinMeshProviderRegistry {
     return providerSessionId === undefined ? undefined : this.#ephemeralBySession.get(providerSessionId)?.[0]
   }
 
+  #collectActiveSecrets(): Set<string> {
+    const secrets = new Set<string>()
+    for (const queue of this.#ephemeralBySession.values()) {
+      for (const entry of queue) {
+        if (entry.config.apiKey !== undefined && entry.config.apiKey.length >= 4) {
+          secrets.add(entry.config.apiKey)
+        }
+        if (entry.config.localRuntime !== undefined) {
+          for (const secret of entry.config.localRuntime.secrets) {
+            if (secret.length >= 4) secrets.add(secret)
+          }
+        }
+      }
+    }
+    if (this.#serverDefault?.apiKey !== undefined && this.#serverDefault.apiKey.length >= 4) {
+      secrets.add(this.#serverDefault.apiKey)
+    }
+    return secrets
+  }
+
   redact(text: string): string {
-    const secrets = new Set<string>(this.#ephemeralSecrets)
-    if (this.#serverDefault?.apiKey) secrets.add(this.#serverDefault.apiKey)
-    return redactLlmSecrets(text, secrets)
+    return redactLlmSecrets(text, this.#collectActiveSecrets())
   }
 
   async testConnection(
@@ -1113,6 +1124,9 @@ export class ClinMeshProviderRegistry {
         durationMs,
         ...(firstDeltaMs === undefined ? {} : { ttftMs: firstDeltaMs }),
       }
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error)
+      throw new Error(this.redact(rawMessage))
     } finally {
       this.releaseTurn(ephemeralSessionId, token)
     }
