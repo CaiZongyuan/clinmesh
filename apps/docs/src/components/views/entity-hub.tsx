@@ -11,13 +11,11 @@ import {
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import {
-  ArrowLeftIcon,
-  ArrowUpRightIcon,
-  BookOpenIcon,
-  CompassIcon,
-  Link2Icon,
-} from 'lucide-react'
+import ArrowLeftIcon from 'kubai-icons-react/line/icons/arrow-left'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
+import CompassIcon from 'kubai-icons-react/line/icons/compass'
+import Link2Icon from 'kubai-icons-react/line/icons/link'
 import type {
   EntityHubProjection,
   HubEntityKind,

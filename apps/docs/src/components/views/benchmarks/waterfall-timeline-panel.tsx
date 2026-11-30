@@ -12,17 +12,15 @@ import {
   WaterfallRow,
   WaterfallRowHeader,
 } from '@clinmesh/ui/components/waterfall'
-import {
-  AlertTriangleIcon,
-  CheckCircle2Icon,
-  CpuIcon,
-  FoldVerticalIcon,
-  LayersIcon,
-  UnfoldVerticalIcon,
-  WrenchIcon,
-  XCircleIcon,
-  ZapIcon,
-} from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import CpuIcon from 'kubai-icons-react/line/icons/cpu'
+import FoldVerticalIcon from 'kubai-icons-react/line/icons/fold-vertical'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import UnfoldVerticalIcon from 'kubai-icons-react/line/icons/unfold-vertical'
+import WrenchIcon from 'kubai-icons-react/line/icons/wrench'
+import XCircleIcon from 'kubai-icons-react/line/icons/circle-x'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import type { BenchmarkTraceRun } from '../../../../scripts/extractors/extract-benchmarks.ts'
 import {
   formatCompactTokens,

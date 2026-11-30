@@ -2,17 +2,15 @@ import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from '@cli
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
-import {
-  AlertTriangleIcon,
-  ArrowDownIcon,
-  ArrowUpIcon,
-  BookOpenIcon,
-  CheckCircle2Icon,
-  CpuIcon,
-  EyeIcon,
-  FolderTreeIcon,
-  NetworkIcon,
-} from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import ArrowDownIcon from 'kubai-icons-react/line/icons/arrow-down'
+import ArrowUpIcon from 'kubai-icons-react/line/icons/arrow-up'
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import CpuIcon from 'kubai-icons-react/line/icons/cpu'
+import EyeIcon from 'kubai-icons-react/line/icons/eye'
+import FolderTreeIcon from 'kubai-icons-react/line/icons/folders'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import type {
   ArchitectureBoundaryRule,
   ArchitectureLayerDef,

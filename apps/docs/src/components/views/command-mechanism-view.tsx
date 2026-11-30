@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  ArrowUpRightIcon,
-  BookOpenTextIcon,
-  Code2Icon,
-  DatabaseIcon,
-  GitForkIcon,
-  LayersIcon,
-  ShieldAlertIcon,
-} from 'lucide-react'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import BookOpenTextIcon from 'kubai-icons-react/line/icons/book-open'
+import Code2Icon from 'kubai-icons-react/line/icons/code'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
+import GitForkIcon from 'kubai-icons-react/line/icons/git-fork'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import type {
   CommandMechanismProjection,

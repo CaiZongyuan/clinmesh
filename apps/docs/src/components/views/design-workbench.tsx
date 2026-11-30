@@ -11,22 +11,20 @@ import { createTimelineController } from '@clinmesh/ui/components/timeline'
 import { Tree, TreeGroup, TreeItem, TreeItemIndicator, TreeItemLabel } from '@clinmesh/ui/components/tree'
 import { resolveOutpatientOrderPrerequisiteGate } from '@clinmesh/web/outpatient-order-gate'
 import { getWorkspaceMessages } from '@clinmesh/web/workspace-i18n'
-import {
-  BookOpenIcon,
-  CheckIcon,
-  CopyIcon,
-  FolderIcon,
-  LayersIcon,
-  MonitorIcon,
-  MoonIcon,
-  RotateCcwIcon,
-  SearchIcon,
-  SmartphoneIcon,
-  SparklesIcon,
-  SunIcon,
-  SunMoonIcon,
-  TabletIcon,
-} from 'lucide-react'
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
+import CheckIcon from 'kubai-icons-react/line/icons/check'
+import CopyIcon from 'kubai-icons-react/line/icons/copy'
+import FolderIcon from 'kubai-icons-react/line/icons/folder'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import MonitorIcon from 'kubai-icons-react/line/icons/monitor'
+import MoonIcon from 'kubai-icons-react/line/icons/moon'
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
+import SmartphoneIcon from 'kubai-icons-react/line/icons/smartphone'
+import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
+import SunIcon from 'kubai-icons-react/line/icons/sun'
+import SunMoonIcon from 'kubai-icons-react/line/icons/sun-moon'
+import TabletIcon from 'kubai-icons-react/line/icons/tablet'
 import type { DesignSystemWorkbenchProjection } from '../../../scripts/extractors/extract-design-system.ts'
 import { readClientQueryParam, writeClientQueryParam } from '../../lib/portal-routes.ts'
 import { PortalLink } from '../portal/portal-link.tsx'

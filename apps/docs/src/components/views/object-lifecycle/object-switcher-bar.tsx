@@ -10,12 +10,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@clinmesh/ui/components/select'
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  BoxIcon,
-  HistoryIcon,
-} from 'lucide-react'
+import ArrowLeftIcon from 'kubai-icons-react/line/icons/arrow-left'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import BoxIcon from 'kubai-icons-react/line/icons/package'
+import HistoryIcon from 'kubai-icons-react/line/icons/history'
 import { orderObjectsForQuickSwitch } from './model-helpers.ts'
 
 export interface ObjectSwitcherBarProps {

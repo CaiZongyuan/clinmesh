@@ -28,6 +28,7 @@ export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: numbe
   // 2. Verify required portal entry HTML routes exist
   const requiredFiles = [
     'index.html',
+    'sandbox/index.html',
     'docs/index.html',
     'docs/entities.html',
     'docs/glossary.html',

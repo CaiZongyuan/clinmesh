@@ -1,17 +1,15 @@
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import {
-  ArrowUpRightIcon,
-  CheckCircle2Icon,
-  CpuIcon,
-  FlagIcon,
-  NetworkIcon,
-  PlayIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
-  TerminalIcon,
-  ZapIcon,
-} from 'lucide-react'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import CpuIcon from 'kubai-icons-react/line/icons/cpu'
+import FlagIcon from 'kubai-icons-react/line/icons/flag'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import PlayIcon from 'kubai-icons-react/line/icons/play'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import type {
   BlueprintActionSummary,
   BlueprintFixtureSummary,

@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ExpandIcon, Minimize2Icon, NetworkIcon } from 'lucide-react'
+import ExpandIcon from 'kubai-icons-react/line/icons/expand'
+import Minimize2Icon from 'kubai-icons-react/line/icons/minimize'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import { mountWebMcpBridge } from '@clinmesh/ui/lib/webmcp'
 import { Button } from '@clinmesh/ui/components/button'
 import { PORTAL_ROUTES } from '../../lib/portal-routes.ts'

@@ -1,10 +1,15 @@
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { hisOperationCatalog } from '../../../packages/contracts/src/his-operations.ts'
+import { loadClinMeshOntologyPackage } from '../../../packages/ontology/src/bindings.ts'
+import { projectClinMeshOntology } from '../../../packages/ontology/src/projection.ts'
 import {
+  FORBIDDEN_OUTPUT_PATTERNS,
   FORBIDDEN_PUBLIC_PREFIXES,
   PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
 } from '../public-manifest.ts'
+import { extractAllPortalProjections } from './extractors/index.ts'
 import {
   deriveAgentSurfaceStats,
   deriveArchitectureProjection,
@@ -69,5 +74,29 @@ describe('project-doc-site deterministic projection & allowlist', () => {
     const stats = deriveAgentSurfaceStats()
     expect(stats.totalOperations).toBeGreaterThanOrEqual(200)
     expect(stats.byRisk.read + stats.byRisk.write + stats.byRisk.highRiskWrite).toBe(stats.totalOperations)
+  })
+
+  it('deterministically derives lean landingSummary with real benchmark tracks, implemented updates, and zero leaks', () => {
+    const loaded = loadClinMeshOntologyPackage(resolve(repoRoot, 'docs/ontology/outpatient'))
+    const ontology = projectClinMeshOntology(
+      loaded.suite,
+      loaded.bindings,
+      hisOperationCatalog,
+      loaded.actionFixtures,
+    )
+    const agentSurface = deriveAgentSurfaceStats()
+    const first = extractAllPortalProjections({ rootDir: repoRoot, ontology, agentSurface }).landingSummary
+    const second = extractAllPortalProjections({ rootDir: repoRoot, ontology, agentSurface }).landingSummary
+
+    const serialized = JSON.stringify(first)
+    expect(serialized).toBe(JSON.stringify(second))
+    expect(serialized.length).toBeLessThan(16_000)
+    expect(first.benchmarks.totalRuns).toBeGreaterThanOrEqual(40)
+    expect(first.benchmarks.zeroTruthLeaks).toBe(true)
+    expect(first.benchmarks.tracks.map(t => t.id)).toStrictEqual(['backend', 'frontend'])
+    expect(first.recentUpdates).toHaveLength(4)
+    for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
+      expect(rule.pattern.test(serialized), `Forbidden pattern matched: ${rule.label}`).toBe(false)
+    }
   })
 })

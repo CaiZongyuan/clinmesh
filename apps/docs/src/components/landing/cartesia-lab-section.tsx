@@ -1,11 +1,12 @@
-import { RotateCcw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import RotateCcw from 'kubai-icons-react/duotone/icons/rotate-ccw'
+import { useEffect, useId, useMemo, useState } from 'react'
 import {
   LANDING_FIXTURES,
   handleRovingTabKeyDown,
   type ArchNodeId,
   type EvalCheckpoint,
 } from './landing-fixtures.ts'
+import { RsiWorkbenchPanel } from './rsi-workbench-panel.tsx'
 
 interface NodeBox {
   readonly cx: number
@@ -106,6 +107,7 @@ export function CartesiaLabSection({
   const [epoch, setEpoch] = useState(1)
   const [sel, setSel] = useState<{ track: 'compliant' | 'shortcut'; idx: number } | null>({ track: 'shortcut', idx: 1 })
   const [notice, setNotice] = useState<string | null>(null)
+  const archIdPrefix = useId()
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -208,8 +210,12 @@ export function CartesiaLabSection({
               <button
                 aria-selected={active === node.id}
                 className="cm-arch-tab"
+                id={`${archIdPrefix}-node-${node.id}`}
                 key={node.id}
-                onClick={() => { setActive(node.id) }}
+                onClick={(ev) => {
+                  setActive(node.id)
+                  ev.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+                }}
                 role="tab"
                 tabIndex={active === node.id ? 0 : -1}
                 type="button"
@@ -220,7 +226,7 @@ export function CartesiaLabSection({
             ))}
           </div>
 
-          <div className="cm-arch-detail" role="tabpanel">
+          <div aria-labelledby={`${archIdPrefix}-node-${active}`} className="cm-arch-detail" role="tabpanel">
             <div className="cm-arch-stat">
               <strong>{stat.value}</strong>
               <span>{stat.label}</span>
@@ -236,6 +242,8 @@ export function CartesiaLabSection({
             </div>
           </div>
         </div>
+
+        <RsiWorkbenchPanel />
 
         <div className="cm-eval">
           <div className="cm-eval-head">

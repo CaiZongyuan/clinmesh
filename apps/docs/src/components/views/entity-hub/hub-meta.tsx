@@ -1,17 +1,15 @@
 import { useMemo } from 'react'
 import { Badge } from '@clinmesh/ui/components/badge'
-import {
-  AlertTriangleIcon,
-  BookTextIcon,
-  BoxIcon,
-  DatabaseIcon,
-  FileTextIcon,
-  PackageIcon,
-  ScaleIcon,
-  ShieldAlertIcon,
-  TerminalIcon,
-  ZapIcon,
-} from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import BookTextIcon from 'kubai-icons-react/line/icons/book-text'
+import BoxIcon from 'kubai-icons-react/line/icons/package'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
+import FileTextIcon from 'kubai-icons-react/line/icons/file-text'
+import PackageIcon from 'kubai-icons-react/line/icons/package'
+import ScaleIcon from 'kubai-icons-react/line/icons/scale'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import type {
   EntityHubProjection,
   HubEntityKind,

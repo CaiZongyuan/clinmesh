@@ -14,22 +14,20 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
-import {
-  AlertTriangleIcon,
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  CheckCircle2Icon,
-  ChevronRightIcon,
-  ComponentIcon,
-  GitBranchIcon,
-  InfoIcon,
-  LayersIcon,
-  RotateCcwIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
-  SparklesIcon,
-  ZapIcon,
-} from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import ArrowLeftIcon from 'kubai-icons-react/line/icons/arrow-left'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import ChevronRightIcon from 'kubai-icons-react/line/icons/chevron-right'
+import ComponentIcon from 'kubai-icons-react/line/icons/component'
+import GitBranchIcon from 'kubai-icons-react/line/icons/git-branch'
+import InfoIcon from 'kubai-icons-react/line/icons/info'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import { MermaidDiagram } from './mermaid-diagram.tsx'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 

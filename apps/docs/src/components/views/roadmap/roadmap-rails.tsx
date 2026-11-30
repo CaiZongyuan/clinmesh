@@ -1,12 +1,10 @@
 import { Badge } from '@clinmesh/ui/components/badge'
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  CalendarIcon,
-  FlagIcon,
-  HistoryIcon,
-  NetworkIcon,
-} from 'lucide-react'
+import ArrowLeftIcon from 'kubai-icons-react/line/icons/arrow-left'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import CalendarIcon from 'kubai-icons-react/line/icons/calendar'
+import FlagIcon from 'kubai-icons-react/line/icons/flag'
+import HistoryIcon from 'kubai-icons-react/line/icons/history'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import type {
   RoadmapBaselineStats,
   RoadmapImplementedMilestone,

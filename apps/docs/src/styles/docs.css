@@ -6,6 +6,7 @@
 
 @source "../../src/**/*.{ts,tsx}";
 @source "../../.generated/docs/**/*.{md,mdx}";
+@source "../../../web/src/**/*.{ts,tsx}";
 
 /* 桥接 Rspress v2 亮暗主题变量到 ClinMesh 临床语义色板 */
 :root {
@@ -209,5 +210,61 @@ html[data-portal-wide="true"] .rp-doc-layout__doc {
   html[data-portal-expanded="true"] .rp-doc-layout__doc {
     max-width: 100%;
     margin-inline: auto;
+  }
+}
+
+/* ── 独立全屏交互沙箱页 (/sandbox/) ── */
+html:has(.cm-sandbox-shell),
+body:has(.cm-sandbox-shell) {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--background);
+  color: var(--foreground);
+}
+
+.cm-sandbox-shell {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100svh;
+  overflow: hidden;
+  background-color: var(--background);
+  color: var(--foreground);
+}
+
+.cm-sandbox-shell > .clinmesh-web-root {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+}
+
+.cm-sandbox-fallback {
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.cm-sandbox-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  border-top-color: var(--rp-c-brand);
+  animation: cm-sandbox-spin 0.8s linear infinite;
+}
+
+@keyframes cm-sandbox-spin {
+  to {
+    transform: rotate(360deg);
   }
 }

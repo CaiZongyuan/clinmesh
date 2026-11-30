@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowLeftIcon,
-  BookOpenTextIcon,
-  FileSearchIcon,
-  XIcon,
-} from 'lucide-react'
+import ArrowLeftIcon from 'kubai-icons-react/line/icons/arrow-left'
+import BookOpenTextIcon from 'kubai-icons-react/line/icons/book-open'
+import FileSearchIcon from 'kubai-icons-react/line/icons/file-search'
+import XIcon from 'kubai-icons-react/line/icons/x'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'

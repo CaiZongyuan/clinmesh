@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
-import { Code2Icon, TestTube2Icon } from 'lucide-react'
+import Code2Icon from 'kubai-icons-react/line/icons/code'
+import TestTube2Icon from 'kubai-icons-react/line/icons/test-tube'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import type {

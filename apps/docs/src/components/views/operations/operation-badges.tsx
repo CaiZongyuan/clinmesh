@@ -1,13 +1,11 @@
 import { useState } from 'react'
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  CopyIcon,
-  LockIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
-} from 'lucide-react'
+import CheckIcon from 'kubai-icons-react/line/icons/check'
+import ChevronDownIcon from 'kubai-icons-react/line/icons/chevron-down'
+import ChevronRightIcon from 'kubai-icons-react/line/icons/chevron-right'
+import CopyIcon from 'kubai-icons-react/line/icons/copy'
+import LockIcon from 'kubai-icons-react/line/icons/lock'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { SourceLink, type PortalBuildMeta } from '../../source-link.tsx'

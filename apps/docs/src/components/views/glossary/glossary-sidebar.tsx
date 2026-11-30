@@ -1,14 +1,12 @@
-import {
-  BanIcon,
-  BoxesIcon,
-  FolderIcon,
-  GitCompareArrowsIcon,
-  LayersIcon,
-  NetworkIcon,
-  RotateCcwIcon,
-  SearchIcon,
-  XIcon,
-} from 'lucide-react'
+import BanIcon from 'kubai-icons-react/line/icons/ban'
+import BoxesIcon from 'kubai-icons-react/line/icons/package'
+import FolderIcon from 'kubai-icons-react/line/icons/folder'
+import GitCompareArrowsIcon from 'kubai-icons-react/line/icons/git-compare-arrows'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
+import XIcon from 'kubai-icons-react/line/icons/x'
 import { Input } from '@clinmesh/ui/components/input'
 import { ScrollArea } from '@clinmesh/ui/components/scroll-area'
 import { Switch } from '@clinmesh/ui/components/switch'

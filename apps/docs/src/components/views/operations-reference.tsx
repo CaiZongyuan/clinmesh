@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import {
-  FolderIcon,
-  FolderOpenIcon,
-  SearchIcon,
-  ShieldBanIcon,
-  XIcon,
-} from 'lucide-react'
+import FolderIcon from 'kubai-icons-react/line/icons/folder'
+import FolderOpenIcon from 'kubai-icons-react/line/icons/folder-open'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
+import ShieldBanIcon from 'kubai-icons-react/line/icons/shield-x'
+import XIcon from 'kubai-icons-react/line/icons/x'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Input } from '@clinmesh/ui/components/input'
 import { Resizable, ResizableHandle, ResizablePanel } from '@clinmesh/ui/components/resizable'

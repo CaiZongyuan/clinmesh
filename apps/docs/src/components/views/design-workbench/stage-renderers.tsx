@@ -49,13 +49,11 @@ import {
 } from '@clinmesh/web/outpatient-order-gate'
 import { PatientBanner, PatientVitals } from '@clinmesh/web/outpatient-patient-summary'
 import type { WorkspaceMessages } from '@clinmesh/web/workspace-i18n'
-import {
-  CheckIcon,
-  CircleAlertIcon,
-  RotateCcwIcon,
-  ShieldAlertIcon,
-  Trash2Icon,
-} from 'lucide-react'
+import CheckIcon from 'kubai-icons-react/line/icons/check'
+import CircleAlertIcon from 'kubai-icons-react/line/icons/circle-alert'
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import Trash2Icon from 'kubai-icons-react/line/icons/trash'
 import type { UiComponentInventoryItem } from '../../../../scripts/extractors/extract-design-system.ts'
 import { PORTAL_ROUTES } from '../../../lib/portal-routes.ts'
 import { PortalLink } from '../../portal/portal-link.tsx'

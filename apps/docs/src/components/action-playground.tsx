@@ -12,20 +12,18 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
-import {
-  AlertTriangleIcon,
-  ArrowRightIcon,
-  CheckCircle2Icon,
-  Code2Icon,
-  GitBranchIcon,
-  InfoIcon,
-  PlayIcon,
-  RotateCcwIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
-  UserCheckIcon,
-  XCircleIcon,
-} from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import Code2Icon from 'kubai-icons-react/line/icons/code'
+import GitBranchIcon from 'kubai-icons-react/line/icons/git-branch'
+import InfoIcon from 'kubai-icons-react/line/icons/info'
+import PlayIcon from 'kubai-icons-react/line/icons/play'
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import UserCheckIcon from 'kubai-icons-react/line/icons/user-check'
+import XCircleIcon from 'kubai-icons-react/line/icons/circle-x'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 type ScenarioFilter = 'all' | ClinMeshProjectedActionFixture['scenarioKind']

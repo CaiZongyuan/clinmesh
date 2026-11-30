@@ -10,7 +10,10 @@ import {
   TableHeader,
   TableRow,
 } from '@clinmesh/ui/components/table'
-import { ArrowRightIcon, ArrowUpRightIcon, InfoIcon, NetworkIcon } from 'lucide-react'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import InfoIcon from 'kubai-icons-react/line/icons/info'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import { toEntityHubUrl, toOperationUrl } from '../../../lib/portal-routes.ts'
 import { PortalLink } from '../../portal/portal-link.tsx'
 import { SourceLink, type PortalBuildMeta } from '../../source-link.tsx'

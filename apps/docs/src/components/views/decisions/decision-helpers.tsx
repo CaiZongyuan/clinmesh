@@ -1,12 +1,10 @@
 import type * as React from 'react'
-import {
-  BugIcon,
-  FlaskConicalIcon,
-  LayersIcon,
-  Minimize2Icon,
-  SparklesIcon,
-  WorkflowIcon,
-} from 'lucide-react'
+import BugIcon from 'kubai-icons-react/line/icons/bug'
+import FlaskConicalIcon from 'kubai-icons-react/line/icons/flask'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import Minimize2Icon from 'kubai-icons-react/line/icons/minimize'
+import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
+import WorkflowIcon from 'kubai-icons-react/line/icons/workflow'
 import type {
   DecisionCategory,
   DecisionModuleSummary,

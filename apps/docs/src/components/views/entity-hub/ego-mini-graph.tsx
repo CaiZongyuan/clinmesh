@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import { NetworkIcon } from 'lucide-react'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import type {
   HubEntityKind,
   HubEntityRecord,

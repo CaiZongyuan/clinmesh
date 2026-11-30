@@ -18,7 +18,9 @@ import {
   visibleTreeRows,
   type TreeItemData,
 } from '@clinmesh/ui/components/tree'
-import { ArrowUpRightIcon, ClockIcon, FolderTreeIcon } from 'lucide-react'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import ClockIcon from 'kubai-icons-react/line/icons/clock'
+import FolderTreeIcon from 'kubai-icons-react/line/icons/folders'
 import type {
   HomeNavTreeGroup,
   HomeNavTreeItem,

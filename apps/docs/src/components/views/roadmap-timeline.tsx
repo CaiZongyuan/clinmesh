@@ -13,12 +13,10 @@ import {
   TimelineTime,
   TimelineTitle,
 } from '@clinmesh/ui/components/timeline'
-import {
-  CheckCircle2Icon,
-  ClockIcon,
-  HistoryIcon,
-  MilestoneIcon,
-} from 'lucide-react'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import ClockIcon from 'kubai-icons-react/line/icons/clock'
+import HistoryIcon from 'kubai-icons-react/line/icons/history'
+import MilestoneIcon from 'kubai-icons-react/line/icons/signpost'
 import type { DecisionCategory } from '../../../scripts/extractors/extract-decisions.ts'
 import type {
   RoadmapImplementedMilestone,

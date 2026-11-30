@@ -351,7 +351,7 @@ function relativeImportFromRoute(route: string, targetFromDocsPkg: string): stri
 }
 
 interface InteractiveTemplateSpec {
-  readonly pageType?: 'custom'
+  readonly pageType?: 'custom' | 'blank'
   readonly heading?: string
   readonly lead?: string
   readonly dataFile?: string
@@ -364,9 +364,16 @@ interface InteractiveTemplateSpec {
 const INTERACTIVE_TEMPLATE_SPECS: Readonly<Record<InteractiveTemplateId, InteractiveTemplateSpec>> = {
   landing: {
     pageType: 'custom',
+    dataFile: '.generated/data/landing-summary.json',
+    dataProp: 'summary',
     componentPath: 'src/components/landing-page.tsx',
     componentName: 'LandingPage',
     extraProps: 'metrics={portalMeta.metrics}',
+  },
+  'live-sandbox': {
+    pageType: 'blank',
+    componentPath: 'src/components/sandbox/live-sandbox-page.tsx',
+    componentName: 'LiveSandboxPage',
   },
   'docs-system-map': {
     heading: 'ClinMesh 系统地图与文档入口',
@@ -624,6 +631,7 @@ export function projectDocSite(options?: {
   writeUtf8Lf(resolve(generatedDataRoot, 'roadmap.json'), JSON.stringify(projections.roadmap))
   writeUtf8Lf(resolve(generatedDataRoot, 'home-map.json'), JSON.stringify(projections.homeMap))
   writeUtf8Lf(resolve(generatedDataRoot, 'entities.json'), JSON.stringify(projections.entities))
+  writeUtf8Lf(resolve(generatedDataRoot, 'landing-summary.json'), JSON.stringify(projections.landingSummary))
 
   // 5. Project all allowlisted Markdown pages with commit-pinned source links & MDX safety
   const repoRealRoot = realpathSync(rootDir)

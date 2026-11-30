@@ -1,11 +1,9 @@
 import { Badge } from '@clinmesh/ui/components/badge'
-import {
-  CheckCircle2Icon,
-  ClockIcon,
-  ExternalLinkIcon,
-  FileTextIcon,
-  ShieldAlertIcon,
-} from 'lucide-react'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import ClockIcon from 'kubai-icons-react/line/icons/clock'
+import ExternalLinkIcon from 'kubai-icons-react/line/icons/external-link'
+import FileTextIcon from 'kubai-icons-react/line/icons/file-text'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
 import type { DecisionCategory } from '../../../../scripts/extractors/extract-decisions.ts'
 import type { RoadmapThemeId } from '../../../../scripts/extractors/extract-roadmap.ts'
 import { PortalLink } from '../../portal/portal-link.tsx'

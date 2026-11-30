@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangleIcon, InfoIcon, SearchIcon } from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import InfoIcon from 'kubai-icons-react/line/icons/info'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
 import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from '@clinmesh/ui/components/accordion'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'

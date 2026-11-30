@@ -1,4 +1,5 @@
-import { ExternalLinkIcon, FileCode2Icon } from 'lucide-react'
+import ExternalLinkIcon from 'kubai-icons-react/line/icons/external-link'
+import FileCode2Icon from 'kubai-icons-react/line/icons/file-code'
 
 export interface PortalBuildMeta {
   readonly repositoryUrl: string

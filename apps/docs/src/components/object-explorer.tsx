@@ -13,19 +13,17 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Input } from '@clinmesh/ui/components/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import {
-  ArrowRightIcon,
-  ChevronRightIcon,
-  ComponentIcon,
-  DatabaseIcon,
-  GitBranchIcon,
-  LayersIcon,
-  NetworkIcon,
-  SearchIcon,
-  ShieldCheckIcon,
-  SparklesIcon,
-  ZapIcon,
-} from 'lucide-react'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import ChevronRightIcon from 'kubai-icons-react/line/icons/chevron-right'
+import ComponentIcon from 'kubai-icons-react/line/icons/component'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
+import GitBranchIcon from 'kubai-icons-react/line/icons/git-branch'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 type ContextFilter = 'all' | 'clinical-business' | 'simulation'

@@ -1,21 +1,30 @@
 import { Link } from '@rspress/core/runtime'
-import { ArrowRight } from 'lucide-react'
+import ArrowRight from 'kubai-icons-react/line/icons/arrow-right'
+import type { LandingSummaryProjection } from '../../scripts/extractors/extract-landing-summary.ts'
 import { type LandingMetrics } from './docs-portal-index.tsx'
+import { ArchitecturePillarsSection } from './landing/architecture-pillars-section.tsx'
+import { BenchmarkComparisonSection } from './landing/benchmark-comparison-section.tsx'
 import { CartesiaLabSection } from './landing/cartesia-lab-section.tsx'
-import { HeroAgentDemo } from './landing/hero-agent-demo.tsx'
+import { CasesAndUpdatesSection } from './landing/cases-and-updates-section.tsx'
+import { EcosystemSpecsSection } from './landing/ecosystem-specs-section.tsx'
+import { HospitalOsHubSection } from './landing/hospital-os-hub.tsx'
 import { LANDING_FIXTURES } from './landing/landing-fixtures.ts'
+import { LiveAppShowcase } from './landing/live-app-showcase.tsx'
 import { LiveblocksCollaboration } from './landing/liveblocks-collaboration.tsx'
+import { QuickstartSection } from './landing/quickstart-section.tsx'
 import { ThesysClinicalShowcase } from './landing/thesys-clinical-showcase.tsx'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
-export type { LandingMetrics }
+export type { LandingMetrics, LandingSummaryProjection }
 
 export function LandingPage({
   meta,
   metrics,
+  summary,
 }: {
   readonly meta: PortalBuildMeta
   readonly metrics: LandingMetrics
+  readonly summary?: LandingSummaryProjection | undefined
 }): React.JSX.Element {
   const stats = [
     { value: '10', label: '类医院岗位' },
@@ -49,13 +58,14 @@ export function LandingPage({
           ClinMesh 是一套可运行的中国公立医院仿真 HIS。合成患者、10 类岗位与真实临床流程，让 Agent 像医生一样接诊、开单、协作——每一步都受医院规则约束，并能在同一病例上反复评测。
         </p>
         <div className="cm-hero-ctas">
-          <a className="cm-pill cm-pill--dark cm-pill--lg" href="#try">试一个 Agent 任务</a>
+          <a className="cm-pill cm-pill--dark cm-pill--lg" href="#try">实时体验工作台</a>
+          <a className="cm-pill cm-pill--lg" href="#quickstart">本地快速上手</a>
           <Link className="cm-pill cm-pill--lg" to="/docs/">阅读文档</Link>
         </div>
-        <HeroAgentDemo />
+        <LiveAppShowcase />
       </section>
 
-      <section aria-label="覆盖的医院业务" className="cm-strip">
+      <section aria-label="覆盖的医院业务与生态规格" className="cm-strip">
         <p className="cm-strip-k">覆盖一家公立医院的核心业务链路</p>
         <div className="cm-marquee">
           <div className="cm-marquee-track">
@@ -72,30 +82,35 @@ export function LandingPage({
             </div>
           ))}
         </dl>
+        <EcosystemSpecsSection catalogOperationCount={metrics.catalogOperationCount} summary={summary} />
       </section>
 
       {/* Liveblocks：多岗位与 Agent 同屏协作 */}
       <LiveblocksCollaboration />
 
+      {/* PenguinHarness 灵感：多空间工作台与全院 18 项能力宫格 */}
+      <HospitalOsHubSection />
+
       {/* Thesys：结构化临床数据与真实组件 */}
       <ThesysClinicalShowcase />
 
-      {/* Cartesia：动态系统模型与评测闭环 */}
+      {/* PenguinHarness 灵感：自建 Mock 对比 + 单一内核三支柱架构 */}
+      <ArchitecturePillarsSection catalogOperationCount={metrics.catalogOperationCount} summary={summary} />
+
+      {/* Cartesia + RSI：动态系统模型、持续自进化闭环示意与同病例双轨评测 */}
       <CartesiaLabSection catalogOperationCount={metrics.catalogOperationCount} />
 
-      <section className="cm-cta">
-        <div aria-hidden="true" className="cm-cta-orbs">
-          {LANDING_FIXTURES.liveActors.map(actor => (
-            <i key={actor.id} style={{ background: actor.color }} />
-          ))}
-        </div>
-        <h2>在你的电脑上运行一座医院</h2>
-        <p>一条命令启动完整的 ClinMesh：门诊、住院、药房、医保与 Agent 工作台，全部使用合成数据。</p>
-        <div className="cm-hero-ctas">
-          <Link className="cm-pill cm-pill--dark cm-pill--lg" to="/docs/deployment">本地部署指南</Link>
-          <Link className="cm-pill cm-pill--lg" to="/agent/">Agent 操作面与 CLI</Link>
-        </div>
-      </section>
+      {/* PenguinHarness 灵感：基于 48 次真实脱敏运行的实测 Harness 基准对比 */}
+      <BenchmarkComparisonSection benchmarks={summary?.benchmarks} />
+
+      {/* PenguinHarness 灵感：典型合成演练场景轮播 + 已落地架构演进动态 */}
+      <CasesAndUpdatesSection
+        totalDecisions={summary?.counts.implementedDecisionCount}
+        updates={summary?.recentUpdates}
+      />
+
+      {/* PenguinHarness 灵感：交互式本地快速上手向导 + 真实开源与文档入口 */}
+      <QuickstartSection catalogOperationCount={metrics.catalogOperationCount} meta={meta} />
 
       <footer className="cm-footer" id="tech-footer">
         <div className="cm-footer-top">
@@ -119,6 +134,7 @@ export function LandingPage({
             <Link to="/architecture/">系统架构探索</Link>
             <Link to="/ontology/">业务本体</Link>
             <Link to="/agent/">Agent 操作面与 CLI</Link>
+            <Link to="/agent/traces">实测评测瀑布流</Link>
             <Link to="/docs/deployment">本地部署指南</Link>
           </nav>
           <div className="cm-footer-col">

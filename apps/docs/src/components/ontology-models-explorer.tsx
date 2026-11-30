@@ -10,18 +10,16 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Input } from '@clinmesh/ui/components/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import {
-  ArrowRightIcon,
-  ComponentIcon,
-  DatabaseIcon,
-  GlobeIcon,
-  SearchIcon,
-  ShieldCheckIcon,
-  SparklesIcon,
-  TableIcon,
-  WorkflowIcon,
-  ZapIcon,
-} from 'lucide-react'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import ComponentIcon from 'kubai-icons-react/line/icons/component'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
+import GlobeIcon from 'kubai-icons-react/line/icons/globe'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
+import TableIcon from 'kubai-icons-react/line/icons/table'
+import WorkflowIcon from 'kubai-icons-react/line/icons/workflow'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 type ModelTabKey = 'M3' | 'ME' | 'M4' | 'M5' | 'M7' | 'MU' | 'MM' | 'MI'

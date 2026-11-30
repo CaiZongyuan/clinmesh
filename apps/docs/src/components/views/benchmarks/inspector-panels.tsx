@@ -2,16 +2,14 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Meter } from '@clinmesh/ui/components/meter'
 import { Separator } from '@clinmesh/ui/components/separator'
-import {
-  CheckCircle2Icon,
-  FileJson2Icon,
-  LockIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
-  WrenchIcon,
-  XCircleIcon,
-  ZapIcon,
-} from 'lucide-react'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import FileJson2Icon from 'kubai-icons-react/line/icons/file-code'
+import LockIcon from 'kubai-icons-react/line/icons/lock'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import WrenchIcon from 'kubai-icons-react/line/icons/wrench'
+import XCircleIcon from 'kubai-icons-react/line/icons/circle-x'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import type {
   BenchmarkTraceArm,
   BenchmarkTraceOracle,

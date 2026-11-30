@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react'
-import { CheckIcon, Code2Icon, CopyIcon, TerminalIcon } from 'lucide-react'
+import CheckIcon from 'kubai-icons-react/line/icons/check'
+import Code2Icon from 'kubai-icons-react/line/icons/code'
+import CopyIcon from 'kubai-icons-react/line/icons/copy'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
 import type { OperationCatalogEntry } from '../../../../scripts/extractors/extract-operations.ts'
 import {
   buildAgentToolSnippet,

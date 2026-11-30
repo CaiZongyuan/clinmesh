@@ -4,12 +4,121 @@ import {
 } from '@clinmesh/web/outpatient-order-gate'
 import { PatientBanner, PatientVitals } from '@clinmesh/web/outpatient-patient-summary'
 import { getWorkspaceMessages } from '@clinmesh/web/workspace-i18n'
-import { ShieldAlert, ShieldCheck } from 'lucide-react'
+import ShieldAlert from 'kubai-icons-react/line/icons/shield-alert'
+import ShieldCheck from 'kubai-icons-react/line/icons/shield-check'
 import { useMemo, useState } from 'react'
 import { createLandingDoctorCaseDetail } from './landing-fixtures.ts'
 
 type ViewMode = 'structured' | 'chat'
-type CtWindow = 'lung' | 'mediastinal' | 'bone'
+type EcgLeadId = 'V4' | 'V2' | 'II' | 'aVR'
+
+interface EcgLeadSpec {
+  readonly id: EcgLeadId
+  readonly region: string
+  readonly stLabel: string
+  readonly finding: string
+  readonly tone: 'bad' | 'warn' | 'ok'
+  readonly pAmp: number
+  readonly qAmp: number
+  readonly rAmp: number
+  readonly sAmp: number
+  readonly stShift: number
+  readonly tAmp: number
+}
+
+const ECG_LEADS: readonly EcgLeadSpec[] = [
+  {
+    id: 'V4',
+    region: '前壁胸导联',
+    stLabel: '-0.18 mV',
+    finding: '水平型 ST 压低伴 T 波倒置 · 提示心内膜下缺血',
+    tone: 'bad',
+    pAmp: 0.11,
+    qAmp: -0.06,
+    rAmp: 1.05,
+    sAmp: -0.22,
+    stShift: -0.24,
+    tAmp: -0.34,
+  },
+  {
+    id: 'V2',
+    region: '前间壁导联',
+    stLabel: '-0.14 mV',
+    finding: 'rS 形态伴 ST 压低 · 邻近前壁缺血延伸',
+    tone: 'bad',
+    pAmp: 0.08,
+    qAmp: 0,
+    rAmp: 0.44,
+    sAmp: -0.76,
+    stShift: -0.19,
+    tAmp: -0.26,
+  },
+  {
+    id: 'II',
+    region: '下壁参考导联',
+    stLabel: '-0.04 mV',
+    finding: '窦性心律 84 bpm · 下壁无显著 ST 抬高',
+    tone: 'ok',
+    pAmp: 0.15,
+    qAmp: -0.08,
+    rAmp: 1.12,
+    sAmp: -0.16,
+    stShift: -0.04,
+    tAmp: 0.30,
+  },
+  {
+    id: 'aVR',
+    region: '右室流出道镜像',
+    stLabel: '+0.08 mV',
+    finding: '镜像轻度 ST 抬高 · 需结合肌钙蛋白评估多支风险',
+    tone: 'warn',
+    pAmp: -0.11,
+    qAmp: 0,
+    rAmp: 0.14,
+    sAmp: -0.90,
+    stShift: 0.14,
+    tAmp: -0.20,
+  },
+]
+
+const ECG_VIEW_W = 320
+const ECG_VIEW_H = 152
+const ECG_BASELINE_Y = 82
+const ECG_Y_SCALE = 34
+const ECG_WAVE_START_X = 34
+const ECG_WAVE_END_X = 312
+const ECG_BEATS = 3
+
+function sigmoid(x: number): number {
+  return 1 / (1 + Math.exp(-x))
+}
+
+function sampleEcgCycle(u: number, spec: EcgLeadSpec): number {
+  const p = spec.pAmp * Math.exp(-(((u - 0.14) / 0.028) ** 2))
+  const q = spec.qAmp * Math.exp(-(((u - 0.255) / 0.008) ** 2))
+  const r = spec.rAmp * Math.exp(-(((u - 0.285) / 0.011) ** 2))
+  const s = spec.sAmp * Math.exp(-(((u - 0.315) / 0.010) ** 2))
+  const stEnvelope = sigmoid((u - 0.326) / 0.009) * (1 - sigmoid((u - 0.495) / 0.024))
+  const st = spec.stShift * stEnvelope
+  const tWidth = u < 0.56 ? 0.056 : 0.040
+  const t = spec.tAmp * Math.exp(-(((u - 0.56) / tWidth) ** 2))
+  return p + q + r + s + st + t
+}
+
+function buildEcgPath(spec: EcgLeadSpec): string {
+  const span = ECG_WAVE_END_X - ECG_WAVE_START_X
+  const steps = 420
+  const pts: string[] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const ratio = i / steps
+    const x = ECG_WAVE_START_X + ratio * span
+    const cyclePhase = (ratio * ECG_BEATS) % 1
+    const mv = sampleEcgCycle(cyclePhase, spec)
+    const y = ECG_BASELINE_Y - mv * ECG_Y_SCALE
+    pts.push(`${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
+  }
+  return pts.join(' ')
+}
 
 const LAB_ROWS: readonly {
   name: string
@@ -35,12 +144,6 @@ const TREND = [
   { t: '10:20', v: 0.048 },
   { t: '11:00', v: 0.086 },
 ] as const
-
-const CT_PALETTE: Record<CtWindow, { label: string; lung: string; soft: string; bone: string }> = {
-  lung: { label: '肺窗', lung: '#25384d', soft: '#5d6f86', bone: '#d7e2f0' },
-  mediastinal: { label: '纵隔窗', lung: '#0d1218', soft: '#9aaec6', bone: '#eef4fb' },
-  bone: { label: '骨窗', lung: '#07090c', soft: '#29313c', bone: '#ffffff' },
-}
 
 const BILL = [
   { label: '医保基金', amount: 2297.73, tone: 'accent' },
@@ -85,13 +188,13 @@ function TrendChart(): React.JSX.Element {
 }
 
 /**
- * Thesys 式结构化数据展示：用代表性的病历、检验、影像、临床提示与费用组件，让访问者一眼看到医院环境的丰富程度。
+ * Thesys 式结构化数据展示：用代表性的病历、检验、心电图、临床提示与费用组件，让访问者一眼看到医院环境的丰富程度。
  * 患者横幅、生命体征与开单前置门禁直接复用 @clinmesh/web 真实组件。
  */
 export function ThesysClinicalShowcase(): React.JSX.Element {
   const [mode, setMode] = useState<ViewMode>('structured')
-  const [ctWindow, setCtWindow] = useState<CtWindow>('mediastinal')
-  const [ctSlice, setCtSlice] = useState(24)
+  const [ecgLead, setEcgLead] = useState<EcgLeadId>('V4')
+  const [showStCaliper, setShowStCaliper] = useState(true)
   const [gateNotice, setGateNotice] = useState<string | null>(null)
 
   const messages = useMemo(() => getWorkspaceMessages('zh-CN'), [])
@@ -104,8 +207,21 @@ export function ThesysClinicalShowcase(): React.JSX.Element {
     [unsignedDetail],
   )
 
-  const ct = CT_PALETTE[ctWindow]
-  const lesion = Math.max(0.15, 1 - Math.abs(ctSlice - 24) / 14)
+  const activeLead = ECG_LEADS.find(item => item.id === ecgLead) ?? ECG_LEADS[0]!
+  const ecgPath = useMemo(() => buildEcgPath(activeLead), [activeLead])
+  const beatWidth = (ECG_WAVE_END_X - ECG_WAVE_START_X) / ECG_BEATS
+  const stCaliperX = ECG_WAVE_START_X + beatWidth * 1.41
+  const stCaliperY = ECG_BASELINE_Y - activeLead.stShift * ECG_Y_SCALE
+  const waveStroke = activeLead.tone === 'bad'
+    ? '#34d399'
+    : activeLead.tone === 'warn'
+      ? '#60a5fa'
+      : '#34d399'
+  const stAccent = activeLead.tone === 'bad'
+    ? '#f87171'
+    : activeLead.tone === 'warn'
+      ? '#fbbf24'
+      : '#38bdf8'
 
   return (
     <section className="cm-section" id="data">
@@ -113,7 +229,7 @@ export function ThesysClinicalShowcase(): React.JSX.Element {
         <span className="cm-eyebrow">丰富的临床数据</span>
         <h2>Agent 面对的不是一段文字，<br />而是一家完整的医院</h2>
         <p>
-          病历、检验、影像、临床提示、费用与医保——每一项都是结构化、有状态、可被操作的数据。下面的卡片直接复用产品中的真实组件，数据均为合成。
+          病历、检验、心电图、临床提示、费用与医保——每一项都是结构化、有状态、可被操作的数据。下面的卡片直接复用产品中的真实组件，数据均为合成。
         </p>
       </header>
 
@@ -194,41 +310,137 @@ export function ThesysClinicalShowcase(): React.JSX.Element {
             </dl>
           </article>
 
-          <article className="cm-card cm-card--imaging">
+          <article className="cm-card cm-card--imaging cm-card--ecg">
             <header className="cm-card-head">
-              <span>胸部 CT</span>
-              <span className="cm-card-meta">合成示意 · 非真实影像</span>
+              <span>12 导联心电图</span>
+              <span className="cm-card-meta">
+                <span className="cm-ecg-hr">84 bpm</span>
+                合成波形 · 25 mm/s
+              </span>
             </header>
-            <div className="cm-ct-stage">
-              <svg aria-label={`合成胸部 CT 矢量示意，${ct.label}，第 ${ctSlice} 层`} role="img" viewBox="0 0 240 150">
-                <rect fill="#000" height="150" width="240" />
-                <ellipse cx="120" cy="78" fill="none" rx="88" ry="58" stroke={ct.bone} strokeOpacity="0.85" strokeWidth="4" />
-                <ellipse cx="80" cy="76" fill={ct.lung} rx="32" ry="42" />
-                <ellipse cx="160" cy="76" fill={ct.lung} rx="32" ry="42" />
-                <ellipse cx="124" cy="78" fill={ct.soft} rx="25" ry="29" />
-                <circle cx="120" cy="124" fill={ct.bone} r="7" />
-                <circle cx="136" cy="68" fill="#f5c76e" opacity={lesion} r="4.5" />
-                <circle cx="136" cy="68" fill="none" opacity={lesion} r="11" stroke="#7fb2ff" strokeDasharray="3 2" strokeWidth="1.2" />
-                <text fill="#7fb2ff" fontFamily="ui-monospace, monospace" fontSize="8" x="8" y="14">{`SYNTHETIC · ${ct.label} · ${ctSlice}/48`}</text>
+            <div className="cm-ecg-stage">
+              <div className="cm-ecg-hud">
+                <span className="cm-ecg-lead-tag">{activeLead.id} · {activeLead.region}</span>
+                <span className="cm-ecg-st-pill" data-tone={activeLead.tone}>ST {activeLead.stLabel}</span>
+              </div>
+              <svg
+                aria-label={`合成心电图波形，${activeLead.id} 导联（${activeLead.region}），心率 84 次/分，ST 偏移 ${activeLead.stLabel}`}
+                role="img"
+                viewBox={`0 0 ${ECG_VIEW_W} ${ECG_VIEW_H}`}
+              >
+                <defs>
+                  <pattern height="5" id="cm-ecg-minor" patternUnits="userSpaceOnUse" width="5">
+                    <path d="M 5 0 L 0 0 0 5" fill="none" stroke="rgba(52, 211, 153, 0.08)" strokeWidth="0.5" />
+                  </pattern>
+                  <pattern height="25" id="cm-ecg-major" patternUnits="userSpaceOnUse" width="25">
+                    <rect fill="url(#cm-ecg-minor)" height="25" width="25" />
+                    <path d="M 25 0 L 0 0 0 25" fill="none" stroke="rgba(52, 211, 153, 0.19)" strokeWidth="0.7" />
+                  </pattern>
+                </defs>
+                <rect fill="#07110e" height={ECG_VIEW_H} width={ECG_VIEW_W} />
+                <rect fill="url(#cm-ecg-major)" height={ECG_VIEW_H} width={ECG_VIEW_W} />
+
+                {/* 1 mV 标准定标方波（10 mm） */}
+                <path
+                  d={`M 8 ${ECG_BASELINE_Y} H 14 V ${ECG_BASELINE_Y - 30} H 24 V ${ECG_BASELINE_Y} H 30`}
+                  fill="none"
+                  stroke="rgba(148, 163, 184, 0.65)"
+                  strokeLinejoin="miter"
+                  strokeWidth="1.2"
+                />
+                <text fill="rgba(148, 163, 184, 0.65)" fontFamily="ui-monospace, monospace" fontSize="6.5" x="11" y={ECG_BASELINE_Y + 12}>1mV</text>
+
+                {/* 等电位参考基线 + J+60ms ST 偏移标尺 */}
+                {showStCaliper && (
+                  <g>
+                    <line
+                      stroke="rgba(148, 163, 184, 0.42)"
+                      strokeDasharray="3 3"
+                      strokeWidth="0.9"
+                      x1={ECG_WAVE_START_X}
+                      x2={ECG_WAVE_END_X}
+                      y1={ECG_BASELINE_Y}
+                      y2={ECG_BASELINE_Y}
+                    />
+                    <rect
+                      fill={stAccent}
+                      fillOpacity="0.16"
+                      height={Math.max(2, Math.abs(stCaliperY - ECG_BASELINE_Y))}
+                      rx="1.5"
+                      width="20"
+                      x={stCaliperX - 8}
+                      y={Math.min(ECG_BASELINE_Y, stCaliperY)}
+                    />
+                    <line
+                      stroke={stAccent}
+                      strokeWidth="1.4"
+                      x1={stCaliperX + 2}
+                      x2={stCaliperX + 2}
+                      y1={ECG_BASELINE_Y}
+                      y2={stCaliperY}
+                    />
+                    <circle cx={stCaliperX + 2} cy={stCaliperY} fill={stAccent} r="2.4" />
+                    <text
+                      fill={stAccent}
+                      fontFamily="ui-monospace, monospace"
+                      fontSize="7.5"
+                      fontWeight="600"
+                      x={stCaliperX - 8}
+                      y={activeLead.stShift < 0 ? ECG_BASELINE_Y + 28 : ECG_BASELINE_Y - 14}
+                    >
+                      {`J+60 ${activeLead.stLabel}`}
+                    </text>
+                  </g>
+                )}
+
+                {/* 柔光外层 + 锐利主波形 */}
+                <path
+                  d={ecgPath}
+                  fill="none"
+                  opacity="0.28"
+                  stroke={waveStroke}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="4.4"
+                />
+                <path
+                  className="cm-ecg-trace"
+                  d={ecgPath}
+                  fill="none"
+                  stroke={waveStroke}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="1.65"
+                />
+
+                <text fill="rgba(148, 163, 184, 0.72)" fontFamily="ui-monospace, monospace" fontSize="7" x="8" y={ECG_VIEW_H - 7}>
+                  10 mm/mV · PR 164 ms · QTc 438 ms
+                </text>
               </svg>
             </div>
-            <div className="cm-ct-controls">
-              <div className="cm-seg" role="group" aria-label="窗宽窗位">
-                {(Object.keys(CT_PALETTE) as CtWindow[]).map(w => (
-                  <button aria-pressed={ctWindow === w} key={w} onClick={() => { setCtWindow(w) }} type="button">
-                    {CT_PALETTE[w].label}
+            <div className="cm-ecg-controls">
+              <div aria-label="选择心电导联" className="cm-seg" role="group">
+                {ECG_LEADS.map(lead => (
+                  <button
+                    aria-pressed={ecgLead === lead.id}
+                    key={lead.id}
+                    onClick={() => { setEcgLead(lead.id) }}
+                    type="button"
+                  >
+                    {lead.id}
                   </button>
                 ))}
               </div>
-              <input
-                aria-label="调整层面"
-                max={48}
-                min={1}
-                onChange={ev => { setCtSlice(Number(ev.target.value)) }}
-                type="range"
-                value={ctSlice}
-              />
+              <button
+                aria-pressed={showStCaliper}
+                className="cm-ecg-caliper-btn"
+                onClick={() => { setShowStCaliper(prev => !prev) }}
+                type="button"
+              >
+                ST 标尺
+              </button>
             </div>
+            <p className="cm-ecg-finding" data-tone={activeLead.tone}>{activeLead.finding}</p>
           </article>
 
           <article className="cm-card cm-card--alerts">

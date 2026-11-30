@@ -7,23 +7,21 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Separator } from '@clinmesh/ui/components/separator'
-import {
-  ArrowRightIcon,
-  ArrowUpRightIcon,
-  CheckCircle2Icon,
-  CircleDotIcon,
-  FileCode2Icon,
-  LockIcon,
-  NetworkIcon,
-  PlayIcon,
-  RadioIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
-  TerminalIcon,
-  UserCheckIcon,
-  WorkflowIcon,
-  ZapIcon,
-} from 'lucide-react'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import CircleDotIcon from 'kubai-icons-react/line/icons/circle-dot'
+import FileCode2Icon from 'kubai-icons-react/line/icons/file-code'
+import LockIcon from 'kubai-icons-react/line/icons/lock'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import PlayIcon from 'kubai-icons-react/line/icons/play'
+import RadioIcon from 'kubai-icons-react/line/icons/radio'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
+import UserCheckIcon from 'kubai-icons-react/line/icons/user-check'
+import WorkflowIcon from 'kubai-icons-react/line/icons/workflow'
+import ZapIcon from 'kubai-icons-react/line/icons/zap'
 import { toEntityHubUrl, toOperationUrl } from '../../../lib/portal-routes.ts'
 import { PortalLink } from '../../portal/portal-link.tsx'
 import { SourceLink, type PortalBuildMeta } from '../../source-link.tsx'

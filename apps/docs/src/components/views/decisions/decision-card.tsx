@@ -9,18 +9,16 @@ import {
   TimelineTime,
   TimelineTitle,
 } from '@clinmesh/ui/components/timeline'
-import {
-  AlertTriangleIcon,
-  BookOpenIcon,
-  CheckCircle2Icon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-  CompassIcon,
-  GitBranchIcon,
-  GitPullRequestIcon,
-  NetworkIcon,
-  ScaleIcon,
-} from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import ChevronDownIcon from 'kubai-icons-react/line/icons/chevron-down'
+import ChevronUpIcon from 'kubai-icons-react/line/icons/chevron-up'
+import CompassIcon from 'kubai-icons-react/line/icons/compass'
+import GitBranchIcon from 'kubai-icons-react/line/icons/git-branch'
+import GitPullRequestIcon from 'kubai-icons-react/line/icons/git-pull-request'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import ScaleIcon from 'kubai-icons-react/line/icons/scale'
 import type {
   DecisionModuleSummary,
   DecisionRecord,

@@ -1,18 +1,16 @@
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Link } from '@rspress/core/runtime'
-import {
-  ActivityIcon,
-  ArrowRightIcon,
-  BlocksIcon,
-  BookOpenIcon,
-  BotIcon,
-  ComponentIcon,
-  GitBranchIcon,
-  LayersIcon,
-  NetworkIcon,
-  ShieldCheckIcon,
-} from 'lucide-react'
+import ActivityIcon from 'kubai-icons-react/line/icons/activity'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import BlocksIcon from 'kubai-icons-react/line/icons/blocks'
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
+import BotIcon from 'kubai-icons-react/line/icons/bot'
+import ComponentIcon from 'kubai-icons-react/line/icons/component'
+import GitBranchIcon from 'kubai-icons-react/line/icons/git-branch'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 export interface LandingMetrics {

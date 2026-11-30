@@ -1,4 +1,6 @@
-import { ActivityIcon, ArrowRightIcon, TerminalIcon } from 'lucide-react'
+import ActivityIcon from 'kubai-icons-react/line/icons/activity'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { PORTAL_ROUTES } from '../lib/portal-routes.ts'

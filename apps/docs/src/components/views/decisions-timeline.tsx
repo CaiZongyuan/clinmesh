@@ -12,13 +12,11 @@ import {
 import { Input } from '@clinmesh/ui/components/input'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import { Timeline } from '@clinmesh/ui/components/timeline'
-import {
-  ArrowDownUpIcon,
-  HistoryIcon,
-  MapIcon,
-  SearchIcon,
-  XIcon,
-} from 'lucide-react'
+import ArrowDownUpIcon from 'kubai-icons-react/line/icons/arrow-up-down'
+import HistoryIcon from 'kubai-icons-react/line/icons/history'
+import MapIcon from 'kubai-icons-react/line/icons/map'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
+import XIcon from 'kubai-icons-react/line/icons/x'
 import type {
   DecisionCategory,
   DecisionModuleSummary,

@@ -7,6 +7,7 @@ import { extractDesignSystemProjection, type DesignSystemWorkbenchProjection } f
 import { extractEntityHubProjection, type EntityHubProjection } from './extract-entities.ts'
 import { extractGlossariesProjection, type GlossaryProjection } from './extract-glossaries.ts'
 import { extractSystemMapHomeProjection, type SystemMapHomeProjection } from './extract-home.ts'
+import { extractLandingSummaryProjection, type LandingSummaryProjection } from './extract-landing-summary.ts'
 import { extractCommandMechanismProjection, type CommandMechanismProjection } from './extract-mechanisms.ts'
 import { extractOperationsProjection, type OperationsProjection } from './extract-operations.ts'
 import { extractRoadmapTimelineProjection, type RoadmapTimelineProjection } from './extract-roadmap.ts'
@@ -24,6 +25,7 @@ export interface AllPortalProjections {
   readonly roadmap: RoadmapTimelineProjection
   readonly homeMap: SystemMapHomeProjection
   readonly entities: EntityHubProjection
+  readonly landingSummary: LandingSummaryProjection
 }
 
 /**
@@ -65,6 +67,12 @@ export function extractAllPortalProjections(input: {
     architecture,
     decisions,
   })
+  const landingSummary = extractLandingSummaryProjection({
+    benchmarks,
+    decisions,
+    homeMap,
+    agentSurface,
+  })
 
   return {
     architecture,
@@ -78,6 +86,7 @@ export function extractAllPortalProjections(input: {
     roadmap,
     homeMap,
     entities,
+    landingSummary,
   }
 }
 

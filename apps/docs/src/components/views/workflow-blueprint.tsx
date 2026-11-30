@@ -4,11 +4,9 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import { Switch } from '@clinmesh/ui/components/switch'
-import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  RotateCcwIcon,
-} from 'lucide-react'
+import ChevronLeftIcon from 'kubai-icons-react/line/icons/chevron-left'
+import ChevronRightIcon from 'kubai-icons-react/line/icons/chevron-right'
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw'
 import type {
   BlueprintRoleFilterGroup,
   WorkflowBlueprintProjection,

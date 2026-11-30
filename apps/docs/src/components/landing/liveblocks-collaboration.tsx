@@ -1,4 +1,7 @@
-import { Lock, Pause, Play, StepForward } from 'lucide-react'
+import Lock from 'kubai-icons-react/duotone/icons/lock'
+import Pause from 'kubai-icons-react/duotone/icons/pause'
+import Play from 'kubai-icons-react/duotone/icons/play'
+import StepForward from 'kubai-icons-react/duotone/icons/skip-forward'
 import { useEffect, useRef, useState } from 'react'
 import {
   LANDING_FIXTURES,

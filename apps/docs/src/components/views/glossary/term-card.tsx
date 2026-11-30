@@ -1,14 +1,12 @@
 import { memo, useMemo, useState } from 'react'
-import {
-  ArrowDownLeftIcon,
-  ArrowUpRightIcon,
-  BanIcon,
-  BoxesIcon,
-  ChevronDownIcon,
-  FileTextIcon,
-  GitCompareArrowsIcon,
-  NetworkIcon,
-} from 'lucide-react'
+import ArrowDownLeftIcon from 'kubai-icons-react/line/icons/arrow-down-left'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import BanIcon from 'kubai-icons-react/line/icons/ban'
+import BoxesIcon from 'kubai-icons-react/line/icons/package'
+import ChevronDownIcon from 'kubai-icons-react/line/icons/chevron-down'
+import FileTextIcon from 'kubai-icons-react/line/icons/file-text'
+import GitCompareArrowsIcon from 'kubai-icons-react/line/icons/git-compare-arrows'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Card, CardContent, CardHeader } from '@clinmesh/ui/components/card'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@clinmesh/ui/components/collapsible'

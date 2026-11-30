@@ -3,7 +3,8 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { ScrollArea } from '@clinmesh/ui/components/scroll-area'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import { ArrowRightIcon, NetworkIcon } from 'lucide-react'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import type {
   HomeFlowStep,
   HomeNavTreeItem,

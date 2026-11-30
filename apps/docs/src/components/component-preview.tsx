@@ -13,7 +13,8 @@ import { PatientBanner, PatientVitals } from '@clinmesh/web/outpatient-patient-s
 import { getWorkspaceMessages } from '@clinmesh/web/workspace-i18n'
 import type { DoctorCaseDetail, EncounterCompletionPreview } from '@clinmesh/contracts/his'
 import { Link } from '@rspress/core/runtime'
-import { RotateCcwIcon, SunMoonIcon } from 'lucide-react'
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw'
+import SunMoonIcon from 'kubai-icons-react/line/icons/sun-moon'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 type CompletionPreset = 'blocked' | 'ready' | 'empty-draft'

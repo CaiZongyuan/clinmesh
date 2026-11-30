@@ -3,23 +3,21 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { ScrollArea } from '@clinmesh/ui/components/scroll-area'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
-import {
-  ArrowDownIcon,
-  ArrowRightIcon,
-  BlocksIcon,
-  BookOpenIcon,
-  BotIcon,
-  CpuIcon,
-  DatabaseIcon,
-  FileCode2Icon,
-  GitBranchIcon,
-  LayersIcon,
-  MonitorIcon,
-  NetworkIcon,
-  ShieldAlertIcon,
-  SparklesIcon,
-  TerminalIcon,
-} from 'lucide-react'
+import ArrowDownIcon from 'kubai-icons-react/line/icons/arrow-down'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import BlocksIcon from 'kubai-icons-react/line/icons/blocks'
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
+import BotIcon from 'kubai-icons-react/line/icons/bot'
+import CpuIcon from 'kubai-icons-react/line/icons/cpu'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
+import FileCode2Icon from 'kubai-icons-react/line/icons/file-code'
+import GitBranchIcon from 'kubai-icons-react/line/icons/git-branch'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import MonitorIcon from 'kubai-icons-react/line/icons/monitor'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
 import type {
   HomeFlowStep,
   HomeSystemBlock,

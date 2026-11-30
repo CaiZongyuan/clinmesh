@@ -8,7 +8,9 @@ import { Resizable, ResizableHandle, ResizablePanel } from '@clinmesh/ui/compone
 import { ScrollArea } from '@clinmesh/ui/components/scroll-area'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import { InfoIcon, ShieldCheckIcon, TerminalIcon } from 'lucide-react'
+import InfoIcon from 'kubai-icons-react/line/icons/info'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
 import type {
   BenchmarkTraceArm,
   BenchmarkTracesProjection,

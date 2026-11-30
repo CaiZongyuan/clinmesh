@@ -1,5 +1,7 @@
 import { useMemo } from 'react'
-import { CpuIcon, FlaskConicalIcon, StethoscopeIcon } from 'lucide-react'
+import CpuIcon from 'kubai-icons-react/line/icons/cpu'
+import FlaskConicalIcon from 'kubai-icons-react/line/icons/flask'
+import StethoscopeIcon from 'kubai-icons-react/line/icons/stethoscope'
 import type {
   GlossaryBridgeRelation,
   GlossaryContextId,

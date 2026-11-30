@@ -11,7 +11,11 @@ import {
   TreeItemLabel,
   type TreeItemData,
 } from '@clinmesh/ui/components/tree'
-import { FolderIcon, FolderOpenIcon, LayersIcon, SearchIcon, XIcon } from 'lucide-react'
+import FolderIcon from 'kubai-icons-react/line/icons/folder'
+import FolderOpenIcon from 'kubai-icons-react/line/icons/folder-open'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import SearchIcon from 'kubai-icons-react/line/icons/search'
+import XIcon from 'kubai-icons-react/line/icons/x'
 import type {
   HubEntityKind,
   HubEntityRecord,

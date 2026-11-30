@@ -113,10 +113,25 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   expect(desktopOverflow, 'Desktop Landing Page has horizontal overflow').toBe(false)
 
-  // Hero: zero-config Agent task runs to the human gate, approval ripples to downstream roles
-  await page.getByRole('button', { name: '运行任务' }).click()
-  await page.getByRole('button', { name: '批准提交' }).click()
-  await expect(page.getByText('新增待缴 ¥96.20')).toBeVisible()
+  // Hero: embedded live playable @clinmesh/web sandbox inside same-origin /sandbox/ iframe
+  const sandboxFrame = page.frameLocator('iframe[title*="ClinMesh 实时交互工作台"]')
+  await expect(sandboxFrame.getByText('林建国 · 胸痛评估与开单把关').first()).toBeVisible({ timeout: 15_000 })
+  await expect(sandboxFrame.getByText('林建国 · NSTE-ACS 胸痛评估与开单简报').first()).toBeVisible()
+
+  // Live interactive chat inside the embedded app: type "hi" and receive real streamed reply
+  const composer = sandboxFrame.locator('textarea').first()
+  await composer.fill('hi')
+  await composer.press('Enter')
+  await expect(sandboxFrame.getByText(/真实 ClinMesh Web 工作台/).first()).toBeVisible({ timeout: 10_000 })
+
+  // Switch embedded space to real Outpatient Doctor Workbench (/consultation) and back to /chat
+  const consultationBtn = page.getByRole('button', { name: '门诊工作台' })
+  await consultationBtn.click()
+  await expect(consultationBtn).toHaveAttribute('aria-current', 'page')
+  await expect(sandboxFrame.getByText('林建国（合成样例）').first()).toBeVisible({ timeout: 10_000 })
+  const chatBtn = page.getByRole('button', { name: '全屏对话' })
+  await chatBtn.click()
+  await expect(chatBtn).toHaveAttribute('aria-current', 'page')
 
   // Multi-role collaboration POV (other roles' rows become read-only)
   await page.getByRole('button', { name: '李芳 · 收费员' }).click()
@@ -129,11 +144,23 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   await expect(page.getByText('无法开单、无法触发门禁或产生费用')).toBeVisible()
   await page.getByRole('radio', { name: 'ClinMesh 结构化环境' }).click()
 
-  // System model nodes + evaluation epoch reset
+  // System model nodes + RSI workbench + evaluation epoch reset
   await page.getByRole('tab', { name: /评测/ }).click()
   await expect(page.getByText('底座已交付 · 评测演进中')).toBeVisible()
+  await expect(page.getByText('底座已交付 · RSI 演进中')).toBeVisible()
   await page.getByRole('button', { name: '重置同一病例' }).click()
   await expect(page.getByText('洁净世代 #2', { exact: true })).toBeVisible()
+
+  // Capability hub, real benchmark track switcher, synthetic scenarios & quickstart tabs
+  await page.getByRole('button', { name: '5 大应用空间' }).click()
+  await page.getByRole('button', { name: /全屏聊天/ }).click()
+  await expect(page.getByText('全屏空间 · /chat')).toBeVisible()
+  await page.getByRole('tab', { name: /前端工作台协同赛道/ }).click()
+  await expect(page.getByRole('region', { name: /前端工作台协同赛道/ })).toBeVisible()
+  await page.getByRole('button', { name: '下一个场景' }).click()
+  await expect(page.getByText(/5 例心肾专病病例包/)).toBeVisible()
+  await page.getByRole('tab', { name: '接入任务 Agent CLI' }).click()
+  await expect(page.getByText('pnpm clinmesh operations list')).toBeVisible()
 
   // Dark mode toggle parity on Landing Page
   await page.evaluate(() => window.scrollTo(0, 0))
@@ -235,17 +262,20 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   await expect(page.getByRole('heading', { name: /Agent 评测轨迹瀑布分析/ })).toBeVisible()
   await expect(page.getByText('时间轴数据边界与脱敏说明')).toBeVisible()
 
-  // 9. Responsive mobile 375x812 check on Landing Page (hero task + node tabs) + docs overview
+  // 9. Responsive mobile 375x812 check on Landing Page (live sandbox frame + node tabs) + standalone /sandbox/
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
   await expect(page.getByRole('heading', { level: 1, name: /为医疗 Agent 打造的.*虚拟公立医院/ })).toBeVisible()
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   expect(mobileOverflow, 'Mobile 375px Landing Page has horizontal overflow').toBe(false)
-  await page.getByRole('tab', { name: '出院结算' }).click()
-  await page.getByRole('button', { name: '运行任务' }).click()
-  await expect(page.getByRole('button', { name: '确认结算' })).toBeVisible({ timeout: 8_000 })
+  await expect(page.getByRole('button', { name: '播放演示' })).toBeVisible()
   await page.getByRole('tab', { name: /操作反馈/ }).click()
   await expect(page.getByText('道临床责任关口')).toBeVisible()
+
+  // Standalone full-screen /sandbox/ route check
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(`${baseUrl}sandbox/?route=%2Fchat&mode=dark`, { waitUntil: 'networkidle' })
+  await expect(page.getByText('林建国 · 胸痛评估与开单把关').first()).toBeVisible({ timeout: 15_000 })
 
   await page.goto(`${baseUrl}docs/overview`, { waitUntil: 'networkidle' })
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible()

@@ -21,6 +21,7 @@
     "@tailwindcss/postcss": "4.3.3",
     "@xyflow/react": "13.0.3",
     "clsx": "catalog:",
+    "kubai-icons-react": "^0.17.0",
     "lucide-react": "catalog:",
     "mermaid": "12.4.0",
     "react": "catalog:",

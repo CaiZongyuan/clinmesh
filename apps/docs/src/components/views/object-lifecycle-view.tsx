@@ -7,11 +7,9 @@ import type {
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
-import {
-  ArrowUpRightIcon,
-  GitCommitHorizontalIcon,
-  NetworkIcon,
-} from 'lucide-react'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import GitCommitHorizontalIcon from 'kubai-icons-react/line/icons/git-commit'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import {
   PORTAL_ROUTES,
   readClientQueryParam,

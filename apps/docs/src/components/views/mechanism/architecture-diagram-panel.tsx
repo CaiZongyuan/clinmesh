@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type KeyboardEvent } from 'react'
-import { CheckCircle2Icon, XCircleIcon } from 'lucide-react'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import XCircleIcon from 'kubai-icons-react/line/icons/circle-x'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'

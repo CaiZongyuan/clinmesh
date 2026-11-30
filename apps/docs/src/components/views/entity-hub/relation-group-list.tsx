@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { ArrowDownLeftIcon, ArrowUpRightIcon } from 'lucide-react'
+import ArrowDownLeftIcon from 'kubai-icons-react/line/icons/arrow-down-left'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
 import type { HubRelationKind } from '../../../../scripts/extractors/extract-entities.ts'
 import {
   EntityIcon,

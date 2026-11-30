@@ -90,6 +90,17 @@ export default defineConfig({
         'react-dom': resolve(repoRoot, 'node_modules/react-dom'),
       },
     },
+    tools: {
+      rspack(config, { rspack }) {
+        config.plugins = config.plugins ?? []
+        config.plugins.push(
+          new rspack.NormalModuleReplacementPlugin(
+            /^virtual:clinmesh-chart-umd-raw$/,
+            resolve(docsRoot, 'src/components/sandbox/chart-umd-raw-stub.ts'),
+          ),
+        )
+      },
+    },
     source: {
       include: [
         resolve(repoRoot, 'packages/ui/src'),

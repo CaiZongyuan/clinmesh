@@ -1,16 +1,14 @@
-import {
-  AlertTriangleIcon,
-  ArrowUpRightIcon,
-  GitBranchIcon,
-  KeyRoundIcon,
-  LayersIcon,
-  LockIcon,
-  NetworkIcon,
-  PlayIcon,
-  ShieldBanIcon,
-  ShieldCheckIcon,
-  WorkflowIcon,
-} from 'lucide-react'
+import AlertTriangleIcon from 'kubai-icons-react/line/icons/triangle-alert'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import GitBranchIcon from 'kubai-icons-react/line/icons/git-branch'
+import KeyRoundIcon from 'kubai-icons-react/line/icons/key-round'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import LockIcon from 'kubai-icons-react/line/icons/lock'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import PlayIcon from 'kubai-icons-react/line/icons/play'
+import ShieldBanIcon from 'kubai-icons-react/line/icons/shield-x'
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
+import WorkflowIcon from 'kubai-icons-react/line/icons/workflow'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { ScrollArea } from '@clinmesh/ui/components/scroll-area'
 import { Separator } from '@clinmesh/ui/components/separator'

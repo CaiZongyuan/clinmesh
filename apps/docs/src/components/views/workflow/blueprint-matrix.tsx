@@ -1,13 +1,11 @@
 import { Badge } from '@clinmesh/ui/components/badge'
-import {
-  CheckCircle2Icon,
-  DatabaseIcon,
-  FlagIcon,
-  MonitorIcon,
-  ShieldAlertIcon,
-  TerminalIcon,
-  UserCheckIcon,
-} from 'lucide-react'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
+import FlagIcon from 'kubai-icons-react/line/icons/flag'
+import MonitorIcon from 'kubai-icons-react/line/icons/monitor'
+import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
+import TerminalIcon from 'kubai-icons-react/line/icons/terminal'
+import UserCheckIcon from 'kubai-icons-react/line/icons/user-check'
 import type {
   BlueprintRoleFilterGroup,
   BlueprintStage,

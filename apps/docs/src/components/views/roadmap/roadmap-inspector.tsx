@@ -1,14 +1,12 @@
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import {
-  BookOpenIcon,
-  CheckCircle2Icon,
-  GitCommitHorizontalIcon,
-  HistoryIcon,
-  LayersIcon,
-  NetworkIcon,
-} from 'lucide-react'
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
+import CheckCircle2Icon from 'kubai-icons-react/line/icons/circle-check'
+import GitCommitHorizontalIcon from 'kubai-icons-react/line/icons/git-commit'
+import HistoryIcon from 'kubai-icons-react/line/icons/history'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
 import type {
   RoadmapImplementedMilestone,
   RoadmapPlannedTrack,

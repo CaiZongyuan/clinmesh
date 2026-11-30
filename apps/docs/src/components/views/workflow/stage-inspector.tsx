@@ -7,15 +7,13 @@ import {
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import {
-  ArrowRightIcon,
-  ArrowUpRightIcon,
-  ComponentIcon,
-  DatabaseIcon,
-  LayersIcon,
-  NetworkIcon,
-  UserCheckIcon,
-} from 'lucide-react'
+import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
+import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
+import ComponentIcon from 'kubai-icons-react/line/icons/component'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
+import LayersIcon from 'kubai-icons-react/line/icons/layers'
+import NetworkIcon from 'kubai-icons-react/line/icons/network'
+import UserCheckIcon from 'kubai-icons-react/line/icons/user-check'
 import type { BlueprintStage } from '../../../../scripts/extractors/extract-workflow.ts'
 import {
   PORTAL_ROUTES,

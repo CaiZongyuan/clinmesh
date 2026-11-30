@@ -13,6 +13,7 @@ export interface PublicDocPage {
 
 export type InteractiveTemplateId =
   | 'landing'
+  | 'live-sandbox'
   | 'docs-system-map'
   | 'entity-hub'
   | 'glossary-directory'
@@ -370,6 +371,7 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
 
 export const INTERACTIVE_PORTAL_PAGES: readonly InteractivePortalPage[] = [
   { route: 'index.mdx', title: 'ClinMesh', nav: 'home', order: 0, template: 'landing' },
+  { route: 'sandbox/index.mdx', title: 'ClinMesh 实时交互沙箱', nav: 'home', order: 1, template: 'live-sandbox' },
   { route: 'docs/index.mdx', title: '系统地图与文档入口', nav: 'docs', group: '快速认识 ClinMesh', order: 0, template: 'docs-system-map', wide: true },
   { route: 'docs/entities.mdx', title: '统一实体枢纽与反链', nav: 'docs', group: '快速认识 ClinMesh', order: 5, template: 'entity-hub', wide: true },
   { route: 'docs/glossary.mdx', title: '三上下文词典索引', nav: 'docs', group: '多上下文领域词汇表', order: 9, template: 'glossary-directory', wide: true },
