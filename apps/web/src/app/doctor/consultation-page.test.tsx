@@ -1,14 +1,34 @@
 // @vitest-environment jsdom
+import type { ReactElement } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { FALLBACK_VOICE_CONFIG } from '../voice/use-voice-config.ts'
 import { getWorkspaceMessages } from '../workspace-i18n.ts'
 import { ConsultationPage } from './consultation-page.tsx'
 
-afterEach(cleanup)
+const clients: QueryClient[] = []
+
+function renderConsultation(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+}
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(FALLBACK_VOICE_CONFIG)))
+})
+
+afterEach(() => {
+  cleanup()
+  for (const client of clients.splice(0)) client.clear()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 it.each(['executing', 'blocked', 'failed', 'unknown'] as const)('shows a persisted %s patient reply after returning to the page', status => {
-  render(<ConsultationPage action={{ error: null, pending: false, onAsk: vi.fn(), onRetry: vi.fn() }}
+  renderConsultation(<ConsultationPage action={{ error: null, pending: false, onAsk: vi.fn(), onRetry: vi.fn() }}
     consultation={{ turns: [{
       actorId: 'synthetic-doctor', practitionerId: 'synthetic-practitioner', id: 'synthetic-doctor-turn',
       kind: 'text', speaker: 'doctor', source: 'doctor-typed', messageText: '什么时候晕？', sequence: 2,
@@ -36,7 +56,7 @@ it.each(['executing', 'blocked', 'failed', 'unknown'] as const)('shows a persist
 
 it('sends the consultation input only to the patient and clears the submitted question', async () => {
   const onAsk = vi.fn()
-  render(<ConsultationPage action={{ error: null, pending: false, onAsk, onRetry: vi.fn() }}
+  renderConsultation(<ConsultationPage action={{ error: null, pending: false, onAsk, onRetry: vi.fn() }}
     consultation={{ turns: [], version: 1 }} locale="zh-CN" messages={getWorkspaceMessages('zh-CN')}
     patientName="合成患者" readOnly={false} />)
   const user = userEvent.setup()

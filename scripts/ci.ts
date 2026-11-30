@@ -132,10 +132,12 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
     ...plan.tests.filter(path => testStage(path) === stage).map(path =>
       ['exec', 'playwright', 'test', stage === 'browser' ? '--project=contracts' : '--project=web', path.replaceAll('.', '\\.') + '$']),
   ]
-  const suiteCommand = stage === 'browser' ? 'test:browser' : 'test:e2e'
+  if (stage === 'browser') {
+    return [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', ...shardArgs]]
+  }
   return [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-    [suiteCommand, ...shardArgs, '--grep-invert=@surgery-flow'],
-    ...(shard === '2/2' ? [] : [[suiteCommand, '--grep=@surgery-flow']])]
+    ['test:e2e', ...shardArgs, '--grep-invert=@surgery-flow'],
+    ...(shard === '2/2' ? [] : [['test:e2e', '--grep=@surgery-flow']])]
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

@@ -8,6 +8,7 @@ export interface SpeakOptions {
   patientGender?: string | undefined
   patientBirthDate?: string | undefined
   rate?: number | undefined
+  silentIfUnsupported?: boolean | undefined
 }
 
 export interface UseSpeechPlaybackOptions {
@@ -25,6 +26,12 @@ export interface UseSpeechPlaybackResult {
   interrupt: () => void
 }
 
+function isBrowserSynthesisAvailable(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.speechSynthesis !== 'undefined'
+    && typeof SpeechSynthesisUtterance !== 'undefined'
+}
+
 function speakWithBrowserSynthesis(
   text: string,
   locale: 'zh-CN' | 'en-US',
@@ -32,7 +39,7 @@ function speakWithBrowserSynthesis(
   isCancelled: () => boolean,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    if (typeof window === 'undefined' || typeof window.speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+    if (!isBrowserSynthesisAvailable()) {
       reject(new Error(locale === 'zh-CN' ? '当前浏览器不支持语音合成。' : 'Speech synthesis is unavailable in this browser.'))
       return
     }
@@ -138,6 +145,9 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
   const speak = useCallback(async (id: string, text: string, speakOptions?: SpeakOptions) => {
     const chunks = splitIntoSpeechChunks(text)
     if (chunks.length === 0) return
+    if (ttsProviderRef.current !== 'sambert' && speakOptions?.silentIfUnsupported && !isBrowserSynthesisAvailable()) {
+      return
+    }
 
     interrupt()
     const myGen = generationRef.current
@@ -155,6 +165,9 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
     const resolvedRate = speakOptions?.rate ?? settings.speechRate
 
     const runWebSpeechChunks = async (startIndex: number) => {
+      if (speakOptions?.silentIfUnsupported && !isBrowserSynthesisAvailable()) {
+        return
+      }
       for (let i = startIndex; i < chunks.length; i += 1) {
         if (isCancelled()) return
         await speakWithBrowserSynthesis(chunks[i]!, localeRef.current, resolvedRate, isCancelled)

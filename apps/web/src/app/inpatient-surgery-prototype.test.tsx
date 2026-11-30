@@ -956,7 +956,7 @@ it('开始手术使用模态弹窗，取消归还焦点且发送期间阻止Esca
   const trigger = await screen.findByRole('button', { name: '开始手术' })
   await user.click(trigger)
   let dialog = screen.getByRole('dialog', { name: '开始手术' })
-  expect(screen.queryByRole('button', { name: '申请手术' })).toBeNull()
+  await waitFor(() => expect(screen.queryByRole('button', { name: '申请手术' })).toBeNull())
   await user.keyboard('{Escape}')
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '开始手术' })).toBeNull())
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '开始手术' })))

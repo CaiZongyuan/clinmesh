@@ -78,7 +78,7 @@ PR 与主线 push 由 [`scripts/ci.ts`](../scripts/ci.ts) 校验候选合并提�
 | 明确的普通前端展示与共享 `ui` 源码（排除鉴权、API/Agent、写意图恢复等协议边界） | `frontend`：全局类型／lint／UI 一致性／边界／短性能／文档／构建、前端组件测试，以及完整 Playwright `contracts` 与 `web` |
 | 服务端代码、跨包协议、配置或混合改动 | `full`：完整覆盖 `pnpm check` |
 
-`checks`、`unit`（`1/2`、`2/2` 分片）、`browser`（`1/2`、`2/2` 分片）与 `e2e` 在独立 runner 并行执行；浏览器与 E2E 按互斥两阶段先运行 `--grep-invert=@surgery-flow` 常规集合，再无分片独立运行 `@surgery-flow` 手术全程。同一 PR 内各执行组与分片按包含 Git 树、Tailwind 扫描候选类与运行环境的精确输入指纹恢复成功记录，最终由仅依赖 Node 内建能力的 `verify` 汇总全部分片状态（设计理由见[选择性并行 CI 与分片复用决策](decisions/implemented/testing/2026-10-25-selective-parallel-ci.md)）。
+`checks`、`unit`（`1/2`、`2/2` 分片）、`browser`（`1/2`、`2/2` 分片）与 `e2e` 在独立 runner 并行执行；`browser` 按两分片直接运行 `test:browser`，`e2e` 按互斥两阶段先运行 `--grep-invert=@surgery-flow` 常规集合，再无分片独立运行 `@surgery-flow` 手术全程。同一 PR 内各执行组与分片按包含 Git 树、Tailwind 扫描候选类与运行环境的精确输入指纹恢复成功记录，最终由仅依赖 Node 内建能力的 `verify` 汇总全部分片状态（设计理由见[选择性并行 CI 与分片复用决策](decisions/implemented/testing/2026-10-25-selective-parallel-ci.md)）。
 
 ## 测试数据
 

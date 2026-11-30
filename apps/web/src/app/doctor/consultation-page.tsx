@@ -98,6 +98,7 @@ export function ConsultationPage({
       void speakRef.current(latestNew.id, latestNew.messageText, {
         patientGender,
         patientBirthDate,
+        silentIfUnsupported: true,
       })
     }
   }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceSettings.autoSpeakPatient])
