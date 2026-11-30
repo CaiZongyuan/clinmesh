@@ -36,15 +36,47 @@ const SVG_EXPORT_FORBIDDEN_TAGS = [
 ]
 
 const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
+const SAFE_LOCAL_FRAGMENT_RE = /^#[A-Za-z0-9_-]+$/
+
+function decodeCssEscapesAndComments(rawCss: string): string {
+  const withoutComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  return withoutComments
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_match, hex: string) => {
+      const codePoint = Number.parseInt(hex, 16)
+      if (
+        !Number.isFinite(codePoint)
+        || codePoint <= 0
+        || codePoint > 0x10ffff
+        || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
+        return '\uFFFD'
+      }
+      return String.fromCodePoint(codePoint)
+    })
+    .replace(/\\([^\r\n\f])/g, '$1')
+    .replaceAll('\\', '')
+}
+
+function sanitizeSvgUrlReferences(rawValue: string): string {
+  return rawValue
+    .replace(
+      /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
+      (_match, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+        const target = (dq ?? sq ?? bare ?? '').trim()
+        return SAFE_LOCAL_FRAGMENT_RE.test(target) ? `url(${target})` : 'none'
+      },
+    )
+    .replace(/url\s*\((?!#[A-Za-z0-9_-]+\))/gi, 'invalid(')
+}
 
 function sanitizeSvgStyleText(rawCss: string): string {
-  return rawCss
-    .replace(/@import\b[^;]*;?/gi, '')
-    .replace(/expression\s*\(/gi, 'invalid(')
-    .replace(/url\s*\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (match, _quote: string, target: string) => {
-      const trimmed = target.trim()
-      return trimmed.startsWith('#') ? match : 'none'
-    })
+  const decoded = decodeCssEscapesAndComments(rawCss)
+  return sanitizeSvgUrlReferences(
+    decoded
+      .replace(/@(?:import|namespace)\b[^;{}]*(?:;|$)/gi, '')
+      .replace(/\b(?:expression|image-set|-webkit-image-set)\s*\(/gi, 'invalid(')
+      .replace(/\b(?:-moz-binding|behavior)\s*:/gi, 'invalid:'),
+  )
 }
 
 export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
@@ -77,6 +109,13 @@ export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
     const inlineStyle = el.getAttribute('style')
     if (inlineStyle !== null) {
       el.setAttribute('style', sanitizeSvgStyleText(inlineStyle))
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const lowerName = attr.name.toLowerCase()
+      if (lowerName === 'style' || lowerName === 'href' || lowerName === 'xlink:href') continue
+      if (/url\s*\(/i.test(attr.value)) {
+        el.setAttribute(attr.name, sanitizeSvgUrlReferences(attr.value))
+      }
     }
   }
   for (const styleEl of wrapper.querySelectorAll('style')) {

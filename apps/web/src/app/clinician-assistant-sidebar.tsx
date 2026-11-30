@@ -48,6 +48,7 @@ import {
   listAgentSessions,
   listClinicalEntities,
   listScopeClinicalEntities,
+  mergeNewerSessionDetail,
   recallQueuedAgentInput,
   renameAgentSession,
   resetAgentSession,
@@ -952,8 +953,11 @@ export function ClinicianAssistantSidebar({
       setDraftAutoCompact(true)
       upsertSessionSummary(updated.session)
       setSelectedSessionId(updated.session.sessionId)
-      setLiveDetail(updated)
-      queryClient.setQueryData(['agent-session-detail', updated.session.sessionId], updated)
+      setLiveDetail(prev => mergeNewerSessionDetail(prev, updated))
+      queryClient.setQueryData<AgentSessionDetail>(
+        ['agent-session-detail', updated.session.sessionId],
+        prev => mergeNewerSessionDetail(prev, updated),
+      )
       refreshSessions()
     },
     onError: (error) => setActionError(mapError(error)),

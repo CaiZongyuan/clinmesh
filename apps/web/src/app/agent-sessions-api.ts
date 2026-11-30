@@ -397,3 +397,38 @@ export function subscribeAgentSessionEvents(
     source.close()
   }
 }
+
+/**
+ * Prevents an older HTTP mutation response (such as `POST /messages` taken right after
+ * `submit()` while a fast turn is still running) from rolling back a newer live SSE
+ * snapshot that has already arrived for the same session.
+ */
+export function mergeNewerSessionDetail(
+  current: AgentSessionDetail | null | undefined,
+  incoming: AgentSessionDetail,
+): AgentSessionDetail {
+  if (current == null || current.session.sessionId !== incoming.session.sessionId) {
+    return incoming
+  }
+  if (current.messages.length > incoming.messages.length) {
+    return current
+  }
+  if (current.messages.length < incoming.messages.length) {
+    return incoming
+  }
+  const currentBlocks = current.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
+  const incomingBlocks = incoming.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
+  if (currentBlocks > incomingBlocks) {
+    return current
+  }
+  if (
+    currentBlocks === incomingBlocks
+    && current.session.status !== 'running'
+    && incoming.session.status === 'running'
+    && current.messages.at(-1)?.id === incoming.messages.at(-1)?.id
+    && current.session.updatedAt >= incoming.session.updatedAt
+  ) {
+    return current
+  }
+  return incoming
+}

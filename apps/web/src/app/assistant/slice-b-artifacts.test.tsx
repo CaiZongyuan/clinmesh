@@ -768,4 +768,26 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(safeSvg).not.toContain('attacker.example')
     expect(safeSvg).not.toContain('@import')
   })
+
+  it('decodes CSS escapes and comments in exported SVG styles and sanitizes presentation url() attributes', () => {
+    const escapedSvg = `
+      <svg viewBox="0 0 200 120">
+        <defs><linearGradient id="ok_grad"><stop offset="0%" stop-color="#0f766e" /></linearGradient></defs>
+        <style>
+          @\\69mport "https://attacker.example/escaped.css";
+          .a { fill: u\\72l(https://attacker.example/leak?x=1); }
+          .b { background: u/**/rl("https://attacker.example/comment.png"); }
+          .c { fill: url(#ok_grad); }
+        </style>
+        <rect style="fill: u\\000072 l(https://attacker.example/inline.png); background: \\69mage-set(url(https://attacker.example/is.png))" width="40" height="40" />
+        <circle fill="url(https://attacker.example/attr.svg#p)" cx="50" cy="50" r="10" />
+        <rect class="c" fill="url(#ok_grad)" x="10" y="10" width="20" height="20" />
+      </svg>
+    `
+    const safeSvg = sanitizeSvgForStandaloneExport(escapedSvg)
+    expect(safeSvg).not.toContain('attacker.example')
+    expect(safeSvg).not.toContain('image-set(')
+    expect(safeSvg).not.toContain('@import')
+    expect(safeSvg).toContain('url(#ok_grad)')
+  })
 })

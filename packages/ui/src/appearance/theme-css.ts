@@ -19,7 +19,7 @@ import type {
 const FORBIDDEN_AT_RULES = /@(?:import|namespace)\b/gi
 const FORBIDDEN_FUNCTIONS = /\b(?:image-set|-webkit-image-set|expression)\s*\(/gi
 const FORBIDDEN_PROPERTIES = /\b(?:-moz-binding|behavior)\s*:/gi
-const PROTECTED_SELECTOR_TAMPER = /\[data-agent-confirm[^\]]*\][^{]*\{[^}]*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?(?:\s|;|!|\})|pointer-events\s*:\s*none)/gi
+const PROTECTED_SELECTOR_TAMPER = /\[[^\]]*\bdata-agent-(?:confirm|secret|hidden)\b[^\]]*\]/gi
 
 function lineAt(source: string, index: number): number {
   let line = 1
@@ -91,7 +91,7 @@ export function sanitizeThemeCss(
   for (const match of cleaned.matchAll(PROTECTED_SELECTOR_TAMPER)) {
     errors.push({
       line: lineAt(cleaned, match.index ?? 0),
-      message: 'Clinical safety guardrail: themes cannot hide or disable [data-agent-confirm] controls.',
+      message: 'Clinical safety guardrail: themes cannot style or tamper with [data-agent-confirm] or protected agent controls.',
     })
   }
 

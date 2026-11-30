@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import type { AssistantMessage, Message, ToolResultMessage } from '@earendil-works/pi-ai'
+import type { AssistantMessage, Message, ModelThinkingLevel, ToolResultMessage } from '@earendil-works/pi-ai'
 import {
   AgentDoc,
   AssistantEntry,
@@ -39,6 +39,7 @@ import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
 import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import {
+  LLM_RUNTIME_HEADERS,
   deriveAgentSessionCareSetting,
   type AgentCompactionState,
   type AgentContentBlock,
@@ -59,6 +60,8 @@ import {
   type ExportAgentSessionResponse,
   type ForkAgentSessionRequest,
   type ListAgentDevReflectionsResponse,
+  type LlmProviderKind,
+  type LlmThinkingMode,
   type ModelCallDetail,
   type ModelCallSummary,
   type RenameAgentSessionRequest,
@@ -133,6 +136,7 @@ import { BetterSqliteAdapter } from '../infrastructure/agents/better-sqlite-adap
 import {
   classifyLlmError,
   INTERNAL_PROVIDER_IDS,
+  parseLlmHeaders,
   type ClinMeshProviderRegistry,
   type ResolvedTurnConfig,
 } from '../infrastructure/agents/byok-provider-resolver.ts'
@@ -955,6 +959,51 @@ export interface AgentSessionServiceOptions {
  * using the `pi_` table prefix. Hosts both Clinician Assistant sessions and strictly
  * isolated Patient Agent sessions (one per outpatient Encounter).
  */
+interface LastTurnModelMetadata {
+  readonly mode: 'mock' | 'server' | 'ephemeral'
+  readonly provider?: Exclude<LlmProviderKind, 'mock'>
+  readonly modelId: string
+  readonly thinkingLevel: ModelThinkingLevel
+  readonly thinkingMode: LlmThinkingMode
+  readonly baseUrl?: string
+}
+
+function toNonSecretTurnMetadata(
+  resolved: ResolvedTurnConfig,
+  headers?: Headers | Record<string, string | undefined>,
+): LastTurnModelMetadata {
+  if (resolved.isMock) {
+    return {
+      mode: 'mock',
+      modelId: resolved.modelId,
+      thinkingLevel: resolved.thinkingLevel,
+      thinkingMode: resolved.thinkingMode,
+    }
+  }
+  const parsed = parseLlmHeaders(headers)
+  if (parsed.apiKey !== undefined || resolved.localRuntime !== undefined || resolved.isInjected) {
+    return {
+      mode: 'ephemeral',
+      modelId: resolved.modelId,
+      thinkingLevel: resolved.thinkingLevel,
+      thinkingMode: resolved.thinkingMode,
+    }
+  }
+  const provider = resolved.publicProvider === 'openai-compatible'
+    || resolved.publicProvider === 'anthropic'
+    || resolved.publicProvider === 'gemini'
+    ? resolved.publicProvider
+    : undefined
+  return {
+    mode: 'server',
+    ...(provider === undefined ? {} : { provider }),
+    modelId: resolved.modelId,
+    thinkingLevel: resolved.thinkingLevel,
+    thinkingMode: resolved.thinkingMode,
+    ...(resolved.baseUrl === undefined ? {} : { baseUrl: resolved.baseUrl }),
+  }
+}
+
 export class AgentSessionService {
   readonly #harness: Harness
   readonly #adapter: BetterSqliteAdapter
@@ -973,7 +1022,7 @@ export class AgentSessionService {
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #hisAuthByConversation: Map<number, EphemeralHisAuthContext>
   readonly #activeActorByConversation: Map<number, string>
-  readonly #lastTurnLlmBySession = new Map<string, ResolvedTurnConfig>()
+  readonly #lastTurnModelBySession = new Map<string, LastTurnModelMetadata>()
   readonly #queuedBindingBySubmission = new Map<number, { providerSessionId: string; bindingToken: string }>()
   readonly #visibleCaseReader: VisibleCaseReader | undefined
   readonly #shutdown = new AbortController()
@@ -1542,7 +1591,7 @@ export class AgentSessionService {
     this.#activeWatchers.clear()
     this.#hisAuthByConversation.clear()
     this.#activeActorByConversation.clear()
-    this.#lastTurnLlmBySession.clear()
+    this.#lastTurnModelBySession.clear()
     this.#openArtifact.close()
     await this.#harness.close(BACKGROUND_CONTEXT)
     await this.#adapter.close()
@@ -1736,7 +1785,7 @@ export class AgentSessionService {
   async deleteClinicianSession(actor: ActorContext, sessionId: string): Promise<void> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
-    this.#lastTurnLlmBySession.delete(sessionId)
+    this.#lastTurnModelBySession.delete(sessionId)
     void this.#openArtifact.detachSession(sessionId).catch(() => undefined)
     await this.#harness.commit(async (tx) => {
       const meta = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
@@ -1866,7 +1915,7 @@ export class AgentSessionService {
     const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
     const approvedMemories = await this.#approvedMemoriesFor(actor)
     this.#activeActorByConversation.set(conversation.id, actor.actorId)
-    this.#lastTurnLlmBySession.set(meta.sessionId, resolved)
+    this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
     this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
     if (!isBusy) {
       this.#devReflection.startTurn(conversation.id)
@@ -2753,8 +2802,26 @@ export class AgentSessionService {
       }
     }
 
-    const resolved = this.#lastTurnLlmBySession.get(sessionId)
-      ?? this.#providers.resolveTurnConfig('assistant', new Headers())
+    const lastModel = this.#lastTurnModelBySession.get(sessionId)
+    let resolved: ResolvedTurnConfig | null = null
+    if (lastModel?.mode === 'mock') {
+      const wakeHeaders = new Headers()
+      wakeHeaders.set(LLM_RUNTIME_HEADERS.mode, 'mock')
+      wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
+      wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
+      wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
+      resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders)
+    } else if (lastModel?.mode === 'server') {
+      const wakeHeaders = new Headers()
+      if (lastModel.provider !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.provider, lastModel.provider)
+      if (lastModel.baseUrl !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.baseUrl, lastModel.baseUrl)
+      wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
+      wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
+      wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
+      resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders)
+    } else if (lastModel === undefined) {
+      resolved = this.#providers.resolveTurnConfig('assistant', new Headers())
+    }
 
     if (resolved !== null) {
       const providerSessionId = await this.#ensureProviderSessionId(conversation)
@@ -2868,7 +2935,7 @@ export class AgentSessionService {
     const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
     const approvedMemories = await this.#approvedMemoriesFor(actor)
     this.#activeActorByConversation.set(conversation.id, actor.actorId)
-    this.#lastTurnLlmBySession.set(meta.sessionId, resolved)
+    this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
     this.#bindEphemeralHisAuth(conversation.id, meta, headers)
     this.#devReflection.startTurn(conversation.id)
     const openArtifactActive = this.#openArtifact.isEnabledForSession({

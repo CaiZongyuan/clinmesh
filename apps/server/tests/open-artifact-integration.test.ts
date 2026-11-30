@@ -577,6 +577,91 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     unsub()
   })
 
+  it('does not retain BYOK credentials across turns and drafts subsequent idle owner wakes', async () => {
+    const fake = await startFakeDaemon()
+    fakeDaemons.push(fake)
+
+    let upstreamHits = 0
+    const upstreamServer = createServer((req, res) => {
+      upstreamHits += 1
+      req.resume()
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      const chunk1 = JSON.stringify({
+        id: 'chatcmpl-byok-wake-test',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: 'gpt-4.1-mini',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'BYOK 首轮回复完成。' }, finish_reason: null }],
+      })
+      const chunk2 = JSON.stringify({
+        id: 'chatcmpl-byok-wake-test',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: 'gpt-4.1-mini',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      })
+      res.write(`data: ${chunk1}\n\n`)
+      res.write(`data: ${chunk2}\n\n`)
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>(resolveListen => upstreamServer.listen(0, '127.0.0.1', () => resolveListen()))
+    const addr = upstreamServer.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+
+    try {
+      const { runtime } = await createRuntime({
+        openArtifact: {
+          enabled: true,
+          autoStart: false,
+          home: fake.home,
+          workspaceDir: join(dirOrFallback(), 'ws-byok-no-retain'),
+        },
+      })
+      const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      await runtime.openArtifact.startDaemon()
+
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: mockHeaders(cookie),
+        body: JSON.stringify({ title: 'BYOK 凭证不保留验证' }),
+      })).json())
+
+      const byokHeaders = {
+        cookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+        [LLM_RUNTIME_HEADERS.baseUrl]: `http://127.0.0.1:${port}/v1`,
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-ephemeral-byok-secret-do-not-retain',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
+      }
+      const sendRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+        method: 'POST',
+        headers: byokHeaders,
+        body: JSON.stringify({ content: '用 BYOK 跑一轮' }),
+      })
+      expect(sendRes.status).toBe(202)
+      await waitForIdle(
+        runtime,
+        cookie,
+        created.session.sessionId,
+        d => d.messages.some(m => m.role === 'assistant'),
+      )
+      expect(upstreamHits).toBe(1)
+
+      // Owner wake arrives after BYOK turn completed: must draft instead of reusing the prior BYOK secret!
+      const wakeResult = await fake.wake({
+        session: created.session.sessionId,
+        text: '[Artifact comment sent to agent]\n请继续润色图表标题',
+      })
+      expect(wakeResult.status).toBe('drafted')
+      expect(upstreamHits).toBe(1)
+    } finally {
+      await new Promise<void>(resolveClose => upstreamServer.close(() => resolveClose()))
+    }
+  })
+
   it('scopes /api/open-artifact/events SSE stream to the authenticated actor and owned sessions', async () => {
     const fake = await startFakeDaemon()
     fakeDaemons.push(fake)

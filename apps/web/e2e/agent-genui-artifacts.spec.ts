@@ -184,11 +184,13 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
 
     // Verify Focused Artifact chip is attached above composer & removable via close button
     await expect(page.getByText(/当前聚焦/).first()).toBeVisible()
+    await expect(page.getByText('已在安全隔离沙箱中渲染 WBC 趋势图与 DRG 推演视图。')).toBeVisible({ timeout: 15_000 })
 
     // 5. Create Markdown artifact directly via tool -> auto-opens in split panel
     await composer.fill('生成病例时间轴产物')
     await composer.press('Enter')
     await expect(artifactPanel.getByText('病例时间轴 v1')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText('已生成可版本追溯的病例时间轴产物。')).toBeVisible({ timeout: 15_000 })
 
     // 5b. Create full HTML document artifact with <!DOCTYPE html><head><meta charset="UTF-8"><meta name="viewport"...>
     // Must render cleanly inside ArtifactPanel with ZERO sandbox rejection error!
@@ -196,6 +198,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await composer.press('Enter')
     const panelFrame = artifactPanel.frameLocator('iframe[data-cm-widget-frame="true"]')
     await expect(panelFrame.locator('#full-html-artifact-heading')).toContainText('DRG 核心公式与权重说明', { timeout: 15_000 })
+    await expect(page.getByText('已生成 DRG 付费原理可视化学习笔记 HTML 产物。')).toBeVisible({ timeout: 15_000 })
     await expect(artifactPanel.getByText(/已拒绝渲染/)).toHaveCount(0)
 
     // 5c. Close the right-side Artifact Panel and verify it can be reopened & switched from the persistent header button

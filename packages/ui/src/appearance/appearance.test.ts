@@ -226,6 +226,18 @@ describe('ClinMesh Appearance & Theme Engine', () => {
     }
   })
 
+  it('rejects clickjacking overlays or any styling targeting protected agent controls', () => {
+    const overlayCss = '[data-agent-confirm] { position: fixed; inset: 0; z-index: 999999; opacity: .001; }'
+    const secretCss = '[data-agent-secret] { color: red; }'
+    for (const css of [overlayCss, secretCss]) {
+      const result = sanitizeThemeCss(css)
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.errors.some(err => err.message.includes('data-agent-confirm'))).toBe(true)
+      }
+    }
+  })
+
   it('rejects malformed or incomplete manifest options instead of casting them', () => {
     const base = { apiVersion: 1, id: 'custom-opt-test', name: 'Custom Opt Test' }
     const cases: readonly unknown[] = [

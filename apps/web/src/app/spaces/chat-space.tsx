@@ -55,6 +55,7 @@ import {
   getLlmProviderCatalog,
   listAgentSessions,
   listClinicalEntities,
+  mergeNewerSessionDetail,
   recallQueuedAgentInput,
   renameAgentSession,
   resetAgentSession,
@@ -630,8 +631,11 @@ export function ChatSpace({
       setQuotedText(null)
       setSelectedPassage(null)
       setAttachedEntities([])
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
+      queryClient.setQueryData<AgentSessionDetail>(
+        ['chat-space-detail', detail.session.sessionId],
+        prev => mergeNewerSessionDetail(prev, detail),
+      )
       void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
     },
   })
@@ -653,8 +657,11 @@ export function ChatSpace({
       return retryLatestAgentMessage(selectedSessionId)
     },
     onSuccess: detail => {
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
+      queryClient.setQueryData<AgentSessionDetail>(
+        ['chat-space-detail', detail.session.sessionId],
+        prev => mergeNewerSessionDetail(prev, detail),
+      )
     },
   })
 
@@ -716,8 +723,11 @@ export function ChatSpace({
       return resolveAgentApproval(selectedSessionId, approvalId, { approved })
     },
     onSuccess: detail => {
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
+      queryClient.setQueryData<AgentSessionDetail>(
+        ['chat-space-detail', detail.session.sessionId],
+        prev => mergeNewerSessionDetail(prev, detail),
+      )
     },
   })
 
