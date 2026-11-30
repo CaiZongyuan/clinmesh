@@ -6,7 +6,7 @@ ClinMesh 将统一领域语言拆分为三个边界清晰的上下文，避免�
 
 - [医院业务域（Clinical HIS）](./docs/glossaries/clinical-his/GLOSSARY.md)：中国公立医院的纯临床与院务业务概念，涵盖人员岗位、业务动作与授权策略、患者就诊、诊断质控、医技检查、处方医嘱、药房发药、收费医保、DRG 与库存；不含技术框架或仿真实现词汇。
 - [仿真与评测域（Simulation & Evaluation）](./docs/glossaries/simulation/GLOSSARY.md)：可重复合成医院运行环境、数据世代隔离、合成患者与病例真值、虚拟患者扮演、结果快照、公开去标识影像／病理素材及受测智能体边界。
-- [系统与智能体协作域（System & Agent Collaboration）](./docs/glossaries/system-agent/GLOSSARY.md)：身份认证与受审计参与者、受控命令与回执语义、FHIR 只读互操作与审计链、嵌入式临床助手原位协作机制，以及机器可校验业务本体与文档门户投影模型。
+- [系统与智能体协作域（System & Agent Collaboration）](./docs/glossaries/system-agent/GLOSSARY.md)：身份认证与受审计参与者、受控命令与回执语义、FHIR 只读互操作与审计链、多空间临床智能体协同与生成式展示产物模型，以及机器可校验业务本体与文档门户投影模型。
 
 ## 上下文关系
 

@@ -5,7 +5,9 @@ export type ContextCompositionSegmentKey =
   | 'system_prompt'
   | 'tool_definitions'
   | 'clinical_context'
+  | 'compacted_summary'
   | 'messages'
+  | 'tool_calls'
   | 'tool_results'
   | 'thinking'
   | 'remaining'
@@ -14,25 +16,24 @@ const USED_SEGMENT_KEYS = [
   'system_prompt',
   'tool_definitions',
   'clinical_context',
+  'compacted_summary',
   'messages',
+  'tool_calls',
   'tool_results',
   'thinking',
 ] as const
 
 type UsedSegmentKey = typeof USED_SEGMENT_KEYS[number]
 
-const ALL_SEGMENT_KEYS: readonly ContextCompositionSegmentKey[] = [
-  ...USED_SEGMENT_KEYS,
-  'remaining',
-]
-
 const SEGMENT_LABELS: Readonly<Record<ContextCompositionSegmentKey, { zh: string; en: string }>> = {
-  system_prompt: { zh: 'System Prompt', en: 'System Prompt' },
-  tool_definitions: { zh: '工具定义', en: 'Tool definitions' },
-  clinical_context: { zh: '临床作用域上下文', en: 'Clinical scope context' },
-  messages: { zh: '对话消息', en: 'Messages' },
-  tool_results: { zh: '工具调用与结果', en: 'Tool calls & results' },
-  thinking: { zh: '历史思考', en: 'Reasoning' },
+  system_prompt: { zh: '系统提示词', en: 'System prompt' },
+  tool_definitions: { zh: '工具与技能定义', en: 'Tool definitions' },
+  clinical_context: { zh: '临床作用域注入', en: 'Clinical context' },
+  compacted_summary: { zh: '早期压缩摘要', en: 'Compacted summary' },
+  messages: { zh: '对话正文', en: 'Conversation text' },
+  tool_calls: { zh: '工具调用参数', en: 'Tool calls' },
+  tool_results: { zh: '工具返回结果', en: 'Tool results' },
+  thinking: { zh: '历史推理过程', en: 'Reasoning' },
   remaining: { zh: '剩余窗口', en: 'Remaining window' },
 }
 
@@ -63,7 +64,9 @@ function scaleBucketsProportionally(
     system_prompt: 0,
     tool_definitions: 0,
     clinical_context: 0,
+    compacted_summary: 0,
     messages: 0,
+    tool_calls: 0,
     tool_results: 0,
     thinking: 0,
   }
@@ -124,6 +127,10 @@ export interface ContextCompositionBarProps {
   zh: boolean
 }
 
+/**
+ * 8-category descending semantic context composition bar (splitting tool_calls vs tool_results
+ * and clinical_context vs compacted_summary, remaining fixed last).
+ */
 export function ContextCompositionBar({
   call,
   previousCall,
@@ -142,26 +149,44 @@ export function ContextCompositionBar({
   const rawBuckets: Record<UsedSegmentKey, number> = {
     system_prompt: byKind?.INSTRUCTIONS ?? 0,
     tool_definitions: byKind?.TOOL_DEFINITION ?? 0,
-    clinical_context: (byKind?.CLINICAL_CONTEXT ?? 0) + (byKind?.COMPACTED_SUMMARY ?? 0),
+    clinical_context: byKind?.CLINICAL_CONTEXT ?? 0,
+    compacted_summary: byKind?.COMPACTED_SUMMARY ?? 0,
     messages: (byKind?.USER_MESSAGE ?? 0) + (byKind?.ASSISTANT_MESSAGE ?? 0),
-    tool_results: (byKind?.TOOL_CALL ?? 0) + (byKind?.TOOL_RESULT ?? 0),
+    tool_calls: byKind?.TOOL_CALL ?? 0,
+    tool_results: byKind?.TOOL_RESULT ?? 0,
     thinking: byKind?.REASONING ?? 0,
   }
   const scaled = scaleBucketsProportionally(rawBuckets, usedTokens)
   const remainingTokens = Math.max(0, contextWindow - usedTokens)
 
-  const segments = ALL_SEGMENT_KEYS.map((key) => {
-    const tokens = key === 'remaining' ? remainingTokens : scaled[key]
-    const ratio = contextWindow > 0 ? Math.min(1, Math.max(0, tokens / contextWindow)) : 0
-    const label = SEGMENT_LABELS[key]
-    return {
-      key,
-      label: zh ? label.zh : label.en,
-      tokens,
-      ratio,
-      pctLabel: formatWindowPercentage(tokens, contextWindow),
-    }
-  })
+  // Sort used categories descending by token share (stable tie-breaker by canonical order),
+  // keeping 'remaining' pinned as the final row.
+  const usedSegments = USED_SEGMENT_KEYS
+    .map((key, index) => {
+      const tokens = scaled[key]
+      const ratio = contextWindow > 0 ? Math.min(1, Math.max(0, tokens / contextWindow)) : 0
+      const label = SEGMENT_LABELS[key]
+      return {
+        key: key as ContextCompositionSegmentKey,
+        order: index,
+        label: zh ? label.zh : label.en,
+        tokens,
+        ratio,
+        pctLabel: formatWindowPercentage(tokens, contextWindow),
+      }
+    })
+    .sort((a, b) => b.tokens - a.tokens || a.order - b.order)
+
+  const remainingSegment = {
+    key: 'remaining' as ContextCompositionSegmentKey,
+    order: USED_SEGMENT_KEYS.length,
+    label: zh ? SEGMENT_LABELS.remaining.zh : SEGMENT_LABELS.remaining.en,
+    tokens: remainingTokens,
+    ratio: contextWindow > 0 ? Math.min(1, Math.max(0, remainingTokens / contextWindow)) : 1,
+    pctLabel: formatWindowPercentage(remainingTokens, contextWindow),
+  }
+
+  const segments = [...usedSegments, remainingSegment]
 
   const deltaFromPrevious = call && previousCall
     ? call.usage.promptTokens - previousCall.usage.promptTokens
@@ -254,14 +279,14 @@ export function ContextCompositionBar({
       ) : cacheReadTokens > 0 ? (
         <p className="mt-2 text-xs text-muted-foreground" data-testid="context-cache-read-note">
           {zh
-            ? `分类数值按内容长度比例分配到总输入；本次提示词缓存命中 ${formatTokenCount(cacheReadTokens)} tokens（${cacheHitPct}）。`
-            : `Categories scaled proportionally to prompt tokens; prompt cache hit ${formatTokenCount(cacheReadTokens)} tokens (${cacheHitPct}).`}
+            ? `八类构成按内容长度比例分配并按占比降序排列；本次提示词缓存命中 ${formatTokenCount(cacheReadTokens)} tokens（${cacheHitPct}）。`
+            : `Eight categories scaled proportionally and sorted descending; prompt cache hit ${formatTokenCount(cacheReadTokens)} tokens (${cacheHitPct}).`}
         </p>
       ) : (
         <p className="mt-2 text-xs text-muted-foreground">
           {zh
-            ? '分类数值按各部分长度比例分配到本次实际读取的总输入 tokens。'
-            : 'Category figures are scaled proportionally to total prompt tokens read on this call.'}
+            ? '八类构成按各部分长度比例分配并按占比降序排列至总输入 tokens。'
+            : 'Eight categories scaled proportionally and sorted descending by token share.'}
         </p>
       )}
     </section>

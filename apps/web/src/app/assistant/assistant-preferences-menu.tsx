@@ -9,6 +9,7 @@ import {
 } from '@clinmesh/ui/components/popover'
 import { Switch } from '@clinmesh/ui/components/switch'
 import { Textarea } from '@clinmesh/ui/components/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookMarkedIcon,
@@ -24,6 +25,12 @@ import {
   listClinicianMemories,
   updateClinicianMemory,
 } from '../agent-sessions-api.ts'
+import {
+  updateAssistantUxPreferences,
+  useAssistantUxPreferences,
+  type AssistantReasoningDisplay,
+  type AssistantSoundCueMode,
+} from './assistant-ux-storage.ts'
 
 const INSTRUCTION_PRESETS = [
   {
@@ -53,7 +60,12 @@ export interface AssistantPreferencesMenuProps {
   sessionId: string | null
   customInstructions: string | null | undefined
   autoCompact: boolean
-  onSaveSessionSettings: (input: { customInstructions?: string | null; autoCompact?: boolean }) => void
+  presentationEnabled?: boolean | undefined
+  onSaveSessionSettings: (input: {
+    customInstructions?: string | null
+    autoCompact?: boolean
+    presentationEnabled?: boolean
+  }) => void
   savePending: boolean
   openOverride?: boolean
   onOpenOverrideChange?: (open: boolean) => void
@@ -62,12 +74,13 @@ export interface AssistantPreferencesMenuProps {
 
 /**
  * Combined Session Clinical Instructions (/instructions), Auto-Compaction policy toggle,
- * and Human-in-the-Loop Clinician Memory (Approve / Discard) popover.
+ * Presentation (GenUI/Artifacts) capability switch, quick UX controls, and Clinician Memory.
  */
 export function AssistantPreferencesMenu({
   sessionId,
   customInstructions,
   autoCompact,
+  presentationEnabled,
   onSaveSessionSettings,
   savePending,
   openOverride,
@@ -75,6 +88,7 @@ export function AssistantPreferencesMenu({
   zh,
 }: AssistantPreferencesMenuProps): React.JSX.Element {
   const queryClient = useQueryClient()
+  const ux = useAssistantUxPreferences()
   const [internalOpen, setInternalOpen] = useState(false)
   const open = openOverride ?? internalOpen
   const setOpen = (next: boolean) => {
@@ -179,6 +193,70 @@ export function AssistantPreferencesMenu({
               disabled={savePending}
               onCheckedChange={checked => onSaveSessionSettings({ autoCompact: checked })}
             />
+          </div>
+
+          {presentationEnabled !== undefined ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">
+                  {zh ? '可视化与产物（GenUI & Artifacts）' : 'GenUI & Artifacts'}
+                </div>
+                <div className="text-[0.6875rem] text-muted-foreground">
+                  {zh ? '关闭时零额外工具开销以保持门诊极速；开启后可生成图表与报告产物' : 'Zero overhead when off; enables charts, widgets, and versioned artifacts'}
+                </div>
+              </div>
+              <Switch
+                aria-label={zh ? '切换当前会话可视化与产物能力' : 'Toggle session GenUI & Artifacts'}
+                checked={presentationEnabled}
+                data-testid="assistant-pref-presentation-switch"
+                disabled={savePending}
+                onCheckedChange={checked => onSaveSessionSettings({ presentationEnabled: checked })}
+              />
+            </div>
+          ) : null}
+
+          {/* Quick Assistant UX Controls */}
+          <div className="space-y-2 rounded-lg border border-border bg-muted/20 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[0.6875rem] font-medium text-muted-foreground">
+                {zh ? '思考过程展示' : 'Reasoning view'}
+              </span>
+              <ToggleGroup
+                aria-label={zh ? '思考过程展示模式' : 'Reasoning display mode'}
+                onValueChange={values => {
+                  const next = (values as AssistantReasoningDisplay[])[0]
+                  if (next) updateAssistantUxPreferences({ reasoningDisplay: next })
+                }}
+                size="sm"
+                spacing={0}
+                value={[ux.reasoningDisplay]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>
+                <ToggleGroupItem value="continuous">{zh ? '展开' : 'Full'}</ToggleGroupItem>
+                <ToggleGroupItem value="collapsed">{zh ? '折叠' : 'Fold'}</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[0.6875rem] font-medium text-muted-foreground">
+                {zh ? '柔和提示音' : 'Sound cues'}
+              </span>
+              <ToggleGroup
+                aria-label={zh ? '柔和提示音模式' : 'Sound cue mode'}
+                onValueChange={values => {
+                  const next = (values as AssistantSoundCueMode[])[0]
+                  if (next) updateAssistantUxPreferences({ soundCueMode: next })
+                }}
+                size="sm"
+                spacing={0}
+                value={[ux.soundCueMode]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="off">{zh ? '关' : 'Off'}</ToggleGroupItem>
+                <ToggleGroupItem value="background">{zh ? '后台' : 'Bg'}</ToggleGroupItem>
+                <ToggleGroupItem value="always">{zh ? '开' : 'On'}</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
           </div>
 
           {/* Session-level clinical instructions (/instructions) */}

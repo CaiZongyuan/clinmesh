@@ -71,7 +71,7 @@ Web 窄屏（`< 768px`）通过 `CompactSpaceSheet` 与顶部 `← 返回` 承�
 | `secondary` / `muted` | 中性状态、辅助表面和弱化文字 |
 | `border` / `input` | 分隔线和控件边界 |
 
-外观引擎（`clinmesh.appearance:v2`，自动无损迁移旧 `clinmesh.preferences:v1`，首屏内联防 FOUC）提供 6 套通过 WCAG AA 校验的内置主题（保留原版浅灰／纯白／临床蓝的 `default`，以及 `quiet-studio`、`ward-precision`、`warm-chart`、`scrub-fresh`、`ink-editorial` 5 套原创洁净室主题），均支持浅／深／跟随系统模式、主题级局部选项、悬停实时试穿与 `?theme=default` 会话级 **Theme Safe Mode**。支持导入／导出零 JS 本地 `.zip` 主题包（IndexedDB 持久化），Tokenizer 级 CSS 净化拦截一切外部请求并强制锁定 `--specimen-cap-*` 采血管管帽色与 `data-agent-confirm` 安全门禁样式。
+外观引擎（`clinmesh.appearance:v2`，自动无损迁移旧 `clinmesh.preferences:v1`，首屏内联防 FOUC）提供 6 套通过 WCAG AA 校验的内置主题（保留原版浅灰／纯白／临床蓝的 `default`，以及 `quiet-studio`、`ward-precision`、`warm-chart`、`scrub-fresh`、`ink-editorial` 5 套原创洁净室主题），均支持浅／深／跟随系统模式、主题级局部选项、三档动效偏好（`motionMode: system | reduced | full`，驱动集中式 `--cm-duration-*` / `--cm-ease-*` / `--cm-distance-*` / `--cm-blur-*` 语义 Motion Tokens）、悬停实时试穿与 `?theme=default` 会话级 **Theme Safe Mode**。支持导入／导出零 JS 本地 `.zip` 主题包（IndexedDB 持久化），Tokenizer 级 CSS 净化拦截一切外部请求并强制锁定 `--specimen-cap-*` 采血管管帽色与 `data-agent-confirm` 安全门禁样式。
 
 ## 共用卡片工作台
 
@@ -86,7 +86,7 @@ Web 窄屏（`< 768px`）通过 `CompactSpaceSheet` 与顶部 `← 返回` 承�
 
 - **提交态、缺项门禁与选项样式**：提交中主按钮换为转圈“正在…”并变暗锁定主卡，结束后焦点回到主按钮；缺少必填项时主按钮使用虚线框并写明“还差：…”。写入业务数据的表单选项选中后整块实心带勾（勾不计入无障碍名）；仅切换视图或筛选的按钮组与分段页签一致，采用浅灰底槽加白色滑块且不带勾；队列选中行为浅蓝底加蓝边，系统减少动效偏好下关闭过渡动画。
 - **患者队列行与完成通知**：门诊医生、分诊与药房共用患者行结构（姓名与状态、补充信息、完整业务号码与边界内复制按钮，超长号码或大字号完整换行不裁切；医生队列不设头像或额外灰底，三个等宽计数页签共享滑块过渡）。Toast 挂载于 `.clinmesh-web-root` 右下角（最多堆叠 2 条、3.5 秒自动消退，正文指针穿透以免遮挡下方行内确认，仅显式操作与关闭按钮接收点击）。分诊与门诊收费处理完自动跳下一条；挂号与门诊药房保留当前结果并在操作栏提供“下一位：姓名”；门诊医生完诊后留在只读病例。
-- **Agent Presence 与高危确认门禁**：内置 `Clinician Assistant` 执行感知、导航、起草与核验时由 `agent-presence-overlay.tsx` 渲染边缘流光、扫描线、元素高亮与虚拟光标（可在“设置 → 外观”开关），完成后自动退出；高危正式写入挂起呈现结构化临床审批卡片，前端高风险提交控件同步标注 `data-agent-confirm`，侧栏与私密输入分别标注 `data-agent-hidden` 与 `data-agent-secret`，详见[临床助手能力与协作指南](guides/agent-capabilities.md#反馈时序)。
+- **Agent Presence、流式助手体验与高危确认门禁**：内置 `Clinician Assistant` 执行感知、导航、起草与核验时由 `agent-presence-overlay.tsx` 渲染边缘流光、扫描线、元素高亮与虚拟光标（可在“设置 → 外观”开关），完成后自动退出；对话抽屉与 `/chat` 共用有序内容渲染、流式合成器平滑跟底与 `::highlight()` 增量渐显、三态两行步进思考窗、轮次快速导航及 Claude 风格 `ArtifactPanel`（`/chat` 可拖拽分屏，临床抽屉覆盖浮层并支持一键跳入 `/chat`，附只读 Source、线性版本历史与输入框聚焦产物胶囊）；高危正式写入挂起呈现结构化临床审批卡片，前端高风险提交控件同步标注 `data-agent-confirm`，侧栏与私密输入分别标注 `data-agent-hidden` 与 `data-agent-secret`，详见[临床助手能力与协作指南](guides/agent-capabilities.md#反馈时序)。
 - **收费与药房卡片编排**：门诊收费抬头姓名、说明与合计紧凑同排，应收表格与表尾排除已收挂号费（仅作只读说明），药品总项下附同版本原处方明细行（不参与二次合计）；费用更正、医保待遇与支付记录按需展开，“选择多项收费”独立弹窗承接跨筛选保留的已选清单及合并收款预览／逐分配原款退款（资金规则见[收费、结算与医保](architecture/billing-and-insurance.md)）。门诊药房先展示一行审核结论与头部过敏警示，再在药品条目内就地展示批次与本次发放数量（发药与库存规则见[处方、医嘱与药事](architecture/orders-and-pharmacy.md)）。
 
 ## 门诊医生工作台

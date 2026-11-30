@@ -1,0 +1,334 @@
+import { OPEN_ARTIFACT_HARNESS_NAME } from '@clinmesh/contracts/open-artifact'
+import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Button } from '@clinmesh/ui/components/button'
+import {
+  embedArtifact,
+  type EmbedSavedState,
+  type EmbeddedArtifact,
+} from '@open-artifact/harness-kit/embed'
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  ExternalLinkIcon,
+  LoaderCircleIcon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+  XIcon,
+} from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  formatOpenArtifactTypeLabel,
+  isTrustedEmbedUrl,
+} from './open-artifact-api.ts'
+import { openArtifactTypeIcon } from './open-artifact-card.tsx'
+import { useArtifactPanelWidth } from './artifact-panel.tsx'
+
+export interface OpenArtifactFrameProps {
+  artifactId: string
+  url: string
+  viewUrl: string
+  title: string
+  artifactType: string
+  embedOrigins: readonly string[]
+  zh: boolean
+  onClose: () => void
+  onRefreshUrl?: () => void
+  onNewSession?: (prompt: string) => void
+  onOpenSession?: (sessionId: string) => void
+  onCommentSent?: (text: string) => void
+}
+
+function readHostColorScheme(): 'light' | 'dark' {
+  if (typeof document === 'undefined') return 'light'
+  const root = document.documentElement
+  if (root.classList.contains('dark') || root.dataset.theme === 'dark') {
+    return 'dark'
+  }
+  return 'light'
+}
+
+export function OpenArtifactFrame({
+  artifactId,
+  url,
+  viewUrl,
+  title,
+  artifactType,
+  embedOrigins,
+  zh,
+  onClose,
+  onRefreshUrl,
+  onNewSession,
+  onOpenSession,
+  onCommentSent,
+}: OpenArtifactFrameProps): React.JSX.Element {
+  const { width, resize, reset } = useArtifactPanelWidth()
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const embeddedRef = useRef<EmbeddedArtifact | null>(null)
+  const dragStartRef = useRef<{ x: number; width: number } | null>(null)
+
+  const [shellReady, setShellReady] = useState(false)
+  const [resolvedTitle, setResolvedTitle] = useState(title)
+  const [resolvedType, setResolvedType] = useState(artifactType)
+  const [savedState, setSavedState] = useState<EmbedSavedState | null>(null)
+  const [confirmUnsavedClose, setConfirmUnsavedClose] = useState(false)
+  const [frameError, setFrameError] = useState<string | null>(null)
+
+  const trusted = isTrustedEmbedUrl(viewUrl, embedOrigins)
+  const Icon = openArtifactTypeIcon(resolvedType)
+  const typeLabel = formatOpenArtifactTypeLabel(resolvedType, zh)
+
+  useEffect(() => {
+    setResolvedTitle(title)
+    setResolvedType(artifactType)
+    setConfirmUnsavedClose(false)
+    setFrameError(null)
+    setShellReady(false)
+    setSavedState(null)
+  }, [artifactId, artifactType, title, viewUrl])
+
+  const requestClose = useCallback(() => {
+    if (savedState?.leaveLosesWork && !confirmUnsavedClose) {
+      setConfirmUnsavedClose(true)
+      return
+    }
+    onClose()
+  }, [confirmUnsavedClose, onClose, savedState?.leaveLosesWork])
+
+  // Mount @open-artifact/harness-kit/embed handshake only when viewUrl is verified in embedOrigins
+  useEffect(() => {
+    if (!trusted) return
+    const iframe = iframeRef.current
+    if (!iframe) return
+
+    const view = embedArtifact(iframe, {
+      url: viewUrl,
+      harness: OPEN_ARTIFACT_HARNESS_NAME,
+      agentName: zh ? 'ClinMesh 助手' : 'ClinMesh Assistant',
+      toolbar: true,
+      switcher: true,
+      theme: { scheme: readHostColorScheme() },
+      onReady: (info) => {
+        setShellReady(true)
+        if (info.title) setResolvedTitle(info.title)
+        if (info.type) setResolvedType(info.type)
+      },
+      onSaved: (state) => {
+        setSavedState(state)
+        if (!state.leaveLosesWork) {
+          setConfirmUnsavedClose(false)
+        }
+      },
+      onNewSession: ({ prompt }) => {
+        if (prompt && onNewSession) onNewSession(prompt)
+      },
+      onOpenSession: ({ session }) => {
+        if (session && onOpenSession) onOpenSession(session)
+      },
+      onCommentSent: ({ text }) => {
+        if (text && onCommentSent) onCommentSent(text)
+      },
+      onClose: () => {
+        requestClose()
+      },
+      onError: (err) => {
+        setFrameError(err instanceof Error ? err.message : String(err))
+      },
+    })
+    embeddedRef.current = view
+
+    // Sync light/dark theme changes live with Open Artifact Shell
+    const observer = new MutationObserver(() => {
+      view.setTheme({ scheme: readHostColorScheme() })
+    })
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme'],
+    })
+
+    return () => {
+      observer.disconnect()
+      view.destroy()
+      embeddedRef.current = null
+    }
+  }, [onCommentSent, onNewSession, onOpenSession, requestClose, trusted, viewUrl, zh])
+
+  return (
+    <aside
+      aria-label={zh ? `Open Artifact 编辑器：${resolvedTitle}` : `Open Artifact Editor: ${resolvedTitle}`}
+      className="relative flex h-full shrink-0 border-l bg-card"
+      data-cm-open-artifact-frame={artifactId}
+      style={{ width }}
+    >
+      {/* Resizable left edge */}
+      <div
+        aria-label={zh ? '拖拽调整编辑器宽度（双击重置）' : 'Resize editor pane (double-click to reset)'}
+        aria-orientation="vertical"
+        aria-valuemax={860}
+        aria-valuemin={380}
+        aria-valuenow={width}
+        className="group relative z-10 w-2 shrink-0 cursor-col-resize select-none outline-none"
+        onDoubleClick={reset}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.preventDefault()
+          const step = event.shiftKey ? 32 : 12
+          resize(width + (event.key === 'ArrowLeft' ? step : -step))
+        }}
+        onPointerCancel={() => { dragStartRef.current = null }}
+        onPointerDown={(event) => {
+          dragStartRef.current = { x: event.clientX, width }
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          if (!dragStartRef.current) return
+          const delta = dragStartRef.current.x - event.clientX
+          resize(dragStartRef.current.width + delta)
+        }}
+        onPointerUp={() => { dragStartRef.current = null }}
+        role="separator"
+        tabIndex={0}
+      >
+        <div className="mx-auto h-full w-px bg-border transition-colors group-hover:bg-primary/60" />
+      </div>
+
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Header Bar */}
+        <div className="flex items-center justify-between gap-2 border-b bg-card px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-md border bg-info/10 text-info">
+              <Icon aria-hidden="true" className="size-3.5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-xs font-semibold text-foreground">{resolvedTitle}</span>
+                <Badge className="h-4 shrink-0 px-1.5 text-[10px]" variant="secondary">
+                  {typeLabel}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span className="truncate font-mono">{url}</span>
+                {savedState?.leaveLosesWork ? (
+                  <Badge className="h-4 px-1 text-[10px]" variant="outline">
+                    {zh ? '未保存更改' : 'Unsaved'}
+                  </Badge>
+                ) : shellReady ? (
+                  <span className="inline-flex items-center gap-0.5 text-success">
+                    <CheckIcon aria-hidden="true" className="size-3" />
+                    <span>{zh ? '已连接' : 'Connected'}</span>
+                  </span>
+                ) : trusted ? (
+                  <span className="inline-flex items-center gap-0.5 text-muted-foreground">
+                    <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+                    <span>{zh ? '连接编辑器…' : 'Connecting…'}</span>
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {onRefreshUrl ? (
+              <Button
+                aria-label={zh ? '刷新编辑器连接' : 'Refresh editor view'}
+                onClick={onRefreshUrl}
+                size="icon-xs"
+                title={zh ? '刷新编辑器连接' : 'Refresh editor view'}
+                type="button"
+                variant="ghost"
+              >
+                <RefreshCwIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+            ) : null}
+            {trusted ? (
+              <Button
+                aria-label={zh ? '在新标签页打开' : 'Open in new tab'}
+                onClick={() => window.open(viewUrl, '_blank', 'noopener,noreferrer')}
+                size="icon-xs"
+                title={zh ? '在新标签页打开' : 'Open in new tab'}
+                type="button"
+                variant="ghost"
+              >
+                <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+            ) : null}
+            <Button
+              aria-label={zh ? '关闭编辑器面板' : 'Close editor panel'}
+              onClick={requestClose}
+              size="icon-xs"
+              title={zh ? '关闭编辑器面板' : 'Close editor panel'}
+              type="button"
+              variant="ghost"
+            >
+              <XIcon aria-hidden="true" className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+
+        {/* Unsaved Work Confirmation Bar */}
+        {confirmUnsavedClose ? (
+          <div className="flex items-center justify-between gap-2 border-b bg-warning/10 px-3 py-1.5 text-xs">
+            <span className="flex items-center gap-1.5 text-foreground">
+              <AlertTriangleIcon aria-hidden="true" className="size-3.5 text-warning" />
+              <span>{zh ? '当前产物存在未保存更改，确认关闭编辑面板？' : 'This artifact has unsaved changes. Close anyway?'}</span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button onClick={() => setConfirmUnsavedClose(false)} size="xs" type="button" variant="outline">
+                {zh ? '继续编辑' : 'Keep editing'}
+              </Button>
+              <Button onClick={onClose} size="xs" type="button" variant="destructive">
+                {zh ? '仍然关闭' : 'Close anyway'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {frameError ? (
+          <div className="border-b px-3 py-2">
+            <Alert variant="destructive">
+              <AlertTriangleIcon aria-hidden="true" />
+              <AlertDescription className="text-xs">{frameError}</AlertDescription>
+            </Alert>
+          </div>
+        ) : null}
+
+        {/* Iframe Container or Untrusted Origin Refusal */}
+        <div className="relative min-h-0 flex-1 bg-background">
+          {!trusted ? (
+            <div className="flex h-full items-center justify-center p-6">
+              <Alert className="max-w-md" data-testid="open-artifact-untrusted-alert" variant="destructive">
+                <ShieldAlertIcon aria-hidden="true" />
+                <AlertTitle>
+                  {zh ? '已阻止加载未授权的外部嵌入地址' : 'Blocked untrusted embed origin'}
+                </AlertTitle>
+                <AlertDescription className="mt-1 flex flex-col gap-2 text-xs">
+                  <p>
+                    {zh
+                      ? '该产物视图地址不在本机 Open Artifact 守护进程授权的嵌入源白名单（embedOrigins）中，ClinMesh 已拒绝在工作区内挂载。'
+                      : 'This artifact view URL is not in the daemon-authorized embedOrigins allowlist and has been blocked.'}
+                  </p>
+                  <code className="break-all rounded bg-muted px-1.5 py-1 text-[11px]">{viewUrl}</code>
+                  {onRefreshUrl ? (
+                    <div>
+                      <Button onClick={onRefreshUrl} size="xs" type="button" variant="outline">
+                        {zh ? '重新向本地守护进程请求视图地址' : 'Re-request view URL from local daemon'}
+                      </Button>
+                    </div>
+                  ) : null}
+                </AlertDescription>
+              </Alert>
+            </div>
+          ) : (
+            <iframe
+              className="size-full border-0 bg-background"
+              data-testid="open-artifact-iframe"
+              ref={iframeRef}
+              referrerPolicy="no-referrer"
+              title={resolvedTitle}
+            />
+          )}
+        </div>
+      </div>
+    </aside>
+  )
+}

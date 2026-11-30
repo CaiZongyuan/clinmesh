@@ -11,6 +11,7 @@ import {
   readThemeSafeMode,
   removeInstalledTheme,
   resolveColorMode,
+  resolveMotionMode,
   saveInstalledTheme,
   updateThemeOptionValue,
   writeAppearancePreferences,
@@ -22,7 +23,9 @@ import {
   type ContentLeading,
   type Density,
   type FontSize,
+  type MotionMode,
   type ResolvedColorMode,
+  type ResolvedMotionMode,
   type Theme,
   type ThemeOptionValue,
   type UiFont,
@@ -40,10 +43,12 @@ import {
 import type { FontSizePreference, ThemePreference } from './preferences.ts'
 
 const DARK_MODE_QUERY = '(prefers-color-scheme: dark)'
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
 export interface AppearanceContextValue {
   appearance: AppearancePreferences
   resolvedColorMode: ResolvedColorMode
+  resolvedMotionMode: ResolvedMotionMode
   allThemes: readonly Theme[]
   installedThemes: readonly Theme[]
   activeTheme: Theme
@@ -60,6 +65,7 @@ export interface AppearanceContextValue {
   setContentLeading: (leading: ContentLeading) => void
   setDensity: (density: Density) => void
   setRailMode: (mode: AppRailMode) => void
+  setMotionMode: (mode: MotionMode) => void
   setReduceMotion: (value: boolean) => void
   setHighContrast: (value: boolean) => void
   resetAllAppearance: () => void
@@ -95,6 +101,11 @@ export function AppearanceProvider({
       ? window.matchMedia(DARK_MODE_QUERY).matches
       : false,
   )
+  const [systemReducedMotion, setSystemReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(REDUCED_MOTION_QUERY).matches
+      : false,
+  )
 
   const syncLegacyRef = useRef(onSyncLegacyPreferences)
   syncLegacyRef.current = onSyncLegacyPreferences
@@ -125,14 +136,21 @@ export function AppearanceProvider({
     return () => { active = false }
   }, [])
 
-  // Track OS dark preference when colorMode === 'system'
+  // Track OS dark & reduced-motion preferences
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const media = window.matchMedia(DARK_MODE_QUERY)
-    const onChange = () => setSystemDark(media.matches)
-    onChange()
-    media.addEventListener('change', onChange)
-    return () => media.removeEventListener('change', onChange)
+    const darkMedia = window.matchMedia(DARK_MODE_QUERY)
+    const motionMedia = window.matchMedia(REDUCED_MOTION_QUERY)
+    const onDarkChange = () => setSystemDark(darkMedia.matches)
+    const onMotionChange = () => setSystemReducedMotion(motionMedia.matches)
+    onDarkChange()
+    onMotionChange()
+    darkMedia.addEventListener('change', onDarkChange)
+    motionMedia.addEventListener('change', onMotionChange)
+    return () => {
+      darkMedia.removeEventListener('change', onDarkChange)
+      motionMedia.removeEventListener('change', onMotionChange)
+    }
   }, [])
 
   // Persist appearance v2
@@ -144,6 +162,11 @@ export function AppearanceProvider({
     if (appearance.colorMode === 'system') return systemDark ? 'dark' : 'light'
     return resolveColorMode(appearance.colorMode)
   }, [appearance.colorMode, systemDark])
+
+  const resolvedMotionMode: ResolvedMotionMode = useMemo(() => {
+    if (appearance.motionMode === 'system') return systemReducedMotion ? 'reduced' : 'full'
+    return resolveMotionMode(appearance.motionMode)
+  }, [appearance.motionMode, systemReducedMotion])
 
   const allThemes = useMemo<readonly Theme[]>(
     () => [...BUILT_IN_THEMES, ...installedThemes],
@@ -160,12 +183,13 @@ export function AppearanceProvider({
     applyAppearanceToDom({
       prefs: appearance,
       resolvedMode: resolvedColorMode,
+      resolvedMotionMode,
       installedThemes,
       safeMode,
       previewThemeId,
       appRoot: appRootRef.current,
     })
-  }, [appRootRef, appearance, installedThemes, previewThemeId, resolvedColorMode, safeMode])
+  }, [appRootRef, appearance, installedThemes, previewThemeId, resolvedColorMode, resolvedMotionMode, safeMode])
 
   const setColorMode = useCallback((colorMode: ColorMode) => {
     setAppearance(current => ({ ...current, colorMode }))
@@ -222,8 +246,20 @@ export function AppearanceProvider({
     setAppearance(current => ({ ...current, railMode }))
   }, [])
 
+  const setMotionMode = useCallback((motionMode: MotionMode) => {
+    setAppearance(current => ({
+      ...current,
+      motionMode,
+      reduceMotion: motionMode === 'reduced',
+    }))
+  }, [])
+
   const setReduceMotion = useCallback((reduceMotion: boolean) => {
-    setAppearance(current => ({ ...current, reduceMotion }))
+    setAppearance(current => ({
+      ...current,
+      motionMode: reduceMotion ? 'reduced' : 'system',
+      reduceMotion,
+    }))
   }, [])
 
   const setHighContrast = useCallback((highContrast: boolean) => {
@@ -276,6 +312,7 @@ export function AppearanceProvider({
   const value = useMemo<AppearanceContextValue>(() => ({
     appearance,
     resolvedColorMode,
+    resolvedMotionMode,
     allThemes,
     installedThemes,
     activeTheme,
@@ -292,6 +329,7 @@ export function AppearanceProvider({
     setContentLeading,
     setDensity,
     setRailMode,
+    setMotionMode,
     setReduceMotion,
     setHighContrast,
     resetAllAppearance,
@@ -313,6 +351,7 @@ export function AppearanceProvider({
     resetAllAppearance,
     resetThemeOptions,
     resolvedColorMode,
+    resolvedMotionMode,
     safeMode,
     setColorMode,
     setContentLeading,
@@ -320,6 +359,7 @@ export function AppearanceProvider({
     setFontSize,
     setHighContrast,
     setLegacyFontSize,
+    setMotionMode,
     setRailMode,
     setReduceMotion,
     setTheme,

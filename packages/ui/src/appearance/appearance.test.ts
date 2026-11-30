@@ -6,6 +6,7 @@ import {
   exportThemeArchive,
   inspectThemeZipBytes,
   migrateLegacyPreferences,
+  normalizeMotionPreferences,
   sanitizeThemeCss,
 } from './index.ts'
 
@@ -76,5 +77,26 @@ describe('ClinMesh Appearance & Theme Engine', () => {
     expect(migrated.colorMode).toBe('dark')
     expect(migrated.fontSize).toBe(18)
     expect(migrated.theme).toBe('default')
+    expect(migrated.motionMode).toBe('system')
+    expect(migrated.reduceMotion).toBe(false)
+  })
+
+  it('losslessly upgrades legacy boolean reduceMotion into three-tier motionMode', () => {
+    expect(normalizeMotionPreferences({ reduceMotion: true })).toEqual({
+      motionMode: 'reduced',
+      reduceMotion: true,
+    })
+    expect(normalizeMotionPreferences({ reduceMotion: false })).toEqual({
+      motionMode: 'system',
+      reduceMotion: false,
+    })
+    expect(normalizeMotionPreferences({ motionMode: 'full', reduceMotion: true })).toEqual({
+      motionMode: 'full',
+      reduceMotion: false,
+    })
+    expect(normalizeMotionPreferences({ motionMode: 'reduced' })).toEqual({
+      motionMode: 'reduced',
+      reduceMotion: true,
+    })
   })
 })

@@ -2,11 +2,13 @@ import {
   agentCapabilitiesManifestSchema,
 } from '@clinmesh/contracts/agent-capabilities'
 import {
+  agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
   agentSessionSummarySchema,
   clinicalEntitiesResponseSchema,
   exportAgentSessionResponseSchema,
+  listAgentDevReflectionsResponseSchema,
   listAgentSessionsResponseSchema,
   listClinicianMemoryResponseSchema,
   LLM_RUNTIME_HEADERS,
@@ -31,6 +33,7 @@ import {
   type SideChatRequest,
   type SubmitAgentUiBridgeResultRequest,
   type TestLlmProviderRequest,
+  type UpdateAgentDevReflectionSettingsRequest,
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
@@ -299,6 +302,35 @@ export function submitAgentUiBridgeResult(
     `/api/agents/sessions/${encodeURIComponent(sessionId)}/ui-bridge/${encodeURIComponent(requestId)}`,
     uiBridgeResultResponseSchema,
     input,
+  )
+}
+
+const devReflectionSettingsEnvelopeSchema = z.object({
+  settings: agentDevReflectionSettingsSchema,
+}).strict()
+
+export function listAgentDevReflections(
+  status: 'all' | 'pending' | 'saved' | 'dismissed' = 'all',
+  signal?: AbortSignal,
+) {
+  const suffix = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`
+  return apiGet(`/api/agents/dev-reflections${suffix}`, listAgentDevReflectionsResponseSchema, signal)
+}
+
+export function updateAgentDevReflectionSettings(input: UpdateAgentDevReflectionSettingsRequest) {
+  return apiMutation(
+    '/api/agents/dev-reflections/settings',
+    devReflectionSettingsEnvelopeSchema,
+    input,
+    { method: 'PATCH' },
+  )
+}
+
+export function resetAgentDevReflectionSettings() {
+  return apiMutation(
+    '/api/agents/dev-reflections/settings/reset',
+    devReflectionSettingsEnvelopeSchema,
+    {},
   )
 }
 

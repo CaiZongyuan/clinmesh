@@ -13,6 +13,7 @@ import {
   type ContentLeading,
   type Density,
   type FontSize,
+  type MotionMode,
   type ThemeCheckReport,
   type ThemeOption,
   type UiFont,
@@ -48,10 +49,20 @@ import {
   SunIcon,
   Trash2Icon,
   UploadIcon,
+  Volume2Icon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useAgentPresenceStore } from './agent-presence-store.ts'
 import { useAppearance } from './appearance-context.tsx'
+import { previewAssistantSoundCue } from './assistant/assistant-sound-cues.ts'
+import {
+  updateAssistantUxPreferences,
+  useAssistantUxPreferences,
+  type AssistantMessageEnter,
+  type AssistantOngoingIndicator,
+  type AssistantReasoningDisplay,
+  type AssistantSoundCueMode,
+} from './assistant/assistant-ux-storage.ts'
 import type { FontSizePreference } from './preferences.ts'
 import {
   SettingsCard,
@@ -74,6 +85,7 @@ export function AppearanceSettingsPage({
   const messages = getWorkspaceMessages(locale)
   const agentEffectsPaused = useAgentPresenceStore(s => s.effectsPaused)
   const setAgentEffectsPaused = useAgentPresenceStore(s => s.setEffectsPaused)
+  const assistantUx = useAssistantUxPreferences()
   const {
     appearance,
     resolvedColorMode,
@@ -92,7 +104,7 @@ export function AppearanceSettingsPage({
     setContentLeading,
     setDensity,
     setRailMode,
-    setReduceMotion,
+    setMotionMode,
     setHighContrast,
     resetAllAppearance,
     startThemePreview,
@@ -617,11 +629,22 @@ export function AppearanceSettingsPage({
               description={zh ? '关闭界面过渡动画与位移动效。' : 'Disables interface transition and motion animations.'}
               label={zh ? '减弱动效' : 'Reduce Motion'}
             >
-              <Switch
-                aria-label={zh ? '减弱动效' : 'Reduce Motion'}
-                checked={appearance.reduceMotion}
-                onCheckedChange={setReduceMotion}
-              />
+              <ToggleGroup
+                aria-label={zh ? '动画效果档位' : 'Motion preference'}
+                data-testid="motion-mode-toggle"
+                onValueChange={values => {
+                  const next = (values as MotionMode[])[0]
+                  if (next) setMotionMode(next)
+                }}
+                size="sm"
+                spacing={0}
+                value={[appearance.motionMode]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="system">{zh ? '随系统' : 'System'}</ToggleGroupItem>
+                <ToggleGroupItem value="reduced">{zh ? '减弱' : 'Reduced'}</ToggleGroupItem>
+                <ToggleGroupItem value="full">{zh ? '总是' : 'Always'}</ToggleGroupItem>
+              </ToggleGroup>
             </SettingsRow>
 
             <SettingsRow
@@ -635,6 +658,149 @@ export function AppearanceSettingsPage({
                 data-testid="agent-presence-settings-switch"
                 onCheckedChange={checked => setAgentEffectsPaused(!checked)}
               />
+            </SettingsRow>
+          </SettingsCard>
+        </SettingsSection>
+
+        <SettingsSection
+          description={zh ? '微调临床助手与全屏聊天的流式阅读质感、思考过程展示、后台运行态指示与纯前端提示音；减弱动效档位下自动收敛为静态展示。' : 'Fine-tune streaming reveal, reasoning display, background status animation, and optional local Web Audio chimes.'}
+          title={zh ? '助手交互与动效' : 'Assistant UX & Motion'}
+        >
+          <SettingsCard>
+            <SettingsRow
+              anchor="assistant-stream-reveal"
+              description={zh ? '流式输出文字按段落/增量柔和淡入，配合合成器平滑跟底减少跳行感。' : 'Softly fade in newly streamed text segments with compositor-driven smooth follow.'}
+              label={zh ? '流式文字渐显' : 'Streaming text reveal'}
+            >
+              <Switch
+                aria-label={zh ? '流式文字渐显' : 'Streaming text reveal'}
+                checked={assistantUx.streamReveal}
+                onCheckedChange={streamReveal => updateAssistantUxPreferences({ streamReveal })}
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="assistant-smooth-follow"
+              description={zh ? '回复增长时采用合成器位移平滑跟底，用户上滑阅览时立即交出滚动控制权。' : 'Glide viewport with compositor transforms while following bottom; yields immediately on manual scroll.'}
+              label={zh ? '流式平滑跟底' : 'Compositor smooth follow'}
+            >
+              <Switch
+                aria-label={zh ? '流式平滑跟底' : 'Compositor smooth follow'}
+                checked={assistantUx.smoothFollow}
+                onCheckedChange={smoothFollow => updateAssistantUxPreferences({ smoothFollow })}
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="assistant-message-enter"
+              description={zh ? '发送消息进入对话流时的入场过渡效果。' : 'Entrance transition when sending a new user message.'}
+              label={zh ? '发送消息动效' : 'Sent message motion'}
+            >
+              <ToggleGroup
+                aria-label={zh ? '发送消息动效' : 'Sent message motion'}
+                onValueChange={values => {
+                  const next = (values as AssistantMessageEnter[])[0]
+                  if (next) updateAssistantUxPreferences({ messageEnter: next })
+                }}
+                size="sm"
+                spacing={0}
+                value={[assistantUx.messageEnter]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="grow">{zh ? '弹性长入' : 'Grow'}</ToggleGroupItem>
+                <ToggleGroupItem value="flight">{zh ? '飞入' : 'Flight'}</ToggleGroupItem>
+                <ToggleGroupItem value="off">{zh ? '关闭' : 'Off'}</ToggleGroupItem>
+              </ToggleGroup>
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="assistant-reasoning-display"
+              description={zh ? '控制模型深度思考时的默认呈现形式；两行步进窗可在窄临床侧栏中实时追踪最新思路而不挤占正文。' : 'Choose how model reasoning is presented while streaming.'}
+              label={zh ? '思考过程展示' : 'Reasoning display'}
+            >
+              <ToggleGroup
+                aria-label={zh ? '思考过程展示' : 'Reasoning display'}
+                onValueChange={values => {
+                  const next = (values as AssistantReasoningDisplay[])[0]
+                  if (next) updateAssistantUxPreferences({ reasoningDisplay: next })
+                }}
+                size="sm"
+                spacing={0}
+                value={[assistantUx.reasoningDisplay]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>
+                <ToggleGroupItem value="continuous">{zh ? '连续展开' : 'Continuous'}</ToggleGroupItem>
+                <ToggleGroupItem value="collapsed">{zh ? '默认折叠' : 'Collapsed'}</ToggleGroupItem>
+              </ToggleGroup>
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="assistant-ongoing-indicator"
+              description={zh ? '侧栏与会话列表中正在运行会话的动态提示样式。' : 'Indicator style for running sessions in the sidebar and session list.'}
+              label={zh ? '进行中会话动效' : 'Running session indicator'}
+            >
+              <ToggleGroup
+                aria-label={zh ? '进行中会话动效' : 'Running session indicator'}
+                onValueChange={values => {
+                  const next = (values as AssistantOngoingIndicator[])[0]
+                  if (next) updateAssistantUxPreferences({ ongoingIndicator: next })
+                }}
+                size="sm"
+                spacing={0}
+                value={[assistantUx.ongoingIndicator]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="breathe">{zh ? '呼吸点' : 'Breathing dot'}</ToggleGroupItem>
+                <ToggleGroupItem value="ring">{zh ? '转圈' : 'Spinning ring'}</ToggleGroupItem>
+                <ToggleGroupItem value="shimmer">{zh ? '标题扫光' : 'Title shimmer'}</ToggleGroupItem>
+              </ToggleGroup>
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="assistant-turn-nav"
+              description={zh ? '在多轮长对话中显示轮次快速跳转胶囊，点击定位并轻亮落点轮次。' : 'Show quick turn-jump navigator in long multi-turn conversations.'}
+              label={zh ? '对话轮次快速导航' : 'Conversation turn navigator'}
+            >
+              <Switch
+                aria-label={zh ? '对话轮次快速导航' : 'Conversation turn navigator'}
+                checked={assistantUx.showTurnNav}
+                onCheckedChange={showTurnNav => updateAssistantUxPreferences({ showTurnNav })}
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="assistant-sound-cues"
+              description={zh ? '在回复完成或命中高危临床审批等待确认时通过纯前端 Web Audio 轻响提示（默认关闭）。' : 'Play gentle local Web Audio chimes when replies finish or approvals await confirmation.'}
+              label={zh ? '柔和提示音' : 'Subtle sound cues'}
+            >
+              <div className="flex items-center gap-2">
+                <ToggleGroup
+                  aria-label={zh ? '柔和提示音' : 'Subtle sound cues'}
+                  onValueChange={values => {
+                    const next = (values as AssistantSoundCueMode[])[0]
+                    if (next) updateAssistantUxPreferences({ soundCueMode: next })
+                  }}
+                  size="sm"
+                  spacing={0}
+                  value={[assistantUx.soundCueMode]}
+                  variant="outline"
+                >
+                  <ToggleGroupItem value="off">{zh ? '关闭' : 'Off'}</ToggleGroupItem>
+                  <ToggleGroupItem value="background">{zh ? '仅后台' : 'Background'}</ToggleGroupItem>
+                  <ToggleGroupItem value="always">{zh ? '总是' : 'Always'}</ToggleGroupItem>
+                </ToggleGroup>
+                <Button
+                  aria-label={zh ? '试听完成提示音' : 'Preview completion chime'}
+                  onClick={() => previewAssistantSoundCue('complete')}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <Volume2Icon aria-hidden="true" className="size-3.5" />
+                  <span>{zh ? '试听' : 'Test'}</span>
+                </Button>
+              </div>
             </SettingsRow>
           </SettingsCard>
         </SettingsSection>

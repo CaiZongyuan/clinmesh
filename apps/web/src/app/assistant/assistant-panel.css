@@ -72,7 +72,7 @@
   background: var(--ring);
 }
 
-/* ─── Running Status Pulse ─── */
+/* ─── Running Status Indicator (Breathe / Ring / Shimmer) ─── */
 .cm-assistant-running-dot {
   display: inline-block;
   width: 7px;
@@ -82,21 +82,306 @@
   flex-shrink: 0;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .cm-assistant-running-dot {
-    animation: cm-assistant-pulse 1.5s ease-in-out infinite;
-  }
+.cm-assistant-running-dot[data-indicator="ring"] {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--info) 30%, transparent);
+  border-top-color: var(--info);
+}
 
-  @keyframes cm-assistant-pulse {
-    0%, 100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-    50% {
-      opacity: 0.45;
-      transform: scale(0.85);
-    }
+.cm-assistant-running-dot[data-indicator="shimmer"] {
+  width: 8px;
+  height: 8px;
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--info) 45%, transparent) 25%,
+    var(--info) 50%,
+    color-mix(in srgb, var(--info) 45%, transparent) 75%
+  );
+  background-size: 220% 100%;
+}
+
+:root:not([data-motion="reduced"]) .cm-assistant-running-dot,
+:root:not([data-motion="reduced"]) .cm-assistant-running-dot[data-indicator="breathe"] {
+  animation: cm-assistant-pulse var(--cm-period-breathe, 1400ms) var(--cm-ease-in-out, ease-in-out) infinite;
+}
+
+:root:not([data-motion="reduced"]) .cm-assistant-running-dot[data-indicator="ring"] {
+  animation: cm-assistant-spin var(--cm-period-spin, 850ms) linear infinite;
+}
+
+:root:not([data-motion="reduced"]) .cm-assistant-running-dot[data-indicator="shimmer"] {
+  animation: cm-sweep-bg var(--cm-period-sweep, 1500ms) linear infinite;
+}
+
+@keyframes cm-assistant-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
   }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.84);
+  }
+}
+
+@keyframes cm-assistant-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cm-sweep-bg {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -80% 0;
+  }
+}
+
+/* ─── Ongoing Session Title Shimmer (Sidebar / Chat List) ─── */
+.cm-ongoing-title-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--foreground) 0%,
+    var(--foreground) 35%,
+    var(--info) 50%,
+    var(--foreground) 65%,
+    var(--foreground) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+:root:not([data-motion="reduced"]) .cm-ongoing-title-shimmer {
+  animation: cm-sweep-bg var(--cm-period-sweep, 1500ms) var(--cm-ease-in-out, ease-in-out) infinite;
+}
+
+/* ─── Waiting Line (3-dot harmonic wave + sweep shimmer) ─── */
+.cm-waiting-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.125rem;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+  min-width: 0;
+}
+
+.cm-waiting-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.cm-waiting-dot {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 9999px;
+  background: var(--info);
+  opacity: 0.72;
+}
+
+.cm-waiting-dots[data-phase="approval"] .cm-waiting-dot {
+  background: var(--warning);
+}
+
+:root:not([data-motion="reduced"]) .cm-waiting-dot {
+  animation: cm-dot-wave var(--cm-period-dot-wave, 1200ms) var(--cm-ease-harmonic, cubic-bezier(0.37, 0, 0.63, 1)) infinite;
+}
+
+:root:not([data-motion="reduced"]) .cm-waiting-dot:nth-child(2) {
+  animation-delay: 180ms;
+}
+
+:root:not([data-motion="reduced"]) .cm-waiting-dot:nth-child(3) {
+  animation-delay: 360ms;
+}
+
+@keyframes cm-dot-wave {
+  0%, 100% {
+    transform: translateY(0) scale(0.85);
+    opacity: 0.45;
+  }
+  45% {
+    transform: translateY(-3.5px) scale(1.08);
+    opacity: 1;
+  }
+}
+
+.cm-waiting-text {
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 32%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 68%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+:root:not([data-motion="reduced"]) .cm-waiting-text {
+  animation: cm-sweep-bg var(--cm-period-sweep, 1500ms) linear infinite;
+}
+
+:root[data-motion="reduced"] .cm-waiting-text,
+:root[data-motion="reduced"] .cm-ongoing-title-shimmer {
+  background: none;
+  color: var(--muted-foreground);
+}
+
+/* ─── Incremental Streaming Reveal (CSS Custom Highlight API + Fallback) ─── */
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-0) { color: color-mix(in srgb, var(--foreground) 12%, transparent); }
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-1) { color: color-mix(in srgb, var(--foreground) 24%, transparent); }
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-2) { color: color-mix(in srgb, var(--foreground) 38%, transparent); }
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-3) { color: color-mix(in srgb, var(--foreground) 52%, transparent); }
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-4) { color: color-mix(in srgb, var(--foreground) 66%, transparent); }
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-5) { color: color-mix(in srgb, var(--foreground) 78%, transparent); }
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-6) { color: color-mix(in srgb, var(--foreground) 90%, transparent); }
+[data-streaming="true"] [data-cm-reveal-run]::highlight(cm-stream-reveal-7) { color: var(--foreground); }
+
+:root:not([data-motion="reduced"]) [data-streaming="true"][data-cm-reveal-fallback="true"] > :last-child {
+  animation: cm-reveal-fade var(--cm-duration-reveal, 130ms) var(--cm-ease-out, ease-out) both;
+}
+
+@keyframes cm-reveal-fade {
+  from {
+    opacity: 0.55;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ─── Sent User Message Entrance (Grow / Flight) ─── */
+:root:not([data-motion="reduced"]) .cm-user-enter-grow {
+  animation: cm-user-grow var(--cm-duration-enter, 300ms) var(--cm-ease-enter, cubic-bezier(0.34, 1.24, 0.64, 1)) both;
+}
+
+:root:not([data-motion="reduced"]) .cm-user-enter-flight {
+  animation: cm-user-flight var(--cm-duration-flight, 380ms) var(--cm-ease-settle, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@keyframes cm-user-grow {
+  from {
+    opacity: 0;
+    transform: translateY(var(--cm-distance-travel, 8px)) scale(var(--cm-scale-surface, 0.98));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cm-user-flight {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.96);
+    filter: blur(var(--cm-blur-soft, 2px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+/* ─── Turn Quick-Navigator & Landed Turn Highlight ─── */
+.cm-turn-nav-anchor {
+  position: absolute;
+  top: 0.5rem;
+  inset-inline-end: 0.75rem;
+  z-index: 15;
+}
+
+:root:not([data-motion="reduced"]) .cm-turn-landed {
+  animation: cm-turn-landed-flash var(--cm-period-landed, 1400ms) var(--cm-ease-out, ease-out) both;
+}
+
+@keyframes cm-turn-landed-flash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 60%, transparent);
+    border-radius: var(--radius-lg);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* ─── Stepped 2-Line Reasoning Preview Window & Sticky Trigger ─── */
+.cm-thinking-stepped-window {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  width: 100%;
+  padding: 0.375rem 0.625rem 0.4375rem 0.75rem;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  max-height: 3.4rem;
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 100%);
+}
+
+.cm-thinking-stepped-window:hover {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.cm-thinking-stepped-line {
+  display: block;
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root:not([data-motion="reduced"]) .cm-thinking-stepped-line {
+  animation: cm-step-rise var(--cm-duration-step, 440ms) var(--cm-ease-glide, cubic-bezier(0.22, 0.61, 0.36, 1)) both;
+}
+
+@keyframes cm-step-rise {
+  from {
+    opacity: 0.35;
+    transform: translateY(var(--cm-distance-nudge, 4px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cm-work-process[data-open="true"] > .cm-work-process-trigger {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: color-mix(in srgb, var(--muted) 88%, var(--card));
+  backdrop-filter: blur(4px);
+}
+
+.cm-process-column {
+  padding-inline-start: 0.375rem;
+  border-inline-start: 1.5px solid color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+.cm-rolling-num {
+  transition: opacity var(--cm-duration-roll, 160ms) var(--cm-ease-roll, cubic-bezier(0.4, 0, 0.2, 1));
 }
 
 /* ─── Claude Desktop Conversation Turn Craft ─── */
@@ -351,34 +636,45 @@
   height: 100%;
 }
 
+/* ─── Context Composition 8-Category Semantic Palette (token-derived, theme-adaptive) ─── */
 .cm-ctx-seg.is-system_prompt,
 .cm-ctx-swatch.is-system_prompt {
-  background: var(--info);
+  background: var(--warning);
 }
 
 .cm-ctx-seg.is-tool_definitions,
 .cm-ctx-swatch.is-tool_definitions {
-  background: var(--warning);
+  background: color-mix(in srgb, var(--warning) 62%, var(--destructive));
 }
 
 .cm-ctx-seg.is-clinical_context,
 .cm-ctx-swatch.is-clinical_context {
-  background: color-mix(in srgb, var(--info) 55%, var(--card));
+  background: var(--success);
+}
+
+.cm-ctx-seg.is-compacted_summary,
+.cm-ctx-swatch.is-compacted_summary {
+  background: color-mix(in srgb, var(--muted-foreground) 72%, var(--border));
 }
 
 .cm-ctx-seg.is-messages,
 .cm-ctx-swatch.is-messages {
-  background: var(--success);
+  background: var(--info);
+}
+
+.cm-ctx-seg.is-tool_calls,
+.cm-ctx-swatch.is-tool_calls {
+  background: color-mix(in srgb, var(--destructive) 76%, var(--info));
 }
 
 .cm-ctx-seg.is-tool_results,
 .cm-ctx-swatch.is-tool_results {
-  background: var(--destructive);
+  background: color-mix(in srgb, var(--info) 55%, var(--success));
 }
 
 .cm-ctx-seg.is-thinking,
 .cm-ctx-swatch.is-thinking {
-  background: color-mix(in srgb, var(--muted-foreground) 70%, var(--card));
+  background: color-mix(in srgb, var(--info) 58%, var(--destructive) 42%);
 }
 
 .cm-ctx-seg.is-remaining,
@@ -648,4 +944,376 @@
   background: color-mix(in srgb, var(--warning) 12%, var(--card));
   padding: 0.5rem 0.625rem;
   font-size: var(--text-xs);
+}
+
+/* ─── Generative Widget Streaming Progress Shimmer ─── */
+.cm-widget-stream-bar {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--primary) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: cm-widget-bar-sweep var(--cm-period-sweep, 1800ms) linear infinite;
+}
+
+:root[data-motion="reduced"] .cm-widget-stream-bar {
+  animation: none;
+  background: color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+@keyframes cm-widget-bar-sweep {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ─── DSH Luminous Reasoning Effort Slider (MIT visual design: dsh-better-reasoning-effort / dsh-reasoning-effort) ─── */
+.cm-effort-host {
+  width: 100%;
+  min-width: 0;
+  user-select: none;
+}
+
+.cm-effort-root {
+  width: 100%;
+}
+
+.cm-effort-root[data-disabled] {
+  opacity: 0.58;
+}
+
+.cm-effort-control {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding-block: 5px;
+  margin-block: -5px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.cm-effort-root[data-dragging] .cm-effort-control {
+  cursor: grabbing;
+}
+
+.cm-effort-slider {
+  --cm-effort-fill: 0%;
+  --cm-effort-flare-x: 0%;
+  position: relative;
+  width: 100%;
+  height: 30px;
+  flex: 1 1 auto;
+  border-radius: 9999px;
+  isolation: isolate;
+}
+
+/* Track (Light mode default) */
+.cm-effort-track {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  background: #e5f0ff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 0 0 1px rgba(80, 133, 194, 0.16),
+    0 3px 10px rgba(48, 101, 165, 0.13);
+}
+
+.cm-effort-track::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0 auto 0 0;
+  width: var(--cm-effort-fill);
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ffffff 0%, #e2f0ff 20%, #a8d0fb 57%, #438fdf 100%);
+}
+
+.cm-effort-slider[data-top="true"] .cm-effort-track::before {
+  background: linear-gradient(90deg, #ffffff 0%, #d7eaff 18%, #75afea 54%, #0751ad 100%);
+}
+
+.cm-effort-track::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.48), transparent 34%, rgba(23, 101, 201, 0.07));
+  pointer-events: none;
+}
+
+/* Track (Dark mode) */
+.dark .cm-effort-track {
+  background: linear-gradient(100deg, #03040a 0%, #071126 22%, #101d4c 45%, #302262 70%, #5d35a0 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(189, 199, 255, 0.15),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    0 3px 10px rgba(12, 17, 55, 0.34);
+}
+
+.dark .cm-effort-track::before {
+  display: none;
+}
+
+.dark .cm-effort-track::after {
+  background:
+    radial-gradient(circle at 18% 45%, rgba(82, 130, 255, 0.12), transparent 24%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.28), transparent 42%, rgba(168, 113, 255, 0.12));
+}
+
+/* Clipped Radiation Canvas + Flare Layer */
+.cm-effort-fx {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
+}
+
+.cm-effort-canvas {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  opacity: 0.78;
+  mix-blend-mode: multiply;
+}
+
+.dark .cm-effort-canvas {
+  opacity: 1;
+  mix-blend-mode: screen;
+}
+
+.cm-effort-root[data-dragging] .cm-effort-canvas {
+  filter: saturate(1.45) brightness(1.28) contrast(1.06);
+}
+
+.cm-effort-flare {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: var(--cm-effort-flare-x);
+  width: 78px;
+  height: 46px;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at 100% 50%,
+    rgba(255, 255, 255, 0.98) 0 5%,
+    rgba(204, 231, 255, 0.88) 13%,
+    rgba(91, 162, 241, 0.48) 31%,
+    rgba(37, 111, 207, 0.16) 53%,
+    transparent 75%
+  );
+  filter: blur(2px) saturate(1.12);
+  mix-blend-mode: screen;
+  transform: translate(-100%, -50%);
+  pointer-events: none;
+}
+
+.cm-effort-slider[data-empty="true"] .cm-effort-flare {
+  opacity: 0;
+}
+
+.cm-effort-flare::before,
+.cm-effort-flare::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 100%;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+}
+
+.cm-effort-flare::before {
+  width: 52px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(116, 177, 244, 0.34), #ffffff, rgba(66, 139, 225, 0.58), transparent);
+  box-shadow: 0 0 7px rgba(58, 133, 222, 0.5), 0 0 13px rgba(104, 176, 255, 0.38);
+}
+
+.cm-effort-flare::after {
+  width: 1px;
+  height: 20px;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.94), transparent);
+  box-shadow: 0 0 7px rgba(64, 137, 224, 0.44);
+}
+
+.dark .cm-effort-flare {
+  background: radial-gradient(
+    ellipse at 100% 50%,
+    rgba(255, 255, 255, 0.96) 0 4%,
+    rgba(188, 189, 255, 0.8) 11%,
+    rgba(106, 87, 255, 0.5) 28%,
+    rgba(105, 31, 255, 0.2) 49%,
+    transparent 74%
+  );
+  filter: blur(2px) saturate(1.25);
+}
+
+.dark .cm-effort-flare::before {
+  background: linear-gradient(90deg, transparent, rgba(100, 160, 255, 0.42), #f1ecff, rgba(193, 82, 255, 0.65), transparent);
+  box-shadow: 0 0 7px #9b7cff, 0 0 13px rgba(72, 132, 255, 0.64);
+}
+
+.dark .cm-effort-flare::after {
+  background: linear-gradient(180deg, transparent, rgba(196, 190, 255, 0.84), transparent);
+  box-shadow: 0 0 7px #9c7cff;
+}
+
+.cm-effort-root[data-dragging] .cm-effort-flare {
+  filter: blur(1.5px) saturate(1.6) brightness(1.42);
+  transition: none;
+}
+
+/* Inset Thumb Rail + White Circular Knob (never clipped by overflow:hidden) */
+.cm-effort-rail {
+  position: absolute;
+  inset: 0 15px;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.cm-effort-rail-track {
+  width: 100%;
+  height: 100%;
+}
+
+.cm-effort-knob {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(126, 160, 197, 0.34);
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 2px rgba(58, 124, 207, 0.09),
+    0 0 13px rgba(48, 118, 207, 0.3),
+    0 3px 8px rgba(39, 77, 119, 0.18);
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.cm-effort-slider[data-top="true"] .cm-effort-knob,
+.cm-effort-root[data-dragging] .cm-effort-knob {
+  box-shadow:
+    0 0 0 3px rgba(36, 105, 192, 0.15),
+    0 0 20px rgba(25, 100, 201, 0.45),
+    0 3px 8px rgba(39, 77, 119, 0.18);
+}
+
+.dark .cm-effort-knob {
+  border-color: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 0 0 2px rgba(92, 105, 255, 0.12),
+    0 0 14px rgba(121, 82, 255, 0.48),
+    0 2px 7px rgba(0, 0, 0, 0.3);
+}
+
+.dark .cm-effort-slider[data-top="true"] .cm-effort-knob {
+  box-shadow:
+    0 0 0 3px rgba(119, 99, 255, 0.18),
+    0 0 22px rgba(135, 78, 255, 0.76),
+    0 0 34px rgba(53, 121, 255, 0.34),
+    0 3px 8px rgba(0, 0, 0, 0.3);
+}
+
+.dark .cm-effort-root[data-dragging] .cm-effort-knob {
+  box-shadow:
+    0 0 0 3px rgba(113, 115, 255, 0.25),
+    0 0 20px rgba(74, 145, 255, 0.86),
+    0 0 31px rgba(171, 53, 255, 0.66),
+    0 3px 8px rgba(0, 0, 0, 0.32);
+}
+
+.cm-effort-root[data-dragging] .cm-effort-knob {
+  cursor: grabbing;
+  transform: scale(1.07);
+  transition: none;
+}
+
+.cm-effort-knob:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@keyframes cm-effort-light-breathe {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.9),
+      inset 0 0 0 1px rgba(67, 124, 193, 0.16),
+      0 3px 10px rgba(48, 101, 165, 0.13);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      inset 0 0 0 1px rgba(31, 102, 190, 0.24),
+      0 0 19px rgba(31, 105, 201, 0.26);
+  }
+}
+
+@keyframes cm-effort-dark-breathe {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(196, 204, 255, 0.16),
+      0 3px 10px rgba(18, 25, 72, 0.4);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(220, 214, 255, 0.24),
+      0 0 21px rgba(111, 66, 255, 0.5);
+  }
+}
+
+/* Opt-in motion & top-level breathing pulse (respects both OS and ClinMesh motionMode) */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .cm-effort-track::before {
+    transition: width 190ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  :root:not([data-motion="reduced"]) .cm-effort-root[data-dragging] .cm-effort-track::before {
+    transition: none;
+  }
+
+  :root:not([data-motion="reduced"]) .cm-effort-canvas {
+    transition: filter 140ms ease;
+  }
+
+  :root:not([data-motion="reduced"]) .cm-effort-flare {
+    transition: left 70ms linear, opacity 140ms ease, filter 140ms ease;
+  }
+
+  :root:not([data-motion="reduced"]) .cm-effort-root[data-dragging] .cm-effort-flare {
+    transition: none;
+  }
+
+  :root:not([data-motion="reduced"]) .cm-effort-knob {
+    transition:
+      inset-inline 190ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 160ms ease,
+      box-shadow 180ms ease;
+  }
+
+  :root:not([data-motion="reduced"]) .cm-effort-root[data-dragging] .cm-effort-knob {
+    transition: none;
+  }
+
+  :root:not([data-motion="reduced"]) .cm-effort-slider[data-top="true"] .cm-effort-track {
+    animation: cm-effort-light-breathe 1.9s ease-in-out infinite;
+  }
+
+  :root.dark:not([data-motion="reduced"]) .cm-effort-slider[data-top="true"] .cm-effort-track {
+    animation-name: cm-effort-dark-breathe;
+  }
 }

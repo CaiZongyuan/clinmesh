@@ -1,0 +1,513 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  fauxAssistantMessage,
+  fauxText,
+  fauxToolCall,
+  getSystemMessageText,
+} from '@earendil-works/pi-ai'
+import { startFakeDaemon, type FakeDaemon } from '@open-artifact/harness-kit/testing'
+import {
+  agentSessionDetailSchema,
+  LLM_RUNTIME_HEADERS,
+} from '@clinmesh/contracts/agent-sessions'
+import {
+  openArtifactStatusResponseSchema,
+  type OpenArtifactSseEvent,
+} from '@clinmesh/contracts/open-artifact'
+import { createClinMeshRuntime } from '../src/runtime.ts'
+import {
+  discoverBundledOpenArtifactRuntime,
+  type OpenArtifactServiceOptions,
+} from '../src/application/open-artifact-service.ts'
+import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
+import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
+import {
+  persona,
+  signIn,
+  StubSyntheaProvider,
+} from './fixtures/consultation.ts'
+
+const origin = 'http://localhost'
+const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
+const fakeDaemons: FakeDaemon[] = []
+const directories: string[] = []
+
+afterEach(async () => {
+  await Promise.all(runtimes.splice(0).map(r => r.close()))
+  await Promise.all(fakeDaemons.splice(0).map(d => d.close()))
+  await Promise.all(directories.splice(0).map(d => rm(d, { recursive: true, force: true })))
+})
+
+const personaProvider: JsonChatCompletionsProvider = {
+  async completeJson(input) {
+    if (input.model === 'synthetic-consultation') {
+      return { content: JSON.stringify({ reply: '这两天有点咳嗽。' }), model: 'synthetic-consultation' }
+    }
+    return { content: JSON.stringify(persona), model: 'synthetic-persona' }
+  },
+}
+
+const mockHeaders = (cookie: string, reqOrigin = origin) => ({
+  cookie,
+  origin: reqOrigin,
+  'content-type': 'application/json',
+  [LLM_RUNTIME_HEADERS.mode]: 'mock',
+  [LLM_RUNTIME_HEADERS.provider]: 'mock',
+  [LLM_RUNTIME_HEADERS.modelId]: 'clinmesh-mock',
+})
+
+async function createRuntime(options: {
+  mockResponder?: CustomMockResponder
+  openArtifact?: OpenArtifactServiceOptions
+} = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'clinmesh-oa-test-'))
+  directories.push(dir)
+  const runtime = await createClinMeshRuntime({
+    authBaseUrl: origin,
+    authSecret: 'test-auth-secret-with-at-least-32-characters',
+    chatCompletionsProvider: personaProvider,
+    consultationModel: 'synthetic-consultation',
+    patientPersonaModel: 'synthetic-persona',
+    cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+    databasePath: join(dir, 'clinmesh.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!',
+    migrationMode: 'apply',
+    ...(options.mockResponder ? { mockResponder: options.mockResponder } : {}),
+    ...(options.openArtifact ? { openArtifact: options.openArtifact } : {}),
+    mockTokensPerSecond: 100_000,
+    outboxRetryDelayMs: 0,
+    syntheaProvider: new StubSyntheaProvider(),
+    trustedOrigins: [origin],
+  })
+  runtimes.push(runtime)
+  return { runtime, dir }
+}
+
+async function waitForIdle(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+  cookie: string,
+  sessionId: string,
+  predicate?: (detail: ReturnType<typeof agentSessionDetailSchema.parse>) => boolean,
+  timeoutMs = 8_000,
+) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const res = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+      headers: { cookie },
+    })
+    const detail = agentSessionDetailSchema.parse(await res.json())
+    if (detail.session.status !== 'running' && (predicate === undefined || predicate(detail))) {
+      return detail
+    }
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 35))
+  }
+  throw new Error(`Timed out waiting for session ${sessionId} to finish`)
+}
+
+function extractSystemPromptText(context: Parameters<CustomMockResponder>[0]): string {
+  const parts: string[] = []
+  for (const msg of context.messages) {
+    if (msg.role === 'system') {
+      parts.push(getSystemMessageText(msg))
+    }
+  }
+  return parts.join('\n')
+}
+
+function extractExposedToolNames(context: Parameters<CustomMockResponder>[0]): string[] {
+  const names = new Set<string>()
+  for (const msg of context.messages) {
+    if (msg.role === 'system' && Array.isArray(msg.toolsAdded)) {
+      for (const t of msg.toolsAdded) {
+        names.add(t.name)
+      }
+    }
+  }
+  return [...names]
+}
+
+describe('Open Artifact Optional L3/L4 Harness Integration', () => {
+  it('stays disabled by default with zero tool or system prompt overhead and discovers bundled CLI runtime', async () => {
+    const observedCalls: Array<{ systemPrompt: string; toolNames: string[] }> = []
+    const { runtime } = await createRuntime({
+      mockResponder: (context) => {
+        observedCalls.push({
+          systemPrompt: extractSystemPromptText(context),
+          toolNames: extractExposedToolNames(context),
+        })
+        return fauxAssistantMessage([fauxText('好的，已收到。')])
+      },
+    })
+
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const statusRes = await runtime.app.request('/api/open-artifact/status', {
+      headers: { cookie },
+    })
+    expect(statusRes.status).toBe(200)
+    const status = openArtifactStatusResponseSchema.parse(await statusRes.json())
+    expect(status.config.enabled).toBe(false)
+    expect(status.config.allowInClinicalDrawer).toBe(false)
+    expect(status.config.allowRemoteTypes).toBe(false)
+    expect(status.daemonState).toBe('disabled')
+    expect(status.runtimeAvailable).toBe(true)
+    expect(status.runtimeVersion).toBeTruthy()
+
+    const createRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ title: '默认关闭验证' }),
+    })
+    const created = agentSessionDetailSchema.parse(await createRes.json())
+    await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ content: '帮我整理下门诊摘要' }),
+    })
+    await waitForIdle(runtime, cookie, created.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+
+    expect(observedCalls.length).toBeGreaterThanOrEqual(1)
+    expect(observedCalls[0]!.toolNames).not.toContain('Artifact')
+    expect(observedCalls[0]!.toolNames).not.toContain('oa_write_file')
+    expect(observedCalls[0]!.systemPrompt).not.toContain('Open Artifact 富编辑器工作室')
+  })
+
+  it('enforces config gating across /chat, clinical drawer, and Patient Agent, and never exposes daemon token', async () => {
+    const fake = await startFakeDaemon()
+    fakeDaemons.push(fake)
+
+    const observedByCall: Array<{ toolNames: string[]; systemPrompt: string }> = []
+    const { runtime, dir } = await createRuntime({
+      openArtifact: {
+        enabled: false,
+        autoStart: false,
+        home: fake.home,
+        workspaceDir: join(dirOrFallback(), 'ws'),
+      },
+      mockResponder: (context) => {
+        observedByCall.push({
+          toolNames: extractExposedToolNames(context),
+          systemPrompt: extractSystemPromptText(context),
+        })
+        return fauxAssistantMessage([fauxText('收到。')])
+      },
+    })
+    void dir
+
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    // Enable Open Artifact (clinical drawer still disallowed by default)
+    const patchRes = await runtime.app.request('/api/open-artifact/config', {
+      method: 'PATCH',
+      headers: { cookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true, autoStart: false }),
+    })
+    expect(patchRes.status).toBe(200)
+    const patchBodyText = await patchRes.text()
+    expect(patchBodyText).not.toContain(fake.token)
+    const statusAfterEnable = openArtifactStatusResponseSchema.parse(JSON.parse(patchBodyText))
+    expect(statusAfterEnable.config.enabled).toBe(true)
+    expect(statusAfterEnable.config.allowInClinicalDrawer).toBe(false)
+
+    // 1. Personal /chat session (encounterId === null, presentationEnabled === true) gets all 6 Open Artifact tools
+    const chatRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ title: '个人智能体 PPT' }),
+    })
+    const chatSession = agentSessionDetailSchema.parse(await chatRes.json())
+    await runtime.app.request(`/api/agents/sessions/${chatSession.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ content: '测试个人空间' }),
+    })
+    await waitForIdle(runtime, cookie, chatSession.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+    expect(observedByCall[0]!.toolNames).toEqual(expect.arrayContaining([
+      'Artifact',
+      'ArtifactData',
+      'ArtifactComments',
+      'oa_list_files',
+      'oa_read_file',
+      'oa_write_file',
+    ]))
+    expect(observedByCall[0]!.systemPrompt).toContain('Open Artifact 富编辑器工作室')
+
+    // 2. Clinical drawer session (encounterId !== null, even with presentationEnabled: true) stays blocked while allowInClinicalDrawer === false
+    const drawerRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({
+        title: '门诊抽屉会话',
+        encounterId: 'enc-demo-drawer-1',
+        presentationEnabled: true,
+      }),
+    })
+    const drawerSession = agentSessionDetailSchema.parse(await drawerRes.json())
+    await runtime.app.request(`/api/agents/sessions/${drawerSession.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ content: '门诊抽屉查询' }),
+    })
+    await waitForIdle(runtime, cookie, drawerSession.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+    expect(observedByCall[1]!.toolNames).not.toContain('Artifact')
+    expect(observedByCall[1]!.toolNames).not.toContain('oa_write_file')
+
+    // 3. Explicitly allowing clinical drawer unlocks it for drawer sessions
+    await runtime.app.request('/api/open-artifact/config', {
+      method: 'PATCH',
+      headers: { cookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ allowInClinicalDrawer: true }),
+    })
+    await runtime.app.request(`/api/agents/sessions/${drawerSession.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ content: '门诊抽屉再次测试' }),
+    })
+    await waitForIdle(runtime, cookie, drawerSession.session.sessionId, d => d.messages.filter(m => m.role === 'assistant').length >= 2)
+    expect(observedByCall[2]!.toolNames).toContain('Artifact')
+
+    // 4. Patient Agent session NEVER receives Open Artifact tools
+    const patientTurn = await runtime.agentSessions.executePatientAgentTurn({
+      scope: {
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        encounterId: 'enc-patient-iso-1',
+        caseId: 'case-iso-1',
+        patientId: 'pat-iso-1',
+      },
+      systemPrompt: '你是患者。',
+      userPayloadJson: JSON.stringify({ question: '你哪里不舒服？' }),
+      requestId: 'req-patient-oa-iso-1',
+      turnConfig: runtime.agentSessions.providers.resolveTurnConfig('patient', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'clinmesh-mock',
+      }))!,
+    })
+    expect(patientTurn.stopReason).toBe('stop')
+    expect(observedByCall[3]!.toolNames).toEqual([])
+  })
+
+  it('publishes Open Artifact via fake daemon, enforces strict path-jail on oa_*_file tools, notifies agent.wrote, and projects open-artifact block', async () => {
+    const tempWorkspace = await mkdtemp(join(tmpdir(), 'clinmesh-oa-ws-'))
+    directories.push(tempWorkspace)
+    const artifactRoot = join(tempWorkspace, 'slides-deck-1')
+    await mkdir(artifactRoot, { recursive: true })
+    await writeFile(join(artifactRoot, '.artifact.json'), JSON.stringify({ id: 'art-slides-1', type: 'slides' }), 'utf8')
+
+    const fake = await startFakeDaemon({
+      onToolCall: (name, args) => {
+        if (name === 'Artifact' && args.action === 'publish') {
+          return {
+            id: 'art-slides-1',
+            url: 'open-artifact://artifact/art-slides-1',
+            view_url: `${fake.url}/a/art-slides-1`,
+            type: 'slides',
+            title: String(args.title ?? '演示文稿'),
+            root: artifactRoot,
+          }
+        }
+        return { ok: true }
+      },
+    })
+    fakeDaemons.push(fake)
+
+    let step = 0
+    const { runtime } = await createRuntime({
+      openArtifact: {
+        enabled: true,
+        autoStart: false,
+        home: fake.home,
+        workspaceDir: tempWorkspace,
+      },
+      mockResponder: () => {
+        step += 1
+        if (step === 1) {
+          return fauxAssistantMessage([
+            fauxToolCall('Artifact', {
+              action: 'publish',
+              type_url: 'open-artifact://type/slides',
+              title: '心内科查房汇报',
+            }, { id: 'call-oa-publish' }),
+          ], { stopReason: 'toolUse' })
+        }
+        if (step === 2) {
+          return fauxAssistantMessage([
+            fauxToolCall('oa_write_file', {
+              path: join(artifactRoot, 'project', 'deck.json'),
+              content: JSON.stringify({ title: '心内科查房汇报', slides: ['slide-1.html'] }),
+            }, { id: 'call-oa-write' }),
+          ], { stopReason: 'toolUse' })
+        }
+        return fauxAssistantMessage([fauxText('已创建《心内科查房汇报》演示文稿并写入大纲。')])
+      },
+    })
+
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ title: '心内科 PPT' }),
+    })).json())
+
+    await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ content: '/open-artifact slides 心内科查房汇报' }),
+    })
+
+    const detail = await waitForIdle(
+      runtime,
+      cookie,
+      created.session.sessionId,
+      d => d.messages.some(m => m.blocks.some(b => b.type === 'text' && b.text.includes('已创建'))),
+    )
+
+    // Verified open-artifact block projected into message
+    const oaBlocks = detail.messages
+      .flatMap(m => m.blocks)
+      .filter(b => b.type === 'open-artifact')
+    expect(oaBlocks).toHaveLength(1)
+    expect(oaBlocks[0]).toMatchObject({
+      type: 'open-artifact',
+      artifactId: 'art-slides-1',
+      url: 'open-artifact://artifact/art-slides-1',
+      viewUrl: `${fake.url}/a/art-slides-1`,
+      artifactType: 'slides',
+      title: '心内科查房汇报',
+      status: 'ready',
+    })
+
+    // Written file exists on disk AND daemon received agent.wrote notification
+    const deckJson = await readFile(join(artifactRoot, 'project', 'deck.json'), 'utf8')
+    expect(JSON.parse(deckJson).title).toBe('心内科查房汇报')
+    expect(fake.calls.some(c => c.method === 'agent.wrote')).toBe(true)
+
+    // Read-only access to bundled Open Artifact SKILL.md works
+    const bundled = discoverBundledOpenArtifactRuntime()
+    expect(bundled).not.toBeNull()
+    const skillRead = await runtime.openArtifact.readArtifactFile(join(bundled!.dir, 'SKILL.md'))
+    expect(skillRead.content.length).toBeGreaterThan(50)
+
+    // Strict Path Jail Security Checks: all escapes & reserved internals MUST fail
+    const repoPackageJson = resolve(import.meta.dirname, '../../../package.json')
+    await expect(runtime.openArtifact.readArtifactFile(repoPackageJson)).rejects.toThrow(/仅允许读取/)
+    await expect(runtime.openArtifact.writeArtifactFile(repoPackageJson, 'evil', created.session.sessionId)).rejects.toThrow(/仅允许写入/)
+    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '..', 'escape.txt'), 'evil', created.session.sessionId)).rejects.toThrow(/仅允许写入/)
+    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '_agent', 'state.json'), '{}', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
+    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '_blobs', 'bin.dat'), 'x', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
+    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '.artifact.json'), '{}', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
+    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, 'project', 'huge.txt'), 'a'.repeat(1_100_000), created.session.sessionId)).rejects.toThrow(/1 MiB/)
+  })
+
+  it('handles bidirectional comment wakes (resumed turn & drafted fallback + dismiss) and emits host-open events', async () => {
+    const fake = await startFakeDaemon()
+    fakeDaemons.push(fake)
+
+    const { runtime, dir } = await createRuntime({
+      openArtifact: {
+        enabled: true,
+        autoStart: false,
+        home: fake.home,
+        workspaceDir: join(dirOrFallback(), 'ws-wake'),
+      },
+      mockResponder: (context) => {
+        const lastUser = [...context.messages].reverse().find(m => m.role === 'user')
+        const txt = typeof lastUser?.content === 'string' ? lastUser.content : ''
+        if (txt.includes('柱状图')) {
+          return fauxAssistantMessage([fauxText('已根据页面批注将第 2 页更新为柱状图。')])
+        }
+        return fauxAssistantMessage([fauxText('初次回复完成。')])
+      },
+    })
+    void dir
+
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    // Start harness connection to fake daemon
+    await runtime.openArtifact.startDaemon()
+    expect(fake.connected).toBe(true)
+
+    // Subscribe to host-open events
+    const receivedEvents: OpenArtifactSseEvent[] = []
+    const unsub = runtime.openArtifact.subscribe(evt => receivedEvents.push(evt))
+
+    // Create Session A and run one mock turn so it has cached LLM config for live resume
+    const sessionA = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ title: '批注唤醒测试' }),
+    })).json())
+    await runtime.app.request(`/api/agents/sessions/${sessionA.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ content: '初始化对话' }),
+    })
+    await waitForIdle(runtime, cookie, sessionA.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+
+    // Send host.open from daemon -> emits host-open event to ClinMesh subscribers
+    const openAck = await fake.open({
+      session: sessionA.session.sessionId,
+      url: 'open-artifact://artifact/art-chart-1',
+      view_url: `${fake.url}/a/art-chart-1`,
+      title: '检验趋势看板',
+    })
+    expect(openAck.opened).toBe(true)
+    expect(receivedEvents.some(e => e.type === 'host-open' && e.artifactId === 'art-chart-1')).toBe(true)
+
+    // Send owner wake from daemon -> resumes idle session A automatically!
+    const wakeResumed = await fake.wake({
+      session: sessionA.session.sessionId,
+      text: '[Artifact comment sent to agent]\n请把第 2 页改成柱状图',
+    })
+    expect(wakeResumed.status).toBe('resumed')
+    const detailAfterWake = await waitForIdle(
+      runtime,
+      cookie,
+      sessionA.session.sessionId,
+      d => d.messages.some(m => m.blocks.some(b => b.type === 'text' && b.text.includes('更新为柱状图'))),
+    )
+    expect(detailAfterWake.messages.some(m => m.blocks.some(b => b.type === 'text' && b.text.includes('更新为柱状图')))).toBe(true)
+
+    // Create Session B with NO prior turn & NO server default LLM config -> wake gracefully falls back to 'drafted'
+    const sessionB = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({ title: '待发草稿唤醒测试' }),
+    })).json())
+    const wakeDrafted = await fake.wake({
+      session: sessionB.session.sessionId,
+      text: '[Artifact comment sent to agent]\n请补充参考区间注释',
+    })
+    expect(wakeDrafted.status).toBe('drafted')
+
+    const detailB = agentSessionDetailSchema.parse(await (await runtime.app.request(`/api/agents/sessions/${sessionB.session.sessionId}`, {
+      headers: { cookie },
+    })).json())
+    const pendingWakes = detailB.pendingOpenArtifactWakes ?? []
+    expect(pendingWakes).toHaveLength(1)
+    const wakeId = pendingWakes[0]!.wakeId
+    expect(pendingWakes[0]!.text).toContain('补充参考区间注释')
+
+    // Dismiss pending wake via HTTP route
+    const dismissRes = await runtime.app.request(
+      `/api/open-artifact/sessions/${sessionB.session.sessionId}/wakes/${wakeId}/dismiss`,
+      {
+        method: 'POST',
+        headers: { cookie, origin },
+      },
+    )
+    expect(dismissRes.status).toBe(200)
+    const afterDismiss = agentSessionDetailSchema.parse(await dismissRes.json())
+    expect(afterDismiss.pendingOpenArtifactWakes).toHaveLength(0)
+
+    unsub()
+  })
+})
+
+function dirOrFallback(): string {
+  const created = join(tmpdir(), `clinmesh-oa-ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)
+  directories.push(created)
+  return created
+}

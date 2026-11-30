@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import { useAppearance } from './appearance-context.tsx'
+import { useAssistantUxPreferences } from './assistant/assistant-ux-storage.ts'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
 interface RailItemDef {
@@ -82,6 +83,7 @@ export function AppRail({
   onOpenCommandPalette: () => void
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
+  const assistantUx = useAssistantUxPreferences()
   const {
     appearance,
     resolvedColorMode,
@@ -178,7 +180,8 @@ export function AppRail({
               {showDot ? (
                 <span
                   aria-hidden="true"
-                  className="absolute top-1.5 right-1.5 size-2 rounded-full bg-info ring-2 ring-app-shell"
+                  className="cm-assistant-running-dot absolute top-1.5 right-1.5 ring-2 ring-app-shell"
+                  data-indicator={assistantUx.ongoingIndicator}
                 />
               ) : null}
               {expanded ? (

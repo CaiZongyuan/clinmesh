@@ -248,6 +248,39 @@
   --ui-radius: var(--radius);
   --ui-font-sans: var(--font-ui);
   --ui-font-mono: var(--font-code);
+  /* 集中式语义动效令牌（全站与助手组件统一消费，减弱模式下自动折叠至 0.01ms） */
+  --cm-duration-instant: 80ms;
+  --cm-duration-feedback: 120ms;
+  --cm-duration-reveal: 130ms;
+  --cm-duration-stream-fade: 240ms;
+  --cm-duration-surface: 160ms;
+  --cm-duration-exit: 120ms;
+  --cm-duration-roll: 160ms;
+  --cm-duration-move: 200ms;
+  --cm-duration-slide: 240ms;
+  --cm-duration-enter: 300ms;
+  --cm-duration-flight: 380ms;
+  --cm-duration-step: 440ms;
+  --cm-duration-reduced: 0.01ms;
+  --cm-period-sweep: 1500ms;
+  --cm-period-breathe: 1400ms;
+  --cm-period-spin: 850ms;
+  --cm-period-dot-wave: 1200ms;
+  --cm-period-landed: 1400ms;
+  --cm-ease-standard: ease;
+  --cm-ease-out: ease-out;
+  --cm-ease-in-out: ease-in-out;
+  --cm-ease-glide: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --cm-ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  --cm-ease-enter: cubic-bezier(0.34, 1.24, 0.64, 1);
+  --cm-ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
+  --cm-ease-roll: cubic-bezier(0.4, 0, 0.2, 1);
+  --cm-ease-harmonic: cubic-bezier(0.37, 0, 0.63, 1);
+  --cm-distance-nudge: 4px;
+  --cm-distance-travel: 8px;
+  --cm-distance-rise: 12px;
+  --cm-blur-soft: 2px;
+  --cm-scale-surface: 0.98;
 }
 
 .dark {
@@ -453,6 +486,35 @@
 }
 [data-cm="clinical-prose"] {
   line-height: var(--content-leading, 1.625);
+}
+
+/* 减弱动效模式：覆盖所有语义动效时长与过渡，保留功能状态可见性 */
+:root[data-motion="reduced"],
+.clinmesh-web-root[data-motion="reduced"] {
+  --cm-duration-instant: var(--cm-duration-reduced);
+  --cm-duration-feedback: var(--cm-duration-reduced);
+  --cm-duration-reveal: var(--cm-duration-reduced);
+  --cm-duration-stream-fade: var(--cm-duration-reduced);
+  --cm-duration-surface: var(--cm-duration-reduced);
+  --cm-duration-exit: var(--cm-duration-reduced);
+  --cm-duration-roll: var(--cm-duration-reduced);
+  --cm-duration-move: var(--cm-duration-reduced);
+  --cm-duration-slide: var(--cm-duration-reduced);
+  --cm-duration-enter: var(--cm-duration-reduced);
+  --cm-duration-flight: var(--cm-duration-reduced);
+  --cm-duration-step: var(--cm-duration-reduced);
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after,
+.clinmesh-web-root[data-motion="reduced"] *,
+.clinmesh-web-root[data-motion="reduced"] *::before,
+.clinmesh-web-root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 @keyframes clinmesh-nav-progress-sweep {

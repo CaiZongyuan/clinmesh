@@ -14,11 +14,15 @@ import {
   sideChatRequestSchema,
   submitAgentUiBridgeResultRequestSchema,
   testLlmProviderRequestSchema,
+  updateAgentDevReflectionSettingsRequestSchema,
   updateClinicianMemoryRequestSchema,
   type AgentSessionSseEvent,
 } from '@clinmesh/contracts/agent-sessions'
+import { z } from 'zod'
 import type { AgentSessionService } from '../application/agent-session-service.ts'
 import type { IdentityService } from '../application/identity-service.ts'
+
+const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
 
 export function registerAgentSessionRoutes(
   app: Hono,
@@ -248,6 +252,21 @@ export function registerAgentSessionRoutes(
     }
   })
 
+  app.get('/api/agents/sessions/:sessionId/widgets/:callId', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await resolveActor(context)
+      const widget = await agentSessions.getCompletedWidgetContent(
+        actor,
+        context.req.param('sessionId'),
+        context.req.param('callId'),
+      )
+      return context.json(widget)
+    } catch (error) {
+      return apiErrorResponse(context, error)
+    }
+  })
+
   app.patch('/api/agents/sessions/:sessionId', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
@@ -451,6 +470,43 @@ export function registerAgentSessionRoutes(
       return context.json(result)
     } catch (error) {
       return apiErrorResponse(context, error, 'The UI bridge result payload is invalid')
+    }
+  })
+
+  app.get('/api/agents/dev-reflections', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await resolveActor(context)
+      const status = devReflectionStatusQuerySchema.parse(context.req.query('status') || undefined)
+      const result = await agentSessions.listDevReflections(actor, { status })
+      return context.json(result)
+    } catch (error) {
+      return apiErrorResponse(context, error, 'The dev reflections query is invalid')
+    }
+  })
+
+  app.patch('/api/agents/dev-reflections/settings', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = updateAgentDevReflectionSettingsRequestSchema.parse(await context.req.json())
+      const settings = await agentSessions.updateDevReflectionSettings(actor, body)
+      return context.json({ settings })
+    } catch (error) {
+      return apiErrorResponse(context, error, 'The dev reflection settings payload is invalid')
+    }
+  })
+
+  app.post('/api/agents/dev-reflections/settings/reset', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const settings = await agentSessions.resetDevReflectionSettings(actor)
+      return context.json({ settings })
+    } catch (error) {
+      return apiErrorResponse(context, error)
     }
   })
 

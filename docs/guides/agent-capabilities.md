@@ -6,7 +6,7 @@
 
 ## 业务会话与能力策略
 
-在临床工作台右侧抽屉或左侧 `AppRail` 的全屏聊天空间（`/chat`）新建会话时，助手自动绑定当前登录人类的工作空间、Epoch、岗位与当前打开病例（如已选定）。用户可在输入栏通过 `@` 快速附带当前病例的结构化实体（体征、问诊、检验、影像、功能检查、病理、用药），也可点击消息打开不污染主上下文的 Side Chat，或在标题栏打开 **Context Inspector** 实时查看每次模型调用的真实 Token 构成与耗时；对话支持按住／连续语音听写（由阿里云百炼 Paraformer 或浏览器 Web Speech 提供，仅填入草稿不自动发送）。
+在临床工作台右侧抽屉、左侧 `AppRail` 的全屏聊天空间（`/chat`）或个人智能体空间（`/agents`）新建会话时，助手自动绑定当前登录人类的工作空间、Epoch、岗位与当前打开病例（如已选定）。用户可在输入栏通过 `@` 快速附带当前病例的结构化实体（体征、问诊、检验、影像、功能检查、病理、用药）、按会话开关「可视化与产物（`presentationEnabled`）」（临床抽屉默认关闭以保持门诊极速响应、`/chat` 与 `/agents` 默认开启），也可点击消息打开不污染主上下文的 Side Chat，或在标题栏打开 **Context Inspector** 实时查看 8 类降序 Token 构成（占比 `≥ 75%` 时一键触发 `/compact`）与每次模型调用耗时；对话支持按住／连续语音听写（由阿里云百炼 Paraformer 或浏览器 Web Speech 提供，仅填入草稿不自动发送）。个人智能体空间（`/agents`）同步展示当前岗位实时能力清单、“我的产物（Artifacts）”版本库及个人临床记忆（支持 `approved` / `disabled` / `dismissed` 状态切换）。
 
 临床助手实行「**黑名单 + 高危确认红线，其余默认放行**」（`blacklist-default-allow`）策略，并在助手标题栏的“能力与边界”菜单动态呈现 `GET /api/agents/capabilities` 返回的当前岗位实时清单：
 
@@ -29,6 +29,8 @@
 | 预签与完诊核验（`verify`） | `macro_safety_completion_audit`、`encounter_clinical_document_sign_preview`、`encounter_completion_preview`、`encounter_clinical_quality_read` | 默认放行 | 核查首版病历签署前提、七项完诊阻断项、双层事中临床质控与风险评分 |
 | 高危正式提交（`approval`） | `batch_confirm_clinical_orders`、病历签署、诊断确诊、处方／医嘱签发、完诊、出院与收退款 | 一键确认 | 自动经 `pi-durable` Park 挂起并渲染结构化临床确认卡片（展示操作摘要、关键业务明细与参数预览），等待登录医生批准后提交共享 Command |
 | 撤销助手修改（`revert`） | `ui_undo_agent_edits` | 默认放行 | 一键撤销助手对当前前端表单的全部修改，完整保留医生自己的手工编辑内容 |
+| 可视化与产物展示（按会话开关） | `load_ui_guidelines`、`show_widget`、`create_artifact`、`read_artifact`、`update_artifact` | 开启后只读放行 | 仅在 `presentationEnabled` 开启时挂载；在隔离沙箱 iframe 内呈现交互式临床图表、评分卡与多版本文档产物，支持晋升保存、历史版本对比恢复与单文件离线 HTML 导出，严禁反向写回草稿或 HIS Command |
+| Open Artifact 富编辑器工作室（可选插件，默认关闭） | `Artifact`、`ArtifactData`、`ArtifactComments`、`oa_list_files`、`oa_read_file`、`oa_write_file` | 显式启用后放行（个人空间优先） | 在「设置 → 开发者 → Open Artifact 工作室」或 `/agents` 显式开启后生效；提供 Slides/Sheets/Docs/Data/Whiteboard/Design/Design System/Motion/Page 共 9 类可交互编辑、批注双向回传与多格式导出产物；文件工具严格路径监禁于本机产物根目录，对 HIS 临床状态严格只读且严禁写入真实患者隐私 |
 
 关键运行时约束：
 

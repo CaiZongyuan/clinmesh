@@ -14,6 +14,9 @@ allowBuilds:
 
 catalog:
   '@hono/node-server': 2.1.1
+  '@open-artifact/cli': 0.18.0
+  '@open-artifact/harness-kit': 0.18.0
+  '@open-artifact/protocol': 0.18.0
   '@tailwindcss/vite': 4.3.3
   '@tanstack/react-query': 5.101.4
   '@tanstack/react-router': 1.170.32
@@ -24,6 +27,7 @@ catalog:
   '@types/react-dom': 19.2.4
   '@ui-sdk/core': 0.1.0-beta.17
   '@ui-sdk/react': 0.1.0-beta.17
+  '@ui-sdk/web': 0.1.0-beta.17
   '@vitejs/plugin-react': 5.1.1
   class-variance-authority: 0.7.1
   clsx: 2.1.1
@@ -57,3 +61,6 @@ minimumReleaseAgeExclude:
   - '@earendil-works/pi-durable@1.7.0'
   - '@earendil-works/pi-schema@1.7.0'
   - '@earendil-works/pi-telemetry@1.7.0'
+  - '@open-artifact/cli@0.18.0'
+  - '@open-artifact/harness-kit@0.18.0'
+  - '@open-artifact/protocol@0.18.0'

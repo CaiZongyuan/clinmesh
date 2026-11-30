@@ -1,8 +1,10 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { AppearanceSettingsPage } from './appearance-settings-page.tsx'
 import { ComponentCatalog } from './component-catalog.tsx'
+import { DevReflectionsSettingsPage } from './dev-reflections-settings-page.tsx'
 import { ModelUsageWorkspace } from './model-usage-workspace.tsx'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
+import { OpenArtifactSettingsPage } from './open-artifact-settings-page.tsx'
 import type { FontSizePreference } from './preferences.ts'
 import { ShortcutsSettingsPage } from './shortcuts-settings-page.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
@@ -49,6 +51,14 @@ export function SettingsWorkspace({
 
   if (activeSection === 'uiComponents') {
     return <ComponentCatalog embedded locale={locale} />
+  }
+
+  if (activeSection === 'devReflections') {
+    return <DevReflectionsSettingsPage locale={locale} />
+  }
+
+  if (activeSection === 'openArtifactStudio') {
+    return <OpenArtifactSettingsPage locale={locale} />
   }
 
   return (

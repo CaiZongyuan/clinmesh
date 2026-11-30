@@ -28,6 +28,9 @@ export type LockedClinicalVariable = (typeof LOCKED_CLINICAL_VARIABLES)[number]
 
 export type ColorMode = 'light' | 'dark' | 'system'
 export type ResolvedColorMode = 'light' | 'dark'
+export const MOTION_MODES = ['system', 'reduced', 'full'] as const
+export type MotionMode = (typeof MOTION_MODES)[number]
+export type ResolvedMotionMode = 'full' | 'reduced'
 export type AppRailMode = 'rail' | 'expanded' | 'hidden'
 export type AppSpaceId = 'clinical' | 'chat' | 'agents' | 'research' | 'settings'
 
@@ -193,6 +196,7 @@ export interface AppearancePreferences {
   contentLeading: ContentLeading
   density: Density
   railMode: AppRailMode
+  motionMode: MotionMode
   reduceMotion: boolean
   highContrast: boolean
 }

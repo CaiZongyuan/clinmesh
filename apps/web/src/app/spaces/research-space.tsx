@@ -154,7 +154,7 @@ export function ResearchSpace({
     const prompt = zh
       ? `请对当前科研筛选出的脱敏合成患者队列（共 ${rowsToAnalyze.length} 例，平均年龄 ${meanAge} 岁，男性 ${males} 例 / 女性 ${females} 例；代表样本：${sampleIds || '暂无'}）进行人口学特征总结，并建议下一步病例质量与教学评测维度：`
       : `Summarize this filtered synthetic cohort (${rowsToAnalyze.length} patients, mean age ${meanAge}, ${males}M/${females}F) and suggest clinical evaluation dimensions:`
-    setChatHandoff({ draft: prompt, sessionId: null })
+    setChatHandoff({ draft: prompt, sessionId: null, presentationEnabled: true })
     onNavigate('/chat')
   }
 

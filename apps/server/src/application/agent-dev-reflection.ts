@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
-import type {
-  AgentDevReflection,
-  AgentDevReflectionCategory,
-  AgentDevReflectionTelemetry,
+import {
+  agentDevReflectionCategorySchema,
+  type AgentDevReflection,
+  type AgentDevReflectionCategory,
+  type AgentDevReflectionSettings,
+  type AgentDevReflectionTelemetry,
+  type UpdateAgentDevReflectionSettingsRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import {
   defineDoc,
@@ -13,6 +16,7 @@ import {
   type Extension,
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
+import { z } from 'zod'
 
 export type StoredDevReflection = {
   reflectionId: string
@@ -49,13 +53,33 @@ export const ClinMeshDevReflectionsDoc = defineDoc<StoredDevReflectionsDoc>({
   checkpointWhen: () => true,
 })
 
+export type StoredDevReflectionConfigDoc = {
+  overrides: AgentDevReflectionSettings | null
+  updatedAt: string | null
+}
+
+export const ClinMeshDevReflectionConfigDoc = defineDoc<StoredDevReflectionConfigDoc>({
+  kind: 'clinmesh.dev_reflection_config',
+  version: 1,
+  scope: 'session',
+  initial: () => ({
+    overrides: null,
+    updatedAt: null,
+  }),
+  checkpointWhen: () => true,
+})
+
 export interface DevReflectionConfig {
   readonly enabled?: boolean
+  readonly allowModelSelfReflection?: boolean
   readonly outputDir?: string
   readonly consecutiveErrorThreshold?: number
   readonly maxTurnToolCalls?: number
   readonly maxTurnDurationMs?: number
+  readonly maxTurnDurationSec?: number
+  readonly minToolCallsForSlowTrigger?: number
   readonly maxTurnApprovals?: number
+  readonly cooldownMinutes?: number
 }
 
 interface TurnFrictionState {
@@ -71,10 +95,13 @@ interface TurnFrictionState {
   watchdogEmittedThisTurn: boolean
 }
 
-const DEFAULT_CONSECUTIVE_ERROR_THRESHOLD = 3
-const DEFAULT_MAX_TURN_TOOL_CALLS = 12
-const DEFAULT_MAX_TURN_DURATION_MS = 25_000
-const DEFAULT_MAX_TURN_APPROVALS = 3
+export const DEFAULT_CONSECUTIVE_ERROR_THRESHOLD = 4
+export const DEFAULT_MAX_TURN_TOOL_CALLS = 24
+export const DEFAULT_MAX_TURN_DURATION_SEC = 120
+export const DEFAULT_MIN_TOOL_CALLS_FOR_SLOW_TRIGGER = 6
+export const DEFAULT_MAX_TURN_APPROVALS = 5
+export const DEFAULT_COOLDOWN_MINUTES = 10
+export const DEFAULT_ALLOW_MODEL_SELF_REFLECTION = true
 
 const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../../../..')
 
@@ -113,6 +140,29 @@ export function redactSensitiveDevText(text: string): string {
 
 function slugifyCategory(category: string): string {
   return category.replaceAll(/[^a-z0-9-]/gi, '-').toLowerCase().slice(0, 32) || 'friction'
+}
+
+function clampInt(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min
+  return Math.max(min, Math.min(max, Math.round(value)))
+}
+
+export function buildDefaultDevReflectionSettings(config: DevReflectionConfig = {}): AgentDevReflectionSettings {
+  const durationSecFromConfig = config.maxTurnDurationSec !== undefined
+    ? config.maxTurnDurationSec
+    : config.maxTurnDurationMs !== undefined
+      ? Math.round(config.maxTurnDurationMs / 1_000)
+      : DEFAULT_MAX_TURN_DURATION_SEC
+  return {
+    enabled: isDevReflectionEnabled(config.enabled),
+    allowModelSelfReflection: config.allowModelSelfReflection ?? DEFAULT_ALLOW_MODEL_SELF_REFLECTION,
+    consecutiveErrorThreshold: clampInt(config.consecutiveErrorThreshold ?? DEFAULT_CONSECUTIVE_ERROR_THRESHOLD, 2, 15),
+    maxTurnToolCalls: clampInt(config.maxTurnToolCalls ?? DEFAULT_MAX_TURN_TOOL_CALLS, 6, 60),
+    maxTurnDurationSec: clampInt(durationSecFromConfig, 15, 600),
+    minToolCallsForSlowTrigger: clampInt(config.minToolCallsForSlowTrigger ?? DEFAULT_MIN_TOOL_CALLS_FOR_SLOW_TRIGGER, 1, 30),
+    maxTurnApprovals: clampInt(config.maxTurnApprovals ?? DEFAULT_MAX_TURN_APPROVALS, 2, 15),
+    cooldownMinutes: clampInt(config.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES, 0, 120),
+  }
 }
 
 export function formatDevReflectionMarkdown(
@@ -188,11 +238,26 @@ export async function persistDevReflectionToDisk(
   return relToRepo.startsWith('..') ? fileName : relToRepo
 }
 
+const devReflectToolInputSchema = z.object({
+  category: agentDevReflectionCategorySchema,
+  title: z.string().trim().min(1).max(200),
+  symptom: z.string().trim().min(1).max(1_500),
+  rootCause: z.string().trim().min(1).max(1_500),
+  suggestedFix: z.string().trim().min(1).max(1_500),
+  affectedTools: z.array(z.string().trim().min(1)).max(16).optional(),
+}).strict()
+
 export interface DevReflectionRuntime {
   readonly enabled: boolean
   readonly outputDir: string
   readonly extension: Extension
   readonly tools: readonly ToolRegistration[]
+  isEnabled: () => boolean
+  isModelSelfReflectionActive: () => boolean
+  getSettings: () => AgentDevReflectionSettings
+  getDefaultSettings: () => AgentDevReflectionSettings
+  updateSettings: (patch: UpdateAgentDevReflectionSettingsRequest) => AgentDevReflectionSettings
+  resetSettings: () => AgentDevReflectionSettings
   startTurn: (conversationId: number) => void
   recordToolOutcome: (
     conversationId: number,
@@ -207,14 +272,12 @@ export interface DevReflectionRuntime {
 }
 
 export function createDevReflectionRuntime(config: DevReflectionConfig = {}): DevReflectionRuntime {
-  const enabled = isDevReflectionEnabled(config.enabled)
   const outputDir = resolveDevReflectionDir(config.outputDir)
-  const consecutiveErrorThreshold = config.consecutiveErrorThreshold ?? DEFAULT_CONSECUTIVE_ERROR_THRESHOLD
-  const maxTurnToolCalls = config.maxTurnToolCalls ?? DEFAULT_MAX_TURN_TOOL_CALLS
-  const maxTurnDurationMs = config.maxTurnDurationMs ?? DEFAULT_MAX_TURN_DURATION_MS
-  const maxTurnApprovals = config.maxTurnApprovals ?? DEFAULT_MAX_TURN_APPROVALS
+  const defaultSettings: AgentDevReflectionSettings = buildDefaultDevReflectionSettings(config)
+  let currentSettings: AgentDevReflectionSettings = { ...defaultSettings }
 
   const stateByConversation = new Map<number, TurnFrictionState>()
+  const lastWatchdogAtByConversation = new Map<number, number>()
 
   const getOrCreateState = (conversationId: number): TurnFrictionState => {
     let st = stateByConversation.get(conversationId)
@@ -265,7 +328,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
   }
 
   const startTurn = (conversationId: number): void => {
-    if (!enabled) return
+    if (!currentSettings.enabled) return
     stateByConversation.set(conversationId, {
       startedAtMs: Date.now(),
       toolCalls: 0,
@@ -286,7 +349,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     ok: boolean,
     errorText?: string,
   ): string | null => {
-    if (!enabled) return null
+    if (!currentSettings.enabled) return null
     const st = getOrCreateState(conversationId)
     st.toolCalls += 1
     if (ok) {
@@ -307,38 +370,55 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
       st.consecutiveErrorCount = 1
     }
 
-    if (st.consecutiveErrorCount >= consecutiveErrorThreshold) {
-      return `[DEV-WATCHDOG] 工具 ${toolName} 已连续 ${st.consecutiveErrorCount} 次触发 ${code}。请立即停止重复试探循环，向用户简要说明卡点，并调用 dev_reflect_friction 记录根因与优化建议（待开发者确认是否写入 .dev-reflections/）。`
+    const reflectInstruction = currentSettings.allowModelSelfReflection
+      ? '，并调用 dev_reflect_friction 记录根因与优化建议（待开发者在设置或侧栏确认是否写入 .dev-reflections/）。'
+      : '，系统将自动在开发反思面板记录本次遥测供开发者排查。'
+
+    if (st.consecutiveErrorCount >= currentSettings.consecutiveErrorThreshold) {
+      return `[DEV-WATCHDOG] 工具 ${toolName} 已连续 ${st.consecutiveErrorCount} 次触发 ${code}。请立即停止重复试探循环，向用户简要说明卡点${reflectInstruction}`
     }
-    if (st.toolCalls >= maxTurnToolCalls && st.errors >= 2) {
-      return `[DEV-WATCHDOG] 本轮工具调用已达 ${st.toolCalls} 次（失败 ${st.errors} 次）。建议先收束回复，并调用 dev_reflect_friction 记录工具摩擦原因供开发优化。`
+    if (st.toolCalls >= currentSettings.maxTurnToolCalls && st.errors >= 3) {
+      return `[DEV-WATCHDOG] 本轮工具调用已达 ${st.toolCalls} 次（失败 ${st.errors} 次）。建议先收束回复${reflectInstruction}`
     }
     return null
   }
 
   const recordApprovalParked = (conversationId: number, operationId: string): void => {
-    if (!enabled) return
+    if (!currentSettings.enabled) return
     const st = getOrCreateState(conversationId)
     st.approvals += 1
     st.affectedTools.add(operationId)
   }
 
   const buildFallbackWatchdogReflection = (conversationId: number): StoredDevReflection | null => {
-    if (!enabled) return null
+    if (!currentSettings.enabled) return null
     const st = stateByConversation.get(conversationId)
     if (st === undefined || st.agentReflectedThisTurn || st.watchdogEmittedThisTurn) {
       return null
     }
     const telemetry = getTelemetry(conversationId)
-    const isApprovalFatigue = telemetry.turnApprovals >= maxTurnApprovals
-    const isRepeatedError = telemetry.turnErrors >= consecutiveErrorThreshold
-    const isSlowOrLoop = telemetry.turnToolCalls >= maxTurnToolCalls || telemetry.turnDurationMs >= maxTurnDurationMs
+    const isApprovalFatigue = telemetry.turnApprovals >= currentSettings.maxTurnApprovals
+    const isRepeatedError = telemetry.turnErrors >= currentSettings.consecutiveErrorThreshold
+    // Duration alone never fires on pure LLM text/visualization streaming (requires actual tool churn).
+    const isSlowOrLoop = telemetry.turnToolCalls >= currentSettings.maxTurnToolCalls
+      || (
+        telemetry.turnToolCalls >= currentSettings.minToolCallsForSlowTrigger
+        && telemetry.turnDurationMs >= currentSettings.maxTurnDurationSec * 1_000
+      )
 
     if (!isApprovalFatigue && !isRepeatedError && !isSlowOrLoop) {
       return null
     }
 
+    const now = Date.now()
+    const cooldownMs = currentSettings.cooldownMinutes * 60_000
+    const lastEmittedAt = lastWatchdogAtByConversation.get(conversationId)
+    if (cooldownMs > 0 && lastEmittedAt !== undefined && now - lastEmittedAt < cooldownMs) {
+      return null
+    }
+
     st.watchdogEmittedThisTurn = true
+    lastWatchdogAtByConversation.set(conversationId, now)
     const affectedTools = [...st.affectedTools].slice(0, 12)
 
     let category: AgentDevReflectionCategory = 'slow-loop'
@@ -382,7 +462,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
       telemetry,
       status: 'pending',
       savedPath: null,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now).toISOString(),
     }
   }
 
@@ -418,19 +498,30 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
 
   const devReflectTool: ToolRegistration = defineTool({
     name: 'dev_reflect_friction',
-    description: '【仅开发模式】当你遇到工具反复报错、字段缺失、参数校验摩擦、被迫多次弹窗确认或执行耗时过长时调用此工具，向开发者弹出「开发反思卡片」并询问是否记录到 .dev-reflections/ 优化清单。严禁包含真实患者敏感隐私或密钥。',
+    description: '【仅开发模式 · 严格克制】仅在遭遇同一工具连续多次失败、收到 [DEV-WATCHDOG] 熔断提示或严重接口契约阻断时调用；普通单次重试、长文本或可视化生成耗时切勿调用。严禁包含真实患者敏感隐私或密钥。',
     parameters: devReflectParams,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api, context) => {
-      const input = (raw ?? {}) as {
-        category: AgentDevReflectionCategory
-        title: string
-        symptom: string
-        rootCause: string
-        suggestedFix: string
-        affectedTools?: string[]
+      if (!currentSettings.enabled || !currentSettings.allowModelSelfReflection) {
+        return {
+          output: [{
+            type: 'text',
+            text: JSON.stringify({ ok: false, message: '开发模式工具反思当前已在设置中关闭。' }),
+          }],
+        }
       }
+      const parsed = devReflectToolInputSchema.safeParse(raw ?? {})
+      if (!parsed.success) {
+        return {
+          output: [{
+            type: 'text',
+            text: JSON.stringify({ ok: false, error: '开发反思参数格式无效。' }),
+          }],
+          isError: true,
+        }
+      }
+      const input = parsed.data
       const st = getOrCreateState(api.conversationId)
       st.agentReflectedThisTurn = true
       const telemetry = getTelemetry(api.conversationId)
@@ -458,7 +549,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
 
       await api.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshDevReflectionsDoc, api.conversationId)
-        doc.items = [...doc.items.slice(-7), record]
+        doc.items = [...doc.items.slice(-23), record]
       }, context)
 
       return {
@@ -467,24 +558,64 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
           text: JSON.stringify({
             ok: true,
             reflectionId: record.reflectionId,
-            message: '已生成开发模式反思卡片，侧边栏将提示开发者选择「记录到开发目录（.dev-reflections/）」、「复制给研发 Agent」或「忽略」。',
+            message: '已生成开发模式反思卡片，可在对话侧栏或「设置 → 开发者 → 工具调用反思」查看并确认是否写入 .dev-reflections/。',
           }),
         }],
       }
     },
   })
 
-  const tools: readonly ToolRegistration[] = enabled ? [devReflectTool] : []
+  // Always register tool inside extension so runtime settings toggles take effect immediately without restart.
+  const tools: readonly ToolRegistration[] = [devReflectTool]
   const extension = defineExtension({
     name: 'clinmesh.dev_reflection',
     tools,
   })
 
+  const updateSettings = (patch: UpdateAgentDevReflectionSettingsRequest): AgentDevReflectionSettings => {
+    currentSettings = {
+      enabled: patch.enabled ?? currentSettings.enabled,
+      allowModelSelfReflection: patch.allowModelSelfReflection ?? currentSettings.allowModelSelfReflection,
+      consecutiveErrorThreshold: patch.consecutiveErrorThreshold !== undefined
+        ? clampInt(patch.consecutiveErrorThreshold, 2, 15)
+        : currentSettings.consecutiveErrorThreshold,
+      maxTurnToolCalls: patch.maxTurnToolCalls !== undefined
+        ? clampInt(patch.maxTurnToolCalls, 6, 60)
+        : currentSettings.maxTurnToolCalls,
+      maxTurnDurationSec: patch.maxTurnDurationSec !== undefined
+        ? clampInt(patch.maxTurnDurationSec, 15, 600)
+        : currentSettings.maxTurnDurationSec,
+      minToolCallsForSlowTrigger: patch.minToolCallsForSlowTrigger !== undefined
+        ? clampInt(patch.minToolCallsForSlowTrigger, 1, 30)
+        : currentSettings.minToolCallsForSlowTrigger,
+      maxTurnApprovals: patch.maxTurnApprovals !== undefined
+        ? clampInt(patch.maxTurnApprovals, 2, 15)
+        : currentSettings.maxTurnApprovals,
+      cooldownMinutes: patch.cooldownMinutes !== undefined
+        ? clampInt(patch.cooldownMinutes, 0, 120)
+        : currentSettings.cooldownMinutes,
+    }
+    return { ...currentSettings }
+  }
+
+  const resetSettings = (): AgentDevReflectionSettings => {
+    currentSettings = { ...defaultSettings }
+    return { ...currentSettings }
+  }
+
   return {
-    enabled,
+    get enabled() {
+      return currentSettings.enabled
+    },
     outputDir,
     extension,
     tools,
+    isEnabled: () => currentSettings.enabled,
+    isModelSelfReflectionActive: () => currentSettings.enabled && currentSettings.allowModelSelfReflection,
+    getSettings: () => ({ ...currentSettings }),
+    getDefaultSettings: () => ({ ...defaultSettings }),
+    updateSettings,
+    resetSettings,
     startTurn,
     recordToolOutcome,
     recordApprovalParked,
@@ -492,6 +623,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     buildFallbackWatchdogReflection,
     clearConversation: (conversationId: number) => {
       stateByConversation.delete(conversationId)
+      lastWatchdogAtByConversation.delete(conversationId)
     },
   }
 }

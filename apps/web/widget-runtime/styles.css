@@ -1,0 +1,180 @@
+@import "@ui-sdk/core/web.css";
+
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #0f766e;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #475569;
+  --accent: #f1f5f9;
+  --accent-foreground: #0f172a;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --ring: #0f766e;
+  --info: #0284c7;
+  --success: #059669;
+  --warning: #d97706;
+  --destructive: #dc2626;
+  --chart-1: #0f766e;
+  --chart-2: #0284c7;
+  --chart-3: #d97706;
+  --chart-4: #7c3aed;
+  --chart-5: #dc2626;
+  --radius: 0.5rem;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Map ClinMesh semantic tokens directly onto @ui-sdk/web tokens */
+  --ui-bg: var(--background);
+  --ui-bg-subtle: var(--muted);
+  --ui-bg-muted: var(--secondary);
+  --ui-bg-elevated: var(--card);
+  --ui-fg: var(--foreground);
+  --ui-fg-muted: var(--muted-foreground);
+  --ui-border: var(--border);
+  --ui-accent: var(--primary);
+  --ui-accent-fg: var(--primary-foreground);
+  --ui-ring: var(--ring);
+  --ui-radius: var(--radius);
+}
+
+:root.dark {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* Inline auto-sized GenUI widgets never flash scrollbars while height animates;
+   vertical scrolling is re-enabled only when content hits the 3200px height cap. */
+html[data-cm-autosize="true"],
+html[data-cm-autosize="true"] body {
+  overflow: hidden;
+}
+
+html[data-cm-autosize="true"][data-cm-overflow="true"],
+html[data-cm-autosize="true"][data-cm-overflow="true"] body {
+  overflow-y: auto;
+}
+
+#cm-widget-root {
+  width: 100%;
+  padding: 12px 14px;
+  color: var(--foreground);
+  background: transparent;
+}
+
+#cm-widget-root h1,
+#cm-widget-root h2,
+#cm-widget-root h3,
+#cm-widget-root h4 {
+  margin: 0 0 8px 0;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--foreground);
+}
+
+#cm-widget-root h1 {
+  font-size: 1.15rem;
+}
+
+#cm-widget-root h2 {
+  font-size: 1rem;
+}
+
+#cm-widget-root h3 {
+  font-size: 0.9rem;
+}
+
+#cm-widget-root p {
+  margin: 0 0 8px 0;
+}
+
+#cm-widget-root table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+#cm-widget-root th,
+#cm-widget-root td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+#cm-widget-root th {
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+#cm-widget-root .tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+#cm-widget-root svg {
+  max-width: 100%;
+  height: auto;
+}
+
+#cm-widget-root canvas[data-cm-chart-pending="true"] {
+  display: block;
+  width: 100%;
+  min-height: 180px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px dashed var(--border);
+  background: linear-gradient(
+    90deg,
+    var(--muted) 0%,
+    var(--card) 50%,
+    var(--muted) 100%
+  );
+  background-size: 200% 100%;
+  animation: cm-widget-skeleton 1.5s ease-in-out infinite;
+}
+
+:root[data-motion="reduced"] #cm-widget-root canvas[data-cm-chart-pending="true"] {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #cm-widget-root canvas[data-cm-chart-pending="true"] {
+    animation: none;
+  }
+}
+
+@keyframes cm-widget-skeleton {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

@@ -9,10 +9,13 @@ import {
 } from '@earendil-works/pi-ai'
 import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
 import {
+  agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
+  listAgentDevReflectionsResponseSchema,
   LLM_RUNTIME_HEADERS,
   resolveAgentDevReflectionResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
+import { createDevReflectionRuntime } from '../src/application/agent-dev-reflection.ts'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
@@ -56,7 +59,7 @@ async function createRuntime(
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: join(dir, 'clinmesh.sqlite'),
     demoPassword: 'Synthetic-Demo-Password-2026!',
-    ...(extra?.devReflectionDir ? { devReflection: { enabled: true, outputDir: extra.devReflectionDir } } : {}),
+    ...(extra?.devReflectionDir ? { devReflection: { enabled: true, outputDir: extra.devReflectionDir, consecutiveErrorThreshold: 3 } } : {}),
     migrationMode: 'apply',
     mockResponder,
     mockTokensPerSecond: 10_000,
@@ -778,7 +781,8 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(mdText).toContain('病例查询反复 404 导致连续失败')
     expect(mdText).not.toContain('sk-live1234567890abcdef')
 
-    // Developer dismisses -> card disappears cleanly
+    // Developer dismisses -> card disappears cleanly from active session banner,
+    // while Settings -> Developer -> Tool Reflections still lists all statuses & allows tuning thresholds!
     const dismissResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/${refl.reflectionId}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
@@ -787,5 +791,71 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(dismissResp.status).toBe(200)
     const dismissedPayload = resolveAgentDevReflectionResponseSchema.parse(await dismissResp.json())
     expect(dismissedPayload.detail.devReflections).toEqual([])
+
+    const listResp = await runtime.app.request('/api/agents/dev-reflections', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(listResp.status).toBe(200)
+    const listed = listAgentDevReflectionsResponseSchema.parse(await listResp.json())
+    expect(listed.items.some(item => item.reflectionId === refl.reflectionId && item.status === 'dismissed')).toBe(true)
+    expect(listed.settings.maxTurnDurationSec).toBe(120)
+    expect(listed.settings.minToolCallsForSlowTrigger).toBe(6)
+    expect(listed.settings.cooldownMinutes).toBe(10)
+
+    const patchResp = await runtime.app.request('/api/agents/dev-reflections/settings', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({
+        consecutiveErrorThreshold: 6,
+        maxTurnDurationSec: 180,
+        cooldownMinutes: 20,
+        allowModelSelfReflection: false,
+      }),
+    })
+    expect(patchResp.status).toBe(200)
+    const patched = agentDevReflectionSettingsSchema.parse((await patchResp.json() as { settings: unknown }).settings)
+    expect(patched.consecutiveErrorThreshold).toBe(6)
+    expect(patched.maxTurnDurationSec).toBe(180)
+    expect(patched.cooldownMinutes).toBe(20)
+    expect(patched.allowModelSelfReflection).toBe(false)
+
+    const resetResp = await runtime.app.request('/api/agents/dev-reflections/settings/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+    })
+    expect(resetResp.status).toBe(200)
+    const resetSettings = agentDevReflectionSettingsSchema.parse((await resetResp.json() as { settings: unknown }).settings)
+    expect(resetSettings.allowModelSelfReflection).toBe(true)
+    expect(resetSettings.maxTurnDurationSec).toBe(120)
+  })
+
+  it('does not trigger slow-loop watchdog on 0-tool LLM turns and respects per-session cooldown', () => {
+    const devRuntime = createDevReflectionRuntime({
+      enabled: true,
+      maxTurnDurationSec: 15,
+      minToolCallsForSlowTrigger: 6,
+      consecutiveErrorThreshold: 4,
+      cooldownMinutes: 10,
+    })
+
+    // Turn 1: 0 tool calls (e.g. long thinking / GenUI artifact streaming) must NEVER trigger watchdog!
+    devRuntime.startTurn(101)
+    expect(devRuntime.buildFallbackWatchdogReflection(101)).toBeNull()
+
+    // Turn 2: 4 repeated errors trigger watchdog once, then Turn 3 inside cooldown window is suppressed
+    devRuntime.startTurn(101)
+    for (let i = 0; i < 4; i += 1) {
+      devRuntime.recordToolOutcome(101, 'doctor_case_get', false, '{"code":"NOT_FOUND"}')
+    }
+    const first = devRuntime.buildFallbackWatchdogReflection(101)
+    expect(first).not.toBeNull()
+    expect(first?.category).toBe('tool-error')
+
+    devRuntime.startTurn(101)
+    for (let i = 0; i < 4; i += 1) {
+      devRuntime.recordToolOutcome(101, 'doctor_case_get', false, '{"code":"NOT_FOUND"}')
+    }
+    // Suppressed by 10-minute cooldown!
+    expect(devRuntime.buildFallbackWatchdogReflection(101)).toBeNull()
   })
 })
