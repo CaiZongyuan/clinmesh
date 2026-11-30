@@ -100,7 +100,7 @@ export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
     for (const attrName of ['href', 'xlink:href']) {
       const value = el.getAttribute(attrName)?.trim()
       if (!value) continue
-      const allowed = value.startsWith('#')
+      const allowed = SAFE_LOCAL_FRAGMENT_RE.test(value)
         || (tag === 'image' && SAFE_RASTER_DATA_IMAGE_RE.test(value))
       if (!allowed) {
         el.removeAttribute(attrName)
@@ -113,8 +113,9 @@ export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
     for (const attr of Array.from(el.attributes)) {
       const lowerName = attr.name.toLowerCase()
       if (lowerName === 'style' || lowerName === 'href' || lowerName === 'xlink:href') continue
-      if (/url\s*\(/i.test(attr.value)) {
-        el.setAttribute(attr.name, sanitizeSvgUrlReferences(attr.value))
+      const decodedAttr = decodeCssEscapesAndComments(attr.value)
+      if (/(?:url|image-set|-webkit-image-set|expression)\s*\(/i.test(decodedAttr)) {
+        el.setAttribute(attr.name, sanitizeSvgStyleText(attr.value))
       }
     }
   }

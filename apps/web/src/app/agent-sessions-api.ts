@@ -398,6 +398,40 @@ export function subscribeAgentSessionEvents(
   }
 }
 
+function measureSessionContentProgress(detail: AgentSessionDetail): number {
+  let total = 0
+  for (const msg of detail.messages) {
+    for (const block of msg.blocks) {
+      switch (block.type) {
+        case 'text':
+          total += block.text.length
+          break
+        case 'thinking':
+          total += block.thinking.length
+          break
+        case 'tool-call':
+          total += block.argumentsJson.length
+            + (block.output?.length ?? 0)
+            + (block.status === 'done' || block.status === 'error' ? 2 : block.status === 'running' ? 1 : 0)
+          break
+        case 'widget':
+          total += (block.previewHtml?.length ?? 0)
+            + (block.contentBytes ?? 0)
+            + block.revision
+            + (block.status === 'ready' || block.status === 'error' ? 2 : 0)
+          break
+        case 'artifact':
+          total += block.revision + block.title.length + (block.status === 'ready' ? 1 : 0)
+          break
+        case 'open-artifact':
+          total += block.title.length + (block.status === 'ready' ? 1 : 0)
+          break
+      }
+    }
+  }
+  return total
+}
+
 /**
  * Prevents an older HTTP mutation response (such as `POST /messages` taken right after
  * `submit()` while a fast turn is still running) from rolling back a newer live SSE
@@ -416,19 +450,38 @@ export function mergeNewerSessionDetail(
   if (current.messages.length < incoming.messages.length) {
     return incoming
   }
-  const currentBlocks = current.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
-  const incomingBlocks = incoming.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
-  if (currentBlocks > incomingBlocks) {
-    return current
-  }
-  if (
-    currentBlocks === incomingBlocks
-    && current.session.status !== 'running'
-    && incoming.session.status === 'running'
-    && current.messages.at(-1)?.id === incoming.messages.at(-1)?.id
-    && current.session.updatedAt >= incoming.session.updatedAt
-  ) {
-    return current
+  if (current.messages.at(-1)?.id === incoming.messages.at(-1)?.id) {
+    const currentBlocks = current.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
+    const incomingBlocks = incoming.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
+    if (currentBlocks > incomingBlocks) {
+      return current
+    }
+    if (currentBlocks < incomingBlocks) {
+      return incoming
+    }
+    const currentProgress = measureSessionContentProgress(current)
+    const incomingProgress = measureSessionContentProgress(incoming)
+    if (currentProgress > incomingProgress) {
+      return current
+    }
+    if (currentProgress < incomingProgress) {
+      return incoming
+    }
+    if (
+      current.session.status !== 'running'
+      && incoming.session.status === 'running'
+      && current.session.updatedAt >= incoming.session.updatedAt
+    ) {
+      return current
+    }
+    if (
+      current.session.updatedAt > incoming.session.updatedAt
+      && (current.queuedInputs?.length ?? 0) >= (incoming.queuedInputs?.length ?? 0)
+      && (current.pendingApprovals?.length ?? 0) === (incoming.pendingApprovals?.length ?? 0)
+      && (current.pendingOpenArtifactWakes?.length ?? 0) === (incoming.pendingOpenArtifactWakes?.length ?? 0)
+    ) {
+      return current
+    }
   }
   return incoming
 }

@@ -9,6 +9,7 @@ import {
   buildOfflineStandaloneHtml,
   sanitizeSvgForStandaloneExport,
 } from './artifact-export.ts'
+import { mergeNewerSessionDetail } from '../agent-sessions-api.ts'
 import { ArtifactPanel } from './artifact-panel.tsx'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
 import {
@@ -780,7 +781,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
           .c { fill: url(#ok_grad); }
         </style>
         <rect style="fill: u\\000072 l(https://attacker.example/inline.png); background: \\69mage-set(url(https://attacker.example/is.png))" width="40" height="40" />
-        <circle fill="url(https://attacker.example/attr.svg#p)" cx="50" cy="50" r="10" />
+        <circle fill="url(https://attacker.example/attr.svg#p)" filter="u\\72l(https://attacker.example/attr-escaped)" cx="50" cy="50" r="10" />
         <rect class="c" fill="url(#ok_grad)" x="10" y="10" width="20" height="20" />
       </svg>
     `
@@ -789,5 +790,56 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(safeSvg).not.toContain('image-set(')
     expect(safeSvg).not.toContain('@import')
     expect(safeSvg).toContain('url(#ok_grad)')
+  })
+
+  it('keeps newer streaming SSE snapshots ahead of equal-shaped delayed HTTP responses', () => {
+    const baseSession = {
+      sessionId: 'sess-merge-1',
+      conversationId: 1,
+      kind: 'clinician-assistant' as const,
+      title: '测试会话',
+      status: 'running' as const,
+      scope: {
+        workspaceId: 'ws-default',
+        epoch: 'epoch-1',
+        roleCode: 'outpatient_doctor',
+        encounterId: null,
+        caseId: null,
+        patientId: null,
+      },
+      careSetting: 'general' as const,
+      forkedFromSessionId: null,
+      lastError: null,
+      createdAt: '2026-11-30T12:00:00.000Z',
+      updatedAt: '2026-11-30T12:00:01.000Z',
+      messageCount: 2,
+      autoCompact: true,
+      presentationEnabled: true,
+      customInstructions: null,
+    }
+    const baseMessageMeta = {
+      entryId: null,
+      stopReason: null,
+      errorMessage: null,
+      streaming: true,
+    }
+    const sseSnapshot = {
+      session: { ...baseSession, updatedAt: '2026-11-30T12:00:02.000Z' },
+      messages: [
+        { ...baseMessageMeta, id: 'm1', role: 'user' as const, streaming: false, blocks: [{ type: 'text' as const, text: 'hi' }], createdAt: '2026-11-30T12:00:00.000Z' },
+        { ...baseMessageMeta, id: 'm2', role: 'assistant' as const, blocks: [{ type: 'text' as const, text: '已经流式输出了更长的临床分析内容' }], createdAt: '2026-11-30T12:00:01.000Z' },
+      ],
+      canRetryLatest: false,
+    }
+    const delayedHttp = {
+      session: { ...baseSession, updatedAt: '2026-11-30T12:00:01.000Z' },
+      messages: [
+        { ...baseMessageMeta, id: 'm1', role: 'user' as const, streaming: false, blocks: [{ type: 'text' as const, text: 'hi' }], createdAt: '2026-11-30T12:00:00.000Z' },
+        { ...baseMessageMeta, id: 'm2', role: 'assistant' as const, blocks: [{ type: 'text' as const, text: '已经流式' }], createdAt: '2026-11-30T12:00:01.000Z' },
+      ],
+      canRetryLatest: false,
+    }
+    expect(mergeNewerSessionDetail(sseSnapshot, delayedHttp)).toBe(sseSnapshot)
+    expect(mergeNewerSessionDetail(delayedHttp, sseSnapshot)).toBe(sseSnapshot)
   })
 })
