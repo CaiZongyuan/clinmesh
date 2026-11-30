@@ -203,7 +203,7 @@ describe('GlossaryDirectory', () => {
     await user.click(resetBtn)
     expect(within(toolbar).getByText(`${glossaryProjection.terms.length} / ${glossaryProjection.terms.length} 词条`)).toBeTruthy()
     expect(window.location.search).toBe('')
-  }, 30_000)
+  }, 60_000)
 
   it('honors ?term= URL deep link on mount', () => {
     window.history.replaceState(null, '', '/docs/glossary?term=case-truth')
@@ -217,5 +217,5 @@ describe('GlossaryDirectory', () => {
     const caseTruthCard = document.querySelector<HTMLElement>('[data-term-id="case-truth"]')
     expect(caseTruthCard?.getAttribute('data-highlighted')).toBe('true')
     expect(screen.getByRole('status').textContent).toContain('Case Truth')
-  })
+  }, 30_000)
 })

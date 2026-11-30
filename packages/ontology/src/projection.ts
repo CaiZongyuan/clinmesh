@@ -454,8 +454,12 @@ export interface ClinMeshOntologyProjection {
   }
 }
 
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 function sortById<T extends { readonly id: string }>(items: readonly T[]): T[] {
-  return [...items].sort((a, b) => a.id.localeCompare(b.id))
+  return [...items].sort((a, b) => compareCodePoints(a.id, b.id))
 }
 
 function mergeOperationMetadata(op: HisOperationDefinition): MergedHisOperationMetadata {
@@ -469,7 +473,7 @@ function mergeOperationMetadata(op: HisOperationDefinition): MergedHisOperationM
     },
     mode: op.mode,
     risk: op.risk,
-    roles: [...op.roles].sort((a, b) => a.localeCompare(b)),
+    roles: [...op.roles].sort(compareCodePoints),
     previewToken: op.previewToken,
     requirements: {
       expectedVersions: op.requirements.expectedVersions,
@@ -584,7 +588,7 @@ export function projectClinMeshOntology(
         typeName: dt.typeName,
         items: [...dt.items]
           .filter((item) => item.enabled)
-          .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code))
+          .sort((a, b) => a.sortOrder - b.sortOrder || compareCodePoints(a.code, b.code))
           .map((item) => ({ code: item.code, label: item.label })),
       })
     }
@@ -608,11 +612,11 @@ export function projectClinMeshOntology(
       outputParameters: b.outputParameters,
       preconditions: b.preconditions,
       stateChanges: b.stateChanges,
-      invokedRuleIds: [...b.invokedRules].sort((a, c) => a.localeCompare(c)),
+      invokedRuleIds: [...b.invokedRules].sort(compareCodePoints),
       producedEventIds: b.producedEvents
         .map((pe) => (typeof pe === 'string' ? pe : pe.eventRef))
-        .sort((a, c) => a.localeCompare(c)),
-      requiredPermissionIds: [...b.requiredPermissions].sort((a, c) => a.localeCompare(c)),
+        .sort(compareCodePoints),
+      requiredPermissionIds: [...b.requiredPermissions].sort(compareCodePoints),
       ...(b.queryReportRef !== undefined ? { queryReportRef: b.queryReportRef } : {}),
       ...(realOp !== undefined ? { operation: mergeOperationMetadata(realOp) } : {}),
       ...(opBind?.status !== undefined ? { bindingStatus: opBind.status } : {}),
@@ -629,7 +633,7 @@ export function projectClinMeshOntology(
     const rBind = ruleBindingById.get(r.id)
     const refObjIds = [
       ...new Set(r.referencedObjects.map((o) => resolveAggId(o) ?? o)),
-    ].sort((a, b) => a.localeCompare(b))
+    ].sort(compareCodePoints)
     return {
       id: r.id,
       name: r.name,
@@ -640,7 +644,7 @@ export function projectClinMeshOntology(
       expression: r.expression,
       ...(r.violationMessage !== undefined ? { violationMessage: r.violationMessage } : {}),
       referencedObjectIds: refObjIds,
-      errorCodes: [...(rBind?.errorCodes ?? [])].sort((a, b) => a.localeCompare(b)),
+      errorCodes: [...(rBind?.errorCodes ?? [])].sort(compareCodePoints),
       ...(rBind?.status !== undefined ? { bindingStatus: rBind.status } : {}),
       ...(rBind?.visibility !== undefined ? { visibility: rBind.visibility } : {}),
       ...(rBind?.docRef !== undefined ? { docRef: rBind.docRef } : {}),
@@ -686,7 +690,7 @@ export function projectClinMeshOntology(
           ...sc.steps.flatMap((st) => (st.targetAggregate ? [st.targetAggregate] : [])),
         ].map((ref) => resolveAggId(ref) ?? ref),
       ),
-    ].sort((a, b) => a.localeCompare(b))
+    ].sort(compareCodePoints)
     return {
       id: sc.id,
       kindLabelZh: '业务联动',
@@ -734,7 +738,7 @@ export function projectClinMeshOntology(
 
   const projectedRoles: ProjectedRolePolicy[] = sortById(suite.M5?.roles ?? []).map((role) => {
     const rBind = roleBindingById.get(role.id)
-    const effPerms = [...resolveEffectiveRolePermissions(role.id)].sort((a, b) => a.localeCompare(b))
+    const effPerms = [...resolveEffectiveRolePermissions(role.id)].sort(compareCodePoints)
     const allowedActionSet = new Set<string>()
     for (const pId of effPerms) {
       const perm = permissionById.get(pId)
@@ -749,10 +753,10 @@ export function projectClinMeshOntology(
       roleCode: rBind?.roleCode ?? role.code,
       dataScope: role.dataScope,
       ...(role.abacCondition !== undefined ? { abacCondition: role.abacCondition } : {}),
-      abacDimensions: [...(rBind?.abacDimensions ?? [])].sort((a, b) => a.localeCompare(b)),
+      abacDimensions: [...(rBind?.abacDimensions ?? [])].sort(compareCodePoints),
       ...(role.description !== undefined ? { description: role.description } : {}),
       permissionIds: effPerms,
-      allowedActionIds: [...allowedActionSet].sort((a, b) => a.localeCompare(b)),
+      allowedActionIds: [...allowedActionSet].sort(compareCodePoints),
       ...(rBind?.status !== undefined ? { bindingStatus: rBind.status } : {}),
       ...(rBind?.visibility !== undefined ? { visibility: rBind.visibility } : {}),
       ...(rBind?.docRef !== undefined ? { docRef: rBind.docRef } : {}),
@@ -764,7 +768,7 @@ export function projectClinMeshOntology(
 
   // Project MU Screens
   const projectedScreens: ProjectedScreen[] = [...(suite.MU?.screens ?? [])]
-    .sort((a, b) => a.screenId.localeCompare(b.screenId))
+    .sort((a, b) => compareCodePoints(a.screenId, b.screenId))
     .map((screen) => {
       const sBind = screenBindingById.get(screen.screenId)
       return {
@@ -777,7 +781,7 @@ export function projectClinMeshOntology(
             ? { route: screen.route }
             : {}),
         ...(screen.description !== undefined ? { description: screen.description } : {}),
-        roleRefs: [...screen.roleRefs].sort((a, b) => a.localeCompare(b)),
+        roleRefs: [...screen.roleRefs].sort(compareCodePoints),
         elements: screen.elements,
         events: screen.events,
         uiComponents: sBind?.uiComponents ?? [],
@@ -816,7 +820,7 @@ export function projectClinMeshOntology(
   const sortedQueries = sortById(suite.M7?.query_reports ?? [])
   const sortedMappings = sortById(suite.MM?.mappings ?? [])
   const sortedInterfaces = [...(suite.MI?.interfaces ?? [])].sort((a, b) =>
-    a.interfaceId.localeCompare(b.interfaceId),
+    compareCodePoints(a.interfaceId, b.interfaceId),
   )
 
   const businessObjects: ClinMeshBusinessObjectProjection[] = sortedAggregates.map((agg) => {

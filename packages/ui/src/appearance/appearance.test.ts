@@ -13,6 +13,7 @@ import {
   normalizeMotionPreferences,
   readZipArchive,
   sanitizeThemeCss,
+  validateThemeManifest,
 } from './index.ts'
 import {
   deriveFiveSeedThemeTokens,
@@ -211,5 +212,47 @@ describe('ClinMesh Appearance & Theme Engine', () => {
     // 2. Small forged declared size mismatch (actual 256 bytes, declared 16 bytes)
     const mismatchZip = buildForgedDeflateZip(new Uint8Array(256).fill(65), 16)
     await expect(readZipArchive(mismatchZip)).rejects.toThrow(/does not match declared size/)
+  })
+
+  it('blocks CSS backslash escape sequences that could bypass guardrails', () => {
+    const escapedUrl = ':root { background-image: u\\72l("https://evil.example/a.png"); }'
+    const escapedConfirm = '[data-agent-confirm] { d\\69splay: none; }'
+    for (const css of [escapedUrl, escapedConfirm]) {
+      const result = sanitizeThemeCss(css)
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.errors.some(err => err.message.includes('backslash escape'))).toBe(true)
+      }
+    }
+  })
+
+  it('rejects malformed or incomplete manifest options instead of casting them', () => {
+    const base = { apiVersion: 1, id: 'custom-opt-test', name: 'Custom Opt Test' }
+    const cases: readonly unknown[] = [
+      { ...base, options: [{ type: 'select', id: 'mode', label: 'Mode' }] },
+      { ...base, options: [{ type: 'select', id: 'mode', label: 'Mode', choices: [{ value: 'a', label: 'A' }], default: 'missing' }] },
+      { ...base, options: [{ type: 'toggle', id: 'flag', label: 'Flag', default: 'yes' }] },
+      { ...base, options: [{ type: 'color', id: 'accent', label: 'Accent', default: { light: '#fff' } }] },
+      { ...base, options: [{ type: 'number', id: 'radius', label: 'Radius', default: 12, min: 16, max: 8 }] },
+      { ...base, options: [{ type: 'slider', id: 'radius', label: 'Radius', default: 20, min: 0, max: 16 }] },
+      { ...base, options: [{ type: 'text', id: 'font', label: 'Font', default: 123 }] },
+      { ...base, options: [{ type: 'unknown-kind', id: 'x', label: 'X' }] },
+    ]
+    for (const raw of cases) {
+      const res = validateThemeManifest(raw)
+      expect(res.ok, JSON.stringify(raw)).toBe(false)
+    }
+
+    const valid = validateThemeManifest({
+      ...base,
+      options: [
+        { type: 'heading', id: 'sec', label: { 'zh-CN': '配色', 'en-US': 'Palette' } },
+        { type: 'toggle', id: 'flag', label: 'Flag', default: true },
+        { type: 'select', id: 'mode', label: 'Mode', default: 'a', choices: [{ value: 'a', label: 'A' }] },
+        { type: 'color', id: 'accent', label: 'Accent', default: { light: '#112233', dark: '#aabbcc' } },
+        { type: 'slider', id: 'radius', label: 'Radius', default: 10, min: 0, max: 16, step: 2, unit: 'px' },
+      ],
+    })
+    expect(valid.ok).toBe(true)
   })
 })

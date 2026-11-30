@@ -99,7 +99,8 @@ const PLATFORM_OR_ENV_RE = new RegExp(`(?:${PLATFORM_IMPORT_RE.source}|${ENV_ACC
 const toPosix = (p: string): string => p.split(sep).join('/')
 const isCodeFile = (name: string): boolean => /\.(ts|tsx|mts|css|sql)$/.test(name) && !name.endsWith('.d.ts')
 const isTestFile = (rel: string): boolean => /\.(test|spec)\.(ts|tsx|mts|js|mjs)$/.test(rel) || rel.includes('/tests/')
-const sortStr = (list: readonly string[]): string[] => [...list].sort((a, b) => a.localeCompare(b))
+const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+const sortStr = (list: readonly string[]): string[] => [...list].sort(compareCodePoints)
 
 function readWorkspacePackage(pkgDir: string) {
   const raw = JSON.parse(readFileSync(resolve(pkgDir, 'package.json'), 'utf8')) as {
@@ -121,7 +122,7 @@ function scanModuleSources(rootDir: string, modId: string) {
 
   const visit = (dir: string): void => {
     if (!existsSync(dir)) return
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodePoints(a.name, b.name))) {
       if (EXCLUDED_DIRS.has(entry.name)) continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) { visit(full); continue }
@@ -151,7 +152,7 @@ function scanModuleSources(rootDir: string, modId: string) {
   for (const dir of roots) visit(dir)
 
   const subdirs: ArchitectureSubdirStat[] = [...buckets.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
+    .sort((a, b) => compareCodePoints(a[0], b[0]))
     .map(([path, stat]) => ({ path, ...stat }))
   return { sourceFiles, testFiles, totalLines, subdirs }
 }
@@ -274,14 +275,14 @@ export function extractArchitectureProjection(rootDir: string): ArchitectureLaye
   const ownerCounts = new Map<string, number>()
   for (const op of hisOperationCatalog) ownerCounts.set(op.handlerOwner, (ownerCounts.get(op.handlerOwner) ?? 0) + 1)
   const handlerOwnerCounts = [...ownerCounts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => b[1] - a[1] || compareCodePoints(a[0], b[0]))
     .map(([owner, count]) => ({ owner, count }))
 
   const workspaceEntries: { relDir: string; kind: 'app' | 'package' }[] = []
   for (const group of ['apps', 'packages'] as const) {
     const baseDir = resolve(rootDir, group)
     if (!existsSync(baseDir)) continue
-    for (const entry of readdirSync(baseDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of readdirSync(baseDir, { withFileTypes: true }).sort((a, b) => compareCodePoints(a.name, b.name))) {
       if (entry.isDirectory() && existsSync(resolve(baseDir, entry.name, 'package.json'))) {
         workspaceEntries.push({ relDir: `${group}/${entry.name}`, kind: group === 'apps' ? 'app' : 'package' })
       }

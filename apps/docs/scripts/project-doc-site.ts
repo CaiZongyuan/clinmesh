@@ -290,6 +290,8 @@ export function rewriteMarkdownLinks(source: string, options: RewriteOptions): s
   return rewritten
 }
 
+const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
 export function deriveArchitectureProjection(rootDir = repoRoot) {
   return extractArchitectureProjection(rootDir)
 }
@@ -322,7 +324,7 @@ export function deriveAgentSurfaceStats(): AgentSurfaceStats {
     byRisk: { read, write, highRiskWrite },
     byMode: { query, draft, preview, command },
     skills: [...skillCounts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .sort((a, b) => b[1] - a[1] || compareCodePoints(a[0], b[0]))
       .map(([skill, count]) => ({ skill, count })),
   }
 }

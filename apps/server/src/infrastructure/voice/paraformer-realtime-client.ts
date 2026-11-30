@@ -70,6 +70,7 @@ export async function createParaformerSession(
   let closed = false
   let committing = false
   let cancelled = false
+  let continuousPendingPartial = ''
   let finishTimer: ReturnType<typeof setTimeout> | undefined
 
   const pendingAudio: Uint8Array[] = []
@@ -115,6 +116,18 @@ export async function createParaformerSession(
     socket.close(1000, reason)
   }
 
+  const finalizeContinuousStop = () => {
+    clearTimers()
+    if (cancelled || closed) return
+    const trailing = continuousPendingPartial.trim()
+    continuousPendingPartial = ''
+    shutdown('task-finished')
+    if (trailing.length > 0) {
+      options.callbacks.onFinal(trailing)
+    }
+    options.callbacks.onEmpty()
+  }
+
   socket.onText((payload) => {
     if (closed) return
     let event: ParaformerServerEvent
@@ -147,10 +160,12 @@ export async function createParaformerSession(
 
       if (options.mode === 'continuous') {
         if (sentenceEnd) {
+          continuousPendingPartial = ''
           if (text.length > 0) {
             options.callbacks.onFinal(text)
           }
         } else if (text.length > 0) {
+          continuousPendingPartial = text
           options.callbacks.onInterim(text)
         }
         return
@@ -175,6 +190,8 @@ export async function createParaformerSession(
     if (eventName === 'task-finished') {
       if (options.mode === 'hold' && committing && !cancelled) {
         finalizeHoldTurn()
+      } else if (options.mode === 'continuous' && committing && !cancelled) {
+        finalizeContinuousStop()
       } else {
         shutdown('task-finished')
       }
@@ -199,6 +216,10 @@ export async function createParaformerSession(
     if (closed) return
     if (options.mode === 'hold' && committing && !cancelled) {
       finalizeHoldTurn()
+      return
+    }
+    if (options.mode === 'continuous' && committing && !cancelled) {
+      finalizeContinuousStop()
       return
     }
     closed = true
@@ -226,6 +247,8 @@ export async function createParaformerSession(
     finishTimer = setTimeout(() => {
       if (options.mode === 'hold' && !cancelled) {
         finalizeHoldTurn()
+      } else if (options.mode === 'continuous' && !cancelled) {
+        finalizeContinuousStop()
       } else {
         shutdown('finish-timeout')
       }
@@ -290,8 +313,27 @@ export async function createParaformerSession(
       shutdown('cancelled')
     },
     close: () => {
-      if (closed) return
-      if (started && !committing && !cancelled) {
+      if (closed || cancelled || committing) return
+      if (options.mode === 'continuous') {
+        committing = true
+        if (started) {
+          try {
+            sendFinishTask()
+            return
+          } catch {
+            finalizeContinuousStop()
+            return
+          }
+        }
+        clearTimers()
+        finishTimer = setTimeout(() => {
+          if (!cancelled) {
+            finalizeContinuousStop()
+          }
+        }, finishTimeoutMs)
+        return
+      }
+      if (started) {
         committing = true
         try {
           sendFinishTask()

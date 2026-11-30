@@ -54,6 +54,13 @@ export function sanitizeThemeCss(
   const errors: ThemeCssError[] = []
   const cleaned = stripCommentsPreserveLines(rawCss)
 
+  for (const match of cleaned.matchAll(/\\/g)) {
+    errors.push({
+      line: lineAt(cleaned, match.index ?? 0),
+      message: 'CSS backslash escape sequences are disallowed in custom themes.',
+    })
+  }
+
   for (const match of cleaned.matchAll(FORBIDDEN_AT_RULES)) {
     errors.push({
       line: lineAt(cleaned, match.index ?? 0),

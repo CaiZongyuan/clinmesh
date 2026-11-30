@@ -177,6 +177,7 @@ const WEB_EXPORT_SLUG_ALIASES: Readonly<Record<string, string>> = {
 
 const EXCLUDED_UI_COMPONENT_FILES = new Set(['portal-context.tsx'])
 const EXCLUDED_WEB_EXPORT_KEYS = new Set(['./application', './runtime'])
+const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
 function extractExportedSymbols(source: string): string[] {
   const componentSymbols = new Set<string>()
@@ -206,8 +207,8 @@ function extractExportedSymbols(source: string): string[] {
   }
 
   return [
-    ...[...componentSymbols].sort((a, b) => a.localeCompare(b, 'en')),
-    ...[...helperSymbols].sort((a, b) => a.localeCompare(b, 'en')),
+    ...[...componentSymbols].sort(compareCodePoints),
+    ...[...helperSymbols].sort(compareCodePoints),
   ]
 }
 
@@ -252,7 +253,7 @@ function scanUiComponents(rootDir: string): UiComponentInventoryItem[] {
 
   const files = readdirSync(uiComponentsDir)
     .filter(file => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !EXCLUDED_UI_COMPONENT_FILES.has(file))
-    .sort((a, b) => a.localeCompare(b, 'en'))
+    .sort(compareCodePoints)
 
   const items: UiComponentInventoryItem[] = []
   for (const file of files) {
@@ -292,7 +293,7 @@ function scanWebClinicalComponents(rootDir: string): UiComponentInventoryItem[] 
     readonly exports?: Record<string, string | Record<string, string>>
   }
   const exportEntries = Object.entries(parsed.exports ?? {})
-    .sort(([left], [right]) => left.localeCompare(right, 'en'))
+    .sort(([left], [right]) => compareCodePoints(left, right))
 
   const items: UiComponentInventoryItem[] = []
   for (const [exportKey, rawTarget] of exportEntries) {
@@ -340,7 +341,7 @@ export function extractDesignSystemProjection(rootDir: string): DesignSystemWork
     (left, right) =>
       CATEGORY_SORT_ORDER[left.category] - CATEGORY_SORT_ORDER[right.category]
       || Number(right.hasInteractiveStage) - Number(left.hasInteractiveStage)
-      || left.slug.localeCompare(right.slug, 'en'),
+      || compareCodePoints(left.slug, right.slug),
   )
 
   const byCategory: Record<UiComponentCategory, number> = {

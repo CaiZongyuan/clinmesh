@@ -21,7 +21,9 @@ class MockSpeechRecognition {
   onerror: ((event: { error: string }) => void) | null = null
   onend: (() => void) | null = null
   started = false
+  stopped = false
   aborted = false
+  deferEnd = false
 
   constructor() {
     MockSpeechRecognition.latest = this
@@ -33,7 +35,10 @@ class MockSpeechRecognition {
   }
 
   stop() {
-    this.onend?.()
+    this.stopped = true
+    if (!this.deferEnd) {
+      this.onend?.()
+    }
   }
 
   abort() {
@@ -358,5 +363,74 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     // Persists browser-local BYOK token cleanly
     fireEvent.change(tokenInput, { target: { value: 'sk-local-voice-test' } })
     expect(readVoiceSettings().apiKey).toBe('sk-local-voice-test')
+  })
+
+  it('gracefully stops continuous dictation via recognition.stop() and preserves pending or trailing speech', () => {
+    const onChange = vi.fn()
+    renderWithQuery(
+      <AssistantComposer
+        attachedEntities={[]}
+        catalog={undefined}
+        catalogFetching={false}
+        clinicalEntities={[]}
+        contextInspectorOpen={false}
+        isRunning={false}
+        onAttachEntity={vi.fn()}
+        onChange={onChange}
+        onClearQuote={vi.fn()}
+        onCompact={vi.fn()}
+        onExport={vi.fn()}
+        onOpenContextInspector={vi.fn()}
+        onOpenInstructions={vi.fn()}
+        onOpenSideChat={vi.fn()}
+        onRecallQueuedInput={vi.fn()}
+        onRefreshCatalog={vi.fn()}
+        onRemoveEntity={vi.fn()}
+        onReset={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        queuedInputs={[]}
+        quotedText={null}
+        recallPending={false}
+        sendPending={false}
+        stopPending={false}
+        value=""
+        zh
+      />,
+    )
+
+    const dictateBtn = screen.getByTestId('assistant-voice-dictate-btn')
+
+    // Case 1: User stops while an interim utterance is pending and browser flushes final before onend
+    fireEvent.click(dictateBtn)
+    const firstRec = MockSpeechRecognition.latest!
+    firstRec.deferEnd = true
+    act(() => { firstRec.emitResult('安排血常规', false) })
+    fireEvent.click(dictateBtn)
+    expect(firstRec.stopped).toBe(true)
+    expect(firstRec.aborted).toBe(false)
+
+    act(() => {
+      firstRec.emitResult('安排血常规和心肌酶', true)
+      firstRec.onend?.()
+    })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('安排血常规和心肌酶')
+    expect(dictateBtn.getAttribute('aria-pressed')).toBe('false')
+
+    // Case 2: Browser ends without emitting isFinal -> trailing interim utterance is flushed once
+    onChange.mockClear()
+    fireEvent.click(dictateBtn)
+    const secondRec = MockSpeechRecognition.latest!
+    secondRec.deferEnd = true
+    act(() => { secondRec.emitResult('三天前出现低热', false) })
+    fireEvent.click(dictateBtn)
+    expect(secondRec.stopped).toBe(true)
+    expect(secondRec.aborted).toBe(false)
+
+    act(() => { secondRec.onend?.() })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('三天前出现低热')
+    expect(dictateBtn.getAttribute('aria-pressed')).toBe('false')
   })
 })

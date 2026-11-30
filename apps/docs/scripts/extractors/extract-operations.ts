@@ -374,9 +374,11 @@ function extractSchemaTree(schema: z.ZodType, depth: number): OperationSchemaTre
   }
 }
 
+const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
 function walkTypeScriptFiles(dir: string, out: string[] = []): string[] {
   if (!existsSync(dir)) return out
-  const names = readdirSync(dir).sort((a, b) => a.localeCompare(b))
+  const names = readdirSync(dir).sort(compareCodePoints)
   for (const name of names) {
     const fullPath = join(dir, name)
     if (statSync(fullPath).isDirectory()) {
@@ -458,7 +460,7 @@ function readSkillDocuments(rootDir: string): Map<string, SkillDocument> {
   const map = new Map<string, SkillDocument>()
   if (!existsSync(skillsRoot)) return map
 
-  const names = readdirSync(skillsRoot).sort((a, b) => a.localeCompare(b))
+  const names = readdirSync(skillsRoot).sort(compareCodePoints)
   for (const name of names) {
     const skillDir = join(skillsRoot, name)
     if (!statSync(skillDir).isDirectory()) continue
@@ -517,12 +519,12 @@ function buildActionBindings(
     ontology.actionPlayground.fixtures.map(fixture => fixture.operationId),
   )
 
-  const sortedActions = [...ontology.models.M2.actions].sort((a, b) => a.id.localeCompare(b.id))
+  const sortedActions = [...ontology.models.M2.actions].sort((a, b) => compareCodePoints(a.id, b.id))
   for (const action of sortedActions) {
     const opId = action.operation?.id
     if (opId === undefined || bindings.has(opId)) continue
     const rules: OperationOntologyRuleRef[] = [...new Set(action.invokedRuleIds)]
-      .sort((a, b) => a.localeCompare(b))
+      .sort(compareCodePoints)
       .map(ruleId => ({
         id: ruleId,
         alias: ruleAliases.get(ruleId) ?? ruleId,
@@ -558,7 +560,7 @@ function sortRoles(roles: readonly string[]): string[] {
   return [...roles].sort((a, b) => {
     const idxA = ROLE_ORDER_INDEX.get(a) ?? Number.MAX_SAFE_INTEGER
     const idxB = ROLE_ORDER_INDEX.get(b) ?? Number.MAX_SAFE_INTEGER
-    return idxA - idxB || a.localeCompare(b)
+    return idxA - idxB || compareCodePoints(a, b)
   })
 }
 
@@ -582,7 +584,7 @@ export function extractOperationsProjection(
     }
   })
 
-  const sortedCatalog = [...hisOperationCatalog].sort((a, b) => a.id.localeCompare(b.id))
+  const sortedCatalog = [...hisOperationCatalog].sort((a, b) => compareCodePoints(a.id, b.id))
   const allOpIds = sortedCatalog.map(op => op.id)
   const catalogLines = indexOperationLineNumbers(resolve(rootDir, CATALOG_REL_PATH), allOpIds)
   const runtimeLines = indexOperationLineNumbers(resolve(rootDir, RUNTIME_REL_PATH), allOpIds)
@@ -622,7 +624,7 @@ export function extractOperationsProjection(
       expectedVersions: operation.requirements.expectedVersions,
       previewToken: operation.previewToken,
       commandOperation: operation.commandOperation ?? null,
-      identities: [...operation.identities].sort((a, b) => a.localeCompare(b)),
+      identities: [...operation.identities].sort(compareCodePoints),
       agentTier: classifyHisOperationPermission(operation),
       extraConfirmGate: EXTRA_CONFIRMATION_OPERATION_IDS.has(operation.id),
       agentToolName: toAgentHisToolName(operation.id),
@@ -648,7 +650,7 @@ export function extractOperationsProjection(
     ...SKILL_ORDER.filter(skill => opsBySkill.has(skill)),
     ...[...opsBySkill.keys()]
       .filter(skill => !SKILL_ORDER.includes(skill))
-      .sort((a, b) => a.localeCompare(b)),
+      .sort(compareCodePoints),
   ]
 
   const domains: OperationDomainSummary[] = orderedSkills.map((skill) => {
@@ -676,7 +678,7 @@ export function extractOperationsProjection(
       path: route.path,
       reason: route.reason,
     }))
-    .sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method))
+    .sort((a, b) => compareCodePoints(a.path, b.path) || compareCodePoints(a.method, b.method))
 
   const readCount = operations.filter(op => op.risk === 'read').length
   const writeCount = operations.filter(op => op.risk === 'write').length

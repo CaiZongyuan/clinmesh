@@ -587,6 +587,8 @@ function sanitizeSourceRef(
   }
 }
 
+const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
 function sanitizeSourceRefs(
   refs: readonly { readonly path: string; readonly anchor?: string | undefined; readonly label?: string | undefined }[],
 ): BlueprintSourceRef[] {
@@ -600,13 +602,11 @@ function sanitizeSourceRefs(
     seen.add(key)
     out.push(clean)
   }
-  return out.sort((a, b) => a.path.localeCompare(b.path) || (a.anchor ?? '').localeCompare(b.anchor ?? ''))
+  return out.sort((a, b) => compareCodePoints(a.path, b.path) || compareCodePoints(a.anchor ?? '', b.anchor ?? ''))
 }
 
 function sanitizeTestRefs(refs: readonly string[]): string[] {
-  return [...new Set(refs.filter(path => path.trim() !== '' && !isForbiddenPublicSource(path)))].sort((a, b) =>
-    a.localeCompare(b),
-  )
+  return [...new Set(refs.filter(path => path.trim() !== '' && !isForbiddenPublicSource(path)))].sort(compareCodePoints)
 }
 
 function toOperationContract(op: MergedHisOperationMetadata): BlueprintOperationContract {
@@ -619,7 +619,7 @@ function toOperationContract(op: MergedHisOperationMetadata): BlueprintOperation
     },
     mode: op.mode,
     risk: op.risk,
-    roles: [...op.roles].sort((a, b) => a.localeCompare(b)),
+    roles: [...op.roles].sort(compareCodePoints),
     previewToken: op.previewToken,
     requirements: {
       expectedVersions: op.requirements.expectedVersions,
@@ -675,7 +675,7 @@ function toBlueprintFixture(fixture: ClinMeshProjectedActionFixture): BlueprintF
   const expectedVersions =
     fixture.request.expectedVersions !== undefined
       ? Object.fromEntries(
-          Object.entries(fixture.request.expectedVersions).sort(([a], [b]) => a.localeCompare(b)),
+          Object.entries(fixture.request.expectedVersions).sort(([a], [b]) => compareCodePoints(a, b)),
         )
       : undefined
   return {
@@ -725,7 +725,7 @@ function toBlueprintFixture(fixture: ClinMeshProjectedActionFixture): BlueprintF
       sampleResponse: fixture.expectedOutcome.sampleResponse,
     },
     relatedRules: [...fixture.relatedRules]
-      .sort((a, b) => a.id.localeCompare(b.id))
+      .sort((a, b) => compareCodePoints(a.id, b.id))
       .map(rule => ({
         id: rule.id,
         name: rule.name,
@@ -772,7 +772,7 @@ export function extractWorkflowBlueprintProjection(
   const fixturesByBehaviorId = new Map<string, ClinMeshProjectedActionFixture[]>()
   const sortedPublicFixtures = [...ontology.actionPlayground.fixtures]
     .filter(fixture => fixture.visibility === 'public')
-    .sort((a, b) => a.id.localeCompare(b.id))
+    .sort((a, b) => compareCodePoints(a.id, b.id))
   for (const fixture of sortedPublicFixtures) {
     const bucket = fixturesByBehaviorId.get(fixture.behaviorId) ?? []
     bucket.push(fixture)
@@ -803,7 +803,7 @@ export function extractWorkflowBlueprintProjection(
           dataScope: role.dataScope,
           description: role.description ?? '',
           ...(role.abacCondition !== undefined ? { abacCondition: role.abacCondition } : {}),
-          abacDimensions: [...role.abacDimensions].sort((a, b) => a.localeCompare(b)),
+          abacDimensions: [...role.abacDimensions].sort(compareCodePoints),
           sourceRefs: sanitizeSourceRefs(role.sourceRefs),
         }
       })
@@ -819,10 +819,10 @@ export function extractWorkflowBlueprintProjection(
           name: screen.name,
           route: screen.route ?? '',
           description: screen.description ?? '',
-          roleRefs: [...screen.roleRefs].sort((a, b) => a.localeCompare(b)),
+          roleRefs: [...screen.roleRefs].sort(compareCodePoints),
           uiComponents: [...screen.uiComponents]
             .filter(comp => !isForbiddenPublicSource(comp.sourcePath))
-            .sort((a, b) => a.componentName.localeCompare(b.componentName))
+            .sort((a, b) => compareCodePoints(a.componentName, b.componentName))
             .map(comp => ({
               packageExport: comp.packageExport,
               componentName: comp.componentName,
@@ -854,7 +854,7 @@ export function extractWorkflowBlueprintProjection(
           stageFixtures.push(toBlueprintFixture(fix))
         }
       }
-      stageFixtures.sort((a, b) => a.id.localeCompare(b.id))
+      stageFixtures.sort((a, b) => compareCodePoints(a.id, b.id))
     }
 
     const actions: BlueprintActionSummary[] = recipe.behaviorIds
@@ -880,8 +880,8 @@ export function extractWorkflowBlueprintProjection(
             expression: pre.expression,
             ...(pre.violationMessage !== undefined ? { violationMessage: pre.violationMessage } : {}),
           })),
-          invokedRuleIds: [...action.invokedRuleIds].sort((a, b) => a.localeCompare(b)),
-          producedEventIds: [...action.producedEventIds].sort((a, b) => a.localeCompare(b)),
+          invokedRuleIds: [...action.invokedRuleIds].sort(compareCodePoints),
+          producedEventIds: [...action.producedEventIds].sort(compareCodePoints),
           ...(action.operation !== undefined ? { operation: toOperationContract(action.operation) } : {}),
           ...(primaryFixtureId !== undefined ? { primaryFixtureId } : {}),
           ...(docRef !== undefined ? { docRef } : {}),
@@ -913,7 +913,7 @@ export function extractWorkflowBlueprintProjection(
       }
     }
     const rules: BlueprintRuleSummary[] = [...ruleIdSet]
-      .sort((a, b) => a.localeCompare(b))
+      .sort(compareCodePoints)
       .map(id => ruleById.get(id))
       .filter((rule): rule is ProjectedRule => rule !== undefined)
       .map(rule => {
@@ -929,7 +929,7 @@ export function extractWorkflowBlueprintProjection(
           expression: rule.expression,
           ...(rule.violationMessage !== undefined ? { violationMessage: rule.violationMessage } : {}),
           referencedObjects: [...rule.referencedObjectIds]
-            .sort((a, b) => a.localeCompare(b))
+            .sort(compareCodePoints)
             .map(objId => {
               const obj = objectById.get(objId)
               return {
@@ -938,7 +938,7 @@ export function extractWorkflowBlueprintProjection(
                 alias: obj?.alias ?? obj?.name ?? objId,
               }
             }),
-          errorCodes: [...rule.errorCodes].sort((a, b) => a.localeCompare(b)),
+          errorCodes: [...rule.errorCodes].sort(compareCodePoints),
           ...(docRef !== undefined ? { docRef } : {}),
           sourceRefs: sanitizeSourceRefs(rule.sourceRefs),
           testRefs: sanitizeTestRefs(rule.testRefs),
@@ -949,7 +949,7 @@ export function extractWorkflowBlueprintProjection(
     for (const rule of rules) {
       for (const code of rule.errorCodes) errorCodeSet.add(code)
     }
-    const sortedErrorCodes = [...errorCodeSet].sort((a, b) => a.localeCompare(b))
+    const sortedErrorCodes = [...errorCodeSet].sort(compareCodePoints)
     const fallbackPreconditions =
       sortedErrorCodes.length === 0
         ? actions.flatMap(action => action.preconditions.map(pre => pre.expression))
@@ -966,7 +966,7 @@ export function extractWorkflowBlueprintProjection(
       for (const eventId of action.producedEventIds) eventIdSet.add(eventId)
     }
     const events: BlueprintEventSummary[] = [...eventIdSet]
-      .sort((a, b) => a.localeCompare(b))
+      .sort(compareCodePoints)
       .map(id => eventById.get(id))
       .filter((event): event is ProjectedEvent => event !== undefined)
       .map(event => {
@@ -993,7 +993,7 @@ export function extractWorkflowBlueprintProjection(
 
     // Automations (M4 — strictly Automation / 业务联动)
     const automations: BlueprintAutomationSummary[] = [...recipe.automationIds]
-      .sort((a, b) => a.localeCompare(b))
+      .sort(compareCodePoints)
       .map(id => automationById.get(id))
       .filter((auto): auto is ProjectedAutomation => auto !== undefined)
       .map(auto => {
@@ -1007,7 +1007,7 @@ export function extractWorkflowBlueprintProjection(
           triggerEventRef: auto.triggerEventRef,
           ...(auto.triggerBehaviorRef !== undefined ? { triggerBehaviorRef: auto.triggerBehaviorRef } : {}),
           involvedObjects: [...auto.involvedObjectIds]
-            .sort((a, b) => a.localeCompare(b))
+            .sort(compareCodePoints)
             .map(objId => {
               const obj = objectById.get(objId)
               return {
@@ -1019,7 +1019,7 @@ export function extractWorkflowBlueprintProjection(
           preconditions: [...auto.preconditions],
           postconditions: [...auto.postconditions],
           steps: [...auto.steps]
-            .sort((a, b) => a.stepOrder - b.stepOrder || (a.stepId ?? '').localeCompare(b.stepId ?? ''))
+            .sort((a, b) => a.stepOrder - b.stepOrder || compareCodePoints(a.stepId ?? '', b.stepId ?? ''))
             .map(step => ({
               stepOrder: step.stepOrder,
               stepId: step.stepId ?? `step-${step.stepOrder}`,
