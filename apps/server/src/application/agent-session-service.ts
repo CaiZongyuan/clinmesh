@@ -350,8 +350,8 @@ function publicProviderLabel(provider: string): string {
 
 export type VisibleCaseSummaryReader = VisibleCaseReader
 
-function memoryScopeKey(workspaceId: string, roleCode: string): string {
-  return `${workspaceId}::${roleCode}`
+function memoryScopeKey(workspaceId: string, roleCode: string, actorId: string): string {
+  return `${workspaceId}::${roleCode}::${actorId}`
 }
 
 function patientEncounterKey(workspaceId: string, epoch: string, encounterId: string): string {
@@ -1180,7 +1180,14 @@ export class AgentSessionService {
             isError: true,
           }
         }
-        const scope = memoryScopeKey(meta.workspaceId, meta.roleCode)
+        const actingActorId = activeActorByConversation.get(api.conversationId) ?? meta.actorId ?? null
+        if (!actingActorId) {
+          return {
+            output: [{ type: 'text', text: '当前会话缺少医生账号上下文，无法提交偏好提案。' }],
+            isError: true,
+          }
+        }
+        const scope = memoryScopeKey(meta.workspaceId, meta.roleCode, actingActorId)
         const nowIso = new Date().toISOString()
         await harnessRef.commit(async (tx) => {
           const doc = await tx.doc(ClinMeshClinicianMemoryDoc)
@@ -2316,7 +2323,7 @@ export class AgentSessionService {
 
   async listClinicianMemories(actor: ActorContext): Promise<ClinicianMemoryItem[]> {
     const doc = await this.#harness.snapshot(ClinMeshClinicianMemoryDoc, BACKGROUND_CONTEXT)
-    const items = doc?.byScope[memoryScopeKey(actor.workspaceId, actor.roleCode)] ?? []
+    const items = doc?.byScope[memoryScopeKey(actor.workspaceId, actor.roleCode, actor.actorId)] ?? []
     return items.filter(item => item.status !== 'discarded')
   }
 
@@ -2324,7 +2331,7 @@ export class AgentSessionService {
     actor: ActorContext,
     input: CreateClinicianMemoryRequest,
   ): Promise<ClinicianMemoryItem[]> {
-    const scope = memoryScopeKey(actor.workspaceId, actor.roleCode)
+    const scope = memoryScopeKey(actor.workspaceId, actor.roleCode, actor.actorId)
     const nowIso = new Date().toISOString()
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshClinicianMemoryDoc)
@@ -2347,7 +2354,7 @@ export class AgentSessionService {
     memoryId: string,
     input: UpdateClinicianMemoryRequest,
   ): Promise<ClinicianMemoryItem[]> {
-    const scope = memoryScopeKey(actor.workspaceId, actor.roleCode)
+    const scope = memoryScopeKey(actor.workspaceId, actor.roleCode, actor.actorId)
     const nowIso = new Date().toISOString()
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshClinicianMemoryDoc)
@@ -2369,7 +2376,7 @@ export class AgentSessionService {
     actor: ActorContext,
     memoryId: string,
   ): Promise<ClinicianMemoryItem[]> {
-    const scope = memoryScopeKey(actor.workspaceId, actor.roleCode)
+    const scope = memoryScopeKey(actor.workspaceId, actor.roleCode, actor.actorId)
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshClinicianMemoryDoc)
       const list = doc.byScope[scope] ?? []
@@ -2511,11 +2518,14 @@ export class AgentSessionService {
     const items: AgentDevReflectionListItem[] = []
     for (const entry of entries) {
       const convId = entry.conversationId as ConversationId
+      const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, convId, BACKGROUND_CONTEXT)
+      if (meta === undefined || meta.deleted) continue
+      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+        continue
+      }
       const reflDoc = await this.#harness.snapshot(ClinMeshDevReflectionsDoc, convId, BACKGROUND_CONTEXT)
       if (!reflDoc || reflDoc.items.length === 0) continue
-      const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, convId, BACKGROUND_CONTEXT)
-      if (meta?.deleted) continue
-      const sessionTitle = meta?.title ?? '未命名对话'
+      const sessionTitle = meta.title ?? '未命名对话'
       for (const item of reflDoc.items) {
         if (statusFilter !== 'all' && item.status !== statusFilter) continue
         items.push({
@@ -3175,7 +3185,7 @@ export class AgentSessionService {
 
   async #approvedMemoriesFor(actor: ActorContext): Promise<StoredClinicianMemoryItem[]> {
     const doc = await this.#harness.snapshot(ClinMeshClinicianMemoryDoc, BACKGROUND_CONTEXT)
-    const list = doc?.byScope[memoryScopeKey(actor.workspaceId, actor.roleCode)] ?? []
+    const list = doc?.byScope[memoryScopeKey(actor.workspaceId, actor.roleCode, actor.actorId)] ?? []
     return list.filter(item => item.status === 'approved')
   }
 

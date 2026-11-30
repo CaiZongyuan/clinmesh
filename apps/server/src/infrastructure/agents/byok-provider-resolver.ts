@@ -122,6 +122,19 @@ export function defaultBaseUrlForProvider(provider: LlmProviderKind): string {
   }
 }
 
+function isSameConfiguredBaseUrl(candidate: string, configured: string): boolean {
+  try {
+    const candidateUrl = new URL(candidate)
+    const configuredUrl = new URL(configured)
+    if (candidateUrl.origin !== configuredUrl.origin) return false
+    const normalizePath = (pathname: string) => pathname.replace(/\/+$/, '')
+    return normalizePath(candidateUrl.pathname) === normalizePath(configuredUrl.pathname)
+      && candidateUrl.search === configuredUrl.search
+  } catch {
+    return false
+  }
+}
+
 export function internalProviderIdFor(provider: LlmProviderKind): InternalProviderId {
   switch (provider) {
     case 'openai-compatible':
@@ -660,6 +673,9 @@ export class ClinMeshProviderRegistry {
     if (this.#serverDefault !== undefined) {
       const publicProvider = parsed.provider ?? this.#serverDefault.provider
       if (publicProvider === this.#serverDefault.provider) {
+        if (parsed.baseUrl !== undefined && !isSameConfiguredBaseUrl(parsed.baseUrl, this.#serverDefault.baseUrl)) {
+          return null
+        }
         return {
           internalProviderId: internalProviderIdFor(publicProvider),
           publicProvider,
@@ -669,7 +685,7 @@ export class ClinMeshProviderRegistry {
             ?? this.#serverDefault.defaultModel,
           thinkingLevel,
           thinkingMode,
-          baseUrl: parsed.baseUrl ?? this.#serverDefault.baseUrl,
+          baseUrl: this.#serverDefault.baseUrl,
           apiKey: this.#serverDefault.apiKey,
           isMock: false,
           isInjected: false,
@@ -881,9 +897,33 @@ export class ClinMeshProviderRegistry {
     const liveProvider: Exclude<LlmProviderKind, 'mock'> = request.provider === 'anthropic' || request.provider === 'gemini'
       ? request.provider
       : 'openai-compatible'
-    const apiKey = parsedHeaders.apiKey ?? (
-      liveProvider === this.#serverDefault?.provider ? this.#serverDefault.apiKey : undefined
-    )
+    const callerApiKey = parsedHeaders.apiKey?.trim()
+    const hasCallerApiKey = callerApiKey !== undefined && callerApiKey.length > 0
+    const requestedBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl?.trim() || undefined
+
+    let apiKey: string | undefined
+    let baseUrl: string
+    if (hasCallerApiKey) {
+      apiKey = callerApiKey
+      baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
+    } else if (liveProvider === this.#serverDefault?.provider && this.#serverDefault.apiKey.trim().length > 0) {
+      if (requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(requestedBaseUrl, this.#serverDefault.baseUrl)) {
+        return {
+          ok: false,
+          provider: liveProvider,
+          modelId: request.modelId,
+          latencyMs: 0,
+          errorCode: 'LLM_PROVIDER_UNCONFIGURED',
+          message: '使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。',
+        }
+      }
+      apiKey = this.#serverDefault.apiKey
+      baseUrl = this.#serverDefault.baseUrl
+    } else {
+      apiKey = undefined
+      baseUrl = defaultBaseUrlForProvider(liveProvider)
+    }
+
     if (apiKey === undefined || apiKey.trim().length === 0) {
       return {
         ok: false,
@@ -894,10 +934,6 @@ export class ClinMeshProviderRegistry {
         message: '未配置 API Key，请填写密钥、选择本地 CLI 服务商或显式开启演示 / Mock 模式。',
       }
     }
-
-    const baseUrl = request.baseUrl?.trim() || (
-      liveProvider === this.#serverDefault?.provider ? this.#serverDefault.baseUrl : defaultBaseUrlForProvider(liveProvider)
-    )
     const probeSessionId = `probe:${Date.now()}:${Math.random().toString(36).slice(2)}`
     const config: ResolvedTurnConfig = {
       internalProviderId: internalProviderIdFor(liveProvider),
@@ -1133,10 +1169,26 @@ export class ClinMeshProviderRegistry {
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream => {
       const binding = this.#activeBinding(options?.sessionId)
-      const resolvedApiKey = binding?.config.apiKey
-        ?? (this.#serverDefault?.provider === publicKind ? this.#serverDefault.apiKey : undefined)
-      const resolvedBaseUrl = binding?.config.baseUrl
-        ?? (this.#serverDefault?.provider === publicKind ? this.#serverDefault.baseUrl : defaultBaseUrlForProvider(publicKind))
+      const bindingApiKey = binding?.config.apiKey?.trim()
+      let resolvedApiKey: string | undefined
+      let resolvedBaseUrl: string
+      if (bindingApiKey !== undefined && bindingApiKey.length > 0) {
+        resolvedApiKey = bindingApiKey
+        resolvedBaseUrl = binding?.config.baseUrl ?? defaultBaseUrlForProvider(publicKind)
+      } else if (this.#serverDefault?.provider === publicKind) {
+        const requestedBaseUrl = binding?.config.baseUrl
+        if (requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(requestedBaseUrl, this.#serverDefault.baseUrl)) {
+          return this.#immediateErrorStream(
+            model,
+            'LLM_PROVIDER_UNCONFIGURED: 使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。',
+          )
+        }
+        resolvedApiKey = this.#serverDefault.apiKey
+        resolvedBaseUrl = this.#serverDefault.baseUrl
+      } else {
+        resolvedApiKey = undefined
+        resolvedBaseUrl = defaultBaseUrlForProvider(publicKind)
+      }
 
       if (resolvedApiKey === undefined || resolvedApiKey.trim().length === 0) {
         return this.#immediateErrorStream(

@@ -802,6 +802,32 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(listed.settings.minToolCallsForSlowTrigger).toBe(6)
     expect(listed.settings.cooldownMinutes).toBe(10)
 
+    // Another clinician account sharing the same workspace & outpatient-doctor role must NOT see or resolve doctor's reflections
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', 'Synthetic-Demo-Password-2026!', origin)
+    const adminCtxBody = (await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json()) as { availableRoles: Array<{ id: string; code: string }> }
+    const outpatientRole = adminCtxBody.availableRoles.find(r => r.code === 'outpatient-doctor')!
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ practitionerRoleId: outpatientRole.id }),
+    })).status).toBe(200)
+
+    const otherListResp = await runtime.app.request('/api/agents/dev-reflections', {
+      headers: { cookie: adminCookie },
+    })
+    expect(otherListResp.status).toBe(200)
+    const otherListed = listAgentDevReflectionsResponseSchema.parse(await otherListResp.json())
+    expect(otherListed.items).toEqual([])
+
+    const otherResolveResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/${refl.reflectionId}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ action: 'save' }),
+    })
+    expect(otherResolveResp.status).toBe(403)
+
     const patchResp = await runtime.app.request('/api/agents/dev-reflections/settings', {
       method: 'PATCH',
       headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
