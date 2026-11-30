@@ -6,33 +6,34 @@
 
 ### Unit
 
-`pnpm test:unit` 通过 Turborepo 运行各包 Vitest 测试并运行根脚本测试；`pnpm test` 同时包含浏览器合同与 Web E2E。单元测试覆盖边界、拒绝路径与核心不变量，不以行覆盖率数字代替行为断言：
+`pnpm test:unit` 通过 Turborepo 运行 6 个 workspace 包的 Vitest 测试并运行根脚本测试；`pnpm test` 同时包含浏览器合同与 Web E2E。单元测试覆盖边界、拒绝路径与核心不变量，不以行覆盖率数字代替行为断言：
 
 - Zod schema、FHIR 引用格式与错误分类。
 - 临床状态转换、确定性风险算子、定点金额／数量、权限与药事安全纯函数。
-- TanStack Query key、cache updater 与无平台依赖的 API client。
-- 文档投影重写、路径安全与 Agent Page Context／Tool catalog／岗位 view／execution proof／结果 schema。
+- `hisOperationCatalog`、`agent-capabilities` 单一风险分级矩阵、无幽灵 ID 校验与确定性幂等键派生。
+- TanStack Query key、cache updater、无平台依赖的 API client、`@ui-sdk/react` 桥接与实时语音条交互逻辑。
 
 ### Adapter
 
-HTTP、FHIR、SQLite、文件持久卷、Electron IPC、浏览器 `sessionStorage`、DSH Host proxy/proof bridge 与移动安全存储均属于 adapter。测试通过公开接口驱动真实 adapter，mock 仅停留在外部网络、时钟或独立进程边界：
+HTTP、FHIR、SQLite、文件持久卷、`pi-durable` SQLite 适配器、BYOK Provider 解析器、百炼语音代理与浏览器 `sessionStorage` 均属于 adapter。测试通过公开接口驱动真实 adapter，mock 仅停留在外部网络、时钟或独立进程边界：
 
-- **Server HTTP 与 SQLite 持久化边界**：路由测试严格解析响应 schema；SQLite 合同使用真实临时文件验证 `BEGIN IMMEDIATE` 事务回滚、`(workspace_id, epoch)` 复合外键、WAL 锁竞争、幂等键与 `expectedVersions` 条件写、outbox 租约回收与重启恢复、在线备份还原合并门诊号高水位，以及非空旧库前向迁移保真与归属歧义原子回滚。
+- **Server HTTP 与 SQLite 持久化边界**：路由测试严格解析响应 schema；SQLite 合同使用真实临时文件验证 `BEGIN IMMEDIATE` 事务回滚、`(workspace_id, epoch)` 复合外键、WAL 锁竞争与 `BetterSqliteAdapter` 独立连接并发交错事务隔离、幂等键与 `expectedVersions` 条件写、outbox 租约回收与重启恢复、在线备份还原合并门诊号高水位，以及非空旧库前向迁移保真与归属歧义原子回滚。
+- **`pi-durable` Agent 运行时与鉴权恢复边界**：在真实文件型 WAL SQLite 上验证 `pi_*` 同库挂载与独立连接释放、BYOK 密钥零落库脱敏、Mock 模式流式与并发排队、`submitUiBridgeResult` 与 `resolveClinicianApproval` 重启唤醒鉴权刷新、`EphemeralTurnBinding` / HIS 凭据失效返回 `AGENT_AUTH_CONTEXT_EXPIRED`、会话删除/关闭内存清理、全部 `high-risk-write` 审批挂起与 `codemode` 物理隔离，以及 `batch_confirm_clinical_orders` 前置失败自动短路 `encounter.complete` 与确定性幂等防重。
 - **跨层异常与脱敏边界**：Server 注入未知 HIS/FHIR 异常断言结构化响应、`X-Correlation-Id` 与脱敏日志；Web HTTP adapter 覆盖超时、取消、非 JSON 与 schema 失配分类；Web composition 让子树抛出渲染异常断言 Error Boundary 恢复；CLI 子进程断言 correlation ID 不改变退出码、`retryable` 或 `ambiguous_outcome` 恢复语义。
-- **Agent CLI 六重互补 seam**：Catalog 映射拥有 operation/route/schema/Skill 分类，Identity HTTP 拥有 Grant 哈希／单岗位 allowlist／过期矩阵，CLI 子进程拥有 `argv/stdin/stdout/stderr/exit`（含人工财务命令缺少 `--yes` 返回 `confirmation_required/definitely_not_sent` 不发请求，而 Agent Grant 不受人工确认标志阻塞），HIS 场景套件拥有业务状态机，Skill 套件将命令示例交给真实 parser 校验标志与版本，ambiguous 套件在写响应丢失后凭原 `operationId + idempotencyKey` 查询公开 receipt 证明唯一 Effect。
-- **跨岗位临床、专病内核与支付 DRG 联合 HTTP 合同**：从固定 PCI 来源及五例心肾专病 `Authored Case Pack` 出发，在真实临时 SQLite、单岗位 Grant 与 DSH Page Context／`doctor-queries`／proposal 链路上零实模走通门诊独立检查预付费放行、多费用合并收款与逐分配原款退款、品规级甲乙丙混合处方医保结算、双层事中质控 `409` 越权留痕、住院医嘱发药与护士集中给药／健康教育／PRN（PRN 仅生成待办 Task 不直接计费给药）、多支造影与手术耗材预留／核实／更正、未知收款门禁恢复、病案归档冻结、CHS-DRG 预分组／术后核查／医保办核定及结算后财务与医保补偿，全程断言零 `Case Truth` 泄漏且后续账务更正不改写原费用、首次结算、冻结分组或临床状态。默认 CI 使用自编有限规则包（hook 10 秒、用例 15 秒）；显式提供 `CLINMESH_TEST_REFERENCE_DATABASE`、`CLINMESH_TEST_REFERENCE_RELEASE_ID` 与 `CLINMESH_TEST_DRG_RULES_DIRECTORY` 时复制约 26.9 万药品完整参考库快照与完整 v2 条件程序联跑（60 秒预算），对照依据见[DRG 条件核验](research/2026-10-25-drg-condition-verification.md)、[PCI 部署核验](research/2026-10-27-pci-drg-demo-enablement.md)及[从零旅程分层决策](decisions/implemented/testing/2026-10-27-pci-from-zero-journey.md)。
+- **Agent CLI 六重互补 seam**：Catalog 映射拥有 operation/route/schema/Skill 分类，Identity HTTP 拥有 Grant 哈希／单岗位 allowlist／过期矩阵，CLI 子进程拥有 `argv/stdin/stdout/stderr/exit`（含人工高危命令缺少 `--yes` 返回 `confirmation_required/definitely_not_sent` 不发请求，而 Agent Grant 不受人工确认标志阻塞），HIS 场景套件拥有业务状态机，Skill 套件将命令示例交给真实 parser 校验标志与版本，ambiguous 套件在写响应丢失后凭原 `operationId + idempotencyKey` 查询公开 receipt 证明唯一 Effect。
+- **跨岗位临床、专病内核与支付 DRG 联合 HTTP 合同**：从固定 PCI 来源及五例心肾专病 `Authored Case Pack` 出发，在真实临时 SQLite 与单岗位 Grant 链路上零实模走通门诊独立检查预付费放行、多费用合并收款与逐分配原款退款、品规级甲乙丙混合处方医保结算、双层事中质控 `409` 越权留痕、住院医嘱发药与护士集中给药／健康教育／PRN（PRN 仅生成待办 Task 不直接计费给药）、多支造影与手术耗材预留／核实／更正、未知收款门禁恢复、病案归档冻结、CHS-DRG 预分组／术后核查／医保办核定及结算后财务与医保补偿，全程断言零 `Case Truth` 泄漏且后续账务更正不改写原费用、首次结算、冻结分组或临床状态。默认 CI 使用自编有限规则包（hook 10 秒、用例 15 秒）；显式提供 `CLINMESH_TEST_REFERENCE_DATABASE`、`CLINMESH_TEST_REFERENCE_RELEASE_ID` 与 `CLINMESH_TEST_DRG_RULES_DIRECTORY` 时复制约 26.9 万药品完整参考库快照与完整 v2 条件程序联跑（60 秒预算），对照依据见[DRG 条件核验](research/2026-10-25-drg-condition-verification.md)、[PCI 部署核验](research/2026-10-27-pci-drg-demo-enablement.md)及[从零旅程分层决策](decisions/implemented/testing/2026-10-27-pci-from-zero-journey.md)。
 
 ### Application composition
 
-跨端工程壳与共享视图边界在 `packages/views` 验证，临床工作台、路由接线、持久写意图与批量私稿隔离在 `apps/web` 验证；DSH composition 额外覆盖可注入 API base、Memory Router、ShadowRoot Portal、Page Context 续签、稳定 page scope、32 Tool 上限、detached review、按需展开分组解释（模型失败时规则仍可读）及单文件 artifact 体积预算。同一产品行为只在一个最低可行层维护完整输入矩阵：Server 持有权限、并发、计算与错误矩阵，组件与 React 18/19 双版本浏览器合同持有 ShadowRoot 挂载、迟到响应隔离与可访问交互，Mobile 独立验证 Expo Router、AppState/NetInfo、SecureStore、QueryClient 与原生交互。
+临床工作台、多空间壳层、主题外观引擎、临床助手抽屉、实时语音条、路由接线、持久写意图与批量私稿隔离在 `apps/web` 与 `packages/ui` 验证。同一产品行为只在一个最低可行层维护完整输入矩阵：Server 持有权限、并发、计算与错误矩阵，前端组件与浏览器合同持有可访问交互、迟到响应隔离与响应式布局。
 
 ### End-to-end
 
 E2E 从真实入口驱动并仅通过外部可观察事实（重读业务／FHIR 接口、SQLite 投影、页面状态与审计链）断言成功，不以 Agent 自报成功为准：
 
-- **Standalone Web 生产构建旅程（`pnpm test:e2e`）**：每个用例启动独立真实 Hono listener、临时 file-backed SQLite 与隔离浏览器 context（系统分配端口，不读取开发 `.env`、既有会话或真实模型），覆盖登录与岗位切换、空患者库起管理员准备到跨岗位门诊／住院 PCI 闭环、实时自动病历整理（确定性句号引用且零逐片段独立核对请求）与四项文书质控、免费与本地指南导入及同步专题／可执行建议确认（大病例 596 条历史分批筛选与字节预算收敛、初次生成与格式修复共享原始截止时间且不叠加重试）、独立检查开立计费到阅片已阅、跨患者连续办理具名队列（点击下一位仅导航不自动提交），以及跨岗位交接（须等待当前表单恢复可编辑并收到浏览器 Command 回执，不能仅凭后端落库提前切岗）和未知资金／丢回执刷新恢复。
+- **Web 生产构建旅程（`pnpm test:e2e`）**：每个用例启动独立真实 Hono listener、临时 file-backed SQLite 与隔离浏览器 context（系统分配端口，不读取开发 `.env`、既有会话或真实模型），覆盖登录与岗位切换、多空间导航与主题切换、空患者库起管理员准备到跨岗位门诊／住院 PCI 闭环、实时自动病历整理（确定性句号引用且零逐片段独立核对请求）与四项文书质控、免费与本地指南导入及同步专题／可执行建议确认（大病例 596 条历史分批筛选与字节预算收敛、初次生成与格式修复共享原始截止时间且不叠加重试）、独立检查开立计费到阅片已阅、跨患者连续办理具名队列（点击下一位仅导航不自动提交），以及跨岗位交接（须等待当前表单恢复可编辑并收到浏览器 Command 回执，不能仅凭后端落库提前切岗）和未知资金／丢回执刷新恢复。
 - **CLI 真实子进程旅程**：先构建真实 CLI bin，再启动 Node listener 与文件 SQLite，由不同单岗位 Capability Grant 子进程串联完整门诊与住院关键路径，并验证响应丢失后凭原 `operationId + idempotencyKey` 查询 receipt 无重复 Effect。
-- **DSH 原生宿主显式验收**：通过锁定宿主与合成 `LlmAdapter` 运行 `smoke:consultation:native`／`smoke:recommendations:native`，验证真实原生 Session 调用 browser Tool 保存草稿、发起 `.propose` 经人工批准落库并串联 Tool call、proposal、review、request、Audit 与 Action Trace；加 `:live` 的实模自检不进入常规 CI，前置配置见[部署指南](deployment.md#问诊自动记录原生验收)，浏览器与原生分层取舍见[前端浏览器回归决策](decisions/implemented/testing/2026-10-02-playwright-frontend-tests.md)与[诊疗建议架构决策](decisions/implemented/architecture/2026-10-13-doctor-guideline-recommendations.md)。
+- 浏览器回归与动画采样分层取舍见[前端浏览器回归决策](decisions/implemented/testing/2026-10-02-playwright-frontend-tests.md)与[诊疗建议架构决策](decisions/implemented/architecture/2026-10-13-doctor-guideline-recommendations.md)。
 
 ## 测试设计
 
@@ -51,18 +52,20 @@ E2E 从真实入口驱动并仅通过外部可观察事实（重读业务／FHIR
 ## 检查命令
 
 ```sh
-pnpm typecheck          # Web/Desktop/Server/Docs/shared packages
-pnpm check:mobile       # Expo typecheck + dependency compatibility
-pnpm lint
-pnpm test
-pnpm test:unit          # Vitest 单元、组件、adapter 与脚本测试
-pnpm test:browser       # Playwright Web/DSH React 18 & 19 浏览器合同
-pnpm test:e2e           # Playwright standalone Web 真实入口旅程
-pnpm doc-sync
-pnpm check              # 非 Mobile 主检查集合
+pnpm verify:boundaries      # 6 包依赖边界检查
+pnpm typecheck              # 全包 + tsconfig.browser.json + tsconfig.ci.json
+pnpm lint                   # oxlint --deny-warnings
+pnpm lint:ui-consistency    # @clinmesh/ui 原语与 @ui-sdk/react 受控出口检查
+pnpm test                   # unit + browser + e2e
+pnpm test:unit              # Vitest 单元、组件、adapter 与根脚本测试
+pnpm test:browser           # Playwright React 19.2 浏览器组件合同
+pnpm test:e2e               # Playwright Web 生产构建真实入口旅程
+pnpm perf:ci                # 隔离文件 SQLite 短性能门禁
+pnpm doc-sync               # verify:docs + verify:agent-notes
+pnpm check                  # 主检查集合全量门禁
 ```
 
-开发期间优先运行窄目标包检查（如 `pnpm --filter @clinmesh/core test`、`pnpm --filter @clinmesh/cli test`、`pnpm --filter @clinmesh/server typecheck`、`pnpm --filter @clinmesh/dsh-web build`、`pnpm docs:check`）；跨包接口、构建配置、文档投影或发布 workflow 变化时运行 `pnpm check`，触及 Mobile 或其共享 `contracts`/`core` 入口时运行 `pnpm check:mobile`。
+开发期间优先运行窄目标包检查（如 `pnpm --filter @clinmesh/contracts test`、`pnpm --filter @clinmesh/cli test`、`pnpm --filter @clinmesh/server test -- pi-durable-agents`、`pnpm --filter @clinmesh/web test -- voice`）；跨包接口、构建配置、文档校验或发布 workflow 变化时运行 `pnpm check`。
 
 ## GitHub CI 的检查选择与并行
 
@@ -72,8 +75,8 @@ PR 与主线 push 由 [`scripts/ci.ts`](../scripts/ci.ts) 校验候选合并提�
 | --- | --- |
 | 仅根 `README.md` 或 `docs/` 普通说明文档（不含 `AGENTS.md`、`docs/agents/` 与运行时 `skills/`） | `docs`：仅运行 `doc-sync` |
 | 仅修改已有独立测试入口（可含普通文档，不含新增／删除／重命名或共享 fixture） | 定向运行该入口全部用例（零用例即失败）、所属包 `typecheck` 与定向 `lint`（含文档追加 `doc-sync`） |
-| 明确的普通前端展示与共享 `ui`/`views` 源码（排除鉴权、API/Agent/Proof、写意图恢复等协议边界） | `frontend`：全局类型／lint／边界／短性能／文档／构建、前端组件测试，以及完整 Playwright `contracts` 与 `web` |
-| 服务端代码、跨包协议、配置或混合改动 | `full`：完整覆盖 `pnpm check` 与 `pnpm check:mobile` |
+| 明确的普通前端展示与共享 `ui` 源码（排除鉴权、API/Agent、写意图恢复等协议边界） | `frontend`：全局类型／lint／UI 一致性／边界／短性能／文档／构建、前端组件测试，以及完整 Playwright `contracts` 与 `web` |
+| 服务端代码、跨包协议、配置或混合改动 | `full`：完整覆盖 `pnpm check` |
 
 `checks`、`unit`（`1/2`、`2/2` 分片）、`browser`（`1/2`、`2/2` 分片）与 `e2e` 在独立 runner 并行执行；浏览器与 E2E 按互斥两阶段先运行 `--grep-invert=@surgery-flow` 常规集合，再无分片独立运行 `@surgery-flow` 手术全程。同一 PR 内各执行组与分片按包含 Git 树、Tailwind 扫描候选类与运行环境的精确输入指纹恢复成功记录，最终由仅依赖 Node 内建能力的 `verify` 汇总全部分片状态（设计理由见[选择性并行 CI 与分片复用决策](decisions/implemented/testing/2026-10-25-selective-parallel-ci.md)）。
 
@@ -85,14 +88,12 @@ PR 与主线 push 由 [`scripts/ci.ts`](../scripts/ci.ts) 校验候选合并提�
 
 ## 用户界面验证
 
-UI 修改默认使用 Playwright 在 standalone Web 与受影响的 DSH Surface 真实入口验证（`agent-browser` 按探索或接管会话需要选用）。`playwright.config.ts` 的 `contracts` 项目覆盖 React 18.3.1／19.2 双版本生产 bundle、ShadowRoot Portal、三档语义字号、深浅主题、长中文文本及 `1600/1280` 与 `< 800px` 窄容器（完整十阶段四十组合手术几何矩阵通过 `CLINMESH_SURGERY_FLOW_FULL_MATRIX=1` 显式运行）；`web` 项目在 Vite 构建期切换 `production` 后立即恢复宿主 `NODE_ENV=test`，保持真实 Origin 与 CSRF 校验开启。比较最终几何或触发指针操作前须等待真实浏览器帧及有限 CSS 过渡完成，见[前端浏览器回归与动画采样决策](decisions/implemented/testing/2026-10-02-playwright-frontend-tests.md)。
+UI 修改默认使用 Playwright 在真实浏览器入口验证（`agent-browser` 按探索或接管会话需要选用）。`playwright.config.ts` 的 `contracts` 项目覆盖 React `19.2` 生产 bundle、三档语义字号、多套内置主题、长中文文本及 `1600/1280` 与 `< 800px` 窄容器（完整十阶段四十组合手术几何矩阵通过 `CLINMESH_SURGERY_FLOW_FULL_MATRIX=1` 显式运行）；`web` 项目在 Vite 构建期切换 `production` 后立即恢复宿主 `NODE_ENV=test`，保持真实 Origin 与 CSRF 校验开启。比较最终几何或触发指针操作前须等待真实浏览器帧及有限 CSS 过渡完成，见[前端浏览器回归与动画采样决策](decisions/implemented/testing/2026-10-02-playwright-frontend-tests.md)。
 
 ```sh
 pnpm exec playwright install chromium
-pnpm --filter @clinmesh/dsh-web build:styles
 pnpm test:browser
 pnpm test:e2e
-pnpm test:browser --grep 'React 18'
 pnpm test:e2e --workers=1
 ```
 
@@ -100,7 +101,7 @@ pnpm test:e2e --workers=1
 
 ## 性能合同
 
-`pnpm check` 内置短性能门禁（`pnpm perf:ci`，预算以 `apps/server/performance-baselines.json` 为准）：在隔离文件 SQLite 上运行 Reference 导入、疾病／药品／检验全文搜索、本院服务查询、轻重 Command、Action Trace 对照与 Scenario install/reset（前后执行 `wal_checkpoint(TRUNCATE)` 测量持久分配增长），仅对 SQL 语句／写入次数、写入行数、数据库增长、Trace 行数／UTF-8 字节数、错误和索引计划设硬门禁；P50/P95/P99 与吞吐随结果输出但不作跨机器 PR 硬门禁。影像帧块与病理瓦片读取由 HTTP 与 DSH 代理合同约束固定只读 SQL 语句数、单块 `<= 2 MiB` 透传、零写入与零审计开销。扩展基准命令如下，取舍见[SQLite 性能工作负载与稳定门禁分离](decisions/implemented/testing/2026-08-28-sqlite-performance-contract.md)：
+`pnpm check` 内置短性能门禁（`pnpm perf:ci`，预算以 `apps/server/performance-baselines.json` 为准）：在隔离文件 SQLite 上运行 Reference 导入、疾病／药品／检验全文搜索、本院服务查询、轻重 Command、Action Trace 对照与 Scenario install/reset（前后执行 `wal_checkpoint(TRUNCATE)` 测量持久分配增长），仅对 SQL 语句／写入次数、写入行数、数据库增长、Trace 行数／UTF-8 字节数、错误和索引计划设硬门禁；P50/P95/P99 与吞吐随结果输出但不作跨机器 PR 硬门禁。影像帧块与病理瓦片读取由 HTTP 合同约束固定只读 SQL 语句数、单块 `<= 2 MiB` 透传、零写入与零审计开销。扩展基准命令如下，取舍见[SQLite 性能工作负载与稳定门禁分离](decisions/implemented/testing/2026-08-28-sqlite-performance-contract.md)：
 
 ```sh
 pnpm perf:ci
@@ -111,7 +112,7 @@ pnpm perf:full-import -- --manifest /absolute/path/to/release.json
 
 ## 影像合同
 
-常规测试使用完全合成的 DICOM 与小型合成 RGB 金字塔切片（含 JPEG／JPEG 2000 瓦片及非组织层），零公网访问覆盖：素材包清单与逐文件哈希、20 倍上限与 10 倍层级生成、单块 `<= 2 MiB` 打包偏移索引、患者头信息剥离、原子安装与离线 `repair`、零像素输入的报告草稿自动一致性核对与人工复核签署发布门禁；病例影像与病理准备的阳性／阴性／冲突手术史／五项受体事实匹配及开始后绑定冻结；放射与病理申请开立、预付费放行、重试、取消、修订、跨类别冲突拦截、只读像素权限边界，以及影像／切片未在人类视口成功显示前拒绝 DSH 已阅提案。
+常规测试使用完全合成的 DICOM 与小型合成 RGB 金字塔切片（含 JPEG／JPEG 2000 瓦片及非组织层），零公网访问覆盖：素材包清单与逐文件哈希、20 倍上限与 10 倍层级生成、单块 `<= 2 MiB` 打包偏移索引、患者头信息剥离、原子安装与离线 `repair`、零像素输入的报告草稿自动一致性核对与人工复核签署发布门禁；病例影像与病理准备的阳性／阴性／冲突手术史／五项受体事实匹配及开始后绑定冻结；放射与病理申请开立、预付费放行、重试、取消、修订、跨类别冲突拦截与只读像素权限边界。
 
 ## 合成病例合同
 
@@ -126,9 +127,8 @@ pnpm perf:full-import -- --manifest /absolute/path/to/release.json
 ### 应用与 Web 矩阵
 
 - Hono 与真实临时 SQLite 场景测试覆盖认证、角色 RBAC、门诊与住院闭环、文书签署／修订、共享收款与原款退费三结局、医保待遇、LIS、药房发药及 Epoch 隔离。
-- 模型用量、计价与保留期套件在受控 Provider 与受控时钟下验证双层停用、原子请求预占、独立累计起点、Host 独立代问一次性准入与 30 秒超期未知收束、单价／汇率快照、缺少硬 Token 上界时的 `MODEL_METERING_UNAVAILABLE` 阻断、管理员 `reconcile`/`reprice`，以及默认 90 天保留期对未决请求的保护与 `model_usage_daily` 长期汇总归并。
-- React 组件测试覆盖认证缓存隔离、岗位接线、加载／空／错误／冲突／无权限状态、分页与长中文文本。
-- DSH adapter 测试覆盖 loopback proxy 限制、Cookie/Origin、execution proof 防重放、单文件 artifact、Page Context 续签、动态 Tool schema、detached review 与 ShadowRoot/Memory Router composition。
+- 模型用量、计价与保留期套件在受控 Provider 与受控时钟下验证双层停用、原子请求预占、独立累计起点、单价／汇率快照、缺少硬 Token 上界时的 `MODEL_METERING_UNAVAILABLE` 阻断、管理员 `reconcile`/`reprice`，以及默认 90 天保留期对未决请求的保护与 `model_usage_daily` 长期汇总归并。
+- React 19.2 组件测试覆盖认证缓存隔离、岗位接线、多空间壳层与主题引擎、实时语音条、加载／空／错误／冲突／无权限状态、分页与长中文文本。
 
 ### FHIR 合约测试
 
@@ -158,9 +158,7 @@ Repository 合同套件运行于真实临时 SQLite 文件（未来新增数据�
 
 ### Agent 安全测试
 
-- Page Context 严格白名单 schema、岗位／栏目不匹配拒绝、隐藏事实零暴露和 Epoch reset 失效。
-- execution proof 签名篡改、过期、Tool／operation／scope 不匹配、重放拦截和重复完成拒绝。
-- 动态岗位／视图 Tool 目录、单页 32 Tool 硬上限、DSH JSON Schema 子集和到期注销。
-- 草稿动作更新 context 但维持 lease；`.propose` 立即返回 pending，明确人工批准串联 Command/Audit/Trace，取消或 scope 变化零业务副作用。
-- 固定 loopback proxy、Cookie/Origin、请求与响应体积／超时限制及非 loopback 拒绝。
+- `hisOperationCatalog` 单一 `risk: 'high-risk-write'` 确认策略矩阵、零幽灵操作 ID、全部高危操作中文审批元数据与 `codemode` 物理排除验证。
+- `pi-durable` 会话隔离、BYOK 密钥零落库与脱敏、重启唤醒鉴权刷新（`resolveClinicianApproval` + `submitUiBridgeResult`）、`AGENT_AUTH_CONTEXT_EXPIRED` 结构化恢复与会话删除/关闭内存清理。
+- 确定性 `idempotency-key` 单步/批量防重放，以及 `batch_confirm_clinical_orders` 前置步骤失败阻断 `encounter.complete` 并返回 `partial_failed`/`failed` 与 `isError: true`。
 - Catalog、Identity、CLI 子进程与 Skill 四重互补 seam 验证 CLI/Operation 映射、Grant 单岗位 allowlist、丢响应回执恢复与 Skill 命令示例真实性。

@@ -6,10 +6,10 @@
 
 | 内容 | 是否同步到 GitHub |
 | --- | --- |
-| `apps/`、`packages/`、`scripts/`、运行时 `skills/`、部署配置、依赖 manifest/lock、`.github/` | 同步；构成可复现的产品与工程入口 |
+| `apps/`、`packages/`、`scripts/`、运行时 `skills/`、部署配置、依赖 manifest/lock、`.github/` | 同步；构成可复现的 6 包单仓产品与工程入口 |
 | `AGENTS.md`（根与子目录）、`CONTEXT.md`、`docs/` | 同步；分别拥有工程规则、领域语言、当前合同、决策与经验 |
-| `assets/`、影像与病理素材清单、`vendor/` 子模块引用 | 同步公开源资产、许可与锁定提交；像素与原始来源文件遵循各自清单边界 |
-| `.agent/`、`.agents/`、`.claude/`、`.prototypes/`、`previews/`、`.env`、`.data/`、`references/`、构建与测试产物 | 不同步；由 `.gitignore` 管理（`.claude/skills/` 按需建指向 `../../.agents/skills/<名称>` 的本地软链），取消跟踪时使用 `git rm --cached` 保留本地文件 |
+| `assets/`、影像与病理素材清单 | 同步公开源资产与清单元数据；像素与原始来源文件遵循各自清单边界 |
+| `.agent/`、`.agents/`、`.claude/`、`.prototypes/`、`previews/`、`.env`、`.data/`、`references/`、`vendor/`、构建与测试产物 | 不同步；由 `.gitignore` 管理（`.claude/skills/` 按需建指向 `../../.agents/skills/<名称>` 的本地软链），取消跟踪时使用 `git rm --cached` 保留本地文件 |
 
 取舍见[共享工程资料与本机配置分离](decisions/implemented/process/2026-10-19-repository-sync-boundaries.md)。
 
@@ -41,7 +41,7 @@
 
 - `implement <已批准 issue URL>` 或对整个 Issue/Spec 的实施交付授权允许创建 `issue-<number>-<slug>` 分支、本地提交、普通 push、创建或更新 draft PR 并附上验收证据；**不授权** merge、force-push、release、删分支或将 draft 转为 ready。无远端写入授权时在本地分支完成实现与验证后请求批准。
 - 用户要求“完整整个 issue”时连续完成全部子票并汇总为 1 个集成 PR；用户明确要求逐票系列交付时按票绑定精确 commit 短视频并提草稿 PR，不逐票停等。
-- UI 演示媒体默认使用绑定精确 commit 的原生 WebM（3–4 倍速、底部岗位/动作字幕、真实点击波纹、文字可读的最小体积；仅用户明确要求时生成 GIF，人眼 `1x` 导览视频按[慢速操作导览录屏](memory/video-walkthrough.md)执行）。浏览器证据不替代原生 Mobile 验证。
+- UI 演示媒体默认使用绑定精确 commit 的原生 WebM（3–4 倍速、底部岗位/动作字幕、真实点击波纹、文字可读的最小体积；仅用户明确要求时生成 GIF，人眼 `1x` 导览视频按[慢速操作导览录屏](memory/video-walkthrough.md)执行）。
 
 ## 消息与提交规范
 
@@ -55,4 +55,4 @@ PR 正文使用 [`docs/pull_request_template.md`](pull_request_template.md)，�
 
 ## 文档发布
 
-仓库 Markdown 是唯一可编辑源，`apps/docs/docs.ts` 是公开页面 allowlist，`scripts/project-doc-site.ts` 将公开页面与引用图片投影到临时的 `apps/docs/.generated`（未公开的仓内链接自动重写为 GitHub 源码链接）。新增、移动或删除公开页面时同步更新 manifest 与入站引用，运行 `pnpm doc-sync` 验证（预览用 `pnpm docs:dev`），绝不手工编辑或提交 `.generated`、`.cache`、`.dist`。
+仓库 Markdown 是唯一可编辑文档源，不再维护独立静态文档站或文档投影脚本。新增、移动或删除章节与文档时同步核对全库入站引用与标题 `#anchor`，运行 `pnpm doc-sync`（串联 `pnpm verify:docs` 与 `pnpm verify:agent-notes`）校验全部相对链接、锚点与 Agent Note 格式。

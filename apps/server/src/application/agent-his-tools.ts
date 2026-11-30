@@ -2327,7 +2327,7 @@ export function createProductionHisToolsBundle(
             await api.commit(async (tx) => {
               const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
               const nextCompleted: Record<string, StoredCompletedBatchResult> = {
-                ...(doc.completedBatches ?? {}),
+                ...doc.completedBatches,
                 [approvalId]: {
                   isError,
                   text: serialized,

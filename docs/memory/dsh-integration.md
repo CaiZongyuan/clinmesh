@@ -1,6 +1,8 @@
 # DSH 集成排障
 
-处理 DSH Page Context/Tool、Surface 产物、Profile 配置或模型桥日志时查阅；包级硬约束见 [`apps/dsh-web/AGENTS.md`](../../apps/dsh-web/AGENTS.md)，架构与操作合同见 [`docs/architecture/agent-integration.md`](../architecture/agent-integration.md) 与 [`docs/agent-capabilities.md`](../agent-capabilities.md)。其他主题见[工程记忆入口](memory.md)。
+> 历史归档说明：DSH 原生端壳（`apps/dsh-web`）与 AG-UI 桥接已随新主干移除，现行临床助手运行时由 `pi-durable` + `@ui-sdk/react` 承载；本页仅保留历史 DSH 排障备忘。
+
+处理历史 DSH Page Context/Tool、Surface 产物、Profile 配置或模型桥日志时查阅（原包级约束位于已移除的 `apps/dsh-web/AGENTS.md`）；现行架构与操作合同见 [`docs/architecture/agent-integration.md`](../architecture/agent-integration.md) 与 [`docs/agent-capabilities.md`](../agent-capabilities.md)。其他主题见[工程记忆入口](memory.md)。
 
 ## Page Context、Tool 与调用身份
 

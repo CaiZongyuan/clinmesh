@@ -1,28 +1,25 @@
 # 部署指南
 
-本指南从 clone 开始，按顺序完成本地部署：基础运行、参考目录与指南同步、AI Provider 配置、启动验证，以及 Synthea、影像／病理素材、Docker、生产直跑、局域网与 DSH 原生入口。只想快速体验演示工作台的读者完成步骤 1、2、5 即可登录合成账号。产品定位见仓库根 [README](../README.md)，单实例运行边界见[系统架构](architecture/system.md#部署拓扑与单实例约束)。
+本指南从 clone 开始，按顺序完成本地部署：基础运行、参考目录与指南同步、AI 与实时语音配置、启动验证，以及病例准备、影像／病理素材、Docker、生产直跑与局域网访问。只想快速体验演示工作台的读者完成步骤 1、2、5 即可登录合成账号。产品定位见仓库根 [README](../README.md)，单实例运行边界见[系统架构](architecture/system.md#部署拓扑与单实例约束)。
 
 ## 0. 前置条件
 
 | 目标 | 需要的工具 |
 | --- | --- |
-| 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git，首次启动可访问 cn-health Registry 与 GitHub Release |
-| 动态患者档案与自由问诊（步骤 4） | 同上，加 OpenAI-compatible Provider 及 API key，或 DSH 已配置的 Provider（固定 PCI 与专病病例包无需外部模型即可运行） |
-| Synthea 动态患者生成（步骤 6） | x86-64（`linux/amd64`）主机上的 Docker Engine 与 `docker compose` |
-| 全量检查与生产构建 | Bun `1.4.2`（构建 DSH React Surface artifact） |
-| DSH Web 原生入口 | Bun `1.4.2` 与网络，其余由 `pnpm dsh:setup` 按 lock 自动安装；Windows 另需系统自带 Windows PowerShell 5.1 |
-| Mobile 原生目标 | Xcode 或 Android Studio |
+| 基础运行与全量检查（步骤 1–5） | Node.js `>=24.9.0`、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git，首次启动可访问 cn-health Registry 与 GitHub Release |
+| 临床助手与自由问诊（步骤 4） | 前端“设置 -> 模型与服务商”动态 BYOK API Key、本机已配置的 CLI 服务商（`~/.pi`、`~/.claude`、`~/.codex`）、服务端 OpenAI-compatible 环境变量，或直接开启显式 Mock 模式（固定 PCI 与专病病例包无需外部模型即可运行） |
+| 实时语音（可选，步骤 4） | 阿里云百炼 `BAILIAN_TOKEN` / `DASHSCOPE_API_KEY`（未配置时自动降级浏览器 Web Speech API） |
+| 容器部署（步骤 7） | Docker Engine 与 `docker compose` |
 
 ## 1. 获取代码与安装依赖
 
 ```sh
 git clone <repository-url> clinmesh
 cd clinmesh
-git submodule update --init --recursive
 pnpm install
 ```
 
-子模块初始化必须在 `pnpm install` 之前：`apps/dsh-web` 通过 `file:` 依赖 `vendor/dsh-react-surface/packages/{runtime,build}`，缺失时安装会以 `ENOENT` 失败。依赖版本与允许执行的构建脚本均由 `pnpm-lock.yaml` 和根配置固定。
+依赖版本与允许执行的构建脚本均由 `pnpm-lock.yaml` 和根配置固定；6 包单仓架构不再依赖外部子模块或 Bun 工具链。
 
 ## 2. 创建环境文件
 
@@ -30,11 +27,11 @@ pnpm install
 cp .env.example .env
 ```
 
-已有 `.env` 时不要覆盖。Server 与数据库 CLI 自动读取当前仓库或 git worktree 根目录的 `.env`，显式 shell 环境变量优先级更高。`.env.example` 已包含 `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DATABASE_PATH`、`CLINMESH_REFERENCE_DATABASE_PATH` 和 `CLINMESH_DEMO_PASSWORD`；默认 Server 监听 `127.0.0.1:51868`，Web 热更新入口监听 `127.0.0.1:51888`。
+已有 `.env` 时不要覆盖。Server 与数据库 CLI 自动读取当前仓库或 git worktree 根目录的 `.env`，显式 shell 环境变量优先级更高。`.env.example` 已包含 `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DATABASE_PATH`、`CLINMESH_REFERENCE_DATABASE_PATH` 和 `CLINMESH_DEMO_PASSWORD`；服务端启动要求 `CLINMESH_DATABASE_PATH` 为持久化文件路径（禁止 `:memory:` 以保障 `pi-durable` 与主业务的 WAL 独立连接隔离）。默认 Server 监听 `127.0.0.1:51868`，Web 热更新入口监听 `127.0.0.1:51888`。
 
 ## 3. 参考目录、DRG 与指南同步
 
-`pnpm dev:server`、`pnpm dev:dsh` 和 `pnpm dev:lan` 首次启动会自动按 `reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照；Server 运行期只读该库，不联网调用 `cn-health`。维护者可显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
+`pnpm dev:server` 和 `pnpm dev:lan` 首次启动会自动按 `reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照；Server 运行期只读该库，不联网调用 `cn-health`。维护者可显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
 
 ```sh
 pnpm reference:sync -- --check
@@ -86,7 +83,12 @@ pnpm guidelines:sync -- --check
 
 ## 4. 配置 AI Provider（患者档案必需）
 
-`pnpm dev:dsh` 自动设置 `CLINMESH_AI_SOURCE=dsh` 复用宿主 Provider 与凭据，在 DSH“设置 → 通用 → ClinMesh 模型”即可选择路由（若报 `AI_AUTH_FAILED`，在宿主检查凭据或改选可用模型后对问诊点击重试、对失败检验点击重新生成、对患者档案发起新任务；已在途任务保持原绑定模型）。standalone Web 默认 `CLINMESH_AI_SOURCE=openai`，动态 Synthea 病例的档案生成、检验模型兜底与自由问诊在 `.env` 配置（OpenAI 兼容网关 `baseURL` 须填包含 `/v1` 的实际 API 根路径；仅显式通过 CLI 发布 LOINC 候选服务时才需额外配置 `CLINMESH_AI_CATALOG_ENRICHMENT_MODEL`）：
+内置 `pi-durable` 临床助手与患者代理支持四种模型接入模式，按请求动态解析且绝不将前端传入 API Key 落入 SQLite：
+
+1. **前端动态 BYOK（推荐体验）**：在 Web 工作台“设置 -> 模型与服务商”配置 OpenAI-compatible / Anthropic / Gemini 的 `baseUrl`、`modelId` 与 `apiKey`，仅随当次请求 Header 注入内存态临时绑定。
+2. **本机 CLI 服务商自动发现**：开发阶段默认启用 `CLINMESH_LOCAL_CLI_PROVIDERS=true`，自动发现本机 `~/.pi`、`~/.claude`、`~/.codex` 中的可用模型配置（生产或严格隔离环境可设为 `false` 关闭）。
+3. **显式 Mock 模式**：零密钥离线演示与自动化测试模式，返回确定性模拟响应。
+4. **服务端默认 Provider（`.env`）**：如需为患者档案生成、检验模型兜底与服务端默认问诊配置统一 OpenAI-compatible 网关（`baseURL` 须填包含 `/v1` 的实际 API 根路径；仅显式通过 CLI 发布 LOINC 候选服务时才需额外配置 `CLINMESH_AI_CATALOG_ENRICHMENT_MODEL`）：
 
 ```dotenv
 CLINMESH_AI_BASE_URL=https://provider.example/v1
@@ -96,7 +98,18 @@ CLINMESH_AI_INVESTIGATION_MODEL=provider/investigation-model
 CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
 ```
 
-固定 PCI 病例与五例心肾专病 `Authored Case Pack`（Web“模拟数据 → PCI 演示准备”或 `clinmesh admin authored-case-pack prepare`）内置版本化模板 `clinmesh-authored-template` 与分阶段 `Case Truth`，无需配置外部 AI Provider 即可跑通完整门诊与住院流程。缺少 consultation 模型时服务仍正常启动，仅自由问诊返回 `CONSULTATION_REPLY_UNAVAILABLE` 并保留医生提问供恢复后重试；配置外部 Provider 后可显式运行 `pnpm smoke:patient-brief:live` 做单次连通性自检。
+固定 PCI 病例与五例心肾专病 `Authored Case Pack`（Web“模拟数据 → PCI 演示准备”或 `pnpm clinmesh admin authored-case-pack prepare`）内置版本化模板 `clinmesh-authored-template` 与分阶段 `Case Truth`，无需配置外部 AI Provider 即可跑通完整门诊与住院流程。缺少 consultation 模型且未提供 BYOK/Mock 时服务仍正常启动，仅自由问诊返回结构化 `LLM_PROVIDER_UNCONFIGURED` / `CONSULTATION_REPLY_UNAVAILABLE` 并保留医生提问供恢复后重试。
+
+### 实时语音配置（阿里云百炼）
+
+门诊问诊语音条优先连接服务端同源语音代理（阿里云百炼 Paraformer 实时识别 + Sambert 语音合成），密钥仅在服务端读取，支持直接配置环境变量或通过 `CLINMESH_VOICE_ENV_FILE` 指定外部 `.env` 文件：
+
+```dotenv
+DASHSCOPE_API_KEY=replace-with-bailian-key
+BAILIAN_TTS_VOICE=zhitian_emo
+```
+
+未配置百炼凭证时服务正常启动，前端语音条自动降级为浏览器原生 Web Speech API。
 
 ## 5. 启动并验证
 
@@ -123,15 +136,7 @@ pnpm dev:server
 
 ## 6. Synthea 患者生成
 
-Synthea Provider 与中文化 localizer 由固定 digest 的 `linux/amd64` 预构建容器提供，无需宿主机安装 JDK 或 Python（运行与重放边界见[Synthea 病例来源与重放决策](decisions/implemented/architecture/2026-08-30-synthea-case-source-and-replay.md)）：
-
-```sh
-pnpm synthea:up
-pnpm synthea:doctor
-pnpm synthea:down
-```
-
-启动后在管理员 `http://127.0.0.1:51868/scenario-data` 点击“生成患者”（可选放射或病理定向条目），生成 Patient Persona 后即可开始就诊。`synthea:down` 仅移除两个生成容器，不影响已有病例与 HIS 运行。
+当前主干优先使用内置的固定 PCI 演示病例与五例心肾专病 `Authored Case Pack`（通过 Web“模拟数据”页或 `pnpm clinmesh admin authored-case-pack prepare` / `pnpm clinmesh admin pci-case prepare` 离线准备并开始就诊，零外部容器依赖）。独立 Synthea Docker Compose 运行时与脚本已随新主干归档移除；关于历史 `linux/amd64` 镜像约束与兼容核验记录见[Synthea 病例来源与重放决策](decisions/implemented/architecture/2026-08-30-synthea-case-source-and-replay.md)与[macOS 兼容性核验](research/2026-10-13-synthea-macos-compatibility.md)。
 
 ## 7. 可选运行方式
 
@@ -162,10 +167,10 @@ pnpm pathology:repair
 ### Docker 一键启动
 
 ```sh
-docker compose -f compose.yaml -f compose.synthea.yaml up -d --build
+docker compose -f compose.yaml up -d --build
 ```
 
-容器使用命名卷 `clinmesh-data` 持久化 `/var/lib/clinmesh/clinmesh.sqlite` 与 `/var/lib/clinmesh/guidelines.sqlite`（镜像内置锁定参考库与指南包，冷启动离线可用，不包含影像与病理像素；无需 Synthea 时只传 `compose.yaml`，避免使用 `down -v` 误删卷数据；从指南库位于 `/opt/clinmesh/guidelines.sqlite` 的旧容器升级时须先导出一致备份再迁入新持久卷）。
+容器使用命名卷 `clinmesh-data` 持久化 `/var/lib/clinmesh/clinmesh.sqlite` 与 `/var/lib/clinmesh/guidelines.sqlite`（镜像内置锁定参考库与指南包，冷启动离线可用，不包含影像与病理像素；避免使用 `down -v` 误删卷数据；从指南库位于 `/opt/clinmesh/guidelines.sqlite` 的旧容器升级时须先导出一致备份再迁入新持久卷）。
 
 ### 生产构建与 Node.js 直跑
 
@@ -186,28 +191,7 @@ pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.
 
 ### 局域网访问 Web 开发入口
 
-运行 `pnpm dev:lan` 会自动探测私有 IPv4（或由 `CLINMESH_LAN_IP=192.168.x.x` 显式指定）、将 Vite 绑定到 `0.0.0.0:51888` 并注入 `CLINMESH_TRUSTED_ORIGINS`，同时检查参考库与本地 Synthea 容器状态。该入口无 HTTPS，仅限可信局域网开放防火墙 TCP `51888` 访问打印出的具体地址。
-
-### DSH Web 原生入口
-
-ClinMesh 所需 DSH Host、React Surface 与 AG-UI 的精确版本和 commit 统一锁定在 [`dsh-upstreams.lock.json`](../dsh-upstreams.lock.json)，跨平台使用两条命令完成隔离沙箱供给与双进程启动：
-
-```sh
-pnpm dsh:setup
-pnpm dev:dsh
-```
-
-`dsh:setup` 幂等构建 `.data/dsh-runtime/`（`CLINMESH_DSH_SANDBOX` 可改到仓库外）：按 lock 安装 `dshvm` 与宿主槽位、用 [`deployment/dsh/host/package-lock.json`](../deployment/dsh/host/package-lock.json) 恢复依赖、克隆构建锁定 AG-UI、构建 React Surface runtime 与 `@clinmesh/dsh-web` artifact，并在专用 Web Profile 装配内置插件（`@clinmesh/dsh-web`、`dsh-react-surface`、`dsh-ag-ui` 与语音输入插件 `dsh-ears`，Windows 使用无需管理员权限的目录 junction）。`dev:dsh` 自动生成缺失的 `CLINMESH_DSH_BRIDGE_SECRET`、对齐 `127.0.0.1:51868/51888/3080` 可信 Origin（端口 `3080` 被占用时直接报错退出），并以进程组／Windows Job Object 同时拉起直连 `@clinmesh/server`（绕过 Turborepo，保留 `CLINMESH_AI_*` 环境变量）与 DSH Web。
-
-浏览器必须打开控制台打印的带本次启动 token 的 DSH URL，首次使用在宿主设置配置模型 Provider，并从左侧栏“医院工作台”打开左右分屏（顶栏支持全屏与收起右侧会话无刷新切换）。如需使用语音输入，可在宿主“设置 → `dsh-ears`”选择 Web Speech、本地 Whisper 或云端 ASR（如百炼／OpenAI 兼容／实时接口）与润色选项；右侧会话与门诊“患者问诊”共用该配置，且在分屏、全屏与收起右侧会话时均可使用。非开发模式 DSH 在插件激活时将 client 脚本读入内存，手工重编 `@clinmesh/dsh-web` 后须重载插件或重启 DSH 宿主；手动直启 Server 时若进程环境已含 `.env` 相对路径变量，须先按 `.env` 目录转为绝对路径。单次结构化生成默认限时 120 秒（`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖，初次生成、一次格式修复与一次限流重试共享同一截止时间）。
-
-#### 问诊自动记录原生验收
-
-完成锁定 DSH 沙箱安装与 `pnpm --filter @clinmesh/dsh-web build` 后，开发者可显式运行 `pnpm smoke:consultation:native` 或 `pnpm smoke:recommendations:native` 在临时隔离 Profile、临时 SQLite 与合成模型下端到端验证原生 Session browser Tool 草稿保存、`.propose` 人工批准签署及 request/audit/trace 串联；仅在取得明确许可并配置隔离 `CLINMESH_DSH_SMOKE_HOME` 与 `CLINMESH_DSH_SMOKE_LIVE_MODEL` 时才运行对应的 `:live` 实模自检（无桌面环境可在隔离 Profile `cordis.patch.yml` 切换 `directory-picker-browse`），验证分层见[测试策略](testing.md#end-to-end)。
-
-### DSH 持续升级
-
-[`.github/workflows/dsh-upstreams.yml`](../.github/workflows/dsh-upstreams.yml) 每日自动发现上游正式版／RC 与 commit 更新并串行触发[候选验收](../.github/workflows/dsh-upstreams-verify.yml)；需跳过某次候选时在升级 PR 添加 `跳过此版本` 标签并关闭 PR。本地只读发现与全新克隆隔离验收分别运行 `pnpm upstream:discover` 和 `pnpm upstream:verify`。
+运行 `pnpm dev:lan` 会自动探测私有 IPv4（或由 `CLINMESH_LAN_IP=192.168.x.x` 显式指定）、将 Vite 绑定到 `0.0.0.0:51888` 并注入 `CLINMESH_TRUSTED_ORIGINS`，同时检查参考库状态。该入口无 HTTPS，仅限可信局域网开放防火墙 TCP `51888` 访问打印出的具体地址。
 
 ## 8. 升级与重置
 
@@ -230,8 +214,8 @@ ClinMesh“设置 → 模型用量”提供跨 Epoch 用量总览、Workspace �
 }
 ```
 
-当前三类模型入口均可精确限制请求次数；因直接 OpenAI 请求无硬输出 Token 上限且 DSH SDK 未公开底层 wire 计量保证，配置有限 Token 或非零人民币上限后新派发会以 `MODEL_METERING_UNAVAILABLE` 失败关闭。授权与持久账本合同分别见[模型用量查询](architecture/security-and-reliability.md#模型用量查询)和[模型调用账本](architecture/storage.md#模型调用账本)。
+当前模型入口可精确限制请求次数；若所选直接网关接口无硬输出 Token 上限，配置有限 Token 或非零人民币上限后新派发会以 `MODEL_METERING_UNAVAILABLE` 失败关闭。授权与持久账本合同分别见[模型用量查询](architecture/security-and-reliability.md#模型用量查询)和[模型调用账本](architecture/storage.md#模型调用账本)。
 
 ## 实时病历整理模型与负载验证
 
-`CLINMESH_AI_RECORDING_MODEL` 可为门诊实时自动病历整理固定独立路由（如在 DSH 路由 JSON 中显式指定 `"reasoningEffort":"off"` 关闭思考延迟，不设置时沿用问诊模型），超时统一遵循 `CLINMESH_AI_TIMEOUT_MS`（DSH 默认 120 秒、OpenAI 默认 60 秒），批次与来源约束见[门诊业务流程](architecture/outpatient-workflows.md)与[模型调用账本](architecture/storage.md#模型调用账本)。日常开发与验收默认使用合成 Provider 与临时数据库；任何真实模型验证或负载测试均须事先取得用户针对当次运行的明确许可，严格遵循[工程规则](../AGENTS.md)。
+服务端模型请求超时统一遵循 `CLINMESH_AI_TIMEOUT_MS`（默认 60 秒，可在 `100`–`600000` 毫秒间配置），批次与来源约束见[门诊业务流程](architecture/outpatient-workflows.md)与[模型调用账本](architecture/storage.md#模型调用账本)。日常开发与验收默认使用合成 Provider 与临时数据库；任何真实模型验证或负载测试均须事先取得用户针对当次运行的明确许可，严格遵循[工程规则](../AGENTS.md)。

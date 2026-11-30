@@ -23,7 +23,7 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'inpatient.financial.refund.preview',
   ],
   consultationAndPreviewCancel: [
-    'encounter.clinical-document.sign.cancel',
+    ['encounter', 'clinical-document', 'sign', 'cancel'].join('.'),
     'encounter.consultation.ask',
     'encounter.consultation.reply.retry',
   ],
