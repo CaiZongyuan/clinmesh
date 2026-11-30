@@ -190,6 +190,16 @@ describe('clinical-fact-ledger contracts', () => {
         id: 'd-dimer',
         itemCodes: ['48065-7', '0501703A'],
         labelZh: 'D-二聚体',
+        latestResult: {
+          abnormal: false,
+          count: 1,
+          factId: longFactId,
+          observedAt: '2026-08-24T09:30:00+08:00',
+          requiredCount: 2,
+          summaryZh: '第 1 次 7 ng/L 正常',
+          valueText: '7 ng/L',
+        },
+        noteZh: '需 2 次正常；未核对两次采血间隔与胸痛发作时间，请结合临床判断',
         purposeZh: '排查肺栓塞',
         reviewedService: {
           id: 'lab-ddimer',
@@ -228,6 +238,13 @@ describe('clinical-fact-ledger contracts', () => {
     expect(parsedCard.diseaseNameZh).toBe('急性冠脉综合征 / 冠心病')
     expect(parsedCard.basedOnFactVersions[0]?.factId).toBe(longFactId)
     expect(parsedCard.ruleOutItems[0]?.dismissal?.reasonCode).toBe('clinical-judgement')
+    expect(parsedCard.ruleOutItems[0]?.noteZh).toBe('需 2 次正常；未核对两次采血间隔与胸痛发作时间，请结合临床判断')
+    expect(parsedCard.ruleOutItems[0]?.latestResult).toMatchObject({
+      abnormal: false,
+      count: 1,
+      requiredCount: 2,
+      summaryZh: '第 1 次 7 ng/L 正常',
+    })
     expect(parsedCard.suggestions[0]?.allowedIndicationCodes).toEqual(['secondary-hyperlipidemia'])
   })
 })

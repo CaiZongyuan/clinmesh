@@ -36,6 +36,7 @@ import {
   evaluatePackTrigger,
   evaluateTaskReadiness,
   mergeThreeLayerPack,
+  validateRuleOutCheckItemConsistency,
 } from '@clinmesh/core/disease-pack'
 import {
   buildDsapStandardizedReport,
@@ -831,6 +832,7 @@ export class DiseasePackExamService {
       }
       try {
         for (const effective of effectivePacks) {
+          validateRuleOutCheckItemConsistency(effective.pack)
           const { ledgers, run } = this.#evaluateSinglePackExamSuite(harness, registry, effective, {
             injectFault: input.injectFault,
             nowIso,

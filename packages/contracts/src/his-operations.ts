@@ -698,7 +698,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '按触发时机评估门诊统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications 与带 indicationBasis/ruleId 的无指征警示卡）',
+    summary: '按触发时机评估门诊统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡以及含 noteZh 与 latestResult 的排雷清单项）',
     version: 1,
   },
   {
@@ -2817,7 +2817,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '按触发时机评估住院统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications 与带 indicationBasis/ruleId 的无指征警示卡）',
+    summary: '按触发时机评估住院统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡以及含 noteZh 与 latestResult 的排雷清单项）',
     version: 1,
   },
   {

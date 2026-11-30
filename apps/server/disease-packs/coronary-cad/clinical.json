@@ -15,7 +15,7 @@
           {
             "abnormal": false,
             "category": "laboratory",
-            "itemCodes": ["89579-7", "10839-9", "6597-9", "2100404B", "2100404A", "2100504A"],
+            "itemCodes": ["89579-7", "2100404B"],
             "kind": "fact",
             "minCount": 2,
             "presence": "present",
@@ -41,7 +41,7 @@
           }
         ]
       },
-      "descriptionZh": "12 导联心电图、动态复测心肌肌钙蛋白（至少 2 次正常）及 D-二聚体均已完成且结果正常，并排除冠心病/ACS（I20-I25）、肺栓塞（I26）、主动脉夹层（I71）与胸痛诊断后，退出本专病排查路径",
+      "descriptionZh": "12 导联心电图、动态复测高敏心肌肌钙蛋白（hs-cTnI 至少 2 次正常）及 D-二聚体均已完成且结果正常，并排除冠心病/ACS（I20-I25）、肺栓塞（I26）、主动脉夹层（I71）与胸痛诊断后，退出本专病排查路径",
       "id": "ruled-out-coronary-syndrome"
     }
   ],
@@ -1309,7 +1309,7 @@
           "condition": {
             "abnormal": false,
             "category": "laboratory",
-            "itemCodes": ["89579-7", "10839-9", "6597-9", "2100404B", "2100404A", "2100504A"],
+            "itemCodes": ["89579-7", "2100404B"],
             "kind": "fact",
             "minCount": 2,
             "presence": "present",
@@ -1318,6 +1318,7 @@
           "id": "serial-hs-ctni",
           "labelZh": "动态心肌肌钙蛋白（hs-cTnI ≥ 2 次正常）",
           "minCount": 2,
+          "noteZh": "需 2 次正常；未核对两次采血间隔与胸痛发作时间，请结合临床判断",
           "purposeZh": "排查心肌损伤",
           "requireNormal": true,
           "requiredItemCodes": ["89579-7", "2100404B"]
@@ -1331,6 +1332,18 @@
             "presence": "present",
             "requireEligible": true
           },
+          "conditionalNotes": [
+            {
+              "condition": {
+                "category": "diagnosis",
+                "itemCodePattern": "^(?:Z33|Z34|O0[0-9]|O[1-9][0-9])",
+                "kind": "fact",
+                "presence": "present",
+                "requireEligible": true
+              },
+              "noteZh": "孕期 D-二聚体生理性升高，结果解读请结合孕周"
+            }
+          ],
           "id": "d-dimer",
           "labelZh": "D-二聚体（48065-7）",
           "minCount": 1,

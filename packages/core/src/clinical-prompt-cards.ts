@@ -7,6 +7,7 @@ import {
   type ClinicalPromptReevaluateDiff,
   type ClinicalPromptRiskTag,
   type ClinicalPromptRuleOutItem,
+  type ClinicalPromptRuleOutLatestResult,
   type ClinicalPromptSafetyBlock,
   type ClinicalPromptSideBySideGroup,
   type ClinicalPromptSuggestion,
@@ -864,6 +865,71 @@ function isPackExitedEntry(entry: DiseasePackRuntimeEntry): boolean {
   return entry.exited === true || entry.activationReason === 'pack-exited'
 }
 
+function buildPartialResultProbeNode(
+  specNode: DiseasePackTriggerNode | undefined,
+  itemCodes: readonly string[],
+): DiseasePackTriggerNode | undefined {
+  if (specNode?.kind === 'fact') {
+    const { abnormal: _ignoredAbnormal, minCount: _ignoredMinCount, ...relaxed } = specNode
+    return {
+      ...relaxed,
+      presence: 'present',
+    }
+  }
+  if (itemCodes.length > 0) {
+    return {
+      itemCodes: [...itemCodes],
+      kind: 'fact',
+      presence: 'present',
+      requireEligible: true,
+    }
+  }
+  return undefined
+}
+
+function formatRuleOutLatestResult(
+  probeNode: DiseasePackTriggerNode | undefined,
+  resultedLedger: ClinicalFactLedger,
+  evalOptions: TriggerEvaluationOptions,
+  factsById: ReadonlyMap<string, ClinicalFact>,
+  requiredCount: number | undefined,
+): ClinicalPromptRuleOutLatestResult | undefined {
+  if (probeNode === undefined) return undefined
+  const partialRes = evaluatePackTrigger(probeNode, resultedLedger, evalOptions)
+  const partialFacts = partialRes.matchedFactIds
+    .map(id => factsById.get(id))
+    .filter((fact): fact is ClinicalFact => fact !== undefined)
+    .sort((a, b) => {
+      const aMs = parseIsoTimestampMs(a.effectiveAt ?? a.reportedAt ?? a.ingestedAt) ?? Number.NEGATIVE_INFINITY
+      const bMs = parseIsoTimestampMs(b.effectiveAt ?? b.reportedAt ?? b.ingestedAt) ?? Number.NEGATIVE_INFINITY
+      return aMs - bMs
+    })
+  if (partialFacts.length === 0) return undefined
+  const latestFact = partialFacts[partialFacts.length - 1]!
+  const count = partialFacts.length
+  const abnormal = typeof latestFact.abnormal === 'boolean' ? latestFact.abnormal : null
+  const rawValueText = latestFact.value.rawText.trim() || latestFact.itemCode.display
+  const valueText = rawValueText.length <= 500 ? rawValueText : `${rawValueText.slice(0, 497)}...`
+  const abnormalLabel = abnormal === true ? ' 异常' : abnormal === false ? ' 正常' : ''
+  const rawSummary = requiredCount !== undefined && requiredCount > 1
+    ? `第 ${count} 次 ${valueText}${abnormalLabel}`
+    : `${valueText}${abnormalLabel}`
+  const summaryZh = rawSummary.length <= 1000 ? rawSummary : `${rawSummary.slice(0, 997)}...`
+  const candidateObservedAt = latestFact.effectiveAt ?? latestFact.reportedAt ?? null
+  const observedAt = candidateObservedAt !== null && parseIsoTimestampMs(candidateObservedAt) !== null
+    ? candidateObservedAt
+    : null
+  return {
+    abnormal,
+    count,
+    factId: latestFact.factId,
+    observedAt,
+    ...(requiredCount === undefined ? {} : { requiredCount }),
+    summaryZh,
+    valueText,
+  }
+}
+
 function evaluateRuleOutItems(
   ruleOut: NonNullable<EffectiveDiseasePack['pack']['ruleOutChecklist']>[number],
   ledger: ClinicalFactLedger,
@@ -886,7 +952,16 @@ function evaluateRuleOutItems(
     orderedCodes.add(resolveCanonicalItemCode(fact.itemCode.code))
   }
   const evaluate = (
-    spec: { id: string; labelZh: string; purposeZh: string; node: DiseasePackTriggerNode | undefined; itemCodes: readonly string[] },
+    spec: {
+      conditionalNotes?: ReadonlyArray<{ condition: DiseasePackTriggerNode; noteZh: string }> | undefined
+      id: string
+      itemCodes: readonly string[]
+      labelZh: string
+      minCount?: number | undefined
+      node: DiseasePackTriggerNode | undefined
+      noteZh?: string | undefined
+      purposeZh: string
+    },
   ): ClinicalPromptRuleOutItem | undefined => {
     if (!spec.node) return undefined
     const res = evaluatePackTrigger(spec.node, resultedLedger, evalOptions)
@@ -894,6 +969,27 @@ function evaluateRuleOutItems(
       ? res.matchedFactIds.map(id => factsById.get(id)).filter((fact): fact is ClinicalFact => fact !== undefined)
       : []
     const resultText = matchedFacts.slice(-3).map(fact => `${fact.itemCode.display}：${fact.value.rawText}`).join('；')
+    const requiredCount = spec.minCount ?? (spec.node.kind === 'fact' ? spec.node.minCount : undefined)
+    const latestResult = formatRuleOutLatestResult(
+      buildPartialResultProbeNode(spec.node, spec.itemCodes),
+      resultedLedger,
+      evalOptions,
+      factsById,
+      requiredCount,
+    )
+    const noteParts: string[] = []
+    if (spec.noteZh !== undefined && spec.noteZh.trim().length > 0) {
+      noteParts.push(spec.noteZh.trim())
+    }
+    for (const cn of spec.conditionalNotes ?? []) {
+      if (evaluatePackTrigger(cn.condition, resultedLedger, evalOptions).matched) {
+        const trimmed = cn.noteZh.trim()
+        if (trimmed.length > 0 && !noteParts.includes(trimmed)) {
+          noteParts.push(trimmed)
+        }
+      }
+    }
+    const noteZh = noteParts.length > 0 ? noteParts.join('；') : undefined
     const catalogMatch = resolveCatalogItemForCodes !== undefined && spec.itemCodes.length > 0
       ? resolveCatalogItemForCodes(spec.itemCodes)
       : undefined
@@ -917,6 +1013,8 @@ function evaluateRuleOutItems(
       id: spec.id,
       itemCodes: [...spec.itemCodes],
       labelZh: spec.labelZh,
+      ...(latestResult === undefined ? {} : { latestResult }),
+      ...(noteZh === undefined ? {} : { noteZh }),
       purposeZh: spec.purposeZh,
       ...(resultText === '' ? {} : { resultText }),
       status: res.matched
@@ -940,7 +1038,16 @@ function evaluateRuleOutItems(
           : undefined
       )
       const itemCodes = checkItem.requiredItemCodes ?? (node?.kind === 'fact' ? node.itemCodes ?? [] : [])
-      const item = evaluate({ id: checkItem.id, itemCodes, labelZh: checkItem.labelZh, node, purposeZh: checkItem.purposeZh })
+      const item = evaluate({
+        conditionalNotes: checkItem.conditionalNotes,
+        id: checkItem.id,
+        itemCodes,
+        labelZh: checkItem.labelZh,
+        minCount: checkItem.minCount,
+        node,
+        noteZh: checkItem.noteZh,
+        purposeZh: checkItem.purposeZh,
+      })
       return item === undefined ? [] : [item]
     })
   }

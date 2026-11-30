@@ -1418,8 +1418,12 @@ it('keeps readiness annotations, pending indications, and indication basis align
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('pendingIndications')
   expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('indicationBasis')
   expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('ruleId')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('noteZh')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('latestResult')
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('indicationBasis')
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('ruleId')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('noteZh')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('latestResult')
   expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('basis')
   expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('ruleId')
   expect(getHisOperation('inpatient.clinical-quality.read').summary).toContain('basis')
@@ -1430,6 +1434,8 @@ it('keeps readiness annotations, pending indications, and indication basis align
     expect(skill).toContain('pendingIndications')
     expect(skill).toContain('indicationBasis')
     expect(skill).toContain('ruleId')
+    expect(skill).toContain('noteZh')
+    expect(skill).toContain('latestResult')
   }
 
   expect(administratorSkill).toContain('activePacksRegressionPassed')

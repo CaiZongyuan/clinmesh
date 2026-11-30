@@ -743,4 +743,70 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
     expect(scaleResult.score).toBe(2)
     expect(scaleResult.bandLabelZh).toBe('高风险')
   })
+
+  it('rejects a disease pack whose rule-out checkItem requiredItemCodes are not covered by its condition.itemCodes', () => {
+    const valid = validateAndParseDiseasePack(sampleFullPack({
+      ruleOutChecklist: [
+        {
+          actionHintZh: '排查高敏肌钙蛋白',
+          checkItems: [
+            {
+              condition: {
+                abnormal: false,
+                category: 'laboratory',
+                itemCodes: ['89579-7', '2100404B'],
+                kind: 'fact',
+                minCount: 2,
+                presence: 'present',
+                requireEligible: true,
+              },
+              id: 'serial-hs-ctni',
+              labelZh: '动态高敏肌钙蛋白',
+              minCount: 2,
+              noteZh: '需 2 次正常',
+              purposeZh: '排查心肌损伤',
+              requireNormal: true,
+              requiredItemCodes: ['89579-7', '2100404B'],
+            },
+          ],
+          id: 'chest-pain-ruleout',
+          titleZh: '胸痛排查',
+          trigger: { category: 'diagnosis', itemCodes: ['R07.4'], kind: 'fact', presence: 'present', requireEligible: true },
+        },
+      ],
+    }))
+    expect(valid.manifest.id).toBe('synthetic-test-pack')
+
+    expect(() =>
+      validateAndParseDiseasePack(sampleFullPack({
+        ruleOutChecklist: [
+          {
+            actionHintZh: '口径不一致应被拒收',
+            checkItems: [
+              {
+                condition: {
+                  abnormal: false,
+                  category: 'laboratory',
+                  itemCodes: ['89579-7'],
+                  kind: 'fact',
+                  minCount: 2,
+                  presence: 'present',
+                  requireEligible: true,
+                },
+                id: 'serial-hs-ctni',
+                labelZh: '动态高敏肌钙蛋白',
+                minCount: 2,
+                purposeZh: '排查心肌损伤',
+                requireNormal: true,
+                requiredItemCodes: ['89579-7', '2100404B'],
+              },
+            ],
+            id: 'chest-pain-ruleout',
+            titleZh: '胸痛排查',
+            trigger: { category: 'diagnosis', itemCodes: ['R07.4'], kind: 'fact', presence: 'present', requireEligible: true },
+          },
+        ],
+      })),
+    ).toThrow(DiseasePackValidationError)
+  })
 })

@@ -1725,4 +1725,166 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(preopReadiness.status).toBe('missing-critical')
     expect(preopReadiness.missingCriticalItems.map(i => i.itemCode)).toContain('2160-0')
   }, 60_000)
+
+  it('restricts serial troponin rule-out and exit to high-sensitivity assays, emits noteZh + latestResult on partial results, and shows pregnancy D-dimer guidance', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-hs-ruleout-'))
+    const referenceDatabasePath = await buildDsapReferenceDb(directory)
+    const runtime = await createClinMeshRuntime({
+      activeReferenceReleaseId: 'dsap-s9-pack-reference-v1',
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      chatCompletionsProvider: {
+        completeJson: async () => {
+          throw new Error('LLM must never run during deterministic rule-out hs-troponin and metadata check')
+        },
+      },
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'operational.sqlite'),
+      demoPassword,
+      investigationModel: 'unexpected-investigation-model',
+      migrationMode: 'apply',
+      referenceDatabasePath,
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(async () => {
+      await runtime.close()
+      await rm(directory, { force: true, recursive: true })
+    })
+
+    const cookies = {
+      admin: await signIn(runtime, 'admin@demo.clinmesh.local'),
+      doctor: await signIn(runtime, 'doctor@demo.clinmesh.local'),
+      triage: await signIn(runtime, 'triage@demo.clinmesh.local'),
+    }
+    const scenario = scenarioStateSchema.parse(await (await runtime.app.request(
+      '/api/sim/v1/scenario-runs/current',
+      { headers: { cookie: cookies.admin } },
+    )).json())
+    const preparedRes = await postJson(
+      runtime,
+      '/api/sim/v1/synthetic-cases/golden-pack/prepare',
+      cookies.admin,
+      { input: { expectedEpoch: scenario.epoch } },
+    )
+    expect(preparedRes.status, await preparedRes.clone().text()).toBe(200)
+    const prepared = authoredCasePackPrepareResponseSchema.parse(await preparedRes.json()).data
+
+    // Part A: conventional cTnI / cTnT must NOT satisfy serial-hs-ctni or exit; 1st hs-cTnI populates latestResult + noteZh
+    const epiVisit = await startGoldenOutpatientVisit(
+      runtime,
+      cookies,
+      prepared.cases,
+      'trap-epigastric-t2dm-ruleout-v1',
+      '老年糖尿病上腹痛排除急性心肌缺血',
+    )
+    await confirmOutpatientDiagnoses(
+      runtime,
+      cookies.doctor,
+      epiVisit.outpatientCaseId,
+      epiVisit.encounterId,
+      [
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary' },
+        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary' },
+      ],
+    )
+    await orderAndCompleteExam(
+      runtime,
+      cookies.doctor,
+      epiVisit.outpatientCaseId,
+      epiVisit.encounterId,
+      'examination-ecg-12-lead',
+      '筛查不典型心肌缺血',
+    )
+
+    const initialPrompts = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const initialRuleOut = initialPrompts.cards.find(c => c.category === 'rule-out-checklist' && c.packId === 'coronary-cad')!
+    expect(initialRuleOut).toBeDefined()
+    const initialTni = initialRuleOut.ruleOutItems.find(i => i.id === 'serial-hs-ctni')!
+    const initialDdimer = initialRuleOut.ruleOutItems.find(i => i.id === 'd-dimer')!
+    expect(initialTni.status).toBe('not-ordered')
+    expect(initialTni.noteZh).toBe('需 2 次正常；未核对两次采血间隔与胸痛发作时间，请结合临床判断')
+    expect(initialTni.latestResult).toBeUndefined()
+    expect(initialDdimer.noteZh).toBeUndefined()
+
+    const labs = caseLaboratoryCatalogSearchSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/reference-catalogs/laboratory?page=1&pageSize=30`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const convCtni = labs.items.find(item => item.referenceConcept.code === '2100404A')!
+    const convCtnt = labs.items.find(item => item.referenceConcept.code === '2100504A')!
+    const hsCtni = labs.items.find(item => item.referenceConcept.code === '2100404B')!
+    const ddimer = labs.items.find(item => item.referenceConcept.code === '0501703A')!
+    expect(convCtni).toBeDefined()
+    expect(convCtnt).toBeDefined()
+    expect(hsCtni).toBeDefined()
+
+    expect((await orderAndCompleteLab(runtime, cookies.doctor, epiVisit.outpatientCaseId, epiVisit.encounterId, convCtni.id, convCtni.allowedIndicationCodes[0]!)).status).toBe('reported')
+    expect((await orderAndCompleteLab(runtime, cookies.doctor, epiVisit.outpatientCaseId, epiVisit.encounterId, convCtnt.id, convCtnt.allowedIndicationCodes[0]!)).status).toBe('reported')
+    expect((await orderAndCompleteLab(runtime, cookies.doctor, epiVisit.outpatientCaseId, epiVisit.encounterId, ddimer.id, ddimer.allowedIndicationCodes[0]!)).status).toBe('reported')
+
+    // Even after 2 normal conventional troponin tests + D-dimer + ECG, serial-hs-ctni remains unsatisfied & pack does NOT exit
+    const afterConvPrompts = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const afterConvRuleOut = afterConvPrompts.cards.find(c => c.category === 'rule-out-checklist' && c.packId === 'coronary-cad')!
+    const convTniState = afterConvRuleOut.ruleOutItems.find(i => i.id === 'serial-hs-ctni')!
+    expect(convTniState.status).toBe('not-ordered')
+    expect(convTniState.latestResult).toBeUndefined()
+    const packsAfterConv = diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    expect(packsAfterConv.packs.find(p => p.packId === 'coronary-cad')?.activationStatus).toBe('active')
+    expect(packsAfterConv.packs.find(p => p.packId === 'coronary-cad')?.exited).not.toBe(true)
+
+    // Complete 1st normal hs-cTnI -> item remains not-ordered (1/2) while exposing latestResult summary & noteZh
+    expect((await orderAndCompleteLab(runtime, cookies.doctor, epiVisit.outpatientCaseId, epiVisit.encounterId, hsCtni.id, hsCtni.allowedIndicationCodes[0]!)).status).toBe('reported')
+    const afterOneHsPrompts = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const afterOneHsTni = afterOneHsPrompts.cards
+      .find(c => c.category === 'rule-out-checklist' && c.packId === 'coronary-cad')!
+      .ruleOutItems.find(i => i.id === 'serial-hs-ctni')!
+    expect(afterOneHsTni.status).toBe('not-ordered')
+    expect(afterOneHsTni.noteZh).toBe('需 2 次正常；未核对两次采血间隔与胸痛发作时间，请结合临床判断')
+    expect(afterOneHsTni.latestResult).toMatchObject({
+      abnormal: false,
+      count: 1,
+      requiredCount: 2,
+    })
+    expect(afterOneHsTni.latestResult?.observedAt).toBeTruthy()
+    expect(afterOneHsTni.latestResult?.summaryZh).toMatch(/^第 1 次 .* 正常$/)
+
+    // Part B: Pregnancy chest pain emits conditional D-dimer pregnancy noteZh
+    const pregVisit = await startGoldenOutpatientVisit(
+      runtime,
+      cookies,
+      prepared.cases,
+      'trap-pregnant-chest-pain-v1',
+      '妊娠中期胸痛待查',
+    )
+    await confirmOutpatientDiagnoses(
+      runtime,
+      cookies.doctor,
+      pregVisit.outpatientCaseId,
+      pregVisit.encounterId,
+      [
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:Z33', role: 'secondary' },
+      ],
+    )
+    const pregPrompts = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${pregVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const pregDdimer = pregPrompts.cards
+      .find(c => c.category === 'rule-out-checklist' && c.packId === 'coronary-cad')!
+      .ruleOutItems.find(i => i.id === 'd-dimer')!
+    expect(pregDdimer.noteZh).toBe('孕期 D-二聚体生理性升高，结果解读请结合孕周')
+  }, 60_000)
 })

@@ -176,6 +176,17 @@ export const clinicalPromptDismissalRecordSchema = z.object({
 }).strict()
 export type ClinicalPromptDismissalRecord = z.infer<typeof clinicalPromptDismissalRecordSchema>
 
+export const clinicalPromptRuleOutLatestResultSchema = z.object({
+  abnormal: z.boolean().nullable(),
+  count: z.number().int().positive(),
+  factId: factRefId,
+  observedAt: dt.nullable(),
+  requiredCount: z.number().int().positive().optional(),
+  summaryZh: nonEmptyText,
+  valueText: z.string().trim().min(1).max(500),
+}).strict()
+export type ClinicalPromptRuleOutLatestResult = z.infer<typeof clinicalPromptRuleOutLatestResultSchema>
+
 export const clinicalPromptRuleOutItemSchema = z.object({
   allowedIndicationCodes: z.array(boundedCode).max(32).optional(),
   basedOnFactVersions: z.array(clinicalPromptFactVersionRefSchema).max(16).default([]),
@@ -186,6 +197,8 @@ export const clinicalPromptRuleOutItemSchema = z.object({
   id: diseasePackSlugSchema,
   itemCodes: z.array(boundedCode).max(32),
   labelZh: nonEmptyText,
+  latestResult: clinicalPromptRuleOutLatestResultSchema.nullable().optional(),
+  noteZh: nonEmptyText.nullable().optional(),
   purposeZh: nonEmptyText,
   resultText: z.string().trim().min(1).max(1000).optional(),
   reviewedService: reviewedInvestigationServiceSchema.nullable().optional(),

@@ -1860,4 +1860,147 @@ describe('ClinicalPromptCard core engine', () => {
     expect(merged.diseaseNameZh).toBe('家族性高胆固醇血症（FH）')
     expect(merged.suggestions.map(s => s.id)).toEqual(['workup-tsh', 'workup-gene', 'review-phenotype-fh'])
   })
+
+  it('populates ruleOut noteZh (including conditional pregnancy notes) and latestResult on partial troponin results', () => {
+    const chestPainDx = makeFact({
+      category: 'diagnosis',
+      itemCode: { code: 'R07.4', display: '胸痛', system: 'http://hl7.org/fhir/sid/icd-10' },
+      provenance: { recordId: 'cond-r07', recordType: 'Condition', recordVersion: '1', sourceSystemId: 'his-1' },
+      value: { normalizedValue: 'R07.4', rawText: '胸痛' },
+    })
+    const pregDx = makeFact({
+      category: 'diagnosis',
+      factId: 'fact-preg-z33',
+      itemCode: { code: 'Z33', display: '妊娠状态', system: 'http://hl7.org/fhir/sid/icd-10' },
+      provenance: { recordId: 'cond-z33', recordType: 'Condition', recordVersion: '1', sourceSystemId: 'his-1' },
+      value: { normalizedValue: 'Z33', rawText: '妊娠状态' },
+    })
+    const firstHsTni = makeFact({
+      abnormal: false,
+      category: 'laboratory',
+      effectiveAt: '2026-08-24T10:52:00+08:00',
+      factId: 'fact-hs-tni-1',
+      itemCode: { code: '89579-7', display: '高敏肌钙蛋白 I', system: 'http://loinc.org' },
+      provenance: { recordId: 'obs-hs-tni-1', recordType: 'Observation', recordVersion: '1', sourceSystemId: 'his-1' },
+      value: { normalizedValue: { value: 7, unit: 'ng/L' }, rawText: '7 ng/L' },
+    })
+
+    const ruleOutPack = makeEffectivePack('ruleout-notes-pack', {
+      ruleOutChecklist: [
+        {
+          actionHintZh: '排查心肌损伤与肺栓塞',
+          checkItems: [
+            {
+              condition: {
+                abnormal: false,
+                category: 'laboratory',
+                itemCodes: ['89579-7', '2100404B'],
+                kind: 'fact',
+                minCount: 2,
+                presence: 'present',
+                requireEligible: true,
+              },
+              id: 'serial-hs-ctni',
+              labelZh: '动态高敏心肌肌钙蛋白 I',
+              minCount: 2,
+              noteZh: '需 2 次正常；未核对两次采血间隔与胸痛发作时间，请结合临床判断',
+              purposeZh: '排查心肌损伤',
+              requireNormal: true,
+              requiredItemCodes: ['89579-7', '2100404B'],
+            },
+            {
+              condition: {
+                abnormal: false,
+                category: 'laboratory',
+                itemCodes: ['48065-7', '0501703A'],
+                kind: 'fact',
+                presence: 'present',
+                requireEligible: true,
+              },
+              conditionalNotes: [
+                {
+                  condition: {
+                    category: 'diagnosis',
+                    itemCodePattern: '^(?:Z33|Z34|O0[0-9]|O[1-9][0-9])',
+                    kind: 'fact',
+                    presence: 'present',
+                    requireEligible: true,
+                  },
+                  noteZh: '孕期 D-二聚体生理性升高，结果解读请结合孕周',
+                },
+              ],
+              id: 'd-dimer',
+              labelZh: 'D-二聚体',
+              minCount: 1,
+              purposeZh: '排查肺栓塞',
+              requireNormal: true,
+              requiredItemCodes: ['48065-7', '0501703A'],
+            },
+          ],
+          id: 'chest-pain-diff',
+          targetConditionCodes: ['I21.4', 'I26.9'],
+          titleZh: '胸痛高危排查',
+          trigger: { category: 'diagnosis', itemCodes: ['R07.4'], kind: 'fact', presence: 'present', requireEligible: true },
+        },
+      ],
+    })
+    const makeLocalEntry = (effective: EffectiveDiseasePack): DiseasePackRuntimeEntry => ({
+      activationReason: 'trigger-matched',
+      activationStatus: 'active',
+      allowedTools: [],
+      currentStageId: null,
+      forbiddenActions: [],
+      localizations: {},
+      manualOverride: null,
+      manualOverrideVersion: 0,
+      matchedInapplicableIds: [],
+      matchedInapplicables: [],
+      matchedTriggerIds: [],
+      matchedTriggers: [],
+      packId: effective.pack.manifest.id,
+      packType: effective.pack.manifest.packType,
+      readinessTasks: [],
+      recognitionCard: null,
+      specialty: effective.pack.manifest.specialty,
+      stages: [],
+      status: effective.pack.manifest.status,
+      titleEn: effective.pack.manifest.titleEn,
+      titleZh: effective.pack.manifest.titleZh,
+      version: effective.pack.manifest.version,
+    })
+
+    const nonPregBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T11:00:00+08:00',
+      evaluatedPacks: [{ effective: ruleOutPack, entry: makeLocalEntry(ruleOutPack), vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger: makeLedger([chestPainDx, firstHsTni]),
+      subjectKind: 'outpatient',
+      timing: 'encounter-open',
+    })
+    const nonPregCard = nonPregBuilt.cards.find(c => c.category === 'rule-out-checklist')!
+    const troponinItem = nonPregCard.ruleOutItems.find(i => i.id === 'serial-hs-ctni')!
+    const ddimerNonPreg = nonPregCard.ruleOutItems.find(i => i.id === 'd-dimer')!
+    expect(troponinItem.status).toBe('not-ordered')
+    expect(troponinItem.noteZh).toBe('需 2 次正常；未核对两次采血间隔与胸痛发作时间，请结合临床判断')
+    expect(troponinItem.latestResult).toEqual({
+      abnormal: false,
+      count: 1,
+      factId: 'fact-hs-tni-1',
+      observedAt: '2026-08-24T10:52:00+08:00',
+      requiredCount: 2,
+      summaryZh: '第 1 次 7 ng/L 正常',
+      valueText: '7 ng/L',
+    })
+    expect(ddimerNonPreg.noteZh).toBeUndefined()
+    expect(ddimerNonPreg.latestResult).toBeUndefined()
+
+    const pregBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T11:00:00+08:00',
+      evaluatedPacks: [{ effective: ruleOutPack, entry: makeLocalEntry(ruleOutPack), vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger: makeLedger([chestPainDx, pregDx, firstHsTni]),
+      subjectKind: 'outpatient',
+      timing: 'encounter-open',
+    })
+    const pregCard = pregBuilt.cards.find(c => c.category === 'rule-out-checklist')!
+    expect(pregCard.ruleOutItems.find(i => i.id === 'd-dimer')?.noteZh).toBe('孕期 D-二聚体生理性升高，结果解读请结合孕周')
+  })
 })

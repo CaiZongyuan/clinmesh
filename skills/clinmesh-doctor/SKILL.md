@@ -260,7 +260,7 @@ clinmesh encounter risk-assessment record --input @risk-assessment.json --idempo
 clinmesh command receipt get --operation-id encounter.risk-assessment.record --idempotency-key <key>
 ```
 
-`clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`，按单条排雷清单项忽略并保持父提示卡处于 `active` 状态（需在 `GET .../clinical-prompts?includeDismissed=true` 下查看已忽略项详情）。
+`clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`，按单条排雷清单项忽略并保持父提示卡处于 `active` 状态（需在 `GET .../clinical-prompts?includeDismissed=true` 下查看已忽略项详情）；`clinical-prompts get` 返回的 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。
 
 `risk-assessment.json` 合成示例；使用当前受信 `encounterId`、`encounterVersion` 与 `expectedRevision`（初次为 `0`，冲突返回 `WORKFLOW_CONFLICT` 时重读刷新后重试；`priorBleedingHistory` 取 `"spontaneous" | "non-spontaneous" | "negative"`，仅自发性出血计入 PRECISE-DAPT 出血史，外伤或手术出血填 `"non-spontaneous"`）：
 

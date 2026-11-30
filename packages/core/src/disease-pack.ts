@@ -179,6 +179,60 @@ export function scanPackFilesForExecutableCode(files: readonly PackSourceFileInp
   }
 }
 
+function collectPositiveTriggerItemMatchers(
+  node: DiseasePackTriggerNode,
+  codes: Set<string>,
+  patterns: RegExp[],
+): void {
+  switch (node.kind) {
+    case 'fact': {
+      if (node.presence === 'absent') return
+      for (const code of node.itemCodes ?? []) {
+        codes.add(code)
+      }
+      if (node.itemCodePattern !== undefined) {
+        patterns.push(new RegExp(node.itemCodePattern))
+      }
+      return
+    }
+    case 'allOf':
+    case 'anyOf':
+      for (const child of node.nodes) {
+        collectPositiveTriggerItemMatchers(child, codes, patterns)
+      }
+      return
+    case 'sequence':
+      collectPositiveTriggerItemMatchers(node.first, codes, patterns)
+      collectPositiveTriggerItemMatchers(node.then, codes, patterns)
+      return
+    case 'not':
+      return
+  }
+}
+
+/** Validate that every rule-out check item's orderable requiredItemCodes are covered by its evaluation condition. */
+export function validateRuleOutCheckItemConsistency(pack: DiseasePack): void {
+  for (const ruleOut of pack.ruleOutChecklist ?? []) {
+    for (const checkItem of ruleOut.checkItems ?? []) {
+      if (checkItem.condition === undefined || !checkItem.requiredItemCodes || checkItem.requiredItemCodes.length === 0) {
+        continue
+      }
+      const codes = new Set<string>()
+      const patterns: RegExp[] = []
+      collectPositiveTriggerItemMatchers(checkItem.condition, codes, patterns)
+      for (const reqCode of checkItem.requiredItemCodes) {
+        const covered = codes.has(reqCode) || patterns.some(re => re.test(reqCode))
+        if (!covered) {
+          throw new DiseasePackValidationError(
+            'PACK_SCHEMA_INVALID',
+            `Disease pack ${pack.manifest.id} rule-out checkItem '${checkItem.id}' declares requiredItemCode '${reqCode}' which is not covered by its condition.itemCodes`,
+          )
+        }
+      }
+    }
+  }
+}
+
 /** Parse and strictly validate a declarative Disease Pack and its platform formula references. */
 export function validateAndParseDiseasePack(
   rawPack: unknown,
@@ -224,6 +278,7 @@ export function validateAndParseDiseasePack(
       )
     }
   }
+  validateRuleOutCheckItemConsistency(pack)
 
   return pack
 }

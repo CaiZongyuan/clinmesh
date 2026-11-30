@@ -4,6 +4,7 @@
 
 ## 临床指南与循证质控
 
+- [常规与高敏肌钙蛋白用于排除 NSTEMI：指南间隔、条件与互换性核验](2026-11-30-troponin-rule-out-conventional-vs-hs.md)
 - [医生诊疗建议的权威指南来源、国内官方许可与冠心病资料核验](2026-10-13-clinical-recommendation-guidelines.md)
 - [LLM-Wiki 主题知识层与住院指南取证评估](2026-11-02-llm-wiki-for-inpatient-guidelines.md)
 - [PCI 支架类别与尺寸核对（离线评估夹具）](topics/pci-stent.md)

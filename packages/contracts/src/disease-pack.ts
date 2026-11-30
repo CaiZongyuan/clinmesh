@@ -126,11 +126,18 @@ export const diseasePackReadinessTaskSchema = z.object({
 }).strict()
 export type DiseasePackReadinessTask = z.infer<typeof diseasePackReadinessTaskSchema>
 
+export const diseasePackRuleOutConditionalNoteSchema = z.object({
+  condition: diseasePackTriggerNodeSchema,
+  noteZh: nonEmptyText,
+}).strict()
+
 export const diseasePackRuleOutCheckItemSchema = z.object({
   condition: diseasePackTriggerNodeSchema.optional(),
+  conditionalNotes: z.array(diseasePackRuleOutConditionalNoteSchema).max(8).optional(),
   id: diseasePackSlugSchema,
   labelZh: nonEmptyText,
   minCount: z.number().int().positive().optional(),
+  noteZh: nonEmptyText.optional(),
   purposeZh: nonEmptyText,
   requiredItemCodes: z.array(boundedCode).min(1).max(32).optional(),
   requireNormal: z.boolean().optional(),
