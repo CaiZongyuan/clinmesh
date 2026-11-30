@@ -94,15 +94,38 @@ export function buildZipArchive(files: readonly ArchiveFile[]): Uint8Array {
   return out
 }
 
-async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
+async function inflateRawBytes(compressed: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('Browser DecompressionStream is unavailable for deflated zip entries.')
   }
   const copy = new Uint8Array(compressed.byteLength)
   copy.set(compressed)
   const stream = new Blob([copy.buffer]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
-  const buffer = await new Response(stream).arrayBuffer()
-  return new Uint8Array(buffer)
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new Error('Theme archive uncompressed contents exceed the 1 MiB limit.')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
 }
 
 /** Reads STORE (0) and DEFLATE (8) entries from a `.zip` buffer safely within size bounds. */
@@ -128,7 +151,7 @@ export async function readZipArchive(bytes: Uint8Array): Promise<ArchiveFile[]> 
   let totalUncompressed = 0
 
   for (let i = 0; i < entryCount; i += 1) {
-    if (view.getUint32(pos, true) !== 0x02014b50) {
+    if (pos + 46 > bytes.byteLength || view.getUint32(pos, true) !== 0x02014b50) {
       throw new Error('Invalid .zip central directory entry.')
     }
     const method = view.getUint16(pos + 10, true)
@@ -138,27 +161,43 @@ export async function readZipArchive(bytes: Uint8Array): Promise<ArchiveFile[]> 
     const extraLen = view.getUint16(pos + 30, true)
     const commentLen = view.getUint16(pos + 32, true)
     const localHeaderOffset = view.getUint32(pos + 42, true)
+    if (pos + 46 + nameLen > bytes.byteLength) {
+      throw new Error('Invalid .zip central directory entry.')
+    }
     const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen))
     pos += 46 + nameLen + extraLen + commentLen
 
     if (name.endsWith('/') || name.includes('..') || name.startsWith('__MACOSX/')) continue
-    totalUncompressed += uncompressedSize
-    if (totalUncompressed > THEME_PACKAGE_MAX_BYTES) {
+    const remainingBudget = THEME_PACKAGE_MAX_BYTES - totalUncompressed
+    if (uncompressedSize > remainingBudget) {
       throw new Error('Theme archive uncompressed contents exceed the 1 MiB limit.')
     }
 
+    if (localHeaderOffset + 30 > bytes.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+      throw new Error('Invalid .zip local file header.')
+    }
     const localNameLen = view.getUint16(localHeaderOffset + 26, true)
     const localExtraLen = view.getUint16(localHeaderOffset + 28, true)
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+    if (dataStart + compressedSize > bytes.byteLength) {
+      throw new Error('Invalid .zip entry bounds.')
+    }
     const slice = bytes.subarray(dataStart, dataStart + compressedSize)
     let data: Uint8Array
     if (method === 0) {
+      if (compressedSize !== uncompressedSize) {
+        throw new Error('Invalid .zip entry: stored size does not match declared size.')
+      }
       data = new Uint8Array(slice)
     } else if (method === 8) {
-      data = await inflateRawBytes(slice)
+      data = await inflateRawBytes(slice, remainingBudget)
+      if (data.byteLength !== uncompressedSize) {
+        throw new Error('Invalid .zip entry: decompressed size does not match declared size.')
+      }
     } else {
       throw new Error(`Unsupported zip compression method ${method}.`)
     }
+    totalUncompressed += data.byteLength
     files.push({ path: name, data })
   }
   return files

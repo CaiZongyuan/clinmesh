@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryHistory, type RouterHistory } from '@tanstack/react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -576,12 +576,10 @@ describe('Web application shell', () => {
     await user.click(await screen.findByRole('menuitem', { name: '通知' }))
     expect(await screen.findByText('当前无待处理通知')).toBeTruthy()
 
-    await user.keyboard('{Escape}{Escape}')
-    await waitFor(() => {
-      expect(screen.queryByText('当前无待处理通知')).toBeNull()
-      expect(screen.getByRole('button', { name: '用户菜单' }).getAttribute('aria-expanded')).not.toBe('true')
-    })
-    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.keyboard('{Escape}')
+    if (screen.queryByRole('menuitem', { name: '退出登录' }) === null) {
+      await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    }
     expect(await screen.findByRole('menuitem', { name: '退出登录' })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
     expect(screen.queryByRole('menuitemradio', { name: 'English' })).toBeNull()

@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify'
 import type { ArtifactKind, ArtifactSource } from '@clinmesh/contracts/artifacts'
 import {
   ALLOWED_WIDGET_THEME_VARS,
@@ -16,6 +17,83 @@ function escapeHtml(text: string): string {
 
 function escapeInlineScript(code: string): string {
   return code.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
+}
+
+const SVG_EXPORT_FORBIDDEN_TAGS = [
+  'script',
+  'foreignObject',
+  'iframe',
+  'object',
+  'embed',
+  'base',
+  'meta',
+  'link',
+  'animate',
+  'set',
+  'animateTransform',
+  'animateMotion',
+  'handler',
+]
+
+const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
+
+function sanitizeSvgStyleText(rawCss: string): string {
+  return rawCss
+    .replace(/@import\b[^;]*;?/gi, '')
+    .replace(/expression\s*\(/gi, 'invalid(')
+    .replace(/url\s*\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (match, _quote: string, target: string) => {
+      const trimmed = target.trim()
+      return trimmed.startsWith('#') ? match : 'none'
+    })
+}
+
+export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
+  const fragment = DOMPurify.sanitize(rawSvg, {
+    RETURN_DOM_FRAGMENT: true,
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: SVG_EXPORT_FORBIDDEN_TAGS,
+    FORBID_ATTR: ['formaction', 'srcdoc'],
+    ALLOW_UNKNOWN_PROTOCOLS: false,
+  })
+  const wrapper = document.createElement('div')
+  wrapper.appendChild(fragment)
+
+  for (const el of wrapper.querySelectorAll('*')) {
+    const tag = el.tagName.toLowerCase()
+    for (const attrName of ['src', 'poster']) {
+      if (el.hasAttribute(attrName)) {
+        el.removeAttribute(attrName)
+      }
+    }
+    for (const attrName of ['href', 'xlink:href']) {
+      const value = el.getAttribute(attrName)?.trim()
+      if (!value) continue
+      const allowed = value.startsWith('#')
+        || (tag === 'image' && SAFE_RASTER_DATA_IMAGE_RE.test(value))
+      if (!allowed) {
+        el.removeAttribute(attrName)
+      }
+    }
+    const inlineStyle = el.getAttribute('style')
+    if (inlineStyle !== null) {
+      el.setAttribute('style', sanitizeSvgStyleText(inlineStyle))
+    }
+  }
+  for (const styleEl of wrapper.querySelectorAll('style')) {
+    styleEl.textContent = sanitizeSvgStyleText(styleEl.textContent ?? '')
+  }
+
+  const rootSvg = wrapper.querySelector('svg')
+  if (rootSvg !== null) {
+    if (!rootSvg.getAttribute('xmlns')) {
+      rootSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+    }
+    if (typeof XMLSerializer !== 'undefined') {
+      return new XMLSerializer().serializeToString(rootSvg)
+    }
+    return rootSvg.outerHTML
+  }
+  return wrapper.innerHTML
 }
 
 function stripExternalNetworkTags(html: string): string {
@@ -254,9 +332,10 @@ export async function exportArtifactToOfflineFile(input: {
   }
 
   if (input.kind === 'svg') {
+    const safeSvg = sanitizeSvgForStandaloneExport(input.content)
     triggerTrustedFileDownload(
       sanitizeExportFilename(input.title, 'svg'),
-      input.content,
+      safeSvg,
       'image/svg+xml;charset=utf-8',
     )
     return

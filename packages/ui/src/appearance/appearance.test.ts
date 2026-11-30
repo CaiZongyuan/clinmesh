@@ -1,3 +1,4 @@
+import { deflateRawSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
   auditBuiltInTheme,
@@ -10,6 +11,7 @@ import {
   inspectThemeZipBytes,
   migrateLegacyPreferences,
   normalizeMotionPreferences,
+  readZipArchive,
   sanitizeThemeCss,
 } from './index.ts'
 import {
@@ -156,5 +158,58 @@ describe('ClinMesh Appearance & Theme Engine', () => {
       motionMode: 'reduced',
       reduceMotion: true,
     })
+  })
+
+  it('rejects deflated zip entries whose actual decompressed size exceeds the 1 MiB cap or disagrees with declared size', async () => {
+    const buildForgedDeflateZip = (actualPayload: Uint8Array, declaredUncompressedSize: number): Uint8Array => {
+      const nameBytes = new TextEncoder().encode('evil/theme.css')
+      const compressed = new Uint8Array(deflateRawSync(actualPayload))
+      const local = new Uint8Array(30 + nameBytes.length + compressed.length)
+      const lv = new DataView(local.buffer)
+      lv.setUint32(0, 0x04034b50, true)
+      lv.setUint16(4, 20, true)
+      lv.setUint16(6, 0x0800, true)
+      lv.setUint16(8, 8, true) // DEFLATE
+      lv.setUint32(18, compressed.length, true)
+      lv.setUint32(22, declaredUncompressedSize, true)
+      lv.setUint16(26, nameBytes.length, true)
+      local.set(nameBytes, 30)
+      local.set(compressed, 30 + nameBytes.length)
+
+      const central = new Uint8Array(46 + nameBytes.length)
+      const cv = new DataView(central.buffer)
+      cv.setUint32(0, 0x02014b50, true)
+      cv.setUint16(4, 20, true)
+      cv.setUint16(6, 20, true)
+      cv.setUint16(8, 0x0800, true)
+      cv.setUint16(10, 8, true) // DEFLATE
+      cv.setUint32(20, compressed.length, true)
+      cv.setUint32(24, declaredUncompressedSize, true)
+      cv.setUint16(28, nameBytes.length, true)
+      cv.setUint32(42, 0, true)
+      central.set(nameBytes, 46)
+
+      const eocd = new Uint8Array(22)
+      const ev = new DataView(eocd.buffer)
+      ev.setUint32(0, 0x06054b50, true)
+      ev.setUint16(8, 1, true)
+      ev.setUint16(10, 1, true)
+      ev.setUint32(12, central.length, true)
+      ev.setUint32(16, local.length, true)
+
+      const out = new Uint8Array(local.length + central.length + eocd.length)
+      out.set(local, 0)
+      out.set(central, local.length)
+      out.set(eocd, local.length + central.length)
+      return out
+    }
+
+    // 1. Zip bomb: 1.5 MiB zeros compressed to ~1.5 KiB with forged declared size = 16 bytes
+    const bombZip = buildForgedDeflateZip(new Uint8Array(1_500_000), 16)
+    await expect(readZipArchive(bombZip)).rejects.toThrow(/1 MiB/)
+
+    // 2. Small forged declared size mismatch (actual 256 bytes, declared 16 bytes)
+    const mismatchZip = buildForgedDeflateZip(new Uint8Array(256).fill(65), 16)
+    await expect(readZipArchive(mismatchZip)).rejects.toThrow(/does not match declared size/)
   })
 })
