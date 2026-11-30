@@ -1,9 +1,8 @@
 import type { Page } from '@playwright/test'
-import { selectInpatientStage, chooseFollowMenu, expectFollowing } from './inpatient-ui.ts'
+import { selectInpatientStage } from './inpatient-ui.ts'
 import { inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
-import { inpatientDrgFollowupSchema } from '@clinmesh/contracts/inpatient-drg-followup'
 import { inpatientDrgReviewSchema } from '@clinmesh/contracts/inpatient-drg-review'
 import { inpatientPciSelectionResponseSchema } from '@clinmesh/contracts/inpatient-pci-selection'
 import { cancelAutomaticMaterialEstimate, pciAgentParameters } from '../../server/tests/fixtures/inpatient-drg-agent.ts'
@@ -43,7 +42,6 @@ export async function runMaterialPlanReviewJourney(page: Page, app: PciBrowserAp
   const confirmed = (await f.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates[0]!.planBasis!
   expect(confirmed).toMatchObject({ status: 'confirmed', history: [{ source: 'material-estimate', sourceVersion: 1,
     items: [{ quantity: 1 }, { quantity: 1 }, { quantity: 1 }, { quantity: 1 }] }] })
-  expect((await f.read('inpatient-doctor', `${stay.path}/drg/followup`, inpatientDrgFollowupSchema)).task).toBeNull()
   expect(app.modelCalls).toBe(callsBeforeConfirmation)
 
   await actions.getByRole('button', { name: '开始手术', exact: true }).click()
@@ -79,9 +77,6 @@ export async function runMaterialPlanReviewJourney(page: Page, app: PciBrowserAp
   expect(reservations.find(item => item.materialId === 'hospital-material-pci-guiding-catheter')?.status).toBe('released')
   expect(reservations.find(item => item.materialId === 'hospital-material-pci-guidewire')?.consumedQuantity).toBe(1)
 
-  await chooseFollowMenu(page, '开启助手自动跟进')
-  await page.getByRole('dialog', { name: '开启助手自动跟进', exact: true }).getByRole('button', { name: '开启', exact: true }).click()
-  await expectFollowing(page, true)
   const review = page.getByRole('region', { name: '术后核查与责任交接', exact: true })
   await expect(review).toBeVisible()
   await expect(review.getByRole('list', { name: '术后核查清单', exact: true })).toBeVisible()

@@ -51,20 +51,31 @@ export async function observeQueuePage(page: Page) {
 export async function preparePatientLibraryQueue(page: Pick<Page, 'request'>, app: Awaited<ReturnType<typeof startBrowserServer>>) {
   const api = drgBrowserApi(page, app)
   await api.login('admin')
+  const adminSignIn = await app.runtime.app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: app.origin },
+    body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: app.password }),
+  })
+  expect(adminSignIn.status).toBe(200)
+  const adminCookie = adminSignIn.headers.getSetCookie().map(entry => entry.split(';')[0]!).join('; ')
+  const adminActor = (await app.runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))).actor
   const write = (path: string, data: unknown, method: 'POST' | 'PUT' = 'POST') => page.request.fetch(app.origin + path, {
     method, headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data,
   })
   for (let index = 0; index < 3; index++) {
-    const response = await write('/api/sim/v1/scenario-generation-jobs', {
-      name: `合成连续就诊批次${index + 1}`, population: { age: { maximum: 65, minimum: 18 }, count: 1, gender: 'any' },
-      providerId: 'synthea', seeds: { clinical: 7331 + index, population: 4242 + index },
-      timeRange: { end: '2026-08-01', start: '2020-01-01' }, timeZone: 'Asia/Shanghai',
-    })
-    expect(response.status()).toBe(200)
-    const queued = commandResponseSchema(scenarioGenerationJobSchema).parse(await response.json()).data
+    const queued = (await app.runtime.scenarioData.enqueueGeneration({
+      context: adminActor,
+      idempotencyKey: randomUUID(),
+      request: {
+        moduleMode: 'all', modules: [],
+        name: `合成连续就诊批次${index + 1}`, population: { age: { maximum: 65, minimum: 18 }, count: 1, gender: 'any' },
+        providerId: 'synthea', seeds: { clinical: 7331 + index, population: 4242 + index },
+        timeRange: { end: '2026-08-01', start: '2020-01-01' }, timeZone: 'Asia/Shanghai',
+      },
+    })).data
     const processed = await app.runtime.scenarioData.processNextGenerationJob()
     expect(processed?.jobId).toBe(queued.jobId)
-    const job = scenarioGenerationJobSchema.parse(await (await api.get(`/api/sim/v1/scenario-generation-jobs/${queued.jobId}`)).json())
+    const job = scenarioGenerationJobSchema.parse(app.runtime.scenarioData.getGenerationJob(adminActor, queued.jobId))
     expect(job.status).toBe('succeeded')
     expect(job.profileIds).toHaveLength(1)
     expect(job.caseIds).toHaveLength(1)

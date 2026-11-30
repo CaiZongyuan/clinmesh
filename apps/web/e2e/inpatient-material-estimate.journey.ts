@@ -1,9 +1,9 @@
-import { selectInpatientStage, chooseFollowMenu } from './inpatient-ui.ts'
+import { selectInpatientStage } from './inpatient-ui.ts'
 import type { Page } from '@playwright/test'
 import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
-import { inpatientDrgFollowupSchema } from '@clinmesh/contracts/inpatient-drg-followup'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { modelUsageOverviewSchema } from '@clinmesh/contracts/model-usage'
 import { expect, openEstimatePatient, requestAngiography, type EstimateBrowserApp, type PendingEstimateBrowserApp } from './inpatient-material-estimate.fixture.ts'
 
 /** 生产表单写入与公开读取断言由 standalone Web 和 React 18/19 Surface 共用。 */
@@ -19,14 +19,9 @@ export async function runMaterialEstimateJourney(page: Page, app: EstimateBrowse
   await expect(panel).toContainText('¥100.00')
   await expect(panel).toContainText('独立合成双根造影方案')
   expect(app.modelFeatures).toEqual(['inpatient_drg_recommendation', 'inpatient_drg_verification'])
-  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/drg/followup`, inpatientDrgFollowupSchema)).task).toBeNull()
   expect((await app.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
-
-  await chooseFollowMenu(page, '本次住院 AI 用量')
-  const usageDialog = page.getByRole('dialog', { name: '本次住院 AI 用量', exact: true })
-  const usage = usageDialog.getByRole('region', { name: '本次住院AI用量', exact: true })
-  await expect(usage.getByLabel('实际AI请求数', { exact: true })).toHaveText('2')
-  await usageDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  const usageOverview = await app.fixture.read('inpatient-doctor', `/api/model-usage/overview?caseId=${stay.admissionId}`, modelUsageOverviewSchema)
+  expect(usageOverview.totals.requests).toBe(2)
 
   const estimate = (await app.fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates[0]!
   for (let index = 0; index < 31; index++) {

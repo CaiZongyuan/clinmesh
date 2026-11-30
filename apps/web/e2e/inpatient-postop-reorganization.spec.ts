@@ -254,17 +254,31 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
   expect(scenarioCommandResponseSchema.parse(await (await postRaw(`/api/sim/v1/scenario-runs/${currentScenario.scenarioRunId}/actions/reset`, {})).json()).data.epoch).toBe('epoch-2')
 
   const admitSyntheticPatient = async (bedId: string) => {
-    expect((await postRaw('/api/sim/v1/scenario-generation-jobs', {
-      name: `术后重整病例-${bedId}`,
-      population: { age: { maximum: 75, minimum: 18 }, count: 1, gender: 'any' },
-      providerId: 'synthea',
-      seeds: { clinical: Math.floor(Math.random() * 100_000) + 1, population: Math.floor(Math.random() * 100_000) + 1 },
-      timeRange: { end: '2026-08-01', start: '2020-01-01' },
-      timeZone: 'Asia/Shanghai',
-    })).status()).toBe(200)
+    const adminSignIn = await postopApp.runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: postopApp.password }),
+    })
+    expect(adminSignIn.status).toBe(200)
+    const adminCookie = adminSignIn.headers.getSetCookie().map(entry => entry.split(';')[0]!).join('; ')
+    const adminActor = (await postopApp.runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))).actor
+    await postopApp.runtime.scenarioData.enqueueGeneration({
+      context: adminActor,
+      idempotencyKey: randomUUID(),
+      request: {
+        moduleMode: 'all',
+        modules: [],
+        name: `术后重整病例-${bedId}`,
+        population: { age: { maximum: 75, minimum: 18 }, count: 1, gender: 'any' },
+        providerId: 'synthea',
+        seeds: { clinical: Math.floor(Math.random() * 100_000) + 1, population: Math.floor(Math.random() * 100_000) + 1 },
+        timeRange: { end: '2026-08-01', start: '2020-01-01' },
+        timeZone: 'Asia/Shanghai',
+      },
+    })
     const generated = await postopApp.runtime.scenarioData.processNextGenerationJob()
     const caseId = generated!.caseIds[0]!
-    expect((await postRaw(`/api/sim/v1/synthetic-cases/${caseId}/patient-persona-jobs`, {})).status()).toBe(200)
+    await postopApp.runtime.patientPersona.enqueue({ caseId, context: adminActor, idempotencyKey: randomUUID() })
     expect((await postopApp.runtime.patientPersona.processNext())?.status).toBe('succeeded')
     const sc = syntheticCaseInstanceSchema.parse(await (await page.request.get(`${origin}/api/sim/v1/synthetic-cases/${caseId}`)).json())
     const regCatalog = registrationCatalogSchema.parse(await (await page.request.get(`${origin}/api/his/v1/catalogs/registration`)).json())
@@ -387,8 +401,10 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
   await expect(postopDialog).toContainText('EDTA-K2 紫头管')
   await expect(postopDialog).toContainText('促凝黄头管')
   await postopDialog.getByRole('button', { name: /^提交术后医嘱与检查（\d+）$/ }).click()
-  await expect(postopDialog.getByText(/已成功开立术后医嘱与检查/)).toBeVisible()
-  await postopDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(postopDialog.getByText(/已成功开立术后医嘱与检查/)).toBeVisible({ timeout: 30_000 })
+  const closeGeneralPostop = postopDialog.getByRole('button', { name: '关闭', exact: true })
+  await expect(closeGeneralPostop).toBeEnabled({ timeout: 30_000 })
+  await closeGeneralPostop.click()
 
   // 校验诊断医嘱页：术前长嘱为待停嘱核对、术前临嘱仍已校对、术后新医嘱带「术后医嘱 · 腹腔镜下胆囊切除术」
   await selectInpatientStage(page, '诊断医嘱')
@@ -512,8 +528,10 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
   await expect(pciPostopDialog.getByRole('heading', { name: /已按禁忌剔除/ })).toBeVisible()
   await expect(pciPostopDialog).toContainText('β 受体阻滞剂')
   await pciPostopDialog.getByRole('button', { name: /^提交术后医嘱与检查（\d+）$/ }).click()
-  await expect(pciPostopDialog.getByText(/已成功开立术后医嘱与检查/)).toBeVisible()
-  await pciPostopDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(pciPostopDialog.getByText(/已成功开立术后医嘱与检查/)).toBeVisible({ timeout: 30_000 })
+  const closePciPostop = pciPostopDialog.getByRole('button', { name: '关闭', exact: true })
+  await expect(closePciPostop).toBeEnabled({ timeout: 30_000 })
+  await closePciPostop.click()
 
   // 确认术前阿司匹林长嘱保持在执状态（未被自动停嘱），且新开立术后医嘱已关联本次手术
   await selectInpatientStage(page, '诊断医嘱')

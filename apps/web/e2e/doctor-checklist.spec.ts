@@ -5,16 +5,6 @@ import {
 } from '@clinmesh/contracts/his'
 import { expect, test } from './fixtures.ts'
 
-const recommendationKinds = ['diagnosis', 'laboratory', 'imaging', 'pathology', 'prescription'] as const
-
-function idleRecommendation(caseId: string, encounterId: string, kind: string) {
-  return {
-    caseId, encounterId, encounterVersion: '1', kind,
-    generation: 0, inputFingerprint: 'a'.repeat(64), status: 'idle', stale: false,
-    items: [], guidelines: [], caseEvidence: [], missingInformation: [],
-  }
-}
-
 test('医生卡片工作台在三档容器宽度保留患者、七项清单与分区入口', async ({ page, browserApp }) => {
   // Authenticate against the real server; use controlled clinical responses for layout only.
   const cases = ['布局测试甲', '布局测试乙'].map((name, index) => doctorCaseDetailSchema.parse({
@@ -64,42 +54,12 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
         ? { ...item, status: 'complete', statusText: '主诊断已确认' } : item),
     } })
   })
-  await page.route('**/api/his/v1/doctor/cases/layout-case-*/document-quality-control', route => {
-    const caseId = route.request().url().match(/cases\/(layout-case-\d)\//)?.[1] ?? 'layout-case-0'
-    return route.fulfill({ json: {
-      caseId, encounterId: cases.find(candidate => candidate.caseId === caseId)!.encounter.id,
-      draftVersion: 0, documentFingerprint: 'a'.repeat(64), inputFingerprint: 'b'.repeat(64),
-      generation: 1, stale: false, status: 'ready', issues: [], notices: [],
-    } })
-  })
-  await page.route('**/api/his/v1/doctor/cases/layout-case-*/document-quality-control/actions/check', route => {
-    const body = route.request().postDataJSON() as { input: { expectedDraftVersion: number; clientId?: string; clientRevision?: number } }
-    const caseId = route.request().url().match(/cases\/(layout-case-\d)\//)?.[1] ?? 'layout-case-0'
-    return route.fulfill({ json: { data: {
-      caseId, encounterId: cases.find(candidate => candidate.caseId === caseId)!.encounter.id,
-      draftVersion: body.input.expectedDraftVersion, documentFingerprint: 'a'.repeat(64), inputFingerprint: 'b'.repeat(64),
-      ...(body.input.clientId === undefined ? {} : { clientId: body.input.clientId, clientRevision: body.input.clientRevision }),
-      generation: 1, stale: false, status: 'ready', issues: [], notices: [],
-    }, auditId: 'audit-quality', effects: [], requestId: 'request-quality', warnings: [] } })
-  })
-  await page.route('**/api/his/v1/doctor/cases/layout-case-*/recommendations/**', route => {
-    const url = route.request().url()
-    const caseId = url.match(/cases\/(layout-case-\d)\//)?.[1] ?? 'layout-case-0'
-    const encounterId = cases.find(candidate => candidate.caseId === caseId)!.encounter.id
-    const kind = recommendationKinds.find(candidate => url.includes(`/recommendations/${candidate}`)) ?? 'diagnosis'
-    if (route.request().method() === 'POST') {
-      return route.fulfill({ json: { data: idleRecommendation(caseId, encounterId, kind),
-        auditId: `audit-${kind}`, effects: [], requestId: `request-${kind}`, warnings: [] } })
-    }
-    return route.fulfill({ json: idleRecommendation(caseId, encounterId, kind) })
-  })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${browserApp.origin}/consultation`)
   await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   const banner = page.getByRole('region', { name: '当前患者' })
-  const assistant = banner.getByRole('region', { name: '助手已准备' })
   const completionSection = banner.getByRole('region', { name: '完诊清单' })
 
   await expect(page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '完诊 2/7', exact: true })).toBeVisible()
@@ -109,8 +69,6 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
     await expect(completionSection.getByText(label, { exact: true })).toBeVisible()
   }
   await banner.getByRole('button', { name: '完诊清单 2/7', exact: true }).click()
-  await expect(assistant.getByText('暂无质控疑点', { exact: true })).toBeVisible()
-  await expect(assistant.getByRole('button', { name: /^诊断建议 / })).toBeVisible()
   await expect(page.getByRole('complementary', { name: '诊疗建议' })).toHaveCount(0)
   const workspace = page.locator('[data-workspace-id="outpatient-doctor"]')
   const queue = page.getByRole('complementary', { name: '候诊队列', exact: true })
@@ -118,7 +76,6 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
   for (const width of [1101, 826, 760]) {
     await workspace.evaluate((element, width) => { element.style.width = `${width}px` }, width)
     await expect.poll(() => workspace.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(width)
-    await expect(assistant).toBeVisible()
     await expect.poll(() => workspace.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
     // 低于 800px 时队列收成浮层，主卡占满宽度。
     if (width >= 800) expect((await queue.boundingBox())!.x + (await queue.boundingBox())!.width).toBeLessThanOrEqual((await main.boundingBox())!.x)

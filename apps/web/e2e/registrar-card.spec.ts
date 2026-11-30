@@ -29,14 +29,15 @@ test('registers from the queue card, keeps the container layout and reports visi
   const catalog = registrationCatalogSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/registration`)).json())
   await expect(form.getByLabel('就诊日期', { exact: true })).toHaveValue(catalog.virtualDate)
   await expect(form.getByLabel('就诊日期', { exact: true })).not.toBeEditable()
-  for (const width of [1101, 826, 760]) {
+  // 桌面端左侧 AppRail 与壳层边距共占 68px，容器宽 >= 800px（约视口 >= 868px）时队列内联显示。
+  for (const width of [1101, 900, 760]) {
     await page.setViewportSize({ width, height: 900 })
-    if (width >= 800) await expect(queue).toBeVisible()
+    if (width >= 868) await expect(queue).toBeVisible()
     else await expect(queue).toHaveCount(0)
     const main = await form.boundingBox(), below = await records.boundingBox()
     // Records share the main card under the registration form; there is no right column.
     expect(below!.y).toBeGreaterThan(main!.y)
-    if (width >= 800) expect(main!.x).toBeGreaterThan((await queue.boundingBox())!.x)
+    if (width >= 868) expect(main!.x).toBeGreaterThan((await queue.boundingBox())!.x)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
   }
   await page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '确认挂号', exact: true }).click()

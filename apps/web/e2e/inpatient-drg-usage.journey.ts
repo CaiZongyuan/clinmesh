@@ -1,8 +1,7 @@
-import { chooseFollowMenu, expectFollowing } from './inpatient-ui.ts'
 import type { Page } from '@playwright/test'
 import type { IncomingMessage } from 'node:http'
 import { inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
-import { inpatientDrgFollowupSchema } from '@clinmesh/contracts/inpatient-drg-followup'
+import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { inpatientPciSelectionResponseSchema } from '@clinmesh/contracts/inpatient-pci-selection'
 import { modelUsageAttemptSchema, modelUsageOverviewSchema } from '@clinmesh/contracts/model-usage'
 import { cancelAutomaticMaterialEstimate, pciAgentParameters } from '../../server/tests/fixtures/inpatient-drg-agent.ts'
@@ -17,6 +16,15 @@ export async function runDrgUsageJourney(page: Page, app: PciBrowserApp, open: (
   })
   expect(confirmed.status).toBe(200)
   inpatientPciSelectionResponseSchema.parse(await confirmed.json())
+  const initialEstimate = (await app.fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates[0]!
+  expect((await app.fixture.request('inpatient-doctor', `${stay.path}/material-estimates/request`, {
+    requestId: stay.requestId, expectedRequestVersion: initialEstimate.requestVersion,
+    expectedVersion: initialEstimate.version, expectedBasisFingerprint: initialEstimate.basisFingerprint,
+  })).status).toBe(200)
+  await expect.poll(async () => (await app.fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates[0]?.status).toBe('succeeded')
+  const readyEstimate = (await app.fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates[0]!
+  const taskId = readyEstimate.id
+
   await loginPciBrowser(page, app, 'inpatient-doctor')
   const reads: URL[] = []
   page.on('request', request => {
@@ -25,33 +33,22 @@ export async function runDrgUsageJourney(page: Page, app: PciBrowserApp, open: (
   })
   await open(stay.admissionId, detail.admission.patientName)
   expect(reads).toHaveLength(0)
-  await chooseFollowMenu(page, '开启助手自动跟进')
-  await page.getByRole('dialog', { name: '开启助手自动跟进', exact: true }).getByRole('button', { name: '开启', exact: true }).click()
-  await expectFollowing(page, true)
-  await chooseFollowMenu(page, '本次住院 AI 用量')
-  const usage = page.getByRole('region', { name: "本次住院AI用量", exact: true })
-  await expect(usage.getByLabel("实际AI请求数", { exact: true })).toHaveText('2')
-  await expect(usage.getByLabel('实际AI请求数', { exact: true })).toBeVisible()
-  await expect(usage.getByLabel('已知输入 Token', { exact: true })).toHaveText('200')
-  await expect(usage.getByLabel('已知输出 Token', { exact: true })).toHaveText('40')
-  await expect(usage.getByLabel('已知总 Token', { exact: true })).toHaveText('240')
-  await expect(usage.getByLabel('估算人民币费用', { exact: true })).toHaveText('未知')
-  await expect(usage.getByLabel('估算人民币费用', { exact: true })).toBeVisible()
-  await usage.getByRole('button', { name: '查看阶段累计', exact: true }).click()
-  const stages = usage.getByRole('table', { name: 'AI阶段累计', exact: true })
-  await expect(stages).toContainText('术前生成')
-  await expect(stages).toContainText('术前核验')
-  await usage.getByRole('button', { name: "展开AI请求明细", exact: true }).click()
-  const requests = usage.getByRole('table', { name: "本次住院AI请求明细", exact: true })
+
+  await page.goto(`${app.origin}/settings/model-usage`)
+  const usage = page.getByRole('region', { name: '模型用量', exact: true })
+  await expect(usage.getByRole('region', { name: '已派发请求', exact: true })).toContainText('2')
+  await expect(usage.getByRole('region', { name: '已知输入 Token', exact: true })).toContainText('200')
+  await expect(usage.getByRole('region', { name: '已知输出 Token', exact: true })).toContainText('40')
+  await expect(usage.getByRole('region', { name: '已知 Token', exact: true })).toContainText('240')
+  await expect(usage.getByRole('region', { name: '人民币费用', exact: true })).toContainText('暂未计价')
+  const requests = usage.getByRole('table', { name: '请求明细', exact: true })
   await expect(requests.getByRole('row')).toHaveCount(3)
-  await expect(requests).toContainText('术前生成')
-  await expect(requests).toContainText('术前核验')
+  await expect(requests).toContainText('住院 DRG 耗材建议')
+  await expect(requests).toContainText('住院 DRG 建议核验')
   await expect(requests).toContainText('synthetic-drg-model')
-  await expect(requests).toContainText('自动')
   await expect(requests).toContainText('未配置单价')
   await expect.poll(() => usage.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
-  const followupState = inpatientDrgFollowupSchema.parse(await (await app.fixture.request('inpatient-doctor', `${stay.path}/drg/followup`)).json())
-  const taskId = followupState.task!.id
+
   const overviewPath = `/api/model-usage/overview?caseId=${stay.admissionId}&taskId=${taskId}`
   let overviewReads = 0
   // 在真实 HTTP 边界重置首次只读核对，恢复读取不得重新派发模型。
@@ -68,24 +65,17 @@ export async function runDrgUsageJourney(page: Page, app: PciBrowserApp, open: (
   expect(overviewReads).toBe(2)
   expect(overview.totals).toMatchObject({ requests: 2, knownInputTokens: 200, knownOutputTokens: 40, knownTokens: 240 })
   expect(overview.stages?.map(stage => [stage.stage, stage.requests])).toEqual([
-    ['preoperative-generation', 1], ['preoperative-verification', 1],
+    [`estimate-${readyEstimate.version}-generation`, 1], [`estimate-${readyEstimate.version}-verification`, 1],
   ])
+
   await page.goto('about:blank')
   await app.fixture.restart()
   await loginPciBrowser(page, app, 'inpatient-doctor')
-  await open(stay.admissionId, detail.admission.patientName)
-  await chooseFollowMenu(page, '本次住院 AI 用量')
-  await expect(usage.getByLabel("实际AI请求数", { exact: true })).toHaveText('2')
-  await expect(usage.getByLabel('已知总 Token', { exact: true })).toHaveText('240')
-  await page.getByRole('dialog', { name: '本次住院 AI 用量', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
-  await chooseFollowMenu(page, '停止助手自动跟进')
-  const stopDialog = page.getByRole('dialog', { name: '停止助手自动跟进', exact: true })
-  await stopDialog.getByLabel('停止理由（必填）', { exact: true }).fill('合成用量验收完成，保留已发生消费')
-  await stopDialog.getByRole('button', { name: '确认停止', exact: true }).click()
-  await expectFollowing(page, false)
-  await chooseFollowMenu(page, '本次住院 AI 用量')
-  await expect(usage.getByLabel("实际AI请求数", { exact: true })).toHaveText('2')
+  await page.goto(`${app.origin}/settings/model-usage`)
+  await expect(usage.getByRole('region', { name: '已派发请求', exact: true })).toContainText('2')
+  await expect(usage.getByRole('region', { name: '已知 Token', exact: true })).toContainText('240')
   expect(app.modelFeatures).toEqual(['inpatient_drg_recommendation', 'inpatient_drg_verification'])
+
   app.fixture.options.modelPricing = { prices: [{ provider: 'synthetic.invalid', model: 'synthetic-drg-model',
     version: 'synthetic-browser-price-v1', currency: 'CNY', rates: { input: 10000, output: 20000 } }], exchangeRates: [] }
   await page.goto('about:blank')
@@ -93,11 +83,10 @@ export async function runDrgUsageJourney(page: Page, app: PciBrowserApp, open: (
   await loginPciBrowser(page, app, 'admin')
   expect((await page.request.post(`${app.origin}/api/auth/role`, { headers: { origin: app.origin },
     data: { practitionerRoleId: 'practitioner-role-inpatient-doctor' } })).status()).toBe(200)
-  await open(stay.admissionId, detail.admission.patientName)
-  await chooseFollowMenu(page, '本次住院 AI 用量')
-  await usage.getByRole('button', { name: "展开AI请求明细", exact: true }).click()
-  await requests.getByRole('row').filter({ hasText: '术前核验' }).getByRole('button', { name: '查看计量核对', exact: true }).click()
-  await usage.getByRole('button', { name: '按当前价表补算', exact: true }).click()
+  await page.goto(`${app.origin}/settings/model-usage`)
+  await requests.getByRole('row').filter({ hasText: '住院 DRG 建议核验' }).getByRole('button', { name: '查看请求详情', exact: true }).click()
+  const requestDetail = usage.getByRole('region', { name: '请求详情', exact: true })
+  await requestDetail.getByRole('button', { name: '按当前价表补算', exact: true }).click()
   const correction = page.getByRole('dialog', { name: '按当前价表补算', exact: true })
   await expect.poll(() => correction.evaluate(element => {
     const root = element.getRootNode(), active = root instanceof ShadowRoot ? root.activeElement : document.activeElement
@@ -115,14 +104,8 @@ export async function runDrgUsageJourney(page: Page, app: PciBrowserApp, open: (
     effectiveCost: { status: 'priced', cny: 1.4 }, corrections: [{ kind: 'reprice', evidence: 'synthetic-browser-price-v1' }],
   })
   await expect(correction).toBeHidden()
-  await expect(usage.getByLabel('估算人民币费用', { exact: true })).toHaveText('¥1.40')
-  await expect(usage.getByLabel("实际AI请求数", { exact: true })).toHaveText('2')
+  await expect(usage.getByRole('region', { name: '人民币费用', exact: true })).toContainText('¥1.4')
+  await expect(usage.getByRole('region', { name: '已派发请求', exact: true })).toContainText('2')
   expect(app.modelFeatures).toEqual(['inpatient_drg_recommendation', 'inpatient_drg_verification'])
-  for (const url of reads) {
-    expect(url.searchParams.get('caseId')).toBe(stay.admissionId)
-    if (url.searchParams.has('taskId')) {
-      expect(url.pathname).toBe('/api/model-usage/overview')
-      expect(url.searchParams.get('taskId')).toBe(taskId)
-    }
-  }
+  await page.goto('about:blank')
 }

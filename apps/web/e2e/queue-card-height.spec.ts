@@ -8,7 +8,8 @@ for (const [role, route, region] of queueCardRoles) test(`队列卡片铺满实�
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   if (region) await expect(page.getByRole('region', { name: region, exact: true })).toBeVisible()
-  for (const width of [1440, 1101, 826]) {
+  // 桌面端左侧 AppRail 与壳层边距共占 68px，视口 900px 对应工作台净宽 832px（>= 800px 内联阈值）。
+  for (const width of [1440, 1101, 900]) {
     await page.setViewportSize({ width, height: 900 })
     for (const label of ['亮色', '暗色']) {
       await page.getByRole('button', { name: '用户菜单' }).click()
