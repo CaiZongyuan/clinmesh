@@ -1819,8 +1819,15 @@ export function ChatSpace({
                         <Button
                           disabled={sendMutation.isPending || dismissWakeMutation.isPending}
                           onClick={() => {
-                            sendMutation.mutate({ text: wake.text })
-                            dismissWakeMutation.mutate({ sessionId: selectedSessionId, wakeId: wake.wakeId })
+                            const targetSessionId = selectedSessionId
+                            sendMutation.mutate(
+                              { text: wake.text, ...(isRunning ? { mode: 'followUp' } : {}) },
+                              {
+                                onSuccess: () => {
+                                  dismissWakeMutation.mutate({ sessionId: targetSessionId, wakeId: wake.wakeId })
+                                },
+                              },
+                            )
                           }}
                           size="xs"
                           type="button"
