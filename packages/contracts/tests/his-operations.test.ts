@@ -950,7 +950,7 @@ it('publishes read-only clinical quality preflight queries and clinicalOverride 
   expect(getHisOperation('inpatient.surgery.convert-to-pci')).toMatchObject({
     cliPath: ['inpatient', 'convert-surgery-to-pci'],
     http: { method: 'POST', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/convert-to-pci' },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
     skill: 'clinmesh-inpatient',
     version: 2,
@@ -958,7 +958,7 @@ it('publishes read-only clinical quality preflight queries and clinicalOverride 
   expect(getHisOperation('inpatient.surgery.finalize-standby')).toMatchObject({
     cliPath: ['inpatient', 'finalize-surgery-standby'],
     http: { method: 'POST', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/finalize-standby' },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
     skill: 'clinmesh-inpatient',
     version: 2,

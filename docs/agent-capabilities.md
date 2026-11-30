@@ -1,66 +1,52 @@
-# DSH 页面操作与视觉反馈
+# Agent 操作与审批能力合同
 
-本文说明 DSH ClinMesh 工作台实际接入的页面控制、业务操作、栏目发布边界及视觉反馈时序。可执行工具名称、岗位／页面／栏目归属由 [`agentToolCatalog`](../packages/contracts/src/agent.ts) 唯一权威定义，输入参数约束由 [`agent-tool-input.ts`](../packages/contracts/src/agent-tool-input.ts) 定义；本文不复制逐项 schema 或完整工具清单。
+本文说明 ClinMesh 内置 `Clinician Assistant`（基于 `@earendil-works/pi-durable` + `@ui-sdk/react`）与 Agent CLI 的能力边界、单一 `Clinical Risk Tier` 确认红线、前后端双轨协作、视觉反馈及故障恢复合同。全量业务操作定义与唯一风险分级由 [`hisOperationCatalog`](../packages/contracts/src/his-operations.ts) 权威拥有，策略投影与活动事件清单由 [`agent-capabilities.ts`](../packages/contracts/src/agent-capabilities.ts) 拥有，本文不复制逐项 schema 或完整操作大表。
 
 ## 业务会话
 
-新建医院业务会话使用“ClinMesh 医院助手”（`clinmesh-assistant` preset；开发排障使用 `standard`），装配与授权边界见[Agent 接入与能力边界](architecture/agent-integration.md#7-agent-适配器与能力边界)。每个用户回合先按当前发布的工具 schema 读取授权页面，核对岗位、患者与目标资源，再调用 `clinmesh_*` Tools 并重读业务状态确认结果；意图冲突或缺必要临床输入时通过 `ask_user_question` 向人类澄清，正式业务动作一律交工作台人工审阅，人工拒绝后不重复提交。
+内置 `Clinician Assistant` 继承当前登录用户的受信会话、Workspace/Epoch、岗位（`roleCode`）与当前绑定病例／就诊上下文，不具备独立登录、登出或切换岗位权限。每次交互遵循**「黑名单 + 高危确认红线，其余默认放行」**策略（`policyMode: 'blacklist-default-allow'`），架构取舍见[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](decisions/implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)：
 
-向虚拟患者提问使用 `clinmesh_ask_virtual_patient`（不在问诊栏目时先调 `clinmesh_select_doctor_section` 切到 `consultation` 并等待工具目录更新）；问诊超时后先重读轮次，仅当末轮仍为未答医生提问且页面开放重试时调用 `clinmesh_retry_patient_reply`，结果不明时停止自动重试并交人类核对。读取失败不得推断患者无历史记录，业务会话也不得查询内部 Persona 或数据库。
+- **硬黑名单（`deny`）**：`auth.*` 身份认证与角色切换接口、`agent.*` 助手自身会话与密钥管理接口、前端标注 `data-agent-hidden` 的隐藏病例真值与助手侧栏自身控件、以及标注 `data-agent-secret` 的口令／API Key 明文字段均被物理隔离，永不向模型暴露或回显。
+- **高危确认红线（`confirm`）**：严格且唯一由 `hisOperationCatalog` 中 `risk === 'high-risk-write'` 判定（零手工旁路集合、零幽灵 ID）。覆盖所有产生正式临床责任、不可逆状态跃迁或资金变动的操作（含门诊病历签署/修订、诊断确认、处方开立/撤回、无需用药确认、检查申请开立/取消、完诊、分诊记录、药房审方发药、管理员检验目录发布、住院入院登记/接诊/换床/互换床位、住院证开立、住院诊断确认、住院医嘱开立/校对/停嘱、住院发药/给药/护理执行/PRN、住院手术全链路与耗材/台内用药/PCI 选型/术前清单确认、住院检查开立/送检/取消、转科全链路、出院/出区/召回/清床/结算、病案提交/审核/归档、DRG 医保核定、费用冲正及门诊/住院收退与医保结算确认恢复）。
+- **默认放行（`allow`）**：只读查询（`risk: 'read'`）、草稿保存与删除（`mode: 'draft'`）、收费/签署/结算预览（`mode: 'preview'` 及住院财务预览命令），以及受契约测试显式白名单保护的低风险非草稿写操作（问诊问答与回复重试、预签取消、检查失败重试、报告已阅、床旁生命体征与风险评估录入、无预交金建档挂号与病例启动、DRG 耗材预留/解释/核查待办及管理员仿真底稿准备），均允许助手在当前授权岗位内自主执行。
 
-## Tool 绑定与恢复
+## 双轨协作与高危审批机制
 
-医生已选病例时，`clinmesh_read_current_context`、`clinmesh_read_doctor_context` 与授权历史纯查询仅提交业务参数并由服务端核对当前任务与病例；其余页面 Tool 必须在 JSON 中显式传入当前工具 schema 中 `scopeKey`、`pageRevision` 的 `const` 值（`const` 仅作校验，不会自动注入）。短期 `contextId` 由执行桥接托管，只读调用不消耗 Page Context；换岗位、会话或病例后旧任务自动暂停且切回不自恢复。
+前后端在共享同一 `Clinical Risk Tier` 红线的前提下职责互补，互不绕过：
 
-| 诊断码 | 含义与恢复动作 |
-| --- | --- |
-| `CLINMESH_BINDING_ARGUMENTS_INVALID` | 缺失或错填绑定字段；按诊断列出的当前 schema `const` 补齐后重试。 |
-| `CLINMESH_HOST_SESSION_REQUIRED` | 未关联打开 ClinMesh 工作台的 DSH 会话；须从绑定工作台的会话发起，补参数无效。 |
-| `CLINMESH_BINDING_MISMATCH` | 原调用尚未执行；先用只读 Tool（医生已选病例传 `{}`，其余页传当前读取绑定）核对患者、岗位与原任务，再用最新写 Tool 的 `const` 重新构造调用，严禁自动重放原写请求。 |
-| `AGENT_CONTEXT_EXPIRED` / `AGENT_CONTEXT_INVALID` / `AGENT_CONTEXT_STALE` | 服务端拒绝过期、无效或资源版本已变的上下文；等待页面刷新工具定义并重读状态后再决定是否重试，持续未更新时重开工作台。 |
-| `AGENT_OPERATION_NOT_ALLOWED` | 调用超出当前 Session、scope 或诊疗栏目授权；等待最新工具目录并重读页面状态，不沿用旧意图。 |
+| 轨道 | 负责范围 | 拦截与确认机制 | 沙箱（`codemode`）边界 |
+| --- | --- | --- | --- |
+| **前端 `@ui-sdk/react` 桥接（`Workspace Surface`）** | `ui_read_workspace` 感知控件与手改未保存字段、`ui_navigate_workspace` 切栏/切页签、`ui_stage_form_draft` 预填草稿、`ui_act_workspace` 非黑名单交互、`ui_undo_agent_edits` 独立撤销助手修改 | 通过 `pi-durable` Park + Signal 派发至当前浏览器标签页；内置手改锁拒绝静默覆盖医生已手工修改的字段；命中标注 `data-agent-confirm` 的高危提交按钮时前端硬拦截，引导改走后端审批卡片 | 全部 `ui_*` 工具均标记 `callers: ['model']` 与 `replay: 'unsafe'`，禁止在 `codemode` 沙箱内调用，超时或切页不重放 |
+| **后端 HIS 操作面（`hisOperationCatalog`）** | 5 个领域扩展（`clinical_case`、`diagnostics`、`therapy`、`cds`、`finance`）、临床工作流宏（`macro_*`）、按需 `tool_search`、QuickJS `codemode` 及 `batch_confirm_clinical_orders` | 所有 `risk: 'high-risk-write'` 操作与 `batch_confirm_clinical_orders` 调用时通过 `pi-durable` Park + Signal 挂起，在界面呈现可读临床详情与**一键定位回左侧临床工作区核对**的确认卡片；医生批准后才沿同进程 Hono 路由完成 RBAC、Zod、FHIR 与审计落库；拒绝或超时返回结构化失败且严禁重试 | `codemode` 仅挂载 `allow` 级别操作（`callers: ['model', 'tools']`）；所有 `confirm` 红线操作与批量确认工具强制 `callers: ['model']`，物理排除出 `codemode` 沙箱 |
+| **Agent CLI（`clinmesh`）** | 外部终端或独立 Agent Client 经受限 `Agent Capability Grant` 或人类 Profile 执行规范 HIS 命令 | `human` 模式执行任何 `risk: 'high-risk-write'` 命令强制要求 `--yes`；`agent` 模式遵循服务端绑定的 `Agent Capability Grant` 且不传 `--yes` | 不适用（每条命令均校验窄 Zod 输入与幂等键） |
 
-同一回合页面动作完成后，Host 与页面显式交接确认新工具目录就绪后才发起下一模型请求；网络中断或执行后回执失败仍按正式 Command 回执流程核对，不能套用绑定拒绝的“尚未执行”结论，绑定合同见 [Page Context](architecture/agent-integration.md#72-page-context)。
+## 恢复与失败边界
 
-## 读取与编辑边界
-
-原生 DSH Session 经 React Surface 与 browser-tools 调用窄 Tools；通道 `active` 仅表示连接可用，只读查询不触发界面流光，ClinMesh 也不渲染推测的模型思考状态。`ui.context.read` 仅返回当前页面注册的状态与已挂载同病例表单的编辑值（如挂号草稿、分诊体征、医生病历／检查／诊断／处方表单、药房审核与批次数量），离开表单即移除，不暴露任意 DOM、跨患者数据或 `Case Truth`。
-
-填写或保存草稿前，模型须先读取含未保存人工输入在内的当前页面值以决定是否询问覆盖；该约定不提供独占锁或并发自动合并，人工编辑始终可用。正式医院 Command 必须经应用内人工审阅框确认，聊天文字同意不能替代审阅。
+- **前端桥接易失性（`Volatile Interaction`）**：`ui_*` 请求严格绑定瞬时浏览器工作台状态；页面未响应、刷新或超时后返回 `UI_BRIDGE_UNAVAILABLE`，不自动重放，模型可回退至后端草稿读写工具。
+- **审批拒绝与超时**：医生点击拒绝返回 `DOCTOR_REJECTED`（含可选备注），超时返回 `DOCTOR_APPROVAL_TIMEOUT`，均保证后端零写入且禁止助手擅自绕过或静默重试。
+- **后端 Command 幂等与冲突恢复**：所有带 `requirements.idempotency === 'required'` 的写操作均经 `CommandExecutor` 留存可查询的 Command 回执（`command.receipt.get`）；遇到乐观锁版本冲突（`409`）时必须先重读最新状态再形成新意图，遇到 `ambiguous_outcome` 时先按原操作 ID 与幂等键核查回执，严禁换新键盲目重发。
+- **零像素与真值隔离**：Agent 仅读取文字化的检查/影像/病理报告，不接触原始像素、素材 ID 或隐藏 `Case Truth`；放射与病理报告须满足既有业务可见性边界。
 
 ## 反馈时序
 
-输入校验与服务端授权通过后，非 proposal 页面动作执行期间在临床工作区边缘渲染蓝色环绕柔光，并为可见目标绘制淡边框与菱形标记（快速动作合并渲染时仍保留一帧静态结果，不人为延迟业务或模拟逐字打字）。最后一项动作完成时立即停止持续绘制，静态柔光与目标标记保持约 1.5 秒后用约 600 毫秒淡出，随后释放 Canvas、文字完成提示保留约 4 秒；减少动态效果偏好或 WebGL2 不可用时自动降级为无 Canvas 静态边缘。草稿保存明确提示“草稿已更新，尚未正式提交”，普通反馈不抢焦点、不滚动页面、不锁定人工输入。
+前端工作台通过 `@ui-sdk/react` 观测桥与 `AgentPresenceOverlay` 实时反映助手活动，不从模型 thinking 文本臆测动作，也不阻断医生手工编辑：
 
-局部高亮遵循精确业务范围：病历草稿仅高亮本次输入与执行前页面值（含未保存手改）实际不同的字段；问诊反馈覆盖消息滚动区与执行期新增气泡；诊断与处方草稿同步覆盖已打开的目录弹窗内部并暂停被遮挡背景目标。所有 `.propose` 动作从发起即保持纯静态，返回 `awaiting-human-review` 后审阅框独立等待人工批准或拒绝，全程不触发流光。业务拒绝立即停止流光并展示原因；网络中断、超时或回执丢失提示“结果尚未确认”，视觉清理不代表请求已撤销。切换页面、病例、岗位、Workspace/Epoch 或 DSH Session 立即清理旧目标，防止迟到结果跨上下文点亮。
+- **感知与导航反馈**：调用 `ui_read_workspace`、`ui_navigate_workspace` 或 `ui_stage_form_draft` 时，在工作区呈现非侵入式扫描、虚拟光标移动与目标控件高亮，草稿预填自动跳过医生手改字段并支持通过 `ui_undo_agent_edits` 一键仅撤销助手修改。
+- **确认态与结束清理**：挂起在 `pendingApprovals` 的高危操作保持静态确认卡片并支持跳回左侧工作区核对；切换病例、岗位或会话结束时立即清理旧高亮与瞬时桥接请求，防止迟到视觉反馈跨上下文残留；所有视觉状态仅存于浏览器内存，不落库为医院事实，设计背景见[Agent 操作反馈与环绕柔光决策](decisions/implemented/architecture/2026-09-20-agent-action-feedback.md)。
 
-## 当前操作
+<a id="医生诊疗栏目与-tool-发布"></a>
 
-可执行操作按工作区与岗位严格收窄，完整 operation 列表、前提与目标字段映射以 [`agentToolCatalog`](../packages/contracts/src/agent.ts) 为唯一事实源：
+## 岗位能力与操作面发布
 
-| 工作区／岗位 | 只读查询能力 | 页面导航与草稿能力 | 人工审阅提案（`.propose`） |
-| --- | --- | --- | --- |
-| 通用壳层 | `ui.context.read` 读取当前页与已挂载表单 | `ui.navigate` 切换授权工作区、`ui.panel.focus` 聚焦面板 | — |
-| 挂号（`registrar`） | 页面上下文读取当前患者与合成病例页 | 搜索并选中患者或待诊合成病例，填写建档与挂号草稿 | 创建患者档案、普通门诊挂号、开始合成病例就诊 |
-| 分诊（`triage-nurse`） | `triage.queue.read` 读取分诊队列 | 选中队列病例，同时填写主诉、分级与生命体征草稿 | 提交分诊评估 |
-| 门诊医生（`outpatient-doctor`） | 病例与已加载队列页、`local-completed`/`visible-source` 历史检索与详情、临床风险评分、指南专题、事中质控预检、专病医嘱组套预筛 | 选队列病例、切换诊疗栏目（含展开检查报告／阅片器）、受控虚拟患者提问与补答重试、保存病历／诊断／内外延处方／检验／功能检查／放射／病理草稿、签署预览 | 开始接诊、确认诊断、签发／取消／重试各类检查申请、报告已阅与受控更正、开立／撤回处方与无需用药、签署／修订病历、完成就诊 |
-| 收费（`cashier`） | `billing.queue.read` 与 `billing.case.read`（含按页原款历史，见[预览与提交](architecture/fhir-and-commands.md#66-预览与提交)） | 选中待收费用、生成门诊分次／组合缴费预览，填写住院补交草稿并生成收款／结算预览 | 确认门诊缴费、查询恢复 `ambiguous` 原支付结果（规则见[收费、结算与医保](architecture/billing-and-insurance.md)） |
-| 药房（`pharmacist`） | `pharmacy.queue.read` 读取处方队列 | 选中处方、填写审核意见及同药品批次与发药数量草稿 | 提交处方审核、执行发药 |
-| 住院各岗位 | 住院医生、护士与病案人员按阶段读取手术通知单与知情同意书、多支冠脉造影、临床评分、指南专题、事中质控与医嘱组套预筛 | `inpatient.stage.select` 切换授权住院阶段（不开放住院端 DSH 临床草稿写 Tool） | 病区护士 `inpatient.order.verify.propose` 医嘱校对、住院医生 `inpatient.report.acknowledge.propose` 报告已阅 |
-| 仿真管理（`administrator`） | 读取场景状态、Provider 健康与生成任务状态 | —（不开放直接触发患者生成或无审阅重置的写 Tool） | `scenario.reset.propose` 二次确认重置新 Epoch |
+后端 `GET /api/agents/capabilities` 与内置工具 `list_agent_capabilities` 基于当前登录岗位 `roleCode` 动态从 [`hisOperationCatalog`](../packages/contracts/src/his-operations.ts) 投影权限清单，返回硬黑名单规则、7 类活动事件（`perceive`、`navigate`、`draft`、`compute`、`verify`、`approval`、`revert`）、默认放行计数与需确认操作列表；跨岗位越权操作始终由后端 HIS 路由按受信 `Practitioner Role` 拒绝。
 
-关键运行时约束：
-
-- **队列与历史读取边界**：医生队列选择仅接受当前已加载页 `queue.items` 中的病例，不开放全库按名搜索或跨页盲选；`clinmesh_search_doctor_history`／`clinmesh_read_doctor_history` 仅访问 `local-completed`（含门诊完诊与已出院 `inpatient` 临床摘要，见[门诊业务流程](architecture/outpatient-workflows.md)）和 `visible-source`，明确区分 `no-data`、`no-materialization` 与查询失败。
-- **医生授权代问**：仅当医生在右侧「ClinMesh 医院助手」聊天明确下达代问任务（`<= 2000` 纯文本字符、无附件）并通过服务端输入许可校验后，助手才可在本任务与当前病例连续追问虚拟患者；切换病例、取消或失权即刻终止许可，详见 [Execution proof 与调用记录](architecture/agent-integration.md#74-execution-proof-与调用记录)。
-- **零像素阅片门禁**：Agent 仅读取检查报告文字，返回载荷不含素材 ID、来源 UID 或像素；`outpatient.section.select` 携带申请 ID 仅替人类展开阅片器，放射影像或病理切片未在人类视口成功渲染前，已阅 `.propose` 一律被拒绝。
-
-## 医生诊疗栏目与 Tool 发布
-
-DSH browser Tool broker 单次注册上限固定为 32 个 Tool。门诊医生“接诊”页将跨栏目 Tool（上下文与历史读取、工作区／病例／栏目切换、开始接诊、兼容初复诊草稿、完诊提案）与绑定 `sections` 集合的栏目专属 Tool 组合发布：`consultation` 发布问诊与重试，`record` 发布结构化病历草稿、预览、签署／修订与质控读取，`diagnosis` 与 `prescription` 分别发布诊断或处方操作并共享临床评分、指南专题、质控预检与组套预筛只读查询，`laboratory` 集中承载检验、功能检查、放射与病理草稿及生命周期提案（将三类报告已阅收敛进 `outpatient.report.acknowledge.propose`、定位阅片收敛进 `outpatient.section.select`，保持不超过 32 个上限）。
-
-Server 签发 Page Context 时按受信当前栏目收窄 `allowedOperationIds`，Surface 据同一 [`agentToolCatalog`](../packages/contracts/src/agent.ts) 注册工具；切换栏目会重签 Page Context 并刷新工具列表，跨栏目越界调用返回 `AGENT_OPERATION_NOT_ALLOWED`。住院工作台同样按 `sections` 阶段集合仅挂载阶段导航、护士校对／医生已阅／收费预览及专病只读查询，不新增住院端 DSH 写 Tool，合同测试逐岗位、逐视图与逐栏目强制断言注册数 `<= 32`，详见[同源专病临床内核与像素暂缓边界](decisions/implemented/architecture/2026-11-19-shared-specialist-clinical-kernel-and-pixel-deferral.md)。
-
-## 上游能力与接入限制
-
-[React Surface](../vendor/dsh-react-surface/docs/ag-ui.md) 提供 Session-scoped capability lease 与 browser-tools 注册链路；ClinMesh 尚未接入 AG-UI Gateway，也不从模型 token／thinking 流推断界面动画。standalone Web 保持纯人工编辑与相同 Command 链路，不发布 DSH Tools；所有视觉反馈仅存于当前浏览器内存，不落库为医院事实，设计取舍见[Agent 操作反馈与环绕柔光决策](decisions/implemented/architecture/2026-09-20-agent-action-feedback.md)。
+| 岗位（`roleCode`） | 典型默认放行（`allow`）能力 | 典型确认红线（`confirm` / `high-risk-write`）能力 |
+| --- | --- | --- |
+| 门诊医生（`outpatient-doctor`） | 读取队列/病例/既往史/目录/评分/指南/组套/质控、自由问诊与重试、保存病历/诊断/处方/检查草稿、签署预览与取消、报告已阅、风险评估录入、前端导航与表单预填 | 签署/修订病历、确认诊断、签发/撤回处方、确认无需用药、开立/取消四类检查、开立/完成医疗服务、开立住院证、完诊及 `batch_confirm_clinical_orders` |
+| 住院医生（`inpatient-doctor`） | 读取住院临床/目录/造影/评分/指南/质控/组套/DRG 预分组与推演、保存 PCI 选型与耗材预计工作稿、耗材预留增删换、术后待办与解释、体征/风险评估录入、检查重试与已阅 | 确认住院诊断、开立/申请停用住院医嘱、申请/同意书/开始/记录耗材与台内药/更正补录/完成/执行/同台转 PCI/收口手术、确认 PCI 选型与术前耗材清单、开立/取消住院检查、申请/取消转科、开立出院医嘱/召回、提交病案首页 |
+| 病区护士（`ward-nurse`） | 读取住院临床/目录/手术/转科待接收清单、录入住院生命体征与风险评估 | 接诊分床/换床/互换床位、校对医嘱与停嘱、执行给药/护理/PRN、送检住院检查、术前安全核对、转科交接与接收、办理实际出区与清床 |
+| 分诊护士（`triage-nurse`） | 读取分诊队列与患者检索 | 提交分诊分级与生命体征（`triage.record`） |
+| 药师（`pharmacist`） | 读取门诊与住院药房队列与发药详情 | 门诊处方审方与发药、住院执行单发药 |
+| 收费员（`cashier`） | 读取门诊/住院账单、退费与医保详情、生成门诊/住院收退与医保预览、处理财务待办 | 确认/恢复门诊与住院收款退款、确认/冲销医保待遇、费用冲减调整、全额冲正住院费用、住院出院结算封账 |
+| 病案与医保（`medical-records` / `medical-insurance`） | 读取住院病案、DRG 预分组/推演/核对与医保核定预览、处理病案待办 | 病案编码审核、冻结归档病案、DRG 医保正式核定 |
+| 挂号与管理（`registrar` / `administrator`） | 患者检索/建档、普通挂号与合成病例启动、读取服务目录与专病病例包、幂等准备 PCI/专病合成底稿 | 办理住院登记与预交金入账、发布医院检验服务目录批次、受控更正正式检验/影像/病理报告 |

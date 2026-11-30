@@ -68,26 +68,6 @@ export const agentCapabilitiesManifestSchema = z.object({
 }).strict()
 export type AgentCapabilitiesManifest = z.infer<typeof agentCapabilitiesManifestSchema>
 
-/**
- * Explicit formal clinical/financial commit IDs that require 1-click clinician approval
- * in addition to all `risk === 'high-risk-write'` operations.
- * Everything outside the hard blacklist and this explicit confirmation redline is DEFAULT-ALLOWED.
- */
-export const EXTRA_CONFIRMATION_OPERATION_IDS: ReadonlySet<string> = new Set([
-  'triage.record',
-  'inpatient.diagnosis.confirm',
-  'inpatient.orders.issue',
-  'inpatient.orders.stop',
-  'inpatient.discharge.issue',
-  'inpatient.discharge.depart',
-  'inpatient.discharge.clear',
-  'inpatient.discharge.recall',
-  'inpatient.medication.dispense',
-  'inpatient.admission.register',
-  'inpatient.bed.assign',
-  'inpatient.referral.issue',
-])
-
 export const AGENT_HARD_BLACKLIST_RULES: readonly AgentBlacklistRule[] = [
   {
     id: 'deny.auth-session',
@@ -218,9 +198,13 @@ export function isHardBlacklistedHisOperation(op: Pick<HisOperationDefinition, '
   return op.id.startsWith('auth.') || op.id.startsWith('agent.')
 }
 
-export function requiresClinicianConfirmation(op: Pick<HisOperationDefinition, 'id' | 'risk'>): boolean {
-  if (op.risk === 'high-risk-write') return true
-  return EXTRA_CONFIRMATION_OPERATION_IDS.has(op.id)
+/**
+ * `hisOperationCatalog` (`risk: 'high-risk-write'`) is the sole source of truth for
+ * Clinical Risk Tier confirmation gating across CLI (`--yes`), MCP annotations, and
+ * Clinician Assistant Park+Signal approval cards.
+ */
+export function requiresClinicianConfirmation(op: Pick<HisOperationDefinition, 'risk'>): boolean {
+  return op.risk === 'high-risk-write'
 }
 
 export function classifyHisOperationPermission(op: Pick<HisOperationDefinition, 'id' | 'risk'>): AgentPermissionTier {

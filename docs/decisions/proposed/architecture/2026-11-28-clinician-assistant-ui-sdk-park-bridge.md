@@ -4,6 +4,8 @@ Status: proposed
 
 ## Problem
 
+> 注：本提案中关于前后端审批边界与 `Clinical Risk Tier` 单一真源的分歧已收敛并部分由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；本提案继续保留前端三层渐进上下文工程与无感伴随模式（`Ambient Mode`）等后续演进讨论。
+
 ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 Step 3 用 `@earendil-works/pi-durable` 落地了持久化双智能体运行时（当前通过 SSE + POST 驱动）。在进入 Step 4 打通 `Clinician Assistant` 与临床工作台联动时，面临五个直接影响稳定性、医疗安全与部署兼容性的结构性矛盾：
 
 1. **持久服务端引擎 vs 瞬时浏览器 DOM 状态**：`pi-durable` 是可跨刷新/重启续跑的服务端任务引擎，而 `@ui-sdk/react` 的 `createAgent()` 存活于单标签页内存（`ref` 刷新即失、多标签页可同时打开、人类确认最长可等待数分钟）。若在服务端用常驻 WebSocket + 内存 Promise 阻塞等待前端工具返回，不仅多维护一条有状态长连接，也会破坏休眠与进程重启恢复语义，并带来断线重放误点击风险。

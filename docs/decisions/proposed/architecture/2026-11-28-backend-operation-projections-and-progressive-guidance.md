@@ -4,6 +4,8 @@ Status: proposed
 
 ## Problem
 
+> 注：本提案中关于单一 `Clinical Risk Tier` 真源与住院/门诊高危操作确认红线的决策已由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；本提案继续保留四层渐进指导、Agent-First CLI 扩展旗标与 2026 Stateless MCP 门面等后续演进规划。
+
 基于对仓库 [HIS Operation Catalog](../../../../packages/contracts/src/his-operations.ts) 与 `skills/*/SKILL.md` 的实测分析，ClinMesh 后端操作面面临五个结构性问题：
 
 1. **工具定义与静态 Skill 严重膨胀**：仓库已有 `225` 个规范 HIS Operations（`read: 79`、`write: 103`、`high-risk-write: 43`）。若按传统 MCP 平铺全量 JSON Schema，首轮即消耗约 `51,283` tokens（单岗位住院医生 `77` 项仍需 ~`19,897` tokens，门诊医生 `73` 项需 ~`16,670` tokens）；而现有单体 Skill 文件同样过度膨胀（`clinmesh-inpatient/SKILL.md` 达 `95 KB` / ~`27,634` tokens），反而比直接暴露 schema 更重。
