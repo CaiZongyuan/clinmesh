@@ -397,7 +397,9 @@ export function ConsultationVoiceBar({
           ? 'flex items-center gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs'
           : 'sr-only'}
         data-testid="voice-live-status"
-        role="status"
+        role={capture.isListening || capture.interimText.length > 0 || capture.notice !== null || capture.status !== 'idle'
+          ? 'status'
+          : undefined}
       >
         {capture.isListening ? (
           <span aria-hidden="true" className="flex h-2 w-12 shrink-0 overflow-hidden rounded-full bg-muted">

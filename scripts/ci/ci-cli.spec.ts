@@ -275,9 +275,9 @@ describe('CI command execution boundary', () => {
   it.each([
     { stage: 'unit', shard: '2/2', expected: [['test:packages', '--', '--shard=2/2'], ['test:scripts', '--shard=2/2']] },
     { stage: 'browser', shard: '1/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:browser', '--shard=1/2', '--grep-invert=@surgery-flow'], ['test:browser', '--grep=@surgery-flow']] },
+      ['test:browser', '--shard=1/2']] },
     { stage: 'browser', shard: '2/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:browser', '--shard=2/2', '--grep-invert=@surgery-flow']] },
+      ['test:browser', '--shard=2/2']] },
     { stage: 'e2e', shard: '1/1', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:e2e', '--grep-invert=@surgery-flow'], ['test:e2e', '--grep=@surgery-flow']] },
   ])('runs complete $stage shard $shard on its own runner', async ({ stage, shard, expected }) => {
@@ -286,16 +286,16 @@ describe('CI command execution boundary', () => {
     expect(fixture.calls().map(call => call.args)).toEqual(expected)
   })
 
-  it.each(['--grep-invert=@surgery-flow', '--grep=@surgery-flow'])('fails the browser stage when phase %s fails', async flag => {
+  it.each(['--grep-invert=@surgery-flow', '--grep=@surgery-flow'])('fails the e2e stage when phase %s fails', async flag => {
     const fixture = commands()
-    const result = await run(fixture.directory, ['run', 'browser', '1/2'], {
+    const result = await run(fixture.directory, ['run', 'e2e', '1/1'], {
       ...fixture.env, CI_PLAN: JSON.stringify(fullPlan), CI_TEST_FAIL_ON: flag,
     })
     expect(result.code).not.toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:browser', '--shard=1/2', '--grep-invert=@surgery-flow'],
-      ...(flag === '--grep=@surgery-flow' ? [['test:browser', '--grep=@surgery-flow']] : []),
+      ['test:e2e', '--grep-invert=@surgery-flow'],
+      ...(flag === '--grep=@surgery-flow' ? [['test:e2e', '--grep=@surgery-flow']] : []),
     ])
   })
 

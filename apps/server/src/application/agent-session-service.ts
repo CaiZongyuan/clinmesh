@@ -2589,7 +2589,7 @@ export class AgentSessionService {
   }
 
   async dismissPendingOpenArtifactWake(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     wakeId: string,
   ): Promise<AgentSessionDetail> {
@@ -2599,6 +2599,21 @@ export class AgentSessionService {
       doc.items = doc.items.filter(item => item.wakeId !== wakeId)
     }, BACKGROUND_CONTEXT)
     return this.#buildDetail(conversation)
+  }
+
+  async canAccessClinicianSession(
+    actor: AgentSessionActor,
+    sessionId: string,
+  ): Promise<boolean> {
+    try {
+      const { meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+        return false
+      }
+      return true
+    } catch {
+      return false
+    }
   }
 
   async handleOpenArtifactWake(params: WakeDeliverParams): Promise<WakeAnswer> {

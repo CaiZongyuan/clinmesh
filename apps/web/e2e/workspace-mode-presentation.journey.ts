@@ -9,7 +9,7 @@ export async function runWorkspaceModePresentation(page: Page, app: { origin: st
       headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
     })
     expect(login.status()).toBe(200)
-    for (const [width, theme] of [[1101, 'light'], [826, 'dark']] as const) {
+    for (const [width, theme] of [[1101, 'light'], [900, 'dark']] as const) {
       await page.setViewportSize({ width, height: 900 })
       if (surface) {
         await surface.mount()

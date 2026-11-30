@@ -504,6 +504,99 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
 
     unsub()
   })
+
+  it('scopes /api/open-artifact/events SSE stream to the authenticated actor and owned sessions', async () => {
+    const fake = await startFakeDaemon()
+    fakeDaemons.push(fake)
+
+    const { runtime } = await createRuntime({
+      openArtifact: {
+        enabled: true,
+        autoStart: false,
+        home: fake.home,
+        workspaceDir: join(dirOrFallback(), 'ws-sse-scope'),
+      },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const nurseCookie = await signIn(runtime, 'triage@demo.clinmesh.local')
+    await runtime.openArtifact.startDaemon()
+    expect(fake.connected).toBe(true)
+
+    const doctorSession = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ title: '医生私有产物会话' }),
+    })).json())
+
+    const doctorAbort = new AbortController()
+    const nurseAbort = new AbortController()
+
+    const doctorRes = await runtime.app.request('/api/open-artifact/events', {
+      headers: { cookie: doctorCookie },
+      signal: doctorAbort.signal,
+    })
+    const nurseRes = await runtime.app.request('/api/open-artifact/events', {
+      headers: { cookie: nurseCookie },
+      signal: nurseAbort.signal,
+    })
+    expect(doctorRes.status).toBe(200)
+    expect(nurseRes.status).toBe(200)
+
+    const collectSse = async (response: Response) => {
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+      let text = ''
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          text += decoder.decode(value, { stream: true })
+        }
+      } catch {
+        // Expected on abort
+      }
+      return text
+    }
+
+    const doctorReading = collectSse(doctorRes)
+    const nurseReading = collectSse(nurseRes)
+
+    // Allow initial state events and subscriptions to attach
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 60))
+
+    // Trigger host.open for doctor's session
+    await fake.open({
+      session: doctorSession.session.sessionId,
+      url: 'open-artifact://artifact/art-private-doctor',
+      view_url: `${fake.url}/a/art-private-doctor`,
+      title: '仅医生可见的私有产物',
+    })
+
+    // Also trigger an unscoped host.open (session null) — fail-closed for all SSE clients
+    await fake.open({
+      url: 'open-artifact://artifact/art-unscoped',
+      view_url: `${fake.url}/a/art-unscoped`,
+      title: '无归属会话产物',
+    })
+
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 120))
+    doctorAbort.abort()
+    nurseAbort.abort()
+
+    const [doctorStream, nurseStream] = await Promise.all([doctorReading, nurseReading])
+    expect(doctorStream).toContain('event: state')
+    expect(doctorStream).toContain('event: host-open')
+    expect(doctorStream).toContain('art-private-doctor')
+    expect(doctorStream).not.toContain('art-unscoped')
+
+    expect(nurseStream).toContain('event: state')
+    expect(nurseStream).not.toContain('event: host-open')
+    expect(nurseStream).not.toContain('art-private-doctor')
+    expect(nurseStream).not.toContain('仅医生可见的私有产物')
+    expect(nurseStream).not.toContain(doctorSession.session.sessionId)
+    expect(nurseStream).not.toContain('art-unscoped')
+  })
 })
 
 function dirOrFallback(): string {

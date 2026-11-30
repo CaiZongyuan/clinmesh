@@ -8,6 +8,7 @@ export interface SpeakOptions {
   patientGender?: string | undefined
   patientBirthDate?: string | undefined
   rate?: number | undefined
+  silentOnUnsupported?: boolean | undefined
 }
 
 export interface UseSpeechPlaybackOptions {
@@ -155,6 +156,12 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
     const resolvedRate = speakOptions?.rate ?? settings.speechRate
 
     const runWebSpeechChunks = async (startIndex: number) => {
+      const browserSpeechUnsupported = typeof window === 'undefined'
+        || typeof window.speechSynthesis === 'undefined'
+        || typeof SpeechSynthesisUtterance === 'undefined'
+      if (browserSpeechUnsupported && speakOptions?.silentOnUnsupported) {
+        return
+      }
       for (let i = startIndex; i < chunks.length; i += 1) {
         if (isCancelled()) return
         await speakWithBrowserSynthesis(chunks[i]!, localeRef.current, resolvedRate, isCancelled)

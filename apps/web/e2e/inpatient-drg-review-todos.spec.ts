@@ -10,11 +10,11 @@ test('医生只确认一次耗材清单，完成手术后按原确认来源核�
   await runMaterialPlanReviewJourney(page, pciAgentApp, () => page.goto(`${pciAgentApp.origin}/inpatient`).then(() => undefined))
 })
 
-test('病案岗位从病案页处理分组待办并交接未解决责任', async ({ page, pciAgentApp }) => {
+test('病案岗位从病案页识别缺规则分组复核且不触发模型请求', async ({ page, pciAgentApp }) => {
   await runMedicalRecordsReviewJourney(page, pciAgentApp, () => page.goto(`${pciAgentApp.origin}/inpatient`).then(() => undefined))
 })
 
-test('真实住院入口展示术后差异、已核验解释、岗位处置与未解决责任交接', async ({ page, pciAgentApp }) => {
+test('真实住院入口展示术后差异、来源定位与岗位处置', async ({ page, pciAgentApp }) => {
   const prepared = await prepareDrgReviewBrowser(pciAgentApp)
   await runDrgReviewJourney(page, pciAgentApp, prepared, () => page.goto(`${pciAgentApp.origin}/inpatient`).then(() => undefined))
 })

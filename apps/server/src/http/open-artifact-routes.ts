@@ -1,12 +1,13 @@
 import type { Context, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
+import { resolveAccessibleDoctorSessionRoles } from '@clinmesh/contracts/agent-sessions'
 import {
   updateOpenArtifactConfigRequestSchema,
   updateOpenArtifactMetadataRequestSchema,
   type OpenArtifactSseEvent,
 } from '@clinmesh/contracts/open-artifact'
 import { z } from 'zod'
-import type { AgentSessionService } from '../application/agent-session-service.ts'
+import type { AgentSessionActor, AgentSessionService } from '../application/agent-session-service.ts'
 import type { IdentityService } from '../application/identity-service.ts'
 import type { OpenArtifactService } from '../application/open-artifact-service.ts'
 
@@ -23,9 +24,16 @@ export function registerOpenArtifactRoutes(
 ): void {
   const { identity, agentSessions, openArtifact, apiErrorResponse } = options
 
-  async function resolveActor(context: Context) {
+  async function resolveActor(context: Context): Promise<AgentSessionActor> {
     const session = await identity.resolveSessionContext(context.req.raw.headers)
-    return session.actor
+    const accessibleRoleCodes = resolveAccessibleDoctorSessionRoles(
+      session.actor.roleCode,
+      session.availableRoles.map(role => role.code),
+    )
+    return {
+      ...session.actor,
+      accessibleRoleCodes,
+    }
   }
 
   app.get('/api/open-artifact/status', async (context) => {
@@ -187,8 +195,9 @@ export function registerOpenArtifactRoutes(
   })
 
   app.get('/api/open-artifact/events', async (context) => {
+    let actor: AgentSessionActor
     try {
-      await resolveActor(context)
+      actor = await resolveActor(context)
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -206,6 +215,12 @@ export function registerOpenArtifactRoutes(
         if (controller.signal.aborted) return
         writeChain = writeChain.then(async () => {
           if (controller.signal.aborted) return
+          if (event.type === 'host-open' || event.type === 'artifact-changed') {
+            const sessionId = event.sessionId?.trim() ?? ''
+            if (sessionId.length === 0) return
+            const allowed = await agentSessions.canAccessClinicianSession(actor, sessionId)
+            if (!allowed || controller.signal.aborted) return
+          }
           await stream.writeSSE({
             event: event.type,
             data: JSON.stringify(event),

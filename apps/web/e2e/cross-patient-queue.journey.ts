@@ -132,8 +132,8 @@ export async function confirmLibraryVisit(page: Page) {
 export async function runPatientLibraryQueueJourney(page: Page, app: App, options: QueueJourneyOptions = {}) {
   const observer = await observeQueuePage(page)
   const prepared = await preparePatientLibraryQueue(page, app)
-  const [first, second, third] = prepared.ordered
-  if (!first || !second || !third) throw new Error('Expected three brief-ready synthetic patients')
+  const [first, second, ...rest] = prepared.ordered
+  if (!first || !second || rest.length === 0) throw new Error('Expected at least three brief-ready synthetic patients')
   const posts: string[] = []
   page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/actions/start-outpatient-visit')) posts.push(new URL(request.url()).pathname) })
   await openPatientLibrary(page, app, options)
@@ -160,18 +160,18 @@ export async function runPatientLibraryQueueJourney(page: Page, app: App, option
   await expect(page.getByRole('heading', { name: first.name, exact: true })).toBeVisible()
   await expect(continuation.getByRole('button', { name: `下一位：${second.name}`, exact: true })).toBeVisible()
   expect(posts).toHaveLength(1)
-  for (const target of [second, third]) {
+  for (const [offset, target] of [second, ...rest].entries()) {
     await options.stage?.(`患者库：显式选择${target.name}，再次人工确认`)
     await continuation.getByRole('button', { name: `下一位：${target.name}`, exact: true }).click()
     await expect(page.getByRole('heading', { name: target.name, exact: true })).toBeVisible()
-    expect(posts).toHaveLength(target.profileId === second.profileId ? 1 : 2)
+    expect(posts).toHaveLength(offset + 1)
     await confirmLibraryVisit(page)
     await expect(continuation).toContainText('当前患者门诊已开始')
     await expect(page.getByRole('heading', { name: target.name, exact: true })).toBeVisible()
   }
   await expect(continuation).toContainText('当前队列已完成')
   await expect(continuation.getByRole('button', { name: /^下一位：/ })).toHaveCount(0)
-  expect(posts).toHaveLength(3)
+  expect(posts).toHaveLength(prepared.ordered.length)
   for (const item of prepared.ordered) {
     const detail = syntheticPatientProfileDetailSchema.parse(await (await prepared.api.get(`/api/sim/v1/synthetic-patients/${item.profileId}`)).json())
     expect(detail.case?.status).toBe('started')

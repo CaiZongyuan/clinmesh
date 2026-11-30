@@ -228,7 +228,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
 
     // 8. Navigate to /settings/developer/canvas -> default OFF, save enabled toggle
     await page.goto(`${server.origin}/settings/developer/canvas`)
-    await expect(page.getByRole('heading', { name: '协作画布' })).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByRole('heading', { name: '协作画布' }).last()).toBeVisible({ timeout: 10_000 })
     const oaToggle = page.getByTestId('oa-toggle-enabled')
     await expect(oaToggle).toHaveAttribute('aria-checked', 'false')
     await oaToggle.click()

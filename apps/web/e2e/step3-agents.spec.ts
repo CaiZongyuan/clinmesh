@@ -206,7 +206,7 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await expect(sidebar.getByTestId('assistant-entity-chip-vitals')).toBeVisible()
     await sidebar.getByLabel('向临床助手提问').fill('请结合体征补充检验建议')
     await sidebar.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
-    await expect(sidebar.getByTestId('assistant-minimap-trigger')).toBeVisible({ timeout: 10_000 })
+    await expect(sidebar.getByTestId('assistant-turn-nav-trigger')).toBeVisible({ timeout: 10_000 })
 
     // Open ephemeral Side Chat (/side), ask question, verify main thread stays clean, and insert into composer
     const userTurnCountBeforeSide = await sidebar.getByTestId('assistant-user-turn').count()
@@ -246,9 +246,9 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await page.keyboard.press('Escape')
 
     await sidebar.getByTestId('assistant-edit-branch-btn').first().click()
-    await expect(sidebar.getByTestId('assistant-branch-edit-banner')).toBeVisible()
-    await sidebar.getByTestId('assistant-branch-edit-cancel').click()
-    await expect(sidebar.getByTestId('assistant-branch-edit-banner')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-inline-editor')).toBeVisible()
+    await sidebar.getByTestId('assistant-inline-editor-cancel').click()
+    await expect(sidebar.getByTestId('assistant-inline-editor')).toHaveCount(0)
 
     await sidebar.getByRole('button', { name: '新建助手会话', exact: true }).click()
     await expect(sidebar.getByText('临床助手已就绪')).toBeVisible()

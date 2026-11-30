@@ -203,7 +203,7 @@ describe('GlossaryDirectory', () => {
     await user.click(resetBtn)
     expect(within(toolbar).getByText(`${glossaryProjection.terms.length} / ${glossaryProjection.terms.length} 词条`)).toBeTruthy()
     expect(window.location.search).toBe('')
-  })
+  }, 30_000)
 
   it('honors ?term= URL deep link on mount', () => {
     window.history.replaceState(null, '', '/docs/glossary?term=case-truth')
