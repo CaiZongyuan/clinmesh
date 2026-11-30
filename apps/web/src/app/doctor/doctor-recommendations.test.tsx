@@ -1737,6 +1737,46 @@ it('keeps a known confirmation success when case refresh fails and refreshes rec
   } finally { unsubscribe() }
 })
 
+it('keeps the refresh button stable when a confirmed doctor-case query refetches in the background with unchanged data', async () => {
+  const calls = stubRequests()
+  const mounted = mount(props(), true)
+  const clinical = doctorCaseDetailSchema.parse({ registrationNumber: null, caseId: 'case-fever', allergies: [], encounter: { id: 'encounter-fever', versionId: '3', status: 'in-progress' },
+    patient: { id: 'synthetic-patient', identifier: 'SYNTHETIC', name: '合成患者', synthetic: true, versionId: '1' },
+    presentation: null, priorFacts: [], status: 'first-visit', taskId: 'task', taskVersion: '1', diagnosis: { draftVersion: 2,
+      confirmation: { id: 'formal-record-1', confirmedAt: '2026-10-18T12:00:00+08:00', provenanceId: 'provenance-1', entries: [{
+        catalogItemId: 'diagnosis-fever', role: 'primary', code: 'R50.9', conditionId: 'condition-1', conditionVersion: '1', display: '发热', system: 'http://hl7.org/fhir/sid/icd-10',
+      }] } } })
+  let pendingRefresh: Promise<typeof clinical> | undefined
+  let completeRefresh: ((value: typeof clinical) => void) | undefined
+  const observer = new QueryObserver(mounted.client, { queryKey: ['doctor-case', 'scope', 'case-fever'], queryFn: async () => pendingRefresh ?? clinical, retry: false })
+  const unsubscribe = observer.subscribe(() => {})
+  const user = userEvent.setup()
+  try {
+    await screen.findByText('发热，未特指')
+    await user.click(confirmButton())
+    await waitFor(() => expect(mounted.client.isMutating()).toBe(0))
+    expect(await screen.findByRole('button', { name: /^刷新$/ })).toHaveProperty('disabled', false)
+    expect(screen.queryByRole('button', { name: /^刷新记录$/ })).toBeNull()
+
+    pendingRefresh = new Promise<typeof clinical>(resolve => { completeRefresh = resolve })
+    await act(async () => {
+      void mounted.client.invalidateQueries({ queryKey: ['doctor-case', 'scope', 'case-fever'] })
+    })
+    await user.click(screen.getByRole('button', { name: /^刷新$/ }))
+    await waitFor(() => expect(mounted.client.isMutating()).toBe(0))
+    await act(async () => {
+      completeRefresh?.(clinical)
+      await pendingRefresh
+    })
+    expect(screen.queryByRole('button', { name: /^刷新记录$/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /^刷新$/ })).toHaveProperty('disabled', false)
+    expect(calls.filter(call => call.path.endsWith('/actions/generate'))).toHaveLength(1)
+  } finally {
+    completeRefresh?.(clinical)
+    unsubscribe()
+  }
+})
+
 it('does not describe missing-evidence results as checked against the latest information', async () => {
   stubRequests(() => state({ status: 'missing-evidence', items: [] })); mount(props())
   await screen.findByText('暂无可直接开具的项目，可查看说明。')
