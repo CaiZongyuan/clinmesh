@@ -5,11 +5,16 @@ import {
   updateOpenArtifactConfigRequestSchema,
   updateOpenArtifactMetadataRequestSchema,
   type OpenArtifactSseEvent,
+  type OpenArtifactStatusResponse,
+  type OpenArtifactSummary,
 } from '@clinmesh/contracts/open-artifact'
 import { z } from 'zod'
 import type { AgentSessionActor, AgentSessionService } from '../application/agent-session-service.ts'
 import type { IdentityService } from '../application/identity-service.ts'
-import type { OpenArtifactService } from '../application/open-artifact-service.ts'
+import {
+  OpenArtifactServiceError,
+  type OpenArtifactService,
+} from '../application/open-artifact-service.ts'
 
 const artifactIdParamSchema = z.string().trim().min(1).max(160).regex(/^[A-Za-z0-9._-]+$/)
 
@@ -36,12 +41,58 @@ export function registerOpenArtifactRoutes(
     }
   }
 
+  async function filterOwnedArtifacts(
+    actor: AgentSessionActor,
+    artifacts: readonly OpenArtifactSummary[],
+  ): Promise<OpenArtifactSummary[]> {
+    const accessCache = new Map<string, boolean>()
+    const owned: OpenArtifactSummary[] = []
+    for (const artifact of artifacts) {
+      const sessionId = artifact.sessionId?.trim() ?? ''
+      if (sessionId.length === 0) continue
+      let allowed = accessCache.get(sessionId)
+      if (allowed === undefined) {
+        allowed = await agentSessions.canAccessClinicianSession(actor, sessionId)
+        accessCache.set(sessionId, allowed)
+      }
+      if (allowed) {
+        owned.push(artifact)
+      }
+    }
+    return owned
+  }
+
+  async function scopeStatus(
+    actor: AgentSessionActor,
+    status: OpenArtifactStatusResponse,
+  ): Promise<OpenArtifactStatusResponse> {
+    return {
+      ...status,
+      artifacts: await filterOwnedArtifacts(actor, status.artifacts),
+    }
+  }
+
+  async function assertArtifactOwned(
+    actor: AgentSessionActor,
+    artifactId: string,
+    options: { startIfStopped?: boolean } = {},
+  ): Promise<void> {
+    const summary = await openArtifact.getArtifactSummary(artifactId, options)
+    if (summary === null) {
+      throw new OpenArtifactServiceError('OPEN_ARTIFACT_NOT_FOUND', '未找到指定的协作画布产物。', 404)
+    }
+    const sessionId = summary.sessionId?.trim() ?? ''
+    if (sessionId.length === 0 || !(await agentSessions.canAccessClinicianSession(actor, sessionId))) {
+      throw new OpenArtifactServiceError('OPEN_ARTIFACT_FORBIDDEN', '无权访问其他账号或未归属当前会话的协作画布产物。', 403)
+    }
+  }
+
   app.get('/api/open-artifact/status', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const status = await openArtifact.getStatus()
-      return context.json(status)
+      return context.json(await scopeStatus(actor, status))
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -54,7 +105,7 @@ export function registerOpenArtifactRoutes(
       const actor = await resolveActor(context)
       const patch = updateOpenArtifactConfigRequestSchema.parse(await context.req.json())
       const status = await agentSessions.updateOpenArtifactConfig(actor, patch)
-      return context.json(status)
+      return context.json(await scopeStatus(actor, status))
     } catch (error) {
       return apiErrorResponse(context, error, 'The Open Artifact configuration payload is invalid')
     }
@@ -66,7 +117,7 @@ export function registerOpenArtifactRoutes(
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveActor(context)
       const status = await agentSessions.resetOpenArtifactConfig(actor)
-      return context.json(status)
+      return context.json(await scopeStatus(actor, status))
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -78,7 +129,7 @@ export function registerOpenArtifactRoutes(
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveActor(context)
       const status = await agentSessions.startOpenArtifactDaemon(actor)
-      return context.json(status)
+      return context.json(await scopeStatus(actor, status))
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -88,9 +139,9 @@ export function registerOpenArtifactRoutes(
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const status = await openArtifact.stopDaemon()
-      return context.json(status)
+      return context.json(await scopeStatus(actor, status))
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -102,7 +153,7 @@ export function registerOpenArtifactRoutes(
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveActor(context)
       const status = await agentSessions.restartOpenArtifactDaemon(actor)
-      return context.json(status)
+      return context.json(await scopeStatus(actor, status))
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -111,9 +162,12 @@ export function registerOpenArtifactRoutes(
   app.get('/api/open-artifact/artifacts', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const list = await openArtifact.listArtifactsAndTypes()
-      return context.json(list)
+      return context.json({
+        ...list,
+        artifacts: await filterOwnedArtifacts(actor, list.artifacts),
+      })
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -123,8 +177,9 @@ export function registerOpenArtifactRoutes(
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const id = artifactIdParamSchema.parse(context.req.param('id'))
+      await assertArtifactOwned(actor, id, { startIfStopped: true })
       const opened = await openArtifact.openArtifact(id)
       return context.json(opened)
     } catch (error) {
@@ -136,9 +191,10 @@ export function registerOpenArtifactRoutes(
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const id = artifactIdParamSchema.parse(context.req.param('id'))
       const patch = updateOpenArtifactMetadataRequestSchema.parse(await context.req.json())
+      await assertArtifactOwned(actor, id, { startIfStopped: true })
       const artifact = await openArtifact.updateArtifactMetadata(id, patch)
       return context.json({ artifact })
     } catch (error) {
@@ -150,8 +206,9 @@ export function registerOpenArtifactRoutes(
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const id = artifactIdParamSchema.parse(context.req.param('id'))
+      await assertArtifactOwned(actor, id, { startIfStopped: true })
       const result = await openArtifact.deleteArtifact(id)
       return context.json(result)
     } catch (error) {
@@ -161,9 +218,10 @@ export function registerOpenArtifactRoutes(
 
   app.get('/api/open-artifact/artifacts/:id/thumbnail', async (context) => {
     try {
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const id = artifactIdParamSchema.parse(context.req.param('id'))
       const version = context.req.query('v')
+      await assertArtifactOwned(actor, id, { startIfStopped: false })
       const thumb = await openArtifact.fetchArtifactThumbnail(id, version)
       if (!thumb) {
         return context.json({ error: 'No thumbnail available' }, 404)
@@ -253,10 +311,8 @@ export function registerOpenArtifactRoutes(
         }
         controller.signal.addEventListener('abort', () => resolveDone(), { once: true })
       })
-
       clearInterval(ping)
       unsubscribe()
-      await writeChain
     })
   })
 }

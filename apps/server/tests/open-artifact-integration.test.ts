@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -8,12 +9,15 @@ import {
   fauxToolCall,
   getSystemMessageText,
 } from '@earendil-works/pi-ai'
+import { LIBRARY_ROUTES } from '@open-artifact/protocol'
 import { startFakeDaemon, type FakeDaemon } from '@open-artifact/harness-kit/testing'
 import {
   agentSessionDetailSchema,
   LLM_RUNTIME_HEADERS,
 } from '@clinmesh/contracts/agent-sessions'
 import {
+  OPEN_ARTIFACT_HARNESS_NAME,
+  openArtifactListResponseSchema,
   openArtifactStatusResponseSchema,
   type OpenArtifactSseEvent,
 } from '@clinmesh/contracts/open-artifact'
@@ -596,6 +600,199 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     expect(nurseStream).not.toContain('仅医生可见的私有产物')
     expect(nurseStream).not.toContain(doctorSession.session.sessionId)
     expect(nurseStream).not.toContain('art-unscoped')
+  })
+
+  it('scopes Open Artifact REST endpoints (/status, /artifacts, open, patch, delete, thumbnail) to owned sessions', async () => {
+    const libraryHome = await mkdtemp(join(tmpdir(), 'clinmesh-oa-rest-home-'))
+    directories.push(libraryHome)
+    const token = 'rest-isolation-token'
+    const mutations: string[] = []
+    let artifactsMap = new Map<string, {
+      id: string
+      url: string
+      view_url: string
+      title: string
+      type: string
+      owner?: { harness: string; session?: string }
+      pinned?: boolean
+      thumbnail?: string
+    }>()
+
+    const libraryServer = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/__open-artifact/health') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ openArtifact: 1, version: '0.18.0-stub', pid: process.pid }))
+        return
+      }
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 'unauthorized' }))
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8')
+        const body = rawBody.length > 0 ? JSON.parse(rawBody) as Record<string, unknown> : {}
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifacts}`) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ artifacts: [...artifactsMap.values()] }))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.types}`) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ types: [{ id: 'slides', title: 'Slides', description: 'Deck' }] }))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifact}`) {
+          const found = artifactsMap.get(url.searchParams.get('id') ?? '')
+          res.writeHead(found ? 200 : 404, { 'content-type': 'application/json' })
+          res.end(JSON.stringify(found ?? { code: 'not_found', message: 'Not found' }))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.update}`) {
+          const id = String(body.id ?? '')
+          mutations.push(`update:${id}`)
+          const found = artifactsMap.get(id)
+          if (!found) {
+            res.writeHead(404, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ code: 'not_found' }))
+            return
+          }
+          const updated = {
+            ...found,
+            ...(typeof body.title === 'string' ? { title: body.title } : {}),
+            ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
+          }
+          artifactsMap.set(id, updated)
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify(updated))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.delete}`) {
+          const id = String(body.id ?? '')
+          mutations.push(`delete:${id}`)
+          artifactsMap.delete(id)
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ deleted: id }))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.thumbnail}`) {
+          const id = url.searchParams.get('id') ?? ''
+          if (!artifactsMap.has(id)) {
+            res.writeHead(404)
+            res.end()
+            return
+          }
+          res.writeHead(200, { 'content-type': 'image/png' })
+          res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+          return
+        }
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 'not_found' }))
+      })
+    })
+    await new Promise<void>(resolveListen => libraryServer.listen(0, '127.0.0.1', resolveListen))
+    const addr = libraryServer.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    const daemonUrl = `http://127.0.0.1:${port}`
+    await writeFile(
+      join(libraryHome, 'daemon.json'),
+      JSON.stringify({ url: daemonUrl, port, pid: process.pid, token, version: '0.18.0-stub' }),
+      'utf8',
+    )
+
+    try {
+      const { runtime } = await createRuntime({
+        openArtifact: {
+          enabled: true,
+          autoStart: false,
+          home: libraryHome,
+          workspaceDir: join(dirOrFallback(), 'ws-rest-scope'),
+        },
+      })
+
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local')
+
+      const doctorSession = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: mockHeaders(doctorCookie),
+        body: JSON.stringify({ title: '医生私有画布会话' }),
+      })).json())
+
+      artifactsMap = new Map([
+        ['art-doc-1', {
+          id: 'art-doc-1',
+          url: 'open-artifact://artifact/art-doc-1',
+          view_url: `${daemonUrl}/a/art-doc-1`,
+          title: '医生专属汇报',
+          type: 'slides',
+          owner: { harness: OPEN_ARTIFACT_HARNESS_NAME, session: doctorSession.session.sessionId },
+          pinned: false,
+          thumbnail: 'v1',
+        }],
+        ['art-external-1', {
+          id: 'art-external-1',
+          url: 'open-artifact://artifact/art-external-1',
+          view_url: `${daemonUrl}/a/art-external-1`,
+          title: '外部未归属文档',
+          type: 'docs',
+        }],
+      ])
+
+      // Doctor sees ONLY their owned artifact; external unowned artifact is hidden
+      const docList = openArtifactListResponseSchema.parse(await (await runtime.app.request('/api/open-artifact/artifacts', {
+        headers: { cookie: doctorCookie },
+      })).json())
+      expect(docList.artifacts.map(a => a.id)).toEqual(['art-doc-1'])
+
+      const docStatus = openArtifactStatusResponseSchema.parse(await (await runtime.app.request('/api/open-artifact/status', {
+        headers: { cookie: doctorCookie },
+      })).json())
+      expect(docStatus.artifacts.map(a => a.id)).toEqual(['art-doc-1'])
+
+      // Triage user sees NO artifacts in /status or /artifacts
+      const triageList = openArtifactListResponseSchema.parse(await (await runtime.app.request('/api/open-artifact/artifacts', {
+        headers: { cookie: triageCookie },
+      })).json())
+      expect(triageList.artifacts).toEqual([])
+
+      const triageStatus = openArtifactStatusResponseSchema.parse(await (await runtime.app.request('/api/open-artifact/status', {
+        headers: { cookie: triageCookie },
+      })).json())
+      expect(triageStatus.artifacts).toEqual([])
+
+      // Triage user gets 403 on all ID-based artifact routes and never triggers daemon mutations
+      expect((await runtime.app.request('/api/open-artifact/artifacts/art-doc-1/open', {
+        method: 'POST',
+        headers: { cookie: triageCookie, origin },
+      })).status).toBe(403)
+      expect((await runtime.app.request('/api/open-artifact/artifacts/art-doc-1', {
+        method: 'PATCH',
+        headers: { cookie: triageCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '篡改标题' }),
+      })).status).toBe(403)
+      expect((await runtime.app.request('/api/open-artifact/artifacts/art-doc-1', {
+        method: 'DELETE',
+        headers: { cookie: triageCookie, origin },
+      })).status).toBe(403)
+      expect((await runtime.app.request('/api/open-artifact/artifacts/art-doc-1/thumbnail', {
+        headers: { cookie: triageCookie },
+      })).status).toBe(403)
+      expect(mutations).toEqual([])
+
+      // Doctor can access thumbnail for their own artifact, and gets 403 for unowned external artifact
+      expect((await runtime.app.request('/api/open-artifact/artifacts/art-doc-1/thumbnail', {
+        headers: { cookie: doctorCookie },
+      })).status).toBe(200)
+      expect((await runtime.app.request('/api/open-artifact/artifacts/art-external-1/thumbnail', {
+        headers: { cookie: doctorCookie },
+      })).status).toBe(403)
+    } finally {
+      await new Promise<void>(resolveClose => libraryServer.close(() => resolveClose()))
+    }
   })
 })
 

@@ -857,6 +857,32 @@ export class OpenArtifactService {
     }
   }
 
+  async getArtifactSummary(
+    id: string,
+    options: { startIfStopped?: boolean } = {},
+  ): Promise<OpenArtifactSummary | null> {
+    if (!this.#config.enabled) {
+      return null
+    }
+    const startIfStopped = options.startIfStopped ?? false
+    if (!startIfStopped) {
+      const daemon = await readDaemon(this.#home)
+      if (!daemon) return null
+    }
+    try {
+      const detail = await this.#libraryJson<ArtifactView>(LIBRARY_ROUTES.artifact, {
+        query: { id },
+        startIfStopped,
+      })
+      return this.#mapArtifactView(detail)
+    } catch (error) {
+      if (error instanceof OpenArtifactServiceError && error.status === 404) {
+        return null
+      }
+      throw error
+    }
+  }
+
   async openArtifact(id: string): Promise<OpenArtifactOpenResponse> {
     const harness = await this.#ensureConnected(true)
     await this.#refreshEmbedOrigins(harness)

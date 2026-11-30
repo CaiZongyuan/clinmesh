@@ -115,6 +115,7 @@ describe('Node.js server configuration', () => {
       // 影像素材默认位置：清单在仓库根目录，像素安装在 .data 下。
       imagingAssetDirectory: defaultImagingAssetDirectory,
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
+      localCliProvidersEnabled: true,
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,

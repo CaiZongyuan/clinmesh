@@ -1314,16 +1314,106 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     })
     expect(crossReadRes.status).toBe(200)
 
-    // Single-role outpatient doctor stays strictly isolated from inpatient sessions
+    // Single-role outpatient doctor stays strictly isolated from another account's sessions (even same roleCode!)
     const isolatedListRes = await runtime.app.request('/api/agents/sessions', {
       headers: { cookie: singleDoctorCookie },
     })
     const isolatedList = listAgentSessionsResponseSchema.parse(await isolatedListRes.json())
     expect(isolatedList.sessions.some(s => s.sessionId === inpatientSession.session.sessionId)).toBe(false)
+    expect(isolatedList.sessions.some(s => s.sessionId === outpatientSession.session.sessionId)).toBe(false)
+    expect(isolatedList.sessions.some(s => s.sessionId === generalSession.session.sessionId)).toBe(false)
 
-    const isolatedReadRes = await runtime.app.request(`/api/agents/sessions/${inpatientSession.session.sessionId}`, {
+    const isolatedSearchRes = await runtime.app.request('/api/agents/sessions/search?q=%E5%BC%A0%E7%90%B4', {
       headers: { cookie: singleDoctorCookie },
     })
-    expect(isolatedReadRes.status).toBe(403)
+    expect(isolatedSearchRes.status).toBe(200)
+    const isolatedSearch = searchAgentSessionsResponseSchema.parse(await isolatedSearchRes.json())
+    expect(isolatedSearch.matches.some(m => m.session.sessionId === outpatientSession.session.sessionId)).toBe(false)
+
+    for (const forbiddenId of [inpatientSession.session.sessionId, outpatientSession.session.sessionId, generalSession.session.sessionId]) {
+      const readRes = await runtime.app.request(`/api/agents/sessions/${forbiddenId}`, {
+        headers: { cookie: singleDoctorCookie },
+      })
+      expect(readRes.status).toBe(403)
+    }
+  })
+
+  it('preserves active turn provider bindings in FIFO order when queued turns are bound and recalled', async () => {
+    const { runtime } = await createTestRuntime()
+    const providers = runtime.agentSessions.providers
+    const seenAuthHeaders: string[] = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (_input, init) => {
+      const headers = new Headers(init?.headers)
+      seenAuthHeaders.push(headers.get('authorization') ?? '')
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-fifo',
+          object: 'chat.completion',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    try {
+      const sid = `prov-fifo-${randomUUID()}`
+      const cfg1 = providers.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn-one-secret',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
+      }))!
+      const cfg2 = providers.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn-two-secret',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
+      }))!
+      const cfg3 = providers.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn-three-secret',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
+      }))!
+
+      const token1 = providers.bindTurn(sid, cfg1)
+      const token2 = providers.bindTurn(sid, cfg2)
+      const token3 = providers.bindTurn(sid, cfg3)
+
+      const model = providers.models.getModel(cfg1.internalProviderId, cfg1.modelId)!
+      const callOnce = async () => {
+        const stream = providers.models.streamSimple(
+          model,
+          { messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+          { sessionId: sid },
+        )
+        for await (const _event of stream) {
+          // drain
+        }
+      }
+
+      // While Turn 1 is active, queued Turn 2 & Turn 3 must NOT overwrite Turn 1's API key
+      await callOnce()
+      expect(seenAuthHeaders.at(-1)).toBe('Bearer sk-turn-one-secret')
+
+      // Recalling/releasing Turn 2 must NOT remove Turn 1's active binding
+      providers.releaseTurn(sid, token2)
+      await callOnce()
+      expect(seenAuthHeaders.at(-1)).toBe('Bearer sk-turn-one-secret')
+
+      // Completing Turn 1 promotes Turn 3's queued binding cleanly
+      providers.releaseTurn(sid, token1)
+      await callOnce()
+      expect(seenAuthHeaders.at(-1)).toBe('Bearer sk-turn-three-secret')
+
+      providers.releaseTurn(sid, token3)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })

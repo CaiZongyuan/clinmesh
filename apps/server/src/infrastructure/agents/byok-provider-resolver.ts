@@ -482,7 +482,7 @@ export class ClinMeshProviderRegistry {
   readonly #serverDefault: ServerDefaultLlmConfig | undefined
   readonly #injectedChatCompletions: JsonChatCompletionsProvider | undefined
   readonly #localProviders: LocalCliProviderStore
-  readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding>()
+  readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #ephemeralSecrets = new Set<string>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
@@ -702,19 +702,33 @@ export class ClinMeshProviderRegistry {
         ...(config.localRuntime.thinkingLevelMap === undefined ? {} : { thinkingLevelMap: config.localRuntime.thinkingLevelMap }),
       })
     }
-    this.#ephemeralBySession.set(providerSessionId, {
+    const entry: EphemeralTurnBinding = {
       token,
       config,
       createdAt: Date.now(),
-    })
+    }
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) {
+      this.#ephemeralBySession.set(providerSessionId, [entry])
+    } else {
+      queue.push(entry)
+    }
     return token
   }
 
   releaseTurn(providerSessionId: string, token: string): void {
-    const current = this.#ephemeralBySession.get(providerSessionId)
-    if (current !== undefined && current.token === token) {
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) return
+    const next = queue.filter(entry => entry.token !== token)
+    if (next.length === 0) {
       this.#ephemeralBySession.delete(providerSessionId)
+    } else {
+      this.#ephemeralBySession.set(providerSessionId, next)
     }
+  }
+
+  #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
+    return providerSessionId === undefined ? undefined : this.#ephemeralBySession.get(providerSessionId)?.[0]
   }
 
   redact(text: string): string {
@@ -1118,7 +1132,7 @@ export class ClinMeshProviderRegistry {
       context: TranscriptContext,
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream => {
-      const binding = options?.sessionId === undefined ? undefined : this.#ephemeralBySession.get(options.sessionId)
+      const binding = this.#activeBinding(options?.sessionId)
       const resolvedApiKey = binding?.config.apiKey
         ?? (this.#serverDefault?.provider === publicKind ? this.#serverDefault.apiKey : undefined)
       const resolvedBaseUrl = binding?.config.baseUrl
@@ -1167,7 +1181,7 @@ export class ClinMeshProviderRegistry {
       context: TranscriptContext,
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream => {
-      const binding = options?.sessionId === undefined ? undefined : this.#ephemeralBySession.get(options.sessionId)
+      const binding = this.#activeBinding(options?.sessionId)
       const runtime = binding?.config.localRuntime
       if (runtime === undefined) {
         return this.#immediateErrorStream(
@@ -1241,7 +1255,7 @@ export class ClinMeshProviderRegistry {
       _context: TranscriptContext,
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream => {
-      const binding = options?.sessionId === undefined ? undefined : this.#ephemeralBySession.get(options.sessionId)
+      const binding = this.#activeBinding(options?.sessionId)
       const invocation = binding?.config.injectedInvocation
       if (invocation === undefined) {
         return this.#immediateErrorStream(

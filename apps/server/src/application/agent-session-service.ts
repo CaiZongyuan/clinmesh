@@ -1557,6 +1557,9 @@ export class AgentSessionService {
       const conversationId = item.conversationId as ConversationId
       const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
       if (meta === undefined || meta.deleted) continue
+      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+        continue
+      }
       const live = await this.#harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT)
       const conv = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT)
       if (conv === undefined) continue
@@ -1838,27 +1841,37 @@ export class AgentSessionService {
       ...meta,
       actorId: actor.actorId,
     }
+    const whenBusy = input.whenBusy ?? 'reject'
+    const liveBeforeSubmit = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+    const isBusy = liveBeforeSubmit?.run !== undefined
+    if (isBusy && whenBusy === 'reject') {
+      throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请等待完成或先停止生成。', 409)
+    }
     const providerSessionId = await this.#ensureProviderSessionId(conversation)
     const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
     const approvedMemories = await this.#approvedMemoriesFor(actor)
     this.#activeActorByConversation.set(conversation.id, actor.actorId)
     this.#lastTurnLlmBySession.set(meta.sessionId, resolved)
     this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
-    this.#devReflection.startTurn(conversation.id)
+    if (!isBusy) {
+      this.#devReflection.startTurn(conversation.id)
+    }
     const openArtifactActive = this.#openArtifact.isEnabledForSession({
       presentationEnabled: isPresentationEnabled(metaWithActor),
       isClinicalDrawer: metaWithActor.encounterId !== null,
     })
-    if (openArtifactActive) {
+    if (openArtifactActive && !isBusy) {
       void this.#openArtifact.attachSession(metaWithActor.sessionId, metaWithActor.title, 'running').catch(() => undefined)
     }
 
     try {
-      await conversation.configure({
-        model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
-        thinkingLevel: resolved.thinkingLevel,
-        ...this.#clinicianAgentConfig(metaWithActor, approvedMemories, verifiedFocusedArtifact),
-      }, BACKGROUND_CONTEXT)
+      if (!isBusy) {
+        await conversation.configure({
+          model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
+          thinkingLevel: resolved.thinkingLevel,
+          ...this.#clinicianAgentConfig(metaWithActor, approvedMemories, verifiedFocusedArtifact),
+        }, BACKGROUND_CONTEXT)
+      }
 
       await conversation.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
@@ -1874,21 +1887,24 @@ export class AgentSessionService {
       const submission = await conversation.submit({
         type: 'input',
         content: input.content,
-        whenBusy: input.whenBusy ?? 'reject',
+        whenBusy,
         ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
       }, BACKGROUND_CONTEXT)
 
       void submission.wait(BACKGROUND_CONTEXT)
         .then(() => undefined, () => undefined)
-        .finally(() => {
+        .finally(async () => {
           this.#providers.releaseTurn(providerSessionId, bindingToken)
           if (openArtifactActive) {
-            void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
+            const liveAfter = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)
+            if (liveAfter?.run === undefined) {
+              void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
+            }
           }
         })
     } catch (error) {
       this.#providers.releaseTurn(providerSessionId, bindingToken)
-      if (openArtifactActive) {
+      if (openArtifactActive && !isBusy) {
         void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
       }
       if (error instanceof ConversationBusy) {
@@ -2177,6 +2193,9 @@ export class AgentSessionService {
       const conversationId = item.conversationId as ConversationId
       const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
       if (meta === undefined || meta.deleted) continue
+      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+        continue
+      }
       const live = await this.#harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT)
       const conv = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT)
       if (conv === undefined) continue
@@ -2606,10 +2625,7 @@ export class AgentSessionService {
     sessionId: string,
   ): Promise<boolean> {
     try {
-      const { meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
-        return false
-      }
+      await this.#resolveOwnedClinicianSession(actor, sessionId)
       return true
     } catch {
       return false
@@ -3150,6 +3166,9 @@ export class AgentSessionService {
     const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT)
     if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
       throw new AgentSessionError('AGENT_SESSION_NOT_FOUND', '助手会话已删除。', 404)
+    }
+    if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+      throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权访问其他账号的助手会话。', 403)
     }
     return { conversation, meta }
   }
