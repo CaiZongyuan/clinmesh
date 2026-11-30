@@ -20,7 +20,7 @@ import {
   type AgentSessionSseEvent,
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
-import type { AgentSessionActor, AgentSessionService } from '../application/agent-session-service.ts'
+import { AgentSessionError, type AgentSessionActor, type AgentSessionService } from '../application/agent-session-service.ts'
 import type { IdentityService } from '../application/identity-service.ts'
 
 const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
@@ -70,9 +70,12 @@ export function registerAgentSessionRoutes(
   app.get('/api/agents/providers/catalog', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const refresh = context.req.query('refresh') === '1' || context.req.query('refresh') === 'true'
-      return context.json(agentSessions.providers.getCatalog({ force: refresh }))
+      return context.json(agentSessions.providers.getCatalog({
+        force: refresh,
+        includeLocalProviders: actor.roleCode === 'administrator',
+      }))
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -82,12 +85,16 @@ export function registerAgentSessionRoutes(
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const body = testLlmProviderRequestSchema.parse(await context.req.json())
+      if (body.mode === 'local' && actor.roleCode !== 'administrator') {
+        throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '仅管理员可测试或使用宿主机本地 CLI 服务商凭证。', 403)
+      }
       const result = await agentSessions.providers.testConnection(
         body,
         context.req.raw.headers,
         context.req.raw.signal,
+        { allowLocalProviders: actor.roleCode === 'administrator' },
       )
       return context.json(result)
     } catch (error) {

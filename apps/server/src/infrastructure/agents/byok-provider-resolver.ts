@@ -569,8 +569,16 @@ export class ClinMeshProviderRegistry {
     }
   }
 
-  getCatalog(options: { force?: boolean } = {}): LlmProviderCatalogResponse {
-    const scan = this.#localProviders.scan(options)
+  getCatalog(options: { force?: boolean; includeLocalProviders?: boolean } = {}): LlmProviderCatalogResponse {
+    if (options.includeLocalProviders !== true) {
+      return {
+        discoveryEnabled: false,
+        scannedAt: new Date().toISOString(),
+        serverDefault: this.serverDefaultStatus,
+        localProviders: [],
+      }
+    }
+    const scan = this.#localProviders.scan(options.force === undefined ? {} : { force: options.force })
     return {
       discoveryEnabled: this.#localProviders.enabled,
       scannedAt: scan.scannedAt,
@@ -589,6 +597,7 @@ export class ClinMeshProviderRegistry {
     options: {
       injectedInvocation?: () => Promise<string>
       defaultModelOverride?: string
+      allowLocalProviders?: boolean
     } = {},
   ): ResolvedTurnConfig | null {
     const parsed = parseLlmHeaders(headers)
@@ -609,6 +618,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (parsed.mode === 'local' && parsed.localProviderId !== undefined) {
+      if (options.allowLocalProviders !== true) return null
       const runtime = this.#localProviders.resolveModelRuntime(parsed.localProviderId, parsed.modelId)
       if (runtime === null) return null
       const hasAuth = runtime.apiKey !== undefined
@@ -768,6 +778,7 @@ export class ClinMeshProviderRegistry {
     request: TestLlmProviderRequest,
     headers: Headers,
     signal?: AbortSignal,
+    options: { allowLocalProviders?: boolean } = {},
   ): Promise<TestLlmProviderResponse> {
     const startedAt = Date.now()
     const parsedHeaders = parseLlmHeaders(headers)
@@ -800,6 +811,16 @@ export class ClinMeshProviderRegistry {
     }
 
     if (effectiveMode === 'local') {
+      if (options.allowLocalProviders !== true) {
+        return {
+          ok: false,
+          provider: 'local',
+          modelId: request.modelId,
+          latencyMs: 0,
+          errorCode: 'LLM_PROVIDER_UNCONFIGURED',
+          message: '仅管理员可测试或使用宿主机本地 CLI 服务商凭证。',
+        }
+      }
       const localProviderId = request.localProviderId ?? parsedHeaders.localProviderId
       if (!localProviderId) {
         return {

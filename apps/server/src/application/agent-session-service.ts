@@ -1810,7 +1810,9 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
+      allowLocalProviders: actor.roleCode === 'administrator',
+    })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -1949,7 +1951,9 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
+      allowLocalProviders: actor.roleCode === 'administrator',
+    })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2029,7 +2033,9 @@ export class AgentSessionService {
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
+      allowLocalProviders: actor.roleCode === 'administrator',
+    })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2097,7 +2103,9 @@ export class AgentSessionService {
     headers: Headers,
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
+      allowLocalProviders: actor.roleCode === 'administrator',
+    })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2784,7 +2792,9 @@ export class AgentSessionService {
       throw new AgentSessionError('AGENT_SESSION_RETRY_UNAVAILABLE', '当前会话没有可重试的用户消息。', 409)
     }
 
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
+      allowLocalProviders: actor.roleCode === 'administrator',
+    })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
