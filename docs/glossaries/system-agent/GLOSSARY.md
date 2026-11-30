@@ -67,8 +67,8 @@ _Avoid_: Provenance, application log
 ## 智能体协作与操作面
 
 **Clinician Assistant**:
-嵌入医院工作台、与当前登录人类共同观察和协作的临床辅助智能体。它只能访问当前岗位与当前就诊的可见事实和页面草稿，不拥有独立越过人类提交正式临床决策的权限。
-_Avoid_: Copilot, AI sidebar, Agent Client
+与当前登录人类共享同一岗位授权与可见事实边界的内置临床智能体，既可在医院工作台右侧抽屉执行快速诊疗协同与草稿起草，也可在全屏聊天与个人智能体空间开展分析与生成式展示。它按运行入口与会话能力配置启用或关闭 **Generative Widget** 与 **Assistant Artifact** 能力，始终受限于 **Clinical Read View** 且不拥有越过人类提交正式临床决策的权限。
+_Avoid_: Copilot, AI sidebar, Agent Client, independent personal bot
 
 **Clinical Read View**:
 依据当前岗位权限与揭示规则，从医院权威事实投影出的只读临床信息视图（涵盖病史、报告、目录、指南与确定性评分）。它不是可写数据源，且永不包含未公开病例真值或未揭示隐藏事实。
@@ -114,6 +114,18 @@ _Avoid_: Separate backend, raw API proxy, duplicated service
 记录某次智能体运行实际交付的 **Clinical Playbook** 集合及其版本指纹与可用状态的可审计回执。它证明指导材料已送达该次运行，但不等同于智能体已遵循其中全部规则。
 _Avoid_: Execution log, Audit Event, prompt dump
 
+**Generative Widget**:
+嵌入 **Clinician Assistant** 单条回复中的瞬时交互式可视化视图，基于 **Clinical Read View** 呈现结构化分析与本地交互探索，不拥有独立版本链。它既不是正式临床记录，也不是 **Staged Draft**，不得直接写回 **Workspace Surface** 或触发后端 **Command**；用户可显式将其保存为 **Assistant Artifact**。
+_Avoid_: Inline app, Staged Draft, Clinical record, mini-HIS
+
+**Assistant Artifact**:
+归属当前受权工作空间、数据世代、岗位与绑定病例作用域的持久化展示与分析产物，包含不可变的 **Artifact Version** 历史与数据出处说明。它用于独立审阅、多轮迭代、版本回退与离线导出，严格保持只读分析投影边界，不作为正式临床医疗记录或业务真源。
+_Avoid_: Clinical Document, EHR record, Staged Draft, Workspace Surface
+
+**Artifact Version**:
+某一 **Assistant Artifact** 在特定时刻的不可变内容快照与修订记录，记录来源上下文、父版本与数据出处；修订或恢复历史状态均产生新的 **Artifact Version**，不原地覆盖既有历史。
+_Avoid_: Mutable draft, overwrite, file revision
+
 ## 本体与文档投影建模
 
 **Ontology Suite**:
@@ -127,3 +139,7 @@ _Avoid_: Hardcoded code path, inline ontology coupling
 **Public Manifest**:
 声明允许投影到公开静态交互式文档门户的文档页面、本体模型与资产的白名单，用于将公开文档面与内部工程资料、只读研究目录隔离。
 _Avoid_: Whole-repo export, ad-hoc sidebar config
+
+**Projection View**:
+文档门户按内容类型（核心文档、术语、本体模型、Operation、决策记录等）为 **Public Manifest** 允许范围内的事实源确定性派生的默认可视化与交互呈现形态；同类内容自动获得一致视图，它是投影而非第二份事实源。
+_Avoid_: Hand-crafted page, per-page TSX, view-owned facts

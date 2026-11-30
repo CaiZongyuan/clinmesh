@@ -1,6 +1,6 @@
 # AGENTS.md
 
-ClinMesh 是面向 Agent 的中国公立医院仿真 HIS。修改业务或接口前阅读 [系统架构](docs/ARCHITECTURE.md)、[医院业务全景](docs/BUSINESS.md) 与 [词汇表索引](GLOSSARY-MAP.md)；开发、交付、录屏或 GitHub 写入前阅读 [工程记忆](docs/memory/memory.md)；协作与授权见 [Agent 工程开发](docs/engineering/agent-development.md)，文档归属与维护规程见 [docs/AGENTS.md](docs/AGENTS.md)，包级约束见目标路径下的子目录 `AGENTS.md`（`packages/`、`apps/server/`、`apps/web/`）。
+ClinMesh 是面向 Agent 的中国公立医院仿真 HIS。修改业务或接口前阅读 [系统架构](docs/ARCHITECTURE.md)、[医院业务全景](docs/BUSINESS.md) 与 [词汇表索引](GLOSSARY-MAP.md)；开发、交付、录屏或 GitHub 写入前阅读 [工程记忆](docs/memory/memory.md)；协作与授权见 [Agent 工程开发](docs/engineering/agent-development.md)，文档归属与维护规程见 [docs/AGENTS.md](docs/AGENTS.md)，包级约束见目标路径下的子目录 `AGENTS.md`（`packages/`、`apps/server/`、`apps/web/`、`apps/docs/`）。
 
 ## 核心文档与目录铁律
 

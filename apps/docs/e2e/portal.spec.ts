@@ -106,26 +106,87 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
     }
   })
 
-  // 1. Landing Page
+  // 1. Interactive Product Landing Page (desktop)
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
-  await expect(page.getByRole('heading', { name: /ClinMesh 交互式系统蓝图与医疗业务本体门户/ })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: /为医疗 Agent 打造的.*虚拟公立医院/ })).toBeVisible()
+  const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+  expect(desktopOverflow, 'Desktop Landing Page has horizontal overflow').toBe(false)
 
-  // 2. Navigate to Outpatient WorkflowViewer and step through flow + reset
+  // Hero: zero-config Agent task runs to the human gate, approval ripples to downstream roles
+  await page.getByRole('button', { name: '运行任务' }).click()
+  await page.getByRole('button', { name: '批准提交' }).click()
+  await expect(page.getByText('新增待缴 ¥96.20')).toBeVisible()
+
+  // Multi-role collaboration POV (other roles' rows become read-only)
+  await page.getByRole('button', { name: '李芳 · 收费员' }).click()
+  await expect(page.getByLabel('只读').first()).toBeVisible()
+  await page.getByRole('button', { name: '全院视角' }).click()
+
+  // Structured clinical data (real @clinmesh/web components) + chat contrast
+  await expect(page.getByText('林建国（合成样例）').first()).toBeVisible()
+  await page.getByRole('radio', { name: '普通聊天回答' }).click()
+  await expect(page.getByText('无法开单、无法触发门禁或产生费用')).toBeVisible()
+  await page.getByRole('radio', { name: 'ClinMesh 结构化环境' }).click()
+
+  // System model nodes + evaluation epoch reset
+  await page.getByRole('tab', { name: /评测/ }).click()
+  await expect(page.getByText('底座已交付 · 评测演进中')).toBeVisible()
+  await page.getByRole('button', { name: '重置同一病例' }).click()
+  await expect(page.getByText('洁净世代 #2', { exact: true })).toBeVisible()
+
+  // Dark mode toggle parity on Landing Page
+  await page.evaluate(() => window.scrollTo(0, 0))
+  const appearanceToggle = page.locator('.rp-switch-appearance').first()
+  if (await appearanceToggle.isVisible()) {
+    await appearanceToggle.click()
+    await expect(page.locator('html')).toHaveClass(/rp-dark/)
+    await appearanceToggle.click()
+    await expect(page.locator('html')).not.toHaveClass(/rp-dark/)
+  }
+
+  // 2. Developer System Map Home (/docs/) — 1A
+  await page.goto(`${baseUrl}docs/`, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { name: /ClinMesh 系统地图与文档入口/ })).toBeVisible()
+  await page.getByRole('radio', { name: /门诊业务主干/ }).click()
+  await page.getByRole('radio', { name: /架构分层地图/ }).click()
+  await page.getByRole('button', { name: /打开全站文档目录树/ }).click()
+  await expect(page.getByText('统一实体枢纽与反链').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // 2b. Unified Entity Hub (/docs/entities) — 2B
+  await page.goto(`${baseUrl}docs/entities?entity=obj%3AAGG-ENCOUNTER`, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { name: /统一实体枢纽与双向反链/ })).toBeVisible()
+  await expect(page.getByText('obj:AGG-ENCOUNTER').first()).toBeVisible()
+
+  // 2c. Three-Context Glossary Directory (/docs/glossary) — 3A
+  await page.goto(`${baseUrl}docs/glossary`, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { name: /三上下文领域词典索引/ })).toBeVisible()
+  await expect(page.getByText('Clinical HIS').first()).toBeVisible()
+
+  // 2d. Roadmap Evolution Timeline (/docs/roadmap) — 12B + original ROADMAP.md anchors
+  await page.goto(`${baseUrl}docs/roadmap`, { waitUntil: 'networkidle' })
+  await expect(page.getByText(/Current Mainline/).first()).toBeVisible()
+  await expect(page.getByText(/已实现/).first()).toBeVisible()
+
+  // 3. Outpatient Service Blueprint (/workflows/) — 5B
   await page.goto(`${baseUrl}workflows/`, { waitUntil: 'networkidle' })
-  await expect(page.getByRole('heading', { name: /现场普通门诊全链路工作流/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /现场普通门诊全链路服务蓝图/ })).toBeVisible()
   const nextStepBtn = page.getByRole('button', { name: /下一步/ })
   await expect(nextStepBtn).toBeVisible()
   await nextStepBtn.click()
   await page.getByRole('button', { name: /重置/ }).click()
 
-  // 3. Navigate to ObjectExplorer and inspect Encounter + deep link reload
+  // 4. Business Object Lifecycle State Machine + Graph Toggle (/ontology/) — 4C
   await page.goto(`${baseUrl}ontology/?object=Encounter`, { waitUntil: 'networkidle' })
-  await expect(page.getByRole('heading', { name: /业务对象浏览器/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /业务对象与生命周期状态机/ })).toBeVisible()
   await expect(page.getByText('Encounter').first()).toBeVisible()
+  await page.getByRole('radio', { name: /全域对象关系图/ }).click()
+  await page.getByRole('radio', { name: /生命周期状态机/ }).click()
   await page.reload({ waitUntil: 'networkidle' })
   await expect(page.getByText('Encounter').first()).toBeVisible()
 
-  // 4. Navigate to ActionPlayground and run deterministic contract simulation + reset
+  // 5. Navigate to ActionPlayground and run deterministic contract simulation + reset
   await page.goto(`${baseUrl}ontology/actions`, { waitUntil: 'networkidle' })
   await expect(page.getByText('合同验证样例').first()).toBeVisible()
   const runBtn = page.getByRole('button', { name: /运行推演/ }).first()
@@ -134,18 +195,29 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   await expect(page.getByText('Before').first()).toBeVisible()
   await page.getByRole('button', { name: /重置/ }).first().click()
 
-  // 5. Navigate to 11-Model Reference page (verify Q5 vocabulary: 业务联动 & 岗位与授权)
+  // 6. Navigate to 11-Model Reference page (verify Q5 vocabulary: 业务联动 & 岗位与授权)
   await page.goto(`${baseUrl}ontology/models`, { waitUntil: 'networkidle' })
   await expect(page.getByRole('heading', { name: /11 模型全景/ })).toBeVisible()
   await expect(page.getByText('业务联动').first()).toBeVisible()
 
-  // 6. Navigate to ArchitectureExplorer and toggle planned overlay
+  // 7. Layered Architecture Section (/architecture/) — 7B
   await page.goto(`${baseUrl}architecture/`, { waitUntil: 'networkidle' })
   await expect(page.getByRole('button', { name: '仅当前已实现' })).toBeVisible()
   await page.getByRole('button', { name: /叠加路线图/ }).click()
   await page.getByRole('button', { name: '仅当前已实现' }).click()
 
-  // 7. Navigate to real ComponentPreview and exercise OutpatientOrderGateGuidance + EncounterCompletionChecklist + theme toggle
+  // 7b. Command Mechanism Multi-Perspective (/architecture/mechanisms/command-pipeline) — 8C
+  await page.goto(`${baseUrl}architecture/mechanisms/command-pipeline`, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { name: /受控 Command 写入链路五维拆解/ })).toBeVisible()
+  await page.getByRole('tab', { name: /持久化表/ }).click()
+  await expect(page.getByText('outbox_event').first()).toBeVisible()
+
+  // 7c. Implemented ADR Timeline (/architecture/decisions/) — 9A
+  await page.goto(`${baseUrl}architecture/decisions/`, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { name: /架构决策演进时间线/ })).toBeVisible()
+  await expect(page.getByText(/Projection View/).first()).toBeVisible()
+
+  // 8. Storybook Component Workbench (/ui/) — 10C
   await page.goto(`${baseUrl}ui/`, { waitUntil: 'networkidle' })
   await expect(page.getByText('EncounterCompletionChecklist').first()).toBeVisible()
   await page.getByRole('button', { name: /全部七项通过/ }).click()
@@ -153,8 +225,28 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   await page.getByRole('button', { name: /舞台主题/ }).click()
   await page.getByRole('button', { name: /重置状态/ }).click()
 
-  // 8. Responsive narrow viewport check on docs
-  await page.setViewportSize({ width: 390, height: 844 })
+  // 8b. Agent Operations Faceted Tree Reference (/agent/operations) — 6B
+  await page.goto(`${baseUrl}agent/operations`, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { name: /HIS Operation 分面树与契约参考/ })).toBeVisible()
+  await expect(page.getByText('225').first()).toBeVisible()
+
+  // 8c. Sanitized Benchmark Waterfall Trace Analyzer (/agent/traces) — 11A
+  await page.goto(`${baseUrl}agent/traces`, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { name: /Agent 评测轨迹瀑布分析/ })).toBeVisible()
+  await expect(page.getByText('时间轴数据边界与脱敏说明')).toBeVisible()
+
+  // 9. Responsive mobile 375x812 check on Landing Page (hero task + node tabs) + docs overview
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await expect(page.getByRole('heading', { level: 1, name: /为医疗 Agent 打造的.*虚拟公立医院/ })).toBeVisible()
+  const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+  expect(mobileOverflow, 'Mobile 375px Landing Page has horizontal overflow').toBe(false)
+  await page.getByRole('tab', { name: '出院结算' }).click()
+  await page.getByRole('button', { name: '运行任务' }).click()
+  await expect(page.getByRole('button', { name: '确认结算' })).toBeVisible({ timeout: 8_000 })
+  await page.getByRole('tab', { name: /操作反馈/ }).click()
+  await expect(page.getByText('道临床责任关口')).toBeVisible()
+
   await page.goto(`${baseUrl}docs/overview`, { waitUntil: 'networkidle' })
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible()
 

@@ -150,23 +150,27 @@ function WaterfallCell({
 
 function WaterfallBar({
   className,
+  children,
   ...props
-}: RelaxOptional<Omit<React.ComponentProps<typeof WaterfallBarPrimitive>, "className">> & {
+}: RelaxOptional<Omit<React.ComponentProps<typeof WaterfallBarPrimitive>, "className" | "children">> & {
   className?: string | undefined
+  children?: React.ReactNode | undefined
 }) {
   return (
     <WaterfallBarPrimitive
       className={cn("relative h-4 w-full rounded-sm bg-muted/40", className)}
       {...omitUndefined(props)}
     >
-      <span
-        aria-hidden="true"
-        className="absolute inset-y-0.5 min-w-1 rounded-xs bg-info/85 transition-opacity group-data-[selected]/wf-row:bg-info"
-        style={{
-          left: "calc(var(--waterfall-start, 0) * 100%)",
-          width: "calc(var(--waterfall-width, 0.05) * 100%)",
-        }}
-      />
+      {children ?? (
+        <span
+          aria-hidden="true"
+          className="absolute inset-y-0.5 min-w-1 rounded-xs bg-info/85 transition-opacity group-data-[selected]/wf-row:bg-info"
+          style={{
+            left: "var(--waterfall-start, 0%)",
+            width: "max(4px, var(--waterfall-size, 0%))",
+          }}
+        />
+      )}
     </WaterfallBarPrimitive>
   )
 }

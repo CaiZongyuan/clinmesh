@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, extname, posix, relative, resolve, sep } from 'node:path'
+import { dirname, extname, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Nodes } from 'mdast'
 import { fromMarkdown } from 'mdast-util-from-markdown'
@@ -24,12 +24,17 @@ import {
   INTERACTIVE_PORTAL_PAGES,
   PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
+  type InteractiveTemplateId,
   type PublicDocPage,
 } from '../public-manifest.ts'
 import type { AgentSurfaceStats } from '../src/components/agent-surface-overview.tsx'
-import type { ArchitectureModuleNode, ArchitectureProjection } from '../src/components/architecture-explorer.tsx'
-import type { LandingMetrics } from '../src/components/landing-page.tsx'
+import type { LandingMetrics } from '../src/components/docs-portal-index.tsx'
+import { validateLandingFixtures } from '../src/components/landing/landing-fixtures.ts'
 import type { PortalBuildMeta } from '../src/components/source-link.tsx'
+import {
+  extractAllPortalProjections,
+  extractArchitectureProjection,
+} from './extractors/index.ts'
 
 const repoRoot = resolve(import.meta.dirname, '../../..')
 const docsPackageRoot = resolve(repoRoot, 'apps/docs')
@@ -285,186 +290,8 @@ export function rewriteMarkdownLinks(source: string, options: RewriteOptions): s
   return rewritten
 }
 
-function readWorkspacePackageDeps(pkgDir: string): { name: string; workspaceDeps: string[] } {
-  const raw = JSON.parse(readFileSync(resolve(pkgDir, 'package.json'), 'utf8')) as {
-    name?: string
-    dependencies?: Record<string, string>
-    devDependencies?: Record<string, string>
-  }
-  const deps = { ...raw.dependencies, ...raw.devDependencies }
-  const workspaceDeps = Object.entries(deps)
-    .filter(([, version]) => version.startsWith('workspace:'))
-    .map(([depName]) => depName)
-    .sort()
-  return { name: raw.name ?? basename(pkgDir), workspaceDeps }
-}
-
-export function deriveArchitectureProjection(rootDir = repoRoot): ArchitectureProjection {
-  const pkgSummaries: Record<string, { layer: ArchitectureModuleNode['layer']; summary: string; docRoute?: string }> = {
-    'apps/web': {
-      layer: 'client',
-      summary: '独立 HIS Web 工作台（React 19 + Tailwind 4 + @ui-sdk/react + 内置 pi-durable 临床助手与语音交互）',
-      docRoute: '/architecture/frontend-architecture',
-    },
-    'apps/cli': {
-      layer: 'client',
-      summary: '面向任务 Agent 与运维的 schema 驱动 CLI，基于单岗位短期 Capability Grant 执行受控操作',
-      docRoute: '/agent/capabilities',
-    },
-    'apps/docs': {
-      layer: 'client',
-      summary: 'Rspress 静态交互式文档门户，从权威文档、本体与真实组件确定性投影构建',
-      docRoute: '/architecture/decisions/interactive-docs-ontology-portal',
-    },
-    'apps/server': {
-      layer: 'server',
-      summary: 'Hono 单进程模块化单体服务端：身份上下文、共享 CommandExecutor、FHIR R5 只读路由、持久 outbox 与仿真内核',
-      docRoute: '/architecture/system',
-    },
-    'packages/contracts': {
-      layer: 'shared',
-      summary: `权威 Zod Schema、${hisOperationCatalog.length} 项 HIS Operation Catalog、FHIR/业务 DTO 与共享风险分级定义`,
-      docRoute: '/architecture/fhir-and-commands',
-    },
-    'packages/core': {
-      layer: 'shared',
-      summary: '无平台领域纯函数（临床评分、专病组套预筛、用药安全、DRG/医保纯规则与文书差异计算）',
-      docRoute: '/architecture/clinical-decision-support',
-    },
-    'packages/ui': {
-      layer: 'shared',
-      summary: '基于 @ui-sdk/react 与 Tailwind 4 语义 Token 的高密度临床 UI 原语与外观主题引擎',
-      docRoute: '/ui/design',
-    },
-    'packages/ontology': {
-      layer: 'shared',
-      summary: '兼容 Ontology Plus 11 模型 YAML 的自包含解析、双层校验与业务对象中心投影包',
-      docRoute: '/ontology/',
-    },
-  }
-
-  const ownerCountMap = new Map<string, number>()
-  for (const op of hisOperationCatalog) {
-    ownerCountMap.set(op.handlerOwner, (ownerCountMap.get(op.handlerOwner) ?? 0) + 1)
-  }
-  const handlerOwnerCounts = [...ownerCountMap.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([owner, count]) => ({ owner, count }))
-
-  const modules: ArchitectureModuleNode[] = []
-  const edges: { from: string; to: string; label: string; status: 'implemented' | 'planned' }[] = []
-  const nameToId = new Map<string, string>()
-
-  const workspaceEntries: { relDir: string; kind: 'app' | 'package' }[] = []
-  for (const group of ['apps', 'packages'] as const) {
-    const baseDir = resolve(rootDir, group)
-    if (!existsSync(baseDir)) continue
-    for (const entry of readdirSync(baseDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.isDirectory()) continue
-      const pkgJson = resolve(baseDir, entry.name, 'package.json')
-      if (!existsSync(pkgJson)) continue
-      workspaceEntries.push({
-        relDir: `${group}/${entry.name}`,
-        kind: group === 'apps' ? 'app' : 'package',
-      })
-    }
-  }
-
-  const parsedDeps = new Map<string, string[]>()
-  for (const item of workspaceEntries) {
-    const info = readWorkspacePackageDeps(resolve(rootDir, item.relDir))
-    nameToId.set(info.name, item.relDir)
-    parsedDeps.set(item.relDir, info.workspaceDeps)
-  }
-
-  for (const item of workspaceEntries) {
-    const info = pkgSummaries[item.relDir]
-    const rawDeps = parsedDeps.get(item.relDir) ?? []
-    const depIds = rawDeps.map(depName => nameToId.get(depName) ?? depName)
-    modules.push({
-      id: item.relDir,
-      name: item.relDir,
-      kind: item.kind,
-      layer: info?.layer ?? (item.kind === 'app' ? 'client' : 'shared'),
-      status: 'implemented',
-      summary: info?.summary ?? `${item.relDir} 工作区模块`,
-      packagePath: `${item.relDir}/package.json`,
-      ...(info?.docRoute !== undefined ? { docRoute: info.docRoute } : {}),
-      dependencies: depIds,
-      ...(item.relDir === 'apps/server' ? { handlerOwners: handlerOwnerCounts.map(x => x.owner) } : {}),
-      ...(item.relDir === 'packages/contracts' ? { operationCount: hisOperationCatalog.length } : {}),
-    })
-    for (const depId of depIds) {
-      edges.push({ from: item.relDir, to: depId, label: 'workspace', status: 'implemented' })
-    }
-  }
-
-  // Data & Simulation boundary nodes
-  modules.push(
-    {
-      id: 'store/operational-sqlite',
-      name: 'Operational SQLite',
-      kind: 'store',
-      layer: 'data',
-      status: 'implemented',
-      summary: '单写入者业务库：FHIR Resource Store、HIS 领域表、审计与持久 outbox',
-      docRoute: '/architecture/storage',
-      dependencies: [],
-    },
-    {
-      id: 'store/reference-guideline-sqlite',
-      name: 'Reference & Guideline SQLite',
-      kind: 'store',
-      layer: 'data',
-      status: 'implemented',
-      summary: '全局只读参考目录库（ICD-10/药品/检验）与临床指南全文检索库',
-      docRoute: '/docs/data',
-      dependencies: [],
-    },
-    {
-      id: 'docs/ontology/outpatient',
-      name: 'docs/ontology/outpatient',
-      kind: 'store',
-      layer: 'data',
-      status: 'implemented',
-      summary: 'Ontology Plus 兼容 11 模型现场普通门诊本体 YAML + 独立实现绑定与合同演练样例',
-      packagePath: 'docs/ontology/outpatient/manifest.json',
-      docRoute: '/ontology/',
-      dependencies: [],
-    },
-    {
-      id: 'planned/stateless-mcp',
-      name: '2026 Stateless MCP（Planned）',
-      kind: 'planned',
-      layer: 'planned',
-      status: 'planned',
-      summary: '路线图规划：基于同一 Operation Catalog 的 3 元工具渐进式无状态远程 MCP 门面',
-      docRoute: '/docs/roadmap',
-      dependencies: ['packages/contracts', 'apps/server'],
-    },
-    {
-      id: 'planned/hospital-wide-ontology',
-      name: '全院业务本体扩展（Planned）',
-      kind: 'planned',
-      layer: 'planned',
-      status: 'planned',
-      summary: '路线图规划：将业务本体从普通门诊扩展至住院、手术、DRG 与专病插件包',
-      docRoute: '/docs/roadmap',
-      dependencies: ['packages/ontology'],
-    },
-  )
-
-  edges.push(
-    { from: 'apps/web', to: 'apps/server', label: 'HTTP / SSE', status: 'implemented' },
-    { from: 'apps/cli', to: 'apps/server', label: 'Agent API', status: 'implemented' },
-    { from: 'apps/server', to: 'store/operational-sqlite', label: 'SQLite Tx', status: 'implemented' },
-    { from: 'apps/server', to: 'store/reference-guideline-sqlite', label: '只读检索', status: 'implemented' },
-    { from: 'apps/docs', to: 'docs/ontology/outpatient', label: '静态投影', status: 'implemented' },
-    { from: 'planned/stateless-mcp', to: 'packages/contracts', label: '共享 Catalog', status: 'planned' },
-    { from: 'planned/hospital-wide-ontology', to: 'packages/ontology', label: '校验/投影', status: 'planned' },
-  )
-
-  return { modules, edges, handlerOwnerCounts }
+export function deriveArchitectureProjection(rootDir = repoRoot) {
+  return extractArchitectureProjection(rootDir)
 }
 
 export function deriveAgentSurfaceStats(): AgentSurfaceStats {
@@ -517,144 +344,187 @@ function copyPublicAssets(): void {
   }
 }
 
+function relativeImportFromRoute(route: string, targetFromDocsPkg: string): string {
+  const fromDir = posix.dirname(posix.join('.generated/docs', route))
+  const rel = posix.relative(fromDir, targetFromDocsPkg)
+  return rel.startsWith('.') ? rel : `./${rel}`
+}
+
+interface InteractiveTemplateSpec {
+  readonly pageType?: 'custom'
+  readonly heading?: string
+  readonly lead?: string
+  readonly dataFile?: string
+  readonly dataProp?: string
+  readonly componentPath: string
+  readonly componentName: string
+  readonly extraProps?: string
+}
+
+const INTERACTIVE_TEMPLATE_SPECS: Readonly<Record<InteractiveTemplateId, InteractiveTemplateSpec>> = {
+  landing: {
+    pageType: 'custom',
+    componentPath: 'src/components/landing-page.tsx',
+    componentName: 'LandingPage',
+    extraProps: 'metrics={portalMeta.metrics}',
+  },
+  'docs-system-map': {
+    heading: 'ClinMesh 系统地图与文档入口',
+    lead: '以分层架构拓扑与门诊业务主干作为研发首页：点选任意区块直达合同文档、业务对象、上下游依赖与锁定提交源码。',
+    dataFile: '.generated/data/home-map.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/system-map-home.tsx',
+    componentName: 'SystemMapHome',
+  },
+  'entity-hub': {
+    heading: '统一实体枢纽与双向反链',
+    lead: '以统一实体索引串联术语、业务对象、动作、规则、Operation、代码模块、已落地 ADR 与公开文档页，支持一跳局部图与面包屑回溯。',
+    dataFile: '.generated/data/entities.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/entity-hub.tsx',
+    componentName: 'EntityHubView',
+  },
+  'glossary-directory': {
+    heading: '三上下文领域词典索引',
+    lead: '覆盖医院业务域（Clinical HIS）、仿真评测域（Simulation）与系统智能体域（System & Agent），高亮易混反模式（Avoid）与公开文档反链。',
+    dataFile: '.generated/data/glossaries.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/glossary-directory.tsx',
+    componentName: 'GlossaryDirectory',
+  },
+  'workflows-blueprint': {
+    heading: '现场普通门诊全链路服务蓝图',
+    lead: '以 8 门诊阶段 × 5 层架构泳道对齐岗位操作、工作台界面（MU）、受控 Operation、对象状态与拦截门禁，清晰区分 Encounter 完诊与 Scenario Run 收敛。',
+    dataFile: '.generated/data/workflow-blueprint.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/workflow-blueprint.tsx',
+    componentName: 'WorkflowBlueprintView',
+  },
+  'ontology-objects': {
+    heading: '业务对象与生命周期状态机',
+    lead: '默认以交互状态机呈现业务对象（M1）流转、M5 授权、M3 门禁、ME 事件与 Operation 绑定，并可一键切换全域对象关系图。',
+    dataFile: '.generated/data/outpatient-ontology.json',
+    dataProp: 'projection',
+    componentPath: 'src/components/views/object-lifecycle-view.tsx',
+    componentName: 'ObjectLifecycleView',
+  },
+  'ontology-actions': {
+    heading: '业务动作演练场（ActionPlayground）',
+    lead: '所有演练样例均经过真实的 `@clinmesh/contracts` Operation Catalog Zod Schema 与合同回归测试校验，覆盖成功执行、门禁阻断、权限拒绝、并发冲突与未知结果回执恢复。',
+    dataFile: '.generated/data/outpatient-ontology.json',
+    dataProp: 'projection',
+    componentPath: 'src/components/action-playground.tsx',
+    componentName: 'ActionPlayground',
+  },
+  'ontology-models': {
+    heading: '11 模型全景与映射索引',
+    lead: 'ClinMesh 业务本体与 `ontology-plus` 的 11 模型 YAML 格式保持 100% 往返兼容，同时在展示层遵循 ClinMesh 领域母语（`M4 -> 业务联动 Automation`，`M5 -> 岗位与授权 Practitioner Role & Authorization Policy`），并通过独立 `bindings.yaml` 解耦实现路径。',
+    dataFile: '.generated/data/outpatient-ontology.json',
+    dataProp: 'projection',
+    componentPath: 'src/components/ontology-models-explorer.tsx',
+    componentName: 'OntologyModelsExplorer',
+  },
+  'architecture-layered': {
+    heading: '分层系统架构剖面与边界校验',
+    lead: '五层建筑纵剖面实时叠加工作区跨层依赖穿越线，并对照 `packages/AGENTS.md` 与边界门禁脚本展示 6 条架构规则扫描结果，与路线图规划项严格分离。',
+    dataFile: '.generated/data/architecture.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/architecture-layered.tsx',
+    componentName: 'ArchitectureLayeredView',
+  },
+  'mechanism-command-pipeline': {
+    heading: '受控 Command 写入链路五维拆解',
+    lead: '从概念架构、端到端 Mermaid 时序、真实 Drizzle SQLite 表结构、六类失败与恢复决策矩阵及源码测试地图 5 个正交视角拆解写入可靠性合同。',
+    dataFile: '.generated/data/mechanism-command.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/command-mechanism-view.tsx',
+    componentName: 'CommandMechanismView',
+  },
+  'decisions-timeline': {
+    heading: '架构决策演进时间线（Implemented ADRs）',
+    lead: '聚合全部已落地 Agent Notes（严禁投影 `proposed/` 与 `rejected/`），按月度里程碑展开问题、核心决议、备选取舍与后果并反链受影响模块。',
+    dataFile: '.generated/data/decisions.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/decisions-timeline.tsx',
+    componentName: 'DecisionsTimeline',
+  },
+  'ui-storybook': {
+    heading: '临床组件交互工作台（Storybook）',
+    lead: '直接扫描并运行工作区 `@clinmesh/ui` 与 `@clinmesh/web` 源码组件，支持亮暗画布、多视口、三档字号、实时 Props 调参、临床门禁联动与实时 JSX 导出。',
+    dataFile: '.generated/data/design-system.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/design-workbench.tsx',
+    componentName: 'DesignWorkbench',
+  },
+  'agent-overview': {
+    heading: 'Agent 操作面与安全边界',
+    lead: 'ClinMesh 为院内交互式 `Clinician Assistant` 与受限任务 Agent（`clinmesh` CLI）提供统一业务内核与唯一 `Clinical Risk Tier`，严禁绕过受控 Command 与人工确认红线。',
+    dataFile: '.generated/data/agent-surface.json',
+    dataProp: 'stats',
+    componentPath: 'src/components/agent-surface-overview.tsx',
+    componentName: 'AgentSurfaceOverview',
+  },
+  'operations-reference': {
+    heading: 'HIS Operation 分面树与契约参考',
+    lead: '基于 `@clinmesh/contracts` 权威 Operation Catalog 确定性派生，提供三层分面导航树、防护契约、授权岗位、Zod 输入输出字段树与 CLI 调用参考。',
+    dataFile: '.generated/data/operations.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/operations-reference.tsx',
+    componentName: 'OperationsReference',
+  },
+  'agent-traces': {
+    heading: 'Agent 评测轨迹瀑布分析（Waterfall）',
+    lead: '基于脱敏后的受控评测轨迹，以嵌套瀑布流解剖每轮 TTFT、工具调用、QuickJS 编排、Oracle 真值断言与安全边界。',
+    dataFile: '.generated/data/benchmarks.json',
+    dataProp: 'data',
+    componentPath: 'src/components/views/benchmark-waterfall.tsx',
+    componentName: 'BenchmarkWaterfallView',
+  },
+}
+
+const MECHANISM_CALLOUT_SOURCES = new Set<string>([
+  'docs/architecture/fhir-and-commands.md',
+  'docs/architecture/storage.md',
+  'docs/architecture/security-and-reliability.md',
+])
+
 function generateInteractiveShellPages(): void {
-  const templates: Record<(typeof INTERACTIVE_PORTAL_PAGES)[number]['template'], string> = {
-    landing: `---
-pageType: custom
-title: ClinMesh — 交互式系统蓝图与医疗业务本体门户
----
-
-import portalMeta from '../data/portal-meta.json'
-import { LandingPage } from '../../src/components/landing-page.tsx'
-
-<LandingPage meta={portalMeta.buildMeta} metrics={portalMeta.metrics} />
-`,
-    'docs-index': `---
-title: 文档指南总览
----
-
-import portalMeta from '../../data/portal-meta.json'
-import { SourceLink } from '../../../src/components/source-link.tsx'
-
-# 文档指南总览
-
-ClinMesh 采用 **Single Source, Multiple Views** 原则：仓库内每条产品、业务、架构与数据事实只保留唯一权威 owner，本门户由白名单确定性投影生成。
-
-## 推荐阅读顺序
-
-1. **[产品定位与架构概览](./overview)** — 一次读懂 ClinMesh 是什么、当前实现边界与核心原则。
-2. **[医疗业务域与本体入口](./business)** — 了解医院业务全景、三上下文词汇表与门诊纵向切片。
-3. **[领域词表上下文地图](./glossary-map)** — 区分「医院业务」「仿真评测」「系统与智能体协作」三层领域语言。
-4. **[数据来源、素材与隐私边界](./data)** — 合成数据铁律、参考库与公开去标识影像/病理素材窄例外。
-5. **[部署与运行指南](./deployment)** 与 **[PCI 黄金病例演示](./pci-demo)** — 从零启动并体验完整跨岗位流程。
-6. **[演进路线图（Planned）](./roadmap)** — 明确与现状隔离的后续阶段规划与 GitHub Issue 链接。
-
-## 门户公开投影来源
-
-<SourceLink label="查看公开白名单 apps/docs/public-manifest.ts" meta={portalMeta.buildMeta} path="apps/docs/public-manifest.ts" />
-`,
-    'workflows-outpatient': `---
-title: 现场普通门诊工作流
----
-
-import portalMeta from '../../data/portal-meta.json'
-import outpatientOntology from '../../data/outpatient-ontology.json'
-import { WorkflowViewer } from '../../../src/components/workflow-viewer.tsx'
-
-# 现场普通门诊全链路工作流
-
-从「管理员准备合成病例」到「现场挂号 → 分诊 → 接诊问诊 → 12 字段病历签署 → 主诊断确认 → 医技/处方 → 七项完诊门禁 → 收费与发药收敛」的跨岗位交互式演练。
-
-<WorkflowViewer meta={portalMeta.buildMeta} projection={outpatientOntology} />
-`,
-    'ontology-objects': `---
-title: 业务对象浏览器（ObjectExplorer）
----
-
-import portalMeta from '../../data/portal-meta.json'
-import outpatientOntology from '../../data/outpatient-ontology.json'
-import { ObjectExplorer } from '../../../src/components/object-explorer.tsx'
-
-# 业务对象浏览器（ObjectExplorer）
-
-以 **Business Object（M1）** 为中心，把属性、跨对象关联、生命周期、真实 Operation Catalog 业务动作、业务规则（M3）、业务事件（ME）、业务联动（M4 Automation）、岗位与授权（M5）、工作台界面（MU）与源码绑定汇聚在统一视图中。
-
-<ObjectExplorer meta={portalMeta.buildMeta} projection={outpatientOntology} />
-`,
-    'ontology-actions': `---
-title: 业务动作演练场（ActionPlayground）
----
-
-import portalMeta from '../../data/portal-meta.json'
-import outpatientOntology from '../../data/outpatient-ontology.json'
-import { ActionPlayground } from '../../../src/components/action-playground.tsx'
-
-# 业务动作演练场（ActionPlayground）
-
-所有演练样例均经过真实的 \`@clinmesh/contracts\` Operation Catalog Zod Schema 与合同回归测试校验，覆盖成功执行、门禁阻断、权限拒绝、并发冲突与未知结果回执恢复。
-
-<ActionPlayground meta={portalMeta.buildMeta} projection={outpatientOntology} />
-`,
-    'ontology-models': `---
-title: 11 模型全景与映射索引
----
-
-import portalMeta from '../../data/portal-meta.json'
-import outpatientOntology from '../../data/outpatient-ontology.json'
-import { OntologyModelsExplorer } from '../../../src/components/ontology-models-explorer.tsx'
-
-# 11 模型全景与映射索引
-
-ClinMesh 业务本体与 \`ontology-plus\` 的 11 模型 YAML 格式保持 100% 往返兼容，同时在展示层遵循 ClinMesh 领域母语（\`M4 -> 业务联动 Automation\`，\`M5 -> 岗位与授权 Practitioner Role & Authorization Policy\`），并通过独立 \`bindings.yaml\` 解耦实现路径。
-
-<OntologyModelsExplorer meta={portalMeta.buildMeta} projection={outpatientOntology} />
-`,
-    'architecture-explorer': `---
-title: 交互式架构探索器
----
-
-import portalMeta from '../../data/portal-meta.json'
-import architectureData from '../../data/architecture.json'
-import { ArchitectureExplorer } from '../../../src/components/architecture-explorer.tsx'
-
-# 交互式系统架构探索器
-
-本视图的模块节点、包依赖边与后端 Handler 归属统计均由仓库真实 \`package.json\` 与 \`his-operations.ts\` 在构建期确定性派生，并与路线图规划项严格分离。
-
-<ArchitectureExplorer meta={portalMeta.buildMeta} projection={architectureData} />
-`,
-    'ui-preview': `---
-title: 真实 UI 组件画廊
----
-
-import portalMeta from '../../data/portal-meta.json'
-import { ComponentPreviewGallery } from '../../../src/components/component-preview.tsx'
-
-# 真实 UI 组件画廊（ComponentPreview）
-
-以下组件直接从工作区 \`@clinmesh/ui\` 与 \`@clinmesh/web\` 源码导入运行，与生产工作台共用同一实现，支持亮暗主题切换、临床门禁状态演练与无网络交互验证。
-
-<ComponentPreviewGallery meta={portalMeta.buildMeta} />
-`,
-    'agent-overview': `---
-title: Agent 操作面与安全边界
----
-
-import portalMeta from '../../data/portal-meta.json'
-import agentStats from '../../data/agent-surface.json'
-import { AgentSurfaceOverview } from '../../../src/components/agent-surface-overview.tsx'
-
-# Agent 操作面与安全边界
-
-ClinMesh 为院内交互式 \`Clinician Assistant\` 与受限任务 Agent（\`clinmesh\` CLI）提供统一业务内核与唯一 \`Clinical Risk Tier\`，严禁绕过受控 Command 与人工确认红线。
-
-<AgentSurfaceOverview meta={portalMeta.buildMeta} stats={agentStats} />
-`,
-  }
-
   for (const page of INTERACTIVE_PORTAL_PAGES) {
-    const content = templates[page.template]
-    writeUtf8Lf(resolve(generatedDocsRoot, page.route), content)
+    const spec = INTERACTIVE_TEMPLATE_SPECS[page.template]
+    const frontmatterLines = ['---']
+    if (spec.pageType !== undefined) frontmatterLines.push(`pageType: ${spec.pageType}`)
+    frontmatterLines.push(`title: ${JSON.stringify(page.title)}`)
+    if (page.wide === true) frontmatterLines.push('outline: false')
+    frontmatterLines.push('---')
+
+    const portalMetaImport = relativeImportFromRoute(page.route, '.generated/data/portal-meta.json')
+    const componentImport = relativeImportFromRoute(page.route, spec.componentPath)
+    const lines: string[] = [
+      ...frontmatterLines,
+      '',
+      `import portalMeta from ${JSON.stringify(portalMetaImport)}`,
+    ]
+
+    const propList: string[] = ['meta={portalMeta.buildMeta}']
+    if (spec.dataFile !== undefined && spec.dataProp !== undefined) {
+      const dataImport = relativeImportFromRoute(page.route, spec.dataFile)
+      lines.push(`import viewData from ${JSON.stringify(dataImport)}`)
+      propList.push(`${spec.dataProp}={viewData}`)
+    }
+    if (spec.extraProps !== undefined) propList.push(spec.extraProps)
+    lines.push(`import { ${spec.componentName} } from ${JSON.stringify(componentImport)}`)
+    lines.push('')
+    if (spec.heading !== undefined) {
+      lines.push(`# ${spec.heading}`)
+      lines.push('')
+    }
+    if (spec.lead !== undefined) {
+      lines.push(spec.lead)
+      lines.push('')
+    }
+    lines.push(`<${spec.componentName} ${propList.join(' ')} />`)
+
+    writeUtf8Lf(resolve(generatedDocsRoot, page.route), lines.join('\n'))
   }
 }
 
@@ -709,9 +579,15 @@ export function projectDocSite(options?: {
     loadedOntology.actionFixtures,
   )
 
-  // 3. Derive architecture & agent surface stats deterministically
-  const architectureProjection = deriveArchitectureProjection(rootDir)
+  // 3. Validate static landing fixtures and run single-pass deterministic extractors
+  validateLandingFixtures()
   const agentSurfaceStats = deriveAgentSurfaceStats()
+  const projections = extractAllPortalProjections({
+    rootDir,
+    ontology: ontologyProjection,
+    agentSurface: agentSurfaceStats,
+  })
+  const architectureProjection = projections.architecture
 
   const buildMeta: PortalBuildMeta = {
     repositoryUrl,
@@ -736,8 +612,18 @@ export function projectDocSite(options?: {
 
   writeUtf8Lf(resolve(generatedDataRoot, 'portal-meta.json'), JSON.stringify({ buildMeta, metrics }, null, 2))
   writeUtf8Lf(resolve(generatedDataRoot, 'outpatient-ontology.json'), JSON.stringify(ontologyProjection))
-  writeUtf8Lf(resolve(generatedDataRoot, 'architecture.json'), JSON.stringify(architectureProjection))
+  writeUtf8Lf(resolve(generatedDataRoot, 'architecture.json'), JSON.stringify(projections.architecture))
   writeUtf8Lf(resolve(generatedDataRoot, 'agent-surface.json'), JSON.stringify(agentSurfaceStats))
+  writeUtf8Lf(resolve(generatedDataRoot, 'glossaries.json'), JSON.stringify(projections.glossaries))
+  writeUtf8Lf(resolve(generatedDataRoot, 'decisions.json'), JSON.stringify(projections.decisions))
+  writeUtf8Lf(resolve(generatedDataRoot, 'operations.json'), JSON.stringify(projections.operations))
+  writeUtf8Lf(resolve(generatedDataRoot, 'mechanism-command.json'), JSON.stringify(projections.commandMechanism))
+  writeUtf8Lf(resolve(generatedDataRoot, 'design-system.json'), JSON.stringify(projections.designSystem))
+  writeUtf8Lf(resolve(generatedDataRoot, 'benchmarks.json'), JSON.stringify(projections.benchmarks))
+  writeUtf8Lf(resolve(generatedDataRoot, 'workflow-blueprint.json'), JSON.stringify(projections.workflowBlueprint))
+  writeUtf8Lf(resolve(generatedDataRoot, 'roadmap.json'), JSON.stringify(projections.roadmap))
+  writeUtf8Lf(resolve(generatedDataRoot, 'home-map.json'), JSON.stringify(projections.homeMap))
+  writeUtf8Lf(resolve(generatedDataRoot, 'entities.json'), JSON.stringify(projections.entities))
 
   // 5. Project all allowlisted Markdown pages with commit-pinned source links & MDX safety
   const repoRealRoot = realpathSync(rootDir)
@@ -778,9 +664,33 @@ export function projectDocSite(options?: {
     const safeMdxBody = sanitizeMarkdownForMdx(rewritten)
     const sourceCommitUrl = `${repositoryUrl}/blob/${repositoryRef}/${page.source}`
     const statusBadge = page.status === 'planned' ? '规划方向（Planned）' : '已核实现状（Implemented）'
-    const frontmatter = `---\ntitle: ${JSON.stringify(page.title)}\n---\n\n`
+    const isRoadmapPage = page.source === 'docs/ROADMAP.md'
+    const frontmatter = isRoadmapPage
+      ? `---\ntitle: ${JSON.stringify(page.title)}\noutline: false\n---\n\n`
+      : `---\ntitle: ${JSON.stringify(page.title)}\n---\n\n`
+
+    let topProjectionBlock = ''
+    if (isRoadmapPage) {
+      const portalMetaImport = relativeImportFromRoute(page.route, '.generated/data/portal-meta.json')
+      const roadmapDataImport = relativeImportFromRoute(page.route, '.generated/data/roadmap.json')
+      const roadmapCompImport = relativeImportFromRoute(page.route, 'src/components/views/roadmap-timeline.tsx')
+      topProjectionBlock = [
+        `import portalMeta from ${JSON.stringify(portalMetaImport)}`,
+        `import roadmapData from ${JSON.stringify(roadmapDataImport)}`,
+        `import { RoadmapTimelineView } from ${JSON.stringify(roadmapCompImport)}`,
+        '',
+        '<RoadmapTimelineView data={roadmapData} meta={portalMeta.buildMeta} />',
+        '',
+        '---',
+        '',
+      ].join('\n')
+    } else if (MECHANISM_CALLOUT_SOURCES.has(page.source)) {
+      const mechRel = routeRelativeTarget(page.route, 'architecture/mechanisms/command-pipeline.mdx', '')
+      topProjectionBlock = `> **交互机制图解**：推荐先打开 [受控 Command 写入链路五维拆解](${mechRel})，从概念架构、Mermaid 时序、真实 SQLite DDL、六类失败恢复矩阵与源码地图快速建立心智模型，再回读下方权威文本合同。\n\n`
+    }
+
     const provenanceFooter = `\n\n---\n\n> **权威来源**：[${page.source}](${sourceCommitUrl}) · 状态：${statusBadge} · 锁定提交 \`${repositoryRef.slice(0, 12)}\`\n`
-    writeUtf8Lf(resolve(generatedDocsRoot, page.route), `${frontmatter}${safeMdxBody}${provenanceFooter}`)
+    writeUtf8Lf(resolve(generatedDocsRoot, page.route), `${frontmatter}${topProjectionBlock}${safeMdxBody}${provenanceFooter}`)
   }
 
   // 6. Generate thin interactive shell MDX pages and copy public assets

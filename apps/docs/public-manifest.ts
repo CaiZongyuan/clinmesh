@@ -11,22 +11,32 @@ export interface PublicDocPage {
   readonly sourceAliases?: readonly string[]
 }
 
+export type InteractiveTemplateId =
+  | 'landing'
+  | 'docs-system-map'
+  | 'entity-hub'
+  | 'glossary-directory'
+  | 'workflows-blueprint'
+  | 'ontology-objects'
+  | 'ontology-actions'
+  | 'ontology-models'
+  | 'architecture-layered'
+  | 'mechanism-command-pipeline'
+  | 'decisions-timeline'
+  | 'ui-storybook'
+  | 'agent-overview'
+  | 'operations-reference'
+  | 'agent-traces'
+
 export interface InteractivePortalPage {
   readonly route: string
   readonly title: string
   readonly nav: DocsNavSection | 'home'
   readonly group?: string
   readonly order: number
-  readonly template:
-    | 'landing'
-    | 'docs-index'
-    | 'workflows-outpatient'
-    | 'ontology-objects'
-    | 'ontology-actions'
-    | 'ontology-models'
-    | 'architecture-explorer'
-    | 'ui-preview'
-    | 'agent-overview'
+  readonly template: InteractiveTemplateId
+  /** Wide interactive Projection Views disable the right outline column and widen content width. */
+  readonly wide?: boolean
 }
 
 /**
@@ -61,7 +71,7 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
   },
   {
     source: 'docs/ROADMAP.md',
-    route: 'docs/roadmap.md',
+    route: 'docs/roadmap.mdx',
     title: '演进路线图（Planned）',
     nav: 'docs',
     group: '快速认识 ClinMesh',
@@ -285,7 +295,7 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     route: 'architecture/decisions/interactive-docs-ontology-portal.md',
     title: '唯一事实源、多上下文词表与交互门户架构',
     nav: 'architecture',
-    group: '精选架构决策（Agent Notes）',
+    group: '架构决策（Agent Notes）',
     order: 30,
   },
   {
@@ -293,7 +303,7 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     route: 'architecture/decisions/outpatient-order-gate.md',
     title: '门诊首版病历签署与主诊断开单门禁',
     nav: 'architecture',
-    group: '精选架构决策（Agent Notes）',
+    group: '架构决策（Agent Notes）',
     order: 31,
   },
   {
@@ -301,7 +311,7 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     route: 'architecture/decisions/registration-numbering-integrity.md',
     title: '挂号编号与完整性边界',
     nav: 'architecture',
-    group: '精选架构决策（Agent Notes）',
+    group: '架构决策（Agent Notes）',
     order: 32,
   },
   {
@@ -309,7 +319,7 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     route: 'architecture/decisions/encounter-completion-policy.md',
     title: '门诊七项完诊门禁策略',
     nav: 'architecture',
-    group: '精选架构决策（Agent Notes）',
+    group: '架构决策（Agent Notes）',
     order: 33,
   },
   {
@@ -317,8 +327,16 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     route: 'architecture/decisions/app-shell-rail-and-appearance.md',
     title: '多空间导航轨与自定义外观引擎',
     nav: 'architecture',
-    group: '精选架构决策（Agent Notes）',
+    group: '架构决策（Agent Notes）',
     order: 34,
+  },
+  {
+    source: 'docs/decisions/implemented/architecture/2026-11-29-interactive-product-landing-page.md',
+    route: 'architecture/decisions/interactive-product-landing-page.md',
+    title: '面向业务与医院方的交互式产品 Landing Page 架构',
+    nav: 'architecture',
+    group: '架构决策（Agent Notes）',
+    order: 35,
   },
 
   // UI 与组件 (/ui/)
@@ -352,15 +370,31 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
 
 export const INTERACTIVE_PORTAL_PAGES: readonly InteractivePortalPage[] = [
   { route: 'index.mdx', title: 'ClinMesh', nav: 'home', order: 0, template: 'landing' },
-  { route: 'docs/index.mdx', title: '文档指南总览', nav: 'docs', group: '快速认识 ClinMesh', order: 0, template: 'docs-index' },
-  { route: 'workflows/index.mdx', title: '现场普通门诊工作流', nav: 'workflows', group: '医疗工作流', order: 0, template: 'workflows-outpatient' },
-  { route: 'ontology/index.mdx', title: '业务对象浏览器（ObjectExplorer）', nav: 'ontology', group: '业务本体探索', order: 0, template: 'ontology-objects' },
-  { route: 'ontology/actions.mdx', title: '业务动作演练场（ActionPlayground）', nav: 'ontology', group: '业务本体探索', order: 1, template: 'ontology-actions' },
-  { route: 'ontology/models.mdx', title: '11 模型全景与映射索引', nav: 'ontology', group: '业务本体探索', order: 2, template: 'ontology-models' },
-  { route: 'architecture/index.mdx', title: '交互式架构探索器', nav: 'architecture', group: '系统总览与边界', order: 0, template: 'architecture-explorer' },
-  { route: 'ui/index.mdx', title: '真实 UI 组件画廊', nav: 'ui', group: '设计系统与规范', order: 0, template: 'ui-preview' },
-  { route: 'agent/index.mdx', title: 'Agent 操作面与安全边界', nav: 'agent', group: '智能体协作与操作面', order: 0, template: 'agent-overview' },
+  { route: 'docs/index.mdx', title: '系统地图与文档入口', nav: 'docs', group: '快速认识 ClinMesh', order: 0, template: 'docs-system-map', wide: true },
+  { route: 'docs/entities.mdx', title: '统一实体枢纽与反链', nav: 'docs', group: '快速认识 ClinMesh', order: 5, template: 'entity-hub', wide: true },
+  { route: 'docs/glossary.mdx', title: '三上下文词典索引', nav: 'docs', group: '多上下文领域词汇表', order: 9, template: 'glossary-directory', wide: true },
+  { route: 'workflows/index.mdx', title: '现场普通门诊服务蓝图', nav: 'workflows', group: '医疗工作流', order: 0, template: 'workflows-blueprint', wide: true },
+  { route: 'ontology/index.mdx', title: '业务对象与生命周期状态机', nav: 'ontology', group: '业务本体探索', order: 0, template: 'ontology-objects', wide: true },
+  { route: 'ontology/actions.mdx', title: '业务动作演练场（ActionPlayground）', nav: 'ontology', group: '业务本体探索', order: 1, template: 'ontology-actions', wide: true },
+  { route: 'ontology/models.mdx', title: '11 模型全景与映射索引', nav: 'ontology', group: '业务本体探索', order: 2, template: 'ontology-models', wide: true },
+  { route: 'architecture/index.mdx', title: '分层架构剖面与边界校验', nav: 'architecture', group: '系统总览与边界', order: 0, template: 'architecture-layered', wide: true },
+  { route: 'architecture/mechanisms/command-pipeline.mdx', title: '受控 Command 机制五维拆解', nav: 'architecture', group: '数据、仿真与可靠性', order: 19, template: 'mechanism-command-pipeline', wide: true },
+  { route: 'architecture/decisions/index.mdx', title: '架构决策演进时间线（ADR）', nav: 'architecture', group: '架构决策（Agent Notes）', order: 29, template: 'decisions-timeline', wide: true },
+  { route: 'ui/index.mdx', title: '组件交互工作台（Storybook）', nav: 'ui', group: '设计系统与规范', order: 0, template: 'ui-storybook', wide: true },
+  { route: 'agent/index.mdx', title: 'Agent 操作面与安全边界', nav: 'agent', group: '智能体协作与操作面', order: 0, template: 'agent-overview', wide: true },
+  { route: 'agent/operations.mdx', title: 'HIS Operation 分面树目录', nav: 'agent', group: '智能体协作与操作面', order: 1, template: 'operations-reference', wide: true },
+  { route: 'agent/traces.mdx', title: 'Agent 评测轨迹瀑布分析', nav: 'agent', group: '智能体协作与操作面', order: 2, template: 'agent-traces', wide: true },
 ]
+
+/**
+ * 显式公开的受控提取数据源（非整文件直投，须经对应 extractor 过滤/脱敏）：
+ * - `docs/decisions/implemented/`：仅投影已落地 Agent Notes，`proposed/` 与 `rejected/` 严禁进入。
+ * - `docs/benchmarks/agent-harness/results/latest.json`：经脱敏器剥离模型回复原文与隐藏病例真值后投影。
+ */
+export const SANITIZED_PUBLIC_DATA_SOURCES = {
+  implementedDecisionsDir: 'docs/decisions/implemented',
+  benchmarkResultsFile: 'docs/benchmarks/agent-harness/results/latest.json',
+} as const
 
 export const FORBIDDEN_PUBLIC_PREFIXES: readonly string[] = [
   'docs/memory/',
@@ -385,6 +419,7 @@ export const FORBIDDEN_OUTPUT_PATTERNS: readonly { readonly label: string; reado
   { label: 'Auth Secret Env Assignment', pattern: /CLINMESH_AUTH_SECRET\s*=\s*[^\s"'`]{8,}/ },
   { label: 'Internal Memory Path Leak', pattern: /docs\/memory\/dsh-integration\.md/ },
   { label: 'Simulation Truth Key Leak', pattern: /"(?:caseTruth|hiddenFact|hiddenFacts)"\s*:/ },
+  { label: 'Unsanitized Benchmark Raw Answer Leak', pattern: /"(?:finalAnswerFull|finalAnswerPreview|humanEditedBeforeValue|humanEditedAfterValue)"\s*:/ },
 ]
 
 export function isForbiddenPublicSource(repoRelativePath: string): boolean {

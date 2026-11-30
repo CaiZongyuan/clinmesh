@@ -29,13 +29,20 @@ export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: numbe
   const requiredFiles = [
     'index.html',
     'docs/index.html',
+    'docs/entities.html',
+    'docs/glossary.html',
+    'docs/roadmap.html',
     'workflows/index.html',
     'ontology/index.html',
     'ontology/actions.html',
     'ontology/models.html',
     'architecture/index.html',
+    'architecture/mechanisms/command-pipeline.html',
+    'architecture/decisions/index.html',
     'ui/index.html',
     'agent/index.html',
+    'agent/operations.html',
+    'agent/traces.html',
   ]
   for (const rel of requiredFiles) {
     const dirIndex = rel.endsWith('.html') && !rel.endsWith('index.html')
@@ -48,8 +55,8 @@ export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: numbe
     }
   }
 
-  // 3. Ensure no forbidden private directory was emitted into .dist
-  const forbiddenDistDirs = ['memory', 'research', 'postmortem', 'decisions/proposed', 'decisions/rejected', 'imaging-assets', 'pathology-assets']
+  // 3. Ensure no forbidden private or throwaway prototype directory was emitted into .dist
+  const forbiddenDistDirs = ['memory', 'research', 'postmortem', 'decisions/proposed', 'decisions/rejected', 'imaging-assets', 'pathology-assets', 'prototype']
   for (const dir of forbiddenDistDirs) {
     if (existsSync(resolve(targetDistRoot, dir)) || existsSync(resolve(targetDistRoot, 'docs', dir))) {
       errors.push(`Forbidden private directory emitted in .dist: ${dir}`)
