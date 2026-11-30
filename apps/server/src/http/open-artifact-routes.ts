@@ -140,7 +140,7 @@ export function registerOpenArtifactRoutes(
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveActor(context)
-      const status = await openArtifact.stopDaemon()
+      const status = await agentSessions.stopOpenArtifactDaemon(actor)
       return context.json(await scopeStatus(actor, status))
     } catch (error) {
       return apiErrorResponse(context, error)

@@ -13,10 +13,12 @@ import {
 } from '@clinmesh/contracts/voice'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { startServer } from '../src/server.ts'
-import type {
-  ConnectVoiceUpstream,
-  ResolvedBailianCredentials,
-  VoiceUpstreamSocket,
+import {
+  DEFAULT_DASHSCOPE_WS_URL,
+  resolveBailianCredentials,
+  type ConnectVoiceUpstream,
+  type ResolvedBailianCredentials,
+  type VoiceUpstreamSocket,
 } from '../src/infrastructure/voice/bailian-voice-config.ts'
 import { createParaformerSession } from '../src/infrastructure/voice/paraformer-realtime-client.ts'
 import {
@@ -505,5 +507,28 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+
+  it('keeps server Bailian credentials pinned to server workspace and ignores invalid host-injection workspaces', () => {
+    const serverCreds = resolveBailianCredentials(
+      { bailianToken: 'server-secret-token', bailianWorkspace: 'ws-trusted-1' },
+      { workspace: 'attacker.example#' },
+    )
+    expect(serverCreds).toEqual({
+      token: 'server-secret-token',
+      wsUrl: 'wss://ws-trusted-1.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference',
+      workspace: 'ws-trusted-1',
+      source: 'server',
+    })
+
+    const byokInjected = resolveBailianCredentials(
+      undefined,
+      { apiKey: 'byok-token', workspace: 'attacker.example#' },
+    )
+    expect(byokInjected).toEqual({
+      token: 'byok-token',
+      wsUrl: DEFAULT_DASHSCOPE_WS_URL,
+      source: 'byok',
+    })
   })
 })

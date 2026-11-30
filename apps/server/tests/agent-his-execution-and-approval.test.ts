@@ -828,9 +828,31 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     })
     expect(otherResolveResp.status).toBe(403)
 
-    const patchResp = await runtime.app.request('/api/agents/dev-reflections/settings', {
+    // Non-administrator accounts (including admin switched to outpatient-doctor) cannot mutate global reflection settings
+    const doctorPatchResp = await runtime.app.request('/api/agents/dev-reflections/settings', {
       method: 'PATCH',
       headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({ consecutiveErrorThreshold: 6 }),
+    })
+    expect(doctorPatchResp.status).toBe(403)
+
+    const doctorResetResp = await runtime.app.request('/api/agents/dev-reflections/settings/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+    })
+    expect(doctorResetResp.status).toBe(403)
+
+    // Switch admin back to administrator role to update and reset global reflection settings
+    const administratorRole = adminCtxBody.availableRoles.find(r => r.code === 'administrator')!
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ practitionerRoleId: administratorRole.id }),
+    })).status).toBe(200)
+
+    const patchResp = await runtime.app.request('/api/agents/dev-reflections/settings', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
       body: JSON.stringify({
         consecutiveErrorThreshold: 6,
         maxTurnDurationSec: 180,
@@ -847,7 +869,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
 
     const resetResp = await runtime.app.request('/api/agents/dev-reflections/settings/reset', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
     })
     expect(resetResp.status).toBe(200)
     const resetSettings = agentDevReflectionSettingsSchema.parse((await resetResp.json() as { settings: unknown }).settings)

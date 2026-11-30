@@ -83,19 +83,27 @@ export function extractVoiceCredentialOverrides(headers: Headers): VoiceCredenti
   }
 }
 
+const VALID_BAILIAN_WORKSPACE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/
+
+function sanitizeBailianWorkspace(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim()
+  if (trimmed === undefined || trimmed.length === 0) return undefined
+  return VALID_BAILIAN_WORKSPACE_RE.test(trimmed) ? trimmed : undefined
+}
+
 export function resolveBailianEndpoint(options: {
   wsUrl?: string | undefined
   workspace?: string | undefined
 }): { wsUrl: string; workspace?: string | undefined } {
-  const workspace = options.workspace?.trim()
+  const workspace = sanitizeBailianWorkspace(options.workspace)
   const explicitUrl = options.wsUrl?.trim()
   if (explicitUrl !== undefined && explicitUrl.length > 0) {
     return {
       wsUrl: explicitUrl,
-      ...(workspace !== undefined && workspace.length > 0 ? { workspace } : {}),
+      ...(workspace !== undefined ? { workspace } : {}),
     }
   }
-  if (workspace !== undefined && workspace.length > 0) {
+  if (workspace !== undefined) {
     return {
       wsUrl: `wss://${workspace}.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference`,
       workspace,
@@ -125,7 +133,7 @@ export function resolveBailianCredentials(
   if (serverToken !== undefined && serverToken.length > 0) {
     const endpoint = resolveBailianEndpoint({
       wsUrl: serverConfig?.bailianWsUrl,
-      workspace: overrides?.workspace ?? serverConfig?.bailianWorkspace,
+      workspace: serverConfig?.bailianWorkspace,
     })
     return {
       token: serverToken,

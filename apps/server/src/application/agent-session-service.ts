@@ -2547,10 +2547,17 @@ export class AgentSessionService {
     }
   }
 
+  #assertAdministrator(actor: ActorContext, message: string): void {
+    if (actor.roleCode !== 'administrator') {
+      throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', message, 403)
+    }
+  }
+
   async updateDevReflectionSettings(
-    _actor: ActorContext,
+    actor: ActorContext,
     patch: UpdateAgentDevReflectionSettingsRequest,
   ): Promise<AgentDevReflectionSettings> {
+    this.#assertAdministrator(actor, '仅管理员可修改全局开发反思配置。')
     const next = this.#devReflection.updateSettings(patch)
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshDevReflectionConfigDoc)
@@ -2560,7 +2567,8 @@ export class AgentSessionService {
     return next
   }
 
-  async resetDevReflectionSettings(_actor: ActorContext): Promise<AgentDevReflectionSettings> {
+  async resetDevReflectionSettings(actor: ActorContext): Promise<AgentDevReflectionSettings> {
+    this.#assertAdministrator(actor, '仅管理员可重置全局开发反思配置。')
     const next = this.#devReflection.resetSettings()
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshDevReflectionConfigDoc)
@@ -2571,9 +2579,10 @@ export class AgentSessionService {
   }
 
   async updateOpenArtifactConfig(
-    _actor: ActorContext,
+    actor: ActorContext,
     patch: UpdateOpenArtifactConfigRequest,
   ): Promise<OpenArtifactStatusResponse> {
+    this.#assertAdministrator(actor, '仅管理员可修改全局协作画布配置。')
     const next = this.#openArtifact.applyConfig(patch)
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshOpenArtifactConfigDoc)
@@ -2583,7 +2592,8 @@ export class AgentSessionService {
     return this.#openArtifact.getStatus()
   }
 
-  async resetOpenArtifactConfig(_actor: ActorContext): Promise<OpenArtifactStatusResponse> {
+  async resetOpenArtifactConfig(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
+    this.#assertAdministrator(actor, '仅管理员可重置全局协作画布配置。')
     this.#openArtifact.resetConfig()
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshOpenArtifactConfigDoc)
@@ -2593,7 +2603,8 @@ export class AgentSessionService {
     return this.#openArtifact.getStatus()
   }
 
-  async startOpenArtifactDaemon(_actor: ActorContext): Promise<OpenArtifactStatusResponse> {
+  async startOpenArtifactDaemon(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
+    this.#assertAdministrator(actor, '仅管理员可启动全局协作画布守护进程。')
     if (!this.#openArtifact.isEnabled()) {
       const next = this.#openArtifact.applyConfig({ enabled: true })
       await this.#harness.commit(async (tx) => {
@@ -2605,7 +2616,13 @@ export class AgentSessionService {
     return this.#openArtifact.startDaemon()
   }
 
-  async restartOpenArtifactDaemon(_actor: ActorContext): Promise<OpenArtifactStatusResponse> {
+  async stopOpenArtifactDaemon(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
+    this.#assertAdministrator(actor, '仅管理员可停止全局协作画布守护进程。')
+    return this.#openArtifact.stopDaemon()
+  }
+
+  async restartOpenArtifactDaemon(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
+    this.#assertAdministrator(actor, '仅管理员可重启全局协作画布守护进程。')
     if (!this.#openArtifact.isEnabled()) {
       const next = this.#openArtifact.applyConfig({ enabled: true })
       await this.#harness.commit(async (tx) => {

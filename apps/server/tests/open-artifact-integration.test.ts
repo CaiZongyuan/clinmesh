@@ -201,11 +201,32 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     void dir
 
     const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
 
-    // Enable Open Artifact (clinical drawer still disallowed by default)
+    // Non-administrator clinicians must NOT mutate global Open Artifact config or daemon lifecycle
+    for (const [method, path, body] of [
+      ['PATCH', '/api/open-artifact/config', JSON.stringify({ enabled: true, autoStart: false })],
+      ['POST', '/api/open-artifact/config/reset', undefined],
+      ['POST', '/api/open-artifact/daemon/start', undefined],
+      ['POST', '/api/open-artifact/daemon/stop', undefined],
+      ['POST', '/api/open-artifact/daemon/restart', undefined],
+    ] as const) {
+      const forbiddenRes = await runtime.app.request(path, {
+        method,
+        headers: {
+          cookie,
+          origin,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body }),
+      })
+      expect(forbiddenRes.status).toBe(403)
+    }
+
+    // Administrator enables Open Artifact (clinical drawer still disallowed by default)
     const patchRes = await runtime.app.request('/api/open-artifact/config', {
       method: 'PATCH',
-      headers: { cookie, origin, 'content-type': 'application/json' },
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
       body: JSON.stringify({ enabled: true, autoStart: false }),
     })
     expect(patchRes.status).toBe(200)
@@ -258,12 +279,13 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     expect(observedByCall[1]!.toolNames).not.toContain('Artifact')
     expect(observedByCall[1]!.toolNames).not.toContain('oa_write_file')
 
-    // 3. Explicitly allowing clinical drawer unlocks it for drawer sessions
-    await runtime.app.request('/api/open-artifact/config', {
+    // 3. Explicitly allowing clinical drawer (by administrator) unlocks it for drawer sessions
+    const allowDrawerRes = await runtime.app.request('/api/open-artifact/config', {
       method: 'PATCH',
-      headers: { cookie, origin, 'content-type': 'application/json' },
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
       body: JSON.stringify({ allowInClinicalDrawer: true }),
     })
+    expect(allowDrawerRes.status).toBe(200)
     await runtime.app.request(`/api/agents/sessions/${drawerSession.session.sessionId}/messages`, {
       method: 'POST',
       headers: mockHeaders(cookie),
