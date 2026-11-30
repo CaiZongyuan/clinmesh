@@ -14,6 +14,7 @@ export interface VisibleClinicalScope {
 
 export interface VisibleCaseReader {
   readVisibleCaseSummary(scope: VisibleClinicalScope): string
+  readVisiblePatientName?(scope: VisibleClinicalScope): string | null
   readLabResults?(scope: VisibleClinicalScope): string
   readImagingReports?(scope: VisibleClinicalScope): string
   readMedicationOrders?(scope: VisibleClinicalScope): string
@@ -365,8 +366,14 @@ export function createVisibleCaseReader(
     return entities
   }
 
+  const readVisiblePatientName = (scope: VisibleClinicalScope): string | null => {
+    const detail = loadVisibleDetail(scope)
+    return detail?.patient.name ?? null
+  }
+
   return {
     readVisibleCaseSummary,
+    readVisiblePatientName,
     readLabResults,
     readImagingReports,
     readMedicationOrders,

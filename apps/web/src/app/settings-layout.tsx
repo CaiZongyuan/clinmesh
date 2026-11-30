@@ -124,12 +124,12 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
   },
   {
     id: 'open-artifact-studio',
-    path: '/settings/developer/open-artifact',
-    titleZh: 'Open Artifact 工作室（PPT / 表格 / 白板 / 文档 / 守护进程）',
-    titleEn: 'Open Artifact Studio (Slides / Sheets / Docs / Whiteboard / Daemon)',
+    path: '/settings/developer/canvas',
+    titleZh: '协作画布（演示文稿 / 表格 / 文档 / 白板）',
+    titleEn: 'Canvas (Slides / Sheets / Docs / Whiteboard)',
     sectionZh: '开发者',
     sectionEn: 'Developer',
-    keywords: ['open-artifact', 'slides', 'sheets', 'docs', 'whiteboard', 'motion', 'pptx', 'xlsx', 'daemon', '工作室', '幻灯片', '表格', '白板'],
+    keywords: ['canvas', 'slides', 'sheets', 'docs', 'whiteboard', 'motion', 'pptx', 'xlsx', '协作画布', '画布', '幻灯片', '演示文稿', '表格', '白板'],
   },
 ]
 

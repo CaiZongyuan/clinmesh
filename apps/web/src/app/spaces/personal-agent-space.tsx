@@ -339,8 +339,8 @@ export function PersonalAgentSpace({
             </ToggleGroupItem>
             <ToggleGroupItem data-testid="agents-tab-open-artifact" value="open-artifact">
               {zh
-                ? `Open Artifact 工作室${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`
-                : `Open Artifact Studio${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`}
+                ? `协作画布${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`
+                : `Canvas${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`}
             </ToggleGroupItem>
             <ToggleGroupItem value="memory">
               {zh ? `偏好记忆 (${memories.length})` : `Memory (${memories.length})`}
@@ -772,7 +772,7 @@ export function PersonalAgentSpace({
 
           {tab === 'open-artifact' ? (
             <div className="flex flex-col gap-5" data-testid="open-artifact-studio-panel">
-              {/* Studio Status & Lifecycle Bar */}
+              {/* Canvas Status & Lifecycle Bar */}
               <Card>
                 <CardHeader>
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -783,7 +783,7 @@ export function PersonalAgentSpace({
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <CardTitle className="text-sm">
-                            {zh ? 'Open Artifact 富编辑器工作室' : 'Open Artifact Rich Studio'}
+                            {zh ? '协作画布' : 'Canvas'}
                           </CardTitle>
                           <Badge
                             variant={
@@ -795,25 +795,20 @@ export function PersonalAgentSpace({
                             }
                           >
                             {oaStatus?.daemonState === 'connected'
-                              ? (zh ? '守护进程已连接' : 'Connected')
+                              ? (zh ? '运行中' : 'Running')
                               : oaStatus?.daemonState === 'connecting'
-                                ? (zh ? '连接中…' : 'Connecting…')
+                                ? (zh ? '启动中…' : 'Starting…')
                                 : oaStatus?.daemonState === 'stopped'
-                                  ? (zh ? '已启用（待启动）' : 'Enabled (Stopped)')
+                                  ? (zh ? '已启用（未启动）' : 'Enabled (Stopped)')
                                   : oaStatus?.daemonState === 'error'
-                                    ? (zh ? '连接异常' : 'Error')
+                                    ? (zh ? '服务异常' : 'Error')
                                     : (zh ? '默认关闭' : 'Disabled')}
                           </Badge>
-                          {oaStatus?.runtimeVersion ? (
-                            <Badge className="font-mono text-[10px]" variant="outline">
-                              v{oaStatus.runtimeVersion}
-                            </Badge>
-                          ) : null}
                         </div>
                         <CardDescription className="mt-1 text-xs">
                           {zh
-                            ? '可选本机插件，支持 Slides (PPTX)、Sheets (XLSX)、Docs (Word/PDF)、Data、Whiteboard、Design、Design System、Motion (MP4) 与 Page 共 9 种可编辑、可批注、可导出的富产物。'
-                            : 'Optional local harness supporting 9 editable, commentable, multi-format exportable artifact types.'}
+                            ? '支持演示文稿 (PPTX)、电子表格 (XLSX)、协同文档 (Word/PDF)、数据看板、无限白板等 9 种可在线编辑、批注与导出的交互文件。'
+                            : 'Create, edit, comment on, and export 9 interactive document types including Slides, Sheets, Docs, Dashboards, and Whiteboards.'}
                         </CardDescription>
                       </div>
                     </div>
@@ -828,7 +823,7 @@ export function PersonalAgentSpace({
                           type="button"
                         >
                           <PlayIcon aria-hidden="true" className="size-3" />
-                          <span>{zh ? '启用并启动工作室' : 'Enable & Start'}</span>
+                          <span>{zh ? '启用并启动' : 'Enable & Start'}</span>
                         </Button>
                       ) : (
                         <Button
@@ -839,27 +834,27 @@ export function PersonalAgentSpace({
                           variant="outline"
                         >
                           <SquareIcon aria-hidden="true" className="size-3" />
-                          <span>{zh ? '停止守护进程' : 'Stop daemon'}</span>
+                          <span>{zh ? '停止服务' : 'Stop service'}</span>
                         </Button>
                       )}
                       <Button
                         disabled={openArtifactStatusQuery.isFetching}
                         onClick={() => { void openArtifactStatusQuery.refetch() }}
                         size="icon-xs"
-                        title={zh ? '刷新状态与产物库' : 'Refresh status'}
+                        title={zh ? '刷新状态与文件列表' : 'Refresh status'}
                         type="button"
                         variant="ghost"
                       >
                         <RefreshCwIcon aria-hidden="true" className={openArtifactStatusQuery.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'} />
                       </Button>
                       <Button
-                        onClick={() => onNavigate('/settings/developer/open-artifact')}
+                        onClick={() => onNavigate('/settings/developer/canvas')}
                         size="xs"
                         type="button"
                         variant="outline"
                       >
                         <SettingsIcon aria-hidden="true" className="size-3" />
-                        <span>{zh ? '工作室设置' : 'Settings'}</span>
+                        <span>{zh ? '画布设置' : 'Settings'}</span>
                       </Button>
                     </div>
                   </div>
@@ -882,10 +877,10 @@ export function PersonalAgentSpace({
               <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-foreground">
-                    {zh ? '9 种交互产物快捷启动（在全屏聊天中创建并分屏实时编辑）' : '9 Interactive Artifact Types (Quick Launch in Chat)'}
+                    {zh ? '9 种交互文档（在全屏聊天中创建并分屏实时编辑）' : '9 Interactive Document Types (Create & Edit in Chat)'}
                   </h3>
                   <span className="text-[11px] text-muted-foreground">
-                    {zh ? '仅个人空间启用 · 严禁写入真实患者隐私' : 'Personal space only · never write real PHI'}
+                    {zh ? '仅个人空间可用 · 严禁写入真实患者隐私' : 'Personal space only · never enter real PHI'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -916,8 +911,7 @@ export function PersonalAgentSpace({
                           <p className="leading-relaxed">
                             {zh ? typeItem.zhDescription : typeItem.enDescription}
                           </p>
-                          <div className="mt-auto flex items-center justify-between pt-1">
-                            <code className="text-[10px]">{typeItem.commandText.trim()}</code>
+                          <div className="mt-auto flex items-center justify-end pt-1">
                             <Button
                               onClick={() => {
                                 if (!oaStatus?.config.enabled) {
@@ -943,11 +937,11 @@ export function PersonalAgentSpace({
                 </div>
               </div>
 
-              {/* Open Artifact Local Library */}
+              {/* Local Canvas File Library */}
               <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-foreground">
-                    {zh ? `本机 Open Artifact 产物库 (${oaArtifacts.length})` : `Local Open Artifact Library (${oaArtifacts.length})`}
+                    {zh ? `本地画布文件 (${oaArtifacts.length})` : `Local Canvas Files (${oaArtifacts.length})`}
                   </h3>
                 </div>
                 {!oaStatus?.config.enabled ? (
@@ -955,8 +949,8 @@ export function PersonalAgentSpace({
                     <CardContent className="flex flex-col items-center gap-2 py-8 text-center text-xs text-muted-foreground">
                       <p>
                         {zh
-                          ? 'Open Artifact 工作室当前默认关闭，点击上方「启用并启动工作室」后即可查看本机已创建的 PPT、表格、文档与白板产物。'
-                          : 'Open Artifact Studio is disabled by default. Click "Enable & Start" above to browse local decks, sheets, docs, and whiteboards.'}
+                          ? '协作画布当前默认关闭，点击上方「启用并启动」后即可查看本机已创建的演示文稿、表格、文档与白板文件。'
+                          : 'Canvas is disabled by default. Click "Enable & Start" above to browse local slides, sheets, docs, and whiteboards.'}
                       </p>
                     </CardContent>
                   </Card>
@@ -965,8 +959,8 @@ export function PersonalAgentSpace({
                     <CardContent className="flex flex-col items-center gap-2 py-8 text-center text-xs text-muted-foreground">
                       <p>
                         {zh
-                          ? '尚无 Open Artifact 产物。选择上方任意类型卡即可在全屏聊天中创建并实时编辑。'
-                          : 'No Open Artifacts yet. Pick any type card above to create one in Chat.'}
+                          ? '尚无协作画布文件。选择上方任意类型卡即可在全屏聊天中创建并实时编辑。'
+                          : 'No Canvas files yet. Pick any type card above to create one in Chat.'}
                       </p>
                     </CardContent>
                   </Card>

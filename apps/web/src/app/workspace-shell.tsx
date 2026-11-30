@@ -97,6 +97,7 @@ import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
 import {
+  WorkspaceHeaderActionsSlot,
   WorkspaceHeaderFlowSlot,
   WorkspaceHeaderLeadSlot,
   WorkspaceHeaderPatientSlot,
@@ -136,7 +137,7 @@ export const settingsRoutes = [
   { key: 'modelUsage', path: '/settings/model-usage', icon: ChartNoAxesCombinedIcon },
   { key: 'uiComponents', path: '/settings/developer/components', icon: ComponentIcon },
   { key: 'devReflections', path: '/settings/developer/reflections', icon: ActivityIcon },
-  { key: 'openArtifactStudio', path: '/settings/developer/open-artifact', icon: LayersIcon },
+  { key: 'openArtifactStudio', path: '/settings/developer/canvas', icon: LayersIcon },
 ] as const
 
 const DEVELOPER_SETTINGS_KEYS = new Set<string>(['uiComponents', 'devReflections', 'openArtifactStudio'])
@@ -907,6 +908,7 @@ export function WorkspaceShell({
         <WorkspaceHeaderPatientSlot />
         <WorkspaceHeaderFlowSlot />
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          <WorkspaceHeaderActionsSlot />
           {llmSettings.mockMode ? (
             <Link
               aria-label={locale === 'zh-CN' ? '当前为 Mock 模式，点击前往模型设置' : 'Mock Mode active, open Models settings'}

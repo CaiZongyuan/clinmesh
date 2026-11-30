@@ -3,6 +3,42 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* ── SIL OFL 1.1 Open-Source Variable Font Subsets (lazy-loaded via unicode-range) ── */
+@font-face {
+  font-family: "ClinMesh Sans";
+  src: url("./fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+000D, U+0020-007E, U+00A0-017F, U+2010-2026, U+20AC, U+2122;
+}
+
+@font-face {
+  font-family: "ClinMesh Serif";
+  src: url("./fonts/NotoSerifVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0-017F, U+2010-2026, U+20AC, U+2122;
+}
+
+@font-face {
+  font-family: "ClinMesh Symbols";
+  src: url("./fonts/JetBrainsMonoVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+00A7, U+2190-21FF, U+2200-22FF;
+}
+
+@font-face {
+  font-family: "ClinMesh Mono";
+  src: url("./fonts/JetBrainsMonoVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 @custom-variant dark (&:is(.dark *));
 @custom-variant data-open {
   &:where([data-state="open"]),
@@ -209,6 +245,30 @@
   --brand: var(--info);
   --brand-foreground: var(--info-foreground);
   --surface-shadow: none;
+  --surface-1: var(--card);
+  --surface-2: var(--muted);
+  --surface-3: var(--secondary);
+  --table-head-bg: var(--muted);
+  --hairline: 1px;
+  --border-strong: var(--input);
+  --divider: color-mix(in oklab, var(--border) 68%, transparent);
+  --hover-wash: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --inline-code-bg: var(--muted);
+  --inline-code-fg: var(--foreground);
+  --code-block-bg: color-mix(in oklab, var(--muted) 60%, var(--card));
+  --chat-bubble: var(--secondary);
+  --chat-bubble-foreground: var(--secondary-foreground);
+  --composer-bg: var(--background);
+  --composer-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent);
+  --composer-focus-border: var(--ring);
+  --composer-focus-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
+  --focus-ring-neutral: var(--ring);
+  --md-link: var(--info);
+  --md-link-underline: color-mix(in oklab, var(--info) 55%, transparent);
+  --logo-ink: var(--foreground);
+  --font-prose: var(--font-ui);
+  --font-display: var(--font-ui);
+  --cm-loop-play-state: running;
   --content-leading: 1.625;
   --border: #dce0e5;
   --input: #7e8793;
@@ -354,7 +414,8 @@
 }
 
 [data-clinmesh-app="web"],
-[data-clinmesh-app="web"] * {
+[data-clinmesh-app="web"] *,
+[data-clinmesh-app="web"] :lang(zh) {
   letter-spacing: 0;
 }
 
@@ -444,6 +505,34 @@
 /* 环绕柔光反馈：AI 参与面（分析中的推荐等）的动态提示，仅作辅助反馈，不替代 ring 焦点。 */
 .clinmesh-glow {
   box-shadow: var(--clinmesh-glow);
+}
+
+/* 消费主题语义阴影令牌：仅作用于临时覆盖层（Menu/Popover/Dialog/Select），普通卡片坚持纯边界无常驻阴影。 */
+:where(
+  [data-slot="popover-content"],
+  [data-slot="menu-content"],
+  [data-slot="dialog-content"],
+  [data-slot="select-content"]
+) {
+  box-shadow: var(--surface-shadow, 0 8px 24px color-mix(in oklab, var(--foreground) 12%, transparent));
+}
+
+/* 后台标签页休眠：暂停全部循环动画以降低空转功耗。 */
+:root[data-cm-asleep="true"] {
+  --cm-loop-play-state: paused;
+}
+
+:root[data-cm-asleep="true"] *,
+:root[data-cm-asleep="true"] *::before,
+:root[data-cm-asleep="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Windows 高对比度模式兜底：确保卡片/按钮边界在 box-shadow 移除时仍可见。 */
+@media (forced-colors: active) {
+  :where([data-slot="card"], [data-cm="app-shell-card"], [data-composer-card]) {
+    border: 1px solid CanvasText;
+  }
 }
 
 /* 检验真空采血管管帽语义标识色点（医疗安全护栏锁定：任何主题不可覆写物理管帽色）。 */

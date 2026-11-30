@@ -1215,4 +1215,115 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       m => m.role === 'user' && m.blocks.some(b => b.type === 'text' && b.text.includes('排队追问')),
     )).toBe(false)
   })
+
+  it('aggregates outpatient and inpatient clinician sessions for a dual-role doctor while isolating single-role accounts', async () => {
+    const { runtime } = await createTestRuntime()
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const singleDoctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    const ctxRes = await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })
+    expect(ctxRes.status).toBe(200)
+    const ctxBody = (await ctxRes.json()) as {
+      availableRoles: Array<{ id: string; code: string }>
+    }
+    const outpatientRole = ctxBody.availableRoles.find(r => r.code === 'outpatient-doctor')!
+    const inpatientRole = ctxBody.availableRoles.find(r => r.code === 'inpatient-doctor')!
+
+    // Switch dual-role account to outpatient-doctor and create general + outpatient sessions
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ practitionerRoleId: outpatientRole.id }),
+    })).status).toBe(200)
+
+    const generalSession = agentSessionDetailSchema.parse(
+      await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '临床指南通用讨论' }),
+      })).json(),
+    )
+    expect(generalSession.session.careSetting).toBe('general')
+    expect(generalSession.session.patientName).toBeNull()
+
+    const outpatientSession = agentSessionDetailSchema.parse(
+      await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: '胸痛门诊鉴别',
+          encounterId: 'enc-dual-1',
+          caseId: 'case-dual-1',
+          patientId: 'pat-dual-1',
+          patientName: '张琴',
+        }),
+      })).json(),
+    )
+    expect(outpatientSession.session.careSetting).toBe('outpatient')
+    expect(outpatientSession.session.patientName).toBe('张琴')
+
+    // Switch same logged-in doctor to inpatient-doctor and create an inpatient session
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ practitionerRoleId: inpatientRole.id }),
+    })).status).toBe(200)
+
+    const inpatientSession = agentSessionDetailSchema.parse(
+      await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: '心衰住院查房核对',
+          encounterId: 'adm-dual-2',
+          caseId: 'adm-dual-2',
+          patientId: 'pat-dual-2',
+          patientName: '李明',
+        }),
+      })).json(),
+    )
+    expect(inpatientSession.session.careSetting).toBe('inpatient')
+    expect(inpatientSession.session.patientName).toBe('李明')
+
+    // Unified list while acting as inpatient-doctor still returns general + outpatient + inpatient
+    const unifiedRes = await runtime.app.request('/api/agents/sessions', {
+      headers: { cookie: adminCookie },
+    })
+    expect(unifiedRes.status).toBe(200)
+    const unified = listAgentSessionsResponseSchema.parse(await unifiedRes.json())
+    const byId = new Map(unified.sessions.map(s => [s.sessionId, s]))
+    expect(byId.get(generalSession.session.sessionId)?.careSetting).toBe('general')
+    expect(byId.get(outpatientSession.session.sessionId)?.careSetting).toBe('outpatient')
+    expect(byId.get(outpatientSession.session.sessionId)?.patientName).toBe('张琴')
+    expect(byId.get(inpatientSession.session.sessionId)?.careSetting).toBe('inpatient')
+    expect(byId.get(inpatientSession.session.sessionId)?.patientName).toBe('李明')
+
+    // Search by patient name works across outpatient + inpatient
+    const searchRes = await runtime.app.request('/api/agents/sessions/search?q=%E5%BC%A0%E7%90%B4', {
+      headers: { cookie: adminCookie },
+    })
+    expect(searchRes.status).toBe(200)
+    const searchBody = (await searchRes.json()) as { matches: Array<{ session: { sessionId: string } }> }
+    expect(searchBody.matches.some(m => m.session.sessionId === outpatientSession.session.sessionId)).toBe(true)
+
+    // Dual-role doctor can open the outpatient session while acting as inpatient-doctor
+    const crossReadRes = await runtime.app.request(`/api/agents/sessions/${outpatientSession.session.sessionId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(crossReadRes.status).toBe(200)
+
+    // Single-role outpatient doctor stays strictly isolated from inpatient sessions
+    const isolatedListRes = await runtime.app.request('/api/agents/sessions', {
+      headers: { cookie: singleDoctorCookie },
+    })
+    const isolatedList = listAgentSessionsResponseSchema.parse(await isolatedListRes.json())
+    expect(isolatedList.sessions.some(s => s.sessionId === inpatientSession.session.sessionId)).toBe(false)
+
+    const isolatedReadRes = await runtime.app.request(`/api/agents/sessions/${inpatientSession.session.sessionId}`, {
+      headers: { cookie: singleDoctorCookie },
+    })
+    expect(isolatedReadRes.status).toBe(403)
+  })
 })

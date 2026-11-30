@@ -106,15 +106,15 @@ const FORBIDDEN_ROOT_SUBDIRS = new Set(['_blobs', '_agent', '.git', 'node_module
 const FORBIDDEN_ROOT_FILES = new Set(['.artifact.json'])
 
 const BUILTIN_TYPE_STARTERS: Record<string, { zhTitle: string; promptZh: string }> = {
-  slides: { zhTitle: '演示文稿 (Slides)', promptZh: '请使用 Open Artifact 创建一份 16:9 演示文稿：' },
-  sheets: { zhTitle: '电子表格 (Sheets)', promptZh: '请使用 Open Artifact 创建一份含公式与汇总的电子表格：' },
-  docs: { zhTitle: '协同文档 (Docs)', promptZh: '请使用 Open Artifact 创建一份结构化多标签协同文档：' },
-  data: { zhTitle: '数据看板 (Data)', promptZh: '请使用 Open Artifact 创建一份实时数据看板报告：' },
-  whiteboard: { zhTitle: '无限白板 (Whiteboard)', promptZh: '请使用 Open Artifact 创建一块可视化流程图/思维导图白板：' },
-  design: { zhTitle: '界面画板 (Design)', promptZh: '请使用 Open Artifact 创建一组可交互界面设计画板：' },
-  'design-system': { zhTitle: '设计系统 (Design System)', promptZh: '请使用 Open Artifact 创建一套设计令牌与组件规范手册：' },
-  motion: { zhTitle: '动态短片 (Motion)', promptZh: '请使用 Open Artifact 制作一段动态演示短片：' },
-  page: { zhTitle: '自由应用页 (Page)', promptZh: '请使用 Open Artifact 构建一个独立交互式应用页面：' },
+  slides: { zhTitle: '演示文稿 (Slides)', promptZh: '请使用协作画布制作一份 16:9 演示文稿：' },
+  sheets: { zhTitle: '电子表格 (Sheets)', promptZh: '请使用协作画布创建一份含公式汇总的电子表格：' },
+  docs: { zhTitle: '协同文档 (Docs)', promptZh: '请使用协作画布编写一份结构化协同长文档：' },
+  data: { zhTitle: '数据看板 (Data)', promptZh: '请使用协作画布搭建一份实时数据看板报告：' },
+  whiteboard: { zhTitle: '无限白板 (Whiteboard)', promptZh: '请使用协作画布绘制一块可视化流程图/思维导图白板：' },
+  design: { zhTitle: '界面画板 (Design)', promptZh: '请使用协作画布设计一组可交互界面画板：' },
+  'design-system': { zhTitle: '设计系统 (Design System)', promptZh: '请使用协作画布整理一套设计令牌与组件规范手册：' },
+  motion: { zhTitle: '动态短片 (Motion)', promptZh: '请使用协作画布制作一段动态演示短片：' },
+  page: { zhTitle: '自由应用页 (Page)', promptZh: '请使用协作画布构建一个独立交互式应用页面：' },
 }
 
 export interface BundledOpenArtifactRuntime {
@@ -396,12 +396,12 @@ export class OpenArtifactService {
 
   async #ensureConnected(startIfStopped = true): Promise<Harness> {
     if (this.#closed) {
-      throw new OpenArtifactServiceError('OPEN_ARTIFACT_CLOSED', 'Open Artifact 服务已关闭。', 503)
+      throw new OpenArtifactServiceError('OPEN_ARTIFACT_CLOSED', '协作画布服务已关闭。', 503)
     }
     if (!this.#config.enabled) {
       throw new OpenArtifactServiceError(
         'OPEN_ARTIFACT_DISABLED',
-        'Open Artifact 工作室尚未启用，请先在「设置 → 开发者 → Open Artifact」或个人智能体空间中开启。',
+        '协作画布尚未启用，请先在「设置 → 开发者 → 协作画布」或个人智能体空间中开启。',
         409,
       )
     }
@@ -554,7 +554,7 @@ export class OpenArtifactService {
         this.#emitState()
         throw new OpenArtifactServiceError(
           'OPEN_ARTIFACT_UNAVAILABLE',
-          `无法连接或启动 Open Artifact 本地守护进程：${message}`,
+          `无法连接或启动协作画布本地编辑服务：${message}`,
           503,
         )
       } finally {
@@ -718,7 +718,7 @@ export class OpenArtifactService {
   ): Promise<Response> {
     const state = await this.#readDaemonStateOrStart(options.startIfStopped ?? false)
     if (!state) {
-      throw new OpenArtifactServiceError('OPEN_ARTIFACT_STOPPED', 'Open Artifact 守护进程当前未运行。', 503)
+      throw new OpenArtifactServiceError('OPEN_ARTIFACT_STOPPED', '协作画布本地编辑服务当前未运行。', 503)
     }
     const url = new URL(`/api/open-artifact.${routeName}`, state.url)
     for (const [k, v] of Object.entries(options.query ?? {})) {
@@ -752,7 +752,7 @@ export class OpenArtifactService {
       const status = resp.status === 404 ? 404 : resp.status === 403 ? 403 : resp.status === 400 ? 400 : 502
       throw new OpenArtifactServiceError(
         payload.code ?? 'OPEN_ARTIFACT_DAEMON_ERROR',
-        payload.message ?? `Open Artifact daemon 返回 HTTP ${resp.status}`,
+        payload.message ?? `协作画布本地编辑服务返回 HTTP ${resp.status}`,
         status,
       )
     }
@@ -793,8 +793,8 @@ export class OpenArtifactService {
       title: starter?.zhTitle ?? view.title ?? view.id,
       description: view.description ?? '',
       remote: Boolean(view.remote),
-      commandText: `/open-artifact ${view.id} `,
-      starterPrompt: starter?.promptZh ?? `请使用 Open Artifact (${view.id}) 创建：`,
+      commandText: `/canvas ${view.id} `,
+      starterPrompt: starter?.promptZh ?? `请使用协作画布 (${view.id}) 创建：`,
     }
   }
 

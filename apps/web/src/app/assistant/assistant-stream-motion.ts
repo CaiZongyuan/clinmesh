@@ -1,10 +1,56 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+
+export type ScrollOwnerKind = 'jump' | 'fold' | 'reader' | 'composer' | 'follow' | 'process'
+
+/**
+ * Explicit scroll ownership priority table preventing scroll-tug-of-war between
+ * user navigation/reading and automated streaming follow or process expansion.
+ */
+export const SCROLL_OWNER_PRIORITY: Readonly<Record<ScrollOwnerKind, number>> = {
+  jump: 6,
+  fold: 5,
+  reader: 4,
+  composer: 3,
+  follow: 2,
+  process: 1,
+}
+
+export function canClaimScrollOwner(
+  current: ScrollOwnerKind | null,
+  incoming: ScrollOwnerKind,
+): boolean {
+  if (current === null) return true
+  return SCROLL_OWNER_PRIORITY[incoming] >= SCROLL_OWNER_PRIORITY[current]
+}
 
 const REVEAL_STEP_COUNT = 8
 const REVEAL_STEP_NAMES = Array.from(
   { length: REVEAL_STEP_COUNT },
   (_, index) => `cm-stream-reveal-${index}`,
 )
+
+const CIRCUIT_SLOW_FRAME_MS = 50
+const CIRCUIT_MAX_FRAME_MS = 1_000
+const CIRCUIT_CONSECUTIVE_LIMIT = 4
+const CIRCUIT_COOLDOWN_MS = 3_000
+
+/**
+ * Pure frame-drop circuit breaker evaluation for `::highlight()` streaming reveals.
+ * Trips after 4 consecutive slow frames (>50ms, excluding background-tab wake spikes >=1s).
+ */
+export function shouldTripRevealCircuit(
+  consecutiveSlowFrames: number,
+  frameDeltaMs: number,
+): { nextCount: number; tripped: boolean } {
+  if (frameDeltaMs > CIRCUIT_SLOW_FRAME_MS && frameDeltaMs < CIRCUIT_MAX_FRAME_MS) {
+    const next = consecutiveSlowFrames + 1
+    if (next >= CIRCUIT_CONSECUTIVE_LIMIT) {
+      return { nextCount: 0, tripped: true }
+    }
+    return { nextCount: next, tripped: false }
+  }
+  return { nextCount: 0, tripped: false }
+}
 
 interface ActiveRevealRun {
   range: Range
@@ -29,6 +75,16 @@ function getHighlightRegistry(): HighlightRegistryLike | null {
 const activeRevealRuns = new Set<ActiveRevealRun>()
 let revealRafId: number | null = null
 let stepHighlightObjects: Set<Range>[] | null = null
+let lastRevealFrameAt = 0
+let consecutiveSlowFrames = 0
+let circuitPausedUntil = 0
+
+function clearHighlightBuckets(registry: HighlightRegistryLike): void {
+  const buckets = ensureHighlightBuckets(registry)
+  for (const bucket of buckets) {
+    bucket.clear()
+  }
+}
 
 function ensureHighlightBuckets(registry: HighlightRegistryLike): Set<Range>[] {
   if (stepHighlightObjects !== null) return stepHighlightObjects
@@ -48,8 +104,34 @@ function tickRevealLoop(now: number): void {
   const registry = getHighlightRegistry()
   if (registry === null) {
     activeRevealRuns.clear()
+    lastRevealFrameAt = 0
     return
   }
+
+  // Pause highlight loop immediately while the document is hidden
+  if (typeof document !== 'undefined' && document.hidden) {
+    clearHighlightBuckets(registry)
+    activeRevealRuns.clear()
+    lastRevealFrameAt = 0
+    return
+  }
+
+  if (lastRevealFrameAt > 0) {
+    const { nextCount, tripped } = shouldTripRevealCircuit(
+      consecutiveSlowFrames,
+      now - lastRevealFrameAt,
+    )
+    consecutiveSlowFrames = nextCount
+    if (tripped) {
+      circuitPausedUntil = now + CIRCUIT_COOLDOWN_MS
+      clearHighlightBuckets(registry)
+      activeRevealRuns.clear()
+      lastRevealFrameAt = 0
+      return
+    }
+  }
+  lastRevealFrameAt = now
+
   const buckets = ensureHighlightBuckets(registry)
   for (const bucket of buckets) {
     bucket.clear()
@@ -72,6 +154,9 @@ function tickRevealLoop(now: number): void {
 
   if (activeRevealRuns.size > 0 && typeof window !== 'undefined') {
     revealRafId = window.requestAnimationFrame(tickRevealLoop)
+  } else {
+    lastRevealFrameAt = 0
+    consecutiveSlowFrames = 0
   }
 }
 
@@ -93,7 +178,7 @@ function collectTextNodes(root: HTMLElement): Text[] {
   return nodes
 }
 
-function isReducedMotionActive(): boolean {
+export function isReducedMotionActive(): boolean {
   if (typeof document === 'undefined') return true
   if (document.documentElement.dataset.motion === 'reduced') return true
   if (document.documentElement.dataset.motion === 'full') return false
@@ -103,10 +188,45 @@ function isReducedMotionActive(): boolean {
   return false
 }
 
+let sleepSubscriberCount = 0
+
+function syncDocumentSleepState(): void {
+  if (typeof document === 'undefined') return
+  if (document.hidden) {
+    document.documentElement.dataset.cmAsleep = 'true'
+  } else {
+    delete document.documentElement.dataset.cmAsleep
+  }
+}
+
 /**
- * Clean-room incremental text fade-in inspired by CSS Custom Highlight API (::highlight()).
+ * Reference-counted `visibilitychange` hook that stamps `data-cm-asleep="true"`
+ * on `<html>` while the tab is hidden so compositor loops (shimmer, orbit dots,
+ * pulse indicators) pause cleanly with zero background GPU cost.
+ */
+export function useDocumentSleepAttribute(): void {
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    sleepSubscriberCount += 1
+    if (sleepSubscriberCount === 1) {
+      syncDocumentSleepState()
+      document.addEventListener('visibilitychange', syncDocumentSleepState)
+    }
+    return () => {
+      sleepSubscriberCount = Math.max(0, sleepSubscriberCount - 1)
+      if (sleepSubscriberCount === 0) {
+        document.removeEventListener('visibilitychange', syncDocumentSleepState)
+        delete document.documentElement.dataset.cmAsleep
+      }
+    }
+  }, [])
+}
+
+/**
+ * Clean-room incremental text fade-in powered by the CSS Custom Highlight API (`::highlight()`).
  * Only newly appended character offsets receive transient opacity steps (0..7) so existing
- * text never flickers. Gracefully degrades to CSS block fade when CSS.highlights is unavailable.
+ * text never flickers. Includes a frame-drop circuit breaker and graceful degradation when
+ * `CSS.highlights` is unavailable.
  */
 export function useStreamingTextReveal(
   containerRef: RefObject<HTMLElement | null>,
@@ -141,9 +261,12 @@ export function useStreamingTextReveal(
     previousLenRef.current = textLength
     if (textLength <= prevLen) return
 
+    if (typeof document !== 'undefined' && document.hidden) return
+    const now = performance.now()
+    if (now < circuitPausedUntil) return
+
     const registry = getHighlightRegistry()
     if (registry === null) {
-      // Fallback: mark container so CSS performs a subtle block reveal
       el.dataset.cmRevealFallback = 'true'
       return
     }
@@ -151,7 +274,6 @@ export function useStreamingTextReveal(
     const textNodes = collectTextNodes(el)
     if (textNodes.length === 0) return
 
-    // Count total visible text in DOM to align trailing delta safely even after markdown formatting
     let totalDomChars = 0
     for (const node of textNodes) {
       totalDomChars += node.textContent?.length ?? 0
@@ -160,7 +282,6 @@ export function useStreamingTextReveal(
     const startOffsetGlobal = Math.max(0, totalDomChars - deltaChars)
 
     let cursor = 0
-    const now = performance.now()
     const durationMs = 240
     for (const node of textNodes) {
       const len = node.textContent?.length ?? 0
@@ -188,31 +309,82 @@ export function useStreamingTextReveal(
   }, [containerRef, enabled, streaming, textLength])
 }
 
-/**
- * Clean-room compositor smooth scroll-follow layered over MessageScroller.
- * When content grows while following the bottom edge, animates a compositor-only
- * translateY offset back to 0 (clamped to the interval between stream chunks, <= 240ms),
- * counter-pins sticky headers / waiting lines to prevent jitter, and cancels instantly
- * upon any reader scroll / wheel / touch / pointer intent.
- */
-export function useCompositorSmoothFollow(options: {
+export interface CompositorSmoothFollowOptions {
   viewportRef: RefObject<HTMLElement | null>
   contentRef: RefObject<HTMLElement | null>
   streaming: boolean
   enabled: boolean
-}): void {
-  const { viewportRef, contentRef, streaming, enabled } = options
+  /**
+   * When true, once the active assistant turn emits its first prose block
+   * (`[data-streaming="true"] [data-cm-first-prose="true"]`), anchor that opening
+   * line near the top of the reading viewport and yield scroll ownership to the reader
+   * so long streaming answers never push line 1 off-screen.
+   */
+  anchorFirstProse?: boolean | undefined
+  /** Unique identifier of the active streaming assistant turn so anchoring runs once per turn. */
+  turnKey?: string | null | undefined
+}
+
+const READER_INTENT_KEYS = new Set(['PageUp', 'ArrowUp', 'Home'])
+
+/**
+ * Clean-room compositor smooth scroll-follow + first-line prose anchoring layered over MessageScroller.
+ * - Uses explicit scroll-owner priority (`jump > fold > reader > composer > follow > process`).
+ * - When content grows while following the bottom edge, animates a compositor-only
+ *   `translate3d(0, dy, 0)` offset back to 0 (clamped to chunk interval, <= 240ms) and
+ *   counter-pins sticky reasoning headers to prevent visual jitter.
+ * - Cancels instantly upon any reader `wheel`, `touchstart`, scrollbar `pointerdown`, or upward `keydown`.
+ * - When `anchorFirstProse` is enabled, pins the opening line of the streaming reply once and
+ *   yields tail-follow to the reader so they can read top-to-bottom undisturbed.
+ */
+export interface CompositorSmoothFollowHandle {
+  /** True once the active streaming reply's opening prose line has been anchored to the top of the viewport. */
+  firstProseAnchored: boolean
+  /** Claims highest-priority `'jump'` ownership briefly during manual turn navigation. */
+  claimJumpOwner: () => void
+}
+
+export function useCompositorSmoothFollow(
+  options: CompositorSmoothFollowOptions,
+): CompositorSmoothFollowHandle {
+  const {
+    viewportRef,
+    contentRef,
+    streaming,
+    enabled,
+    anchorFirstProse = false,
+    turnKey = null,
+  } = options
+
+  const anchoredTurnKeyRef = useRef<string | null>(null)
+  const ownerRef = useRef<ScrollOwnerKind | null>('follow')
+  const cooldownUntilRef = useRef<number>(0)
+  const [firstProseAnchored, setFirstProseAnchored] = useState(false)
+
+  const claimJumpOwner = useCallback(() => {
+    if (canClaimScrollOwner(ownerRef.current, 'jump')) {
+      ownerRef.current = 'jump'
+      cooldownUntilRef.current = performance.now() + 650
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!streaming) {
+      anchoredTurnKeyRef.current = null
+      ownerRef.current = 'follow'
+      setFirstProseAnchored(false)
+    }
+  }, [streaming])
 
   useEffect(() => {
     const viewport = viewportRef.current
     const content = contentRef.current
     if (!streaming || !enabled || viewport === null || content === null) return
-    if (typeof ResizeObserver === 'undefined' || typeof content.animate !== 'function') return
-    if (isReducedMotionActive()) return
+    if (typeof ResizeObserver === 'undefined') return
 
     let lastScrollTop = viewport.scrollTop
     let lastGrowAt = performance.now()
-    let readerOwnsScroll = false
+    ownerRef.current = anchoredTurnKeyRef.current === turnKey && turnKey !== null ? 'reader' : 'follow'
     let activeContentAnim: Animation | null = null
     let counterPinAnims: Animation[] = []
 
@@ -228,35 +400,126 @@ export function useCompositorSmoothFollow(options: {
       content.style.transform = ''
     }
 
-    const onReaderIntent = () => {
-      readerOwnsScroll = true
+    const claimReaderOwnership = () => {
+      if (canClaimScrollOwner(ownerRef.current, 'reader')) {
+        ownerRef.current = 'reader'
+      }
       cancelSlide()
     }
 
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target === viewport) {
+        claimReaderOwnership()
+      }
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (READER_INTENT_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey)) {
+        claimReaderOwnership()
+      }
+    }
+
     const onScroll = () => {
+      const now = performance.now()
       const distFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+      if (now < cooldownUntilRef.current) {
+        lastScrollTop = viewport.scrollTop
+        return
+      }
+      if (ownerRef.current === 'jump') {
+        ownerRef.current = 'reader'
+      }
       if (distFromBottom <= 10) {
-        readerOwnsScroll = false
+        // Reader explicitly scrolled downward back to the live tail -> resume follow
+        if (viewport.scrollTop > lastScrollTop + 4) {
+          ownerRef.current = 'follow'
+          setFirstProseAnchored(false)
+        }
       } else if (viewport.scrollTop < lastScrollTop - 2) {
-        readerOwnsScroll = true
-        cancelSlide()
+        claimReaderOwnership()
       }
       lastScrollTop = viewport.scrollTop
     }
 
-    viewport.addEventListener('wheel', onReaderIntent, { passive: true })
-    viewport.addEventListener('touchstart', onReaderIntent, { passive: true })
+    const tryAnchorFirstProse = (): boolean => {
+      if (!anchorFirstProse || !turnKey) return false
+      if (anchoredTurnKeyRef.current === turnKey) return true
+      if (!canClaimScrollOwner(ownerRef.current, 'follow')) return false
+
+      const firstProse = content.querySelector<HTMLElement>(
+        '[data-streaming="true"] [data-cm-first-prose="true"]',
+      )
+      if (!firstProse) return false
+
+      const elRect = firstProse.getBoundingClientRect()
+      const vpRect = viewport.getBoundingClientRect()
+      if (elRect.height <= 0 || vpRect.height <= 0) return false
+
+      const relativeTop = elRect.top - vpRect.top
+      const desiredTop = Math.max(0, viewport.scrollTop + relativeTop - 20)
+      const maxScrollable = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      const exceedsFold = maxScrollable > desiredTop + 24
+
+      if (exceedsFold || (relativeTop > vpRect.height * 0.35 && maxScrollable >= desiredTop)) {
+        anchoredTurnKeyRef.current = turnKey
+        ownerRef.current = 'reader'
+        cooldownUntilRef.current = performance.now() + 600
+        setFirstProseAnchored(true)
+        cancelSlide()
+        const targetTop = Math.min(maxScrollable, desiredTop)
+        if (Math.abs(targetTop - viewport.scrollTop) > 4) {
+          if (typeof viewport.scrollTo === 'function') {
+            viewport.scrollTo({
+              top: targetTop,
+              behavior: isReducedMotionActive() ? 'auto' : 'smooth',
+            })
+          } else {
+            viewport.scrollTop = targetTop
+          }
+        }
+        return true
+      }
+
+      return false
+    }
+
+    viewport.addEventListener('wheel', claimReaderOwnership, { passive: true })
+    viewport.addEventListener('touchstart', claimReaderOwnership, { passive: true })
+    viewport.addEventListener('pointerdown', onPointerDown, { passive: true })
+    viewport.addEventListener('keydown', onKeyDown)
     viewport.addEventListener('scroll', onScroll, { passive: true })
+
+    let mutationObserver: MutationObserver | null = null
+    if (anchorFirstProse && turnKey && typeof MutationObserver !== 'undefined') {
+      if (!tryAnchorFirstProse()) {
+        mutationObserver = new MutationObserver(() => {
+          if (tryAnchorFirstProse()) {
+            mutationObserver?.disconnect()
+            mutationObserver = null
+          }
+        })
+        mutationObserver.observe(content, { childList: true, subtree: true })
+      }
+    }
 
     let prevHeight = content.getBoundingClientRect().height
     const observer = new ResizeObserver(() => {
       const nextHeight = content.getBoundingClientRect().height
       const delta = nextHeight - prevHeight
       prevHeight = nextHeight
-      if (delta <= 1 || readerOwnsScroll || isReducedMotionActive()) return
+
+      if (anchorFirstProse && turnKey && anchoredTurnKeyRef.current !== turnKey) {
+        if (tryAnchorFirstProse()) {
+          mutationObserver?.disconnect()
+          mutationObserver = null
+          return
+        }
+      }
+
+      if (delta <= 1 || !canClaimScrollOwner(ownerRef.current, 'follow')) return
+      if (isReducedMotionActive() || typeof content.animate !== 'function') return
 
       const distFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
-      // Only slide when viewport is actively following the tail
       if (distFromBottom > 36) return
 
       const now = performance.now()
@@ -277,7 +540,6 @@ export function useCompositorSmoothFollow(options: {
         },
       )
 
-      // Counter-pin sticky reasoning headers and waiting lines so they stay visually steady
       const pinned = content.querySelectorAll<HTMLElement>('[data-cm-counter-pin="true"]')
       for (const pinEl of pinned) {
         const anim = pinEl.animate(
@@ -298,10 +560,82 @@ export function useCompositorSmoothFollow(options: {
 
     return () => {
       observer.disconnect()
-      viewport.removeEventListener('wheel', onReaderIntent)
-      viewport.removeEventListener('touchstart', onReaderIntent)
+      mutationObserver?.disconnect()
+      viewport.removeEventListener('wheel', claimReaderOwnership)
+      viewport.removeEventListener('touchstart', claimReaderOwnership)
+      viewport.removeEventListener('pointerdown', onPointerDown)
+      viewport.removeEventListener('keydown', onKeyDown)
       viewport.removeEventListener('scroll', onScroll)
       cancelSlide()
     }
-  }, [contentRef, enabled, streaming, viewportRef])
+  }, [anchorFirstProse, contentRef, enabled, streaming, turnKey, viewportRef])
+
+  return { firstProseAnchored, claimJumpOwner }
+}
+
+/**
+ * Tracks which user turn anchor (`[data-turn-anchor]`) is currently positioned
+ * near the top of the reading viewport so the edge tick-rail stays synchronized
+ * while scrolling or jumping.
+ */
+export function useActiveTurnId(
+  viewportRef: RefObject<HTMLElement | null>,
+  turns: readonly { id: string }[],
+): {
+  activeTurnId: string | null
+  markActiveTurn: (turnId: string) => void
+} {
+  const latestTurnId = turns.length > 0 ? (turns[turns.length - 1]?.id ?? null) : null
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(latestTurnId)
+
+  useEffect(() => {
+    setActiveTurnId(prev => {
+      if (prev && turns.some(t => t.id === prev)) return prev
+      return latestTurnId
+    })
+  }, [latestTurnId, turns])
+
+  useEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport || turns.length < 2 || typeof window === 'undefined') return
+
+    let rafId: number | null = null
+    const computeActive = () => {
+      rafId = null
+      const vpTop = viewport.getBoundingClientRect().top
+      const threshold = vpTop + 110
+      const anchors = viewport.querySelectorAll<HTMLElement>('[data-turn-anchor]')
+      let matched: string | null = null
+      for (const el of anchors) {
+        const id = el.getAttribute('data-turn-anchor')
+        if (!id) continue
+        if (el.getBoundingClientRect().top <= threshold) {
+          matched = id
+        } else if (matched === null) {
+          matched = id
+          break
+        }
+      }
+      if (matched !== null) {
+        setActiveTurnId(matched)
+      }
+    }
+
+    const onScroll = () => {
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(computeActive)
+    }
+
+    viewport.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      viewport.removeEventListener('scroll', onScroll)
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+    }
+  }, [turns, viewportRef])
+
+  const markActiveTurn = useCallback((turnId: string) => {
+    setActiveTurnId(turnId)
+  }, [])
+
+  return { activeTurnId, markActiveTurn }
 }

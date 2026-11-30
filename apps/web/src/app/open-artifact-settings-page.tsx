@@ -2,11 +2,17 @@ import type { OpenArtifactConfig, OpenArtifactDaemonState } from '@clinmesh/cont
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from '@clinmesh/ui/components/collapsible'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Switch } from '@clinmesh/ui/components/switch'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2Icon,
+  ChevronRightIcon,
   CircleAlertIcon,
   FolderIcon,
   LayersIcon,
@@ -35,19 +41,19 @@ import {
 } from './settings-layout.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
-function daemonStateBadge(state: OpenArtifactDaemonState, zh: boolean): {
+function serviceStateBadge(state: OpenArtifactDaemonState, zh: boolean): {
   label: string
   variant: 'default' | 'secondary' | 'outline' | 'destructive'
 } {
   switch (state) {
     case 'connected':
-      return { label: zh ? '已连接运行中' : 'Connected', variant: 'default' }
+      return { label: zh ? '运行中' : 'Running', variant: 'default' }
     case 'connecting':
-      return { label: zh ? '连接中…' : 'Connecting…', variant: 'secondary' }
+      return { label: zh ? '启动中…' : 'Starting…', variant: 'secondary' }
     case 'stopped':
-      return { label: zh ? '已启用（待启动）' : 'Enabled (Stopped)', variant: 'outline' }
+      return { label: zh ? '已启用（未启动）' : 'Enabled (Stopped)', variant: 'outline' }
     case 'error':
-      return { label: zh ? '守护进程异常' : 'Daemon Error', variant: 'destructive' }
+      return { label: zh ? '服务异常' : 'Service Error', variant: 'destructive' }
     case 'disabled':
       return { label: zh ? '默认关闭' : 'Disabled', variant: 'secondary' }
   }
@@ -63,6 +69,7 @@ export function OpenArtifactSettingsPage({
   const [draft, setDraft] = useState<OpenArtifactConfig | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
 
   const statusQuery = useQuery({
     queryKey: ['open-artifact-status'],
@@ -92,7 +99,7 @@ export function OpenArtifactSettingsPage({
     mutationFn: (next: OpenArtifactConfig) => updateOpenArtifactConfig(next),
     onSuccess: data => syncStatusCache(
       data,
-      zh ? 'Open Artifact 配置已保存并实时生效。' : 'Open Artifact settings saved and applied.',
+      zh ? '协作画布设置已保存并立即生效。' : 'Canvas settings saved and applied.',
     ),
     onError: handleMutationError,
   })
@@ -101,7 +108,7 @@ export function OpenArtifactSettingsPage({
     mutationFn: () => resetOpenArtifactConfig(),
     onSuccess: data => syncStatusCache(
       data,
-      zh ? '已恢复默认配置（默认关闭）。' : 'Restored default configuration (disabled by default).',
+      zh ? '已恢复默认设置（默认关闭）。' : 'Restored default settings (disabled by default).',
     ),
     onError: handleMutationError,
   })
@@ -110,7 +117,7 @@ export function OpenArtifactSettingsPage({
     mutationFn: () => startOpenArtifactDaemon(),
     onSuccess: data => syncStatusCache(
       data,
-      zh ? '本地 Open Artifact 守护进程已启动并建立 Harness 连接。' : 'Local Open Artifact daemon started and connected.',
+      zh ? '本地编辑服务已启动并就绪。' : 'Local editing service started and ready.',
     ),
     onError: handleMutationError,
   })
@@ -119,7 +126,7 @@ export function OpenArtifactSettingsPage({
     mutationFn: () => stopOpenArtifactDaemon(),
     onSuccess: data => syncStatusCache(
       data,
-      zh ? '已停止本地 Open Artifact 守护进程连接。' : 'Stopped local Open Artifact daemon.',
+      zh ? '已停止本地编辑服务。' : 'Stopped local editing service.',
     ),
     onError: handleMutationError,
   })
@@ -128,7 +135,7 @@ export function OpenArtifactSettingsPage({
     mutationFn: () => restartOpenArtifactDaemon(),
     onSuccess: data => syncStatusCache(
       data,
-      zh ? '已重启本地 Open Artifact 守护进程。' : 'Restarted local Open Artifact daemon.',
+      zh ? '已重启本地编辑服务。' : 'Restarted local editing service.',
     ),
     onError: handleMutationError,
   })
@@ -141,11 +148,11 @@ export function OpenArtifactSettingsPage({
     || draft.allowInClinicalDrawer !== savedConfig.allowInClinicalDrawer
     || draft.allowRemoteTypes !== savedConfig.allowRemoteTypes
   )
-  const daemonBusy = startDaemonMutation.isPending
+  const serviceBusy = startDaemonMutation.isPending
     || stopDaemonMutation.isPending
     || restartDaemonMutation.isPending
 
-  const stateMeta = status ? daemonStateBadge(status.daemonState, zh) : null
+  const stateMeta = status ? serviceStateBadge(status.daemonState, zh) : null
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
@@ -156,14 +163,14 @@ export function OpenArtifactSettingsPage({
             <div className="flex items-center gap-2">
               <LayersIcon aria-hidden="true" className="size-4 text-info" />
               <h1 className="text-lg font-semibold text-foreground">
-                {zh ? 'Open Artifact 工作室（可选插件）' : 'Open Artifact Studio (Optional Harness)'}
+                {zh ? '协作画布' : 'Canvas'}
               </h1>
               <SettingsScopeBadge locale={locale} scope="workspace" />
             </div>
             <p className="text-xs text-muted-foreground">
               {zh
-                ? '以官方 @open-artifact/harness-kit L3/L4 协议接入本机 Open Artifact 守护进程，在全屏聊天与个人智能体工作台提供 Slides、Sheets、Docs、Data、Whiteboard、Design、Design System、Motion、Page 共 9 种富编辑器、双向批注唤醒与多格式导出。'
-                : 'Connects to the local Open Artifact daemon via @open-artifact/harness-kit L3/L4 for 9 interactive editors (Slides, Sheets, Docs, Data, Whiteboard, Design, Design System, Motion, Page), bidirectional comment wakes, and multi-format export.'}
+                ? '在全屏聊天与个人空间中，直接创建、在线编辑、批注并导出演示文稿、电子表格、协同文档、数据看板与白板等交互文件。'
+                : 'Create, edit, comment on, and export interactive slides, sheets, docs, dashboards, and whiteboards directly in Chat and Personal Space.'}
             </p>
           </div>
           <Button
@@ -178,14 +185,14 @@ export function OpenArtifactSettingsPage({
           </Button>
         </div>
 
-        {/* Security & Data Isolation Callout */}
+        {/* Data Boundary Callout */}
         <Alert>
           <ShieldAlertIcon aria-hidden="true" />
-          <AlertTitle>{zh ? '安全边界与数据隔离说明' : 'Security & Data Isolation Boundary'}</AlertTitle>
+          <AlertTitle>{zh ? '数据范围说明' : 'Data Boundary'}</AlertTitle>
           <AlertDescription className="text-xs leading-relaxed">
             {zh
-              ? 'Open Artifact 由本机独立守护进程托管，其产物文件位于受限工作区目录（不在 ClinMesh SQLite 病例库或 Epoch 隔离域内），严禁写入真实患者隐私或密钥；患者代理（Patient Agent）零暴露，且工具链对 ClinMesh 临床核心状态严格只读。文件读写工具受规范路径监禁，仅允许访问守护进程已登记的产物根目录及只读类型规范。'
-              : 'Open Artifact runs as an external local daemon outside ClinMesh SQLite / Epoch isolation. Never store real patient PHI or secrets inside it. Patient Agent has zero exposure, and file tools are strictly path-jailed to daemon-tracked artifact roots and read-only type guides.'}
+              ? '协作画布文件保存在本机独立目录，不写入模拟病例库；请勿填写真实患者隐私或密钥，对临床核心业务保持只读。'
+              : 'Canvas files are stored in an isolated local folder outside the synthetic case database. Never enter real patient PHI or secrets; clinical records remain strictly read-only.'}
           </AlertDescription>
         </Alert>
 
@@ -199,7 +206,7 @@ export function OpenArtifactSettingsPage({
         {errorMessage || status?.daemonError ? (
           <Alert variant="destructive">
             <CircleAlertIcon aria-hidden="true" />
-            <AlertTitle>{zh ? '守护进程或配置异常' : 'Daemon or configuration error'}</AlertTitle>
+            <AlertTitle>{zh ? '服务或配置异常' : 'Service or configuration error'}</AlertTitle>
             <AlertDescription className="text-xs">
               {errorMessage ?? status?.daemonError}
             </AlertDescription>
@@ -216,19 +223,19 @@ export function OpenArtifactSettingsPage({
             {/* Section 1: Switch & Policy */}
             <SettingsSection
               description={zh
-                ? '默认完全关闭，不启动守护进程、不向模型注入工具定义或系统提示词。开启后仅在个人空间（/chat、/agents）生效。'
-                : 'Disabled by default with zero daemon or prompt overhead. When enabled, activates in /chat and /agents.'}
-              title={zh ? '启用开关与作用域策略' : 'Activation & Scope Policy'}
+                ? '默认关闭，未开启时不产生额外资源占用；开启后仅在个人空间（全屏聊天、个人智能体工作台）生效。'
+                : 'Disabled by default with zero background overhead. When enabled, available in Chat and Personal Space.'}
+              title={zh ? '启用与使用范围' : 'Activation & Scope'}
             >
               <SettingsCard>
                 <SettingsRow
                   description={zh
-                    ? '开启后允许助手在已开启可视化的个人会话中使用 Artifact / ArtifactData / ArtifactComments 及受限文件工具。'
-                    : 'Allow assistants in presentation-enabled personal sessions to use Open Artifact tools.'}
-                  label={zh ? '启用 Open Artifact 工作室集成' : 'Enable Open Artifact Studio'}
+                    ? '开启后，助手可在支持可视化展示的个人对话中创建并实时编辑交互文档。'
+                    : 'Allow assistants in personal sessions to create and edit interactive documents.'}
+                  label={zh ? '启用协作画布' : 'Enable Canvas'}
                 >
                   <Switch
-                    aria-label={zh ? '启用 Open Artifact 工作室集成' : 'Enable Open Artifact Studio'}
+                    aria-label={zh ? '启用协作画布' : 'Enable Canvas'}
                     checked={draft.enabled}
                     data-testid="oa-toggle-enabled"
                     onCheckedChange={checked => setDraft(curr => (curr ? { ...curr, enabled: checked } : curr))}
@@ -237,12 +244,12 @@ export function OpenArtifactSettingsPage({
 
                 <SettingsRow
                   description={zh
-                    ? '启用状态下首次调用工具或打开产物时，自动拉起本机内嵌的 @open-artifact/cli 守护进程。'
-                    : 'Automatically start the bundled local @open-artifact/cli daemon when first needed.'}
-                  label={zh ? '按需自动启动本地守护进程' : 'Auto-start local daemon on demand'}
+                    ? '首次创建或打开画布文件时，自动在后台启动本机编辑服务。'
+                    : 'Automatically start the local editing service when creating or opening a Canvas document.'}
+                  label={zh ? '使用时自动启动服务' : 'Start editing service automatically'}
                 >
                   <Switch
-                    aria-label={zh ? '按需自动启动本地守护进程' : 'Auto-start local daemon on demand'}
+                    aria-label={zh ? '使用时自动启动服务' : 'Start editing service automatically'}
                     checked={draft.autoStart}
                     disabled={!draft.enabled}
                     onCheckedChange={checked => setDraft(curr => (curr ? { ...curr, autoStart: checked } : curr))}
@@ -251,12 +258,12 @@ export function OpenArtifactSettingsPage({
 
                 <SettingsRow
                   description={zh
-                    ? '默认关闭以保持门诊/住院右侧临床抽屉极速专注；仅在需要边接诊边制作富文档时显式开启。'
-                    : 'Off by default to keep outpatient/inpatient clinical drawers fast and focused.'}
-                  label={zh ? '允许在临床抽屉会话中使用' : 'Allow in clinical workbench drawer'}
+                    ? '默认关闭，保持门诊／住院侧栏轻快专注；需要边接诊边制作文档时可手动开启。'
+                    : 'Off by default to keep outpatient and inpatient clinical drawers fast and focused.'}
+                  label={zh ? '允许在临床抽屉中使用' : 'Allow in clinical workbench drawer'}
                 >
                   <Switch
-                    aria-label={zh ? '允许在临床抽屉会话中使用' : 'Allow in clinical workbench drawer'}
+                    aria-label={zh ? '允许在临床抽屉中使用' : 'Allow in clinical workbench drawer'}
                     checked={draft.allowInClinicalDrawer}
                     disabled={!draft.enabled}
                     onCheckedChange={checked => setDraft(curr => (curr ? { ...curr, allowInClinicalDrawer: checked } : curr))}
@@ -265,12 +272,12 @@ export function OpenArtifactSettingsPage({
 
                 <SettingsRow
                   description={zh
-                    ? '默认拒绝来自远端服务器的第三方产物类型（embed.remote = deny），仅允许本机内置 9 种类型。'
-                    : 'Deny remote third-party artifact types by default (embed.remote = deny), permitting local built-in types only.'}
-                  label={zh ? '允许远端第三方产物类型（高风险）' : 'Allow remote third-party types'}
+                    ? '默认关闭，仅使用内置 9 种文档类型，不加载来自外部服务器的扩展模板。'
+                    : 'Off by default; restricts Canvas to the 9 built-in document types only.'}
+                  label={zh ? '允许第三方扩展类型（高风险）' : 'Allow third-party extension types (high risk)'}
                 >
                   <Switch
-                    aria-label={zh ? '允许远端第三方产物类型（高风险）' : 'Allow remote third-party types'}
+                    aria-label={zh ? '允许第三方扩展类型（高风险）' : 'Allow third-party extension types (high risk)'}
                     checked={draft.allowRemoteTypes}
                     disabled={!draft.enabled}
                     onCheckedChange={checked => setDraft(curr => (curr ? { ...curr, allowRemoteTypes: checked } : curr))}
@@ -296,41 +303,41 @@ export function OpenArtifactSettingsPage({
                     type="button"
                   >
                     <SaveIcon aria-hidden="true" className="size-3.5" />
-                    <span>{zh ? '保存配置' : 'Save settings'}</span>
+                    <span>{zh ? '保存设置' : 'Save settings'}</span>
                   </Button>
                 </div>
               </SettingsCard>
             </SettingsSection>
 
-            {/* Section 2: Local Daemon Lifecycle & Runtime Diagnostics */}
+            {/* Section 2: Local Service Lifecycle & Collapsible Diagnostics */}
             <SettingsSection
               description={zh
-                ? '查看本机内嵌 @open-artifact/cli 运行时状态、受控工作区目录与已授权 iframe 嵌入源白名单。'
-                : 'Inspect the bundled @open-artifact/cli runtime, workspace root, and authorized iframe embed origins.'}
-              title={zh ? '本地守护进程与运行时状态' : 'Local Daemon & Runtime Diagnostics'}
+                ? '管理本机交互编辑服务的运行状态。'
+                : 'Manage the local interactive editing service.'}
+              title={zh ? '本地编辑服务' : 'Local Editing Service'}
             >
               <SettingsCard>
                 <SettingsRow
-                  description={status.daemonUrl
-                    ? `${zh ? '本地地址：' : 'Local URL: '}${status.daemonUrl}`
-                    : (zh ? '守护进程尚未连接（Bearer Token 仅保留于服务端，永不下发浏览器）。' : 'Daemon not connected (bearer token stays server-side only).')}
-                  label={zh ? '守护进程连接状态' : 'Daemon status'}
+                  description={status.daemonState === 'connected'
+                    ? (zh ? '本机编辑服务运行正常，可随时在聊天中打开与保存文件。' : 'Local editing service is running and ready for editing and saving.')
+                    : (zh ? '服务未启动，可在启用后按需自动拉起或手动启动。' : 'Service is not running. It starts on demand when enabled, or start it manually.')}
+                  label={zh ? '运行状态' : 'Service status'}
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     {stateMeta ? <Badge variant={stateMeta.variant}>{stateMeta.label}</Badge> : null}
                     <Button
                       data-testid="oa-start-daemon"
-                      disabled={daemonBusy || !status.runtimeAvailable}
+                      disabled={serviceBusy || !status.runtimeAvailable}
                       onClick={() => startDaemonMutation.mutate()}
                       size="xs"
                       type="button"
                       variant={status.daemonState === 'connected' ? 'outline' : 'default'}
                     >
                       <PlayIcon aria-hidden="true" className="size-3" />
-                      <span>{zh ? '启动并连接' : 'Start & Connect'}</span>
+                      <span>{zh ? '启动服务' : 'Start'}</span>
                     </Button>
                     <Button
-                      disabled={daemonBusy || status.daemonState !== 'connected'}
+                      disabled={serviceBusy || status.daemonState !== 'connected'}
                       onClick={() => restartDaemonMutation.mutate()}
                       size="xs"
                       type="button"
@@ -340,7 +347,7 @@ export function OpenArtifactSettingsPage({
                       <span>{zh ? '重启' : 'Restart'}</span>
                     </Button>
                     <Button
-                      disabled={daemonBusy || status.daemonState === 'disabled' || status.daemonState === 'stopped'}
+                      disabled={serviceBusy || status.daemonState === 'disabled' || status.daemonState === 'stopped'}
                       onClick={() => stopDaemonMutation.mutate()}
                       size="xs"
                       type="button"
@@ -352,58 +359,79 @@ export function OpenArtifactSettingsPage({
                   </div>
                 </SettingsRow>
 
-                <SettingsRow
-                  description={zh
-                    ? '由 pnpm workspace 直接内嵌的 @open-artifact/cli 运行时版本（内置全部 9 种产物类型）。'
-                    : 'Bundled @open-artifact/cli runtime version shipping all 9 interactive artifact types.'}
-                  label={zh ? '内嵌运行时版本' : 'Bundled runtime'}
-                >
-                  <Badge variant={status.runtimeAvailable ? 'secondary' : 'destructive'}>
-                    {status.runtimeAvailable
-                      ? `v${status.runtimeVersion ?? 'unknown'}`
-                      : (zh ? '未检测到运行时' : 'Not found')}
-                  </Badge>
-                </SettingsRow>
-
-                <SettingsRow
-                  description={zh
-                    ? '用于绑定 ClinMesh 会话与 Open Artifact 产物的独立工作目录（与 ClinMesh 源码及病例库隔离）。'
-                    : 'Isolated workspace folder for Open Artifact projects (separate from ClinMesh source and DB).'}
-                  label={zh ? '产物工作区目录' : 'Workspace directory'}
-                >
-                  <span className="inline-flex max-w-sm items-center gap-1.5 truncate font-mono text-[11px] text-muted-foreground">
-                    <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    <span className="truncate">{status.workspaceDir}</span>
-                  </span>
-                </SettingsRow>
-
-                <SettingsRow
-                  description={zh
-                    ? '前端 iframe 仅允许加载此白名单内的本地起源，拒绝任何未授权 URL。'
-                    : 'Frontend iframe loads URLs matching this daemon-authorized origin allowlist only.'}
-                  label={zh ? '授权嵌入源白名单 (embedOrigins)' : 'Authorized embedOrigins'}
-                >
-                  <div className="flex flex-wrap justify-end gap-1.5">
-                    {status.embedOrigins.length === 0 ? (
-                      <span className="text-xs text-muted-foreground">
-                        {zh ? '连接守护进程后自动协商' : 'Negotiated on connect'}
-                      </span>
-                    ) : status.embedOrigins.map(origin => (
-                      <Badge className="font-mono text-[10px]" key={origin} variant="outline">
-                        {origin}
-                      </Badge>
-                    ))}
+                <Collapsible onOpenChange={setDiagnosticsOpen} open={diagnosticsOpen}>
+                  <div className="border-t px-4 py-2.5">
+                    <CollapsibleTrigger
+                      className="w-full justify-between text-xs font-medium text-muted-foreground hover:text-foreground"
+                      data-testid="canvas-diagnostics-trigger"
+                    >
+                      <span>{zh ? '诊断信息' : 'Diagnostics'}</span>
+                      <ChevronRightIcon
+                        aria-hidden="true"
+                        className={`size-3.5 transition-transform ${diagnosticsOpen ? 'rotate-90' : ''}`}
+                      />
+                    </CollapsibleTrigger>
                   </div>
-                </SettingsRow>
+                  <CollapsiblePanel data-testid="canvas-diagnostics-panel">
+                    <div className="divide-y border-t bg-muted/20">
+                      <SettingsRow
+                        description={zh ? '当前本机编辑服务的访问地址。' : 'Active local address of the editing service.'}
+                        label={zh ? '服务地址' : 'Local endpoint'}
+                      >
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {status.daemonUrl ?? (zh ? '未启动' : 'Not running')}
+                        </span>
+                      </SettingsRow>
+
+                      <SettingsRow
+                        description={zh ? '随工作区内置的文档编辑引擎版本。' : 'Built-in document editing runtime version.'}
+                        label={zh ? '内置引擎版本' : 'Built-in runtime'}
+                      >
+                        <Badge variant={status.runtimeAvailable ? 'secondary' : 'destructive'}>
+                          {status.runtimeAvailable
+                            ? `v${status.runtimeVersion ?? 'unknown'}`
+                            : (zh ? '未检测到' : 'Not found')}
+                        </Badge>
+                      </SettingsRow>
+
+                      <SettingsRow
+                        description={zh ? '保存协作画布文件的本机独立目录。' : 'Isolated local directory for Canvas files.'}
+                        label={zh ? '本地存储目录' : 'Storage directory'}
+                      >
+                        <span className="inline-flex max-w-sm items-center gap-1.5 truncate font-mono text-[11px] text-muted-foreground">
+                          <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          <span className="truncate">{status.workspaceDir}</span>
+                        </span>
+                      </SettingsRow>
+
+                      <SettingsRow
+                        description={zh ? '编辑器面板仅允许加载以下受信任本地来源。' : 'Editor pane only loads frames from these trusted local origins.'}
+                        label={zh ? '受信任来源' : 'Trusted origins'}
+                      >
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          {status.embedOrigins.length === 0 ? (
+                            <span className="text-xs text-muted-foreground">
+                              {zh ? '启动服务后自动生成' : 'Generated on start'}
+                            </span>
+                          ) : status.embedOrigins.map(origin => (
+                            <Badge className="font-mono text-[10px]" key={origin} variant="outline">
+                              {origin}
+                            </Badge>
+                          ))}
+                        </div>
+                      </SettingsRow>
+                    </div>
+                  </CollapsiblePanel>
+                </Collapsible>
               </SettingsCard>
             </SettingsSection>
 
-            {/* Section 3: Supported 9 Built-in Artifact Types */}
+            {/* Section 3: Supported 9 Built-in Document Types */}
             <SettingsSection
               description={zh
-                ? '连接守护进程后自动加载；在 /chat 中输入 /open-artifact <类型> 或从「个人智能体工作台 → Open Artifact 工作室」一键发起。'
-                : 'Loaded automatically when connected; invoke via /open-artifact <type> in /chat or launch from /agents.'}
-              title={zh ? '支持的 9 种交互产物类型' : 'Supported 9 Interactive Artifact Types'}
+                ? '可在全屏聊天中直接向助手提出需求，或从「个人智能体工作台 → 协作画布」一键发起。'
+                : 'Ask the assistant directly in Chat, or quick-launch any type from Personal Space → Canvas.'}
+              title={zh ? '支持的 9 种文档类型' : 'Supported Document Types (9)'}
             >
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 {OPEN_ARTIFACT_TYPE_CATALOG.map(item => {
@@ -424,9 +452,6 @@ export function OpenArtifactSettingsPage({
                       <p className="text-[11px] leading-relaxed text-muted-foreground">
                         {zh ? item.zhDescription : item.enDescription}
                       </p>
-                      <code className="mt-auto pt-1 text-[10px] text-muted-foreground">
-                        {item.commandText.trim()}
-                      </code>
                     </div>
                   )
                 })}

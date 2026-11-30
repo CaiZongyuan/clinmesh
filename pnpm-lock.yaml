@@ -216,6 +216,9 @@ importers:
       clsx:
         specifier: 'catalog:'
         version: 2.1.1
+      kubai-icons-react:
+        specifier: ^0.17.0
+        version: 0.17.0(react@19.2.3)
       lucide-react:
         specifier: 'catalog:'
         version: 1.33.0(react@19.2.3)
@@ -419,6 +422,12 @@ importers:
       mdast-util-from-markdown:
         specifier: 2.0.3
         version: 2.0.3(supports-color@10.2.2)
+      mdast-util-gfm:
+        specifier: 3.1.0
+        version: 3.1.0(supports-color@10.2.2)
+      micromark-extension-gfm:
+        specifier: 3.0.0
+        version: 3.0.0
       morphdom:
         specifier: 2.7.5
         version: 2.7.5
@@ -3611,6 +3620,14 @@ packages:
 
   khroma@2.1.0:
     resolution: {integrity: sha512-Ls993zuzfayK269Svk9hzpeGUKob/sIgZzyHYdjQoAdQetRKpOLj+k/QQQ/6Qi0Yz65mlROrfd+Ev+1+7dz9Kw==}
+
+  kubai-icons-react@0.17.0:
+    resolution: {integrity: sha512-bo6p5DPIRxfnf59+45yfKEcl3tvGsiN9y01C1Z9xAsUTxBDDQPNNkZPIqPDdDISw7fx3xJ9skkrKGfuUM7oM4g==}
+    peerDependencies:
+      react: '>=18'
+
+  kubai-icons@0.17.0:
+    resolution: {integrity: sha512-dA4P7PkjU6immsjMpyjfk/aWdBU/wGJZ9EllR5wiIxqNw/qvEZxOHnsg8kSgvKKIfbzvJonarxLtuTD7tWCl2Q==}
 
   kysely@0.29.5:
     resolution: {integrity: sha512-ooa+eSbBNPTo3MycPEuW5jdrxQdQwdtB3LC3h43FiXQbIry5tR0C5lDG7eealK0E4D7XjrnOP5DIUg/LyjRMYQ==}
@@ -7791,6 +7808,13 @@ snapshots:
 
   khroma@2.1.0: {}
 
+  kubai-icons-react@0.17.0(react@19.2.3):
+    dependencies:
+      kubai-icons: 0.17.0
+      react: 19.2.3
+
+  kubai-icons@0.17.0: {}
+
   kysely@0.29.5: {}
 
   layout-base@1.0.2: {}
@@ -8410,7 +8434,7 @@ snapshots:
   micromark-util-combine-extensions@2.0.1:
     dependencies:
       micromark-util-chunked: 2.0.1
-      micromark-util-types: 2.0.2
+      micromark-util-types: 2.0.3
 
   micromark-util-decode-numeric-character-reference@2.0.2:
     dependencies:

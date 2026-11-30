@@ -3,6 +3,12 @@ import {
   THEME_CSS_MAX_BYTES,
   THEME_OPTION_ATTR_PREFIX_VAL,
 } from './constants.ts'
+import {
+  deriveFiveSeedThemeTokens,
+  findWarmAtelierCard,
+  type AtelierEdgesMode,
+  type FiveSeedPaletteCard,
+} from './oklch-palette.ts'
 import type {
   AppearancePreferences,
   ThemeCssError,
@@ -172,7 +178,96 @@ export function compileAppearanceOverrides(
   const darkVars: string[] = []
   const sharedVars: string[] = []
 
+  const warmAtelierLightVars: string[] = []
+  const warmAtelierDarkVars: string[] = []
+  const warmAtelierSharedVars: string[] = []
+
+  // Dynamic OKLCH 5-seed synthesis when Warm Atelier users customize seed colors or radius
+  const WARM_ATELIER_MANAGED_OPTIONS = new Set([
+    'custom-accent',
+    'custom-canvas',
+    'custom-text',
+    'custom-code',
+    'custom-link',
+    'custom-radius',
+  ])
+
+  if (manifest.id === 'warm-atelier' && values !== undefined) {
+    const paletteId = typeof values.palette === 'string' ? values.palette : 'clay'
+    const baseCard = findWarmAtelierCard(paletteId)
+    const edgesOpt: AtelierEdgesMode | undefined =
+      values.edges === 'highlight' || values.edges === 'surface' ? values.edges : undefined
+
+    const readSeedPair = (
+      optId: string,
+      fallbackLight: string,
+      fallbackDark: string,
+    ): { light: string; dark: string; changed: boolean } => {
+      const raw = values[optId]
+      if (typeof raw !== 'object' || raw === null) {
+        return { light: fallbackLight, dark: fallbackDark, changed: false }
+      }
+      const rec = raw as { light?: unknown; dark?: unknown }
+      const l = typeof rec.light === 'string' ? safeCssColorOrValue(rec.light) : null
+      const d = typeof rec.dark === 'string' ? safeCssColorOrValue(rec.dark) : null
+      const nextLight = l ?? fallbackLight
+      const nextDark = d ?? fallbackDark
+      return {
+        light: nextLight,
+        dark: nextDark,
+        changed: nextLight.toLowerCase() !== fallbackLight.toLowerCase()
+          || nextDark.toLowerCase() !== fallbackDark.toLowerCase(),
+      }
+    }
+
+    const accentSeed = readSeedPair('custom-accent', baseCard.accent, baseCard.accent)
+    const canvasSeed = readSeedPair('custom-canvas', baseCard.canvas.light, baseCard.canvas.dark)
+    const textSeed = readSeedPair('custom-text', baseCard.text.light, baseCard.text.dark)
+    const codeSeed = readSeedPair('custom-code', baseCard.code.light, baseCard.code.dark)
+    const linkSeed = readSeedPair('custom-link', baseCard.link.light, baseCard.link.dark)
+
+    if (
+      accentSeed.changed
+      || canvasSeed.changed
+      || textSeed.changed
+      || codeSeed.changed
+      || linkSeed.changed
+    ) {
+      const customLightCard: FiveSeedPaletteCard = {
+        ...baseCard,
+        accent: accentSeed.light,
+        canvas: { light: canvasSeed.light, dark: canvasSeed.dark },
+        text: { light: textSeed.light, dark: textSeed.dark },
+        code: { light: codeSeed.light, dark: codeSeed.dark },
+        link: { light: linkSeed.light, dark: linkSeed.dark },
+        sidebar: canvasSeed.changed ? undefined : baseCard.sidebar,
+        bubble: canvasSeed.changed ? undefined : baseCard.bubble,
+      }
+      const customDarkCard: FiveSeedPaletteCard = {
+        ...customLightCard,
+        accent: accentSeed.dark,
+      }
+      const derivedLight = deriveFiveSeedThemeTokens(customLightCard, 'light', edgesOpt)
+      const derivedDark = deriveFiveSeedThemeTokens(customDarkCard, 'dark', edgesOpt)
+      for (const [k, v] of Object.entries(derivedLight)) {
+        warmAtelierLightVars.push(`  --${k}: ${v};`)
+      }
+      for (const [k, v] of Object.entries(derivedDark)) {
+        warmAtelierDarkVars.push(`  --${k}: ${v};`)
+      }
+    }
+
+    const rawRadius = values['custom-radius']
+    if (typeof rawRadius === 'number' && Number.isFinite(rawRadius)) {
+      const clamped = Math.min(16, Math.max(4, rawRadius))
+      warmAtelierSharedVars.push(`  --radius: ${(clamped / 16).toFixed(4)}rem;`)
+    }
+  }
+
   for (const option of manifest.options ?? []) {
+    if (manifest.id === 'warm-atelier' && WARM_ATELIER_MANAGED_OPTIONS.has(option.id)) {
+      continue
+    }
     const raw = values?.[option.id]
     if (option.type === 'color') {
       const colorObj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
@@ -217,6 +312,22 @@ export function compileAppearanceOverrides(
   }
   if (darkVars.length > 0) {
     rules.push(`:root.theme-dark, .clinmesh-web-root.dark {\n${darkVars.join('\n')}\n}`)
+  }
+  // Emit Warm Atelier custom 5-seed & radius rules at >= (0,5,0) specificity so they cleanly win over palette/edge presets
+  if (warmAtelierSharedVars.length > 0) {
+    rules.push(
+      `:root[data-theme="warm-atelier"], :root[data-theme="warm-atelier"][data-theme-option-palette], .clinmesh-web-root[data-theme="warm-atelier"], .clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-palette] {\n${warmAtelierSharedVars.join('\n')}\n}`,
+    )
+  }
+  if (warmAtelierLightVars.length > 0) {
+    rules.push(
+      `:root.theme-light[data-theme="warm-atelier"], :root.theme-light[data-theme="warm-atelier"][data-theme-option-palette][data-theme-option-edges], .clinmesh-web-root:not(.dark)[data-theme="warm-atelier"], .clinmesh-web-root:not(.dark)[data-theme="warm-atelier"][data-theme-option-palette][data-theme-option-edges] {\n${warmAtelierLightVars.join('\n')}\n}`,
+    )
+  }
+  if (warmAtelierDarkVars.length > 0) {
+    rules.push(
+      `:root.theme-dark[data-theme="warm-atelier"], :root.theme-dark[data-theme="warm-atelier"][data-theme-option-palette][data-theme-option-edges], .clinmesh-web-root.dark[data-theme="warm-atelier"], .clinmesh-web-root.dark[data-theme="warm-atelier"][data-theme-option-palette][data-theme-option-edges] {\n${warmAtelierDarkVars.join('\n')}\n}`,
+    )
   }
 
   if (prefs.highContrast) {

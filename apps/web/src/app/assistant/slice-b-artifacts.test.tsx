@@ -674,18 +674,24 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
       throw new Error(`Unexpected fetch: ${url.pathname} ${init?.method ?? 'GET'}`)
     }))
 
-    // 1. Settings page: toggle enabled + save + start daemon
+    // 1. Settings page: toggle enabled + save + start service + collapsed diagnostics
     renderWithQuery(<OpenArtifactSettingsPage locale="zh-CN" />)
-    await screen.findByText('Open Artifact 工作室（可选插件）')
+    await screen.findByRole('heading', { name: '协作画布' })
+    expect(screen.queryByText(/Open Artifact|harness-kit|L3\/L4|守护进程|工作室/)).toBeNull()
     await user.click(await screen.findByTestId('oa-toggle-enabled'))
     await user.click(screen.getByTestId('oa-save-config'))
     await screen.findByTestId('open-artifact-settings-notice')
     await user.click(screen.getByTestId('oa-start-daemon'))
-    await screen.findByText('本地地址：http://127.0.0.1:4890')
+    await screen.findByText('运行中')
+    // Diagnostics details stay collapsed by default until explicitly expanded
+    expect(screen.queryByText('/tmp/clinmesh-oa')).toBeNull()
+    await user.click(screen.getByTestId('canvas-diagnostics-trigger'))
+    await screen.findByText('/tmp/clinmesh-oa')
+    expect((await screen.findAllByText('http://127.0.0.1:4890')).length).toBeGreaterThanOrEqual(1)
 
     cleanup()
 
-    // 2. PersonalAgentSpace -> Open Artifact Studio tab shows all 9 types and hands off to /chat
+    // 2. PersonalAgentSpace -> Canvas tab shows all 9 types and hands off natural prompt to /chat
     const onNavigate = vi.fn()
     renderWithQuery(
       <PersonalAgentSpace
@@ -718,6 +724,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     )
     await user.click(await screen.findByTestId('agents-tab-open-artifact'))
     await screen.findByTestId('open-artifact-studio-panel')
+    expect(screen.queryByText(/Open Artifact|工作室|守护进程/)).toBeNull()
     for (const typeId of ['slides', 'sheets', 'docs', 'data', 'whiteboard', 'design', 'design-system', 'motion', 'page']) {
       expect(screen.getByTestId(`oa-type-card-${typeId}`)).toBeTruthy()
     }
@@ -727,7 +734,9 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     await user.click(createBtn!)
     expect(onNavigate).toHaveBeenCalledWith('/chat')
     const handoff = useChatHandoffStore.getState().consumeHandoff()
-    expect(handoff.draft).toContain('/open-artifact slides')
+    expect(handoff.draft).toContain('协作画布')
+    expect(handoff.draft).toContain('演示文稿')
+    expect(handoff.draft).not.toContain('open-artifact')
     expect(handoff.presentationEnabled).toBe(true)
   })
 })

@@ -163,6 +163,7 @@ export interface BuiltInTheme extends Theme {
 
 export type BuiltInThemeId =
   | 'default'
+  | 'warm-atelier'
   | 'quiet-studio'
   | 'ward-precision'
   | 'warm-chart'

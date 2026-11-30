@@ -90,7 +90,7 @@ export function OpenArtifactCard({
         <div className="min-w-0 flex-1">
           <div className="font-medium">{block.title}</div>
           <div className="mt-0.5 text-[11px]">
-            {block.error || (zh ? 'Open Artifact 创建或打开失败' : 'Failed to create or open Open Artifact')}
+            {block.error || (zh ? '协作画布文档创建或打开失败' : 'Failed to create or open Canvas document')}
           </div>
         </div>
       </div>
@@ -115,7 +115,7 @@ export function OpenArtifactCard({
               </Badge>
             </div>
             <div className="mt-0.5 text-[11px] text-muted-foreground">
-              {zh ? 'Open Artifact 交互编辑器 · 支持批注与多格式导出' : 'Open Artifact Studio · comments & export'}
+              {zh ? '协作画布 · 支持批注与多格式导出' : 'Canvas · comments & export'}
             </div>
           </div>
         </div>
@@ -154,8 +154,8 @@ export function OpenArtifactCard({
         </span>
         <span className="mt-0.5 truncate text-[11px] text-muted-foreground">
           {zh
-            ? 'Open Artifact 富编辑器 · 点击在右侧实时编辑、批注与导出'
-            : 'Open Artifact Studio · click to edit, comment & export side-by-side'}
+            ? '协作画布 · 点击在右侧实时编辑、批注与导出'
+            : 'Canvas · click to edit, comment & export side-by-side'}
         </span>
       </span>
       <ChevronRightIcon

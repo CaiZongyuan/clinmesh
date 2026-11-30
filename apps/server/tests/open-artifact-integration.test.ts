@@ -171,7 +171,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     expect(observedCalls.length).toBeGreaterThanOrEqual(1)
     expect(observedCalls[0]!.toolNames).not.toContain('Artifact')
     expect(observedCalls[0]!.toolNames).not.toContain('oa_write_file')
-    expect(observedCalls[0]!.systemPrompt).not.toContain('Open Artifact 富编辑器工作室')
+    expect(observedCalls[0]!.systemPrompt).not.toContain('协作画布（已启用）')
   })
 
   it('enforces config gating across /chat, clinical drawer, and Patient Agent, and never exposes daemon token', async () => {
@@ -232,7 +232,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
       'oa_read_file',
       'oa_write_file',
     ]))
-    expect(observedByCall[0]!.systemPrompt).toContain('Open Artifact 富编辑器工作室')
+    expect(observedByCall[0]!.systemPrompt).toContain('协作画布（已启用）')
 
     // 2. Clinical drawer session (encounterId !== null, even with presentationEnabled: true) stays blocked while allowInClinicalDrawer === false
     const drawerRes = await runtime.app.request('/api/agents/sessions', {

@@ -8,6 +8,7 @@ import {
   forkAgentSessionRequestSchema,
   renameAgentSessionRequestSchema,
   resetAgentSessionRequestSchema,
+  resolveAccessibleDoctorSessionRoles,
   resolveAgentApprovalRequestSchema,
   resolveAgentDevReflectionRequestSchema,
   sendAgentMessageRequestSchema,
@@ -19,7 +20,7 @@ import {
   type AgentSessionSseEvent,
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
-import type { AgentSessionService } from '../application/agent-session-service.ts'
+import type { AgentSessionActor, AgentSessionService } from '../application/agent-session-service.ts'
 import type { IdentityService } from '../application/identity-service.ts'
 
 const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
@@ -34,9 +35,16 @@ export function registerAgentSessionRoutes(
 ): void {
   const { identity, agentSessions, apiErrorResponse } = options
 
-  async function resolveActor(context: Context) {
+  async function resolveActor(context: Context): Promise<AgentSessionActor> {
     const session = await identity.resolveSessionContext(context.req.raw.headers)
-    return session.actor
+    const accessibleRoleCodes = resolveAccessibleDoctorSessionRoles(
+      session.actor.roleCode,
+      session.availableRoles.map(role => role.code),
+    )
+    return {
+      ...session.actor,
+      accessibleRoleCodes,
+    }
   }
 
   app.get('/api/agents/capabilities', async (context) => {

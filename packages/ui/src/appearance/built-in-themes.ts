@@ -1,3 +1,9 @@
+import {
+  deriveFiveSeedThemeTokens,
+  deriveSwatchFromCard,
+  WARM_ATELIER_CARDS,
+  type AtelierEdgesMode,
+} from './oklch-palette.ts'
 import type { BuiltInTheme, BuiltInThemeId, ThemeTokens } from './types.ts'
 import { THEME_API_VERSION } from './types.ts'
 
@@ -7,6 +13,104 @@ function tokenBlock(selector: string, tokens: ThemeTokens): string {
   const body = entries.map(([k, v]) => `  --${k}: ${v};`).join('\n')
   return `${selector} {\n${body}\n}`
 }
+
+function buildWarmAtelierExtraCss(): string {
+  const chunks: string[] = []
+
+  // Six palette cards x light/dark overrides (skip clay base already emitted as default tokens)
+  for (const card of WARM_ATELIER_CARDS) {
+    if (card.id === 'clay') continue
+    const lightSel = `:root.theme-light[data-theme="warm-atelier"][data-theme-option-palette="${card.id}"], .clinmesh-web-root:not(.dark)[data-theme="warm-atelier"][data-theme-option-palette="${card.id}"]`
+    const darkSel = `:root.theme-dark[data-theme="warm-atelier"][data-theme-option-palette="${card.id}"], .clinmesh-web-root.dark[data-theme="warm-atelier"][data-theme-option-palette="${card.id}"]`
+    chunks.push(tokenBlock(lightSel, deriveFiveSeedThemeTokens(card, 'light')))
+    chunks.push(tokenBlock(darkSel, deriveFiveSeedThemeTokens(card, 'dark')))
+  }
+
+  // Dark edge contour mode override (highlight translucent bevel vs surface flat steps)
+  for (const card of WARM_ATELIER_CARDS) {
+    for (const edgeMode of ['highlight', 'surface'] as readonly AtelierEdgesMode[]) {
+      const tokens = deriveFiveSeedThemeTokens(card, 'dark', edgeMode)
+      const edgeOnly: ThemeTokens = {
+        border: tokens.border!,
+        'border-strong': tokens['border-strong']!,
+        input: tokens.input!,
+        'chat-bubble': tokens['chat-bubble']!,
+      }
+      const paletteMatch = card.id === 'clay'
+        ? ':not([data-theme-option-palette]), [data-theme-option-palette="clay"]'
+        : `[data-theme-option-palette="${card.id}"]`
+      const sel = card.id === 'clay'
+        ? `:root.theme-dark[data-theme="warm-atelier"][data-theme-option-edges="${edgeMode}"]:not([data-theme-option-palette]), :root.theme-dark[data-theme="warm-atelier"][data-theme-option-edges="${edgeMode}"][data-theme-option-palette="clay"], .clinmesh-web-root.dark[data-theme="warm-atelier"][data-theme-option-edges="${edgeMode}"]:not([data-theme-option-palette]), .clinmesh-web-root.dark[data-theme="warm-atelier"][data-theme-option-edges="${edgeMode}"][data-theme-option-palette="clay"]`
+        : `:root.theme-dark[data-theme="warm-atelier"][data-theme-option-edges="${edgeMode}"]${paletteMatch}, .clinmesh-web-root.dark[data-theme="warm-atelier"][data-theme-option-edges="${edgeMode}"]${paletteMatch}`
+      chunks.push(tokenBlock(sel, edgeOnly))
+    }
+  }
+
+  // Editorial mixed typography (Latin Serif + CJK Sans + Mono symbol fallback) + Logo ink + hairline/neutral focus discipline
+  chunks.push(`
+:root[data-theme="warm-atelier"],
+.clinmesh-web-root[data-theme="warm-atelier"] {
+  --font-ui: "ClinMesh Sans", "ClinMesh Symbols", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-code: "ClinMesh Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme="warm-atelier"][data-theme-option-editorial-prose="on"],
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-editorial-prose="on"] {
+  --font-prose: "ClinMesh Serif", "ClinMesh Symbols", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-display: "ClinMesh Serif", "ClinMesh Symbols", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+:root[data-theme="warm-atelier"][data-theme-option-editorial-prose="on"] [data-cm="clinical-prose"] {
+  font-family: var(--font-prose);
+}
+:root[data-theme="warm-atelier"][data-theme-option-editorial-prose="on"] [data-cm="clinical-prose"] :is(h1, h2, h3, h4) {
+  font-family: var(--font-display);
+  font-weight: 500;
+}
+:root[data-theme="warm-atelier"] [data-cm="app-shell-card"] {
+  border-width: var(--hairline, 0.5px);
+}
+:root[data-theme="warm-atelier"] :where(button, a, [tabindex], [role="tab"], [role="button"]):focus-visible {
+  outline-color: var(--focus-ring-neutral, var(--ring));
+}
+:root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"],
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] {
+  --logo-ink: var(--foreground);
+}
+:root[data-theme="warm-atelier"][data-theme-option-logo-ink="accent"],
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-logo-ink="accent"] {
+  --logo-ink: var(--brand);
+}
+:root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-mark"],
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-mark"] {
+  border-color: color-mix(in oklab, var(--logo-ink) 22%, transparent);
+  background: var(--surface-2, var(--card));
+}
+:root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-wordmark"],
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-wordmark"] {
+  color: var(--logo-ink);
+}
+:root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-mark"] img,
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-mark"] img {
+  filter: grayscale(1) contrast(1.15);
+}
+:root.theme-dark[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-mark"] img,
+.clinmesh-web-root.dark[data-theme="warm-atelier"][data-theme-option-logo-ink="ink"] [data-cm="brand-mark"] img {
+  filter: grayscale(1) brightness(1.35) contrast(1.1);
+}
+:root[data-theme="warm-atelier"][data-theme-option-logo-ink="accent"] [data-cm="brand-mark"],
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-logo-ink="accent"] [data-cm="brand-mark"] {
+  border-color: var(--logo-ink);
+  background: var(--accent);
+}
+:root[data-theme="warm-atelier"][data-theme-option-logo-ink="accent"] [data-cm="brand-wordmark"],
+.clinmesh-web-root[data-theme="warm-atelier"][data-theme-option-logo-ink="accent"] [data-cm="brand-wordmark"] {
+  color: var(--logo-ink);
+}
+`.trim())
+
+  return chunks.join('\n\n')
+}
+
+const WARM_ATELIER_CLAY = WARM_ATELIER_CARDS[0]!
 
 export function compileBuiltInThemeCss(theme: BuiltInTheme): string {
   const blocks: string[] = []
@@ -102,6 +206,152 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
 :root.theme-light[data-theme-option-accent="indigo"], .clinmesh-web-root:not(.dark)[data-theme-option-accent="indigo"] { --info: #4338ca; --ring: #4338ca; --accent-foreground: #4338ca; --brand: #4338ca; }
 :root.theme-dark[data-theme-option-accent="indigo"], .clinmesh-web-root.dark[data-theme-option-accent="indigo"] { --info: #a5b4fc; --ring: #a5b4fc; --accent-foreground: #a5b4fc; --brand: #a5b4fc; }
 `,
+  }),
+
+  makeBuiltIn({
+    id: 'warm-atelier',
+    name: '静雅暖陶',
+    enName: 'Warm Atelier',
+    version: '1.0.0',
+    description: {
+      'zh-CN': 'OKLCH 五种子色阶引擎、暖白/温炭双模式、0.5px 发丝线、拉丁衬线×中文无衬线混排与可调品牌徽标墨色。',
+      'en-US': 'OKLCH five-seed elevation ladder with warm paper/charcoal surfaces, 0.5px hairlines, and editorial Latin serif + CJK sans prose.',
+    },
+    swatch: deriveSwatchFromCard(WARM_ATELIER_CLAY),
+    options: [
+      {
+        id: 'palette',
+        type: 'select',
+        label: { 'zh-CN': '色卡预设', 'en-US': 'Palette preset' },
+        description: {
+          'zh-CN': '内置 6 套由 OKLCH 五种子派生的明暗色板，主强调色面积克制在 10% 以内。',
+          'en-US': 'Six built-in OKLCH five-seed palettes keeping accent chrome restrained.',
+        },
+        default: 'clay',
+        choices: WARM_ATELIER_CARDS.map(card => ({
+          value: card.id,
+          label: card.label,
+          swatch: card.swatch,
+        })),
+      },
+      {
+        id: 'edges',
+        type: 'select',
+        label: { 'zh-CN': '深色轮廓风格', 'en-US': 'Dark contour style' },
+        description: {
+          'zh-CN': '高光倒角采用半透明白边贴合任意深色表面；实色阶梯采用稳定实色分隔。',
+          'en-US': 'Highlight bevel uses translucent white edges; surface steps use solid tones.',
+        },
+        default: 'highlight',
+        choices: [
+          { value: 'highlight', label: { 'zh-CN': '高光倒角', 'en-US': 'Highlight bevel' } },
+          { value: 'surface', label: { 'zh-CN': '实色阶梯', 'en-US': 'Surface steps' } },
+        ],
+      },
+      {
+        id: 'logo-ink',
+        type: 'select',
+        label: { 'zh-CN': '品牌标志墨色', 'en-US': 'Brand mark tone' },
+        description: {
+          'zh-CN': '控制导航轨与页头 ClinMesh 标志的视觉着色方式。',
+          'en-US': 'Controls how the ClinMesh rail mark blends with the theme palette.',
+        },
+        default: 'original',
+        choices: [
+          { value: 'original', label: { 'zh-CN': '原色', 'en-US': 'Original' } },
+          { value: 'ink', label: { 'zh-CN': '随字炭墨', 'en-US': 'Mono ink' } },
+          { value: 'accent', label: { 'zh-CN': '强调色框', 'en-US': 'Accent' } },
+        ],
+      },
+      {
+        id: 'editorial-prose',
+        type: 'toggle',
+        label: { 'zh-CN': '杂志混排正文', 'en-US': 'Editorial mixed prose' },
+        description: {
+          'zh-CN': '助手回答与病历正文启用拉丁衬线 + 中文现代无衬线 + 等宽符号补丁。',
+          'en-US': 'Uses SIL OFL Latin serif paired with crisp CJK sans for chat and clinical prose.',
+        },
+        default: true,
+      },
+      {
+        id: 'custom-seeds-heading',
+        type: 'heading',
+        label: { 'zh-CN': '自定义五种子与几何微调', 'en-US': 'Custom five-seed & geometry tuning' },
+        description: {
+          'zh-CN': '调整以下任意种子色将通过 OKLCH 阶梯实时重算全套明暗表面与边框。',
+          'en-US': 'Tweaking any seed regenerates the full light/dark surface and border ladder via OKLCH.',
+        },
+      },
+      {
+        id: 'custom-accent',
+        type: 'color',
+        label: { 'zh-CN': '强调色种子', 'en-US': 'Accent seed' },
+        description: {
+          'zh-CN': '用于主交互标记、加载点阵与选中高亮（自动校核 WCAG 对比度）。',
+          'en-US': 'Drives interactive accents and highlights (auto-checked for WCAG contrast).',
+        },
+        default: { light: WARM_ATELIER_CLAY.accent, dark: WARM_ATELIER_CLAY.accent },
+      },
+      {
+        id: 'custom-canvas',
+        type: 'color',
+        label: { 'zh-CN': '画布底色种子', 'en-US': 'Canvas seed' },
+        description: {
+          'zh-CN': '派生主画布、侧边栏、3 级抬升面与气泡底色。',
+          'en-US': 'Derives canvas, sidebar, elevation tiers, and message bubbles.',
+        },
+        default: { light: WARM_ATELIER_CLAY.canvas.light, dark: WARM_ATELIER_CLAY.canvas.dark },
+      },
+      {
+        id: 'custom-text',
+        type: 'color',
+        label: { 'zh-CN': '主墨色种子', 'en-US': 'Ink seed' },
+        description: {
+          'zh-CN': '派生主正文与弱化说明字色，保持温润阅读层次。',
+          'en-US': 'Derives primary and secondary ink hierarchy.',
+        },
+        default: { light: WARM_ATELIER_CLAY.text.light, dark: WARM_ATELIER_CLAY.text.dark },
+      },
+      {
+        id: 'custom-code',
+        type: 'color',
+        label: { 'zh-CN': '代码强调种子', 'en-US': 'Code accent seed' },
+        description: {
+          'zh-CN': '派生行内代码胶囊与代码块语法高亮关键色。',
+          'en-US': 'Derives inline code chips and fenced code syntax key color.',
+        },
+        default: { light: WARM_ATELIER_CLAY.code.light, dark: WARM_ATELIER_CLAY.code.dark },
+      },
+      {
+        id: 'custom-link',
+        type: 'color',
+        label: { 'zh-CN': '链接色种子', 'en-US': 'Link seed' },
+        description: {
+          'zh-CN': '派生正文超链接与下划线色阶。',
+          'en-US': 'Derives Markdown hyperlink ink and underline tokens.',
+        },
+        default: { light: WARM_ATELIER_CLAY.link.light, dark: WARM_ATELIER_CLAY.link.dark },
+      },
+      {
+        id: 'custom-radius',
+        type: 'slider',
+        label: { 'zh-CN': '表面圆角基准', 'en-US': 'Surface corner radius' },
+        description: {
+          'zh-CN': '同步调节卡片、输入框与浮层的圆角阶梯。',
+          'en-US': 'Adjusts corner radius scale across cards, composers, and popovers.',
+        },
+        default: 10,
+        min: 4,
+        max: 16,
+        step: 1,
+        unit: 'px',
+      },
+    ],
+    tokens: {
+      light: deriveFiveSeedThemeTokens(WARM_ATELIER_CLAY, 'light'),
+      dark: deriveFiveSeedThemeTokens(WARM_ATELIER_CLAY, 'dark'),
+    },
+    extraCss: buildWarmAtelierExtraCss(),
   }),
 
   makeBuiltIn({

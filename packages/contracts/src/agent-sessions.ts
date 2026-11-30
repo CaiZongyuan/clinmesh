@@ -388,12 +388,69 @@ export const agentSessionErrorSchema = z.object({
 }).strict()
 export type AgentSessionError = z.infer<typeof agentSessionErrorSchema>
 
+export const agentSessionCareSettingSchema = z.enum([
+  'general',
+  'outpatient',
+  'inpatient',
+])
+export type AgentSessionCareSetting = z.infer<typeof agentSessionCareSettingSchema>
+
+const INPATIENT_ROLE_CODES = new Set([
+  'inpatient-doctor',
+  'ward-nurse',
+  'medical-records',
+  'medical-insurance',
+])
+
+const DOCTOR_CLINICAL_ROLE_CODES = new Set([
+  'outpatient-doctor',
+  'inpatient-doctor',
+])
+
+/**
+ * Classifies a session as default general chat vs. outpatient / inpatient clinical encounter.
+ */
+export function deriveAgentSessionCareSetting(scope: {
+  encounterId: string | null
+  roleCode: string
+}): AgentSessionCareSetting {
+  if (scope.encounterId === null) return 'general'
+  if (INPATIENT_ROLE_CODES.has(scope.roleCode) || scope.encounterId.startsWith('adm-')) {
+    return 'inpatient'
+  }
+  return 'outpatient'
+}
+
+/**
+ * Resolves which clinician session roles the authenticated doctor can see together.
+ * A doctor holding both outpatient-doctor and inpatient-doctor grants in `availableRoleCodes`
+ * can view both outpatient and inpatient conversations in one unified history without
+ * elevating permissions beyond their authenticated role grants.
+ */
+export function resolveAccessibleDoctorSessionRoles(
+  actorRoleCode: string,
+  availableRoleCodes: readonly string[],
+): readonly string[] {
+  if (!DOCTOR_CLINICAL_ROLE_CODES.has(actorRoleCode)) {
+    return [actorRoleCode]
+  }
+  const roles = new Set<string>([actorRoleCode])
+  for (const code of availableRoleCodes) {
+    if (DOCTOR_CLINICAL_ROLE_CODES.has(code)) {
+      roles.add(code)
+    }
+  }
+  return Array.from(roles)
+}
+
 export const agentSessionSummarySchema = z.object({
   sessionId: z.string().min(1),
   conversationId: z.number().int().positive(),
   kind: agentSessionKindSchema,
   title: z.string().min(1).max(160),
   scope: agentSessionScopeSchema,
+  careSetting: agentSessionCareSettingSchema.optional(),
+  patientName: z.string().min(1).max(120).nullable().optional(),
   forkedFromSessionId: z.string().min(1).nullable(),
   forkedFromEntryId: z.number().int().positive().nullable().optional(),
   customInstructions: z.string().max(4_000).nullable().optional(),
@@ -570,6 +627,7 @@ export const createAgentSessionRequestSchema = z.object({
   encounterId: z.string().min(1).nullable().optional(),
   caseId: z.string().min(1).nullable().optional(),
   patientId: z.string().min(1).nullable().optional(),
+  patientName: z.string().trim().min(1).max(120).nullable().optional(),
   customInstructions: z.string().trim().max(4_000).nullable().optional(),
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),

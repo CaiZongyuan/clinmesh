@@ -329,6 +329,49 @@ function clearThemeOptionAttributes(el: HTMLElement): void {
   for (const name of toRemove) el.removeAttribute(name)
 }
 
+const COLOR_TRANSITION_PROPERTIES = new Set([
+  'color',
+  'background-color',
+  'border-color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'border-inline-start-color',
+  'border-inline-end-color',
+  'border-block-start-color',
+  'border-block-end-color',
+  'outline-color',
+  'box-shadow',
+  'fill',
+  'stroke',
+  'text-decoration-color',
+])
+
+/**
+ * Cancels in-flight color/border/shadow CSS transitions in the same paint frame
+ * when light/dark mode flips so surfaces and borders snap atomically without
+ * trailing color smears while keeping motion transforms intact.
+ */
+function cancelColorTransitionsOnThemeFlip(): void {
+  if (typeof document === 'undefined' || typeof document.getAnimations !== 'function') return
+  const flushAndCancel = () => {
+    // Force a single synchronous style resolution so newly started color transitions appear in getAnimations().
+    void document.documentElement.offsetHeight
+    for (const anim of document.getAnimations()) {
+      const transitionProp = (anim as { transitionProperty?: string }).transitionProperty
+      if (typeof transitionProp === 'string' && COLOR_TRANSITION_PROPERTIES.has(transitionProp)) {
+        anim.cancel()
+      }
+    }
+  }
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(flushAndCancel)
+  } else {
+    flushAndCancel()
+  }
+}
+
 export function applyAppearanceToDom(options: {
   prefs: AppearancePreferences
   resolvedMode: ResolvedColorMode
@@ -347,6 +390,9 @@ export function applyAppearanceToDom(options: {
     BUILT_IN_THEMES[0]!
 
   if (typeof document === 'undefined') return theme
+
+  const previousMode = document.documentElement.dataset.colorMode
+  const didColorModeFlip = previousMode !== undefined && previousMode !== resolvedMode
 
   const targets: HTMLElement[] = [document.documentElement]
   if (appRoot) targets.push(appRoot)
@@ -378,6 +424,10 @@ export function applyAppearanceToDom(options: {
     ...prefs,
     reduceMotion: resolvedMotion === 'reduced',
   })
+
+  if (didColorModeFlip) {
+    cancelColorTransitionsOnThemeFlip()
+  }
   return theme
 }
 

@@ -30,7 +30,7 @@
 | 高危正式提交（`approval`） | `batch_confirm_clinical_orders`、病历签署、诊断确诊、处方／医嘱签发、完诊、出院与收退款 | 一键确认 | 自动经 `pi-durable` Park 挂起并渲染结构化临床确认卡片（展示操作摘要、关键业务明细与参数预览），等待登录医生批准后提交共享 Command |
 | 撤销助手修改（`revert`） | `ui_undo_agent_edits` | 默认放行 | 一键撤销助手对当前前端表单的全部修改，完整保留医生自己的手工编辑内容 |
 | 可视化与产物展示（按会话开关） | `load_ui_guidelines`、`show_widget`、`create_artifact`、`read_artifact`、`update_artifact` | 开启后只读放行 | 仅在 `presentationEnabled` 开启时挂载；在隔离沙箱 iframe 内呈现交互式临床图表、评分卡与多版本文档产物，支持晋升保存、历史版本对比恢复与单文件离线 HTML 导出，严禁反向写回草稿或 HIS Command |
-| Open Artifact 富编辑器工作室（可选插件，默认关闭） | `Artifact`、`ArtifactData`、`ArtifactComments`、`oa_list_files`、`oa_read_file`、`oa_write_file` | 显式启用后放行（个人空间优先） | 在「设置 → 开发者 → Open Artifact 工作室」或 `/agents` 显式开启后生效；提供 Slides/Sheets/Docs/Data/Whiteboard/Design/Design System/Motion/Page 共 9 类可交互编辑、批注双向回传与多格式导出产物；文件工具严格路径监禁于本机产物根目录，对 HIS 临床状态严格只读且严禁写入真实患者隐私 |
+| 协作画布（可选，默认关闭） | `Artifact`、`ArtifactData`、`ArtifactComments`、`oa_list_files`、`oa_read_file`、`oa_write_file` | 显式启用后放行（个人空间优先） | 在「设置 → 开发者 → 协作画布」或 `/agents` 显式开启后生效；提供演示文稿、电子表格、协同文档、数据看板、无限白板、界面画板、设计系统、动态短片与自由应用页共 9 类可交互编辑、批注双向回传与多格式导出文档；文件工具严格限定于本机独立存储目录，对 HIS 临床状态严格只读且严禁写入真实患者隐私 |
 
 关键运行时约束：
 

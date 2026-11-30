@@ -70,35 +70,35 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
     phase: 'visualizing',
   },
 
-  // Open Artifact optional L3/L4 rich studio tools
+  // Interactive Canvas rich editor tools
   Artifact: {
-    zh: '操作 Open Artifact 富文档工作室',
-    en: 'Manage Open Artifact studio',
+    zh: '操作协作画布',
+    en: 'Manage Canvas',
     phase: 'visualizing',
   },
   ArtifactData: {
-    zh: '读写 Open Artifact 结构化数据',
-    en: 'Read/write Open Artifact data',
+    zh: '读写画布结构化数据',
+    en: 'Read/write Canvas data',
     phase: 'visualizing',
   },
   ArtifactComments: {
-    zh: '处理 Open Artifact 页面批注',
-    en: 'Handle Open Artifact comments',
+    zh: '处理画布页面批注',
+    en: 'Handle Canvas comments',
     phase: 'visualizing',
   },
   oa_list_files: {
-    zh: '列出 Open Artifact 产物文件',
-    en: 'List Open Artifact files',
+    zh: '列出画布文件',
+    en: 'List Canvas files',
     phase: 'visualizing',
   },
   oa_read_file: {
-    zh: '读取 Open Artifact 产物或规范',
-    en: 'Read Open Artifact file or guide',
+    zh: '读取画布文件或模板指南',
+    en: 'Read Canvas file or guide',
     phase: 'visualizing',
   },
   oa_write_file: {
-    zh: '写入 Open Artifact 产物文件',
-    en: 'Write Open Artifact file',
+    zh: '写入画布文件',
+    en: 'Write Canvas file',
     phase: 'visualizing',
   },
 }

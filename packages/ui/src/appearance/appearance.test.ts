@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import {
   auditBuiltInTheme,
+  auditTokenTableContrast,
   BUILT_IN_THEMES,
   checkThemePackage,
+  compileAppearanceOverrides,
   exportThemeArchive,
+  findBuiltInTheme,
   inspectThemeZipBytes,
   migrateLegacyPreferences,
   normalizeMotionPreferences,
   sanitizeThemeCss,
 } from './index.ts'
+import {
+  deriveFiveSeedThemeTokens,
+  WARM_ATELIER_CARDS,
+} from './oklch-palette.ts'
 
 describe('ClinMesh Appearance & Theme Engine', () => {
-  it('verifies all 6 clean-room built-in themes are author ClinMesh and pass WCAG AA in both light and dark modes', () => {
-    expect(BUILT_IN_THEMES).toHaveLength(6)
+  it('verifies all 7 clean-room built-in themes are author ClinMesh and pass WCAG AA in both light and dark modes', () => {
+    expect(BUILT_IN_THEMES).toHaveLength(7)
     for (const theme of BUILT_IN_THEMES) {
       expect(theme.author).toBe('ClinMesh')
       const report = auditBuiltInTheme(theme)
@@ -20,6 +27,57 @@ describe('ClinMesh Appearance & Theme Engine', () => {
       expect(report.ok).toBe(true)
       expect(report.contrast.length).toBeGreaterThanOrEqual(8)
     }
+  })
+
+  it('verifies all 6 Warm Atelier OKLCH five-seed palette cards pass WCAG AA in both light and dark modes', () => {
+    expect(WARM_ATELIER_CARDS).toHaveLength(6)
+    for (const card of WARM_ATELIER_CARDS) {
+      const light = deriveFiveSeedThemeTokens(card, 'light')
+      const darkHighlight = deriveFiveSeedThemeTokens(card, 'dark', 'highlight')
+      const darkSurface = deriveFiveSeedThemeTokens(card, 'dark', 'surface')
+      for (const dark of [darkHighlight, darkSurface]) {
+        const checks = auditTokenTableContrast({ light, dark })
+        expect(checks.length).toBeGreaterThanOrEqual(8)
+        for (const check of checks) {
+          expect(
+            check.passed,
+            `${card.id}/${check.mode}/${check.area}: ${check.ratio}:1 (${check.foreground} on ${check.background})`,
+          ).toBe(true)
+        }
+      }
+      expect(light.hairline).toBe('0.5px')
+      expect(darkHighlight['focus-ring-neutral']).toContain('rgba(')
+    }
+  })
+
+  it('synthesizes custom OKLCH overrides when Warm Atelier custom 5 seeds or radius are changed', () => {
+    const warm = findBuiltInTheme('warm-atelier')!
+    const css = compileAppearanceOverrides(warm, {
+      themeOptions: {
+        'warm-atelier': {
+          palette: 'clay',
+          edges: 'surface',
+          'custom-accent': { light: '#2f6f5e', dark: '#54b89c' },
+          'custom-code': { light: '#8b3a2b', dark: '#f2a28c' },
+          'custom-link': { light: '#1d5d9b', dark: '#7cb7f0' },
+          'custom-radius': 14,
+        },
+      },
+      uiFont: 'system',
+      uiCjkFont: 'sans',
+      fontSize: 14,
+      contentLeading: 'default',
+      highContrast: false,
+      reduceMotion: false,
+    })
+    expect(css).toContain('--radius: 0.8750rem;')
+    expect(css).not.toContain('--custom-radius:')
+    expect(css).toContain('--brand: #2f6f5e;')
+    expect(css).toContain('--brand: #54b89c;')
+    expect(css).toContain('--inline-code-fg: #8b3a2b;')
+    expect(css).toContain('--md-link: #1d5d9b;')
+    expect(css).toContain('--hairline: 0.5px;')
+    expect(css).toContain('[data-theme="warm-atelier"][data-theme-option-palette][data-theme-option-edges]')
   })
 
   it('keeps default theme empty-override so ClinMesh baseline stays unchanged', () => {

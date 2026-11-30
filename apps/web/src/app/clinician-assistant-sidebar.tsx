@@ -18,19 +18,12 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from '@clinmesh/ui/components/message-scroller'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTitle,
-  PopoverTrigger,
-} from '@clinmesh/ui/components/popover'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   BotIcon,
   CircleAlertIcon,
   GitForkIcon,
-  ListTreeIcon,
   LoaderCircleIcon,
   Maximize2Icon,
   MessageSquarePlusIcon,
@@ -74,7 +67,11 @@ import { AssistantHistoryMenu } from './assistant/assistant-history-menu.tsx'
 import { AssistantPreferencesMenu } from './assistant/assistant-preferences-menu.tsx'
 import { AssistantSideChat } from './assistant/assistant-side-chat.tsx'
 import { playAssistantSoundCue } from './assistant/assistant-sound-cues.ts'
-import { useCompositorSmoothFollow } from './assistant/assistant-stream-motion.ts'
+import {
+  useActiveTurnId,
+  useCompositorSmoothFollow,
+  useDocumentSleepAttribute,
+} from './assistant/assistant-stream-motion.ts'
 import {
   AssistantTurnNav,
   AssistantTurnView,
@@ -82,6 +79,7 @@ import {
   DevReflectionCard,
   extractMessagePlainText,
   groupConversationMessages,
+  resolveBranchEditPoint,
   RetryCountdownBanner,
 } from './assistant/assistant-turn-components.tsx'
 import { useAssistantUxPreferences } from './assistant/assistant-ux-storage.ts'
@@ -582,7 +580,6 @@ export function ClinicianAssistantSidebar({
   const [sideChatQuote, setSideChatQuote] = useState<string | null>(null)
   const [sideChatQuestion, setSideChatQuestion] = useState<string | null>(null)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
-  const [minimapOpen, setMinimapOpen] = useState(false)
   const [hasAgentUiEdits, setHasAgentUiEdits] = useState(false)
 
   const dragStartRef = useRef<{ x: number; width: number } | null>(null)
@@ -911,6 +908,7 @@ export function ClinicianAssistantSidebar({
             encounterId: activeEncounter.encounterId,
             caseId: activeEncounter.caseId,
             patientId: activeEncounter.patientId,
+            ...(activeEncounter.patientName ? { patientName: activeEncounter.patientName } : {}),
             ...(branchEdit.customInstructions ? { customInstructions: branchEdit.customInstructions } : {}),
             autoCompact: branchEdit.autoCompact,
             presentationEnabled: activeDetail?.session.presentationEnabled ?? draftPresentationEnabled,
@@ -923,6 +921,7 @@ export function ClinicianAssistantSidebar({
           encounterId: activeEncounter.encounterId,
           caseId: activeEncounter.caseId,
           patientId: activeEncounter.patientId,
+          ...(activeEncounter.patientName ? { patientName: activeEncounter.patientName } : {}),
           ...(draftCustomInstructions ? { customInstructions: draftCustomInstructions } : {}),
           autoCompact: draftAutoCompact,
           presentationEnabled: draftPresentationEnabled,
@@ -1266,25 +1265,12 @@ export function ClinicianAssistantSidebar({
   const handleEditAndBranch = useCallback((userMessage: AgentSessionMessage) => {
     if (selectedSessionId === null) return
     const promptText = extractMessagePlainText(userMessage)
-    const rawMessages = activeDetail?.messages ?? []
-    const idx = rawMessages.findIndex(item => item.id === userMessage.id)
-    let prevEntryId: number | null = null
-    let turnIndex = 0
-    for (let i = 0; i <= idx; i += 1) {
-      if (rawMessages[i]?.role === 'user') turnIndex += 1
-    }
-    for (let i = idx - 1; i >= 0; i -= 1) {
-      const candidate = rawMessages[i]?.entryId
-      if (candidate !== null && candidate !== undefined) {
-        prevEntryId = candidate
-        break
-      }
-    }
+    const point = resolveBranchEditPoint(activeDetail?.messages ?? [], userMessage.id)
     setPendingBranchEdit({
       sourceSessionId: selectedSessionId,
       sourceMessageId: userMessage.id,
-      atEntryId: prevEntryId,
-      turnIndex: Math.max(1, turnIndex),
+      atEntryId: point?.priorEntryId ?? null,
+      turnIndex: point?.turnIndex ?? 1,
       previousDraft: pendingBranchEdit ? pendingBranchEdit.previousDraft : composerText,
       customInstructions: activeDetail?.session.customInstructions ?? null,
       autoCompact: activeDetail?.session.autoCompact ?? true,
@@ -1300,6 +1286,27 @@ export function ClinicianAssistantSidebar({
     setPendingBranchEdit(null)
     focusComposer()
   }, [focusComposer, pendingBranchEdit])
+
+  const handleSubmitInlineEdit = useCallback((userMessage: AgentSessionMessage, nextText: string) => {
+    if (selectedSessionId === null || sendMutation.isPending || isRunning) return
+    const trimmed = nextText.trim()
+    if (trimmed.length === 0) return
+    const point = resolveBranchEditPoint(activeDetail?.messages ?? [], userMessage.id)
+    setActionError(null)
+    sendMutation.mutate({
+      content: trimmed,
+      whenBusy: 'reject',
+      branchEdit: {
+        sourceSessionId: selectedSessionId,
+        sourceMessageId: userMessage.id,
+        atEntryId: point?.priorEntryId ?? null,
+        turnIndex: point?.turnIndex ?? 1,
+        previousDraft: composerText,
+        customInstructions: activeDetail?.session.customInstructions ?? null,
+        autoCompact: activeDetail?.session.autoCompact ?? true,
+      },
+    })
+  }, [activeDetail?.messages, activeDetail?.session.autoCompact, activeDetail?.session.customInstructions, composerText, isRunning, selectedSessionId, sendMutation])
 
   const openSideChatOverlay = useCallback((options?: { quote?: string | null; question?: string | null }) => {
     setContextOpen(false)
@@ -1369,11 +1376,16 @@ export function ClinicianAssistantSidebar({
   const compactionActive = Boolean(activeDetail?.compactionState?.active)
   const clinicalEntities = clinicalEntitiesQuery.data?.entities ?? []
 
-  useCompositorSmoothFollow({
+  useDocumentSleepAttribute()
+  const { activeTurnId, markActiveTurn } = useActiveTurnId(scrollerViewportRef, userTurns)
+
+  const { firstProseAnchored, claimJumpOwner } = useCompositorSmoothFollow({
     viewportRef: scrollerViewportRef,
     contentRef: scrollerContentRef,
     streaming: isRunning,
     enabled: assistantUx.smoothFollow,
+    anchorFirstProse: true,
+    turnKey: latestAssistantId,
   })
 
   // Trigger optional subtle local Web Audio chimes on turn completion / approval wait / error
@@ -1406,6 +1418,8 @@ export function ClinicianAssistantSidebar({
   }, [assistantUx.soundCueMode, pendingApprovals])
 
   const jumpToTurnAnchor = useCallback((turnId: string) => {
+    claimJumpOwner()
+    markActiveTurn(turnId)
     const target = sidebarRef.current?.querySelector<HTMLElement>(`[data-turn-anchor="${turnId}"]`)
     if (!target) return
     if (typeof target.scrollIntoView === 'function') {
@@ -1415,7 +1429,7 @@ export function ClinicianAssistantSidebar({
     void target.offsetWidth
     target.classList.add('cm-turn-landed')
     window.setTimeout(() => target.classList.remove('cm-turn-landed'), 1_500)
-  }, [])
+  }, [claimJumpOwner, markActiveTurn])
 
   // Track latest user message id briefly so sent-message enter animation plays only once
   const prevUserCountRef = useRef(0)
@@ -1663,55 +1677,6 @@ export function ClinicianAssistantSidebar({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
-            {userTurns.length >= 2 ? (
-              <Popover onOpenChange={setMinimapOpen} open={minimapOpen}>
-                <PopoverTrigger
-                  render={(
-                    <Button
-                      aria-label={zh ? '轮次快速跳转目录' : 'Turn navigation minimap'}
-                      data-testid="assistant-minimap-trigger"
-                      size="icon-sm"
-                      title={zh ? '轮次目录' : 'Turn outline'}
-                      type="button"
-                      variant="ghost"
-                    />
-                  )}
-                >
-                  <ListTreeIcon aria-hidden="true" className="size-4" />
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-72 p-2" data-testid="assistant-minimap-popover">
-                  <PopoverTitle className="mb-1.5 px-1.5 text-xs font-semibold">
-                    {zh ? `对话轮次导航（${userTurns.length}）` : `Turns (${userTurns.length})`}
-                  </PopoverTitle>
-                  <div className="cm-assistant-scroll flex max-h-60 flex-col gap-0.5 overflow-y-auto">
-                    {userTurns.map(turn => (
-                      <Button
-                        aria-label={zh ? `跳转到第 ${turn.index} 轮：${turn.preview}` : `Jump to turn ${turn.index}: ${turn.preview}`}
-                        className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left text-xs font-normal"
-                        data-testid={`assistant-minimap-turn-${turn.index}`}
-                        key={turn.id}
-                        onClick={() => {
-                          const target = sidebarRef.current?.querySelector(`[data-turn-anchor="${turn.id}"]`)
-                          if (target && typeof target.scrollIntoView === 'function') {
-                            target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                          }
-                          setMinimapOpen(false)
-                        }}
-                        size="xs"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
-                          {turn.index}.
-                        </span>
-                        <span className="truncate text-foreground">{turn.preview}</span>
-                      </Button>
-                    ))}
-                  </div>
-                </PopoverContent>
-              </Popover>
-            ) : null}
-
             <AssistantCapabilitiesMenu zh={zh} />
 
             <AssistantPreferencesMenu
@@ -1820,15 +1785,10 @@ export function ClinicianAssistantSidebar({
 
         {/* Continuous Claude Desktop-style conversation stream */}
         <div className="relative flex min-h-0 flex-1 flex-col">
-          <AssistantTurnNav
-            onJumpToTurn={jumpToTurnAnchor}
-            turns={userTurns}
-            zh={zh}
-          />
-          <MessageScrollerProvider autoScroll>
+          <MessageScrollerProvider autoScroll={!firstProseAnchored}>
             <MessageScroller className="min-h-0 flex-1">
               <MessageScrollerViewport className="cm-assistant-scroll" ref={scrollerViewportRef}>
-                <MessageScrollerContent className="gap-5 px-4 py-4" ref={scrollerContentRef}>
+                <MessageScrollerContent className="cm-transcript-clearance gap-5 px-4 pt-4" data-cm="clinical-prose" ref={scrollerContentRef}>
                   {groupedMessages.length === 0 ? (
                     <MessageScrollerItem messageId="assistant-empty">
                       <div className="flex flex-col items-start gap-4 py-6">
@@ -1882,6 +1842,7 @@ export function ClinicianAssistantSidebar({
                         isRunning={isRunning}
                         message={message}
                         onEditAndBranch={handleEditAndBranch}
+                        onSubmitInlineEdit={handleSubmitInlineEdit}
                         onForkAtEntry={(entryId) => {
                           if (selectedSessionId !== null) {
                             forkMutation.mutate({ sourceSessionId: selectedSessionId, atEntryId: entryId })
@@ -1962,10 +1923,16 @@ export function ClinicianAssistantSidebar({
               <MessageScrollerButton />
             </MessageScroller>
           </MessageScrollerProvider>
+          <AssistantTurnNav
+            activeTurnId={activeTurnId}
+            onJumpToTurn={jumpToTurnAnchor}
+            turns={userTurns}
+            zh={zh}
+          />
         </div>
 
         {/* Bottom Status Banners + Approval Cards + Selected-Text Quote Bar + Error Alert + Composer */}
-        <div className="flex shrink-0 flex-col gap-2 border-t border-border/70 bg-card px-3 pt-2.5 pb-3">
+        <div className="cm-composer-seat flex flex-col gap-2 px-3 pt-1.5 pb-3" data-surface="card">
           {pendingApprovals.length > 0 ? (
             <div className="flex flex-col gap-2" data-testid="assistant-approvals-stack">
               {pendingApprovals.map(approval => (

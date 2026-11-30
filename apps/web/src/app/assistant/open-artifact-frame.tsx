@@ -50,7 +50,6 @@ function readHostColorScheme(): 'light' | 'dark' {
 
 export function OpenArtifactFrame({
   artifactId,
-  url,
   viewUrl,
   title,
   artifactType,
@@ -155,7 +154,7 @@ export function OpenArtifactFrame({
 
   return (
     <aside
-      aria-label={zh ? `Open Artifact 编辑器：${resolvedTitle}` : `Open Artifact Editor: ${resolvedTitle}`}
+      aria-label={zh ? `协作画布：${resolvedTitle}` : `Canvas: ${resolvedTitle}`}
       className="relative flex h-full shrink-0 border-l bg-card"
       data-cm-open-artifact-frame={artifactId}
       style={{ width }}
@@ -207,7 +206,7 @@ export function OpenArtifactFrame({
                 </Badge>
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span className="truncate font-mono">{url}</span>
+                <span>{zh ? '协作画布' : 'Canvas'}</span>
                 {savedState?.leaveLosesWork ? (
                   <Badge className="h-4 px-1 text-[10px]" variant="outline">
                     {zh ? '未保存更改' : 'Unsaved'}
@@ -215,12 +214,12 @@ export function OpenArtifactFrame({
                 ) : shellReady ? (
                   <span className="inline-flex items-center gap-0.5 text-success">
                     <CheckIcon aria-hidden="true" className="size-3" />
-                    <span>{zh ? '已连接' : 'Connected'}</span>
+                    <span>{zh ? '已就绪' : 'Ready'}</span>
                   </span>
                 ) : trusted ? (
                   <span className="inline-flex items-center gap-0.5 text-muted-foreground">
                     <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
-                    <span>{zh ? '连接编辑器…' : 'Connecting…'}</span>
+                    <span>{zh ? '正在加载…' : 'Loading…'}</span>
                   </span>
                 ) : null}
               </div>
@@ -270,7 +269,7 @@ export function OpenArtifactFrame({
           <div className="flex items-center justify-between gap-2 border-b bg-warning/10 px-3 py-1.5 text-xs">
             <span className="flex items-center gap-1.5 text-foreground">
               <AlertTriangleIcon aria-hidden="true" className="size-3.5 text-warning" />
-              <span>{zh ? '当前产物存在未保存更改，确认关闭编辑面板？' : 'This artifact has unsaved changes. Close anyway?'}</span>
+              <span>{zh ? '当前文档存在未保存更改，确认关闭编辑面板？' : 'This document has unsaved changes. Close anyway?'}</span>
             </span>
             <div className="flex items-center gap-1.5">
               <Button onClick={() => setConfirmUnsavedClose(false)} size="xs" type="button" variant="outline">
@@ -299,19 +298,19 @@ export function OpenArtifactFrame({
               <Alert className="max-w-md" data-testid="open-artifact-untrusted-alert" variant="destructive">
                 <ShieldAlertIcon aria-hidden="true" />
                 <AlertTitle>
-                  {zh ? '已阻止加载未授权的外部嵌入地址' : 'Blocked untrusted embed origin'}
+                  {zh ? '已阻止加载未授权的页面地址' : 'Blocked untrusted page origin'}
                 </AlertTitle>
                 <AlertDescription className="mt-1 flex flex-col gap-2 text-xs">
                   <p>
                     {zh
-                      ? '该产物视图地址不在本机 Open Artifact 守护进程授权的嵌入源白名单（embedOrigins）中，ClinMesh 已拒绝在工作区内挂载。'
-                      : 'This artifact view URL is not in the daemon-authorized embedOrigins allowlist and has been blocked.'}
+                      ? '该文档视图地址不在受信任的本地服务来源范围内，系统已拒绝在工作区内加载。'
+                      : 'This document view URL is outside the trusted local service origins and has been blocked.'}
                   </p>
                   <code className="break-all rounded bg-muted px-1.5 py-1 text-[11px]">{viewUrl}</code>
                   {onRefreshUrl ? (
                     <div>
                       <Button onClick={onRefreshUrl} size="xs" type="button" variant="outline">
-                        {zh ? '重新向本地守护进程请求视图地址' : 'Re-request view URL from local daemon'}
+                        {zh ? '重新获取编辑地址' : 'Retry loading editor'}
                       </Button>
                     </div>
                   ) : null}

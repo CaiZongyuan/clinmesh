@@ -198,6 +198,18 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await expect(panelFrame.locator('#full-html-artifact-heading')).toContainText('DRG 核心公式与权重说明', { timeout: 15_000 })
     await expect(artifactPanel.getByText(/已拒绝渲染/)).toHaveCount(0)
 
+    // 5c. Close the right-side Artifact Panel and verify it can be reopened & switched from the persistent header button
+    await artifactPanel.getByRole('button', { name: '关闭产物面板' }).click()
+    await expect(artifactPanel).toHaveCount(0)
+    const artifactHeaderToggle = page.getByTestId('chat-artifact-panel-toggle')
+    await expect(artifactHeaderToggle).toBeVisible()
+    await artifactHeaderToggle.click()
+    const pickerPopover = page.getByTestId('chat-artifact-picker-popover')
+    await expect(pickerPopover).toBeVisible()
+    await pickerPopover.getByRole('button', { name: /病例时间轴/ }).click()
+    await expect(page.locator('[data-cm-artifact-panel]').first()).toBeVisible()
+    await expect(page.locator('[data-cm-artifact-panel]').first().getByText('病例时间轴 v1')).toBeVisible()
+
     // 6. Navigate to /agents -> Artifacts library tab lists all 3 saved artifacts!
     await page.goto(`${server.origin}/agents`)
     await page.getByRole('button', { name: /我的产物 \(3\)/ }).click()
@@ -214,16 +226,16 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await page.getByTestId('dev-reflection-save-settings-btn').click()
     await expect(page.getByText(/反思策略参数已保存/)).toBeVisible({ timeout: 10_000 })
 
-    // 8. Navigate to /settings/developer/open-artifact -> default OFF, bundled CLI detected, save enabled toggle
-    await page.goto(`${server.origin}/settings/developer/open-artifact`)
-    await expect(page.getByText('Open Artifact 工作室（可选插件）')).toBeVisible({ timeout: 10_000 })
+    // 8. Navigate to /settings/developer/canvas -> default OFF, save enabled toggle
+    await page.goto(`${server.origin}/settings/developer/canvas`)
+    await expect(page.getByRole('heading', { name: '协作画布' })).toBeVisible({ timeout: 10_000 })
     const oaToggle = page.getByTestId('oa-toggle-enabled')
     await expect(oaToggle).toHaveAttribute('aria-checked', 'false')
     await oaToggle.click()
     await page.getByTestId('oa-save-config').click()
     await expect(page.getByTestId('open-artifact-settings-notice')).toBeVisible({ timeout: 10_000 })
 
-    // 9. Navigate to /agents -> Open Artifact Studio tab lists all 9 types and hands off /open-artifact slides to /chat
+    // 9. Navigate to /agents -> Canvas tab lists all 9 types and hands off slides prompt to /chat
     await page.goto(`${server.origin}/agents`)
     await page.getByTestId('agents-tab-open-artifact').click()
     await expect(page.getByTestId('open-artifact-studio-panel')).toBeVisible({ timeout: 10_000 })
@@ -232,7 +244,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     }
     await page.getByTestId('oa-type-card-slides').getByRole('button', { name: '新建' }).click()
     await expect(page).toHaveURL(/\/chat$/)
-    await expect(page.locator('textarea').first()).toHaveValue(/\/open-artifact slides/)
+    await expect(page.locator('textarea').first()).toHaveValue(/协作画布.*演示文稿/)
   } finally {
     await server.close()
   }

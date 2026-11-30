@@ -9,22 +9,16 @@ import type {
 } from '@clinmesh/contracts/agent-sessions'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTitle,
-  PopoverTrigger,
-} from '@clinmesh/ui/components/popover'
+import { Textarea } from '@clinmesh/ui/components/textarea'
 import {
   ArrowUpRightIcon,
-  BotIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
   CopyIcon,
   GitForkIcon,
   LayersIcon,
-  ListTreeIcon,
   MessageSquareQuoteIcon,
   Minimize2Icon,
   PencilIcon,
@@ -36,7 +30,7 @@ import {
   StethoscopeIcon,
   TimerIcon,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { MarkdownRenderer } from '../markdown-renderer.tsx'
 import { AgentContentRenderer } from './agent-content-renderer.tsx'
 import {
@@ -53,6 +47,31 @@ export function extractMessagePlainText(message: AgentSessionMessage): string {
     .map(block => block.text)
     .join('\n')
     .trim()
+}
+
+/**
+ * Resolves the prior durable entry id and 1-based user turn index for editing
+ * and branching from a user turn, shared by both `/chat` and the clinical drawer.
+ */
+export function resolveBranchEditPoint(
+  messages: readonly AgentSessionMessage[],
+  targetMessageId: string,
+): { priorEntryId: number | null; turnIndex: number } | null {
+  const idx = messages.findIndex(item => item.id === targetMessageId)
+  if (idx < 0) return null
+  let turnIndex = 0
+  for (let i = 0; i <= idx; i += 1) {
+    if (messages[i]?.role === 'user') turnIndex += 1
+  }
+  let priorEntryId: number | null = null
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const candidate = messages[i]?.entryId
+    if (candidate !== null && candidate !== undefined) {
+      priorEntryId = candidate
+      break
+    }
+  }
+  return { priorEntryId, turnIndex: Math.max(1, turnIndex) }
 }
 
 /**
@@ -516,9 +535,26 @@ export interface AssistantTurnViewProps {
   onSideChatQuote: (text: string) => void
   onForkAtEntry: (entryId: number) => void
   onEditAndBranch?: ((message: AgentSessionMessage) => void) | undefined
+  onSubmitInlineEdit?: ((message: AgentSessionMessage, nextText: string) => void) | undefined
   onTextSelection?: ((selectedText: string) => void) | undefined
   renderExtensionBlock?: ((block: AgentContentBlock) => React.ReactNode) | undefined
   zh: boolean
+}
+
+const USER_COLLAPSE_PX = 320
+const USER_COLLAPSE_CHARS = 780
+const USER_COLLAPSE_LINES = 10
+
+function isLongUserText(text: string): boolean {
+  if (text.length > USER_COLLAPSE_CHARS) return true
+  let newlines = 0
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      newlines += 1
+      if (newlines >= USER_COLLAPSE_LINES) return true
+    }
+  }
+  return false
 }
 
 export function AssistantTurnView({
@@ -537,59 +573,181 @@ export function AssistantTurnView({
   onSideChatQuote,
   onForkAtEntry,
   onEditAndBranch,
+  onSubmitInlineEdit,
   onTextSelection,
   renderExtensionBlock,
   zh,
 }: AssistantTurnViewProps): React.JSX.Element {
   const [copied, setCopied] = useState(false)
+  const [userExpanded, setUserExpanded] = useState(false)
+  const [userExceedsHeight, setUserExceedsHeight] = useState(false)
+  const [inlineEditing, setInlineEditing] = useState(false)
+  const [inlineDraft, setInlineDraft] = useState('')
+  const userBubbleRef = useRef<HTMLDivElement | null>(null)
   const ux = useAssistantUxPreferences()
+
+  const userText = message.role === 'user' ? extractMessagePlainText(message) : ''
+  const heuristicLongUser = message.role === 'user' && isLongUserText(userText)
+
+  useEffect(() => {
+    if (message.role !== 'user' || inlineEditing) return
+    const el = userBubbleRef.current
+    if (!el) return
+    const measure = () => {
+      if (el.scrollHeight > USER_COLLAPSE_PX) {
+        setUserExceedsHeight(true)
+      }
+    }
+    measure()
+  }, [inlineEditing, message.role, userText])
 
   if (message.role === 'system') {
     return <SystemBoundaryView message={message} zh={zh} />
   }
 
   if (message.role === 'user') {
-    const text = extractMessagePlainText(message)
     const enterClass = isNewlySentUser && ux.messageEnter !== 'off'
       ? (ux.messageEnter === 'flight' ? ' cm-user-enter-flight' : ' cm-user-enter-grow')
       : ''
+    const isCollapsible = heuristicLongUser || userExceedsHeight
+    const isClamped = isCollapsible && !userExpanded
+    const canEdit = onSubmitInlineEdit !== undefined || onEditAndBranch !== undefined
+
+    const startEdit = () => {
+      if (onSubmitInlineEdit !== undefined) {
+        setInlineDraft(userText)
+        setInlineEditing(true)
+      } else {
+        onEditAndBranch?.(message)
+      }
+    }
+
+    const submitInline = () => {
+      const trimmed = inlineDraft.trim()
+      if (trimmed.length === 0 || onSubmitInlineEdit === undefined) return
+      setInlineEditing(false)
+      onSubmitInlineEdit(message, trimmed)
+    }
 
     return (
       <div
         className={`cm-user-turn-wrap${enterClass}`}
-        data-editing={isEditingBranch ? 'true' : 'false'}
+        data-editing={isEditingBranch || inlineEditing ? 'true' : 'false'}
         data-role="user"
         data-testid="assistant-user-turn"
         data-turn-anchor={message.id}
       >
-        <div
-          className={isEditingBranch
-            ? 'max-w-[88%] rounded-2xl bg-secondary px-3.5 py-2.5 text-sm leading-relaxed text-secondary-foreground ring-2 ring-info/60'
-            : 'max-w-[88%] rounded-2xl bg-secondary px-3.5 py-2.5 text-sm leading-relaxed text-secondary-foreground'}
-        >
-          <p className="whitespace-pre-wrap break-words">{text}</p>
-        </div>
-        {onEditAndBranch !== undefined ? (
+        {inlineEditing ? (
+          <div className="cm-user-inline-editor" data-testid="assistant-inline-editor">
+            <Textarea
+              aria-label={zh ? '原位编辑提问并创建分支' : 'Edit prompt inline to branch'}
+              autoFocus
+              className="cm-assistant-scroll max-h-48 min-h-16 resize-none border-0 bg-transparent p-0 text-sm leading-relaxed shadow-none focus-visible:border-transparent focus-visible:ring-0"
+              data-testid="assistant-inline-editor-input"
+              onChange={event => setInlineDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setInlineEditing(false)
+                  return
+                }
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault()
+                  submitInline()
+                }
+              }}
+              value={inlineDraft}
+            />
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[0.6875rem] text-muted-foreground">
+                {zh ? '发送后从本轮创建新分支' : 'Creates a new branch on save'}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  data-testid="assistant-inline-editor-cancel"
+                  onClick={() => setInlineEditing(false)}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '取消' : 'Cancel'}
+                </Button>
+                <Button
+                  data-testid="assistant-inline-editor-save"
+                  disabled={inlineDraft.trim().length === 0 || isRunning || forkPending}
+                  onClick={submitInline}
+                  size="xs"
+                  type="button"
+                  variant="default"
+                >
+                  {zh ? '保存并分支' : 'Save & branch'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            className={isEditingBranch ? 'cm-user-bubble ring-2 ring-info/60' : 'cm-user-bubble'}
+            data-clamped={isClamped ? 'true' : 'false'}
+            ref={userBubbleRef}
+          >
+            <p className="whitespace-pre-wrap break-words">{userText}</p>
+            {isClamped ? (
+              <div className="cm-user-bubble-fade">
+                <Button
+                  aria-expanded={false}
+                  className="h-6 gap-1 rounded-full bg-card/95 px-2 text-[0.6875rem] shadow-2xs"
+                  data-testid="assistant-user-expand-toggle"
+                  onClick={() => setUserExpanded(true)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <ChevronDownIcon aria-hidden="true" className="size-3" />
+                  <span>{zh ? '展开全文' : 'Show more'}</span>
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {!inlineEditing && (canEdit || (isCollapsible && userExpanded)) ? (
           <div className="cm-user-turn-actions">
-            {isEditingBranch ? (
-              <Badge className="px-1.5 py-0 text-[0.625rem]" variant="secondary">
-                {zh ? '正在编辑以分支' : 'Editing for branch'}
-              </Badge>
-            ) : (
+            {isCollapsible && userExpanded ? (
               <Button
-                aria-label={zh ? '从这条提问编辑并创建新分支' : 'Edit and branch from this prompt'}
+                aria-expanded={true}
                 className="h-5 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-                data-testid="assistant-edit-branch-btn"
-                disabled={isRunning || forkPending}
-                onClick={() => onEditAndBranch(message)}
+                data-testid="assistant-user-expand-toggle"
+                onClick={() => setUserExpanded(false)}
                 size="xs"
                 type="button"
                 variant="ghost"
               >
-                <PencilIcon aria-hidden="true" className="size-2.5" />
-                <span>{zh ? '编辑并分支' : 'Edit & branch'}</span>
+                <ChevronUpIcon aria-hidden="true" className="size-2.5" />
+                <span>{zh ? '收起' : 'Collapse'}</span>
               </Button>
-            )}
+            ) : null}
+            {canEdit ? (
+              isEditingBranch ? (
+                <Badge className="px-1.5 py-0 text-[0.625rem]" variant="secondary">
+                  {zh ? '正在编辑以分支' : 'Editing for branch'}
+                </Badge>
+              ) : (
+                <Button
+                  aria-label={zh ? '从这条提问编辑并创建新分支' : 'Edit and branch from this prompt'}
+                  className="h-5 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
+                  data-testid="assistant-edit-branch-btn"
+                  disabled={isRunning || forkPending}
+                  onClick={startEdit}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <PencilIcon aria-hidden="true" className="size-2.5" />
+                  <span>{zh ? '编辑并分支' : 'Edit & branch'}</span>
+                </Button>
+              )
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -597,17 +755,23 @@ export function AssistantTurnView({
   }
 
   const plainMarkdown = extractMessagePlainText(message)
-  const hasVisibleBlocks = message.blocks.length > 0
+  const hasVisibleBlocks = message.blocks.some(
+    b => b.type !== 'text' || b.text.length > 0,
+  )
   const runningTool = [...message.blocks]
     .reverse()
     .find(
       (b): b is Extract<AgentContentBlock, { type: 'tool-call' }> =>
         b.type === 'tool-call' && (b.status === 'running' || b.status === 'pending'),
     )
+  const latestThinkingBlock = [...message.blocks]
+    .reverse()
+    .find((b): b is Extract<AgentContentBlock, { type: 'thinking' }> => b.type === 'thinking')
+  const showWaitingLine = message.streaming && !hasVisibleBlocks
   const lastBlock = message.blocks[message.blocks.length - 1]
   const waitingPhase: AssistantWaitingPhase = runningTool !== undefined
     ? resolveToolWaitingPhase(runningTool.name)
-    : lastBlock?.type === 'thinking'
+    : lastBlock?.type === 'thinking' || latestThinkingBlock !== undefined
       ? 'thinking'
       : 'connecting'
   const waitingLabel = runningTool !== undefined
@@ -648,21 +812,12 @@ export function AssistantTurnView({
       data-streaming={message.streaming ? 'true' : 'false'}
       data-testid="assistant-reply-turn"
     >
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <BotIcon aria-hidden="true" className="size-3.5 text-foreground/80" />
-        <span className="font-medium text-foreground">{zh ? '临床助手' : 'Clinician Assistant'}</span>
-        {message.model ? (
-          <span className="truncate font-mono text-[0.6875rem] text-muted-foreground">
-            {message.model}
-          </span>
-        ) : null}
-        {message.streaming ? (
-          <span className="inline-flex items-center gap-1 text-info" role="status">
-            <span aria-hidden="true" className="cm-assistant-running-dot" data-indicator={ux.ongoingIndicator} />
-            <span className="cm-waiting-text text-[0.6875rem]">{zh ? '生成中…' : 'Streaming…'}</span>
-          </span>
-        ) : null}
-      </div>
+      {message.streaming && message.model ? (
+        <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground" role="status">
+          <span aria-hidden="true" className="cm-assistant-running-dot" data-indicator={ux.ongoingIndicator} />
+          <span className="truncate font-mono">{message.model}</span>
+        </div>
+      ) : null}
 
       <AgentContentRenderer
         blocks={message.blocks}
@@ -678,11 +833,13 @@ export function AssistantTurnView({
         zh={zh}
       />
 
-      {message.streaming && (!hasVisibleBlocks || runningTool !== undefined) ? (
+      {showWaitingLine ? (
         <div data-cm-counter-pin="true">
           <AssistantWaitingLine
             detailLabel={waitingLabel}
             phase={waitingPhase}
+            startedAtIso={message.createdAt}
+            thinkingText={latestThinkingBlock?.thinking}
             zh={zh}
           />
         </div>
@@ -798,6 +955,12 @@ export function AssistantTurnView({
                 <span>{zh ? '重试' : 'Retry'}</span>
               </Button>
             ) : null}
+
+            {message.model ? (
+              <span className="ml-1 truncate font-mono text-[0.625rem] text-muted-foreground/80">
+                {message.model}
+              </span>
+            ) : null}
           </div>
 
           {telemetryParts.length > 0 ? (
@@ -815,75 +978,232 @@ export function AssistantTurnView({
 }
 
 /**
- * Floating turn quick-navigator capsule (`turn-nav`) for multi-turn conversations.
- * Click any turn to scroll smoothly into view and briefly highlight the landed turn.
+ * Edge tick-rail conversation turn navigator (`turn-nav`):
+ * - Minimalist 22px-pitch tick marks along the trailing edge
+ * - Expands in place on hover/focus/click into an aligned 288px card
+ * - Supports vertical pointer scrubbing along the tick lane and Alt+Up/Down keyboard jumps
  */
 export function AssistantTurnNav({
   turns,
+  activeTurnId,
   onJumpToTurn,
   zh,
 }: {
   turns: ReadonlyArray<{ id: string; index: number; preview: string }>
+  activeTurnId?: string | null | undefined
   onJumpToTurn: (turnId: string) => void
   zh: boolean
 }): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
+  const [currentTurnId, setCurrentTurnId] = useState<string | null>(activeTurnId ?? turns[turns.length - 1]?.id ?? null)
+  const [scrubIndex, setScrubIndex] = useState<number | null>(null)
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<number | null>(null)
   const ux = useAssistantUxPreferences()
+
+  const resolvedCurrentId = activeTurnId ?? currentTurnId ?? turns[turns.length - 1]?.id ?? null
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const openPopover = useCallback(() => {
+    clearCloseTimer()
+    setOpen(true)
+  }, [clearCloseTimer])
+
+  const scheduleClosePopover = useCallback(() => {
+    clearCloseTimer()
+    if (typeof window === 'undefined') {
+      setOpen(false)
+      setScrubIndex(null)
+      return
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setOpen(false)
+      setScrubIndex(null)
+    }, 160)
+  }, [clearCloseTimer])
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer])
+
+  useEffect(() => {
+    if (activeTurnId) setCurrentTurnId(activeTurnId)
+  }, [activeTurnId])
+
+  // Escape & outside-click dismissal with focus restoration back to the rail trigger
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        clearCloseTimer()
+        setOpen(false)
+        setScrubIndex(null)
+        triggerRef.current?.focus()
+      }
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && wrapRef.current && !wrapRef.current.contains(target)) {
+        clearCloseTimer()
+        setOpen(false)
+        setScrubIndex(null)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [clearCloseTimer, open])
+
+  const jumpByOffset = useCallback((delta: number) => {
+    if (turns.length < 2) return
+    const idx = Math.max(0, turns.findIndex(t => t.id === resolvedCurrentId))
+    const nextIdx = Math.min(turns.length - 1, Math.max(0, idx + delta))
+    const target = turns[nextIdx]
+    if (!target) return
+    setCurrentTurnId(target.id)
+    onJumpToTurn(target.id)
+  }, [onJumpToTurn, resolvedCurrentId, turns])
+
+  // Global Alt+ArrowUp / Alt+ArrowDown turn stepping (safe, non-writing shortcut)
+  useEffect(() => {
+    if (!ux.showTurnNav || turns.length < 2 || typeof window === 'undefined') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        jumpByOffset(-1)
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        jumpByOffset(1)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [jumpByOffset, turns.length, ux.showTurnNav])
+
   if (!ux.showTurnNav || turns.length < 2) return null
 
+  const visibleTicks = turns.slice(-10)
+
+  const handleScrubPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.height <= 0) return
+    const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))
+    const targetIdx = Math.min(turns.length - 1, Math.floor(ratio * turns.length))
+    setScrubIndex(targetIdx)
+    const list = listRef.current
+    if (list && list.scrollHeight > list.clientHeight) {
+      list.scrollTop = ratio * (list.scrollHeight - list.clientHeight)
+    }
+  }
+
   return (
-    <div className="cm-turn-nav-anchor" data-testid="assistant-turn-nav">
-      <Popover onOpenChange={setOpen} open={open}>
-        <PopoverTrigger
-          render={(
-            <Button
-              aria-label={zh ? `对话轮次快速导航（共 ${turns.length} 轮）` : `Jump across ${turns.length} turns`}
-              className="h-7 gap-1.5 rounded-full border border-border bg-card/95 px-2.5 text-xs text-muted-foreground shadow-xs backdrop-blur-xs hover:text-foreground"
-              data-testid="assistant-turn-nav-trigger"
-              size="xs"
-              type="button"
-              variant="outline"
-            />
-          )}
-        >
-          <ListTreeIcon aria-hidden="true" className="size-3.5 text-info" />
-          <span className="tabular-nums">{zh ? `${turns.length} 轮` : `${turns.length} turns`}</span>
-        </PopoverTrigger>
-        <PopoverContent
-          align="end"
-          className="w-72 p-0"
+    <div
+      className="cm-turn-rail-wrap"
+      data-testid="assistant-turn-nav"
+      onMouseEnter={openPopover}
+      onMouseLeave={scheduleClosePopover}
+      onPointerEnter={openPopover}
+      ref={wrapRef}
+    >
+      <Button
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={zh ? `对话轮次快速导航（共 ${turns.length} 轮，Alt+↑/↓ 切换）` : `Jump across ${turns.length} turns (Alt+Up/Down)`}
+        className="cm-turn-rail-trigger h-auto border-0 p-1 shadow-none hover:bg-transparent"
+        data-testid="assistant-turn-nav-trigger"
+        onClick={() => {
+          clearCloseTimer()
+          setOpen(prev => !prev)
+        }}
+        ref={triggerRef}
+        size="xs"
+        type="button"
+        variant="ghost"
+      >
+        {visibleTicks.map((turn) => {
+          const isCurrent = turn.id === resolvedCurrentId
+          return (
+            <span
+              className="cm-turn-rail-tick-row"
+              data-current={isCurrent ? 'true' : undefined}
+              key={turn.id}
+            >
+              <span aria-hidden="true" className="cm-turn-rail-dash" />
+            </span>
+          )
+        })}
+      </Button>
+
+      {open ? (
+        <div
+          aria-label={zh ? '对话轮次快速导航' : 'Conversation turn navigator'}
+          className="cm-turn-rail-card"
           data-testid="assistant-turn-nav-popover"
-          side="bottom"
-          sideOffset={6}
+          onMouseEnter={openPopover}
+          role="dialog"
         >
-          <div className="border-b border-border px-3 py-2">
-            <PopoverTitle className="text-xs font-semibold">
-              {zh ? '对话轮次快速导航' : 'Conversation turn navigator'}
-            </PopoverTitle>
+          <div className="flex items-center justify-between border-b border-border/60 px-2 pb-1.5 text-[0.6875rem] text-muted-foreground">
+            <span className="font-medium text-foreground">
+              {zh ? `对话轮次（${turns.length}）` : `Turns (${turns.length})`}
+            </span>
+            <span className="font-mono text-[0.625rem]">Alt+↑/↓</span>
           </div>
-          <div className="cm-assistant-scroll max-h-64 space-y-0.5 overflow-y-auto p-1.5">
-            {turns.map(turn => (
-              <Button
-                className="h-auto w-full items-start justify-start gap-2 px-2 py-1.5 text-left text-xs font-normal"
-                data-testid={`assistant-turn-nav-item-${turn.index}`}
-                key={turn.id}
-                onClick={() => {
-                  onJumpToTurn(turn.id)
-                  setOpen(false)
-                }}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                <span className="mt-0.5 shrink-0 font-mono text-[0.6875rem] text-info tabular-nums">
-                  #{turn.index}
-                </span>
-                <span className="line-clamp-2 text-foreground">{turn.preview}</span>
-              </Button>
-            ))}
+          <div className="flex min-h-0 flex-1 items-stretch pt-1">
+            <div
+              className="cm-assistant-scroll flex min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto"
+              ref={listRef}
+            >
+              {turns.map((turn, idx) => {
+                const isCurrent = turn.id === resolvedCurrentId
+                const isScrubbed = scrubIndex === idx
+                return (
+                  <Button
+                    className="cm-turn-rail-row h-6 justify-between px-2 font-normal"
+                    data-current={isCurrent ? 'true' : undefined}
+                    data-hovered={isScrubbed ? 'true' : undefined}
+                    data-testid={`assistant-turn-nav-item-${turn.index}`}
+                    key={turn.id}
+                    onClick={() => {
+                      setCurrentTurnId(turn.id)
+                      onJumpToTurn(turn.id)
+                      setOpen(false)
+                    }}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="mr-1.5 font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
+                        {turn.index}.
+                      </span>
+                      {turn.preview}
+                    </span>
+                    <span aria-hidden="true" className="cm-turn-rail-dash shrink-0" />
+                  </Button>
+                )
+              })}
+            </div>
+            {/* Scrub lane along trailing edge so sweeping vertically scrubs through long turn lists */}
+            <div
+              aria-hidden="true"
+              className="w-3 shrink-0 cursor-ns-resize"
+              onPointerMove={handleScrubPointerMove}
+            />
           </div>
-        </PopoverContent>
-      </Popover>
+        </div>
+      ) : null}
     </div>
   )
 }

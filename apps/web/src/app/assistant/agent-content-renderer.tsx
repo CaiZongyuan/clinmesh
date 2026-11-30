@@ -75,12 +75,16 @@ function StreamingMarkdownSegment({
   content,
   streaming,
   streamReveal,
+  firstProse,
   onMouseUp,
+  zh,
 }: {
   content: string
   streaming: boolean
   streamReveal: boolean
+  firstProse: boolean
   onMouseUp?: (() => void) | undefined
+  zh: boolean
 }): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   useStreamingTextReveal(containerRef, content.length, streaming, streamReveal)
@@ -88,11 +92,12 @@ function StreamingMarkdownSegment({
   return (
     <div
       className="cm-assistant-prose"
+      data-cm-first-prose={firstProse ? 'true' : undefined}
       data-streaming={streaming ? 'true' : 'false'}
       onMouseUp={onMouseUp}
       ref={containerRef}
     >
-      <MarkdownRenderer content={content} />
+      <MarkdownRenderer content={content} zh={zh} />
     </div>
   )
 }
@@ -135,6 +140,8 @@ export function AgentContentRenderer({
   )
   const lastSegmentIndex = segments.length - 1
 
+  const firstTextSegmentIndex = segments.findIndex(seg => seg.kind === 'text')
+
   return (
     <>
       {segments.map((segment, index) => {
@@ -158,10 +165,12 @@ export function AgentContentRenderer({
           return (
             <StreamingMarkdownSegment
               content={segment.text}
+              firstProse={index === firstTextSegmentIndex}
               key={segment.key}
               onMouseUp={onProseMouseUp}
               streamReveal={streamReveal}
               streaming={streaming && isLastSegment}
+              zh={zh}
             />
           )
         }

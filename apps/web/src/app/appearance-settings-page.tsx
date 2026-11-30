@@ -14,13 +14,16 @@ import {
   type Density,
   type FontSize,
   type MotionMode,
+  type ResolvedColorMode,
   type ThemeCheckReport,
   type ThemeOption,
+  type ThemeOptionValue,
   type UiFont,
 } from '@clinmesh/ui/appearance'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { ClinicalColorPicker } from '@clinmesh/ui/components/color-picker'
 import {
   Dialog,
   DialogContent,
@@ -30,6 +33,7 @@ import {
   DialogTitle,
 } from '@clinmesh/ui/components/dialog'
 import { HoldButton } from '@clinmesh/ui/components/hold-button'
+import { Input } from '@clinmesh/ui/components/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@clinmesh/ui/components/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
 import { Slider } from '@clinmesh/ui/components/slider'
@@ -89,6 +93,7 @@ export function AppearanceSettingsPage({
   const {
     appearance,
     resolvedColorMode,
+    resolvedMotionMode,
     allThemes,
     activeTheme,
     previewThemeId,
@@ -126,11 +131,11 @@ export function AppearanceSettingsPage({
     setFlashingAnchor(highlightAnchor)
     const target = document.querySelector(`[data-settings-anchor="${highlightAnchor}"]`)
     if (target instanceof HTMLElement) {
-      target.scrollIntoView({ behavior: appearance.reduceMotion ? 'auto' : 'smooth', block: 'center' })
+      target.scrollIntoView({ behavior: resolvedMotionMode === 'reduced' ? 'auto' : 'smooth', block: 'center' })
     }
     const timer = window.setTimeout(() => setFlashingAnchor(null), 1600)
     return () => window.clearTimeout(timer)
-  }, [appearance.reduceMotion, highlightAnchor])
+  }, [highlightAnchor, resolvedMotionMode])
 
   const legacyFontSize: FontSizePreference = fontSizePxToLegacy(appearance.fontSize)
 
@@ -445,6 +450,7 @@ export function AppearanceSettingsPage({
                   locale={locale}
                   onChange={val => setThemeOption(activeTheme.id, option.id, val)}
                   option={option}
+                  resolvedColorMode={resolvedColorMode}
                   value={appearance.themeOptions[activeTheme.id]?.[option.id]}
                 />
               ))}
@@ -961,15 +967,29 @@ function ThemeOptionRow({
   option,
   value,
   locale,
+  resolvedColorMode,
   onChange,
 }: {
   option: ThemeOption
   value: unknown
   locale: WorkspaceLocale
-  onChange: (next: string | boolean) => void
+  resolvedColorMode: ResolvedColorMode
+  onChange: (next: ThemeOptionValue) => void
 }): React.JSX.Element | null {
+  const zh = locale === 'zh-CN'
   const label = resolveLocalizedText(option.label, locale)
   const desc = resolveLocalizedText(option.description, locale)
+
+  if (option.type === 'heading') {
+    return (
+      <div className="border-b border-border/60 bg-muted/30 px-4 py-2.5 first:rounded-t-lg">
+        <div className="text-xs font-semibold text-foreground">{label}</div>
+        {desc ? (
+          <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{desc}</div>
+        ) : null}
+      </div>
+    )
+  }
 
   if (option.type === 'toggle') {
     const checked = typeof value === 'boolean' ? value : option.default
@@ -980,13 +1000,13 @@ function ThemeOptionRow({
     )
   }
 
-  if (option.type === 'select') {
+  if (option.type === 'select' || option.type === 'variable-select') {
     const selected = typeof value === 'string' ? value : option.default
-    const allSwatches = option.choices.every(c => typeof c.swatch === 'string')
+    const allSwatches = option.type === 'select' && option.choices.every(c => typeof c.swatch === 'string')
     return (
       <SettingsRow description={desc || undefined} label={label}>
         {allSwatches ? (
-          <div className="flex items-center gap-2" role="radiogroup" aria-label={label}>
+          <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={label}>
             {option.choices.map(choice => {
               const choiceLabel = resolveLocalizedText(choice.label, locale)
               const active = selected === choice.value
@@ -1026,6 +1046,101 @@ function ThemeOptionRow({
             ))}
           </ToggleGroup>
         )}
+      </SettingsRow>
+    )
+  }
+
+  if (option.type === 'color') {
+    const obj = (typeof value === 'object' && value !== null ? value : {}) as {
+      light?: unknown
+      dark?: unknown
+    }
+    const lightHex = typeof obj.light === 'string' ? obj.light : option.default.light
+    const darkHex = typeof obj.dark === 'string' ? obj.dark : option.default.dark
+    const currentHex = resolvedColorMode === 'dark' ? darkHex : lightHex
+
+    return (
+      <SettingsRow description={desc || undefined} label={label}>
+        <div className="flex items-center gap-2">
+          <Popover>
+            <PopoverTrigger
+              render={(
+                <Button
+                  aria-label={zh
+                    ? `${label}（当前${resolvedColorMode === 'dark' ? '深色' : '浅色'}：${currentHex}）`
+                    : `${label} (${resolvedColorMode}: ${currentHex})`}
+                  className="h-8 gap-2 px-2.5 font-mono text-xs"
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                />
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className="size-4 shrink-0 rounded-full border border-border"
+                style={{ backgroundColor: currentHex }}
+              />
+              <span className="tabular-nums">{currentHex}</span>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-auto p-2" sideOffset={6}>
+              <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] text-muted-foreground">
+                <span>{zh ? `正在调节${resolvedColorMode === 'dark' ? '深色' : '浅色'}模式色值` : `Editing ${resolvedColorMode} mode seed`}</span>
+              </div>
+              <ClinicalColorPicker
+                onValueChange={hex => {
+                  onChange({
+                    light: resolvedColorMode === 'light' ? hex : lightHex,
+                    dark: resolvedColorMode === 'dark' ? hex : darkHex,
+                  })
+                }}
+                value={currentHex}
+              />
+            </PopoverContent>
+          </Popover>
+        </div>
+      </SettingsRow>
+    )
+  }
+
+  if (option.type === 'slider' || option.type === 'number') {
+    const num = typeof value === 'number' && Number.isFinite(value) ? value : option.default
+    const min = option.min ?? 0
+    const max = option.max ?? 100
+    const step = option.step ?? 1
+    return (
+      <SettingsRow description={desc || undefined} label={label}>
+        <div className="flex w-44 items-center gap-2.5">
+          <Slider
+            aria-label={label}
+            className="flex-1"
+            max={max}
+            min={min}
+            onValueChange={next => {
+              const picked = Array.isArray(next) ? next[0] : next
+              if (typeof picked === 'number' && Number.isFinite(picked)) onChange(picked)
+            }}
+            step={step}
+            value={[num]}
+          />
+          <span className="w-11 text-right font-mono text-xs text-muted-foreground tabular-nums">
+            {num}{option.unit ?? ''}
+          </span>
+        </div>
+      </SettingsRow>
+    )
+  }
+
+  if (option.type === 'text' || option.type === 'font') {
+    const strVal = typeof value === 'string' ? value : option.default
+    return (
+      <SettingsRow description={desc || undefined} label={label}>
+        <Input
+          aria-label={label}
+          className="h-8 w-48 text-xs"
+          onChange={e => onChange(e.target.value)}
+          value={strVal}
+        />
       </SettingsRow>
     )
   }
