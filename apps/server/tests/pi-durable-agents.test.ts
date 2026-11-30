@@ -26,6 +26,7 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
+import { AgentSessionService } from '../src/application/agent-session-service.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
 import {
   classifyLlmError,
@@ -1417,5 +1418,40 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(delRes.status).toBe(200)
     expect(runtime.agentSessions!.activeHisAuthCount).toBe(0)
     expect(runtime.agentSessions!.providers.activeEphemeralBindingCount).toBe(0)
+
+    // 3. HIS auth TTL expiration cleans up stale #hisAuthByConversation entries automatically
+    const ttlDir = await mkdtemp(join(tmpdir(), 'clinmesh-his-auth-ttl-'))
+    directories.push(ttlDir)
+    const ttlDb = openClinMeshDatabase({ databasePath: join(ttlDir, 'ttl.sqlite'), busyTimeoutMs: 5_000 })
+    const ttlProviders = new ClinMeshProviderRegistry()
+    const ttlSessions = await AgentSessionService.open({
+      database: ttlDb,
+      providers: ttlProviders,
+      hisAuthTtlMs: 25,
+    })
+    try {
+      const actor = {
+        actorId: 'actor-doc',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        roleCode: 'outpatient-doctor',
+        scenarioRunId: 'run-1',
+      }
+      const createdTtl = await ttlSessions.createClinicianSession(actor, { title: 'TTL 验证' })
+      const headers = new Headers({
+        cookie: doctorCookie,
+        origin,
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      })
+      await ttlSessions.sendClinicianMessage(actor, createdTtl.session.sessionId, { content: '测试过期清理' }, headers)
+      expect(ttlSessions.activeHisAuthCount).toBe(1)
+      await new Promise(resolve => setTimeout(resolve, 45))
+      expect(ttlSessions.activeHisAuthCount).toBe(0)
+    } finally {
+      await ttlSessions.close()
+      ttlDb.close()
+    }
   })
 })

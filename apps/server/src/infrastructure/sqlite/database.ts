@@ -242,17 +242,27 @@ async function removeDatabaseArtifacts(databasePath: string): Promise<void> {
   ])
 }
 
+export function openConfiguredSqliteDriver(databasePath: string, busyTimeoutMs: number): Database.Database {
+  const driver = new Database(databasePath)
+  try {
+    driver.pragma('foreign_keys = ON')
+    driver.pragma('journal_mode = WAL')
+    driver.pragma(`busy_timeout = ${busyTimeoutMs}`)
+    return driver
+  } catch (error) {
+    if (driver.open) driver.close()
+    throw error
+  }
+}
+
 export function openClinMeshDatabase(options: OpenDatabaseOptions): ClinMeshDatabase {
   const inMemory = isInMemorySqlitePath(options.databasePath)
   const resolvedPath = inMemory ? options.databasePath : resolve(options.databasePath)
   if (!inMemory) {
     mkdirSync(dirname(resolvedPath), { recursive: true })
   }
-  const driver = new Database(resolvedPath)
+  const driver = openConfiguredSqliteDriver(resolvedPath, options.busyTimeoutMs)
   try {
-    driver.pragma('foreign_keys = ON')
-    driver.pragma('journal_mode = WAL')
-    driver.pragma(`busy_timeout = ${options.busyTimeoutMs}`)
     return new ClinMeshDatabase(
       options.performanceObserver === undefined
         ? driver
@@ -263,7 +273,7 @@ export function openClinMeshDatabase(options: OpenDatabaseOptions): ClinMeshData
       },
     )
   } catch (error) {
-    driver.close()
+    if (driver.open) driver.close()
     throw error
   }
 }

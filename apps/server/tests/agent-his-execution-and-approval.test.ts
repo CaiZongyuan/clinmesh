@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import {
   fauxAssistantMessage,
   fauxText,
@@ -13,7 +14,11 @@ import {
   LLM_RUNTIME_HEADERS,
   resolveAgentDevReflectionResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
-import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import {
+  createPatientResponseSchema,
+  doctorCaseDetailSchema,
+  scenarioStateSchema,
+} from '@clinmesh/contracts/his'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import {
@@ -22,7 +27,11 @@ import {
   inpatientFullClinicalSchema,
   inpatientPharmacySchema,
 } from '@clinmesh/contracts/inpatient-clinical'
-import { inpatientSurgeryCatalogSchema, inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
+import {
+  inpatientSurgeryCatalogSchema,
+  inpatientSurgeryResponseSchema,
+  inpatientSurgerySchema,
+} from '@clinmesh/contracts/inpatient-surgery'
 import {
   APPROVAL_SUMMARY_MAP,
   APPROVAL_TITLE_MAP,
@@ -877,7 +886,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     }
 
     // Create inpatient admission & confirm primary diagnosis so inpatient order, dispense, surgery & charge reversal run end-to-end
-    const createdPatient = await postHis(
+    const createdPatient = createPatientResponseSchema.parse(await postHis(
       registrarCookie,
       '/api/his/v1/patients',
       {
@@ -885,7 +894,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
         input: { name: '合成住院红线患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-HR-${Date.now()}` },
       },
       'hr-patient-create',
-    ) as { data: { patient: { id: string; versionId: string } } }
+    ))
 
     const registered = inpatientCommandResponseSchema.parse(await postHis(
       registrarCookie,
@@ -938,6 +947,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       toolName: string
       expectedOperationId: string
       expectedTitle: string
+      expectedDetailLabels?: readonly string[]
       toolArgs: Parameters<typeof fauxToolCall>[1]
       verifyZeroWritesBeforeApprove: () => Promise<void>
       verifyCommittedAfterApprove: () => Promise<void>
@@ -1004,6 +1014,12 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       expect(parked1.pendingApprovals![0]!.operationId).toBe(params.expectedOperationId)
       expect(parked1.pendingApprovals![0]!.title).toBe(params.expectedTitle)
       expect(parked1.pendingApprovals![0]!.risk).toBe('high-risk-write')
+      if (params.expectedDetailLabels !== undefined) {
+        const detailLabels = (parked1.pendingApprovals![0]!.details ?? []).map(d => d.label)
+        for (const label of params.expectedDetailLabels) {
+          expect(detailLabels, `${params.expectedOperationId} details`).toContain(label)
+        }
+      }
       expect(plan.codemodeOutput).toContain('"exposed":false')
       await params.verifyZeroWritesBeforeApprove()
 
@@ -1051,6 +1067,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       toolName: 'inpatient_order_issue',
       expectedOperationId: 'inpatient.order.issue',
       expectedTitle: '正式开立住院医嘱',
+      expectedDetailLabels: ['住院单', '医嘱类型', '项目标识', '用法用量'],
       toolArgs: {
         admissionId: admission.id,
         encounterVersion: diagnosed.encounterVersion,
@@ -1098,9 +1115,9 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       { input: { orderId: issuedOrder.id, expectedOrderVersion: issuedOrder.version } },
       'hr-order-verify',
     )
-    const clockState = await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
+    const clockState = scenarioStateSchema.parse(await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
       headers: { cookie: adminCookie },
-    })).json() as { scenarioRunId: string; virtualTime: string }
+    })).json())
     await postHis(
       adminCookie,
       `/api/sim/v1/scenario-runs/${clockState.scenarioRunId}/actions/advance-time`,
@@ -1122,6 +1139,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       toolName: 'inpatient_execution_dispense',
       expectedOperationId: 'inpatient.execution.dispense',
       expectedTitle: '药房确认住院发药',
+      expectedDetailLabels: ['住院单', '执行单', '发药批次'],
       toolArgs: {
         admissionId: admission.id,
         executionId: firstExec.id,
@@ -1192,7 +1210,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     )).json())
     const procedure = surgeryCatalog.procedures[0]!
     const surgeonId = surgeryCatalog.practitioners[0]?.id ?? 'practitioner-inpatient-doctor'
-    const requestedSurgery = await postHis(
+    const requestedSurgery = inpatientSurgeryResponseSchema.parse(await postHis(
       inpatientDoctorCookie,
       `${admissionPath}/surgeries/request`,
       {
@@ -1210,10 +1228,10 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
         },
       },
       'hr-surgery-request',
-    ) as { data: { requests: Array<{ id: string; version: number }> } }
+    ))
     const surgeryReq = requestedSurgery.data.requests[0]!
 
-    const afterPreop = await postHis(
+    const afterPreop = inpatientSurgeryResponseSchema.parse(await postHis(
       wardNurseCookie,
       `${admissionPath}/surgeries/check-preop`,
       {
@@ -1224,10 +1242,10 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
         },
       },
       'hr-surgery-preop',
-    ) as { data: { requests: Array<{ id: string; version: number }> } }
+    ))
     const preopVersion = afterPreop.data.requests.find(r => r.id === surgeryReq.id)!.version
 
-    const afterConsent = await postHis(
+    const afterConsent = inpatientSurgeryResponseSchema.parse(await postHis(
       inpatientDoctorCookie,
       `${admissionPath}/surgeries/confirm-consent`,
       {
@@ -1241,7 +1259,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
         },
       },
       'hr-surgery-consent',
-    ) as { data: { requests: Array<{ id: string; version: number }> } }
+    ))
     const readyVersion = afterConsent.data.requests.find(r => r.id === surgeryReq.id)!.version
 
     await runApprovalRoundTrip({
@@ -1427,7 +1445,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       },
     )
     expect(bridgeResp.status).toBe(200)
-    const bridgeBody = await bridgeResp.json() as { delivered: boolean }
+    const bridgeBody = z.object({ delivered: z.boolean() }).strict().parse(await bridgeResp.json())
     expect(bridgeBody.delivered).toBe(true)
     expect(runtime2.agentSessions!.activeHisAuthCount).toBe(1)
 
@@ -1736,5 +1754,101 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     )).json())
     expect(caseAfter.clinicalDocument?.signed).toHaveLength(1)
     expect(caseAfter.encounter.status).not.toBe('finished')
+
+    // Also verify status='failed' (0 succeeded), completedBatches[approvalId] replay dedup,
+    // and expired timeout cleanup even when auth context is missing after restart!
+    let dispatchCount = 0
+    let authAvailable = true
+    const docState: {
+      items: Array<{ approvalId: string }>
+      mutationVersion: number
+      completedBatches?: Record<string, { isError: boolean; text: string; completedAt: string }>
+    } = {
+      items: [{ approvalId: 'appr-timeout-noauth' }, { approvalId: 'appr-replay-dedup' }],
+      mutationVersion: 0,
+      completedBatches: {
+        'appr-replay-dedup': {
+          isError: false,
+          text: JSON.stringify({ ok: true, status: 'succeeded', succeededCount: 1, failedCount: 0, skippedCount: 0, items: [{ step: '签署门诊病历', ok: true }] }),
+          completedAt: '2026-11-30T00:00:00.000Z',
+        },
+      },
+    }
+    const directBundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (req: Request) => {
+          dispatchCount += 1
+          return runtime.app.request(req)
+        },
+      }),
+      getAuthContext: () => (authAvailable
+        ? {
+            cookie: doctorCookie,
+            origin,
+            roleCode: 'outpatient-doctor',
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            caseId: started.outpatientCaseId,
+            encounterId: started.encounterId,
+          }
+        : undefined),
+      onMutationCommitted: async () => undefined,
+    })
+    const batchTool = directBundle.macroTools.find(t => t.name === 'batch_confirm_clinical_orders')!
+
+    const makeDirectApi = (checkpointApprovalId: string, signalState: { kind: 'expired' } | { kind: 'delivered'; value: { approved: boolean } }) => ({
+      conversationId: 1,
+      taskId: 1,
+      callId: `call-${checkpointApprovalId}`,
+      now: () => Date.now(),
+      wake: { kind: 'signal' as const },
+      checkpoint: { approvalId: checkpointApprovalId, args: {} },
+      snapshot: async () => docState,
+      commit: async (fn: (tx: { doc: () => Promise<typeof docState> }) => Promise<void>) => {
+        await fn({ doc: async () => docState })
+      },
+      readSignal: async () => signalState,
+    })
+
+    // 1. Timeout wake after restart (auth === undefined) clears pending approval card and returns DOCTOR_APPROVAL_TIMEOUT
+    authAvailable = false
+    const timeoutRes = await batchTool.execute(
+      { laboratoryRequests: [{ catalogItemId: 'bad-lab', serviceName: '坏项' }], completeEncounter: true },
+      makeDirectApi('appr-timeout-noauth', { kind: 'expired' }) as never,
+      {} as never,
+    ) as { isError?: boolean; output: Array<{ text: string }> }
+    expect(timeoutRes.isError).toBe(true)
+    expect(JSON.parse(timeoutRes.output[0]!.text)).toMatchObject({ approved: false, reason: 'DOCTOR_APPROVAL_TIMEOUT' })
+    expect(docState.items.some(i => i.approvalId === 'appr-timeout-noauth')).toBe(false)
+
+    // 2. Duplicate wake on already-completed approvalId returns cached result + structuredOutput with ZERO HTTP calls
+    const replayRes = await batchTool.execute(
+      { signClinicalDocument: true },
+      makeDirectApi('appr-replay-dedup', { kind: 'delivered', value: { approved: true } }) as never,
+      {} as never,
+    ) as { isError?: boolean; output: Array<{ text: string }>; structuredOutput?: unknown }
+    expect(dispatchCount).toBe(0)
+    expect(replayRes.isError).toBe(false)
+    expect(replayRes.structuredOutput).toMatchObject({ ok: true, status: 'succeeded', succeededCount: 1 })
+    expect(docState.items.some(i => i.approvalId === 'appr-replay-dedup')).toBe(false)
+
+    // 3. All-failed batch (0 succeeded) short-circuits encounter.complete and returns status='failed' + isError=true
+    authAvailable = true
+    const failedRes = await batchTool.execute(
+      {
+        laboratoryRequests: [{ catalogItemId: 'nonexistent-lab-all-fail', serviceName: '全失败检验' }],
+        completeEncounter: true,
+      },
+      makeDirectApi('appr-all-failed', { kind: 'delivered', value: { approved: true } }) as never,
+      {} as never,
+    ) as { isError?: boolean; output: Array<{ text: string }>; structuredOutput?: unknown }
+    expect(failedRes.isError).toBe(true)
+    expect(failedRes.structuredOutput).toMatchObject({
+      ok: false,
+      status: 'failed',
+      succeededCount: 0,
+      failedCount: 2,
+      skippedCount: 1,
+    })
   })
 })

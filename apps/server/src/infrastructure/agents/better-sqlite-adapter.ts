@@ -1,6 +1,6 @@
-import Database from 'better-sqlite3'
+import type Database from 'better-sqlite3'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
-import { isInMemorySqlitePath, type ClinMeshDatabase } from '../sqlite/database.ts'
+import { isInMemorySqlitePath, openConfiguredSqliteDriver, type ClinMeshDatabase } from '../sqlite/database.ts'
 
 const MAX_CACHED_STATEMENTS = 256
 
@@ -48,19 +48,11 @@ export class BetterSqliteAdapter implements SqliteDatabase {
         isolatedConnection: false,
       })
     }
-    const driver = new Database(database.databasePath)
-    try {
-      driver.pragma('foreign_keys = ON')
-      driver.pragma('journal_mode = WAL')
-      driver.pragma(`busy_timeout = ${database.busyTimeoutMs}`)
-      return new BetterSqliteAdapter(driver, {
-        ownsDriver: true,
-        isolatedConnection: true,
-      })
-    } catch (error) {
-      if (driver.open) driver.close()
-      throw error
-    }
+    const driver = openConfiguredSqliteDriver(database.databasePath, database.busyTimeoutMs)
+    return new BetterSqliteAdapter(driver, {
+      ownsDriver: true,
+      isolatedConnection: true,
+    })
   }
 
   get isDriverOpen(): boolean {

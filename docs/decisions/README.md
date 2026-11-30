@@ -40,3 +40,4 @@ Implemented Note 描述当前已交付现实，不保留 migration plan、验收
 ## 当前核心审批与能力决策
 
 - [Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)：确立 `hisOperationCatalog`（`risk: 'high-risk-write'`）为全系统唯一 `Clinical Risk Tier` 真源，收敛前端 `@ui-sdk/react`（感知/导航/草稿预填/`data-agent-confirm` 硬拦截）与后端 `pi-durable` Park + Signal 确认卡片的双轨边界；对应产品运行合同见[Agent 操作与审批能力合同](../agent-capabilities.md)。
+- [`pi-durable` SQLite 独立 WAL 连接隔离、鉴权恢复与批量提交容错](implemented/architecture/2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)：文件型 WAL 下 `BetterSqliteAdapter` 以独立连接同库挂载 `pi_*` 表并禁止生产 `:memory:`，补齐唤醒鉴权刷新、`AGENT_AUTH_CONTEXT_EXPIRED` 结构化恢复、确定性幂等键及批量临床提交前置失败短路 `encounter.complete`；对应存储合同见[存储与事务](../architecture/storage.md#96-sqlite-事务)。

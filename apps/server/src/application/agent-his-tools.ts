@@ -271,6 +271,13 @@ export function formatAuthContextExpiredError(): string {
   })
 }
 
+function authExpiredToolResult() {
+  return {
+    isError: true as const,
+    output: [{ type: 'text' as const, text: formatAuthContextExpiredError() }],
+  }
+}
+
 function encodePath(template: string, input: Record<string, unknown>): { path: string; remaining: Record<string, unknown> } {
   const remaining = { ...input }
   const path = template.replaceAll(/:([A-Za-z][A-Za-z0-9]*)/g, (_match, name: string) => {
@@ -1034,24 +1041,39 @@ export function createProductionHisToolsBundle(
       }
     } else if (op.id === 'inpatient.order.issue') {
       const selection = argsObj.selection as Record<string, unknown> | undefined
-      const kind = typeof argsObj.kind === 'string' ? argsObj.kind : undefined
-      const category = typeof argsObj.category === 'string' ? argsObj.category : undefined
+      const duration = argsObj.duration === 'long'
+        ? '长期医嘱'
+        : argsObj.duration === 'temporary'
+          ? '临时医嘱'
+          : undefined
+      const selectionKind = selection?.kind === 'medication'
+        ? '药品'
+        : selection?.kind === 'service'
+          ? '诊疗服务'
+          : undefined
       const targetId = typeof selection?.catalogItemId === 'string'
         ? selection.catalogItemId
         : typeof selection?.serviceId === 'string'
           ? selection.serviceId
           : undefined
+      const qty = typeof selection?.doseQuantity === 'number'
+        ? selection.doseQuantity
+        : typeof selection?.quantity === 'number'
+          ? selection.quantity
+          : undefined
       const spec = [
         selection?.doseText,
         selection?.routeCode,
         selection?.frequencyCode,
-        selection?.quantity ? `×${selection.quantity}` : '',
+        qty !== undefined ? `×${qty}` : '',
       ].filter(Boolean).join(' ')
-      if (category || kind) details.push({ label: '医嘱类型', value: [kind, category].filter(Boolean).join(' / '), badge: '医嘱' })
+      if (duration || selectionKind) {
+        details.push({ label: '医嘱类型', value: [duration, selectionKind].filter(Boolean).join(' · '), badge: '医嘱' })
+      }
       if (targetId) details.push({ label: '项目标识', value: truncateText(targetId, 64), badge: null })
       if (spec) details.push({ label: '用法用量', value: truncateText(spec, 64), badge: null })
-      if (typeof argsObj.note === 'string' && argsObj.note.trim()) {
-        details.push({ label: '医嘱说明', value: truncateText(argsObj.note, 64), badge: null })
+      if (typeof selection?.instructions === 'string' && selection.instructions.trim()) {
+        details.push({ label: '医嘱说明', value: truncateText(selection.instructions, 64), badge: null })
       }
     } else if (
       op.id === 'inpatient.order.verify'
@@ -1074,7 +1096,13 @@ export function createProductionHisToolsBundle(
       const badge = op.id === 'inpatient.execution.dispense' ? '发药' : '执行'
       if (typeof argsObj.executionId === 'string') details.push({ label: '执行单', value: argsObj.executionId, badge })
       if (typeof argsObj.orderId === 'string') details.push({ label: '医嘱编号', value: argsObj.orderId, badge })
-      if (typeof argsObj.lotId === 'string') details.push({ label: '库存批次', value: argsObj.lotId, badge: null })
+      if (Array.isArray(argsObj.lotSelections) && argsObj.lotSelections.length > 0) {
+        const lotsSummary = (argsObj.lotSelections as Array<{ lotId?: string; quantity?: number }>)
+          .slice(0, 4)
+          .map(lot => `${lot.lotId ?? '批次'}${typeof lot.quantity === 'number' ? ` ×${lot.quantity}` : ''}`)
+          .join('、')
+        details.push({ label: '发药批次', value: truncateText(lotsSummary, 64), badge: null })
+      }
       if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
         details.push({ label: '执行理由', value: truncateText(argsObj.reason, 64), badge: null })
       }
@@ -1381,9 +1409,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
-        if (auth === undefined) {
-          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
-        }
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
         const encounterId = args.encounterId ?? auth.encounterId
@@ -1428,9 +1454,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
-        if (auth === undefined) {
-          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
-        }
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
         const encounterId = args.encounterId ?? auth.encounterId
@@ -1479,9 +1503,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
-        if (auth === undefined) {
-          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
-        }
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
         const encounterId = args.encounterId ?? auth.encounterId
@@ -1571,9 +1593,7 @@ export function createProductionHisToolsBundle(
       replay: 'unsafe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
-        if (auth === undefined) {
-          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
-        }
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
         const message = args.message?.trim() ?? ''
@@ -1712,9 +1732,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
-        if (auth === undefined) {
-          return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
-        }
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { kind: string; queries?: string[]; caseId?: string }
         const caseId = args.caseId ?? auth.caseId
         const queries = (args.queries ?? []).map(q => q.trim()).filter(Boolean)
@@ -1875,17 +1893,15 @@ export function createProductionHisToolsBundle(
         callers: ['model'],
         replay: 'unsafe',
         execute: async (raw, api: ToolExecutionApi<JsonValue, BatchCheckpoint>, context) => {
-          const auth = options.getAuthContext(api.conversationId)
-          if (auth === undefined) {
-            return { isError: true, output: [{ type: 'text', text: formatAuthContextExpiredError() }] }
-          }
           const input = (raw ?? {}) as BatchConfirmInput
-          const caseId = input.caseId ?? auth.caseId
-          if (!caseId) {
-            return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
-          }
 
           if (api.wake === undefined) {
+            const auth = options.getAuthContext(api.conversationId)
+            if (auth === undefined) return authExpiredToolResult()
+            const caseId = input.caseId ?? auth.caseId
+            if (!caseId) {
+              return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
+            }
             const details: StoredApprovalDetailItem[] = []
             let liveCase: Record<string, unknown> | null = null
             try {
@@ -1987,17 +2003,24 @@ export function createProductionHisToolsBundle(
           const approvalId = api.checkpoint?.approvalId ?? ''
           if (approvalId) {
             const approvalsSnap = await api.snapshot(ClinMeshPendingApprovalsDoc, api.conversationId, context)
-            const priorBatch = approvalsSnap?.completedBatches?.[approvalId]
-            if (priorBatch !== undefined) {
-              return {
-                isError: priorBatch.isError,
-                output: [{ type: 'text', text: priorBatch.text }],
-              }
-            }
             await api.commit(async (tx) => {
               const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
               doc.items = doc.items.filter(i => i.approvalId !== approvalId)
             }, context)
+            const priorBatch = approvalsSnap?.completedBatches?.[approvalId]
+            if (priorBatch !== undefined) {
+              let parsedPrior: JsonValue | undefined
+              try {
+                parsedPrior = toJsonValue(JSON.parse(priorBatch.text))
+              } catch {
+                parsedPrior = undefined
+              }
+              return {
+                isError: priorBatch.isError,
+                output: [{ type: 'text', text: priorBatch.text }],
+                ...(parsedPrior === undefined ? {} : { structuredOutput: parsedPrior }),
+              }
+            }
           }
 
           const signalState = approvalId
@@ -2016,6 +2039,13 @@ export function createProductionHisToolsBundle(
               isError: true,
               output: [{ type: 'text', text: JSON.stringify({ approved: false, reason: signalState.value.reason ?? 'DOCTOR_REJECTED', message: '医生已拒绝本次批量提交，未执行任何写入。请按医生新指令调整方案。' }) }],
             }
+          }
+
+          const auth = options.getAuthContext(api.conversationId)
+          if (auth === undefined) return authExpiredToolResult()
+          const caseId = input.caseId ?? auth.caseId
+          if (!caseId) {
+            return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
           }
 
           // Clinician approved ONCE -> execute every item in clinical gate order with fresh versions
