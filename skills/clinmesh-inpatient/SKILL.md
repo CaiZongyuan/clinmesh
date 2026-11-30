@@ -264,6 +264,8 @@ clinmesh inpatient request-guideline-advice --input @guideline-advice.json --ide
 clinmesh command receipt get --operation-id inpatient.guideline-advice.request --idempotency-key <key>
 ```
 
+`clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`，按单条排雷清单项忽略并保持父提示卡处于 `active` 状态（需在 `includeDismissed=true` 下查看已忽略项详情）。
+
 `guideline-advice.json` 绑定有效 PCI 计划的合成形状；提交前使用本次受信读取的计划身份、版本和指纹：
 
 ```json

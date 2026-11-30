@@ -20,7 +20,7 @@ import {
   mergePhenotypeIntoRecognitionCard,
 } from './clinical-prompt-cards.ts'
 import { evaluateKnowledgeSnapshotForPatient } from './knowledge-claims.ts'
-import { validateAndParseDiseasePack } from './disease-pack.ts'
+import { evaluateTaskReadiness, validateAndParseDiseasePack } from './disease-pack.ts'
 
 const SHA_A = 'a'.repeat(64)
 const SHA_B = 'b'.repeat(64)
@@ -1593,5 +1593,271 @@ describe('ClinicalPromptCard core engine', () => {
       needZh: '需具备冠心病/ACS 诊断或心肌缺血客观依据',
     })
     expect(card?.ruleId).toBe('coronary-cta-indication')
+  })
+
+  it('preserves full factId/recordId beyond 128 chars, marks active ServiceRequest items ordered without satisfying resulted/readiness, and enriches recognition suggestions', () => {
+    const longRecordId = `ext-rec-${'a'.repeat(145)}`
+    const longFactId = `fact:clinmesh-visible-source-history:Observation:${longRecordId}:1`
+    const externalFact = makeFact({
+      category: 'laboratory',
+      clinicianVerification: {
+        note: null,
+        verified: false,
+        verifiedAt: null,
+        verifiedByActorId: null,
+        verifiedByPractitionerId: null,
+      },
+      factId: longFactId,
+      institutionScope: 'external',
+      itemCode: { code: '2000404A', display: '低密度脂蛋白胆固醇', system: 'urn:wst' },
+      provenance: {
+        recordId: longRecordId,
+        recordType: 'Observation',
+        recordVersion: '1',
+        sourceSystemId: 'clinmesh-visible-source-history',
+      },
+      verificationStatus: 'provisional',
+    })
+    const orderedDdimerSr = makeFact({
+      category: 'laboratory',
+      factId: 'fact:clinmesh-his-fhir:ServiceRequest:sr-ddimer-1:1',
+      itemCode: { code: '48065-7', display: 'D-二聚体', system: 'http://loinc.org' },
+      provenance: {
+        recordId: 'sr-ddimer-1',
+        recordType: 'ServiceRequest',
+        recordVersion: '1',
+        sourceSystemId: 'clinmesh-his-fhir',
+      },
+      recordStatus: 'final',
+      value: { normalizedValue: null, rawText: '已开立待执行' },
+    })
+    const orderedCreatinineSr = makeFact({
+      category: 'laboratory',
+      factId: 'fact:clinmesh-his-fhir:ServiceRequest:sr-creatinine-1:1',
+      itemCode: { code: '2160-0', display: '血清肌酐', system: 'http://loinc.org' },
+      provenance: {
+        recordId: 'sr-creatinine-1',
+        recordType: 'ServiceRequest',
+        recordVersion: '1',
+        sourceSystemId: 'clinmesh-his-fhir',
+      },
+      recordStatus: 'final',
+      value: { normalizedValue: null, rawText: '已开立待执行' },
+    })
+    const diagFact = makeFact({
+      category: 'diagnosis',
+      itemCode: { code: 'I21.4', display: '急性心肌梗死', system: 'http://hl7.org/fhir/sid/icd-10' },
+    })
+
+    const ledger = makeLedger([diagFact, externalFact, orderedDdimerSr, orderedCreatinineSr])
+    const pack = makeEffectivePack('ruleout-order-pack', {
+      readinessTasks: [
+        {
+          criticalItems: [
+            {
+              category: 'laboratory',
+              itemCode: '2160-0',
+              labelZh: '血清肌酐',
+              maxAgeDays: 14,
+            },
+          ],
+          secondaryItems: [],
+          taskId: 'pci-preop-guideline-advice',
+          titleZh: 'PCI 术前评估',
+        },
+      ],
+      ruleOutChecklist: [
+        {
+          actionHintZh: '排查肺栓塞高危指标',
+          checkItems: [
+            {
+              condition: {
+                abnormal: false,
+                category: 'laboratory',
+                itemCodes: ['48065-7', '0501703A'],
+                kind: 'fact',
+                presence: 'present',
+                requireEligible: true,
+              },
+              id: 'd-dimer',
+              labelZh: 'D-二聚体',
+              minCount: 1,
+              purposeZh: '排查肺栓塞',
+              requiredItemCodes: ['48065-7', '0501703A'],
+            },
+          ],
+          id: 'chest-pain-differential',
+          targetConditionCodes: ['I26.9'],
+          titleZh: '胸痛高危排查',
+          trigger: { category: 'diagnosis', itemCodes: ['I21.4'], kind: 'fact', presence: 'present', requireEligible: true },
+        },
+      ],
+    })
+    const makeRuntimeEntryForTest = (
+      effective: EffectiveDiseasePack,
+      overrides: Partial<DiseasePackRuntimeEntry> = {},
+    ): DiseasePackRuntimeEntry => ({
+      activationReason: overrides.matchedInapplicableIds?.length ? 'inapplicable-population' : 'trigger-matched',
+      activationStatus: 'active',
+      allowedTools: [],
+      currentStageId: null,
+      forbiddenActions: [],
+      localizations: {},
+      manualOverride: null,
+      manualOverrideVersion: 0,
+      matchedInapplicableIds: [],
+      matchedInapplicables: [],
+      matchedTriggerIds: [],
+      matchedTriggers: [],
+      packId: effective.pack.manifest.id,
+      packType: effective.pack.manifest.packType,
+      readinessTasks: [],
+      recognitionCard: effective.pack.recognitionCard ?? null,
+      specialty: effective.pack.manifest.specialty,
+      stages: [],
+      status: effective.pack.manifest.status,
+      titleEn: effective.pack.manifest.titleEn,
+      titleZh: effective.pack.manifest.titleZh,
+      version: effective.pack.manifest.version,
+      ...overrides,
+    })
+    const entry = makeRuntimeEntryForTest(pack, { activationStatus: 'active' })
+    const built = buildTimingPromptCards({
+      asOf: '2026-08-24T10:00:00Z',
+      evaluatedPacks: [{ effective: pack, entry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger,
+      resolveCatalogItemForCodes: codes => codes.includes('48065-7')
+        ? {
+            allowedIndicationCodes: ['chest-pain'],
+            catalogItemId: 'lab-ddimer',
+            catalogItemKind: 'laboratory',
+            reviewedService: {
+              id: 'lab-ddimer',
+              outpatientBilling: {
+                currency: 'CNY',
+                effectiveOn: '2026-08-24',
+                id: 'outpatient-charge-definition-lab-ddimer',
+                priceFen: 5500,
+                source: 'published-synthetic-laboratory-price',
+                unit: '项目',
+                version: 1,
+              },
+              version: 1,
+            },
+          }
+        : undefined,
+      subjectKind: 'outpatient',
+      timing: 'encounter-open',
+    })
+
+    const reportBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T10:00:00Z',
+      evaluatedPacks: [{ effective: pack, entry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger,
+      subjectKind: 'outpatient',
+      timing: 'report-arrived',
+    })
+    const externalCard = reportBuilt.cards.find(
+      c => c.category === 'missing-fact' && c.basedOnFactVersions.some(ref => ref.factId === longFactId),
+    )
+    expect(externalCard?.basedOnFactVersions[0]?.factId).toBe(longFactId)
+    expect(externalCard?.basedOnFactVersions[0]?.recordId).toBe(longRecordId)
+
+    const ruleOutCard = built.cards.find(c => c.category === 'rule-out-checklist')
+    expect(ruleOutCard?.ruleOutItems[0]?.status).toBe('ordered')
+    expect(ruleOutCard?.ruleOutItems[0]?.allowedIndicationCodes).toEqual(['chest-pain'])
+    expect(ruleOutCard?.ruleOutItems[0]?.reviewedService?.id).toBe('lab-ddimer')
+
+    const readiness = evaluateTaskReadiness(pack, 'pci-preop-guideline-advice', ledger, {
+      asOf: '2026-08-24T10:00:00Z',
+      vocabulary: PUBLIC_CONCEPT_VOCABULARY,
+    })
+    expect(readiness.canProceed).toBe(false)
+    expect(readiness.status).toBe('missing-critical')
+    expect(readiness.missingCriticalItems.map(i => i.itemCode)).toContain('2160-0')
+
+    const recPackRaw = validateAndParseDiseasePack({
+      examSuite: { cases: [{ caseId: 'c2', expectedActive: true, titleZh: '识别卡测试' }], passThreshold: 0.8 },
+      inapplicablePopulations: [],
+      knowledgeSnapshots: [],
+      manifest: {
+        dependencies: [],
+        fingerprint: SHA_A,
+        id: 'recognition-sample',
+        packType: 'recognition',
+        specialty: 'cardiology',
+        status: 'active',
+        supportedTasks: ['early-phenotype-recognition'],
+        titleEn: 'FH Recognition',
+        titleZh: '家族性高胆固醇血症识别',
+        version: '1.0.0',
+      },
+      recognitionCard: {
+        differentialPackIds: [],
+        diseaseNameZh: '家族性高胆固醇血症（FH）',
+        escalationGuidanceZh: '完善 TSH 及基因检测',
+        id: 'fh-recognition',
+        suggestedWorkupItems: [
+          { id: 'workup-tsh', itemCodes: ['1201004A'], labelZh: '促甲状腺激素测定' },
+          { id: 'workup-gene', itemCodes: ['LDLR-APOB-PCSK9-panel'], labelZh: 'FH 致病基因检测' },
+        ],
+        summaryZh: '发现高 LDL-C 线索',
+        titleZh: '疑似家族性高胆固醇血症',
+      },
+      toolPolicy: { allowedTools: [], forbiddenActions: [] },
+      triggers: [{ condition: { category: 'diagnosis', itemCodes: ['I21.4'], kind: 'fact', presence: 'present', requireEligible: true }, descriptionZh: '触发', id: 'tr-1' }],
+    })
+    const recEffective: EffectiveDiseasePack = {
+      effectiveAllowedTools: [],
+      effectiveExamPassThreshold: 0.8,
+      effectiveForbiddenActions: [],
+      effectiveRedLines: [],
+      effectiveValidityDaysByItemCode: {},
+      localizations: {},
+      pack: recPackRaw,
+    }
+    const recEntry = makeRuntimeEntryForTest(recEffective, {
+      activationStatus: 'active',
+      matchedTriggers: [{
+        basedOnFactVersions: [{ factId: longFactId, itemCode: '2000404A', recordId: longRecordId, recordType: 'Observation', recordVersion: '1' }],
+        descriptionZh: '触发',
+        factSummaryZh: 'LDL-C 升高',
+        id: 'tr-1',
+      }],
+    })
+    const recBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T10:00:00Z',
+      evaluatedPacks: [{ effective: recEffective, entry: recEntry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger: makeLedger([diagFact]),
+      resolveCatalogItemForCodes: codes => codes.includes('1201004A')
+        ? {
+            allowedIndicationCodes: ['screening'],
+            catalogItemId: 'lab-tsh',
+            catalogItemKind: 'laboratory',
+            reviewedService: { id: 'lab-tsh', outpatientBilling: null, version: 2 },
+          }
+        : { unavailableReasonZh: '本院目录暂未开展' },
+      subjectKind: 'outpatient',
+      timing: 'encounter-open',
+    })
+    const recCard = recBuilt.cards.find(c => c.category === 'recognition')!
+    expect(recCard.diseaseNameZh).toBe('家族性高胆固醇血症（FH）')
+    expect(recCard.suggestions).toHaveLength(2)
+    expect(recCard.suggestions[0]?.catalogItemId).toBe('lab-tsh')
+    expect(recCard.suggestions[0]?.reviewedService?.version).toBe(2)
+    expect(recCard.suggestions[1]?.catalogUnavailableReasonZh).toBe('本院目录暂未开展')
+
+    const phenotypeCard: ClinicalPromptCard = {
+      ...recCard,
+      cardId: 'encounter-open:phenotype-candidate:familial-hypercholesterolemia',
+      category: 'phenotype-candidate',
+      suggestions: [
+        recCard.suggestions[0]!,
+        { actionKind: 'review-differential', id: 'review-phenotype-fh', isDraftOnly: true, labelZh: '复核 FH' },
+      ],
+    }
+    const merged = mergePhenotypeIntoRecognitionCard(recCard, phenotypeCard)
+    expect(merged.diseaseNameZh).toBe('家族性高胆固醇血症（FH）')
+    expect(merged.suggestions.map(s => s.id)).toEqual(['workup-tsh', 'workup-gene', 'review-phenotype-fh'])
   })
 })

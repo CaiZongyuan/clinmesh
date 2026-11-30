@@ -708,7 +708,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: '按受控原因编码与理由忽略门诊指定临床提示卡并写入可追溯审计记录',
+    summary: '按受控原因编码与理由忽略门诊指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录',
     version: 1,
   },
   {
@@ -2827,7 +2827,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'write',
     roles: ['inpatient-doctor'],
-    summary: '按受控原因编码与理由忽略住院指定临床提示卡并写入可追溯审计记录',
+    summary: '按受控原因编码与理由忽略住院指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录',
     version: 1,
   },
   {

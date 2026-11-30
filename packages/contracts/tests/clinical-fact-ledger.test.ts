@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
+  clinicalPromptCardSchema,
+  clinicalPromptDismissBodySchema,
+} from '../src/clinical-prompt-cards.ts'
+import {
   CLINICAL_FACT_CATEGORIES,
   clinicalFactLedgerSchema,
   clinicalFactSchema,
@@ -136,5 +140,94 @@ describe('clinical-fact-ledger contracts', () => {
       factId: 'fact-1',
       extra: 'forbidden',
     })).toThrow()
+  })
+
+  it('accepts untruncated long factId values, per-item rule-out dismissals, and reviewed service metadata', () => {
+    const longFactId = `fact:clinmesh-visible-source-history:Observation:${'x'.repeat(160)}:1`
+    const longRecordId = `obs-${'r'.repeat(150)}`
+    expect(outpatientClinicalFactVerificationInputSchema.parse({
+      caseId: 'case-1',
+      decision: 'verified',
+      expectedSourceVersion: '1',
+      factId: longFactId,
+      note: '核对完整外部事实编号',
+    }).factId).toBe(longFactId)
+
+    expect(clinicalPromptDismissBodySchema.parse({
+      note: '暂不需要继续排查该项指标',
+      reasonCode: 'clinical-judgement',
+      ruleOutItemId: 'd-dimer',
+    }).ruleOutItemId).toBe('d-dimer')
+
+    const parsedCard = clinicalPromptCardSchema.parse({
+      basedOnFactVersions: [{
+        factId: longFactId,
+        itemCode: '13457-7',
+        recordId: longRecordId,
+        recordType: 'Observation',
+        recordVersion: '1',
+      }],
+      cardId: 'encounter-open:rule-out:coronary-cad:chest-pain',
+      category: 'rule-out-checklist',
+      detail: '核对胸痛高危排查清单',
+      diseaseNameZh: '急性冠脉综合征 / 冠心病',
+      indicator: 'warning',
+      knowledgeSnapshotVersion: '1.0.0',
+      knowledgeStatus: 'published',
+      packId: 'coronary-cad',
+      packVersion: '1.0.0',
+      ruleOutItems: [{
+        allowedIndicationCodes: ['chest-pain'],
+        catalogItemId: 'lab-ddimer',
+        catalogItemKind: 'laboratory',
+        dismissal: {
+          auditId: 'aud-1',
+          dismissedAt: '2026-08-24T10:00:00+08:00',
+          dismissedByActorId: 'doc-1',
+          note: '临床已结合病程评估暂免查',
+          reasonCode: 'clinical-judgement',
+        },
+        id: 'd-dimer',
+        itemCodes: ['48065-7', '0501703A'],
+        labelZh: 'D-二聚体',
+        purposeZh: '排查肺栓塞',
+        reviewedService: {
+          id: 'lab-ddimer',
+          outpatientBilling: {
+            currency: 'CNY',
+            effectiveOn: '2026-08-24',
+            id: 'outpatient-charge-definition-lab-ddimer',
+            priceFen: 5500,
+            source: 'published-synthetic-laboratory-price',
+            unit: '项目',
+            version: 1,
+          },
+          version: 1,
+        },
+        status: 'not-ordered',
+      }],
+      source: { label: '冠心病路径' },
+      suggestions: [{
+        actionKind: 'draft-order',
+        allowedIndicationCodes: ['secondary-hyperlipidemia'],
+        catalogItemId: 'lab-tsh',
+        catalogItemKind: 'laboratory',
+        id: 'fh-workup-tsh',
+        isDraftOnly: true,
+        itemCodes: ['1201004A'],
+        labelZh: '促甲状腺激素测定',
+        reviewedService: {
+          id: 'lab-tsh',
+          outpatientBilling: null,
+          version: 1,
+        },
+      }],
+      summary: '高危胸痛排查清单',
+      timing: 'encounter-open',
+    })
+    expect(parsedCard.diseaseNameZh).toBe('急性冠脉综合征 / 冠心病')
+    expect(parsedCard.basedOnFactVersions[0]?.factId).toBe(longFactId)
+    expect(parsedCard.ruleOutItems[0]?.dismissal?.reasonCode).toBe('clinical-judgement')
+    expect(parsedCard.suggestions[0]?.allowedIndicationCodes).toEqual(['secondary-hyperlipidemia'])
   })
 })

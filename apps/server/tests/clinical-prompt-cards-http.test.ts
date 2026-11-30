@@ -1762,4 +1762,88 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const latestAtCutoff = fixture.runtime.workflow.clinicalScores.latestRiskAssessment(doctorActor, visit.caseId, midpointAsOf)
     expect(latestAtCutoff.revision).not.toBe(99)
   })
+
+  it('supports per-item dismissal of rule-out checklist items while keeping the parent card active and returns 404 for unknown item ids', async () => {
+    const { fixture } = await setupFixture({ withGuidelineCorpus: true })
+    const visit = await createOutpatientVisit(fixture, '突发胸痛 2 小时', 'male')
+    insertCondition(fixture, {
+      code: 'R07.4',
+      display: '胸痛',
+      encounterId: visit.encounterId,
+      patientId: visit.patientId,
+    })
+
+    const initial = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+      clinicalPromptBundleSchema,
+    )
+    const ruleOutCard = initial.cards.find(c => c.category === 'rule-out-checklist' && c.packId === 'coronary-cad')
+    expect(ruleOutCard).toBeDefined()
+    expect(ruleOutCard!.ruleOutItems.map(i => i.id)).toContain('d-dimer')
+    expect(ruleOutCard!.ruleOutItems.length).toBeGreaterThanOrEqual(2)
+
+    const dismissRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(ruleOutCard!.cardId)}/dismiss`,
+      {
+        note: '临床已结合病程与低概率评估暂缓 D-二聚体排查',
+        packId: 'coronary-cad',
+        reasonCode: 'clinical-judgement',
+        ruleOutItemId: 'd-dimer',
+        timing: 'encounter-open',
+      },
+    )
+    expect(dismissRes.status, await dismissRes.clone().text()).toBe(200)
+    const dismissed = clinicalPromptDismissResponseSchema.parse(await dismissRes.json())
+    expect(dismissed.data.status).toBe('active')
+    expect(dismissed.data.dismissal).toBeNull()
+    const dismissedItem = dismissed.data.ruleOutItems.find(i => i.id === 'd-dimer')
+    expect(dismissedItem?.dismissal?.note).toBe('临床已结合病程与低概率评估暂缓 D-二聚体排查')
+    expect(dismissedItem?.dismissal?.reasonCode).toBe('clinical-judgement')
+
+    // Default read keeps parent card active, hides dismissed rule-out item, and retains remaining items
+    const afterDefault = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+      clinicalPromptBundleSchema,
+    )
+    const cardAfterDefault = afterDefault.cards.find(c => c.cardId === ruleOutCard!.cardId)
+    expect(cardAfterDefault?.status).toBe('active')
+    expect(cardAfterDefault?.dismissal).toBeNull()
+    expect(cardAfterDefault?.ruleOutItems.map(i => i.id)).not.toContain('d-dimer')
+    expect(cardAfterDefault?.ruleOutItems.map(i => i.id)).toContain('ecg-12-lead')
+
+    // includeDismissed=true returns dismissed rule-out item with dismissal metadata intact
+    const afterInclude = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open&includeDismissed=true`,
+      clinicalPromptBundleSchema,
+    )
+    const cardAfterInclude = afterInclude.cards.find(c => c.cardId === ruleOutCard!.cardId)
+    const restoredItem = cardAfterInclude?.ruleOutItems.find(i => i.id === 'd-dimer')
+    expect(restoredItem?.dismissal?.note).toBe('临床已结合病程与低概率评估暂缓 D-二聚体排查')
+
+    const { epoch, workspaceId } = currentScope(fixture)
+    const persistedRows = fixture.runtime.database.driver.prepare(`
+      SELECT card_id FROM clinical_prompt_card_dismissal
+      WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
+    `).all(workspaceId, epoch, visit.caseId) as Array<{ card_id: string }>
+    expect(persistedRows.map(r => r.card_id)).toContain(`${ruleOutCard!.cardId}::rule-out-item::d-dimer`)
+
+    // Unknown ruleOutItemId fails cleanly with 404 CLINICAL_PROMPT_RULE_OUT_ITEM_NOT_FOUND
+    const missingItemRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(ruleOutCard!.cardId)}/dismiss`,
+      {
+        note: '尝试忽略不存在的排雷项',
+        packId: 'coronary-cad',
+        reasonCode: 'clinical-judgement',
+        ruleOutItemId: 'nonexistent-rule-out-item',
+        timing: 'encounter-open',
+      },
+    )
+    expect(missingItemRes.status).toBe(404)
+    expect(apiErrorSchema.parse(await missingItemRes.json()).error.code).toBe('CLINICAL_PROMPT_RULE_OUT_ITEM_NOT_FOUND')
+  })
 })

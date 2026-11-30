@@ -542,6 +542,29 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
       clinicalFactVerificationResponseSchema.parse(await verRes.json())
     }
 
+    // Even BEFORE local lab completion / phenotype merge, the FH recognition card returns diseaseNameZh + catalog-enriched suggestedWorkupItems
+    const preLabPromptRes = await ready.app.request(
+      `/api/his/v1/doctor/cases/${fhVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
+      { headers: { cookie: cookies.doctor } },
+    )
+    expect(preLabPromptRes.status).toBe(200)
+    const preLabPrompts = clinicalPromptBundleSchema.parse(await preLabPromptRes.json())
+    const preLabRecognitionCard = preLabPrompts.cards.find(
+      c => c.category === 'recognition' && c.packId === 'familial-hypercholesterolemia',
+    )
+    expect(preLabRecognitionCard).toBeDefined()
+    expect(preLabRecognitionCard!.diseaseNameZh).toBe('家族性高胆固醇血症（FH）')
+    const preLabTshSuggestion = preLabRecognitionCard!.suggestions.find(s => s.id === 'fh-workup-tsh')
+    const preLabLdlSuggestion = preLabRecognitionCard!.suggestions.find(s => s.id === 'fh-workup-ldl')
+    const preLabGeneSuggestion = preLabRecognitionCard!.suggestions.find(s => s.id === 'fh-workup-genetic')
+    expect(preLabTshSuggestion?.catalogItemId).toBeTruthy()
+    expect(preLabTshSuggestion?.allowedIndicationCodes?.length).toBeGreaterThan(0)
+    expect(preLabTshSuggestion?.reviewedService?.outpatientBilling).not.toBeNull()
+    expect(preLabLdlSuggestion?.catalogItemId).toBeTruthy()
+    expect(preLabLdlSuggestion?.reviewedService?.outpatientBilling).not.toBeNull()
+    expect(preLabGeneSuggestion?.catalogItemId).toBeUndefined()
+    expect(preLabGeneSuggestion?.catalogUnavailableReasonZh).toBeTruthy()
+
     // Confirm ONLY CAD (diagnosis-coronary-heart-disease / I25.103), WITHOUT E78.01, and run CN-LAB-LIPIDS
     await satisfyOutpatientOrderPrerequisites(ready, cookies.doctor, fhVisit.outpatientCaseId, {
       diagnosisCatalogItemId: 'diagnosis-coronary-heart-disease',
@@ -831,11 +854,16 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
       // 识别卡与表型候选卡合并为同一处提示，不出两条内容重叠的卡
       expect(promptBundle.cards.filter(c => c.packId === 'familial-hypercholesterolemia')).toHaveLength(1)
       expect(promptBundle.cards.some(c => c.category === 'phenotype-candidate')).toBe(false)
+      expect(recognitionCard!.diseaseNameZh).toBe('家族性高胆固醇血症（FH）')
       expect(recognitionCard!.detail).toContain('跨时间表型识别发现疑似')
       expect(recognitionCard!.detail).toContain(fhCandidate.recommendedWorkupZh[0]!)
       expect(recognitionCard!.basedOnFactVersions.length).toBeGreaterThan(0)
       expect(recognitionCard!.suggestions.length).toBeGreaterThan(0)
       expect(recognitionCard!.suggestions.every(s => s.isDraftOnly)).toBe(true)
+      expect(recognitionCard!.suggestions.find(s => s.id === 'fh-workup-tsh')?.reviewedService?.outpatientBilling).not.toBeNull()
+      expect(recognitionCard!.suggestions.find(s => s.id === 'fh-workup-ldl')?.reviewedService?.outpatientBilling).not.toBeNull()
+      expect(recognitionCard!.suggestions.find(s => s.id === 'fh-workup-genetic')?.catalogUnavailableReasonZh).toBeTruthy()
+      expect(recognitionCard!.suggestions.some(s => s.id === 'review-phenotype-familial-hypercholesterolemia')).toBe(true)
       expect(recognitionCard!.knowledgeStatus).toBe('auto-verified')
       expect(recognitionCard!.trialBadgeZh).toBe('试用版')
     }

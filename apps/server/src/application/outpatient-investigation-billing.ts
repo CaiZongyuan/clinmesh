@@ -154,6 +154,20 @@ export function laboratoryOutpatientPrice(service: Pick<LaboratoryServiceSnapsho
   return priceFen === undefined ? undefined : syntheticPrice(service.id, priceFen, '项目')
 }
 
+export function publishedLaboratoryOutpatientPrice(item: {
+  id: string
+  priceFen: number
+  version: number
+}): OutpatientInvestigationPrice | undefined {
+  return item.priceFen <= 0
+    ? undefined
+    : {
+        ...syntheticPrice(item.id, item.priceFen, '项目'),
+        source: 'published-synthetic-laboratory-price',
+        version: item.version,
+      }
+}
+
 export function serviceOutpatientPrice(category: 'imaging' | 'pathology' | 'examination', serviceId: string): OutpatientInvestigationPrice | undefined {
   const price = Object.hasOwn(servicePrices, serviceId) ? servicePrices[serviceId] : undefined
   return price?.category === category ? syntheticPrice(serviceId, price.priceFen, price.unit) : undefined
@@ -180,10 +194,7 @@ export class OutpatientInvestigationBilling {
 
   priceForLaboratory(service: LaboratoryServiceSnapshot) { return laboratoryOutpatientPrice(service) }
   priceForPublishedLaboratory(item: { id: string; version: number; priceFen: number }) {
-    return item.priceFen <= 0 ? undefined : {
-      ...syntheticPrice(item.id, item.priceFen, '项目'), version: item.version,
-      source: 'published-synthetic-laboratory-price',
-    }
+    return publishedLaboratoryOutpatientPrice(item)
   }
   priceForService(category: 'imaging' | 'pathology' | 'examination', serviceId: string) { return serviceOutpatientPrice(category, serviceId) }
 

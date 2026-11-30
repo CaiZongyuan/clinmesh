@@ -213,7 +213,7 @@ export const clinicalFactVerificationDecisionSchema = z.enum(['verified', 'rejec
 export type ClinicalFactVerificationDecision = z.infer<typeof clinicalFactVerificationDecisionSchema>
 
 export const recordClinicalFactVerificationBodySchema = z.object({
-  factId: s.trim().min(1).max(200),
+  factId: s.trim().min(1).max(512),
   decision: clinicalFactVerificationDecisionSchema.optional(),
   note: s.trim().min(1).max(500).optional(),
   expectedSourceVersion: s.trim().min(1).max(64).optional(),

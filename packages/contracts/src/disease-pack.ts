@@ -301,10 +301,19 @@ export const diseasePackExamSuiteSchema = z.object({
   passThreshold: z.number().min(0).max(1),
 }).strict()
 
+export const diseasePackRecognitionWorkupItemSchema = z.object({
+  id: diseasePackSlugSchema,
+  itemCodes: z.array(boundedCode).min(1).max(16),
+  labelZh: nonEmptyText,
+  purposeZh: nonEmptyText.optional(),
+}).strict()
+
 export const diseasePackRecognitionCardSchema = z.object({
   differentialPackIds: z.array(diseasePackSlugSchema).max(16).default([]),
+  diseaseNameZh: nonEmptyText.optional(),
   escalationGuidanceZh: nonEmptyText,
   id: diseasePackSlugSchema,
+  suggestedWorkupItems: z.array(diseasePackRecognitionWorkupItemSchema).max(16).optional(),
   summaryZh: nonEmptyText,
   titleZh: nonEmptyText,
 }).strict()

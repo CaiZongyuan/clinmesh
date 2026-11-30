@@ -18,6 +18,7 @@ import {
   type ClinicalQualityCheck,
 } from '@clinmesh/contracts/clinical-quality'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
+import type { ReviewedInvestigationService } from '@clinmesh/contracts/investigation-billing'
 import {
   MANDATORY_FORBIDDEN_PACK_ACTIONS,
   type DiseasePackRiskTag,
@@ -32,7 +33,7 @@ import {
 } from '@clinmesh/contracts/knowledge-claims'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
-import { formatClinicalFactSummaryZh } from './clinical-fact-ledger.ts'
+import { formatClinicalFactSummaryZh, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import {
   classDuplicationFindings,
   doseLimitFindings,
@@ -41,6 +42,7 @@ import {
   type RenalFunctionFact,
 } from './clinical-quality.ts'
 import {
+  collectApprovedExactTargets,
   evaluatePackExit,
   evaluatePackPointScale,
   evaluatePackTrigger,
@@ -727,7 +729,12 @@ export interface EvaluatedPackForPromptBuild {
 }
 
 export type OrderCatalogLookupResult =
-  | { catalogItemId: string; catalogItemKind: ClinicalPromptOrderCatalogKind }
+  | {
+      allowedIndicationCodes?: readonly string[] | undefined
+      catalogItemId: string
+      catalogItemKind: ClinicalPromptOrderCatalogKind
+      reviewedService?: ReviewedInvestigationService | null | undefined
+    }
   | { unavailableReasonZh: string }
 
 /** 用编码解析可开立医嘱目录项或返回未开展/无目录说明。 */
@@ -750,8 +757,12 @@ export function enrichPromptSuggestionCatalog(
   if ('catalogItemId' in resolved) {
     return {
       ...suggestion,
+      ...(resolved.allowedIndicationCodes !== undefined && resolved.allowedIndicationCodes.length > 0
+        ? { allowedIndicationCodes: [...resolved.allowedIndicationCodes] }
+        : {}),
       catalogItemId: resolved.catalogItemId,
       catalogItemKind: resolved.catalogItemKind,
+      ...(resolved.reviewedService !== undefined ? { reviewedService: resolved.reviewedService } : {}),
     }
   }
   return {
@@ -810,9 +821,9 @@ export function toFactVersionRefs(
     if (!fact) continue
     seen.add(factId)
     refs.push({
-      factId: clampPromptRefToken(fact.factId, 128),
+      factId: fact.factId,
       itemCode: clampPromptRefToken(fact.itemCode.code, 128),
-      recordId: clampPromptRefToken(fact.provenance.recordId, 128),
+      recordId: fact.provenance.recordId,
       recordType: clampPromptRefToken(fact.provenance.recordType, 128),
       recordVersion: clampPromptRefToken(fact.provenance.recordVersion, 128),
     })
@@ -860,16 +871,25 @@ function evaluateRuleOutItems(
   factsById: ReadonlyMap<string, ClinicalFact>,
   resolveCatalogItemForCodes?: BuildTimingPromptCardsInput['resolveCatalogItemForCodes'],
 ): ClinicalPromptRuleOutItem[] {
-  const orderedCodes = new Set(
-    ledger.facts
-      .filter(fact => fact.provenance.recordType === 'ServiceRequest' && fact.relation.supersededByFactId === null)
-      .map(fact => fact.itemCode.code),
-  )
+  // Active ServiceRequest facts represent ordered-not-resulted workups; exclude them when evaluating completion.
+  const resultedLedger: ClinicalFactLedger = {
+    ...ledger,
+    facts: ledger.facts.filter(fact => fact.provenance.recordType !== 'ServiceRequest'),
+  }
+  const asOfDate = (evalOptions.asOf ?? ledger.trace.evaluatedAsOf).slice(0, 10)
+  const orderedCodes = new Set<string>()
+  for (const fact of ledger.facts) {
+    if (fact.provenance.recordType !== 'ServiceRequest' || fact.relation.supersededByFactId !== null) continue
+    for (const token of collectApprovedExactTargets([fact.itemCode.code], evalOptions.vocabulary, asOfDate)) {
+      orderedCodes.add(token)
+    }
+    orderedCodes.add(resolveCanonicalItemCode(fact.itemCode.code))
+  }
   const evaluate = (
     spec: { id: string; labelZh: string; purposeZh: string; node: DiseasePackTriggerNode | undefined; itemCodes: readonly string[] },
   ): ClinicalPromptRuleOutItem | undefined => {
     if (!spec.node) return undefined
-    const res = evaluatePackTrigger(spec.node, ledger, evalOptions)
+    const res = evaluatePackTrigger(spec.node, resultedLedger, evalOptions)
     const matchedFacts = res.matched
       ? res.matchedFactIds.map(id => factsById.get(id)).filter((fact): fact is ClinicalFact => fact !== undefined)
       : []
@@ -880,8 +900,17 @@ function evaluateRuleOutItems(
     const catalogFields = catalogMatch === undefined
       ? {}
       : 'catalogItemId' in catalogMatch
-        ? { catalogItemId: catalogMatch.catalogItemId, catalogItemKind: catalogMatch.catalogItemKind }
+        ? {
+            ...(catalogMatch.allowedIndicationCodes !== undefined && catalogMatch.allowedIndicationCodes.length > 0
+              ? { allowedIndicationCodes: [...catalogMatch.allowedIndicationCodes] }
+              : {}),
+            catalogItemId: catalogMatch.catalogItemId,
+            catalogItemKind: catalogMatch.catalogItemKind,
+            ...(catalogMatch.reviewedService !== undefined ? { reviewedService: catalogMatch.reviewedService } : {}),
+          }
         : { catalogItemId: null, catalogItemKind: null, catalogUnavailableReasonZh: catalogMatch.unavailableReasonZh }
+    const itemTargetCodes = collectApprovedExactTargets(spec.itemCodes, evalOptions.vocabulary, asOfDate)
+    const isOrdered = [...itemTargetCodes].some(code => orderedCodes.has(code))
     return {
       basedOnFactVersions: res.matched ? toFactVersionRefs(res.matchedFactIds, factsById).slice(0, 16) : [],
       ...catalogFields,
@@ -892,7 +921,7 @@ function evaluateRuleOutItems(
       ...(resultText === '' ? {} : { resultText }),
       status: res.matched
         ? 'resulted'
-        : spec.itemCodes.some(code => orderedCodes.has(code)) ? 'ordered' : 'not-ordered',
+        : isOrdered ? 'ordered' : 'not-ordered',
     }
   }
 
@@ -1227,16 +1256,21 @@ export function mergePhenotypeIntoRecognitionCard(
   for (const ref of [...recognition.basedOnFactVersions, ...phenotype.basedOnFactVersions]) {
     factsByKey.set(`${ref.factId}|${ref.recordVersion}`, ref)
   }
+  const suggestionsById = new Map<string, ClinicalPromptSuggestion>()
+  for (const s of [...recognition.suggestions, ...phenotype.suggestions]) {
+    if (!suggestionsById.has(s.id)) suggestionsById.set(s.id, s)
+  }
   const trial = phenotype.knowledgeStatus === 'auto-verified' || recognition.knowledgeStatus === 'auto-verified'
   return clinicalPromptCardSchema.parse({
     ...recognition,
     basedOnFactVersions: [...factsByKey.values()].slice(0, 64),
     detail: `${recognition.detail}。${phenotype.detail}`,
+    diseaseNameZh: recognition.diseaseNameZh ?? phenotype.diseaseNameZh ?? null,
     factSummaryZh: mergeFactSummaryTexts([recognition.factSummaryZh, phenotype.factSummaryZh]),
     indicator: recognition.indicator === 'warning' || phenotype.indicator === 'warning' ? 'warning' : recognition.indicator,
     knowledgeStatus: trial ? 'auto-verified' : recognition.knowledgeStatus,
     overrideReasons: [...new Set([...recognition.overrideReasons, ...phenotype.overrideReasons])],
-    suggestions: [...recognition.suggestions, ...phenotype.suggestions].slice(0, 16),
+    suggestions: [...suggestionsById.values()].slice(0, 16),
     trialBadgeZh: trial ? '试用版' : recognition.trialBadgeZh,
     trialDisclaimerZh: trial ? SIMULATION_TRIAL_DISCLAIMER_ZH : recognition.trialDisclaimerZh,
   })
@@ -1248,6 +1282,7 @@ function buildRecognitionPromptCard(input: {
   entry: DiseasePackRuntimeEntry
   factsById?: ReadonlyMap<string, ClinicalFact> | undefined
   packKnowledgeStatus: ClinicalPromptCard['knowledgeStatus']
+  resolveCatalogItemForCodes?: BuildTimingPromptCardsInput['resolveCatalogItemForCodes']
   snapshotVersion: string | null
   timing: 'encounter-open' | 'report-arrived'
 }): ClinicalPromptCard {
@@ -1266,6 +1301,18 @@ function buildRecognitionPromptCard(input: {
     ...input.entry.matchedTriggers.map(item => item.factSummaryZh),
     fallbackSummary,
   ])
+  const workupSuggestions = (rc.suggestedWorkupItems ?? []).map(item =>
+    enrichPromptSuggestionCatalog(
+      {
+        actionKind: 'draft-order',
+        id: item.id,
+        isDraftOnly: true,
+        itemCodes: [...item.itemCodes],
+        labelZh: item.labelZh,
+      },
+      input.resolveCatalogItemForCodes,
+    ),
+  )
   return clinicalPromptCardSchema.parse({
     basedOnFactVersions: triggerFacts,
     blockingTier: 'none',
@@ -1273,6 +1320,7 @@ function buildRecognitionPromptCard(input: {
     category: 'recognition',
     deliveryMode: 'display',
     detail: `${rc.summaryZh}；${rc.escalationGuidanceZh}`,
+    diseaseNameZh: rc.diseaseNameZh ?? input.effective.pack.manifest.titleZh,
     factSummaryZh,
     indicator: 'warning',
     knowledgeSnapshotVersion: input.snapshotVersion,
@@ -1283,7 +1331,7 @@ function buildRecognitionPromptCard(input: {
     riskTags: [...input.activeRiskTags],
     sideBySideGroupKey: `${input.timing}:recognition`,
     source: { label: `${input.effective.pack.manifest.titleZh} · 线索识别` },
-    suggestions: [],
+    suggestions: workupSuggestions,
     summary: rc.titleZh,
     timing: input.timing,
     ...badge,
@@ -1622,6 +1670,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             entry,
             factsById,
             packKnowledgeStatus: packStatus,
+            resolveCatalogItemForCodes: input.resolveCatalogItemForCodes,
             snapshotVersion,
             timing: 'encounter-open',
           }))
@@ -1724,6 +1773,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             entry,
             factsById,
             packKnowledgeStatus: packStatus,
+            resolveCatalogItemForCodes: input.resolveCatalogItemForCodes,
             snapshotVersion,
             timing: 'report-arrived',
           }))

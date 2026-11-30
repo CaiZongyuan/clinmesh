@@ -9,6 +9,7 @@ import {
   type ClinicalPromptReadQuery,
   type ClinicalPromptReevaluateDiff,
   type ClinicalPromptRiskTag,
+  type ClinicalPromptRuleOutItem,
   type ClinicalPromptSafetyBlock,
   type ClinicalPromptTiming,
   clinicalPromptBundleSchema,
@@ -24,6 +25,10 @@ import type {
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type { DiseasePackRuntimeEntry, EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
+import {
+  outpatientInvestigationPriceSchema,
+  type ReviewedInvestigationService,
+} from '@clinmesh/contracts/investigation-billing'
 import type {
   KnowledgeAnchorCitation,
   KnowledgeVersionComparison,
@@ -70,6 +75,7 @@ import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.t
 import { resolvePatientGuidelinePopulation } from './patient-age.ts'
 import type { InpatientService } from './inpatient-service.ts'
 import { listRegisteredOrderSetEntries } from './order-set-template-registry.ts'
+import { publishedLaboratoryOutpatientPrice, serviceOutpatientPrice } from './outpatient-investigation-billing.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 import { canonicalJsonHash } from './scenario-data/canonical-json.ts'
 import { standardMedicationSafety } from './scenario-data/standard-medications.ts'
@@ -128,6 +134,7 @@ const hospitalServiceCatalogRowSchema = z.object({
   config_json: z.string(),
   name_zh: z.string(),
   service_id: z.string(),
+  version: z.number().int().positive(),
 }).strict()
 
 const outpatientOrderCatalogRowSchema = z.object({
@@ -136,17 +143,35 @@ const outpatientOrderCatalogRowSchema = z.object({
   item_id: z.string(),
   kind: z.string(),
   name_zh: z.string(),
+  price_fen: z.number().int().nonnegative(),
+  version: z.number().int().positive(),
 }).strict()
 
 const orderCatalogServiceConfigSchema = z.object({
+  allowedIndicationCodes: z.array(z.string().min(1)).optional(),
   category: z.object({ code: z.string() }).optional(),
-  examinationService: z.object({ code: z.string().optional(), examCode: z.string().optional(), id: z.string().optional() }).loose().optional(),
-  imagingService: z.object({ code: z.string().optional(), examCode: z.string().optional(), id: z.string().optional() }).loose().optional(),
+  examinationService: z.object({
+    code: z.string().optional(),
+    examCode: z.string().optional(),
+    id: z.string().optional(),
+    outpatientBilling: outpatientInvestigationPriceSchema.nullable().optional(),
+    version: z.number().int().positive().optional(),
+  }).loose().optional(),
+  imagingService: z.object({
+    code: z.string().optional(),
+    examCode: z.string().optional(),
+    id: z.string().optional(),
+    outpatientBilling: outpatientInvestigationPriceSchema.nullable().optional(),
+    version: z.number().int().positive().optional(),
+  }).loose().optional(),
   laboratoryService: z.object({
+    allowedIndicationCodes: z.array(z.string().min(1)).optional(),
     componentServiceIds: z.array(z.string()).optional(),
     doctorOrderable: z.boolean().optional(),
     id: z.string().optional(),
     localCode: z.string().optional(),
+    outpatientBilling: outpatientInvestigationPriceSchema.nullable().optional(),
+    priceFen: z.number().int().nonnegative().optional(),
     referenceConcept: z.object({ code: z.string().optional(), kind: z.string().optional() }).loose().optional(),
     reportDefinition: z.object({
       results: z.array(z.object({
@@ -154,15 +179,26 @@ const orderCatalogServiceConfigSchema = z.object({
         referenceConcept: z.object({ code: z.string().optional() }).loose().optional(),
       }).loose()).optional(),
     }).loose().optional(),
+    version: z.number().int().positive().optional(),
   }).loose().optional(),
   nationalService: z.object({ code: z.string().optional() }).loose().optional(),
-  pathologyService: z.object({ code: z.string().optional(), examCode: z.string().optional(), id: z.string().optional() }).loose().optional(),
+  pathologyService: z.object({
+    code: z.string().optional(),
+    examCode: z.string().optional(),
+    id: z.string().optional(),
+    outpatientBilling: outpatientInvestigationPriceSchema.nullable().optional(),
+    version: z.number().int().positive().optional(),
+  }).loose().optional(),
   referenceConcept: z.object({ code: z.string().optional(), kind: z.string().optional() }).loose().optional(),
 }).loose()
 
 const catalogSafetyWrapperSchema = z.object({
   safety: medicationSafetyRuleSchema.optional(),
 }).loose()
+
+function ruleOutItemDismissalKey(cardId: string, ruleOutItemId: string): string {
+  return `${cardId}::rule-out-item::${ruleOutItemId}`
+}
 
 const optionalBooleanOrFlag = z.custom<boolean | 'true' | 'false'>(
   value => typeof value === 'boolean' || value === 'true' || value === 'false',
@@ -529,29 +565,58 @@ export class ClinicalPromptCardService {
     this.#persistSnapshots(context, subject, cards, asOf, asOf)
   }
 
-  /** 将已记录的医生不采纳状态叠加到候选项提示卡列表中。 */
+  /** 将已记录的医生不采纳状态叠加到候选项提示卡列表中（含排雷清单逐项忽略）。 */
   applyDismissalsToCards(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
     subject: { id: string; kind: 'outpatient' | 'inpatient' },
     cards: readonly ClinicalPromptCard[],
     asOf?: string,
+    options?: { includeDismissedItems?: boolean | undefined },
   ): ClinicalPromptCard[] {
     if (cards.length === 0) return []
     const dismissals = this.#loadDismissals(context, subject, asOf)
     if (dismissals.size === 0) return [...cards]
+    const includeDismissedItems = options?.includeDismissedItems === true
     return cards.map(card => {
-      const dismissal = dismissals.get(card.cardId)
-      if (!dismissal) return card
+      const cardDismissal = dismissals.get(card.cardId)
+      let ruleOutChanged = false
+      const updatedRuleOutItems: ClinicalPromptRuleOutItem[] = []
+      for (const item of card.ruleOutItems) {
+        const itemDismissal = dismissals.get(ruleOutItemDismissalKey(card.cardId, item.id))
+        if (!itemDismissal) {
+          updatedRuleOutItems.push(item)
+          continue
+        }
+        ruleOutChanged = true
+        if (includeDismissedItems) {
+          updatedRuleOutItems.push({
+            ...item,
+            dismissal: {
+              auditId: itemDismissal.audit_id,
+              dismissedAt: itemDismissal.dismissed_at,
+              dismissedByActorId: itemDismissal.actor_id,
+              note: itemDismissal.note,
+              reasonCode: itemDismissal.reason_code,
+            },
+          })
+        }
+      }
+      if (!cardDismissal && !ruleOutChanged) return card
       return clinicalPromptCardSchema.parse({
         ...card,
-        dismissal: {
-          auditId: dismissal.audit_id,
-          dismissedAt: dismissal.dismissed_at,
-          dismissedByActorId: dismissal.actor_id,
-          note: dismissal.note,
-          reasonCode: dismissal.reason_code,
-        },
-        status: 'dismissed',
+        ...(cardDismissal
+          ? {
+              dismissal: {
+                auditId: cardDismissal.audit_id,
+                dismissedAt: cardDismissal.dismissed_at,
+                dismissedByActorId: cardDismissal.actor_id,
+                note: cardDismissal.note,
+                reasonCode: cardDismissal.reason_code,
+              },
+              status: 'dismissed' as const,
+            }
+          : {}),
+        ruleOutItems: updatedRuleOutItems,
       })
     })
   }
@@ -792,7 +857,12 @@ export class ClinicalPromptCardService {
   #buildOrderCatalogLookup(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
   ): (codes: readonly string[]) => OrderCatalogLookupResult {
-    type CatalogEntry = { catalogItemId: string; catalogItemKind: ClinicalPromptOrderCatalogKind }
+    type CatalogEntry = {
+      allowedIndicationCodes?: readonly string[] | undefined
+      catalogItemId: string
+      catalogItemKind: ClinicalPromptOrderCatalogKind
+      reviewedService: ReviewedInvestigationService
+    }
     const preferredByCode = new Map<string, CatalogEntry>()
     const panelFallbackByCode = new Map<string, CatalogEntry>()
 
@@ -818,7 +888,7 @@ export class ClinicalPromptCardService {
 
     const hospitalRows = z.array(hospitalServiceCatalogRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT service_id, code, name_zh, config_json
+        SELECT service_id, code, name_zh, version, config_json
         FROM hospital_service_catalog
         WHERE workspace_id = ? AND epoch = ? AND active = 1
         ORDER BY name_zh ASC, code ASC, service_id ASC
@@ -834,7 +904,17 @@ export class ClinicalPromptCardService {
           || (lab.reportDefinition?.results?.length ?? 0) > 1
           || lab.referenceConcept?.kind === 'laboratory-cn-panel'
         const targetMap = isPanel ? panelFallbackByCode : preferredByCode
-        const entry: CatalogEntry = { catalogItemId: lab.id ?? row.service_id, catalogItemKind: 'laboratory' }
+        const id = lab.id ?? row.service_id
+        const entry: CatalogEntry = {
+          ...(lab.allowedIndicationCodes === undefined ? {} : { allowedIndicationCodes: lab.allowedIndicationCodes }),
+          catalogItemId: id,
+          catalogItemKind: 'laboratory',
+          reviewedService: {
+            id,
+            outpatientBilling: lab.outpatientBilling ?? null,
+            version: lab.version ?? row.version,
+          },
+        }
         for (const candidateCode of [
           row.service_id,
           row.code,
@@ -853,7 +933,16 @@ export class ClinicalPromptCardService {
       }
       if (config?.imagingService !== undefined) {
         const img = config.imagingService
-        const entry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: 'imaging' }
+        const id = img.id ?? row.service_id
+        const entry: CatalogEntry = {
+          catalogItemId: row.service_id,
+          catalogItemKind: 'imaging',
+          reviewedService: {
+            id,
+            outpatientBilling: img.outpatientBilling ?? null,
+            version: img.version ?? row.version,
+          },
+        }
         for (const candidateCode of [row.service_id, row.code, img.id, img.code, img.examCode, config.nationalService?.code]) {
           registerCode(preferredByCode, candidateCode, entry)
         }
@@ -861,7 +950,16 @@ export class ClinicalPromptCardService {
       }
       if (config?.examinationService !== undefined) {
         const exam = config.examinationService
-        const entry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: 'examination' }
+        const id = exam.id ?? row.service_id
+        const entry: CatalogEntry = {
+          catalogItemId: row.service_id,
+          catalogItemKind: 'examination',
+          reviewedService: {
+            id,
+            outpatientBilling: exam.outpatientBilling ?? null,
+            version: exam.version ?? row.version,
+          },
+        }
         for (const candidateCode of [row.service_id, row.code, exam.id, exam.code, exam.examCode, config.nationalService?.code]) {
           registerCode(preferredByCode, candidateCode, entry)
         }
@@ -869,14 +967,31 @@ export class ClinicalPromptCardService {
       }
       if (config?.pathologyService !== undefined) {
         const path = config.pathologyService
-        const entry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: 'pathology' }
+        const id = path.id ?? row.service_id
+        const entry: CatalogEntry = {
+          catalogItemId: row.service_id,
+          catalogItemKind: 'pathology',
+          reviewedService: {
+            id,
+            outpatientBilling: path.outpatientBilling ?? null,
+            version: path.version ?? row.version,
+          },
+        }
         for (const candidateCode of [row.service_id, row.code, path.id, path.code, path.examCode, config.nationalService?.code]) {
           registerCode(preferredByCode, candidateCode, entry)
         }
         continue
       }
       const fallbackKind = categoryToKind(config?.category?.code)
-      const fallbackEntry: CatalogEntry = { catalogItemId: row.service_id, catalogItemKind: fallbackKind }
+      const fallbackEntry: CatalogEntry = {
+        catalogItemId: row.service_id,
+        catalogItemKind: fallbackKind,
+        reviewedService: {
+          id: row.service_id,
+          outpatientBilling: null,
+          version: row.version,
+        },
+      }
       for (const candidateCode of [row.service_id, row.code, config?.nationalService?.code]) {
         registerCode(preferredByCode, candidateCode, fallbackEntry)
       }
@@ -884,7 +999,7 @@ export class ClinicalPromptCardService {
 
     const outpatientRows = z.array(outpatientOrderCatalogRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT item_id, kind, code, name_zh, config_json
+        SELECT item_id, kind, code, name_zh, price_fen, version, config_json
         FROM outpatient_catalog
         WHERE workspace_id = ? AND epoch = ? AND kind IN ('laboratory', 'examination', 'imaging', 'pathology', 'procedure') AND active = 1
         ORDER BY name_zh ASC, code ASC, item_id ASC
@@ -908,7 +1023,24 @@ export class ClinicalPromptCardService {
         || lab.referenceConcept?.kind === 'laboratory-cn-panel'
       )
       const targetMap = isPanel ? panelFallbackByCode : preferredByCode
-      const entry: CatalogEntry = { catalogItemId: row.item_id, catalogItemKind }
+      const outpatientBilling = catalogItemKind === 'laboratory'
+        ? publishedLaboratoryOutpatientPrice({ id: row.item_id, priceFen: row.price_fen, version: row.version }) ?? null
+        : catalogItemKind === 'procedure'
+          ? null
+          : serviceOutpatientPrice(catalogItemKind, row.item_id) ?? null
+      const allowedIndicationCodes = catalogItemKind === 'laboratory'
+        ? (config?.allowedIndicationCodes ?? lab?.allowedIndicationCodes)
+        : config?.allowedIndicationCodes
+      const entry: CatalogEntry = {
+        ...(allowedIndicationCodes === undefined ? {} : { allowedIndicationCodes }),
+        catalogItemId: row.item_id,
+        catalogItemKind,
+        reviewedService: {
+          id: row.item_id,
+          outpatientBilling,
+          version: row.version,
+        },
+      }
       for (const candidateCode of [
         row.item_id,
         row.code,
@@ -1718,6 +1850,7 @@ export class ClinicalPromptCardService {
       subject,
       workingCards,
       query.asOf !== undefined && query.reevaluateWithLatestKnowledge !== true ? effectiveAsOf : undefined,
+      { includeDismissedItems: query.includeDismissed === true },
     )
 
     const filteredVisibility = withDismissals.filter(card => {
@@ -1918,7 +2051,14 @@ export class ClinicalPromptCardService {
   #executeDismiss(
     context: ActorContext,
     subject: PromptSubject,
-    input: { cardId: string; note: string; packId?: string | undefined; reasonCode: z.infer<typeof dismissalRowSchema.shape.reason_code>; timing?: ClinicalPromptTiming | undefined },
+    input: {
+      cardId: string
+      note: string
+      packId?: string | undefined
+      reasonCode: z.infer<typeof dismissalRowSchema.shape.reason_code>
+      ruleOutItemId?: string | undefined
+      timing?: ClinicalPromptTiming | undefined
+    },
     now: string,
     inpatient?: InpatientService,
   ) {
@@ -1980,12 +2120,26 @@ export class ClinicalPromptCardService {
       throw new ClinicalPromptCardError('CLINICAL_PROMPT_CARD_NOT_FOUND', `未找到临床提示卡 ${input.cardId}`, 404)
     }
 
+    if (input.ruleOutItemId !== undefined) {
+      const targetItem = targetCard.ruleOutItems.find(item => item.id === input.ruleOutItemId)
+      if (!targetItem) {
+        throw new ClinicalPromptCardError(
+          'CLINICAL_PROMPT_RULE_OUT_ITEM_NOT_FOUND',
+          `提示卡 ${input.cardId} 中未找到排雷项 ${input.ruleOutItemId}`,
+          404,
+        )
+      }
+    }
+
     const auditId = uuidv7()
     const effectivePackId = input.packId ?? targetCard.packId ?? null
+    const dismissalCardId = input.ruleOutItemId === undefined
+      ? input.cardId
+      : ruleOutItemDismissalKey(input.cardId, input.ruleOutItemId)
     const existingDismissal = this.#database.driver.prepare(`
       SELECT 1 FROM clinical_prompt_card_dismissal
       WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND card_id = ?
-    `).get(context.workspaceId, context.epoch, subject.kind, subject.id, input.cardId)
+    `).get(context.workspaceId, context.epoch, subject.kind, subject.id, dismissalCardId)
 
     this.#database.driver.prepare(`
       INSERT INTO clinical_prompt_card_dismissal (
@@ -2004,7 +2158,7 @@ export class ClinicalPromptCardService {
       context.epoch,
       subject.kind,
       subject.id,
-      input.cardId,
+      dismissalCardId,
       effectivePackId,
       input.reasonCode,
       input.note,
@@ -2012,6 +2166,26 @@ export class ClinicalPromptCardService {
       now,
       auditId,
     )
+
+    if (input.ruleOutItemId !== undefined) {
+      const updatedCard = this.applyDismissalsToCards(
+        context,
+        subject,
+        [targetCard],
+        undefined,
+        { includeDismissedItems: true },
+      )[0]!
+      return {
+        data: updatedCard,
+        effects: [
+          {
+            kind: (existingDismissal === undefined ? 'created' : 'updated') as 'created' | 'updated',
+            reference: `ClinicalPromptCardDismissal/${subject.kind}:${subject.id}:${dismissalCardId}`,
+            versionId: '1',
+          },
+        ],
+      }
+    }
 
     const dismissedCard = clinicalPromptCardSchema.parse({
       ...targetCard,
@@ -2032,7 +2206,7 @@ export class ClinicalPromptCardService {
       effects: [
         {
           kind: (existingDismissal === undefined ? 'created' : 'updated') as 'created' | 'updated',
-          reference: `ClinicalPromptCardDismissal/${subject.kind}:${subject.id}:${input.cardId}`,
+          reference: `ClinicalPromptCardDismissal/${subject.kind}:${subject.id}:${dismissalCardId}`,
           versionId: '1',
         },
       ],

@@ -187,6 +187,7 @@ function partitionLedgerFacts(
   let suspiciousCount = 0
 
   for (const fact of ledger.facts) {
+    if (fact.provenance.recordType === 'ServiceRequest') continue
     if (fact.relation.supersededByFactId !== null) {
       supersededCount += 1
       continue
@@ -417,9 +418,9 @@ function projectCandidateToPromptCard(
       if (seenFactIds.has(ev.factId)) continue
       seenFactIds.add(ev.factId)
       factVersionRefs.push({
-        factId: clampPromptRefToken(ev.factId, 128),
+        factId: ev.factId,
         itemCode: clampPromptRefToken(ev.itemCode, 64),
-        recordId: clampPromptRefToken(ev.recordId, 128),
+        recordId: ev.recordId,
         recordType: clampPromptRefToken(ev.recordType, 64),
         recordVersion: clampPromptRefToken(ev.recordVersion, 64),
       })
@@ -447,6 +448,7 @@ function projectCandidateToPromptCard(
     deliveryMode: 'display',
     detail: `跨时间表型识别发现疑似${candidate.titleZh}线索（匹配 ${candidate.matchedPhenotypeCount} 项特征，置信度 ${confidencePct}%）：${timelineText}。建议复核与确认检查：${workupText}。${candidate.referralSuggestionZh}`,
     diffStatus: null,
+    diseaseNameZh: candidate.titleZh,
     dismissal: null,
     factSummaryZh,
     indicator: candidate.confidenceScore >= 0.75 ? 'warning' : 'info',

@@ -19,6 +19,7 @@ import {
   LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS,
   normalizeBedsideItemCode,
   observationVersionKey,
+  resolveCanonicalItemCode,
   synthesizeUnaskedQuestionnaireCandidates,
   transcribeBedsideQuestionnaireFacts,
   transcribeLocalFhirFacts,
@@ -1057,7 +1058,7 @@ export class ClinicalFactLedgerService {
     asOf: string,
   ): TranscribedClinicalFactCandidate[] {
     const candidates: TranscribedClinicalFactCandidate[] = []
-    const emittedRequestIds = new Set<string>()
+    const emittedRequestKeys = new Set<string>()
     const srList = this.#searchAllFhirIdsForPatient(context, 'ServiceRequest', patientId)
     const closedLabReqRows = z.array(z.object({
       service_request_id: z.string().min(1),
@@ -1087,8 +1088,9 @@ export class ClinicalFactLedgerService {
       recordId: string
       system: string
     }) => {
-      if (emittedRequestIds.has(input.recordId)) return
-      emittedRequestIds.add(input.recordId)
+      const dedupKey = `${input.recordId}:${input.code}`
+      if (emittedRequestKeys.has(dedupKey)) return
+      emittedRequestKeys.add(dedupKey)
       candidates.push({
         category: input.category,
         effectiveAt: input.effectiveAt,
@@ -1129,6 +1131,10 @@ export class ClinicalFactLedgerService {
     for (const sr of srList) {
       const parsed = z.object({
         authoredOn: z.string().optional(),
+        category: z.array(z.object({
+          coding: z.array(z.object({ code: z.string().optional(), display: z.string().optional(), system: z.string().optional() }).loose()).optional(),
+          text: z.string().optional(),
+        }).loose()).optional(),
         code: z.object({
           coding: z.array(z.object({ code: z.string().optional(), display: z.string().optional(), system: z.string().optional() }).loose()).optional(),
           concept: z.object({
@@ -1146,8 +1152,8 @@ export class ClinicalFactLedgerService {
       const codings = [
         ...(parsed.data.code?.concept?.coding ?? []),
         ...(parsed.data.code?.coding ?? []),
-      ]
-      const codes = codings.map(c => c.code ?? '').filter(Boolean)
+      ].filter((c): c is { code: string; display?: string; system?: string } => typeof c.code === 'string' && c.code.length > 0)
+      const codes = codings.map(c => c.code)
       const display = [parsed.data.code?.concept?.text, parsed.data.code?.text, ...codings.map(c => c.display)].filter(Boolean).join(' ')
       if (
         codes.some(c => c === '11524-6' || c === 'examination-ecg-12-lead' || c === 'ECG-12')
@@ -1183,6 +1189,84 @@ export class ClinicalFactLedgerService {
           effectiveAt: authoredAt,
           recordId: parsed.data.id,
           system: codings[0]?.system ?? 'http://loinc.org',
+        })
+      } else if (codings.length > 0) {
+        const categoryText = (parsed.data.category ?? [])
+          .flatMap(cat => [cat.text, ...(cat.coding ?? []).flatMap(c => [c.code, c.display, c.system])])
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        const systemText = codings.map(c => c.system ?? '').join(' ').toLowerCase()
+        const inferredCategory: 'laboratory' | 'examination' | 'procedure' =
+          /363679005|imaging|examination/.test(categoryText) || /examination-service|imaging-service/.test(systemText)
+            ? 'examination'
+            : /surgical|procedure|387713003/.test(categoryText) || /surgery|procedure/.test(systemText)
+              ? 'procedure'
+              : 'laboratory'
+        const preferredCoding =
+          codings.find(c => resolveCanonicalItemCode(c.code) !== c.code)
+          ?? codings.find(c => /loinc\.org|wst-886|laboratory-panel-cn|reference/.test(c.system ?? ''))
+          ?? codings[0]!
+        const canonicalCode = resolveCanonicalItemCode(preferredCoding.code)
+        const itemDisplay = preferredCoding.display ?? parsed.data.code?.concept?.text ?? parsed.data.code?.text ?? canonicalCode
+        pushRequestCandidate({
+          category: inferredCategory,
+          code: canonicalCode,
+          display: itemDisplay,
+          effectiveAt: authoredAt,
+          recordId: parsed.data.id,
+          system: preferredCoding.system ?? 'urn:clinmesh:order',
+        })
+      }
+    }
+
+    // Also project active laboratory panel component codes from frozen service snapshots so panel orders satisfy rule-out checks.
+    const activePanelRows = z.array(z.object({
+      authored_at: z.string().min(1),
+      request_kind: z.string().min(1),
+      service_request_id: z.string().min(1),
+      service_snapshot_json: z.string().min(1),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT r.service_request_id, r.request_kind, r.authored_at, r.service_snapshot_json
+        FROM laboratory_request AS r
+        JOIN clinical_request_context AS ctx
+          ON ctx.workspace_id = r.workspace_id AND ctx.epoch = r.epoch AND ctx.case_id = r.case_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND ctx.patient_id = ?
+          AND r.service_snapshot_json IS NOT NULL
+          AND r.status NOT IN ('cancelled', 'reported', 'acknowledged')
+          AND r.diagnostic_report_id IS NULL
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+    const panelSnapshotSchema = z.object({
+      reportDefinition: z.object({
+        results: z.array(z.object({
+          referenceConcept: z.object({
+            code: z.string().min(1),
+            display: z.string().optional(),
+            system: z.string().optional(),
+          }).loose().optional(),
+        }).loose()).optional(),
+      }).loose().optional(),
+    }).loose()
+    for (const row of activePanelRows) {
+      if (closedServiceRequestIds.has(row.service_request_id) || !isAtOrBeforeCutoff(row.authored_at, asOf)) continue
+      const parsedSnapshot = panelSnapshotSchema.safeParse(JSON.parse(row.service_snapshot_json) as unknown)
+      if (!parsedSnapshot.success) continue
+      const compCategory: 'laboratory' | 'examination' = row.request_kind === 'examination' || row.request_kind === 'imaging'
+        ? 'examination'
+        : 'laboratory'
+      for (const comp of parsedSnapshot.data.reportDefinition?.results ?? []) {
+        const refConcept = comp.referenceConcept
+        if (!refConcept) continue
+        const canonicalCode = resolveCanonicalItemCode(refConcept.code)
+        pushRequestCandidate({
+          category: compCategory,
+          code: canonicalCode,
+          display: refConcept.display ?? canonicalCode,
+          effectiveAt: row.authored_at,
+          recordId: row.service_request_id,
+          system: refConcept.system ?? 'http://loinc.org',
         })
       }
     }

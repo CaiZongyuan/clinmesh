@@ -472,7 +472,7 @@ function resolveEncounterKey(fact: ClinicalFact, field: DiseasePackTimestampFiel
   return `${fact.provenance.sourceSystemId}::${dayBucket}`
 }
 
-function collectApprovedExactTargets(
+export function collectApprovedExactTargets(
   sourceCodes: readonly string[],
   vocabulary: ConceptVocabulary | undefined,
   asOfDate: string | undefined,
@@ -926,6 +926,7 @@ function evaluateReadinessItem(
     asOfDate,
   )
   const matchingFacts = ledger.facts.filter(fact => {
+    if (fact.provenance.recordType === 'ServiceRequest') return false
     if (item.category !== undefined && fact.category !== item.category) return false
     const factConceptCodes = collectEligibleConceptCodesForFact(fact.itemCode.code, vocabulary, asOfDate)
     return factConceptCodes.some(code => codeSet.has(code))

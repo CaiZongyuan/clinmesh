@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
+import { clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
@@ -1502,5 +1503,226 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       "SELECT operation FROM clinical_quality_override WHERE operation = 'laboratory-request.issue'",
     ).all()
     expect(overrideRows.length).toBeGreaterThanOrEqual(1)
+  }, 60_000)
+
+  it('verifies full-length external factId, confirms rule-out D-dimer directly via reviewedService to ordered status, and keeps un-resulted creatinine ServiceRequest out of task readiness', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-direct-order-'))
+    const referenceDatabasePath = await buildDsapReferenceDb(directory)
+    const runtime = await createClinMeshRuntime({
+      activeReferenceReleaseId: 'dsap-s9-pack-reference-v1',
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      chatCompletionsProvider: {
+        completeJson: async () => {
+          throw new Error('LLM must never run during deterministic prompt card and direct ordering test')
+        },
+      },
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'operational.sqlite'),
+      demoPassword,
+      investigationModel: 'unexpected-investigation-model',
+      migrationMode: 'apply',
+      referenceDatabasePath,
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(async () => {
+      await runtime.close()
+      await rm(directory, { force: true, recursive: true })
+    })
+
+    const cookies = {
+      admin: await signIn(runtime, 'admin@demo.clinmesh.local'),
+      doctor: await signIn(runtime, 'doctor@demo.clinmesh.local'),
+      triage: await signIn(runtime, 'triage@demo.clinmesh.local'),
+    }
+    const scenario = scenarioStateSchema.parse(await (await runtime.app.request(
+      '/api/sim/v1/scenario-runs/current',
+      { headers: { cookie: cookies.admin } },
+    )).json())
+    const preparedRes = await postJson(
+      runtime,
+      '/api/sim/v1/synthetic-cases/golden-pack/prepare',
+      cookies.admin,
+      { input: { expectedEpoch: scenario.epoch } },
+    )
+    expect(preparedRes.status, await preparedRes.clone().text()).toBe(200)
+    const prepared = authoredCasePackPrepareResponseSchema.parse(await preparedRes.json()).data
+
+    const epiSource = prepared.cases.find(item => item.draftId === 'trap-epigastric-t2dm-ruleout-v1')!.case!
+    const longObsRef = `Observation/ext-long-ldl-${'z'.repeat(130)}`
+    runtime.database.driver.prepare(`
+      INSERT INTO synthetic_case_visible_resource (workspace_id, case_id, source_reference, resource_type, resource_json)
+      VALUES (?, ?, ?, 'Observation', ?)
+    `).run(
+      scenario.workspaceId,
+      epiSource.caseId,
+      longObsRef,
+      JSON.stringify({
+        code: { coding: [{ code: '13457-7', system: 'http://loinc.org', display: '外院低密度脂蛋白胆固醇' }] },
+        effectiveDateTime: '2026-08-20T09:00:00+08:00',
+        issued: '2026-08-20T10:00:00+08:00',
+        status: 'final',
+        valueQuantity: { value: 5.1, unit: 'mmol/L' },
+      }),
+    )
+    runtime.database.driver.prepare(`
+      INSERT INTO synthetic_case_visible_history (workspace_id, case_id, sequence, source_reference, resource_type, clinical_date, title)
+      VALUES (?, ?, 998, ?, 'Observation', '2026-08-20T10:00:00+08:00', '外院超长编码血脂记录')
+    `).run(scenario.workspaceId, epiSource.caseId, longObsRef)
+
+    const visit = await startGoldenOutpatientVisit(
+      runtime,
+      cookies,
+      prepared.cases,
+      'trap-epigastric-t2dm-ruleout-v1',
+      '老年糖尿病患者上腹隐痛伴冠心病随访',
+    )
+    await confirmOutpatientDiagnoses(
+      runtime,
+      cookies.doctor,
+      visit.outpatientCaseId,
+      visit.encounterId,
+      [
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary' },
+        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary' },
+        { catalogItemId: 'diagnosis-coronary-heart-disease', role: 'secondary' },
+      ],
+    )
+    await orderAndCompleteExam(
+      runtime,
+      cookies.doctor,
+      visit.outpatientCaseId,
+      visit.encounterId,
+      'examination-ecg-12-lead',
+      '筛查不典型心肌缺血',
+    )
+
+    const reportPromptsBefore = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/clinical-prompts?timing=report-arrived`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const promptsBefore = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+
+    // 1. Long >128-char external factId on prompt card verifies cleanly at 200 without truncation mismatch
+    const extVerifyCard = reportPromptsBefore.cards.find(c =>
+      c.category === 'missing-fact'
+      && c.cardId.includes(':external-unverified:')
+      && c.basedOnFactVersions.some(ref => ref.factId.length > 128),
+    )
+    expect(extVerifyCard).toBeDefined()
+    const longFactRef = extVerifyCard!.basedOnFactVersions.find(ref => ref.factId.length > 128)!
+    expect(longFactRef.factId.length).toBeGreaterThan(128)
+    const verifyRes = await postJson(
+      runtime,
+      `/api/his/v1/outpatient/cases/${visit.outpatientCaseId}/clinical-fact-verifications`,
+      cookies.doctor,
+      {
+        decision: 'verified',
+        expectedSourceVersion: longFactRef.recordVersion,
+        factId: longFactRef.factId,
+        note: '核对超长编码外院记录',
+      },
+    )
+    expect(verifyRes.status, await verifyRes.clone().text()).toBe(200)
+    clinicalFactVerificationResponseSchema.parse(await verifyRes.json())
+
+    // 2. d-dimer rule-out item carries catalogItemId + allowedIndicationCodes + reviewedService for direct confirmation -> ordered
+    const ruleOutCard = promptsBefore.cards.find(c => c.category === 'rule-out-checklist' && c.packId === 'coronary-cad')
+    expect(ruleOutCard).toBeDefined()
+    const dDimerRule = ruleOutCard!.ruleOutItems.find(item => item.id === 'd-dimer')!
+    expect(dDimerRule).toBeDefined()
+    expect(dDimerRule.status).toBe('not-ordered')
+    expect(dDimerRule.catalogItemId).toBeTruthy()
+    expect(dDimerRule.allowedIndicationCodes?.length).toBeGreaterThan(0)
+    expect(dDimerRule.reviewedService?.outpatientBilling).not.toBeNull()
+
+    const detailBeforeDirectOrder = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const directConfirmRes = await postJson(
+      runtime,
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/recommendations/laboratory/actions/confirm`,
+      cookies.doctor,
+      {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: detailBeforeDirectOrder.encounter.versionId },
+        input: {
+          expectedDraftVersion: detailBeforeDirectOrder.laboratoryRequests?.draftVersion ?? 0,
+          selections: [
+            {
+              catalogItemId: dDimerRule.catalogItemId!,
+              indicationCode: dDimerRule.allowedIndicationCodes![0]!,
+              kind: 'laboratory',
+              reviewedService: dDimerRule.reviewedService!,
+              source: 'manual',
+            },
+          ],
+        },
+      },
+    )
+    expect(directConfirmRes.status, await directConfirmRes.clone().text()).toBe(200)
+    confirmDoctorPreparationResponseSchema.parse(await directConfirmRes.json())
+
+    const promptsAfterOrder = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const ruleOutAfterOrder = promptsAfterOrder.cards.find(c => c.cardId === ruleOutCard!.cardId)
+    expect(ruleOutAfterOrder?.ruleOutItems.find(item => item.id === 'd-dimer')?.status).toBe('ordered')
+
+    // 3. Ordering creatinine without report issues a ServiceRequest without satisfying task readiness
+    const labs = caseLaboratoryCatalogSearchSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/reference-catalogs/laboratory?page=1&pageSize=30`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const crItem = labs.items.find(item => item.referenceConcept.code === '1700404A')!
+    expect(crItem).toBeDefined()
+    const detailBeforeCr = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const crDraft = laboratoryRequestDraftResponseSchema.parse(await (await postJson(
+      runtime,
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/draft`,
+      cookies.doctor,
+      {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: detailBeforeCr.encounter.versionId },
+        input: {
+          catalogItemId: crItem.id,
+          expectedDraftVersion: detailBeforeCr.laboratoryRequests?.draftVersion ?? 0,
+          indicationCode: crItem.allowedIndicationCodes[0]!,
+        },
+      },
+      'PUT',
+    )).json()).data
+    const detailAfterCrDraft = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const issueCrRes = await postJson(
+      runtime,
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/actions/issue`,
+      cookies.doctor,
+      {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: detailAfterCrDraft.encounter.versionId },
+        input: { expectedDraftVersion: crDraft.draftVersion },
+      },
+    )
+    expect(issueCrRes.status, await issueCrRes.clone().text()).toBe(200)
+    issueLaboratoryRequestResponseSchema.parse(await issueCrRes.json())
+
+    const packsAfterCrOrder = diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/outpatient/cases/${visit.outpatientCaseId}/disease-packs`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    const cadPack = packsAfterCrOrder.packs.find(p => p.packId === 'coronary-cad')!
+    const preopReadiness = cadPack.readinessTasks.find(t => t.taskId === 'pci-preop-guideline-advice')!
+    expect(preopReadiness).toBeDefined()
+    expect(preopReadiness.canProceed).toBe(false)
+    expect(preopReadiness.status).toBe('missing-critical')
+    expect(preopReadiness.missingCriticalItems.map(i => i.itemCode)).toContain('2160-0')
   }, 60_000)
 })

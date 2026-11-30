@@ -7,6 +7,7 @@ import {
 } from './clinical-quality.ts'
 import { diseasePackSlugSchema } from './disease-pack-triggers.ts'
 import { commandResponseSchema } from './his.ts'
+import { reviewedInvestigationServiceSchema } from './investigation-billing.ts'
 import {
   SIMULATION_TRIAL_DISCLAIMER_ZH,
   knowledgeAnchorCitationSchema,
@@ -16,6 +17,7 @@ import {
 const boundedCode = z.string().trim().min(1).max(128)
 const boundedId = z.string().trim().min(1).max(128)
 const boundedVersion = z.string().trim().min(1).max(64)
+const factRefId = z.string().trim().min(1).max(512)
 const nonEmptyId = z.string().trim().min(1).max(128)
 const nonEmptyText = z.string().trim().min(1).max(1000)
 const dt = z.iso.datetime({ offset: true })
@@ -124,6 +126,7 @@ export const clinicalPromptSuggestionSchema = z.object({
     'review-differential',
     'verify-external-fact',
   ]),
+  allowedIndicationCodes: z.array(boundedCode).max(32).optional(),
   candidateClasses: z.array(boundedCode).max(16).optional(),
   catalogItemId: boundedId.optional(),
   catalogItemKind: clinicalPromptOrderCatalogKindSchema.optional(),
@@ -135,14 +138,15 @@ export const clinicalPromptSuggestionSchema = z.object({
   itemCodes: z.array(boundedCode).max(32).optional(),
   labelZh: nonEmptyText,
   medicationKey: boundedId.optional(),
+  reviewedService: reviewedInvestigationServiceSchema.nullable().optional(),
   routeCode: z.string().trim().min(1).max(64).optional(),
 }).strict()
 export type ClinicalPromptSuggestion = z.infer<typeof clinicalPromptSuggestionSchema>
 
 export const clinicalPromptFactVersionRefSchema = z.object({
-  factId: nonEmptyId,
+  factId: factRefId,
   itemCode: boundedCode.optional(),
-  recordId: nonEmptyId,
+  recordId: factRefId,
   recordType: nonEmptyId,
   recordVersion: nonEmptyId,
 }).strict()
@@ -173,15 +177,18 @@ export const clinicalPromptDismissalRecordSchema = z.object({
 export type ClinicalPromptDismissalRecord = z.infer<typeof clinicalPromptDismissalRecordSchema>
 
 export const clinicalPromptRuleOutItemSchema = z.object({
+  allowedIndicationCodes: z.array(boundedCode).max(32).optional(),
   basedOnFactVersions: z.array(clinicalPromptFactVersionRefSchema).max(16).default([]),
   catalogItemId: boundedId.nullable().optional(),
   catalogItemKind: clinicalPromptOrderCatalogKindSchema.nullable().optional(),
   catalogUnavailableReasonZh: nonEmptyText.nullable().optional(),
+  dismissal: clinicalPromptDismissalRecordSchema.nullable().optional(),
   id: diseasePackSlugSchema,
   itemCodes: z.array(boundedCode).max(32),
   labelZh: nonEmptyText,
   purposeZh: nonEmptyText,
   resultText: z.string().trim().min(1).max(1000).optional(),
+  reviewedService: reviewedInvestigationServiceSchema.nullable().optional(),
   status: z.enum(['not-ordered', 'ordered', 'resulted']),
 }).strict()
 export type ClinicalPromptRuleOutItem = z.infer<typeof clinicalPromptRuleOutItemSchema>
@@ -203,6 +210,7 @@ export const clinicalPromptCardSchema = z.object({
   deliveryMode: clinicalPromptDeliveryModeSchema.default('display'),
   detail: z.string().trim().min(1).max(4000),
   diffStatus: clinicalPromptDiffStatusSchema.nullable().default(null),
+  diseaseNameZh: nonEmptyText.nullable().optional(),
   dismissal: clinicalPromptDismissalRecordSchema.nullable().default(null),
   /** 命中的临床事实可读中文摘要，供界面直接显示依据，不要求用户仅凭内部 ID 追溯。 */
   factSummaryZh: nonEmptyText.nullable().optional(),
@@ -330,6 +338,7 @@ export const clinicalPromptDismissBodySchema = z.object({
   note: z.string().trim().min(4).max(500),
   packId: diseasePackSlugSchema.optional(),
   reasonCode: clinicalOverrideReasonSchema,
+  ruleOutItemId: diseasePackSlugSchema.optional(),
   timing: clinicalPromptTimingSchema.optional(),
 }).strict()
 export type ClinicalPromptDismissBody = z.infer<typeof clinicalPromptDismissBodySchema>

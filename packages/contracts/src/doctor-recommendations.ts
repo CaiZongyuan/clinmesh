@@ -4,7 +4,7 @@ import { clinicalOverrideInputSchema } from './clinical-quality.ts'
 import { commandResponseSchema, saveDiagnosisDraftRequestSchema, prescriptionDraftItemSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
 import { referenceConceptSnapshotSchema, referenceMedicationProductSchema } from './reference-data.ts'
-import { outpatientInvestigationPriceSchema } from './investigation-billing.ts'
+import { outpatientInvestigationPriceSchema, reviewedInvestigationServiceSchema } from './investigation-billing.ts'
 
 export const doctorRecommendationKindSchema = z.enum(['laboratory', 'imaging', 'pathology', 'diagnosis', 'prescription'])
 export type DoctorRecommendationKind = z.infer<typeof doctorRecommendationKindSchema>
@@ -193,11 +193,7 @@ const preparationSelectionSource = {
 }
 
 /** 用户本次审阅的服务版本与完整门诊价目；null 明确表示审阅时缺价。 */
-export const doctorReviewedInvestigationServiceSchema = z.object({
-  id: z.string().min(1).max(512),
-  version: z.number().int().positive(),
-  outpatientBilling: outpatientInvestigationPriceSchema.nullable(),
-}).strict()
+export const doctorReviewedInvestigationServiceSchema = reviewedInvestigationServiceSchema
 export type DoctorReviewedInvestigationService = z.infer<typeof doctorReviewedInvestigationServiceSchema>
 
 export const doctorPreparationSelectionSchema = z.discriminatedUnion('kind', [
