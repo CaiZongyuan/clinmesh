@@ -23,6 +23,7 @@ import {
 } from '../spaces/chat-session-list.tsx'
 import { ChatSpace, collectSessionArtifacts } from '../spaces/chat-space.tsx'
 import { AgentContentRenderer } from './agent-content-renderer.tsx'
+import { agentQueryKeys } from './agent-query-keys.ts'
 import { shouldPlaySoundCue } from './assistant-sound-cues.ts'
 import {
   canClaimScrollOwner,
@@ -1054,7 +1055,7 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       fireEvent.click(screen.getByTestId('assistant-approval-approve'))
       await waitFor(() => {
         expect(screen.queryByTestId('assistant-approval-card')).toBeNull()
-        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        const cached = queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail('asess-retry-1'))
         expect(cached?.pendingApprovals).toHaveLength(0)
         expect(cached?.messages[1]?.blocks[0]).toMatchObject({ type: 'text', text: '已确认' })
       })
@@ -1062,12 +1063,12 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       // 3. Retry directly overwrites cache even when retried snapshot has fewer messages
       fireEvent.click(screen.getByRole('button', { name: '重试最新问题' }))
       await waitFor(() => {
-        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        const cached = queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail('asess-retry-1'))
         expect(cached?.messages).toHaveLength(1)
         expect(cached?.session.status).toBe('running')
       })
 
-      // 4. Restore idle detail and verify /compact and /reset update ['chat-space-detail', id] cache
+      // 4. Restore idle detail and verify /compact and /reset update agentQueryKeys.sessionDetail(id) cache
       // Trigger /compact and /reset via the composer slash commands after session is idle again
       currentDetail = approvedDetail
       fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
@@ -1078,14 +1079,14 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       fireEvent.change(composer, { target: { value: '/compact' } })
       fireEvent.click(screen.getByRole('button', { name: '发送临床助手消息' }))
       await waitFor(() => {
-        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        const cached = queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail('asess-retry-1'))
         expect(cached?.messages.some(m => m.isCompactionSummary === true)).toBe(true)
       })
 
       fireEvent.change(composer, { target: { value: '/reset' } })
       fireEvent.click(screen.getByRole('button', { name: '发送临床助手消息' }))
       await waitFor(() => {
-        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        const cached = queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail('asess-retry-1'))
         expect(cached?.messages.some(m => m.isResetBoundary === true)).toBe(true)
       })
 

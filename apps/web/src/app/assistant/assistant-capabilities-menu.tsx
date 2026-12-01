@@ -10,12 +10,19 @@ import { useQuery } from '@tanstack/react-query'
 import { BanIcon, CheckCircle2Icon, LoaderCircleIcon, ShieldAlertIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState } from 'react'
 import { getAgentCapabilities } from '../agent-sessions-api.ts'
+import { agentQueryKeys } from './agent-query-keys.ts'
 
-export function AssistantCapabilitiesMenu({ zh }: { zh: boolean }): React.JSX.Element {
+export function AssistantCapabilitiesMenu({
+  zh,
+  roleCode,
+}: {
+  zh: boolean
+  roleCode?: string | null | undefined
+}): React.JSX.Element {
   const [open, setOpen] = useState(false)
 
   const capabilitiesQuery = useQuery({
-    queryKey: ['agent-capabilities'],
+    queryKey: agentQueryKeys.capabilities(roleCode),
     queryFn: ({ signal }) => getAgentCapabilities(signal),
     enabled: open,
     staleTime: 60_000,

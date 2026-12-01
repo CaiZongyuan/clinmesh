@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { searchAgentSessions } from '../agent-sessions-api.ts'
+import { agentQueryKeys } from './agent-query-keys.ts'
 
 function formatRelativeTime(iso: string, zh: boolean): string {
   const ms = Date.parse(iso)
@@ -81,6 +82,9 @@ function orderSessionsAsTree(sessions: readonly AgentSessionSummary[]): SessionT
 export interface AssistantHistoryMenuProps {
   sessions: readonly AgentSessionSummary[]
   selectedSessionId: string | null
+  workspaceId?: string | undefined
+  epoch?: string | undefined
+  roleCode?: string | undefined
   encounterId?: string | null | undefined
   createPending: boolean
   renamePending: boolean
@@ -105,6 +109,9 @@ export interface AssistantHistoryMenuProps {
 export function AssistantHistoryMenu({
   sessions,
   selectedSessionId,
+  workspaceId,
+  epoch,
+  roleCode,
   encounterId,
   createPending,
   renamePending,
@@ -137,7 +144,7 @@ export function AssistantHistoryMenu({
   }, [searchInput])
 
   const searchQuery = useQuery({
-    queryKey: ['agent-session-search', encounterId ?? '__none__', debouncedQuery],
+    queryKey: agentQueryKeys.sessionSearch({ workspaceId, epoch, roleCode }, encounterId, debouncedQuery),
     queryFn: ({ signal }) => searchAgentSessions(debouncedQuery, encounterId, signal),
     enabled: open && debouncedQuery.length > 0,
     retry: false,

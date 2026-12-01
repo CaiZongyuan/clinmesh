@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Minimize2Icon, RefreshCwIcon, RotateCcwIcon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getAgentModelCallDetail, getAgentSessionContext } from '../agent-sessions-api.ts'
+import { agentQueryKeys } from './agent-query-keys.ts'
 import { ContextBrowser } from './context-browser.tsx'
 import { ContextCompositionBar } from './context-composition-bar.tsx'
 import { ContextEventsList } from './context-events-list.tsx'
@@ -78,7 +79,7 @@ export function ContextInspectorOverlay({
   }, [open])
 
   const contextQuery = useQuery({
-    queryKey: ['agent-session-context', sessionId, latestContextCall?.id ?? 'none'],
+    queryKey: agentQueryKeys.sessionContext(sessionId, latestContextCall?.id),
     queryFn: ({ signal }) => getAgentSessionContext(sessionId!, signal),
     enabled: open && sessionId !== null,
   })
@@ -105,7 +106,7 @@ export function ContextInspectorOverlay({
   }, [modelCalls, resolvedSelectedCall])
 
   const callDetailQuery = useQuery({
-    queryKey: ['agent-model-call-detail', sessionId, resolvedSelectedCall?.id ?? 'none'],
+    queryKey: agentQueryKeys.modelCallDetail(sessionId, resolvedSelectedCall?.id),
     queryFn: ({ signal }) => getAgentModelCallDetail(sessionId!, resolvedSelectedCall!.id, signal),
     enabled: open && sessionId !== null && resolvedSelectedCall !== null && resolvedSelectedCall.hasDetail,
   })
