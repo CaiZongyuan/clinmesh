@@ -497,7 +497,11 @@ function buildCompactIndexLine(
   return null
 }
 
-const FALLBACK_OWNED_INDEX_FILENAME = 'dev-reflections.index.jsonl'
+const OWNED_INDEX_CANDIDATES = [
+  'index.jsonl',
+  'dev-reflections.index.jsonl',
+  'clinmesh-dev-reflections.index.jsonl',
+] as const
 
 function isOwnedReflectionIndexLine(line: string): boolean {
   try {
@@ -518,51 +522,41 @@ function isOwnedReflectionIndexLine(line: string): boolean {
 async function resolveOwnedIndexPath(realTargetDir: string): Promise<{
   indexPath: string
   existingLines: string[]
-}> {
-  const defaultIndexPath = resolve(realTargetDir, 'index.jsonl')
-  await assertSafeTargetFile(realTargetDir, defaultIndexPath)
+} | null> {
+  for (const candidateName of OWNED_INDEX_CANDIDATES) {
+    const candidatePath = resolve(realTargetDir, candidateName)
+    await assertSafeTargetFile(realTargetDir, candidatePath)
 
-  let existingText = ''
-  try {
-    existingText = await readFile(defaultIndexPath, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
-      throw error
+    let existingText = ''
+    try {
+      existingText = await readFile(candidatePath, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        throw error
+      }
+      return { indexPath: candidatePath, existingLines: [] }
     }
-    return { indexPath: defaultIndexPath, existingLines: [] }
-  }
 
-  const defaultLines = existingText
-    .split(/\r?\n/)
-    .filter(line => line.trim().length > 0)
+    const lines = existingText
+      .split(/\r?\n/)
+      .filter(line => line.trim().length > 0)
 
-  if (defaultLines.every(isOwnedReflectionIndexLine)) {
-    return { indexPath: defaultIndexPath, existingLines: defaultLines }
-  }
-
-  // Existing `index.jsonl` belongs to unrelated user/tool data: never overwrite or rotate it.
-  const isolatedIndexPath = resolve(realTargetDir, FALLBACK_OWNED_INDEX_FILENAME)
-  await assertSafeTargetFile(realTargetDir, isolatedIndexPath)
-  let isolatedText = ''
-  try {
-    isolatedText = await readFile(isolatedIndexPath, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
-      throw error
+    if (lines.every(isOwnedReflectionIndexLine)) {
+      return { indexPath: candidatePath, existingLines: lines }
     }
   }
-  const isolatedLines = isolatedText
-    .split(/\r?\n/)
-    .filter(line => line.trim().length > 0)
-  return { indexPath: isolatedIndexPath, existingLines: isolatedLines }
+
+  // Every bounded index candidate belongs to unrelated user data; preserve all of them untouched.
+  return null
 }
 
 async function appendAndRotateIndexJsonl(
-  ownedIndex: { indexPath: string; existingLines: string[] },
+  ownedIndex: { indexPath: string; existingLines: string[] } | null,
   indexLine: string | null,
   maxIndexLines: number,
   maxIndexBytes: number,
 ): Promise<void> {
+  if (ownedIndex === null) return
   const { indexPath, existingLines } = ownedIndex
 
   const combined = indexLine === null ? existingLines : [...existingLines, indexLine]

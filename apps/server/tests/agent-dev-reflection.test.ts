@@ -792,5 +792,21 @@ describe('agent-dev-reflection clearConversation cleanup', () => {
     const isolatedIndex = await readFile(join(foreignDir, 'dev-reflections.index.jsonl'), 'utf8')
     expect(isolatedIndex).toContain('refl-isolated-1')
     expect(Buffer.byteLength(isolatedIndex, 'utf8')).toBeLessThanOrEqual(256)
+
+    // 5. Even when both index.jsonl and dev-reflections.index.jsonl hold unrelated user data, both stay untouched
+    const doubleForeignDir = await createTempDir()
+    const foreignPrimary = '{"user":"primary-keep"}\n'
+    const foreignFallback = '{"user":"fallback-keep"}\n'
+    await writeFile(join(doubleForeignDir, 'index.jsonl'), foreignPrimary, 'utf8')
+    await writeFile(join(doubleForeignDir, 'dev-reflections.index.jsonl'), foreignFallback, 'utf8')
+    await persistDevReflectionToDisk(
+      doubleForeignDir,
+      buildSampleReflection({ reflectionId: 'refl-isolated-2' }),
+      { roleCode: 'doctor', sessionId: 'asess-isolated-2' },
+      { enabledOverride: true, maxIndexLines: 1, maxIndexBytes: 256 },
+    )
+    expect(await readFile(join(doubleForeignDir, 'index.jsonl'), 'utf8')).toBe(foreignPrimary)
+    expect(await readFile(join(doubleForeignDir, 'dev-reflections.index.jsonl'), 'utf8')).toBe(foreignFallback)
+    expect(await readFile(join(doubleForeignDir, 'clinmesh-dev-reflections.index.jsonl'), 'utf8')).toContain('refl-isolated-2')
   })
 })
