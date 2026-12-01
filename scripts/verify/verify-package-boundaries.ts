@@ -1,52 +1,1787 @@
-import { globSync, readFileSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { existsSync, globSync, readFileSync } from 'node:fs'
+import { posix, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import ts from 'typescript'
+import {
+  TABLE_OWNERSHIP_MANIFEST,
+  TABLE_PREFIX_OWNERSHIP,
+  parseActiveMigrationTables,
+  type ModuleOwnerId,
+  type TableOwnershipEntry,
+  type TablePrefixOwnershipEntry,
+} from '../../apps/server/src/kernel/table-ownership.ts'
 
-const root = resolve(import.meta.dirname, '../..')
-const errors: string[] = []
+export type ServerModuleLayer = 1 | 2 | 3 | 4
 
-const platformRuntimeImport = /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)['"](?:@hono\/[^'"]+|hono(?:\/[^'"]+)?|react(?:-dom|-native)?(?:\/[^'"]+)?|@libsql\/client|better-sqlite3|bun:sqlite|drizzle-orm\/(?:better-sqlite3|bun-sqlite|libsql|sqlite-core)|node:sqlite|sqlite3?|node:process|process)['"]/
-const environmentAccess = /\b(?:(?:Bun|Deno|process)\.env|import\.meta\.env)\b/
+export const SERVER_MODULE_LAYER_MAP: Readonly<Record<string, ServerModuleLayer>> = {
+  identity: 1,
+  'hospital-catalog': 1,
+  'data-governance': 1,
+  cds: 2,
+  diagnostics: 2,
+  pharmacy: 2,
+  billing: 2,
+  'drg-cn': 2,
+  outpatient: 2,
+  inpatient: 2,
+  'case-simulation': 3,
+  'agent-runtime': 4,
+  voice: 4,
+  'fhir-interop': 4,
+  lakehouse: 4,
+  'agent-mirage': 4,
+} as const
 
-interface Rule {
-  scope: string
-  forbidden: RegExp
-  message: string
+export interface ExtractedImport {
+  readonly specifier: string
+  readonly isTypeOnly: boolean
+  readonly isDynamic: boolean
+  readonly line: number
 }
 
-const rules: Rule[] = [
-  {
-    scope: '{apps/server/src/domain,packages/contracts,packages/core,packages/ontology}/**/*.{ts,tsx}',
-    forbidden: new RegExp(`(?:${platformRuntimeImport.source}|${environmentAccess.source})`),
-    message: 'server domain, contracts, core, and ontology must not depend on Hono, React, SQLite drivers, or environment variables',
-  },
-  {
-    scope: 'packages/contracts/**/*.{ts,tsx}',
-    forbidden: /(?:from\s+['"](?:react|react-dom|react-native|electron)|\b(?:window|document|localStorage)\s*(?:\.|\[|\()|\bprocess\.env\b)/,
-    message: 'contracts must stay independent of React and platform globals',
-  },
-  {
-    scope: 'packages/core/**/*.{ts,tsx}',
-    forbidden: /(?:from\s+['"](?:react-dom|react-native|electron)|\b(?:window|document|localStorage)\s*(?:\.|\[|\()|\bprocess\.env\b)/,
-    message: 'core must stay independent of DOM, Electron, React Native, storage, and environment globals',
-  },
-  {
-    scope: 'packages/ui/**/*.{ts,tsx}',
-    forbidden: /from\s+['"]@clinmesh\/core(?:\/|['"])/,
-    message: 'ui primitives must not depend on business core',
-  },
-]
+export interface SourceStringLiteral {
+  readonly text: string
+  readonly line: number
+}
 
-for (const rule of rules) {
-  for (const path of globSync(rule.scope, { cwd: root }).map(item => item.split(sep).join('/')).sort()) {
-    const content = readFileSync(resolve(root, path), 'utf8')
-    if (rule.forbidden.test(content)) errors.push(`${path}: ${rule.message}`)
+export interface SourceAccessSignal {
+  readonly kind: 'env' | 'dom-global'
+  readonly expression: string
+  readonly line: number
+}
+
+export interface SourceSignals {
+  readonly imports: readonly ExtractedImport[]
+  readonly accesses: readonly SourceAccessSignal[]
+  readonly stringLiterals: readonly SourceStringLiteral[]
+}
+
+export interface ParsedOwnershipManifest {
+  readonly tables: Readonly<Record<string, TableOwnershipEntry>>
+  readonly prefixes: readonly TablePrefixOwnershipEntry[]
+}
+
+export interface BoundaryVerificationResult {
+  readonly errors: string[]
+  readonly checkedFiles: number
+}
+
+function toPosixPath(filePath: string): string {
+  return filePath.split(sep).join('/')
+}
+
+function getLineNumber(sourceFile: ts.SourceFile, pos: number): number {
+  return sourceFile.getLineAndCharacterOfPosition(pos).line + 1
+}
+
+function unwrapParens(expr: ts.Expression): ts.Expression {
+  let current = expr
+  while (ts.isParenthesizedExpression(current)) {
+    current = current.expression
+  }
+  return current
+}
+
+function extractStringFromExpression(expression: ts.Expression): string | undefined {
+  const unwrapped = unwrapParens(expression)
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text
+  }
+  return undefined
+}
+
+function templateExpressionToText(node: ts.TemplateExpression): string {
+  let result = node.head.text
+  for (const span of node.templateSpans) {
+    result += ` __expr__ ${span.literal.text}`
+  }
+  return result
+}
+
+const ENV_OBJECT_NAMES = new Set(['process', 'Bun', 'Deno'])
+const DOM_GLOBAL_NAMES = new Set(['window', 'document', 'localStorage'])
+
+function resolveEnvRootName(expr: ts.Expression): string | undefined {
+  const unwrapped = unwrapParens(expr)
+  if (ts.isIdentifier(unwrapped) && ENV_OBJECT_NAMES.has(unwrapped.text)) {
+    return unwrapped.text
+  }
+  if (
+    ts.isMetaProperty(unwrapped)
+    && unwrapped.keywordToken === ts.SyntaxKind.ImportKeyword
+    && unwrapped.name.text === 'meta'
+  ) {
+    return 'import.meta'
+  }
+  if (
+    ts.isPropertyAccessExpression(unwrapped)
+    && ts.isIdentifier(unwrapParens(unwrapped.expression))
+    && (unwrapParens(unwrapped.expression) as ts.Identifier).text === 'globalThis'
+    && ENV_OBJECT_NAMES.has(unwrapped.name.text)
+  ) {
+    return `globalThis.${unwrapped.name.text}`
+  }
+  if (
+    ts.isElementAccessExpression(unwrapped)
+    && ts.isIdentifier(unwrapParens(unwrapped.expression))
+    && (unwrapParens(unwrapped.expression) as ts.Identifier).text === 'globalThis'
+  ) {
+    const key = extractStringFromExpression(unwrapped.argumentExpression)
+    if (key !== undefined && ENV_OBJECT_NAMES.has(key)) {
+      return `globalThis['${key}']`
+    }
+  }
+  return undefined
+}
+
+function isPlusBinary(node: ts.Node): node is ts.BinaryExpression {
+  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+}
+
+function flattenPlusChain(expr: ts.Expression): ts.Expression[] {
+  const unwrapped = unwrapParens(expr)
+  if (isPlusBinary(unwrapped)) {
+    return [...flattenPlusChain(unwrapped.left), ...flattenPlusChain(unwrapped.right)]
+  }
+  return [unwrapped]
+}
+
+function isStringLikeNode(expr: ts.Expression): boolean {
+  const unwrapped = unwrapParens(expr)
+  return (
+    ts.isStringLiteral(unwrapped)
+    || ts.isNoSubstitutionTemplateLiteral(unwrapped)
+    || ts.isTemplateExpression(unwrapped)
+  )
+}
+
+export function extractSourceSignals(
+  filePath: string,
+  sourceText: string,
+  options: { collectStrings?: boolean } = {},
+): SourceSignals {
+  const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind)
+
+  const imports: ExtractedImport[] = []
+  const accesses: SourceAccessSignal[] = []
+  const stringLiterals: SourceStringLiteral[] = []
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const specifier = extractStringFromExpression(node.moduleSpecifier)
+      if (specifier !== undefined) {
+        imports.push({
+          specifier,
+          isTypeOnly: Boolean(node.importClause?.isTypeOnly),
+          isDynamic: false,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      }
+      return
+    }
+
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+      const specifier = extractStringFromExpression(node.moduleSpecifier)
+      if (specifier !== undefined) {
+        imports.push({
+          specifier,
+          isTypeOnly: node.isTypeOnly,
+          isDynamic: false,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      }
+      return
+    }
+
+    if (
+      ts.isImportEqualsDeclaration(node)
+      && ts.isExternalModuleReference(node.moduleReference)
+      && node.moduleReference.expression !== undefined
+    ) {
+      const specifier = extractStringFromExpression(node.moduleReference.expression)
+      if (specifier !== undefined) {
+        imports.push({
+          specifier,
+          isTypeOnly: node.isTypeOnly,
+          isDynamic: false,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      }
+      return
+    }
+
+    if (
+      ts.isImportTypeNode(node)
+      && ts.isLiteralTypeNode(node.argument)
+      && ts.isStringLiteral(node.argument.literal)
+    ) {
+      imports.push({
+        specifier: node.argument.literal.text,
+        isTypeOnly: true,
+        isDynamic: false,
+        line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+      })
+    }
+
+    if (
+      ts.isCallExpression(node)
+      && node.expression.kind === ts.SyntaxKind.ImportKeyword
+      && node.arguments.length >= 1
+    ) {
+      const firstArg = node.arguments[0]
+      if (firstArg !== undefined) {
+        const specifier = extractStringFromExpression(firstArg)
+        if (specifier !== undefined) {
+          imports.push({
+            specifier,
+            isTypeOnly: false,
+            isDynamic: true,
+            line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+          })
+        }
+      }
+    }
+
+    // Direct and indirect environment variable access:
+    // process.env, process['env'], globalThis.process.env, globalThis['process']['env'],
+    // Bun.env, Deno.env, import.meta.env, import.meta['env'].
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'env') {
+      const root = resolveEnvRootName(node.expression)
+      if (root !== undefined) {
+        accesses.push({
+          kind: 'env',
+          expression: `${root}.env`,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      }
+    } else if (ts.isElementAccessExpression(node)) {
+      const key = extractStringFromExpression(node.argumentExpression)
+      if (key === 'env') {
+        const root = resolveEnvRootName(node.expression)
+        if (root !== undefined) {
+          accesses.push({
+            kind: 'env',
+            expression: `${root}['env']`,
+            line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+          })
+        }
+      }
+    }
+
+    // Direct or globalThis-qualified DOM/storage globals: window, document, localStorage.
+    if (
+      ts.isPropertyAccessExpression(node)
+      || ts.isElementAccessExpression(node)
+      || ts.isCallExpression(node)
+    ) {
+      const target = unwrapParens(node.expression)
+      if (ts.isIdentifier(target) && DOM_GLOBAL_NAMES.has(target.text)) {
+        accesses.push({
+          kind: 'dom-global',
+          expression: target.text,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      } else if (
+        ts.isPropertyAccessExpression(node)
+        && ts.isIdentifier(target)
+        && target.text === 'globalThis'
+        && DOM_GLOBAL_NAMES.has(node.name.text)
+      ) {
+        accesses.push({
+          kind: 'dom-global',
+          expression: `globalThis.${node.name.text}`,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      } else if (
+        ts.isElementAccessExpression(node)
+        && ts.isIdentifier(target)
+        && target.text === 'globalThis'
+      ) {
+        const key = extractStringFromExpression(node.argumentExpression)
+        if (key !== undefined && DOM_GLOBAL_NAMES.has(key)) {
+          accesses.push({
+            kind: 'dom-global',
+            expression: `globalThis['${key}']`,
+            line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+          })
+        }
+      }
+    }
+
+    // String & concatenated string literal collection for SQL ownership checks.
+    if (options.collectStrings === true) {
+      if (isPlusBinary(node) && !isPlusBinary(node.parent)) {
+        const parts = flattenPlusChain(node)
+        if (parts.some(isStringLikeNode)) {
+          let combined = ''
+          for (const part of parts) {
+            const unwrapped = unwrapParens(part)
+            if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+              combined += unwrapped.text
+            } else if (ts.isTemplateExpression(unwrapped)) {
+              combined += templateExpressionToText(unwrapped)
+              for (const span of unwrapped.templateSpans) {
+                visit(span.expression)
+              }
+            } else {
+              combined += ' __expr__ '
+              visit(unwrapped)
+            }
+          }
+          stringLiterals.push({
+            text: combined,
+            line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+          })
+          return
+        }
+      } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        stringLiterals.push({
+          text: node.text,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      } else if (ts.isTemplateExpression(node)) {
+        stringLiterals.push({
+          text: templateExpressionToText(node),
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+        })
+      }
+    }
+
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sourceFile)
+  return { imports, accesses, stringLiterals }
+}
+
+function isHonoSpecifier(spec: string): boolean {
+  return spec === 'hono' || spec.startsWith('hono/') || spec.startsWith('@hono/')
+}
+
+function isReactSpecifier(spec: string): boolean {
+  return /^react(?:-dom|-native)?(?:\/|$)/.test(spec)
+}
+
+function isElectronSpecifier(spec: string): boolean {
+  return spec === 'electron' || spec.startsWith('electron/')
+}
+
+function isSqliteOrDrizzleDriverSpecifier(spec: string): boolean {
+  return /^(?:@libsql\/client|better-sqlite3|bun:sqlite|drizzle-orm(?:\/.*)?|node:sqlite|sqlite3?)$/.test(spec)
+}
+
+function isNodeFsSpecifier(spec: string): boolean {
+  return /^(?:node:)?fs(?:\/promises)?$/.test(spec)
+}
+
+function isNodeProcessSpecifier(spec: string): boolean {
+  return /^(?:node:)?process$/.test(spec)
+}
+
+function isWorkspacePackageSpecifier(spec: string, packageName: string): boolean {
+  return spec === `@clinmesh/${packageName}` || spec.startsWith(`@clinmesh/${packageName}/`)
+}
+
+function resolveRelativeTarget(
+  importerRelPath: string,
+  specifier: string,
+  knownFiles: ReadonlySet<string>,
+): string | undefined {
+  if (!specifier.startsWith('.')) return undefined
+  const rawJoined = posix.normalize(posix.join(posix.dirname(importerRelPath), specifier))
+  if (knownFiles.has(rawJoined)) return rawJoined
+  if (rawJoined.endsWith('.js')) {
+    const asTs = `${rawJoined.slice(0, -3)}.ts`
+    if (knownFiles.has(asTs)) return asTs
+    const asTsx = `${rawJoined.slice(0, -3)}.tsx`
+    if (knownFiles.has(asTsx)) return asTsx
+  }
+  for (const suffix of ['.ts', '.tsx', '/index.ts', '/index.tsx']) {
+    const candidate = `${rawJoined}${suffix}`
+    if (knownFiles.has(candidate)) return candidate
+  }
+  return rawJoined
+}
+
+function getPropertyKeyName(name: ts.PropertyName): string | undefined {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
+    return name.text
+  }
+  return undefined
+}
+
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr
+  while (
+    ts.isAsExpression(current)
+    || ts.isSatisfiesExpression(current)
+    || ts.isParenthesizedExpression(current)
+  ) {
+    current = current.expression
+  }
+  return current
+}
+
+function parseObjectOwnershipEntry(obj: ts.ObjectLiteralExpression): TableOwnershipEntry | undefined {
+  let owner: string | undefined
+  let subModule: string | undefined
+  let runtimeCreated: boolean | undefined
+
+  for (const prop of obj.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue
+    const key = getPropertyKeyName(prop.name)
+    const value = unwrapExpression(prop.initializer)
+    if (key === 'owner') {
+      owner = extractStringFromExpression(value)
+    } else if (key === 'subModule') {
+      subModule = extractStringFromExpression(value)
+    } else if (key === 'runtimeCreated') {
+      if (value.kind === ts.SyntaxKind.TrueKeyword) runtimeCreated = true
+      else if (value.kind === ts.SyntaxKind.FalseKeyword) runtimeCreated = false
+    }
+  }
+
+  if (owner === undefined) return undefined
+  return {
+    owner: owner as ModuleOwnerId,
+    ...(subModule === undefined ? {} : { subModule }),
+    ...(runtimeCreated === undefined ? {} : { runtimeCreated }),
   }
 }
 
-if (errors.length === 0) {
-  console.log('verify-package-boundaries: package dependency rules satisfied.')
-} else {
-  console.error('verify-package-boundaries: violations found:')
-  for (const error of errors) console.error(`  ${error}`)
-  process.exitCode = 1
+/**
+ * Statically parses `TABLE_OWNERSHIP_MANIFEST` and `TABLE_PREFIX_OWNERSHIP`
+ * from a `table-ownership.ts` file via TypeScript AST so fixture tests and the
+ * real repo are verified without dynamic import caching.
+ */
+export function parseTableOwnershipManifestSource(
+  filePath: string,
+  sourceText: string,
+): ParsedOwnershipManifest {
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const tables: Record<string, TableOwnershipEntry> = {}
+  const prefixes: TablePrefixOwnershipEntry[] = []
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+      const init = unwrapExpression(node.initializer)
+      if (node.name.text === 'TABLE_OWNERSHIP_MANIFEST' && ts.isObjectLiteralExpression(init)) {
+        for (const prop of init.properties) {
+          if (!ts.isPropertyAssignment(prop)) continue
+          const tableName = getPropertyKeyName(prop.name)
+          const value = unwrapExpression(prop.initializer)
+          if (tableName === undefined || !ts.isObjectLiteralExpression(value)) continue
+          const entry = parseObjectOwnershipEntry(value)
+          if (entry !== undefined) {
+            tables[tableName.toLowerCase()] = entry
+          }
+        }
+      } else if (node.name.text === 'TABLE_PREFIX_OWNERSHIP' && ts.isArrayLiteralExpression(init)) {
+        for (const element of init.elements) {
+          const obj = unwrapExpression(element)
+          if (!ts.isObjectLiteralExpression(obj)) continue
+          let prefix: string | undefined
+          let owner: string | undefined
+          let subModule: string | undefined
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop)) continue
+            const key = getPropertyKeyName(prop.name)
+            const value = unwrapExpression(prop.initializer)
+            if (key === 'prefix') prefix = extractStringFromExpression(value)
+            else if (key === 'owner') owner = extractStringFromExpression(value)
+            else if (key === 'subModule') subModule = extractStringFromExpression(value)
+          }
+          if (prefix !== undefined && owner !== undefined) {
+            prefixes.push({
+              prefix: prefix.toLowerCase(),
+              owner: owner as ModuleOwnerId,
+              ...(subModule === undefined ? {} : { subModule }),
+              runtimeCreated: true,
+            })
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sourceFile)
+  return { tables, prefixes }
+}
+
+function lookupManifestOwner(
+  manifest: ParsedOwnershipManifest,
+  tableName: string,
+): TableOwnershipEntry | undefined {
+  const normalized = tableName.trim().toLowerCase()
+  const direct = manifest.tables[normalized]
+  if (direct !== undefined) return direct
+  for (const rule of manifest.prefixes) {
+    if (normalized.startsWith(rule.prefix)) {
+      return {
+        owner: rule.owner,
+        ...(rule.subModule === undefined ? {} : { subModule: rule.subModule }),
+        runtimeCreated: true,
+      }
+    }
+  }
+  return undefined
+}
+
+type SqlTokenKind = 'word' | 'quoted' | 'string' | 'punct' | 'number'
+
+interface SqlToken {
+  readonly kind: SqlTokenKind
+  readonly raw: string
+  readonly upper: string
+  readonly lower: string
+}
+
+function tokenizeSql(rawText: string): SqlToken[] {
+  const tokens: SqlToken[] = []
+  let i = 0
+  const length = rawText.length
+
+  while (i < length) {
+    const ch = rawText[i]!
+    const next = rawText[i + 1]
+
+    if (/\s/.test(ch)) {
+      i += 1
+      continue
+    }
+
+    // Line comment
+    if (ch === '-' && next === '-') {
+      i += 2
+      while (i < length && rawText[i] !== '\n') i += 1
+      continue
+    }
+
+    // Block comment
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < length && !(rawText[i] === '*' && rawText[i + 1] === '/')) i += 1
+      i += 2
+      continue
+    }
+
+    // Single-quoted SQL string literal
+    if (ch === '\'') {
+      let value = ''
+      i += 1
+      while (i < length) {
+        const inner = rawText[i]!
+        i += 1
+        if (inner === '\'') {
+          if (rawText[i] === '\'') {
+            value += '\''
+            i += 1
+          } else {
+            break
+          }
+        } else {
+          value += inner
+        }
+      }
+      tokens.push({ kind: 'string', raw: value, upper: value.toUpperCase(), lower: value.toLowerCase() })
+      continue
+    }
+
+    // Double-quoted or backtick identifier
+    if (ch === '"' || ch === '`') {
+      const quote = ch
+      let value = ''
+      i += 1
+      while (i < length) {
+        const inner = rawText[i]!
+        i += 1
+        if (inner === quote) {
+          if (rawText[i] === quote) {
+            value += quote
+            i += 1
+          } else {
+            break
+          }
+        } else {
+          value += inner
+        }
+      }
+      tokens.push({ kind: 'quoted', raw: value, upper: value.toUpperCase(), lower: value.toLowerCase() })
+      continue
+    }
+
+    // Bracket-quoted identifier [table]
+    if (ch === '[') {
+      let value = ''
+      i += 1
+      while (i < length && rawText[i] !== ']') {
+        value += rawText[i]!
+        i += 1
+      }
+      if (rawText[i] === ']') i += 1
+      tokens.push({ kind: 'quoted', raw: value, upper: value.toUpperCase(), lower: value.toLowerCase() })
+      continue
+    }
+
+    // Word / identifier
+    if (/[A-Za-z_]/.test(ch)) {
+      let value = ch
+      i += 1
+      while (i < length && /[A-Za-z0-9_]/.test(rawText[i]!)) {
+        value += rawText[i]!
+        i += 1
+      }
+      tokens.push({ kind: 'word', raw: value, upper: value.toUpperCase(), lower: value.toLowerCase() })
+      continue
+    }
+
+    // Number
+    if (/[0-9]/.test(ch)) {
+      let value = ch
+      i += 1
+      while (i < length && /[0-9.]/.test(rawText[i]!)) {
+        value += rawText[i]!
+        i += 1
+      }
+      tokens.push({ kind: 'number', raw: value, upper: value, lower: value })
+      continue
+    }
+
+    // Punctuation / operators
+    tokens.push({ kind: 'punct', raw: ch, upper: ch, lower: ch })
+    i += 1
+  }
+
+  return tokens
+}
+
+function isIdentToken(tok: SqlToken | undefined): tok is SqlToken {
+  return tok !== undefined && (tok.kind === 'word' || tok.kind === 'quoted')
+}
+
+function isMixedTitleCaseWord(tok: SqlToken): boolean {
+  return (
+    tok.kind === 'word'
+    && tok.raw.length >= 2
+    && /^[A-Z][a-z]+$/.test(tok.raw)
+  )
+}
+
+function readQualifiedTableName(
+  tokens: readonly SqlToken[],
+  startIndex: number,
+): { name: string; nextIndex: number } | undefined {
+  const first = tokens[startIndex]
+  if (!isIdentToken(first)) return undefined
+  if (tokens[startIndex + 1]?.raw === '.' && isIdentToken(tokens[startIndex + 2])) {
+    return { name: tokens[startIndex + 2]!.lower, nextIndex: startIndex + 3 }
+  }
+  return { name: first.lower, nextIndex: startIndex + 1 }
+}
+
+function findMatchingParen(tokens: readonly SqlToken[], openIndex: number): number {
+  let depth = 0
+  for (let i = openIndex; i < tokens.length; i += 1) {
+    const raw = tokens[i]!.raw
+    if (raw === '(') depth += 1
+    else if (raw === ')') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return tokens.length - 1
+}
+
+const FROM_CLAUSE_TERMINATORS = new Set([
+  'WHERE',
+  'GROUP',
+  'HAVING',
+  'ORDER',
+  'LIMIT',
+  'OFFSET',
+  'UNION',
+  'INTERSECT',
+  'EXCEPT',
+  'WINDOW',
+  'RETURNING',
+  'SET',
+  'VALUES',
+  'ON',
+  'USING',
+])
+
+const JOIN_MODIFIER_KEYWORDS = new Set([
+  'JOIN',
+  'INNER',
+  'LEFT',
+  'RIGHT',
+  'FULL',
+  'OUTER',
+  'CROSS',
+  'NATURAL',
+])
+
+const ALIAS_STOP_KEYWORDS = new Set([
+  ...FROM_CLAUSE_TERMINATORS,
+  ...JOIN_MODIFIER_KEYWORDS,
+  'SELECT',
+  'FROM',
+  'INTO',
+  'UPDATE',
+  'DELETE',
+  'INSERT',
+  'REPLACE',
+  'CREATE',
+  'ALTER',
+  'DROP',
+  'WITH',
+  'AND',
+  'OR',
+])
+
+const SQL_CONFLICT_ACTIONS = new Set(['ABORT', 'FAIL', 'IGNORE', 'REPLACE', 'ROLLBACK'])
+
+const SQL_SIGNAL_KEYWORDS = new Set([
+  'WHERE',
+  'JOIN',
+  'INNER',
+  'LEFT',
+  'RIGHT',
+  'CROSS',
+  'ORDER',
+  'GROUP',
+  'HAVING',
+  'LIMIT',
+  'UNION',
+  'INTERSECT',
+  'EXCEPT',
+  'DISTINCT',
+  'AS',
+  'RETURNING',
+  'VALUES',
+])
+
+const SQL_SIGNAL_PUNCT = new Set(['*', ',', '.', '(', ')', '=', '?', ':', '$', ';'])
+
+function recordTable(found: Set<string>, cteNames: ReadonlySet<string>, name: string): void {
+  if (name === '__expr__' || name.startsWith('sqlite_') || cteNames.has(name)) return
+  found.add(name)
+}
+
+function scanFromClauseTables(
+  tokens: readonly SqlToken[],
+  fromIndex: number,
+  found: Set<string>,
+  cteNames: ReadonlySet<string>,
+): void {
+  let idx = fromIndex + 1
+  let expectTableSource = true
+  let parenDepth = 0
+
+  while (idx < tokens.length) {
+    const tok = tokens[idx]!
+
+    if (tok.raw === '(') {
+      if (expectTableSource && parenDepth === 0) {
+        idx = findMatchingParen(tokens, idx) + 1
+        // Skip optional subquery alias
+        if (tokens[idx]?.kind === 'word' && tokens[idx]!.upper === 'AS' && isIdentToken(tokens[idx + 1])) {
+          idx += 2
+        } else if (isIdentToken(tokens[idx]) && !ALIAS_STOP_KEYWORDS.has(tokens[idx]!.upper)) {
+          idx += 1
+        }
+        expectTableSource = false
+        continue
+      }
+      parenDepth += 1
+      idx += 1
+      continue
+    }
+
+    if (tok.raw === ')') {
+      if (parenDepth === 0) break
+      parenDepth -= 1
+      idx += 1
+      continue
+    }
+
+    if (parenDepth > 0) {
+      idx += 1
+      continue
+    }
+
+    if (tok.raw === ';') break
+
+    if (expectTableSource) {
+      const table = readQualifiedTableName(tokens, idx)
+      if (table === undefined) break
+      // Reject table-valued function calls like json_each(...)
+      if (tokens[table.nextIndex]?.raw === '(') {
+        idx = findMatchingParen(tokens, table.nextIndex) + 1
+      } else {
+        recordTable(found, cteNames, table.name)
+        idx = table.nextIndex
+      }
+      // Skip optional table alias (`AS alias` or `alias`)
+      if (tokens[idx]?.kind === 'word' && tokens[idx]!.upper === 'AS' && isIdentToken(tokens[idx + 1])) {
+        idx += 2
+      } else if (isIdentToken(tokens[idx]) && !ALIAS_STOP_KEYWORDS.has(tokens[idx]!.upper)) {
+        idx += 1
+      }
+      expectTableSource = false
+      continue
+    }
+
+    if (tok.raw === ',') {
+      expectTableSource = true
+      idx += 1
+      continue
+    }
+
+    if (tok.kind === 'word' && tok.upper === 'JOIN') {
+      expectTableSource = true
+      idx += 1
+      continue
+    }
+
+    if (tok.kind === 'word' && JOIN_MODIFIER_KEYWORDS.has(tok.upper)) {
+      idx += 1
+      continue
+    }
+
+    if (tok.kind === 'word' && (tok.upper === 'ON' || tok.upper === 'USING')) {
+      idx += 1
+      continue
+    }
+
+    if (tok.kind === 'word' && FROM_CLAUSE_TERMINATORS.has(tok.upper)) {
+      break
+    }
+
+    idx += 1
+  }
+}
+
+function isProseSelectClause(
+  tokens: readonly SqlToken[],
+  selectIndex: number,
+  fromIndex: number,
+): boolean {
+  const selectTok = tokens[selectIndex]!
+  const fromTok = tokens[fromIndex]!
+
+  // Empty projection (`Select from user`) is not valid SQL.
+  if (fromIndex <= selectIndex + 1) return true
+
+  // Mixed-case prose like "Select item from user" with lowercase "from" and no SQL markers.
+  if (isMixedTitleCaseWord(selectTok) && fromTok.raw === 'from') {
+    for (let i = selectIndex + 1; i < tokens.length; i += 1) {
+      const tok = tokens[i]!
+      if (tok.kind === 'punct' && SQL_SIGNAL_PUNCT.has(tok.raw)) return false
+      if (tok.kind === 'word' && SQL_SIGNAL_KEYWORDS.has(tok.upper)) return false
+      if (tok.kind === 'number') return false
+    }
+    return true
+  }
+
+  return false
+}
+
+function findMatchingFromForSelect(tokens: readonly SqlToken[], selectIndex: number): number {
+  let depth = 0
+  for (let i = selectIndex + 1; i < tokens.length; i += 1) {
+    const tok = tokens[i]!
+    if (tok.raw === '(') depth += 1
+    else if (tok.raw === ')') {
+      if (depth === 0) return -1
+      depth -= 1
+    } else if (depth === 0) {
+      if (tok.raw === ';') return -1
+      if (tok.kind === 'word' && tok.upper === 'FROM') return i
+    }
+  }
+  return -1
+}
+
+function hasValidUpdateSetClause(tokens: readonly SqlToken[], setIndex: number): boolean {
+  const col = tokens[setIndex + 1]
+  if (col === undefined) return false
+  // SET (a, b) = (...)
+  if (col.raw === '(') {
+    const close = findMatchingParen(tokens, setIndex + 1)
+    return tokens[close + 1]?.raw === '='
+  }
+  if (!isIdentToken(col)) return false
+  // SET col = ...
+  if (tokens[setIndex + 2]?.raw === '=') return true
+  // SET alias.col = ...
+  if (
+    tokens[setIndex + 2]?.raw === '.'
+    && isIdentToken(tokens[setIndex + 3])
+    && tokens[setIndex + 4]?.raw === '='
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Extracts SQL table names referenced in SQL queries (DML, DDL, CTEs, subqueries,
+ * comma-joins, aliased UPDATEs, PRAGMA table_info) while avoiding false positives
+ * on ordinary English prose strings.
+ */
+export function extractSqlTableReferences(rawText: string): string[] {
+  const tokens = tokenizeSql(rawText)
+  if (tokens.length < 2) return []
+
+  const cteNames = new Set<string>()
+  const found = new Set<string>()
+  const statementStartIndices = new Set<number>([0])
+
+  // Pass 1: identify statement boundaries (after `;`, `(`, set operators, CTE lists).
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!
+    if (tok.raw === ';' || tok.raw === '(') {
+      if (i + 1 < tokens.length) statementStartIndices.add(i + 1)
+      continue
+    }
+    if (tok.kind === 'word' && (tok.upper === 'UNION' || tok.upper === 'INTERSECT' || tok.upper === 'EXCEPT')) {
+      const nextIdx = tokens[i + 1]?.upper === 'ALL' ? i + 2 : i + 1
+      if (nextIdx < tokens.length) statementStartIndices.add(nextIdx)
+      continue
+    }
+    if (tok.kind === 'word' && tok.upper === 'WITH' && statementStartIndices.has(i)) {
+      let cursor = tokens[i + 1]?.upper === 'RECURSIVE' ? i + 2 : i + 1
+      while (cursor < tokens.length) {
+        const cteIdent = tokens[cursor]
+        if (!isIdentToken(cteIdent)) break
+        let next = cursor + 1
+        // Optional column list: cte(a, b)
+        if (tokens[next]?.raw === '(') {
+          next = findMatchingParen(tokens, next) + 1
+        }
+        if (tokens[next]?.upper !== 'AS') break
+        next += 1
+        // Optional SQLite MATERIALIZED / NOT MATERIALIZED hint
+        if (tokens[next]?.upper === 'NOT' && tokens[next + 1]?.upper === 'MATERIALIZED') {
+          next += 2
+        } else if (tokens[next]?.upper === 'MATERIALIZED') {
+          next += 1
+        }
+        if (tokens[next]?.raw !== '(') break
+        cteNames.add(cteIdent.lower)
+        const closeIdx = findMatchingParen(tokens, next)
+        cursor = closeIdx + 1
+        if (tokens[cursor]?.raw === ',') {
+          cursor += 1
+          continue
+        }
+        statementStartIndices.add(cursor)
+        break
+      }
+    }
+  }
+
+  // Pass 2: parse SQL statements at statement boundaries.
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!statementStartIndices.has(i)) continue
+    const tok = tokens[i]!
+    if (tok.kind !== 'word') continue
+
+    // SELECT ... FROM t1 [alias], t2 [alias] [JOIN t3 ...]
+    if (tok.upper === 'SELECT') {
+      const fromIndex = findMatchingFromForSelect(tokens, i)
+      if (fromIndex !== -1 && !isProseSelectClause(tokens, i, fromIndex)) {
+        scanFromClauseTables(tokens, fromIndex, found, cteNames)
+      }
+      continue
+    }
+
+    // INSERT [OR <action>] INTO tbl (... | VALUES | SELECT | DEFAULT VALUES | WITH)
+    // REPLACE INTO tbl (... | VALUES | SELECT | DEFAULT VALUES | WITH)
+    if (tok.upper === 'INSERT' || tok.upper === 'REPLACE') {
+      let cursor = i + 1
+      if (
+        tok.upper === 'INSERT'
+        && tokens[cursor]?.upper === 'OR'
+        && tokens[cursor + 1] !== undefined
+        && SQL_CONFLICT_ACTIONS.has(tokens[cursor + 1]!.upper)
+      ) {
+        cursor += 2
+      }
+      if (tokens[cursor]?.upper !== 'INTO') continue
+      const table = readQualifiedTableName(tokens, cursor + 1)
+      if (table === undefined) continue
+      let after = table.nextIndex
+      if (tokens[after]?.upper === 'AS' && isIdentToken(tokens[after + 1])) {
+        after += 2
+      }
+      // Optional column list (...)
+      if (tokens[after]?.raw === '(') {
+        recordTable(found, cteNames, table.name)
+        const closeCol = findMatchingParen(tokens, after)
+        const follow = tokens[closeCol + 1]
+        if (follow?.upper === 'SELECT' || follow?.upper === 'WITH') {
+          statementStartIndices.add(closeCol + 1)
+        }
+        continue
+      }
+      const follow = tokens[after]
+      if (
+        follow?.upper === 'VALUES'
+        || follow?.upper === 'SELECT'
+        || follow?.upper === 'WITH'
+        || (follow?.upper === 'DEFAULT' && tokens[after + 1]?.upper === 'VALUES')
+      ) {
+        recordTable(found, cteNames, table.name)
+        if (follow.upper === 'SELECT' || follow.upper === 'WITH') {
+          statementStartIndices.add(after)
+        }
+      }
+      continue
+    }
+
+    // UPDATE [OR <action>] tbl [[AS] alias] SET col = ... [FROM ...]
+    if (tok.upper === 'UPDATE') {
+      let cursor = i + 1
+      if (
+        tokens[cursor]?.upper === 'OR'
+        && tokens[cursor + 1] !== undefined
+        && SQL_CONFLICT_ACTIONS.has(tokens[cursor + 1]!.upper)
+      ) {
+        cursor += 2
+      }
+      const table = readQualifiedTableName(tokens, cursor)
+      if (table === undefined) continue
+      let after = table.nextIndex
+      if (tokens[after]?.upper === 'AS' && isIdentToken(tokens[after + 1])) {
+        after += 2
+      } else if (
+        isIdentToken(tokens[after])
+        && tokens[after]!.upper !== 'SET'
+        && !ALIAS_STOP_KEYWORDS.has(tokens[after]!.upper)
+      ) {
+        after += 1
+      }
+      if (tokens[after]?.upper === 'SET' && hasValidUpdateSetClause(tokens, after)) {
+        recordTable(found, cteNames, table.name)
+        // Also support SQLite `UPDATE ... SET ... FROM other_tbl`
+        let depth = 0
+        for (let scan = after + 1; scan < tokens.length; scan += 1) {
+          const s = tokens[scan]!
+          if (s.raw === '(') depth += 1
+          else if (s.raw === ')') {
+            if (depth === 0) break
+            depth -= 1
+          } else if (depth === 0) {
+            if (s.raw === ';') break
+            if (s.kind === 'word' && s.upper === 'FROM') {
+              scanFromClauseTables(tokens, scan, found, cteNames)
+              break
+            }
+          }
+        }
+      }
+      continue
+    }
+
+    // DELETE FROM tbl [[AS] alias] [WHERE | RETURNING | ORDER | LIMIT | ; | EOF]
+    if (tok.upper === 'DELETE' && tokens[i + 1]?.upper === 'FROM') {
+      const table = readQualifiedTableName(tokens, i + 2)
+      if (table === undefined) continue
+      let after = table.nextIndex
+      if (tokens[after]?.upper === 'AS' && isIdentToken(tokens[after + 1])) {
+        after += 2
+      } else if (
+        isIdentToken(tokens[after])
+        && !ALIAS_STOP_KEYWORDS.has(tokens[after]!.upper)
+        && tokens[after + 1] !== undefined
+        && (
+          tokens[after + 1]!.upper === 'WHERE'
+          || tokens[after + 1]!.upper === 'RETURNING'
+          || tokens[after + 1]!.upper === 'ORDER'
+          || tokens[after + 1]!.upper === 'LIMIT'
+          || tokens[after + 1]!.raw === ';'
+          || tokens[after + 1]!.raw === ')'
+        )
+      ) {
+        after += 1
+      }
+      const nextTok = tokens[after]
+      const validDeleteTail = nextTok === undefined
+        || nextTok.raw === ';'
+        || nextTok.raw === ')'
+        || (
+          nextTok.kind === 'word'
+          && (
+            nextTok.upper === 'WHERE'
+            || nextTok.upper === 'RETURNING'
+            || nextTok.upper === 'ORDER'
+            || nextTok.upper === 'LIMIT'
+          )
+        )
+      if (validDeleteTail) {
+        if (isMixedTitleCaseWord(tok) && tokens[i + 1]!.raw === 'from' && nextTok === undefined) {
+          continue
+        }
+        recordTable(found, cteNames, table.name)
+      }
+      continue
+    }
+
+    // DDL: CREATE [TEMP|TEMPORARY|VIRTUAL] TABLE [IF NOT EXISTS] tbl (|AS|USING
+    //      CREATE [UNIQUE] INDEX [IF NOT EXISTS] idx ON tbl (
+    if (tok.upper === 'CREATE') {
+      let cursor = i + 1
+      if (
+        tokens[cursor]?.upper === 'TEMP'
+        || tokens[cursor]?.upper === 'TEMPORARY'
+        || tokens[cursor]?.upper === 'VIRTUAL'
+        || tokens[cursor]?.upper === 'UNIQUE'
+      ) {
+        cursor += 1
+      }
+      if (tokens[cursor]?.upper === 'TABLE') {
+        cursor += 1
+        if (
+          tokens[cursor]?.upper === 'IF'
+          && tokens[cursor + 1]?.upper === 'NOT'
+          && tokens[cursor + 2]?.upper === 'EXISTS'
+        ) {
+          cursor += 3
+        }
+        const table = readQualifiedTableName(tokens, cursor)
+        if (table !== undefined) {
+          const follow = tokens[table.nextIndex]
+          if (follow?.raw === '(' || follow?.upper === 'AS' || follow?.upper === 'USING') {
+            recordTable(found, cteNames, table.name)
+            if (follow.upper === 'AS' && (tokens[table.nextIndex + 1]?.upper === 'SELECT' || tokens[table.nextIndex + 1]?.upper === 'WITH')) {
+              statementStartIndices.add(table.nextIndex + 1)
+            }
+          }
+        }
+      } else if (tokens[cursor]?.upper === 'INDEX') {
+        cursor += 1
+        if (
+          tokens[cursor]?.upper === 'IF'
+          && tokens[cursor + 1]?.upper === 'NOT'
+          && tokens[cursor + 2]?.upper === 'EXISTS'
+        ) {
+          cursor += 3
+        }
+        const indexIdent = readQualifiedTableName(tokens, cursor)
+        if (indexIdent !== undefined && tokens[indexIdent.nextIndex]?.upper === 'ON') {
+          const table = readQualifiedTableName(tokens, indexIdent.nextIndex + 1)
+          if (table !== undefined && tokens[table.nextIndex]?.raw === '(') {
+            recordTable(found, cteNames, table.name)
+          }
+        }
+      }
+      continue
+    }
+
+    // DDL: ALTER TABLE tbl (ADD | RENAME | DROP)
+    if (tok.upper === 'ALTER' && tokens[i + 1]?.upper === 'TABLE') {
+      const table = readQualifiedTableName(tokens, i + 2)
+      if (table !== undefined) {
+        const action = tokens[table.nextIndex]?.upper
+        if (action === 'ADD' || action === 'RENAME' || action === 'DROP') {
+          recordTable(found, cteNames, table.name)
+          if (action === 'RENAME' && tokens[table.nextIndex + 1]?.upper === 'TO') {
+            const renamed = readQualifiedTableName(tokens, table.nextIndex + 2)
+            if (renamed !== undefined) recordTable(found, cteNames, renamed.name)
+          }
+        }
+      }
+      continue
+    }
+
+    // DDL: DROP TABLE [IF EXISTS] tbl
+    if (tok.upper === 'DROP' && tokens[i + 1]?.upper === 'TABLE') {
+      let cursor = i + 2
+      if (tokens[cursor]?.upper === 'IF' && tokens[cursor + 1]?.upper === 'EXISTS') {
+        cursor += 2
+      }
+      const table = readQualifiedTableName(tokens, cursor)
+      if (table !== undefined) {
+        const nextTok = tokens[table.nextIndex]
+        if (nextTok === undefined || nextTok.raw === ';' || nextTok.raw === ')') {
+          recordTable(found, cteNames, table.name)
+        }
+      }
+      continue
+    }
+
+    // PRAGMA table_info(tbl)
+    if (
+      tok.upper === 'PRAGMA'
+      && tokens[i + 1]?.lower === 'table_info'
+      && tokens[i + 2]?.raw === '('
+    ) {
+      const arg = tokens[i + 3]
+      if (arg !== undefined && (arg.kind === 'word' || arg.kind === 'quoted' || arg.kind === 'string')) {
+        recordTable(found, cteNames, arg.lower)
+      }
+    }
+  }
+
+  return [...found].toSorted()
+}
+
+function findCyclesInGraph(graph: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
+  const indexMap = new Map<string, number>()
+  const lowLink = new Map<string, number>()
+  const onStack = new Set<string>()
+  const stack: string[] = []
+  let currentIndex = 0
+  const cycles: string[][] = []
+
+  const allNodes = new Set<string>()
+  for (const [node, neighbors] of graph) {
+    allNodes.add(node)
+    for (const neighbor of neighbors) allNodes.add(neighbor)
+  }
+
+  const strongConnect = (node: string): void => {
+    indexMap.set(node, currentIndex)
+    lowLink.set(node, currentIndex)
+    currentIndex += 1
+    stack.push(node)
+    onStack.add(node)
+
+    const neighbors = [...(graph.get(node) ?? [])].toSorted()
+    for (const neighbor of neighbors) {
+      if (!indexMap.has(neighbor)) {
+        strongConnect(neighbor)
+        lowLink.set(node, Math.min(lowLink.get(node)!, lowLink.get(neighbor)!))
+      } else if (onStack.has(neighbor)) {
+        lowLink.set(node, Math.min(lowLink.get(node)!, indexMap.get(neighbor)!))
+      }
+    }
+
+    if (lowLink.get(node) === indexMap.get(node)) {
+      const component: string[] = []
+      while (stack.length > 0) {
+        const member = stack.pop()!
+        onStack.delete(member)
+        component.push(member)
+        if (member === node) break
+      }
+
+      if (component.length > 1) {
+        const componentSet = new Set(component)
+        const start = [...component].toSorted()[0]!
+        const cyclePath = traceCycleInComponent(start, componentSet, graph)
+        cycles.push(cyclePath)
+      } else if (component.length === 1) {
+        const single = component[0]!
+        if (graph.get(single)?.has(single) === true) {
+          cycles.push([single, single])
+        }
+      }
+    }
+  }
+
+  for (const node of [...allNodes].toSorted()) {
+    if (!indexMap.has(node)) {
+      strongConnect(node)
+    }
+  }
+
+  return cycles
+}
+
+function traceCycleInComponent(
+  start: string,
+  component: ReadonlySet<string>,
+  graph: ReadonlyMap<string, ReadonlySet<string>>,
+): string[] {
+  const path: string[] = []
+  const pathIndex = new Map<string, number>()
+
+  const dfs = (node: string): string[] | undefined => {
+    pathIndex.set(node, path.length)
+    path.push(node)
+
+    const neighbors = [...(graph.get(node) ?? [])]
+      .filter(neighbor => component.has(neighbor))
+      .toSorted()
+
+    for (const neighbor of neighbors) {
+      const seenAt = pathIndex.get(neighbor)
+      if (seenAt !== undefined) {
+        return [...path.slice(seenAt), neighbor]
+      }
+      const found = dfs(neighbor)
+      if (found !== undefined) return found
+    }
+
+    path.pop()
+    pathIndex.delete(node)
+    return undefined
+  }
+
+  return dfs(start) ?? [...component].toSorted()
+}
+
+function addEdge(graph: Map<string, Set<string>>, from: string, to: string): void {
+  const existing = graph.get(from)
+  if (existing !== undefined) {
+    existing.add(to)
+  } else {
+    graph.set(from, new Set([to]))
+  }
+}
+
+function listWorkspaceFiles(rootDir: string, patterns: readonly string[]): string[] {
+  const found = new Set<string>()
+  for (const pattern of patterns) {
+    for (const rawPath of globSync(pattern, { cwd: rootDir })) {
+      const normalized = toPosixPath(rawPath)
+      if (
+        normalized.includes('/node_modules/')
+        || normalized.includes('/dist/')
+        || normalized.includes('/.turbo/')
+      ) {
+        continue
+      }
+      found.add(normalized)
+    }
+  }
+  return [...found].toSorted()
+}
+
+function parseServerModulePath(relPath: string): { moduleId: string; rest: string } | undefined {
+  const match = /^apps\/server\/src\/modules\/([^/]+)\/(.+)$/.exec(relPath)
+  if (match === null) return undefined
+  const moduleId = match[1]
+  const rest = match[2]
+  if (moduleId === undefined || rest === undefined) return undefined
+  return { moduleId, rest }
+}
+
+function isTestFile(relPath: string): boolean {
+  return /\.(?:test|spec)\.[cm]?tsx?$/.test(relPath)
+}
+
+export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationResult {
+  const errors: string[] = []
+
+  const allFiles = listWorkspaceFiles(rootDir, [
+    'packages/contracts/**/*.{ts,tsx}',
+    'packages/core/**/*.{ts,tsx}',
+    'packages/ontology/**/*.{ts,tsx}',
+    'packages/ui/**/*.{ts,tsx}',
+    'packages/data-foundation/**/*.{ts,tsx}',
+    'packages/agent-mirage/**/*.{ts,tsx}',
+    'apps/server/src/**/*.{ts,tsx}',
+  ])
+  const knownFiles = new Set(allFiles)
+
+  // 1. Resolve table ownership manifest (from rootDir if present, else canonical manifest).
+  const manifestPath = resolve(rootDir, 'apps/server/src/kernel/table-ownership.ts')
+  const drizzleDir = resolve(rootDir, 'apps/server/drizzle')
+  const hasLocalManifest = existsSync(manifestPath)
+  const hasDrizzleDir = existsSync(drizzleDir)
+
+  let ownershipManifest: ParsedOwnershipManifest = {
+    tables: TABLE_OWNERSHIP_MANIFEST,
+    prefixes: TABLE_PREFIX_OWNERSHIP,
+  }
+
+  if (hasLocalManifest) {
+    const manifestSource = readFileSync(manifestPath, 'utf8')
+    ownershipManifest = parseTableOwnershipManifestSource(manifestPath, manifestSource)
+  }
+
+  if (hasDrizzleDir) {
+    if (!hasLocalManifest) {
+      errors.push(
+        'apps/server/src/kernel/table-ownership.ts: table ownership manifest is missing while apps/server/drizzle/ exists',
+      )
+    } else {
+      const activeTables = parseActiveMigrationTables(drizzleDir)
+      const activeSet = new Set(activeTables)
+      for (const table of activeTables) {
+        if (lookupManifestOwner(ownershipManifest, table) === undefined) {
+          errors.push(
+            `apps/server/src/kernel/table-ownership.ts: active migration table "${table}" has no registered owner`,
+          )
+        }
+      }
+      for (const [table, entry] of Object.entries(ownershipManifest.tables)) {
+        if (entry.runtimeCreated === true) continue
+        if (!activeSet.has(table)) {
+          errors.push(
+            `apps/server/src/kernel/table-ownership.ts: manifest table "${table}" does not exist in active migrations`,
+          )
+        }
+      }
+    }
+  }
+
+  // Graphs for cycle detection across modules, inside modules, and inside kernel.
+  const moduleGraph = new Map<string, Set<string>>()
+  const internalModuleGraphs = new Map<string, Map<string, Set<string>>>()
+  const kernelFileGraph = new Map<string, Set<string>>()
+
+  let checkedFiles = 0
+
+  for (const relPath of allFiles) {
+    const isContracts = relPath.startsWith('packages/contracts/')
+    const isCore = relPath.startsWith('packages/core/')
+    const isOntology = relPath.startsWith('packages/ontology/')
+    const isUi = relPath.startsWith('packages/ui/')
+    const isDataFoundation = relPath.startsWith('packages/data-foundation/')
+    const isAgentMirage = relPath.startsWith('packages/agent-mirage/')
+    const isLegacyServerDomain = relPath.startsWith('apps/server/src/domain/')
+    const isServerKernel = relPath.startsWith('apps/server/src/kernel/')
+    const serverModule = parseServerModulePath(relPath)
+    const isOtherServerSource = relPath.startsWith('apps/server/src/')
+      && !isServerKernel
+      && serverModule === undefined
+
+    if (
+      !isContracts
+      && !isCore
+      && !isOntology
+      && !isUi
+      && !isDataFoundation
+      && !isAgentMirage
+      && !isLegacyServerDomain
+      && !isServerKernel
+      && serverModule === undefined
+      && !isOtherServerSource
+    ) {
+      continue
+    }
+
+    checkedFiles += 1
+    const absPath = resolve(rootDir, relPath)
+    const content = readFileSync(absPath, 'utf8')
+    const collectStrings = serverModule !== undefined && !isTestFile(relPath)
+    const signals = extractSourceSignals(relPath, content, { collectStrings })
+
+    // 2. Shared workspace packages rules (aligned with packages/AGENTS.md)
+    if (isContracts) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isHonoSpecifier(imp.specifier)
+          || isReactSpecifier(imp.specifier)
+          || isElectronSpecifier(imp.specifier)
+          || isSqliteOrDrizzleDriverSpecifier(imp.specifier)
+          || isNodeProcessSpecifier(imp.specifier)
+          || isWorkspacePackageSpecifier(imp.specifier, 'core')
+          || isWorkspacePackageSpecifier(imp.specifier, 'ontology')
+          || isWorkspacePackageSpecifier(imp.specifier, 'ui')
+          || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || resolved?.startsWith('apps/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: contracts must stay independent of runtime frameworks, other workspace packages, and platform APIs ("${imp.specifier}")`,
+          )
+        }
+      }
+      for (const access of signals.accesses) {
+        errors.push(
+          `${relPath}:${access.line}: contracts must stay independent of DOM, storage, and environment globals ("${access.expression}")`,
+        )
+      }
+    }
+
+    if (isCore) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isHonoSpecifier(imp.specifier)
+          || isReactSpecifier(imp.specifier)
+          || isElectronSpecifier(imp.specifier)
+          || isSqliteOrDrizzleDriverSpecifier(imp.specifier)
+          || isNodeProcessSpecifier(imp.specifier)
+          || isWorkspacePackageSpecifier(imp.specifier, 'ontology')
+          || isWorkspacePackageSpecifier(imp.specifier, 'ui')
+          || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || resolved?.startsWith('apps/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: core must only depend on contracts and platform-neutral libraries ("${imp.specifier}")`,
+          )
+        }
+      }
+      for (const access of signals.accesses) {
+        errors.push(
+          `${relPath}:${access.line}: core must stay independent of DOM, storage, and environment globals ("${access.expression}")`,
+        )
+      }
+    }
+
+    if (isOntology) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isHonoSpecifier(imp.specifier)
+          || isReactSpecifier(imp.specifier)
+          || isSqliteOrDrizzleDriverSpecifier(imp.specifier)
+          || isNodeProcessSpecifier(imp.specifier)
+          || isWorkspacePackageSpecifier(imp.specifier, 'core')
+          || isWorkspacePackageSpecifier(imp.specifier, 'ui')
+          || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || resolved?.startsWith('apps/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: ontology must only depend on contracts and platform-neutral libraries (forbids core, Hono, React, SQLite drivers, UI, and server; got "${imp.specifier}")`,
+          )
+        }
+      }
+      for (const access of signals.accesses) {
+        if (access.kind === 'env') {
+          errors.push(
+            `${relPath}:${access.line}: ontology must not access environment variables ("${access.expression}")`,
+          )
+        }
+      }
+    }
+
+    if (isUi) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isWorkspacePackageSpecifier(imp.specifier, 'core')
+          || isWorkspacePackageSpecifier(imp.specifier, 'ontology')
+          || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || resolved?.startsWith('apps/server/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: ui primitives must not depend on business core, ontology, data-foundation, or server ("${imp.specifier}")`,
+          )
+        }
+      }
+    }
+
+    if (isDataFoundation) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isReactSpecifier(imp.specifier)
+          || isHonoSpecifier(imp.specifier)
+          || isWorkspacePackageSpecifier(imp.specifier, 'ui')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || resolved?.startsWith('apps/server/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: data-foundation may depend on contracts but must not import React, Hono, UI, agent-mirage, or server internals ("${imp.specifier}")`,
+          )
+        }
+      }
+    }
+
+    if (isAgentMirage) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isReactSpecifier(imp.specifier)
+          || isHonoSpecifier(imp.specifier)
+          || isWorkspacePackageSpecifier(imp.specifier, 'ui')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || resolved?.startsWith('apps/server/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: agent-mirage may depend on contracts and data-foundation but must not import React, Hono, UI, or server internals ("${imp.specifier}")`,
+          )
+        }
+      }
+    }
+
+    // 3. Pure server domain rule (legacy apps/server/src/domain/ AND modules/*/domain/)
+    const isModuleDomain = serverModule !== undefined && serverModule.rest.startsWith('domain/')
+    if (isLegacyServerDomain || isModuleDomain) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isHonoSpecifier(imp.specifier)
+          || isReactSpecifier(imp.specifier)
+          || isSqliteOrDrizzleDriverSpecifier(imp.specifier)
+          || isNodeFsSpecifier(imp.specifier)
+          || isNodeProcessSpecifier(imp.specifier)
+          || resolved?.startsWith('apps/server/src/infrastructure/sqlite/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: server domain must stay pure (forbids Hono, React, SQLite/Drizzle drivers, infrastructure/sqlite, node:fs, and node:process; got "${imp.specifier}")`,
+          )
+        }
+      }
+      for (const access of signals.accesses) {
+        if (access.kind === 'env') {
+          errors.push(
+            `${relPath}:${access.line}: server domain must not access environment variables ("${access.expression}")`,
+          )
+        }
+      }
+    }
+
+    // 4. Server kernel (L0) rules
+    if (isServerKernel) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === undefined) continue
+        if (resolved.startsWith('apps/server/src/modules/')) {
+          errors.push(
+            `${relPath}:${imp.line}: kernel (L0) must not import from server modules ("${resolved}")`,
+          )
+        } else if (resolved.startsWith('apps/server/src/kernel/') && resolved !== relPath) {
+          addEdge(kernelFileGraph, relPath, resolved)
+        }
+      }
+    }
+
+    // 5. Non-module server files (app.ts, runtime.ts, application/**, etc.): forbid deep module imports
+    if (isOtherServerSource) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === undefined) continue
+        const targetModule = parseServerModulePath(resolved)
+        if (targetModule === undefined) continue
+        if (targetModule.rest !== 'index.ts' && targetModule.rest !== 'ports.ts') {
+          errors.push(
+            `${relPath}:${imp.line}: deep import into module "${targetModule.moduleId}/${targetModule.rest}" from non-module server file is forbidden (only "index.ts" or "ports.ts" may be imported)`,
+          )
+        }
+      }
+    }
+
+    // 6. Server modular monolith rules: encapsulation, layering DAG, internal DAG, table ownership
+    if (serverModule !== undefined) {
+      const { moduleId: modA, rest: restA } = serverModule
+      const layerA = SERVER_MODULE_LAYER_MAP[modA]
+      if (layerA === undefined) {
+        errors.push(
+          `${relPath}: unknown server module "${modA}" is not registered in SERVER_MODULE_LAYER_MAP`,
+        )
+      }
+
+      let internalGraph = internalModuleGraphs.get(modA)
+      if (internalGraph === undefined) {
+        internalGraph = new Map<string, Set<string>>()
+        internalModuleGraphs.set(modA, internalGraph)
+      }
+
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === undefined) continue
+        const targetModule = parseServerModulePath(resolved)
+        if (targetModule === undefined) continue
+
+        if (targetModule.moduleId === modA) {
+          if (resolved !== relPath) {
+            addEdge(internalGraph, relPath, resolved)
+          }
+          continue
+        }
+
+        const modB = targetModule.moduleId
+        const restB = targetModule.rest
+        addEdge(moduleGraph, modA, modB)
+
+        // (a) Encapsulation: only index.ts or ports.ts may be imported across modules.
+        if (restB !== 'index.ts' && restB !== 'ports.ts') {
+          errors.push(
+            `${relPath}:${imp.line}: cross-module deep import from "${modA}" into "${modB}/${restB}" is forbidden (only "index.ts" or "ports.ts" may be imported)`,
+          )
+        }
+
+        // (b) Layering DAG: lower layers allowed; same-layer across ALL layers (L1..L4) restricted to ports.ts; upward forbidden.
+        const layerB = SERVER_MODULE_LAYER_MAP[modB]
+        if (layerA !== undefined && layerB !== undefined) {
+          if (layerB > layerA) {
+            errors.push(
+              `${relPath}:${imp.line}: upward layer import forbidden ("${modA}" L${layerA} -> "${modB}" L${layerB})`,
+            )
+          } else if (layerB === layerA && restB === 'index.ts') {
+            errors.push(
+              `${relPath}:${imp.line}: same-layer L${layerA} import ("${modA}" -> "${modB}") must go through "ports.ts" instead of "index.ts"`,
+            )
+          }
+        }
+      }
+
+      // (d) SQL table ownership check inside modules/<X>/**
+      if (!isTestFile(relPath)) {
+        const isInfra = restA.startsWith('infra/')
+        const reportedForFile = new Set<string>()
+        for (const literal of signals.stringLiterals) {
+          for (const tableName of extractSqlTableReferences(literal.text)) {
+            const ownership = lookupManifestOwner(ownershipManifest, tableName)
+            if (ownership === undefined) continue
+
+            if (!isInfra) {
+              const dedupKey = `outside-infra:${tableName}:${literal.line}`
+              if (!reportedForFile.has(dedupKey)) {
+                reportedForFile.add(dedupKey)
+                errors.push(
+                  `${relPath}:${literal.line}: direct SQL reference to table "${tableName}" (owned by "${ownership.owner}") is forbidden outside modules/${modA}/infra/`,
+                )
+              }
+            } else {
+              const allowed = ownership.owner === modA
+                || (ownership.subModule !== undefined && ownership.subModule === modA)
+              if (!allowed) {
+                const dedupKey = `cross-owner:${tableName}:${literal.line}`
+                if (!reportedForFile.has(dedupKey)) {
+                  reportedForFile.add(dedupKey)
+                  errors.push(
+                    `${relPath}:${literal.line}: module "${modA}" infra must not directly query table "${tableName}" owned by "${ownership.owner}"`,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 7. Cycle detection across modules, inside each module, and inside kernel.
+  for (const cycle of findCyclesInGraph(moduleGraph)) {
+    errors.push(`apps/server/src/modules: cyclic dependency across server modules: ${cycle.join(' -> ')}`)
+  }
+  for (const [modId, internalGraph] of [...internalModuleGraphs.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+    for (const cycle of findCyclesInGraph(internalGraph)) {
+      errors.push(`apps/server/src/modules/${modId}: cyclic file dependency inside module: ${cycle.join(' -> ')}`)
+    }
+  }
+  for (const cycle of findCyclesInGraph(kernelFileGraph)) {
+    errors.push(`apps/server/src/kernel: cyclic file dependency inside kernel: ${cycle.join(' -> ')}`)
+  }
+
+  return { errors, checkedFiles }
+}
+
+function isMainModule(): boolean {
+  const entrypoint = process.argv[1]
+  if (entrypoint === undefined) return false
+  return pathToFileURL(resolve(entrypoint)).href === import.meta.url
+}
+
+if (isMainModule()) {
+  const root = resolve(import.meta.dirname, '../..')
+  const result = verifyPackageBoundaries(root)
+  if (result.errors.length === 0) {
+    console.log(`verify-package-boundaries: package dependency rules satisfied (${result.checkedFiles} files checked).`)
+  } else {
+    console.error('verify-package-boundaries: violations found:')
+    for (const error of result.errors) console.error(`  ${error}`)
+    process.exitCode = 1
+  }
 }
