@@ -1812,4 +1812,89 @@ export class HospitalCatalogRepository {
         AND json_type(config_json, '$.inpatientBillingTrigger') IS NULL
     `).run(workspaceId, epoch, serviceId)
   }
+
+  copyPublishedInvestigationServicesToEpoch(
+    workspaceId: string,
+    fromEpoch: string,
+    toEpoch: string,
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT OR REPLACE INTO hospital_service_catalog (
+        workspace_id, epoch, service_id, code, name_zh, name_en,
+        version, active, config_json
+      )
+      SELECT workspace_id, ?, service_id, code, name_zh, name_en,
+        version, active, config_json
+      FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ?
+        AND (
+          json_type(config_json, '$.laboratoryService') = 'object'
+          OR json_type(config_json, '$.imagingService') = 'object'
+          OR json_type(config_json, '$.examinationService') = 'object'
+          OR json_type(config_json, '$.pathologyService') = 'object'
+        )
+    `).run(toEpoch, workspaceId, fromEpoch)
+  }
+
+  seedEpochOutpatientCatalog(
+    workspaceId: string,
+    epoch: string,
+    items: Iterable<readonly [string, string, string, string, string, number, string]>,
+  ): void {
+    const insertCatalog = this.#database.driver.prepare(`
+      INSERT INTO outpatient_catalog (
+        workspace_id, epoch, item_id, kind, code, name_zh, name_en,
+        price_fen, version, active, config_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)
+    `)
+    for (const item of items) {
+      insertCatalog.run(workspaceId, epoch, ...item)
+    }
+  }
+
+  seedEpochHospitalServices(
+    workspaceId: string,
+    epoch: string,
+    services: ReadonlyArray<{
+      readonly serviceId: string
+      readonly code: string
+      readonly nameZh: string
+      readonly nameEn: string
+      readonly configJson: string
+    }>,
+  ): void {
+    const insertService = this.#database.driver.prepare(`
+      INSERT INTO hospital_service_catalog (
+        workspace_id, epoch, service_id, code, name_zh, name_en,
+        version, active, config_json
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)
+    `)
+    for (const service of services) {
+      insertService.run(
+        workspaceId,
+        epoch,
+        service.serviceId,
+        service.code,
+        service.nameZh,
+        service.nameEn,
+        service.configJson,
+      )
+    }
+  }
+
+  seedEpochDiagnosisCatalog(
+    workspaceId: string,
+    epoch: string,
+    diagnoses: ReadonlyArray<readonly [string, string, string, string, string]>,
+  ): void {
+    const insertDiagnosis = this.#database.driver.prepare(`
+      INSERT INTO diagnosis_catalog (
+        workspace_id, epoch, item_id, code_system, code, name_zh, name_en,
+        version, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)
+    `)
+    for (const diagnosis of diagnoses) {
+      insertDiagnosis.run(workspaceId, epoch, ...diagnosis)
+    }
+  }
 }

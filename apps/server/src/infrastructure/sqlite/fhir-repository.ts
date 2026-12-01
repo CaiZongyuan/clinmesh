@@ -220,6 +220,59 @@ export class FhirRepository {
     return rows.map(row => parseStoredResource(row.content_json))
   }
 
+  listEncounterFinalObservationJsons(context: RepositoryContext, encounterId: string): string[] {
+    const rows = z.array(z.object({ content_json: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT content_json
+        FROM fhir_resource
+        WHERE workspace_id = ? AND epoch = ? AND deleted = 0
+          AND resource_type = 'Observation'
+          AND json_extract(content_json, '$.encounter.reference') = ?
+          AND json_extract(content_json, '$.status') IN ('final', 'amended', 'corrected')
+      `).all(context.workspaceId, context.epoch, `Encounter/${encounterId}`),
+    )
+    return rows.map(row => row.content_json)
+  }
+
+  listFormalEvidenceJsons(
+    context: RepositoryContext,
+    patientId: string,
+    encounterId: string,
+    limit: number,
+  ): string[] {
+    const rows = z.array(z.object({ content_json: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT content_json
+        FROM fhir_resource
+        WHERE workspace_id = ? AND epoch = ? AND deleted = 0
+          AND resource_type IN ('Condition', 'Observation')
+          AND (
+            json_extract(content_json, '$.encounter.reference') = ?
+            OR (
+              resource_type = 'Condition'
+              AND json_extract(content_json, '$.subject.reference') = ?
+            )
+          )
+        ORDER BY last_updated DESC, resource_type, resource_id
+        LIMIT ?
+      `).all(context.workspaceId, context.epoch, `Encounter/${encounterId}`, `Patient/${patientId}`, limit),
+    )
+    return rows.map(row => row.content_json)
+  }
+
+  listPatientClinicalResourceJsons(context: RepositoryContext, patientId: string): string[] {
+    const rows = z.array(z.object({ content_json: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT content_json
+        FROM fhir_resource
+        WHERE workspace_id = ? AND epoch = ? AND deleted = 0
+          AND resource_type IN ('Condition', 'Observation', 'Procedure')
+          AND json_extract(content_json, '$.subject.reference') = ?
+      `).all(context.workspaceId, context.epoch, `Patient/${patientId}`),
+    )
+    return rows.map(row => row.content_json)
+  }
+
   readBatch(
     context: RepositoryContext,
     resourceType: string,

@@ -1725,4 +1725,34 @@ export class PharmacyRepository {
       WHERE workspace_id = ? AND epoch = ? AND prescription_id = ? AND medication_request_id = ?
     `).run(unitPriceFen, coverageJson, context.workspaceId, context.epoch, prescriptionId, medicationRequestId)
   }
+
+  seedEpochInventoryLots(
+    workspaceId: string,
+    epoch: string,
+    lots: ReadonlyArray<{
+      readonly lotId: string
+      readonly itemId: string
+      readonly lotNumber: string
+      readonly expiresOn: string
+      readonly quantity: number
+    }>,
+  ): void {
+    const insertLot = this.#database.driver.prepare(`
+      INSERT INTO inventory_lot (
+        workspace_id, epoch, lot_id, medication_id, location_id,
+        lot_number, expires_on, quantity_on_hand, version
+      ) VALUES (?, ?, ?, ?, 'location-pharmacist', ?, ?, ?, 1)
+    `)
+    for (const lot of lots) {
+      insertLot.run(
+        workspaceId,
+        epoch,
+        lot.lotId,
+        lot.itemId,
+        lot.lotNumber,
+        lot.expiresOn,
+        lot.quantity,
+      )
+    }
+  }
 }

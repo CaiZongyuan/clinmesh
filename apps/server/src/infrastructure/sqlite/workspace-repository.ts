@@ -16,6 +16,14 @@ const scenarioRunStatusRowSchema = z.object({
   status: z.string(),
 })
 
+const activeEpochRunStatusRowSchema = z.object({
+  status: z.enum(['active', 'closed', 'completed']),
+})
+
+const countRowSchema = z.object({
+  count: z.number().int().nonnegative(),
+}).strict()
+
 const activeWorkspaceRowSchema = z.object({
   workspaceId: z.string(),
   epoch: z.string(),
@@ -149,6 +157,93 @@ export class WorkspaceRepository {
       activeEpoch: row.active_epoch,
       policyVersion: row.policy_version,
     }
+  }
+
+  isEpochActive(workspaceId: string, epoch: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM workspace AS w
+      JOIN workspace_epoch AS e
+        ON e.workspace_id = w.workspace_id
+       AND e.epoch = w.active_epoch
+      WHERE w.workspace_id = ? AND w.active_epoch = ? AND e.state = 'active'
+    `).get(workspaceId, epoch) !== undefined
+  }
+
+  getActiveEpochRunStatus(
+    workspaceId: string,
+    epoch: string,
+    scenarioRunId: string,
+  ): 'active' | 'closed' | 'completed' | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT run.status
+      FROM workspace
+      JOIN scenario_run AS run
+        ON run.workspace_id = workspace.workspace_id
+       AND run.epoch = workspace.active_epoch
+      WHERE workspace.workspace_id = ?
+        AND workspace.active_epoch = ?
+        AND run.scenario_run_id = ?
+    `).get(workspaceId, epoch, scenarioRunId)
+    if (raw === undefined) return undefined
+    return activeEpochRunStatusRowSchema.parse(raw).status
+  }
+
+  countEpochs(workspaceId: string): number {
+    return countRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count FROM workspace_epoch WHERE workspace_id = ?
+      `).get(workspaceId),
+    ).count
+  }
+
+  beginEpochTransition(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scenarioRunId: string
+    readonly scenarioId: string
+    readonly now: string
+  }): void {
+    this.#database.driver.prepare(`
+      INSERT INTO workspace_epoch (
+        workspace_id, epoch, state, scenario_id, created_at, activated_at
+      ) VALUES (?, ?, 'building', ?, ?, ?)
+    `).run(input.workspaceId, input.epoch, input.scenarioId, input.now, input.now)
+    this.#database.driver.prepare(`
+      INSERT INTO scenario_run (
+        workspace_id, epoch, scenario_run_id, scenario_id, status, started_at
+      ) VALUES (?, ?, ?, ?, 'active', ?)
+    `).run(input.workspaceId, input.epoch, input.scenarioRunId, input.scenarioId, input.now)
+    this.#database.driver.prepare(`
+      INSERT INTO audit_head (workspace_id, epoch, sequence, hash)
+      VALUES (?, ?, 0, ?)
+    `).run(input.workspaceId, input.epoch, '0'.repeat(64))
+  }
+
+  completeEpochTransition(input: {
+    readonly workspaceId: string
+    readonly fromEpoch: string
+    readonly fromScenarioRunId: string
+    readonly toEpoch: string
+    readonly now: string
+  }): void {
+    this.#database.driver.prepare(`
+      UPDATE scenario_run
+      SET status = 'closed', completed_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+        AND status = 'active'
+    `).run(input.now, input.workspaceId, input.fromEpoch, input.fromScenarioRunId)
+    this.#database.driver.prepare(`
+      UPDATE workspace_epoch
+      SET state = 'closed', closed_at = ?
+      WHERE workspace_id = ? AND epoch = ?
+    `).run(input.now, input.workspaceId, input.fromEpoch)
+    this.#database.driver.prepare(`
+      UPDATE workspace_epoch SET state = 'active' WHERE workspace_id = ? AND epoch = ?
+    `).run(input.workspaceId, input.toEpoch)
+    this.#database.driver.prepare(`
+      UPDATE workspace SET active_epoch = ? WHERE workspace_id = ?
+    `).run(input.toEpoch, input.workspaceId)
   }
 
   getActiveScenarioRunId(workspaceId: string, epoch: string): string | undefined {

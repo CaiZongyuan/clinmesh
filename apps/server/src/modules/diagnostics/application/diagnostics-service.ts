@@ -554,6 +554,76 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#requests.listAngiographyReportIdsByAdmission(context, admissionId)
   }
 
+  // ── Simulator / outbox execution hooks ──────────────────────────────────────
+
+  acceptLaboratoryRequest(input: Parameters<DiagnosticsPort['acceptLaboratoryRequest']>[0]) {
+    return this.#laboratory.acceptLaboratoryRequest(input)
+  }
+
+  startLaboratoryRequest(input: Parameters<DiagnosticsPort['startLaboratoryRequest']>[0]) {
+    return this.#laboratory.startLaboratoryRequest(input)
+  }
+
+  reportLaboratoryRequest(input: Parameters<DiagnosticsPort['reportLaboratoryRequest']>[0]) {
+    return this.#laboratory.reportLaboratoryRequest(input)
+  }
+
+  failLaboratoryResultGeneration(input: Parameters<DiagnosticsPort['failLaboratoryResultGeneration']>[0]) {
+    return this.#laboratory.failLaboratoryResultGeneration(input)
+  }
+
+  processLisOrder(input: Parameters<DiagnosticsPort['processLisOrder']>[0]) {
+    return this.#laboratory.processLisOrder(input)
+  }
+
+  acceptExaminationRequest(input: Parameters<DiagnosticsPort['acceptExaminationRequest']>[0]) {
+    return this.#examination.accept(input)
+  }
+
+  startExaminationRequest(input: Parameters<DiagnosticsPort['startExaminationRequest']>[0]) {
+    return this.#examination.start(input)
+  }
+
+  reportExaminationRequest(input: Parameters<DiagnosticsPort['reportExaminationRequest']>[0]) {
+    return this.#examination.report(input)
+  }
+
+  failExaminationRequest(input: Parameters<DiagnosticsPort['failExaminationRequest']>[0]) {
+    return this.#examination.fail(input)
+  }
+
+  acceptImagingRequest(input: Parameters<DiagnosticsPort['acceptImagingRequest']>[0]) {
+    return this.#imaging.accept(input)
+  }
+
+  startImagingRequest(input: Parameters<DiagnosticsPort['startImagingRequest']>[0]) {
+    return this.#imaging.start(input)
+  }
+
+  reportImagingRequest(input: Parameters<DiagnosticsPort['reportImagingRequest']>[0]) {
+    return this.#imaging.report(input)
+  }
+
+  failImagingRequest(input: Parameters<DiagnosticsPort['failImagingRequest']>[0]) {
+    return this.#imaging.fail(input)
+  }
+
+  acceptPathologyRequest(input: Parameters<DiagnosticsPort['acceptPathologyRequest']>[0]) {
+    return this.#pathology.accept(input)
+  }
+
+  startPathologyRequest(input: Parameters<DiagnosticsPort['startPathologyRequest']>[0]) {
+    return this.#pathology.start(input)
+  }
+
+  reportPathologyRequest(input: Parameters<DiagnosticsPort['reportPathologyRequest']>[0]) {
+    return this.#pathology.report(input)
+  }
+
+  failPathologyRequest(input: Parameters<DiagnosticsPort['failPathologyRequest']>[0]) {
+    return this.#pathology.fail(input)
+  }
+
   #requireInpatientInvestigations(): InpatientInvestigations {
     if (this.#inpatientInvestigations === undefined) {
       throw new Error('InpatientInvestigations is not configured on DiagnosticsService')

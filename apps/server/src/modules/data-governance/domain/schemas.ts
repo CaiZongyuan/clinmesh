@@ -138,8 +138,8 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     id: 'case-simulation',
     layer: 3,
     tier: 'domain',
-    dependsOn: ['identity', 'hospital-catalog', 'data-governance', 'outpatient', 'inpatient'],
-    implementedInModuleHost: false,
+    dependsOn: ['identity', 'hospital-catalog', 'data-governance', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
+    implementedInModuleHost: true,
     summary: 'Golden Case / Case Pack materialization, Case Truth isolation, Patient Persona, Epoch reset, and simulators',
   },
   {

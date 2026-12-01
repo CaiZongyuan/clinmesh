@@ -1,3 +1,50 @@
+import { extname } from 'node:path'
+import type { HealthResponse } from '@clinmesh/contracts/health'
+import {
+  modelUsageControlUpdateSchema,
+  modelUsageFilterSchema,
+  modelUsageReconcileSchema,
+  modelUsageRepriceSchema,
+  modelUsageRetentionUpdateSchema,
+} from '@clinmesh/contracts/model-usage'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { Hono, type Context } from 'hono'
+import { z } from 'zod'
+import { AgentSessionError, type AgentSessionService } from './application/agent-session-service.ts'
+import { ArtifactServiceError, type ArtifactService } from './application/artifact-service.ts'
+import {
+  CommandConflictError,
+  CommandReceiptNotFoundError,
+  ExpectedVersionConflictError,
+} from './application/command-executor.ts'
+import { ConsultationDialogueError, type ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
+import type { InpatientService } from './application/inpatient-service.ts'
+import { ModelUsagePolicyError } from './application/model-usage-control.ts'
+import type { ModelUsageService } from './application/model-usage-service.ts'
+import { OpenArtifactServiceError, type OpenArtifactService } from './application/open-artifact-service.ts'
+import type { VoiceService } from './application/voice-service.ts'
+import type { WorkflowService } from './application/workflow-service.ts'
+import { createCapabilityStatement, isSupportedResourceType } from './fhir/capabilities.ts'
+import { registerAgentSessionRoutes } from './http/agent-session-routes.ts'
+import { registerArtifactRoutes } from './http/artifact-routes.ts'
+import {
+  apiErrorBody,
+  ensureRequestCorrelationId,
+  invalidInputResponse,
+  requestCorrelationId,
+  requestIdempotencyKey,
+} from './http/http-helpers.ts'
+import { registerOpenArtifactRoutes } from './http/open-artifact-routes.ts'
+import { registerVoiceRoutes } from './http/voice-routes.ts'
+import {
+  FhirRepositoryError,
+  type FhirRepository,
+  type RepositoryContext,
+} from './infrastructure/sqlite/fhir-repository.ts'
+import { RegistrationNumberError } from './infrastructure/sqlite/registration-numbering.ts'
+import { WorkspaceContextError } from './infrastructure/sqlite/workspace-repository.ts'
+import { VoiceServiceError } from './infrastructure/voice/bailian-voice-config.ts'
+import type { ModuleHost } from './kernel/index.ts'
 import {
   BillingError,
   createBillingRouter,
@@ -6,61 +53,34 @@ import {
   type BillingPort,
 } from './modules/billing/index.ts'
 import {
+  AuthoredCasePackError,
+  createCaseSimulationRouter,
+  ImagingPreparationError,
+  PathologyPreparationError,
+  PatientPersonaError,
+  PciCaseSourceError,
+  ScenarioDataError,
+  ScenarioError,
+  SyntheticCaseVisitError,
+  type CaseSimulationPort,
+} from './modules/case-simulation/index.ts'
+import {
   ClinicalQualityError,
   ClinicalQualityReadError,
   createCdsRouter,
   type CdsPort,
 } from './modules/cds/index.ts'
 import {
+  createDataGovernanceRouter,
+  DataGovernanceError,
+  type DataGovernancePort,
+} from './modules/data-governance/index.ts'
+import {
   createDiagnosticsRouter,
   DiagnosticsError,
   ImagingStudyReadError,
   type DiagnosticsPort,
-  type ImagingStudyReader,
-  type PathologySlideReader,
 } from './modules/diagnostics/index.ts'
-import {
-  createPharmacyRouter,
-  PharmacyError,
-  type PharmacyPort,
-} from './modules/pharmacy/index.ts'
-import {
-  createOutpatientRouter,
-  WorkflowError,
-  type OutpatientPort,
-} from './modules/outpatient/index.ts'
-import {
-  createInpatientRouter,
-  InpatientError,
-  type InpatientPort,
-} from './modules/inpatient/index.ts'
-import { authoredCasePackPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
-import type { InpatientService } from './application/inpatient-service.ts'
-import { advanceVirtualTimeInputSchema } from '@clinmesh/contracts/inpatient'
-import { modelUsageFilterSchema, modelUsageControlUpdateSchema, modelUsageReconcileSchema, modelUsageRepriceSchema, modelUsageRetentionUpdateSchema } from '@clinmesh/contracts/model-usage'
-import { ModelUsagePolicyError } from './application/model-usage-control.ts'
-import type { ModelUsageService } from './application/model-usage-service.ts'
-import { extname } from 'node:path'
-import type { HealthResponse } from '@clinmesh/contracts/health'
-import { syntheticCaseRegistrationListInputSchema } from '@clinmesh/contracts/his-operations'
-import { resetScenarioRequestSchema } from '@clinmesh/contracts/his'
-import { serveStatic } from '@hono/node-server/serve-static'
-import { Hono, type Context } from 'hono'
-import { z } from 'zod'
-import { prepareImagingCasesRequestSchema } from '@clinmesh/contracts/imaging'
-import { preparePathologyCasesRequestSchema } from '@clinmesh/contracts/pathology'
-import type { ImagingResultResolver } from './application/imaging-result-resolver.ts'
-import type { ImagingAssetLibrary } from './infrastructure/imaging-assets/imaging-asset-library.ts'
-import { PathologyPreparationError, type PathologyPreparationService } from './application/pathology-preparation-service.ts'
-import type { PathologyResultResolver } from './application/pathology-result-resolver.ts'
-import {
-  selectPatientPersonaRevisionRequestSchema,
-  startSyntheticCaseRequestSchema,
-  updateSyntheticPatientProfileRequestSchema,
-} from '@clinmesh/contracts/scenario'
-import type { IdentityService } from './modules/identity/index.ts'
-import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
-import type { InvestigationService } from './application/investigation-service.ts'
 import {
   createHospitalCatalogRouter,
   LaboratoryServicePublisherError,
@@ -68,59 +88,22 @@ import {
   type LaboratoryServicePublisher,
   type ReferenceDataService,
 } from './modules/hospital-catalog/index.ts'
+import { createIdentityRouter, IdentityError, type IdentityService } from './modules/identity/index.ts'
 import {
-  createDataGovernanceRouter,
-  DataGovernanceError,
-  type DataGovernancePort,
-} from './modules/data-governance/index.ts'
-import type { ModuleHost } from './kernel/index.ts'
+  createInpatientRouter,
+  InpatientError,
+  type InpatientPort,
+} from './modules/inpatient/index.ts'
 import {
-  apiErrorBody,
-  ensureRequestCorrelationId,
-  invalidInputResponse,
-  requestCorrelationId,
-  requestIdempotencyKey,
-} from './http/http-helpers.ts'
+  createOutpatientRouter,
+  WorkflowError,
+  type OutpatientPort,
+} from './modules/outpatient/index.ts'
 import {
-  CommandConflictError,
-  CommandReceiptNotFoundError,
-  ExpectedVersionConflictError,
-} from './application/command-executor.ts'
-import type { ScenarioService } from './application/scenario-service.ts'
-import { ScenarioError } from './application/scenario-service.ts'
-import type { ScenarioDataService } from './application/scenario-data/scenario-data-service.ts'
-import { ScenarioDataError } from './application/scenario-data/scenario-data-service.ts'
-import { ConsultationDialogueError, type ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
-import { AgentSessionError, type AgentSessionService } from './application/agent-session-service.ts'
-import { ArtifactServiceError, type ArtifactService } from './application/artifact-service.ts'
-import { OpenArtifactServiceError, type OpenArtifactService } from './application/open-artifact-service.ts'
-import { registerAgentSessionRoutes } from './http/agent-session-routes.ts'
-import { registerArtifactRoutes } from './http/artifact-routes.ts'
-import { registerOpenArtifactRoutes } from './http/open-artifact-routes.ts'
-import type { VoiceService } from './application/voice-service.ts'
-import { VoiceServiceError } from './infrastructure/voice/bailian-voice-config.ts'
-import { registerVoiceRoutes } from './http/voice-routes.ts'
-import { createPatientPersonaRevisionFromEditRequestSchema } from '@clinmesh/contracts/scenario'
-import type { PatientPersonaService } from './application/patient-persona-service.ts'
-import { PatientPersonaError } from './application/patient-persona-service.ts'
-import {
-  ImagingPreparationError,
-  type ImagingPreparationService,
-} from './application/imaging-preparation-service.ts'
-import type { SyntheticCaseVisitService } from './application/synthetic-case-visit-service.ts'
-import { SyntheticCaseVisitError } from './application/synthetic-case-visit-service.ts'
-import { AuthoredCasePackError } from './application/scenario-data/authored-case-pack-service.ts'
-import { PciCaseSourceError } from './application/scenario-data/pci-case-source.ts'
-import type { WorkflowService } from './application/workflow-service.ts'
-import { RegistrationNumberError } from './infrastructure/sqlite/registration-numbering.ts'
-import { createCapabilityStatement } from './fhir/capabilities.ts'
-import { isSupportedResourceType } from './fhir/capabilities.ts'
-import {
-  FhirRepositoryError,
-  type FhirRepository,
-  type RepositoryContext,
-} from './infrastructure/sqlite/fhir-repository.ts'
-import { WorkspaceContextError } from './infrastructure/sqlite/workspace-repository.ts'
+  createPharmacyRouter,
+  PharmacyError,
+  type PharmacyPort,
+} from './modules/pharmacy/index.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
 interface FhirRuntime {
@@ -130,6 +113,7 @@ interface FhirRuntime {
 
 export interface CreateAppOptions {
   billing?: BillingPort
+  caseSimulation?: CaseSimulationPort
   cds?: CdsPort
   dataGovernance?: DataGovernancePort
   diagnostics?: DiagnosticsPort
@@ -139,27 +123,15 @@ export interface CreateAppOptions {
   moduleHost?: ModuleHost
   modelUsage?: ModelUsageService
   inpatient?: InpatientService
-  caseVisits?: SyntheticCaseVisitService
   fhir?: FhirRuntime
   identity?: IdentityService
-  imaging?: { library: ImagingAssetLibrary; reader: ImagingStudyReader; results: ImagingResultResolver }
-  imagingPreparation?: ImagingPreparationService
-  pathology?: {
-    preparation: PathologyPreparationService
-    reader: PathologySlideReader
-    results: PathologyResultResolver
-  }
-  investigation?: InvestigationService
   laboratoryServicePublisher?: LaboratoryServicePublisher
   consultationDialogue?: ConsultationDialogueService
   agentSessions?: AgentSessionService
   artifacts?: ArtifactService
   openArtifact?: OpenArtifactService
   voice?: VoiceService
-  patientPersona?: PatientPersonaService
   referenceData?: ReferenceDataService
-  scenario?: ScenarioService
-  scenarioData?: ScenarioDataService
   workflow?: WorkflowService
   webRoot?: string
 }
@@ -191,19 +163,19 @@ function apiErrorResponse(
       error.status,
     )
   }
-    if (
-      error instanceof IdentityError
-      || error instanceof ClinicalQualityReadError
-      || error instanceof ModelUsagePolicyError
-      || error instanceof BillingError
-      || error instanceof InsuranceError
-      || error instanceof InpatientError
-      || error instanceof ConsultationDialogueError
-      || error instanceof AgentSessionError
-      || error instanceof ArtifactServiceError
-      || error instanceof OpenArtifactServiceError
-      || error instanceof VoiceServiceError
-      || error instanceof LaboratoryServicePublisherError
+  if (
+    error instanceof IdentityError
+    || error instanceof ClinicalQualityReadError
+    || error instanceof ModelUsagePolicyError
+    || error instanceof BillingError
+    || error instanceof InsuranceError
+    || error instanceof InpatientError
+    || error instanceof ConsultationDialogueError
+    || error instanceof AgentSessionError
+    || error instanceof ArtifactServiceError
+    || error instanceof OpenArtifactServiceError
+    || error instanceof VoiceServiceError
+    || error instanceof LaboratoryServicePublisherError
     || error instanceof PatientPersonaError
     || error instanceof ImagingPreparationError
     || error instanceof PathologyPreparationError
@@ -391,32 +363,38 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         inpatient: fallbackInpatient,
       }))
     }
+    if (options.caseSimulation !== undefined) {
+      app.route('/', createCaseSimulationRouter({
+        identity: options.identity,
+        caseSimulation: options.caseSimulation,
+      }))
+    }
   }
 
   if (options.identity !== undefined && options.modelUsage !== undefined) {
     const identity = options.identity
     const usage = options.modelUsage
-    app.get('/api/model-usage/retention', async context => {
+    app.get('/api/model-usage/retention', async (context) => {
       try {
         const session = await identity.resolveSessionContext(context.req.raw.headers)
         return context.json(usage.retention(session.actor.workspaceId))
       } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.put('/api/model-usage/retention', async context => {
+    app.put('/api/model-usage/retention', async (context) => {
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
         const session = await identity.resolveSessionContext(context.req.raw.headers)
         return context.json(usage.updateRetention(session.actor, modelUsageRetentionUpdateSchema.parse(await context.req.json()), requestIdempotencyKey(context)))
       } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/model-usage/pricing', async context => {
+    app.get('/api/model-usage/pricing', async (context) => {
       try {
         await identity.resolveSessionContext(context.req.raw.headers)
         return context.json(usage.pricing())
       } catch (error) { return apiErrorResponse(context, error) }
     })
     for (const operation of ['reconcile', 'reprice'] as const) {
-      app.post(`/api/model-usage/requests/:attemptId/${operation}`, async context => {
+      app.post(`/api/model-usage/requests/:attemptId/${operation}`, async (context) => {
         try {
           identity.assertTrustedMutation(context.req.raw.headers)
           const id = z.uuid().parse(context.req.param('attemptId'))
@@ -428,422 +406,36 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         } catch (error) { return apiErrorResponse(context, error) }
       })
     }
-    app.get('/api/model-usage/control', async context => {
+    app.get('/api/model-usage/control', async (context) => {
       try {
         const session = await identity.resolveSessionContext(context.req.raw.headers)
         return context.json(usage.controlFor(session.actor))
       } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.put('/api/model-usage/control', async context => {
+    app.put('/api/model-usage/control', async (context) => {
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
         const session = await identity.resolveSessionContext(context.req.raw.headers)
         return context.json(usage.updateControl(session.actor, modelUsageControlUpdateSchema.parse(await context.req.json()), requestIdempotencyKey(context)))
       } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/model-usage/overview', async context => {
+    app.get('/api/model-usage/overview', async (context) => {
       try {
         const session = await identity.resolveSessionContext(context.req.raw.headers)
         return context.json(usage.overview(session.actor, modelUsageFilterSchema.parse(context.req.query())))
       } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/model-usage/requests', async context => {
+    app.get('/api/model-usage/requests', async (context) => {
       try {
         const session = await identity.resolveSessionContext(context.req.raw.headers)
         return context.json(usage.list(session.actor, modelUsageFilterSchema.parse(context.req.query())))
       } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/model-usage/requests/:attemptId', async context => {
+    app.get('/api/model-usage/requests/:attemptId', async (context) => {
       try {
         const session = await identity.resolveSessionContext(context.req.raw.headers)
         const record = usage.detail(session.actor, z.string().uuid().parse(context.req.param('attemptId')))
         return record === undefined ? context.json(apiErrorBody(context, 'NOT_FOUND', 'The model request was not found'), 404) : context.json(record)
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-  }
-
-  if (options.identity !== undefined && options.scenario !== undefined) {
-    const identity = options.identity
-    const scenario = options.scenario
-    app.get('/api/sim/v1/scenario-runs/current', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(scenario.current(session.actor))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/sim/v1/scenario-runs/:scenarioRunId/actions/reset', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const request = resetScenarioRequestSchema.parse(await context.req.json())
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(scenario.reset({
-          clearPatientLibrary: request.clearPatientLibrary,
-          context: session.actor,
-          idempotencyKey,
-          scenarioRunId: context.req.param('scenarioRunId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/sim/v1/scenarios/actions/install', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const input = z.object({
-          kind: z.enum(['candidate', 'density']),
-        }).parse(await context.req.json())
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(scenario.install({
-          context: session.actor,
-          idempotencyKey,
-          kind: input.kind,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The Scenario installation request is invalid')
-      }
-    })
-  }
-
-  if (options.identity !== undefined && options.scenarioData !== undefined) {
-    const identity = options.identity
-    const scenarioData = options.scenarioData
-    app.post('/api/sim/v1/synthetic-cases/pci/prepare', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = pciCaseSourcePrepareRequestSchema.parse(await context.req.json())
-        const actor = await identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
-        return context.json(scenarioData.preparePciCaseSource(actor, body.input,
-          z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/sim/v1/synthetic-cases/authored-pack', async context => {
-      try {
-        const actor = await identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
-        context.header('cache-control', 'private, no-store')
-        return context.json(scenarioData.readAuthoredCasePack(actor))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/sim/v1/synthetic-cases/authored-pack/prepare', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = authoredCasePackPrepareRequestSchema.parse(await context.req.json())
-        const actor = await identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
-        return context.json(scenarioData.prepareAuthoredCasePack(actor, body.input,
-          z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/sim/v1/synthetic-patients', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const query = z.object({
-          page: z.coerce.number().int().min(1).default(1),
-          pageSize: z.coerce.number().int().min(1).max(100).default(20),
-          search: z.string().trim().min(1).max(120).optional(),
-        }).parse(context.req.query())
-        return context.json(scenarioData.listSyntheticPatients(session.actor, {
-          page: query.page,
-          pageSize: query.pageSize,
-          ...(query.search === undefined ? {} : { search: query.search }),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/admin/synthetic-cases/:caseId/truth', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const caseId = z.string().min(1).max(128).parse(context.req.param('caseId'))
-        return context.json(scenarioData.getAdministratorCaseTruth(session.actor, caseId))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/synthetic-cases/:caseId/history/detail', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const query = z.object({
-          sourceReference: z.string().min(1).max(512),
-        }).parse(context.req.query())
-        return context.json(scenarioData.getSyntheticCaseHistoryDetail(
-          session.actor,
-          context.req.param('caseId'),
-          query.sourceReference,
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/synthetic-cases/:caseId/history', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const query = z.object({
-          page: z.coerce.number().int().min(1).default(1),
-          pageSize: z.coerce.number().int().min(1).max(20).default(20),
-        }).parse(context.req.query())
-        return context.json(scenarioData.listSyntheticCaseHistory(session.actor, {
-          caseId: context.req.param('caseId'),
-          page: query.page,
-          pageSize: query.pageSize,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/synthetic-cases/:caseId', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(scenarioData.getSyntheticCase(
-          session.actor,
-          context.req.param('caseId'),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/synthetic-patients/:profileId', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(scenarioData.getSyntheticPatient(
-          session.actor,
-          context.req.param('profileId'),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.put('/api/sim/v1/synthetic-patients/:profileId', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const body = updateSyntheticPatientProfileRequestSchema.parse(await context.req.json())
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(scenarioData.updateSyntheticPatient({
-          context: session.actor,
-          expectedRevision: body.expectedRevision,
-          idempotencyKey,
-          identity: body.input,
-          profileId: context.req.param('profileId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The Synthetic Patient Profile update is invalid')
-      }
-    })
-  }
-
-  if (options.identity !== undefined && options.imagingPreparation !== undefined) {
-    const identity = options.identity
-    const imagingPreparation = options.imagingPreparation
-    // 影像准备与覆盖清单只面向管理员：不进入 Operation Catalog、CLI、Page Context 或 Agent Tools。
-    app.post('/api/sim/v1/admin/imaging-preparations', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = prepareImagingCasesRequestSchema.parse(await context.req.json())
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(await imagingPreparation.prepareBatch({
-          caseIds: body.input.caseIds,
-          context: session.actor,
-          idempotencyKey,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The imaging preparation request is invalid')
-      }
-    })
-    app.get('/api/sim/v1/admin/imaging-coverage', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(await imagingPreparation.coverage(session.actor))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/admin/synthetic-cases/:caseId/imaging-preparation', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const caseId = z.string().min(1).max(128).parse(context.req.param('caseId'))
-        return context.json(imagingPreparation.getCasePreparation(session.actor, caseId))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-  }
-  if (options.identity !== undefined && options.pathology !== undefined) {
-    const identity = options.identity
-    const { preparation } = options.pathology
-    // 病理准备与覆盖清单只面向管理员：不进入 Operation Catalog、CLI、Page Context 或 Agent Tools。
-    app.post('/api/sim/v1/admin/pathology-preparations', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = preparePathologyCasesRequestSchema.parse(await context.req.json())
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(await preparation.prepareBatch({
-          caseIds: body.input.caseIds,
-          context: session.actor,
-          idempotencyKey,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The pathology preparation request is invalid')
-      }
-    })
-    app.get('/api/sim/v1/admin/pathology-coverage', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(await preparation.coverage(session.actor))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/admin/synthetic-cases/:caseId/pathology-preparation', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const caseId = z.string().min(1).max(128).parse(context.req.param('caseId'))
-        return context.json(preparation.getCasePreparation(session.actor, caseId))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-  }
-  if (options.identity !== undefined && options.patientPersona !== undefined) {
-    const identity = options.identity
-    const patientPersona = options.patientPersona
-    app.get('/api/sim/v1/synthetic-cases/:caseId/patient-persona-revisions', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(patientPersona.listRevisions(
-          session.actor,
-          context.req.param('caseId'),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/sim/v1/synthetic-cases/:caseId/patient-persona-revisions', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = createPatientPersonaRevisionFromEditRequestSchema.parse(await context.req.json())
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(patientPersona.createRevisionFromEdit({
-          caseId: context.req.param('caseId'),
-          content: body.input.content,
-          context: session.actor,
-          forceDiagnosisLeakOverride: body.input.forceDiagnosisLeakOverride ?? false,
-          idempotencyKey,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The Patient Persona edit is invalid')
-      }
-    })
-    app.put('/api/sim/v1/synthetic-cases/:caseId/patient-persona-revisions/active', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = selectPatientPersonaRevisionRequestSchema.parse(await context.req.json())
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(patientPersona.selectRevision({
-          personaRevision: body.personaRevision,
-          caseId: context.req.param('caseId'),
-          context: session.actor,
-          expectedCaseRevision: body.expectedCaseRevision,
-          idempotencyKey,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The Patient Persona revision selection is invalid')
-      }
-    })
-  }
-
-  if (options.identity !== undefined && options.caseVisits !== undefined) {
-    const identity = options.identity
-    const caseVisits = options.caseVisits
-    app.get('/api/his/v1/registration/synthetic-cases', async (context) => {
-      try {
-        const query = syntheticCaseRegistrationListInputSchema.parse(context.req.query())
-        const actor = await identity.resolveRequestActor(
-          context.req.raw.headers,
-          context.req.raw.method,
-          context.req.path,
-        )
-        return context.json(caseVisits.listReadyForRegistration({
-          context: actor,
-          page: query.page,
-          pageSize: query.pageSize,
-          ...(query.search === undefined ? {} : { search: query.search }),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/synthetic-cases/:caseId/actions/start-outpatient-visit', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const request = startSyntheticCaseRequestSchema.parse(await context.req.json())
-        const actor = await identity.resolveRequestActor(
-          context.req.raw.headers,
-          context.req.raw.method,
-          context.req.path,
-        )
-        const idempotencyKey = z.string().min(8).max(128).parse(
-          context.req.header('idempotency-key'),
-        )
-        return context.json(caseVisits.start({
-          caseId: context.req.param('caseId'),
-          context: actor,
-          idempotencyKey,
-          request,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The Synthetic Case visit request is invalid')
-      }
-    })
-    app.post('/api/his/v1/synthetic-cases/:caseId/actions/start-inpatient-visit', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const request = startSyntheticInpatientCaseRequestSchema.parse(await context.req.json())
-        const actor = await identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
-        return context.json(caseVisits.startInpatient({ caseId: context.req.param('caseId'), context: actor, request,
-          idempotencyKey: z.string().min(8).max(128).parse(context.req.header('idempotency-key')) }))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-  }
-
-  if (options.identity !== undefined && (options.inpatientPort !== undefined || options.inpatient !== undefined)) {
-    const identity = options.identity
-    const inpatient = options.inpatientPort ?? options.inpatient!
-    const actor = (context: Context) => identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
-    app.post('/api/sim/v1/scenario-runs/:scenarioRunId/actions/advance-time', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const bound = await actor(context)
-        if (bound.scenarioRunId !== context.req.param('scenarioRunId')) throw new InpatientError('SCENARIO_RUN_MISMATCH', '场景轮次已变化')
-        const body = z.object({ input: advanceVirtualTimeInputSchema }).strict().parse(await context.req.json())
-        return context.json(inpatient.advanceTime(bound, body.input, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
       } catch (error) { return apiErrorResponse(context, error) }
     })
   }

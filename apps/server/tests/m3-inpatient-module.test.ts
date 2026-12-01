@@ -252,7 +252,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     const legacyFacade = readFileSync(resolve(SERVER_SRC_DIR, 'application/inpatient-service.ts'), 'utf8')
     expect(legacyFacade).not.toMatch(/new\s+Inpatient\w+\(\s*this\s*[,)]/)
 
-    // 6. app.ts contains ZERO L1/L2 clinical HIS routes (only /api/his/v1/command-receipts, disabled drg/* guard, and 3 L3 synthetic-cases routes)
+    // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only /api/his/v1/command-receipts and disabled drg/* guard)
     const appSource = readFileSync(resolve(SERVER_SRC_DIR, 'app.ts'), 'utf8')
     const appHisRoutes = [...appSource.matchAll(/app\.(?:get|post|put|delete|all)\(\s*['"](\/api\/his\/v1\/[^'"]+)['"]/g)]
       .map(match => match[1]!)
@@ -260,9 +260,6 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     expect(appHisRoutes).toEqual([
       '/api/his/v1/command-receipts',
       '/api/his/v1/inpatient/admissions/:admissionId/drg/*',
-      '/api/his/v1/registration/synthetic-cases',
-      '/api/his/v1/synthetic-cases/:caseId/actions/start-inpatient-visit',
-      '/api/his/v1/synthetic-cases/:caseId/actions/start-outpatient-visit',
     ])
 
     // 7. CANONICAL_MODULE_CATALOG reflects inpatient implementedInModuleHost: true & consistent dependsOn
@@ -470,6 +467,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'pharmacy',
       'outpatient',
       'inpatient',
+      'case-simulation',
     ])
     expect(runtime.moduleHost.ports.resolve(INPATIENT_PORT)).toBe(runtime.inpatient)
     expect(runtime.inpatient.drgEnabled).toBe(true)
@@ -954,6 +952,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'pharmacy',
       'outpatient',
       'inpatient',
+      'case-simulation',
     ])
     expect(runtime.drgCn).toBeUndefined()
     expect(runtime.inpatient.drgEnabled).toBe(false)

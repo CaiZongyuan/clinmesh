@@ -1,6 +1,9 @@
+import { z } from 'zod'
 import {
   getTablesByOwner,
   type ModuleDefinition,
+  type OutboxHandlerInput,
+  type OutboxHandlerResult,
 } from '../../kernel/index.ts'
 import { BILLING_PORT } from '../billing/ports.ts'
 import { CDS_PORT } from '../cds/ports.ts'
@@ -23,6 +26,7 @@ import {
 
 export interface CreateInpatientModuleOptions {
   readonly inpatient: InpatientPort
+  readonly onDrgAgentAnalyze?: (event: OutboxHandlerInput) => Promise<OutboxHandlerResult>
 }
 
 const INPATIENT_OWNED_TABLES = getTablesByOwner('inpatient')
@@ -96,6 +100,16 @@ export function createInpatientModule(options: CreateInpatientModuleOptions): Mo
         identity,
         inpatient: options.inpatient,
       }))
+
+      if (options.onDrgAgentAnalyze !== undefined) {
+        const handler = options.onDrgAgentAnalyze
+        context.outbox.register({
+          kind: 'inpatient.drg.agent.analyze',
+          schema: z.unknown(),
+          ownerModuleId: 'inpatient',
+          handler: event => handler(event),
+        })
+      }
 
       return {
         healthCheck: () => ({

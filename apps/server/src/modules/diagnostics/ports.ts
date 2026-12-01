@@ -958,6 +958,84 @@ export interface DiagnosticsPort {
   ): void
   listSupersededDiagnosticReportIds(context: RepositoryContext): Set<string>
   listAngiographyReportIdsByAdmission(context: RepositoryContext, admissionId: string): Map<string, string>
+
+  // Simulator / outbox execution hooks
+  acceptLaboratoryRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  startLaboratoryRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  reportLaboratoryRequest(input: {
+    context: ActorContext
+    eventId: string
+    requestId: string
+    resultSnapshot?: {
+      content: InvestigationResultContent
+      inputHash: string
+      provenance?: {
+        datasetReleaseId: string
+        generationPolicyVersion: string
+        referenceReleaseId: string
+      }
+      snapshotId: string
+      source: 'adult-reference-baseline' | 'investigation-agent' | 'mixed' | 'synthea-exact' | 'case-truth-exact'
+    }
+  }): unknown
+  failLaboratoryResultGeneration(input: {
+    context: ActorContext
+    error: { code: string; message: string }
+    eventId: string
+    requestId: string
+  }): unknown
+  processLisOrder(input: {
+    context: ActorContext
+    eventId: string
+    payload: {
+      caseId: string
+      encounterId: string
+      patientId: string
+      serviceRequestId: string
+    }
+  }): unknown
+  acceptExaminationRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  startExaminationRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  reportExaminationRequest(input: {
+    context: ActorContext
+    eventId: string
+    requestId: string
+    result: ExaminationResult
+  }): unknown
+  failExaminationRequest(input: {
+    context: ActorContext
+    error: { code: string; message: string }
+    eventId: string
+    requestId: string
+  }): unknown
+  acceptImagingRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  startImagingRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  reportImagingRequest(input: {
+    context: ActorContext
+    eventId: string
+    requestId: string
+    result: ImagingResult
+  }): unknown
+  failImagingRequest(input: {
+    context: ActorContext
+    error: { code: string; message: string }
+    eventId: string
+    requestId: string
+  }): unknown
+  acceptPathologyRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  startPathologyRequest(input: { context: ActorContext; eventId: string; requestId: string }): unknown
+  reportPathologyRequest(input: {
+    context: ActorContext
+    eventId: string
+    requestId: string
+    result: PathologyResult
+  }): unknown
+  failPathologyRequest(input: {
+    context: ActorContext
+    error: { code: string; message: string }
+    eventId: string
+    requestId: string
+  }): unknown
 }
 
 export const DIAGNOSTICS_PORT = createPortToken<DiagnosticsPort>('diagnostics.service', {

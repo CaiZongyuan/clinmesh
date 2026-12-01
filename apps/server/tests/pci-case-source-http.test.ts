@@ -85,7 +85,6 @@ it('固定 PCI 来源准备生成独立作者来源和 Case Truth，可幂等读
   expect(repeated.data.case.caseId).toBe(prepared.data.case.caseId)
   expect(repeated.effects).toEqual([])
   await s.runtime.dispatchPatientPersonaJobs()
-  await s.runtime.dispatchScenarioGenerationJobs()
   await s.runtime.dispatchPending()
   expect(await readClinicalFacts()).toEqual(before)
   expect(s.modelCalls()).toBe(0)

@@ -1690,4 +1690,194 @@ export class DiagnosticsRepository {
     }
     return result
   }
+
+  // ── Simulator / L3 resolution read helpers (strictly diagnostics-owned tables) ──
+
+  findClinicalRequestContext(
+    context: RepoScope,
+    caseId: string,
+  ): {
+    readonly case_id: string
+    readonly outpatient_case_id: string | null
+    readonly admission_id: string | null
+    readonly patient_id: string
+    readonly encounter_id: string
+  } | undefined {
+    return z.object({
+      admission_id: z.string().min(1).nullable(),
+      case_id: z.string().min(1),
+      encounter_id: z.string().min(1),
+      outpatient_case_id: z.string().min(1).nullable(),
+      patient_id: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, outpatient_case_id, admission_id, patient_id, encounter_id
+        FROM clinical_request_context
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  isLaboratoryRequestInProgress(context: RepoScope, requestId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM laboratory_request
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND status = 'in-progress'
+    `).get(context.workspaceId, context.epoch, requestId) !== undefined
+  }
+
+  findLaboratoryRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly authored_at: string
+    readonly case_id: string
+    readonly catalog_item_id: string
+    readonly reference_json: string
+    readonly result_snapshot_id: string | null
+    readonly service_snapshot_json: string | null
+  } | undefined {
+    return z.object({
+      authored_at: z.iso.datetime({ offset: true }),
+      case_id: z.string().min(1),
+      catalog_item_id: z.string().min(1),
+      reference_json: z.string().min(1),
+      result_snapshot_id: z.string().min(1).nullable(),
+      service_snapshot_json: z.string().min(1).nullable(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT authored_at, case_id, catalog_item_id, reference_json, result_snapshot_id, service_snapshot_json
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND request_kind = 'laboratory'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findExaminationRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly authored_at: string
+    readonly case_id: string
+    readonly result_snapshot_id: string | null
+    readonly service_snapshot_json: string
+  } | undefined {
+    return z.object({
+      authored_at: z.string(),
+      case_id: z.string(),
+      result_snapshot_id: z.string().nullable(),
+      service_snapshot_json: z.string(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, service_snapshot_json, result_snapshot_id, authored_at
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND request_kind = 'examination'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  hasPriorSignedExaminationReport(
+    context: RepoScope,
+    caseId: string,
+    examCode: string,
+    excludeRequestId: string,
+  ): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM examination_report_content AS c
+      JOIN laboratory_request AS r
+        ON r.workspace_id = c.workspace_id
+       AND r.epoch = c.epoch
+       AND r.request_id = c.request_id
+      JOIN examination_request_detail AS d
+        ON d.workspace_id = c.workspace_id
+       AND d.epoch = c.epoch
+       AND d.request_id = c.request_id
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ? AND d.exam_code = ?
+        AND r.status IN ('reported', 'acknowledged') AND c.request_id != ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId, examCode, excludeRequestId) !== undefined
+  }
+
+  findImagingRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly case_id: string
+    readonly exam_code: string
+  } | undefined {
+    return z.object({
+      case_id: z.string().min(1),
+      exam_code: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT request.case_id, detail.exam_code
+        FROM laboratory_request AS request
+        JOIN imaging_request_detail AS detail
+          ON detail.workspace_id = request.workspace_id
+         AND detail.epoch = request.epoch
+         AND detail.request_id = request.request_id
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+          AND request.request_kind = 'imaging'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findImagingStudyAsset(
+    context: RepoScope,
+    requestId: string,
+  ): { readonly asset_id: string; readonly asset_output_json: string } | undefined {
+    return z.object({
+      asset_id: z.string().min(1),
+      asset_output_json: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT asset_id, asset_output_json
+        FROM imaging_study
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findPathologyRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly case_id: string
+    readonly exam_code: string
+    readonly source_procedure_reference: string
+  } | undefined {
+    return z.object({
+      case_id: z.string().min(1),
+      exam_code: z.string().min(1),
+      source_procedure_reference: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT request.case_id, detail.exam_code, detail.source_procedure_reference
+        FROM laboratory_request AS request
+        JOIN pathology_request_detail AS detail
+          ON detail.workspace_id = request.workspace_id
+         AND detail.epoch = request.epoch
+         AND detail.request_id = request.request_id
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+          AND request.request_kind = 'pathology'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findPathologyStudyAsset(
+    context: RepoScope,
+    requestId: string,
+  ): { readonly asset_id: string; readonly asset_output_json: string } | undefined {
+    return z.object({
+      asset_id: z.string().min(1),
+      asset_output_json: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT asset_id, asset_output_json
+        FROM pathology_study
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
 }

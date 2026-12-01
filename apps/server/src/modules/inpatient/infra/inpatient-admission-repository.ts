@@ -652,4 +652,30 @@ export class InpatientAdmissionRepository {
       ).get(context.workspaceId, context.epoch, admissionId),
     ).count
   }
+
+  findAdmissionSourceCaseId(context: Scope, admissionId: string): string | undefined {
+    const row = z.object({ source_case_id: z.string().min(1).nullable() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT source_case_id
+        FROM inpatient_admission
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+      `).get(context.workspaceId, context.epoch, admissionId),
+    )
+    return row?.source_case_id ?? undefined
+  }
+
+  listNonClearedSourceCaseIds(context: Scope, sourceCaseIds: readonly string[]): Set<string> {
+    const unique = [...new Set(sourceCaseIds)]
+    if (unique.length === 0) return new Set()
+    const rows = z.array(z.object({ source_case_id: z.string().min(1) })).parse(
+      this.#database.driver.prepare(`
+        SELECT source_case_id
+        FROM inpatient_admission
+        WHERE workspace_id = ? AND epoch = ?
+          AND source_case_id IN (${unique.map(() => '?').join(', ')})
+          AND status <> 'cleared'
+      `).all(context.workspaceId, context.epoch, ...unique),
+    )
+    return new Set(rows.map(row => row.source_case_id))
+  }
 }

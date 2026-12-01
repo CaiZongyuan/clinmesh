@@ -702,4 +702,58 @@ export class OutpatientCaseRepository {
       `).get(context.workspaceId, context.epoch, encounterId),
     )?.department_id
   }
+
+  findOutpatientCaseSourceId(
+    context: RepositoryContext,
+    outpatientCaseId: string,
+  ): string | undefined {
+    return z.object({ source_case_id: z.string().min(1) }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT source_case_id
+        FROM outpatient_case_source
+        WHERE workspace_id = ? AND epoch = ? AND outpatient_case_id = ?
+      `).get(context.workspaceId, context.epoch, outpatientCaseId),
+    )?.source_case_id
+  }
+
+  findCaseSourceBindingByVisitKey(
+    context: RepositoryContext,
+    target: { outpatientCaseId: string } | { encounterId: string },
+  ): { readonly sourceCaseId: string; readonly patientId: string } | undefined {
+    const column = 'outpatientCaseId' in target ? 'case_id' : 'encounter_id'
+    const id = 'outpatientCaseId' in target ? target.outpatientCaseId : target.encounterId
+    const row = z.object({
+      patient_id: z.string().min(1),
+      source_case_id: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT source.source_case_id, visit.patient_id
+        FROM outpatient_case AS visit
+        JOIN outpatient_case_source AS source
+          ON source.workspace_id = visit.workspace_id
+         AND source.epoch = visit.epoch
+         AND source.outpatient_case_id = visit.case_id
+        WHERE visit.workspace_id = ? AND visit.epoch = ? AND visit.${column} = ?
+      `).get(context.workspaceId, context.epoch, id),
+    )
+    return row === undefined ? undefined : { sourceCaseId: row.source_case_id, patientId: row.patient_id }
+  }
+
+  listNonCompletedCaseIds(
+    context: RepositoryContext,
+    caseIds: readonly string[],
+  ): Set<string> {
+    const unique = [...new Set(caseIds)]
+    if (unique.length === 0) return new Set()
+    const rows = z.array(z.object({ case_id: z.string().min(1) })).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ?
+          AND case_id IN (${unique.map(() => '?').join(', ')})
+          AND status <> 'completed'
+      `).all(context.workspaceId, context.epoch, ...unique),
+    )
+    return new Set(rows.map(row => row.case_id))
+  }
 }

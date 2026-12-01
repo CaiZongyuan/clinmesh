@@ -232,6 +232,23 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     scheduleInpatientAngiography: unsupported,
     listSupersededDiagnosticReportIds: unsupported,
     listAngiographyReportIdsByAdmission: unsupported,
+    acceptLaboratoryRequest: unsupported,
+    startLaboratoryRequest: unsupported,
+    reportLaboratoryRequest: unsupported,
+    failLaboratoryResultGeneration: unsupported,
+    processLisOrder: unsupported,
+    acceptExaminationRequest: unsupported,
+    startExaminationRequest: unsupported,
+    reportExaminationRequest: unsupported,
+    failExaminationRequest: unsupported,
+    acceptImagingRequest: unsupported,
+    startImagingRequest: unsupported,
+    reportImagingRequest: unsupported,
+    failImagingRequest: unsupported,
+    acceptPathologyRequest: unsupported,
+    startPathologyRequest: unsupported,
+    reportPathologyRequest: unsupported,
+    failPathologyRequest: unsupported,
   }
 }
 
@@ -615,6 +632,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'pharmacy',
       'outpatient',
       'inpatient',
+      'case-simulation',
     ])
     expect(runtime.moduleHost.ports.resolve(PHARMACY_PORT)).toBe(runtime.pharmacy)
 

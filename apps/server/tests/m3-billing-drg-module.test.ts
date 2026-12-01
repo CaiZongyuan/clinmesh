@@ -498,6 +498,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'pharmacy',
       'outpatient',
       'inpatient',
+      'case-simulation',
     ])
     expect(runtime.moduleHost.ports.has(BILLING_PORT)).toBe(true)
     expect(runtime.moduleHost.ports.has(DRG_CN_PORT)).toBe(false)
@@ -541,6 +542,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'pharmacy',
       'outpatient',
       'inpatient',
+      'case-simulation',
     ])
     expect(profile.availableModules.find(m => m.id === 'billing')?.implementedInModuleHost).toBe(true)
     expect(profile.availableModules.find(m => m.id === 'drg-cn')?.implementedInModuleHost).toBe(true)
@@ -899,6 +901,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'pharmacy',
       'outpatient',
       'inpatient',
+      'case-simulation',
     ])
     expect(runtime1.moduleHost.ports.resolve(BILLING_PORT)).toBe(runtime1.billing)
     expect(runtime1.moduleHost.ports.resolve(DRG_CN_PORT)).toBe(runtime1.drgCn)
@@ -979,6 +982,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'pharmacy',
       'outpatient',
       'inpatient',
+      'case-simulation',
     ])
     expect(runtime2.drgCn).toBeUndefined()
 

@@ -1,0 +1,267 @@
+export {
+  AuthoredCasePackCompileError,
+  AuthoredCasePackError,
+  CASE_SIMULATION_DOMAIN_EVENTS,
+  CASE_SIMULATION_PORT,
+  GoldenCaseCompileError,
+  ImagingPreparationError,
+  ImagingResultUnavailableError,
+  InvestigationGenerationError,
+  PathologyPreparationError,
+  PathologyResultUnavailableError,
+  PatientPersonaError,
+  PatientPersonaLeakError,
+  PciCaseSourceError,
+  SCENARIO_EPOCH_RESET_EVENT,
+  SCENARIO_INSTALLED_EVENT,
+  SYNTHETIC_CASE_STARTED_EVENT,
+  ScenarioDataError,
+  ScenarioError,
+  SyntheaIndexCaseError,
+  SyntheaIndexCaseReferenceError,
+  SyntheticCaseVisitError,
+  scenarioEpochResetPayloadSchema,
+  scenarioInstalledPayloadSchema,
+  syntheticCaseStartedPayloadSchema,
+  type CaseSimulationAiPort,
+  type CaseSimulationPort,
+  type ImagingPreparationErrorCode,
+  type ImagingResultUnavailableReason,
+  type InvestigationGenerationErrorCode,
+  type PathologyPreparationErrorCode,
+  type PathologyResultUnavailableReason,
+  type PatientPersonaErrorCode,
+  type ScenarioDataErrorCode,
+  type ScenarioEpochResetPayload,
+  type ScenarioErrorCode,
+  type ScenarioInstalledPayload,
+  type ScenarioState,
+  type SyntheticCaseStartedPayload,
+  type SyntheticCaseVisitErrorCode,
+} from './ports.ts'
+
+// ── Domain Exports ──────────────────────────────────────────────────────────
+export { canonicalJsonHash } from './domain/canonical-json.ts'
+export {
+  CASE_TRUTH_STAGES,
+  EXAMINATION_CONCLUSION_SYSTEM,
+  EXAMINATION_ECG_SYSTEM,
+  EXAMINATION_EXAM_CODE_EXTENSION_URL,
+  EXAMINATION_SERVICE_SYSTEM,
+  EXAMINATION_TTE_SYSTEM,
+  TRUTH_STAGE_EXTENSION_URL,
+  buildTruthStagePriority,
+  readExtensionCode,
+  readTruthStage,
+  selectStageBucket,
+  type CaseTruthStage,
+} from './domain/truth-stage.ts'
+export {
+  ScenarioGenerationProviderError,
+  sourceArtifactHash,
+  type ScenarioGenerationProvider,
+  type SourcePatientArtifact,
+  type SourcePatientCorpus,
+} from './domain/case-source-types.ts'
+export {
+  hasValidResidentIdChecksum,
+  withResidentIdChecksum,
+} from './domain/synthetic-resident-id.ts'
+export {
+  SyntheaLocalizationValidationError,
+  localizedSyntheaPatientIdentity,
+} from './domain/synthea-localized-identity.ts'
+export { createSyntheticPatientProfiles } from './domain/synthetic-patient-profile.ts'
+export {
+  assertNoDiagnosisLeak,
+  hasHiddenDiagnosisLeak,
+  hiddenDiagnosisTokens,
+  normalized,
+  personaConceptValues,
+  personaLeaksDiagnosis,
+  type PersonaResource,
+} from './domain/persona-leak-guard.ts'
+export {
+  GoldenCaseCompiler,
+  caseSourceFormatSchema,
+  caseSourceProvenanceSchema,
+  compileGoldenCase,
+  compileGoldenCasePack,
+  compileSyntheaIndexCase,
+  defaultGoldenCaseCompiler,
+  goldenCaseOriginSchema,
+  goldenCaseSourceInputSchema,
+  type CaseSourceFormat,
+  type CaseSourceProvenance,
+  type CompiledGoldenCase,
+  type CompiledGoldenCaseExternalHistory,
+  type CompiledGoldenCasePack,
+  type CompiledGoldenCaseResource,
+  type CompiledGoldenCaseTruth,
+  type CompiledSyntheaIndexCase,
+  type GoldenCaseCompileErrorCode,
+  type GoldenCaseOrigin,
+  type GoldenCaseSourceInput,
+  type GoldenCaseVisibleHistoryItem,
+  type SyntheaVisibleHistoryItem,
+} from './domain/golden-case-compiler.ts'
+export {
+  PCI_CASE_SOURCE_PACKAGE,
+  buildFixedPciCaseSource,
+} from './domain/pci-case-source.ts'
+export { pciDataPackage } from './domain/pci-data.ts'
+export { pciPatientPersonaTemplate } from './domain/pci-patient-persona.ts'
+export {
+  pciEquivalentGroups,
+  pciSelectionAlternatives,
+  pciSelectionEvidence,
+  pciSelectionEvidencePackage,
+} from './domain/pci-selection-evidence.ts'
+export {
+  authoredAngiographyTruthSchema,
+  authoredAngiographyVesselSchema,
+  authoredCaseDefinitionSchema,
+  authoredCasePackDefinitionSchema,
+  authoredCodingSchema,
+  authoredConditionSchema,
+  authoredEcgTruthSchema,
+  authoredLabObservationSchema,
+  authoredTteTruthSchema,
+  authoredVisibleHistoryEventSchema,
+  buildAuthoredCaseProfile,
+  compileAuthoredCase,
+  compileAuthoredCasePack,
+  type AuthoredCaseDefinition,
+  type AuthoredCaseDefinitionInput,
+  type AuthoredCasePackDefinition,
+  type AuthoredCasePackDefinitionInput,
+  type AuthoredEcgTruth,
+  type AuthoredLabObservation,
+  type AuthoredTteTruth,
+  type CompiledAuthoredCase,
+  type CompiledAuthoredCasePack,
+} from './domain/authored-case-pack-compiler.ts'
+export {
+  cardiorenalAuthoredCasePackDefinition,
+  compiledCardiorenalAuthoredCasePack,
+} from './domain/cardiorenal-authored-case-pack.ts'
+export { syntheticNhsaMedicationProductSnapshot } from './domain/medication-product-snapshot.ts'
+export {
+  syntheticNhcMedicalServiceSnapshot,
+  syntheticWstValueSetSnapshot,
+} from './domain/medical-service-snapshot.ts'
+export {
+  investigationLoincCoding,
+  isKnownLoincCoding,
+  isKnownObservationMappingCode,
+  isKnownUcumUnit,
+  referenceCodingPackageSchema,
+  resolveObservationMapping,
+  resolveUcumUnit,
+  syntheticInvestigationReferenceRange,
+  ucumUnit,
+} from './domain/reference-coding-package.ts'
+export {
+  imagingExamCodes,
+  imagingMatchingCatalogHash,
+  matchCaseImaging,
+  type ImagingMatchingCatalog,
+  type SourceResource,
+} from './domain/imaging-preparation.ts'
+export {
+  indexVisitStart,
+  matchCasePathology,
+  pathologyMatchingCatalogHash,
+  pathologySourceProcedures,
+  type PathologyMatchingCatalog,
+} from './domain/pathology-preparation.ts'
+
+// ── Infra Repositories (strictly 22 `case-simulation`-owned tables) ─────────
+export {
+  ScenarioRepository,
+  type ScenarioDefinitionSeedRow,
+  type ScenarioEpochStateWithDefinitionRow,
+} from './infra/scenario-repository.ts'
+export {
+  SyntheticCaseRepository,
+  SyntheticCaseRepositoryError,
+  type InpatientCaseReplayRow,
+  type SyntheticCaseMaterializationBinding,
+  type SyntheticCaseTruth,
+} from './infra/synthetic-case-repository.ts'
+export {
+  SyntheticPatientProfileRepository,
+  type SyntheticPatientProfileRepositoryDeps,
+} from './infra/synthetic-patient-profile-repository.ts'
+export {
+  PatientPersonaRepository,
+  type ClaimedPatientPersonaJob,
+} from './infra/persona-repository.ts'
+export {
+  ImagingPreparationRepository,
+  InvestigationResultRepository,
+  PathologyPreparationRepository,
+  type PathologyPreparationRepositoryDeps,
+} from './infra/preparation-repository.ts'
+export {
+  ScenarioGenerationJobRepository,
+  type ClaimedScenarioGenerationJob,
+} from './infra/scenario-generation-job-repository.ts'
+
+// ── Application Services & Outbox Handlers ──────────────────────────────────
+export {
+  CaseSourceResolutionService,
+  type CaseSourceResolutionDeps,
+  type ResolvedClinicalRequestSource,
+} from './application/case-source-resolution.ts'
+export {
+  ScenarioService,
+  type ReplaySyntheticCasesInput,
+  type ScenarioServiceOptions,
+} from './application/scenario-service.ts'
+export { PciCaseSource } from './application/pci-case-source-service.ts'
+export { AuthoredCasePackService } from './application/authored-case-pack-service.ts'
+export {
+  ScenarioDataService,
+  type ScenarioGenerationTargets,
+} from './application/scenario-data-service.ts'
+export { SyntheticCaseVisitService } from './application/synthetic-case-visit-service.ts'
+export {
+  PatientPersonaService,
+  generatePatientPersona,
+  type PatientPersonaServiceOptions,
+} from './application/patient-persona-service.ts'
+export {
+  InvestigationService,
+  investigationFailure,
+  type InvestigationServiceOptions,
+} from './application/investigation-service.ts'
+export {
+  ExaminationResultResolver,
+  type ExaminationResultResolverDeps,
+} from './application/examination-result-resolver.ts'
+export { ImagingPreparationService } from './application/imaging-preparation-service.ts'
+export { ImagingResultResolver } from './application/imaging-result-resolver.ts'
+export { PathologyPreparationService } from './application/pathology-preparation-service.ts'
+export { PathologyResultResolver } from './application/pathology-result-resolver.ts'
+export {
+  SIMULATION_OUTBOX_HANDLER_KINDS,
+  registerSimulationOutboxHandlers,
+  type SimulationOutboxHandlerDeps,
+  type SimulationOutboxHandlerKind,
+} from './application/simulation-outbox-handlers.ts'
+export {
+  CaseSimulationService,
+  type CaseSimulationServiceDeps,
+} from './application/case-simulation-service.ts'
+
+// ── HTTP Router & Module Registration ───────────────────────────────────────
+export {
+  createCaseSimulationRouter,
+  type CaseSimulationRouterDeps,
+} from './http/routes.ts'
+export {
+  caseSimulationModule,
+  createCaseSimulationModule,
+  type CreateCaseSimulationModuleOptions,
+} from './module.ts'

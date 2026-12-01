@@ -80,6 +80,14 @@ export class OutboxRepository {
     return rows.map(toView)
   }
 
+  abandonPendingForEpoch(workspaceId: string, epoch: string, now: string): void {
+    this.#database.driver.prepare(`
+      UPDATE outbox_event
+      SET status = 'abandoned', lease_owner = NULL, leased_until = NULL, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND status IN ('queued', 'claimed')
+    `).run(now, workspaceId, epoch)
+  }
+
   claimNext(options: ClaimOptions): OutboxClaim | undefined {
     const now = options.now.toISOString()
     const leasedUntil = new Date(options.now.getTime() + options.leaseDurationMs).toISOString()
