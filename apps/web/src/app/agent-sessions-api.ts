@@ -448,12 +448,15 @@ export function subscribeAgentSessionEvents(
     onError?: () => void
     onOpen?: () => void
     resyncSnapshot?: (sessionId: string, signal: AbortSignal) => Promise<AgentSessionDetail>
+    resyncRetryBaseMs?: number
   },
 ): () => void {
   if (typeof EventSource === 'undefined') return () => {}
   const url = resolveApiPath(`/api/agents/sessions/${encodeURIComponent(sessionId)}/events`, 'GET')
   const source = new EventSource(url, { withCredentials: true })
   const fetchSnapshot = handlers.resyncSnapshot ?? getAgentSession
+  const retryBaseMs = Math.max(5, handlers.resyncRetryBaseMs ?? 250)
+  const MAX_AUTO_RESYNC_RETRIES = 5
 
   let closed = false
   let hasOpenedOnce = false
@@ -463,10 +466,21 @@ export function subscribeAgentSessionEvents(
   let awaitingResync = false
   let resyncInFlight = false
   let resyncPending = false
+  let resyncRetryAttempt = 0
+  let resyncRetryTimer: ReturnType<typeof setTimeout> | null = null
   let resyncController: AbortController | null = null
 
+  const clearRetryTimer = () => {
+    if (resyncRetryTimer !== null) {
+      clearTimeout(resyncRetryTimer)
+      resyncRetryTimer = null
+    }
+  }
+
   const cancelPendingResync = () => {
+    clearRetryTimer()
     resyncPending = false
+    resyncRetryAttempt = 0
     if (resyncController !== null) {
       resyncController.abort()
       resyncController = null
@@ -477,6 +491,7 @@ export function subscribeAgentSessionEvents(
   const triggerResync = () => {
     if (closed) return
     awaitingResync = true
+    clearRetryTimer()
     if (resyncInFlight) {
       resyncPending = true
       return
@@ -489,6 +504,7 @@ export function subscribeAgentSessionEvents(
     void fetchSnapshot(sessionId, signal)
       .then((fresh) => {
         if (closed || signal.aborted) return
+        resyncRetryAttempt = 0
         latestDetail = fresh
         if (!resyncPending && lastObservedSeq === anchorSeq) {
           lastSeq = anchorSeq
@@ -499,8 +515,17 @@ export function subscribeAgentSessionEvents(
         handlers.onSnapshot(fresh)
       })
       .catch(() => {
-        if (!closed && !signal.aborted) {
-          handlers.onError?.()
+        if (closed || signal.aborted) return
+        handlers.onError?.()
+        resyncRetryAttempt += 1
+        if (resyncRetryAttempt <= MAX_AUTO_RESYNC_RETRIES) {
+          const delayMs = Math.min(5_000, retryBaseMs * (2 ** (resyncRetryAttempt - 1)))
+          resyncRetryTimer = setTimeout(() => {
+            resyncRetryTimer = null
+            if (!closed && awaitingResync) {
+              triggerResync()
+            }
+          }, delayMs)
         }
       })
       .finally(() => {
@@ -555,6 +580,10 @@ export function subscribeAgentSessionEvents(
       return
     }
     if (awaitingResync) {
+      if (!resyncInFlight && resyncRetryTimer === null) {
+        resyncRetryAttempt = 0
+        triggerResync()
+      }
       return
     }
     if (latestDetail === null || lastSeq === null || payload.seq !== lastSeq + 1) {
@@ -603,8 +632,7 @@ export function subscribeAgentSessionEvents(
 
   return () => {
     closed = true
-    resyncController?.abort()
-    resyncController = null
+    cancelPendingResync()
     source.removeEventListener('snapshot', payloadListener)
     source.removeEventListener('live-delta', payloadListener)
     source.removeEventListener('status-patch', payloadListener)

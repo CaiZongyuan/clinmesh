@@ -115,6 +115,24 @@ BAILIAN_TTS_VOICE=sambert-zhida-v1
 
 未配置 `BAILIAN_TOKEN` 时，ClinMesh 自动降级为浏览器原生 Web Speech API（语音识别与朗读），不影响临床业务启动。
 
+无论是否配置服务端 `BAILIAN_TOKEN`（含仅由前端请求头传入密钥的 BYOK-only 部署），`ServerConfig` 均无条件启用语音并发与分层速率护栏（超限统一返回 `429` + `Retry-After` 与标准 JSON 错误信封），可通过以下可选环境变量按需调整（均为有界正整数）：
+
+| 环境变量 | 默认值 | 允许范围 | 作用 |
+| --- | --- | --- | --- |
+| `CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER` | `2` | `1–1000` | 单账号 `WS /api/voice/stt` 最大并发听写连接数 |
+| `CLINMESH_VOICE_STT_MAX_CONCURRENT_GLOBAL` | `16` | `1–10000` | 实例全局 `WS /api/voice/stt` 最大并发听写连接数 |
+| `CLINMESH_VOICE_STT_IDLE_TIMEOUT_MS` | `90000` | `100–600000` | 听写连接空闲超时毫秒数（超时返回 `VOICE_IDLE_TIMEOUT` 并关闭 `4008`） |
+| `CLINMESH_VOICE_STT_MAX_CONTROL_PER_MIN` | `30` | `1–6000` | 单账号每分钟 STT JSON 控制帧（`start`/`commit`）持续速率上限 |
+| `CLINMESH_VOICE_STT_CONTROL_BURST` | `10` | `1–1000` | 单账号 STT JSON 控制帧突发桶容量 |
+| `CLINMESH_VOICE_STT_MAX_AUDIO_BYTES_PER_SEC` | `96000` | `1024–10485760` | 单连接二进制 PCM 音频持续带宽上限（字节／秒，正常 16 kHz PCM 约 `32000`） |
+| `CLINMESH_VOICE_STT_AUDIO_BURST_BYTES` | `256000` | `1024–20971520` | 单连接二进制 PCM 音频突发字节缓冲 |
+| `CLINMESH_VOICE_STT_MAX_AUDIO_FRAMES_PER_SEC` | `80` | `1–10000` | 单连接二进制音频帧持续帧率上限（兼容 `AudioWorklet` 与 48/96 kHz `ScriptProcessorNode`） |
+| `CLINMESH_VOICE_STT_AUDIO_BURST_FRAMES` | `120` | `1–20000` | 单连接二进制音频突发帧数缓冲 |
+| `CLINMESH_VOICE_TTS_MAX_CONCURRENT_PER_USER` | `2` | `1–1000` | 单账号 `POST /api/voice/tts` 最大并发合成请求数 |
+| `CLINMESH_VOICE_TTS_MAX_CONCURRENT_GLOBAL` | `16` | `1–10000` | 实例全局 `POST /api/voice/tts` 最大并发合成请求数 |
+| `CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER` | `30` | `1–6000` | 单账号每分钟 TTS 合成请求上限 |
+| `CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL` | `120` | `1–60000` | 实例全局每分钟 TTS 合成请求上限 |
+
 ## 5. 启动并验证
 
 ```sh

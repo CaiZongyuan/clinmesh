@@ -421,14 +421,42 @@ async function pruneOldReflectionFiles(
   }
 }
 
+const diskWriteQueueByDir = new Map<string, Promise<void>>()
+
+async function withSerializedReflectionDir<T>(
+  realTargetDir: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const key = normalizePathForComparison(realTargetDir)
+  const previous = diskWriteQueueByDir.get(key) ?? Promise.resolve()
+  let releaseCurrent!: () => void
+  const currentGate = new Promise<void>((resolveGate) => {
+    releaseCurrent = resolveGate
+  })
+  const tail = previous.then(() => currentGate, () => currentGate)
+  diskWriteQueueByDir.set(key, tail)
+
+  await previous.catch(() => undefined)
+  try {
+    return await operation()
+  } finally {
+    releaseCurrent()
+    if (diskWriteQueueByDir.get(key) === tail) {
+      diskWriteQueueByDir.delete(key)
+    }
+  }
+}
+
 function buildCompactIndexLine(
   sanitized: AgentDevReflection,
   fileName: string,
   maxIndexBytes: number,
-): string {
+): string | null {
+  const safeId = sliceUtf8ByBytes(redactSensitiveDevText(sanitized.reflectionId).trim(), 64)
+  const safeCreatedAt = sliceUtf8ByBytes(redactSensitiveDevText(sanitized.createdAt).trim(), 32)
   const basePayload = {
-    reflectionId: redactSensitiveDevText(sanitized.reflectionId).trim(),
-    createdAt: redactSensitiveDevText(sanitized.createdAt).trim(),
+    reflectionId: safeId,
+    createdAt: safeCreatedAt,
     source: sanitized.source,
     category: sanitized.category,
     title: sanitized.title,
@@ -436,31 +464,37 @@ function buildCompactIndexLine(
     telemetry: sanitized.telemetry,
     file: fileName,
   }
-  const fullLine = JSON.stringify(basePayload)
-  if (Buffer.byteLength(`${fullLine}\n`, 'utf8') <= maxIndexBytes) {
-    return fullLine
+  const candidates = [
+    JSON.stringify(basePayload),
+    JSON.stringify({
+      ...basePayload,
+      title: sliceUtf8ByBytes(basePayload.title, 60),
+      affectedTools: basePayload.affectedTools.slice(0, 4),
+    }),
+    JSON.stringify({
+      reflectionId: safeId,
+      createdAt: safeCreatedAt,
+      source: sanitized.source,
+      category: sanitized.category,
+      title: sliceUtf8ByBytes(basePayload.title, 24),
+      file: fileName,
+    }),
+    JSON.stringify({
+      reflectionId: sliceUtf8ByBytes(safeId, 24),
+      file: fileName,
+    }),
+  ]
+  for (const line of candidates) {
+    if (Buffer.byteLength(`${line}\n`, 'utf8') <= maxIndexBytes) {
+      return line
+    }
   }
-  const trimmedLine = JSON.stringify({
-    ...basePayload,
-    title: sliceUtf8ByBytes(basePayload.title, 60),
-    affectedTools: basePayload.affectedTools.slice(0, 4),
-  })
-  if (Buffer.byteLength(`${trimmedLine}\n`, 'utf8') <= maxIndexBytes) {
-    return trimmedLine
-  }
-  return JSON.stringify({
-    reflectionId: basePayload.reflectionId,
-    createdAt: basePayload.createdAt,
-    source: basePayload.source,
-    category: basePayload.category,
-    title: sliceUtf8ByBytes(basePayload.title, 24),
-    file: fileName,
-  })
+  return null
 }
 
 async function appendAndRotateIndexJsonl(
   indexPath: string,
-  indexLine: string,
+  indexLine: string | null,
   maxIndexLines: number,
   maxIndexBytes: number,
 ): Promise<void> {
@@ -477,7 +511,8 @@ async function appendAndRotateIndexJsonl(
     .split(/\r?\n/)
     .filter(line => line.trim().length > 0)
 
-  const lineCapped = [...existingLines, indexLine].slice(-maxIndexLines)
+  const combined = indexLine === null ? existingLines : [...existingLines, indexLine]
+  const lineCapped = combined.slice(-maxIndexLines)
   const keptReversed: string[] = []
   let totalBytes = 0
 
@@ -485,7 +520,10 @@ async function appendAndRotateIndexJsonl(
     const line = lineCapped[i]
     if (line === undefined) continue
     const lineBytes = Buffer.byteLength(line, 'utf8') + 1
-    if (keptReversed.length > 0 && totalBytes + lineBytes > maxIndexBytes) {
+    if (lineBytes > maxIndexBytes) {
+      continue
+    }
+    if (totalBytes + lineBytes > maxIndexBytes) {
       break
     }
     keptReversed.push(line)
@@ -493,7 +531,8 @@ async function appendAndRotateIndexJsonl(
   }
 
   const finalLines = keptReversed.reverse()
-  await writeFile(indexPath, `${finalLines.join('\n')}\n`, 'utf8')
+  const nextContent = finalLines.length > 0 ? `${finalLines.join('\n')}\n` : ''
+  await writeFile(indexPath, nextContent, 'utf8')
 }
 
 export function buildDefaultDevReflectionSettings(config: DevReflectionConfig = {}): AgentDevReflectionSettings {
@@ -618,20 +657,21 @@ export async function persistDevReflectionToDisk(
   const fullPath = resolve(realTargetDir, fileName)
   const indexPath = resolve(realTargetDir, 'index.jsonl')
 
-  await assertSafeTargetFile(realTargetDir, fullPath)
-  await assertSafeTargetFile(realTargetDir, indexPath)
-
   const maxFiles = Math.max(1, Math.floor(options?.maxFiles ?? DEFAULT_MAX_REFLECTION_FILES))
   const maxFileBytes = Math.max(64, Math.floor(options?.maxFileBytes ?? DEFAULT_MAX_REFLECTION_FILE_BYTES))
   const maxIndexLines = Math.max(1, Math.floor(options?.maxIndexLines ?? DEFAULT_MAX_INDEX_LINES))
   const maxIndexBytes = Math.max(128, Math.floor(options?.maxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES))
 
   const markdown = truncateUtf8ToMaxBytes(formatDevReflectionMarkdown(sanitized, meta), maxFileBytes)
-  await writeFile(fullPath, markdown, 'utf8')
-  await pruneOldReflectionFiles(realTargetDir, maxFiles, fileName)
-
   const indexLine = buildCompactIndexLine(sanitized, fileName, maxIndexBytes)
-  await appendAndRotateIndexJsonl(indexPath, indexLine, maxIndexLines, maxIndexBytes)
+
+  await withSerializedReflectionDir(realTargetDir, async () => {
+    await assertSafeTargetFile(realTargetDir, fullPath)
+    await assertSafeTargetFile(realTargetDir, indexPath)
+    await writeFile(fullPath, markdown, 'utf8')
+    await pruneOldReflectionFiles(realTargetDir, maxFiles, fileName)
+    await appendAndRotateIndexJsonl(indexPath, indexLine, maxIndexLines, maxIndexBytes)
+  })
 
   const realRepoRoot = await realpath(DEFAULT_REPO_ROOT).catch(() => DEFAULT_REPO_ROOT)
   const rawRelToRepo = relative(realRepoRoot, fullPath)

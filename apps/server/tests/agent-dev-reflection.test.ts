@@ -710,4 +710,43 @@ describe('agent-dev-reflection clearConversation cleanup', () => {
       outputDir: join(resolveDevReflectionDir(), '..subdir'),
     })).toBe(false)
   })
+
+  it('serializes concurrent index.jsonl rotations without lost updates and strictly enforces maxIndexBytes ceiling', async () => {
+    const dir = await createTempDir()
+
+    // 1. Five concurrent saves to the same directory must all survive in index.jsonl
+    await Promise.all(
+      [1, 2, 3, 4, 5].map(idx => persistDevReflectionToDisk(
+        dir,
+        buildSampleReflection({
+          reflectionId: `refl-conc-${idx}`,
+          title: `并发反思工单 #${idx}`,
+          createdAt: `2026-12-01T10:00:0${idx}.000Z`,
+        }),
+        { roleCode: 'doctor', sessionId: `asess-conc-${idx}` },
+        { enabledOverride: true },
+      )),
+    )
+    const concurrentIndex = await readFile(join(dir, 'index.jsonl'), 'utf8')
+    const concurrentLines = concurrentIndex.trim().split('\n').map(line => JSON.parse(line) as { reflectionId: string })
+    expect(concurrentLines).toHaveLength(5)
+    expect(new Set(concurrentLines.map(item => item.reflectionId))).toEqual(
+      new Set(['refl-conc-1', 'refl-conc-2', 'refl-conc-3', 'refl-conc-4', 'refl-conc-5']),
+    )
+
+    // 2. Hard maxIndexBytes ceiling (128 B) is never exceeded even with oversized reflectionId & createdAt
+    const tinyDir = await createTempDir()
+    await persistDevReflectionToDisk(
+      tinyDir,
+      buildSampleReflection({
+        reflectionId: `refl-${'x'.repeat(300)}`,
+        createdAt: `2026-12-01T10:00:00.000Z-${'y'.repeat(200)}`,
+        title: '非常长的工单标题用于验证字节上限裁剪行为'.repeat(8),
+      }),
+      { roleCode: 'doctor', sessionId: 'asess-tiny' },
+      { enabledOverride: true, maxIndexBytes: 128 },
+    )
+    const tinyIndex = await readFile(join(tinyDir, 'index.jsonl'), 'utf8')
+    expect(Buffer.byteLength(tinyIndex, 'utf8')).toBeLessThanOrEqual(128)
+  })
 })

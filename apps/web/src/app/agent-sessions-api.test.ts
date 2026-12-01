@@ -384,4 +384,72 @@ describe('agent-sessions-api SSE incremental projection', () => {
 
     unsub()
   })
+
+  it('retries resync automatically after transient GET failures so the stream does not freeze', async () => {
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource
+    const initial = makeBaseDetail({
+      session: { ...makeBaseDetail().session, title: '初始' },
+    })
+    const recovered = makeBaseDetail({
+      session: { ...makeBaseDetail().session, title: '重试恢复成功' },
+    })
+
+    const received: AgentSessionDetail[] = []
+    const onError = vi.fn()
+    let attempts = 0
+    const resyncSnapshot = vi.fn(async () => {
+      attempts += 1
+      if (attempts === 1) {
+        throw new Error('transient 502')
+      }
+      return recovered
+    })
+
+    const unsub = subscribeAgentSessionEvents('asess-sse-1', {
+      onSnapshot: detail => received.push(detail),
+      onError,
+      resyncSnapshot,
+      resyncRetryBaseMs: 10,
+    })
+    const source = MockEventSource.instances[0]!
+
+    source.emitOpen()
+    source.emitEvent('snapshot', { type: 'snapshot', seq: 1, detail: initial })
+
+    // Trigger gap -> first resync rejects, bounded backoff retry succeeds on attempt 2
+    source.emitEvent('live-delta', {
+      type: 'live-delta',
+      seq: 4,
+      sessionId: 'asess-sse-1',
+      status: 'running',
+      lastError: null,
+      updatedAt: '2026-12-01T00:00:04.000Z',
+      messageCount: 2,
+      canRetryLatest: false,
+      liveMessage: makeStreamingWidgetMessage('<div>gap</div>'),
+    })
+
+    await vi.waitFor(() => expect(resyncSnapshot).toHaveBeenCalledTimes(2))
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(received.at(-1)?.session.title).toBe('重试恢复成功')
+
+    // Subsequent contiguous delta seq=5 merges cleanly again
+    source.emitEvent('live-delta', {
+      type: 'live-delta',
+      seq: 5,
+      sessionId: 'asess-sse-1',
+      status: 'running',
+      lastError: null,
+      updatedAt: '2026-12-01T00:00:05.000Z',
+      messageCount: 2,
+      canRetryLatest: false,
+      liveMessage: makeStreamingWidgetMessage('<div>after-retry-5</div>'),
+    })
+    expect(received.at(-1)?.messages.at(-1)?.blocks[1]).toMatchObject({
+      type: 'widget',
+      previewHtml: '<div>after-retry-5</div>',
+    })
+
+    unsub()
+  })
 })
