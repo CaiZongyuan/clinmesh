@@ -481,6 +481,7 @@ export function registerAgentSessionRoutes(
         context.req.param('sessionId'),
         context.req.param('requestId'),
         body,
+        context.req.raw.headers,
       )
       return context.json(result)
     } catch (error) {

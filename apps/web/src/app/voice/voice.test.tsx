@@ -433,4 +433,41 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     expect(onChange).toHaveBeenCalledWith('三天前出现低热')
     expect(dictateBtn.getAttribute('aria-pressed')).toBe('false')
   })
+
+  it('ignores global Space and M voice shortcuts when focus is inside a Select listbox or option', () => {
+    const messages = getWorkspaceMessages('zh-CN')
+    const { unmount } = renderWithQuery(
+      <ConsultationPage
+        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
+        caseId="case-voice-select-kbd"
+        consultation={buildConsultation([])}
+        locale="zh-CN"
+        messages={messages}
+        patientName="李女士"
+        readOnly={false}
+      />,
+    )
+
+    const portalListbox = document.createElement('div')
+    portalListbox.setAttribute('role', 'listbox')
+    const option = document.createElement('div')
+    option.setAttribute('role', 'option')
+    option.tabIndex = 0
+    portalListbox.appendChild(option)
+    document.body.appendChild(portalListbox)
+    option.focus()
+
+    try {
+      const spaceEvent = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
+      option.dispatchEvent(spaceEvent)
+      expect(spaceEvent.defaultPrevented).toBe(false)
+
+      const mEvent = new KeyboardEvent('keydown', { code: 'KeyM', key: 'm', bubbles: true, cancelable: true })
+      option.dispatchEvent(mEvent)
+      expect(mEvent.defaultPrevented).toBe(false)
+    } finally {
+      portalListbox.remove()
+      unmount()
+    }
+  })
 })

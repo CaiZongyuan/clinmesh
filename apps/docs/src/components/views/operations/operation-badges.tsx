@@ -80,9 +80,7 @@ export function AgentTierBadge({ op }: { readonly op: OperationCatalogEntry }): 
       <Badge
         variant="destructive"
         className="gap-1"
-        title={op.extraConfirmGate
-          ? '位于 EXTRA_CONFIRMATION_OPERATION_IDS 显式确认红线中，Agent 必须征得人工 1-click 确认'
-          : '高危写操作（high-risk-write），Agent 必须征得人工确认'}
+        title="高危写操作（high-risk-write），Agent 必须征得人工 1-click 确认且排除出 codemode"
       >
         <LockIcon className="size-3" aria-hidden="true" />
         需人工确认

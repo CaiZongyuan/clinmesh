@@ -1230,3 +1230,44 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
     expect(skill).toContain('合成教学参考，非真实上市产品法定说明书')
   }
 })
+
+it('keeps high-risk-write confirmation guidance in runtime Skills aligned with hisOperationCatalog and free of ghost IDs', async () => {
+  const ghostIds = [
+    'inpatient.orders.issue',
+    'inpatient.orders.stop',
+    'inpatient.medication.dispense',
+    'inpatient.bed.assign',
+  ]
+  for (const skillName of expectedSkills) {
+    const content = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    for (const ghostId of ghostIds) {
+      expect(content, `${skillName} must not reference ghost ID ${ghostId}`).not.toContain(ghostId)
+    }
+  }
+
+  const sharedSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8')
+  const inpatientSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+  const triageSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-triage/SKILL.md'), 'utf8')
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  for (const [name, content] of [
+    ['clinmesh-shared', sharedSkill],
+    ['clinmesh-inpatient', inpatientSkill],
+    ['clinmesh-triage', triageSkill],
+    ['clinmesh-administrator', adminSkill],
+  ] as const) {
+    expect(content, `${name} should document high-risk-write`).toContain('high-risk-write')
+    expect(content, `${name} should document --yes human CLI confirmation`).toContain('--yes')
+  }
+
+  for (const opId of [
+    'triage.record',
+    'admin.laboratory-services.publish',
+    'inpatient.order.issue',
+    'inpatient.execution.dispense',
+    'inpatient.charge.reverse',
+    'inpatient.surgery.execute',
+  ]) {
+    expect(getHisOperation(opId).risk, opId).toBe('high-risk-write')
+  }
+})

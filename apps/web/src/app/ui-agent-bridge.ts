@@ -1,6 +1,5 @@
 import { createAgent, registerTools, type AgentAction, type AgentComponent } from '@ui-sdk/react/agent'
-import { createHistory, stageChanges } from '@ui-sdk/react/history'
-import type { ObservedChange } from '@ui-sdk/react/observe'
+import { createHistory, stageChanges, type ObservedChange } from '@clinmesh/ui/lib/ui-sdk-bridge'
 
 export interface PendingUiConfirmation {
   id: string

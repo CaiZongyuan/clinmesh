@@ -33,6 +33,7 @@ pnpm install
 pnpm dev:server
 pnpm dev:web
 pnpm dev:lan
+pnpm verify:boundaries
 pnpm typecheck
 pnpm lint
 pnpm lint:ui-consistency
@@ -53,7 +54,7 @@ pnpm check
 - FHIR 固定为 R5 `5.0.0`，只声明实际实现的资源、SearchParameter 和 Operation；复杂业务状态变化统一走共享 Command 模块，HTTP、FHIR、前端与 Agent tools 不复制状态机。
 - TanStack Query 拥有服务端状态，Zustand 只保存客户端视图状态，禁止同一接口结果双写。
 - 前端与共享包遵循 [packages/AGENTS.md](packages/AGENTS.md) 与 [apps/web/AGENTS.md](apps/web/AGENTS.md) 的依赖方向、Tailwind CSS 4 语义 Token 与 `@ui-sdk/react` Agent-Ready 契约（高风险提交标 `data-agent-confirm`，侧栏与私密字段标 `data-agent-hidden` / `data-agent-secret`）。
-- Agent tools 使用窄 schema、受信 context binding、幂等键、预期版本和完整审计，禁止提供任意 URL、SQL、Bundle 或任意 method/path/body 写工具。Agent-facing CLI 的 `cliPath`、schema、错误或恢复合同变化时，同一 diff 同步 owning Operation Catalog、对应 `apps/cli/skills/clinmesh-*` Skill 与命令示例漂移测试。
+- 临床助手与患者代理统一运行于 `pi-durable` 持久引擎（动态 BYOK / 本地 CLI / 显式 Mock 模式，实时语音经阿里云百炼代理与 Web Speech 降级）；Agent tools 使用窄 schema、受信 context binding、确定性幂等键、预期版本和完整审计，高危确认严格以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为唯一真相源，禁止提供任意 URL、SQL、Bundle 或任意 method/path/body 写工具。Agent-facing CLI 的 `cliPath`、schema、错误或恢复合同变化时，同一 diff 同步 owning Operation Catalog、对应 `apps/cli/skills/clinmesh-*` Skill 与命令示例漂移测试。
 - 演示数据必须全为合成数据，严禁提交真实患者信息、医保/支付凭证或密钥。唯一例外是 [影像素材清单](imaging-assets/README.md) 与 [病理切片素材清单](pathology-assets/README.md) 登记的去标识公开像素（像素与源文件不入 Git、日志、模型输入或 SQLite，展示保留署名；Agent 不读取含影像或切片的像素及截图，仅用文字快照与聚合量，无影像界面与原型图可正常读取）。
 - 开发与验收默认使用合成 Provider、受控模型流和临时数据库。压测或真实模型运行须获用户针对当次运行的明确许可；失败后停止并保留诊断，不自行重试、改参或扩载。
 - 非平凡架构、流程、协议或测试策略变更必须新增或更新 [Agent Note](docs/decisions/README.md)。文档只写当前状态且单一事实单一 owner（仅 [演进路线图](docs/ROADMAP.md) 允许登记 `planned` 方向）；不修改只读的本地 `references/`；文件以单个 LF 换行结束，禁止提交生成目录、构建产物或密钥。

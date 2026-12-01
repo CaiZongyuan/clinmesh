@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import {
   fauxAssistantMessage,
   fauxText,
@@ -15,9 +16,34 @@ import {
   LLM_RUNTIME_HEADERS,
   resolveAgentDevReflectionResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
+import {
+  createPatientResponseSchema,
+  doctorCaseDetailSchema,
+  scenarioStateSchema,
+} from '@clinmesh/contracts/his'
+import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
+import {
+  inpatientChargesSchema,
+  inpatientFullClinicalResponseSchema,
+  inpatientFullClinicalSchema,
+  inpatientPharmacySchema,
+} from '@clinmesh/contracts/inpatient-clinical'
+import {
+  inpatientSurgeryCatalogSchema,
+  inpatientSurgeryResponseSchema,
+  inpatientSurgerySchema,
+} from '@clinmesh/contracts/inpatient-surgery'
 import { createDevReflectionRuntime } from '../src/application/agent-dev-reflection.ts'
-import { createProductionHisToolsBundle } from '../src/application/agent-his-tools.ts'
-import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import {
+  APPROVAL_SUMMARY_MAP,
+  APPROVAL_TITLE_MAP,
+  createProductionHisToolsBundle,
+  deriveDeterministicIdempotencyKey,
+  formatApprovalSummary,
+  formatApprovalTitle,
+  hisOpToToolName,
+} from '../src/application/agent-his-tools.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
@@ -1010,8 +1036,1045 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     await bundle.executeHisOperation(42, 'encounter.diagnosis.confirm', payload, 'tool:10:call-B')
 
     expect(seenKeys).toHaveLength(3)
-    expect(seenKeys[0]).toMatch(/^agent-encounter\.diagnosis\.confirm-[0-9a-f]{16}$/)
+    expect(seenKeys[0]).toMatch(/^agent-encounter\.diagnosis\.confirm-[0-9a-f]{24}$/)
     expect(seenKeys[0]).toBe(seenKeys[1])
     expect(seenKeys[2]).not.toBe(seenKeys[0])
+  })
+
+  it('keeps zero ghost operation IDs in agent-his-tools approval maps and excludes all high-risk-write ops from codemode', () => {
+    const catalogById = new Map(hisOperationCatalog.map(op => [op.id, op]))
+
+    for (const opId of Object.keys(APPROVAL_TITLE_MAP)) {
+      expect(catalogById.has(opId), `ghost opId in APPROVAL_TITLE_MAP: ${opId}`).toBe(true)
+    }
+    for (const opId of Object.keys(APPROVAL_SUMMARY_MAP)) {
+      expect(catalogById.has(opId), `ghost opId in APPROVAL_SUMMARY_MAP: ${opId}`).toBe(true)
+    }
+
+    const bundle = createProductionHisToolsBundle({
+      getDispatcher: () => undefined,
+      getAuthContext: () => undefined,
+      onMutationCommitted: async () => undefined,
+    })
+    const toolByName = new Map(bundle.allCatalogTools.map(tool => [tool.name, tool]))
+
+    for (const op of hisOperationCatalog) {
+      const tool = toolByName.get(hisOpToToolName(op.id))
+      expect(tool, `missing tool for ${op.id}`).toBeDefined()
+      if (op.risk === 'high-risk-write') {
+        expect(APPROVAL_TITLE_MAP[op.id], `missing explicit approval title for ${op.id}`).toBeTruthy()
+        expect(APPROVAL_SUMMARY_MAP[op.id], `missing explicit approval summary for ${op.id}`).toBeTruthy()
+        expect(formatApprovalTitle(op)).not.toContain('确认执行高危临床操作：')
+        expect(formatApprovalSummary(op).length).toBeGreaterThan(4)
+        expect(tool!.callers, `high-risk tool must be excluded from codemode: ${op.id}`).toEqual(['model'])
+      } else {
+        expect(tool!.callers, `allow tool should be callable from codemode: ${op.id}`).toEqual(['model', 'tools'])
+      }
+    }
+  })
+
+  it('parks inpatient order issue, dispense, surgery execute, and charge reverse behind clinician approval and excludes all four from codemode', async () => {
+    type RoleTurnPlan = {
+      step: number
+      codemodeOutput: string
+      rejectedObserved: boolean
+      run: (context: Parameters<CustomMockResponder>[0]) => ReturnType<CustomMockResponder>
+    }
+    let activePlan: RoleTurnPlan | null = null
+
+    const runtime = await createRuntime((context) => {
+      if (!activePlan) return fauxAssistantMessage([fauxText('idle')])
+      return activePlan.run(context)
+    })
+
+    const password = 'Synthetic-Demo-Password-2026!'
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password, origin)
+    const inpatientDoctorCookie = await signIn(runtime, 'inpatient-doctor@demo.clinmesh.local', password, origin)
+    const wardNurseCookie = await signIn(runtime, 'ward-nurse@demo.clinmesh.local', password, origin)
+    const pharmacistCookie = await signIn(runtime, 'pharmacist@demo.clinmesh.local', password, origin)
+    const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local', password, origin)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password, origin)
+
+    const postHis = async (cookie: string, path: string, body: unknown, key: string) => {
+      const res = await runtime.app.request(path, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie,
+          'idempotency-key': key,
+          origin,
+        },
+        body: JSON.stringify(body),
+      })
+      expect(res.status, `${path}: ${await res.clone().text()}`).toBe(200)
+      return res.json()
+    }
+
+    const createdPatient = createPatientResponseSchema.parse(await postHis(
+      registrarCookie,
+      '/api/his/v1/patients',
+      {
+        expectedVersions: {},
+        input: { name: '合成住院红线患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-HR-${Date.now()}` },
+      },
+      'hr-patient-create',
+    ))
+
+    const registered = inpatientCommandResponseSchema.parse(await postHis(
+      registrarCookie,
+      '/api/his/v1/inpatient/admissions',
+      {
+        input: {
+          expectedEpoch: 'epoch-1',
+          patientId: createdPatient.data.patient.id,
+          patientVersion: createdPatient.data.patient.versionId,
+          admissionRoute: 'direct',
+          wardId: 'ward-general',
+          depositFen: 100_000,
+        },
+      },
+      'hr-admission-register',
+    )).data.admission
+
+    const admission = inpatientCommandResponseSchema.parse(await postHis(
+      wardNurseCookie,
+      `/api/his/v1/inpatient/admissions/${registered.id}/receive`,
+      { input: { encounterVersion: registered.versionId, bedId: 'bed-general-1' } },
+      'hr-admission-receive',
+    )).data.admission
+
+    const admissionPath = `/api/his/v1/inpatient/admissions/${admission.id}`
+    const diagnosed = inpatientFullClinicalResponseSchema.parse(await postHis(
+      inpatientDoctorCookie,
+      `${admissionPath}/diagnoses/confirm`,
+      {
+        input: {
+          encounterVersion: admission.versionId,
+          expectedRevision: 0,
+          entries: [{ catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'primary', admissionCondition: '1' }],
+        },
+      },
+      'hr-diag-confirm',
+    )).data
+
+    const readLastToolText = (context: Parameters<CustomMockResponder>[0]) => {
+      const tr = context.messages.findLast(m => m.role === 'toolResult')
+      return tr?.role === 'toolResult'
+        ? tr.content.filter((p): p is { type: 'text'; text: string } => p.type === 'text').map(p => p.text).join('\n')
+        : ''
+    }
+
+    const runApprovalRoundTrip = async (params: {
+      cookie: string
+      prompt: string
+      codemodeCheckExpr: string
+      toolName: string
+      expectedOperationId: string
+      expectedTitle: string
+      expectedDetailLabels?: readonly string[]
+      toolArgs: Parameters<typeof fauxToolCall>[1]
+      verifyZeroWritesBeforeApprove: () => Promise<void>
+      verifyCommittedAfterApprove: () => Promise<void>
+    }) => {
+      const plan: RoleTurnPlan = {
+        step: 0,
+        codemodeOutput: '',
+        rejectedObserved: false,
+        run: (context) => {
+          plan.step += 1
+          const lastText = readLastToolText(context)
+          if (plan.step === 1) {
+            return fauxAssistantMessage([
+              fauxToolCall('codemode', { code: `return (${params.codemodeCheckExpr});` }),
+            ], { stopReason: 'toolUse' })
+          }
+          if (plan.step === 2) {
+            plan.codemodeOutput = lastText
+            return fauxAssistantMessage([
+              fauxToolCall('tool_search', { query: params.toolName }),
+            ], { stopReason: 'toolUse' })
+          }
+          if (plan.step === 3) {
+            return fauxAssistantMessage([
+              fauxToolCall(params.toolName, params.toolArgs),
+            ], { stopReason: 'toolUse' })
+          }
+          if (plan.step === 4) {
+            if (lastText.includes('DOCTOR_REJECTED') || lastText.includes('拒绝')) {
+              plan.rejectedObserved = true
+            }
+            return fauxAssistantMessage([
+              fauxToolCall(params.toolName, params.toolArgs),
+            ], { stopReason: 'toolUse' })
+          }
+          return fauxAssistantMessage([fauxText(`已完成 ${params.expectedOperationId}`)])
+        },
+      }
+      activePlan = plan
+
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: params.cookie, origin },
+        body: JSON.stringify({}),
+      })).json())
+      const sessionId = created.session.sessionId
+
+      const sendResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: params.cookie,
+          origin,
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        },
+        body: JSON.stringify({ content: params.prompt }),
+      })
+      expect(sendResp.status).toBe(202)
+
+      const parked1 = await waitForCondition(runtime, params.cookie, sessionId, d => (d.pendingApprovals?.length ?? 0) === 1)
+      expect(parked1.pendingApprovals![0]!.operationId).toBe(params.expectedOperationId)
+      expect(parked1.pendingApprovals![0]!.title).toBe(params.expectedTitle)
+      expect(parked1.pendingApprovals![0]!.risk).toBe('high-risk-write')
+      if (params.expectedDetailLabels !== undefined) {
+        const detailLabels = (parked1.pendingApprovals![0]!.details ?? []).map(d => d.label)
+        for (const label of params.expectedDetailLabels) {
+          expect(detailLabels, `${params.expectedOperationId} details`).toContain(label)
+        }
+      }
+      expect(plan.codemodeOutput).toContain('"exposed":false')
+      await params.verifyZeroWritesBeforeApprove()
+
+      const rejectResp = await runtime.app.request(
+        `/api/agents/sessions/${sessionId}/approvals/${parked1.pendingApprovals![0]!.approvalId}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: params.cookie, origin },
+          body: JSON.stringify({ approved: false, reason: '人工暂缓执行' }),
+        },
+      )
+      expect(rejectResp.status).toBe(200)
+
+      const parked2 = await waitForCondition(
+        runtime,
+        params.cookie,
+        sessionId,
+        d => (d.pendingApprovals?.length ?? 0) === 1 && d.pendingApprovals![0]!.approvalId !== parked1.pendingApprovals![0]!.approvalId,
+      )
+      expect(plan.rejectedObserved).toBe(true)
+      await params.verifyZeroWritesBeforeApprove()
+
+      const approveResp = await runtime.app.request(
+        `/api/agents/sessions/${sessionId}/approvals/${parked2.pendingApprovals![0]!.approvalId}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: params.cookie, origin },
+          body: JSON.stringify({ approved: true }),
+        },
+      )
+      expect(approveResp.status).toBe(200)
+
+      const settled = await waitForCondition(runtime, params.cookie, sessionId, d => d.session.status !== 'running')
+      expect(settled.pendingApprovals).toEqual([])
+      expect(settled.session.status).toBe('idle')
+      await params.verifyCommittedAfterApprove()
+    }
+
+    await runApprovalRoundTrip({
+      cookie: inpatientDoctorCookie,
+      prompt: '开立住院二甲双胍长期医嘱',
+      codemodeCheckExpr: `{ exposed: 'inpatient_order_issue' in tools }`,
+      toolName: 'inpatient_order_issue',
+      expectedOperationId: 'inpatient.order.issue',
+      expectedTitle: '正式开立住院医嘱',
+      expectedDetailLabels: ['住院单', '医嘱类型', '项目标识', '用法用量'],
+      toolArgs: {
+        admissionId: admission.id,
+        encounterVersion: diagnosed.encounterVersion,
+        duration: 'long',
+        clinicalOverride: {
+          reasonCode: 'result-pending-follow-up',
+          note: '入院首日同步监测肾功能',
+          acknowledgedAlerts: ['RENAL_CREATININE_MISSING'],
+        },
+        selection: {
+          kind: 'medication',
+          catalogItemId: 'medication-metformin',
+          catalogVersion: 1,
+          doseText: '0.5 g',
+          doseQuantity: 1,
+          frequencyCode: 'BID',
+          routeCode: 'PO',
+        },
+      },
+      verifyZeroWritesBeforeApprove: async () => {
+        const clinical = inpatientFullClinicalSchema.parse(await (await runtime.app.request(
+          `${admissionPath}/clinical`,
+          { headers: { cookie: inpatientDoctorCookie } },
+        )).json())
+        expect(clinical.orders).toHaveLength(0)
+      },
+      verifyCommittedAfterApprove: async () => {
+        const clinical = inpatientFullClinicalSchema.parse(await (await runtime.app.request(
+          `${admissionPath}/clinical`,
+          { headers: { cookie: inpatientDoctorCookie } },
+        )).json())
+        expect(clinical.orders).toHaveLength(1)
+      },
+    })
+
+    const clinicalAfterOrder = inpatientFullClinicalSchema.parse(await (await runtime.app.request(
+      `${admissionPath}/clinical`,
+      { headers: { cookie: inpatientDoctorCookie } },
+    )).json())
+    const issuedOrder = clinicalAfterOrder.orders[0]!
+    await postHis(
+      wardNurseCookie,
+      `${admissionPath}/orders/verify`,
+      { input: { orderId: issuedOrder.id, expectedOrderVersion: issuedOrder.version } },
+      'hr-order-verify',
+    )
+    const clockState = scenarioStateSchema.parse(await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
+      headers: { cookie: adminCookie },
+    })).json())
+    await postHis(
+      adminCookie,
+      `/api/sim/v1/scenario-runs/${clockState.scenarioRunId}/actions/advance-time`,
+      { input: { expectedVirtualTime: clockState.virtualTime, targetVirtualTime: '2026-08-25T01:00:00.000Z' } },
+      'hr-advance-time',
+    )
+    const pharmacyBefore = inpatientPharmacySchema.parse(await (await runtime.app.request(
+      `${admissionPath}/pharmacy`,
+      { headers: { cookie: pharmacistCookie } },
+    )).json())
+    const firstExec = pharmacyBefore.executions[0]!
+    const medLot = pharmacyBefore.medications.find(m => m.id === issuedOrder.catalogItemId)!.lots[0]!
+
+    await runApprovalRoundTrip({
+      cookie: pharmacistCookie,
+      prompt: '执行住院发药',
+      codemodeCheckExpr: `{ exposed: 'inpatient_execution_dispense' in tools }`,
+      toolName: 'inpatient_execution_dispense',
+      expectedOperationId: 'inpatient.execution.dispense',
+      expectedTitle: '药房确认住院发药',
+      expectedDetailLabels: ['住院单', '执行单', '发药批次'],
+      toolArgs: {
+        admissionId: admission.id,
+        executionId: firstExec.id,
+        expectedExecutionVersion: firstExec.version,
+        lotSelections: [{ lotId: medLot.id, expectedVersion: medLot.version, quantity: 1 }],
+      },
+      verifyZeroWritesBeforeApprove: async () => {
+        const pharmacy = inpatientPharmacySchema.parse(await (await runtime.app.request(
+          `${admissionPath}/pharmacy`,
+          { headers: { cookie: pharmacistCookie } },
+        )).json())
+        expect(pharmacy.executions.find(e => e.id === firstExec.id)?.status).toBe('pending')
+      },
+      verifyCommittedAfterApprove: async () => {
+        const pharmacy = inpatientPharmacySchema.parse(await (await runtime.app.request(
+          `${admissionPath}/pharmacy`,
+          { headers: { cookie: pharmacistCookie } },
+        )).json())
+        expect(pharmacy.executions.find(e => e.id === firstExec.id)?.status).toBe('dispensed')
+      },
+    })
+
+    const chargesBefore = inpatientChargesSchema.parse(await (await runtime.app.request(
+      `${admissionPath}/charges`,
+      { headers: { cookie: cashierCookie } },
+    )).json())
+    const reversibleCharge = chargesBefore.charges.find(c => c.amountFen > 0 && c.reversalOf === undefined)!
+    expect(reversibleCharge).toBeDefined()
+
+    await runApprovalRoundTrip({
+      cookie: cashierCookie,
+      prompt: '冲正这笔住院费用',
+      codemodeCheckExpr: `{ exposed: 'inpatient_charge_reverse' in tools }`,
+      toolName: 'inpatient_charge_reverse',
+      expectedOperationId: 'inpatient.charge.reverse',
+      expectedTitle: '全额冲正住院费用明细',
+      toolArgs: {
+        admissionId: admission.id,
+        chargeId: reversibleCharge.id,
+        expectedChargeVersion: reversibleCharge.version,
+        reason: '人工复核计费调整全额冲正',
+      },
+      verifyZeroWritesBeforeApprove: async () => {
+        const charges = inpatientChargesSchema.parse(await (await runtime.app.request(
+          `${admissionPath}/charges`,
+          { headers: { cookie: cashierCookie } },
+        )).json())
+        expect(charges.charges.some(c => c.reversalOf === reversibleCharge.id)).toBe(false)
+      },
+      verifyCommittedAfterApprove: async () => {
+        const charges = inpatientChargesSchema.parse(await (await runtime.app.request(
+          `${admissionPath}/charges`,
+          { headers: { cookie: cashierCookie } },
+        )).json())
+        expect(charges.charges.some(c => c.reversalOf === reversibleCharge.id && c.amountFen === -reversibleCharge.amountFen)).toBe(true)
+      },
+    })
+
+    const clinicalBeforeSurgery = inpatientFullClinicalSchema.parse(await (await runtime.app.request(
+      `${admissionPath}/clinical`,
+      { headers: { cookie: inpatientDoctorCookie } },
+    )).json())
+    const surgeryCatalog = inpatientSurgeryCatalogSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/inpatient/surgery-catalog',
+      { headers: { cookie: inpatientDoctorCookie } },
+    )).json())
+    const procedure = surgeryCatalog.procedures[0]!
+    const surgeonId = surgeryCatalog.practitioners[0]?.id ?? 'practitioner-inpatient-doctor'
+    const requestedSurgery = inpatientSurgeryResponseSchema.parse(await postHis(
+      inpatientDoctorCookie,
+      `${admissionPath}/surgeries/request`,
+      {
+        input: {
+          encounterVersion: clinicalBeforeSurgery.encounterVersion,
+          surgeryType: 'elective',
+          procedureId: procedure.id,
+          catalogVersion: procedure.version,
+          plannedFor: '2026-08-25T10:00:00+08:00',
+          locationId: 'location-catheterization-lab',
+          surgeonPractitionerId: surgeonId,
+          anesthesiaMethod: 'local-infiltration',
+          preopOrderPolicy: 'continue-active',
+          reason: '合成手术审批红线验证',
+        },
+      },
+      'hr-surgery-request',
+    ))
+    const surgeryReq = requestedSurgery.data.requests[0]!
+
+    const afterPreop = inpatientSurgeryResponseSchema.parse(await postHis(
+      wardNurseCookie,
+      `${admissionPath}/surgeries/check-preop`,
+      {
+        input: {
+          requestId: surgeryReq.id,
+          expectedRequestVersion: surgeryReq.version,
+          note: '术前双人核对完成',
+        },
+      },
+      'hr-surgery-preop',
+    ))
+    const preopVersion = afterPreop.data.requests.find(r => r.id === surgeryReq.id)!.version
+
+    const afterConsent = inpatientSurgeryResponseSchema.parse(await postHis(
+      inpatientDoctorCookie,
+      `${admissionPath}/surgeries/confirm-consent`,
+      {
+        input: {
+          requestId: surgeryReq.id,
+          expectedRequestVersion: preopVersion,
+          expectedDiagnosisRevision: clinicalBeforeSurgery.diagnosis.revision,
+          signerRole: 'patient',
+          signerName: '合成住院红线患者',
+          patientChoice: 'agree',
+        },
+      },
+      'hr-surgery-consent',
+    ))
+    const readyVersion = afterConsent.data.requests.find(r => r.id === surgeryReq.id)!.version
+
+    await runApprovalRoundTrip({
+      cookie: inpatientDoctorCookie,
+      prompt: '登记并确认执行本次手术',
+      codemodeCheckExpr: `{ exposed: 'inpatient_surgery_execute' in tools }`,
+      toolName: 'inpatient_surgery_execute',
+      expectedOperationId: 'inpatient.surgery.execute',
+      expectedTitle: '一次性确认实施手术与耗材/台内用药',
+      toolArgs: {
+        admissionId: admission.id,
+        requestId: surgeryReq.id,
+        expectedRequestVersion: readyVersion,
+        procedureId: procedure.id,
+        catalogVersion: procedure.version,
+        materials: [],
+        note: '经医生一键确认执行',
+      },
+      verifyZeroWritesBeforeApprove: async () => {
+        const surgeries = inpatientSurgerySchema.parse(await (await runtime.app.request(
+          `${admissionPath}/surgeries`,
+          { headers: { cookie: inpatientDoctorCookie } },
+        )).json())
+        expect(surgeries.executions).toHaveLength(0)
+      },
+      verifyCommittedAfterApprove: async () => {
+        const surgeries = inpatientSurgerySchema.parse(await (await runtime.app.request(
+          `${admissionPath}/surgeries`,
+          { headers: { cookie: inpatientDoctorCookie } },
+        )).json())
+        expect(surgeries.executions).toHaveLength(1)
+      },
+    })
+  })
+
+  it('refreshes HIS auth context on submitUiBridgeResult across a real process restart and returns structured AGENT_AUTH_CONTEXT_EXPIRED when auth is missing', async () => {
+    const missingAuthBundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({ dispatch: async () => new Response('{}', { status: 200 }) }),
+      getAuthContext: () => undefined,
+      onMutationCommitted: async () => undefined,
+    })
+    let authErrText = ''
+    try {
+      await missingAuthBundle.executeHisOperation(1, 'doctor.case.get', { caseId: 'case-1' })
+    } catch (error) {
+      authErrText = error instanceof Error ? error.message : String(error)
+    }
+    const parsedAuthErr = JSON.parse(authErrText) as { status: number; error: { code: string; recoverable: boolean } }
+    expect(parsedAuthErr.status).toBe(401)
+    expect(parsedAuthErr.error.code).toBe('AGENT_AUTH_CONTEXT_EXPIRED')
+    expect(parsedAuthErr.error.recoverable).toBe(true)
+
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-ui-bridge-restart-'))
+    directories.push(dir)
+    const dbPath = join(dir, 'clinmesh.sqlite')
+
+    const makeResponder = (caseId: string): CustomMockResponder => (context) => {
+      const toolResults = context.messages.filter(m => m.role === 'toolResult')
+      if (toolResults.length === 0) {
+        return fauxAssistantMessage([
+          fauxToolCall('ui_read_workspace', {}),
+        ], { stopReason: 'toolUse' })
+      }
+      if (toolResults.length === 1) {
+        return fauxAssistantMessage([
+          fauxToolCall('macro_clinical_briefing', { caseId }),
+        ], { stopReason: 'toolUse' })
+      }
+      const caseResultText = JSON.stringify(toolResults[1])
+      return fauxAssistantMessage([
+        fauxText(`重启恢复成功，已读取病例数据（含字段标志=${caseResultText.includes('encounter')}）。`),
+      ])
+    }
+
+    let activeCaseId = ''
+    const runtime1 = await createClinMeshRuntime({
+      authBaseUrl: origin,
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      chatCompletionsProvider: personaProvider,
+      consultationModel: 'synthetic-consultation',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: dbPath,
+      demoPassword: 'Synthetic-Demo-Password-2026!',
+      migrationMode: 'apply',
+      mockResponder: (ctx, opts, model) => makeResponder(activeCaseId)(ctx, opts, model),
+      mockTokensPerSecond: 10_000,
+      outboxRetryDelayMs: 0,
+      patientPersonaModel: 'synthetic-persona',
+      syntheaProvider: new StubSyntheaProvider(),
+      trustedOrigins: [origin],
+    })
+    runtimes.push(runtime1)
+
+    const started = await startDoctorVisit(runtime1)
+    const { doctorCookie } = started
+    const detail = doctorCaseDetailSchema.parse(await (await runtime1.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    activeCaseId = started.outpatientCaseId
+    const mockHeaders = {
+      cookie: doctorCookie,
+      origin,
+      'content-type': 'application/json',
+      [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      [LLM_RUNTIME_HEADERS.provider]: 'mock',
+      [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+    }
+
+    const session = agentSessionDetailSchema.parse(await (await runtime1.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'UI Bridge 重启鉴权刷新验证',
+        encounterId: started.encounterId,
+        caseId: started.outpatientCaseId,
+        patientId: detail.patient.id,
+      }),
+    })).json())
+    const sessionId = session.session.sessionId
+
+    const sendRes = await runtime1.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders,
+      body: JSON.stringify({ content: '先读取页面状态，再读取病例详情' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    let pendingRequestId = ''
+    const parkDeadline = Date.now() + 8_000
+    while (Date.now() < parkDeadline) {
+      const snap = agentSessionDetailSchema.parse(await (await runtime1.app.request(
+        `/api/agents/sessions/${sessionId}`,
+        { headers: { cookie: doctorCookie } },
+      )).json())
+      if ((snap.pendingUiRequests?.length ?? 0) > 0) {
+        pendingRequestId = snap.pendingUiRequests![0]!.requestId
+        break
+      }
+      await new Promise(r => setTimeout(r, 40))
+    }
+    expect(pendingRequestId).toMatch(/^uibr-/)
+
+    await runtime1.close()
+    runtimes.pop()
+
+    const runtime2 = await createClinMeshRuntime({
+      authBaseUrl: origin,
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      chatCompletionsProvider: personaProvider,
+      consultationModel: 'synthetic-consultation',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: dbPath,
+      demoPassword: 'Synthetic-Demo-Password-2026!',
+      migrationMode: 'verify',
+      mockResponder: (ctx, opts, model) => makeResponder(activeCaseId)(ctx, opts, model),
+      mockTokensPerSecond: 10_000,
+      outboxRetryDelayMs: 0,
+      patientPersonaModel: 'synthetic-persona',
+      syntheaProvider: new StubSyntheaProvider(),
+      trustedOrigins: [origin],
+    })
+    runtimes.push(runtime2)
+
+    expect(runtime2.agentSessions!.activeHisAuthCount).toBe(0)
+
+    const bridgeResp = await runtime2.app.request(
+      `/api/agents/sessions/${sessionId}/ui-bridge/${pendingRequestId}`,
+      {
+        method: 'POST',
+        headers: mockHeaders,
+        body: JSON.stringify({
+          ok: true,
+          resultJson: JSON.stringify({ route: '/doctor', fields: { chiefComplaint: '头晕' } }),
+        }),
+      },
+    )
+    expect(bridgeResp.status).toBe(200)
+    const bridgeBody = z.object({ delivered: z.boolean() }).strict().parse(await bridgeResp.json())
+    expect(bridgeBody.delivered).toBe(true)
+    expect(runtime2.agentSessions!.activeHisAuthCount).toBe(1)
+
+    const finalDetail = await waitForCondition(
+      runtime2,
+      doctorCookie,
+      sessionId,
+      d => d.session.status === 'idle',
+      10_000,
+    )
+    const assistantText = finalDetail.messages
+      .filter(m => m.role === 'assistant')
+      .flatMap(m => m.blocks)
+      .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+      .map(b => b.text)
+      .join('\n')
+    expect(assistantText).toContain('重启恢复成功')
+    expect(assistantText).toContain('含字段标志=true')
+
+    // Post-restart wake binding must be released once the resumed submission settles (zero FIFO leak)
+    const releaseDeadline = Date.now() + 3_000
+    while (runtime2.agentSessions!.providers.activeEphemeralBindingCount > 0 && Date.now() < releaseDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    expect(runtime2.agentSessions!.providers.activeEphemeralBindingCount).toBe(0)
+  })
+
+  it('uses deterministic idempotency keys in executeHisOperation so replaying the same single-step write does not duplicate orders', async () => {
+    const keyA1 = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      conversationId: 10,
+      taskId: 100,
+      callId: 'call_1',
+      canonicalInputHash: 'abc123',
+    })
+    const keyA2 = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      conversationId: 10,
+      taskId: 100,
+      callId: 'call_1',
+      canonicalInputHash: 'abc123',
+    })
+    const keyDifferentConv = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      conversationId: 11,
+      taskId: 100,
+      callId: 'call_1',
+      canonicalInputHash: 'abc123',
+    })
+    const keyDifferentTask = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      conversationId: 10,
+      taskId: 101,
+      callId: 'call_1',
+      canonicalInputHash: 'abc123',
+    })
+    const keyB = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      conversationId: 10,
+      taskId: 100,
+      callId: 'call_2',
+      canonicalInputHash: 'abc123',
+    })
+    expect(keyA1).toBe(keyA2)
+    expect(keyA1).not.toBe(keyDifferentConv)
+    expect(keyA1).not.toBe(keyDifferentTask)
+    expect(keyA1).not.toBe(keyB)
+    expect(keyA1.length).toBeGreaterThanOrEqual(8)
+    expect(keyA1.length).toBeLessThanOrEqual(128)
+
+    const runtime = await createRuntime(() => fauxAssistantMessage([fauxText('ok')]))
+    const started = await startDoctorVisit(runtime)
+    const { doctorCookie } = started
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+
+    const capturedKeys: string[] = []
+    const bundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (req: Request) => {
+          const key = req.headers.get('idempotency-key')
+          if (key !== null) capturedKeys.push(key)
+          return runtime.app.request(req)
+        },
+      }),
+      getAuthContext: () => ({
+        cookie: doctorCookie,
+        origin,
+        roleCode: 'outpatient-doctor',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        caseId: started.outpatientCaseId,
+        encounterId: started.encounterId,
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+
+    const draftInput = {
+      encounterId: started.encounterId,
+      encounterVersion: detail.encounter.versionId,
+      expectedDraftVersion: 0,
+      document: {
+        chiefComplaint: '阵发性头晕3天',
+        historyOfPresentIllness: '站起时加重，无意识丧失',
+        priorMedicalHistory: '否认高血压及糖尿病史',
+        allergyHistory: '否认药物过敏史',
+        familyHistory: '否认特殊家族病史',
+        menstrualHistory: '已绝经',
+        obstetricHistory: '孕2产2',
+        physicalExamination: '神清，血压 118/74 mmHg',
+        auxiliaryExamination: '待完善检验检查',
+        assessment: '待排查体位性低血压及前庭功能异常',
+        disposition: '完善检查后随访',
+        followUp: '一周后复诊',
+      },
+    }
+    const fixedKey = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      callId: 'call-single-write-replay-1',
+    })
+
+    const firstResult = await bundle.executeHisOperation(
+      1,
+      'encounter.clinical-document.draft.set',
+      draftInput,
+      { idempotencyKey: fixedKey },
+    ) as { auditId: string; requestId: string }
+    const replayResult = await bundle.executeHisOperation(
+      1,
+      'encounter.clinical-document.draft.set',
+      draftInput,
+      { idempotencyKey: fixedKey },
+    ) as { auditId: string; requestId: string }
+
+    expect(capturedKeys).toEqual([fixedKey, fixedKey])
+    expect(replayResult.auditId).toBe(firstResult.auditId)
+    expect(replayResult.requestId).toBe(firstResult.requestId)
+
+    capturedKeys.length = 0
+    const caseAfterDraft = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(caseAfterDraft.clinicalDocument?.draft?.version).toBe(1)
+
+    const previewInput = {
+      encounterId: started.encounterId,
+      encounterVersion: caseAfterDraft.encounter.versionId,
+      expectedDraftVersion: 1,
+    }
+    const prev1 = await bundle.executeHisOperation(1, 'encounter.clinical-document.sign.preview', previewInput) as { auditId: string }
+    const prev2 = await bundle.executeHisOperation(1, 'encounter.clinical-document.sign.preview', previewInput) as { auditId: string }
+    expect(capturedKeys).toHaveLength(2)
+    expect(capturedKeys[0]).toBe(capturedKeys[1])
+    expect(prev2.auditId).toBe(prev1.auditId)
+  })
+
+  it('short-circuits encounter.complete on batch_confirm_clinical_orders prerequisite failure, returns partial_failed + isError=true, and deduplicates duplicate approval wakes', async () => {
+    let activeCaseId = ''
+    let activeEncounterId = ''
+
+    const runtime = await createRuntime((context) => {
+      const toolResults = context.messages.filter(m => m.role === 'toolResult')
+      if (toolResults.length === 0) {
+        return fauxAssistantMessage([
+          fauxToolCall('batch_confirm_clinical_orders', {
+            title: '批量签署、开立检验并完诊',
+            caseId: activeCaseId,
+            encounterId: activeEncounterId,
+            signClinicalDocument: true,
+            laboratoryRequests: [
+              {
+                catalogItemId: 'nonexistent-synthetic-lab-id-404',
+                serviceName: '无效检验测试项',
+                indicationCode: 'clinical-evaluation',
+              },
+            ],
+            completeEncounter: true,
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      const batchResult = toolResults[0] as { isError?: boolean; content?: Array<{ type: string; text?: string }> }
+      const rawText = batchResult.content?.map(c => c.text ?? '').join('') ?? ''
+      return fauxAssistantMessage([
+        fauxText(`BATCH_DONE|isError=${String(batchResult.isError)}|payload=${rawText}`),
+      ])
+    })
+
+    const started = await startDoctorVisit(runtime)
+    const { doctorCookie } = started
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    activeCaseId = started.outpatientCaseId
+    activeEncounterId = started.encounterId
+
+    const saveDraftRes = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/clinical-document/draft`,
+      {
+        method: 'PUT',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': 'batch-test-doc-draft-001',
+        },
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: detail.encounter.versionId },
+          input: {
+            expectedDraftVersion: 0,
+            document: {
+              chiefComplaint: '反复头晕3天',
+              historyOfPresentIllness: '起立时明显，无晕厥',
+              priorMedicalHistory: '无特殊',
+              allergyHistory: '否认药物过敏史',
+              familyHistory: '否认特殊家族病史',
+              menstrualHistory: '已绝经',
+              obstetricHistory: '孕2产2',
+              physicalExamination: '血压 118/76 mmHg，心率 74 次/分',
+              auxiliaryExamination: '待完善检验',
+              assessment: '待查头晕原因',
+              disposition: '拟完善检验并随访',
+              followUp: '一周后复诊',
+            },
+          },
+        }),
+      },
+    )
+    expect(saveDraftRes.status, await saveDraftRes.clone().text()).toBe(200)
+
+    const mockHeaders = {
+      cookie: doctorCookie,
+      origin,
+      'content-type': 'application/json',
+      [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      [LLM_RUNTIME_HEADERS.provider]: 'mock',
+      [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+    }
+
+    const session = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '批量提交容错与防重验证',
+        encounterId: started.encounterId,
+        caseId: started.outpatientCaseId,
+        patientId: detail.patient.id,
+      }),
+    })).json())
+    const sessionId = session.session.sessionId
+
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders,
+      body: JSON.stringify({ content: '一键签署病历、开立检验并完诊' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    const parked = await waitForCondition(
+      runtime,
+      doctorCookie,
+      sessionId,
+      d => (d.pendingApprovals?.length ?? 0) === 1,
+      8_000,
+    )
+    const approvalId = parked.pendingApprovals![0]!.approvalId
+
+    const approveRes = await runtime.app.request(
+      `/api/agents/sessions/${sessionId}/approvals/${approvalId}`,
+      {
+        method: 'POST',
+        headers: mockHeaders,
+        body: JSON.stringify({ approved: true }),
+      },
+    )
+    expect(approveRes.status).toBe(200)
+
+    const done = await waitForCondition(
+      runtime,
+      doctorCookie,
+      sessionId,
+      d => d.session.status === 'idle',
+      10_000,
+    )
+
+    const duplicateApproveRes = await runtime.app.request(
+      `/api/agents/sessions/${sessionId}/approvals/${approvalId}`,
+      {
+        method: 'POST',
+        headers: mockHeaders,
+        body: JSON.stringify({ approved: true }),
+      },
+    )
+    expect(duplicateApproveRes.status).toBe(404)
+
+    const assistantText = done.messages
+      .filter(m => m.role === 'assistant')
+      .flatMap(m => m.blocks)
+      .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+      .map(b => b.text)
+      .join('\n')
+    expect(assistantText).toContain('BATCH_DONE|isError=true|payload=')
+    const payloadJson = assistantText.slice(assistantText.indexOf('|payload=') + '|payload='.length)
+    const batchPayload = JSON.parse(payloadJson) as {
+      ok: boolean
+      status: string
+      succeededCount: number
+      failedCount: number
+      skippedCount: number
+      items: Array<{ step: string; ok: boolean; skipped?: boolean; error?: string }>
+    }
+    expect(batchPayload.ok).toBe(false)
+    expect(batchPayload.status).toBe('partial_failed')
+    expect(batchPayload.succeededCount).toBe(1)
+    expect(batchPayload.failedCount).toBe(2)
+    expect(batchPayload.skippedCount).toBe(1)
+    expect(batchPayload.items.find(i => i.step === '签署门诊病历')?.ok).toBe(true)
+    expect(batchPayload.items.find(i => i.step === '检验：无效检验测试项')?.ok).toBe(false)
+    const completeItem = batchPayload.items.find(i => i.step === '门诊完诊')
+    expect(completeItem).toMatchObject({ ok: false, skipped: true })
+    expect(completeItem?.error).toContain('前置临床提交存在失败项')
+
+    const caseAfter = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(caseAfter.clinicalDocument?.signed).toHaveLength(1)
+    expect(caseAfter.encounter.status).not.toBe('finished')
+
+    let dispatchCount = 0
+    let authAvailable = true
+    const docState: {
+      items: Array<{ approvalId: string }>
+      mutationVersion: number
+      completedBatches?: Record<string, { isError: boolean; text: string; completedAt: string }>
+    } = {
+      items: [{ approvalId: 'appr-timeout-noauth' }, { approvalId: 'appr-replay-dedup' }],
+      mutationVersion: 0,
+      completedBatches: {
+        'appr-replay-dedup': {
+          isError: false,
+          text: JSON.stringify({ ok: true, status: 'succeeded', succeededCount: 1, failedCount: 0, skippedCount: 0, items: [{ step: '签署门诊病历', ok: true }] }),
+          completedAt: '2026-11-30T00:00:00.000Z',
+        },
+      },
+    }
+    const directBundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (req: Request) => {
+          dispatchCount += 1
+          return runtime.app.request(req)
+        },
+      }),
+      getAuthContext: () => (authAvailable
+        ? {
+            cookie: doctorCookie,
+            origin,
+            roleCode: 'outpatient-doctor',
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            caseId: started.outpatientCaseId,
+            encounterId: started.encounterId,
+          }
+        : undefined),
+      onMutationCommitted: async () => undefined,
+    })
+    const batchTool = directBundle.macroTools.find(t => t.name === 'batch_confirm_clinical_orders')!
+
+    const makeDirectApi = (checkpointApprovalId: string, signalState: { kind: 'expired' } | { kind: 'delivered'; value: { approved: boolean } }) => ({
+      conversationId: 1,
+      taskId: 1,
+      callId: `call-${checkpointApprovalId}`,
+      now: () => Date.now(),
+      wake: { kind: 'signal' as const },
+      checkpoint: { approvalId: checkpointApprovalId, args: {} },
+      snapshot: async () => docState,
+      commit: async (fn: (tx: { doc: () => Promise<typeof docState> }) => Promise<void>) => {
+        await fn({ doc: async () => docState })
+      },
+      readSignal: async () => signalState,
+    })
+
+    authAvailable = false
+    const timeoutRes = await batchTool.execute(
+      { laboratoryRequests: [{ catalogItemId: 'bad-lab', serviceName: '坏项' }], completeEncounter: true },
+      makeDirectApi('appr-timeout-noauth', { kind: 'expired' }) as never,
+      {} as never,
+    ) as { isError?: boolean; output: Array<{ text: string }> }
+    expect(timeoutRes.isError).toBe(true)
+    expect(JSON.parse(timeoutRes.output[0]!.text)).toMatchObject({ approved: false, reason: 'DOCTOR_APPROVAL_TIMEOUT' })
+    expect(docState.items.some(i => i.approvalId === 'appr-timeout-noauth')).toBe(false)
+
+    const replayRes = await batchTool.execute(
+      { signClinicalDocument: true },
+      makeDirectApi('appr-replay-dedup', { kind: 'delivered', value: { approved: true } }) as never,
+      {} as never,
+    ) as { isError?: boolean; output: Array<{ text: string }>; structuredOutput?: unknown }
+    expect(dispatchCount).toBe(0)
+    expect(replayRes.isError).toBe(false)
+    expect(replayRes.structuredOutput).toMatchObject({ ok: true, status: 'succeeded', succeededCount: 1 })
+    expect(docState.items.some(i => i.approvalId === 'appr-replay-dedup')).toBe(false)
+
+    authAvailable = true
+    const failedRes = await batchTool.execute(
+      {
+        laboratoryRequests: [{ catalogItemId: 'nonexistent-lab-all-fail', serviceName: '全失败检验' }],
+        completeEncounter: true,
+      },
+      makeDirectApi('appr-all-failed', { kind: 'delivered', value: { approved: true } }) as never,
+      {} as never,
+    ) as { isError?: boolean; output: Array<{ text: string }>; structuredOutput?: unknown }
+    expect(failedRes.isError).toBe(true)
+    expect(failedRes.structuredOutput).toMatchObject({
+      ok: false,
+      status: 'failed',
+      succeededCount: 0,
+      failedCount: 2,
+      skippedCount: 1,
+    })
   })
 })

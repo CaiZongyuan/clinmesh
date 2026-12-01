@@ -24,8 +24,10 @@ const testPackages = [
   ['apps/server', '@clinmesh/server', /^(src|tests)\/.*\.(test|spec)\.ts$/],
   ['apps/web', '@clinmesh/web', /^src\/.*\.(test|spec)\.tsx?$/],
   ['apps/cli', '@clinmesh/cli', /^(src|tests)\/.*\.(test|spec)\.ts$/],
+  ['apps/docs', '@clinmesh/docs', /^src\/.*\.(test|spec)\.tsx?$/],
   ['packages/contracts', '@clinmesh/contracts', /^(src|tests)\/.*\.(test|spec)\.ts$/],
   ['packages/core', '@clinmesh/core', /^(src|tests)\/.*\.(test|spec)\.ts$/],
+  ['packages/ontology', '@clinmesh/ontology', /^(src|tests)\/.*\.(test|spec)\.ts$/],
   ['packages/ui', '@clinmesh/ui', /^(src|tests)\/.*\.(test|spec)\.tsx?$/],
 ] as const
 
@@ -77,7 +79,7 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
       else return { mode: 'full', tests: [], docs: true, reason: '包含关键、共享或未知改动' }
     }
     if (frontend) {
-      if (tests.some(path => /^(apps\/(server|cli)|packages\/(contracts|core))\//.test(path))) {
+      if (tests.some(path => /^(apps\/(server|cli|docs)|packages\/(contracts|core|ontology))\//.test(path))) {
         return { mode: 'full', tests: [], docs: true, reason: '前端与非前端测试的混合改动' }
       }
       return { mode: 'frontend', tests: [], docs: true, reason: '普通前端代码变化，保留全部浏览器合同及 Web E2E' }
@@ -115,7 +117,7 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (plan.docs) commands.push(['doc-sync'])
       return commands
     }
-    return [['verify:boundaries'], ['typecheck'], ['lint'], ['perf:ci'],
+    return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
       ['doc-sync'], ['build']]
   }
   if (stage === 'unit') {

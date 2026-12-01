@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { useAgentPresenceStore } from './agent-presence-store.ts'
+import { resolveAgentApproval, submitAgentUiBridgeResult } from './agent-sessions-api.ts'
 import { ClinicianAssistantSidebar } from './clinician-assistant-sidebar.tsx'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
 import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
@@ -1241,5 +1242,80 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     expect(await screen.findByTestId('assistant-capabilities-popover')).toBeTruthy()
     expect(await screen.findByText('黑名单制 · 默认放行')).toBeTruthy()
     expect(screen.getByText('切换工作区栏位与界面导航')).toBeTruthy()
+  })
+
+  it('forwards assistant LLM runtime headers on resolveAgentApproval and submitAgentUiBridgeResult wake endpoints', async () => {
+    writeLlmSettings({
+      ...DEFAULT_LLM_SETTINGS,
+      mockMode: false,
+      provider: 'openai-compatible',
+      baseUrl: 'https://api.example.invalid/v1',
+      apiKey: 'sk-wake-forward-test-1234',
+      assistant: {
+        ...DEFAULT_LLM_SETTINGS.assistant,
+        modelId: 'gpt-4.1-mini',
+        localProviderId: '',
+        reasoningEffort: 'medium',
+        thinkingMode: 'auto',
+      },
+    })
+
+    const capturedHeaders: Array<{ url: string; headers: Headers }> = []
+    const minimalDetail: AgentSessionDetail = {
+      session: {
+        sessionId: 'asess-wake-1',
+        conversationId: 9,
+        kind: 'clinician-assistant',
+        title: '审批恢复会话',
+        scope: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          roleCode: 'outpatient-doctor',
+          encounterId: 'enc-1',
+          caseId: 'case-1',
+          patientId: 'pat-1',
+        },
+        forkedFromSessionId: null,
+        customInstructions: null,
+        autoCompact: true,
+        status: 'idle',
+        lastError: null,
+        messageCount: 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      messages: [],
+      canRetryLatest: false,
+      latestContextCall: null,
+      queuedInputs: [],
+      compactionState: { active: false },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      capturedHeaders.push({ url, headers: new Headers(init?.headers) })
+      if (url.includes('/approvals/')) {
+        return new Response(JSON.stringify(minimalDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ delivered: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }))
+
+    await resolveAgentApproval('asess-wake-1', 'appr-1', { approved: true })
+    await submitAgentUiBridgeResult('asess-wake-1', 'req-1', { ok: true, resultJson: '{}' })
+
+    expect(capturedHeaders).toHaveLength(2)
+    for (const entry of capturedHeaders) {
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.mode)).toBe('live')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.provider)).toBe('openai-compatible')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.modelId)).toBe('gpt-4.1-mini')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.apiKey)).toBe('sk-wake-forward-test-1234')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.reasoningEffort)).toBe('medium')
+    }
   })
 })

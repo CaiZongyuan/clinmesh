@@ -39,7 +39,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 | 权限层级 | 范围与语义 | 典型对象 |
 | --- | --- | --- |
 | 硬黑名单（`deny`） | 前后端永久禁止调用或读取，任何提示词不可放宽 | `auth.*`（认证与切岗）、`agent.*`（会话与密钥管理）、`[data-agent-hidden]`（隐藏真值与助手侧栏）、`[data-agent-secret]`（密钥口令字段） |
-| 高危确认红线（`confirm`） | 自动 Park 挂起并生成结构化审批卡片，必须经登录医生一键批准后方可执行 | 全部 `risk === 'high-risk-write'` 操作，外加 `EXTRA_CONFIRMATION_OPERATION_IDS` 显式清单（分诊提交、住院诊断确认、住院医嘱开立／停嘱、出院／出区／清床／召回、住院发药、住院登记、分床、转诊开具等） |
+| 高危确认红线（`confirm`） | 自动 Park 挂起并生成结构化审批卡片，必须经登录医生一键批准后方可执行且物理排除出 `codemode` | 严格以 `hisOperationCatalog` 的 `risk === 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（涵盖门诊病历签署/诊断确诊/检查检验开立/处方签发/完诊、分诊提交、管理员目录发布以及住院登记接诊分床/诊断确认/医嘱开立与停嘱/发药给药/手术与耗材/冲正/住院检查/转科/出院结算/病案归档/DRG 核定等全部不可逆正式提交） |
 | 默认放行（`allow`） | 其余当前岗位已授权的只读查询、页面导航、草稿保存、预检宏与沙箱计算 | `tool_search`、QuickJS `codemode`、`read_clinical_playbook`、`list_agent_capabilities`、五大确定性临床宏、UI 导航／读屏／起草／撤销及常规草稿与预检操作 |
 
 后端 HIS 工具统一从单一权威 [`hisOperationCatalog`](../../packages/contracts/src/his-operations.ts) 按当前角色延迟投影（`deferred` 按需发现），辅以 QuickJS `codemode` 沙箱执行并行只读／草稿／预览编排、五大确定性临床工作流宏（`macro_clinical_briefing`、`macro_consultation_ask`、`macro_search_clinical_catalog`、`macro_outpatient_write_preflight`、`macro_safety_completion_audit`）与统一批量确认工具 `batch_confirm_clinical_orders`，不提供任意 SQL、URL、FHIR write、Bundle 或通用逃生口。

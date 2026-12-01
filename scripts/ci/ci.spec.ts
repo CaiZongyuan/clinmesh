@@ -87,7 +87,7 @@ describe('CI stage execution contracts', () => {
   it('preserves every full check while separating the three test stages', () => {
     const plan = createCiPlan('push')
     expect(ciCommands(plan, 'checks')).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['perf:ci'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
       ['doc-sync'], ['build'],
     ])
     expect(ciCommands(plan, 'unit', '1/2')).toEqual([['test:packages', '--', '--shard=1/2'], ['test:scripts', '--shard=1/2']])
@@ -101,6 +101,7 @@ describe('CI stage execution contracts', () => {
 
   it('keeps all frontend consumers and real browser journeys without the full Server unit suite', () => {
     const plan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
+    expect(ciCommands(plan, 'checks')).toContainEqual(['lint:ui-consistency'])
     const commands = ciCommands(plan, 'unit', '2/2')
     expect(commands).toEqual([['-r', '--filter', '@clinmesh/ui',
       '--filter', '@clinmesh/web', 'test', '--shard=2/2']])
@@ -154,6 +155,24 @@ describe('CI stage execution contracts', () => {
     ])
     expect(ciCommands(plan, 'e2e').at(-1)).toEqual([
       'exec', 'playwright', 'test', '--project=web', 'apps/web/e2e/diagnosis-prescription\\.spec\\.ts$',
+    ])
+  })
+
+  it('routes ontology and docs unit test entries through their owning workspace packages', () => {
+    const plan = createCiPlan('pull_request', [
+      { status: 'M', path: 'packages/ontology/tests/validator.test.ts' },
+      { status: 'M', path: 'apps/docs/src/components/landing-page.test.tsx' },
+    ])
+    expect(plan.mode).toBe('tests')
+    expect(requiredStages(plan)).toEqual(['checks', 'unit'])
+    expect(ciCommands(plan, 'unit')).toEqual([
+      ['--filter', '@clinmesh/ontology', 'exec', 'vitest', 'run', 'tests/validator.test.ts'],
+      ['--filter', '@clinmesh/docs', 'exec', 'vitest', 'run', 'src/components/landing-page.test.tsx'],
+    ])
+    expect(ciCommands(plan, 'checks')).toEqual([
+      ['--filter', '@clinmesh/ontology', 'typecheck'],
+      ['--filter', '@clinmesh/docs', 'typecheck'],
+      ['exec', 'oxlint', '--deny-warnings', 'packages/ontology/tests/validator.test.ts', 'apps/docs/src/components/landing-page.test.tsx'],
     ])
   })
 })

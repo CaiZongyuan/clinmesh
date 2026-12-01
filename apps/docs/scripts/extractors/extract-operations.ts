@@ -3,7 +3,6 @@ import { join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import {
   classifyHisOperationPermission,
-  EXTRA_CONFIRMATION_OPERATION_IDS,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
 import { roleCodeSchema } from '@clinmesh/contracts/his'
@@ -78,7 +77,6 @@ export interface OperationCatalogEntry {
   readonly commandOperation: string | null
   readonly identities: readonly string[]
   readonly agentTier: OperationAgentTier
-  readonly extraConfirmGate: boolean
   readonly agentToolName: string
   readonly input: OperationSchemaTree
   readonly output: OperationSchemaTree
@@ -626,7 +624,6 @@ export function extractOperationsProjection(
       commandOperation: operation.commandOperation ?? null,
       identities: [...operation.identities].sort(compareCodePoints),
       agentTier: classifyHisOperationPermission(operation),
-      extraConfirmGate: EXTRA_CONFIRMATION_OPERATION_IDS.has(operation.id),
       agentToolName: toAgentHisToolName(operation.id),
       input: extractSchemaTree(operation.input, INPUT_DEPTH),
       output: extractSchemaTree(operation.output, OUTPUT_DEPTH),

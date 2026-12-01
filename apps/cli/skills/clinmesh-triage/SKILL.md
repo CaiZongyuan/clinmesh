@@ -7,7 +7,7 @@ description: ClinMesh triage CLI workflow for reading the triage queue and recor
 
 Read [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md) first.
 
-Take Encounter and Task versions from the current pending queue item. Record one structured triage intent with those exact versions; a conflict means the queue item changed and must be read again. Do not infer vitals or acuity from a diagnosis that has not been established.
+Take Encounter and Task versions from the current pending queue item. Record one structured triage intent with those exact versions; a conflict means the queue item changed and must be read again. Do not infer vitals or acuity from a diagnosis that has not been established. `triage.record` is classified as `risk: 'high-risk-write'` in `hisOperationCatalog`: human CLI invocations require `--yes`, Agent CLI invocations use a server-bound Capability Grant without `--yes`, and the built-in Clinician Assistant parks for explicit clinician confirmation (never callable inside `codemode`).
 
 ```bash
 clinmesh triage queue list --status pending

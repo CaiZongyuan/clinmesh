@@ -6,6 +6,7 @@ import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clin
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
 import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 
 export const guidelineNonCommercialUseSchema = z.enum(['true', 'false']).default('false').transform(value => value === 'true')
 export const guidelineDeploymentPolicySchema = z.enum(['default', 'internal-testing']).default('default')
@@ -33,7 +34,10 @@ const serverEnvironmentSchema = z.object({
     .optional(),
   CLINMESH_AUTH_SECRET: z.string().min(32),
   CLINMESH_CURSOR_SECRET: z.string().min(32),
-  CLINMESH_DATABASE_PATH: z.string().trim().min(1),
+  CLINMESH_DATABASE_PATH: z.string().trim().min(1).refine(
+    value => !isInMemorySqlitePath(value),
+    'CLINMESH_DATABASE_PATH cannot use an in-memory SQLite database (:memory:) in server runtime; configure a persistent file path for WAL connection isolation',
+  ),
   CLINMESH_GUIDELINE_DATABASE_PATH: z.string().trim().min(1).optional(),
   CLINMESH_GUIDELINE_NON_COMMERCIAL_USE: guidelineNonCommercialUseSchema,
   CLINMESH_GUIDELINE_DEPLOYMENT_POLICY: guidelineDeploymentPolicySchema,

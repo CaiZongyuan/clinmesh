@@ -203,6 +203,9 @@ export function redactLlmSecrets(text: string, knownSecrets: Iterable<string> = 
 
 export function classifyLlmError(message: string): { code: string; message: string } {
   const lower = message.toLowerCase()
+  if (lower.includes('agent_auth_context_expired')) {
+    return { code: 'AGENT_AUTH_CONTEXT_EXPIRED', message }
+  }
   if (lower.includes('llm_provider_unconfigured') || lower.includes('unconfigured') || lower.includes('api key')) {
     if (lower.includes('401') || lower.includes('403') || lower.includes('invalid') || lower.includes('unauthorized') || lower.includes('incorrect')) {
       return { code: 'LLM_AUTH_FAILED', message }
@@ -484,17 +487,21 @@ export interface CustomMockResponder {
   (context: TranscriptContext, options: SimpleStreamOptions | undefined, model: Model<string>): AssistantMessage | Promise<AssistantMessage>
 }
 
+const DEFAULT_EPHEMERAL_BINDING_TTL_MS = 30 * 60 * 1_000
+
 /**
  * Owns dynamic BYOK header resolution, ephemeral in-memory secret binding, explicit Mock Mode
  * (via pi-ai fauxProvider), legacy injected test provider adaptation, and pi-ai Models dispatch.
  *
- * Security invariant: browser-supplied API keys are kept ONLY in `#ephemeralByProviderSession`
- * for the duration of an active turn and are NEVER persisted into SQLite or emitted to logs.
+ * Security invariant: browser-supplied API keys are kept ONLY in `#ephemeralBySession`
+ * for the duration of an active turn (bounded by TTL and cleared on delete/close) and are
+ * NEVER persisted into SQLite or emitted to logs.
  */
 export class ClinMeshProviderRegistry {
   readonly #serverDefault: ServerDefaultLlmConfig | undefined
   readonly #injectedChatCompletions: JsonChatCompletionsProvider | undefined
   readonly #localProviders: LocalCliProviderStore
+  readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
@@ -509,11 +516,13 @@ export class ClinMeshProviderRegistry {
     mockTokensPerSecond?: number
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
+    ephemeralBindingTtlMs?: number
   } = {}) {
     this.#serverDefault = options.serverDefault
     this.#injectedChatCompletions = options.injectedChatCompletions
     this.#customMockResponder = options.mockResponder
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
+    this.#ephemeralBindingTtlMs = options.ephemeralBindingTtlMs ?? DEFAULT_EPHEMERAL_BINDING_TTL_MS
 
     this.#faux = fauxProvider({
       provider: INTERNAL_PROVIDER_IDS.mock,
@@ -751,7 +760,9 @@ export class ClinMeshProviderRegistry {
   }
 
   bindTurn(providerSessionId: string, config: ResolvedTurnConfig): string {
-    const token = `${providerSessionId}:${Date.now()}:${Math.random().toString(36).slice(2)}`
+    const now = Date.now()
+    this.pruneExpiredBindings(now)
+    const token = `${providerSessionId}:${now}:${Math.random().toString(36).slice(2)}`
     if (config.localRuntime !== undefined) {
       this.#localModelMetaById.set(config.modelId, {
         api: config.localRuntime.api,
@@ -768,7 +779,7 @@ export class ClinMeshProviderRegistry {
     const entry: EphemeralTurnBinding = {
       token,
       config,
-      createdAt: Date.now(),
+      createdAt: now,
     }
     const queue = this.#ephemeralBySession.get(providerSessionId)
     if (queue === undefined) {
@@ -790,12 +801,64 @@ export class ClinMeshProviderRegistry {
     }
   }
 
+  clearSession(providerSessionId: string): void {
+    this.#ephemeralBySession.delete(providerSessionId)
+    this.#lastTtftBySession.delete(providerSessionId)
+  }
+
+  pruneExpiredBindings(now = Date.now()): number {
+    let removed = 0
+    for (const [sessionId, queue] of this.#ephemeralBySession) {
+      const remaining = queue.filter(entry => now - entry.createdAt <= this.#ephemeralBindingTtlMs)
+      const dropped = queue.length - remaining.length
+      if (dropped > 0) {
+        removed += dropped
+        if (remaining.length === 0) {
+          this.#ephemeralBySession.delete(sessionId)
+        } else {
+          this.#ephemeralBySession.set(sessionId, remaining)
+        }
+      }
+    }
+    return removed
+  }
+
+  get activeEphemeralBindingCount(): number {
+    this.pruneExpiredBindings()
+    let total = 0
+    for (const queue of this.#ephemeralBySession.values()) {
+      total += queue.length
+    }
+    return total
+  }
+
+  hasEphemeralBinding(providerSessionId: string): boolean {
+    return this.#activeBinding(providerSessionId) !== undefined
+  }
+
+  close(): void {
+    this.#ephemeralBySession.clear()
+    this.#lastTtftBySession.clear()
+  }
+
   peekActiveTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
     return this.#activeBinding(providerSessionId)?.config
   }
 
   #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
-    return providerSessionId === undefined ? undefined : this.#ephemeralBySession.get(providerSessionId)?.[0]
+    if (providerSessionId === undefined) return undefined
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) return undefined
+    const now = Date.now()
+    const valid = queue.filter(entry => now - entry.createdAt <= this.#ephemeralBindingTtlMs)
+    if (valid.length !== queue.length) {
+      if (valid.length === 0) {
+        this.#ephemeralBySession.delete(providerSessionId)
+      } else {
+        this.#ephemeralBySession.set(providerSessionId, valid)
+      }
+    }
+    return valid[0]
   }
 
   #collectActiveSecrets(): Set<string> {
@@ -1274,6 +1337,12 @@ export class ClinMeshProviderRegistry {
       }
 
       if (resolvedApiKey === undefined || resolvedApiKey.trim().length === 0) {
+        if (options?.sessionId !== undefined && binding === undefined) {
+          return this.#immediateErrorStream(
+            model,
+            'AGENT_AUTH_CONTEXT_EXPIRED: 会话模型凭据绑定已过期或因服务重启失效，请重新发送消息或点击“重试”恢复。',
+          )
+        }
         return this.#immediateErrorStream(
           model,
           'LLM_PROVIDER_UNCONFIGURED: 未配置模型 API Key，请前往“设置 -> 模型与服务商”配置密钥或开启 Mock 模式。',
@@ -1321,7 +1390,9 @@ export class ClinMeshProviderRegistry {
       if (runtime === undefined) {
         return this.#immediateErrorStream(
           model,
-          'LLM_PROVIDER_UNCONFIGURED: 本地 CLI 服务商未绑定当前请求，请在模型选择器中重新选择模型。',
+          options?.sessionId !== undefined && binding === undefined
+            ? 'AGENT_AUTH_CONTEXT_EXPIRED: 本地 CLI 模型运行态绑定已过期或因服务重启失效，请重新发送消息或点击“重试”恢复。'
+            : 'LLM_PROVIDER_UNCONFIGURED: 本地 CLI 服务商未绑定当前请求，请在模型选择器中重新选择模型。',
         )
       }
 
@@ -1395,7 +1466,9 @@ export class ClinMeshProviderRegistry {
       if (invocation === undefined) {
         return this.#immediateErrorStream(
           model,
-          'LLM_PROVIDER_UNCONFIGURED: Injected patient dialogue provider is not bound for this session.',
+          options?.sessionId !== undefined && binding === undefined
+            ? 'AGENT_AUTH_CONTEXT_EXPIRED: 会话模型运行态绑定已过期或因服务重启失效，请重新触发操作恢复。'
+            : 'LLM_PROVIDER_UNCONFIGURED: Injected patient dialogue provider is not bound for this session.',
         )
       }
       const stream = createAssistantMessageEventStream()

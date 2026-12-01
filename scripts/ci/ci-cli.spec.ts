@@ -85,8 +85,8 @@ function readPlan(result: Awaited<ReturnType<typeof run>>): unknown {
 
 function commands() {
   const fixture = sandbox()
-  for (const directory of ['apps/server', 'apps/web', 'apps/cli',
-    'packages/contracts', 'packages/core', 'packages/ui']) {
+  for (const directory of ['apps/server', 'apps/web', 'apps/cli', 'apps/docs',
+    'packages/contracts', 'packages/core', 'packages/ontology', 'packages/ui']) {
     mkdirSync(join(fixture.directory, directory), { recursive: true })
   }
   for (const path of [serverTest, browserTest, e2eTest]) fixture.write(path, '// synthetic test entry\n')
@@ -268,7 +268,7 @@ describe('CI command execution boundary', () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', 'checks'], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['perf:ci'], ['doc-sync'], ['build'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'], ['build'],
     ])
   })
 

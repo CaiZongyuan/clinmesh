@@ -175,11 +175,9 @@ export function OperationDetailPanel({
                     : '默认允许自动调用'}
               </div>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
-                {op.extraConfirmGate
-                  ? '命中显式确认红线清单'
-                  : op.risk === 'high-risk-write'
-                    ? '高危临床/财务写默认门禁'
-                    : '遵循当前岗位受信上下文'}
+                {op.risk === 'high-risk-write'
+                  ? 'hisOperationCatalog 高危临床/财务写统一门禁（排除出 codemode）'
+                  : '遵循当前岗位受信上下文'}
               </p>
             </div>
           </div>

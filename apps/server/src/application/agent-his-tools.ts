@@ -62,9 +62,16 @@ export type StoredPendingApproval = {
   expiresAt: string
 }
 
+export type StoredCompletedBatchResult = {
+  isError: boolean
+  text: string
+  completedAt: string
+}
+
 export type StoredPendingApprovalsDoc = {
   items: StoredPendingApproval[]
   mutationVersion: number
+  completedBatches?: Record<string, StoredCompletedBatchResult>
 }
 
 export type StoredUiBridgeDoc = {
@@ -137,7 +144,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   'inpatient-workflow': [
     '# 住院工作流自动化 Playbook',
     '1. 使用 `tool_search` 或 `codemode`（`searchTools("inpatient ...")`）按需检索住院查询、草稿与医嘱工具。',
-    '2. 只读查询与草稿保存可自主执行；住院诊断确认、医嘱开立/停嘱、发药、分床与出院办理均会自动弹出【医生确认卡片】待人工确认后生效。',
+    '2. 只读查询、草稿保存与费用推演/准备工具可自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，禁止在 `codemode` 中嵌套调用，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。',
   ].join('\n'),
   'frontend-ui-collab': [
     '# 前端工作台导航与未保存表单协同 Playbook（默认放行制）',
@@ -219,6 +226,66 @@ function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
 
 function sha256Short(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(item => canonicalJson(item)).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+  return `{${entries.join(',')}}`
+}
+
+export function deriveDeterministicIdempotencyKey(parts: {
+  operationId: string
+  conversationId?: number | string
+  taskId?: number | string
+  approvalId?: string
+  callId?: string
+  stepKey?: string
+  canonicalInputHash?: string
+}): string {
+  const scope = parts.approvalId?.trim() || parts.callId?.trim() || 'call'
+  const ownerScope = parts.approvalId?.trim()
+    ? ''
+    : [
+        parts.conversationId === undefined ? '' : `conv:${String(parts.conversationId)}`,
+        parts.taskId === undefined ? '' : `task:${String(parts.taskId)}`,
+      ].filter(Boolean).join(':')
+  const material = [
+    parts.operationId,
+    ownerScope,
+    scope,
+    parts.stepKey ?? '',
+    parts.canonicalInputHash ?? '',
+  ].join('|')
+  const digest = createHash('sha256').update(material).digest('hex').slice(0, 24)
+  const opSlug = parts.operationId.replace(/[^a-zA-Z0-9.-]/g, '-').slice(0, 48)
+  return `agent-${opSlug}-${digest}`.slice(0, 128)
+}
+
+export function formatAuthContextExpiredError(): string {
+  return JSON.stringify({
+    status: 401,
+    error: {
+      code: 'AGENT_AUTH_CONTEXT_EXPIRED',
+      recoverable: true,
+      message: '当前会话的登录凭据上下文已过期或因服务重启失效，请重新发送消息、点击“重试”或刷新页面后再试。',
+    },
+  })
+}
+
+function authExpiredToolResult() {
+  return {
+    isError: true as const,
+    output: [{ type: 'text' as const, text: formatAuthContextExpiredError() }],
+  }
 }
 
 function encodePath(template: string, input: Record<string, unknown>): { path: string; remaining: Record<string, unknown> } {
@@ -497,54 +564,235 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
   return { _truncated: true, preview: serialized.slice(0, 6_200) }
 }
 
-function formatApprovalTitle(op: HisOperationDefinition): string {
-  const map: Record<string, string> = {
-    'encounter.clinical-document.sign': '正式签署门急诊结构化病历',
-    'clinical-document.revise': '提交病历正式修订',
-    'encounter.diagnosis.confirm': '正式确认门诊诊断',
-    'encounter.prescription.issue': '正式开立门诊处方',
-    'prescription.withdraw': '撤回已开立处方',
-    'encounter.medication-conclusion.confirm-none': '确认本次无需用药结论',
-    'encounter.complete': '正式完成本次门诊接诊（完诊）',
-    'encounter.laboratory-request.issue': '正式开立检验申请',
-    'encounter.imaging-request.issue': '正式开立影像检查申请',
-    'encounter.examination-request.issue': '正式开立功能检查申请',
-    'encounter.pathology-request.issue': '正式开立病理检查申请',
-    'triage.record': '提交分诊分级与生命体征（完成分诊）',
-    'inpatient.diagnosis.confirm': '正式确认住院诊断',
-    'inpatient.orders.issue': '正式开立住院医嘱',
-    'inpatient.orders.stop': '停用住院医嘱',
-    'inpatient.discharge.issue': '开立出院医嘱',
-    'inpatient.discharge.depart': '办理患者出院',
-    'inpatient.discharge.clear': '办理清床归档',
-    'inpatient.medication.dispense': '确认住院发药',
-  }
-  return map[op.id] ?? `确认执行高危临床操作：${op.id}`
+export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
+  // 门诊病历、诊断、处方、检查与完诊
+  'encounter.clinical-document.sign': '正式签署门急诊结构化病历',
+  'clinical-document.revise': '提交门急诊病历正式修订',
+  'encounter.diagnosis.confirm': '正式确认门诊诊断',
+  'encounter.prescription.issue': '正式开立门诊处方',
+  'prescription.withdraw': '撤回已开立门诊处方',
+  'encounter.medication-conclusion.confirm-none': '确认本次无需用药结论',
+  'encounter.complete': '正式完成本次门诊接诊（完诊）',
+  'encounter.laboratory-request.issue': '正式开立门诊检验申请',
+  'laboratory-request.cancel': '取消门诊检验申请',
+  'laboratory-report.correct': '更正检验正式报告',
+  'encounter.examination-request.issue': '正式开立门诊功能检查申请',
+  'examination-request.cancel': '取消门诊功能检查申请',
+  'encounter.imaging-request.issue': '正式开立门诊影像检查申请',
+  'imaging-request.cancel': '取消门诊影像检查申请',
+  'imaging-report.correct': '更正影像正式报告',
+  'encounter.pathology-request.issue': '正式开立门诊病理会诊申请',
+  'pathology-request.cancel': '取消门诊病理会诊申请',
+  'pathology-report.correct': '更正病理会诊正式报告',
+  'service.order': '正式开立医院医疗服务',
+  'service.complete': '确认完成医院医疗服务',
+  'inpatient.referral.issue': '正式开立住院证',
+  // 分诊、药房与管理目录发布
+  'triage.record': '提交分诊分级与生命体征（完成分诊）',
+  'prescription.review': '审方通过门诊处方',
+  'prescription.dispense': '确认门诊处方发药',
+  'admin.laboratory-services.publish': '发布医院检验服务与医保目录批次',
+  // 门诊收费、医保与退费
+  'payment.confirm': '确认门诊单笔缴费',
+  'payment.recover': '恢复门诊单笔待确认缴费',
+  'payment.multi-charge.confirm': '确认门诊多费用合并缴费',
+  'payment.multi-charge.recover': '恢复门诊多费用合并缴费',
+  'insurance.confirm': '确认医保待遇结算',
+  'insurance.cancel': '冲销医保待遇结算',
+  'billing.charge.adjust': '登记门诊费用冲减/调整',
+  'refund.confirm': '确认门诊原路退款',
+  'refund.recover': '恢复门诊待确认退款',
+  // 住院入院、分床与转科
+  'inpatient.admission.register': '办理住院登记与预交金入账',
+  'inpatient.admission.receive': '病区接诊并分配床位',
+  'inpatient.admission.move-bed': '办理同病区换床',
+  'inpatient.admission.swap-bed': '办理同病区床位互换',
+  'inpatient.transfer.request': '提交住院转科申请',
+  'inpatient.transfer.handover': '原病区办理转科交接',
+  'inpatient.transfer.receive': '目标病区接收转科并换床',
+  'inpatient.transfer.cancel': '取消住院转科申请',
+  // 住院诊断与医嘱
+  'inpatient.diagnosis.confirm': '正式确认住院诊断',
+  'inpatient.order.issue': '正式开立住院医嘱',
+  'inpatient.order.verify': '护士校对住院医嘱',
+  'inpatient.order.request-stop': '医生下达住院停嘱申请',
+  'inpatient.order.verify-stop': '护士校对执行住院停嘱',
+  // 住院发药、给药与护理执行
+  'inpatient.execution.dispense': '药房确认住院发药',
+  'inpatient.execution.administer': '护士执行住院给药',
+  'inpatient.execution.complete': '护士完成住院护理/健康教育执行',
+  'inpatient.execution.request-prn': '护士申请临时按需（PRN）给药任务',
+  // 住院检查检验
+  'inpatient.investigation.issue': '正式开立住院检查检验申请',
+  'inpatient.investigation.send': '护士校对并送检住院检查',
+  'inpatient.investigation.cancel': '取消住院检查检验申请',
+  // 住院手术与高值耗材
+  'inpatient.surgery.request': '提交住院手术通知单申请',
+  'inpatient.surgery.check-preop': '护士确认术前检查核对',
+  'inpatient.surgery.confirm-consent': '登记手术知情同意书签署',
+  'inpatient.surgery.cancel': '取消住院手术申请',
+  'inpatient.surgery.start': '开始住院手术实施',
+  'inpatient.surgery.record-material': '登记术中实际高值耗材并计费',
+  'inpatient.surgery.record-medication': '登记术中台内基数药并计费',
+  'inpatient.surgery.correct-material': '更正术中耗材记录并冲正费用',
+  'inpatient.surgery.supplement-material': '补录已完成手术漏记耗材并计费',
+  'inpatient.surgery.complete': '确认手术完成并汇总结算术式/护理费',
+  'inpatient.surgery.execute': '一次性确认实施手术与耗材/台内用药',
+  'inpatient.surgery.convert-to-pci': '确认同台冠脉造影转行 PCI',
+  'inpatient.surgery.finalize-standby': '收口备选同台 PCI 造影状态',
+  'inpatient.pci-selection.confirm': '正式确认 PCI 介入选型参数与依据',
+  'inpatient.material-estimate.confirm': '确认术前高值耗材选型与预留清单',
+  // 住院出院、清床、病案与医保核定
+  'inpatient.discharge.issue': '正式开立出院医嘱',
+  'inpatient.discharge.depart': '护士办理患者实际出区',
+  'inpatient.discharge.recall': '办理住院出区召回',
+  'inpatient.discharge.clear': '办理住院结算后清床释放床位',
+  'inpatient.discharge.settle': '确认住院出院结算封账',
+  'inpatient.record.submit': '提交住院病案首页',
+  'inpatient.record.review': '病案编码审核通过/退回',
+  'inpatient.record.archive': '冻结归档住院病案',
+  'inpatient.drg.payer.review': '医保办核定住院 DRG 分组与支付',
+  // 住院费用冲正、收退款与结算后财务更正
+  'inpatient.charge.reverse': '全额冲正住院费用明细',
+  'inpatient.payment.confirm': '确认住院预交金/补缴收款',
+  'inpatient.payment.recover': '恢复住院待确认收款',
+  'inpatient.refund.confirm': '确认住院退款',
+  'inpatient.refund.recover': '恢复住院待确认退款',
+  'inpatient.financial.adjust': '登记住院结算后费用更正',
+  'inpatient.financial.refund.confirm': '确认住院结算后原路退款',
+  'inpatient.financial.refund.recover': '恢复住院结算后待确认退款',
+  'inpatient.financial.payment.confirm': '确认住院结算后费用补收',
+  'inpatient.financial.payment.recover': '恢复住院结算后待确认补收',
+  'inpatient.financial.insurance.cancel': '冲销住院结算后医保待遇',
+  'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇',
 }
 
-function formatApprovalSummary(op: HisOperationDefinition): string {
-  const map: Record<string, string> = {
-    'encounter.clinical-document.sign': '将当前门急诊结构化病历正式电子签名并归档。',
-    'encounter.diagnosis.confirm': '确认主诊断与次要诊断，落库成为本次就诊正式诊断。',
-    'encounter.prescription.issue': '正式签发当前草稿处方并生成待发药/收费医嘱。',
-    'encounter.medication-conclusion.confirm-none': '登记本次就诊无需开具处方药的正式用药结论。',
-    'encounter.complete': '完结本次门诊接诊并锁定门诊文书与医嘱。',
-    'encounter.laboratory-request.issue': '正式开立当前草稿检验申请并计费。',
-    'encounter.examination-request.issue': '正式开立当前草稿功能检查申请并计费。',
-    'encounter.imaging-request.issue': '正式开立当前草稿影像检查申请并计费。',
-    'encounter.pathology-request.issue': '正式开立当前草稿病理检查申请并计费。',
-  }
-  return map[op.id] ?? (op.summary.length > 96 ? `${op.summary.slice(0, 96)}…` : op.summary)
+export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
+  'encounter.clinical-document.sign': '将当前门急诊结构化病历正式电子签名并归档。',
+  'clinical-document.revise': '基于最新已签病历生成不可变修订版本并同步留痕。',
+  'encounter.diagnosis.confirm': '确认主诊断与次要诊断，落库成为本次就诊正式诊断。',
+  'encounter.prescription.issue': '正式签发当前草稿处方并生成待发药/收费医嘱。',
+  'prescription.withdraw': '撤回尚未发药的正式处方并解除关联药房任务。',
+  'encounter.medication-conclusion.confirm-none': '登记本次就诊无需开具处方药的正式用药结论。',
+  'encounter.complete': '完结本次门诊接诊并锁定门诊文书与医嘱。',
+  'encounter.laboratory-request.issue': '正式开立当前草稿检验申请并冻结价目计费。',
+  'laboratory-request.cancel': '取消未受理的门诊检验申请并冲减原费用。',
+  'laboratory-report.correct': '通过受控 LIS 执行者更正已签发检验正式报告。',
+  'encounter.examination-request.issue': '正式开立当前草稿功能检查申请并冻结价目计费。',
+  'examination-request.cancel': '取消未受理的功能检查申请并冲减原费用。',
+  'encounter.imaging-request.issue': '正式开立当前草稿影像检查申请并冻结价目计费。',
+  'imaging-request.cancel': '取消未受理的影像检查申请并冲减原费用。',
+  'imaging-report.correct': '使用同素材另一份已核对内容修订当前影像正式报告。',
+  'encounter.pathology-request.issue': '正式开立当前草稿病理会诊申请并冻结价目计费。',
+  'pathology-request.cancel': '取消未受理的病理会诊申请并冲减原费用。',
+  'pathology-report.correct': '使用同切片素材另一份已核对内容修订当前病理正式报告。',
+  'service.order': '正式开立本院医疗服务项目并纳入本次就诊管理。',
+  'service.complete': '确认已完成已开立的医院医疗服务。',
+  'inpatient.referral.issue': '为当前门诊患者向目标病区开立正式住院证。',
+  'triage.record': '落库分诊分级与生命体征观察记录并移交医生候诊队列。',
+  'prescription.review': '药师审核通过已缴费处方，进入待调剂发药状态。',
+  'prescription.dispense': '按版本化库存批次正式发药并扣减库存。',
+  'admin.laboratory-services.publish': '发布显式选定的医院检验服务目录及合成医保覆盖配置。',
+  'payment.confirm': '按已冻结预览确认单笔收费并释放关联检查。',
+  'payment.recover': '按原交易与版本查询并落库未知结果的单笔收费。',
+  'payment.multi-charge.confirm': '按冻结预览一次性确认多费用合并收款与逐项分配。',
+  'payment.multi-charge.recover': '查询原多费用合并收款通道结果并追加确定状态。',
+  'insurance.confirm': '确认已审阅医保待遇预览并更新年度/账户结算记录。',
+  'insurance.cancel': '按原结算年度追加医保待遇冲销补偿记录。',
+  'billing.charge.adjust': '为原费用追加带理由的财务更正记录并保留原账事实。',
+  'refund.confirm': '按已审阅退款预览办理原路资金退回。',
+  'refund.recover': '查询原待确认退款通道结果且不重复发起退款。',
+  'inpatient.admission.register': '登记患者正式入院并按整数分入账住院预交金。',
+  'inpatient.admission.receive': '病区护士接诊患者并占用指定空床。',
+  'inpatient.admission.move-bed': '在同病区内将患者调整至新空床并保留床位历史。',
+  'inpatient.admission.swap-bed': '原子互换同病区两位住院患者的床位占用关系。',
+  'inpatient.transfer.request': '向目标病区发起正式住院转科申请。',
+  'inpatient.transfer.handover': '核验停嘱、待办与手术收口后办理原病区转出交接。',
+  'inpatient.transfer.receive': '目标病区接收转入患者并原子切换床位与责任科室。',
+  'inpatient.transfer.cancel': '取消尚未被目标病区接收的转科申请。',
+  'inpatient.diagnosis.confirm': '确认本次住院主次诊断并生成正式 FHIR Condition。',
+  'inpatient.order.issue': '正式开立长期/临时/PRN 住院医嘱并触发药事与质控校验。',
+  'inpatient.order.verify': '病区护士校对住院医嘱并展开待执行/待发药计划。',
+  'inpatient.order.request-stop': '住院医生发起正式停嘱申请并附停嘱理由。',
+  'inpatient.order.verify-stop': '病区护士校对停嘱并终止后续执行计划。',
+  'inpatient.execution.dispense': '药房按住院执行单核对过敏与批次后正式发药。',
+  'inpatient.execution.administer': '护士按执行单与受控给药途径正式执行住院给药。',
+  'inpatient.execution.complete': '护士完成住院护理/健康教育执行并生成对应费用。',
+  'inpatient.execution.request-prn': '护士按已校对 PRN 医嘱与临床理由生成按需执行任务。',
+  'inpatient.investigation.issue': '开立住院检验/影像/功能检查申请并冻结住院价目。',
+  'inpatient.investigation.send': '护士校对并送检住院检查以进入执行与计费链路。',
+  'inpatient.investigation.cancel': '取消未送检或失败的住院检查申请。',
+  'inpatient.surgery.request': '提交六要素住院手术通知单并投影 FHIR ServiceRequest。',
+  'inpatient.surgery.check-preop': '护士确认术前安全核对事实以推进双准备门禁。',
+  'inpatient.surgery.confirm-consent': '登记患者或受托人签署的一术一议知情同意书不可变快照。',
+  'inpatient.surgery.cancel': '取消尚未实施的手术申请并保留审计与文书留痕。',
+  'inpatient.surgery.start': '通过双准备门禁并正式开始手术实施（进入 in-progress）。',
+  'inpatient.surgery.record-material': '逐笔确认术中实际使用的高值耗材并原子计费。',
+  'inpatient.surgery.record-medication': '逐笔登记导管室/手术室台内基数药并原子计费。',
+  'inpatient.surgery.correct-material': '引用原耗材使用记录进行更正并精确冲正对应费用。',
+  'inpatient.surgery.supplement-material': '为已完成但未结算手术补录漏记耗材并计费。',
+  'inpatient.surgery.complete': '按审阅指纹完成手术并汇总术式费、专科护理费及术前医嘱停续。',
+  'inpatient.surgery.execute': '一次性确认实施手术、实际耗材、台内基数药并原子计费。',
+  'inpatient.surgery.convert-to-pci': '确认同台造影转行 PCI（Ad-hoc PCI）并校验质控门禁。',
+  'inpatient.surgery.finalize-standby': '结束 standby-pci 备选态并按策略收口预留与术前医嘱。',
+  'inpatient.pci-selection.confirm': '正式确认本次住院 PCI 介入参数与客观依据。',
+  'inpatient.material-estimate.confirm': '确认术前高值耗材选型、整批预留与不可变术前清单。',
+  'inpatient.discharge.issue': '正式开立出院医嘱进入待出院状态并校验二级预防质控。',
+  'inpatient.discharge.depart': '护士核对停嘱与在途事项后办理患者实际出区离院。',
+  'inpatient.discharge.recall': '在出区未结算保留床位窗口内办理患者召回在院。',
+  'inpatient.discharge.clear': '结算完成后办理清床并释放病区床位占用。',
+  'inpatient.discharge.settle': '核对结算预览指纹与金额，多退少补并完成住院封账。',
+  'inpatient.record.submit': '主管医生确认实际主操作并提交住院病案首页。',
+  'inpatient.record.review': '病案编码员审核住院病案首页编码并通过或退回。',
+  'inpatient.record.archive': '核验审核与清床结算状态后不可逆冻结归档病案。',
+  'inpatient.drg.payer.review': '医保办按预览指纹正式核定 DRG 病组及支付对账结果。',
+  'inpatient.charge.reverse': '关联原住院费用明细执行全额冲正并保留原账记录。',
+  'inpatient.payment.confirm': '按已审阅预览确认住院预交金或出院补缴收款。',
+  'inpatient.payment.recover': '查询待确认住院收款通道结果并落库唯一状态。',
+  'inpatient.refund.confirm': '按已审阅预览办理住院原路退款。',
+  'inpatient.refund.recover': '查询待确认住院退款通道结果且不重复发起退款。',
+  'inpatient.financial.adjust': '在首次结算后追加关联原住院费用的冲减或补计记录。',
+  'inpatient.financial.refund.confirm': '按已审阅预览办理住院结算后后续原路退款。',
+  'inpatient.financial.refund.recover': '查询住院结算后待确认退款原尝试并落库结果。',
+  'inpatient.financial.payment.confirm': '按已审阅预览确认住院结算后后续费用补收。',
+  'inpatient.financial.payment.recover': '查询住院结算后待确认补收原尝试并落库结果。',
+  'inpatient.financial.insurance.cancel': '在住院结算后财务更正下追加原医保待遇精确冲销补偿。',
+  'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇并按差额衔接后续收退。',
+}
+
+export function formatApprovalTitle(op: HisOperationDefinition): string {
+  return APPROVAL_TITLE_MAP[op.id] ?? `确认执行高危临床操作：${op.id}`
+}
+
+export function formatApprovalSummary(op: HisOperationDefinition): string {
+  return APPROVAL_SUMMARY_MAP[op.id] ?? (op.summary.length > 96 ? `${op.summary.slice(0, 96)}…` : op.summary)
 }
 
 const TECHNICAL_ARG_KEYS = new Set([
   'encounterId',
   'encounterVersion',
   'caseId',
+  'admissionId',
   'taskId',
   'taskVersion',
+  'patientVersion',
+  'compositionVersion',
   'expectedDraftVersion',
   'expectedConsultationVersion',
+  'expectedRequestVersion',
+  'expectedOrderVersion',
+  'expectedExecutionVersion',
+  'expectedChargeVersion',
+  'expectedTransferVersion',
+  'expectedRevision',
+  'expectedSourcesHash',
+  'expectedFingerprint',
+  'expectedBalanceVersion',
+  'expectedSourceVersion',
+  'expectedPaymentVersion',
+  'expectedRefundVersion',
+  'expectedEpoch',
+  'catalogVersion',
   'previewId',
   'commitToken',
   'idempotencyKey',
@@ -606,6 +854,10 @@ export interface HisToolsBundleOptions {
   readonly devReflection?: DevReflectionRuntime
 }
 
+export interface ExecuteHisOperationOptions {
+  readonly idempotencyKey?: string
+}
+
 export interface ProductionHisToolsBundle {
   readonly domainExtensions: readonly Extension[]
   readonly macroExtension: Extension
@@ -618,7 +870,7 @@ export interface ProductionHisToolsBundle {
     conversationId: number,
     operationId: string,
     rawArgs: unknown,
-    idempotencyScope?: string,
+    execOptions?: ExecuteHisOperationOptions | string,
   ) => Promise<unknown>
 }
 
@@ -673,7 +925,7 @@ export function createProductionHisToolsBundle(
     conversationId: number,
     operationId: string,
     rawArgs: unknown,
-    idempotencyScope?: string,
+    execOptions?: ExecuteHisOperationOptions | string,
   ): Promise<unknown> => {
     const dispatcher = options.getDispatcher()
     if (dispatcher === undefined) {
@@ -681,7 +933,7 @@ export function createProductionHisToolsBundle(
     }
     const auth = options.getAuthContext(conversationId)
     if (auth === undefined) {
-      throw new Error('当前会话缺少有效的登录凭据上下文，请重新发送消息或刷新页面后再试。')
+      throw new Error(formatAuthContextExpiredError())
     }
     const op = getHisOperation(operationId)
     const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
@@ -703,13 +955,19 @@ export function createProductionHisToolsBundle(
     if (auth.cookie) headers.set('cookie', auth.cookie)
     if (auth.authorization) headers.set('authorization', auth.authorization)
     if (op.requirements.idempotency === 'required') {
-      const stableKey = sha256Short(JSON.stringify({
-        conversationId,
-        scope: idempotencyScope ?? 'default',
-        operationId: op.id,
-        input,
-      }))
-      headers.set('idempotency-key', `agent-${op.id}-${stableKey}`)
+      const explicitKey = typeof execOptions === 'string'
+        ? undefined
+        : execOptions?.idempotencyKey?.trim()
+      const callScope = typeof execOptions === 'string' ? execOptions : undefined
+      const idempotencyKey = explicitKey && explicitKey.length >= 8
+        ? explicitKey.slice(0, 128)
+        : deriveDeterministicIdempotencyKey({
+            operationId: op.id,
+            conversationId,
+            ...(callScope === undefined ? {} : { callId: callScope }),
+            canonicalInputHash: sha256Short(canonicalJson(input)),
+          })
+      headers.set('idempotency-key', idempotencyKey)
     }
 
     let body: string | undefined
@@ -749,8 +1007,11 @@ export function createProductionHisToolsBundle(
   ): Promise<StoredApprovalDetailItem[]> => {
     const details: StoredApprovalDetailItem[] = []
     const auth = options.getAuthContext(conversationId)
+    const argsObj = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+      ? rawArgs as Record<string, unknown>
+      : {}
     let liveCase: Record<string, unknown> | null = null
-    if (auth?.caseId) {
+    if (auth?.caseId && auth.roleCode === 'outpatient-doctor') {
       try {
         const fetched = await executeHisOperation(conversationId, 'doctor.case.get', { caseId: auth.caseId })
         if (fetched && typeof fetched === 'object') liveCase = fetched as Record<string, unknown>
@@ -762,6 +1023,8 @@ export function createProductionHisToolsBundle(
     const patientName = (liveCase?.patient as { name?: string } | undefined)?.name
     if (patientName) {
       details.push({ label: '患者', value: patientName, badge: '病例' })
+    } else if (typeof argsObj.admissionId === 'string' && argsObj.admissionId.trim()) {
+      details.push({ label: '住院单', value: truncateText(argsObj.admissionId, 48), badge: '住院' })
     }
 
     if (op.id === 'encounter.laboratory-request.issue') {
@@ -830,6 +1093,140 @@ export function createProductionHisToolsBundle(
         const spec = [it.doseText, it.frequencyCode, it.quantity ? `×${it.quantity}` : ''].filter(Boolean).join(' ')
         details.push({ label: name, value: spec || '按草稿方案开立', badge: '处方' })
       }
+    } else if (op.id === 'inpatient.order.issue') {
+      const selection = argsObj.selection as Record<string, unknown> | undefined
+      const duration = argsObj.duration === 'long'
+        ? '长期医嘱'
+        : argsObj.duration === 'temporary'
+          ? '临时医嘱'
+          : undefined
+      const selectionKind = selection?.kind === 'medication'
+        ? '药品'
+        : selection?.kind === 'service'
+          ? '诊疗服务'
+          : undefined
+      const targetId = typeof selection?.catalogItemId === 'string'
+        ? selection.catalogItemId
+        : typeof selection?.serviceId === 'string'
+          ? selection.serviceId
+          : undefined
+      const qty = typeof selection?.doseQuantity === 'number'
+        ? selection.doseQuantity
+        : typeof selection?.quantity === 'number'
+          ? selection.quantity
+          : undefined
+      const spec = [
+        selection?.doseText,
+        selection?.routeCode,
+        selection?.frequencyCode,
+        qty !== undefined ? `×${qty}` : '',
+      ].filter(Boolean).join(' ')
+      if (duration || selectionKind) {
+        details.push({ label: '医嘱类型', value: [duration, selectionKind].filter(Boolean).join(' · '), badge: '医嘱' })
+      }
+      if (targetId) details.push({ label: '项目标识', value: truncateText(targetId, 64), badge: null })
+      if (spec) details.push({ label: '用法用量', value: truncateText(spec, 64), badge: null })
+      if (typeof selection?.instructions === 'string' && selection.instructions.trim()) {
+        details.push({ label: '医嘱说明', value: truncateText(selection.instructions, 64), badge: null })
+      }
+    } else if (
+      op.id === 'inpatient.order.verify'
+      || op.id === 'inpatient.order.request-stop'
+      || op.id === 'inpatient.order.verify-stop'
+    ) {
+      if (typeof argsObj.orderId === 'string') details.push({ label: '医嘱编号', value: argsObj.orderId, badge: '医嘱' })
+      if (Array.isArray(argsObj.orderIds)) details.push({ label: '涉及医嘱数', value: `${argsObj.orderIds.length} 条`, badge: '医嘱' })
+      if (typeof argsObj.stopReason === 'string' && argsObj.stopReason.trim()) {
+        details.push({ label: '停嘱理由', value: truncateText(argsObj.stopReason, 64), badge: null })
+      } else if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
+        details.push({ label: '操作理由', value: truncateText(argsObj.reason, 64), badge: null })
+      }
+    } else if (
+      op.id === 'inpatient.execution.dispense'
+      || op.id === 'inpatient.execution.administer'
+      || op.id === 'inpatient.execution.complete'
+      || op.id === 'inpatient.execution.request-prn'
+    ) {
+      const badge = op.id === 'inpatient.execution.dispense' ? '发药' : '执行'
+      if (typeof argsObj.executionId === 'string') details.push({ label: '执行单', value: argsObj.executionId, badge })
+      if (typeof argsObj.orderId === 'string') details.push({ label: '医嘱编号', value: argsObj.orderId, badge })
+      if (Array.isArray(argsObj.lotSelections) && argsObj.lotSelections.length > 0) {
+        const lotsSummary = (argsObj.lotSelections as Array<{ lotId?: string; quantity?: number }>)
+          .slice(0, 4)
+          .map(lot => `${lot.lotId ?? '批次'}${typeof lot.quantity === 'number' ? ` ×${lot.quantity}` : ''}`)
+          .join('、')
+        details.push({ label: '发药批次', value: truncateText(lotsSummary, 64), badge: null })
+      }
+      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
+        details.push({ label: '执行理由', value: truncateText(argsObj.reason, 64), badge: null })
+      }
+      if (typeof argsObj.note === 'string' && argsObj.note.trim()) {
+        details.push({ label: '备注', value: truncateText(argsObj.note, 64), badge: null })
+      }
+    } else if (op.id.startsWith('inpatient.surgery.') || op.id === 'inpatient.pci-selection.confirm' || op.id === 'inpatient.material-estimate.confirm') {
+      if (typeof argsObj.procedureId === 'string') details.push({ label: '术式编码', value: argsObj.procedureId, badge: '手术' })
+      if (typeof argsObj.requestId === 'string') details.push({ label: '手术申请', value: argsObj.requestId, badge: '手术' })
+      if (typeof argsObj.surgeryType === 'string') details.push({ label: '手术类型', value: argsObj.surgeryType, badge: null })
+      if (typeof argsObj.plannedFor === 'string') details.push({ label: '计划时间', value: argsObj.plannedFor, badge: null })
+      if (Array.isArray(argsObj.materials)) details.push({ label: '登记耗材', value: `${argsObj.materials.length} 项`, badge: '耗材' })
+      if (argsObj.material && typeof argsObj.material === 'object') {
+        const mat = argsObj.material as { materialId?: string; quantity?: number }
+        if (mat.materialId) {
+          details.push({ label: '高值耗材', value: `${mat.materialId}${mat.quantity ? ` ×${mat.quantity}` : ''}`, badge: '耗材' })
+        }
+      }
+      if (argsObj.medication && typeof argsObj.medication === 'object') {
+        const med = argsObj.medication as { medicationId?: string; doseText?: string; quantity?: number; routeCode?: string }
+        if (med.medicationId) {
+          details.push({
+            label: '台内用药',
+            value: [med.medicationId, med.doseText, med.routeCode, med.quantity ? `×${med.quantity}` : ''].filter(Boolean).join(' '),
+            badge: '用药',
+          })
+        }
+      }
+      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
+        details.push({ label: '依据/理由', value: truncateText(argsObj.reason, 64), badge: null })
+      } else if (typeof argsObj.note === 'string' && argsObj.note.trim()) {
+        details.push({ label: '说明', value: truncateText(argsObj.note, 64), badge: null })
+      }
+    } else if (op.id === 'inpatient.charge.reverse' || op.id === 'billing.charge.adjust' || op.id === 'inpatient.financial.adjust') {
+      if (typeof argsObj.chargeId === 'string') details.push({ label: '原费用单', value: argsObj.chargeId, badge: '财务' })
+      if (typeof argsObj.chargeItemId === 'string') details.push({ label: '原费用项', value: argsObj.chargeItemId, badge: '财务' })
+      if (typeof argsObj.direction === 'string') details.push({ label: '更正方向', value: argsObj.direction === 'decrease' ? '冲减' : '补计', badge: null })
+      if (typeof argsObj.amountFen === 'number') details.push({ label: '金额', value: `¥${(argsObj.amountFen / 100).toFixed(2)}`, badge: null })
+      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
+        details.push({ label: '冲正/更正理由', value: truncateText(argsObj.reason, 64), badge: null })
+      }
+    } else if (op.id.startsWith('inpatient.investigation.')) {
+      const sel = argsObj.selection as { kind?: string; catalogItemId?: string; serviceId?: string } | undefined
+      if (sel?.kind) details.push({ label: '检查类别', value: sel.kind, badge: '住院检查' })
+      const itemId = sel?.catalogItemId ?? sel?.serviceId ?? (typeof argsObj.requestId === 'string' ? argsObj.requestId : undefined)
+      if (itemId) details.push({ label: '申请/项目', value: truncateText(itemId, 64), badge: null })
+      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
+        details.push({ label: '说明', value: truncateText(argsObj.reason, 64), badge: null })
+      }
+    } else if (op.id.startsWith('inpatient.transfer.') || op.id.startsWith('inpatient.admission.') || op.id.startsWith('inpatient.discharge.')) {
+      const badge = op.id.startsWith('inpatient.transfer.') ? '转科' : op.id.startsWith('inpatient.discharge.') ? '出院' : '入院/床位'
+      if (typeof argsObj.targetWardId === 'string') details.push({ label: '目标病区', value: argsObj.targetWardId, badge })
+      if (typeof argsObj.wardId === 'string') details.push({ label: '住院病区', value: argsObj.wardId, badge })
+      if (typeof argsObj.bedId === 'string') details.push({ label: '分配床位', value: argsObj.bedId, badge })
+      if (typeof argsObj.depositFen === 'number') details.push({ label: '预交金', value: `¥${(argsObj.depositFen / 100).toFixed(2)}`, badge: '财务' })
+      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
+        details.push({ label: '原因/说明', value: truncateText(argsObj.reason, 64), badge: null })
+      }
+    } else if (op.id.startsWith('inpatient.record.') || op.id === 'inpatient.drg.payer.review') {
+      const badge = op.id === 'inpatient.drg.payer.review' ? '医保核定' : '病案'
+      if (typeof argsObj.outcome === 'string') details.push({ label: '审核结论', value: argsObj.outcome, badge })
+      if (typeof argsObj.primaryProcedureExecutionId === 'string') details.push({ label: '主操作', value: argsObj.primaryProcedureExecutionId, badge })
+      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
+        details.push({ label: '备注', value: truncateText(argsObj.reason, 64), badge: null })
+      }
+    } else if (op.id === 'triage.record') {
+      if (typeof argsObj.acuityCode === 'string') details.push({ label: '分诊级别', value: argsObj.acuityCode, badge: '分诊' })
+      if (typeof argsObj.chiefComplaint === 'string') details.push({ label: '主诉', value: truncateText(argsObj.chiefComplaint, 64), badge: null })
+    } else if (op.id === 'admin.laboratory-services.publish' && Array.isArray(argsObj.entries)) {
+      details.push({ label: '发布批次条目', value: `${argsObj.entries.length} 项检验服务`, badge: '目录发布' })
     }
 
     if (details.length <= 1 && rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
@@ -1000,11 +1397,22 @@ export function createProductionHisToolsBundle(
 
         // Execute real HIS operation through in-process Hono app (full RBAC + Zod + FHIR + Audit)
         try {
+          const approvalId = needsApproval ? api.checkpoint?.approvalId : undefined
+          const idempotencyKey = op.requirements.idempotency === 'required'
+            ? deriveDeterministicIdempotencyKey({
+                operationId: op.id,
+                conversationId: api.conversationId,
+                taskId: api.taskId,
+                ...(approvalId ? { approvalId } : {}),
+                callId: api.callId,
+                canonicalInputHash: sha256Short(canonicalJson(rawArgs ?? {})),
+              })
+            : undefined
           const raw = await executeHisOperation(
             api.conversationId,
             op.id,
             rawArgs,
-            `tool:${api.taskId}:${api.callId}`,
+            idempotencyKey === undefined ? undefined : { idempotencyKey },
           )
           const compact = compactHisOperationOutput(op.id, raw)
           const structured = (compact !== null && typeof compact === 'object' && !Array.isArray(compact))
@@ -1070,9 +1478,10 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
-        const caseId = args.caseId ?? auth?.caseId
-        const encounterId = args.encounterId ?? auth?.encounterId
+        const caseId = args.caseId ?? auth.caseId
+        const encounterId = args.encounterId ?? auth.encounterId
         if (!caseId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId，请打开一个门诊病例或在参数中传入 caseId。' }] }
         }
@@ -1114,9 +1523,10 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
-        const caseId = args.caseId ?? auth?.caseId
-        const encounterId = args.encounterId ?? auth?.encounterId
+        const caseId = args.caseId ?? auth.caseId
+        const encounterId = args.encounterId ?? auth.encounterId
         if (!caseId || !encounterId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或 encounterId。' }] }
         }
@@ -1162,9 +1572,10 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
-        const caseId = args.caseId ?? auth?.caseId
-        const encounterId = args.encounterId ?? auth?.encounterId
+        const caseId = args.caseId ?? auth.caseId
+        const encounterId = args.encounterId ?? auth.encounterId
         if (!caseId || !encounterId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或 encounterId。' }] }
         }
@@ -1251,15 +1662,14 @@ export function createProductionHisToolsBundle(
       replay: 'unsafe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
-        if (auth !== undefined) {
-          try {
-            assertBoundPatientScope(auth, args)
-          } catch (error) {
-            return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
-          }
+        try {
+          assertBoundPatientScope(auth, args)
+        } catch (error) {
+          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
         }
-        const caseId = args.caseId ?? auth?.caseId
+        const caseId = args.caseId ?? auth.caseId
         const message = args.message?.trim() ?? ''
         if (!caseId || !message) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或提问内容 message。' }] }
@@ -1271,7 +1681,7 @@ export function createProductionHisToolsBundle(
             taskVersion?: string
             consultation?: { version?: number; turns?: Array<{ kind?: string; speaker?: string; messageText?: string }> }
           }
-          const encounterId = args.encounterId ?? rawCase.encounter?.id ?? auth?.encounterId
+          const encounterId = args.encounterId ?? rawCase.encounter?.id ?? auth.encounterId
           const encounterVersion = rawCase.encounter?.versionId
           const taskId = rawCase.taskId
           const taskVersion = rawCase.taskVersion
@@ -1287,20 +1697,48 @@ export function createProductionHisToolsBundle(
           const turns = rawCase.consultation?.turns ?? []
           const lastText = [...turns].reverse().find(t => t.kind === 'text')
           if (lastText?.speaker === 'doctor') {
-            await executeHisOperation(api.conversationId, 'encounter.consultation.reply.retry', {
-              encounterId,
-              expectedConsultationVersion: consultationVersion,
-            }, `macro-ask:${api.taskId}:${api.callId}:retry`)
+            await executeHisOperation(
+              api.conversationId,
+              'encounter.consultation.reply.retry',
+              {
+                encounterId,
+                expectedConsultationVersion: consultationVersion,
+              },
+              {
+                idempotencyKey: deriveDeterministicIdempotencyKey({
+                  operationId: 'encounter.consultation.reply.retry',
+                  conversationId: api.conversationId,
+                  taskId: api.taskId,
+                  callId: api.callId,
+                  stepKey: 'retry-pending-reply',
+                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, consultationVersion })),
+                }),
+              },
+            )
             const refreshed = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as typeof rawCase
             const nextConsultVersion = refreshed.consultation?.version ?? consultationVersion
-            const askRes = await executeHisOperation(api.conversationId, 'encounter.consultation.ask', {
-              encounterId,
-              encounterVersion: refreshed.encounter?.versionId ?? encounterVersion,
-              expectedConsultationVersion: nextConsultVersion,
-              taskId: refreshed.taskId ?? taskId,
-              taskVersion: refreshed.taskVersion ?? taskVersion,
-              message,
-            }, `macro-ask:${api.taskId}:${api.callId}:ask`) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
+            const askRes = await executeHisOperation(
+              api.conversationId,
+              'encounter.consultation.ask',
+              {
+                encounterId,
+                encounterVersion: refreshed.encounter?.versionId ?? encounterVersion,
+                expectedConsultationVersion: nextConsultVersion,
+                taskId: refreshed.taskId ?? taskId,
+                taskVersion: refreshed.taskVersion ?? taskVersion,
+                message,
+              },
+              {
+                idempotencyKey: deriveDeterministicIdempotencyKey({
+                  operationId: 'encounter.consultation.ask',
+                  conversationId: api.conversationId,
+                  taskId: api.taskId,
+                  callId: api.callId,
+                  stepKey: 'ask-after-retry',
+                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
+                }),
+              },
+            ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
             return {
               output: [{
                 type: 'text',
@@ -1314,14 +1752,28 @@ export function createProductionHisToolsBundle(
             }
           }
 
-          const askRes = await executeHisOperation(api.conversationId, 'encounter.consultation.ask', {
-            encounterId,
-            encounterVersion,
-            expectedConsultationVersion: consultationVersion,
-            taskId,
-            taskVersion,
-            message,
-          }, `macro-ask:${api.taskId}:${api.callId}:ask`) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
+          const askRes = await executeHisOperation(
+            api.conversationId,
+            'encounter.consultation.ask',
+            {
+              encounterId,
+              encounterVersion,
+              expectedConsultationVersion: consultationVersion,
+              taskId,
+              taskVersion,
+              message,
+            },
+            {
+              idempotencyKey: deriveDeterministicIdempotencyKey({
+                operationId: 'encounter.consultation.ask',
+                conversationId: api.conversationId,
+                taskId: api.taskId,
+                callId: api.callId,
+                stepKey: 'ask',
+                canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
+              }),
+            },
+          ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
 
           return {
             output: [{
@@ -1363,8 +1815,9 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { kind: string; queries?: string[]; caseId?: string }
-        const caseId = args.caseId ?? auth?.caseId
+        const caseId = args.caseId ?? auth.caseId
         const queries = (args.queries ?? []).map(q => q.trim()).filter(Boolean)
 
         try {
@@ -1523,9 +1976,11 @@ export function createProductionHisToolsBundle(
         callers: ['model'],
         replay: 'unsafe',
         execute: async (raw, api: ToolExecutionApi<JsonValue, BatchCheckpoint>, context) => {
-          const auth = options.getAuthContext(api.conversationId)
           const input = (raw ?? {}) as BatchConfirmInput
-          if (auth !== undefined) {
+
+          if (api.wake === undefined) {
+            const auth = options.getAuthContext(api.conversationId)
+            if (auth === undefined) return authExpiredToolResult()
             try {
               assertBoundPatientScope(auth, input)
             } catch (error) {
@@ -1534,13 +1989,10 @@ export function createProductionHisToolsBundle(
                 output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
               }
             }
-          }
-          const caseId = input.caseId ?? auth?.caseId
-          if (!caseId) {
-            return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
-          }
-
-          if (api.wake === undefined) {
+            const caseId = input.caseId ?? auth.caseId
+            if (!caseId) {
+              return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
+            }
             const details: StoredApprovalDetailItem[] = []
             let liveCase: Record<string, unknown> | null = null
             try {
@@ -1641,10 +2093,25 @@ export function createProductionHisToolsBundle(
 
           const approvalId = api.checkpoint?.approvalId ?? ''
           if (approvalId) {
+            const approvalsSnap = await api.snapshot(ClinMeshPendingApprovalsDoc, api.conversationId, context)
             await api.commit(async (tx) => {
               const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
               doc.items = doc.items.filter(i => i.approvalId !== approvalId)
             }, context)
+            const priorBatch = approvalsSnap?.completedBatches?.[approvalId]
+            if (priorBatch !== undefined) {
+              let parsedPrior: JsonValue | undefined
+              try {
+                parsedPrior = toJsonValue(JSON.parse(priorBatch.text))
+              } catch {
+                parsedPrior = undefined
+              }
+              return {
+                isError: priorBatch.isError,
+                output: [{ type: 'text', text: priorBatch.text }],
+                ...(parsedPrior === undefined ? {} : { structuredOutput: parsedPrior }),
+              }
+            }
           }
 
           const signalState = approvalId
@@ -1665,7 +2132,33 @@ export function createProductionHisToolsBundle(
             }
           }
 
-          // Clinician approved ONCE -> execute every item in clinical gate order with fresh versions!
+          const auth = options.getAuthContext(api.conversationId)
+          if (auth === undefined) return authExpiredToolResult()
+          try {
+            assertBoundPatientScope(auth, input)
+          } catch (error) {
+            return {
+              isError: true,
+              output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+            }
+          }
+          const caseId = input.caseId ?? auth.caseId
+          if (!caseId) {
+            return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
+          }
+
+          // Clinician approved ONCE -> execute every item in clinical gate order with fresh versions
+          // and deterministic per-step idempotency keys derived from approvalId/callId + stepKey.
+          const stepIdempotency = (operationId: string, stepKey: string): ExecuteHisOperationOptions => ({
+            idempotencyKey: deriveDeterministicIdempotencyKey({
+              operationId,
+              conversationId: api.conversationId,
+              taskId: api.taskId,
+              ...(approvalId ? { approvalId } : { callId: api.callId }),
+              stepKey,
+            }),
+          })
+
           const readFresh = async () => executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as Promise<{
             encounter: { id: string; versionId: string }
             clinicalDocument?: { draft?: { version?: number }; signed?: unknown[] }
@@ -1677,8 +2170,7 @@ export function createProductionHisToolsBundle(
             medicationConclusion?: { draftVersion?: number }
           }>
 
-          const batchScopePrefix = `batch:${api.taskId}:${api.callId}`
-          const receipt: Array<{ step: string; ok: boolean; detail?: string; error?: string }> = []
+          const receipt: Array<{ step: string; ok: boolean; skipped?: boolean; detail?: string; error?: string }> = []
 
           // 1. Sign clinical document first (unlocks outpatient order gate!)
           if (input.signClinicalDocument) {
@@ -1689,18 +2181,28 @@ export function createProductionHisToolsBundle(
                 receipt.push({ step: '签署门诊病历', ok: true, detail: '病历已签署，自动跳过' })
               } else {
                 const draftVersion = fresh.clinicalDocument?.draft?.version ?? 1
-                const preview = await executeHisOperation(api.conversationId, 'encounter.clinical-document.sign.preview', {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: draftVersion,
-                }, `${batchScopePrefix}:sign-preview`) as { data?: { previewId?: string; commitToken?: string } }
+                const preview = await executeHisOperation(
+                  api.conversationId,
+                  'encounter.clinical-document.sign.preview',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                    expectedDraftVersion: draftVersion,
+                  },
+                  stepIdempotency('encounter.clinical-document.sign.preview', 'step-1-doc-preview'),
+                ) as { data?: { previewId?: string; commitToken?: string } }
                 const fresh2 = await readFresh()
-                await executeHisOperation(api.conversationId, 'encounter.clinical-document.sign', {
-                  encounterId: fresh2.encounter.id,
-                  encounterVersion: fresh2.encounter.versionId,
-                  previewId: preview.data?.previewId ?? '',
-                  commitToken: preview.data?.commitToken ?? '',
-                }, `${batchScopePrefix}:sign`)
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.clinical-document.sign',
+                  {
+                    encounterId: fresh2.encounter.id,
+                    encounterVersion: fresh2.encounter.versionId,
+                    previewId: preview.data?.previewId ?? '',
+                    commitToken: preview.data?.commitToken ?? '',
+                  },
+                  stepIdempotency('encounter.clinical-document.sign', 'step-1-doc-sign'),
+                )
                 receipt.push({ step: '签署门诊病历', ok: true, detail: '已正式电子签名' })
               }
             } catch (err) {
@@ -1715,11 +2217,16 @@ export function createProductionHisToolsBundle(
               if (fresh.diagnosis?.confirmation) {
                 receipt.push({ step: '确认临床诊断', ok: true, detail: '诊断已确认，自动跳过' })
               } else {
-                await executeHisOperation(api.conversationId, 'encounter.diagnosis.confirm', {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 1,
-                }, `${batchScopePrefix}:diagnosis`)
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.diagnosis.confirm',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                    expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 1,
+                  },
+                  stepIdempotency('encounter.diagnosis.confirm', 'step-2-diagnosis-confirm'),
+                )
                 receipt.push({ step: '确认临床诊断', ok: true, detail: '已确认落库' })
               }
             } catch (err) {
@@ -1728,22 +2235,32 @@ export function createProductionHisToolsBundle(
           }
 
           // 3. Issue examination requests (ECG / TTE)
-          for (const [idx, exam] of (input.examinationRequests ?? []).entries()) {
+          for (const [index, exam] of (input.examinationRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.examination-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.examinationRequests?.draftVersion ?? 0,
-                serviceId: exam.serviceId,
-                indication: exam.indication,
-              }, `${batchScopePrefix}:exam-${idx}-draft`) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.examination-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.examinationRequests?.draftVersion ?? 0,
+                  serviceId: exam.serviceId,
+                  indication: exam.indication,
+                },
+                stepIdempotency('encounter.examination-request.draft.set', `step-3-exam-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.examination-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.examinationRequests?.draftVersion ?? 1,
-              }, `${batchScopePrefix}:exam-${idx}-issue`)
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.examination-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.examinationRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.examination-request.issue', `step-3-exam-${index}-issue`),
+              )
               receipt.push({ step: `功能检查：${exam.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `功能检查：${exam.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1751,22 +2268,32 @@ export function createProductionHisToolsBundle(
           }
 
           // 4. Issue imaging requests
-          for (const [idx, img] of (input.imagingRequests ?? []).entries()) {
+          for (const [index, img] of (input.imagingRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.imaging-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.imagingRequests?.draftVersion ?? 0,
-                serviceId: img.serviceId,
-                indication: img.indication,
-              }, `${batchScopePrefix}:img-${idx}-draft`) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.imaging-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.imagingRequests?.draftVersion ?? 0,
+                  serviceId: img.serviceId,
+                  indication: img.indication,
+                },
+                stepIdempotency('encounter.imaging-request.draft.set', `step-4-img-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.imaging-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.imagingRequests?.draftVersion ?? 1,
-              }, `${batchScopePrefix}:img-${idx}-issue`)
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.imaging-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.imagingRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.imaging-request.issue', `step-4-img-${index}-issue`),
+              )
               receipt.push({ step: `影像检查：${img.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `影像检查：${img.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1774,22 +2301,32 @@ export function createProductionHisToolsBundle(
           }
 
           // 5. Issue laboratory requests sequentially with fresh draftVersion each time
-          for (const [idx, lab] of (input.laboratoryRequests ?? []).entries()) {
+          for (const [index, lab] of (input.laboratoryRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.laboratory-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.laboratoryRequests?.draftVersion ?? 0,
-                catalogItemId: lab.catalogItemId,
-                indicationCode: lab.indicationCode ?? 'clinical-evaluation',
-              }, `${batchScopePrefix}:lab-${idx}-draft`) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.laboratory-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.laboratoryRequests?.draftVersion ?? 0,
+                  catalogItemId: lab.catalogItemId,
+                  indicationCode: lab.indicationCode ?? 'clinical-evaluation',
+                },
+                stepIdempotency('encounter.laboratory-request.draft.set', `step-5-lab-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.laboratory-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.laboratoryRequests?.draftVersion ?? 1,
-              }, `${batchScopePrefix}:lab-${idx}-issue`)
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.laboratory-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.laboratoryRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.laboratory-request.issue', `step-5-lab-${index}-issue`),
+              )
               receipt.push({ step: `检验：${lab.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `检验：${lab.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1797,23 +2334,33 @@ export function createProductionHisToolsBundle(
           }
 
           // 6. Issue pathology requests
-          for (const [idx, path] of (input.pathologyRequests ?? []).entries()) {
+          for (const [index, path] of (input.pathologyRequests ?? []).entries()) {
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(api.conversationId, 'encounter.pathology-request.draft.set', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.pathologyRequests?.draftVersion ?? 0,
-                serviceId: path.serviceId,
-                purpose: path.purpose,
-                sourceProcedureReference: path.sourceProcedureReference,
-              }, `${batchScopePrefix}:path-${idx}-draft`) as { data?: { draftVersion?: number } }
+              const saved = await executeHisOperation(
+                api.conversationId,
+                'encounter.pathology-request.draft.set',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.pathologyRequests?.draftVersion ?? 0,
+                  serviceId: path.serviceId,
+                  purpose: path.purpose,
+                  sourceProcedureReference: path.sourceProcedureReference,
+                },
+                stepIdempotency('encounter.pathology-request.draft.set', `step-6-path-${index}-draft`),
+              ) as { data?: { draftVersion?: number } }
               const freshAfterDraft = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.pathology-request.issue', {
-                encounterId: freshAfterDraft.encounter.id,
-                encounterVersion: freshAfterDraft.encounter.versionId,
-                expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.pathologyRequests?.draftVersion ?? 1,
-              }, `${batchScopePrefix}:path-${idx}-issue`)
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.pathology-request.issue',
+                {
+                  encounterId: freshAfterDraft.encounter.id,
+                  encounterVersion: freshAfterDraft.encounter.versionId,
+                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.pathologyRequests?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.pathology-request.issue', `step-6-path-${index}-issue`),
+              )
               receipt.push({ step: `病理：${path.serviceName}`, ok: true, detail: '已开立' })
             } catch (err) {
               receipt.push({ step: `病理：${path.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1824,11 +2371,16 @@ export function createProductionHisToolsBundle(
           if (input.issuePrescription) {
             try {
               const fresh = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.prescription.issue', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 1,
-              }, `${batchScopePrefix}:prescription`)
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.prescription.issue',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 1,
+                },
+                stepIdempotency('encounter.prescription.issue', 'step-7-rx-issue'),
+              )
               receipt.push({ step: '签发门诊处方', ok: true, detail: '已签发' })
             } catch (err) {
               receipt.push({ step: '签发门诊处方', ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -1836,45 +2388,99 @@ export function createProductionHisToolsBundle(
           } else if (input.confirmNoMedicationReason) {
             try {
               const fresh = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.medication-conclusion.confirm-none', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
-                reason: input.confirmNoMedicationReason,
-              }, `${batchScopePrefix}:no-medication`)
+              await executeHisOperation(
+                api.conversationId,
+                'encounter.medication-conclusion.confirm-none',
+                {
+                  encounterId: fresh.encounter.id,
+                  encounterVersion: fresh.encounter.versionId,
+                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
+                  reason: input.confirmNoMedicationReason,
+                },
+                stepIdempotency('encounter.medication-conclusion.confirm-none', 'step-7-no-med'),
+              )
               receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
             } catch (err) {
               receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
             }
           }
 
-          // 8. Complete encounter
+          // 8. Complete encounter (short-circuit if any prerequisite clinical step failed!)
+          const hasPrerequisiteFailure = receipt.some(item => !item.ok)
           if (input.completeEncounter) {
-            try {
-              const fresh = await readFresh()
-              await executeHisOperation(api.conversationId, 'encounter.complete', {
-                encounterId: fresh.encounter.id,
-                encounterVersion: fresh.encounter.versionId,
-              }, `${batchScopePrefix}:complete`)
-              receipt.push({ step: '门诊完诊', ok: true, detail: '已完成接诊' })
-            } catch (err) {
-              receipt.push({ step: '门诊完诊', ok: false, error: err instanceof Error ? err.message : String(err) })
+            if (hasPrerequisiteFailure) {
+              receipt.push({
+                step: '门诊完诊',
+                ok: false,
+                skipped: true,
+                error: '前置临床提交存在失败项，已自动短路阻断完诊步骤，请核对失败项并补齐后再办理完诊。',
+              })
+            } else {
+              try {
+                const fresh = await readFresh()
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.complete',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                  },
+                  stepIdempotency('encounter.complete', 'step-8-complete'),
+                )
+                receipt.push({ step: '门诊完诊', ok: true, detail: '已完成接诊' })
+              } catch (err) {
+                receipt.push({ step: '门诊完诊', ok: false, error: err instanceof Error ? err.message : String(err) })
+              }
             }
           }
 
           const succeededCount = receipt.filter(r => r.ok).length
-          const failedCount = receipt.length - succeededCount
+          const failedCount = receipt.filter(r => !r.ok).length
+          const skippedCount = receipt.filter(r => r.skipped === true).length
+          const status: 'succeeded' | 'partial_failed' | 'failed' = failedCount === 0
+            ? 'succeeded'
+            : succeededCount > 0
+              ? 'partial_failed'
+              : 'failed'
+          const payload = {
+            ok: failedCount === 0,
+            status,
+            succeededCount,
+            failedCount,
+            skippedCount,
+            items: receipt,
+          }
+          const serialized = JSON.stringify(payload)
+          const isError = failedCount > 0
+
+          if (approvalId) {
+            await api.commit(async (tx) => {
+              const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
+              const nextCompleted: Record<string, StoredCompletedBatchResult> = {
+                ...doc.completedBatches,
+                [approvalId]: {
+                  isError,
+                  text: serialized,
+                  completedAt: new Date(api.now()).toISOString(),
+                },
+              }
+              const keys = Object.keys(nextCompleted)
+              if (keys.length > 32) {
+                for (const staleKey of keys.slice(0, keys.length - 32)) {
+                  Reflect.deleteProperty(nextCompleted, staleKey)
+                }
+              }
+              doc.completedBatches = nextCompleted
+            }, context).catch(() => undefined)
+          }
+
           return {
-            isError: succeededCount === 0 && failedCount > 0,
+            isError,
             output: [{
               type: 'text',
-              text: JSON.stringify({
-                ok: failedCount === 0,
-                succeededCount,
-                failedCount,
-                items: receipt,
-              }),
+              text: serialized,
             }],
+            structuredOutput: toJsonValue(payload),
           }
         },
         cancel: async (_args, api, context) => {

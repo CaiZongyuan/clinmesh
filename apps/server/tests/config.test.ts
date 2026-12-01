@@ -293,4 +293,18 @@ describe('Node.js server configuration', () => {
       await rm(workspace, { recursive: true })
     }
   })
+
+  it('rejects in-memory SQLite database paths in server startup configuration', () => {
+    const baseEnvironment = {
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+    }
+    for (const invalidPath of [':memory:', 'file::memory:?cache=shared', 'file:clinmesh.sqlite?mode=memory']) {
+      expect(() => readServerConfig({
+        ...baseEnvironment,
+        CLINMESH_DATABASE_PATH: invalidPath,
+      })).toThrow(/in-memory SQLite|:memory:/i)
+    }
+  })
 })

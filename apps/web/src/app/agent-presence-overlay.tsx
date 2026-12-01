@@ -1,4 +1,5 @@
 import type { AgentActivityEventCategory } from '@clinmesh/contracts/agent-capabilities'
+import { Button } from '@clinmesh/ui/components/button'
 import { ChevronDownIcon, ChevronUpIcon, SquareIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useAgentPresenceStore } from './agent-presence-store.ts'
@@ -160,30 +161,34 @@ export function AgentPresenceOverlay({ locale = 'zh-CN' }: { locale?: 'zh-CN' | 
 
               <div className="flex shrink-0 items-center gap-1">
                 {recentEvents.length > 0 ? (
-                  <button
+                  <Button
                     aria-expanded={traceOpen}
                     aria-label={zh ? '展开助手实时操作轨迹' : 'Toggle assistant activity trace'}
                     className="cm-presence-hud-btn"
                     data-testid="agent-presence-trace-toggle"
                     onClick={() => setTraceOpen(prev => !prev)}
+                    size="xs"
                     type="button"
+                    variant="ghost"
                   >
                     {traceOpen ? <ChevronUpIcon aria-hidden="true" className="size-3.5" /> : <ChevronDownIcon aria-hidden="true" className="size-3.5" />}
                     <span>{recentEvents.length}</span>
-                  </button>
+                  </Button>
                 ) : null}
 
                 {onStopActiveRun ? (
-                  <button
+                  <Button
                     className="cm-presence-hud-btn"
                     data-testid="agent-presence-stop-btn"
                     data-tone="danger"
                     onClick={onStopActiveRun}
+                    size="xs"
                     type="button"
+                    variant="ghost"
                   >
                     <SquareIcon aria-hidden="true" className="size-3 fill-current" />
                     <span>{zh ? '停止' : 'Stop'}</span>
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             </div>

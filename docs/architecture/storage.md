@@ -72,7 +72,7 @@ fhir_sp_string(workspace_id, epoch, resource_type, resource_id, param, normalize
 
 ### SQLite 事务
 
-SQLite 连接启用 `foreign_keys`、WAL 和 5 秒有界 `busy_timeout`，首期单进程单 writer。每个同步业务 Command 预算小于 1 秒，禁止在事务内等待浏览器或发起网络调用：
+SQLite 连接启用 `foreign_keys`、WAL 和 5 秒有界 `busy_timeout`。主业务 HIS 命令保持单进程同步短事务写入；`pi-durable` 持久会话运行时在文件型 WAL 数据库下通过指向同一数据库路径的独立 `better-sqlite3` 连接（`BetterSqliteAdapter.openForDatabase`）挂载 `pi_*` 表并在 `AgentSessionService.close()` 中独立关闭，使异步 `await` 事务与主 HIS 同步写事务互不干扰，同时保持 `pi_*` 与业务事实同库可查、同库备份；服务端启动配置禁止 `CLINMESH_DATABASE_PATH` 使用 `:memory:`（仅单元测试直接调用允许显式单连接回退，详见 [`pi-durable` SQLite 隔离与恢复决策](../decisions/implemented/architecture/2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)）。每个同步业务 Command 预算小于 1 秒，禁止在事务内等待浏览器或发起网络调用：
 
 1. 认证、Workspace 与权限检查。
 2. 网络 schema 与业务规则校验。

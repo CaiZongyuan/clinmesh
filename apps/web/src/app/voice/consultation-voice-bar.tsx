@@ -3,6 +3,14 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@clinmesh/ui/components/select'
+import {
   CircleAlertIcon,
   MicIcon,
   MicOffIcon,
@@ -18,11 +26,13 @@ import { useVoiceCapture } from './use-voice-capture.ts'
 import { updateVoiceSettings, useVoiceSettings } from './voice-settings-storage.ts'
 
 const SLIDE_CANCEL_THRESHOLD_PX = 48
+const DEFAULT_MIC_VALUE = '__default__'
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   const tag = target.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (target.closest('[role="combobox"], [role="listbox"], [role="option"]')) return true
   return target.isContentEditable
 }
 
@@ -89,7 +99,7 @@ export function ConsultationVoiceBar({
       if (event.code === 'Space' && !event.repeat && !spaceHeldRef.current) {
         // Only bind global Space push-to-talk when focus is not on another button/link.
         const target = event.target
-        if (target instanceof HTMLElement && target.closest('button, a, [role="button"], [role="tab"]')) {
+        if (target instanceof HTMLElement && target.closest('button, a, [role="button"], [role="tab"], [role="combobox"]')) {
           return
         }
         event.preventDefault()
@@ -120,7 +130,7 @@ export function ConsultationVoiceBar({
     if (supportsFocusGroup) return
     const bar = toolbarRef.current
     if (!bar) return
-    const items = Array.from(bar.querySelectorAll<HTMLElement>('button:not([disabled]), select:not([disabled])'))
+    const items = Array.from(bar.querySelectorAll<HTMLElement>('button:not([disabled]), select:not([disabled]), [role="combobox"]:not([disabled])'))
     if (items.length === 0) return
     const activeIndex = items.findIndex(item => item === document.activeElement)
     const currentIndex = activeIndex >= 0 ? activeIndex : focusedToolbarIndex
@@ -365,24 +375,47 @@ export function ConsultationVoiceBar({
             </Button>
           ) : null}
 
-          {capture.devices.length > 1 ? (
-            <select
-              aria-label={zh ? '选择麦克风设备' : 'Select microphone device'}
-              className="h-8 max-w-36 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-              onChange={(event) => {
-                const nextId = event.currentTarget.value
-                updateVoiceSettings(current => ({ ...current, selectedDeviceId: nextId }))
-              }}
-              value={settings.selectedDeviceId}
-            >
-              <option value="">{zh ? '默认麦克风' : 'Default mic'}</option>
-              {capture.devices.map(device => (
-                <option key={device.deviceId} value={device.deviceId}>
-                  {device.label}
-                </option>
-              ))}
-            </select>
-          ) : null}
+          {capture.devices.length > 1 ? (() => {
+            const deviceItems = [
+              { value: DEFAULT_MIC_VALUE, label: zh ? '默认麦克风' : 'Default mic' },
+              ...capture.devices.map(device => ({
+                value: device.deviceId,
+                label: device.label,
+              })),
+            ]
+            const selectedValue = settings.selectedDeviceId.length > 0
+              && capture.devices.some(device => device.deviceId === settings.selectedDeviceId)
+              ? settings.selectedDeviceId
+              : DEFAULT_MIC_VALUE
+            return (
+              <Select
+                items={deviceItems}
+                onValueChange={(nextValue) => {
+                  const nextId = nextValue === null || nextValue === DEFAULT_MIC_VALUE ? '' : nextValue
+                  updateVoiceSettings(current => ({ ...current, selectedDeviceId: nextId }))
+                }}
+                value={selectedValue}
+              >
+                <SelectTrigger
+                  aria-label={zh ? '选择麦克风设备' : 'Select microphone device'}
+                  className="h-8 max-w-36 bg-background px-2 text-xs text-foreground"
+                  data-testid="voice-device-select"
+                  size="default"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {deviceItems.map(item => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            )
+          })() : null}
 
           <Badge className="text-[0.6875rem] font-normal" variant="outline">
             {providerBadgeLabel}

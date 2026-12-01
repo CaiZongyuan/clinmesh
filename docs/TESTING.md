@@ -75,7 +75,7 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
 | --- | --- |
 | 仅根 `README.md` 或 `docs/` 普通说明文档（不含 `AGENTS.md`、`docs/engineering/agents/` 与运行时 `apps/cli/skills/`） | `docs`：仅运行 `doc-sync` |
 | 仅修改已有独立测试入口（可含普通文档，不含新增／删除／重命名或共享 fixture） | 定向运行该入口全部用例（零用例即失败）、所属包 `typecheck` 与定向 `lint`（含文档追加 `doc-sync`） |
-| 明确的普通前端展示与共享 `ui` 源码（排除鉴权、API/Agent/Bridge/Session、写意图恢复等协议边界） | `frontend`：全局类型／lint／边界／短性能／文档／构建、前端组件测试，以及完整 Playwright `contracts` 与 `web` |
+| 明确的普通前端展示与共享 `ui` 源码（排除鉴权、API/Agent/Bridge/Session、写意图恢复等协议边界） | `frontend`：全局类型／lint／UI 一致性／边界／短性能／文档／构建、前端组件测试，以及完整 Playwright `contracts` 与 `web` |
 | 服务端代码、跨包协议、配置或混合改动 | `full`：完整覆盖全套检查、单元测试、浏览器合同与 E2E |
 
 `checks`、`unit`（`1/2`、`2/2` 分片）、`browser`（`1/2`、`2/2` 分片运行 `test:browser` 合同套件）与 `e2e` 在独立 runner 并行执行；`e2e` 按互斥两阶段先运行 `--grep-invert=@surgery-flow` 常规集合，再无分片独立运行 `@surgery-flow` 手术全程。同一 PR 内各执行组与分片按包含 Git 树、Tailwind 扫描候选类与运行环境的精确输入指纹恢复成功记录，最终由仅依赖 Node 内建能力的 `verify` 汇总全部分片状态（设计理由见[选择性并行 CI 与分片复用决策](decisions/implemented/testing/2026-10-25-selective-parallel-ci.md)）。
