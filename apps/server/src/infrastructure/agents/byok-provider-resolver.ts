@@ -122,6 +122,19 @@ export function defaultBaseUrlForProvider(provider: LlmProviderKind): string {
   }
 }
 
+function isSameConfiguredBaseUrl(candidate: string, configured: string): boolean {
+  try {
+    const candidateUrl = new URL(candidate)
+    const configuredUrl = new URL(configured)
+    if (candidateUrl.origin !== configuredUrl.origin) return false
+    const normalizePath = (pathname: string) => pathname.replace(/\/+$/, '')
+    return normalizePath(candidateUrl.pathname) === normalizePath(configuredUrl.pathname)
+      && candidateUrl.search === configuredUrl.search
+  } catch {
+    return false
+  }
+}
+
 export function internalProviderIdFor(provider: LlmProviderKind): InternalProviderId {
   switch (provider) {
     case 'openai-compatible':
@@ -489,8 +502,7 @@ export class ClinMeshProviderRegistry {
   readonly #injectedChatCompletions: JsonChatCompletionsProvider | undefined
   readonly #localProviders: LocalCliProviderStore
   readonly #ephemeralBindingTtlMs: number
-  readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding>()
-  readonly #ephemeralSecrets = new Set<string>()
+  readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
   readonly #faux: ReturnType<typeof fauxProvider>
@@ -529,7 +541,39 @@ export class ClinMeshProviderRegistry {
     this.#baseModels = mutable
 
     const localMetaMap = this.#localModelMetaById
-    // Proxy Models so getModel() accepts arbitrary user-entered or local CLI model IDs on our dynamic providers.
+    const getActiveBinding = (providerSessionId: string | undefined) => this.#activeBinding(providerSessionId)
+    const resolveEffectiveDispatch = <TOptions extends SimpleStreamOptions | undefined>(
+      model: Model<Api>,
+      options: TOptions,
+    ): { model: Model<Api>; options: TOptions } => {
+      const binding = getActiveBinding(options?.sessionId)
+      if (binding === undefined) {
+        return { model, options }
+      }
+      const targetProvider = binding.config.internalProviderId
+      const targetModelId = binding.config.modelId
+      const overrides = targetProvider === INTERNAL_PROVIDER_IDS.local
+        ? localMetaMap.get(targetModelId)
+        : {
+            ...(binding.config.baseUrl === undefined ? {} : { baseUrl: binding.config.baseUrl }),
+            thinkingMode: binding.config.thinkingMode,
+            supportsAdaptiveThinking: binding.config.publicProvider === 'anthropic',
+          }
+      const effectiveModel = buildDynamicModel(targetProvider, targetModelId, overrides)
+      const nextOptions = options === undefined ? ({} as Record<string, unknown>) : { ...options } as Record<string, unknown>
+      if (binding.config.thinkingLevel === 'off') {
+        delete nextOptions.reasoning
+      } else {
+        nextOptions.reasoning = binding.config.thinkingLevel
+      }
+      return {
+        model: effectiveModel,
+        options: nextOptions as TOptions,
+      }
+    }
+
+    // Proxy Models so getModel() accepts arbitrary user-entered or local CLI model IDs on our dynamic providers,
+    // and stream/streamSimple honor the active FIFO turn binding's provider, modelId, and thinkingLevel even for queued followUp turns.
     this.models = new Proxy(mutable, {
       get(target, prop, receiver) {
         if (prop === 'getModel') {
@@ -539,6 +583,18 @@ export class ClinMeshProviderRegistry {
               return buildDynamicModel(provider as InternalProviderId, id, overrides)
             }
             return target.getModel(provider, id)
+          }
+        }
+        if (prop === 'streamSimple') {
+          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
+            const resolved = resolveEffectiveDispatch(model, options)
+            return target.streamSimple(resolved.model, context, resolved.options)
+          }
+        }
+        if (prop === 'stream') {
+          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
+            const resolved = resolveEffectiveDispatch(model, options)
+            return target.stream(resolved.model, context, resolved.options)
           }
         }
         const value = Reflect.get(target, prop, receiver)
@@ -566,8 +622,16 @@ export class ClinMeshProviderRegistry {
     }
   }
 
-  getCatalog(options: { force?: boolean } = {}): LlmProviderCatalogResponse {
-    const scan = this.#localProviders.scan(options)
+  getCatalog(options: { force?: boolean; includeLocalProviders?: boolean } = {}): LlmProviderCatalogResponse {
+    if (options.includeLocalProviders !== true) {
+      return {
+        discoveryEnabled: false,
+        scannedAt: new Date().toISOString(),
+        serverDefault: this.serverDefaultStatus,
+        localProviders: [],
+      }
+    }
+    const scan = this.#localProviders.scan(options.force === undefined ? {} : { force: options.force })
     return {
       discoveryEnabled: this.#localProviders.enabled,
       scannedAt: scan.scannedAt,
@@ -586,6 +650,7 @@ export class ClinMeshProviderRegistry {
     options: {
       injectedInvocation?: () => Promise<string>
       defaultModelOverride?: string
+      allowLocalProviders?: boolean
     } = {},
   ): ResolvedTurnConfig | null {
     const parsed = parseLlmHeaders(headers)
@@ -606,6 +671,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (parsed.mode === 'local' && parsed.localProviderId !== undefined) {
+      if (options.allowLocalProviders !== true) return null
       const runtime = this.#localProviders.resolveModelRuntime(parsed.localProviderId, parsed.modelId)
       if (runtime === null) return null
       const hasAuth = runtime.apiKey !== undefined
@@ -669,6 +735,9 @@ export class ClinMeshProviderRegistry {
     if (this.#serverDefault !== undefined) {
       const publicProvider = parsed.provider ?? this.#serverDefault.provider
       if (publicProvider === this.#serverDefault.provider) {
+        if (parsed.baseUrl !== undefined && !isSameConfiguredBaseUrl(parsed.baseUrl, this.#serverDefault.baseUrl)) {
+          return null
+        }
         return {
           internalProviderId: internalProviderIdFor(publicProvider),
           publicProvider,
@@ -678,7 +747,7 @@ export class ClinMeshProviderRegistry {
             ?? this.#serverDefault.defaultModel,
           thinkingLevel,
           thinkingMode,
-          baseUrl: parsed.baseUrl ?? this.#serverDefault.baseUrl,
+          baseUrl: this.#serverDefault.baseUrl,
           apiKey: this.#serverDefault.apiKey,
           isMock: false,
           isInjected: false,
@@ -694,13 +763,7 @@ export class ClinMeshProviderRegistry {
     const now = Date.now()
     this.pruneExpiredBindings(now)
     const token = `${providerSessionId}:${now}:${Math.random().toString(36).slice(2)}`
-    if (config.apiKey !== undefined && config.apiKey.length >= 4) {
-      this.#ephemeralSecrets.add(config.apiKey)
-    }
     if (config.localRuntime !== undefined) {
-      for (const secret of config.localRuntime.secrets) {
-        if (secret.length >= 4) this.#ephemeralSecrets.add(secret)
-      }
       this.#localModelMetaById.set(config.modelId, {
         api: config.localRuntime.api,
         baseUrl: config.localRuntime.baseUrl,
@@ -713,18 +776,28 @@ export class ClinMeshProviderRegistry {
         ...(config.localRuntime.thinkingLevelMap === undefined ? {} : { thinkingLevelMap: config.localRuntime.thinkingLevelMap }),
       })
     }
-    this.#ephemeralBySession.set(providerSessionId, {
+    const entry: EphemeralTurnBinding = {
       token,
       config,
       createdAt: now,
-    })
+    }
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) {
+      this.#ephemeralBySession.set(providerSessionId, [entry])
+    } else {
+      queue.push(entry)
+    }
     return token
   }
 
   releaseTurn(providerSessionId: string, token: string): void {
-    const current = this.#ephemeralBySession.get(providerSessionId)
-    if (current !== undefined && current.token === token) {
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) return
+    const next = queue.filter(entry => entry.token !== token)
+    if (next.length === 0) {
       this.#ephemeralBySession.delete(providerSessionId)
+    } else {
+      this.#ephemeralBySession.set(providerSessionId, next)
     }
   }
 
@@ -735,10 +808,16 @@ export class ClinMeshProviderRegistry {
 
   pruneExpiredBindings(now = Date.now()): number {
     let removed = 0
-    for (const [sessionId, binding] of this.#ephemeralBySession) {
-      if (now - binding.createdAt > this.#ephemeralBindingTtlMs) {
-        this.#ephemeralBySession.delete(sessionId)
-        removed += 1
+    for (const [sessionId, queue] of this.#ephemeralBySession) {
+      const remaining = queue.filter(entry => now - entry.createdAt <= this.#ephemeralBindingTtlMs)
+      const dropped = queue.length - remaining.length
+      if (dropped > 0) {
+        removed += dropped
+        if (remaining.length === 0) {
+          this.#ephemeralBySession.delete(sessionId)
+        } else {
+          this.#ephemeralBySession.set(sessionId, remaining)
+        }
       }
     }
     return removed
@@ -746,39 +825,71 @@ export class ClinMeshProviderRegistry {
 
   get activeEphemeralBindingCount(): number {
     this.pruneExpiredBindings()
-    return this.#ephemeralBySession.size
+    let total = 0
+    for (const queue of this.#ephemeralBySession.values()) {
+      total += queue.length
+    }
+    return total
   }
 
   hasEphemeralBinding(providerSessionId: string): boolean {
-    return this.#getValidBinding(providerSessionId) !== undefined
+    return this.#activeBinding(providerSessionId) !== undefined
   }
 
   close(): void {
     this.#ephemeralBySession.clear()
-    this.#ephemeralSecrets.clear()
     this.#lastTtftBySession.clear()
   }
 
-  #getValidBinding(providerSessionId: string): EphemeralTurnBinding | undefined {
-    const binding = this.#ephemeralBySession.get(providerSessionId)
-    if (binding === undefined) return undefined
-    if (Date.now() - binding.createdAt > this.#ephemeralBindingTtlMs) {
-      this.#ephemeralBySession.delete(providerSessionId)
-      return undefined
+  peekActiveTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
+    return this.#activeBinding(providerSessionId)?.config
+  }
+
+  #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
+    if (providerSessionId === undefined) return undefined
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) return undefined
+    const now = Date.now()
+    const valid = queue.filter(entry => now - entry.createdAt <= this.#ephemeralBindingTtlMs)
+    if (valid.length !== queue.length) {
+      if (valid.length === 0) {
+        this.#ephemeralBySession.delete(providerSessionId)
+      } else {
+        this.#ephemeralBySession.set(providerSessionId, valid)
+      }
     }
-    return binding
+    return valid[0]
+  }
+
+  #collectActiveSecrets(): Set<string> {
+    const secrets = new Set<string>()
+    for (const queue of this.#ephemeralBySession.values()) {
+      for (const entry of queue) {
+        if (entry.config.apiKey !== undefined && entry.config.apiKey.length >= 4) {
+          secrets.add(entry.config.apiKey)
+        }
+        if (entry.config.localRuntime !== undefined) {
+          for (const secret of entry.config.localRuntime.secrets) {
+            if (secret.length >= 4) secrets.add(secret)
+          }
+        }
+      }
+    }
+    if (this.#serverDefault?.apiKey !== undefined && this.#serverDefault.apiKey.length >= 4) {
+      secrets.add(this.#serverDefault.apiKey)
+    }
+    return secrets
   }
 
   redact(text: string): string {
-    const secrets = new Set<string>(this.#ephemeralSecrets)
-    if (this.#serverDefault?.apiKey) secrets.add(this.#serverDefault.apiKey)
-    return redactLlmSecrets(text, secrets)
+    return redactLlmSecrets(text, this.#collectActiveSecrets())
   }
 
   async testConnection(
     request: TestLlmProviderRequest,
     headers: Headers,
     signal?: AbortSignal,
+    options: { allowLocalProviders?: boolean } = {},
   ): Promise<TestLlmProviderResponse> {
     const startedAt = Date.now()
     const parsedHeaders = parseLlmHeaders(headers)
@@ -811,6 +922,16 @@ export class ClinMeshProviderRegistry {
     }
 
     if (effectiveMode === 'local') {
+      if (options.allowLocalProviders !== true) {
+        return {
+          ok: false,
+          provider: 'local',
+          modelId: request.modelId,
+          latencyMs: 0,
+          errorCode: 'LLM_PROVIDER_UNCONFIGURED',
+          message: '仅管理员可测试或使用宿主机本地 CLI 服务商凭证。',
+        }
+      }
       const localProviderId = request.localProviderId ?? parsedHeaders.localProviderId
       if (!localProviderId) {
         return {
@@ -919,9 +1040,33 @@ export class ClinMeshProviderRegistry {
     const liveProvider: Exclude<LlmProviderKind, 'mock'> = request.provider === 'anthropic' || request.provider === 'gemini'
       ? request.provider
       : 'openai-compatible'
-    const apiKey = parsedHeaders.apiKey ?? (
-      liveProvider === this.#serverDefault?.provider ? this.#serverDefault.apiKey : undefined
-    )
+    const callerApiKey = parsedHeaders.apiKey?.trim()
+    const hasCallerApiKey = callerApiKey !== undefined && callerApiKey.length > 0
+    const requestedBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl?.trim() || undefined
+
+    let apiKey: string | undefined
+    let baseUrl: string
+    if (hasCallerApiKey) {
+      apiKey = callerApiKey
+      baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
+    } else if (liveProvider === this.#serverDefault?.provider && this.#serverDefault.apiKey.trim().length > 0) {
+      if (requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(requestedBaseUrl, this.#serverDefault.baseUrl)) {
+        return {
+          ok: false,
+          provider: liveProvider,
+          modelId: request.modelId,
+          latencyMs: 0,
+          errorCode: 'LLM_PROVIDER_UNCONFIGURED',
+          message: '使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。',
+        }
+      }
+      apiKey = this.#serverDefault.apiKey
+      baseUrl = this.#serverDefault.baseUrl
+    } else {
+      apiKey = undefined
+      baseUrl = defaultBaseUrlForProvider(liveProvider)
+    }
+
     if (apiKey === undefined || apiKey.trim().length === 0) {
       return {
         ok: false,
@@ -932,10 +1077,6 @@ export class ClinMeshProviderRegistry {
         message: '未配置 API Key，请填写密钥、选择本地 CLI 服务商或显式开启演示 / Mock 模式。',
       }
     }
-
-    const baseUrl = request.baseUrl?.trim() || (
-      liveProvider === this.#serverDefault?.provider ? this.#serverDefault.baseUrl : defaultBaseUrlForProvider(liveProvider)
-    )
     const probeSessionId = `probe:${Date.now()}:${Math.random().toString(36).slice(2)}`
     const config: ResolvedTurnConfig = {
       internalProviderId: internalProviderIdFor(liveProvider),
@@ -1115,6 +1256,9 @@ export class ClinMeshProviderRegistry {
         durationMs,
         ...(firstDeltaMs === undefined ? {} : { ttftMs: firstDeltaMs }),
       }
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error)
+      throw new Error(this.redact(rawMessage))
     } finally {
       this.releaseTurn(ephemeralSessionId, token)
     }
@@ -1170,11 +1314,27 @@ export class ClinMeshProviderRegistry {
       context: TranscriptContext,
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream => {
-      const binding = options?.sessionId === undefined ? undefined : this.#getValidBinding(options.sessionId)
-      const resolvedApiKey = binding?.config.apiKey
-        ?? (this.#serverDefault?.provider === publicKind ? this.#serverDefault.apiKey : undefined)
-      const resolvedBaseUrl = binding?.config.baseUrl
-        ?? (this.#serverDefault?.provider === publicKind ? this.#serverDefault.baseUrl : defaultBaseUrlForProvider(publicKind))
+      const binding = this.#activeBinding(options?.sessionId)
+      const bindingApiKey = binding?.config.apiKey?.trim()
+      let resolvedApiKey: string | undefined
+      let resolvedBaseUrl: string
+      if (bindingApiKey !== undefined && bindingApiKey.length > 0) {
+        resolvedApiKey = bindingApiKey
+        resolvedBaseUrl = binding?.config.baseUrl ?? defaultBaseUrlForProvider(publicKind)
+      } else if (this.#serverDefault?.provider === publicKind) {
+        const requestedBaseUrl = binding?.config.baseUrl
+        if (requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(requestedBaseUrl, this.#serverDefault.baseUrl)) {
+          return this.#immediateErrorStream(
+            model,
+            'LLM_PROVIDER_UNCONFIGURED: 使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。',
+          )
+        }
+        resolvedApiKey = this.#serverDefault.apiKey
+        resolvedBaseUrl = this.#serverDefault.baseUrl
+      } else {
+        resolvedApiKey = undefined
+        resolvedBaseUrl = defaultBaseUrlForProvider(publicKind)
+      }
 
       if (resolvedApiKey === undefined || resolvedApiKey.trim().length === 0) {
         if (options?.sessionId !== undefined && binding === undefined) {
@@ -1225,7 +1385,7 @@ export class ClinMeshProviderRegistry {
       context: TranscriptContext,
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream => {
-      const binding = options?.sessionId === undefined ? undefined : this.#getValidBinding(options.sessionId)
+      const binding = this.#activeBinding(options?.sessionId)
       const runtime = binding?.config.localRuntime
       if (runtime === undefined) {
         return this.#immediateErrorStream(
@@ -1301,7 +1461,7 @@ export class ClinMeshProviderRegistry {
       _context: TranscriptContext,
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream => {
-      const binding = options?.sessionId === undefined ? undefined : this.#getValidBinding(options.sessionId)
+      const binding = this.#activeBinding(options?.sessionId)
       const invocation = binding?.config.injectedInvocation
       if (invocation === undefined) {
         return this.#immediateErrorStream(

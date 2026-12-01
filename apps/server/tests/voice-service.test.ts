@@ -13,10 +13,12 @@ import {
 } from '@clinmesh/contracts/voice'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { startServer } from '../src/server.ts'
-import type {
-  ConnectVoiceUpstream,
-  ResolvedBailianCredentials,
-  VoiceUpstreamSocket,
+import {
+  DEFAULT_DASHSCOPE_WS_URL,
+  resolveBailianCredentials,
+  type ConnectVoiceUpstream,
+  type ResolvedBailianCredentials,
+  type VoiceUpstreamSocket,
 } from '../src/infrastructure/voice/bailian-voice-config.ts'
 import { createParaformerSession } from '../src/infrastructure/voice/paraformer-realtime-client.ts'
 import {
@@ -502,6 +504,100 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
       expect(received.map(item => item.type)).toEqual(['ready', 'interim', 'final'])
       expect(received[2]).toEqual({ type: 'final', text: '胸闷持续两天' })
       expect(fakeStt.sentBinary.length).toBeGreaterThanOrEqual(1)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('keeps server Bailian credentials pinned to server workspace and ignores invalid host-injection workspaces', () => {
+    const serverCreds = resolveBailianCredentials(
+      { bailianToken: 'server-secret-token', bailianWorkspace: 'ws-trusted-1' },
+      { workspace: 'attacker.example#' },
+    )
+    expect(serverCreds).toEqual({
+      token: 'server-secret-token',
+      wsUrl: 'wss://ws-trusted-1.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference',
+      workspace: 'ws-trusted-1',
+      source: 'server',
+    })
+
+    const byokInjected = resolveBailianCredentials(
+      undefined,
+      { apiKey: 'byok-token', workspace: 'attacker.example#' },
+    )
+    expect(byokInjected).toEqual({
+      token: 'byok-token',
+      wsUrl: DEFAULT_DASHSCOPE_WS_URL,
+      source: 'byok',
+    })
+  })
+
+  it('flushes trailing continuous Paraformer transcripts cleanly on client stop without dropping them', async () => {
+    const fakeStt = createFakeUpstream()
+    fakeStt.onClientText((payload) => {
+      if (payload.includes('"action":"run-task"')) {
+        fakeStt.emitText({ header: { event: 'task-started' } })
+      } else if (payload.includes('"action":"finish-task"')) {
+        // Upstream flushes one finalized sentence and then completes the task
+        fakeStt.emitText({
+          header: { event: 'result-generated' },
+          payload: { output: { sentence: { text: '完善心电图检查', sentence_end: true } } },
+        })
+        fakeStt.emitText({ header: { event: 'task-finished' } })
+      }
+    })
+
+    const { runtime, cookie } = await createSignedInRuntime({
+      bailianToken: 'server-bailian-token-stop-test',
+      connectUpstream: async () => fakeStt.socket,
+    })
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+
+    try {
+      const received: VoiceSttServerMessage[] = []
+      await new Promise<void>((resolve, reject) => {
+        const client = new WebSocket(wsUrl, {
+          headers: {
+            Cookie: cookie,
+            Origin: 'http://localhost',
+          },
+        })
+        client.once('error', reject)
+        client.once('open', () => {
+          client.send(JSON.stringify({ type: 'start', mode: 'continuous', sampleRate: 16_000 }))
+        })
+        client.on('message', (data) => {
+          const parsed = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
+          received.push(parsed)
+          if (parsed.type === 'ready') {
+            fakeStt.emitText({
+              header: { event: 'result-generated' },
+              payload: { output: { sentence: { text: '完善心电图', sentence_end: false } } },
+            })
+            client.send(JSON.stringify({ type: 'stop' }))
+          } else if (parsed.type === 'empty') {
+            client.close()
+            resolve()
+          }
+        })
+      })
+
+      expect(received).toEqual([
+        { type: 'ready', provider: 'paraformer-realtime-v2', mode: 'continuous' },
+        { type: 'interim', text: '完善心电图' },
+        { type: 'final', text: '完善心电图检查' },
+        { type: 'empty' },
+      ])
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }

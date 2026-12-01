@@ -47,6 +47,7 @@ import { TooltipProvider } from '@clinmesh/ui/components/tooltip'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
+  ActivityIcon,
   ArrowLeftIcon,
   BellIcon,
   BotIcon,
@@ -59,6 +60,7 @@ import {
   FlaskConicalIcon,
   HeartPulseIcon,
   KeyboardIcon,
+  LayersIcon,
   LayoutDashboardIcon,
   LogOutIcon,
   MaximizeIcon,
@@ -95,6 +97,7 @@ import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
 import {
+  WorkspaceHeaderActionsSlot,
   WorkspaceHeaderFlowSlot,
   WorkspaceHeaderLeadSlot,
   WorkspaceHeaderPatientSlot,
@@ -133,7 +136,11 @@ export const settingsRoutes = [
   { key: 'modelsProvider', path: '/settings/models', icon: CpuIcon },
   { key: 'modelUsage', path: '/settings/model-usage', icon: ChartNoAxesCombinedIcon },
   { key: 'uiComponents', path: '/settings/developer/components', icon: ComponentIcon },
+  { key: 'devReflections', path: '/settings/developer/reflections', icon: ActivityIcon },
+  { key: 'openArtifactStudio', path: '/settings/developer/canvas', icon: LayersIcon },
 ] as const
+
+const DEVELOPER_SETTINGS_KEYS = new Set<string>(['uiComponents', 'devReflections', 'openArtifactStudio'])
 
 export type SettingsSection = (typeof settingsRoutes)[number]['key']
 export type AppSection = WorkspaceSection | PlatformSpaceSection | SettingsSection
@@ -901,6 +908,7 @@ export function WorkspaceShell({
         <WorkspaceHeaderPatientSlot />
         <WorkspaceHeaderFlowSlot />
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          <WorkspaceHeaderActionsSlot />
           {llmSettings.mockMode ? (
             <Link
               aria-label={locale === 'zh-CN' ? '当前为 Mock 模式，点击前往模型设置' : 'Mock Mode active, open Models settings'}
@@ -1095,7 +1103,7 @@ export function WorkspaceShell({
                       <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
                       <SidebarGroupContent>
                         <SidebarMenu>
-                          {settingsRoutes.filter(item => item.key !== 'uiComponents').map(item => (
+                          {settingsRoutes.filter(item => !DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
                             <SidebarMenuItem key={item.key}>
                               <SidebarMenuButton
                                 aria-current={item.key === activeSection ? 'page' : undefined}
@@ -1115,7 +1123,7 @@ export function WorkspaceShell({
                       <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
                       <SidebarGroupContent>
                         <SidebarMenu>
-                          {settingsRoutes.filter(item => item.key === 'uiComponents').map(item => (
+                          {settingsRoutes.filter(item => DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
                             <SidebarMenuItem key={item.key}>
                               <SidebarMenuButton
                                 aria-current={item.key === activeSection ? 'page' : undefined}

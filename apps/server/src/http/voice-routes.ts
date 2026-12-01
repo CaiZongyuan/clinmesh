@@ -274,7 +274,18 @@ function handleVoiceSttConnection(ws: WebSocket, voice: VoiceService): void {
     }
 
     if (message.type === 'stop') {
-      teardownSession('close')
+      if (activeSession !== null) {
+        activeSession.close()
+      } else if (openingPromise !== null) {
+        const expectedGen = generation
+        void openingPromise.then(() => {
+          if (!closed && expectedGen === generation && activeSession !== null) {
+            activeSession.close()
+          }
+        })
+      } else {
+        teardownSession('close')
+      }
     }
   })
 }

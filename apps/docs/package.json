@@ -1,0 +1,42 @@
+{
+  "name": "@clinmesh/docs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx scripts/project-doc-site.ts && rspress dev",
+    "build": "tsx scripts/project-doc-site.ts && rspress build",
+    "preview": "rspress preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rm -rf .generated .cache .dist"
+  },
+  "dependencies": {
+    "@clinmesh/contracts": "workspace:*",
+    "@clinmesh/core": "workspace:*",
+    "@clinmesh/ontology": "workspace:*",
+    "@clinmesh/ui": "workspace:*",
+    "@clinmesh/web": "workspace:*",
+    "@rspress/core": "2.0.18",
+    "@tailwindcss/postcss": "4.3.3",
+    "@xyflow/react": "13.0.3",
+    "clsx": "catalog:",
+    "kubai-icons-react": "^0.17.0",
+    "lucide-react": "catalog:",
+    "mermaid": "12.4.0",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "tailwindcss": "catalog:",
+    "tw-animate-css": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@testing-library/react": "catalog:",
+    "@testing-library/user-event": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "jsdom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

@@ -20,7 +20,9 @@ const TIMELINE_STACK_KEYS: readonly TimelineStackKey[] = [
   'system_prompt',
   'tool_definitions',
   'clinical_context',
+  'compacted_summary',
   'messages',
+  'tool_calls',
   'tool_results',
   'thinking',
 ]
@@ -53,9 +55,11 @@ function buildStackSlices(call: ModelCallSummary): Array<{ key: TimelineStackKey
   const raw: Record<TimelineStackKey, number> = {
     system_prompt: byKind.INSTRUCTIONS,
     tool_definitions: byKind.TOOL_DEFINITION,
-    clinical_context: byKind.CLINICAL_CONTEXT + byKind.COMPACTED_SUMMARY,
+    clinical_context: byKind.CLINICAL_CONTEXT,
+    compacted_summary: byKind.COMPACTED_SUMMARY,
     messages: byKind.USER_MESSAGE + byKind.ASSISTANT_MESSAGE,
-    tool_results: byKind.TOOL_CALL + byKind.TOOL_RESULT,
+    tool_calls: byKind.TOOL_CALL,
+    tool_results: byKind.TOOL_RESULT,
     thinking: byKind.REASONING,
   }
   const nonZero = TIMELINE_STACK_KEYS

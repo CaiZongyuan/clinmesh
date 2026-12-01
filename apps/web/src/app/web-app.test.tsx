@@ -576,8 +576,10 @@ describe('Web application shell', () => {
     await user.click(await screen.findByRole('menuitem', { name: '通知' }))
     expect(await screen.findByText('当前无待处理通知')).toBeTruthy()
 
-    await user.keyboard('{Escape}{Escape}')
-    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.keyboard('{Escape}')
+    if (screen.queryByRole('menuitem', { name: '退出登录' }) === null) {
+      await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    }
     expect(await screen.findByRole('menuitem', { name: '退出登录' })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
     expect(screen.queryByRole('menuitemradio', { name: 'English' })).toBeNull()

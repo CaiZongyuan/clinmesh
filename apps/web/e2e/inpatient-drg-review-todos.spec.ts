@@ -2,7 +2,7 @@ import { selectWorkspaceMode, selectInpatientStage } from './inpatient-ui.ts'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientDrgReviewSchema } from '@clinmesh/contracts/inpatient-drg-review'
 import { expect, loginPciBrowser, test } from './inpatient-pci.fixture.ts'
-import { prepareDrgReviewBrowser, runDrgReviewJourney } from './inpatient-drg-review.journey.ts'
+import { prepareDrgReviewBrowser, runDrgReviewJourney, runMedicalRecordsReviewJourney } from './inpatient-drg-review.journey.ts'
 import { runMaterialPlanReviewJourney } from './inpatient-material-plan-review.journey.ts'
 
 test('医生只确认一次耗材清单，完成手术后按原确认来源核查数量与未用差异', async ({ page, pciAgentApp }) => {
@@ -10,7 +10,11 @@ test('医生只确认一次耗材清单，完成手术后按原确认来源核�
   await runMaterialPlanReviewJourney(page, pciAgentApp, () => page.goto(`${pciAgentApp.origin}/inpatient`).then(() => undefined))
 })
 
-test('真实住院入口展示术后差异、溯源核查与岗位处置', async ({ page, pciAgentApp }) => {
+test('病案岗位从病案页识别缺规则分组复核且不触发模型请求', async ({ page, pciAgentApp }) => {
+  await runMedicalRecordsReviewJourney(page, pciAgentApp, () => page.goto(`${pciAgentApp.origin}/inpatient`).then(() => undefined))
+})
+
+test('真实住院入口展示术后差异、来源定位与岗位处置', async ({ page, pciAgentApp }) => {
   const prepared = await prepareDrgReviewBrowser(pciAgentApp)
   await runDrgReviewJourney(page, pciAgentApp, prepared, () => page.goto(`${pciAgentApp.origin}/inpatient`).then(() => undefined))
 })

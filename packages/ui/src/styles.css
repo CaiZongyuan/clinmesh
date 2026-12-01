@@ -3,6 +3,42 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* ── SIL OFL 1.1 Open-Source Variable Font Subsets (lazy-loaded via unicode-range) ── */
+@font-face {
+  font-family: "ClinMesh Sans";
+  src: url("./fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+000D, U+0020-007E, U+00A0-017F, U+2010-2026, U+20AC, U+2122;
+}
+
+@font-face {
+  font-family: "ClinMesh Serif";
+  src: url("./fonts/NotoSerifVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0-017F, U+2010-2026, U+20AC, U+2122;
+}
+
+@font-face {
+  font-family: "ClinMesh Symbols";
+  src: url("./fonts/JetBrainsMonoVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+00A7, U+2190-21FF, U+2200-22FF;
+}
+
+@font-face {
+  font-family: "ClinMesh Mono";
+  src: url("./fonts/JetBrainsMonoVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 @custom-variant dark (&:is(.dark *));
 @custom-variant data-open {
   &:where([data-state="open"]),
@@ -209,6 +245,30 @@
   --brand: var(--info);
   --brand-foreground: var(--info-foreground);
   --surface-shadow: none;
+  --surface-1: var(--card);
+  --surface-2: var(--muted);
+  --surface-3: var(--secondary);
+  --table-head-bg: var(--muted);
+  --hairline: 1px;
+  --border-strong: var(--input);
+  --divider: color-mix(in oklab, var(--border) 68%, transparent);
+  --hover-wash: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --inline-code-bg: var(--muted);
+  --inline-code-fg: var(--foreground);
+  --code-block-bg: color-mix(in oklab, var(--muted) 60%, var(--card));
+  --chat-bubble: var(--secondary);
+  --chat-bubble-foreground: var(--secondary-foreground);
+  --composer-bg: var(--background);
+  --composer-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent);
+  --composer-focus-border: var(--ring);
+  --composer-focus-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
+  --focus-ring-neutral: var(--ring);
+  --md-link: var(--info);
+  --md-link-underline: color-mix(in oklab, var(--info) 55%, transparent);
+  --logo-ink: var(--foreground);
+  --font-prose: var(--font-ui);
+  --font-display: var(--font-ui);
+  --cm-loop-play-state: running;
   --content-leading: 1.625;
   --border: #dce0e5;
   --input: #7e8793;
@@ -248,6 +308,39 @@
   --ui-radius: var(--radius);
   --ui-font-sans: var(--font-ui);
   --ui-font-mono: var(--font-code);
+  /* 集中式语义动效令牌（全站与助手组件统一消费，减弱模式下自动折叠至 0.01ms） */
+  --cm-duration-instant: 80ms;
+  --cm-duration-feedback: 120ms;
+  --cm-duration-reveal: 130ms;
+  --cm-duration-stream-fade: 240ms;
+  --cm-duration-surface: 160ms;
+  --cm-duration-exit: 120ms;
+  --cm-duration-roll: 160ms;
+  --cm-duration-move: 200ms;
+  --cm-duration-slide: 240ms;
+  --cm-duration-enter: 300ms;
+  --cm-duration-flight: 380ms;
+  --cm-duration-step: 440ms;
+  --cm-duration-reduced: 0.01ms;
+  --cm-period-sweep: 1500ms;
+  --cm-period-breathe: 1400ms;
+  --cm-period-spin: 850ms;
+  --cm-period-dot-wave: 1200ms;
+  --cm-period-landed: 1400ms;
+  --cm-ease-standard: ease;
+  --cm-ease-out: ease-out;
+  --cm-ease-in-out: ease-in-out;
+  --cm-ease-glide: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --cm-ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  --cm-ease-enter: cubic-bezier(0.34, 1.24, 0.64, 1);
+  --cm-ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
+  --cm-ease-roll: cubic-bezier(0.4, 0, 0.2, 1);
+  --cm-ease-harmonic: cubic-bezier(0.37, 0, 0.63, 1);
+  --cm-distance-nudge: 4px;
+  --cm-distance-travel: 8px;
+  --cm-distance-rise: 12px;
+  --cm-blur-soft: 2px;
+  --cm-scale-surface: 0.98;
 }
 
 .dark {
@@ -321,7 +414,8 @@
 }
 
 [data-clinmesh-app="web"],
-[data-clinmesh-app="web"] * {
+[data-clinmesh-app="web"] *,
+[data-clinmesh-app="web"] :lang(zh) {
   letter-spacing: 0;
 }
 
@@ -413,6 +507,34 @@
   box-shadow: var(--clinmesh-glow);
 }
 
+/* 消费主题语义阴影令牌：仅作用于临时覆盖层（Menu/Popover/Dialog/Select），普通卡片坚持纯边界无常驻阴影。 */
+:where(
+  [data-slot="popover-content"],
+  [data-slot="menu-content"],
+  [data-slot="dialog-content"],
+  [data-slot="select-content"]
+) {
+  box-shadow: var(--surface-shadow, 0 8px 24px color-mix(in oklab, var(--foreground) 12%, transparent));
+}
+
+/* 后台标签页休眠：暂停全部循环动画以降低空转功耗。 */
+:root[data-cm-asleep="true"] {
+  --cm-loop-play-state: paused;
+}
+
+:root[data-cm-asleep="true"] *,
+:root[data-cm-asleep="true"] *::before,
+:root[data-cm-asleep="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Windows 高对比度模式兜底：确保卡片/按钮边界在 box-shadow 移除时仍可见。 */
+@media (forced-colors: active) {
+  :where([data-slot="card"], [data-cm="app-shell-card"], [data-composer-card]) {
+    border: 1px solid CanvasText;
+  }
+}
+
 /* 检验真空采血管管帽语义标识色点（医疗安全护栏锁定：任何主题不可覆写物理管帽色）。 */
 .clinmesh-specimen-cap {
   display: inline-block;
@@ -453,6 +575,35 @@
 }
 [data-cm="clinical-prose"] {
   line-height: var(--content-leading, 1.625);
+}
+
+/* 减弱动效模式：覆盖所有语义动效时长与过渡，保留功能状态可见性 */
+:root[data-motion="reduced"],
+.clinmesh-web-root[data-motion="reduced"] {
+  --cm-duration-instant: var(--cm-duration-reduced);
+  --cm-duration-feedback: var(--cm-duration-reduced);
+  --cm-duration-reveal: var(--cm-duration-reduced);
+  --cm-duration-stream-fade: var(--cm-duration-reduced);
+  --cm-duration-surface: var(--cm-duration-reduced);
+  --cm-duration-exit: var(--cm-duration-reduced);
+  --cm-duration-roll: var(--cm-duration-reduced);
+  --cm-duration-move: var(--cm-duration-reduced);
+  --cm-duration-slide: var(--cm-duration-reduced);
+  --cm-duration-enter: var(--cm-duration-reduced);
+  --cm-duration-flight: var(--cm-duration-reduced);
+  --cm-duration-step: var(--cm-duration-reduced);
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after,
+.clinmesh-web-root[data-motion="reduced"] *,
+.clinmesh-web-root[data-motion="reduced"] *::before,
+.clinmesh-web-root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 @keyframes clinmesh-nav-progress-sweep {

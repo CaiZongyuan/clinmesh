@@ -771,12 +771,12 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
 
     await screen.findByText('体温 38.2°C，建议复查血常规。')
 
-    // Telemetry micro-footer, queued bar, retry countdown banner, and Turn Minimap all render cleanly
+    // Telemetry micro-footer, queued bar, retry countdown banner, and Turn Nav all render cleanly
     expect(screen.getByTestId('assistant-turn-telemetry').textContent).toContain('TTFT')
     expect(screen.getByTestId('assistant-turn-telemetry').textContent).toContain('46.2 tok/s')
     expect(screen.getByTestId('assistant-queued-bar')).toBeTruthy()
     expect(screen.getByTestId('assistant-retry-banner')).toBeTruthy()
-    expect(screen.getByTestId('assistant-minimap-trigger')).toBeTruthy()
+    expect(screen.getByTestId('assistant-turn-nav-trigger')).toBeTruthy()
 
     // Strict-mode createAgent() check across ALL new controls
     const snapshot = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
@@ -927,15 +927,16 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await screen.findByText('原始第一轮回答。')
     const composer = screen.getByLabelText('向临床助手提问') as HTMLTextAreaElement
 
-    // 1. Clicking Edit & Branch enters local draft mode ONLY — zero server fork/create mutations
+    // 1. Clicking Edit & Branch enters inline local draft mode ONLY — zero server fork/create mutations
     await user.click(screen.getByTestId('assistant-edit-branch-btn'))
-    expect(screen.getByTestId('assistant-branch-edit-banner')).toBeTruthy()
-    expect(composer.value).toBe('原始第一轮提问')
+    expect(screen.getByTestId('assistant-inline-editor')).toBeTruthy()
+    expect((screen.getByTestId('assistant-inline-editor-input') as HTMLTextAreaElement).value).toBe('原始第一轮提问')
+    expect(composer.value).toBe('')
     expect(mutations).toHaveLength(0)
 
     // 2. Canceling Edit & Branch exits cleanly with zero ghost sessions
-    await user.click(screen.getByTestId('assistant-branch-edit-cancel'))
-    expect(screen.queryByTestId('assistant-branch-edit-banner')).toBeNull()
+    await user.click(screen.getByTestId('assistant-inline-editor-cancel'))
+    expect(screen.queryByTestId('assistant-inline-editor')).toBeNull()
     expect(composer.value).toBe('')
     expect(mutations).toHaveLength(0)
 

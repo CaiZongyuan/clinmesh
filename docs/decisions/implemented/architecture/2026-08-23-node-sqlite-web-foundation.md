@@ -8,9 +8,9 @@ ClinMesh 需要同时支撑多岗位仿真 HIS、跨平台客户端、可验证�
 
 ## Decision
 
-仓库采用 pnpm workspaces 与 Turborepo 单仓结构，包含 `apps/{web,dsh-web,server,cli,desktop,mobile,docs}` 与 `packages/{contracts,core,ui,views}`，模块边界见[系统边界](../../../architecture/system.md)与[前端架构](../../../frontend-architecture.md)：
+仓库采用 pnpm workspaces 与 Turborepo 单仓结构，包含 `apps/{web,dsh-web,server,cli,desktop,mobile,docs}` 与 `packages/{contracts,core,ui,views}`，模块边界见[系统边界](../../../architecture/system.md)与[前端架构](../../../architecture/frontend-architecture.md)：
 
-1. **客户端共享分层与真实组件目录**：Web 与 Desktop 共享 `contracts -> core -> ui -> views`；Mobile 仅复用 `contracts`、标识符和无平台依赖的 `core` 纯函数，独立维护 React Native UI、导航、存储与 QueryClient。`packages/ui/src/styles.css` 与 `packages/ui/src/components` 分别拥有语义 token 和共享视觉 primitive，Web 提供无需登录、零应用 API 请求的 `/components` 公共路由直接挂载真实 `@clinmesh/ui` 组件，验证尺寸、状态、可访问性与明暗主题，设计约束见[临床 UI 设计](../../../ui/design.md)。
+1. **客户端共享分层与真实组件目录**：Web 与 Desktop 共享 `contracts -> core -> ui -> views`；Mobile 仅复用 `contracts`、标识符和无平台依赖的 `core` 纯函数，独立维护 React Native UI、导航、存储与 QueryClient。`packages/ui/src/styles.css` 与 `packages/ui/src/components` 分别拥有语义 token 和共享视觉 primitive，Web 提供无需登录、零应用 API 请求的 `/components` 公共路由直接挂载真实 `@clinmesh/ui` 组件，验证尺寸、状态、可访问性与明暗主题，设计约束见[临床 UI 设计](../../../DESIGN.md)。
 2. **单进程 Node.js Hono 与双 SQLite 边界**：`apps/server` 在单个 Node.js 进程内承载 HTTP API、FHIR R5 API、静态 Web 与同进程持久 outbox dispatcher。Operational SQLite 保存身份、FHIR 资源、领域事实、仿真状态、审计、Action Trace 与 outbox，连接启用外键、WAL 与 5 秒 `busy_timeout`；单服务端进程为唯一 writer，同步 Command 使用小于 1 秒的 `BEGIN IMMEDIATE` 短事务原子提交幂等回执、expected-version 保护事实、FHIR 历史／索引、审计与 outbox，外部网络调用与模型等待均留在事务外。所有业务表、唯一键与岗位索引携带 `workspace_id + epoch`；临床参考目录保存在独立只读 Reference SQLite。
 3. **显式迁移、升级前备份与状态哈希**：Operational 与 Reference schema 分别只通过 `apps/server/drizzle/` 和 `apps/server/reference-drizzle/` 有序迁移演进，Server 进程启动只校验不改表。非空 operational 数据库迁移前自动创建并核验升级前备份；`backup` 与 `restore` 同时核验 schema、SQLite integrity 与覆盖 FHIR current/history 及持久领域表的规范化 `canonical state hash`（排除派生检索索引与运行时元数据）。根 `.env` 提供本地合成开发配置并由显式环境变量优先覆盖，持久化细则见[存储与事务](../../../architecture/storage.md)。
 4. **单一源码文档投影**：仓库内 Markdown 为唯一事实源，`apps/docs/docs.ts` 显式选择公开页面并由 `scripts/project-doc-site.ts` 投影为一次性 VitePress 构建输入，规则见[文档规则](../../../AGENTS.md)。

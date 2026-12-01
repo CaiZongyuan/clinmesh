@@ -1,30 +1,41 @@
 // @vitest-environment jsdom
-import type { ReactElement } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { FALLBACK_VOICE_CONFIG } from '../voice/use-voice-config.ts'
 import { getWorkspaceMessages } from '../workspace-i18n.ts'
 import { ConsultationPage } from './consultation-page.tsx'
 
 const clients: QueryClient[] = []
 
-function renderConsultation(ui: ReactElement) {
+function renderConsultation(ui: React.ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json(FALLBACK_VOICE_CONFIG)))
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString()
+    if (url.includes('/api/voice/config')) {
+      return Response.json({
+        sttProvider: 'web-speech',
+        ttsProvider: 'web-speech',
+        bailianConfigured: false,
+        serverTokenConfigured: false,
+        defaultVoice: 'sambert-zhida-v1',
+        sampleRate: 16_000,
+        voices: [],
+      })
+    }
+    return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 })
+  }))
 })
 
 afterEach(() => {
   cleanup()
   for (const client of clients.splice(0)) client.clear()
   vi.unstubAllGlobals()
-  vi.restoreAllMocks()
 })
 
 it.each(['executing', 'blocked', 'failed', 'unknown'] as const)('shows a persisted %s patient reply after returning to the page', status => {

@@ -332,6 +332,12 @@ const settingsRouteTree = settingsRoutes.map(({ key, path }) => createRoute({
   path,
 }))
 
+const legacyCanvasSettingsRoute = createRoute({
+  component: () => <WorkspacePage activeSection="openArtifactStudio" />,
+  getParentRoute: () => rootRoute,
+  path: '/settings/developer/open-artifact',
+})
+
 const componentCatalogRoute = createRoute({
   component: ComponentCatalog,
   getParentRoute: () => rootRoute,
@@ -342,6 +348,7 @@ const routeTree = rootRoute.addChildren([
   ...routes,
   ...platformSpaceRouteTree,
   ...settingsRouteTree,
+  legacyCanvasSettingsRoute,
   componentCatalogRoute,
 ])
 

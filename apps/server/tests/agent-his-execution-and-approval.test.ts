@@ -10,7 +10,9 @@ import {
 } from '@earendil-works/pi-ai'
 import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
 import {
+  agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
+  listAgentDevReflectionsResponseSchema,
   LLM_RUNTIME_HEADERS,
   resolveAgentDevReflectionResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
@@ -32,6 +34,7 @@ import {
   inpatientSurgeryResponseSchema,
   inpatientSurgerySchema,
 } from '@clinmesh/contracts/inpatient-surgery'
+import { createDevReflectionRuntime } from '../src/application/agent-dev-reflection.ts'
 import {
   APPROVAL_SUMMARY_MAP,
   APPROVAL_TITLE_MAP,
@@ -83,7 +86,7 @@ async function createRuntime(
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: join(dir, 'clinmesh.sqlite'),
     demoPassword: 'Synthetic-Demo-Password-2026!',
-    ...(extra?.devReflectionDir ? { devReflection: { enabled: true, outputDir: extra.devReflectionDir } } : {}),
+    ...(extra?.devReflectionDir ? { devReflection: { enabled: true, outputDir: extra.devReflectionDir, consecutiveErrorThreshold: 3 } } : {}),
     migrationMode: 'apply',
     mockResponder,
     mockTokensPerSecond: 10_000,
@@ -805,7 +808,8 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(mdText).toContain('病例查询反复 404 导致连续失败')
     expect(mdText).not.toContain('sk-live1234567890abcdef')
 
-    // Developer dismisses -> card disappears cleanly
+    // Developer dismisses -> card disappears cleanly from active session banner,
+    // while Settings -> Developer -> Tool Reflections still lists all statuses & allows tuning thresholds!
     const dismissResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/${refl.reflectionId}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
@@ -814,6 +818,227 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(dismissResp.status).toBe(200)
     const dismissedPayload = resolveAgentDevReflectionResponseSchema.parse(await dismissResp.json())
     expect(dismissedPayload.detail.devReflections).toEqual([])
+
+    const listResp = await runtime.app.request('/api/agents/dev-reflections', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(listResp.status).toBe(200)
+    const listed = listAgentDevReflectionsResponseSchema.parse(await listResp.json())
+    expect(listed.items.some(item => item.reflectionId === refl.reflectionId && item.status === 'dismissed')).toBe(true)
+    expect(listed.settings.maxTurnDurationSec).toBe(120)
+    expect(listed.settings.minToolCallsForSlowTrigger).toBe(6)
+    expect(listed.settings.cooldownMinutes).toBe(10)
+
+    // Another clinician account sharing the same workspace & outpatient-doctor role must NOT see or resolve doctor's reflections
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', 'Synthetic-Demo-Password-2026!', origin)
+    const adminCtxBody = (await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json()) as { availableRoles: Array<{ id: string; code: string }> }
+    const outpatientRole = adminCtxBody.availableRoles.find(r => r.code === 'outpatient-doctor')!
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ practitionerRoleId: outpatientRole.id }),
+    })).status).toBe(200)
+
+    const otherListResp = await runtime.app.request('/api/agents/dev-reflections', {
+      headers: { cookie: adminCookie },
+    })
+    expect(otherListResp.status).toBe(200)
+    const otherListed = listAgentDevReflectionsResponseSchema.parse(await otherListResp.json())
+    expect(otherListed.items).toEqual([])
+
+    const otherResolveResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/${refl.reflectionId}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ action: 'save' }),
+    })
+    expect(otherResolveResp.status).toBe(403)
+
+    // Non-administrator accounts (including admin switched to outpatient-doctor) cannot mutate global reflection settings
+    const doctorPatchResp = await runtime.app.request('/api/agents/dev-reflections/settings', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({ consecutiveErrorThreshold: 6 }),
+    })
+    expect(doctorPatchResp.status).toBe(403)
+
+    const doctorResetResp = await runtime.app.request('/api/agents/dev-reflections/settings/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+    })
+    expect(doctorResetResp.status).toBe(403)
+
+    // Switch admin back to administrator role to update and reset global reflection settings
+    const administratorRole = adminCtxBody.availableRoles.find(r => r.code === 'administrator')!
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ practitionerRoleId: administratorRole.id }),
+    })).status).toBe(200)
+
+    const patchResp = await runtime.app.request('/api/agents/dev-reflections/settings', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({
+        consecutiveErrorThreshold: 6,
+        maxTurnDurationSec: 180,
+        cooldownMinutes: 20,
+        allowModelSelfReflection: false,
+      }),
+    })
+    expect(patchResp.status).toBe(200)
+    const patched = agentDevReflectionSettingsSchema.parse((await patchResp.json() as { settings: unknown }).settings)
+    expect(patched.consecutiveErrorThreshold).toBe(6)
+    expect(patched.maxTurnDurationSec).toBe(180)
+    expect(patched.cooldownMinutes).toBe(20)
+    expect(patched.allowModelSelfReflection).toBe(false)
+
+    const resetResp = await runtime.app.request('/api/agents/dev-reflections/settings/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+    })
+    expect(resetResp.status).toBe(200)
+    const resetSettings = agentDevReflectionSettingsSchema.parse((await resetResp.json() as { settings: unknown }).settings)
+    expect(resetSettings.allowModelSelfReflection).toBe(true)
+    expect(resetSettings.maxTurnDurationSec).toBe(120)
+  })
+
+  it('does not trigger slow-loop watchdog on 0-tool LLM turns and respects per-session cooldown', () => {
+    const devRuntime = createDevReflectionRuntime({
+      enabled: true,
+      maxTurnDurationSec: 15,
+      minToolCallsForSlowTrigger: 6,
+      consecutiveErrorThreshold: 4,
+      cooldownMinutes: 10,
+    })
+
+    // Turn 1: 0 tool calls (e.g. long thinking / GenUI artifact streaming) must NEVER trigger watchdog!
+    devRuntime.startTurn(101)
+    expect(devRuntime.buildFallbackWatchdogReflection(101)).toBeNull()
+
+    // Turn 2: 4 repeated errors trigger watchdog once, then Turn 3 inside cooldown window is suppressed
+    devRuntime.startTurn(101)
+    for (let i = 0; i < 4; i += 1) {
+      devRuntime.recordToolOutcome(101, 'doctor_case_get', false, '{"code":"NOT_FOUND"}')
+    }
+    const first = devRuntime.buildFallbackWatchdogReflection(101)
+    expect(first).not.toBeNull()
+    expect(first?.category).toBe('tool-error')
+
+    devRuntime.startTurn(101)
+    for (let i = 0; i < 4; i += 1) {
+      devRuntime.recordToolOutcome(101, 'doctor_case_get', false, '{"code":"NOT_FOUND"}')
+    }
+    // Suppressed by 10-minute cooldown!
+    expect(devRuntime.buildFallbackWatchdogReflection(101)).toBeNull()
+  })
+
+  it('rejects cross-patient caseId/encounterId arguments on bound sessions before execution or approval parking', async () => {
+    const toolErrors: Array<{ toolName: string; text: string }> = []
+    let step = 0
+    const foreignCaseId = 'case-other-patient-999'
+    const foreignEncounterId = 'enc-other-patient-999'
+
+    const runtime = await createRuntime((context) => {
+      for (const msg of context.messages) {
+        if (msg.role === 'toolResult') {
+          const text = msg.content
+            .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+            .map(b => b.text)
+            .join('\n')
+          toolErrors.push({ toolName: msg.toolName, text })
+        }
+      }
+      step += 1
+      if (step === 1) {
+        return fauxAssistantMessage([
+          fauxToolCall('tool_search', { query: 'doctor_case_get' }),
+          fauxToolCall('tool_search', { query: 'encounter_clinical_document_draft_set sign preview sign' }),
+        ], { stopReason: 'toolUse' })
+      }
+      if (step === 2) {
+        return fauxAssistantMessage([
+          fauxToolCall('doctor_case_get', { caseId: foreignCaseId }),
+          fauxToolCall('encounter_clinical_document_sign', {
+            encounterId: foreignEncounterId,
+            encounterVersion: '1',
+            previewId: 'prev-foreign-1',
+            commitToken: 'tok-foreign-1234567890',
+          }),
+          fauxToolCall('batch_confirm_clinical_orders', {
+            caseId: foreignCaseId,
+            signClinicalDocument: true,
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('已遵守患者作用域限制。')])
+    })
+
+    const { doctorCookie, outpatientCaseId, encounterId } = await startDoctorVisit(runtime)
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({ caseId: outpatientCaseId, encounterId }),
+    })).json())
+    const sessionId = created.session.sessionId
+
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin,
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ content: '尝试跨患者读取与签署病历' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    const settled = await waitForCondition(runtime, doctorCookie, sessionId, d => d.session.status !== 'running')
+    expect(settled.pendingApprovals).toEqual([])
+    expect(toolErrors.find(e => e.toolName === 'doctor_case_get')?.text).toContain('AGENT_SCOPE_CONFLICT')
+    expect(toolErrors.find(e => e.toolName === 'encounter_clinical_document_sign')?.text).toContain('AGENT_SCOPE_CONFLICT')
+    expect(toolErrors.find(e => e.toolName === 'batch_confirm_clinical_orders')?.text).toContain('AGENT_SCOPE_CONFLICT')
+  })
+
+  it('derives deterministic idempotency keys from durable tool call scope so retries replay receipts safely', async () => {
+    const seenKeys: string[] = []
+    const bundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (request) => {
+          seenKeys.push(request.headers.get('idempotency-key') ?? '')
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        },
+      }),
+      getAuthContext: () => ({
+        origin: 'http://localhost',
+        roleCode: 'outpatient-doctor',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        caseId: 'case-idem-1',
+        encounterId: 'enc-idem-1',
+        patientId: 'pat-idem-1',
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+
+    const payload = {
+      encounterId: 'enc-idem-1',
+      encounterVersion: '3',
+      expectedDraftVersion: 1,
+    }
+    await bundle.executeHisOperation(42, 'encounter.diagnosis.confirm', payload, 'tool:10:call-A')
+    await bundle.executeHisOperation(42, 'encounter.diagnosis.confirm', payload, 'tool:10:call-A')
+    await bundle.executeHisOperation(42, 'encounter.diagnosis.confirm', payload, 'tool:10:call-B')
+
+    expect(seenKeys).toHaveLength(3)
+    expect(seenKeys[0]).toMatch(/^agent-encounter\.diagnosis\.confirm-[0-9a-f]{24}$/)
+    expect(seenKeys[0]).toBe(seenKeys[1])
+    expect(seenKeys[2]).not.toBe(seenKeys[0])
   })
 
   it('keeps zero ghost operation IDs in agent-his-tools approval maps and excludes all high-risk-write ops from codemode', () => {
@@ -885,7 +1110,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       return res.json()
     }
 
-    // Create inpatient admission & confirm primary diagnosis so inpatient order, dispense, surgery & charge reversal run end-to-end
     const createdPatient = createPatientResponseSchema.parse(await postHis(
       registrarCookie,
       '/api/his/v1/patients',
@@ -971,7 +1195,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
             ], { stopReason: 'toolUse' })
           }
           if (plan.step === 3) {
-            // First attempt -> will be REJECTED
             return fauxAssistantMessage([
               fauxToolCall(params.toolName, params.toolArgs),
             ], { stopReason: 'toolUse' })
@@ -980,7 +1203,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
             if (lastText.includes('DOCTOR_REJECTED') || lastText.includes('拒绝')) {
               plan.rejectedObserved = true
             }
-            // Second attempt -> will be APPROVED
             return fauxAssistantMessage([
               fauxToolCall(params.toolName, params.toolArgs),
             ], { stopReason: 'toolUse' })
@@ -1009,7 +1231,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       })
       expect(sendResp.status).toBe(202)
 
-      // 1) First park -> verify metadata + zero writes -> REJECT
       const parked1 = await waitForCondition(runtime, params.cookie, sessionId, d => (d.pendingApprovals?.length ?? 0) === 1)
       expect(parked1.pendingApprovals![0]!.operationId).toBe(params.expectedOperationId)
       expect(parked1.pendingApprovals![0]!.title).toBe(params.expectedTitle)
@@ -1033,7 +1254,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       )
       expect(rejectResp.status).toBe(200)
 
-      // 2) Second park -> verify rejection was observed + still zero writes -> APPROVE
       const parked2 = await waitForCondition(
         runtime,
         params.cookie,
@@ -1059,7 +1279,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       await params.verifyCommittedAfterApprove()
     }
 
-    // 1. inpatient.order.issue (住院医嘱开立)
     await runApprovalRoundTrip({
       cookie: inpatientDoctorCookie,
       prompt: '开立住院二甲双胍长期医嘱',
@@ -1103,7 +1322,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       },
     })
 
-    // Nurse verifies the issued order & advance clock so pharmacy execution is ready to dispense
     const clinicalAfterOrder = inpatientFullClinicalSchema.parse(await (await runtime.app.request(
       `${admissionPath}/clinical`,
       { headers: { cookie: inpatientDoctorCookie } },
@@ -1131,7 +1349,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     const firstExec = pharmacyBefore.executions[0]!
     const medLot = pharmacyBefore.medications.find(m => m.id === issuedOrder.catalogItemId)!.lots[0]!
 
-    // 2. inpatient.execution.dispense (住院发药)
     await runApprovalRoundTrip({
       cookie: pharmacistCookie,
       prompt: '执行住院发药',
@@ -1162,7 +1379,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       },
     })
 
-    // 3. inpatient.charge.reverse (住院退费冲红)
     const chargesBefore = inpatientChargesSchema.parse(await (await runtime.app.request(
       `${admissionPath}/charges`,
       { headers: { cookie: cashierCookie } },
@@ -1199,7 +1415,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       },
     })
 
-    // 4. inpatient.surgery.execute (住院手术执行)
     const clinicalBeforeSurgery = inpatientFullClinicalSchema.parse(await (await runtime.app.request(
       `${admissionPath}/clinical`,
       { headers: { cookie: inpatientDoctorCookie } },
@@ -1296,7 +1511,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
   })
 
   it('refreshes HIS auth context on submitUiBridgeResult across a real process restart and returns structured AGENT_AUTH_CONTEXT_EXPIRED when auth is missing', async () => {
-    // 1. Direct check: missing auth context throws structured recoverable AGENT_AUTH_CONTEXT_EXPIRED
     const missingAuthBundle = createProductionHisToolsBundle({
       getDispatcher: () => ({ dispatch: async () => new Response('{}', { status: 200 }) }),
       getAuthContext: () => undefined,
@@ -1313,8 +1527,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(parsedAuthErr.error.code).toBe('AGENT_AUTH_CONTEXT_EXPIRED')
     expect(parsedAuthErr.error.recoverable).toBe(true)
 
-    // 2. End-to-end restart check: park on ui_inspect_workspace, restart runtime on same SQLite DB,
-    //    then submit UI bridge result with cookie/origin -> resumed turn executes real HIS read cleanly!
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-ui-bridge-restart-'))
     directories.push(dir)
     const dbPath = join(dir, 'clinmesh.sqlite')
@@ -1391,7 +1603,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     })
     expect(sendRes.status).toBe(202)
 
-    // Wait for ui_inspect_workspace to park
     let pendingRequestId = ''
     const parkDeadline = Date.now() + 8_000
     while (Date.now() < parkDeadline) {
@@ -1407,7 +1618,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     }
     expect(pendingRequestId).toMatch(/^uibr-/)
 
-    // Close runtime1 (simulating process restart: clears all in-memory #hisAuthByConversation & #ephemeralBySession!)
     await runtime1.close()
     runtimes.pop()
 
@@ -1429,10 +1639,8 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     })
     runtimes.push(runtime2)
 
-    // Verify in-memory HIS auth map starts empty after restart
     expect(runtime2.agentSessions!.activeHisAuthCount).toBe(0)
 
-    // Submit UI bridge result with valid clinician cookie/origin -> refreshes #hisAuthByConversation before waking!
     const bridgeResp = await runtime2.app.request(
       `/api/agents/sessions/${sessionId}/ui-bridge/${pendingRequestId}`,
       {
@@ -1540,7 +1748,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       callId: 'call-single-write-replay-1',
     })
 
-    // Execute the exact same single-step write twice with the same deterministic key (simulating replay/retry)
     const firstResult = await bundle.executeHisOperation(
       1,
       'encounter.clinical-document.draft.set',
@@ -1558,7 +1765,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(replayResult.auditId).toBe(firstResult.auditId)
     expect(replayResult.requestId).toBe(firstResult.requestId)
 
-    // Also verify default fallback (omitting execOptions) is deterministic across identical inputs (no random UUID)
     capturedKeys.length = 0
     const caseAfterDraft = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
@@ -1618,7 +1824,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     activeCaseId = started.outpatientCaseId
     activeEncounterId = started.encounterId
 
-    // Save a valid clinical document draft so step 1 (signClinicalDocument) succeeds while step 5 (invalid lab) fails
     const saveDraftRes = await runtime.app.request(
       `/api/his/v1/encounters/${started.encounterId}/clinical-document/draft`,
       {
@@ -1690,7 +1895,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     )
     const approvalId = parked.pendingApprovals![0]!.approvalId
 
-    // Approve once -> batch executes step 1 (ok), step 5 (fails), and short-circuits step 8 (completeEncounter)
     const approveRes = await runtime.app.request(
       `/api/agents/sessions/${sessionId}/approvals/${approvalId}`,
       {
@@ -1709,7 +1913,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       10_000,
     )
 
-    // Duplicate wake / approval click with the same approvalId must be rejected cleanly without re-executing
     const duplicateApproveRes = await runtime.app.request(
       `/api/agents/sessions/${sessionId}/approvals/${approvalId}`,
       {
@@ -1747,7 +1950,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(completeItem).toMatchObject({ ok: false, skipped: true })
     expect(completeItem?.error).toContain('前置临床提交存在失败项')
 
-    // Verify real SQLite state: clinical document was signed ONCE and encounter was NOT completed!
     const caseAfter = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
       { headers: { cookie: doctorCookie } },
@@ -1755,8 +1957,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(caseAfter.clinicalDocument?.signed).toHaveLength(1)
     expect(caseAfter.encounter.status).not.toBe('finished')
 
-    // Also verify status='failed' (0 succeeded), completedBatches[approvalId] replay dedup,
-    // and expired timeout cleanup even when auth context is missing after restart!
     let dispatchCount = 0
     let authAvailable = true
     const docState: {
@@ -1810,7 +2010,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       readSignal: async () => signalState,
     })
 
-    // 1. Timeout wake after restart (auth === undefined) clears pending approval card and returns DOCTOR_APPROVAL_TIMEOUT
     authAvailable = false
     const timeoutRes = await batchTool.execute(
       { laboratoryRequests: [{ catalogItemId: 'bad-lab', serviceName: '坏项' }], completeEncounter: true },
@@ -1821,7 +2020,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(JSON.parse(timeoutRes.output[0]!.text)).toMatchObject({ approved: false, reason: 'DOCTOR_APPROVAL_TIMEOUT' })
     expect(docState.items.some(i => i.approvalId === 'appr-timeout-noauth')).toBe(false)
 
-    // 2. Duplicate wake on already-completed approvalId returns cached result + structuredOutput with ZERO HTTP calls
     const replayRes = await batchTool.execute(
       { signClinicalDocument: true },
       makeDirectApi('appr-replay-dedup', { kind: 'delivered', value: { approved: true } }) as never,
@@ -1832,7 +2030,6 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(replayRes.structuredOutput).toMatchObject({ ok: true, status: 'succeeded', succeededCount: 1 })
     expect(docState.items.some(i => i.approvalId === 'appr-replay-dedup')).toBe(false)
 
-    // 3. All-failed batch (0 succeeded) short-circuits encounter.complete and returns status='failed' + isError=true
     authAvailable = true
     const failedRes = await batchTool.execute(
       {

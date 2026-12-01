@@ -22,7 +22,7 @@ Status: implemented
    - **前端 `@ui-sdk/react` 轨道（`Workspace Surface`）**：通过 `pi-durable` Park + Signal 桥接负责工作区感知（`ui_read_workspace`）、栏位/页签导航（`ui_navigate_workspace`）、保护手改字段的草稿预填（`ui_stage_form_draft`）、普通非黑名单交互（`ui_act_workspace`）与独立撤销（`ui_undo_agent_edits`）；对标注 `data-agent-confirm` 的高危界面按钮执行前端硬拦截，防止助手绕过审核直接点击提交按钮。
    - **后端 HIS 轨道（`hisOperationCatalog`）**：以“黑名单 + 高危确认红线，其余默认放行”为策略；`auth.*` 与 `agent.*` 属于硬黑名单永不暴露；只读、草稿、预览与白名单内准备操作可由模型直调或在 QuickJS `codemode` 沙箱中并行编排；所有 `risk: 'high-risk-write'` 操作及 `batch_confirm_clinical_orders` 强制标注 `callers: ['model']`（物理排除出 `codemode` 沙箱），调用时经 `pi-durable` Park + Signal 挂起并渲染结构化确认卡片（附可读临床详情与一键跳回左侧工作区核对入口），医生拒绝或超时后零写入且严禁助手擅自重试。
 3. **跨操作面与运行时 Skill 同步**：
-   - `skills/clinmesh-shared/SKILL.md`、`skills/clinmesh-inpatient/SKILL.md`、`skills/clinmesh-triage/SKILL.md` 与 `skills/clinmesh-administrator/SKILL.md` 与目录变更同 diff 同步，明确 human mode CLI `--yes`、Agent mode Capability Grant 与内置助手确认卡片共享同一 `risk: 'high-risk-write'` 判定；产品级操作与恢复合同归口[Agent 操作与反馈](../../../agent-capabilities.md)。
+   - `apps/cli/skills/clinmesh-shared/SKILL.md`、`apps/cli/skills/clinmesh-inpatient/SKILL.md`、`apps/cli/skills/clinmesh-triage/SKILL.md` 与 `apps/cli/skills/clinmesh-administrator/SKILL.md` 与目录变更同 diff 同步，明确 human mode CLI `--yes`、Agent mode Capability Grant 与内置助手确认卡片共享同一 `risk: 'high-risk-write'` 判定；产品级操作与恢复合同归口[临床助手能力与协作指南](../../../guides/agent-capabilities.md)。
 
 ## Alternatives considered
 
@@ -32,6 +32,6 @@ Status: implemented
 
 ## Consequences
 
-- `hisOperationCatalog`、`agent-capabilities.ts`、`agent-his-tools.ts`、CLI `--yes` 门禁与运行时 `skills/` 围绕单一 `Clinical Risk Tier` 收敛，零幽灵 ID，且所有不可逆住院与门诊临床/财务提交在模型直调时必走 Park + Signal 确认、在 `codemode` 沙箱内必被物理排除。
+- `hisOperationCatalog`、`agent-capabilities.ts`、`agent-his-tools.ts`、CLI `--yes` 门禁与运行时 `apps/cli/skills/` 围绕单一 `Clinical Risk Tier` 收敛，零幽灵 ID，且所有不可逆住院与门诊临床/财务提交在模型直调时必走 Park + Signal 确认、在 `codemode` 沙箱内必被物理排除。
 - 未来新增任何 `risk: 'write'` 的非草稿/非预检 HIS 操作时，契约测试白名单会立即提示开发者显式裁决其是否属于 `high-risk-write`，防止安全边界静默退化。
-- 人机互信通过“前端手改锁 + `data-agent-confirm` 硬拦截 + 后端结构化确认卡片与左侧定位核对入口”共同保障；详细运行合同见[Agent 操作与反馈](../../../agent-capabilities.md)。
+- 人机互信通过“前端手改锁 + `data-agent-confirm` 硬拦截 + 后端结构化确认卡片与左侧定位核对入口”共同保障；详细运行合同见[临床助手能力与协作指南](../../../guides/agent-capabilities.md)。

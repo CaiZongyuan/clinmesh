@@ -14,6 +14,9 @@ import { ScenarioDataService } from './application/scenario-data/scenario-data-s
 import { ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
 import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
 import { AgentSessionService } from './application/agent-session-service.ts'
+import { ArtifactService } from './application/artifact-service.ts'
+import { ArtifactRepository } from './infrastructure/sqlite/artifact-repository.ts'
+import { OpenArtifactService, type OpenArtifactServiceOptions } from './application/open-artifact-service.ts'
 import { VoiceService } from './application/voice-service.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
@@ -135,6 +138,7 @@ export interface CreateClinMeshRuntimeOptions {
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
+  openArtifact?: OpenArtifactServiceOptions
   activeReferenceReleaseId?: string
   ai?: {
     apiKey: string
@@ -425,9 +429,17 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
       ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
     })
+    const artifacts = new ArtifactService(new ArtifactRepository(database))
+    const openArtifact = new OpenArtifactService({
+      trustedOrigins: options.trustedOrigins,
+      onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
+      ...options.openArtifact,
+    })
     agentSessions = await AgentSessionService.open({
       database,
       providers: providerRegistry,
+      artifacts,
+      openArtifact,
       visibleCaseReader: createVisibleCaseReader((actor, caseId) => workflow.doctorCaseDetail(actor, caseId)),
       ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
@@ -830,6 +842,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       patientPersona,
       consultationDialogue,
       agentSessions,
+      artifacts,
+      openArtifact,
       voice,
       laboratoryServicePublisher,
       referenceData,
@@ -847,6 +861,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     modelUsageRetentionTimer.unref()
     return {
       agentSessions,
+      artifacts,
+      openArtifact,
       app,
       close: (): Promise<void> => {
         if (closePromise !== undefined) return closePromise

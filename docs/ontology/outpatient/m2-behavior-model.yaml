@@ -1,0 +1,1177 @@
+# M2 业务动作模型 (Business Action) - m2-behavior-model.yaml
+model_type: BEHAVIOR
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+behaviors:
+  # ─── 只读查询动作（与 M7 严格 1:1 双向绑定） ───────────────────────────────
+  - id: BEH-QRY-READY-CASES
+    name: 查询待挂号合成病例列表
+    alias: 待挂号病例查询
+    ownerEntity: AGG-REGISTRATION
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 分页读取同 Workspace 处于 brief-ready 且尚未开始就诊的合成病例安全人口学与版本投影，绝不暴露仿真私有真值。
+    inputParameters:
+      - name: page
+        label: 页码
+        type: Integer
+        required: false
+      - name: pageSize
+        label: 每页条数
+        type: Integer
+        required: false
+      - name: search
+        label: 搜索关键词
+        type: String
+        required: false
+    outputParameters:
+      - name: items
+        label: 待挂号病例投影列表
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-REG-READ-CASES
+    queryReportRef: RPT-READY-SYNTHETIC-CASES
+    uiEventRefs:
+      - EV-REG-LOAD-READY-CASES
+
+  - id: BEH-QRY-TRIAGE-QUEUE
+    name: 查询分诊工作队列
+    alias: 分诊队列查询
+    ownerEntity: AGG-TRIAGE
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 按状态分页读取门诊待分诊或已完成分诊任务列表及可选体重身高体征。
+    inputParameters:
+      - name: status
+        label: 队列状态
+        type: String
+        required: true
+    outputParameters:
+      - name: items
+        label: 分诊队列条目
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-TRIAGE-QUEUE
+    queryReportRef: RPT-TRIAGE-QUEUE
+    uiEventRefs:
+      - EV-TRIAGE-LOAD-QUEUE
+
+  - id: BEH-QRY-DOCTOR-QUEUE
+    name: 查询门诊医生候诊队列
+    alias: 医生候诊队列查询
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 分页读取当前医生可接诊及已负责的门诊就诊队列，附带当前挂号门诊号与分诊体征摘要。
+    inputParameters:
+      - name: view
+        label: 队列视图筛选
+        type: String
+        required: false
+    outputParameters:
+      - name: items
+        label: 医生候诊条目
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-QUEUE
+    queryReportRef: RPT-DOCTOR-QUEUE
+    uiEventRefs:
+      - EV-DOC-LOAD-QUEUE
+
+  - id: BEH-QRY-COMPLETION-PREVIEW
+    name: 预览门诊七项完诊门禁
+    alias: 完诊门禁预览
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 只读计算并返回当前 Encounter 的七项稳定完诊门禁检查项及缺项页签导航目标（含签后未提交病历修订草稿拦截）。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+    outputParameters:
+      - name: completable
+        label: 是否满足完诊条件
+        type: Boolean
+        required: true
+      - name: items
+        label: 七项门禁明细
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-COMPLETE
+    queryReportRef: RPT-COMPLETION-PREVIEW
+    uiEventRefs:
+      - EV-DOC-PREVIEW-COMPLETION
+
+  - id: BEH-QRY-COMPLETED-CASES
+    name: 检索已完诊门诊病例库
+    alias: 已完诊病例库检索
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 按患者、完诊日期闭区间与主次诊断分页检索当前医生负责的已完诊病例。
+    inputParameters:
+      - name: completedFrom
+        label: 完诊起始日期
+        type: Date
+        required: false
+      - name: completedTo
+        label: 完诊截止日期
+        type: Date
+        required: false
+    outputParameters:
+      - name: items
+        label: 已完诊病例列表
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-QUEUE
+    queryReportRef: RPT-COMPLETED-CASES
+    uiEventRefs:
+      - EV-DOC-SEARCH-COMPLETED-CASES
+
+  - id: BEH-QRY-BILLING-QUEUE
+    name: 查询门诊收费工作队列
+    alias: 收费队列查询
+    ownerEntity: AGG-CHARGE-ITEM
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 按费用类别与支付状态分页列出待收费、已缴费或未知待恢复的门诊医技与本院处方费用。
+    inputParameters:
+      - name: category
+        label: 费用类别
+        type: String
+        required: true
+      - name: status
+        label: 财务状态
+        type: String
+        required: true
+    outputParameters:
+      - name: items
+        label: 收费队列项
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-CASHIER-BILLING
+    queryReportRef: RPT-BILLING-QUEUE
+    uiEventRefs:
+      - EV-BILL-LOAD-QUEUE
+
+  - id: BEH-QRY-PHARMACY-QUEUE
+    name: 查询门诊药房待发药队列
+    alias: 药房发药队列查询
+    ownerEntity: AGG-DISPENSE
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 按调剂状态分页列出已完诊、未撤回且费用已结清的本院药房待审方/待发药处方。
+    inputParameters:
+      - name: status
+        label: 调剂状态
+        type: String
+        required: true
+    outputParameters:
+      - name: items
+        label: 药房处方任务列表
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-PHARMACIST-DISPENSE
+    queryReportRef: RPT-PHARMACY-QUEUE
+    uiEventRefs:
+      - EV-PHARM-LOAD-QUEUE
+
+  # ─── 现场挂号与分诊命令动作 ──────────────────────────────────────────────────
+  - id: BEH-REG-START-SYNTHETIC-CASE
+    name: 发起合成病例现场门诊挂号
+    alias: 现场挂号开诊
+    ownerEntity: AGG-REGISTRATION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 通过共享物化内核与耐用发号器在同一事务内原子创建或关联 Patient、Registration、Encounter、QueueTask、Account、挂号 ChargeItem 与 Consultation。
+    inputParameters:
+      - name: caseId
+        label: 合成病例标识
+        type: String
+        required: true
+      - name: expectedCaseRevision
+        label: 病例预期修订号
+        type: Integer
+        required: true
+      - name: activeBriefRevision
+        label: 选定患者档案修订号
+        type: Integer
+        required: true
+      - name: departmentId
+        label: 科室标识
+        type: String
+        required: true
+      - name: locationId
+        label: 诊室标识
+        type: String
+        required: true
+      - name: visitTypeId
+        label: 号别标识
+        type: String
+        required: true
+      - name: visitDate
+        label: 就诊日期
+        type: Date
+        required: true
+    outputParameters:
+      - name: registrationId
+        label: 挂号记录标识
+        type: String
+        required: true
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: queueTaskId
+        label: 分诊候诊任务标识
+        type: String
+        required: true
+    preconditions:
+      - name: caseReadyAndRevisionMatches
+        expression: case.status == "brief-ready" && case.revision == expectedCaseRevision
+        violationMessage: 病例尚未就绪或已被其他挂号员并发受理。
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"registered"'
+    invokedRules:
+      - RULE-REG-CONCURRENT-MUTEX
+    producedEvents:
+      - EVT-REG-CREATED
+    requiredPermissions:
+      - PERM-REG-START-VISIT
+    uiEventRefs:
+      - EV-REG-START-VISIT
+
+  - id: BEH-TRIAGE-RECORD
+    name: 录入分诊体征并交接医生队列
+    alias: 分诊体征录入
+    ownerEntity: AGG-TRIAGE
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 校验 Encounter 与分诊 Task 版本后写入结构化体征 Observation、Provenance 与 TriageRecord，将就诊推进至 awaiting-doctor。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: acuityCode
+        label: 分诊分级
+        type: String
+        required: true
+      - name: chiefComplaint
+        label: 初记主诉
+        type: String
+        required: true
+    outputParameters:
+      - name: triageRecordId
+        label: 分诊记录标识
+        type: String
+        required: true
+    preconditions:
+      - name: awaitingTriageStage
+        expression: encounter.workflowStage == "awaiting-triage"
+        violationMessage: 仅处于待分诊阶段的就诊可录入分诊评估。
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"recorded"'
+    invokedRules: []
+    producedEvents:
+      - EVT-TRIAGE-RECORDED
+    requiredPermissions:
+      - PERM-TRIAGE-RECORD
+    uiEventRefs:
+      - EV-TRIAGE-SUBMIT
+
+  # ─── 门诊医生诊疗命令动作 ────────────────────────────────────────────────────
+  - id: BEH-CONSULT-ASK
+    name: 发送受控自由问诊提问
+    alias: 门诊自由问诊
+    ownerEntity: AGG-CONSULTATION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 首次医生发言同时绑定主接诊医生责任，落库医生轮次并在事务外经隐藏诊断出口检查生成患者回复；待答互斥且同键回放不重复推理。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: expectedConsultationVersion
+        label: 问诊预期版本
+        type: Integer
+        required: true
+      - name: message
+        label: 医生提问原文
+        type: String
+        required: true
+    outputParameters:
+      - name: replyAttemptStatus
+        label: 回复尝试状态
+        type: String
+        required: true
+    preconditions:
+      - name: noPendingDoctorTurn
+        expression: consultation.replyAttemptStatus != "executing"
+        violationMessage: 尚有未收束的医生提问待答轮次。
+    stateChanges:
+      - targetField: consultationVersion
+        changeType: COMPUTE
+        expression: consultationVersion + 1
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-CONSULT-LEAK-EXIT-GUARD
+    producedEvents:
+      - EVT-CONSULT-REPLIED
+    requiredPermissions:
+      - PERM-DOCTOR-CONSULT
+    uiEventRefs:
+      - EV-DOC-ASK-CONSULT
+
+  - id: BEH-DOC-DRAFT-SET
+    name: 保存十二字段结构化病历草稿
+    alias: 保存病历草稿
+    ownerEntity: AGG-CLINICAL-DOCUMENT
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 以 Encounter 版本与 expectedDraftVersion 执行 CAS 保存十二字段草稿（支持签后修订草稿，空白字段表示未记录而不自动推定阴性病史）。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: expectedDraftVersion
+        label: 预期草稿版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: draftVersion
+        label: 最新草稿版本
+        type: Integer
+        required: true
+    stateChanges:
+      - targetField: draftVersion
+        changeType: COMPUTE
+        expression: draftVersion + 1
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-CLINICAL-DOC
+    uiEventRefs:
+      - EV-DOC-SAVE-CLINICAL-DOC
+
+  - id: BEH-DOC-SIGN-PREVIEW
+    name: 预览结构化病历电子签署
+    alias: 预览病历签署
+    ownerEntity: AGG-CLINICAL-DOCUMENT
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 冻结当前草稿正文、Encounter 版本与来源快照，核验核心六项与 outpatient-history-v2 专科动态病史策略并签发五分钟有效 commitToken。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: expectedDraftVersion
+        label: 预期草稿版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: previewId
+        label: 签署预览标识
+        type: String
+        required: true
+      - name: commitToken
+        label: 签署提交令牌
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"sign-previewed"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-DOC-DYNAMIC-HISTORY-V2
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-CLINICAL-DOC
+    uiEventRefs:
+      - EV-DOC-PREVIEW-CLINICAL-DOC
+
+  - id: BEH-DOC-SIGN
+    name: 正式电子签署首版门诊病历
+    alias: 签署首版门诊病历
+    ownerEntity: AGG-CLINICAL-DOCUMENT
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 校验 commitToken、预期版本与动态病史策略，原子发布不可变 FHIR Composition、document Bundle 与 Provenance，解除开单首版病历门禁。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: previewId
+        label: 签署预览标识
+        type: String
+        required: true
+      - name: commitToken
+        label: 签署提交令牌
+        type: String
+        required: true
+    outputParameters:
+      - name: compositionId
+        label: 已签署文书标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"signed"'
+      - targetField: revisionNumber
+        changeType: SET
+        expression: "1"
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-DOC-DYNAMIC-HISTORY-V2
+    producedEvents:
+      - EVT-DOC-SIGNED
+    requiredPermissions:
+      - PERM-DOCTOR-CLINICAL-DOC
+    uiEventRefs:
+      - EV-DOC-SIGN-CLINICAL-DOC
+
+  - id: BEH-DOC-REVISE
+    name: 签署门诊病历线性替代修订
+    alias: 修订已签门诊病历
+    ownerEntity: AGG-CLINICAL-DOCUMENT
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 基于最新已签 Composition 签发线性替代修订版本（replaces），永久保留原件并同步签后修订草稿基线。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: compositionId
+        label: 被替代文书标识
+        type: String
+        required: true
+      - name: reason
+        label: 修订原因
+        type: String
+        required: true
+    outputParameters:
+      - name: compositionId
+        label: 新修订文书标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"revised"'
+      - targetField: revisionNumber
+        changeType: COMPUTE
+        expression: revisionNumber + 1
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-DOC-DYNAMIC-HISTORY-V2
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-CLINICAL-DOC
+    uiEventRefs:
+      - EV-DOC-REVISE-CLINICAL-DOC
+
+  - id: BEH-DIAG-CONFIRM
+    name: 正式确认门诊主次诊断
+    alias: 确认门诊诊断
+    ownerEntity: AGG-DIAGNOSIS
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 校验恰有一条主诊断后在同一事务创建 FHIR Condition、更新 Encounter.diagnosis、写入 Provenance 并追加线性 diagnosis_confirmation。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: expectedDraftVersion
+        label: 诊断草稿预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: confirmationRevision
+        label: 确认修订号
+        type: Integer
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"confirmed"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    producedEvents:
+      - EVT-DIAG-CONFIRMED
+    requiredPermissions:
+      - PERM-DOCTOR-DIAGNOSIS
+    uiEventRefs:
+      - EV-DOC-CONFIRM-DIAG
+
+  - id: BEH-LAB-ISSUE
+    name: 签发门诊检验申请
+    alias: 签发检验申请
+    ownerEntity: AGG-INVESTIGATION-REQUEST
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 先核验现代门诊首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）与主诊断已确认（DIAGNOSIS_UNCONFIRMED），再冻结服务版本、采血管容器与 prepaid-v1 唯一原费用。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: encounterVersion
+        label: 就诊预期版本
+        type: String
+        required: true
+      - name: expectedDraftVersion
+        label: 检验草稿预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: requestId
+        label: 检验申请标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"issued"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-DOC-SIGNED-ORDER-GATE
+      - RULE-DIAG-CONFIRMED-ORDER-GATE
+    producedEvents:
+      - EVT-INV-ISSUED
+    requiredPermissions:
+      - PERM-DOCTOR-INVESTIGATION
+    uiEventRefs:
+      - EV-DOC-ISSUE-LAB
+
+  - id: BEH-LAB-CANCEL
+    name: 取消未受理门诊检验申请
+    alias: 取消检验申请
+    ownerEntity: AGG-INVESTIGATION-REQUEST
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 仅对 issued 或无报告 generation-failed 且无未知资金/有效医保的检验申请执行取消，并同事务全额冲减原费用（实收由收费员另行原路退款）。
+    inputParameters:
+      - name: requestId
+        label: 检验申请标识
+        type: String
+        required: true
+      - name: reason
+        label: 取消原因
+        type: String
+        required: true
+    outputParameters:
+      - name: status
+        label: 更新后申请状态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"cancelled"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-PAY-UNKNOWN-RECOVER-ONLY
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-INVESTIGATION
+    uiEventRefs:
+      - EV-DOC-CANCEL-LAB
+
+  - id: BEH-LAB-REPORT-ACK
+    name: 确认已阅最新检验报告
+    alias: 确认检验报告已阅
+    ownerEntity: AGG-DIAGNOSTIC-REPORT
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 原开单责任医生对 final 状态且处于 reported 的检验报告写入独立 Report Acknowledgement，不改写 DiagnosticReport 正文或版本。
+    inputParameters:
+      - name: requestId
+        label: 检验申请标识
+        type: String
+        required: true
+      - name: diagnosticReportId
+        label: 诊断报告标识
+        type: String
+        required: true
+    outputParameters:
+      - name: acknowledgementId
+        label: 已阅记录标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"acknowledged"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    producedEvents:
+      - EVT-REPORT-ACKNOWLEDGED
+    requiredPermissions:
+      - PERM-DOCTOR-INVESTIGATION
+    uiEventRefs:
+      - EV-DOC-ACK-LAB-REPORT
+
+  - id: BEH-LAB-REPORT-CORRECT
+    name: 管理员受控更正检验报告
+    alias: 检验报告更正修订
+    ownerEntity: AGG-DIAGNOSTIC-REPORT
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 具备 administrator 能力的会话经受信入口绑定 lis-system 上下文签发全新 logical ID 报告及 Provenance revision，并将申请回退至 reported 要求重新已阅。
+    inputParameters:
+      - name: requestId
+        label: 检验申请标识
+        type: String
+        required: true
+      - name: diagnosticReportId
+        label: 原报告标识
+        type: String
+        required: true
+      - name: reason
+        label: 更正原因
+        type: String
+        required: true
+    outputParameters:
+      - name: correctedDiagnosticReportId
+        label: 更正后新报告标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"amended-superseded"'
+      - targetField: reportRevisionNumber
+        changeType: COMPUTE
+        expression: reportRevisionNumber + 1
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-ADMIN-REPORT-CORRECT
+    uiEventRefs:
+      - EV-DOC-ADMIN-CORRECT-LAB
+
+  - id: BEH-RX-ISSUE
+    name: 签发单源门诊处方
+    alias: 签发门诊处方
+    ownerEntity: AGG-PRESCRIPTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 校验首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）、主诊断已确认（DIAGNOSIS_UNCONFIRMED）、单一来源分轨、受控给药途径与共享药事安全规则后签发本院药房或国家外延处方。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: encounterVersion
+        label: 就诊预期版本
+        type: String
+        required: true
+      - name: expectedDraftVersion
+        label: 处方草稿预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: prescriptionId
+        label: 签发处方标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"signed"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-DOC-SIGNED-ORDER-GATE
+      - RULE-DIAG-CONFIRMED-ORDER-GATE
+      - RULE-RX-SINGLE-SOURCE-AND-SAFETY
+    producedEvents:
+      - EVT-RX-ISSUED
+    requiredPermissions:
+      - PERM-DOCTOR-PRESCRIPTION
+    uiEventRefs:
+      - EV-DOC-ISSUE-RX
+
+  - id: BEH-RX-CONFIRM-NONE
+    name: 确认本次门诊无需用药结论
+    alias: 确认无需用药
+    ownerEntity: AGG-PRESCRIPTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 校验双前置开单门禁且不存在有效未撤回处方后，记录 domain-native 无需用药结论并清空处方草稿。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: expectedDraftVersion
+        label: 处方草稿预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: status
+        label: 结论状态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"no-medication-confirmed"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-DOC-SIGNED-ORDER-GATE
+      - RULE-DIAG-CONFIRMED-ORDER-GATE
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-PRESCRIPTION
+    uiEventRefs:
+      - EV-DOC-CONFIRM-NO-MED
+
+  - id: BEH-RX-WITHDRAW
+    name: 受控撤回未发药门诊处方
+    alias: 撤回门诊处方
+    ownerEntity: AGG-PRESCRIPTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 仅当处方未发药、无未知收款且无有效医保分配时，追加不可变 prescription_withdrawal 并将关联 MedicationRequest 置为 cancelled。
+    inputParameters:
+      - name: prescriptionId
+        label: 处方标识
+        type: String
+        required: true
+      - name: expectedPrescriptionVersion
+        label: 处方预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: status
+        label: 撤回后状态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"withdrawn"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-PRESCRIPTION
+    uiEventRefs:
+      - EV-DOC-WITHDRAW-RX
+
+  - id: BEH-ENCOUNTER-COMPLETE
+    name: 确认门诊临床完诊
+    alias: 门诊完诊
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 在 BEGIN IMMEDIATE 事务内忽略历史预览，重算七项完诊门禁与急性胸痛临床质控，通过后仅将 Encounter.status 置为 completed，不自动改动收费、发药或 Scenario Run。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: encounterVersion
+        label: 就诊预期版本
+        type: String
+        required: true
+    outputParameters:
+      - name: encounterStatus
+        label: 完诊状态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"completed"'
+      - targetField: workflowStage
+        changeType: TRANSITION
+        expression: '"completed"'
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-COMPLETION-SEVEN-GATES
+    producedEvents:
+      - EVT-ENCOUNTER-COMPLETED
+    requiredPermissions:
+      - PERM-DOCTOR-COMPLETE
+    uiEventRefs:
+      - EV-DOC-COMPLETE-ENCOUNTER
+
+  # ─── 收费、恢复与退款命令动作 ────────────────────────────────────────────────
+  - id: BEH-PAY-PREVIEW
+    name: 预览门诊单项收款
+    alias: 预览单项收款
+    ownerEntity: AGG-PAYMENT-TRANSACTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 冻结目标 ChargeItem 版本、支付方式组合与五分钟有效期 commitToken，存在未知支付尝试时拒绝新预览。
+    inputParameters:
+      - name: chargeItemId
+        label: 费用账项标识
+        type: String
+        required: true
+      - name: chargeVersion
+        label: 费用预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: previewId
+        label: 支付预览标识
+        type: String
+        required: true
+      - name: commitToken
+        label: 确认令牌
+        type: String
+        required: true
+    stateChanges:
+      - targetField: resolutionStatus
+        changeType: TRANSITION
+        expression: '"previewed"'
+    invokedRules:
+      - RULE-PAY-UNKNOWN-RECOVER-ONLY
+    producedEvents: []
+    requiredPermissions:
+      - PERM-CASHIER-BILLING
+    uiEventRefs:
+      - EV-BILL-PREVIEW-PAYMENT
+
+  - id: BEH-PAY-CONFIRM
+    name: 确认门诊单项收款
+    alias: 确认单项收款
+    ownerEntity: AGG-PAYMENT-TRANSACTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 校验 previewId、commitToken 与原 ChargeItem 版本提交收款；足额确定覆盖后放行一次原检查或药房处方；遇未知结果落为 unknown 等待恢复。
+    inputParameters:
+      - name: previewId
+        label: 支付预览标识
+        type: String
+        required: true
+      - name: commitToken
+        label: 确认令牌
+        type: String
+        required: true
+      - name: chargeItemId
+        label: 费用账项标识
+        type: String
+        required: true
+      - name: chargeVersion
+        label: 费用预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: paymentId
+        label: 收款交易标识
+        type: String
+        required: true
+      - name: outcome
+        label: 收款渠道结果
+        type: String
+        required: true
+    stateChanges:
+      - targetField: resolutionStatus
+        changeType: TRANSITION
+        expression: '"succeeded"'
+    invokedRules:
+      - RULE-PAY-UNKNOWN-RECOVER-ONLY
+      - RULE-INV-PREPAID-RELEASE-GATE
+    producedEvents:
+      - EVT-PAY-CONFIRMED
+    requiredPermissions:
+      - PERM-CASHIER-BILLING
+    uiEventRefs:
+      - EV-BILL-CONFIRM-PAYMENT
+
+  - id: BEH-PAY-RECOVER
+    name: 按原交易恢复未知支付结果
+    alias: 未知支付结果恢复
+    ownerEntity: AGG-PAYMENT-TRANSACTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 携带原 paymentId、expectedPaymentVersion 与原 ChargeItem 版本查询原冻结渠道结果并追加唯一终态，绝不重收；若因此足额结清则放行一次原检查。
+    inputParameters:
+      - name: paymentId
+        label: 原支付交易标识
+        type: String
+        required: true
+      - name: expectedPaymentVersion
+        label: 原支付预期版本
+        type: Integer
+        required: true
+      - name: chargeItemId
+        label: 费用账项标识
+        type: String
+        required: true
+      - name: chargeVersion
+        label: 费用预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: resolutionStatus
+        label: 收敛后终态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: resolutionStatus
+        changeType: TRANSITION
+        expression: '"succeeded"'
+      - targetField: paymentVersion
+        changeType: COMPUTE
+        expression: paymentVersion + 1
+    invokedRules:
+      - RULE-PAY-UNKNOWN-RECOVER-ONLY
+      - RULE-INV-PREPAID-RELEASE-GATE
+    producedEvents: []
+    requiredPermissions:
+      - PERM-CASHIER-BILLING
+    uiEventRefs:
+      - EV-BILL-RECOVER-PAYMENT
+
+  - id: BEH-PAY-MULTI-CONFIRM
+    name: 确认门诊多费用合并原款收款
+    alias: 多费用合并收款确认
+    ownerEntity: AGG-PAYMENT-TRANSACTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 按冻结多费用预览一次创建整笔共享原款 PaymentTransaction 与完整逐项分配，整单同成同败。
+    inputParameters:
+      - name: previewId
+        label: 合并收款预览标识
+        type: String
+        required: true
+      - name: commitToken
+        label: 确认令牌
+        type: String
+        required: true
+    outputParameters:
+      - name: paymentId
+        label: 共享原款交易标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: resolutionStatus
+        changeType: TRANSITION
+        expression: '"succeeded"'
+    invokedRules:
+      - RULE-PAY-UNKNOWN-RECOVER-ONLY
+    producedEvents: []
+    requiredPermissions:
+      - PERM-CASHIER-BILLING
+    uiEventRefs:
+      - EV-BILL-CONFIRM-MULTI-PAYMENT
+
+  - id: BEH-REFUND-CONFIRM
+    name: 确认门诊逐分配原路退款
+    alias: 确认原路退款
+    ownerEntity: AGG-PAYMENT-TRANSACTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 沿原款冻结支付方式逆序原路退回，受原交易余额、分配余额、冲减依据与单笔上限四重约束；退款收敛后触发 Scenario Run 检查。
+    inputParameters:
+      - name: previewId
+        label: 退款预览标识
+        type: String
+        required: true
+      - name: chargeItemId
+        label: 费用账项标识
+        type: String
+        required: true
+    outputParameters:
+      - name: refundId
+        label: 退款交易标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: resolutionStatus
+        changeType: TRANSITION
+        expression: '"refunded"'
+    invokedRules: []
+    producedEvents:
+      - EVT-REFUND-CONFIRMED
+    requiredPermissions:
+      - PERM-CASHIER-BILLING
+    uiEventRefs:
+      - EV-BILL-CONFIRM-REFUND
+
+  # ─── 药房审方发药命令动作 ────────────────────────────────────────────────────
+  - id: BEH-RX-REVIEW
+    name: 药师审核已缴费本院处方
+    alias: 处方药房审核
+    ownerEntity: AGG-DISPENSE
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 校验 Encounter 已完诊、处方未撤回且费用已收齐后完成药房审方并记录审方药师岗位。
+    inputParameters:
+      - name: prescriptionId
+        label: 处方标识
+        type: String
+        required: true
+      - name: prescriptionVersion
+        label: 处方预期版本
+        type: Integer
+        required: true
+    outputParameters:
+      - name: status
+        label: 审方后状态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"reviewed"'
+    invokedRules:
+      - RULE-PHARMACY-DISPENSE-ELIGIBILITY
+    producedEvents: []
+    requiredPermissions:
+      - PERM-PHARMACIST-DISPENSE
+    uiEventRefs:
+      - EV-PHARM-REVIEW-RX
+
+  - id: BEH-RX-DISPENSE
+    name: 药师按库存批次发药
+    alias: 处方调剂发药
+    ownerEntity: AGG-DISPENSE
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 按版本化库存批次扣减库存并原子创建 MedicationDispense 与不可变 InventoryMovement，触发 Scenario Run 完成条件评估。
+    inputParameters:
+      - name: prescriptionId
+        label: 处方标识
+        type: String
+        required: true
+      - name: lotSelections
+        label: 批次分配清单
+        type: Array
+        required: true
+    outputParameters:
+      - name: dispenseId
+        label: 发药记录标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"dispensed"'
+    invokedRules:
+      - RULE-PHARMACY-DISPENSE-ELIGIBILITY
+    producedEvents:
+      - EVT-RX-DISPENSED
+    requiredPermissions:
+      - PERM-PHARMACIST-DISPENSE
+    uiEventRefs:
+      - EV-PHARM-DISPENSE-RX
+
+  # ─── 系统自动联动事件处理器（EVENT_HANDLER / EVENT） ────────────────────────
+  - id: BEH-SYS-MATERIALIZE-VISIT-ARTIFACTS
+    name: 原子物化现场就诊关联工件
+    alias: 挂号工件原子物化
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: EVENT_HANDLER
+    triggerType: EVENT
+    description: 在 registration.synthetic-case.start 同一写事务内原子创建分诊 QueueTask、Account、挂号 ChargeItem、Consultation 与 Case materialization。
+    inputParameters:
+      - name: registrationId
+        label: 挂号记录标识
+        type: String
+        required: true
+    outputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: workflowStage
+        changeType: SET
+        expression: '"awaiting-triage"'
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-SYS-WORKFLOW-KERNEL
+
+  - id: BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+    name: LIS 受理检验申请并签发不可变报告
+    alias: LIS 受理与报告发布
+    ownerEntity: AGG-DIAGNOSTIC-REPORT
+    behaviorType: EVENT_HANDLER
+    triggerType: EVENT
+    description: Outbox 调度 lis-system 复验预付费资金确定性、冻结首次放行快照（accepted -> in-progress）并原子发布 Specimen、Observation、DiagnosticReport 与 Provenance。
+    inputParameters:
+      - name: chargeItemId
+        label: 已足额覆盖费用项
+        type: String
+        required: true
+    outputParameters:
+      - name: diagnosticReportId
+        label: 已签发报告标识
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"final"'
+    invokedRules:
+      - RULE-INV-PREPAID-RELEASE-GATE
+    producedEvents:
+      - EVT-REPORT-PUBLISHED
+    requiredPermissions:
+      - PERM-SYS-LIS-EXECUTE
+
+  - id: BEH-SYS-EVALUATE-SCENARIO-CONVERGENCE
+    name: 评估当前 Epoch 仿真运行收敛条件
+    alias: Scenario Run 收敛评估
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: EVENT_HANDLER
+    triggerType: EVENT
+    description: 发药或取消检查退款收敛后检查当前 Epoch 全部门诊完诊、无未归档住院且取消检查退款责任归零，满足时将 Scenario Run 推进至 completed（不回写 Encounter）。
+    inputParameters:
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+    outputParameters:
+      - name: scenarioRunCompleted
+        label: 是否达成运行收敛
+        type: Boolean
+        required: true
+    stateChanges: []
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-SYS-WORKFLOW-KERNEL

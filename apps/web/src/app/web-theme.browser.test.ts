@@ -3,7 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { build } from 'vite'
 import { expect, test } from '@playwright/test'
 import { z } from 'zod'
-import { readJsonFromBrowser } from '../../../../scripts/browser-contract.ts'
+import { readJsonFromBrowser } from '../../../../scripts/verify/browser-contract.ts'
 
 const themeMetricsSchema = z.object({
   appBackground: z.string(),

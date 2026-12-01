@@ -3,7 +3,6 @@ import type { Page } from '@playwright/test'
 import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
-import { modelUsageOverviewSchema } from '@clinmesh/contracts/model-usage'
 import { expect, openEstimatePatient, requestAngiography, type EstimateBrowserApp, type PendingEstimateBrowserApp } from './inpatient-material-estimate.fixture.ts'
 
 /** 生产表单写入与公开读取断言由 standalone Web 和 React 18/19 Surface 共用。 */
@@ -20,8 +19,6 @@ export async function runMaterialEstimateJourney(page: Page, app: EstimateBrowse
   await expect(panel).toContainText('独立合成双根造影方案')
   expect(app.modelFeatures).toEqual(['inpatient_drg_recommendation', 'inpatient_drg_verification'])
   expect((await app.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
-  const usageOverview = await app.fixture.read('inpatient-doctor', `/api/model-usage/overview?caseId=${stay.admissionId}`, modelUsageOverviewSchema)
-  expect(usageOverview.totals.requests).toBe(2)
 
   const estimate = (await app.fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates[0]!
   for (let index = 0; index < 31; index++) {

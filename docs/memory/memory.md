@@ -1,6 +1,6 @@
 # 工程记忆
 
-本文保存用户的稳定协作偏好，并按场景索引低频排障经验。产品合同归 [`docs/architecture.md`](../architecture.md) 与 [`docs/ui/design.md`](../ui/design.md)，包级硬约束归根与子目录 `AGENTS.md`，工程流程归 [`docs/agent-development.md`](../agent-development.md)。
+本文保存用户的稳定协作偏好，并按场景索引低频排障经验。产品合同归 [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) 与 [`docs/DESIGN.md`](../DESIGN.md)，包级硬约束归根与子目录 `AGENTS.md`，工程流程归 [`docs/engineering/agent-development.md`](../engineering/agent-development.md)。
 
 开发、交付或验证前先读本页；仅在遇到下表对应场景时按需打开子页。
 
@@ -9,13 +9,12 @@
 | 当前任务或问题 | 经验入口 |
 | --- | --- |
 | 产品长期方向、参考优先级、模型切换或交互偏好 | [产品方向与交互偏好](product-references.md) |
-| Worktree、锁文件、Windows/WSL、进程容器、飞书读取或文档校验 | [开发环境与跨平台运行](development-environment.md) |
+| Worktree、锁文件、Windows/WSL、进程容器、飞书读取或文档构建 | [开发环境与跨平台运行](development-environment.md) |
 | Vitest/Playwright 定向筛选、并发争用、替身、异步屏障或草稿恢复 | [测试与验证排障](testing.md) |
-| 历史 DSH 集成归档排障（新主干已迁至 `pi-durable` + `@ui-sdk/react`） | [历史 DSH 集成排障](dsh-integration.md) |
-| SQLite 迁移、持久回执、指南/DRG 资料库、模型校验或影像素材 | [临床数据与模型任务排障](clinical-data.md) |
+| SQLite 迁移、持久回执、指南/DRG 资料库、模型校验、Synthea 或影像素材 | [临床数据与模型任务排障](clinical-data.md) |
 | 浏览器缩放/滚动/布局核对、`agent-browser` 会话、FFmpeg 或 PR 短片 | [浏览器与演示证据](browser-evidence.md) |
 | `1x` 人眼观察节奏的完整操作导览视频（`HumanDriver` + 底部防遮挡字幕） | [人眼慢速操作导览录屏](video-walkthrough.md) |
-| GitHub 网络排障、Actions 日志脱敏、PR 合并清理或媒体分支 | [GitHub 与交付排障](github-delivery.md) |
+| GitHub 网络排障、Actions 日志脱敏、PR 合并清理、媒体分支或上游升级 | [GitHub 与交付排障](github-delivery.md) |
 
 ## 协作与交付偏好
 

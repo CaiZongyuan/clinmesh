@@ -1,0 +1,394 @@
+# ActionPlayground 确定性合成演练样例 - action-fixtures.yaml
+# 所有样例严格使用合成数据，不含任何真实患者信息、Case Truth 或 Hidden Fact，
+# 且每条样例的 request.input 均通过真实 hisOperationCatalog Zod Schema 合同校验。
+version: "1.0"
+domain: clinmesh-outpatient-walkin
+
+fixtures:
+  - id: FIX-REG-START-SUCCESS
+    titleZh: 现场挂号成功（原子物化 + 耐用门诊号）
+    titleEn: Walk-in registration succeeds with atomic materialization
+    descriptionZh: 挂号员从待挂号列表选择就绪合成病例与心内科普通号，同一事务内分配耐用门诊号 CM-OP-20260915-000001 并原子创建 Patient、Registration、Encounter、分诊 Task、Account、挂号费与 Consultation。
+    behaviorId: BEH-REG-START-SYNTHETIC-CASE
+    operationId: registration.synthetic-case.start
+    scenarioKind: happy-path
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: registrar
+      practitionerLabel: 沈知行（合成挂号员）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 合成病例 syn-case-demo-001 处于 brief-ready 状态（revision=1）且已选定不可变 Patient Persona Revision
+      - 门诊发号器处于 active 状态
+    request:
+      idempotencyKey: demo-reg-start-success-20260915-001
+      input:
+        caseId: syn-case-demo-001
+        expectedCaseRevision: 1
+        activeBriefRevision: 1
+        departmentId: dept-cardiology
+        locationId: loc-op-cardio-01
+        visitTypeId: visit-general-outpatient
+        visitDate: "2026-09-15"
+    expectedOutcome:
+      httpStatus: 200
+      status: succeeded
+      outcome: committed
+      retryable: false
+      summaryZh: 挂号受理成功并分配耐用门诊号 CM-OP-20260915-000001，病例进入 awaiting-triage 阶段并移出待挂号列表。
+      effects:
+        - kind: created
+          resource: Registration/reg-demo-001
+          note: 分配耐用门诊号 CM-OP-20260915-000001
+        - kind: created
+          resource: Encounter/enc-demo-001
+          note: 创建单一门诊 Encounter 并关联挂号
+        - kind: created
+          resource: Task/task-triage-demo-001
+          note: 生成待分诊队列任务
+        - kind: created
+          resource: ChargeItem/chg-reg-demo-001
+          note: 冻结挂号应收账项（整数分）
+      sampleResponse:
+        data:
+          encounterId: enc-demo-001
+          outpatientCaseId: case-op-demo-001
+          patientId: pat-demo-001
+          queueTaskId: task-triage-demo-001
+          registrationId: reg-demo-001
+          status: awaiting-triage
+          syntheticCaseId: syn-case-demo-001
+        warnings: []
+    relatedRuleIds:
+      - RULE-REG-CONCURRENT-MUTEX
+    sourceTestRef: apps/server/tests/registration-numbering-http.test.ts
+
+  - id: FIX-REG-START-CONCURRENCY-CONFLICT
+    titleZh: 同病例并发挂号版本冲突拒绝（409 WORKFLOW_CONFLICT）
+    titleEn: Concurrent walk-in registration conflict on same case
+    descriptionZh: 第二名挂号员持旧 expectedCaseRevision=1 及不同幂等键并发提交同一合成病例，服务端条件更新拒绝并返回受控并发冲突，不重复发号也不产生孤儿就诊。
+    behaviorId: BEH-REG-START-SYNTHETIC-CASE
+    operationId: registration.synthetic-case.start
+    scenarioKind: concurrency-conflict
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: registrar
+      practitionerLabel: 许清澜（合成挂号员乙）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 合成病例 syn-case-demo-001 已被另一挂号员受理，当前 revision 已推进至 2
+    request:
+      idempotencyKey: demo-reg-start-conflict-20260915-002
+      input:
+        caseId: syn-case-demo-001
+        expectedCaseRevision: 1
+        activeBriefRevision: 1
+        departmentId: dept-cardiology
+        locationId: loc-op-cardio-01
+        visitTypeId: visit-general-outpatient
+        visitDate: "2026-09-15"
+    expectedOutcome:
+      httpStatus: 409
+      status: conflict
+      errorCode: WORKFLOW_CONFLICT
+      reason: CASE_REVISION_CONFLICT
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 并发挂号被乐观锁互斥拒绝，发号器水位与业务表完整回滚。
+      effects: []
+      recoveryGuidanceZh: 请刷新待挂号合成病例列表（registration.synthetic-case.list），确认该病例是否已进入挂号记录与分诊队列，严禁盲目重提。
+      sampleResponse:
+        error:
+          code: WORKFLOW_CONFLICT
+          reason: CASE_REVISION_CONFLICT
+          outcome: definitely_not_sent
+          retryable: false
+          message: 病例已被其他挂号员受理或版本已变更，请刷新列表。
+    relatedRuleIds:
+      - RULE-REG-CONCURRENT-MUTEX
+    sourceTestRef: apps/server/tests/registration-numbering-http.test.ts
+
+  - id: FIX-RX-ISSUE-GATE-UNSIGNED
+    titleZh: 未签首版病历开具处方门禁拒绝（409 CLINICAL_DOCUMENT_UNSIGNED）
+    titleEn: Prescription issuance blocked before initial clinical document signing
+    descriptionZh: 现代 Consultation 门诊病例已暂存处方草稿，但尚未完成首版十二字段结构化病历电子签名时，调用 encounter.prescription.issue 被前置门禁明确拒绝，保留草稿不创建 MedicationRequest 或费用。
+    behaviorId: BEH-RX-ISSUE
+    operationId: encounter.prescription.issue
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成主接诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - Encounter enc-demo-001 处于 in-progress 且已绑定林景川为主接诊责任医生
+      - 处方草稿已保存（draftVersion=2），但 signed_clinical_document 修订数仍为 0
+    request:
+      idempotencyKey: demo-rx-issue-unsigned-20260915-003
+      expectedVersions:
+        Encounter/enc-demo-001: "4"
+      input:
+        encounterId: enc-demo-001
+        encounterVersion: "4"
+        expectedDraftVersion: 2
+    expectedOutcome:
+      httpStatus: 409
+      status: rejected
+      errorCode: CLINICAL_DOCUMENT_UNSIGNED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 触发首版病历签署前置开单门禁拒绝（CLINICAL_DOCUMENT_UNSIGNED），完整保留现有处方草稿。
+      effects: []
+      recoveryGuidanceZh: 请先在病历记录页签完成首版病历签署（encounter.clinical-document.sign）并确认主诊断后，再重新提交处方签发。
+      sampleResponse:
+        error:
+          code: CLINICAL_DOCUMENT_UNSIGNED
+          outcome: definitely_not_sent
+          retryable: false
+          message: 正式签发处方前，请先完成首版结构化门诊病历正式电子签名。
+    relatedRuleIds:
+      - RULE-DOC-SIGNED-ORDER-GATE
+    sourceTestRef: apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - id: FIX-LAB-ISSUE-GATE-UNSIGNED
+    titleZh: 未签首版病历开立检验申请门禁拒绝（409 CLINICAL_DOCUMENT_UNSIGNED）
+    titleEn: Laboratory request issuance blocked before initial clinical document signing
+    descriptionZh: 现代 Consultation 门诊病例尚未完成首版病历电子签名时调用 encounter.laboratory-request.issue，统一触发 CLINICAL_DOCUMENT_UNSIGNED 门禁拒绝，不创建 ServiceRequest 或预付费 ChargeItem。
+    behaviorId: BEH-LAB-ISSUE
+    operationId: encounter.laboratory-request.issue
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成主接诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 检验草稿已保存（draftVersion=1），但首版门诊病历尚未签署
+    request:
+      idempotencyKey: demo-lab-issue-unsigned-20260915-004
+      expectedVersions:
+        Encounter/enc-demo-001: "4"
+      input:
+        encounterId: enc-demo-001
+        encounterVersion: "4"
+        expectedDraftVersion: 1
+    expectedOutcome:
+      httpStatus: 409
+      status: rejected
+      errorCode: CLINICAL_DOCUMENT_UNSIGNED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 检验申请签发同样受首版病历签署前置门禁约束，返回 CLINICAL_DOCUMENT_UNSIGNED 并保留检验草稿。
+      effects: []
+      recoveryGuidanceZh: 先签署首版门诊病历并确认主诊断，随后重新签发检验申请。
+      sampleResponse:
+        error:
+          code: CLINICAL_DOCUMENT_UNSIGNED
+          outcome: definitely_not_sent
+          retryable: false
+          message: 正式签发医技申请前，请先完成首版结构化门诊病历正式电子签名。
+    relatedRuleIds:
+      - RULE-DOC-SIGNED-ORDER-GATE
+    sourceTestRef: apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - id: FIX-RX-ISSUE-ROLE-UNAUTHORIZED
+    titleZh: 岗位越权拒绝（分诊护士尝试签发门诊处方 -> 403 FORBIDDEN）
+    titleEn: Unauthorized role rejected when issuing outpatient prescription
+    descriptionZh: 分诊护士岗位（triage-nurse）不在 encounter.prescription.issue 允许岗位列表（outpatient-doctor）内，请求在权限层即被拒绝并写入安全失败审计。
+    behaviorId: BEH-RX-ISSUE
+    operationId: encounter.prescription.issue
+    scenarioKind: authorization-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: triage-nurse
+      practitionerLabel: 周安宁（合成分诊护士）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 当前会话绑定岗位为 triage-nurse，目标操作仅向 outpatient-doctor 开放
+    request:
+      idempotencyKey: demo-rx-issue-role-denied-20260915-005
+      expectedVersions:
+        Encounter/enc-demo-001: "6"
+      input:
+        encounterId: enc-demo-001
+        encounterVersion: "6"
+        expectedDraftVersion: 2
+    expectedOutcome:
+      httpStatus: 403
+      status: rejected
+      errorCode: FORBIDDEN
+      reason: ROLE_NOT_ALLOWED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 服务端依据受信会话岗位拦截越权调用，拒绝写入并记录失败审计事件。
+      effects: []
+      recoveryGuidanceZh: 须由本病例主接诊门诊医生岗位（outpatient-doctor）登录或切换合法岗位后办理。
+      sampleResponse:
+        error:
+          code: FORBIDDEN
+          reason: ROLE_NOT_ALLOWED
+          outcome: definitely_not_sent
+          retryable: false
+          message: 当前岗位 triage-nurse 无权执行 encounter.prescription.issue。
+    relatedRuleIds:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    sourceTestRef: apps/server/tests/his-operation-catalog.test.ts
+
+  - id: FIX-COMPLETE-NON-RESPONSIBLE-DOCTOR
+    titleZh: 非主接诊责任医生越权完诊拒绝（403 OUTPATIENT_RESPONSIBILITY_CONFLICT）
+    titleEn: Non-responsible doctor rejected from completing another doctor's encounter
+    descriptionZh: 另一名门诊医生（虽同属 outpatient-doctor 岗位）尝试对已绑定给主接诊医生的病例调用 encounter.complete，被单主接诊医生责任绑定规则拦截。
+    behaviorId: BEH-ENCOUNTER-COMPLETE
+    operationId: encounter.complete
+    scenarioKind: authorization-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 顾明轩（合成非责任门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: false
+    preconditions:
+      - outpatient_case_responsibility 已将 enc-demo-001 绑定给林景川（practitioner-role-doc-01）
+      - 当前请求操作者为另一名门诊医生顾明轩（practitioner-role-doc-02）
+    request:
+      idempotencyKey: demo-complete-non-resp-20260915-006
+      expectedVersions:
+        Encounter/enc-demo-001: "8"
+      input:
+        encounterId: enc-demo-001
+        encounterVersion: "8"
+    expectedOutcome:
+      httpStatus: 403
+      status: rejected
+      errorCode: OUTPATIENT_RESPONSIBILITY_CONFLICT
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 依据 ABAC 主接诊责任绑定规则拦截非责任医生操作，保护病例临床责任归属唯一性。
+      effects: []
+      recoveryGuidanceZh: 请由首次接诊绑定的主接诊医生完成临床提交或完诊操作。
+      sampleResponse:
+        error:
+          code: OUTPATIENT_RESPONSIBILITY_CONFLICT
+          outcome: definitely_not_sent
+          retryable: false
+          message: 当前就诊已由其他主接诊医生负责，禁止非责任医生接管或提交完诊。
+    relatedRuleIds:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    sourceTestRef: apps/server/tests/outpatient-workflow-http.test.ts
+
+  - id: FIX-PAY-CONFIRM-AMBIGUOUS
+    titleZh: 门诊收款返回未知结果（阻断重收，进入待恢复态）
+    titleEn: Payment confirmation ends in ambiguous outcome and blocks re-collection
+    descriptionZh: 收费员提交检验预付费收款确认（payment.confirm）时支付通道超时返回 unknown；系统持久化未决交易（paymentVersion=1），冻结该费用的一切新收款预览与检查取消，等待查回执恢复。
+    behaviorId: BEH-PAY-CONFIRM
+    operationId: payment.confirm
+    scenarioKind: ambiguous-recovery
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: cashier
+      practitionerLabel: 程思远（合成收费员）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 检验原费用 chg-lab-demo-001（version=1）已通过 payment.preview 冻结预览 prev-pay-demo-001
+      - 模拟支付通道本笔触发超时/未知结果
+    request:
+      idempotencyKey: demo-pay-confirm-ambiguous-20260915-007
+      expectedVersions:
+        ChargeItem/chg-lab-demo-001: "1"
+      input:
+        chargeItemId: chg-lab-demo-001
+        chargeVersion: 1
+        commitToken: tok-demo-pay-preview-001-signed
+        previewId: prev-pay-demo-001
+    expectedOutcome:
+      httpStatus: 200
+      status: recovered
+      outcome: ambiguous
+      retryable: false
+      summaryZh: 交易记录为 unknown（version=1），未放行 LIS 受理，且已锁定该费用的新收款与检查取消入口。
+      effects:
+        - kind: created
+          resource: PaymentTransaction/pay-demo-unknown-001
+          note: 持久化未决收款尝试（paymentVersion=1, resolutionStatus=unknown）
+      recoveryGuidanceZh: 严禁重新发起 payment.preview / payment.confirm 重复收款！请携带原 paymentId 与 expectedPaymentVersion=1 调用 payment.recover 查询冻结渠道终态。
+      sampleResponse:
+        data:
+          paymentId: pay-demo-unknown-001
+          paymentVersion: 1
+          outcome: ambiguous
+          chargeItemId: chg-lab-demo-001
+          releasedForExecution: false
+        warnings:
+          - 支付渠道结果未知，请通过原交易恢复查询收敛终态后再继续办理。
+    relatedRuleIds:
+      - RULE-PAY-UNKNOWN-RECOVER-ONLY
+    sourceTestRef: apps/server/tests/shared-payment-collection-http.test.ts
+
+  - id: FIX-PAY-RECOVER-RECEIPT-SUCCESS
+    titleZh: 未知支付按原交易版本与幂等键查回执恢复（不重收并放行检验）
+    titleEn: Recover ambiguous payment from original receipt without re-collecting
+    descriptionZh: 收费员携带原 paymentId、expectedPaymentVersion=1 与原 ChargeItem 版本调用 payment.recover，只向渠道查询原冻结结果并追加唯一终态（paymentVersion 推进至 2），足额结清后触发一次 LIS 受理放行。
+    behaviorId: BEH-PAY-RECOVER
+    operationId: payment.recover
+    scenarioKind: ambiguous-recovery
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: cashier
+      practitionerLabel: 程思远（合成收费员）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 原收款 pay-demo-unknown-001 处于 unknown 未决状态（version=1）
+      - 原费用 chg-lab-demo-001 处于 version=1 且对应检验申请尚未取消
+    request:
+      idempotencyKey: demo-pay-recover-receipt-20260915-008
+      expectedVersions:
+        ChargeItem/chg-lab-demo-001: "1"
+      input:
+        chargeItemId: chg-lab-demo-001
+        chargeVersion: 1
+        expectedPaymentVersion: 1
+        paymentId: pay-demo-unknown-001
+    expectedOutcome:
+      httpStatus: 200
+      status: recovered
+      outcome: recovered_from_receipt
+      retryable: false
+      summaryZh: 查回执确认原渠道收款已成功，追加唯一 collection_resolution 并将 paymentVersion 推进至 2，不重收款且原子放行检验申请至 LIS 受理队列。
+      effects:
+        - kind: updated
+          resource: PaymentTransaction/pay-demo-unknown-001
+          note: 追加唯一确定终态 succeeded（paymentVersion 1 -> 2）
+        - kind: updated
+          resource: ChargeItem/chg-lab-demo-001
+          note: 费用状态更新为 paid 并触发一次 prepaid-v1 放行
+      recoveryGuidanceZh: 收敛完成后无需补收，检验申请已进入 LIS 自动受理与报告签发流程。
+      sampleResponse:
+        data:
+          paymentId: pay-demo-unknown-001
+          paymentVersion: 2
+          outcome: succeeded
+          chargeItemId: chg-lab-demo-001
+          releasedForExecution: true
+        warnings: []
+    relatedRuleIds:
+      - RULE-PAY-UNKNOWN-RECOVER-ONLY
+      - RULE-INV-PREPAID-RELEASE-GATE
+    sourceTestRef: apps/server/tests/shared-payment-collection-http.test.ts

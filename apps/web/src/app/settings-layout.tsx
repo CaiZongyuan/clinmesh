@@ -113,6 +113,24 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
     sectionEn: 'Developer',
     keywords: ['component', 'catalog', 'ui', '组件', '目录'],
   },
+  {
+    id: 'dev-reflections',
+    path: '/settings/developer/reflections',
+    titleZh: '工具调用反思与摩擦探针参数',
+    titleEn: 'Tool Call Reflections & Watchdog Thresholds',
+    sectionZh: '开发者',
+    sectionEn: 'Developer',
+    keywords: ['reflection', 'watchdog', 'friction', 'tool', 'threshold', 'cooldown', '反思', '探针', '工具', '阈值', '冷却'],
+  },
+  {
+    id: 'open-artifact-studio',
+    path: '/settings/developer/canvas',
+    titleZh: '协作画布（演示文稿 / 表格 / 文档 / 白板）',
+    titleEn: 'Canvas (Slides / Sheets / Docs / Whiteboard)',
+    sectionZh: '开发者',
+    sectionEn: 'Developer',
+    keywords: ['canvas', 'slides', 'sheets', 'docs', 'whiteboard', 'motion', 'pptx', 'xlsx', '协作画布', '画布', '幻灯片', '演示文稿', '表格', '白板'],
+  },
 ]
 
 export function SettingsScopeBadge({

@@ -8,17 +8,22 @@ import {
   forkAgentSessionRequestSchema,
   renameAgentSessionRequestSchema,
   resetAgentSessionRequestSchema,
+  resolveAccessibleDoctorSessionRoles,
   resolveAgentApprovalRequestSchema,
   resolveAgentDevReflectionRequestSchema,
   sendAgentMessageRequestSchema,
   sideChatRequestSchema,
   submitAgentUiBridgeResultRequestSchema,
   testLlmProviderRequestSchema,
+  updateAgentDevReflectionSettingsRequestSchema,
   updateClinicianMemoryRequestSchema,
   type AgentSessionSseEvent,
 } from '@clinmesh/contracts/agent-sessions'
-import type { AgentSessionService } from '../application/agent-session-service.ts'
+import { z } from 'zod'
+import { AgentSessionError, type AgentSessionActor, type AgentSessionService } from '../application/agent-session-service.ts'
 import type { IdentityService } from '../application/identity-service.ts'
+
+const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
 
 export function registerAgentSessionRoutes(
   app: Hono,
@@ -30,9 +35,16 @@ export function registerAgentSessionRoutes(
 ): void {
   const { identity, agentSessions, apiErrorResponse } = options
 
-  async function resolveActor(context: Context) {
+  async function resolveActor(context: Context): Promise<AgentSessionActor> {
     const session = await identity.resolveSessionContext(context.req.raw.headers)
-    return session.actor
+    const accessibleRoleCodes = resolveAccessibleDoctorSessionRoles(
+      session.actor.roleCode,
+      session.availableRoles.map(role => role.code),
+    )
+    return {
+      ...session.actor,
+      accessibleRoleCodes,
+    }
   }
 
   app.get('/api/agents/capabilities', async (context) => {
@@ -58,9 +70,12 @@ export function registerAgentSessionRoutes(
   app.get('/api/agents/providers/catalog', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const refresh = context.req.query('refresh') === '1' || context.req.query('refresh') === 'true'
-      return context.json(agentSessions.providers.getCatalog({ force: refresh }))
+      return context.json(agentSessions.providers.getCatalog({
+        force: refresh,
+        includeLocalProviders: actor.roleCode === 'administrator',
+      }))
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -70,12 +85,16 @@ export function registerAgentSessionRoutes(
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveActor(context)
+      const actor = await resolveActor(context)
       const body = testLlmProviderRequestSchema.parse(await context.req.json())
+      if (body.mode === 'local' && actor.roleCode !== 'administrator') {
+        throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '仅管理员可测试或使用宿主机本地 CLI 服务商凭证。', 403)
+      }
       const result = await agentSessions.providers.testConnection(
         body,
         context.req.raw.headers,
         context.req.raw.signal,
+        { allowLocalProviders: actor.roleCode === 'administrator' },
       )
       return context.json(result)
     } catch (error) {
@@ -243,6 +262,21 @@ export function registerAgentSessionRoutes(
         context.req.param('callId'),
       )
       return context.json({ modelCall })
+    } catch (error) {
+      return apiErrorResponse(context, error)
+    }
+  })
+
+  app.get('/api/agents/sessions/:sessionId/widgets/:callId', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await resolveActor(context)
+      const widget = await agentSessions.getCompletedWidgetContent(
+        actor,
+        context.req.param('sessionId'),
+        context.req.param('callId'),
+      )
+      return context.json(widget)
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -452,6 +486,43 @@ export function registerAgentSessionRoutes(
       return context.json(result)
     } catch (error) {
       return apiErrorResponse(context, error, 'The UI bridge result payload is invalid')
+    }
+  })
+
+  app.get('/api/agents/dev-reflections', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await resolveActor(context)
+      const status = devReflectionStatusQuerySchema.parse(context.req.query('status') || undefined)
+      const result = await agentSessions.listDevReflections(actor, { status })
+      return context.json(result)
+    } catch (error) {
+      return apiErrorResponse(context, error, 'The dev reflections query is invalid')
+    }
+  })
+
+  app.patch('/api/agents/dev-reflections/settings', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = updateAgentDevReflectionSettingsRequestSchema.parse(await context.req.json())
+      const settings = await agentSessions.updateDevReflectionSettings(actor, body)
+      return context.json({ settings })
+    } catch (error) {
+      return apiErrorResponse(context, error, 'The dev reflection settings payload is invalid')
+    }
+  })
+
+  app.post('/api/agents/dev-reflections/settings/reset', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const settings = await agentSessions.resetDevReflectionSettings(actor)
+      return context.json({ settings })
+    } catch (error) {
+      return apiErrorResponse(context, error)
     }
   })
 

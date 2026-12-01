@@ -16,6 +16,7 @@
         let colorMode = 'system'
         let density = 'default'
         let themeId = 'default'
+        let motionMode = 'system'
 
         try {
           const legacyStored = localStorage.getItem(legacyKey)
@@ -34,6 +35,11 @@
             if (v2.density === 'compact' || v2.density === 'default' || v2.density === 'comfortable') {
               density = v2.density
             }
+            if (v2.motionMode === 'system' || v2.motionMode === 'reduced' || v2.motionMode === 'full') {
+              motionMode = v2.motionMode
+            } else if (v2.reduceMotion === true) {
+              motionMode = 'reduced'
+            }
           }
           const params = new URLSearchParams(location.search)
           if (params.get('theme') === 'default') {
@@ -49,6 +55,11 @@
         const resolvedMode = colorMode === 'system'
           ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
           : colorMode
+        const resolvedMotion = motionMode === 'reduced'
+          ? 'reduced'
+          : motionMode === 'full'
+            ? 'full'
+            : (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full')
         root.lang = locale
         root.classList.toggle('dark', resolvedMode === 'dark')
         root.classList.toggle('theme-dark', resolvedMode === 'dark')
@@ -56,6 +67,8 @@
         root.dataset.theme = themeId
         root.dataset.colorMode = resolvedMode
         root.dataset.density = density
+        root.dataset.motion = resolvedMotion
+        root.dataset.motionPref = motionMode
         root.style.colorScheme = resolvedMode
       })()
     </script>

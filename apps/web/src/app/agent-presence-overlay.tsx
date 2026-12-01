@@ -39,7 +39,8 @@ export function AgentPresenceOverlay({ locale = 'zh-CN' }: { locale?: 'zh-CN' | 
   const [traceOpen, setTraceOpen] = useState(false)
 
   const reduceMotionAttr = typeof document !== 'undefined'
-    && document.documentElement.dataset.reduceMotion === 'true'
+    && (document.documentElement.dataset.motion === 'reduced'
+      || document.documentElement.dataset.reduceMotion === 'true')
   const fxDisabled = effectsPaused || reduceMotionAttr
   const showVisualFx = !fxDisabled
   const phaseBadge = phase === 'idle'

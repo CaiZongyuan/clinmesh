@@ -49,9 +49,9 @@ export async function acknowledgeInpatientCompletion(page: Page, title: string) 
 
 /** 等待当前可见 DRG 或手术耗材视图挂载，再进入本视图的可用工具；默认折叠另由六页旅程验收。 */
 export async function openInpatientDrgTools(page: Page) {
-  const panel = page.getByRole('region', { name: /^(DRG 预分组|住院手术)$/ })
+  const panel = page.locator('[role="tabpanel"][data-selected]').getByRole('region', { name: /^(DRG 预分组|住院手术)$/ })
   await expect(panel).toBeVisible()
-  for (const title of ['查看与调整', '费用依据与明细', '治疗耗材预留', '住院自动跟进', '病案与分组核对', '术后核查与责任交接', '手术耗材建议']) {
+  for (const title of ['查看与调整', '费用依据与明细', '治疗耗材预留', '病案与分组核对', '术后核查与责任交接', '手术耗材建议']) {
     if (await panel.locator('summary:visible').filter({ hasText: title }).count() > 0) await openInpatientDisclosure(panel, title)
   }
 }
@@ -67,17 +67,4 @@ export async function expectCompletedSurgeryPreparation(plan: Locator, item: '�
   const recordedAt = row.locator('time')
   await expect(recordedAt).toBeVisible()
   return recordedAt
-}
-
-/** 患者头部的助手跟进菜单按钮，文字是当前跟进状态。 */
-export const followMenu = (page: Page) => page.getByRole('region', { name: '当前住院患者', exact: true }).getByRole('button', { name: /^助手自动跟进：/ })
-
-export async function chooseFollowMenu(page: Page, item: '开启助手自动跟进' | '停止助手自动跟进' | '本次住院 AI 用量') {
-  await followMenu(page).click()
-  await page.getByRole('menuitem', { name: item, exact: true }).click()
-}
-
-export async function expectFollowing(page: Page, on: boolean) {
-  if (on) await expect(followMenu(page)).toHaveAccessibleName('助手自动跟进：正在跟进')
-  else await expect(followMenu(page)).not.toHaveAccessibleName('助手自动跟进：正在跟进')
 }

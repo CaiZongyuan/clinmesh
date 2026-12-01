@@ -423,44 +423,40 @@ export function ConsultationVoiceBar({
       </div>
 
       {/* Live audio meter & polite interim transcript status region (always outside role="toolbar"). */}
-      {(() => {
-        const liveStatusText = capture.interimText.length > 0
-          ? capture.interimText
-          : capture.notice !== null
-            ? capture.notice
-            : capture.status === 'connecting'
-              ? (zh ? '正在连接语音识别服务…' : 'Connecting to speech recognition…')
-              : capture.status === 'holding'
-                ? (zh ? '请说话，松开自动发送，上滑可取消…' : 'Speak now, release to send, slide up to cancel…')
-                : capture.status === 'listening'
-                  ? (zh ? '正在持续收音，说完停顿将自动提问…' : 'Listening continuously — pause to send…')
-                  : capture.status === 'committing'
-                    ? (zh ? '正在完成语音转写…' : 'Finalizing speech transcript…')
-                    : ''
-        const hasLiveStatus = capture.isListening || liveStatusText.length > 0
-        return (
-          <div
-            aria-live="polite"
-            className={hasLiveStatus
-              ? 'flex items-center gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs'
-              : 'sr-only'}
-            data-testid="voice-live-status"
-            role={hasLiveStatus ? 'status' : undefined}
-          >
-            {capture.isListening ? (
-              <span aria-hidden="true" className="flex h-2 w-12 shrink-0 overflow-hidden rounded-full bg-muted">
-                <span
-                  className="h-full bg-primary transition-[width] duration-75 motion-reduce:transition-none"
-                  style={{ width: `${Math.max(8, levelPercent)}%` }}
-                />
-              </span>
-            ) : null}
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
-              {liveStatusText}
-            </span>
-          </div>
-        )
-      })()}
+      <div
+        aria-live="polite"
+        className={capture.isListening || capture.interimText.length > 0 || capture.notice !== null
+          ? 'flex items-center gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs'
+          : 'sr-only'}
+        data-testid="voice-live-status"
+        role={capture.isListening || capture.interimText.length > 0 || capture.notice !== null || capture.status !== 'idle'
+          ? 'status'
+          : undefined}
+      >
+        {capture.isListening ? (
+          <span aria-hidden="true" className="flex h-2 w-12 shrink-0 overflow-hidden rounded-full bg-muted">
+            <span
+              className="h-full bg-primary transition-[width] duration-75 motion-reduce:transition-none"
+              style={{ width: `${Math.max(8, levelPercent)}%` }}
+            />
+          </span>
+        ) : null}
+        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+          {capture.interimText.length > 0
+            ? capture.interimText
+            : capture.notice !== null
+              ? capture.notice
+              : capture.status === 'connecting'
+                ? (zh ? '正在连接语音识别服务…' : 'Connecting to speech recognition…')
+                : capture.status === 'holding'
+                  ? (zh ? '请说话，松开自动发送，上滑可取消…' : 'Speak now, release to send, slide up to cancel…')
+                  : capture.status === 'listening'
+                    ? (zh ? '正在持续收音，说完停顿将自动提问…' : 'Listening continuously — pause to send…')
+                    : capture.status === 'committing'
+                      ? (zh ? '正在完成语音转写…' : 'Finalizing speech transcript…')
+                      : ''}
+        </span>
+      </div>
 
       {capture.error !== null || speechError !== null ? (
         <Alert variant="destructive">

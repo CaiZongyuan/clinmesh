@@ -9,7 +9,9 @@ import type {
   Density,
   FontSize,
   LegacyWebPreferencesV1,
+  MotionMode,
   ResolvedColorMode,
+  ResolvedMotionMode,
   Theme,
   ThemeOptionValue,
   UiFont,
@@ -27,6 +29,7 @@ import {
   INSTALLED_THEMES_STORE_NAME,
   LEGACY_PREFERENCES_STORAGE_KEY,
   MAX_INSTALLED_THEMES,
+  MOTION_MODES,
   THEME_SAFE_MODE_SESSION_KEY,
   UI_FONTS,
 } from './types.ts'
@@ -42,6 +45,7 @@ export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = {
   contentLeading: 'default',
   density: 'default',
   railMode: 'rail',
+  motionMode: 'system',
   reduceMotion: false,
   highContrast: false,
 }
@@ -96,6 +100,35 @@ function isDensity(v: unknown): v is Density {
   return typeof v === 'string' && (DENSITIES as readonly string[]).includes(v)
 }
 
+function isMotionMode(v: unknown): v is MotionMode {
+  return typeof v === 'string' && (MOTION_MODES as readonly string[]).includes(v)
+}
+
+export function normalizeMotionPreferences(raw: {
+  motionMode?: unknown
+  reduceMotion?: unknown
+}): { motionMode: MotionMode; reduceMotion: boolean } {
+  if (isMotionMode(raw.motionMode)) {
+    return {
+      motionMode: raw.motionMode,
+      reduceMotion: raw.motionMode === 'reduced',
+    }
+  }
+  if (raw.reduceMotion === true) {
+    return { motionMode: 'reduced', reduceMotion: true }
+  }
+  return { motionMode: 'system', reduceMotion: false }
+}
+
+export function resolveMotionMode(motionMode: MotionMode): ResolvedMotionMode {
+  if (motionMode === 'reduced') return 'reduced'
+  if (motionMode === 'full') return 'full'
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full'
+  }
+  return 'full'
+}
+
 export function migrateLegacyPreferences(rawV1: unknown): AppearancePreferences {
   if (!isRecord(rawV1)) return DEFAULT_APPEARANCE_PREFERENCES
   const colorMode: ColorMode = isColorMode(rawV1.theme) ? rawV1.theme : 'system'
@@ -116,6 +149,10 @@ export function readAppearancePreferences(): AppearancePreferences {
     if (rawV2 !== null) {
       const parsed: unknown = JSON.parse(rawV2)
       if (isRecord(parsed) && parsed.version === 2) {
+        const motion = normalizeMotionPreferences({
+          motionMode: parsed.motionMode,
+          reduceMotion: parsed.reduceMotion,
+        })
         return {
           version: 2,
           colorMode: isColorMode(parsed.colorMode) ? parsed.colorMode : 'system',
@@ -129,7 +166,8 @@ export function readAppearancePreferences(): AppearancePreferences {
           contentLeading: isContentLeading(parsed.contentLeading) ? parsed.contentLeading : 'default',
           density: isDensity(parsed.density) ? parsed.density : 'default',
           railMode: isRailMode(parsed.railMode) ? parsed.railMode : 'rail',
-          reduceMotion: parsed.reduceMotion === true,
+          motionMode: motion.motionMode,
+          reduceMotion: motion.reduceMotion,
           highContrast: parsed.highContrast === true,
         }
       }
@@ -291,15 +329,60 @@ function clearThemeOptionAttributes(el: HTMLElement): void {
   for (const name of toRemove) el.removeAttribute(name)
 }
 
+const COLOR_TRANSITION_PROPERTIES = new Set([
+  'color',
+  'background-color',
+  'border-color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'border-inline-start-color',
+  'border-inline-end-color',
+  'border-block-start-color',
+  'border-block-end-color',
+  'outline-color',
+  'box-shadow',
+  'fill',
+  'stroke',
+  'text-decoration-color',
+])
+
+/**
+ * Cancels in-flight color/border/shadow CSS transitions in the same paint frame
+ * when light/dark mode flips so surfaces and borders snap atomically without
+ * trailing color smears while keeping motion transforms intact.
+ */
+function cancelColorTransitionsOnThemeFlip(): void {
+  if (typeof document === 'undefined' || typeof document.getAnimations !== 'function') return
+  const flushAndCancel = () => {
+    // Force a single synchronous style resolution so newly started color transitions appear in getAnimations().
+    void document.documentElement.offsetHeight
+    for (const anim of document.getAnimations()) {
+      const transitionProp = (anim as { transitionProperty?: string }).transitionProperty
+      if (typeof transitionProp === 'string' && COLOR_TRANSITION_PROPERTIES.has(transitionProp)) {
+        anim.cancel()
+      }
+    }
+  }
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(flushAndCancel)
+  } else {
+    flushAndCancel()
+  }
+}
+
 export function applyAppearanceToDom(options: {
   prefs: AppearancePreferences
   resolvedMode: ResolvedColorMode
+  resolvedMotionMode?: ResolvedMotionMode
   installedThemes: readonly Theme[]
   safeMode: boolean
   previewThemeId: string | null
   appRoot?: HTMLElement | null
 }): Theme {
   const { prefs, resolvedMode, installedThemes, safeMode, previewThemeId, appRoot } = options
+  const resolvedMotion = options.resolvedMotionMode ?? resolveMotionMode(prefs.motionMode)
   const targetId = safeMode ? DEFAULT_THEME_ID : (previewThemeId ?? prefs.theme)
   const theme: Theme =
     findBuiltInTheme(targetId) ??
@@ -307,6 +390,9 @@ export function applyAppearanceToDom(options: {
     BUILT_IN_THEMES[0]!
 
   if (typeof document === 'undefined') return theme
+
+  const previousMode = document.documentElement.dataset.colorMode
+  const didColorModeFlip = previousMode !== undefined && previousMode !== resolvedMode
 
   const targets: HTMLElement[] = [document.documentElement]
   if (appRoot) targets.push(appRoot)
@@ -323,6 +409,8 @@ export function applyAppearanceToDom(options: {
     el.dataset.theme = theme.id
     el.dataset.colorMode = resolvedMode
     el.dataset.density = prefs.density
+    el.dataset.motion = resolvedMotion
+    el.dataset.motionPref = prefs.motionMode
     el.dataset.fontSize = legacySize
     el.style.setProperty('--clinmesh-font-scale', fontScale)
     clearThemeOptionAttributes(el)
@@ -332,7 +420,14 @@ export function applyAppearanceToDom(options: {
   }
 
   ensureStyleElement(THEME_STYLE_ID).textContent = theme.css
-  ensureStyleElement(OVERRIDE_STYLE_ID).textContent = compileAppearanceOverrides(theme, prefs)
+  ensureStyleElement(OVERRIDE_STYLE_ID).textContent = compileAppearanceOverrides(theme, {
+    ...prefs,
+    reduceMotion: resolvedMotion === 'reduced',
+  })
+
+  if (didColorModeFlip) {
+    cancelColorTransitionsOnThemeFlip()
+  }
   return theme
 }
 

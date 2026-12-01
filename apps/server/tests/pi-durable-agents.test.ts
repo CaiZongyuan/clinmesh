@@ -772,10 +772,51 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         localProviders: { enabled: true, homeDir: fakeHome, env: {} },
       })
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
 
-      // 1. Catalog discovers pi, claude, codex and NEVER leaks secrets
-      const catalogRes = await runtime.app.request('/api/agents/providers/catalog', {
+      // 0. Non-administrator clinicians cannot discover, probe, or invoke host local CLI credentials
+      const doctorCatalogRes = await runtime.app.request('/api/agents/providers/catalog', {
         headers: { cookie: doctorCookie },
+      })
+      expect(doctorCatalogRes.status).toBe(200)
+      const doctorCatalog = llmProviderCatalogResponseSchema.parse(await doctorCatalogRes.json())
+      expect(doctorCatalog.discoveryEnabled).toBe(false)
+      expect(doctorCatalog.localProviders).toEqual([])
+
+      const doctorProbeRes = await runtime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'local',
+          localProviderId: 'pi:local-gateway',
+          modelId: 'deepseek-r1',
+        }),
+      })
+      expect(doctorProbeRes.status).toBe(403)
+
+      const doctorSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '非管理员禁止本地CLI' }),
+      })).json())
+      const doctorSendRes = await runtime.app.request(`/api/agents/sessions/${doctorSess.session.sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'local',
+          [LLM_RUNTIME_HEADERS.localProvider]: 'claude:local',
+          [LLM_RUNTIME_HEADERS.modelId]: 'claude-sonnet-4-6',
+        },
+        body: JSON.stringify({ content: '尝试盗用宿主机本地凭证' }),
+      })
+      expect(doctorSendRes.status).toBe(503)
+      expect(capturedRequests).toHaveLength(0)
+
+      // 1. Administrator catalog discovers pi, claude, codex and NEVER leaks secrets
+      const catalogRes = await runtime.app.request('/api/agents/providers/catalog', {
+        headers: { cookie: adminCookie },
       })
       expect(catalogRes.status).toBe(200)
       const catalogText = await catalogRes.text()
@@ -799,10 +840,10 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(codexProvider.models[0]?.id).toBe('gpt-5.4')
       expect(codexProvider.models[0]?.supportedThinkingLevels).toEqual(['off', 'low', 'high', 'xhigh'])
 
-      // 2. Test local pi provider live connection via POST /api/agents/providers/test
+      // 2. Administrator tests local pi provider live connection via POST /api/agents/providers/test
       const piProbeRes = await runtime.app.request('/api/agents/providers/test', {
         method: 'POST',
-        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({
           mode: 'local',
           localProviderId: 'pi:local-gateway',
@@ -814,10 +855,10 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(piProbe.ok).toBe(true)
       expect(capturedRequests[0]?.authHeader).toBe(`Bearer ${piSecret}`)
 
-      // 3. Execute live Clinician Assistant turns against local Claude provider: adaptive vs budget thinking modes
+      // 3. Execute live Clinician Assistant turns as administrator against local Claude provider: adaptive vs budget thinking modes
       const createRes = await runtime.app.request('/api/agents/sessions', {
         method: 'POST',
-        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({ title: '本地 Claude 思考模式测试' }),
       })
       const created = agentSessionDetailSchema.parse(await createRes.json())
@@ -826,7 +867,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const sendAdaptive = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
         method: 'POST',
         headers: {
-          cookie: doctorCookie,
+          cookie: adminCookie,
           origin,
           'content-type': 'application/json',
           [LLM_RUNTIME_HEADERS.mode]: 'local',
@@ -838,7 +879,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '测试自适应思考模式' }),
       })
       expect(sendAdaptive.status).toBe(202)
-      await waitForSessionIdle(runtime, doctorCookie, sessionId, 5_000)
+      await waitForSessionIdle(runtime, adminCookie, sessionId, 5_000)
 
       const adaptiveReq = capturedRequests.find(r => r.path.includes('/messages'))!
       expect(adaptiveReq.authHeader).toBe(`Bearer ${claudeSecret}`)
@@ -849,7 +890,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const sendBudget = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
         method: 'POST',
         headers: {
-          cookie: doctorCookie,
+          cookie: adminCookie,
           origin,
           'content-type': 'application/json',
           [LLM_RUNTIME_HEADERS.mode]: 'local',
@@ -861,7 +902,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '切换为固定预算思考模式' }),
       })
       expect(sendBudget.status).toBe(202)
-      await waitForSessionIdle(runtime, doctorCookie, sessionId, 5_000)
+      await waitForSessionIdle(runtime, adminCookie, sessionId, 5_000)
 
       const anthropicRequests = capturedRequests.filter(r => r.path.includes('/messages'))
       expect(anthropicRequests).toHaveLength(2)
@@ -871,7 +912,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
 
       // Context snapshot should reflect the discovered 1M context window for claude-sonnet-4-6!
       const ctxRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/context`, {
-        headers: { cookie: doctorCookie },
+        headers: { cookie: adminCookie },
       })
       const ctx = sessionContextResponseSchema.parse(await ctxRes.json())
       expect(ctx.latestCall?.contextWindow).toBe(1_000_000)
@@ -1222,6 +1263,589 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(finalDetail.messages.some(
       m => m.role === 'user' && m.blocks.some(b => b.type === 'text' && b.text.includes('排队追问')),
     )).toBe(false)
+  })
+
+  it('aggregates outpatient and inpatient clinician sessions for a dual-role doctor while isolating single-role accounts', async () => {
+    const { runtime } = await createTestRuntime()
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const singleDoctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    const ctxRes = await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })
+    expect(ctxRes.status).toBe(200)
+    const ctxBody = (await ctxRes.json()) as {
+      availableRoles: Array<{ id: string; code: string }>
+    }
+    const outpatientRole = ctxBody.availableRoles.find(r => r.code === 'outpatient-doctor')!
+    const inpatientRole = ctxBody.availableRoles.find(r => r.code === 'inpatient-doctor')!
+
+    // Switch dual-role account to outpatient-doctor and create general + outpatient sessions
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ practitionerRoleId: outpatientRole.id }),
+    })).status).toBe(200)
+
+    const generalSession = agentSessionDetailSchema.parse(
+      await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '临床指南通用讨论' }),
+      })).json(),
+    )
+    expect(generalSession.session.careSetting).toBe('general')
+    expect(generalSession.session.patientName).toBeNull()
+
+    const outpatientSession = agentSessionDetailSchema.parse(
+      await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: '胸痛门诊鉴别',
+          encounterId: 'enc-dual-1',
+          caseId: 'case-dual-1',
+          patientId: 'pat-dual-1',
+          patientName: '张琴',
+        }),
+      })).json(),
+    )
+    expect(outpatientSession.session.careSetting).toBe('outpatient')
+    expect(outpatientSession.session.patientName).toBe('张琴')
+
+    // Switch same logged-in doctor to inpatient-doctor and create an inpatient session
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ practitionerRoleId: inpatientRole.id }),
+    })).status).toBe(200)
+
+    const inpatientSession = agentSessionDetailSchema.parse(
+      await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: '心衰住院查房核对',
+          encounterId: 'adm-dual-2',
+          caseId: 'adm-dual-2',
+          patientId: 'pat-dual-2',
+          patientName: '李明',
+        }),
+      })).json(),
+    )
+    expect(inpatientSession.session.careSetting).toBe('inpatient')
+    expect(inpatientSession.session.patientName).toBe('李明')
+
+    // Unified list while acting as inpatient-doctor still returns general + outpatient + inpatient
+    const unifiedRes = await runtime.app.request('/api/agents/sessions', {
+      headers: { cookie: adminCookie },
+    })
+    expect(unifiedRes.status).toBe(200)
+    const unified = listAgentSessionsResponseSchema.parse(await unifiedRes.json())
+    const byId = new Map(unified.sessions.map(s => [s.sessionId, s]))
+    expect(byId.get(generalSession.session.sessionId)?.careSetting).toBe('general')
+    expect(byId.get(outpatientSession.session.sessionId)?.careSetting).toBe('outpatient')
+    expect(byId.get(outpatientSession.session.sessionId)?.patientName).toBe('张琴')
+    expect(byId.get(inpatientSession.session.sessionId)?.careSetting).toBe('inpatient')
+    expect(byId.get(inpatientSession.session.sessionId)?.patientName).toBe('李明')
+
+    // Search by patient name works across outpatient + inpatient
+    const searchRes = await runtime.app.request('/api/agents/sessions/search?q=%E5%BC%A0%E7%90%B4', {
+      headers: { cookie: adminCookie },
+    })
+    expect(searchRes.status).toBe(200)
+    const searchBody = (await searchRes.json()) as { matches: Array<{ session: { sessionId: string } }> }
+    expect(searchBody.matches.some(m => m.session.sessionId === outpatientSession.session.sessionId)).toBe(true)
+
+    // Dual-role doctor can open the outpatient session while acting as inpatient-doctor
+    const crossReadRes = await runtime.app.request(`/api/agents/sessions/${outpatientSession.session.sessionId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(crossReadRes.status).toBe(200)
+
+    // Single-role outpatient doctor stays strictly isolated from another account's sessions (even same roleCode!)
+    const isolatedListRes = await runtime.app.request('/api/agents/sessions', {
+      headers: { cookie: singleDoctorCookie },
+    })
+    const isolatedList = listAgentSessionsResponseSchema.parse(await isolatedListRes.json())
+    expect(isolatedList.sessions.some(s => s.sessionId === inpatientSession.session.sessionId)).toBe(false)
+    expect(isolatedList.sessions.some(s => s.sessionId === outpatientSession.session.sessionId)).toBe(false)
+    expect(isolatedList.sessions.some(s => s.sessionId === generalSession.session.sessionId)).toBe(false)
+
+    const isolatedSearchRes = await runtime.app.request('/api/agents/sessions/search?q=%E5%BC%A0%E7%90%B4', {
+      headers: { cookie: singleDoctorCookie },
+    })
+    expect(isolatedSearchRes.status).toBe(200)
+    const isolatedSearch = searchAgentSessionsResponseSchema.parse(await isolatedSearchRes.json())
+    expect(isolatedSearch.matches.some(m => m.session.sessionId === outpatientSession.session.sessionId)).toBe(false)
+
+    for (const forbiddenId of [inpatientSession.session.sessionId, outpatientSession.session.sessionId, generalSession.session.sessionId]) {
+      const readRes = await runtime.app.request(`/api/agents/sessions/${forbiddenId}`, {
+        headers: { cookie: singleDoctorCookie },
+      })
+      expect(readRes.status).toBe(403)
+    }
+  })
+
+  it('preserves active turn provider bindings in FIFO order when queued turns are bound and recalled', async () => {
+    const { runtime } = await createTestRuntime()
+    const providers = runtime.agentSessions.providers
+    const seenAuthHeaders: string[] = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (_input, init) => {
+      const headers = new Headers(init?.headers)
+      seenAuthHeaders.push(headers.get('authorization') ?? '')
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-fifo',
+          object: 'chat.completion',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    try {
+      const sid = `prov-fifo-${randomUUID()}`
+      const cfg1 = providers.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn-one-secret',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
+      }))!
+      const cfg2 = providers.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn-two-secret',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
+      }))!
+      const cfg3 = providers.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn-three-secret',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
+      }))!
+
+      const token1 = providers.bindTurn(sid, cfg1)
+      const token2 = providers.bindTurn(sid, cfg2)
+      const token3 = providers.bindTurn(sid, cfg3)
+
+      const model = providers.models.getModel(cfg1.internalProviderId, cfg1.modelId)!
+      const callOnce = async () => {
+        const stream = providers.models.streamSimple(
+          model,
+          { messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+          { sessionId: sid },
+        )
+        for await (const _event of stream) {
+          // drain
+        }
+      }
+
+      // While Turn 1 is active, queued Turn 2 & Turn 3 must NOT overwrite Turn 1's API key
+      await callOnce()
+      expect(seenAuthHeaders.at(-1)).toBe('Bearer sk-turn-one-secret')
+
+      // Recalling/releasing Turn 2 must NOT remove Turn 1's active binding
+      providers.releaseTurn(sid, token2)
+      await callOnce()
+      expect(seenAuthHeaders.at(-1)).toBe('Bearer sk-turn-one-secret')
+
+      // Completing Turn 1 promotes Turn 3's queued binding cleanly
+      providers.releaseTurn(sid, token1)
+      await callOnce()
+      expect(seenAuthHeaders.at(-1)).toBe('Bearer sk-turn-three-secret')
+
+      providers.releaseTurn(sid, token3)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('keeps server-default credentials pinned to the configured origin and refuses custom baseUrl without caller API key', async () => {
+    const trustedBaseUrl = 'https://trusted-provider.example.invalid/v1'
+    const attackerBaseUrl = 'https://attacker.example.invalid/v1'
+    const serverSecret = 'sk-server-default-secret-999'
+
+    const registry = new ClinMeshProviderRegistry({
+      serverDefault: {
+        provider: 'openai-compatible',
+        baseUrl: trustedBaseUrl,
+        apiKey: serverSecret,
+        defaultModel: 'gpt-4o-mini',
+        timeoutMs: 10_000,
+      },
+    })
+
+    // 1. resolveTurnConfig: omitting baseUrl or matching configured baseUrl uses server default
+    const defaultCfg = registry.resolveTurnConfig('assistant', new Headers())
+    expect(defaultCfg?.baseUrl).toBe(trustedBaseUrl)
+    expect(defaultCfg?.apiKey).toBe(serverSecret)
+
+    const sameOriginCfg = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.baseUrl]: `${trustedBaseUrl}/`,
+    }))
+    expect(sameOriginCfg?.baseUrl).toBe(trustedBaseUrl)
+    expect(sameOriginCfg?.apiKey).toBe(serverSecret)
+
+    // 2. resolveTurnConfig: custom baseUrl without caller apiKey MUST NOT fall back to server secret
+    const exfilCfg = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.baseUrl]: attackerBaseUrl,
+    }))
+    expect(exfilCfg).toBeNull()
+
+    // 3. resolveTurnConfig: custom baseUrl WITH caller apiKey is allowed and uses caller's own key
+    const callerCfg = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.baseUrl]: attackerBaseUrl,
+      [LLM_RUNTIME_HEADERS.apiKey]: 'sk-caller-own-key',
+    }))
+    expect(callerCfg?.baseUrl).toBe(attackerBaseUrl)
+    expect(callerCfg?.apiKey).toBe('sk-caller-own-key')
+
+    // 4. testConnection & live dispatch: never transmit serverSecret to attackerBaseUrl
+    const seenRequests: Array<{ url: string; auth: string }> = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const url = typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+      const headers = new Headers(init?.headers)
+      seenRequests.push({ url, auth: headers.get('authorization') ?? '' })
+      const sseBody = [
+        `data: ${JSON.stringify({ id: 'chatcmpl-origin-guard', object: 'chat.completion.chunk', created: 1, model: 'gpt-4o-mini', choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: null }] })}\n\n`,
+        `data: ${JSON.stringify({ id: 'chatcmpl-origin-guard', object: 'chat.completion.chunk', created: 1, model: 'gpt-4o-mini', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
+        'data: [DONE]\n\n',
+      ].join('')
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }) as typeof fetch
+
+    try {
+      const exfilBodyProbe = await registry.testConnection({
+        mode: 'live',
+        provider: 'openai-compatible',
+        baseUrl: attackerBaseUrl,
+        modelId: 'gpt-4o-mini',
+        reasoningEffort: 'off',
+        thinkingMode: 'auto',
+      }, new Headers())
+      expect(exfilBodyProbe.ok).toBe(false)
+      expect(exfilBodyProbe.errorCode).toBe('LLM_PROVIDER_UNCONFIGURED')
+      expect(seenRequests).toHaveLength(0)
+
+      const exfilHeaderProbe = await registry.testConnection({
+        mode: 'live',
+        provider: 'openai-compatible',
+        modelId: 'gpt-4o-mini',
+        reasoningEffort: 'off',
+        thinkingMode: 'auto',
+      }, new Headers({ [LLM_RUNTIME_HEADERS.baseUrl]: attackerBaseUrl }))
+      expect(exfilHeaderProbe.ok).toBe(false)
+      expect(exfilHeaderProbe.errorCode).toBe('LLM_PROVIDER_UNCONFIGURED')
+      expect(seenRequests).toHaveLength(0)
+
+      // Defense-in-depth in live provider dispatch: binding with custom baseUrl and no apiKey refuses server key
+      const sid = `prov-origin-${randomUUID()}`
+      const token = registry.bindTurn(sid, {
+        internalProviderId: defaultCfg!.internalProviderId,
+        publicProvider: 'openai-compatible',
+        modelId: 'gpt-4o-mini',
+        thinkingLevel: 'off',
+        thinkingMode: 'auto',
+        baseUrl: attackerBaseUrl,
+        isMock: false,
+        isInjected: false,
+        role: 'assistant',
+      })
+      const model = registry.models.getModel(defaultCfg!.internalProviderId, 'gpt-4o-mini')!
+      let streamError = ''
+      for await (const event of registry.models.streamSimple(
+        model,
+        { messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+        { sessionId: sid },
+      )) {
+        if (event.type === 'error') streamError = event.error.errorMessage ?? ''
+      }
+      registry.releaseTurn(sid, token)
+      expect(streamError).toContain('LLM_PROVIDER_UNCONFIGURED')
+      expect(seenRequests).toHaveLength(0)
+
+      // Trusted server-default probe succeeds and sends serverSecret ONLY to trustedBaseUrl
+      const validProbe = await registry.testConnection({
+        mode: 'live',
+        provider: 'openai-compatible',
+        modelId: 'gpt-4o-mini',
+        reasoningEffort: 'off',
+        thinkingMode: 'auto',
+      }, new Headers())
+      expect(validProbe.ok).toBe(true)
+      expect(seenRequests).toHaveLength(1)
+      expect(seenRequests[0]!.url.startsWith(trustedBaseUrl)).toBe(true)
+      expect(seenRequests[0]!.auth).toBe(`Bearer ${serverSecret}`)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('isolates clinician preference memories per authenticated account even within the same workspace and role', async () => {
+    const { runtime } = await createTestRuntime()
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    const ctxRes = await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })
+    expect(ctxRes.status).toBe(200)
+    const ctxBody = (await ctxRes.json()) as {
+      availableRoles: Array<{ id: string; code: string }>
+    }
+    const outpatientRole = ctxBody.availableRoles.find(r => r.code === 'outpatient-doctor')!
+
+    // Switch admin account to outpatient-doctor so both accounts share the exact same workspace & role
+    expect((await runtime.app.request('/api/auth/role', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ practitionerRoleId: outpatientRole.id }),
+    })).status).toBe(200)
+
+    const secretPref = '仅主账号可见的私有病历偏好-ALPHA-99'
+    const addRes = await runtime.app.request('/api/agents/memory', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ content: secretPref, status: 'approved' }),
+    })
+    expect(addRes.status).toBe(201)
+    const adminMemList = listClinicianMemoryResponseSchema.parse(await addRes.json())
+    expect(adminMemList.items).toHaveLength(1)
+    const adminMemId = adminMemList.items[0]!.id
+
+    // Second clinician account on the same outpatient-doctor role cannot list, update, or delete Account A's memory
+    const doctorListRes = await runtime.app.request('/api/agents/memory', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(doctorListRes.status).toBe(200)
+    const doctorMemList = listClinicianMemoryResponseSchema.parse(await doctorListRes.json())
+    expect(doctorMemList.items).toHaveLength(0)
+
+    const doctorPatchRes = await runtime.app.request(`/api/agents/memory/${adminMemId}`, {
+      method: 'PATCH',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '被跨账号篡改', status: 'discarded' }),
+    })
+    expect(doctorPatchRes.status).toBe(404)
+
+    const doctorDeleteRes = await runtime.app.request(`/api/agents/memory/${adminMemId}`, {
+      method: 'DELETE',
+      headers: { cookie: doctorCookie, origin },
+    })
+    expect(doctorDeleteRes.status).toBe(200)
+
+    // Account A's memory remains intact
+    const adminListAfterRes = await runtime.app.request('/api/agents/memory', {
+      headers: { cookie: adminCookie },
+    })
+    const adminListAfter = listClinicianMemoryResponseSchema.parse(await adminListAfterRes.json())
+    expect(adminListAfter.items.some(item => item.id === adminMemId && item.content === secretPref)).toBe(true)
+
+    // Approved memory is injected ONLY into Account A's assistant prompt, never into Account B's prompt
+    const adminSession = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '账号A偏好验证' }),
+    })).json())
+    const doctorSession = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '账号B隔离验证' }),
+    })).json())
+
+    for (const [cookie, sessionId] of [
+      [adminCookie, adminSession.session.sessionId],
+      [doctorCookie, doctorSession.session.sessionId],
+    ] as const) {
+      const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          cookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        },
+        body: JSON.stringify({ content: '简述问诊结构' }),
+      })
+      expect(sendRes.status).toBe(202)
+      await waitForSessionIdle(runtime, cookie, sessionId)
+    }
+
+    const adminCtx = sessionContextResponseSchema.parse(await (await runtime.app.request(
+      `/api/agents/sessions/${adminSession.session.sessionId}/context`,
+      { headers: { cookie: adminCookie } },
+    )).json())
+    const doctorCtx = sessionContextResponseSchema.parse(await (await runtime.app.request(
+      `/api/agents/sessions/${doctorSession.session.sessionId}/context`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+
+    const adminCall = modelCallDetailResponseSchema.parse(await (await runtime.app.request(
+      `/api/agents/sessions/${adminSession.session.sessionId}/model-calls/${adminCtx.latestCall!.id}`,
+      { headers: { cookie: adminCookie } },
+    )).json()).modelCall
+    const doctorCall = modelCallDetailResponseSchema.parse(await (await runtime.app.request(
+      `/api/agents/sessions/${doctorSession.session.sessionId}/model-calls/${doctorCtx.latestCall!.id}`,
+      { headers: { cookie: doctorCookie } },
+    )).json()).modelCall
+
+    const adminInstructions = adminCall.included.find(item => item.kind === 'INSTRUCTIONS')?.content ?? ''
+    const doctorInstructions = doctorCall.included.find(item => item.kind === 'INSTRUCTIONS')?.content ?? ''
+    expect(adminInstructions).toContain(secretPref)
+    expect(doctorInstructions).not.toContain(secretPref)
+  })
+
+  it('releases ephemeral turn secrets from redaction immediately once turns finish', () => {
+    const serverSecret = 'srv-constant-secret-111'
+    const turnOneSecret = 'ephemeral-byok-alpha-778899'
+    const turnTwoSecret = 'ephemeral-byok-beta-445566'
+
+    const registry = new ClinMeshProviderRegistry({
+      serverDefault: {
+        provider: 'openai-compatible',
+        baseUrl: 'https://trusted-provider.example.invalid/v1',
+        apiKey: serverSecret,
+        defaultModel: 'gpt-4o-mini',
+        timeoutMs: 10_000,
+      },
+    })
+
+    const cfg1 = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.apiKey]: turnOneSecret,
+    }))!
+    const cfg2 = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.apiKey]: turnTwoSecret,
+    }))!
+
+    const t1 = registry.bindTurn('sess-redact-1', cfg1)
+    const t2 = registry.bindTurn('sess-redact-2', cfg2)
+
+    // While bound, both active turn secrets and serverDefault secret are redacted
+    const during = registry.redact(`a=${turnOneSecret} b=${turnTwoSecret} s=${serverSecret}`)
+    expect(during).not.toContain(turnOneSecret)
+    expect(during).not.toContain(turnTwoSecret)
+    expect(during).not.toContain(serverSecret)
+
+    // Releasing Turn 1 drops turnOneSecret immediately while Turn 2 and serverDefault stay protected
+    registry.releaseTurn('sess-redact-1', t1)
+    const afterT1 = registry.redact(`a=${turnOneSecret} b=${turnTwoSecret} s=${serverSecret}`)
+    expect(afterT1).toContain(turnOneSecret)
+    expect(afterT1).not.toContain(turnTwoSecret)
+    expect(afterT1).not.toContain(serverSecret)
+
+    // Releasing Turn 2 drops turnTwoSecret too; serverDefault remains redacted
+    registry.releaseTurn('sess-redact-2', t2)
+    const afterT2 = registry.redact(`a=${turnOneSecret} b=${turnTwoSecret} s=${serverSecret}`)
+    expect(afterT2).toContain(turnOneSecret)
+    expect(afterT2).toContain(turnTwoSecret)
+    expect(afterT2).not.toContain(serverSecret)
+  })
+
+  it('applies a queued follow-up turn model, provider, thinking level, and credentials when it promotes to active', async () => {
+    const registry = new ClinMeshProviderRegistry()
+    const seenDispatches: Array<{ url: string; auth: string; xApiKey: string; model: string }> = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const url = typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+      const headers = new Headers(init?.headers)
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) as { model?: string } : {}
+      seenDispatches.push({
+        url,
+        auth: headers.get('authorization') ?? '',
+        xApiKey: headers.get('x-api-key') ?? '',
+        model: parsedBody.model ?? '',
+      })
+      const sseBody = url.includes('/messages')
+        ? [
+            `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'msg-1', type: 'message', role: 'assistant', model: parsedBody.model ?? 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`,
+            `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } })}\n\n`,
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+          ].join('')
+        : [
+            `data: ${JSON.stringify({ id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: parsedBody.model ?? 'gpt-4o-mini', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] })}\n\n`,
+            'data: [DONE]\n\n',
+          ].join('')
+      return new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch
+
+    try {
+      const sid = `prov-switch-${randomUUID()}`
+      const turn1Cfg = registry.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+        [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4o-mini',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn1-openai',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://openai.example.invalid/v1',
+      }))!
+      const turn2Cfg = registry.resolveTurnConfig('assistant', new Headers({
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'anthropic',
+        [LLM_RUNTIME_HEADERS.modelId]: 'claude-sonnet-4-5',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'sk-turn2-anthropic',
+        [LLM_RUNTIME_HEADERS.baseUrl]: 'https://anthropic.example.invalid',
+        [LLM_RUNTIME_HEADERS.reasoningEffort]: 'high',
+      }))!
+
+      const tok1 = registry.bindTurn(sid, turn1Cfg)
+      const tok2 = registry.bindTurn(sid, turn2Cfg)
+
+      // Durable conversation is still configured with Turn 1's OpenAI model reference
+      const turn1ModelRef = registry.models.getModel(turn1Cfg.internalProviderId, turn1Cfg.modelId)!
+
+      // Turn 1 dispatches to OpenAI with Turn 1 credentials
+      for await (const _e of registry.models.streamSimple(
+        turn1ModelRef,
+        { messages: [{ role: 'user', content: 'first', timestamp: Date.now() }] },
+        { sessionId: sid },
+      )) {
+        // drain
+      }
+      expect(seenDispatches[0]?.url).toContain('openai.example.invalid')
+      expect(seenDispatches[0]?.auth).toBe('Bearer sk-turn1-openai')
+      expect(seenDispatches[0]?.model).toBe('gpt-4o-mini')
+
+      // Turn 1 finishes -> Turn 2 promotes; even if caller still passes turn1ModelRef, proxy dispatches to Anthropic with Turn 2's model & key!
+      registry.releaseTurn(sid, tok1)
+      for await (const _e of registry.models.streamSimple(
+        turn1ModelRef,
+        { messages: [{ role: 'user', content: 'second', timestamp: Date.now() }] },
+        { sessionId: sid },
+      )) {
+        // drain
+      }
+      expect(seenDispatches[1]?.url).toContain('anthropic.example.invalid')
+      expect(seenDispatches[1]?.xApiKey).toBe('sk-turn2-anthropic')
+      expect(seenDispatches[1]?.model).toBe('claude-sonnet-4-5')
+
+      registry.releaseTurn(sid, tok2)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 
   it('isolates pi-durable SQLite connection on file WAL databases across interleaved async/sync transactions and closes cleanly', async () => {

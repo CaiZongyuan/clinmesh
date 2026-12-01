@@ -34,6 +34,6 @@ export default defineConfig({
   },
   projects: [
     { name: 'contracts', testMatch: '**/*.browser.test.ts', timeout: 30_000 },
-    { name: 'web', testMatch: '**/e2e/*.spec.ts' },
+    { name: 'web', testMatch: 'web/e2e/*.spec.ts' },
   ],
 })

@@ -14,17 +14,19 @@ import {
   BookMarkedIcon,
   CornerDownRightIcon,
   DownloadIcon,
+  FileCode2Icon,
   GitForkIcon,
   LayersIcon,
   MessageSquareQuoteIcon,
   Minimize2Icon,
   RotateCcwIcon,
   SendHorizontalIcon,
+  SparklesIcon,
   SquareIcon,
   Undo2Icon,
   XIcon,
 } from 'lucide-react'
-import { type RefObject, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AssistantDictationBanner,
   AssistantVoiceDictateButton,
@@ -120,9 +122,21 @@ export interface AssistantComposerProps {
   attachedEntities: readonly ClinicalEntityMention[]
   onAttachEntity: (entity: ClinicalEntityMention) => void
   onRemoveEntity: (entityId: string) => void
+  focusedArtifact?: {
+    artifactId: string
+    versionId: string
+    title: string
+    revision?: number | undefined
+  } | null | undefined
+  onClearFocusedArtifact?: (() => void) | undefined
+  presentationEnabled?: boolean | undefined
+  onTogglePresentation?: ((enabled: boolean) => void) | undefined
+  presentationToggleDisabled?: boolean | undefined
   isRunning: boolean
   sendPending: boolean
   stopPending: boolean
+  variant?: 'inline' | 'hero' | undefined
+  heroFooter?: ReactNode | undefined
   zh: boolean
 }
 
@@ -163,14 +177,40 @@ export function AssistantComposer({
   attachedEntities,
   onAttachEntity,
   onRemoveEntity,
+  focusedArtifact = null,
+  onClearFocusedArtifact,
+  presentationEnabled,
+  onTogglePresentation,
+  presentationToggleDisabled = false,
   isRunning,
   sendPending,
   stopPending,
+  variant = 'inline',
+  heroFooter,
   zh,
 }: AssistantComposerProps): React.JSX.Element {
   const [mentionPickerOpen, setMentionPickerOpen] = useState(false)
+  const localTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const latestValueRef = useRef(value)
   latestValueRef.current = value
+  const isHero = variant === 'hero'
+
+  const assignTextareaRef = (node: HTMLTextAreaElement | null) => {
+    localTextareaRef.current = node
+    if (textareaRef) {
+      ;(textareaRef as { current: HTMLTextAreaElement | null }).current = node
+    }
+  }
+
+  // Auto-size inline textarea smoothly from single-line up to max-height without jitter
+  useEffect(() => {
+    const el = localTextareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const minH = isHero ? 80 : 38
+    const maxH = isHero ? 180 : 148
+    el.style.height = `${Math.min(maxH, Math.max(minH, el.scrollHeight))}px`
+  }, [isHero, value])
   const dictation = useAssistantDictation({
     zh,
     disabled: sendPending,
@@ -433,10 +473,50 @@ export function AssistantComposer({
       />
 
       {/* Main Composer Frame (explicitly outside InputGroup so Popover portals keep focus cleanly) */}
-      <div className="flex flex-col rounded-xl border border-border bg-background shadow-xs transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
-        {/* Quoted Passage Chip & Attached Clinical Entity Chips */}
-        {(quotedText !== null && quotedText.trim().length > 0) || attachedEntities.length > 0 ? (
+      <div className="cm-composer-stack" data-composer-variant={variant}>
+      <div
+        className="@container cm-composer-card flex flex-col"
+        data-composer-card=""
+        data-composer-variant={variant}
+        data-draft-empty={canSend ? 'false' : 'true'}
+      >
+        {/* Focused Artifact Chip, Quoted Passage Chip & Attached Clinical Entity Chips */}
+        {focusedArtifact !== null
+          || (quotedText !== null && quotedText.trim().length > 0)
+          || attachedEntities.length > 0 ? (
           <div className="flex flex-col gap-1.5 border-b border-border/60 px-2.5 pt-2 pb-1.5">
+            {focusedArtifact !== null ? (
+              <div
+                className="flex items-center justify-between gap-2 rounded-lg border border-info/45 bg-info/10 px-2 py-1 text-xs"
+                data-testid="assistant-focused-artifact-chip"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <FileCode2Icon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                  <span className="truncate font-medium text-foreground">
+                    {zh ? '当前聚焦产物：' : 'Editing artifact: '}
+                    {focusedArtifact.title}
+                  </span>
+                  {focusedArtifact.revision !== undefined ? (
+                    <Badge className="shrink-0 px-1 py-0 text-[0.625rem] tabular-nums" variant="secondary">
+                      v{focusedArtifact.revision}
+                    </Badge>
+                  ) : null}
+                </div>
+                {onClearFocusedArtifact !== undefined ? (
+                  <Button
+                    aria-label={zh ? '取消聚焦当前产物，恢复普通问答' : 'Clear focused artifact'}
+                    data-testid="assistant-focused-artifact-clear"
+                    onClick={onClearFocusedArtifact}
+                    size="icon-xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <XIcon aria-hidden="true" />
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
             {quotedText !== null && quotedText.trim().length > 0 ? (
               <div
                 className="flex items-start justify-between gap-2 rounded-lg border border-border/80 bg-muted/40 px-2 py-1 text-xs"
@@ -490,7 +570,9 @@ export function AssistantComposer({
             {zh ? '向临床助手提问' : 'Ask clinician assistant'}
           </FieldLabel>
           <Textarea
-            className="cm-assistant-scroll max-h-36 min-h-14 resize-none overflow-y-auto border-0 bg-transparent px-3 pt-2.5 pb-1 text-sm shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
+            className={isHero
+              ? 'cm-assistant-scroll max-h-44 min-h-20 resize-none overflow-y-auto border-0 bg-transparent px-3.5 pt-3 pb-1.5 text-sm leading-relaxed shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent'
+              : 'cm-assistant-scroll max-h-36 min-h-9 resize-none overflow-y-auto border-0 bg-transparent px-3 pt-2.5 pb-1 text-sm leading-relaxed shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent'}
             disabled={sendPending}
             id="clinician-assistant-composer"
             maxLength={16_000}
@@ -529,13 +611,14 @@ export function AssistantComposer({
                 : (zh
                     ? '输入临床问题，@ 引用检验/影像，或 / 查看指令（Enter 发送）…'
                     : 'Ask a clinical question, @ attach clinical data, or / for commands…')}
-            ref={textareaRef}
+            ref={assignTextareaRef}
+            rows={1}
             value={value}
           />
         </Field>
 
-        <div className="flex w-full min-w-0 items-center justify-between gap-1.5 px-2 pt-1 pb-2">
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
+        <div className="cm-composer-toolbar flex w-full min-w-0 flex-nowrap items-center justify-between gap-1 px-2 pt-1 pb-2">
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
             <AssistantModelPicker
               catalog={catalog}
               catalogFetching={catalogFetching}
@@ -546,11 +629,41 @@ export function AssistantComposer({
               catalog={catalog}
               zh={zh}
             />
+            {onTogglePresentation !== undefined && presentationEnabled !== undefined ? (
+              <Button
+                aria-label={zh
+                  ? (presentationEnabled ? '关闭可视化与产物工具（切换为极速模式）' : '开启可视化与产物工具（GenUI & Artifacts）')
+                  : (presentationEnabled ? 'Disable GenUI & Artifacts (fast mode)' : 'Enable GenUI & Artifacts')}
+                aria-pressed={presentationEnabled}
+                className={presentationEnabled
+                  ? 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 text-[0.6875rem] text-info hover:text-info'
+                  : 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground'}
+                data-active={presentationEnabled ? 'true' : 'false'}
+                data-testid="assistant-presentation-toggle"
+                disabled={presentationToggleDisabled}
+                onClick={() => onTogglePresentation(!presentationEnabled)}
+                size="xs"
+                title={zh
+                  ? (presentationEnabled
+                      ? '可视化与产物已开启（点击关闭以保持门诊极速响应）'
+                      : '可视化与产物已关闭（零额外工具开销；点击临时开启）')
+                  : (presentationEnabled
+                      ? 'GenUI & Artifacts enabled (click to disable for faster clinical turns)'
+                      : 'GenUI & Artifacts disabled (zero tool overhead; click to enable)')}
+                type="button"
+                variant={presentationEnabled ? 'secondary' : 'ghost'}
+              >
+                <SparklesIcon aria-hidden="true" className="size-3 shrink-0" />
+                <span className="hidden whitespace-nowrap @[28rem]:inline">
+                  {zh ? (presentationEnabled ? '可视化:开' : '可视化:关') : (presentationEnabled ? 'GenUI: On' : 'GenUI: Off')}
+                </span>
+              </Button>
+            ) : null}
             {clinicalEntities.length > 0 ? (
               <Button
                 aria-label={zh ? '引用当前病例临床数据 (@)' : 'Attach clinical entity (@)'}
                 aria-pressed={mentionPickerOpen}
-                className="h-7 gap-0.5 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                className="h-7 shrink-0 gap-0.5 rounded-[7px] px-1.5 text-xs text-muted-foreground hover:text-foreground"
                 data-testid="assistant-mention-trigger"
                 onClick={() => setMentionPickerOpen(prev => !prev)}
                 size="xs"
@@ -571,7 +684,9 @@ export function AssistantComposer({
 
           <div className="flex shrink-0 items-center gap-1">
             <ContextOccupancyRing
+              compactDisabled={isRunning || sendPending}
               latestCall={latestContextCall}
+              onCompact={onCompact}
               onToggle={onOpenContextInspector}
               open={contextInspectorOpen}
               zh={zh}
@@ -583,7 +698,7 @@ export function AssistantComposer({
                   <>
                     <Button
                       aria-label={zh ? '立即引导当前生成' : 'Steer current run'}
-                      className="h-7 gap-1 rounded-lg px-2 text-xs"
+                      className="h-7 gap-1 rounded-[7px] px-2 text-xs"
                       data-testid="assistant-steer-btn"
                       disabled={sendPending}
                       onClick={() => handleSubmitIntent('steer')}
@@ -593,11 +708,11 @@ export function AssistantComposer({
                       variant="outline"
                     >
                       <SendHorizontalIcon aria-hidden="true" className="size-3" />
-                      <span>{zh ? '引导' : 'Steer'}</span>
+                      <span className="hidden @[22rem]:inline">{zh ? '引导' : 'Steer'}</span>
                     </Button>
                     <Button
                       aria-label={zh ? '加入后续排队' : 'Queue follow-up message'}
-                      className="h-7 gap-1 rounded-lg px-2 text-xs"
+                      className="h-7 gap-1 rounded-[7px] px-2 text-xs"
                       data-testid="assistant-queue-btn"
                       disabled={sendPending}
                       onClick={() => handleSubmitIntent('followUp')}
@@ -606,13 +721,14 @@ export function AssistantComposer({
                       type="button"
                       variant="secondary"
                     >
-                      <span>{zh ? '排队' : 'Queue'}</span>
+                      <span className="hidden @[22rem]:inline">{zh ? '排队' : 'Queue'}</span>
+                      <ArrowUpIcon aria-hidden="true" className="size-3 @[22rem]:hidden" />
                     </Button>
                   </>
                 ) : null}
                 <Button
                   aria-label={zh ? '停止生成' : 'Stop generation'}
-                  className="h-7 gap-1 rounded-lg px-2.5"
+                  className="h-7 gap-1 rounded-[7px] px-2"
                   disabled={stopPending}
                   onClick={onStop}
                   size="sm"
@@ -620,13 +736,13 @@ export function AssistantComposer({
                   variant="destructive"
                 >
                   <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-                  <span>{zh ? '停止' : 'Stop'}</span>
+                  <span className="hidden @[20rem]:inline">{zh ? '停止' : 'Stop'}</span>
                 </Button>
               </>
             ) : (
               <Button
                 aria-label={zh ? '发送临床助手消息' : 'Send assistant message'}
-                className="size-7 rounded-lg p-0"
+                className="cm-composer-send size-7 rounded-[7px] p-0"
                 disabled={!canSend || sendPending}
                 size="icon-sm"
                 title={zh ? '发送 (Enter)' : 'Send (Enter)'}
@@ -638,6 +754,10 @@ export function AssistantComposer({
             )}
           </div>
         </div>
+      </div>
+      {isHero && heroFooter !== undefined ? (
+        <div className="cm-composer-hero-tray">{heroFooter}</div>
+      ) : null}
       </div>
     </form>
   )

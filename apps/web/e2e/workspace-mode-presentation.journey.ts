@@ -9,7 +9,6 @@ export async function runWorkspaceModePresentation(page: Page, app: { origin: st
       headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
     })
     expect(login.status()).toBe(200)
-    // 桌面端左侧 AppRail 与壳层边距共占 68px，视口 900px 对应工作台净宽 832px（>= 800px 内联阈值）。
     for (const [width, theme] of [[1101, 'light'], [900, 'dark']] as const) {
       await page.setViewportSize({ width, height: 900 })
       if (surface) {

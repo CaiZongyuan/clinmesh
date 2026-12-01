@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import { useAppearance } from './appearance-context.tsx'
+import { useAssistantUxPreferences } from './assistant/assistant-ux-storage.ts'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
 interface RailItemDef {
@@ -82,6 +83,7 @@ export function AppRail({
   onOpenCommandPalette: () => void
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
+  const assistantUx = useAssistantUxPreferences()
   const {
     appearance,
     resolvedColorMode,
@@ -99,19 +101,22 @@ export function AppRail({
     <nav
       aria-label={zh ? '应用顶层空间导航' : 'Primary space navigation'}
       className={expanded
-        ? 'hidden h-svh w-52 shrink-0 flex-col border-r bg-app-shell px-2.5 py-2 select-none md:flex'
-        : 'hidden h-svh w-[60px] shrink-0 flex-col items-center border-r bg-app-shell px-1.5 py-2 select-none md:flex'}
+        ? 'hidden h-svh w-52 shrink-0 flex-col bg-app-shell px-2.5 py-2 select-none md:flex'
+        : 'hidden h-svh w-[60px] shrink-0 flex-col items-center bg-app-shell px-1.5 py-2 select-none md:flex'}
       data-cm="app-rail"
       data-rail-mode={appearance.railMode}
     >
       {/* Brand mark */}
       <div className={expanded ? 'mb-2 flex h-9 items-center gap-2.5 px-1.5' : 'mb-2 flex h-9 w-full items-center justify-center'}>
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-card p-1">
+        <div
+          className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-card p-1 transition-colors"
+          data-cm="brand-mark"
+        >
           <img alt="ClinMesh" className="size-6 object-contain" src={clinmeshMarkUrl} />
         </div>
         {expanded ? (
           <div className="min-w-0 leading-tight">
-            <div className="truncate text-sm font-semibold text-foreground">ClinMesh</div>
+            <div className="truncate text-sm font-semibold text-foreground" data-cm="brand-wordmark">ClinMesh</div>
             <div className="truncate text-[11px] text-muted-foreground">
               {zh ? '医疗智能体平台' : 'Clinical Agent HIS'}
             </div>
@@ -178,7 +183,8 @@ export function AppRail({
               {showDot ? (
                 <span
                   aria-hidden="true"
-                  className="absolute top-1.5 right-1.5 size-2 rounded-full bg-info ring-2 ring-app-shell"
+                  className="cm-assistant-running-dot absolute top-1.5 right-1.5 ring-2 ring-app-shell"
+                  data-indicator={assistantUx.ongoingIndicator}
                 />
               ) : null}
               {expanded ? (

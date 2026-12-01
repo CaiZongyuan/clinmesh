@@ -463,7 +463,10 @@ export class ConsultationDialogueService {
       : (this.#agentSessions?.providers.resolveTurnConfig(
           'patient',
           llmHeaders,
-          this.#model === undefined ? {} : { defaultModelOverride: this.#model },
+          {
+            allowLocalProviders: input.context.roleCode === 'administrator',
+            ...(this.#model === undefined ? {} : { defaultModelOverride: this.#model }),
+          },
         ) ?? null)
 
     if (!hasLegacyInjectedProvider && directTurnConfig === null) {

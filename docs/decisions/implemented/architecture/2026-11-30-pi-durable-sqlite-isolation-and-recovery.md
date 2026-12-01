@@ -16,7 +16,7 @@ Status: implemented
    - 明确 `:memory:` 边界：纯内存库无法跨连接共享，单元测试直接打开 `:memory:` 时显式回退单连接模式（且关闭适配器不关闭主驱动）；服务端启动配置（[config.ts](../../../../apps/server/src/config.ts)）禁止 `CLINMESH_DATABASE_PATH` 使用 `:memory:` / `file::memory:` / `mode=memory`。
    - 为避免单线程 Node.js 事件循环下异步事务持写锁跨 `await` 阻塞主 HIS 同步写事务，`BetterSqliteAdapter.transaction()` 在未触发写前读（read-your-own-writes）的场景下先预编译校验并缓存 `run()` 写语句，在回调结束时以单次无 `await` 的同步 `BEGIN IMMEDIATE ... COMMIT` 原子刷入（若同事务后续出现 `get`/`all`/`runCounted`/`exec` 则立即切入事务并刷写以保持读己所写语义）。
 2. **唤醒鉴权刷新、结构化可恢复错误与生命周期清理**：
-   - `submitUiBridgeResult` 与 `resolveClinicianApproval`（[agent-session-service.ts](../../../../apps/server/src/application/agent-session-service.ts)、[agent-session-routes.ts](../../../../apps/server/src/http/agent-session-routes.ts)）在向 `pi-durable` 发送唤醒 Signal 前统一刷新 `#hisAuthByConversation`，并在请求携带有效 LLM Header 时同步刷新 `EphemeralTurnBinding`。
+   - `submitUiBridgeResult` 与 `resolveClinicianApproval`（[agent-session-service.ts](../../../../apps/server/src/application/agent-session-service.ts)、[agent-session-routes.ts](../../../../apps/server/src/http/agent-session-routes.ts)）在向 `pi-durable` 发送唤醒 Signal 前统一刷新 `#hisAuthByConversation`，并在当前无活跃绑定且请求携带有效 LLM Header 时同步刷新 `EphemeralTurnBinding`。
    - `#hisAuthByConversation` 与 `ClinMeshProviderRegistry.#ephemeralBySession`（[byok-provider-resolver.ts](../../../../apps/server/src/infrastructure/agents/byok-provider-resolver.ts)）统一受 30 分钟默认 TTL 约束，在绑定/读取时惰性清理过期项，并在会话删除（`deleteClinicianSession`）与服务关闭（`close()`）时显式清空。
    - 会话续跑丢失 `#hisAuthByConversation` 或 `EphemeralTurnBinding` 时，统一返回结构化可恢复错误码 `AGENT_AUTH_CONTEXT_EXPIRED`（HTTP `401` / `classifyLlmError` 专用分类），与初始未配置模型的 `LLM_PROVIDER_UNCONFIGURED` 明确区分。
 3. **确定性幂等键与批量临床提交容错**：

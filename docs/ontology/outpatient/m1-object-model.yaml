@@ -1,0 +1,1337 @@
+# M1 业务对象模型 (Business Object) - m1-object-model.yaml
+model_type: OBJECT
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+data_dictionaries:
+  - id: DICT-OUTPATIENT
+    name: 现场普通门诊受控业务字典
+    description: 现场普通门诊共享的分诊分级、给药途径、医技模态、支付渠道、处方来源与完诊七项检查码字典。
+    types:
+      - typeCode: TRIAGE_ACUITY
+        typeName: 分诊急危重分级
+        description: 门诊分诊四级急危重标准编码。
+        items:
+          - code: level-1
+            label: 一级（濒危）
+            enabled: true
+            sortOrder: 10
+          - code: level-2
+            label: 二级（危重）
+            enabled: true
+            sortOrder: 20
+          - code: level-3
+            label: 三级（急症）
+            enabled: true
+            sortOrder: 30
+          - code: level-4
+            label: 四级（非急症）
+            enabled: true
+            sortOrder: 40
+      - typeCode: MEDICATION_ROUTE
+        typeName: 受控给药途径
+        description: 门诊处方与住院药嘱共用的八项受控给药途径编码。
+        items:
+          - code: PO
+            label: 口服
+            enabled: true
+            sortOrder: 10
+          - code: IVGTT
+            label: 静脉滴注
+            enabled: true
+            sortOrder: 20
+          - code: IV
+            label: 静脉注射
+            enabled: true
+            sortOrder: 30
+          - code: IM
+            label: 肌内注射
+            enabled: true
+            sortOrder: 40
+          - code: IH
+            label: 皮下注射
+            enabled: true
+            sortOrder: 50
+          - code: SL
+            label: 舌下含服
+            enabled: true
+            sortOrder: 60
+          - code: TOP
+            label: 外用
+            enabled: true
+            sortOrder: 70
+          - code: INH
+            label: 吸入
+            enabled: true
+            sortOrder: 80
+      - typeCode: INVESTIGATION_MODALITY
+        typeName: 医技检查模态
+        description: 四类共享申请生命周期内核的门诊医技模态。
+        items:
+          - code: laboratory
+            label: 临床检验
+            enabled: true
+            sortOrder: 10
+          - code: examination
+            label: 无像素功能检查（ECG/TTE）
+            enabled: true
+            sortOrder: 20
+          - code: imaging
+            label: 放射影像检查
+            enabled: true
+            sortOrder: 30
+          - code: pathology
+            label: 乳腺切片病理会诊
+            enabled: true
+            sortOrder: 40
+      - typeCode: PAYMENT_TENDER_METHOD
+        typeName: 收款支付渠道
+        description: 门诊单项与合并收款支持的组合支付方式。
+        items:
+          - code: cash
+            label: 现金
+            enabled: true
+            sortOrder: 10
+          - code: bank-card
+            label: 银行卡
+            enabled: true
+            sortOrder: 20
+          - code: mobile
+            label: 移动支付
+            enabled: true
+            sortOrder: 30
+      - typeCode: PRESCRIPTION_SOURCE
+        typeName: 门诊处方目录来源
+        description: 单张处方强制单一目录来源，严禁本院药房与国家参考目录混开。
+        items:
+          - code: hospital-pharmacy
+            label: 本院药房常备药
+            enabled: true
+            sortOrder: 10
+          - code: national-reference
+            label: 国家参考目录外延处方
+            enabled: true
+            sortOrder: 20
+      - typeCode: COMPLETION_CHECK_CODE
+        typeName: 门诊七项完诊门禁编码
+        description: encounter.completion.preview 与 encounter.complete 共用的七项稳定完诊条件编码。
+        items:
+          - code: primary-diagnosis-confirmed
+            label: 主诊断已确认
+            enabled: true
+            sortOrder: 10
+          - code: clinical-document-signed
+            label: 门诊病历已签署
+            enabled: true
+            sortOrder: 20
+          - code: required-reports-acknowledged
+            label: 必要报告已阅
+            enabled: true
+            sortOrder: 30
+          - code: medication-conclusion-recorded
+            label: 用药结论已记录
+            enabled: true
+            sortOrder: 40
+          - code: no-pending-drafts
+            label: 无未处理草稿
+            enabled: true
+            sortOrder: 50
+          - code: disposition-complete
+            label: 处置完整
+            enabled: true
+            sortOrder: 60
+          - code: follow-up-complete
+            label: 随访完整
+            enabled: true
+            sortOrder: 70
+
+aggregates:
+  - id: AGG-PATIENT
+    name: Patient
+    alias: 患者主索引
+    aggregateType: AGGREGATE_ROOT
+    description: 院内稳定患者身份（Patient Identity），对应 FHIR R5 Patient。院内患者号归属 Patient，门诊号归属 Encounter，不推导或暴露仿真私有事实。
+    lifecycle:
+      - active
+      - archived
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: patientIdentifier
+        label: 院内患者号
+        type: String
+        required: true
+        unique: true
+        description: 患者级业务标识（存于 Patient.identifier，不充当数据库主键）。
+      - name: fullName
+        label: 患者姓名
+        type: String
+        required: true
+        description: 合成患者姓名。
+      - name: gender
+        label: 性别
+        type: Enum
+        required: true
+        enumValues:
+          - female
+          - male
+          - other
+          - unknown
+      - name: birthDate
+        label: 出生日期
+        type: Date
+        required: true
+        description: 患者出生日期（用于按就诊日计算周岁与专科病史策略判定）。
+      - name: synthetic
+        label: 合成数据标记
+        type: Boolean
+        required: true
+        defaultValue: true
+        description: ClinMesh 固定合成患者标记。
+      - name: status
+        label: 主索引状态
+        type: Enum
+        required: true
+        defaultValue: active
+        enumValues:
+          - active
+          - archived
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: syntheticOnlyPatient
+        expression: synthetic == true
+        violationMessage: 患者主索引必须全部为合成患者，禁止写入真实患者信息。
+        enforcedAt: ALWAYS
+
+  - id: AGG-REGISTRATION
+    name: Registration
+    alias: 门诊挂号记录
+    aggregateType: AGGREGATE_ROOT
+    description: 现场普通门诊接诊受理事实。通过共享持久发号器生成 CM-OP-YYYYMMDD-流水号，不含预约（Appointment）与号源时段（Slot）。
+    lifecycle:
+      - registered
+      - checked-in
+      - completed
+    tags:
+      - clinical-business
+      - domain-native
+      - outpatient-core
+    attributes:
+      - name: registrationNumber
+        label: 门诊号
+        type: String
+        required: true
+        unique: true
+        description: 经跨 Epoch 单调高水位发号器提交的耐用门诊号（CM-OP-YYYYMMDD-流水号）。
+      - name: patientId
+        label: 患者主索引引用
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-PATIENT
+      - name: encounterId
+        label: 门诊就诊引用
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: departmentId
+        label: 挂号科室标识
+        type: String
+        required: true
+      - name: locationId
+        label: 诊室位置标识
+        type: String
+        required: true
+      - name: visitTypeId
+        label: 号别标识
+        type: String
+        required: true
+      - name: visitDate
+        label: 就诊业务日期
+        type: Date
+        required: true
+      - name: syntheticCaseId
+        label: 来源合成病例标识
+        type: String
+        required: false
+        description: 若由就绪合成病例发起现场挂号，记录所绑定的 Synthetic Case Instance ID。
+      - name: status
+        label: 挂号状态
+        type: Enum
+        required: true
+        defaultValue: registered
+        enumValues:
+          - registered
+          - checked-in
+          - completed
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: durableOutpatientNumberFormat
+        expression: matches(registrationNumber, "^CM-OP-[0-9]{8}-[0-9]{6,}$")
+        violationMessage: 门诊号必须遵循 CM-OP-YYYYMMDD-流水号 权威格式并由发号器事务内分配。
+        enforcedAt: ON_CREATE
+
+  - id: AGG-ENCOUNTER
+    name: Encounter
+    alias: 门诊就诊
+    aggregateType: AGGREGATE_ROOT
+    description: 贯穿挂号、分诊、首诊、医技检查与当日复诊的单一门诊就诊互动，对应 FHIR R5 Encounter 与 outpatient_case。明确区分临床完诊（Encounter completed）与 Scenario Run completed。
+    lifecycle:
+      - planned
+      - arrived
+      - triaged
+      - in-progress
+      - completed
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: patientId
+        label: 患者主索引引用
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-PATIENT
+      - name: outpatientCaseId
+        label: 门诊病例编号
+        type: String
+        required: true
+        unique: true
+      - name: registrationNumber
+        label: 就诊门诊号
+        type: String
+        required: false
+        description: 写入 Encounter.identifier 的当前挂号门诊号。
+      - name: responsiblePractitionerRoleId
+        label: 主接诊责任医生岗位
+        type: String
+        required: false
+        description: 首次接诊写入 outpatient_case_responsibility，单一主接诊医生负责本次就诊临床写入与完诊后纠错。
+      - name: visitKind
+        label: 临床初复诊分类
+        type: Enum
+        required: false
+        enumValues:
+          - initial
+          - follow-up
+          - unknown
+        description: 仅由负责医生首次签署前经人工核实写入，不从挂号费别推定。
+      - name: status
+        label: 就诊生命周期状态
+        type: Enum
+        required: true
+        defaultValue: arrived
+        enumValues:
+          - planned
+          - arrived
+          - triaged
+          - in-progress
+          - completed
+      - name: workflowStage
+        label: 门诊病例阶段
+        type: Enum
+        required: true
+        defaultValue: awaiting-triage
+        enumValues:
+          - awaiting-triage
+          - awaiting-doctor
+          - in-consultation
+          - completed
+      - name: completedAt
+        label: 临床完诊虚拟时间
+        type: DateTime
+        required: false
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: singleResponsibleDoctor
+        expression: responsiblePractitionerRoleId == null || isImmutableAfterAssignment(responsiblePractitionerRoleId)
+        violationMessage: 普通门诊同一就诊同时只能绑定一名主接诊责任医生，禁止他人抢占接管。
+        enforcedAt: ON_UPDATE
+
+  - id: AGG-QUEUE-TASK
+    name: QueueTask
+    alias: 岗位候诊与执行任务
+    aggregateType: AGGREGATE_ROOT
+    description: 候诊队列或医技执行任务，对应 FHIR R5 Task。候诊任务 focus 指向 Encounter，医技执行任务 focus 指向 ServiceRequest。
+    lifecycle:
+      - requested
+      - ready
+      - in-progress
+      - completed
+      - cancelled
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: queueType
+        label: 任务队列类型
+        type: Enum
+        required: true
+        enumValues:
+          - triage
+          - doctor
+          - investigation-execution
+      - name: focusResourceRef
+        label: 目标资源引用
+        type: String
+        required: true
+        description: FHIR 相对引用，例如 Encounter/<id> 或 ServiceRequest/<id>。
+      - name: status
+        label: 任务状态
+        type: Enum
+        required: true
+        defaultValue: ready
+        enumValues:
+          - requested
+          - ready
+          - in-progress
+          - completed
+          - cancelled
+      - name: ownerRoleCode
+        label: 受理岗位编码
+        type: String
+        required: true
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: focusReferenceRequired
+        expression: length(focusResourceRef) > 0
+        violationMessage: 岗位队列任务必须明确声明指向 Encounter 或 ServiceRequest 的 focus 引用。
+        enforcedAt: ALWAYS
+
+  - id: AGG-TRIAGE
+    name: TriageRecord
+    alias: 门诊分诊评估
+    aggregateType: AGGREGATE_ROOT
+    description: 分诊护士录入的结构化生命体征（体温、脉搏、呼吸、血压、血氧及可选体重身高）、分诊分级与初记主诉，伴随 FHIR Observation 与 Provenance。
+    lifecycle:
+      - recorded
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: acuityCode
+        label: 分诊急危重分级
+        type: DictionaryRef
+        required: true
+        dictionaryRef:
+          dictionaryId: DICT-OUTPATIENT
+          typeCode: TRIAGE_ACUITY
+      - name: chiefComplaint
+        label: 分诊初记主诉
+        type: String
+        required: true
+      - name: vitalSigns
+        label: 结构化生命体征
+        type: ValueObject
+        required: true
+        valueObjectRef: VitalSignsSnapshot
+      - name: recordedAt
+        label: 分诊虚拟时间
+        type: DateTime
+        required: true
+    entities: []
+    valueObjects:
+      - name: VitalSignsSnapshot
+        alias: 生命体征快照
+        description: 单次分诊测量的生命体征值对象，收缩压必须严格大于舒张压。
+        immutable: true
+        equalityFields:
+          - temperatureC
+          - pulseBpm
+          - respirationBpm
+          - systolicMmHg
+          - diastolicMmHg
+          - oxygenSaturationPct
+        attributes:
+          - name: temperatureC
+            label: 体温（摄氏度）
+            type: Decimal
+            required: true
+          - name: pulseBpm
+            label: 脉搏（次/分）
+            type: Integer
+            required: true
+            refRules:
+              - name: pulsePositive
+                expression: value > 0
+                violationMessage: 脉搏必须为正数。
+                enforcedAt: ALWAYS
+          - name: respirationBpm
+            label: 呼吸（次/分）
+            type: Integer
+            required: true
+          - name: systolicMmHg
+            label: 收缩压（mmHg）
+            type: Integer
+            required: true
+          - name: diastolicMmHg
+            label: 舒张压（mmHg）
+            type: Integer
+            required: true
+          - name: oxygenSaturationPct
+            label: 血氧饱和度（%）
+            type: Decimal
+            required: true
+          - name: weightKg
+            label: 体重（kg）
+            type: Decimal
+            required: false
+          - name: heightCm
+            label: 身高（cm）
+            type: Decimal
+            required: false
+    invariants:
+      - name: systolicExceedsDiastolic
+        expression: vitalSigns.systolicMmHg > vitalSigns.diastolicMmHg
+        violationMessage: 分诊血压记录中收缩压必须严格大于舒张压。
+        enforcedAt: ALWAYS
+
+  - id: AGG-CONSULTATION
+    name: Consultation
+    alias: 受控自由问诊
+    aggregateType: AGGREGATE_ROOT
+    description: 病例级自由问诊聚合与 append-only 对话轮次。绑定固定 Patient Persona Revision，严格执行待答互斥、30 秒共享超时与隐藏诊断泄漏出口检查。
+    lifecycle:
+      - active
+      - reply-pending
+      - readonly
+    tags:
+      - clinical-business
+      - domain-native
+      - outpatient-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: personaRevisionId
+        label: 绑定患者档案修订号
+        type: String
+        required: true
+        description: 病例启动时锁定的不可变 Patient Persona Revision。
+      - name: consultationVersion
+        label: 问诊聚合版本号
+        type: Integer
+        required: true
+      - name: replyAttemptStatus
+        label: 患者回复尝试状态
+        type: Enum
+        required: true
+        defaultValue: succeeded
+        enumValues:
+          - executing
+          - blocked
+          - succeeded
+          - failed
+          - unknown
+      - name: status
+        label: 问诊状态
+        type: Enum
+        required: true
+        defaultValue: active
+        enumValues:
+          - active
+          - reply-pending
+          - readonly
+    entities:
+      - name: ConsultationRecord
+        alias: 问诊对话轮次
+        description: Append-only 保存的医生发言、患者回答或报告卡片轮次。
+        localId: turnIndex
+        cardinality: ONE_OR_MORE
+        cascadeDelete: true
+        attributes:
+          - name: turnIndex
+            label: 轮次序号
+            type: Integer
+            required: true
+          - name: speaker
+            label: 说话方
+            type: Enum
+            required: true
+            enumValues:
+              - doctor
+              - patient
+              - system-report-card
+          - name: content
+            label: 对话原文
+            type: String
+            required: true
+          - name: occurredAt
+            label: 虚拟业务时间
+            type: DateTime
+            required: true
+    valueObjects: []
+    invariants:
+      - name: singlePendingDoctorTurn
+        expression: pendingDoctorTurnCount <= 1
+        violationMessage: 存在未回答的医生发言时，阻止追加下一条医生提问，直至取得回复或显式补答收敛。
+        enforcedAt: ALWAYS
+
+  - id: AGG-CLINICAL-DOCUMENT
+    name: ClinicalDocument
+    alias: 十二字段结构化门诊病历
+    aggregateType: AGGREGATE_ROOT
+    description: 覆盖主诉、现病史、既往史、月经史、孕产史、家族史、过敏史、体格检查、辅助检查、评估、处置、随访十二字段的门诊病历聚合。正式签署生成不可变 FHIR Composition 与 document Bundle，后续线性修订遵循 replaces 链。
+    lifecycle:
+      - draft
+      - sign-previewed
+      - signed
+      - revising
+      - revised
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: draftVersion
+        label: 草稿单调版本号
+        type: Integer
+        required: true
+      - name: chiefComplaint
+        label: 主诉
+        type: String
+        required: false
+      - name: historyOfPresentIllness
+        label: 现病史
+        type: String
+        required: false
+      - name: assessment
+        label: 评估
+        type: String
+        required: false
+      - name: disposition
+        label: 处置方案
+        type: String
+        required: false
+      - name: followUp
+        label: 随访安排
+        type: String
+        required: false
+      - name: latestCompositionId
+        label: 最新已签文书标识
+        type: String
+        required: false
+        description: 首次签署后指向最新不可变 FHIR Composition logical ID。
+      - name: revisionNumber
+        label: 正式签署修订号
+        type: Integer
+        required: true
+        defaultValue: 0
+      - name: historyPolicyVersion
+        label: 动态病史策略版本
+        type: String
+        required: true
+        defaultValue: outpatient-history-v2
+      - name: status
+        label: 病历文书状态
+        type: Enum
+        required: true
+        defaultValue: draft
+        enumValues:
+          - draft
+          - sign-previewed
+          - signed
+          - revising
+          - revised
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: singleRootClinicalDocument
+        expression: rootCompositionCount <= 1
+        violationMessage: 每个门诊病例仅允许存在一个已签署根病历文书，修订必须沿线性 replaces 链替代。
+        enforcedAt: ALWAYS
+
+  - id: AGG-DIAGNOSIS
+    name: DiagnosisConfirmation
+    alias: 门诊诊断确认
+    aggregateType: AGGREGATE_ROOT
+    description: 基于版本化受控 ICD-10 目录维护 1-8 条门诊诊断草稿与线性正式确认链，正式确认生成 encounter-diagnosis 类别 FHIR Condition 与 Provenance。
+    lifecycle:
+      - draft
+      - confirmed
+      - superseded
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: draftVersion
+        label: 诊断草稿版本号
+        type: Integer
+        required: true
+      - name: confirmationRevision
+        label: 确认修订号
+        type: Integer
+        required: true
+        defaultValue: 0
+      - name: primaryDiagnosisCode
+        label: 主诊断编码
+        type: String
+        required: false
+        description: 冻结的 ICD-10 主诊断编码。
+      - name: primaryDiagnosisDisplay
+        label: 主诊断名称
+        type: String
+        required: false
+      - name: status
+        label: 诊断状态
+        type: Enum
+        required: true
+        defaultValue: draft
+        enumValues:
+          - draft
+          - confirmed
+          - superseded
+    entities:
+      - name: DiagnosisEntry
+        alias: 诊断条目
+        description: 单条受控 ICD-10 诊断及其主次角色与备注。
+        localId: entryIndex
+        cardinality: ONE_OR_MORE
+        cascadeDelete: true
+        attributes:
+          - name: entryIndex
+            label: 诊断序号
+            type: Integer
+            required: true
+          - name: code
+            label: ICD-10编码
+            type: String
+            required: true
+          - name: display
+            label: 诊断显示名
+            type: String
+            required: true
+          - name: role
+            label: 主次诊断角色
+            type: Enum
+            required: true
+            enumValues:
+              - primary
+              - secondary
+    valueObjects: []
+    invariants:
+      - name: exactlyOnePrimaryDiagnosisOnConfirm
+        expression: status != "confirmed" || count(entries where role == "primary") == 1
+        violationMessage: 正式确认门诊诊断时必须恰有一条主诊断，且总条目数在 1 至 8 条之间。
+        enforcedAt: ON_UPDATE
+
+  - id: AGG-INVESTIGATION-REQUEST
+    name: InvestigationRequest
+    alias: 门诊医技申请
+    aggregateType: AGGREGATE_ROOT
+    description: 检验、无像素功能检查（ECG/TTE）、放射与病理会诊四类共享内核的门诊医技申请，对应 FHIR ServiceRequest。采用 prepaid-v1 预付费策略，收齐确定资金后冻结首次放行快照进入执行。
+    lifecycle:
+      - draft
+      - issued
+      - accepted
+      - in-progress
+      - reported
+      - acknowledged
+      - cancelled
+      - generation-failed
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: modality
+        label: 检查检验模态
+        type: DictionaryRef
+        required: true
+        dictionaryRef:
+          dictionaryId: DICT-OUTPATIENT
+          typeCode: INVESTIGATION_MODALITY
+      - name: hospitalServiceId
+        label: 本院服务项目标识
+        type: String
+        required: true
+      - name: serviceVersion
+        label: 冻结服务版本号
+        type: Integer
+        required: true
+      - name: paymentPolicy
+        label: 计费放行策略
+        type: Enum
+        required: true
+        defaultValue: prepaid-v1
+        enumValues:
+          - prepaid-v1
+          - legacy-unbilled
+      - name: chargeItemId
+        label: 关联唯一原费用项
+        type: AggregateRootRef
+        required: false
+        targetAggregate: AGG-CHARGE-ITEM
+      - name: billingStatus
+        label: 正交财务放行状态
+        type: Enum
+        required: true
+        defaultValue: pending
+        enumValues:
+          - pending
+          - partial
+          - ambiguous
+          - paid
+          - cancelled
+      - name: status
+        label: 申请临床状态
+        type: Enum
+        required: true
+        defaultValue: issued
+        enumValues:
+          - draft
+          - issued
+          - accepted
+          - in-progress
+          - reported
+          - acknowledged
+          - cancelled
+          - generation-failed
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: prepaidFirstReleaseRequired
+        expression: status == "draft" || status == "issued" || status == "cancelled" || billingStatus == "paid" || paymentPolicy == "legacy-unbilled"
+        violationMessage: prepaid-v1 门诊独立医技申请必须满足净实收加有效医保覆盖足额且无未知资金，方可冻结首次放行快照进入受理。
+        enforcedAt: ON_UPDATE
+
+  - id: AGG-DIAGNOSTIC-REPORT
+    name: DiagnosticReport
+    alias: 门诊诊断报告
+    aggregateType: AGGREGATE_ROOT
+    description: 由受控系统执行者（如 lis-system）原子签发的不可变 FHIR DiagnosticReport 与关联 Observation/Specimen。已阅事实独立保存于 Report Acknowledgement，更正通过新 logical ID 与 Provenance.entity.role=revision 实现。
+    lifecycle:
+      - final
+      - acknowledged
+      - amended-superseded
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: investigationRequestId
+        label: 关联医技申请
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-INVESTIGATION-REQUEST
+      - name: reportRevisionNumber
+        label: 报告修订序号
+        type: Integer
+        required: true
+        defaultValue: 1
+      - name: conclusion
+        label: 报告结论摘要
+        type: String
+        required: true
+      - name: hasCriticalResult
+        label: 含定量危急值标记
+        type: Boolean
+        required: true
+        defaultValue: false
+      - name: acknowledgedByPractitionerRoleId
+        label: 已阅确认医生岗位
+        type: String
+        required: false
+      - name: status
+        label: 报告状态
+        type: Enum
+        required: true
+        defaultValue: final
+        enumValues:
+          - final
+          - acknowledged
+          - amended-superseded
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: immutableSignedReportContent
+        expression: status != "amended-superseded" || hasRevisionProvenance == true
+        violationMessage: 已签发诊断报告禁止原地覆盖，修订更正必须签发新 logical ID 并建立 Provenance revision 引用。
+        enforcedAt: ON_UPDATE
+
+  - id: AGG-PRESCRIPTION
+    name: Prescription
+    alias: 门诊处方与用药结论
+    aggregateType: AGGREGATE_ROOT
+    description: 门诊处方聚合及互斥的「无需用药」结论。强制单一来源分轨（本院药房 vs 国家参考目录外延处方），受受控给药途径与共享声明式药事安全校验保护，撤回通过追加不可变 prescription_withdrawal 表达。
+    lifecycle:
+      - draft
+      - signed
+      - paid
+      - reviewed
+      - dispensed
+      - withdrawn
+      - no-medication-confirmed
+    tags:
+      - clinical-business
+      - fhir-native
+      - outpatient-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: prescriptionNumber
+        label: 处方编号
+        type: String
+        required: false
+        unique: true
+      - name: catalogSource
+        label: 处方目录来源
+        type: DictionaryRef
+        required: true
+        defaultValue: hospital-pharmacy
+        dictionaryRef:
+          dictionaryId: DICT-OUTPATIENT
+          typeCode: PRESCRIPTION_SOURCE
+      - name: authoredByPractitionerRoleId
+        label: 开方负责医生岗位
+        type: String
+        required: false
+      - name: totalAmountFen
+        label: 本院处方总金额（分）
+        type: Integer
+        required: true
+        defaultValue: 0
+      - name: status
+        label: 处方与用药结论状态
+        type: Enum
+        required: true
+        defaultValue: draft
+        enumValues:
+          - draft
+          - signed
+          - paid
+          - reviewed
+          - dispensed
+          - withdrawn
+          - no-medication-confirmed
+    entities:
+      - name: PrescriptionItem
+        alias: 处方药品明细
+        description: 单张处方内的受控药品行，对应一条 FHIR MedicationRequest。
+        localId: lineIndex
+        cardinality: ONE_OR_MORE
+        cascadeDelete: true
+        attributes:
+          - name: lineIndex
+            label: 药品行号
+            type: Integer
+            required: true
+          - name: medicationId
+            label: 药品品规标识
+            type: String
+            required: true
+          - name: routeCode
+            label: 受控给药途径
+            type: DictionaryRef
+            required: true
+            dictionaryRef:
+              dictionaryId: DICT-OUTPATIENT
+              typeCode: MEDICATION_ROUTE
+          - name: doseText
+            label: 单次剂量
+            type: String
+            required: true
+          - name: frequencyCode
+            label: 给药频次
+            type: String
+            required: true
+          - name: courseDays
+            label: 疗程天数
+            type: Integer
+            required: true
+          - name: quantity
+            label: 发药总数量
+            type: Integer
+            required: true
+    valueObjects: []
+    invariants:
+      - name: singleSourceNoMixedPrescription
+        expression: catalogSource == "hospital-pharmacy" || totalAmountFen == 0
+        violationMessage: 国家参考目录外延处方不产生本院 ChargeItem，也不得与本院药房药品混开在同一张处方内。
+        enforcedAt: ALWAYS
+
+  - id: AGG-CHARGE-ITEM
+    name: ChargeItem
+    alias: 门诊费用账项
+    aggregateType: AGGREGATE_ROOT
+    description: 对应 FHIR ChargeItem 与领域 charge_record，按整数分冻结挂号、医技预付费及本院处方应收；费用冲减通过关联原账的 financial_charge_adjustment 留痕而不改写原应收。
+    lifecycle:
+      - billable
+      - partially-paid
+      - paid
+      - adjusted
+      - not-billable
+    tags:
+      - clinical-business
+      - fhir-native
+      - billing-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: category
+        label: 费用类别
+        type: Enum
+        required: true
+        enumValues:
+          - registration
+          - laboratory
+          - examination
+          - imaging
+          - pathology
+          - medication
+      - name: grossAmountFen
+        label: 原冻结应收金额（分）
+        type: Integer
+        required: true
+      - name: netReceivableFen
+        label: 冲减后净应收金额（分）
+        type: Integer
+        required: true
+      - name: paidNetFen
+        label: 累计净实收金额（分）
+        type: Integer
+        required: true
+        defaultValue: 0
+      - name: insuranceCoveredFen
+        label: 有效医保覆盖金额（分）
+        type: Integer
+        required: true
+        defaultValue: 0
+      - name: status
+        label: 账项计费状态
+        type: Enum
+        required: true
+        defaultValue: billable
+        enumValues:
+          - billable
+          - partially-paid
+          - paid
+          - adjusted
+          - not-billable
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: integerFenNonNegative
+        expression: grossAmountFen >= 0 && netReceivableFen >= 0
+        violationMessage: 所有费用金额必须采用非负整数分计量，禁止浮点累加余额。
+        enforcedAt: ALWAYS
+
+  - id: AGG-PAYMENT-TRANSACTION
+    name: PaymentTransaction
+    alias: 收款与原路退款交易
+    aggregateType: AGGREGATE_ROOT
+    description: 院内共享收款（PaymentCollection）与原路退款（RefundLedger）领域聚合。支持单项分次与同次门诊多费用合并收款；结果未知（unknown）时严格阻断重收与新预览，仅允许按原幂等键与原交易版本调用恢复查询追加唯一终态。
+    lifecycle:
+      - previewed
+      - pending-unknown
+      - succeeded
+      - declined
+      - partially-refunded
+      - refunded
+    tags:
+      - clinical-business
+      - domain-native
+      - billing-core
+    attributes:
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: collectionKind
+        label: 交易形态
+        type: Enum
+        required: true
+        defaultValue: single-charge
+        enumValues:
+          - single-charge
+          - multi-charge
+          - refund
+      - name: amountFen
+        label: 交易总金额（分）
+        type: Integer
+        required: true
+      - name: paymentVersion
+        label: 支付交易版本号
+        type: Integer
+        required: true
+        defaultValue: 1
+        description: 未决支付版本为 1，恢复追加确定终态后递增为 2。
+      - name: primaryTenderMethod
+        label: 主要支付方式
+        type: DictionaryRef
+        required: true
+        defaultValue: cash
+        dictionaryRef:
+          dictionaryId: DICT-OUTPATIENT
+          typeCode: PAYMENT_TENDER_METHOD
+      - name: resolutionStatus
+        label: 渠道结果终态
+        type: Enum
+        required: true
+        defaultValue: pending-unknown
+        enumValues:
+          - previewed
+          - pending-unknown
+          - succeeded
+          - declined
+          - partially-refunded
+          - refunded
+    entities:
+      - name: PaymentAllocation
+        alias: 费用分配明细
+        description: 记录本笔原款分配至各项 ChargeItem 的精确金额（分）。
+        localId: chargeItemId
+        cardinality: ONE_OR_MORE
+        cascadeDelete: true
+        attributes:
+          - name: chargeItemId
+            label: 对应费用账项标识
+            type: String
+            required: true
+          - name: allocatedFen
+            label: 分配金额（分）
+            type: Integer
+            required: true
+    valueObjects: []
+    invariants:
+      - name: unknownBlocksNewCollection
+        expression: resolutionStatus != "pending-unknown" || recoveryRequired == true
+        violationMessage: 处于未知（unknown）状态的收款或退款必须先通过原交易恢复查询收敛，严禁重复发起新收款或新退款。
+        enforcedAt: ALWAYS
+
+  - id: AGG-DISPENSE
+    name: Dispense
+    alias: 药房调剂发药
+    aggregateType: AGGREGATE_ROOT
+    description: 门诊药房审核并按真实版本化库存批次（FEFO）完成本院处方调剂发药，原子创建 FHIR MedicationDispense 与不可变 InventoryMovement，并触发 Scenario Run 完成条件检查。
+    lifecycle:
+      - queued
+      - reviewed
+      - dispensed
+    tags:
+      - clinical-business
+      - fhir-native
+      - pharmacy-core
+    attributes:
+      - name: prescriptionId
+        label: 关联门诊处方
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-PRESCRIPTION
+      - name: encounterId
+        label: 所属门诊就诊
+        type: AggregateRootRef
+        required: true
+        targetAggregate: AGG-ENCOUNTER
+      - name: reviewedByPractitionerRoleId
+        label: 审方药师岗位
+        type: String
+        required: false
+      - name: dispensedByPractitionerRoleId
+        label: 发药药师岗位
+        type: String
+        required: false
+      - name: status
+        label: 药房调剂状态
+        type: Enum
+        required: true
+        defaultValue: queued
+        enumValues:
+          - queued
+          - reviewed
+          - dispensed
+    entities: []
+    valueObjects: []
+    invariants:
+      - name: dispenseRequiresCompletedEncounterAndPaidRx
+        expression: status != "dispensed" || (encounterCompleted == true && prescriptionPaid == true && prescriptionWithdrawn == false)
+        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回且费用已收齐的本院处方开放审方与发药。
+        enforcedAt: ON_UPDATE
+
+aggregate_associations:
+  - id: ASSOC-REG-PATIENT
+    sourceAggregate: AGG-REGISTRATION
+    targetAggregate: AGG-PATIENT
+    associationType: REFERENCE
+    sourceRole: 挂号记录
+    targetRole: 就诊患者
+    cardinality: MANY_TO_ONE
+    referenceField: patientId
+    description: 同一患者可产生多次现场挂号或院后门诊复诊挂号。
+  - id: ASSOC-REG-ENCOUNTER
+    sourceAggregate: AGG-REGISTRATION
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 挂号受理事实
+    targetRole: 本次门诊就诊
+    cardinality: ONE_TO_ONE
+    referenceField: encounterId
+    description: 每次现场普通挂号原子创建唯一的门诊 Encounter。
+  - id: ASSOC-ENCOUNTER-PATIENT
+    sourceAggregate: AGG-ENCOUNTER
+    targetAggregate: AGG-PATIENT
+    associationType: REFERENCE
+    sourceRole: 门诊就诊
+    targetRole: 患者主索引
+    cardinality: MANY_TO_ONE
+    referenceField: patientId
+    description: 门诊就诊绑定唯一 Patient Identity。
+  - id: ASSOC-TASK-ENCOUNTER
+    sourceAggregate: AGG-QUEUE-TASK
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 候诊或执行任务
+    targetRole: 门诊就诊
+    cardinality: MANY_TO_ONE
+    referenceField: encounterId
+    description: 分诊候诊与医生待诊队列任务关联当前门诊就诊。
+  - id: ASSOC-TRIAGE-ENCOUNTER
+    sourceAggregate: AGG-TRIAGE
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 分诊评估记录
+    targetRole: 门诊就诊
+    cardinality: ONE_TO_ONE
+    referenceField: encounterId
+    description: 每次现场挂号后由分诊护士录入体征与分级并交接至医生队列。
+  - id: ASSOC-CONSULT-ENCOUNTER
+    sourceAggregate: AGG-CONSULTATION
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 受控自由问诊
+    targetRole: 门诊就诊
+    cardinality: ONE_TO_ONE
+    referenceField: encounterId
+    description: 挂号物化时为合成病例创建唯一病例级 Consultation 对话聚合。
+  - id: ASSOC-DOC-ENCOUNTER
+    sourceAggregate: AGG-CLINICAL-DOCUMENT
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 十二字段病历
+    targetRole: 门诊就诊
+    cardinality: ONE_TO_ONE
+    referenceField: encounterId
+    description: 每个门诊就诊最多拥有一个已签署根病历文书及其线性修订链。
+  - id: ASSOC-DIAG-ENCOUNTER
+    sourceAggregate: AGG-DIAGNOSIS
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 门诊诊断确认
+    targetRole: 门诊就诊
+    cardinality: ONE_TO_ONE
+    referenceField: encounterId
+    description: 每次门诊就诊维护受控诊断草稿与线性正式确认修订。
+  - id: ASSOC-INV-ENCOUNTER
+    sourceAggregate: AGG-INVESTIGATION-REQUEST
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 医技申请
+    targetRole: 门诊就诊
+    cardinality: MANY_TO_ONE
+    referenceField: encounterId
+    description: 一次门诊就诊可开立多项不同服务的检验、功能检查、放射与病理会诊申请。
+  - id: ASSOC-INV-CHARGE
+    sourceAggregate: AGG-INVESTIGATION-REQUEST
+    targetAggregate: AGG-CHARGE-ITEM
+    associationType: DEPENDENCY
+    sourceRole: 预付费医技申请
+    targetRole: 唯一原费用账项
+    cardinality: ONE_TO_ONE
+    referenceField: chargeItemId
+    description: prepaid-v1 门诊独立医技申请开立时原子绑定唯一原 ChargeItem。
+  - id: ASSOC-REPORT-INV
+    sourceAggregate: AGG-DIAGNOSTIC-REPORT
+    targetAggregate: AGG-INVESTIGATION-REQUEST
+    associationType: REFERENCE
+    sourceRole: 诊断报告
+    targetRole: 来源医技申请
+    cardinality: MANY_TO_ONE
+    referenceField: investigationRequestId
+    description: 每项医技申请可签发首版报告并在管理员更正时形成新报告修订。
+  - id: ASSOC-RX-ENCOUNTER
+    sourceAggregate: AGG-PRESCRIPTION
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 门诊处方或用药结论
+    targetRole: 门诊就诊
+    cardinality: MANY_TO_ONE
+    referenceField: encounterId
+    description: 一次门诊就诊开立本院药房处方、国家外延处方或登记互斥的无需用药结论。
+  - id: ASSOC-CHARGE-ENCOUNTER
+    sourceAggregate: AGG-CHARGE-ITEM
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 费用账项
+    targetRole: 门诊就诊
+    cardinality: MANY_TO_ONE
+    referenceField: encounterId
+    description: 单次门诊 Account 归集本次就诊全部挂号、医技与本院处方应收账项。
+  - id: ASSOC-PAY-ENCOUNTER
+    sourceAggregate: AGG-PAYMENT-TRANSACTION
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 收款或退款交易
+    targetRole: 门诊就诊
+    cardinality: MANY_TO_ONE
+    referenceField: encounterId
+    description: 收费员围绕单次门诊就诊执行单项分次收款、多费用合并收款或逐分配原路退款。
+  - id: ASSOC-DISPENSE-RX
+    sourceAggregate: AGG-DISPENSE
+    targetAggregate: AGG-PRESCRIPTION
+    associationType: REFERENCE
+    sourceRole: 调剂发药记录
+    targetRole: 已缴本院处方
+    cardinality: ONE_TO_ONE
+    referenceField: prescriptionId
+    description: 门诊药房审核并调剂已完诊且已收齐费用的本院处方。
+  - id: ASSOC-DISPENSE-ENCOUNTER
+    sourceAggregate: AGG-DISPENSE
+    targetAggregate: AGG-ENCOUNTER
+    associationType: REFERENCE
+    sourceRole: 调剂发药记录
+    targetRole: 门诊就诊
+    cardinality: MANY_TO_ONE
+    referenceField: encounterId
+    description: 发药完成后触发对当前就诊与 Epoch 的 Scenario Run 收敛检查。

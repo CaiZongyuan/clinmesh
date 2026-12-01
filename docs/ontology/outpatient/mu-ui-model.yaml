@@ -1,0 +1,810 @@
+# MU 工作台界面与交互模型 (Workspace Surface & Interaction) - mu-ui-model.yaml
+model_type: UI
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+screens:
+  - screenId: SCR-REGISTRAR-WORKBENCH
+    name: 门诊挂号工作台
+    screenType: LIST_MAINTENANCE
+    route: /registrar
+    description: 挂号员查看就绪合成病例列表并选择科室、号别、诊室完成现场挂号受理与耐用门诊号分配。
+    roleRefs:
+      - ROLE-REGISTRAR
+      - ROLE-ADMINISTRATOR
+    layout: |
+      +------------------------------------------------------+
+      | 门诊挂号工作台                                       |
+      | @tblReadyCases                                       |
+      | (selDepartment*) (selVisitType*) [btnStartSyntheticCase] |
+      +------------------------------------------------------+
+    elements:
+      - elementId: tblReadyCases
+        name: 待挂号合成病例列表
+        label: 待挂号合成病例列表
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: Registration.syntheticCaseId
+        dataSource: RPT-READY-SYNTHETIC-CASES
+        permissionRef: PERM-REG-READ-CASES
+      - elementId: selDepartment
+        name: 挂号科室选择
+        label: 挂号科室
+        elementType: SELECT
+        io: IN_OUT
+        required: true
+        dataBinding: Registration.departmentId
+      - elementId: selVisitType
+        name: 挂号号别选择
+        label: 号别
+        elementType: SELECT
+        io: IN_OUT
+        required: true
+        dataBinding: Registration.visitTypeId
+      - elementId: btnStartSyntheticCase
+        name: 现场挂号开诊按钮
+        label: 现场挂号
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-REG-START-VISIT
+    events:
+      - eventId: EV-REG-LOAD-READY-CASES
+        name: 加载待挂号病例列表
+        triggerElementId: SCR-REGISTRAR-WORKBENCH
+        triggerAction: LOAD
+        permissions:
+          - PERM-REG-READ-CASES
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-READY-SYNTHETIC-CASES
+      - eventId: EV-REG-START-VISIT
+        name: 提交合成病例现场挂号
+        triggerElementId: btnStartSyntheticCase
+        triggerAction: CLICK
+        permissions:
+          - PERM-REG-START-VISIT
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-REG-CONCURRENT-MUTEX
+            rules:
+              - RULE-REG-CONCURRENT-MUTEX
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-REG-START-SYNTHETIC-CASE
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-REG-CREATED
+          - stepOrder: 4
+            stepType: SCENARIO_CALL
+            refId: AUTO-REG-ATOMIC-MATERIALIZE
+
+  - screenId: SCR-TRIAGE-WORKBENCH
+    name: 门诊分诊工作台
+    screenType: MASTER_DETAIL_FORM
+    route: /triage
+    description: 分诊护士查看待分诊队列、采集结构化生命体征与分诊急危重分级并交接至医生队列。
+    roleRefs:
+      - ROLE-TRIAGE-NURSE
+    layout: |
+      +------------------------------------------------------+
+      | 门诊分诊工作台                                       |
+      | @tblTriageQueue                                      |
+      | (selTriageAcuity*) [inpTriageComplaint*] [btnSubmitTriage] |
+      +------------------------------------------------------+
+    elements:
+      - elementId: tblTriageQueue
+        name: 分诊工作队列
+        label: 待分诊列表
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: TriageRecord.encounterId
+        dataSource: RPT-TRIAGE-QUEUE
+        permissionRef: PERM-TRIAGE-QUEUE
+      - elementId: selTriageAcuity
+        name: 分诊分级选择
+        label: 急危重分级
+        elementType: SELECT
+        io: IN_OUT
+        required: true
+        dataBinding: TriageRecord.acuityCode
+        dictionaryRef: DICT-OUTPATIENT.TRIAGE_ACUITY
+      - elementId: inpTriageComplaint
+        name: 分诊主诉输入
+        label: 分诊初记主诉
+        elementType: INPUT
+        io: IN_OUT
+        required: true
+        dataBinding: TriageRecord.chiefComplaint
+      - elementId: btnSubmitTriage
+        name: 提交分诊评估按钮
+        label: 完成分诊交接
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-TRIAGE-RECORD
+    events:
+      - eventId: EV-TRIAGE-LOAD-QUEUE
+        name: 加载分诊队列
+        triggerElementId: SCR-TRIAGE-WORKBENCH
+        triggerAction: LOAD
+        permissions:
+          - PERM-TRIAGE-QUEUE
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-TRIAGE-QUEUE
+      - eventId: EV-TRIAGE-SUBMIT
+        name: 提交分诊体征并交接医生队列
+        triggerElementId: btnSubmitTriage
+        triggerAction: CLICK
+        permissions:
+          - PERM-TRIAGE-RECORD
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-TRIAGE-RECORD
+          - stepOrder: 2
+            stepType: EVENT_EMIT
+            refId: EVT-TRIAGE-RECORDED
+
+  - screenId: SCR-DOCTOR-CASE-WORKBENCH
+    name: 门诊医生诊疗工作台
+    screenType: MASTER_DETAIL_FORM
+    route: /doctor/cases/:caseId
+    description: 集成 PatientBanner 患者页头、问诊记录、十二字段结构化病历、诊断确认、OutpatientOrderGateGuidance 开单前置门禁提示、检验检查、处方及 EncounterCompletionChecklist 七项完诊检查单。
+    roleRefs:
+      - ROLE-OUTPATIENT-DOCTOR
+      - ROLE-ADMINISTRATOR
+    layout: |
+      +-----------------------------------------------------------------------+
+      | [cmpPatientBanner] [cmpOrderGateGuidance] [cmpCompletionChecklist]    |
+      | @tblDoctorQueue | [btnSearchCompletedCases]                           |
+      | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
+      | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
+      | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
+      +-----------------------------------------------------------------------+
+    elements:
+      - elementId: cmpPatientBanner
+        name: 患者页头摘要（PatientBanner）
+        label: 患者身份、门诊号、分诊分级、过敏与工作主诉
+        elementType: CONTAINER
+        io: OUT
+        required: false
+        dataBinding: Patient.fullName
+      - elementId: cmpOrderGateGuidance
+        name: 开单前置门禁提示（OutpatientOrderGateGuidance）
+        label: 首版病历签署与主诊断确认开单门禁引导
+        elementType: BADGE
+        io: OUT
+        required: false
+        dataBinding: ClinicalDocument.status
+      - elementId: cmpCompletionChecklist
+        name: 七项完诊检查单（EncounterCompletionChecklist）
+        label: 完诊七项稳定检查项与缺项页签跳转
+        elementType: LISTVIEW
+        io: OUT
+        required: false
+        dataBinding: Encounter.status
+        dataSource: RPT-COMPLETION-PREVIEW
+      - elementId: tblDoctorQueue
+        name: 医生候诊队列
+        label: 医生待诊与在诊列表
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: Encounter.outpatientCaseId
+        dataSource: RPT-DOCTOR-QUEUE
+        permissionRef: PERM-DOCTOR-QUEUE
+      - elementId: btnSearchCompletedCases
+        name: 检索已完诊病例库
+        label: 已完诊病例库
+        elementType: BUTTON
+        io: ACTION
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-DOCTOR-QUEUE
+      - elementId: btnAskConsultation
+        name: 发送自由问诊提问
+        label: 发送问诊消息
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-CONSULT
+      - elementId: btnSaveClinicalDocDraft
+        name: 保存病历草稿
+        label: 保存草稿
+        elementType: BUTTON
+        io: ACTION
+        actionType: DRAFT
+        required: false
+        permissionRef: PERM-DOCTOR-CLINICAL-DOC
+      - elementId: btnPreviewClinicalDocSign
+        name: 预览病历电子签署
+        label: 签署预览
+        elementType: BUTTON
+        io: ACTION
+        actionType: DEFAULT
+        required: false
+        permissionRef: PERM-DOCTOR-CLINICAL-DOC
+      - elementId: btnSignClinicalDoc
+        name: 提交首版病历正式签署
+        label: 正式签署病历
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-CLINICAL-DOC
+      - elementId: btnReviseClinicalDoc
+        name: 提交病历线性修订签名
+        label: 修订已签病历
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-CLINICAL-DOC
+      - elementId: btnConfirmDiagnosis
+        name: 正式确认门诊主次诊断
+        label: 确认诊断
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-DIAGNOSIS
+      - elementId: btnIssueLabRequest
+        name: 签发门诊检验申请
+        label: 签发检验申请
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-INVESTIGATION
+      - elementId: btnCancelLabRequest
+        name: 取消未受理检验申请
+        label: 取消申请
+        elementType: BUTTON
+        io: ACTION
+        actionType: DELETE
+        required: false
+        permissionRef: PERM-DOCTOR-INVESTIGATION
+      - elementId: btnAckLabReport
+        name: 确认已阅最新检验报告
+        label: 确认报告已阅
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-INVESTIGATION
+      - elementId: btnCorrectLabReport
+        name: 管理员受控更正检验报告
+        label: 受控更正报告
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-ADMIN-REPORT-CORRECT
+      - elementId: btnIssuePrescription
+        name: 签发单源门诊处方
+        label: 签发处方
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-PRESCRIPTION
+      - elementId: btnConfirmNoMedication
+        name: 确认无需用药结论
+        label: 确认无需用药
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-PRESCRIPTION
+      - elementId: btnWithdrawPrescription
+        name: 受控撤回未发药处方
+        label: 撤回处方
+        elementType: BUTTON
+        io: ACTION
+        actionType: DELETE
+        required: false
+        permissionRef: PERM-DOCTOR-PRESCRIPTION
+      - elementId: btnPreviewCompletion
+        name: 刷新七项完诊门禁检查
+        label: 检查完诊条件
+        elementType: BUTTON
+        io: ACTION
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-DOCTOR-COMPLETE
+      - elementId: btnCompleteEncounter
+        name: 确认门诊完诊
+        label: 完成就诊
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-COMPLETE
+    events:
+      - eventId: EV-DOC-LOAD-QUEUE
+        name: 加载医生候诊队列
+        triggerElementId: SCR-DOCTOR-CASE-WORKBENCH
+        triggerAction: LOAD
+        permissions:
+          - PERM-DOCTOR-QUEUE
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-DOCTOR-QUEUE
+      - eventId: EV-DOC-SEARCH-COMPLETED-CASES
+        name: 检索已完诊门诊病例库
+        triggerElementId: btnSearchCompletedCases
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-QUEUE
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-COMPLETED-CASES
+      - eventId: EV-DOC-ASK-CONSULT
+        name: 发送受控自由问诊消息
+        triggerElementId: btnAskConsultation
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-CONSULT
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-CONSULT-ASK
+          - stepOrder: 2
+            stepType: EVENT_EMIT
+            refId: EVT-CONSULT-REPLIED
+      - eventId: EV-DOC-SAVE-CLINICAL-DOC
+        name: 保存结构化病历草稿
+        triggerElementId: btnSaveClinicalDocDraft
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-CLINICAL-DOC
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-DOC-DRAFT-SET
+      - eventId: EV-DOC-PREVIEW-CLINICAL-DOC
+        name: 预览结构化病历签署
+        triggerElementId: btnPreviewClinicalDocSign
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-CLINICAL-DOC
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-DOC-SIGN-PREVIEW
+      - eventId: EV-DOC-SIGN-CLINICAL-DOC
+        name: 正式电子签署首版门诊病历
+        triggerElementId: btnSignClinicalDoc
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-CLINICAL-DOC
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-DOC-DYNAMIC-HISTORY-V2
+            rules:
+              - RULE-DOC-DYNAMIC-HISTORY-V2
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-DOC-SIGN
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-DOC-SIGNED
+      - eventId: EV-DOC-REVISE-CLINICAL-DOC
+        name: 签署门诊病历线性替代修订
+        triggerElementId: btnReviseClinicalDoc
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-CLINICAL-DOC
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-DOC-REVISE
+      - eventId: EV-DOC-CONFIRM-DIAG
+        name: 正式确认门诊主次诊断
+        triggerElementId: btnConfirmDiagnosis
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-DIAGNOSIS
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-DIAG-CONFIRM
+          - stepOrder: 2
+            stepType: EVENT_EMIT
+            refId: EVT-DIAG-CONFIRMED
+      - eventId: EV-DOC-ISSUE-LAB
+        name: 签发门诊检验申请
+        triggerElementId: btnIssueLabRequest
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-INVESTIGATION
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-DOC-SIGNED-ORDER-GATE
+            rules:
+              - RULE-DOC-SIGNED-ORDER-GATE
+              - RULE-DIAG-CONFIRMED-ORDER-GATE
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-LAB-ISSUE
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-INV-ISSUED
+      - eventId: EV-DOC-CANCEL-LAB
+        name: 取消未受理检验申请
+        triggerElementId: btnCancelLabRequest
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-INVESTIGATION
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-LAB-CANCEL
+      - eventId: EV-DOC-ACK-LAB-REPORT
+        name: 确认检验报告已阅
+        triggerElementId: btnAckLabReport
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-INVESTIGATION
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-LAB-REPORT-ACK
+          - stepOrder: 2
+            stepType: EVENT_EMIT
+            refId: EVT-REPORT-ACKNOWLEDGED
+      - eventId: EV-DOC-ADMIN-CORRECT-LAB
+        name: 管理员受控更正检验报告
+        triggerElementId: btnCorrectLabReport
+        triggerAction: CLICK
+        permissions:
+          - PERM-ADMIN-REPORT-CORRECT
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-LAB-REPORT-CORRECT
+      - eventId: EV-DOC-ISSUE-RX
+        name: 签发单源门诊处方
+        triggerElementId: btnIssuePrescription
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-PRESCRIPTION
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-DOC-SIGNED-ORDER-GATE
+            rules:
+              - RULE-DOC-SIGNED-ORDER-GATE
+              - RULE-DIAG-CONFIRMED-ORDER-GATE
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-RX-ISSUE
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-RX-ISSUED
+      - eventId: EV-DOC-CONFIRM-NO-MED
+        name: 确认本次门诊无需用药结论
+        triggerElementId: btnConfirmNoMedication
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-PRESCRIPTION
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-DOC-SIGNED-ORDER-GATE
+            rules:
+              - RULE-DOC-SIGNED-ORDER-GATE
+              - RULE-DIAG-CONFIRMED-ORDER-GATE
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-RX-CONFIRM-NONE
+      - eventId: EV-DOC-WITHDRAW-RX
+        name: 受控撤回未发药门诊处方
+        triggerElementId: btnWithdrawPrescription
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-PRESCRIPTION
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-RX-WITHDRAW
+      - eventId: EV-DOC-PREVIEW-COMPLETION
+        name: 预览门诊七项完诊门禁
+        triggerElementId: btnPreviewCompletion
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-COMPLETE
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-COMPLETION-PREVIEW
+      - eventId: EV-DOC-COMPLETE-ENCOUNTER
+        name: 确认门诊完诊
+        triggerElementId: btnCompleteEncounter
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-COMPLETE
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-COMPLETION-SEVEN-GATES
+            rules:
+              - RULE-COMPLETION-SEVEN-GATES
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-ENCOUNTER-COMPLETE
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-ENCOUNTER-COMPLETED
+
+  - screenId: SCR-BILLING-WORKBENCH
+    name: 门诊收费与退费工作台
+    screenType: MASTER_DETAIL_FORM
+    route: /billing
+    description: 收费员办理门诊单项分次收款、多费用合并收款、未知支付结果按原回执恢复以及取消检查的逐分配原路退款。
+    roleRefs:
+      - ROLE-CASHIER
+    layout: |
+      +-----------------------------------------------------------------------+
+      | 门诊收费工作台                                                        |
+      | @tblBillingQueue                                                      |
+      | [btnPreviewPayment] [btnConfirmPayment] [btnRecoverPayment] [btnConfirmMultiPayment] [btnConfirmRefund] |
+      +-----------------------------------------------------------------------+
+    elements:
+      - elementId: tblBillingQueue
+        name: 收费待办与支付历史队列
+        label: 收费工作队列
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: ChargeItem.netReceivableFen
+        dataSource: RPT-BILLING-QUEUE
+        permissionRef: PERM-CASHIER-BILLING
+      - elementId: btnPreviewPayment
+        name: 预览单项收款
+        label: 预览收款
+        elementType: BUTTON
+        io: ACTION
+        actionType: DEFAULT
+        required: false
+        permissionRef: PERM-CASHIER-BILLING
+      - elementId: btnConfirmPayment
+        name: 确认单项收款
+        label: 确认收款
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-CASHIER-BILLING
+      - elementId: btnRecoverPayment
+        name: 恢复未知支付结果
+        label: 查询恢复原支付
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-CASHIER-BILLING
+      - elementId: btnConfirmMultiPayment
+        name: 确认多费用合并收款
+        label: 合并原款收款
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-CASHIER-BILLING
+      - elementId: btnConfirmRefund
+        name: 确认原路退款
+        label: 确认原路退款
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-CASHIER-BILLING
+    events:
+      - eventId: EV-BILL-LOAD-QUEUE
+        name: 加载收费队列
+        triggerElementId: SCR-BILLING-WORKBENCH
+        triggerAction: LOAD
+        permissions:
+          - PERM-CASHIER-BILLING
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-BILLING-QUEUE
+      - eventId: EV-BILL-PREVIEW-PAYMENT
+        name: 预览门诊单项收款
+        triggerElementId: btnPreviewPayment
+        triggerAction: CLICK
+        permissions:
+          - PERM-CASHIER-BILLING
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-PAY-PREVIEW
+      - eventId: EV-BILL-CONFIRM-PAYMENT
+        name: 确认门诊单项收款
+        triggerElementId: btnConfirmPayment
+        triggerAction: CLICK
+        permissions:
+          - PERM-CASHIER-BILLING
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-PAY-UNKNOWN-RECOVER-ONLY
+            rules:
+              - RULE-PAY-UNKNOWN-RECOVER-ONLY
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-PAY-CONFIRM
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-PAY-CONFIRMED
+          - stepOrder: 4
+            stepType: SCENARIO_CALL
+            refId: AUTO-PREPAID-LAB-LIS-RELEASE
+      - eventId: EV-BILL-RECOVER-PAYMENT
+        name: 按原交易恢复未知支付
+        triggerElementId: btnRecoverPayment
+        triggerAction: CLICK
+        permissions:
+          - PERM-CASHIER-BILLING
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-PAY-RECOVER
+      - eventId: EV-BILL-CONFIRM-MULTI-PAYMENT
+        name: 确认门诊多费用合并收款
+        triggerElementId: btnConfirmMultiPayment
+        triggerAction: CLICK
+        permissions:
+          - PERM-CASHIER-BILLING
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-PAY-MULTI-CONFIRM
+      - eventId: EV-BILL-CONFIRM-REFUND
+        name: 确认门诊原路退款
+        triggerElementId: btnConfirmRefund
+        triggerAction: CLICK
+        permissions:
+          - PERM-CASHIER-BILLING
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-REFUND-CONFIRM
+          - stepOrder: 2
+            stepType: EVENT_EMIT
+            refId: EVT-REFUND-CONFIRMED
+
+  - screenId: SCR-PHARMACY-WORKBENCH
+    name: 门诊药房工作台
+    screenType: MASTER_DETAIL_FORM
+    route: /pharmacy
+    description: 药师审阅已完诊且已结清费用的本院处方、核对受控给药途径与库存批次并完成发药。
+    roleRefs:
+      - ROLE-PHARMACIST
+    layout: |
+      +------------------------------------------------------+
+      | 门诊药房工作台                                       |
+      | @tblPharmacyQueue                                    |
+      | [btnReviewPrescription] [btnDispensePrescription]    |
+      +------------------------------------------------------+
+    elements:
+      - elementId: tblPharmacyQueue
+        name: 药房待发药队列
+        label: 待审方与待发药处方列表
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: Dispense.status
+        dataSource: RPT-PHARMACY-QUEUE
+        permissionRef: PERM-PHARMACIST-DISPENSE
+      - elementId: btnReviewPrescription
+        name: 审核处方按钮
+        label: 审核处方
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-PHARMACIST-DISPENSE
+      - elementId: btnDispensePrescription
+        name: 发药确认按钮
+        label: 确认发药
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-PHARMACIST-DISPENSE
+    events:
+      - eventId: EV-PHARM-LOAD-QUEUE
+        name: 加载药房待发药队列
+        triggerElementId: SCR-PHARMACY-WORKBENCH
+        triggerAction: LOAD
+        permissions:
+          - PERM-PHARMACIST-DISPENSE
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-PHARMACY-QUEUE
+      - eventId: EV-PHARM-REVIEW-RX
+        name: 药师审核本院处方
+        triggerElementId: btnReviewPrescription
+        triggerAction: CLICK
+        permissions:
+          - PERM-PHARMACIST-DISPENSE
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-RX-REVIEW
+      - eventId: EV-PHARM-DISPENSE-RX
+        name: 药师按库存批次发药
+        triggerElementId: btnDispensePrescription
+        triggerAction: CLICK
+        permissions:
+          - PERM-PHARMACIST-DISPENSE
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-PHARMACY-DISPENSE-ELIGIBILITY
+            rules:
+              - RULE-PHARMACY-DISPENSE-ELIGIBILITY
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-RX-DISPENSE
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-RX-DISPENSED
+          - stepOrder: 4
+            stepType: SCENARIO_CALL
+            refId: AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE
+
+navigation_edges:
+  - id: NAV-REG-TO-TRIAGE
+    fromScreen: SCR-REGISTRAR-WORKBENCH
+    toScreen: SCR-TRIAGE-WORKBENCH
+    triggerEventId: EV-REG-START-VISIT
+    condition: registration.succeeded == true
+    mode: PUSH
+  - id: NAV-TRIAGE-TO-DOCTOR
+    fromScreen: SCR-TRIAGE-WORKBENCH
+    toScreen: SCR-DOCTOR-CASE-WORKBENCH
+    triggerEventId: EV-TRIAGE-SUBMIT
+    condition: triage.recorded == true
+    mode: PUSH
+  - id: NAV-DOCTOR-TO-BILLING
+    fromScreen: SCR-DOCTOR-CASE-WORKBENCH
+    toScreen: SCR-BILLING-WORKBENCH
+    triggerEventId: EV-DOC-ISSUE-LAB
+    condition: investigation.issued == true
+    mode: PUSH
+  - id: NAV-BILLING-TO-PHARMACY
+    fromScreen: SCR-BILLING-WORKBENCH
+    toScreen: SCR-PHARMACY-WORKBENCH
+    triggerEventId: EV-BILL-CONFIRM-PAYMENT
+    condition: prescription.paid == true
+    mode: PUSH
+
+cross_cutting_ui:
+  - id: CC-UI-ORDER-PREREQUISITE-GUARD
+    name: 现代门诊开单双前置门禁全局提示
+    type: GLOBAL_GUARD
+    scopeScreens:
+      - SCR-DOCTOR-CASE-WORKBENCH
+    rules:
+      - RULE-DOC-SIGNED-ORDER-GATE
+      - RULE-DIAG-CONFIRMED-ORDER-GATE
+    description: 在问诊记录 -> 病历记录 -> 诊断 -> 检验检查 -> 处方页签链路中，由 OutpatientOrderGateGuidance 提示缺失的首版签署病历或已确认主诊断并支持一键跳转补齐。

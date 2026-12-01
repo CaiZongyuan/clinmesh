@@ -50,7 +50,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
-  CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')

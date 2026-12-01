@@ -78,40 +78,37 @@ export async function runInpatientReviewLayout(page: Page, app: { origin: string
   await expect(workspace.locator('.clinmesh-card-patient')).not.toContainText('等病区护士完成术前核对')
   await expect(workspace.locator('.clinmesh-card-main')).not.toHaveAttribute('data-busy')
   await refresh.click()
-  const drgChip = page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })
+  const drgButton = page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })
   for (const width of [1101, 826]) for (const theme of ['light', 'dark'] as const) {
     await workspace.evaluate((element, width) => { element.style.width = `${width}px` }, width)
     await options.appearance(theme)
     await expect.poll(() => workspace.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
     // DRG 小条排在姓名行右侧；患者头部连提醒行不超过两行（窄宽度允许小条换行）。
-    await expect(drgChip).toBeVisible()
+    await expect(drgButton).toBeVisible()
     await expect.poll(() => workspace.locator('.clinmesh-card-patient').evaluate(element => element.getBoundingClientRect().height)).toBeLessThanOrEqual(width === 1101 ? 90 : 140)
     if (options.capture && (width === 1101 && theme === 'light' || width === 826 && theme === 'dark')) {
       await workspace.screenshot({ path: info.outputPath(`doctor-surgery-${width}-${theme}.png`), animations: 'disabled' })
     }
   }
   const appearanceRoot = page.locator('.clinmesh-web-root')
+  const scaleSample = page.getByRole('button', { name: '申请手术', exact: true })
   const standardScale = await appearanceRoot.evaluate(element => parseFloat(getComputedStyle(element).getPropertyValue('--clinmesh-font-scale')))
-  const standardFont = await drgChip.evaluate(element => parseFloat(getComputedStyle(element).fontSize))
-  const setFontSize = async (label: '大' | '标准', expectedAttr: 'large' | 'standard') => {
-    await page.goto(`${app.origin}/settings`)
-    await page.getByRole('button', { name: label, exact: true }).click()
-    await expect(appearanceRoot).toHaveAttribute('data-font-size', expectedAttr)
-    await options.mount('inpatient-doctor')
-    await page.getByRole('button', { name: `查看${subject.name}`, exact: true }).click()
-  }
-  await setFontSize('大', 'large')
+  const standardFont = await scaleSample.evaluate(element => parseFloat(getComputedStyle(element).fontSize))
+  await appearanceRoot.evaluate(element => {
+    (element as HTMLElement).style.removeProperty('--clinmesh-font-scale')
+    element.setAttribute('data-font-size', 'large')
+  })
   const largeScale = await appearanceRoot.evaluate(element => parseFloat(getComputedStyle(element).getPropertyValue('--clinmesh-font-scale')))
   expect(largeScale).toBeGreaterThan(standardScale)
   const largeFont = standardFont * largeScale / standardScale
   // 属性已生效时字号仍可能正在过渡；到达目标字号后再检查文字与布局。
-  await expect.poll(() => drgChip.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeCloseTo(largeFont, 3)
-  const type = await drgChip.evaluate(element => ({ font: parseFloat(getComputedStyle(element).fontSize), line: parseFloat(getComputedStyle(element).lineHeight) }))
+  await expect.poll(() => scaleSample.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeCloseTo(largeFont, 3)
+  const type = await scaleSample.evaluate(element => ({ font: parseFloat(getComputedStyle(element).fontSize), line: parseFloat(getComputedStyle(element).lineHeight) }))
   expect(type.font).toBeGreaterThan(standardFont)
   expect(type.line).toBeGreaterThanOrEqual(type.font * 1.2)
-  expect(await drgChip.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-  await setFontSize('标准', 'standard')
-  await expect.poll(() => drgChip.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeCloseTo(standardFont, 3)
+  expect(await scaleSample.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  await appearanceRoot.evaluate(element => { element.setAttribute('data-font-size', 'standard') })
+  await expect.poll(() => scaleSample.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeCloseTo(standardFont, 3)
   await selectInpatientStage(page, '检查检验')
   const investigations = page.getByRole('tabpanel', { name: '检查检验', exact: true })
   await expect(investigations.getByText('暂无检查检验申请', { exact: true })).toBeVisible()

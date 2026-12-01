@@ -81,11 +81,11 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await expect(sidebar.getByText(/未配置模型 API Key/)).toBeVisible()
     await sidebar.getByRole('link', { name: '前往模型与服务商设置' }).click()
 
-    // 3. Configure Models & Provider: verify Local CLI discovery (zero secrets), data-agent-secret, BYOK local storage, Mock Mode switch & connection test
+    // 3. Configure Models & Provider: non-admin doctor does NOT see host CLI providers, while BYOK local storage, data-agent-secret, Mock Mode switch & connection test work
     await expect(page.getByRole('heading', { name: '模型与服务商（BYOK 与 Mock 模式）', exact: true })).toBeVisible()
-    await expect(page.getByTestId('local-provider-card-pi:e2e-pi')).toBeVisible()
-    await expect(page.getByTestId('local-provider-card-claude:local')).toBeVisible()
-    await expect(page.getByTestId('local-provider-card-codex:e2e-codex')).toBeVisible()
+    await expect(page.getByTestId('local-provider-card-pi:e2e-pi')).toHaveCount(0)
+    await expect(page.getByTestId('local-provider-card-claude:local')).toHaveCount(0)
+    await expect(page.getByTestId('local-provider-card-codex:e2e-codex')).toHaveCount(0)
     const settingsHtml = await page.content()
     expect(settingsHtml).not.toContain(localSentinel)
     const apiKeyInput = page.getByLabel('API Key（仅存本机浏览器）')
@@ -136,28 +136,22 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
     await expect(sidebar).toBeVisible()
 
-    // Inline click-to-switch Model Picker: switch from Mock -> local Claude -> back to Mock
+    // Inline Model Picker as non-admin doctor hides host CLI providers while allowing Mock & Thinking level controls
     await sidebar.getByTestId('assistant-model-picker-trigger').click()
     const modelPopover = page.getByTestId('assistant-model-picker-popover')
     await expect(modelPopover).toBeVisible()
-    await expect(modelPopover.getByTestId('assistant-model-option-pi:e2e-pi-deepseek-r1')).toBeVisible()
-    await expect(modelPopover.getByTestId('assistant-model-option-codex:e2e-codex-gpt-5.4')).toBeVisible()
-    await modelPopover.getByTestId('assistant-model-option-claude:local-claude-sonnet-4-6').click()
-    await expect(sidebar.getByTestId('assistant-model-picker-trigger')).toContainText('claude-sonnet-4-6')
+    await expect(modelPopover.getByTestId('assistant-model-option-pi:e2e-pi-deepseek-r1')).toHaveCount(0)
+    await expect(modelPopover.getByTestId('assistant-model-option-codex:e2e-codex-gpt-5.4')).toHaveCount(0)
+    await modelPopover.getByTestId('assistant-model-option-mock').click()
+    await expect(sidebar.getByTestId('assistant-model-picker-trigger')).toContainText('Mock')
 
-    // Inline click-to-switch Thinking Effort + Thinking Mode
+    // Inline click-to-switch Thinking Effort
     await sidebar.getByTestId('assistant-thinking-picker-trigger').click()
     const thinkingPopover = page.getByTestId('assistant-thinking-picker-popover')
     await expect(thinkingPopover).toBeVisible()
     await thinkingPopover.getByTestId('assistant-thinking-level-high').click()
-    await thinkingPopover.getByTestId('assistant-thinking-mode-adaptive').click()
     await page.keyboard.press('Escape')
-    await expect(sidebar.getByTestId('assistant-thinking-picker-trigger')).toContainText('高·自适应')
-
-    // Switch back to Mock Mode directly from the inline Model Picker for deterministic turn verification
-    await sidebar.getByTestId('assistant-model-picker-trigger').click()
-    await page.getByTestId('assistant-model-option-mock').click()
-    await expect(sidebar.getByTestId('assistant-model-picker-trigger')).toContainText('Mock')
+    await expect(sidebar.getByTestId('assistant-thinking-picker-trigger')).toContainText('高')
 
     await sidebar.getByLabel('向临床助手提问').fill('请帮我整理当前病例摘要')
     await sidebar.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
@@ -206,7 +200,7 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await expect(sidebar.getByTestId('assistant-entity-chip-vitals')).toBeVisible()
     await sidebar.getByLabel('向临床助手提问').fill('请结合体征补充检验建议')
     await sidebar.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
-    await expect(sidebar.getByTestId('assistant-minimap-trigger')).toBeVisible({ timeout: 10_000 })
+    await expect(sidebar.getByTestId('assistant-turn-nav-trigger')).toBeVisible({ timeout: 10_000 })
 
     // Open ephemeral Side Chat (/side), ask question, verify main thread stays clean, and insert into composer
     const userTurnCountBeforeSide = await sidebar.getByTestId('assistant-user-turn').count()
@@ -246,9 +240,9 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await page.keyboard.press('Escape')
 
     await sidebar.getByTestId('assistant-edit-branch-btn').first().click()
-    await expect(sidebar.getByTestId('assistant-branch-edit-banner')).toBeVisible()
-    await sidebar.getByTestId('assistant-branch-edit-cancel').click()
-    await expect(sidebar.getByTestId('assistant-branch-edit-banner')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-inline-editor')).toBeVisible()
+    await sidebar.getByTestId('assistant-inline-editor-cancel').click()
+    await expect(sidebar.getByTestId('assistant-inline-editor')).toHaveCount(0)
 
     await sidebar.getByRole('button', { name: '新建助手会话', exact: true }).click()
     await expect(sidebar.getByText('临床助手已就绪')).toBeVisible()
@@ -292,6 +286,33 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
     await expect(sidebar.getByTestId('assistant-compaction-divider')).toBeVisible({ timeout: 10_000 })
     await expect(sidebar.getByText('当前病例摘要（Mock 模式）').first()).toBeVisible({ timeout: 10_000 })
+
+    // Verify administrator DOES see host local CLI providers in both /settings/models and inline /chat Model Picker (still zero secret leakage)
+    const adminSignInRes = await page.request.post(`${server.origin}/api/auth/sign-in/email`, {
+      headers: { origin: server.origin },
+      data: { email: 'admin@demo.clinmesh.local', password: server.password },
+    })
+    expect(adminSignInRes.ok()).toBe(true)
+    await page.goto(`${server.origin}/settings/models`)
+    await expect(page.getByTestId('local-provider-card-pi:e2e-pi')).toBeVisible()
+    await expect(page.getByTestId('local-provider-card-claude:local')).toBeVisible()
+    await expect(page.getByTestId('local-provider-card-codex:e2e-codex')).toBeVisible()
+    expect(await page.content()).not.toContain(localSentinel)
+
+    await page.goto(`${server.origin}/chat`)
+    await page.getByTestId('assistant-model-picker-trigger').click()
+    const adminModelPopover = page.getByTestId('assistant-model-picker-popover')
+    await expect(adminModelPopover).toBeVisible()
+    await expect(adminModelPopover.getByTestId('assistant-model-option-pi:e2e-pi-deepseek-r1')).toBeVisible()
+    await expect(adminModelPopover.getByTestId('assistant-model-option-codex:e2e-codex-gpt-5.4')).toBeVisible()
+    await adminModelPopover.getByTestId('assistant-model-option-claude:local-claude-sonnet-4-6').click()
+    await expect(page.getByTestId('assistant-model-picker-trigger')).toContainText('claude-sonnet-4-6')
+    await page.getByTestId('assistant-thinking-picker-trigger').click()
+    const adminThinkingPopover = page.getByTestId('assistant-thinking-picker-popover')
+    await adminThinkingPopover.getByTestId('assistant-thinking-level-high').click()
+    await adminThinkingPopover.getByTestId('assistant-thinking-mode-adaptive').click()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('assistant-thinking-picker-trigger')).toContainText('高·自适应')
 
     // Confirm BYOK secret never entered SQLite (including pi_documents context snapshots)
     const tables = (server.runtime.database.driver.prepare(

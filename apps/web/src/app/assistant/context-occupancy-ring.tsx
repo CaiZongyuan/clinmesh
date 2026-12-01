@@ -1,8 +1,10 @@
 import type { ModelCallSummary } from '@clinmesh/contracts/agent-sessions'
 import { Button } from '@clinmesh/ui/components/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
+import { Minimize2Icon } from 'lucide-react'
 
 export const CONTEXT_RING_WARN_THRESHOLD = 0.7
+export const CONTEXT_RING_COMPACT_THRESHOLD = 0.75
 export const CONTEXT_RING_CRITICAL_THRESHOLD = 0.9
 
 export function computeContextOccupancy(
@@ -14,6 +16,7 @@ export function computeContextOccupancy(
   ratio: number
   pct: number
   level: 'normal' | 'warn' | 'critical'
+  suggestCompact: boolean
 } {
   const contextWindow = latestCall && latestCall.contextWindow > 0
     ? latestCall.contextWindow
@@ -26,7 +29,14 @@ export function computeContextOccupancy(
     : ratio >= CONTEXT_RING_WARN_THRESHOLD
       ? 'warn'
       : 'normal'
-  return { usedTokens, contextWindow, ratio, pct, level }
+  return {
+    usedTokens,
+    contextWindow,
+    ratio,
+    pct,
+    level,
+    suggestCompact: ratio >= CONTEXT_RING_COMPACT_THRESHOLD,
+  }
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -40,21 +50,26 @@ export interface ContextOccupancyRingProps {
   defaultContextWindow?: number
   open: boolean
   onToggle: () => void
+  onCompact?: (() => void) | undefined
+  compactDisabled?: boolean | undefined
   zh: boolean
 }
 
 /**
  * Compact circular SVG context window occupancy ring placed beside Send/Stop
- * inside the assistant composer footer (dsh-context / ontology-plus style).
+ * inside the assistant composer footer; surfaces a one-click manual /compact trigger
+ * once occupancy reaches >= 75%.
  */
 export function ContextOccupancyRing({
   latestCall,
   defaultContextWindow = 128_000,
   open,
   onToggle,
+  onCompact,
+  compactDisabled = false,
   zh,
 }: ContextOccupancyRingProps): React.JSX.Element {
-  const { usedTokens, contextWindow, ratio, pct, level } = computeContextOccupancy(
+  const { usedTokens, contextWindow, ratio, pct, level, suggestCompact } = computeContextOccupancy(
     latestCall,
     defaultContextWindow,
   )
@@ -77,58 +92,77 @@ export function ContextOccupancyRing({
     : `Context window ${pctLabel} used, toggle Context Inspector`
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={(
-          <Button
-            aria-expanded={open}
-            aria-label={ariaLabel}
-            className="cm-context-ring-btn"
-            data-active={open ? 'true' : 'false'}
-            data-level={level}
-            data-pct={String(pct)}
-            data-testid="context-occupancy-ring"
-            onClick={onToggle}
-            size="xs"
-            type="button"
-            variant="ghost"
-          />
-        )}
-      >
-        <svg
-          aria-hidden="true"
-          className="size-4 shrink-0"
-          viewBox="0 0 18 18"
+    <div className="inline-flex items-center gap-0.5">
+      <Tooltip>
+        <TooltipTrigger
+          render={(
+            <Button
+              aria-expanded={open}
+              aria-label={ariaLabel}
+              className="cm-context-ring-btn"
+              data-active={open ? 'true' : 'false'}
+              data-level={level}
+              data-pct={String(pct)}
+              data-testid="context-occupancy-ring"
+              onClick={onToggle}
+              size="xs"
+              type="button"
+              variant="ghost"
+            />
+          )}
         >
-          <circle
-            className="cm-context-ring-track"
-            cx="9"
-            cy="9"
-            fill="none"
-            r={radius}
-            strokeWidth="2.2"
-          />
-          {dash > 0 ? (
+          <svg
+            aria-hidden="true"
+            className="size-4 shrink-0"
+            viewBox="0 0 18 18"
+          >
             <circle
-              className="cm-context-ring-value"
+              className="cm-context-ring-track"
               cx="9"
               cy="9"
               fill="none"
               r={radius}
-              strokeDasharray={`${dash} ${circumference}`}
-              strokeLinecap="round"
               strokeWidth="2.2"
-              transform="rotate(-90 9 9)"
             />
-          ) : null}
-        </svg>
-        <span className="text-[0.6875rem] font-medium">
-          {usedTokens > 0 ? `${formatCompactTokens(usedTokens)} · ${pctLabel}` : '0%'}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="top">
-        <span>{tooltipText}</span>
-      </TooltipContent>
-    </Tooltip>
+            {dash > 0 ? (
+              <circle
+                className="cm-context-ring-value"
+                cx="9"
+                cy="9"
+                fill="none"
+                r={radius}
+                strokeDasharray={`${dash} ${circumference}`}
+                strokeLinecap="round"
+                strokeWidth="2.2"
+                transform="rotate(-90 9 9)"
+              />
+            ) : null}
+          </svg>
+          <span className="text-[0.6875rem] font-medium">
+            {usedTokens > 0 ? `${formatCompactTokens(usedTokens)} · ${pctLabel}` : '0%'}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          <span>{tooltipText}</span>
+        </TooltipContent>
+      </Tooltip>
+
+      {suggestCompact && onCompact !== undefined ? (
+        <Button
+          aria-label={zh ? '上下文已接近阈值，立即手动压缩' : 'Context near threshold — compact now'}
+          className="h-6 gap-1 px-1.5 text-[0.6875rem] text-warning hover:text-warning"
+          data-testid="context-quick-compact-btn"
+          disabled={compactDisabled}
+          onClick={onCompact}
+          size="xs"
+          title={zh ? '上下文占用已达 75%，点击立即执行 /compact' : 'Context >= 75% used; click to run /compact'}
+          type="button"
+          variant="outline"
+        >
+          <Minimize2Icon aria-hidden="true" className="size-3" />
+          <span>{zh ? '压缩' : 'Compact'}</span>
+        </Button>
+      ) : null}
+    </div>
   )
 }

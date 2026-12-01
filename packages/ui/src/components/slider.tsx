@@ -19,6 +19,86 @@ type SliderProps = RelaxOptional<
   thumbLabel?: string | undefined
 }
 
+type SliderRootProps = RelaxOptional<
+  Omit<React.ComponentProps<typeof SliderPrimitive>, "className" | "children">
+> & {
+  className?: string | undefined
+  children?: React.ReactNode | undefined
+}
+
+type SliderControlProps = RelaxOptional<
+  Omit<React.ComponentProps<typeof SliderControlPrimitive>, "className" | "children">
+> & {
+  className?: string | undefined
+  children?: React.ReactNode | undefined
+}
+
+type SliderTrackProps = RelaxOptional<
+  Omit<React.ComponentProps<typeof SliderTrackPrimitive>, "className" | "children">
+> & {
+  className?: string | undefined
+  children?: React.ReactNode | undefined
+}
+
+type SliderIndicatorProps = RelaxOptional<
+  Omit<React.ComponentProps<typeof SliderIndicatorPrimitive>, "className" | "children">
+> & {
+  className?: string | undefined
+  children?: React.ReactNode | undefined
+}
+
+type SliderThumbProps = RelaxOptional<
+  Omit<React.ComponentProps<typeof SliderThumbPrimitive>, "className" | "children">
+> & {
+  className?: string | undefined
+  children?: React.ReactNode | undefined
+}
+
+function SliderRoot({ className, ...props }: SliderRootProps) {
+  return (
+    <SliderPrimitive
+      className={cn("relative flex w-full touch-none items-center select-none", className)}
+      {...omitUndefined(props)}
+    />
+  )
+}
+
+function SliderControl({ className, ...props }: SliderControlProps) {
+  return (
+    <SliderControlPrimitive
+      className={cn("flex w-full cursor-pointer items-center", className)}
+      {...omitUndefined(props)}
+    />
+  )
+}
+
+function SliderTrack({ className, ...props }: SliderTrackProps) {
+  return (
+    <SliderTrackPrimitive
+      className={cn("relative w-full", className)}
+      {...omitUndefined(props)}
+    />
+  )
+}
+
+function SliderIndicator({ className, ...props }: SliderIndicatorProps) {
+  return (
+    <SliderIndicatorPrimitive
+      className={cn("absolute inset-y-0 left-0", className)}
+      {...omitUndefined(props)}
+    />
+  )
+}
+
+function SliderThumb({ className, ...props }: SliderThumbProps) {
+  return (
+    <SliderThumbPrimitive
+      className={cn(className)}
+      {...omitUndefined(props)}
+    />
+  )
+}
+
 function Slider({
   className,
   thumbLabel,
@@ -42,4 +122,17 @@ function Slider({
   )
 }
 
-export { Slider, type SliderProps }
+export {
+  Slider,
+  SliderControl,
+  SliderIndicator,
+  SliderRoot,
+  SliderThumb,
+  SliderTrack,
+  type SliderControlProps,
+  type SliderIndicatorProps,
+  type SliderProps,
+  type SliderRootProps,
+  type SliderThumbProps,
+  type SliderTrackProps,
+}

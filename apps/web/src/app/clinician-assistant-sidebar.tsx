@@ -1,10 +1,5 @@
 import type { AgentActivityEventCategory } from '@clinmesh/contracts/agent-capabilities'
 import type {
-  AgentContentBlock,
-  AgentDevReflection,
-  AgentDevReflectionCategory,
-  AgentPendingApproval,
-  AgentRetryState,
   AgentSessionDetail,
   AgentSessionMessage,
   AgentSessionSummary,
@@ -23,38 +18,19 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from '@clinmesh/ui/components/message-scroller'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTitle,
-  PopoverTrigger,
-} from '@clinmesh/ui/components/popover'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import {
   BotIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   CircleAlertIcon,
-  CopyIcon,
   GitForkIcon,
-  LayersIcon,
-  ListTreeIcon,
   LoaderCircleIcon,
   Maximize2Icon,
   MessageSquarePlusIcon,
-  MessageSquareQuoteIcon,
   Minimize2Icon,
   PanelRightCloseIcon,
-  PencilIcon,
-  QuoteIcon,
-  RefreshCwIcon,
-  RotateCcwIcon,
   SettingsIcon,
-  ShieldAlertIcon,
   SparklesIcon,
-  TimerIcon,
   Undo2Icon,
   XIcon,
 } from 'lucide-react'
@@ -72,6 +48,7 @@ import {
   listAgentSessions,
   listClinicalEntities,
   listScopeClinicalEntities,
+  mergeNewerSessionDetail,
   recallQueuedAgentInput,
   renameAgentSession,
   resetAgentSession,
@@ -90,12 +67,31 @@ import { AssistantComposer, type ComposerSendMode } from './assistant/assistant-
 import { AssistantHistoryMenu } from './assistant/assistant-history-menu.tsx'
 import { AssistantPreferencesMenu } from './assistant/assistant-preferences-menu.tsx'
 import { AssistantSideChat } from './assistant/assistant-side-chat.tsx'
-import { formatTokenCount } from './assistant/context-composition-bar.tsx'
+import { playAssistantSoundCue } from './assistant/assistant-sound-cues.ts'
+import {
+  useActiveTurnId,
+  useCompositorSmoothFollow,
+  useDocumentSleepAttribute,
+} from './assistant/assistant-stream-motion.ts'
+import {
+  AssistantTurnNav,
+  AssistantTurnView,
+  ClinicianApprovalCard,
+  DevReflectionCard,
+  extractMessagePlainText,
+  groupConversationMessages,
+  resolveBranchEditPoint,
+  RetryCountdownBanner,
+} from './assistant/assistant-turn-components.tsx'
+import { useAssistantUxPreferences } from './assistant/assistant-ux-storage.ts'
+import { ArtifactCard } from './assistant/artifact-card.tsx'
+import { ArtifactPanel } from './assistant/artifact-panel.tsx'
 import { ContextInspectorOverlay } from './assistant/context-inspector-overlay.tsx'
-import { WorkProcessBlock } from './assistant/work-process-block.tsx'
+import { GenerativeWidgetCard } from './assistant/generative-widget.tsx'
+import { OpenArtifactCard } from './assistant/open-artifact-card.tsx'
 import './assistant/assistant-panel.css'
 import { useLlmSettings } from './llm-settings-storage.ts'
-import { MarkdownRenderer } from './markdown-renderer.tsx'
+import { useChatHandoffStore } from './spaces/chat-handoff.ts'
 import { getWorkspaceErrorMessage } from './workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from './workspace-i18n.ts'
 
@@ -132,48 +128,6 @@ function readStoredSidebarWidth(): number {
     // Ignore storage failures.
   }
   return DEFAULT_SIDEBAR_WIDTH
-}
-
-function extractMessagePlainText(message: AgentSessionMessage): string {
-  return message.blocks
-    .filter((block): block is Extract<AgentContentBlock, { type: 'text' }> => block.type === 'text')
-    .map(block => block.text)
-    .join('\n')
-    .trim()
-}
-
-/**
- * Groups consecutive assistant messages from a multi-step tool-calling turn into a single
- * Claude Desktop-style reply turn (one unified WorkProcessBlock + final prose + one footer),
- * preserving the last entryId for accurate message-level branching and streaming telemetry.
- */
-function groupConversationMessages(messages: readonly AgentSessionMessage[]): AgentSessionMessage[] {
-  const grouped: AgentSessionMessage[] = []
-  for (const msg of messages) {
-    const prev = grouped[grouped.length - 1]
-    if (msg.role === 'assistant' && prev !== undefined && prev.role === 'assistant') {
-      const mergedDuration = (prev.durationMs ?? 0) + (msg.durationMs ?? 0)
-      grouped[grouped.length - 1] = {
-        ...prev,
-        id: prev.id,
-        entryId: msg.entryId ?? prev.entryId,
-        blocks: [...prev.blocks, ...msg.blocks],
-        stopReason: msg.stopReason,
-        errorMessage: msg.errorMessage ?? prev.errorMessage,
-        streaming: prev.streaming || msg.streaming,
-        model: msg.model ?? prev.model ?? null,
-        provider: msg.provider ?? prev.provider ?? null,
-        durationMs: mergedDuration > 0 ? mergedDuration : null,
-        ttftMs: prev.ttftMs ?? msg.ttftMs ?? null,
-        tokensPerSecond: msg.tokensPerSecond ?? prev.tokensPerSecond ?? null,
-        usage: msg.usage ?? prev.usage ?? null,
-        modelCallId: msg.modelCallId ?? prev.modelCallId ?? null,
-      }
-      continue
-    }
-    grouped.push(msg)
-  }
-  return grouped
 }
 
 const STARTER_PROMPTS = [
@@ -537,639 +491,6 @@ function describeToolPresence(toolName: string, zh: boolean): {
   return { phase: 'perceive', headline: zh ? '正在读取当前病例临床资料' : 'Reading visible clinical case', scanning: true }
 }
 
-const DEV_REFLECTION_CATEGORY_LABEL_ZH: Record<AgentDevReflectionCategory, string> = {
-  'missing-field': '字段缺失',
-  'schema-friction': '校验摩擦',
-  'version-conflict': '版本冲突',
-  'approval-fatigue': '频繁确认',
-  'slow-loop': '耗时过长',
-  'ui-bridge-mismatch': '界面桥接',
-  'prompt-gap': '引导缺失',
-  'tool-error': '工具报错',
-}
-
-function buildDevReflectionCopyBrief(reflection: AgentDevReflection): string {
-  const sec = (reflection.telemetry.turnDurationMs / 1_000).toFixed(1)
-  return [
-    `## ClinMesh 开发反思工单：${reflection.title}`,
-    `- 分类：\`${reflection.category}\` · 来源：${reflection.source === 'watchdog' ? '自动摩擦探针' : '助手自检'}`,
-    `- 遥测：调用 ${reflection.telemetry.turnToolCalls} 次 · 失败 ${reflection.telemetry.turnErrors} 次（${reflection.telemetry.topErrorCode ?? '无'}）· 确认 ${reflection.telemetry.turnApprovals} 次 · 耗时 ${sec}s`,
-    `- 涉及工具：${reflection.affectedTools.join('、') || '未指定'}`,
-    `- 现象：${reflection.symptom}`,
-    `- 根因：${reflection.rootCause}`,
-    `- 建议优化：${reflection.suggestedFix}`,
-  ].join('\n')
-}
-
-function DevReflectionCard({
-  reflection,
-  pending,
-  onAction,
-  onCopy,
-  zh,
-}: {
-  reflection: AgentDevReflection
-  pending: boolean
-  onAction: (reflectionId: string, action: 'save' | 'dismiss') => void
-  onCopy: (brief: string) => void
-  zh: boolean
-}): React.JSX.Element {
-  const catLabel = zh ? DEV_REFLECTION_CATEGORY_LABEL_ZH[reflection.category] : reflection.category
-  const sec = (reflection.telemetry.turnDurationMs / 1_000).toFixed(1)
-  const isSaved = reflection.status === 'saved'
-
-  return (
-    <div
-      aria-label={reflection.title}
-      className="flex flex-col gap-1.5 rounded-lg border border-info/50 bg-info/10 p-2.5 text-xs"
-      data-testid="assistant-dev-reflection-card"
-      role="region"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge className="px-1.5 py-0 text-[0.625rem]" variant="secondary">
-              {zh ? `开发反思 · ${catLabel}` : `Dev Reflection · ${catLabel}`}
-            </Badge>
-            <span className="text-[0.625rem] text-muted-foreground">
-              {reflection.source === 'watchdog'
-                ? (zh ? '自动探针' : 'Watchdog')
-                : (zh ? '助手自检' : 'Self-check')}
-            </span>
-          </div>
-          <div className="font-semibold text-foreground">{reflection.title}</div>
-        </div>
-        <Button
-          aria-label={zh ? '忽略此开发反思卡片' : 'Dismiss dev reflection'}
-          className="size-6 shrink-0"
-          data-testid="assistant-dev-reflection-dismiss"
-          disabled={pending}
-          onClick={() => onAction(reflection.reflectionId, 'dismiss')}
-          size="icon-xs"
-          type="button"
-          variant="ghost"
-        >
-          <XIcon aria-hidden="true" className="size-3.5" />
-        </Button>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[0.625rem] text-muted-foreground">
-        <span>{zh ? `调用 ${reflection.telemetry.turnToolCalls} 次` : `${reflection.telemetry.turnToolCalls} calls`}</span>
-        <span>·</span>
-        <span>{zh ? `失败 ${reflection.telemetry.turnErrors} 次` : `${reflection.telemetry.turnErrors} err`}</span>
-        {reflection.telemetry.turnApprovals > 0 ? (
-          <>
-            <span>·</span>
-            <span>{zh ? `确认 ${reflection.telemetry.turnApprovals} 次` : `${reflection.telemetry.turnApprovals} approvals`}</span>
-          </>
-        ) : null}
-        <span>·</span>
-        <span>{sec}s</span>
-      </div>
-
-      <div className="space-y-0.5 rounded-md border border-border/60 bg-background/80 px-2 py-1.5 text-[0.6875rem] leading-snug">
-        <p className="text-muted-foreground"><strong className="text-foreground">{zh ? '现象：' : 'Symptom: '}</strong>{reflection.symptom}</p>
-        <p className="text-muted-foreground"><strong className="text-foreground">{zh ? '根因：' : 'Cause: '}</strong>{reflection.rootCause}</p>
-        <p className="text-muted-foreground"><strong className="text-foreground">{zh ? '建议：' : 'Fix: '}</strong>{reflection.suggestedFix}</p>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-        {isSaved && reflection.savedPath ? (
-          <span className="truncate font-mono text-[0.625rem] text-foreground" data-testid="assistant-dev-reflection-saved-path">
-            {zh ? `已记录：${reflection.savedPath}` : `Saved: ${reflection.savedPath}`}
-          </span>
-        ) : (
-          <span className="text-[0.625rem] text-muted-foreground">
-            {zh ? '可写入本地 .dev-reflections/ 优化清单' : 'Save to local .dev-reflections/'}
-          </span>
-        )}
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            className="h-6 px-2 text-[0.6875rem]"
-            data-testid="assistant-dev-reflection-copy"
-            onClick={() => onCopy(buildDevReflectionCopyBrief(reflection))}
-            size="xs"
-            type="button"
-            variant="outline"
-          >
-            <CopyIcon aria-hidden="true" className="size-3" />
-            {zh ? '复制给研发 Agent' : 'Copy brief'}
-          </Button>
-          {!isSaved ? (
-            <Button
-              className="h-6 px-2 text-[0.6875rem]"
-              data-testid="assistant-dev-reflection-save"
-              disabled={pending}
-              onClick={() => onAction(reflection.reflectionId, 'save')}
-              size="xs"
-              type="button"
-              variant="default"
-            >
-              <CheckIcon aria-hidden="true" className="size-3" />
-              {zh ? '记录到开发目录' : 'Save to .dev-reflections'}
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function ClinicianApprovalCard({
-  approval,
-  pending,
-  onDecision,
-  zh,
-}: {
-  approval: AgentPendingApproval
-  pending: boolean
-  onDecision: (approvalId: string, approved: boolean) => void
-  zh: boolean
-}): React.JSX.Element {
-  const details = approval.details ?? []
-  return (
-    <div
-      className="flex flex-col gap-2 rounded-lg border border-warning/60 bg-warning/10 p-2.5 text-xs"
-      data-testid="assistant-approval-card"
-      role="region"
-      aria-label={approval.title}
-    >
-      <div className="flex items-start gap-2">
-        <ShieldAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-foreground">{approval.title}</span>
-            <Badge className="px-1.5 py-0 text-[0.625rem]" variant="outline">
-              {zh ? '需医生确认' : 'Confirmation required'}
-            </Badge>
-          </div>
-          <p className="text-[0.75rem] leading-snug text-muted-foreground">{approval.summary}</p>
-        </div>
-      </div>
-
-      {details.length > 0 ? (
-        <ul
-          className="max-h-48 space-y-1 overflow-auto rounded-md border border-border/70 bg-background/85 px-2.5 py-2"
-          data-testid="assistant-approval-details"
-        >
-          {details.map((item, idx) => (
-            <li className="flex items-start gap-1.5 text-[0.75rem] leading-snug" key={`${item.label}-${idx}`}>
-              {item.badge ? (
-                <Badge className="mt-0.5 shrink-0 px-1.5 py-0 text-[0.625rem]" variant="secondary">
-                  {item.badge}
-                </Badge>
-              ) : (
-                <span className="mt-0.5 shrink-0 font-mono text-[0.6875rem] text-muted-foreground">{idx + 1}.</span>
-              )}
-              <div className="min-w-0 flex-1">
-                <span className="font-medium text-foreground">{item.label}</span>
-                {item.value ? (
-                  <span className="text-muted-foreground">：{item.value}</span>
-                ) : null}
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        <details className="min-w-0 flex-1">
-          <summary className="cursor-pointer select-none text-[0.6875rem] text-muted-foreground hover:text-foreground">
-            {zh ? '高级技术参数' : 'Technical parameters'}
-          </summary>
-          <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded border border-border/70 bg-background/80 p-1.5 font-mono text-[0.625rem] text-muted-foreground">
-            {approval.argumentsPreview}
-          </pre>
-        </details>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            data-testid="assistant-approval-reject"
-            disabled={pending}
-            onClick={() => onDecision(approval.approvalId, false)}
-            size="xs"
-            type="button"
-            variant="outline"
-          >
-            {zh ? '拒绝' : 'Reject'}
-          </Button>
-          <Button
-            data-testid="assistant-approval-approve"
-            disabled={pending}
-            onClick={() => onDecision(approval.approvalId, true)}
-            size="xs"
-            type="button"
-            variant="default"
-          >
-            <CheckIcon aria-hidden="true" className="size-3.5" />
-            {zh ? '确认执行' : 'Approve & Run'}
-          </Button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function RetryCountdownBanner({
-  retryState,
-  retryPending,
-  onRetryNow,
-  zh,
-}: {
-  retryState: AgentRetryState
-  retryPending: boolean
-  onRetryNow: () => void
-  zh: boolean
-}): React.JSX.Element {
-  const [nowMs, setNowMs] = useState(() => Date.now())
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000)
-    return () => window.clearInterval(timer)
-  }, [retryState.retryAt])
-
-  const retryAtMs = Date.parse(retryState.retryAt)
-  const remainingSec = Number.isFinite(retryAtMs)
-    ? Math.max(0, Math.ceil((retryAtMs - nowMs) / 1_000))
-    : 0
-
-  return (
-    <div className="cm-retry-banner" data-testid="assistant-retry-banner" role="status">
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex items-center gap-1.5 font-medium text-foreground">
-          <TimerIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
-          <span>
-            {retryState.isRateLimited
-              ? (zh ? '模型触发速率限制（自动退避中）' : 'Rate limited — auto backoff')
-              : (zh ? '请求短暂异常（自动重试中）' : 'Transient error — auto retry')}
-          </span>
-          <Badge className="px-1 py-0 text-[0.625rem] tabular-nums" variant="outline">
-            {zh ? `第 ${retryState.attempt} 次 · ${remainingSec}s` : `#${retryState.attempt} · ${remainingSec}s`}
-          </Badge>
-        </div>
-        <p className="truncate text-[0.6875rem] text-muted-foreground">{retryState.error}</p>
-      </div>
-      <Button
-        aria-label={zh ? '立即跳过倒计时并重试' : 'Retry immediately'}
-        className="h-6 shrink-0 px-2 text-xs"
-        data-testid="assistant-retry-now-btn"
-        disabled={retryPending}
-        onClick={onRetryNow}
-        size="xs"
-        type="button"
-        variant="outline"
-      >
-        <RefreshCwIcon aria-hidden="true" className="size-3" data-icon="inline-start" />
-        {zh ? '立即重试' : 'Retry now'}
-      </Button>
-    </div>
-  )
-}
-
-function SystemBoundaryView({
-  message,
-  zh,
-}: {
-  message: AgentSessionMessage
-  zh: boolean
-}): React.JSX.Element {
-  const [expanded, setExpanded] = useState(false)
-  const text = extractMessagePlainText(message)
-  const isCompaction = Boolean(message.isCompactionSummary)
-
-  return (
-    <div
-      className="cm-system-boundary"
-      data-role="system"
-      data-testid={isCompaction ? 'assistant-compaction-divider' : 'assistant-reset-divider'}
-    >
-      <div className="cm-system-boundary-line">
-        {isCompaction ? (
-          <Button
-            aria-expanded={expanded}
-            aria-label={zh ? '展开或折叠上下文压缩摘要' : 'Toggle compacted context summary'}
-            className="h-6 gap-1 rounded-full border border-border bg-muted/60 px-2.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-            onClick={() => setExpanded(prev => !prev)}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
-            <Minimize2Icon aria-hidden="true" className="size-3 text-warning" />
-            <span>{zh ? '已压缩早期上下文摘要' : 'Earlier context compacted'}</span>
-            {expanded ? (
-              <ChevronDownIcon aria-hidden="true" className="size-3" />
-            ) : (
-              <ChevronRightIcon aria-hidden="true" className="size-3" />
-            )}
-          </Button>
-        ) : (
-          <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-[0.6875rem]">
-            <RotateCcwIcon aria-hidden="true" className="size-3" />
-            <span>{zh ? '上下文窗口已重置' : 'Context window reset'}</span>
-          </span>
-        )}
-      </div>
-
-      {expanded && text.length > 0 ? (
-        <div className="w-full rounded-lg border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
-          <MarkdownRenderer content={text} />
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
-function AssistantTurnView({
-  message,
-  isLatestAssistant,
-  isRunning,
-  isEditingBranch,
-  canRetry,
-  retryPending,
-  forkPending,
-  showLiveThinking,
-  onRetry,
-  onInspectCall,
-  onQuoteText,
-  onSideChatQuote,
-  onForkAtEntry,
-  onEditAndBranch,
-  onTextSelection,
-  zh,
-}: {
-  message: AgentSessionMessage
-  isLatestAssistant: boolean
-  isRunning: boolean
-  isEditingBranch: boolean
-  canRetry: boolean
-  retryPending: boolean
-  forkPending: boolean
-  showLiveThinking: boolean
-  onRetry: () => void
-  onInspectCall: (callId: string | null) => void
-  onQuoteText: (text: string) => void
-  onSideChatQuote: (text: string) => void
-  onForkAtEntry: (entryId: number) => void
-  onEditAndBranch: (message: AgentSessionMessage) => void
-  onTextSelection: (selectedText: string) => void
-  zh: boolean
-}): React.JSX.Element {
-  const [copied, setCopied] = useState(false)
-
-  if (message.role === 'system') {
-    return <SystemBoundaryView message={message} zh={zh} />
-  }
-
-  if (message.role === 'user') {
-    const text = extractMessagePlainText(message)
-    return (
-      <div
-        className="cm-user-turn-wrap"
-        data-editing={isEditingBranch ? 'true' : 'false'}
-        data-role="user"
-        data-testid="assistant-user-turn"
-        data-turn-anchor={message.id}
-      >
-        <div
-          className={isEditingBranch
-            ? 'max-w-[88%] rounded-2xl bg-secondary px-3.5 py-2.5 text-sm leading-relaxed text-secondary-foreground ring-2 ring-info/60'
-            : 'max-w-[88%] rounded-2xl bg-secondary px-3.5 py-2.5 text-sm leading-relaxed text-secondary-foreground'}
-        >
-          <p className="whitespace-pre-wrap break-words">{text}</p>
-        </div>
-        <div className="cm-user-turn-actions">
-          {isEditingBranch ? (
-            <Badge className="px-1.5 py-0 text-[0.625rem]" variant="secondary">
-              {zh ? '正在编辑以分支' : 'Editing for branch'}
-            </Badge>
-          ) : (
-            <Button
-              aria-label={zh ? '从这条提问编辑并创建新分支' : 'Edit and branch from this prompt'}
-              className="h-5 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-              data-testid="assistant-edit-branch-btn"
-              disabled={isRunning || forkPending}
-              onClick={() => onEditAndBranch(message)}
-              size="xs"
-              type="button"
-              variant="ghost"
-            >
-              <PencilIcon aria-hidden="true" className="size-2.5" />
-              <span>{zh ? '编辑并分支' : 'Edit & branch'}</span>
-            </Button>
-          )}
-        </div>
-      </div>
-    )
-  }
-
-  const thinkingBlocks = message.blocks.filter(
-    (block): block is Extract<AgentContentBlock, { type: 'thinking' }> => block.type === 'thinking',
-  )
-  const toolBlocks = message.blocks.filter(
-    (block): block is Extract<AgentContentBlock, { type: 'tool-call' }> => block.type === 'tool-call',
-  )
-  const textBlocks = message.blocks.filter(
-    (block): block is Extract<AgentContentBlock, { type: 'text' }> => block.type === 'text',
-  )
-  const plainMarkdown = textBlocks.map(block => block.text).join('\n\n').trim()
-
-  const handleCopy = async () => {
-    if (plainMarkdown.length === 0) return
-    try {
-      await navigator.clipboard?.writeText(plainMarkdown)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1600)
-    } catch {
-      // Ignore clipboard failures in headless/restricted environments.
-    }
-  }
-
-  const handleProseMouseUp = () => {
-    const selected = window.getSelection?.()?.toString().trim() ?? ''
-    if (selected.length >= 4 && selected.length <= 2_000) {
-      onTextSelection(selected)
-    }
-  }
-
-  const telemetryParts: string[] = []
-  if (message.ttftMs != null && message.ttftMs > 0) {
-    telemetryParts.push(`TTFT ${(message.ttftMs / 1000).toFixed(1)}s`)
-  }
-  if (message.tokensPerSecond != null && message.tokensPerSecond > 0) {
-    telemetryParts.push(`${message.tokensPerSecond.toFixed(1)} tok/s`)
-  }
-
-  return (
-    <article
-      className="cm-assistant-turn"
-      data-role="assistant"
-      data-testid="assistant-reply-turn"
-    >
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <BotIcon aria-hidden="true" className="size-3.5 text-foreground/80" />
-        <span className="font-medium text-foreground">{zh ? '临床助手' : 'Clinician Assistant'}</span>
-        {message.model ? (
-          <span className="truncate font-mono text-[0.6875rem] text-muted-foreground">
-            {message.model}
-          </span>
-        ) : null}
-        {message.streaming ? (
-          <span className="inline-flex items-center gap-1 text-info" role="status">
-            <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
-            <span>{zh ? '生成中…' : 'Streaming…'}</span>
-          </span>
-        ) : null}
-      </div>
-
-      <WorkProcessBlock
-        defaultOpenWhenStreaming={showLiveThinking}
-        durationMs={message.durationMs}
-        startedAtIso={message.createdAt}
-        streaming={message.streaming}
-        thinkingBlocks={thinkingBlocks}
-        toolBlocks={toolBlocks}
-        zh={zh}
-      />
-
-      {textBlocks.length > 0 ? (
-        <div className="cm-assistant-prose" onMouseUp={handleProseMouseUp}>
-          {textBlocks.map((block, index) => (
-            <MarkdownRenderer content={block.text} key={`${message.id}-text-${index}`} />
-          ))}
-        </div>
-      ) : message.streaming && thinkingBlocks.length === 0 && toolBlocks.length === 0 ? (
-        <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
-          <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
-          <span>{zh ? '正在连接模型并组织临床回复…' : 'Connecting to model…'}</span>
-        </div>
-      ) : null}
-
-      {message.errorMessage !== null && message.errorMessage.length > 0 ? (
-        <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
-          {message.errorMessage}
-        </p>
-      ) : null}
-
-      {!message.streaming ? (
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="cm-turn-actions">
-            {plainMarkdown.length > 0 ? (
-              <>
-                <Button
-                  aria-label={zh ? '复制助手回复' : 'Copy assistant reply'}
-                  className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-                  data-testid="assistant-copy-reply"
-                  onClick={() => void handleCopy()}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  {copied ? (
-                    <>
-                      <CheckIcon aria-hidden="true" className="size-3 text-success" />
-                      <span>{zh ? '已复制' : 'Copied'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <CopyIcon aria-hidden="true" className="size-3" />
-                      <span>{zh ? '复制' : 'Copy'}</span>
-                    </>
-                  )}
-                </Button>
-
-                <Button
-                  aria-label={zh ? '引用此条助手回复到输入框' : 'Quote this reply into composer'}
-                  className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-                  data-testid="assistant-quote-reply"
-                  onClick={() => onQuoteText(plainMarkdown.slice(0, 400))}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <QuoteIcon aria-hidden="true" className="size-3" />
-                  <span>{zh ? '引用' : 'Quote'}</span>
-                </Button>
-
-                <Button
-                  aria-label={zh ? '针对此条回复打开侧边追问' : 'Open side chat about this reply'}
-                  className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-                  data-testid="assistant-side-reply"
-                  onClick={() => onSideChatQuote(plainMarkdown.slice(0, 600))}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <MessageSquareQuoteIcon aria-hidden="true" className="size-3" />
-                  <span>{zh ? '侧边追问' : 'Side'}</span>
-                </Button>
-              </>
-            ) : null}
-
-            {message.entryId !== null ? (
-              <Button
-                aria-label={zh ? '从此条回复创建新分支' : 'Fork conversation from this reply'}
-                className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-                data-testid="assistant-fork-turn"
-                disabled={isRunning || forkPending}
-                onClick={() => onForkAtEntry(message.entryId!)}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                <GitForkIcon aria-hidden="true" className="size-3" />
-                <span>{zh ? '分支' : 'Fork'}</span>
-              </Button>
-            ) : null}
-
-            {message.modelCallId ? (
-              <Button
-                aria-label={zh ? '查看本次回复的上下文快照' : 'Inspect context for this reply'}
-                className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground tabular-nums"
-                data-testid="assistant-inspect-call"
-                onClick={() => onInspectCall(message.modelCallId ?? null)}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                <LayersIcon aria-hidden="true" className="size-3" />
-                <span>
-                  {message.usage
-                    ? `${formatTokenCount(message.usage.promptTokens)} tok`
-                    : (zh ? '上下文' : 'Context')}
-                </span>
-              </Button>
-            ) : null}
-
-            {isLatestAssistant && canRetry ? (
-              <Button
-                aria-label={zh ? '重试最新问题' : 'Retry latest'}
-                className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
-                disabled={retryPending}
-                onClick={onRetry}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                <RefreshCwIcon aria-hidden="true" className="size-3" />
-                <span>{zh ? '重试' : 'Retry'}</span>
-              </Button>
-            ) : null}
-          </div>
-
-          {telemetryParts.length > 0 ? (
-            <span
-              className="text-[0.6875rem] text-muted-foreground tabular-nums"
-              data-testid="assistant-turn-telemetry"
-            >
-              {telemetryParts.join(' · ')}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-    </article>
-  )
-}
-
 interface PendingBranchEdit {
   sourceSessionId: string
   sourceMessageId: string
@@ -1202,6 +523,7 @@ export function ClinicianAssistantSidebar({
   const queryClient = useQueryClient()
   const activeEncounter = useActiveEncounterStore()
   const llmSettings = useLlmSettings()
+  const assistantUx = useAssistantUxPreferences()
 
   const scopeKey = useMemo(
     () => [
@@ -1227,6 +549,19 @@ export function ClinicianAssistantSidebar({
   const [composingNewSession, setComposingNewSession] = useState(false)
   const [draftCustomInstructions, setDraftCustomInstructions] = useState<string | null>(null)
   const [draftAutoCompact, setDraftAutoCompact] = useState(true)
+  // Outpatient clinical drawer defaults to fast text/tool mode (zero GenUI prompt/tool overhead)
+  const [draftPresentationEnabled, setDraftPresentationEnabled] = useState(false)
+  const [activeArtifact, setActiveArtifact] = useState<{
+    artifactId: string
+    versionId: string
+    title: string
+  } | null>(null)
+  const [focusedArtifact, setFocusedArtifact] = useState<{
+    artifactId: string
+    versionId: string
+    title: string
+  } | null>(null)
+  const navigate = useNavigate()
   const [pendingBranchEdit, setPendingBranchEdit] = useState<PendingBranchEdit | null>(null)
   const [liveDetail, setLiveDetail] = useState<AgentSessionDetail | null>(null)
   const [composerText, setComposerText] = useState('')
@@ -1246,12 +581,16 @@ export function ClinicianAssistantSidebar({
   const [sideChatQuote, setSideChatQuote] = useState<string | null>(null)
   const [sideChatQuestion, setSideChatQuestion] = useState<string | null>(null)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
-  const [minimapOpen, setMinimapOpen] = useState(false)
   const [hasAgentUiEdits, setHasAgentUiEdits] = useState(false)
 
   const dragStartRef = useRef<{ x: number; width: number } | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
+  const scrollerViewportRef = useRef<HTMLDivElement | null>(null)
+  const scrollerContentRef = useRef<HTMLDivElement | null>(null)
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const prevRunningRef = useRef(false)
+  const prevApprovalIdsRef = useRef<Set<string>>(new Set())
+  const [recentSentUserId, setRecentSentUserId] = useState<string | null>(null)
   const handledUiBridgeIdsRef = useRef(new Set<string>())
   const lastMutationVersionRef = useRef<{ sessionId: string | null; version: number }>({
     sessionId: null,
@@ -1270,6 +609,9 @@ export function ClinicianAssistantSidebar({
     setComposingNewSession(false)
     setDraftCustomInstructions(null)
     setDraftAutoCompact(true)
+    setDraftPresentationEnabled(false)
+    setActiveArtifact(null)
+    setFocusedArtifact(null)
     setPendingBranchEdit(null)
     setLiveDetail(null)
     setActionError(null)
@@ -1289,8 +631,9 @@ export function ClinicianAssistantSidebar({
     if (!open) {
       if (contextOpen) setContextOpen(false)
       if (sideChatOpen) setSideChatOpen(false)
+      if (activeArtifact !== null) setActiveArtifact(null)
     }
-  }, [open, contextOpen, sideChatOpen])
+  }, [open, contextOpen, sideChatOpen, activeArtifact])
 
   const sessionsQuery = useQuery({
     queryKey: sessionsQueryKey,
@@ -1516,6 +859,9 @@ export function ClinicianAssistantSidebar({
     setPendingBranchEdit(null)
     setDraftCustomInstructions(null)
     setDraftAutoCompact(true)
+    setDraftPresentationEnabled(false)
+    setActiveArtifact(null)
+    setFocusedArtifact(null)
     setQuotedText(null)
     setAttachedEntities([])
     setSelectedPassage(null)
@@ -1529,6 +875,8 @@ export function ClinicianAssistantSidebar({
     setComposingNewSession(false)
     setSelectedSessionId(sessionId)
     setPendingBranchEdit(null)
+    setActiveArtifact(null)
+    setFocusedArtifact(null)
     setQuotedText(null)
     setAttachedEntities([])
     setSelectedPassage(null)
@@ -1561,8 +909,10 @@ export function ClinicianAssistantSidebar({
             encounterId: activeEncounter.encounterId,
             caseId: activeEncounter.caseId,
             patientId: activeEncounter.patientId,
+            ...(activeEncounter.patientName ? { patientName: activeEncounter.patientName } : {}),
             ...(branchEdit.customInstructions ? { customInstructions: branchEdit.customInstructions } : {}),
             autoCompact: branchEdit.autoCompact,
+            presentationEnabled: activeDetail?.session.presentationEnabled ?? draftPresentationEnabled,
           })
           targetSessionId = created.session.sessionId
           createdFreshSessionId = created.session.sessionId
@@ -1572,15 +922,21 @@ export function ClinicianAssistantSidebar({
           encounterId: activeEncounter.encounterId,
           caseId: activeEncounter.caseId,
           patientId: activeEncounter.patientId,
+          ...(activeEncounter.patientName ? { patientName: activeEncounter.patientName } : {}),
           ...(draftCustomInstructions ? { customInstructions: draftCustomInstructions } : {}),
           autoCompact: draftAutoCompact,
+          presentationEnabled: draftPresentationEnabled,
         })
         targetSessionId = created.session.sessionId
         createdFreshSessionId = created.session.sessionId
       }
 
       try {
-        return await sendAgentMessage(targetSessionId, { content, whenBusy })
+        return await sendAgentMessage(targetSessionId, {
+          content,
+          whenBusy,
+          ...(focusedArtifact !== null ? { focusedArtifact } : {}),
+        })
       } catch (error) {
         // Avoid leaving behind ghost empty/unused sessions if the first send fails immediately.
         if (createdFreshSessionId !== null) {
@@ -1597,8 +953,11 @@ export function ClinicianAssistantSidebar({
       setDraftAutoCompact(true)
       upsertSessionSummary(updated.session)
       setSelectedSessionId(updated.session.sessionId)
-      setLiveDetail(updated)
-      queryClient.setQueryData(['agent-session-detail', updated.session.sessionId], updated)
+      setLiveDetail(prev => mergeNewerSessionDetail(prev, updated))
+      queryClient.setQueryData<AgentSessionDetail>(
+        ['agent-session-detail', updated.session.sessionId],
+        prev => mergeNewerSessionDetail(prev, updated),
+      )
       refreshSessions()
     },
     onError: (error) => setActionError(mapError(error)),
@@ -1728,13 +1087,16 @@ export function ClinicianAssistantSidebar({
       sessionId,
       customInstructions,
       autoCompact,
+      presentationEnabled,
     }: {
       sessionId: string
       customInstructions?: string | null
       autoCompact?: boolean
+      presentationEnabled?: boolean
     }) => updateAgentSession(sessionId, {
       ...(customInstructions === undefined ? {} : { customInstructions }),
       ...(autoCompact === undefined ? {} : { autoCompact }),
+      ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
     }),
     onSuccess: ({ session: updated }) => {
       setActionError(null)
@@ -1907,25 +1269,12 @@ export function ClinicianAssistantSidebar({
   const handleEditAndBranch = useCallback((userMessage: AgentSessionMessage) => {
     if (selectedSessionId === null) return
     const promptText = extractMessagePlainText(userMessage)
-    const rawMessages = activeDetail?.messages ?? []
-    const idx = rawMessages.findIndex(item => item.id === userMessage.id)
-    let prevEntryId: number | null = null
-    let turnIndex = 0
-    for (let i = 0; i <= idx; i += 1) {
-      if (rawMessages[i]?.role === 'user') turnIndex += 1
-    }
-    for (let i = idx - 1; i >= 0; i -= 1) {
-      const candidate = rawMessages[i]?.entryId
-      if (candidate !== null && candidate !== undefined) {
-        prevEntryId = candidate
-        break
-      }
-    }
+    const point = resolveBranchEditPoint(activeDetail?.messages ?? [], userMessage.id)
     setPendingBranchEdit({
       sourceSessionId: selectedSessionId,
       sourceMessageId: userMessage.id,
-      atEntryId: prevEntryId,
-      turnIndex: Math.max(1, turnIndex),
+      atEntryId: point?.priorEntryId ?? null,
+      turnIndex: point?.turnIndex ?? 1,
       previousDraft: pendingBranchEdit ? pendingBranchEdit.previousDraft : composerText,
       customInstructions: activeDetail?.session.customInstructions ?? null,
       autoCompact: activeDetail?.session.autoCompact ?? true,
@@ -1941,6 +1290,27 @@ export function ClinicianAssistantSidebar({
     setPendingBranchEdit(null)
     focusComposer()
   }, [focusComposer, pendingBranchEdit])
+
+  const handleSubmitInlineEdit = useCallback((userMessage: AgentSessionMessage, nextText: string) => {
+    if (selectedSessionId === null || sendMutation.isPending || isRunning) return
+    const trimmed = nextText.trim()
+    if (trimmed.length === 0) return
+    const point = resolveBranchEditPoint(activeDetail?.messages ?? [], userMessage.id)
+    setActionError(null)
+    sendMutation.mutate({
+      content: trimmed,
+      whenBusy: 'reject',
+      branchEdit: {
+        sourceSessionId: selectedSessionId,
+        sourceMessageId: userMessage.id,
+        atEntryId: point?.priorEntryId ?? null,
+        turnIndex: point?.turnIndex ?? 1,
+        previousDraft: composerText,
+        customInstructions: activeDetail?.session.customInstructions ?? null,
+        autoCompact: activeDetail?.session.autoCompact ?? true,
+      },
+    })
+  }, [activeDetail?.messages, activeDetail?.session.autoCompact, activeDetail?.session.customInstructions, composerText, isRunning, selectedSessionId, sendMutation])
 
   const openSideChatOverlay = useCallback((options?: { quote?: string | null; question?: string | null }) => {
     setContextOpen(false)
@@ -2009,6 +1379,138 @@ export function ClinicianAssistantSidebar({
   const retryState = activeDetail?.retryState ?? null
   const compactionActive = Boolean(activeDetail?.compactionState?.active)
   const clinicalEntities = clinicalEntitiesQuery.data?.entities ?? []
+
+  useDocumentSleepAttribute()
+  const { activeTurnId, markActiveTurn } = useActiveTurnId(scrollerViewportRef, userTurns)
+
+  const { firstProseAnchored, claimJumpOwner } = useCompositorSmoothFollow({
+    viewportRef: scrollerViewportRef,
+    contentRef: scrollerContentRef,
+    streaming: isRunning,
+    enabled: assistantUx.smoothFollow,
+    anchorFirstProse: true,
+    turnKey: latestAssistantId,
+  })
+
+  // Trigger optional subtle local Web Audio chimes on turn completion / approval wait / error
+  useEffect(() => {
+    const wasRunning = prevRunningRef.current
+    prevRunningRef.current = isRunning
+    if (wasRunning && !isRunning) {
+      if (activeDetail?.session.status === 'error') {
+        playAssistantSoundCue('error', assistantUx.soundCueMode)
+      } else {
+        playAssistantSoundCue('complete', assistantUx.soundCueMode)
+      }
+    }
+  }, [activeDetail?.session.status, assistantUx.soundCueMode, isRunning])
+
+  useEffect(() => {
+    const prevIds = prevApprovalIdsRef.current
+    const currentIds = new Set(pendingApprovals.map(item => item.approvalId))
+    let hasNewApproval = false
+    for (const id of currentIds) {
+      if (!prevIds.has(id)) {
+        hasNewApproval = true
+        break
+      }
+    }
+    prevApprovalIdsRef.current = currentIds
+    if (hasNewApproval) {
+      playAssistantSoundCue('approval', assistantUx.soundCueMode)
+    }
+  }, [assistantUx.soundCueMode, pendingApprovals])
+
+  const jumpToTurnAnchor = useCallback((turnId: string) => {
+    claimJumpOwner()
+    markActiveTurn(turnId)
+    const target = sidebarRef.current?.querySelector<HTMLElement>(`[data-turn-anchor="${turnId}"]`)
+    if (!target) return
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+    target.classList.remove('cm-turn-landed')
+    void target.offsetWidth
+    target.classList.add('cm-turn-landed')
+    window.setTimeout(() => target.classList.remove('cm-turn-landed'), 1_500)
+  }, [claimJumpOwner, markActiveTurn])
+
+  // Track latest user message id briefly so sent-message enter animation plays only once
+  const prevUserCountRef = useRef(0)
+  useEffect(() => {
+    const userMessages = groupedMessages.filter(m => m.role === 'user')
+    if (userMessages.length > prevUserCountRef.current && prevUserCountRef.current > 0) {
+      const latestUser = userMessages[userMessages.length - 1]
+      if (latestUser) {
+        setRecentSentUserId(latestUser.id)
+      }
+    }
+    prevUserCountRef.current = userMessages.length
+  }, [groupedMessages])
+
+  const effectivePresentationEnabled = activeDetail?.session.presentationEnabled ?? draftPresentationEnabled
+
+  const handleOpenArtifact = useCallback((target: { artifactId: string; versionId: string; title: string }) => {
+    setActiveArtifact(target)
+    setFocusedArtifact(target)
+  }, [])
+
+  const handleTogglePresentation = useCallback((enabled: boolean) => {
+    if (selectedSessionId !== null) {
+      updateSettingsMutation.mutate({
+        sessionId: selectedSessionId,
+        presentationEnabled: enabled,
+      })
+    } else {
+      setDraftPresentationEnabled(enabled)
+      flashNotice(
+        enabled
+          ? (zh ? '已为新会话开启交互图表与产物工作区。' : 'Enabled interactive widgets & artifacts for next session.')
+          : (zh ? '已切换回快速门诊文本模式（零额外工具开销）。' : 'Switched back to fast outpatient mode.'),
+      )
+    }
+  }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
+
+  const lastSyncedArtifactCallIdRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!effectivePresentationEnabled) return
+    for (let i = groupedMessages.length - 1; i >= 0; i -= 1) {
+      const msg = groupedMessages[i]
+      if (!msg) continue
+      if (msg.role === 'user') break
+      if (msg.role !== 'assistant') continue
+      for (let j = msg.blocks.length - 1; j >= 0; j -= 1) {
+        const blk = msg.blocks[j]
+        if (blk && blk.type === 'artifact' && blk.status === 'ready') {
+          if (lastSyncedArtifactCallIdRef.current !== blk.callId) {
+            lastSyncedArtifactCallIdRef.current = blk.callId
+            const target = {
+              artifactId: blk.artifactId,
+              versionId: blk.versionId,
+              title: blk.title,
+            }
+            setActiveArtifact(current => (current?.artifactId === blk.artifactId ? target : current))
+            setFocusedArtifact(current => (current?.artifactId === blk.artifactId ? target : current))
+            void queryClient.invalidateQueries({ queryKey: ['artifact-detail', blk.artifactId] })
+            void queryClient.invalidateQueries({ queryKey: ['artifact-versions', blk.artifactId] })
+            void queryClient.invalidateQueries({ queryKey: ['artifacts'] })
+          }
+          return
+        }
+      }
+    }
+  }, [effectivePresentationEnabled, groupedMessages, queryClient])
+
+  const handleOpenInFullChat = useCallback((artifactTarget?: { artifactId: string; versionId: string; title: string }) => {
+    useChatHandoffStore.getState().setHandoff({
+      sessionId: selectedSessionId,
+      presentationEnabled: true,
+      focusedArtifact: artifactTarget ?? null,
+    })
+    setActiveArtifact(null)
+    void navigate({ to: '/chat' })
+  }, [navigate, selectedSessionId])
 
   if (!open) {
     if (!isRunning) return null
@@ -2146,14 +1648,20 @@ export function ClinicianAssistantSidebar({
         <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
           <div className="flex min-w-0 items-center gap-2">
             {isRunning ? (
-              <span aria-hidden="true" className="cm-assistant-running-dot" />
+              <span
+                aria-hidden="true"
+                className="cm-assistant-running-dot"
+                data-indicator={assistantUx.ongoingIndicator}
+              />
             ) : (
               <BotIcon aria-hidden="true" className="size-4 shrink-0 text-foreground/80" />
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span
-                  className="truncate text-sm font-semibold text-foreground"
+                  className={isRunning && assistantUx.ongoingIndicator === 'shimmer'
+                    ? 'cm-ongoing-title-shimmer truncate text-sm font-semibold'
+                    : 'truncate text-sm font-semibold text-foreground'}
                   data-testid="assistant-session-title"
                 >
                   {activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}
@@ -2173,55 +1681,6 @@ export function ClinicianAssistantSidebar({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
-            {userTurns.length >= 2 ? (
-              <Popover onOpenChange={setMinimapOpen} open={minimapOpen}>
-                <PopoverTrigger
-                  render={(
-                    <Button
-                      aria-label={zh ? '轮次快速跳转目录' : 'Turn navigation minimap'}
-                      data-testid="assistant-minimap-trigger"
-                      size="icon-sm"
-                      title={zh ? '轮次目录' : 'Turn outline'}
-                      type="button"
-                      variant="ghost"
-                    />
-                  )}
-                >
-                  <ListTreeIcon aria-hidden="true" className="size-4" />
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-72 p-2" data-testid="assistant-minimap-popover">
-                  <PopoverTitle className="mb-1.5 px-1.5 text-xs font-semibold">
-                    {zh ? `对话轮次导航（${userTurns.length}）` : `Turns (${userTurns.length})`}
-                  </PopoverTitle>
-                  <div className="cm-assistant-scroll flex max-h-60 flex-col gap-0.5 overflow-y-auto">
-                    {userTurns.map(turn => (
-                      <Button
-                        aria-label={zh ? `跳转到第 ${turn.index} 轮：${turn.preview}` : `Jump to turn ${turn.index}: ${turn.preview}`}
-                        className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left text-xs font-normal"
-                        data-testid={`assistant-minimap-turn-${turn.index}`}
-                        key={turn.id}
-                        onClick={() => {
-                          const target = sidebarRef.current?.querySelector(`[data-turn-anchor="${turn.id}"]`)
-                          if (target && typeof target.scrollIntoView === 'function') {
-                            target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                          }
-                          setMinimapOpen(false)
-                        }}
-                        size="xs"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
-                          {turn.index}.
-                        </span>
-                        <span className="truncate text-foreground">{turn.preview}</span>
-                      </Button>
-                    ))}
-                  </div>
-                </PopoverContent>
-              </Popover>
-            ) : null}
-
             <AssistantCapabilitiesMenu zh={zh} />
 
             <AssistantPreferencesMenu
@@ -2241,10 +1700,14 @@ export function ClinicianAssistantSidebar({
                   if (input.autoCompact !== undefined) {
                     setDraftAutoCompact(input.autoCompact)
                   }
+                  if (input.presentationEnabled !== undefined) {
+                    setDraftPresentationEnabled(input.presentationEnabled)
+                  }
                   flashNotice(zh ? '已保存新会话默认配置，将在发送首条消息时生效。' : 'Saved for your next new conversation.')
                 }
               }}
               openOverride={preferencesOpen}
+              presentationEnabled={effectivePresentationEnabled}
               savePending={updateSettingsMutation.isPending}
               sessionId={selectedSessionId}
               zh={zh}
@@ -2325,11 +1788,11 @@ export function ClinicianAssistantSidebar({
         </header>
 
         {/* Continuous Claude Desktop-style conversation stream */}
-        <div className="flex min-h-0 flex-1 flex-col">
-          <MessageScrollerProvider autoScroll>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <MessageScrollerProvider autoScroll={!firstProseAnchored}>
             <MessageScroller className="min-h-0 flex-1">
-              <MessageScrollerViewport className="cm-assistant-scroll">
-                <MessageScrollerContent className="gap-5 px-4 py-4">
+              <MessageScrollerViewport className="cm-assistant-scroll" ref={scrollerViewportRef}>
+                <MessageScrollerContent className="cm-transcript-clearance gap-5 px-4 pt-4" data-cm="clinical-prose" ref={scrollerContentRef}>
                   {groupedMessages.length === 0 ? (
                     <MessageScrollerItem messageId="assistant-empty">
                       <div className="flex flex-col items-start gap-4 py-6">
@@ -2379,9 +1842,11 @@ export function ClinicianAssistantSidebar({
                         forkPending={forkMutation.isPending}
                         isEditingBranch={pendingBranchEdit?.sourceMessageId === message.id}
                         isLatestAssistant={message.id === latestAssistantId}
+                        isNewlySentUser={message.id === recentSentUserId}
                         isRunning={isRunning}
                         message={message}
                         onEditAndBranch={handleEditAndBranch}
+                        onSubmitInlineEdit={handleSubmitInlineEdit}
                         onForkAtEntry={(entryId) => {
                           if (selectedSessionId !== null) {
                             forkMutation.mutate({ sourceSessionId: selectedSessionId, atEntryId: entryId })
@@ -2396,6 +1861,61 @@ export function ClinicianAssistantSidebar({
                         onRetry={() => retryMutation.mutate()}
                         onSideChatQuote={text => openSideChatOverlay({ quote: text })}
                         onTextSelection={selected => setSelectedPassage(selected)}
+                        renderExtensionBlock={(block) => {
+                          if (block.type === 'widget' && selectedSessionId !== null) {
+                            return (
+                              <GenerativeWidgetCard
+                                block={block}
+                                onAskFix={(prompt) => {
+                                  setComposerText(prompt)
+                                  focusComposer()
+                                }}
+                                onOpenArtifact={handleOpenArtifact}
+                                onOpenInFullChat={() => handleOpenInFullChat()}
+                                presentationEnabled={effectivePresentationEnabled}
+                                sessionId={selectedSessionId}
+                                zh={zh}
+                              />
+                            )
+                          }
+                          if (block.type === 'artifact') {
+                            return (
+                              <ArtifactCard
+                                active={activeArtifact?.artifactId === block.artifactId}
+                                block={block}
+                                onOpen={handleOpenArtifact}
+                                onOpenInFullChat={handleOpenInFullChat}
+                                presentationEnabled={effectivePresentationEnabled}
+                                zh={zh}
+                              />
+                            )
+                          }
+                          if (block.type === 'open-artifact') {
+                            return (
+                              <OpenArtifactCard
+                                block={block}
+                                onOpenInFullChat={(target) => {
+                                  useChatHandoffStore.getState().setHandoff({
+                                    sessionId: selectedSessionId,
+                                    presentationEnabled: true,
+                                    openArtifactTarget: {
+                                      artifactId: target.artifactId,
+                                      url: target.url,
+                                      viewUrl: target.viewUrl,
+                                      title: target.title,
+                                      artifactType: target.artifactType,
+                                    },
+                                  })
+                                  setActiveArtifact(null)
+                                  void navigate({ to: '/chat' })
+                                }}
+                                presentationEnabled={effectivePresentationEnabled}
+                                zh={zh}
+                              />
+                            )
+                          }
+                          return null
+                        }}
                         retryPending={retryMutation.isPending}
                         showLiveThinking={llmSettings.showLiveThinking}
                         zh={zh}
@@ -2407,10 +1927,16 @@ export function ClinicianAssistantSidebar({
               <MessageScrollerButton />
             </MessageScroller>
           </MessageScrollerProvider>
+          <AssistantTurnNav
+            activeTurnId={activeTurnId}
+            onJumpToTurn={jumpToTurnAnchor}
+            turns={userTurns}
+            zh={zh}
+          />
         </div>
 
         {/* Bottom Status Banners + Approval Cards + Selected-Text Quote Bar + Error Alert + Composer */}
-        <div className="flex shrink-0 flex-col gap-2 border-t border-border/70 bg-card px-3 pt-2.5 pb-3">
+        <div className="cm-composer-seat flex flex-col gap-2 px-3 pt-1.5 pb-3" data-surface="card">
           {pendingApprovals.length > 0 ? (
             <div className="flex flex-col gap-2" data-testid="assistant-approvals-stack">
               {pendingApprovals.map(approval => (
@@ -2580,6 +2106,7 @@ export function ClinicianAssistantSidebar({
             catalogFetching={catalogQuery.isFetching}
             clinicalEntities={clinicalEntities}
             contextInspectorOpen={contextOpen}
+            focusedArtifact={focusedArtifact}
             isRunning={isRunning}
             latestContextCall={activeDetail?.latestContextCall ?? null}
             onAttachEntity={(entity) => {
@@ -2587,6 +2114,7 @@ export function ClinicianAssistantSidebar({
             }}
             onCancelBranchEdit={handleCancelBranchEdit}
             onChange={setComposerText}
+            onClearFocusedArtifact={() => setFocusedArtifact(null)}
             onClearQuote={() => setQuotedText(null)}
             onCompact={() => {
               if (selectedSessionId !== null && hasMessages && !isRunning) {
@@ -2623,7 +2151,10 @@ export function ClinicianAssistantSidebar({
             }}
             onSend={handleSend}
             onStop={() => stopMutation.mutate()}
+            onTogglePresentation={handleTogglePresentation}
             pendingBranchEdit={pendingBranchEdit ? { turnIndex: pendingBranchEdit.turnIndex } : null}
+            presentationEnabled={effectivePresentationEnabled}
+            presentationToggleDisabled={updateSettingsMutation.isPending}
             queuedInputs={queuedInputs}
             quotedText={quotedText}
             recallPending={recallQueueMutation.isPending}
@@ -2634,6 +2165,21 @@ export function ClinicianAssistantSidebar({
             zh={zh}
           />
         </div>
+
+        {activeArtifact !== null ? (
+          <ArtifactPanel
+            artifactId={activeArtifact.artifactId}
+            initialVersionId={activeArtifact.versionId}
+            layout="overlay"
+            onClose={() => setActiveArtifact(null)}
+            onOpenInFullChat={handleOpenInFullChat}
+            onVersionSelected={(target) => {
+              setActiveArtifact(target)
+              setFocusedArtifact(target)
+            }}
+            zh={zh}
+          />
+        ) : null}
       </aside>
     </>
   )

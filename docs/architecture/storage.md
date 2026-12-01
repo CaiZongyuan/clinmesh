@@ -1,6 +1,6 @@
 # 存储与事务
 
-本文拥有 FHIR 与领域存储、标识符、SQLite 事务、outbox、附件、数据库运维与迁移，以及模型调用账本和浏览器未提交私稿存储边界。系统总入口见[系统架构](../architecture.md)，业务验证要求见[测试策略](../testing.md)。
+本文拥有 FHIR 与领域存储、标识符、SQLite 事务、outbox、附件、数据库运维与迁移，以及模型调用账本和浏览器未提交私稿存储边界。系统总入口见[系统架构](../ARCHITECTURE.md)，业务验证要求见[测试策略](../TESTING.md)。
 
 ## 数据架构
 
@@ -20,7 +20,7 @@ fhir_sp_string(workspace_id, epoch, resource_type, resource_id, param, normalize
 
 所有租户运行事实表的表结构、主键、唯一键、外键和岗位队列索引均以 `(workspace_id, epoch, ...)` 开头（删除默认 `RESTRICT`）；新增 FHIR-native 辅助索引必须可由权威资源重建，无法重建的事实必须明确成为 domain aggregate，禁止 FHIR JSON 与领域表双向拥有。各领域表边界如下：
 
-- **身份与平台仿真**：Better Auth 账户会话、Workspace Actor／Membership、Agent Client／Grant、岗位绑定与当前 session context；Workspace/Epoch、Scenario Run/State、跨 Epoch 不可变的 Synthetic Profile/Case/Persona/Investigation Snapshot、私有 Case Truth、Command Receipt/Effect、Audit、Action Trace、Outbox 及 Agent Page Context／Tool call／proposal／review。
+- **身份与平台仿真**：Better Auth 账户会话、Workspace Actor／Membership、Agent Client／Grant、岗位绑定与当前 session context；`pi-durable` 持久会话、上下文调用记录与临床记忆；Workspace/Epoch、Scenario Run/State、跨 Epoch 不可变的 Synthetic Profile/Case/Persona/Investigation Snapshot、私有 Case Truth、Command Receipt/Effect、Audit、Action Trace 与 Outbox。
 - **门诊与文书**：Consultation、append-only Consultation Record、目录、挂号与门诊 case、分诊、各诊疗草稿、诊断确认分组、检查申请草稿与正式申请、Prescription／外延处方／无需用药／撤回，以及结构化病历草稿、签署预览和修订父链（已签 `Composition`、`Bundle`、`Provenance` 正文由 FHIR store 权威保存）。
 - **住院、手术与病案**：Admission、住院证、病区床位与时间段占用、诊断编码快照、长期／临时医嘱与校对／给药关联、出院／召回／清床事件、不可覆盖结算快照；手术申请、两项准备确认、唯一实际实施、`inpatient_surgery_material`、`inpatient_surgery_material_record`（`recording_kind` 区分 `initial` 与 `postoperative-addendum`）、`inpatient_surgery_material_correction`（唯一引用原使用并关联费用／冲正）及耗材预留消耗与 `release_reason`（完全消耗的 replaced 项仍保留关闭选择）；按依据指纹去重的 `inpatient_drg_review_revision`、`inpatient_drg_review`、`inpatient_drg_review_todo`（`task_id` 仅作来源去重标识，不强绑跟进任务）与 `inpatient_drg_review_action`；按 Workspace/Epoch/Patient 持久分配的病案号与 `inpatient_record_revision`、`inpatient_record_review`、`inpatient_record_archive` 三张 append-only 病案表（归档快照独立于活动 Patient 与目录，见[住院与手术流程](inpatient-workflows.md)与[住院闭环模型决策](../decisions/implemented/architecture/2026-10-21-inpatient-closed-loop-model.md)）。
 - **跨门诊与住院的检查上下文**：`clinical_request_context` 以复合外键严格绑定门诊 case XOR 住院 admission，保证检查申请拥有唯一真实 owner（兼容保留 `case_id` wire 字段），`clinical_request_source` 只读投影合成病例来源。
@@ -113,7 +113,7 @@ Drizzle schema 与迁移以真实 file-backed SQLite 为唯一目标（未来引
 
 #### 数据库运维与备份恢复
 
-Server 启动只校验当前 operational SQLite 的 schema 版本与完整性，不隐式执行迁移；开发入口通过 `db:prepare` 显式迁移并幂等 seed（生产升级步骤见[部署指南](../deployment.md#生产构建与-nodejs-直跑)）：
+Server 启动只校验当前 operational SQLite 的 schema 版本与完整性，不隐式执行迁移；开发入口通过 `db:prepare` 显式迁移并幂等 seed（生产升级步骤见[部署指南](../guides/deployment.md#生产构建与-nodejs-直跑)）：
 
 ```sh
 pnpm --filter @clinmesh/server db:migrate
@@ -125,17 +125,17 @@ pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.
 
 - **备份与校验**：`db:backup` 使用 SQLite 在线备份 API 生成新文件（禁止连接活跃时直接复制 `.sqlite` 主文件），校验 schema version、`integrity_check`、`foreign_key_check` 及 canonical state hash（口径见[确定性与故障注入](simulation.md#104-确定性与故障注入)）；非空库运行 `db:migrate` 前自动生成升级前备份（若残留已退役历史资金表则以 `PAYMENT_CUTOVER_REQUIRED` 拒绝普通迁移）。
 - **受控恢复与门诊号高水位合并**：`db:restore` 不覆盖现有文件，要求先停止旧库 Server 并显式传入最新权威库 `--authority-database`；校验两库发号完整性后将旧权威标为 `retired`，逐日取两库门诊号高水位最大值写入新目标库 `--destination` 并重算 canonical state hash。缺少最新权威或身份失配返回 `REGISTRATION_NUMBER_RECOVERY_UNVERIFIED` 且已退休旧库不自动重启用，禁止用旧备份直接覆盖业务库或双开克隆实例。
-- **独立指南全文库（schema v3）**：`.data/clinmesh-guidelines.sqlite` 独立于业务库与 Reference 库，将来源元数据、`derivedFromSourceId` 派生链及 `guideline_source_restriction` 维护限制与按原件 SHA-256 及完整定位去重的共享正文分开保存；撤回、替代与用途收紧优先于固定包且沿派生链向下传播，单实例最多 64 条检索缓存通过 SQLite `data_version` 与 `total_changes()` 即时失效。安装、升级与回滚备份见[部署指南](../deployment.md#免费指南全文同步)、[临床决策支持与质控](clinical-decision-support.md)及[免费指南全文库决策](../decisions/implemented/architecture/2026-10-16-free-guideline-corpus.md)。
+- **独立指南全文库（schema v3）**：`.data/clinmesh-guidelines.sqlite` 独立于业务库与 Reference 库，将来源元数据、`derivedFromSourceId` 派生链及 `guideline_source_restriction` 维护限制与按原件 SHA-256 及完整定位去重的共享正文分开保存；撤回、替代与用途收紧优先于固定包且沿派生链向下传播，单实例最多 64 条检索缓存通过 SQLite `data_version` 与 `total_changes()` 即时失效。安装、升级与回滚备份见[部署指南](../guides/deployment.md#免费指南全文同步)、[临床决策支持与质控](clinical-decision-support.md)及[免费指南全文库决策](../decisions/implemented/architecture/2026-10-16-free-guideline-corpus.md)。
 
 <a id="910-模型调用账本"></a>
 
 ### 模型调用账本
 
-`model_usage_attempt` 按 Workspace 跨 Epoch 持久保存 Server 直接 Provider、DSH bridge 与 Host 独立医生代问识别（`doctor_delegation`）的逐次尝试。每次实际生成、格式纠错（`format-repair`）和限流重发（`rate-limit-retry`）在网络派发前，于同一短事务内原子创建 UUID 尝试、校验建议单元或任务包络并写入 `model_usage_request_reservation`／`model_usage_dimension_reservation` 预占，账本写入失败立即停止请求。记录仅保存任务、阶段、多来源关联、请求／实际模型、推理策略、可知输出上限、UTC 时间、结果、服务商请求 ID 与归一化 Token 元数据（OpenAI 与 DSH 缓存计入输入子集、推理计入输出子集，`raw` 保留原始分项，未知记 `null`、缺价记 `price-not-configured`，禁存提示词、临床或模型正文与凭证；日期趋势按 `Asia/Shanghai` 汇总）。
+`model_usage_attempt` 按 Workspace 跨 Epoch 持久保存 Server 直接 Provider 的逐次尝试。每次实际生成、格式纠错（`format-repair`）和限流重发（`rate-limit-retry`）在网络派发前，于同一短事务内原子创建 UUID 尝试、校验任务包络并写入 `model_usage_request_reservation`／`model_usage_dimension_reservation` 预占，账本写入失败立即停止请求。记录仅保存任务、阶段、多来源关联、请求／实际模型、推理策略、可知输出上限、UTC 时间、结果、服务商请求 ID 与归一化 Token 元数据（缓存计入输入子集、推理计入输出子集，`raw` 保留原始分项，未知记 `null`、缺价记 `price-not-configured`，禁存提示词、临床或模型正文与凭证；日期趋势按 `Asia/Shanghai` 汇总）。
 
-DSH 用量帧到达后以短事务保存可信量、实际配置与已派发证据，多帧快照按已报告分项合并且新帧可信归一化计数不被旧原始分项覆盖；Host 代问期限固定 30 秒，超期在途记录在读取、准入或上报时持久转为未知且不释放消耗。已保存成功、失败或取消终态不可改写，迟到可信用量只补齐未知计数与费用，矛盾报告整体忽略。
+已保存成功、失败或取消终态不可改写，迟到可信用量只补齐未知计数与费用，矛盾报告整体忽略。
 
-`model_usage_control` 与 `model_usage_dimension` 保存部署与 Workspace 双层开关、自动重试及请求／Token／人民币上限；任一维度首次设为有限时建立跨重启与 Epoch reset 存续的独立累计起点。`priceSnapshot` 按派发前 `Provider + requestedModel` 冻结单价与汇率版本，金额以百万分之一货币单位的安全整数精确运算（预占向上取整，结算四舍五入且人民币只舍入一次）。`reservationBoundary` 核验可信总量与金额上界：确认未派发（如 bridge SDK 预检拒绝）整体释放；已派发或无法证明未派发的取消、超时、断流与进程退出保留未知维度占用。结果仍未知时后续证据按新旧有效计量差额原子调整（重新不可核算时扣回旧结算量并恢复未知预占）。管理员 `reconcile`／`reprice` 作为独立 `corrections` 修订经共享 Command 同事务写审计、回执与额度结算，不覆盖原始 `usage`/`priceSnapshot`（缺汇率补算沿用原单价只补新汇率；派发未知的已结束请求在两项有效消费均已知时允许提交空数值核对修订将请求预占保守转为一次已用请求）。配置与查询授权见[部署指南](../deployment.md#模型用量)、[模型用量查询](security-and-reliability.md#模型用量查询)及[模型用量记账与控制决策](../decisions/implemented/architecture/2026-10-21-model-usage-accounting-control.md)。
+`model_usage_control` 与 `model_usage_dimension` 保存部署与 Workspace 双层开关、自动重试及请求／Token／人民币上限；任一维度首次设为有限时建立跨重启与 Epoch reset 存续的独立累计起点。`priceSnapshot` 按派发前 `Provider + requestedModel` 冻结单价与汇率版本，金额以百万分之一货币单位的安全整数精确运算（预占向上取整，结算四舍五入且人民币只舍入一次）。`reservationBoundary` 核验可信总量与金额上界：确认未派发（如 bridge SDK 预检拒绝）整体释放；已派发或无法证明未派发的取消、超时、断流与进程退出保留未知维度占用。结果仍未知时后续证据按新旧有效计量差额原子调整（重新不可核算时扣回旧结算量并恢复未知预占）。管理员 `reconcile`／`reprice` 作为独立 `corrections` 修订经共享 Command 同事务写审计、回执与额度结算，不覆盖原始 `usage`/`priceSnapshot`（缺汇率补算沿用原单价只补新汇率；派发未知的已结束请求在两项有效消费均已知时允许提交空数值核对修订将请求预占保守转为一次已用请求）。配置与查询授权见[部署指南](../guides/deployment.md#模型用量)、[模型用量查询](security-and-reliability.md#模型用量查询)及[模型用量记账与控制决策](../decisions/implemented/architecture/2026-10-21-model-usage-accounting-control.md)。
 
 #### 明细保留与长期汇总
 

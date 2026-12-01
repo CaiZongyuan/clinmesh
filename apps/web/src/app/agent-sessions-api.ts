@@ -2,11 +2,13 @@ import {
   agentCapabilitiesManifestSchema,
 } from '@clinmesh/contracts/agent-capabilities'
 import {
+  agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
   agentSessionSummarySchema,
   clinicalEntitiesResponseSchema,
   exportAgentSessionResponseSchema,
+  listAgentDevReflectionsResponseSchema,
   listAgentSessionsResponseSchema,
   listClinicianMemoryResponseSchema,
   LLM_RUNTIME_HEADERS,
@@ -31,6 +33,7 @@ import {
   type SideChatRequest,
   type SubmitAgentUiBridgeResultRequest,
   type TestLlmProviderRequest,
+  type UpdateAgentDevReflectionSettingsRequest,
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
@@ -302,6 +305,35 @@ export function submitAgentUiBridgeResult(
   )
 }
 
+const devReflectionSettingsEnvelopeSchema = z.object({
+  settings: agentDevReflectionSettingsSchema,
+}).strict()
+
+export function listAgentDevReflections(
+  status: 'all' | 'pending' | 'saved' | 'dismissed' = 'all',
+  signal?: AbortSignal,
+) {
+  const suffix = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`
+  return apiGet(`/api/agents/dev-reflections${suffix}`, listAgentDevReflectionsResponseSchema, signal)
+}
+
+export function updateAgentDevReflectionSettings(input: UpdateAgentDevReflectionSettingsRequest) {
+  return apiMutation(
+    '/api/agents/dev-reflections/settings',
+    devReflectionSettingsEnvelopeSchema,
+    input,
+    { method: 'PATCH' },
+  )
+}
+
+export function resetAgentDevReflectionSettings() {
+  return apiMutation(
+    '/api/agents/dev-reflections/settings/reset',
+    devReflectionSettingsEnvelopeSchema,
+    {},
+  )
+}
+
 export function resolveAgentDevReflection(
   sessionId: string,
   reflectionId: string,
@@ -364,4 +396,92 @@ export function subscribeAgentSessionEvents(
     source.removeEventListener('snapshot', handlePayload as EventListener)
     source.close()
   }
+}
+
+function measureSessionContentProgress(detail: AgentSessionDetail): number {
+  let total = 0
+  for (const msg of detail.messages) {
+    for (const block of msg.blocks) {
+      switch (block.type) {
+        case 'text':
+          total += block.text.length
+          break
+        case 'thinking':
+          total += block.thinking.length
+          break
+        case 'tool-call':
+          total += block.argumentsJson.length
+            + (block.output?.length ?? 0)
+            + (block.status === 'done' || block.status === 'error' ? 2 : block.status === 'running' ? 1 : 0)
+          break
+        case 'widget':
+          total += (block.previewHtml?.length ?? 0)
+            + (block.contentBytes ?? 0)
+            + block.revision
+            + (block.status === 'ready' || block.status === 'error' ? 2 : 0)
+          break
+        case 'artifact':
+          total += block.revision + block.title.length + (block.status === 'ready' ? 1 : 0)
+          break
+        case 'open-artifact':
+          total += block.title.length + (block.status === 'ready' ? 1 : 0)
+          break
+      }
+    }
+  }
+  return total
+}
+
+/**
+ * Prevents an older HTTP mutation response (such as `POST /messages` taken right after
+ * `submit()` while a fast turn is still running) from rolling back a newer live SSE
+ * snapshot that has already arrived for the same session.
+ */
+export function mergeNewerSessionDetail(
+  current: AgentSessionDetail | null | undefined,
+  incoming: AgentSessionDetail,
+): AgentSessionDetail {
+  if (current == null || current.session.sessionId !== incoming.session.sessionId) {
+    return incoming
+  }
+  if (current.messages.length > incoming.messages.length) {
+    return current
+  }
+  if (current.messages.length < incoming.messages.length) {
+    return incoming
+  }
+  if (current.messages.at(-1)?.id === incoming.messages.at(-1)?.id) {
+    const currentBlocks = current.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
+    const incomingBlocks = incoming.messages.reduce((sum, msg) => sum + msg.blocks.length, 0)
+    if (currentBlocks > incomingBlocks) {
+      return current
+    }
+    if (currentBlocks < incomingBlocks) {
+      return incoming
+    }
+    const currentProgress = measureSessionContentProgress(current)
+    const incomingProgress = measureSessionContentProgress(incoming)
+    if (currentProgress > incomingProgress) {
+      return current
+    }
+    if (currentProgress < incomingProgress) {
+      return incoming
+    }
+    if (
+      current.session.status !== 'running'
+      && incoming.session.status === 'running'
+      && current.session.updatedAt >= incoming.session.updatedAt
+    ) {
+      return current
+    }
+    if (
+      current.session.updatedAt > incoming.session.updatedAt
+      && (current.queuedInputs?.length ?? 0) >= (incoming.queuedInputs?.length ?? 0)
+      && (current.pendingApprovals?.length ?? 0) === (incoming.pendingApprovals?.length ?? 0)
+      && (current.pendingOpenArtifactWakes?.length ?? 0) === (incoming.pendingOpenArtifactWakes?.length ?? 0)
+    ) {
+      return current
+    }
+  }
+  return incoming
 }

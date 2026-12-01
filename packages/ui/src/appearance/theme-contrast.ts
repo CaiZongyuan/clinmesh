@@ -132,6 +132,24 @@ export function auditBuiltInTheme(theme: BuiltInTheme): ThemeCheckReport {
   }
 }
 
+function isLocalizedText(value: unknown): value is string | Readonly<Record<string, string>> {
+  if (typeof value === 'string') return value.trim().length > 0
+  if (!isRecord(value)) return false
+  const entries = Object.entries(value)
+  if (entries.length === 0) return false
+  return entries.every(([, val]) => typeof val === 'string' && val.trim().length > 0)
+}
+
+function isThemedColor(value: unknown): value is { light: string; dark: string } {
+  return (
+    isRecord(value)
+    && typeof value.light === 'string'
+    && value.light.trim().length > 0
+    && typeof value.dark === 'string'
+    && value.dark.trim().length > 0
+  )
+}
+
 function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] } | { ok: false; error: string } {
   if (raw === undefined) return { ok: true, options: [] }
   if (!Array.isArray(raw)) return { ok: false, error: 'manifest.options must be an array.' }
@@ -145,18 +163,133 @@ function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] 
     const id = item.id
     const type = item.type
     const label = item.label
+    const description = item.description
     if (typeof id !== 'string' || !OPTION_ID_RE.test(id)) {
       return { ok: false, error: `Invalid theme option id "${String(id)}".` }
     }
     if (seen.has(id)) return { ok: false, error: `Duplicate theme option id "${id}".` }
     seen.add(id)
-    if (typeof label !== 'string' && !isRecord(label)) {
-      return { ok: false, error: `Theme option "${id}" is missing a label.` }
+    if (!isLocalizedText(label)) {
+      return { ok: false, error: `Theme option "${id}" is missing a valid label.` }
     }
-    if (type === 'select' && Array.isArray(item.choices) && item.choices.length > THEME_MAX_CHOICES) {
-      return { ok: false, error: `Theme option "${id}" exceeds ${THEME_MAX_CHOICES} choices.` }
+    if (description !== undefined && !isLocalizedText(description)) {
+      return { ok: false, error: `Theme option "${id}" has an invalid description.` }
     }
-    options.push(item as unknown as ThemeOption)
+    const base = {
+      id,
+      label,
+      ...(description === undefined ? {} : { description }),
+    }
+
+    if (type === 'heading') {
+      options.push({ ...base, type: 'heading' })
+      continue
+    }
+    if (type === 'toggle') {
+      if (typeof item.default !== 'boolean') {
+        return { ok: false, error: `Toggle option "${id}" must specify a boolean default.` }
+      }
+      options.push({ ...base, type: 'toggle', default: item.default })
+      continue
+    }
+    if (type === 'select' || type === 'variable-select') {
+      if (!Array.isArray(item.choices) || item.choices.length === 0) {
+        return { ok: false, error: `Select option "${id}" must provide a non-empty choices array.` }
+      }
+      if (item.choices.length > THEME_MAX_CHOICES) {
+        return { ok: false, error: `Theme option "${id}" exceeds ${THEME_MAX_CHOICES} choices.` }
+      }
+      const validatedChoices: Array<{ value: string; label: string | Readonly<Record<string, string>>; swatch?: string }> = []
+      const seenValues = new Set<string>()
+      for (const rawChoice of item.choices) {
+        if (!isRecord(rawChoice)) {
+          return { ok: false, error: `Theme option "${id}" contains an invalid choice entry.` }
+        }
+        if (typeof rawChoice.value !== 'string' || rawChoice.value.trim().length === 0) {
+          return { ok: false, error: `Theme option "${id}" contains a choice with an invalid value.` }
+        }
+        if (seenValues.has(rawChoice.value)) {
+          return { ok: false, error: `Theme option "${id}" contains duplicate choice value "${rawChoice.value}".` }
+        }
+        seenValues.add(rawChoice.value)
+        if (!isLocalizedText(rawChoice.label)) {
+          return { ok: false, error: `Theme option "${id}" choice "${rawChoice.value}" is missing a valid label.` }
+        }
+        if (rawChoice.swatch !== undefined && typeof rawChoice.swatch !== 'string') {
+          return { ok: false, error: `Theme option "${id}" choice "${rawChoice.value}" has an invalid swatch.` }
+        }
+        validatedChoices.push({
+          value: rawChoice.value,
+          label: rawChoice.label,
+          ...(type === 'select' && rawChoice.swatch !== undefined ? { swatch: rawChoice.swatch } : {}),
+        })
+      }
+      if (typeof item.default !== 'string' || !seenValues.has(item.default)) {
+        return { ok: false, error: `Select option "${id}" default must match one of its choices.` }
+      }
+      if (type === 'select') {
+        options.push({ ...base, type: 'select', default: item.default, choices: validatedChoices })
+      } else {
+        options.push({
+          ...base,
+          type: 'variable-select',
+          default: item.default,
+          choices: validatedChoices.map(({ value, label: choiceLabel }) => ({ value, label: choiceLabel })),
+        })
+      }
+      continue
+    }
+    if (type === 'color') {
+      if (!isThemedColor(item.default)) {
+        return { ok: false, error: `Color option "${id}" must specify light and dark default colors.` }
+      }
+      options.push({ ...base, type: 'color', default: { light: item.default.light, dark: item.default.dark } })
+      continue
+    }
+    if (type === 'number' || type === 'slider') {
+      if (typeof item.default !== 'number' || !Number.isFinite(item.default)) {
+        return { ok: false, error: `Numeric option "${id}" must specify a finite numeric default.` }
+      }
+      if (item.min !== undefined && (typeof item.min !== 'number' || !Number.isFinite(item.min))) {
+        return { ok: false, error: `Numeric option "${id}" has an invalid min bound.` }
+      }
+      if (item.max !== undefined && (typeof item.max !== 'number' || !Number.isFinite(item.max))) {
+        return { ok: false, error: `Numeric option "${id}" has an invalid max bound.` }
+      }
+      if (item.min !== undefined && item.max !== undefined && item.min >= item.max) {
+        return { ok: false, error: `Numeric option "${id}" must satisfy min < max.` }
+      }
+      if (item.min !== undefined && item.default < item.min) {
+        return { ok: false, error: `Numeric option "${id}" default is below min.` }
+      }
+      if (item.max !== undefined && item.default > item.max) {
+        return { ok: false, error: `Numeric option "${id}" default exceeds max.` }
+      }
+      if (item.step !== undefined && (typeof item.step !== 'number' || !Number.isFinite(item.step) || item.step <= 0)) {
+        return { ok: false, error: `Numeric option "${id}" step must be a positive number.` }
+      }
+      if (item.unit !== undefined && typeof item.unit !== 'string') {
+        return { ok: false, error: `Numeric option "${id}" unit must be a string.` }
+      }
+      options.push({
+        ...base,
+        type,
+        default: item.default,
+        ...(item.min === undefined ? {} : { min: item.min }),
+        ...(item.max === undefined ? {} : { max: item.max }),
+        ...(item.step === undefined ? {} : { step: item.step }),
+        ...(item.unit === undefined ? {} : { unit: item.unit }),
+      })
+      continue
+    }
+    if (type === 'text' || type === 'font') {
+      if (typeof item.default !== 'string') {
+        return { ok: false, error: `Text option "${id}" must specify a string default.` }
+      }
+      options.push({ ...base, type, default: item.default })
+      continue
+    }
+    return { ok: false, error: `Theme option "${id}" has unsupported type "${String(type)}".` }
   }
   return { ok: true, options }
 }
@@ -185,11 +318,7 @@ export function validateThemeManifest(raw: unknown): { ok: true; manifest: Theme
       ...(typeof raw.enName === 'string' ? { enName: raw.enName.trim() } : {}),
       ...(typeof raw.author === 'string' ? { author: raw.author.trim() } : {}),
       ...(typeof raw.version === 'string' ? { version: raw.version.trim() } : {}),
-      ...(typeof raw.description === 'string'
-        ? { description: raw.description }
-        : isRecord(raw.description)
-          ? { description: raw.description as Readonly<Record<string, string>> }
-          : {}),
+      ...(isLocalizedText(raw.description) ? { description: raw.description } : {}),
       ...(optCheck.ok && optCheck.options.length > 0 ? { options: optCheck.options } : {}),
     },
   }

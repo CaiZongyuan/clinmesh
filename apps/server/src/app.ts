@@ -141,7 +141,11 @@ import type { ScenarioDataService } from './application/scenario-data/scenario-d
 import { ScenarioDataError } from './application/scenario-data/scenario-data-service.ts'
 import { ConsultationDialogueError, type ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
 import { AgentSessionError, type AgentSessionService } from './application/agent-session-service.ts'
+import { ArtifactServiceError, type ArtifactService } from './application/artifact-service.ts'
+import { OpenArtifactServiceError, type OpenArtifactService } from './application/open-artifact-service.ts'
 import { registerAgentSessionRoutes } from './http/agent-session-routes.ts'
+import { registerArtifactRoutes } from './http/artifact-routes.ts'
+import { registerOpenArtifactRoutes } from './http/open-artifact-routes.ts'
 import type { VoiceService } from './application/voice-service.ts'
 import { VoiceServiceError } from './infrastructure/voice/bailian-voice-config.ts'
 import { registerVoiceRoutes } from './http/voice-routes.ts'
@@ -198,6 +202,8 @@ export interface CreateAppOptions {
   laboratoryServicePublisher?: LaboratoryServicePublisher
   consultationDialogue?: ConsultationDialogueService
   agentSessions?: AgentSessionService
+  artifacts?: ArtifactService
+  openArtifact?: OpenArtifactService
   voice?: VoiceService
   patientPersona?: PatientPersonaService
   referenceData?: ReferenceDataService
@@ -281,6 +287,8 @@ function apiErrorResponse(
       || error instanceof InpatientError
       || error instanceof ConsultationDialogueError
       || error instanceof AgentSessionError
+      || error instanceof ArtifactServiceError
+      || error instanceof OpenArtifactServiceError
       || error instanceof VoiceServiceError
       || error instanceof LaboratoryServicePublisherError
     || error instanceof PatientPersonaError
@@ -3657,6 +3665,22 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       agentSessions: options.agentSessions,
       apiErrorResponse,
     })
+    if (options.artifacts !== undefined) {
+      registerArtifactRoutes(app, {
+        identity: options.identity,
+        artifacts: options.artifacts,
+        agentSessions: options.agentSessions,
+        apiErrorResponse,
+      })
+    }
+    if (options.openArtifact !== undefined) {
+      registerOpenArtifactRoutes(app, {
+        identity: options.identity,
+        agentSessions: options.agentSessions,
+        openArtifact: options.openArtifact,
+        apiErrorResponse,
+      })
+    }
   }
 
   if (options.identity !== undefined && options.voice !== undefined) {
@@ -3668,6 +3692,20 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   if (options.webRoot !== undefined) {
+    // Allow opaque-origin (<iframe sandbox="allow-scripts">) widget runtime pages to load
+    // their own static JS/CSS module assets without ever granting allow-same-origin.
+    app.use('/assets/*', async (context, next) => {
+      await next()
+      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+        context.header('Access-Control-Allow-Origin', '*')
+      }
+    })
+    app.use('/widget-runtime/*', async (context, next) => {
+      await next()
+      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+        context.header('Access-Control-Allow-Origin', '*')
+      }
+    })
     app.use('*', serveStatic({ root: options.webRoot, precompressed: true }))
     const serveEntryPoint = serveStatic({ root: options.webRoot, path: 'index.html' })
 

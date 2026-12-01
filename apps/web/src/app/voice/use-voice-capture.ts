@@ -159,6 +159,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   const webSpeechKeepAliveRef = useRef(false)
   const holdStartedAtRef = useRef<number | null>(null)
   const holdModeRef = useRef<VoiceCaptureMode | null>(null)
+  const continuousStoppingRef = useRef(false)
+  const continuousInterimRef = useRef('')
+  const continuousStopTimerRef = useRef<number | null>(null)
   const webSpeechHoldFinalsRef = useRef<string[]>([])
   const webSpeechHoldInterimRef = useRef('')
   const webSpeechHoldCommittedRef = useRef(false)
@@ -186,6 +189,12 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     webSpeechKeepAliveRef.current = false
     holdStartedAtRef.current = null
     holdModeRef.current = null
+    continuousStoppingRef.current = false
+    continuousInterimRef.current = ''
+    if (continuousStopTimerRef.current !== null) {
+      window.clearTimeout(continuousStopTimerRef.current)
+      continuousStopTimerRef.current = null
+    }
     webSpeechHoldFinalsRef.current = []
     webSpeechHoldInterimRef.current = ''
     webSpeechHoldCommittedRef.current = false
@@ -273,6 +282,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         if (text.length === 0) continue
         if (result?.isFinal) {
           if (mode === 'continuous') {
+            continuousInterimRef.current = ''
             setInterimText('')
             onFinalRef.current(text)
           } else {
@@ -283,6 +293,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         }
       }
       if (mode === 'continuous') {
+        continuousInterimRef.current = latestInterim
         if (latestInterim.length > 0) {
           onSpeechStartRef.current?.()
           setInterimText(latestInterim)
@@ -363,7 +374,11 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
           teardownAll('idle')
         }
       } else {
+        const trailing = continuousStoppingRef.current ? continuousInterimRef.current.trim() : ''
         teardownAll('idle')
+        if (trailing.length > 0) {
+          onFinalRef.current(trailing)
+        }
       }
     }
 
@@ -460,10 +475,14 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       }
       if (msg.type === 'interim') {
         onSpeechStartRef.current?.()
+        if (mode === 'continuous') {
+          continuousInterimRef.current = msg.text
+        }
         setInterimText(msg.text)
         return
       }
       if (msg.type === 'final') {
+        continuousInterimRef.current = ''
         setInterimText('')
         onFinalRef.current(msg.text)
         if (mode === 'hold') {
@@ -472,10 +491,16 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         return
       }
       if (msg.type === 'empty') {
+        const trailing = continuousStoppingRef.current ? continuousInterimRef.current.trim() : ''
         setInterimText('')
         if (mode === 'hold') {
           teardownAll('idle')
           setNotice(zh ? '未识别到有效语音内容。' : 'No speech detected.')
+        } else if (continuousStoppingRef.current) {
+          teardownAll('idle')
+          if (trailing.length > 0) {
+            onFinalRef.current(trailing)
+          }
         }
         return
       }
@@ -493,7 +518,11 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
 
     ws.onclose = () => {
       if (sessionTokenRef.current !== token) return
+      const trailing = continuousStoppingRef.current ? continuousInterimRef.current.trim() : ''
       teardownAll('idle')
+      if (trailing.length > 0) {
+        onFinalRef.current(trailing)
+      }
     }
   }, [refreshDevicesAfterPermission, startWebSpeech, teardownAll, zh])
 
@@ -560,8 +589,59 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   }, [teardownAll, zh])
 
   const stop = useCallback(() => {
-    teardownAll('idle')
     setNotice(null)
+    if (holdModeRef.current === 'continuous') {
+      if (continuousStoppingRef.current) {
+        teardownAll('idle')
+        return
+      }
+      if (pcmRef.current !== null) {
+        pcmRef.current.stop()
+        pcmRef.current = null
+      }
+      setLevel(0)
+
+      const finalizeFallback = () => {
+        const trailing = continuousInterimRef.current.trim()
+        teardownAll('idle')
+        if (trailing.length > 0) {
+          onFinalRef.current(trailing)
+        }
+      }
+
+      if (wsRef.current !== null && wsRef.current.readyState === WebSocket.OPEN) {
+        continuousStoppingRef.current = true
+        setStatus('committing')
+        try {
+          wsRef.current.send(JSON.stringify({ type: 'stop' }))
+        } catch {
+          finalizeFallback()
+          return
+        }
+        if (continuousStoppingRef.current) {
+          continuousStopTimerRef.current = window.setTimeout(finalizeFallback, 2_500)
+        }
+        return
+      }
+
+      if (webSpeechRef.current !== null) {
+        continuousStoppingRef.current = true
+        webSpeechKeepAliveRef.current = false
+        setStatus('committing')
+        try {
+          webSpeechRef.current.stop()
+        } catch {
+          finalizeFallback()
+          return
+        }
+        if (continuousStoppingRef.current) {
+          continuousStopTimerRef.current = window.setTimeout(finalizeFallback, 1_500)
+        }
+        return
+      }
+    }
+
+    teardownAll('idle')
   }, [teardownAll])
 
   const togglePause = useCallback(() => {

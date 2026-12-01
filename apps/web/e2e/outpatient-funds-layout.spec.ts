@@ -5,7 +5,6 @@ test('收费建议布局保留一行四状态、并排筛选和紧凑的收款�
   const server = await startBillingBrowserServer(webRoot)
   try {
     await signInCashier(page, server)
-    // 桌面端左侧 AppRail 与壳层边距共占 68px，视口 900px 对应工作台净宽 832px（>= 800px 内联阈值）。
     for (const width of [1101, 900]) {
       await page.setViewportSize({ width, height: 900 })
       const queue = page.locator('.clinmesh-card-queue')

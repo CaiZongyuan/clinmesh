@@ -1,6 +1,6 @@
 # 参考项目评估与采用边界
 
-本文保留固定版本参考项目的评估、采用边界与外部标准入口，不拥有 ClinMesh 当前行为。当前合同从[系统架构](../architecture.md)进入；决定理由以对应 [Agent Note](../decisions/README.md) 为准。`references/` 是本地只读研究输入，不进入版本库和文档站。
+本文保留固定版本参考项目的评估、采用边界与外部标准入口，不拥有 ClinMesh 当前行为。当前合同从[系统架构](../ARCHITECTURE.md)进入；决定理由以对应 [Agent Note](../decisions/README.md) 为准。`references/` 是本地只读研究输入，不进入版本库和文档站。
 
 ## 2. 参考项目评估
 
@@ -78,11 +78,10 @@ Medplum 5.1.30 是 TypeScript、Express、PostgreSQL、Redis、BullMQ 和对象�
 
 - [系统总体与模块边界](../architecture/system.md)
 - [存储与事务](../architecture/storage.md)
-- [跨端前端架构](../frontend-architecture.md)
-- [Agent 工程开发](../agent-development.md)
+- [前端架构](../architecture/frontend-architecture.md)
+- [Agent 工程开发](../engineering/agent-development.md)
 - [Node.js 与 SQLite Web 基础设施决策](../decisions/implemented/architecture/2026-08-23-node-sqlite-web-foundation.md)
 - [Encounter 完诊门禁与临床生命周期决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)
-- [DSH 原生 ClinMesh React Surface 决策](../decisions/implemented/architecture/2026-08-30-dsh-native-clinmesh-surface.md)
 - OpenHIS 研究输入：`references/openhis-itai-pro/`
 - Medplum 研究输入：`references/medplum/`
 
