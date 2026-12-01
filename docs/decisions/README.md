@@ -14,7 +14,7 @@ docs/decisions/{lifecycle}/{class}/yyyy-mm-dd-topic.md
 - `implemented`：当前已经交付的决策；路径、符号和机制随实现更新，但不改写原决策。
 - `rejected`：未采用且仍能防止合理误判的方案；失去价值时删除。
 
-分类是 `feature`、`bug-fix`、`simplification`、`architecture`、`process`、`testing`。新增分类必须同步修改 `scripts/agent-note-tree.ts`。
+分类是 `feature`、`bug-fix`、`simplification`、`architecture`、`process`、`testing`。新增分类必须同步修改 `scripts/verify/agent-note-tree.ts`。
 
 ## 何时写
 
@@ -31,7 +31,7 @@ ClinMesh 没有 archived lifecycle。Implemented Note 在其独有 rationale、n
 
 ## 文件格式
 
-完整的 proposed、implemented 与 rejected 写作结构见 [Agent Note 模板](../templates/agent-note.md)。模板首部使用 `# Agent Note: <title>`、空行和匹配生命周期的 `Status`；正文从 `## Problem` 开始并包含 `## Alternatives considered`。格式约束由 `scripts/verify-agent-note-format.ts` 校验。
+完整的 proposed、implemented 与 rejected 写作结构见 [Agent Note 模板](../engineering/templates/agent-note.md)。模板首部使用 `# Agent Note: <title>`、空行和匹配生命周期的 `Status`；正文从 `## Problem` 开始并包含 `## Alternatives considered`。格式约束由 `scripts/verify/verify-agent-note-format.ts` 校验。
 
 Implemented Note 描述当前已交付现实，不保留 migration plan、验收任务清单或评审过程。改变原决策时创建新 Note；不要把旧 Note 改写成相反结论。
 

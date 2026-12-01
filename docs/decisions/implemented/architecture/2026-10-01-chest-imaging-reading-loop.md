@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-以公开去标识影像窄例外、通用素材存储、共享申请内核与 Provider 时间有界定向生成构成完整放射闭环，详细合同见[检验、检查与报告](../../../architecture/examinations-and-reports.md)、[仿真、病例与素材](../../../architecture/simulation.md)、[前端架构](../../../frontend-architecture.md)、[放射使用指南](../../../imaging.md)与[影像素材清单](../../../../imaging-assets/README.md)：
+以公开去标识影像窄例外、通用素材存储、共享申请内核与 Provider 时间有界定向生成构成完整放射闭环，详细合同见[检验、检查与报告](../../../architecture/examinations-and-reports.md)、[仿真、病例与素材](../../../architecture/simulation.md)、[前端架构](../../../architecture/frontend-architecture.md)、[放射使用指南](../../../guides/imaging.md)与[影像素材清单](../../../../imaging-assets/README.md)：
 
 1. **真实像素窄例外与独立素材包**：仅允许清单登记的公开授权、已去标识影像像素作为合成数据规则的显式例外；患者身份与病史仍全部合成，像素与来源 DICOM 保存在本地素材目录，绝不进入 Git、SQLite、日志或任何模型／开发验证 Agent 输入。通用素材存储负责分段下载、流式哈希校验、原子安装与修复，放射适配器负责 DICOM HU 换算、方向／层序与 MONOCHROME1 规范化并输出 `series.json`/`frames.bin`。
 2. **结构化标注核对、签署哈希绑定与病例相容匹配**：报告基于来源数据集的结构化读片标注生成、经确定性规则核对并由人工对照影像复核签署，签署哈希 `imagingReportContentSha256` 同时锁定输出像素、来源实例、许可、整理规则、适配条目、标注与报告正文，并纳入未开始病例的准备身份（已开始病例保持原绑定冻结）。`matchCaseImaging` 仅将素材作为既往与本次来源编码相容病例的补充影像表现，存在胸骨切开、肺移植、起搏器等冲突手术或既往肺癌史的阴性匹配一律拒绝配片，绝不改写疾病或将未覆盖当作正常。

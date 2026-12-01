@@ -1,6 +1,6 @@
 # 医生诊疗建议的权威指南来源、国内官方许可与冠心病资料核验
 
-本文汇总临床指南的外部获取渠道、21 份国内官方 PDF 的法定使用依据与独立附表边界，以及 32 份冠心病指南资料包的门诊/住院适用性核验。本文只保存外部来源身份、许可边界与原文核验事实；现行指南库、专题注册表与推荐运行合同归 [`clinical-decision-support.md`](../architecture/clinical-decision-support.md) 与 [`deployment.md`](../deployment.md#免费指南全文同步)。
+本文汇总临床指南的外部获取渠道、21 份国内官方 PDF 的法定使用依据与独立附表边界，以及 32 份冠心病指南资料包的门诊/住院适用性核验。本文只保存外部来源身份、许可边界与原文核验事实；现行指南库、专题注册表与推荐运行合同归 [`clinical-decision-support.md`](../architecture/clinical-decision-support.md) 与 [`deployment.md`](../guides/deployment.md#免费指南全文同步)。
 
 ## 一、跨专科外部来源与获取边界（2026-10-16 核验）
 

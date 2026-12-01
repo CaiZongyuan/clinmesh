@@ -179,9 +179,12 @@ test('同台冠脉造影直接转 PCI（Ad-hoc PCI）：单申请联合同意书
   const intraopTable = page.getByRole('table', { name: '术中耗材按行登记', exact: true })
   await expect(intraopTable).toBeVisible()
   for (let i = 0; i < 4; i += 1) {
-    const useBtn = intraopTable.getByRole('button', { name: /^用 1 / }).first()
+    const remainingUseButtons = intraopTable.getByRole('button', { name: /^用 1 / })
+    const useBtn = remainingUseButtons.first()
     await expect(useBtn).toBeVisible()
+    await expect(useBtn).toBeEnabled()
     await useBtn.click()
+    await expect(remainingUseButtons).toHaveCount(3 - i)
     await expect.poll(async () => (await s.read('inpatient-doctor', `${path}/surgeries`, inpatientSurgerySchema)).inProgress[0]?.materials.length).toBe(i + 1)
   }
 

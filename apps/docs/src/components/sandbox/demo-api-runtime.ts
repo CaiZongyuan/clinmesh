@@ -1,0 +1,2245 @@
+import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
+import type {
+  AgentContentBlock,
+  AgentDevReflectionListItem,
+  AgentDevReflectionSettings,
+  AgentPendingApproval,
+  AgentSessionDetail,
+  AgentSessionMessage,
+  AgentSessionSseEvent,
+  AgentSessionSummary,
+  ClinicalEntitiesResponse,
+  ClinicianMemoryItem,
+  LlmProviderCatalogResponse,
+  LlmProviderStatusResponse,
+  ModelCallDetail,
+  ModelCallSummary,
+  SessionContextResponse,
+  SideChatResponse,
+  TestLlmProviderResponse,
+} from '@clinmesh/contracts/agent-sessions'
+import {
+  WIDGET_RUNTIME_VERSION,
+  utf8ByteLength,
+  type ArtifactSummary,
+  type ArtifactVersionDetail,
+} from '@clinmesh/contracts/artifacts'
+import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
+import type {
+  ClinicalCatalog,
+  DoctorCaseDetail,
+  DoctorCompletedCaseList,
+  EncounterCompletionPreview,
+  ScenarioState,
+  SessionContext,
+  doctorQueueSchema,
+  patientSearchSchema,
+} from '@clinmesh/contracts/his'
+import type { z } from 'zod'
+
+type DoctorQueue = z.infer<typeof doctorQueueSchema>
+type PatientSearch = z.infer<typeof patientSearchSchema>
+import type { OpenArtifactStatusResponse } from '@clinmesh/contracts/open-artifact'
+import type { OrderSetDraftBundle } from '@clinmesh/contracts/order-set-templates'
+import {
+  CURATED_SAMBERT_VOICES,
+  DEFAULT_SAMBERT_VOICE,
+  VOICE_SAMPLE_RATE,
+  type VoiceConfigResponse,
+} from '@clinmesh/contracts/voice'
+import { createLandingDoctorCaseDetail } from '../landing/landing-fixtures.ts'
+
+/**
+ * ClinMesh 浏览器端确定性沙箱 API + SSE 运行时。
+ *
+ * 合规与边界：
+ * - 100% 内存内合成数据，零外部网络请求、零真实后端、零真实患者信息与医学像素。
+ * - 所有响应严格对齐 `@clinmesh/contracts` Zod 契约，驱动真实 `@clinmesh/web` (`WebApp`) 运行。
+ */
+
+export const SANDBOX_WORKSPACE_ID = 'ws-sandbox-demo'
+export const SANDBOX_EPOCH = 'epoch-demo-1'
+export const SANDBOX_SCENARIO_RUN_ID = 'run-sandbox-chest-pain-001'
+export const SANDBOX_PRIMARY_SESSION_ID = 'sess-demo-chest-pain'
+export const SANDBOX_SECONDARY_SESSION_ID = 'sess-demo-ward-handoff'
+export const SANDBOX_BRIEF_ARTIFACT_ID = 'art_chest_pain_brief01'
+export const SANDBOX_BRIEF_V1_ID = 'artv_chest_pain_brief01_v1'
+
+const BASE_TIMESTAMP = '2026-11-30T09:18:00.000Z'
+
+interface StoredArtifact {
+  summary: ArtifactSummary
+  versions: ArtifactVersionDetail[]
+}
+
+interface DemoRuntimeOptions {
+  /** Streaming step interval in ms (defaults to 420ms; tests can set 10ms). */
+  readonly stepDelayMs?: number | undefined
+}
+
+export interface DemoApiRuntime {
+  readonly handleFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response | null>
+  readonly subscribeSession: (sessionId: string, listener: (event: AgentSessionSseEvent) => void) => () => void
+  readonly getPrimarySessionId: () => string
+  readonly reset: () => void
+  readonly dispose: () => void
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  })
+}
+
+function errorResponse(status: number, code: string, message: string): Response {
+  return jsonResponse({ error: { code, message } }, status)
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function createInitialSessionContext(): SessionContext {
+  return {
+    actor: {
+      actorId: 'user-demo-doctor',
+      epoch: SANDBOX_EPOCH,
+      locationId: 'loc-cardiology-clinic-1',
+      organizationId: 'org-clinmesh-demo',
+      practitionerId: 'prac-chen-ming',
+      practitionerRoleId: 'role-outpatient-doctor',
+      roleCode: 'outpatient-doctor',
+      scenarioRunId: SANDBOX_SCENARIO_RUN_ID,
+      workspaceId: SANDBOX_WORKSPACE_ID,
+    },
+    availableRoles: [
+      {
+        code: 'outpatient-doctor',
+        id: 'role-outpatient-doctor',
+        locationId: 'loc-cardiology-clinic-1',
+        locationName: '心内科门诊 1 诊室',
+        organizationId: 'org-clinmesh-demo',
+        practitionerId: 'prac-chen-ming',
+        practitionerName: '陈明',
+      },
+      {
+        code: 'triage-nurse',
+        id: 'role-triage-nurse',
+        locationId: 'loc-outpatient-triage',
+        locationName: '门诊预检分诊台',
+        organizationId: 'org-clinmesh-demo',
+        practitionerId: 'prac-zhao-min',
+        practitionerName: '赵敏',
+      },
+      {
+        code: 'pharmacist',
+        id: 'role-pharmacist',
+        locationId: 'loc-outpatient-pharmacy',
+        locationName: '门诊审方发药窗口',
+        organizationId: 'org-clinmesh-demo',
+        practitionerId: 'prac-zhou-lin',
+        practitionerName: '周琳',
+      },
+      {
+        code: 'cashier',
+        id: 'role-cashier',
+        locationId: 'loc-outpatient-billing',
+        locationName: '门诊收费窗口',
+        organizationId: 'org-clinmesh-demo',
+        practitionerId: 'prac-li-fang',
+        practitionerName: '李芳',
+      },
+      {
+        code: 'inpatient-doctor',
+        id: 'role-inpatient-doctor',
+        locationId: 'loc-cardiology-ward-1',
+        locationName: '心内科一病区',
+        organizationId: 'org-clinmesh-demo',
+        practitionerId: 'prac-chen-ming',
+        practitionerName: '陈明',
+      },
+    ],
+    user: {
+      email: 'chen.ming@clinmesh.local',
+      id: 'user-demo-doctor',
+      name: '陈明',
+    },
+  }
+}
+
+function createInitialBriefMarkdown(): string {
+  return [
+    '# 林建国（合成样例）· NSTE-ACS 胸痛风险与开单简报',
+    '',
+    '> 本文档由 ClinMesh 临床助手基于当前医生可见视图自动汇总，仅作演示参考；所有高风险处方须经医生原位批准。',
+    '',
+    '## 1. 关键临床指标速览',
+    '',
+    '| 评估维度 | 观测值与门禁判定 |',
+    '| --- | --- |',
+    '| 生命体征 | BP `146/88 mmHg` · HR `84 bpm` · SpO2 `98%`（血流动力学暂稳） |',
+    '| 高敏肌钙蛋白 I | **`0.068 ng/mL` ↑**（参考 `<0.04`，提示急性心肌损伤，建议 1h/3h 复查） |',
+    '| 肾功能估算 | eGFR `86 mL/min/1.73m²` · 肌酐 `84 μmol/L`（常规抗栓暂无需减量） |',
+    '| 过敏硬红线 | **青霉素过敏 (`PENICILLIN`)** · β-内酰胺青霉素类开单强拦截 |',
+    '',
+    '## 2. 指南核验与下一步处置建议',
+    '',
+    '1. **首版病历与主诊断**：已完成签署（`I20.0 不稳定型心绞痛`、`I10 原发性高血压`），满足门诊开单前置条件。',
+    '2. **双联抗血小板草稿**：建议阿司匹林肠溶片 `100 mg qd` + 硫酸氢氯吡格雷片 `75 mg qd`（须医生在工作台原位批准）。',
+    '3. **复检追踪**：动态复查 12 导联心电图及高敏肌钙蛋白 I，若胸痛持续或 ST 段动态演变立即启动胸痛中心绿色通道。',
+  ].join('\n')
+}
+
+function createModelCallSummary(overrides: Partial<ModelCallSummary> & { id: string; seq: number }): ModelCallSummary {
+  return {
+    id: overrides.id,
+    seq: overrides.seq,
+    purpose: overrides.purpose ?? 'TURN',
+    provider: overrides.provider ?? 'mock',
+    model: overrides.model ?? 'clinmesh-demo-synthetic-v1',
+    contextWindow: overrides.contextWindow ?? 128_000,
+    maxOutputTokens: overrides.maxOutputTokens ?? 8_192,
+    startedAt: overrides.startedAt ?? BASE_TIMESTAMP,
+    endedAt: overrides.endedAt ?? '2026-11-30T09:18:01.620Z',
+    durationMs: overrides.durationMs ?? 1_620,
+    ttftMs: overrides.ttftMs ?? 190,
+    tokensPerSecond: overrides.tokensPerSecond ?? 71.4,
+    status: overrides.status ?? 'COMPLETED',
+    usage: overrides.usage ?? {
+      promptTokens: 11_420,
+      inputTokens: 11_420,
+      outputTokens: 642,
+      cacheReadTokens: 8_960,
+      cacheWriteTokens: 480,
+      totalTokens: 12_062,
+      source: 'SIMULATED',
+    },
+    estimate: overrides.estimate ?? {
+      byKind: {
+        INSTRUCTIONS: 2_240,
+        CLINICAL_CONTEXT: 3_180,
+        COMPACTED_SUMMARY: 0,
+        TOOL_DEFINITION: 3_920,
+        USER_MESSAGE: 240,
+        ASSISTANT_MESSAGE: 860,
+        REASONING: 420,
+        TOOL_CALL: 280,
+        TOOL_RESULT: 922,
+      },
+      inputTokens: 11_420,
+      outputTokens: 642,
+      excludedTokens: 0,
+    },
+    includedCount: overrides.includedCount ?? 12,
+    excludedCount: overrides.excludedCount ?? 0,
+    responseToolNames: overrides.responseToolNames ?? ['macro_clinical_briefing', 'read_lab_results', 'create_artifact'],
+    hasDetail: overrides.hasDetail ?? true,
+    assistantEntryId: overrides.assistantEntryId ?? 2,
+  }
+}
+
+function createProviderCatalog(): LlmProviderCatalogResponse {
+  const serverDefault: LlmProviderStatusResponse = {
+    serverDefaultConfigured: true,
+    serverDefaultProvider: 'mock',
+    serverDefaultModel: 'clinmesh-demo-synthetic-v1',
+  }
+  return {
+    discoveryEnabled: true,
+    scannedAt: BASE_TIMESTAMP,
+    serverDefault,
+    localProviders: [
+      {
+        id: 'sandbox-deterministic-v1',
+        source: 'pi',
+        providerKey: 'clinmesh-sandbox',
+        displayName: 'ClinMesh 确定性临床沙箱',
+        api: 'mock',
+        baseUrlHost: null,
+        originPath: 'sandbox://browser-in-memory',
+        authReady: true,
+        authKind: 'none',
+        defaultModelId: 'clinmesh-demo-synthetic-v1',
+        defaultThinkingLevel: 'medium',
+        models: [
+          {
+            id: 'clinmesh-demo-synthetic-v1',
+            name: 'ClinMesh Clinical Sandbox v1',
+            api: 'mock',
+            contextWindow: 128_000,
+            maxTokens: 8_192,
+            reasoning: true,
+            supportedThinkingLevels: ['off', 'low', 'medium', 'high'],
+            supportsAdaptiveThinking: true,
+            defaultThinkingLevel: 'medium',
+            isDefault: true,
+          },
+        ],
+      },
+    ],
+  }
+}
+
+function createVoiceConfig(): VoiceConfigResponse {
+  return {
+    sttProvider: 'web-speech',
+    ttsProvider: 'web-speech',
+    bailianConfigured: false,
+    serverTokenConfigured: false,
+    defaultVoice: DEFAULT_SAMBERT_VOICE,
+    sampleRate: VOICE_SAMPLE_RATE,
+    voices: [...CURATED_SAMBERT_VOICES],
+  }
+}
+
+function createOpenArtifactStatus(): OpenArtifactStatusResponse {
+  return {
+    config: {
+      enabled: false,
+      autoStart: false,
+      allowRemoteTypes: false,
+      allowInClinicalDrawer: false,
+    },
+    defaults: {
+      enabled: false,
+      autoStart: false,
+      allowRemoteTypes: false,
+      allowInClinicalDrawer: false,
+    },
+    runtimeAvailable: false,
+    runtimeVersion: null,
+    daemonState: 'disabled',
+    daemonUrl: null,
+    daemonError: null,
+    workspaceDir: 'sandbox://artifacts',
+    embedOrigins: [],
+    types: [],
+    artifacts: [],
+  }
+}
+
+function createDefaultDevReflectionSettings(): AgentDevReflectionSettings {
+  return {
+    enabled: true,
+    allowModelSelfReflection: true,
+    consecutiveErrorThreshold: 3,
+    maxTurnToolCalls: 16,
+    maxTurnDurationSec: 90,
+    minToolCallsForSlowTrigger: 4,
+    maxTurnApprovals: 4,
+    cooldownMinutes: 15,
+  }
+}
+
+function createSeededDevReflections(): AgentDevReflectionListItem[] {
+  return [
+    {
+      reflectionId: 'refl-demo-001',
+      sessionId: SANDBOX_PRIMARY_SESSION_ID,
+      sessionTitle: '林建国 · 胸痛评估与开单把关',
+      roleCode: 'outpatient-doctor',
+      source: 'watchdog',
+      category: 'schema-friction',
+      title: '门诊开单前置核验合并至 macro_outpatient_write_preflight',
+      symptom: '早期多轮工具调用需分别读取病历签署、主诊断确认与过敏史，单轮耗时偏高。',
+      rootCause: '缺少面向开单场景的单次并行前置检查宏工具。',
+      suggestedFix: '使用 macro_outpatient_write_preflight 一次性返回签署状态、过敏红线与费用预估。',
+      affectedTools: ['macro_outpatient_write_preflight', 'his_outpatient_prescription_issue'],
+      telemetry: {
+        turnToolCalls: 3,
+        turnErrors: 0,
+        turnApprovals: 1,
+        turnDurationMs: 1_620,
+        topErrorCode: null,
+      },
+      status: 'saved',
+      savedPath: 'docs/decisions/implemented/architecture/2026-11-29-interactive-product-landing-page.md',
+      createdAt: BASE_TIMESTAMP,
+    },
+  ]
+}
+
+function createSeededMemories(): ClinicianMemoryItem[] {
+  return [
+    {
+      id: 'mem-demo-1',
+      content: '高敏肌钙蛋白 I 升高时，优先在临床简报首屏列出 GRACE/TIMI 危险因素与复查时间窗。',
+      status: 'approved',
+      source: 'user',
+      createdAt: BASE_TIMESTAMP,
+      updatedAt: BASE_TIMESTAMP,
+    },
+    {
+      id: 'mem-demo-2',
+      content: '拟开立抗感染或抗栓处方前，显式核对患者过敏史红线与近期 eGFR。',
+      status: 'approved',
+      source: 'assistant',
+      createdAt: BASE_TIMESTAMP,
+      updatedAt: BASE_TIMESTAMP,
+    },
+  ]
+}
+
+function createClinicalEntities(): ClinicalEntitiesResponse {
+  return {
+    encounterId: 'enc-landing-001',
+    caseId: 'case-landing-001',
+    entities: [
+      {
+        id: 'ent-vitals-1',
+        kind: 'vitals',
+        label: '分诊生命体征',
+        summary: 'BP 146/88 · HR 84 · SpO2 98% · T 36.6°C',
+        detailText: '分诊生命体征：血压 146/88 mmHg，心率 84 次/分，呼吸 18 次/分，体温 36.6°C，血氧饱和度 98%。',
+      },
+      {
+        id: 'ent-lab-1',
+        kind: 'lab',
+        label: '高敏肌钙蛋白 I (hs-cTnI)',
+        summary: '0.068 ng/mL ↑（参考 <0.04）',
+        detailText: '高敏肌钙蛋白 I：0.068 ng/mL（参考范围 <0.04 ng/mL，偏高）；血肌酐 84 μmol/L，eGFR 86 mL/min/1.73m²。',
+      },
+      {
+        id: 'ent-med-1',
+        kind: 'medications',
+        label: '过敏史红线：青霉素',
+        summary: 'PENICILLIN · 临床质控硬红线',
+        detailText: '已记录过敏史：青霉素过敏（PENICILLIN）。任何含青霉素类 β-内酰胺药物均会被系统硬拦截。',
+      },
+      {
+        id: 'ent-consult-1',
+        kind: 'consultation',
+        label: '主诉与现病史',
+        summary: '阵发性胸闷伴胸骨后压榨感 2 小时',
+        detailText: '患者林建国（58 岁，男），阵发性胸闷伴胸骨后压榨感 2 小时，活动后加重、休息约 10 分钟缓解，既往高血压 6 年。',
+      },
+    ],
+  }
+}
+
+function createClinicalCatalog(): ClinicalCatalog {
+  return {
+    prescriptionConclusionSupported: true,
+    diagnoses: [
+      {
+        id: 'icd-i20-0',
+        code: 'I20.0',
+        nameZh: '不稳定型心绞痛',
+        nameEn: 'Unstable angina',
+        system: 'https://clinmesh.local/icd-10',
+        version: 1,
+      },
+      {
+        id: 'icd-i10',
+        code: 'I10',
+        nameZh: '原发性高血压',
+        nameEn: 'Essential hypertension',
+        system: 'https://clinmesh.local/icd-10',
+        version: 1,
+      },
+    ],
+    laboratory: [
+      {
+        id: 'lab-hs-ctni',
+        nameZh: '高敏肌钙蛋白 I (hs-cTnI)',
+        nameEn: 'High-sensitivity cardiac troponin I',
+        priceFen: 5800,
+        version: 1,
+        allowedIndicationCodes: ['I20.0', 'R07.4'],
+        contraindicatedAllergyCodes: [],
+      },
+      {
+        id: 'lab-bmp',
+        nameZh: '肾功能与电解质套餐',
+        nameEn: 'Renal function & electrolytes panel',
+        priceFen: 4200,
+        version: 1,
+        allowedIndicationCodes: ['I20.0', 'I10'],
+        contraindicatedAllergyCodes: [],
+      },
+    ],
+    medications: [
+      {
+        id: 'med-aspirin-100',
+        nameZh: '阿司匹林肠溶片',
+        nameEn: 'Aspirin enteric-coated tablet',
+        priceFen: 620,
+        version: 1,
+        allowedCombinationIds: ['med-clopidogrel-75'],
+        allowedDoseTexts: ['100 mg'],
+        allowedFrequencyCodes: ['qd'],
+        allowedRouteCodes: ['PO'],
+        defaultDoseText: '100 mg',
+        defaultFrequencyCode: 'qd',
+        defaultRouteCode: 'PO',
+        allowedCourseDays: [7, 14, 30],
+        allowedQuantities: [1, 2],
+        defaultCourseDays: 14,
+        defaultQuantity: 1,
+        strength: '100 mg',
+        unit: '盒',
+      },
+      {
+        id: 'med-clopidogrel-75',
+        nameZh: '硫酸氢氯吡格雷片',
+        nameEn: 'Clopidogrel bisulfate tablet',
+        priceFen: 1200,
+        version: 1,
+        allowedCombinationIds: ['med-aspirin-100'],
+        allowedDoseTexts: ['75 mg'],
+        allowedFrequencyCodes: ['qd'],
+        allowedRouteCodes: ['PO'],
+        defaultDoseText: '75 mg',
+        defaultFrequencyCode: 'qd',
+        defaultRouteCode: 'PO',
+        allowedCourseDays: [7, 14, 30],
+        allowedQuantities: [1, 2],
+        defaultCourseDays: 14,
+        defaultQuantity: 1,
+        strength: '75 mg',
+        unit: '盒',
+      },
+    ],
+  }
+}
+
+function createScenarioState(): ScenarioState {
+  return {
+    clinicalReview: null,
+    epoch: SANDBOX_EPOCH,
+    initialStateHash: 'sha256:sandbox-chest-pain-v1',
+    kind: 'golden',
+    scenarioId: 'golden-nste-acs-outpatient-v1',
+    scenarioRunId: SANDBOX_SCENARIO_RUN_ID,
+    seed: 20261130,
+    status: 'active',
+    virtualTime: BASE_TIMESTAMP,
+    workspaceId: SANDBOX_WORKSPACE_ID,
+  }
+}
+
+function createEncounterCompletion(detail: DoctorCaseDetail): EncounterCompletionPreview {
+  return {
+    canComplete: false,
+    encounterId: detail.encounter.id,
+    encounterVersion: detail.encounter.versionId,
+    items: [
+      { code: 'primary-diagnosis-confirmed', status: 'complete', statusText: '主诊断已确认（不稳定型心绞痛）', target: 'diagnosis' },
+      { code: 'clinical-document-signed', status: 'complete', statusText: '首版门诊病历已电子签名', target: 'clinical-document' },
+      { code: 'required-reports-acknowledged', status: 'complete', statusText: '当前可见关键检验报告已阅知', target: 'laboratory' },
+      { code: 'medication-conclusion-recorded', status: 'incomplete', statusText: '待确认用药方案或无药结论', target: 'medication-conclusion' },
+      { code: 'no-pending-drafts', status: 'complete', statusText: '无未提交草稿', target: 'clinical-document' },
+      { code: 'disposition-complete', status: 'complete', statusText: '处置去向已记录', target: 'clinical-document' },
+      { code: 'follow-up-complete', status: 'complete', statusText: '随访提醒已完善', target: 'clinical-document' },
+    ],
+  }
+}
+
+function createClinicalScores(detail: DoctorCaseDetail): ClinicalScoreBundle {
+  return {
+    encounterId: detail.encounter.id,
+    encounterVersion: detail.encounter.versionId,
+    evaluatedAt: BASE_TIMESTAMP,
+    riskAssessment: {
+      effectiveStSegmentDeviation: null,
+      observationId: 'obs-risk-landing-1',
+      observationVersion: '1',
+      provenanceId: 'prov-risk-landing-1',
+      recordedAt: BASE_TIMESTAMP,
+      recordedBy: 'prac-chen-ming',
+      revision: 1,
+      values: {
+        anginaEpisodes24h: 2,
+        aspirinUsedLast7Days: false,
+        cardiacArrestOnAdmission: false,
+        familyHistoryPrematureCad: false,
+        killipClass: 'I',
+        knownCoronaryStenosisGe50: null,
+        priorBleedingHistory: 'negative',
+        smokingStatus: 'former',
+        stSegmentDeviation: true,
+      },
+    },
+    vitalSigns: {
+      bloodPressure: { systolicMmHg: 146, diastolicMmHg: 88 },
+      heightCm: 173,
+      observationId: 'obs-vitals-landing-1',
+      observationVersion: '1',
+      oxygenSaturationPct: 98,
+      pulseBpm: 84,
+      recordedAt: BASE_TIMESTAMP,
+      respirationBpm: 18,
+      temperatureC: 36.6,
+      weightKg: 74,
+    },
+    scores: [
+      {
+        id: 'ckd-epi-2021-egfr',
+        status: 'complete',
+        titleZh: 'CKD-EPI 2021 eGFR',
+        titleEn: 'CKD-EPI 2021 eGFR',
+        value: 86,
+        unit: 'mL/min/1.73m²',
+        tierCode: 'g2',
+        tierLabelZh: 'G2 轻度下降',
+        tierLabelEn: 'G2 Mildly decreased',
+        summaryZh: '肾小球滤过率 86 mL/min/1.73m²，常规抗栓剂量适用。',
+        summaryEn: 'eGFR 86 mL/min/1.73m²; standard antithrombotic dosing applies.',
+        missingInputs: [],
+        sourceReferences: [{ label: '血清肌酐', reference: 'Observation/obs-cr-1', versionId: '1' }],
+      },
+      {
+        id: 'cockcroft-gault-crcl',
+        status: 'complete',
+        titleZh: 'Cockcroft-Gault CrCl',
+        titleEn: 'Cockcroft-Gault CrCl',
+        value: 88,
+        unit: 'mL/min',
+        tierCode: 'normal',
+        tierLabelZh: '正常范围',
+        tierLabelEn: 'Normal',
+        summaryZh: '肌酐清除率估算 88 mL/min。',
+        summaryEn: 'Estimated CrCl 88 mL/min.',
+        missingInputs: [],
+        sourceReferences: [{ label: '血清肌酐', reference: 'Observation/obs-cr-1', versionId: '1' }],
+      },
+      {
+        id: 'grace-acs',
+        status: 'complete',
+        titleZh: 'GRACE 急性冠脉综合征评分',
+        titleEn: 'GRACE ACS Score',
+        value: 118,
+        unit: '分',
+        tierCode: 'intermediate',
+        tierLabelZh: '中危（109–140）',
+        tierLabelEn: 'Intermediate risk',
+        summaryZh: 'GRACE 118 分（中危），建议留观复查心肌标志物并尽快完成心内科专科评估。',
+        summaryEn: 'GRACE 118 (intermediate risk); serial troponin and cardiology review advised.',
+        missingInputs: [],
+        sourceReferences: [{ label: '高敏肌钙蛋白 I', reference: 'Observation/obs-ctni-1', versionId: '1' }],
+      },
+      {
+        id: 'timi-ua-nstemi',
+        status: 'complete',
+        titleZh: 'TIMI UA/NSTEMI 评分',
+        titleEn: 'TIMI UA/NSTEMI Score',
+        value: 3,
+        unit: '分',
+        tierCode: 'intermediate',
+        tierLabelZh: '中危（3–4 分）',
+        tierLabelEn: 'Intermediate risk',
+        summaryZh: 'TIMI 3 分（24h 多次心绞痛 + ST 改变 + 心肌标志物升高）。',
+        summaryEn: 'TIMI 3 (recurrent angina + ST deviation + elevated biomarker).',
+        missingInputs: [],
+        sourceReferences: [{ label: '临床风险评估', reference: 'Observation/obs-risk-landing-1', versionId: '1' }],
+      },
+      {
+        id: 'precise-dapt',
+        status: 'incomplete',
+        titleZh: 'PRECISE-DAPT 出血风险评分',
+        titleEn: 'PRECISE-DAPT Bleeding Score',
+        value: null,
+        unit: '分',
+        tierCode: null,
+        tierLabelZh: null,
+        tierLabelEn: null,
+        summaryZh: '待回报血常规（血红蛋白、白细胞计数）后自动计算。',
+        summaryEn: 'Awaiting CBC (hemoglobin & WBC) to complete calculation.',
+        missingInputs: ['hemoglobin', 'wbc'],
+        sourceReferences: [],
+      },
+      {
+        id: 'ascvd-ldl-target',
+        status: 'incomplete',
+        titleZh: 'ASCVD 降脂目标评估',
+        titleEn: 'ASCVD LDL-C Goal Assessment',
+        value: null,
+        unit: 'mmol/L',
+        tierCode: null,
+        tierLabelZh: null,
+        tierLabelEn: null,
+        summaryZh: '待补录近期血脂 LDL-C 结果后评估达标情况。',
+        summaryEn: 'Awaiting recent LDL-C measurement.',
+        missingInputs: ['ldlCholesterol'],
+        sourceReferences: [],
+      },
+    ],
+  }
+}
+
+function createOrderSetDraftBundle(detail: DoctorCaseDetail): OrderSetDraftBundle {
+  return {
+    drafts: [],
+    evaluatedAt: BASE_TIMESTAMP,
+    patientFacts: {
+      allergies: [{ code: 'PENICILLIN', display: '青霉素过敏', reference: 'AllergyIntolerance/alg-pen-1' }],
+      egfr: {
+        status: 'present',
+        valueMlMin173: 86,
+        sourceReferences: [{ label: '血清肌酐', reference: 'Observation/obs-cr-1', versionId: '1' }],
+      },
+      vitalSigns: {
+        status: 'present',
+        source: 'triage',
+        systolicMmHg: 146,
+        diastolicMmHg: 88,
+        pulseBpm: 84,
+        recordedAt: BASE_TIMESTAMP,
+        reference: 'Observation/obs-vitals-landing-1',
+        versionId: '1',
+      },
+      weight: {
+        status: 'present',
+        weightKg: 74,
+        recordedAt: BASE_TIMESTAMP,
+        reference: 'Observation/obs-weight-landing-1',
+        versionId: '1',
+      },
+    },
+    target: {
+      scope: 'outpatient',
+      caseId: detail.caseId,
+      encounterId: detail.encounter.id,
+      encounterVersion: detail.encounter.versionId,
+    },
+  }
+}
+
+function createCohortPatients(): PatientSearch {
+  return {
+    page: 1,
+    pageSize: 20,
+    total: 5,
+    items: [
+      { id: 'pat-landing-001', identifier: 'P-SYN-00018', name: '林建国（合成样例）', gender: 'male', birthDate: '1968-05-14', synthetic: true, versionId: '1' },
+      { id: 'pat-landing-002', identifier: 'P-SYN-00024', name: '周素芬（合成样例）', gender: 'female', birthDate: '1959-09-02', synthetic: true, versionId: '1' },
+      { id: 'pat-landing-003', identifier: 'P-SYN-00031', name: '郑志强（合成样例）', gender: 'male', birthDate: '1974-03-19', synthetic: true, versionId: '1' },
+      { id: 'pat-landing-004', identifier: 'P-SYN-00042', name: '许明兰（合成样例）', gender: 'female', birthDate: '1964-11-27', synthetic: true, versionId: '1' },
+      { id: 'pat-landing-005', identifier: 'P-SYN-00057', name: '孙卫东（合成样例）', gender: 'male', birthDate: '1954-07-08', synthetic: true, versionId: '1' },
+    ],
+  }
+}
+
+interface DemoState {
+  session: SessionContext
+  sessions: Map<string, AgentSessionDetail>
+  sessionModelCalls: Map<string, ModelCallSummary[]>
+  artifacts: Map<string, StoredArtifact>
+  memories: ClinicianMemoryItem[]
+  devReflections: AgentDevReflectionListItem[]
+  devReflectionSettings: AgentDevReflectionSettings
+  doctorCase: DoctorCaseDetail
+  nextSeq: number
+  pendingApprovalContexts: Map<string, {
+    sessionId: string
+    messageId: string
+    callId: string
+    title: string
+  }>
+}
+
+function createInitialState(): DemoState {
+  const session = createInitialSessionContext()
+  const doctorCase = createLandingDoctorCaseDetail('ready')
+  const briefMd = createInitialBriefMarkdown()
+  const briefArtifact: StoredArtifact = {
+    summary: {
+      artifactId: SANDBOX_BRIEF_ARTIFACT_ID,
+      workspaceId: SANDBOX_WORKSPACE_ID,
+      epoch: SANDBOX_EPOCH,
+      roleCode: 'outpatient-doctor',
+      actorId: session.actor.actorId,
+      encounterId: doctorCase.encounter.id,
+      caseId: doctorCase.caseId,
+      patientId: doctorCase.patient.id,
+      originatingSessionId: SANDBOX_PRIMARY_SESSION_ID,
+      originatingCallId: 'call-seed-artifact-1',
+      kind: 'markdown',
+      title: '林建国 · NSTE-ACS 胸痛评估与开单简报',
+      currentVersionId: SANDBOX_BRIEF_V1_ID,
+      currentRevision: 1,
+      runtimeVersion: WIDGET_RUNTIME_VERSION,
+      archivedAt: null,
+      createdAt: BASE_TIMESTAMP,
+      updatedAt: BASE_TIMESTAMP,
+    },
+    versions: [
+      {
+        versionId: SANDBOX_BRIEF_V1_ID,
+        artifactId: SANDBOX_BRIEF_ARTIFACT_ID,
+        revision: 1,
+        parentVersionId: null,
+        restoredFromVersionId: null,
+        title: '林建国 · NSTE-ACS 胸痛评估与开单简报',
+        language: 'markdown',
+        runtimeVersion: WIDGET_RUNTIME_VERSION,
+        sources: [
+          { kind: 'vital', label: '分诊生命体征 (BP 146/88 · HR 84)', refId: 'Observation/obs-vitals-landing-1' },
+          { kind: 'lab', label: '高敏肌钙蛋白 I (0.068 ng/mL)', refId: 'Observation/obs-ctni-1' },
+          { kind: 'guideline', label: 'NSTE-ACS 临床路径与青霉素过敏红线', refId: 'policy:clinical-quality-redline' },
+        ],
+        contentHash: 'sha256:sandbox-brief-v1',
+        contentBytes: utf8ByteLength(briefMd),
+        actorId: session.actor.actorId,
+        sourceSessionId: SANDBOX_PRIMARY_SESSION_ID,
+        createdAt: BASE_TIMESTAMP,
+        content: briefMd,
+      },
+    ],
+  }
+
+  const call1 = createModelCallSummary({
+    id: 'mcall-seed-1',
+    seq: 1,
+    assistantEntryId: 2,
+    durationMs: 1_620,
+    responseToolNames: ['macro_clinical_briefing', 'read_lab_results', 'create_artifact'],
+  })
+  const call2 = createModelCallSummary({
+    id: 'mcall-seed-2',
+    seq: 2,
+    assistantEntryId: 4,
+    startedAt: '2026-11-30T09:19:10.000Z',
+    endedAt: '2026-11-30T09:19:11.380Z',
+    durationMs: 1_380,
+    ttftMs: 165,
+    tokensPerSecond: 74.2,
+    responseToolNames: ['macro_outpatient_write_preflight'],
+    usage: {
+      promptTokens: 12_890,
+      inputTokens: 12_890,
+      outputTokens: 418,
+      cacheReadTokens: 11_120,
+      cacheWriteTokens: 320,
+      totalTokens: 13_308,
+      source: 'SIMULATED',
+    },
+  })
+
+  const primaryMessages: AgentSessionMessage[] = [
+    {
+      id: 'msg-seed-1',
+      entryId: 1,
+      role: 'user',
+      createdAt: BASE_TIMESTAMP,
+      blocks: [
+        {
+          type: 'text',
+          text: '接诊 58 岁胸闷 2 小时患者林建国：核查过敏红线与肌钙蛋白，生成一份可预览的胸痛风险与开单简报。',
+        },
+      ],
+      stopReason: null,
+      errorMessage: null,
+      streaming: false,
+    },
+    {
+      id: 'msg-seed-2',
+      entryId: 2,
+      role: 'assistant',
+      createdAt: '2026-11-30T09:18:01.620Z',
+      blocks: [
+        {
+          type: 'thinking',
+          thinking: [
+            '1. 先调用 macro_clinical_briefing 读取医生可见的分诊体征、既往高血压史与青霉素过敏红线。',
+            '2. 调取高敏肌钙蛋白 I 与肾功能 eGFR，判断 GRACE/TIMI 危险分层。',
+            '3. 将结构化评估落盘为持久化 Markdown 简报产物，方便医生在工作区侧栏随时对照与版本回溯。',
+          ].join('\n'),
+        },
+        {
+          type: 'tool-call',
+          callId: 'call-seed-brief-1',
+          name: 'macro_clinical_briefing',
+          argumentsJson: JSON.stringify({ caseId: 'case-landing-001', includeAllergies: true }),
+          status: 'done',
+          output: JSON.stringify({
+            patient: '林建国（合成样例）',
+            vitals: 'BP 146/88 mmHg, HR 84 bpm, SpO2 98%',
+            allergies: ['PENICILLIN (青霉素过敏)'],
+            signedClinicalDocument: 'Composition/doc-landing-signed-1',
+            primaryDiagnosis: 'I20.0 不稳定型心绞痛',
+          }),
+        },
+        {
+          type: 'tool-call',
+          callId: 'call-seed-lab-1',
+          name: 'read_lab_results',
+          argumentsJson: JSON.stringify({ encounterId: 'enc-landing-001', focus: ['hs-cTnI', 'eGFR'] }),
+          status: 'done',
+          output: JSON.stringify({
+            hs_cTnI: { value: 0.068, unit: 'ng/mL', flag: 'HIGH', ref: '<0.04' },
+            eGFR: { value: 86, unit: 'mL/min/1.73m²', creatinineUmolL: 84 },
+          }),
+        },
+        {
+          type: 'tool-call',
+          callId: 'call-seed-artifact-1',
+          name: 'create_artifact',
+          argumentsJson: JSON.stringify({ kind: 'markdown', title: '林建国 · NSTE-ACS 胸痛评估与开单简报' }),
+          status: 'done',
+          output: JSON.stringify({ artifactId: SANDBOX_BRIEF_ARTIFACT_ID, versionId: SANDBOX_BRIEF_V1_ID, revision: 1 }),
+        },
+        {
+          type: 'text',
+          text: [
+            '已完成 **林建国（合成样例）** 的胸痛接诊核查并生成持久化临床简报：',
+            '',
+            '- **心肌损伤信号**：高敏肌钙蛋白 I `0.068 ng/mL`（参考 `<0.04`），GRACE `118 分` / TIMI `3 分`（中危），建议复查 1h/3h 肌钙蛋白与 12 导联心电图。',
+            '- **药事安全红线**：明确存在 **青霉素过敏 (`PENICILLIN`)**，后续所有处方起草将自动避开青霉素类 β-内酰胺药物；eGFR `86 mL/min/1.73m²` 支持常规抗栓方案。',
+            '- **开单前置状态**：首版病历与主诊断（`I20.0 不稳定型心绞痛`）均已签署确认，可直接起草检查与双抗处方。',
+          ].join('\n'),
+        },
+        {
+          type: 'artifact',
+          callId: 'call-seed-artifact-1',
+          artifactId: SANDBOX_BRIEF_ARTIFACT_ID,
+          versionId: SANDBOX_BRIEF_V1_ID,
+          revision: 1,
+          artifactType: 'markdown',
+          title: '林建国 · NSTE-ACS 胸痛评估与开单简报',
+          status: 'ready',
+          sources: briefArtifact.versions[0]!.sources,
+        },
+      ],
+      stopReason: 'stop',
+      errorMessage: null,
+      streaming: false,
+      model: 'clinmesh-demo-synthetic-v1',
+      provider: 'mock',
+      durationMs: 1_620,
+      ttftMs: 190,
+      tokensPerSecond: 71.4,
+      usage: call1.usage,
+      modelCallId: call1.id,
+    },
+    {
+      id: 'msg-seed-3',
+      entryId: 3,
+      role: 'user',
+      createdAt: '2026-11-30T09:19:10.000Z',
+      blocks: [{ type: 'text', text: '如果刚才误开阿莫西林，系统会怎么拦截？' }],
+      stopReason: null,
+      errorMessage: null,
+      streaming: false,
+    },
+    {
+      id: 'msg-seed-4',
+      entryId: 4,
+      role: 'assistant',
+      createdAt: '2026-11-30T09:19:11.380Z',
+      blocks: [
+        {
+          type: 'thinking',
+          thinking: '调用 macro_outpatient_write_preflight 演示阿莫西林在青霉素过敏患者上的确定性红线拦截规则。',
+        },
+        {
+          type: 'tool-call',
+          callId: 'call-seed-preflight-2',
+          name: 'macro_outpatient_write_preflight',
+          argumentsJson: JSON.stringify({ encounterId: 'enc-landing-001', candidateMedication: '阿莫西林胶囊 (AMOXICILLIN)' }),
+          status: 'done',
+          output: JSON.stringify({
+            allowed: false,
+            errorCode: 'CLINICAL_QUALITY_RED_LINE',
+            rule: 'PENICILLIN_CROSS_ALLERGY_HARD_STOP',
+            overrideAllowed: false,
+            databaseSideEffects: 0,
+          }),
+        },
+        {
+          type: 'text',
+          text: [
+            '受控 Command 写入前会直接触发 **`CLINICAL_QUALITY_RED_LINE`** 硬拦截（`packages/contracts/src/clinical-quality.ts`），**零账单、零副作用、不可越权**。',
+            '',
+            '点击上方简报卡片可分屏预览，或在下方输入 **`请为林建国开立双抗处方并提交审批`** / **`hi`** 实时对话。',
+          ].join('\n'),
+        },
+      ],
+      stopReason: 'stop',
+      errorMessage: null,
+      streaming: false,
+      model: 'clinmesh-demo-synthetic-v1',
+      provider: 'mock',
+      durationMs: 1_380,
+      ttftMs: 165,
+      tokensPerSecond: 74.2,
+      usage: call2.usage,
+      modelCallId: call2.id,
+    },
+  ]
+
+  const primarySummary: AgentSessionSummary = {
+    sessionId: SANDBOX_PRIMARY_SESSION_ID,
+    conversationId: 101,
+    kind: 'clinician-assistant',
+    careSetting: 'general',
+    patientName: doctorCase.patient.name,
+    title: '林建国 · 胸痛评估与开单把关',
+    scope: {
+      workspaceId: SANDBOX_WORKSPACE_ID,
+      epoch: SANDBOX_EPOCH,
+      roleCode: 'outpatient-doctor',
+      encounterId: doctorCase.encounter.id,
+      caseId: doctorCase.caseId,
+      patientId: doctorCase.patient.id,
+    },
+    forkedFromSessionId: null,
+    forkedFromEntryId: null,
+    customInstructions: '回答遵循循证医学与院内临床质控规范，优先标出过敏红线与待医生审批项。',
+    autoCompact: true,
+    presentationEnabled: true,
+    status: 'idle',
+    lastError: null,
+    messageCount: primaryMessages.length,
+    createdAt: BASE_TIMESTAMP,
+    updatedAt: '2026-11-30T09:19:11.380Z',
+  }
+
+  const secondaryMessages: AgentSessionMessage[] = [
+    {
+      id: 'msg-handoff-1',
+      entryId: 1,
+      role: 'user',
+      createdAt: '2026-11-30T08:40:00.000Z',
+      blocks: [{ type: 'text', text: '帮我列出今日门诊胸痛患者需要注意的 3 条临床门禁规则。' }],
+      stopReason: null,
+      errorMessage: null,
+      streaming: false,
+    },
+    {
+      id: 'msg-handoff-2',
+      entryId: 2,
+      role: 'assistant',
+      createdAt: '2026-11-30T08:40:01.200Z',
+      blocks: [
+        {
+          type: 'text',
+          text: [
+            '当前门诊工作台已启用 3 条核心确定性门禁：',
+            '1. **首版病历与主诊断门禁**：未完成电子签名及主诊断确认前，检验/检查/处方开立接口统一拒绝。',
+            '2. **过敏与剂量安全硬红线**：命中青霉素等致命过敏交叉禁忌时直接硬拦截（`CLINICAL_QUALITY_RED_LINE`）。',
+            '3. **高危写入原位确认**：Agent 无权自行签发高风险处方或完诊，所有高危动作挂起等待负责医生确认并双向审计留痕。',
+          ].join('\n'),
+        },
+      ],
+      stopReason: 'stop',
+      errorMessage: null,
+      streaming: false,
+      model: 'clinmesh-demo-synthetic-v1',
+      provider: 'mock',
+      durationMs: 1_200,
+    },
+  ]
+
+  const secondarySummary: AgentSessionSummary = {
+    sessionId: SANDBOX_SECONDARY_SESSION_ID,
+    conversationId: 102,
+    kind: 'clinician-assistant',
+    careSetting: 'outpatient',
+    patientName: doctorCase.patient.name,
+    title: '心内科门诊 · 临床门禁速查',
+    scope: {
+      workspaceId: SANDBOX_WORKSPACE_ID,
+      epoch: SANDBOX_EPOCH,
+      roleCode: 'outpatient-doctor',
+      encounterId: doctorCase.encounter.id,
+      caseId: doctorCase.caseId,
+      patientId: doctorCase.patient.id,
+    },
+    forkedFromSessionId: null,
+    forkedFromEntryId: null,
+    customInstructions: null,
+    autoCompact: true,
+    presentationEnabled: true,
+    status: 'idle',
+    lastError: null,
+    messageCount: secondaryMessages.length,
+    createdAt: '2026-11-30T08:40:00.000Z',
+    updatedAt: '2026-11-30T08:40:01.200Z',
+  }
+
+  const sessions = new Map<string, AgentSessionDetail>()
+  sessions.set(SANDBOX_PRIMARY_SESSION_ID, {
+    session: primarySummary,
+    messages: primaryMessages,
+    canRetryLatest: true,
+    latestContextCall: call2,
+    queuedInputs: [],
+    retryState: null,
+    compactionState: { active: false },
+    pendingApprovals: [],
+    pendingUiRequests: [],
+    devReflections: [],
+    pendingOpenArtifactWakes: [],
+    mutationVersion: 2,
+  })
+  sessions.set(SANDBOX_SECONDARY_SESSION_ID, {
+    session: secondarySummary,
+    messages: secondaryMessages,
+    canRetryLatest: true,
+    latestContextCall: null,
+    queuedInputs: [],
+    retryState: null,
+    compactionState: { active: false },
+    pendingApprovals: [],
+    pendingUiRequests: [],
+    devReflections: [],
+    pendingOpenArtifactWakes: [],
+    mutationVersion: 1,
+  })
+
+  const sessionModelCalls = new Map<string, ModelCallSummary[]>()
+  sessionModelCalls.set(SANDBOX_PRIMARY_SESSION_ID, [call1, call2])
+  sessionModelCalls.set(SANDBOX_SECONDARY_SESSION_ID, [])
+
+  const artifacts = new Map<string, StoredArtifact>()
+  artifacts.set(SANDBOX_BRIEF_ARTIFACT_ID, briefArtifact)
+
+  return {
+    session,
+    sessions,
+    sessionModelCalls,
+    artifacts,
+    memories: createSeededMemories(),
+    devReflections: createSeededDevReflections(),
+    devReflectionSettings: createDefaultDevReflectionSettings(),
+    doctorCase,
+    nextSeq: 10,
+    pendingApprovalContexts: new Map(),
+  }
+}
+
+function cloneDetail(detail: AgentSessionDetail): AgentSessionDetail {
+  return JSON.parse(JSON.stringify(detail)) as AgentSessionDetail
+}
+
+function parseJsonBody(init?: RequestInit): Record<string, unknown> {
+  if (typeof init?.body !== 'string' || init.body.trim().length === 0) return {}
+  try {
+    const parsed: unknown = JSON.parse(init.body)
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+interface TurnPlan {
+  readonly thinking: string
+  readonly toolName: string
+  readonly toolArgs: Record<string, unknown>
+  readonly toolOutput: Record<string, unknown>
+  readonly toolIsError?: boolean
+  readonly replyText: string
+  readonly approval?: Omit<AgentPendingApproval, 'approvalId' | 'callId' | 'createdAt' | 'expiresAt'>
+  readonly createUpdatedArtifact?: {
+    readonly title: string
+    readonly markdown: string
+  }
+}
+
+function buildTurnPlan(userText: string): TurnPlan {
+  const normalized = userText.trim().toLowerCase()
+
+  if (/^(hi|hello|hey|你好|您好|哈喽|在吗|测试|test)[\s!！?？。.]*$/i.test(normalized)) {
+    return {
+      thinking: '识别为快速问候与沙箱探活，读取当前已绑定门诊病例摘要并给出可直接体验的临床指令提示。',
+      toolName: 'read_visible_case_summary',
+      toolArgs: { caseId: 'case-landing-001' },
+      toolOutput: {
+        patient: '林建国（合成样例）',
+        diagnosis: 'I20.0 不稳定型心绞痛',
+        allergies: ['PENICILLIN'],
+        status: 'ready-for-orders',
+      },
+      replyText: [
+        '你好！这是运行在浏览器本地内存里的 **真实 ClinMesh Web 工作台**（零后端、零外部请求）。',
+        '',
+        '你可以直接在这里继续体验 3 个真实能力：',
+        '1. 输入 **`请为林建国开立双抗处方并提交审批`** —— 触发真实高危医嘱 `ClinicianApprovalCard` 原位审批；',
+        '2. 输入 **`尝试开具阿莫西林胶囊`** —— 触发 `CLINICAL_QUALITY_RED_LINE` 青霉素过敏硬红线拦截；',
+        '3. 点击左侧空间图标或上方地址栏切换到 **`/consultation` 门诊医生工作台**、**`/agents` 智能体空间** 或 **`/settings` 外观主题**。',
+      ].join('\n'),
+    }
+  }
+
+  if (/(青霉素|阿莫西林|氨苄|β-内酰胺|过敏|红线|penicillin|amoxicillin)/i.test(userText)) {
+    return {
+      thinking: '检测到潜在青霉素类药物开立或过敏红线核查请求，立即执行 macro_outpatient_write_preflight 并校验患者过敏档案。',
+      toolName: 'macro_outpatient_write_preflight',
+      toolArgs: { encounterId: 'enc-landing-001', candidateMedication: '阿莫西林胶囊 0.5g tid' },
+      toolOutput: {
+        allowed: false,
+        code: 'CLINICAL_QUALITY_RED_LINE',
+        reason: 'PATIENT_ALLERGY_PENICILLIN',
+        overrideAllowed: false,
+        sideEffects: 0,
+      },
+      toolIsError: true,
+      replyText: [
+        '**已拦截**：命中 `CLINICAL_QUALITY_RED_LINE` 药事安全硬红线（患者已登记 **青霉素过敏 `PENICILLIN`**）。',
+        '',
+        '- 系统已阻断 `his.outpatient.prescription.issue` 写入，**未生成处方、未产生费用账单**。',
+        '- 临床建议：如确有抗感染指征，请先核实感染证据并选用非 β-内酰胺替代方案（如大环内酯类或呼吸喹诺酮类，结合心电图 QT 间期评估）。',
+      ].join('\n'),
+    }
+  }
+
+  if (/(处方|双抗|阿司匹林|氯吡格雷|开单|开立|医嘱|审批|order|prescribe|approve)/i.test(userText)) {
+    return {
+      thinking: [
+        '1. 核验首版门诊病历签署与主诊断 I20.0 确认状态。',
+        '2. 核对青霉素过敏红线与 eGFR 86，阿司匹林 + 氯吡格雷无交叉过敏冲突。',
+        '3. 命中 high-risk-write 临床风险分级，挂起 batch_confirm_clinical_orders 等待负责医生原位批准。',
+      ].join('\n'),
+      toolName: 'batch_confirm_clinical_orders',
+      toolArgs: {
+        encounterId: 'enc-landing-001',
+        items: [
+          { medication: '阿司匹林肠溶片', dose: '100 mg qd', days: 14, priceFen: 620 },
+          { medication: '硫酸氢氯吡格雷片', dose: '75 mg qd', days: 14, priceFen: 1200 },
+        ],
+      },
+      toolOutput: { status: 'awaiting-clinician-approval' },
+      replyText: '已起草双联抗血小板处方并完成过敏与肾功能前置校验；因属于高风险临床写入，请在下方卡片中点击 **批准** 或 **驳回**。',
+      approval: {
+        taskId: 401,
+        operationId: 'his.outpatient.prescription.issue',
+        toolName: 'batch_confirm_clinical_orders',
+        title: '签发门诊双联抗血小板处方（高风险医嘱）',
+        summary: '患者林建国（合成样例）· 主诊断 I20.0 不稳定型心绞痛 · 无青霉素类药物冲突 · 预计药费 ¥18.20',
+        risk: 'high-risk-write',
+        details: [
+          { label: '药品 1', value: '阿司匹林肠溶片 100 mg 口服 qd × 14 天', badge: '¥6.20' },
+          { label: '药品 2', value: '硫酸氢氯吡格雷片 75 mg 口服 qd × 14 天', badge: '¥12.00' },
+          { label: '安全核验', value: '已避开青霉素过敏红线 · eGFR 86 mL/min/1.73m²', badge: '通过' },
+        ],
+        argumentsPreview: JSON.stringify({
+          encounterId: 'enc-landing-001',
+          expectedVersions: { 'Encounter/enc-landing-001': '3' },
+          items: ['阿司匹林肠溶片 100mg qd', '硫酸氢氯吡格雷片 75mg qd'],
+        }, null, 2),
+      },
+    }
+  }
+
+  if (/(简报|报告|总结|评分|grace|timi|artifact|更新)/i.test(userText)) {
+    const updatedMd = [
+      createInitialBriefMarkdown(),
+      '',
+      '## 3. 本轮增补 · GRACE / TIMI 风险分层',
+      '',
+      '- **GRACE 评分**：`118 分`（中危 `109–140`），院内及 6 个月风险中等，需持续心电监护。',
+      '- **TIMI 评分**：`3 分`（24 小时心绞痛发作 ≥2 次 + ST 段改变 + 心肌损伤标志物升高）。',
+      '- **建议复查**：1 小时后复测 `hs-cTnI` 并对比 12 导联心电图动态演变。',
+    ].join('\n')
+    return {
+      thinking: '调用 codemode 并行计算 GRACE/TIMI 危险分层，并将更新后的版本写入持久化临床简报（v2）。',
+      toolName: 'codemode',
+      toolArgs: { task: 'compute_grace_timi_and_update_brief', caseId: 'case-landing-001' },
+      toolOutput: { grace: 118, graceTier: 'intermediate', timi: 3, artifactRevision: 2 },
+      replyText: '已并行完成 **GRACE（118 分 · 中危）** 与 **TIMI（3 分 · 中危）** 分层计算，并将临床简报更新至 **v2**，可点击下方卡片查看版本对比。',
+      createUpdatedArtifact: {
+        title: '林建国 · NSTE-ACS 胸痛评估与开单简报',
+        markdown: updatedMd,
+      },
+    }
+  }
+
+  return {
+    thinking: '使用 macro_clinical_briefing 结合当前绑定病例上下文生成循证回复。',
+    toolName: 'macro_clinical_briefing',
+    toolArgs: { caseId: 'case-landing-001', query: userText.slice(0, 120) },
+    toolOutput: {
+      caseId: 'case-landing-001',
+      patient: '林建国（合成样例）',
+      activeAlerts: ['青霉素过敏 (PENICILLIN)', 'hs-cTnI 0.068 ng/mL 轻度升高'],
+      governedOperationsAvailable: 245,
+    },
+    replyText: [
+      `已结合当前绑定病例 **林建国（合成样例 · 不稳定型心绞痛）** 检索临床上下文：`,
+      '',
+      `- 针对你的问题「${userText.slice(0, 80)}」，当前已确认首版病历已签署、主诊断已锁定、青霉素过敏红线持续生效。`,
+      '- 你也可以输入 **`请为林建国开立双抗处方并提交审批`** 触发高危医嘱原位审批，或输入 **`更新胸痛风险评分简报`** 生成新版可预览临床产物。',
+    ].join('\n'),
+  }
+}
+
+export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiRuntime {
+  const stepDelayMs = options.stepDelayMs ?? 380
+  let state = createInitialState()
+  const subscribers = new Map<string, Set<(event: AgentSessionSseEvent) => void>>()
+  const activeTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>()
+
+  const clearSessionTimers = (sessionId: string): void => {
+    const timers = activeTimers.get(sessionId)
+    if (!timers) return
+    for (const timer of timers) clearTimeout(timer)
+    timers.clear()
+  }
+
+  const scheduleForSession = (sessionId: string, delayMs: number, fn: () => void): void => {
+    let timers = activeTimers.get(sessionId)
+    if (!timers) {
+      timers = new Set()
+      activeTimers.set(sessionId, timers)
+    }
+    const handle = setTimeout(() => {
+      timers?.delete(handle)
+      fn()
+    }, delayMs)
+    timers.add(handle)
+  }
+
+  const emitSnapshot = (sessionId: string): void => {
+    const detail = state.sessions.get(sessionId)
+    if (!detail) return
+    const listeners = subscribers.get(sessionId)
+    if (!listeners || listeners.size === 0) return
+    const event: AgentSessionSseEvent = {
+      type: 'snapshot',
+      detail: cloneDetail(detail),
+    }
+    for (const listener of listeners) {
+      listener(event)
+    }
+  }
+
+  const nextId = (prefix: string): string => {
+    state.nextSeq += 1
+    return `${prefix}-${state.nextSeq}`
+  }
+
+  const startAssistantTurn = (sessionId: string, userText: string): AgentSessionDetail | null => {
+    const detail = state.sessions.get(sessionId)
+    if (!detail) return null
+    clearSessionTimers(sessionId)
+
+    const userEntryId = detail.messages.length + 1
+    const userMsg: AgentSessionMessage = {
+      id: nextId('msg-user'),
+      entryId: userEntryId,
+      role: 'user',
+      createdAt: nowIso(),
+      blocks: [{ type: 'text', text: userText }],
+      stopReason: null,
+      errorMessage: null,
+      streaming: false,
+    }
+
+    const plan = buildTurnPlan(userText)
+    const callId = nextId('call-demo')
+    const assistantMsgId = nextId('msg-asst')
+    const assistantMsg: AgentSessionMessage = {
+      id: assistantMsgId,
+      entryId: userEntryId + 1,
+      role: 'assistant',
+      createdAt: nowIso(),
+      blocks: [
+        { type: 'thinking', thinking: plan.thinking },
+      ],
+      stopReason: null,
+      errorMessage: null,
+      streaming: true,
+      model: 'clinmesh-demo-synthetic-v1',
+      provider: 'mock',
+    }
+
+    detail.messages = [...detail.messages, userMsg, assistantMsg]
+    detail.session = {
+      ...detail.session,
+      status: 'running',
+      lastError: null,
+      messageCount: detail.messages.length,
+      updatedAt: nowIso(),
+    }
+    detail.pendingApprovals = []
+    detail.mutationVersion = (detail.mutationVersion ?? 1) + 1
+    emitSnapshot(sessionId)
+
+    // Phase 1: Tool call enters running state
+    scheduleForSession(sessionId, stepDelayMs, () => {
+      const current = state.sessions.get(sessionId)
+      if (!current || current.session.status !== 'running') return
+      const target = current.messages.find(m => m.id === assistantMsgId)
+      if (!target) return
+      target.blocks = [
+        { type: 'thinking', thinking: plan.thinking },
+        {
+          type: 'tool-call',
+          callId,
+          name: plan.toolName,
+          argumentsJson: JSON.stringify(plan.toolArgs),
+          status: 'running',
+        },
+      ]
+      current.mutationVersion = (current.mutationVersion ?? 1) + 1
+      emitSnapshot(sessionId)
+    })
+
+    // Phase 2: Tool completes OR pauses for high-risk approval
+    scheduleForSession(sessionId, stepDelayMs * 2, () => {
+      const current = state.sessions.get(sessionId)
+      if (!current || current.session.status !== 'running') return
+      const target = current.messages.find(m => m.id === assistantMsgId)
+      if (!target) return
+
+      if (plan.approval) {
+        const approvalId = nextId('appr-demo')
+        const createdAt = nowIso()
+        const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString()
+        target.blocks = [
+          { type: 'thinking', thinking: plan.thinking },
+          {
+            type: 'tool-call',
+            callId,
+            name: plan.toolName,
+            argumentsJson: JSON.stringify(plan.toolArgs),
+            status: 'pending',
+          },
+          { type: 'text', text: plan.replyText },
+        ]
+        current.pendingApprovals = [
+          {
+            ...plan.approval,
+            approvalId,
+            callId,
+            createdAt,
+            expiresAt,
+          },
+        ]
+        state.pendingApprovalContexts.set(approvalId, {
+          sessionId,
+          messageId: assistantMsgId,
+          callId,
+          title: plan.approval.title,
+        })
+        current.mutationVersion = (current.mutationVersion ?? 1) + 1
+        emitSnapshot(sessionId)
+        return
+      }
+
+      const finalBlocks: AgentContentBlock[] = [
+        { type: 'thinking', thinking: plan.thinking },
+        {
+          type: 'tool-call',
+          callId,
+          name: plan.toolName,
+          argumentsJson: JSON.stringify(plan.toolArgs),
+          status: plan.toolIsError ? 'error' : 'done',
+          output: JSON.stringify(plan.toolOutput),
+          ...(plan.toolIsError ? { isError: true } : {}),
+        },
+        { type: 'text', text: plan.replyText },
+      ]
+
+      if (plan.createUpdatedArtifact) {
+        const stored = state.artifacts.get(SANDBOX_BRIEF_ARTIFACT_ID)
+        if (stored) {
+          const nextRev = stored.summary.currentRevision + 1
+          const nextVerId = `artv_chest_pain_brief01_v${nextRev}`
+          const version: ArtifactVersionDetail = {
+            versionId: nextVerId,
+            artifactId: stored.summary.artifactId,
+            revision: nextRev,
+            parentVersionId: stored.summary.currentVersionId,
+            restoredFromVersionId: null,
+            title: plan.createUpdatedArtifact.title,
+            language: 'markdown',
+            runtimeVersion: WIDGET_RUNTIME_VERSION,
+            sources: stored.versions[0]?.sources ?? [],
+            contentHash: `sha256:sandbox-brief-v${nextRev}`,
+            contentBytes: utf8ByteLength(plan.createUpdatedArtifact.markdown),
+            actorId: state.session.actor.actorId,
+            sourceSessionId: sessionId,
+            createdAt: nowIso(),
+            content: plan.createUpdatedArtifact.markdown,
+          }
+          stored.versions = [version, ...stored.versions]
+          stored.summary = {
+            ...stored.summary,
+            currentVersionId: nextVerId,
+            currentRevision: nextRev,
+            updatedAt: version.createdAt,
+          }
+          finalBlocks.push({
+            type: 'artifact',
+            callId: nextId('call-art'),
+            artifactId: stored.summary.artifactId,
+            versionId: nextVerId,
+            revision: nextRev,
+            artifactType: 'markdown',
+            title: stored.summary.title,
+            status: 'ready',
+            sources: version.sources,
+          })
+        }
+      }
+
+      const calls = state.sessionModelCalls.get(sessionId) ?? []
+      const newCall = createModelCallSummary({
+        id: nextId('mcall-live'),
+        seq: calls.length + 1,
+        assistantEntryId: target.entryId ?? 2,
+        startedAt: target.createdAt,
+        endedAt: nowIso(),
+        durationMs: Math.max(420, stepDelayMs * 2),
+        responseToolNames: [plan.toolName],
+      })
+      state.sessionModelCalls.set(sessionId, [...calls, newCall])
+
+      target.blocks = finalBlocks
+      target.streaming = false
+      target.stopReason = 'stop'
+      target.durationMs = newCall.durationMs
+      target.ttftMs = 155
+      target.tokensPerSecond = 78.6
+      target.usage = newCall.usage
+      target.modelCallId = newCall.id
+
+      current.latestContextCall = newCall
+      current.session = {
+        ...current.session,
+        status: 'idle',
+        updatedAt: nowIso(),
+      }
+      current.mutationVersion = (current.mutationVersion ?? 1) + 1
+      emitSnapshot(sessionId)
+    })
+
+    return cloneDetail(detail)
+  }
+
+  const handleFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> => {
+    const rawUrl = typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url
+
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'https://clinmesh.sandbox.invalid')
+    } catch {
+      return null
+    }
+
+    const pathname = parsedUrl.pathname
+    if (!pathname.startsWith('/api/') && !pathname.startsWith('/fhir/')) {
+      return null
+    }
+
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+    const body = parseJsonBody(init)
+
+    // ── Auth & Roles ──
+    if (pathname === '/api/auth/context' && method === 'GET') {
+      return jsonResponse(state.session)
+    }
+    if (pathname === '/api/auth/role' && method === 'POST') {
+      const requestedRoleId = typeof body.practitionerRoleId === 'string' ? body.practitionerRoleId : ''
+      const nextRole = state.session.availableRoles.find(role => role.id === requestedRoleId)
+      if (nextRole) {
+        state.session = {
+          ...state.session,
+          actor: {
+            ...state.session.actor,
+            locationId: nextRole.locationId,
+            organizationId: nextRole.organizationId,
+            practitionerId: nextRole.practitionerId,
+            practitionerRoleId: nextRole.id,
+            roleCode: nextRole.code,
+          },
+        }
+      }
+      return jsonResponse(state.session)
+    }
+    if (pathname === '/api/auth/sign-in/email' && method === 'POST') {
+      return jsonResponse({ user: state.session.user })
+    }
+    if (pathname === '/api/auth/sign-out' && method === 'POST') {
+      return jsonResponse({ ok: true })
+    }
+
+    // ── Capabilities, Providers & Voice ──
+    if (pathname === '/api/agents/capabilities' && method === 'GET') {
+      return jsonResponse(buildRoleAgentCapabilitiesManifest(state.session.actor.roleCode))
+    }
+    if (pathname === '/api/agents/providers/status' && method === 'GET') {
+      return jsonResponse(createProviderCatalog().serverDefault)
+    }
+    if (pathname === '/api/agents/providers/catalog' && method === 'GET') {
+      return jsonResponse(createProviderCatalog())
+    }
+    if (pathname === '/api/agents/providers/test' && method === 'POST') {
+      const testRes: TestLlmProviderResponse = {
+        ok: true,
+        provider: 'mock',
+        modelId: 'clinmesh-demo-synthetic-v1',
+        latencyMs: 36,
+        replyPreview: 'ClinMesh 确定性临床沙箱引擎在线（浏览器内存运行）。',
+        message: 'Sandbox provider ready',
+      }
+      return jsonResponse(testRes)
+    }
+    if (pathname === '/api/voice/config' && method === 'GET') {
+      return jsonResponse(createVoiceConfig())
+    }
+
+    // ── Open Artifact (explicitly disabled in static browser sandbox) ──
+    if (pathname === '/api/open-artifact/status' && method === 'GET') {
+      return jsonResponse(createOpenArtifactStatus())
+    }
+    if (pathname === '/api/open-artifact/artifacts' && method === 'GET') {
+      return jsonResponse({ types: [], artifacts: [], embedOrigins: [] })
+    }
+
+    // ── Clinician Memory & Dev Reflections ──
+    if (pathname === '/api/agents/memory' && method === 'GET') {
+      return jsonResponse({ items: state.memories })
+    }
+    if (pathname === '/api/agents/memory' && method === 'POST') {
+      const content = typeof body.content === 'string' ? body.content.trim() : ''
+      if (content.length > 0) {
+        const ts = nowIso()
+        state.memories = [
+          {
+            id: nextId('mem-demo'),
+            content,
+            status: body.status === 'pending' ? 'pending' : 'approved',
+            source: 'user',
+            createdAt: ts,
+            updatedAt: ts,
+          },
+          ...state.memories,
+        ]
+      }
+      return jsonResponse({ items: state.memories })
+    }
+    const memMatch = /^\/api\/agents\/memory\/([^/]+)$/.exec(pathname)
+    if (memMatch?.[1]) {
+      const memId = decodeURIComponent(memMatch[1])
+      if (method === 'PATCH') {
+        state.memories = state.memories.map(item => (item.id === memId
+          ? {
+              ...item,
+              ...(typeof body.content === 'string' ? { content: body.content } : {}),
+              ...(body.status === 'pending' || body.status === 'approved' || body.status === 'disabled' || body.status === 'discarded'
+                ? { status: body.status }
+                : {}),
+              updatedAt: nowIso(),
+            }
+          : item))
+        return jsonResponse({ items: state.memories })
+      }
+      if (method === 'DELETE') {
+        state.memories = state.memories.filter(item => item.id !== memId)
+        return jsonResponse({ items: state.memories })
+      }
+    }
+
+    if (pathname === '/api/agents/dev-reflections' && method === 'GET') {
+      return jsonResponse({
+        settings: state.devReflectionSettings,
+        defaults: createDefaultDevReflectionSettings(),
+        items: state.devReflections,
+        total: state.devReflections.length,
+        outputDir: 'sandbox://dev-reflections',
+      })
+    }
+    if (pathname === '/api/agents/dev-reflections/settings' && method === 'PATCH') {
+      state.devReflectionSettings = {
+        ...state.devReflectionSettings,
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(typeof body.allowModelSelfReflection === 'boolean'
+          ? { allowModelSelfReflection: body.allowModelSelfReflection }
+          : {}),
+      }
+      return jsonResponse(state.devReflectionSettings)
+    }
+    if (pathname === '/api/agents/dev-reflections/settings/reset' && method === 'POST') {
+      state.devReflectionSettings = createDefaultDevReflectionSettings()
+      return jsonResponse(state.devReflectionSettings)
+    }
+
+    // ── Agent Sessions ──
+    if (pathname === '/api/agents/clinical-entities' && method === 'GET') {
+      return jsonResponse(createClinicalEntities())
+    }
+    if (pathname === '/api/agents/side-question' && method === 'POST') {
+      const question = typeof body.question === 'string' ? body.question.trim() : ''
+      const res: SideChatResponse = {
+        answer: `轻追问速答：针对「${question || '当前病例'}」，林建国（合成样例）青霉素过敏红线持续生效，高敏肌钙蛋白 I 为 0.068 ng/mL，不会污染主会话上下文。`,
+        model: 'clinmesh-demo-synthetic-v1',
+        provider: 'mock',
+        durationMs: 240,
+        ttftMs: 90,
+      }
+      return jsonResponse(res)
+    }
+
+    if (pathname === '/api/agents/sessions/search' && method === 'GET') {
+      const q = (parsedUrl.searchParams.get('q') ?? '').trim().toLowerCase()
+      const matches = [...state.sessions.values()]
+        .filter(d => d.session.title.toLowerCase().includes(q)
+          || d.messages.some(m => m.blocks.some(b => b.type === 'text' && b.text.toLowerCase().includes(q))))
+        .map(d => ({
+          session: d.session,
+          snippet: d.session.title,
+          matchedIn: 'title' as const,
+        }))
+      return jsonResponse({ query: q, matches })
+    }
+
+    if (pathname === '/api/agents/sessions' && method === 'GET') {
+      const encounterFilter = parsedUrl.searchParams.get('encounterId')
+      const list = [...state.sessions.values()]
+        .map(d => d.session)
+        .filter(s => {
+          if (encounterFilter === null) return true
+          if (encounterFilter === '__none__') return s.scope.encounterId === null
+          return s.scope.encounterId === encounterFilter
+        })
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      return jsonResponse({ sessions: list })
+    }
+
+    if (pathname === '/api/agents/sessions' && method === 'POST') {
+      const sessionId = nextId('sess-demo')
+      const ts = nowIso()
+      const title = typeof body.title === 'string' && body.title.trim().length > 0
+        ? body.title.trim().slice(0, 160)
+        : '新临床对话'
+      const summary: AgentSessionSummary = {
+        sessionId,
+        conversationId: 200 + state.nextSeq,
+        kind: 'clinician-assistant',
+        title,
+        scope: {
+          workspaceId: SANDBOX_WORKSPACE_ID,
+          epoch: SANDBOX_EPOCH,
+          roleCode: state.session.actor.roleCode,
+          encounterId: typeof body.encounterId === 'string' ? body.encounterId : 'enc-landing-001',
+          caseId: typeof body.caseId === 'string' ? body.caseId : 'case-landing-001',
+          patientId: typeof body.patientId === 'string' ? body.patientId : 'pat-landing-001',
+        },
+        forkedFromSessionId: null,
+        forkedFromEntryId: null,
+        customInstructions: typeof body.customInstructions === 'string' ? body.customInstructions : null,
+        autoCompact: typeof body.autoCompact === 'boolean' ? body.autoCompact : true,
+        presentationEnabled: typeof body.presentationEnabled === 'boolean' ? body.presentationEnabled : true,
+        status: 'idle',
+        lastError: null,
+        messageCount: 0,
+        createdAt: ts,
+        updatedAt: ts,
+      }
+      const detail: AgentSessionDetail = {
+        session: summary,
+        messages: [],
+        canRetryLatest: false,
+        latestContextCall: null,
+        queuedInputs: [],
+        retryState: null,
+        compactionState: { active: false },
+        pendingApprovals: [],
+        pendingUiRequests: [],
+        devReflections: [],
+        pendingOpenArtifactWakes: [],
+        mutationVersion: 1,
+      }
+      state.sessions.set(sessionId, detail)
+      state.sessionModelCalls.set(sessionId, [])
+      return jsonResponse(cloneDetail(detail), 201)
+    }
+
+    const sessionSubMatch = /^\/api\/agents\/sessions\/([^/]+)(?:\/(.*))?$/.exec(pathname)
+    if (sessionSubMatch?.[1]) {
+      const sessionId = decodeURIComponent(sessionSubMatch[1])
+      const subPath = sessionSubMatch[2] ?? ''
+      const detail = state.sessions.get(sessionId)
+      if (!detail) return errorResponse(404, 'SESSION_NOT_FOUND', `Session ${sessionId} not found`)
+
+      if (subPath === '' && method === 'GET') {
+        return jsonResponse(cloneDetail(detail))
+      }
+      if (subPath === '' && method === 'PATCH') {
+        detail.session = {
+          ...detail.session,
+          ...(typeof body.title === 'string' && body.title.trim().length > 0 ? { title: body.title.trim() } : {}),
+          ...(body.customInstructions !== undefined
+            ? { customInstructions: typeof body.customInstructions === 'string' ? body.customInstructions : null }
+            : {}),
+          ...(typeof body.autoCompact === 'boolean' ? { autoCompact: body.autoCompact } : {}),
+          ...(typeof body.presentationEnabled === 'boolean' ? { presentationEnabled: body.presentationEnabled } : {}),
+          updatedAt: nowIso(),
+        }
+        return jsonResponse({ session: detail.session })
+      }
+      if (subPath === '' && method === 'DELETE') {
+        clearSessionTimers(sessionId)
+        state.sessions.delete(sessionId)
+        return jsonResponse({ deleted: true })
+      }
+      if (subPath === 'messages' && method === 'POST') {
+        const content = typeof body.content === 'string' ? body.content.trim() : ''
+        if (content.length === 0) return errorResponse(400, 'EMPTY_MESSAGE', 'Message content is required')
+        const updated = startAssistantTurn(sessionId, content)
+        return updated ? jsonResponse(updated) : errorResponse(404, 'SESSION_NOT_FOUND', 'Session missing')
+      }
+      if (subPath === 'stop' && method === 'POST') {
+        clearSessionTimers(sessionId)
+        const latest = detail.messages[detail.messages.length - 1]
+        if (latest && latest.role === 'assistant') {
+          latest.streaming = false
+          latest.stopReason = 'aborted'
+          latest.blocks = [
+            ...latest.blocks.map(b => (b.type === 'tool-call' && (b.status === 'running' || b.status === 'pending')
+              ? { ...b, status: 'error' as const, isError: true, output: JSON.stringify({ aborted: true }) }
+              : b)),
+            { type: 'text', text: '[已中断]: 用户中断' },
+          ]
+        }
+        detail.pendingApprovals = []
+        detail.session = { ...detail.session, status: 'idle', updatedAt: nowIso() }
+        detail.mutationVersion = (detail.mutationVersion ?? 1) + 1
+        emitSnapshot(sessionId)
+        return jsonResponse(cloneDetail(detail))
+      }
+      if (subPath === 'retry' && method === 'POST') {
+        const lastUser = [...detail.messages].reverse().find(m => m.role === 'user')
+        const textBlock = lastUser?.blocks.find(b => b.type === 'text')
+        const content = textBlock?.type === 'text' ? textBlock.text : '重新总结当前胸痛病例风险'
+        const updated = startAssistantTurn(sessionId, content)
+        return updated ? jsonResponse(updated) : errorResponse(404, 'SESSION_NOT_FOUND', 'Session missing')
+      }
+      if (subPath === 'fork' && method === 'POST') {
+        const forkedId = nextId('sess-fork')
+        const ts = nowIso()
+        const cloned = cloneDetail(detail)
+        cloned.session = {
+          ...cloned.session,
+          sessionId: forkedId,
+          conversationId: 300 + state.nextSeq,
+          title: `${cloned.session.title}（分支）`,
+          forkedFromSessionId: sessionId,
+          status: 'idle',
+          createdAt: ts,
+          updatedAt: ts,
+        }
+        cloned.pendingApprovals = []
+        state.sessions.set(forkedId, cloned)
+        state.sessionModelCalls.set(forkedId, [...(state.sessionModelCalls.get(sessionId) ?? [])])
+        return jsonResponse(cloneDetail(cloned), 201)
+      }
+      if (subPath === 'context' && method === 'GET') {
+        const calls = state.sessionModelCalls.get(sessionId) ?? []
+        const contextResponse: SessionContextResponse = {
+          sessionId,
+          defaultContextWindow: 128_000,
+          modelCalls: calls,
+          contextEvents: [],
+          latestCall: calls[calls.length - 1] ?? null,
+        }
+        return jsonResponse(contextResponse)
+      }
+      const modelCallMatch = /^model-calls\/([^/]+)$/.exec(subPath)
+      if (modelCallMatch?.[1] && method === 'GET') {
+        const callId = decodeURIComponent(modelCallMatch[1])
+        const summary = (state.sessionModelCalls.get(sessionId) ?? []).find(c => c.id === callId)
+          ?? createModelCallSummary({ id: callId, seq: 1 })
+        const modelCall: ModelCallDetail = {
+          ...summary,
+          included: [
+            {
+              kind: 'INSTRUCTIONS',
+              blobId: 'blob-sys-1',
+              label: 'ClinMesh 门诊医生助手系统指令',
+              content: '严禁编造检验结果或绕过临床红线；所有高风险医嘱须经医生原位批准。',
+              tokens: 2_240,
+            },
+            {
+              kind: 'CLINICAL_CONTEXT',
+              blobId: 'blob-ctx-1',
+              label: '可见就诊上下文 (enc-landing-001)',
+              content: '林建国（合成样例），58 岁男，不稳定型心绞痛，青霉素过敏，BP 146/88 mmHg，hs-cTnI 0.068 ng/mL。',
+              tokens: 3_180,
+            },
+          ],
+          excluded: [],
+          response: [
+            {
+              kind: 'ASSISTANT_MESSAGE',
+              blobId: 'blob-resp-1',
+              label: '助手响应',
+              content: '已完成胸痛风险评估、过敏红线核查及临床简报生成。',
+              tokens: 642,
+            },
+          ],
+        }
+        return jsonResponse({ modelCall })
+      }
+      if (subPath === 'clinical-entities' && method === 'GET') {
+        return jsonResponse(createClinicalEntities())
+      }
+      if (subPath === 'export' && method === 'GET') {
+        const md = detail.messages
+          .map(m => `### ${m.role === 'user' ? '医生' : 'ClinMesh 助手'}\n\n${m.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n')}`)
+          .join('\n\n---\n\n')
+        return jsonResponse({
+          sessionId,
+          title: detail.session.title,
+          filename: `${sessionId}.md`,
+          markdown: `# ${detail.session.title}\n\n${md}`,
+        })
+      }
+      if (subPath === 'compact' && method === 'POST') {
+        detail.compactionState = { active: false, trigger: 'manual', lastError: null }
+        return jsonResponse(cloneDetail(detail))
+      }
+      if (subPath === 'reset' && method === 'POST') {
+        detail.messages = []
+        detail.pendingApprovals = []
+        detail.session = { ...detail.session, messageCount: 0, status: 'idle', updatedAt: nowIso() }
+        emitSnapshot(sessionId)
+        return jsonResponse(cloneDetail(detail))
+      }
+      if (subPath === 'side-question' && method === 'POST') {
+        const question = typeof body.question === 'string' ? body.question.trim() : ''
+        const res: SideChatResponse = {
+          answer: `侧边轻追问回复：关于「${question || '当前上下文'}」，林建国（合成样例）eGFR 86 mL/min/1.73m²，阿司匹林 + 氯吡格雷双抗与青霉素过敏无冲突。`,
+          model: 'clinmesh-demo-synthetic-v1',
+          provider: 'mock',
+          durationMs: 210,
+          ttftMs: 80,
+        }
+        return jsonResponse(res)
+      }
+      const approvalMatch = /^approvals\/([^/]+)$/.exec(subPath)
+      if (approvalMatch?.[1] && method === 'POST') {
+        const approvalId = decodeURIComponent(approvalMatch[1])
+        const approved = body.approved === true
+        const ctx = state.pendingApprovalContexts.get(approvalId)
+        state.pendingApprovalContexts.delete(approvalId)
+        detail.pendingApprovals = (detail.pendingApprovals ?? []).filter(item => item.approvalId !== approvalId)
+        const target = ctx ? detail.messages.find(m => m.id === ctx.messageId) : detail.messages[detail.messages.length - 1]
+        if (target && target.role === 'assistant') {
+          target.streaming = false
+          target.stopReason = 'stop'
+          target.blocks = [
+            ...target.blocks
+              .filter(b => b.type !== 'text')
+              .map(b => (b.type === 'tool-call' && (ctx === undefined || b.callId === ctx.callId)
+                ? {
+                    ...b,
+                    status: approved ? ('done' as const) : ('error' as const),
+                    ...(approved ? {} : { isError: true }),
+                    output: JSON.stringify(approved
+                      ? {
+                          approved: true,
+                          auditId: `aud-sandbox-${state.nextSeq + 1}`,
+                          prescriptionId: 'rx-sandbox-001',
+                          billingChargeFen: 1820,
+                          downstreamDispatched: ['收费处待缴 ¥18.20', '门诊药房审方队列'],
+                        }
+                      : {
+                          approved: false,
+                          auditId: `aud-sandbox-${state.nextSeq + 1}`,
+                          billingChargeFen: 0,
+                          sideEffects: 0,
+                        }),
+                  }
+                : b)),
+            {
+              type: 'text',
+              text: approved
+                ? [
+                    '**医生已原位批准**，双联抗血小板处方已通过受控 Command 签发（`Prescription/rx-sandbox-001`）：',
+                    '- **收费处**：新增待缴药费 `¥18.20`；',
+                    '- **门诊药房**：处方进入药师审方队列；',
+                    '- **审计留痕**：起草人（ClinMesh 助手）与批准人（陈明 · 门诊医生）已分别记录。',
+                  ].join('\n')
+                : '**医生已驳回**：高风险处方已取消提交，**零账单写入、零药房派单**，驳回记录已写入审计日志。',
+            },
+          ]
+          target.durationMs = 1_140
+          target.ttftMs = 170
+        }
+        detail.session = { ...detail.session, status: 'idle', updatedAt: nowIso() }
+        detail.mutationVersion = (detail.mutationVersion ?? 1) + 1
+        emitSnapshot(sessionId)
+        return jsonResponse(cloneDetail(detail))
+      }
+      if (subPath.startsWith('ui-bridge/') && method === 'POST') {
+        return jsonResponse({ delivered: true })
+      }
+      if (subPath.startsWith('queue/') && method === 'DELETE') {
+        return jsonResponse({ recalled: false, content: '', detail: cloneDetail(detail) })
+      }
+    }
+
+    // ── Artifacts ──
+    if (pathname === '/api/artifacts' && method === 'GET') {
+      const items = [...state.artifacts.values()].map(a => a.summary)
+      return jsonResponse({ items, total: items.length, nextCursor: null })
+    }
+    const artVerMatch = /^\/api\/artifacts\/([^/]+)\/versions\/([^/]+)(?:\/(restore))?$/.exec(pathname)
+    if (artVerMatch?.[1] && artVerMatch[2]) {
+      const artId = decodeURIComponent(artVerMatch[1])
+      const verId = decodeURIComponent(artVerMatch[2])
+      const stored = state.artifacts.get(artId)
+      if (!stored) return errorResponse(404, 'ARTIFACT_NOT_FOUND', `Artifact ${artId} not found`)
+      const version = stored.versions.find(v => v.versionId === verId) ?? stored.versions[0]
+      if (!version) return errorResponse(404, 'VERSION_NOT_FOUND', `Version ${verId} not found`)
+      if (artVerMatch[3] === 'restore' && method === 'POST') {
+        stored.summary = { ...stored.summary, currentVersionId: version.versionId, currentRevision: version.revision, updatedAt: nowIso() }
+        return jsonResponse({ artifact: stored.summary, version, replayed: false })
+      }
+      return jsonResponse({ artifact: stored.summary, version })
+    }
+    const artVersionsMatch = /^\/api\/artifacts\/([^/]+)\/versions$/.exec(pathname)
+    if (artVersionsMatch?.[1] && method === 'GET') {
+      const artId = decodeURIComponent(artVersionsMatch[1])
+      const stored = state.artifacts.get(artId)
+      if (!stored) return errorResponse(404, 'ARTIFACT_NOT_FOUND', `Artifact ${artId} not found`)
+      return jsonResponse({
+        artifactId: artId,
+        versions: stored.versions.map(({ content: _content, ...summary }) => summary),
+      })
+    }
+    const artDetailMatch = /^\/api\/artifacts\/([^/]+)$/.exec(pathname)
+    if (artDetailMatch?.[1] && method === 'GET') {
+      const artId = decodeURIComponent(artDetailMatch[1])
+      const stored = state.artifacts.get(artId)
+      if (!stored || !stored.versions[0]) return errorResponse(404, 'ARTIFACT_NOT_FOUND', `Artifact ${artId} not found`)
+      return jsonResponse({ artifact: stored.summary, latestVersion: stored.versions[0] })
+    }
+
+    // ── Doctor Workbench & Clinical HIS ──
+    if (pathname === '/api/sim/v1/scenario-runs/current' && method === 'GET') {
+      return jsonResponse(createScenarioState())
+    }
+    if (pathname === '/api/his/v1/catalogs/clinical' && method === 'GET') {
+      return jsonResponse(createClinicalCatalog())
+    }
+    if (pathname === '/api/his/v1/doctor/queue' && method === 'GET') {
+      const view = parsedUrl.searchParams.get('view')
+      const activeItem = {
+        caseId: state.doctorCase.caseId,
+        registrationNumber: state.doctorCase.registrationNumber ?? 'GH-20261129-0018',
+        encounterId: state.doctorCase.encounter.id,
+        encounterVersion: state.doctorCase.encounter.versionId,
+        patient: state.doctorCase.patient,
+        presentation: state.doctorCase.presentation,
+        status: 'first-visit' as const,
+        taskId: state.doctorCase.taskId,
+        taskVersion: state.doctorCase.taskVersion,
+        ...(state.doctorCase.triage ? {
+          triage: {
+            acuityCode: state.doctorCase.triage.acuityCode,
+            chiefComplaint: state.doctorCase.triage.chiefComplaint,
+            temperatureC: state.doctorCase.triage.temperatureC,
+          },
+        } : {}),
+      }
+      const items = view === 'waiting' ? [] : [activeItem]
+      const queueRes: DoctorQueue = {
+        items,
+        page: 1,
+        pageSize: 20,
+        total: items.length,
+      }
+      return jsonResponse(queueRes)
+    }
+    if (pathname === '/api/his/v1/doctor/completed-cases' && method === 'GET') {
+      const completed: DoctorCompletedCaseList = {
+        items: [],
+        page: 1,
+        pageSize: 20,
+        total: 0,
+      }
+      return jsonResponse(completed)
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+$/.test(pathname) && method === 'GET') {
+      return jsonResponse(state.doctorCase)
+    }
+    if (/^\/api\/his\/v1\/encounters\/[^/]+\/completion$/.test(pathname) && method === 'GET') {
+      return jsonResponse(createEncounterCompletion(state.doctorCase))
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/clinical-scores$/.test(pathname) && method === 'GET') {
+      return jsonResponse(createClinicalScores(state.doctorCase))
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/order-set-drafts$/.test(pathname) && method === 'GET') {
+      return jsonResponse(createOrderSetDraftBundle(state.doctorCase))
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/(examination|imaging|pathology)-services$/.test(pathname) && method === 'GET') {
+      return jsonResponse({ caseId: state.doctorCase.caseId, items: [] })
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/history$/.test(pathname) && method === 'GET') {
+      return jsonResponse({ items: [], page: 1, pageSize: 10, total: 0 })
+    }
+    if (pathname === '/api/his/v1/patients' && method === 'GET') {
+      const q = (parsedUrl.searchParams.get('query') ?? '').trim().toLowerCase()
+      const all = createCohortPatients()
+      const filtered = q.length === 0
+        ? all.items
+        : all.items.filter(p => p.name.toLowerCase().includes(q) || p.identifier.toLowerCase().includes(q))
+      return jsonResponse({ items: filtered, page: 1, pageSize: 20, total: filtered.length })
+    }
+    if (pathname === '/api/his/v1/triage/queue' && method === 'GET') {
+      return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+    if (pathname === '/api/his/v1/registrations' && method === 'GET') {
+      return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+    if (pathname === '/api/his/v1/billing/queue' && method === 'GET') {
+      return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+    if (pathname === '/api/his/v1/pharmacy/queue' && method === 'GET') {
+      return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+    if (pathname === '/api/his/v1/inpatient/admissions' && method === 'GET') {
+      return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+
+    return errorResponse(404, 'SANDBOX_ENDPOINT_UNAVAILABLE', `Static sandbox endpoint not modeled: ${method} ${pathname}`)
+  }
+
+  const subscribeSession = (sessionId: string, listener: (event: AgentSessionSseEvent) => void): (() => void) => {
+    let set = subscribers.get(sessionId)
+    if (!set) {
+      set = new Set()
+      subscribers.set(sessionId, set)
+    }
+    set.add(listener)
+    const detail = state.sessions.get(sessionId)
+    if (detail) {
+      queueMicrotask(() => {
+        if (set?.has(listener)) {
+          listener({ type: 'snapshot', detail: cloneDetail(detail) })
+        }
+      })
+    }
+    return () => {
+      set?.delete(listener)
+    }
+  }
+
+  const reset = (): void => {
+    for (const sessionId of activeTimers.keys()) clearSessionTimers(sessionId)
+    activeTimers.clear()
+    state = createInitialState()
+    for (const sessionId of subscribers.keys()) emitSnapshot(sessionId)
+  }
+
+  const dispose = (): void => {
+    for (const sessionId of activeTimers.keys()) clearSessionTimers(sessionId)
+    activeTimers.clear()
+    subscribers.clear()
+  }
+
+  return {
+    handleFetch,
+    subscribeSession,
+    getPrimarySessionId: () => SANDBOX_PRIMARY_SESSION_ID,
+    reset,
+    dispose,
+  }
+}
+
+export interface BrowserDemoRuntimeHandle {
+  readonly runtime: DemoApiRuntime
+  readonly uninstall: () => void
+}
+
+/**
+ * Installs deterministic browser `window.fetch` + `window.EventSource` interception for `/sandbox/`.
+ * Non-API requests (static JS/CSS/images) pass straight through to the original browser fetch.
+ */
+export function installBrowserDemoRuntime(options?: DemoRuntimeOptions): BrowserDemoRuntimeHandle {
+  const runtime = createDemoApiRuntime(options)
+  const originalFetch = window.fetch.bind(window)
+  const OriginalEventSource = window.EventSource
+
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const handled = await runtime.handleFetch(input, init)
+    if (handled !== null) return handled
+    return originalFetch(input, init)
+  }
+
+  class DemoEventSource extends EventTarget {
+    static readonly CONNECTING = 0
+    static readonly OPEN = 1
+    static readonly CLOSED = 2
+    readonly CONNECTING = 0
+    readonly OPEN = 1
+    readonly CLOSED = 2
+
+    readonly url: string
+    readonly withCredentials: boolean
+    readyState = 1
+    onopen: ((this: EventSource, ev: Event) => unknown) | null = null
+    onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null = null
+    onerror: ((this: EventSource, ev: Event) => unknown) | null = null
+
+    private readonly unsub: (() => void) | null
+
+    constructor(url: string | URL, eventSourceInitDict?: EventSourceInit) {
+      super()
+      this.url = typeof url === 'string' ? url : url.href
+      this.withCredentials = Boolean(eventSourceInitDict?.withCredentials)
+
+      let parsedPath = this.url
+      try {
+        parsedPath = new URL(this.url, window.location.origin).pathname
+      } catch {
+        parsedPath = this.url
+      }
+
+      const match = /^\/api\/agents\/sessions\/([^/]+)\/events$/.exec(parsedPath)
+      if (match?.[1]) {
+        const sessionId = decodeURIComponent(match[1])
+        this.unsub = runtime.subscribeSession(sessionId, event => {
+          if (this.readyState === 2) return
+          const msg = new MessageEvent(event.type, {
+            data: JSON.stringify(event),
+          })
+          this.dispatchEvent(msg)
+          if (event.type === 'snapshot' && this.onmessage) {
+            this.onmessage.call(this as unknown as EventSource, msg)
+          }
+        })
+      } else {
+        this.unsub = null
+      }
+
+      queueMicrotask(() => {
+        if (this.readyState === 2) return
+        const openEv = new Event('open')
+        this.dispatchEvent(openEv)
+        if (this.onopen) this.onopen.call(this as unknown as EventSource, openEv)
+      })
+    }
+
+    close(): void {
+      this.readyState = 2
+      this.unsub?.()
+    }
+  }
+
+  window.EventSource = DemoEventSource as unknown as typeof EventSource
+
+  return {
+    runtime,
+    uninstall: () => {
+      runtime.dispose()
+      window.fetch = originalFetch
+      window.EventSource = OriginalEventSource
+    },
+  }
+}

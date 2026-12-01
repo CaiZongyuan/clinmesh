@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-在既有共享 Command 与单条幂等回执之上，建立客户端作用域私稿、三类提交恢复模型与跨患者具名冻结续办机制，详细合同见[连续办理私稿与逐项原回执恢复](../../../architecture/clinical-workflows.md)、[存储与事务](../../../architecture/storage.md)、[FHIR 与共享 Command](../../../architecture/fhir-and-commands.md)及[前端架构](../../../frontend-architecture.md)：
+在既有共享 Command 与单条幂等回执之上，建立客户端作用域私稿、三类提交恢复模型与跨患者具名冻结续办机制，详细合同见[连续办理私稿与逐项原回执恢复](../../../architecture/clinical-workflows.md)、[存储与事务](../../../architecture/storage.md)、[FHIR 与共享 Command](../../../architecture/fhir-and-commands.md)及[前端架构](../../../architecture/frontend-architecture.md)：
 
 1. **`sessionStorage` 严格作用域私稿与有界分页**：未提交选择、行编辑稿与勾选偏好按 `账号 + Workspace/Epoch + 完整 Actor/岗位 + 患者 + 就诊/住院 + 动作` 隔离保存在 `sessionStorage` 并经运行时 schema 校验（存储写失败阻断新发送，读取损坏保留原文并仅在核实无原完成回执后允许用户显式确认丢弃；放射影像与病理切片的真实阅片显示资格仅留存当前窗口内存，不落入 `sessionStorage`）。多页列表每页 10 项、“全选本页”仅限当前可见页，单次连续上限 20 项（门诊目录开具 8 项，手术完成核实 100 行）；退出登录延迟补清理与未决意图裁剪保留遵循[住院写入与私稿清理恢复](../bug-fix/2026-10-20-inpatient-command-intent-recovery.md)。
 2. **按业务原子性划分的三类提交与 `404` 原回执恢复**：

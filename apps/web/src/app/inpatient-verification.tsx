@@ -18,8 +18,6 @@ import { getBatchFailureMessage } from './workspace-error.ts'
 import type { useInpatientWriteIntent } from './inpatient-write-intent.ts'
 import { useInpatientOrderBatch, inpatientOrderBatchScope } from './inpatient-order-batch.ts'
 import { formatShanghaiMinute } from './workspace-format.ts'
-import { AgentReviewAnchor } from './agent-review.tsx'
-import { inpatientOrderAnchor } from './inpatient-agent-tools.tsx'
 
 export function InpatientVerification({ admission, session, locale, orders, loading, blocked, active, refresh, write }: {
   admission: InpatientAdmission; session: SessionContext; locale: WorkspaceLocale; orders: InpatientOrder[];
@@ -84,7 +82,7 @@ export function InpatientVerification({ admission, session, locale, orders, load
       <Button variant="ghost" disabled={shownPage + 1 >= pageCount} onClick={() => setPage(shownPage + 1)}>{t('下一页', 'Next')}</Button>
     </div>
     {visible.map(order => <InpatientItemRow key={order.id} title={order.display} metadata={details(order)} badge={<Badge variant="outline">{t('待校对', 'Awaiting verification')}</Badge>}
-      actions={<Checkbox aria-label={t(`选择校对：${order.display}`, `Select verification: ${order.display}`)} checked={batch.rows.some(row => row.id === order.id && row.selected)} disabled={disabled} onCheckedChange={checked => select([order], checked)} />}><AgentReviewAnchor id={inpatientOrderAnchor(admission.id, order.id)} /></InpatientItemRow>)}
+      actions={<Checkbox aria-label={t(`选择校对：${order.display}`, `Select verification: ${order.display}`)} checked={batch.rows.some(row => row.id === order.id && row.selected)} disabled={disabled} onCheckedChange={checked => select([order], checked)} />} />)}
     {!loading && !visible.length ? <p className="text-sm text-muted-foreground">{pending.length ? t('没有匹配的新医嘱。', 'No matching new orders.') : t('暂无待校对的新医嘱。', 'No new orders to verify.')}</p> : null}
     {batch.rows.length || batch.failed ? <section aria-label={t('待校对清单', 'Verification draft list')} className="flex min-w-0 flex-col gap-2 rounded-md border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">{t(`待校对清单 (${batch.rows.length}/20) · 已选 ${selected.length}`, `Drafts (${batch.rows.length}/20) · ${selected.length} selected`)}</h4><Button variant="ghost" disabled={batch.busy || unknown} onClick={() => setDiscard(true)}>{t('清空待校对清单', 'Discard verification drafts')}</Button></div>
@@ -112,7 +110,7 @@ export function InpatientVerification({ admission, session, locale, orders, load
         {selected.map(row => <InpatientItemRow key={row.id} title={row.order.display} metadata={details(row.order)} badge={<Badge variant="outline">{changed(row.order) ? t('须重新核对', 'Review required') : t('待校对', 'Awaiting verification')}</Badge>} />)}
         <p className="text-xs text-muted-foreground">{t('逐项核对后确认。各条按原医嘱独立办理；已成功项保留，失败项保留输入。', 'Confirm after reviewing every item. Each order is processed independently; successes and failed input are retained.')}</p>
       </div>
-      <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('返回修改', 'Back')}</DialogClose><Button disabled={disabled || !selected.length || problems.length > 0} onClick={() => { void check(true) }}>{t(`确认校对 ${selected.length} 条新医嘱`, `Confirm verification of ${selected.length} orders`)}</Button></DialogFooter>
+      <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('返回修改', 'Back')}</DialogClose><Button data-agent-confirm={t('确认校对所选新医嘱', 'Confirm verification of selected new orders')} disabled={disabled || !selected.length || problems.length > 0} onClick={() => { void check(true) }}>{t(`确认校对 ${selected.length} 条新医嘱`, `Confirm verification of ${selected.length} orders`)}</Button></DialogFooter>
     </DialogContent></Dialog>
     <Dialog open={discard} onOpenChange={setDiscard}><DialogContent>
       <DialogHeader><DialogTitle>{t('丢弃待校对清单？', 'Discard verification drafts?')}</DialogTitle><DialogDescription>{t('将移除本次住院尚未提交的校对选择。已保存的医嘱及校对记录保留。', 'Remove unsubmitted verification selections for this admission. Saved orders and verifications remain.')}</DialogDescription></DialogHeader>

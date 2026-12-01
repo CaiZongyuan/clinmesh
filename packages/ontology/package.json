@@ -1,0 +1,26 @@
+{
+  "name": "@clinmesh/ontology",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./schema": "./src/schema.ts",
+    "./bindings": "./src/bindings.ts",
+    "./validator": "./src/validator.ts",
+    "./projection": "./src/projection.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@clinmesh/contracts": "workspace:*",
+    "yaml": "2.8.1",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

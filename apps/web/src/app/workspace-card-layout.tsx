@@ -10,7 +10,6 @@ import { Spinner } from '@clinmesh/ui/components/spinner'
 import { toast } from '@clinmesh/ui/components/toast'
 import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { AgentReviewOutlet, useAgentReviewPending } from './agent-review.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
 // queueNarrow and queueOverlayOpen describe the overlay queue below queueOverlayWidth; queueCollapsed is the wide-layout choice.
@@ -36,7 +35,7 @@ const WorkspaceBusyContext = createContext<((bar: HTMLElement | null) => void) |
 const WorkspaceSubmittingContext = createContext<string | undefined>(undefined)
 /** 为一组共用同一写入的操作栏提供默认进行中文字；单个操作栏的 busy 优先。 */
 export const WorkspaceSubmittingProvider = WorkspaceSubmittingContext.Provider
-type HeaderSlot = 'patient' | 'lead' | 'flow'
+type HeaderSlot = 'patient' | 'lead' | 'flow' | 'actions'
 const HeaderSlotsContext = createContext<{ elements: Partial<Record<HeaderSlot, HTMLElement>>; register(slot: HeaderSlot, element: HTMLElement | null): void } | null>(null)
 
 export function WorkspaceHeaderProvider({ children }: { children: ReactNode }) {
@@ -59,13 +58,24 @@ function useHeaderSlotRef(slot: HeaderSlot) {
 }
 
 export function WorkspaceHeaderPatientSlot() {
-  return <div ref={useHeaderSlotRef('patient')} className="min-w-0 max-w-[30%] shrink truncate text-sm text-muted-foreground" />
+  return <div ref={useHeaderSlotRef('patient')} className="min-w-0 max-w-[38%] shrink truncate text-sm text-muted-foreground empty:hidden" />
 }
 export function WorkspaceHeaderLeadSlot() { return <div ref={useHeaderSlotRef('lead')} className="flex shrink-0 empty:hidden" /> }
 export function WorkspaceHeaderFlowSlot() { return <div ref={useHeaderSlotRef('flow')} className="clinmesh-header-flow flex min-w-0 flex-1 @max-[40rem]/workspace-header:hidden" /> }
+export function WorkspaceHeaderActionsSlot() { return <div ref={useHeaderSlotRef('actions')} className="flex shrink-0 items-center gap-1 empty:hidden" /> }
+
+export function WorkspaceHeaderLead({ children }: { children: ReactNode }) {
+  const element = useContext(HeaderSlotsContext)?.elements.lead
+  return element ? createPortal(children, element) : null
+}
 
 export function WorkspaceHeaderPatient({ children }: { children: ReactNode }) {
   const element = useContext(HeaderSlotsContext)?.elements.patient
+  return element ? createPortal(children, element) : null
+}
+
+export function WorkspaceHeaderActions({ children }: { children: ReactNode }) {
+  const element = useContext(HeaderSlotsContext)?.elements.actions
   return element ? createPortal(children, element) : null
 }
 
@@ -158,7 +168,6 @@ export function WorkspaceFlow({ flow, activeStep, locale, label, numbered = fals
 export function WorkspaceCardLayout({ id, queue, patient, tabs, action, flow, activeStep, locale = 'zh-CN', children }: WorkspaceCardLayoutProps) {
   const view = useWorkspaceCardView(id), { queueCollapsed, setQueueCollapsed } = view
   const update = useCardViews(state => state.update)
-  const reviewing = useAgentReviewPending()
   const header = useContext(HeaderSlotsContext)?.elements
   const section = useRef<HTMLElement>(null)
   const narrow = view.queueNarrow, overlayOpen = view.queueOverlayOpen
@@ -221,8 +230,7 @@ export function WorkspaceCardLayout({ id, queue, patient, tabs, action, flow, ac
           {patient ? <div className="clinmesh-card-patient">{patient}</div> : null}
           {tabs}
           <div className="clinmesh-card-content">{children}</div>
-          {!reviewing ? action : null}
-          <AgentReviewOutlet />
+          {action}
         </div></WorkspaceBusyContext.Provider>
       </div>
     </section>

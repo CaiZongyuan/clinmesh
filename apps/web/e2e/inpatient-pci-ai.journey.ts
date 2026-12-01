@@ -95,32 +95,26 @@ export async function preparePciAiPlan(page: Page, app: PciAiBrowserApp) {
   const panel = page.getByRole('region', { name: '手术耗材', exact: true })
   await expect.poll(async () => (await f.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates.find(item => item.requestId === planned.id)?.status).toBe('succeeded')
   await expect(panel).toContainText('已按当前合成适用范围和独立数量依据准备，等待医生统一审阅。')
-  await expect(panel).toContainText('指南参考')
   await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toContainText('FM39')
   return { stay, planned, panel, stepOne, selection, errors, writes, prepareSurgery, catalog, angiographyRequest }
 }
 
 export async function preparePciAiReview(page: Page, app: PciAiBrowserApp) {
   const prepared = await preparePciAiPlan(page, app)
-  const { stay, planned, panel, angiographyRequest } = prepared, f = app.fixture
-  await expect.poll(async () => (await f.read('inpatient-doctor', `${stay.path}/guideline-advice`, inpatientGuidelineAdviceListSchema)).advice.find(item => item.requestId === planned.id)?.status).toBe('succeeded')
-  await expect(panel).toContainText('支架类别')
-  expect(app.calls.filter(call => call.kind === 'guideline')).toHaveLength(2)
+  const { stay, planned, angiographyRequest } = prepared, f = app.fixture
   expect(app.calls.filter(call => call.kind === 'material' && call.phase === 'pci')).toHaveLength(2)
-  expect(app.calls).toHaveLength(6)
+  expect(app.calls).toHaveLength(4)
   const estimateStates = (await f.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates
-  const guideline = (await f.read('inpatient-doctor', `${stay.path}/guideline-advice`, inpatientGuidelineAdviceListSchema)).advice.find(item => item.requestId === planned.id)!
   for (const [taskId, stages] of [
     [estimateStates.find(item => item.requestId === angiographyRequest.id)!.id, ['estimate-1-generation', 'estimate-1-verification']],
     [estimateStates.find(item => item.requestId === planned.id)!.id, ['estimate-1-generation', 'estimate-1-verification']],
-    [guideline.taskId!, ['guideline-1-generation', 'guideline-1-verification']],
   ] as const) {
     const attempts = await f.read('inpatient-doctor', `/api/model-usage/requests?caseId=${stay.admissionId}&taskId=${taskId}`, modelUsageListSchema)
     expect(attempts.items.map(item => item.context.stage).sort()).toEqual(stages)
     expect(attempts.items.every(item => item.context.caseId === stay.admissionId && item.context.taskId === taskId)).toBe(true)
   }
   const usage = await f.read('inpatient-doctor', `/api/model-usage/overview?caseId=${stay.admissionId}`, modelUsageOverviewSchema)
-  expect(usage.totals).toMatchObject({ requests: 6, knownInputTokens: 600, knownOutputTokens: 120 })
+  expect(usage.totals).toMatchObject({ requests: 4, knownInputTokens: 400, knownOutputTokens: 80 })
   return prepared
 }
 

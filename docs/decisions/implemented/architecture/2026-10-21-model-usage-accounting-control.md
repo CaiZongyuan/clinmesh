@@ -8,7 +8,7 @@ ClinMesh 同时存在 Server 直接 OpenAI-compatible 调用、Server 经 DSH br
 
 ## Decision
 
-在 Server 应用层与单 SQLite writer 上建立覆盖全部派发入口的 `ModelUsageService`，详细权限、存储与配置合同见[安全与可靠性](../../../architecture/security-and-reliability.md)、[存储与事务](../../../architecture/storage.md)及[部署指南](../../../deployment.md)：
+在 Server 应用层与单 SQLite writer 上建立覆盖全部派发入口的 `ModelUsageService`，详细权限、存储与配置合同见[安全与可靠性](../../../architecture/security-and-reliability.md)、[存储与事务](../../../architecture/storage.md)及[部署指南](../../../guides/deployment.md)：
 
 1. **三类派发边界统一准入与逐帧持久化**：Server 直接调用与 DSH Provider 在每次实际网络派发前与请求包络同事务创建受信尝试身份（Server 经 bridge 转发至 Host 时复用同一尝试 ID，绝不双计）；DSH Host 自发代问识别在锁定 SDK 准备句柄后向 Server 申请窄准入（核对最新同客户端 `PageContext`、岗位、Epoch 与任务连续性，输入来源证明不可替代准入）。流式执行期间按帧短事务落盘已观察用量与实际模型配置，超期在途记录在读取或控制交互时自动收敛为派发未知且继续接纳迟到可信终态帧；账本不保存提示词、消息正文、凭据或原始错误文本。
 2. **调用时冻结计价、生产上界诚实门禁与双权限人工修订**：价表与汇率由部署维护者统一配置（百万分之一货币单位安全整数运算，输入与输出分项无重叠计价，预占向上取整、结算按实用舍入），准入时按 `requestedModel` 冻结单价与汇率版本。由于当前直接 OpenAI 入口无硬输出 Token 上限、锁定的 DSH SDK 亦未提供底层 wire 协议级可信计费上界，生产入口在启用有限 Token 或非全零有限人民币额度时显式拒绝派发（默认全无限模式正常监控记录，全零价表仍可建立零金额上界），绝不用字符估算或目录回退值伪造预算担保。未知 Token／金额或历史缺价仅由管理员经受审计修订补充（关联特定住院病例的 DRG 用量修订同时要求管理员资格与当前病例读取权限），原始服务商证据保持不可覆盖。
