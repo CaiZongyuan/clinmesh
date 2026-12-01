@@ -429,8 +429,8 @@ describe('useClinicianChatController (#626)', () => {
       }
       if (url.pathname === '/api/agents/sessions/asess-ghost-1/messages' && method === 'POST') {
         if (failNextSend) {
-          return new Response(JSON.stringify({ error: { code: 'LLM_TIMEOUT', message: '模型超时' } }), {
-            status: 504,
+          return new Response(JSON.stringify({ error: { code: 'LLM_PROVIDER_UNCONFIGURED', message: '未配置模型密钥' } }), {
+            status: 503,
             headers: { 'content-type': 'application/json' },
           })
         }
@@ -525,7 +525,7 @@ describe('useClinicianChatController (#626)', () => {
 
     await waitFor(() => {
       expect(deletedIds).toEqual(['asess-ghost-1'])
-      expect(result.current.displayedError?.code).toBe('LLM_TIMEOUT')
+      expect(result.current.displayedError?.code).toBe('LLM_PROVIDER_UNCONFIGURED')
     })
     expect(createBodies[0]?.title).toBeUndefined()
     expect(result.current.quotedText).toBe('血压 180/110 mmHg')
@@ -687,5 +687,112 @@ describe('useClinicianChatController (#626)', () => {
       expect(cached?.session.sessionId).toBe('asess-refl-1')
       expect(cached?.devReflections).toEqual([])
     })
+  })
+
+  it('preserves freshly created sessions after ambiguous send failures and reconciles accepted turns', async () => {
+    const deletedIds: string[] = []
+    let createCount = 0
+    let reconcileMode: 'accepted' | 'unreachable' = 'accepted'
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return new Response(JSON.stringify({ sessions: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions' && method === 'POST') {
+        createCount += 1
+        return new Response(JSON.stringify(makeDetail({ sessionId: `asess-ambig-${createCount}` })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (/^\/api\/agents\/sessions\/asess-ambig-\d+\/messages$/.test(url.pathname) && method === 'POST') {
+        throw new TypeError('Failed to fetch')
+      }
+      if (url.pathname === '/api/agents/sessions/asess-ambig-1' && method === 'GET') {
+        if (reconcileMode === 'accepted') {
+          return new Response(JSON.stringify(makeDetail(
+            { sessionId: 'asess-ambig-1', status: 'running', messageCount: 1 },
+            {
+              messages: [{
+                id: 'entry-1',
+                entryId: 1,
+                role: 'user',
+                createdAt: '2026-12-01T10:00:00.000Z',
+                blocks: [{ type: 'text', text: '网络抖动但服务端已接收的消息' }],
+                stopReason: null,
+                errorMessage: null,
+                streaming: false,
+              }],
+            },
+          )), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+      }
+      if (url.pathname === '/api/agents/sessions/asess-ambig-2' && method === 'GET') {
+        throw new TypeError('Still offline')
+      }
+      if (/^\/api\/agents\/sessions\/asess-ambig-\d+$/.test(url.pathname) && method === 'DELETE') {
+        deletedIds.push(url.pathname.split('/').pop() ?? '')
+        return new Response(JSON.stringify({ deleted: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const anchorRef = createRef<HTMLDivElement>()
+    const opts: UseClinicianChatControllerOptions = {
+      locale: 'zh-CN',
+      session: SESSION_CONTEXT,
+      listEncounterId: 'enc-1',
+      open: true,
+      defaultPresentationEnabled: false,
+      clinicalEntitiesMode: 'session-bound',
+      newSessionScope: { encounterId: 'enc-1', caseId: 'case-1', patientId: 'pat-1' },
+      autoSelectMode: 'manual',
+      focusedArtifact: null,
+      anchorContainerRef: anchorRef,
+    }
+    const { result } = renderHook(() => useClinicianChatController(opts), {
+      wrapper: createWrapper(queryClient),
+    })
+
+    // Case 1: POST drops over network, GET reconciliation confirms server accepted the turn -> recover seamlessly without DELETE
+    act(() => {
+      result.current.setComposerText('网络抖动但服务端已接收的消息')
+    })
+    act(() => {
+      result.current.handleSend()
+    })
+    await waitFor(() => {
+      expect(result.current.selectedSessionId).toBe('asess-ambig-1')
+      expect(result.current.activeDetail?.session.status).toBe('running')
+      expect(result.current.composerText).toBe('')
+    })
+    expect(deletedIds).toEqual([])
+    expect(queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail('asess-ambig-1'))?.messages).toHaveLength(1)
+
+    // Case 2: POST drops AND GET reconciliation fails (offline) -> preserve session (no DELETE) and keep draft
+    reconcileMode = 'unreachable'
+    act(() => {
+      result.current.startNewDraftSession()
+      result.current.setComposerText('离线未确认草稿')
+    })
+    act(() => {
+      result.current.handleSend()
+    })
+    await waitFor(() => {
+      expect(result.current.displayedError).not.toBeNull()
+    })
+    expect(deletedIds).toEqual([])
+    expect(result.current.composerText).toBe('离线未确认草稿')
   })
 })

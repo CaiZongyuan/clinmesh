@@ -527,6 +527,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     }: SendMutationVariables) => {
       let targetSessionId = selectedSessionId
       let createdFreshSessionId: string | null = null
+      let createdFreshInitialMessageCount = 0
       const trimmedTitle = titleCandidate?.trim().slice(0, 48)
       const optionalTitle = trimmedTitle && trimmedTitle.length > 0 ? { title: trimmedTitle } : {}
 
@@ -537,6 +538,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           })
           targetSessionId = forked.session.sessionId
           createdFreshSessionId = forked.session.sessionId
+          createdFreshInitialMessageCount = forked.messages.length
         } else {
           const created = await createAgentSession({
             ...optionalTitle,
@@ -550,6 +552,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           })
           targetSessionId = created.session.sessionId
           createdFreshSessionId = created.session.sessionId
+          createdFreshInitialMessageCount = created.messages.length
         }
       } else if (targetSessionId === null) {
         const created = await createAgentSession({
@@ -564,6 +567,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
         })
         targetSessionId = created.session.sessionId
         createdFreshSessionId = created.session.sessionId
+        createdFreshInitialMessageCount = created.messages.length
       }
 
       try {
@@ -574,7 +578,26 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
         })
       } catch (error) {
         if (createdFreshSessionId !== null) {
-          await deleteAgentSession(createdFreshSessionId).catch(() => undefined)
+          const isConfirmedPreSubmissionRejection =
+            error instanceof ApiClientError
+            && ((error.status >= 400 && error.status < 500) || error.status === 503)
+          if (isConfirmedPreSubmissionRejection) {
+            await deleteAgentSession(createdFreshSessionId).catch(() => undefined)
+          } else {
+            // Ambiguous transport/timeout/5xx failure: reconcile before deleting so an accepted
+            // turn is never discarded.
+            const inspected = await getAgentSession(createdFreshSessionId).catch(() => null)
+            if (inspected !== null) {
+              const turnAccepted =
+                inspected.messages.length > createdFreshInitialMessageCount
+                || inspected.session.status === 'running'
+                || (inspected.queuedInputs?.length ?? 0) > 0
+              if (turnAccepted) {
+                return inspected
+              }
+              await deleteAgentSession(createdFreshSessionId).catch(() => undefined)
+            }
+          }
         }
         throw error
       }
