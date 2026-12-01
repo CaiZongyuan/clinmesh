@@ -19,6 +19,7 @@ import { ArtifactRepository } from './infrastructure/sqlite/artifact-repository.
 import { OpenArtifactService, type OpenArtifactServiceOptions } from './application/open-artifact-service.ts'
 import { VoiceService } from './application/voice-service.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
+import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
 import { ClinMeshProviderRegistry, type CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
@@ -186,6 +187,7 @@ export interface CreateClinMeshRuntimeOptions {
   syntheaProvider?: ScenarioGenerationProvider
   trustedOrigins: string[]
   voice?: ServerVoiceConfig
+  voiceLimits?: Partial<VoiceRateLimitConfig>
   voiceConnectUpstream?: ConnectVoiceUpstream
   webRoot?: string
 }
@@ -808,6 +810,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         }, options.autoDispatchIntervalMs)
     const voice = new VoiceService({
       config: options.voice,
+      limits: options.voiceLimits,
       connectUpstream: options.voiceConnectUpstream,
       now: options.now,
     })

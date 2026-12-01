@@ -768,11 +768,55 @@ export const forkAgentSessionRequestSchema = z.object({
 }).strict()
 export type ForkAgentSessionRequest = z.infer<typeof forkAgentSessionRequestSchema>
 
+export const agentSessionStatusSchema = z.enum(['idle', 'running', 'error'])
+export type AgentSessionStatus = z.infer<typeof agentSessionStatusSchema>
+
+export const agentSessionSseSnapshotEventSchema = z.object({
+  type: z.literal('snapshot'),
+  seq: z.number().int().positive(),
+  detail: agentSessionDetailSchema,
+}).strict()
+export type AgentSessionSseSnapshotEvent = z.infer<typeof agentSessionSseSnapshotEventSchema>
+
+export const agentSessionSseLiveDeltaEventSchema = z.object({
+  type: z.literal('live-delta'),
+  seq: z.number().int().positive(),
+  sessionId: z.string().min(1),
+  status: agentSessionStatusSchema,
+  lastError: agentSessionErrorSchema.nullable(),
+  updatedAt: z.string(),
+  messageCount: z.number().int().nonnegative(),
+  canRetryLatest: z.boolean(),
+  liveMessage: agentSessionMessageSchema.nullable(),
+  patchedMessages: z.array(agentSessionMessageSchema).optional(),
+  queuedInputs: z.array(agentQueuedInputSchema).optional(),
+  retryState: agentRetryStateSchema.nullable().optional(),
+  compactionState: agentCompactionStateSchema.optional(),
+}).strict()
+export type AgentSessionSseLiveDeltaEvent = z.infer<typeof agentSessionSseLiveDeltaEventSchema>
+
+export const agentSessionSseStatusPatchEventSchema = z.object({
+  type: z.literal('status-patch'),
+  seq: z.number().int().positive(),
+  sessionId: z.string().min(1),
+  session: agentSessionSummarySchema.optional(),
+  canRetryLatest: z.boolean().optional(),
+  latestContextCall: modelCallSummarySchema.nullable().optional(),
+  queuedInputs: z.array(agentQueuedInputSchema).optional(),
+  retryState: agentRetryStateSchema.nullable().optional(),
+  compactionState: agentCompactionStateSchema.optional(),
+  pendingApprovals: z.array(agentPendingApprovalSchema).optional(),
+  pendingUiRequests: z.array(agentUiBridgeRequestSchema).optional(),
+  devReflections: z.array(agentDevReflectionSchema).optional(),
+  pendingOpenArtifactWakes: z.array(openArtifactPendingWakeSchema).optional(),
+  mutationVersion: z.number().int().nonnegative().optional(),
+}).strict()
+export type AgentSessionSseStatusPatchEvent = z.infer<typeof agentSessionSseStatusPatchEventSchema>
+
 export const agentSessionSseEventSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('snapshot'),
-    detail: agentSessionDetailSchema,
-  }).strict(),
+  agentSessionSseSnapshotEventSchema,
+  agentSessionSseLiveDeltaEventSchema,
+  agentSessionSseStatusPatchEventSchema,
   z.object({
     type: z.literal('heartbeat'),
     timestamp: z.string(),

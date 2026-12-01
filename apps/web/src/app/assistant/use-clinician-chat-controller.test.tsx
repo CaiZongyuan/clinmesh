@@ -272,7 +272,7 @@ describe('useClinicianChatController (#626)', () => {
       updatedAt: '2026-12-01T09:01:00.000Z',
     })
     act(() => {
-      sse.emit('snapshot', { type: 'snapshot', detail: sseRunning })
+      sse.emit('snapshot', { type: 'snapshot', seq: 1, detail: sseRunning })
     })
 
     await waitFor(() => {
@@ -292,7 +292,7 @@ describe('useClinicianChatController (#626)', () => {
       updatedAt: '2026-12-01T09:02:00.000Z',
     })
     act(() => {
-      sse.emit('snapshot', { type: 'snapshot', detail: sseIdle })
+      sse.emit('snapshot', { type: 'snapshot', seq: 2, detail: sseIdle })
     })
 
     await waitFor(() => {

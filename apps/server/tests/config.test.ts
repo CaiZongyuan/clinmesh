@@ -11,6 +11,7 @@ import {
   readServerConfig,
   readServerEnvironment,
 } from '../src/config.ts'
+import { DEFAULT_VOICE_RATE_LIMIT_CONFIG } from '../src/infrastructure/voice/voice-rate-limiter.ts'
 
 describe('Node.js server configuration', () => {
   it('requires an explicit review file alongside a DRG rules package and leaves offline downloads disabled', () => {
@@ -121,6 +122,7 @@ describe('Node.js server configuration', () => {
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
       trustedOrigins: ['http://127.0.0.1:51868', 'http://127.0.0.1:51888'],
+      voiceLimits: DEFAULT_VOICE_RATE_LIMIT_CONFIG,
     })
     expect(readServerConfig({
       CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',

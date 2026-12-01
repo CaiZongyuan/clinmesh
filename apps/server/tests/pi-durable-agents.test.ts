@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WAKE_SOURCE_KIND } from '@open-artifact/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fauxAssistantMessage,
   fauxText,
@@ -12,6 +12,8 @@ import {
 } from '@earendil-works/pi-ai'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
+  AssistantEntry,
+  UserEntry,
   type ConversationId,
 } from '@earendil-works/pi-durable'
 import {
@@ -31,7 +33,16 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { AgentDoc, AgentSessionService } from '../src/application/agent-session-service.ts'
+import {
+  AgentDoc,
+  AgentSessionService,
+  SESSION_HISTORY_WINDOW_LIMIT,
+} from '../src/application/agent-session-service.ts'
+import {
+  ClinMeshPendingApprovalsDoc,
+  ClinMeshUiBridgeDoc,
+} from '../src/application/agent-his-tools.ts'
+import { ClinMeshDevReflectionsDoc } from '../src/application/agent-dev-reflection.ts'
 import { ArtifactService } from '../src/application/artifact-service.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
 import { ArtifactRepository } from '../src/infrastructure/sqlite/artifact-repository.ts'
@@ -2807,5 +2818,388 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(afterCompactAgent!.compaction?.enabled).toBe(true)
     expect(afterCompactAgent!.compaction?.keepRecentTokens).not.toBe(0)
     expect(afterCompactAgent!.instructions).toContain('show_widget')
+  })
+
+  it('streams compact live-delta frames with monotonic seq on long 22-turn history and avoids double projection on SSE connect (#627)', async () => {
+    const { runtime } = await createTestRuntime({
+      mockTokensPerSecond: 30,
+      mockResponder: () => fauxAssistantMessage([
+        fauxText(
+          '当前评估结论：患者胸痛评分偏高，建议继续连续心电监护、复查高敏肌钙蛋白并评估抗血小板方案。'
+          + '同步核对既往用药依从性、肾功能及出血风险后制定分层处置计划。',
+        ),
+      ]),
+    })
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '长会话增量 SSE 验证' }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    // Seed 22 historical turns (44 entries) with substantial assistant payloads (~1.5 KiB each -> >33 KiB total)
+    const largeHistoricalText = '历史临床评估与检验随访摘要：'.repeat(40)
+    const baseTs = Date.now() - 60_000
+    await runtime.agentSessions.harness.commit(async (tx) => {
+      for (let i = 0; i < 22; i += 1) {
+        await tx.appendEntry(UserEntry, convId, {
+          model: [{ role: 'user', content: [{ type: 'text', text: `历史提问 #${i + 1}` }], timestamp: baseTs + i * 20 }],
+        })
+        const histAssistant = fauxAssistantMessage([
+          fauxText(`历史回答 #${i + 1}：${largeHistoricalText}`),
+        ])
+        histAssistant.timestamp = baseTs + i * 20 + 10
+        await tx.appendEntry(AssistantEntry, convId, { model: [histAssistant] })
+      }
+    }, BACKGROUND_CONTEXT)
+
+    // Spy on connect route: must call assertClinicianSessionAccess (1x) and NEVER getClinicianSession (0x)
+    const getSpy = vi.spyOn(runtime.agentSessions, 'getClinicianSession')
+    const accessSpy = vi.spyOn(runtime.agentSessions, 'assertClinicianSessionAccess')
+
+    const sseAbort = new AbortController()
+    const sseRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/events`, {
+      headers: { cookie: doctorCookie },
+      signal: sseAbort.signal,
+    })
+    expect(sseRes.status).toBe(200)
+    expect(accessSpy).toHaveBeenCalledTimes(1)
+    expect(getSpy).toHaveBeenCalledTimes(0)
+
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const rawFrames: Array<{ type: string; seq?: number; bytes: number; event: ReturnType<typeof agentSessionSseEventSchema.parse> }> = []
+
+    const readNextFrame = async () => {
+      while (true) {
+        const sepIdx = buffer.indexOf('\n\n')
+        if (sepIdx !== -1) {
+          const frame = buffer.slice(0, sepIdx)
+          buffer = buffer.slice(sepIdx + 2)
+          const dataLine = frame.split('\n').find(line => line.startsWith('data:'))
+          if (!dataLine) continue
+          const jsonText = dataLine.slice(5).trim()
+          const parsed = agentSessionSseEventSchema.parse(JSON.parse(jsonText))
+          const rec = {
+            type: parsed.type,
+            ...('seq' in parsed ? { seq: parsed.seq } : {}),
+            bytes: Buffer.byteLength(jsonText, 'utf8'),
+            event: parsed,
+          }
+          rawFrames.push(rec)
+          return rec
+        }
+        const { value, done } = await reader.read()
+        if (done) return null
+        buffer += decoder.decode(value, { stream: true })
+      }
+    }
+
+    // 1. Initial connect frame must be authoritative snapshot with seq === 1 and all 44 seeded messages
+    const first = await readNextFrame()
+    expect(first?.type).toBe('snapshot')
+    expect(first?.seq).toBe(1)
+    expect(first?.event.type === 'snapshot' ? first.event.detail.messages.length : 0).toBe(44)
+    const initialSnapshotBytes = first!.bytes
+
+    // 2. Send a new message to trigger 40ms streaming ticks
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      },
+      body: JSON.stringify({ content: '请给出最新一轮床旁风险评估' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    // Drain SSE frames until authoritative idle snapshot arrives
+    let completed = false
+    while (!completed) {
+      const next = await readNextFrame()
+      if (next === null) break
+      if (
+        next.event.type === 'snapshot'
+        && next.event.detail.session.status === 'idle'
+        && next.event.detail.messages.length >= 46
+      ) {
+        completed = true
+        sseAbort.abort()
+      }
+    }
+    reader.releaseLock()
+
+    const seqs = rawFrames.map(f => f.seq).filter((s): s is number => s !== undefined)
+    expect(seqs.length).toBeGreaterThanOrEqual(3)
+    for (let i = 0; i < seqs.length; i += 1) {
+      expect(seqs[i]).toBe(i + 1)
+    }
+
+    const liveDeltas = rawFrames.filter(f => f.type === 'live-delta')
+    expect(liveDeltas.length).toBeGreaterThanOrEqual(1)
+    for (const delta of liveDeltas) {
+      // Incremental frame must be dramatically smaller than full 22-turn snapshot
+      expect(delta.bytes).toBeLessThan(Math.floor(initialSnapshotBytes * 0.25))
+    }
+  })
+
+  it('aligns GET and SSE watch to the latest 500 transcript entries without oldest-500 inversion (#627)', async () => {
+    const { runtime } = await createTestRuntime({})
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '超 500 条窗口口径统一测试' }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    const totalEntries = SESSION_HISTORY_WINDOW_LIMIT + 24
+    const baseTs = Date.now() - 120_000
+    await runtime.agentSessions.harness.commit(async (tx) => {
+      for (let i = 1; i <= totalEntries; i += 1) {
+        await tx.appendEntry(UserEntry, convId, {
+          model: [{ role: 'user', content: [{ type: 'text', text: `entry-marker-${i}` }], timestamp: baseTs + i * 10 }],
+        })
+      }
+    }, BACKGROUND_CONTEXT)
+
+    const getRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(getRes.status).toBe(200)
+    const getDetail = agentSessionDetailSchema.parse(await getRes.json())
+    expect(getDetail.messages).toHaveLength(SESSION_HISTORY_WINDOW_LIMIT)
+    const firstGetText = getDetail.messages[0]?.blocks[0]
+    const lastGetText = getDetail.messages.at(-1)?.blocks[0]
+    expect(firstGetText?.type === 'text' ? firstGetText.text : '').toBe('entry-marker-25')
+    expect(lastGetText?.type === 'text' ? lastGetText.text : '').toBe(`entry-marker-${totalEntries}`)
+
+    // Connect SSE and verify initial snapshot matches GET latest-500 window identically
+    const sseAbort = new AbortController()
+    const sseRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/events`, {
+      headers: { cookie: doctorCookie },
+      signal: sseAbort.signal,
+    })
+    expect(sseRes.status).toBe(200)
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let initialSnapshotDetail: ReturnType<typeof agentSessionDetailSchema.parse> | null = null
+    while (initialSnapshotDetail === null) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const sepIdx = buffer.indexOf('\n\n')
+      if (sepIdx !== -1) {
+        const frame = buffer.slice(0, sepIdx)
+        const dataLine = frame.split('\n').find(line => line.startsWith('data:'))
+        if (dataLine) {
+          const parsed = agentSessionSseEventSchema.parse(JSON.parse(dataLine.slice(5).trim()))
+          if (parsed.type === 'snapshot') {
+            initialSnapshotDetail = parsed.detail
+            sseAbort.abort()
+          }
+        }
+      }
+    }
+    reader.releaseLock()
+
+    expect(initialSnapshotDetail).not.toBeNull()
+    expect(initialSnapshotDetail!.messages).toHaveLength(SESSION_HISTORY_WINDOW_LIMIT)
+    expect(initialSnapshotDetail!.messages[0]?.id).toBe(getDetail.messages[0]?.id)
+    expect(initialSnapshotDetail!.messages.at(-1)?.id).toBe(getDetail.messages.at(-1)?.id)
+  })
+
+  it('pushes lazy-created custom ClinMesh*Doc updates as status-patch via harness.observeCommits() (#627)', async () => {
+    const { runtime } = await createTestRuntime({})
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '懒创建自定义 Doc 推送测试' }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    // Confirm custom docs do NOT exist in SQLite before SSE connect
+    expect(await runtime.agentSessions.harness.snapshot(ClinMeshPendingApprovalsDoc, convId, BACKGROUND_CONTEXT)).toBeUndefined()
+    expect(await runtime.agentSessions.harness.snapshot(ClinMeshUiBridgeDoc, convId, BACKGROUND_CONTEXT)).toBeUndefined()
+
+    const sseAbort = new AbortController()
+    const sseRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/events`, {
+      headers: { cookie: doctorCookie },
+      signal: sseAbort.signal,
+    })
+    expect(sseRes.status).toBe(200)
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+
+    const readEvent = async () => {
+      while (true) {
+        const sepIdx = buffer.indexOf('\n\n')
+        if (sepIdx !== -1) {
+          const frame = buffer.slice(0, sepIdx)
+          buffer = buffer.slice(sepIdx + 2)
+          const dataLine = frame.split('\n').find(line => line.startsWith('data:'))
+          if (!dataLine) continue
+          return agentSessionSseEventSchema.parse(JSON.parse(dataLine.slice(5).trim()))
+        }
+        const { value, done } = await reader.read()
+        if (done) return null
+        buffer += decoder.decode(value, { stream: true })
+      }
+    }
+
+    const initial = await readEvent()
+    expect(initial?.type).toBe('snapshot')
+    if (initial?.type === 'snapshot') {
+      expect(initial.seq).toBe(1)
+      expect(initial.detail.pendingApprovals).toEqual([])
+      expect(initial.detail.pendingUiRequests).toEqual([])
+    }
+
+    // Lazily create BOTH ClinMeshPendingApprovalsDoc and ClinMeshUiBridgeDoc in one commit while SSE is open
+    const nowIso = new Date().toISOString()
+    const expiresIso = new Date(Date.now() + 60_000).toISOString()
+    await runtime.agentSessions.harness.commit(async (tx) => {
+      const approvals = await tx.doc(ClinMeshPendingApprovalsDoc, convId)
+      approvals.mutationVersion = 4
+      approvals.items = [{
+        approvalId: 'appr-lazy-1',
+        taskId: 77,
+        callId: 'call-lazy-1',
+        operationId: 'doctor.prescription.create',
+        toolName: 'doctor_create_prescription',
+        title: '开立处方',
+        summary: '阿司匹林 100mg qd',
+        risk: 'high-risk-write',
+        details: [],
+        argumentsPreview: '{}',
+        createdAt: nowIso,
+        expiresAt: expiresIso,
+      }]
+      const bridge = await tx.doc(ClinMeshUiBridgeDoc, convId)
+      bridge.requests = [{
+        requestId: 'uibridge-lazy-1',
+        taskId: 78,
+        callId: 'call-bridge-1',
+        action: 'navigate',
+        payloadJson: '{"tab":"orders"}',
+        createdAt: nowIso,
+        expiresAt: expiresIso,
+      }]
+    }, BACKGROUND_CONTEXT)
+
+    const patchEvent = await readEvent()
+    sseAbort.abort()
+    reader.releaseLock()
+
+    expect(patchEvent?.type).toBe('status-patch')
+    if (patchEvent?.type === 'status-patch') {
+      expect(patchEvent.seq).toBe(2)
+      expect(patchEvent.mutationVersion).toBe(4)
+      expect(patchEvent.pendingApprovals).toHaveLength(1)
+      expect(patchEvent.pendingApprovals?.[0]?.approvalId).toBe('appr-lazy-1')
+      expect(patchEvent.pendingUiRequests).toHaveLength(1)
+      expect(patchEvent.pendingUiRequests?.[0]?.requestId).toBe('uibridge-lazy-1')
+    }
+  })
+
+  it('enforces production no-disk-write save semantics, logical outputDir label, and deleteClinicianSession cleanup via HTTP (#627)', async () => {
+    const prevNodeEnv = process.env.NODE_ENV
+    const prevFlag = process.env.CLINMESH_DEV_REFLECTION
+    const prodDir = await mkdtemp(join(tmpdir(), 'clinmesh-prod-refl-'))
+    directories.push(prodDir)
+    process.env.NODE_ENV = 'production'
+    delete process.env.CLINMESH_DEV_REFLECTION
+
+    try {
+      const { runtime } = await createTestRuntime({})
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '生产反思边界验证' }),
+      })).json())
+      const sessionId = created.session.sessionId
+      const convId = created.session.conversationId as ConversationId
+
+      // Seed a pending reflection record in SQLite
+      await runtime.agentSessions.harness.commit(async (tx) => {
+        const doc = await tx.doc(ClinMeshDevReflectionsDoc, convId)
+        doc.items = [{
+          reflectionId: 'refl-prod-1',
+          source: 'watchdog',
+          category: 'tool-error',
+          title: '工具超时摩擦',
+          symptom: '连续调用返回错误',
+          rootCause: '参数缺失',
+          suggestedFix: '补充默认值',
+          affectedTools: ['doctor_read_labs'],
+          telemetry: {
+            turnToolCalls: 4,
+            turnErrors: 4,
+            turnApprovals: 0,
+            turnDurationMs: 2_500,
+            topErrorCode: 'TOOL_ERROR',
+          },
+          status: 'pending',
+          savedPath: null,
+          createdAt: '2026-12-01T10:00:00.000Z',
+        }]
+      }, BACKGROUND_CONTEXT)
+
+      // 1. GET /api/agents/dev-reflections hides host absolute path and returns logical label 'disabled'
+      const listRes = await runtime.app.request('/api/agents/dev-reflections', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(listRes.status).toBe(200)
+      const listBody = (await listRes.json()) as { outputDir: string; items: Array<{ reflectionId: string }> }
+      expect(listBody.outputDir).toBe('disabled')
+      expect(listBody.outputDir).not.toContain(prodDir)
+      expect(listBody.items.some(item => item.reflectionId === 'refl-prod-1')).toBe(true)
+
+      // 2. POST resolve { action: 'save' } in production marks 'saved' in SQLite with savedPath: null (200, NOT 403)
+      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-prod-1`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'save' }),
+      })
+      expect(saveRes.status).toBe(200)
+      const saveBody = (await saveRes.json()) as {
+        savedPath: string | null
+        reflection: { status: string; savedPath: string | null }
+      }
+      expect(saveBody.savedPath).toBeNull()
+      expect(saveBody.reflection.status).toBe('saved')
+      expect(saveBody.reflection.savedPath).toBeNull()
+
+      // 3. DELETE session cleans up without error
+      const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: { cookie: doctorCookie, origin },
+      })
+      expect(delRes.status).toBe(200)
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV
+      } else {
+        process.env.NODE_ENV = prevNodeEnv
+      }
+      if (prevFlag === undefined) {
+        delete process.env.CLINMESH_DEV_REFLECTION
+      } else {
+        process.env.CLINMESH_DEV_REFLECTION = prevFlag
+      }
+    }
   })
 })

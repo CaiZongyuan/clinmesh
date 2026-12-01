@@ -1273,7 +1273,7 @@ function buildTurnPlan(userText: string): TurnPlan {
 export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiRuntime {
   const stepDelayMs = options.stepDelayMs ?? 380
   let state = createInitialState()
-  const subscribers = new Map<string, Set<(event: AgentSessionSseEvent) => void>>()
+  const subscribers = new Map<string, Set<(detail: AgentSessionDetail) => void>>()
   const activeTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>()
 
   const clearSessionTimers = (sessionId: string): void => {
@@ -1301,12 +1301,8 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
     if (!detail) return
     const listeners = subscribers.get(sessionId)
     if (!listeners || listeners.size === 0) return
-    const event: AgentSessionSseEvent = {
-      type: 'snapshot',
-      detail: cloneDetail(detail),
-    }
-    for (const listener of listeners) {
-      listener(event)
+    for (const emitToSubscriber of listeners) {
+      emitToSubscriber(cloneDetail(detail))
     }
   }
 
@@ -2141,17 +2137,22 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       set = new Set()
       subscribers.set(sessionId, set)
     }
-    set.add(listener)
+    let seq = 0
+    const emitToSubscriber = (detail: AgentSessionDetail): void => {
+      seq += 1
+      listener({ type: 'snapshot', seq, detail })
+    }
+    set.add(emitToSubscriber)
     const detail = state.sessions.get(sessionId)
     if (detail) {
       queueMicrotask(() => {
-        if (set?.has(listener)) {
-          listener({ type: 'snapshot', detail: cloneDetail(detail) })
+        if (set?.has(emitToSubscriber)) {
+          emitToSubscriber(cloneDetail(detail))
         }
       })
     }
     return () => {
-      set?.delete(listener)
+      set?.delete(emitToSubscriber)
     }
   }
 
@@ -2235,7 +2236,10 @@ export function installBrowserDemoRuntime(options?: DemoRuntimeOptions): Browser
             data: JSON.stringify(event),
           })
           this.dispatchEvent(msg)
-          if (event.type === 'snapshot' && this.onmessage) {
+          if (
+            (event.type === 'snapshot' || event.type === 'live-delta' || event.type === 'status-patch')
+            && this.onmessage
+          ) {
             this.onmessage.call(this as unknown as EventSource, msg)
           }
         })

@@ -305,6 +305,9 @@ function apiErrorResponse(
     || error instanceof RegistrationNumberError
     || error instanceof CommandReceiptNotFoundError
   ) {
+    if (error instanceof VoiceServiceError && error.retryAfterSec !== undefined) {
+      context.header('Retry-After', String(error.retryAfterSec))
+    }
     return context.json(apiErrorBody(
       context,
       error.code,
