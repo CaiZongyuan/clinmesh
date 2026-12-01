@@ -25,7 +25,7 @@ ClinMesh 是面向 Agent 的中国公立医院仿真 HIS，当前交付单实例
 
 ## 相邻文档
 
-- [词汇表索引](../GLOSSARY-MAP.md)与[医院业务全景](BUSINESS.md)定义三上下文领域语言与门诊本体切片；[数据架构与素材边界](DATA.md)汇总数据与素材隔离；[前端架构](architecture/frontend-architecture.md)与[临床 UI 设计合同](DESIGN.md)定义前端包拓扑与界面规则。
+- [词汇表索引](../GLOSSARY-MAP.md)与[医院业务全景](BUSINESS.md)定义四上下文领域语言与门诊本体切片；[数据架构与素材边界](DATA.md)汇总数据与素材隔离；[前端架构](architecture/frontend-architecture.md)与[临床 UI 设计合同](DESIGN.md)定义前端包拓扑与界面规则。
 - [部署指南](guides/deployment.md)拥有从 clone 到运行与升级的操作步骤；[临床助手能力与协作指南](guides/agent-capabilities.md)说明内置助手操作与审批体验。
 - [测试策略](TESTING.md)拥有验证层级与合同矩阵；[演进路线图](ROADMAP.md)汇总规划方向；[Issue 规则](engineering/agents/issue-tracker.md)定义正式需求规格与拆票；[Agent Notes](decisions/README.md)拥有非平凡取舍及理由。
 - [参考项目评估与采用边界](research/architecture-reference-decisions.md)保留外部证据；当前合同以本页导航的 owner 和实现为准。

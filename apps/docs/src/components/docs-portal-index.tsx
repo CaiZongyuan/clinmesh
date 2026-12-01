@@ -136,7 +136,7 @@ export function DocsPortalIndex({
           <Badge variant="secondary">研发与架构蓝图索引</Badge>
         </div>
         <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-          面向开发者、临床产品与 Agent 维护者的活文档总览。以仓库内的权威合同、三上下文领域词汇表与 11 模型业务本体为唯一事实源，自动投影为可点击、可演练、可直达源码的交互式系统蓝图。
+          面向开发者、临床产品与 Agent 维护者的活文档总览。以仓库内的权威合同、四上下文领域词汇表与 11 模型业务本体为唯一事实源，自动投影为可点击、可演练、可直达源码的交互式系统蓝图。
         </p>
 
         <div className="mt-5 flex flex-wrap items-center gap-3">

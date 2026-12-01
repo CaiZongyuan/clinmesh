@@ -17,7 +17,7 @@ ClinMesh 是面向 Agent 的中国公立医院仿真 HIS。修改业务或接口
 | [`docs/TESTING.md`](docs/TESTING.md) | 测试策略、可观察证据与验证门禁合同 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 仓内唯一允许登记 `planned` 方向的演进路线图 |
 
-其余文档与配置按固定二级目录归位：操作手册入 `docs/guides/`，架构与前端／DRG 详细合同入 `docs/architecture/`，工程规范与模板入 `docs/engineering/`，业务本体入 `docs/ontology/`，三上下文词表入 `docs/glossaries/`，决策记录入 `docs/decisions/`，工程记忆入 `docs/memory/`，内部资料入 `docs/research/`、`docs/postmortem/`、`docs/benchmarks/`；运行时 CLI Skills 位于 `apps/cli/skills/`，DRG 运行配置位于 `apps/server/config/drg/`，PR 模板位于 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归类于 `scripts/{ci,dev,verify}/` 与 `apps/docs/scripts/`。
+其余文档与配置按固定二级目录归位：操作手册入 `docs/guides/`，架构与前端／DRG 详细合同入 `docs/architecture/`，工程规范与模板入 `docs/engineering/`，业务本体入 `docs/ontology/`，四上下文词表入 `docs/glossaries/`，决策记录入 `docs/decisions/`，工程记忆入 `docs/memory/`，内部资料入 `docs/research/`、`docs/postmortem/`、`docs/benchmarks/`；运行时 CLI Skills 位于 `apps/cli/skills/`，DRG 运行配置位于 `apps/server/config/drg/`，PR 模板位于 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归类于 `scripts/{ci,dev,verify}/` 与 `apps/docs/scripts/`。
 
 ## Agent skills
 

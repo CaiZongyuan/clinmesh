@@ -1,6 +1,6 @@
 # 医院业务全景
 
-本文是 ClinMesh 中国公立医院业务域的权威导航入口，汇总岗位全景、三上下文领域语言、门诊纵向业务本体切片及六大临床流程 owner 路由。具体状态机、校验规则与边界条件均归各详细 owner 拥有，本文不重复其合同正文。
+本文是 ClinMesh 中国公立医院业务域的权威导航入口，汇总岗位全景、四上下文领域语言、门诊纵向业务本体切片及六大临床流程 owner 路由。具体状态机、校验规则与边界条件均归各详细 owner 拥有，本文不重复其合同正文。
 
 ## 公立医院业务域全景
 
@@ -10,14 +10,15 @@ ClinMesh 以中国公立医院真实岗位交接为核心组织业务，在单�
 - **住院与手术闭环**：涵盖门诊住院证转收与直接入院、床位互斥占床、长期／临时／PRN 医嘱排班与护士校对停嘱、按采血管合管送检、药房集中发药与护士实测给药、三方责任转科、冠脉造影与同台转 PCI（Ad-hoc PCI）及台内基数用药、耗材预留与净差额核实、出区召回清床、不可变病案首页归档、CHS-DRG 3.0 分组推演与医保办模拟核定，以及结算与归档后的关联财务与医保重算。
 - **专病循证与双层质控**：跨门诊与住院共享确定性临床评分算子、心血管及术后专病医嘱组套与禁忌预筛、离线指南专题注册表，以及不可越权药事安全红线与受审计 `Clinical Override` 双层事中质控。
 
-## 三上下文词汇表导航
+## 四上下文词汇表导航
 
-ClinMesh 通过根级 [Glossary Map](../GLOSSARY-MAP.md) 将统一领域语言拆分为三个边界清晰的上下文，确保医院业务概念与仿真机制、系统技术实现互不污染：
+ClinMesh 通过根级 [Glossary Map](../GLOSSARY-MAP.md) 将统一领域语言拆分为四个边界清晰的上下文，确保医院业务概念、数据资产治理机制、仿真评测机制与系统技术实现互不污染：
 
 | 上下文 | 职责与边界 | 词汇表入口 |
 | --- | --- | --- |
 | 医院业务域（Clinical HIS） | 纯中国公立医院临床与院务概念，包含人员岗位、`Business Action`、`Automation`、`Authorization Policy`、就诊、诊断、医技、处方医嘱、收费医保、DRG 与库存 | [clinical-his/GLOSSARY.md](glossaries/clinical-his/GLOSSARY.md) |
-| 仿真与评测域（Simulation & Evaluation） | 可重复合成医院运行环境、`Workspace`/`Epoch`、`Scenario`、`Case Truth`、`Reveal Policy`、`Virtual Patient`、结果快照、公开去标识素材与 `Evaluation Subject` | [simulation/GLOSSARY.md](glossaries/simulation/GLOSSARY.md) |
+| 数据资产与治理域（Data Assets & Governance） | `Data Asset`、`Asset Manifest`、`Data Catalog`、`Data Contract`、`Data Lineage`、`Data Ingestion Recipe`、`Reference Data Package`、`Hospital Configuration Pack`、`Case Source`、`Clinical Lakehouse`、多模态素材与 `Artifact Remote` 离仓分发 | [data-governance/GLOSSARY.md](glossaries/data-governance/GLOSSARY.md) |
+| 仿真与评测域（Simulation & Evaluation） | 可重复模拟医院运行环境、`Workspace`/`Epoch`、`Scenario`、`Golden Case`、`Case Pack`、`Case Run`、`Case Truth`、`Reveal Policy`、`Virtual Patient`、结果快照与 `Evaluation Subject` | [simulation/GLOSSARY.md](glossaries/simulation/GLOSSARY.md) |
 | 系统与智能体协作域（System & Agent Collaboration） | `Actor`、`Command`、`FHIR Projection`、`Audit Event`、`Clinician Assistant` 原位协作机制，以及 `Ontology Suite`、`Implementation Binding`、`Public Manifest` | [system-agent/GLOSSARY.md](glossaries/system-agent/GLOSSARY.md) |
 
 ## 门诊纵向业务本体切片

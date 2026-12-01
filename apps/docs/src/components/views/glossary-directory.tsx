@@ -285,7 +285,7 @@ export function GlossaryDirectory({ data, meta }: GlossaryDirectoryProps): React
       viewId="glossary-directory"
     >
       <div className="flex flex-col gap-3">
-        {/* 顶部三上下文快速切换 + 原词表路由直达 */}
+        {/* 顶部四上下文快速切换 + 原词表路由直达 */}
         <nav
           aria-label="词表全景与原词表入口"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-xs"

@@ -264,8 +264,14 @@ const TRACK_CLASSIFICATION_RULES: readonly TrackClassificationRule[] = [
   },
   {
     id: 'plan-modular-ops-mcp',
-    match: /模块化\s*HIS|操作面投影/,
+    match: /模块化(?:\s*HIS|单体)|操作面投影/,
     theme: 'agent-ops',
+    defaultHorizon: 'next',
+  },
+  {
+    id: 'plan-data-foundation-governance',
+    match: /数据底座|数据治理|黄金病例/,
+    theme: 'sim-eval-platform',
     defaultHorizon: 'next',
   },
   {
@@ -276,7 +282,7 @@ const TRACK_CLASSIFICATION_RULES: readonly TrackClassificationRule[] = [
   },
   {
     id: 'plan-global-baseline',
-    match: /全球化|多地域医院基线/,
+    match: /全球化|多地域医院(?:基线|配置)/,
     theme: 'sim-eval-platform',
     defaultHorizon: 'later',
   },

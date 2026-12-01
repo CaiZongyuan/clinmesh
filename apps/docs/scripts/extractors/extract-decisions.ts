@@ -193,7 +193,7 @@ const MODULE_CATALOG: Readonly<Record<string, ModuleCatalogEntry>> = {
   'doc:TESTING': { label: '测试与验收策略 (TESTING.md)', shortLabel: '测试策略', group: 'docs', repoPath: 'docs/TESTING.md' },
   'doc:engineering': { label: '工程协作与 Issue 规程', shortLabel: '工程协作', group: 'docs', repoPath: 'docs/engineering/agent-development.md' },
   'doc:guides': { label: '部署与能力操作手册', shortLabel: '操作手册', group: 'docs', repoPath: 'docs/guides/deployment.md' },
-  'doc:docs-governance': { label: '文档治理与三上下文词表', shortLabel: '文档治理', group: 'docs', repoPath: 'docs/AGENTS.md' },
+  'doc:docs-governance': { label: '文档治理与四上下文词表', shortLabel: '文档治理', group: 'docs', repoPath: 'docs/AGENTS.md' },
 }
 
 const SANITIZE_PATTERNS: readonly { readonly pattern: RegExp; readonly replacement: string }[] = [

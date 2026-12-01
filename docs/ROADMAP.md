@@ -7,11 +7,12 @@
 
 | 方向 | 状态 | 核心目标与边界 | 关联追踪 |
 | --- | --- | --- | --- |
-| 交互式文档门户二期演进（双语、接口试玩与轨迹视图） | `planned` | 在一期三上下文词汇表、门诊纵向本体切片与 Rspress 交互门户基线之上，按需演进中英双语（i18n）、OpenAPI/Scalar 契约探索与 Agent Trace 可视化 | 延续 [Issue #618](https://github.com/CaiZongyuan/clinmesh/issues/618)（一期基线已落地见[架构决策 Note](decisions/implemented/architecture/2026-11-29-interactive-docs-ontology-portal.md)） |
+| 交互式文档门户二期演进（双语、接口试玩与轨迹视图） | `planned` | 在一期多上下文词汇表、门诊纵向本体切片与 Rspress 交互门户基线之上，按需演进中英双语（i18n）、OpenAPI/Scalar 契约探索与 Agent Trace 可视化 | 延续 [Issue #618](https://github.com/CaiZongyuan/clinmesh/issues/618)（一期基线已落地见[架构决策 Note](decisions/implemented/architecture/2026-11-29-interactive-docs-ontology-portal.md)） |
 | 全院业务本体横向扩展 | `planned` | 在门诊本体切片稳定后，按相同 `ontology-plus` 模型与独立绑定模式扩展住院与手术、处方医嘱与药事、医技检查、收费医保与 CHS-DRG 全院业务切片 | 依托 [Issue #618](https://github.com/CaiZongyuan/clinmesh/issues/618) 建立的本体规范 |
-| 模块化 HIS 演进与跨语言操作面投影 | `planned` | 将 `hisOperationCatalog` 与 `Clinical Risk Tier` 收敛为语言无关单一业务契约，通过抽象 `OperationClient`、Agent-First CLI 省 Token 旗标与无状态渐进式 MCP（`2026-07-28`）服务多类消费端 | [后端操作面提案 Note](decisions/proposed/architecture/2026-11-28-backend-operation-projections-and-progressive-guidance.md) |
+| 模块化单体边界重构、双轨包装配与跨语言操作面投影 | `planned` | 在 `main` 单进程 Node.js + SQLite 上一次性确立 6 共享包 + 薄内核 + 12 垂域模块无环架构、一表一主门禁、设置页模块/数据包安全装配与重启回退，并将 `hisOperationCatalog` 收敛为跨语言 `OperationClient`、Agent-First CLI 与无状态渐进式 MCP（`2026-07-28`） | [模块化单体与双轨包加载提案 Note](decisions/proposed/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[后端操作面提案 Note](decisions/proposed/architecture/2026-11-28-backend-operation-projections-and-progressive-guidance.md) |
+| 统一数据底座、数据治理湖仓与黄金病例体系 | `planned` | 建立 `@clinmesh/data-foundation`（`clinmesh.asset.v1`、Catalog SQLite、DuckLake + SQL on FHIR、`BlobStorePort`）、外部 `health-reference-data` 解耦、去标识真实病例/开源数据集制作 `Golden Case`、`data/` 受控目录、设置页与 CLI 对接 S3/R2 与 Hugging Face Hub 离仓上传拉取，以及可选 `@clinmesh/agent-mirage` 探索投影 | [数据底座与黄金病例治理提案 Note](decisions/proposed/architecture/2026-12-01-data-foundation-and-golden-case-governance.md) |
 | 临床助手原位协同与无感伴随深化 | `planned` | 在现有 `pi-durable` + `@ui-sdk/react` 执行闭环上进一步深化 L0/L1/L2 渐进前端上下文、冲突手改保护与受控 `Ambient Trigger` 事件触发 | [Clinician Assistant 协作提案 Note](decisions/proposed/architecture/2026-11-28-clinician-assistant-ui-sdk-park-bridge.md) |
-| 全球化与多地域医院基线包 | `planned` | 将 `Hospital Baseline`、术语目录、价目计费与医保规则进一步参数化为可替换区域医院包，支撑中国不同地域政策与国际多语种医院场景对比 | 待立项（`planned`） |
+| 全球化与多地域医院配置包 | `planned` | 在声明式 `Hospital Configuration Pack` 与外部 `health-reference-data` 契约之上，进一步参数化多币种精度、多语种病历模板与地域医保规则，支撑国内外多地域医院场景对比 | 待立项（`planned`） |
 | 标准化临床智能体评测基准与无头 Runner | `planned` | 建立独立于日常工作台的 `Evaluation Subject` 无头同源评测 Runner、分层专病病例包与可复现过程／结果评分框架，并严格保持 `Reveal Policy` 与 `Case Truth` 单向隔离 | [Issue #553](https://github.com/CaiZongyuan/clinmesh/issues/553)、[专病蓝图调研](research/2026-11-10-disease-specific-agent-blueprint.md) |
 | 多端形态与 IM 协同远期扩展 | `planned` | 在核心 Web 工作台、本体套件与双门面操作契约稳定后，再按需评估原生移动查房端、桌面打包或企业 IM 临床协同入口；不在单端合同未收敛前复制第二套界面 | 待立项（`planned`） |
 

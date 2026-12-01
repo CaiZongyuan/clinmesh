@@ -203,7 +203,7 @@ ClinMesh 默认由主 Agent 与开发者协作推进开发：先把需求说清�
 
 1. 按[部署指南](guides/deployment.md)安装依赖、复制 `.env` 并运行 `pnpm dev:server`，用合成账号登录。
 2. 以管理员在“模拟数据”一键准备固定 PCI 病例或心肾专病 `Authored Case Pack`，再依次切换挂号员、分诊护士、门诊医生、收费员和药师，走完一次门诊闭环。
-3. 浏览[词汇表索引](../GLOSSARY-MAP.md)与[医院业务全景](BUSINESS.md)，熟悉医院业务、仿真评测与系统智能体三上下文统一术语。
+3. 浏览[词汇表索引](../GLOSSARY-MAP.md)与[医院业务全景](BUSINESS.md)，熟悉医院业务、数据资产治理、仿真评测与系统智能体四上下文统一术语。
 4. 运行 `pnpm clinmesh operations list`，离线查看 Agent 可用的全部 operation。
 
 ## 按方向继续阅读

@@ -286,7 +286,7 @@ export function QuickstartSection({
               <strong>系统地图与文档</strong>
               <ArrowUpRight aria-hidden="true" size={15} />
             </div>
-            <p>按分层架构、业务本体与三上下文词汇表快速建立全局心智。</p>
+            <p>按分层架构、业务本体与四上下文词汇表快速建立全局心智。</p>
           </Link>
           <Link className="cm-community-card" to="/agent/operations">
             <div className="cm-community-top">

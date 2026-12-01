@@ -457,7 +457,7 @@ export function extractEntityHubProjection(input: ExtractEntityHubInput): Entity
     if (glossaryCtx !== undefined) {
       summary = glossaryCtx.mapSummary !== '' ? glossaryCtx.mapSummary : glossaryCtx.intro
     } else if (page.source === 'GLOSSARY-MAP.md') {
-      summary = `三上下文领域词汇表地图，涵盖 ${glossaries.stats.totalContexts} 个限界上下文、${glossaries.stats.totalTerms} 个术语与 ${glossaries.stats.totalEdges} 条术语关系。`
+      summary = `四上下文领域词汇表地图，涵盖 ${glossaries.stats.totalContexts} 个限界上下文、${glossaries.stats.totalTerms} 个术语与 ${glossaries.stats.totalEdges} 条术语关系。`
     } else if (archMod !== undefined) {
       summary = `${page.group}：${archMod.summary}`
     } else if (decisionContract !== undefined) {
