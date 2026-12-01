@@ -1,0 +1,31 @@
+{
+  "name": "@clinmesh/data-foundation",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./schemas": "./src/schemas.ts",
+    "./catalog": "./src/catalog.ts",
+    "./storage": "./src/storage.ts",
+    "./distribution": "./src/distribution.ts",
+    "./packs": "./src/packs.ts",
+    "./secrets": "./src/secrets.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@clinmesh/contracts": "workspace:*",
+    "better-sqlite3": "13.0.3",
+    "yaml": "2.8.1",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

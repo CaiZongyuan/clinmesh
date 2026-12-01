@@ -51,7 +51,8 @@
     "./clinical-scores": "./src/clinical-scores.ts",
     "./clinical-quality": "./src/clinical-quality.ts",
     "./guideline-topics": "./src/guideline-topics.ts",
-    "./voice": "./src/voice.ts"
+    "./voice": "./src/voice.ts",
+    "./data-foundation": "./src/data-foundation.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

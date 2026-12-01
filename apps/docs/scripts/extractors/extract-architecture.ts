@@ -270,6 +270,7 @@ export function extractArchitectureProjection(rootDir: string): ArchitectureLaye
     'packages/core': { layer: 'shared', layerId: 'L3', summary: '无平台领域纯函数（临床评分、专病组套预筛、用药安全、DRG/医保纯规则与文书差异计算）', docRoute: '/architecture/clinical-decision-support' },
     'packages/ui': { layer: 'shared', layerId: 'L3', summary: '基于 @ui-sdk/react 与 Tailwind 4 语义 Token 的高密度临床 UI 原语与外观主题引擎', docRoute: '/ui/design' },
     'packages/ontology': { layer: 'shared', layerId: 'L3', summary: '兼容 Ontology Plus 11 模型 YAML 的自包含解析、双层校验与业务对象中心投影包', docRoute: '/ontology/' },
+    'packages/data-foundation': { layer: 'shared', layerId: 'L3', summary: '独立数据治理底座：资产/契约/便携包 Schema 与 Frictionless/ODCS 导出、SQLite 资产目录、Local/S3 Blob Store、HF/S3 离仓分发与 Pack 生命周期管理', docRoute: '/docs/data' },
   }
 
   const ownerCounts = new Map<string, number>()
