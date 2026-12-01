@@ -775,5 +775,22 @@ describe('agent-dev-reflection clearConversation cleanup', () => {
     expect(remainingFiles).toContain('2026-10-01-my-notes.md')
     const ownedRemaining = remainingFiles.filter(name => name.endsWith('.md') && name !== 'README.md' && name !== '2026-10-01-my-notes.md')
     expect(ownedRemaining).toHaveLength(2)
+
+    // 4. Unrelated user-managed index.jsonl in a mixed-use outputDir is preserved untouched
+    const foreignDir = await createTempDir()
+    const foreignIndexPath = join(foreignDir, 'index.jsonl')
+    const foreignOriginal = '{"dataset":"user-corpus","record":1,"payload":"do-not-delete"}\n{"dataset":"user-corpus","record":2}\n'
+    await writeFile(foreignIndexPath, foreignOriginal, 'utf8')
+
+    await persistDevReflectionToDisk(
+      foreignDir,
+      buildSampleReflection({ reflectionId: 'refl-isolated-1' }),
+      { roleCode: 'doctor', sessionId: 'asess-isolated-1' },
+      { enabledOverride: true, maxIndexLines: 1, maxIndexBytes: 256 },
+    )
+    expect(await readFile(foreignIndexPath, 'utf8')).toBe(foreignOriginal)
+    const isolatedIndex = await readFile(join(foreignDir, 'dev-reflections.index.jsonl'), 'utf8')
+    expect(isolatedIndex).toContain('refl-isolated-1')
+    expect(Buffer.byteLength(isolatedIndex, 'utf8')).toBeLessThanOrEqual(256)
   })
 })

@@ -453,16 +453,28 @@ describe('agent-sessions-api SSE incremental projection', () => {
     unsub()
   })
 
-  it('buffers and replays contiguous live-deltas arriving during an active resync GET without triggering repeated GET loops', async () => {
+  it('emits authoritative GET verbatim without replaying stale pre-GET deltas and coalesces follow-up resyncs behind a bounded cooldown', async () => {
     globalThis.EventSource = MockEventSource as unknown as typeof EventSource
     const initial = makeBaseDetail({
       session: { ...makeBaseDetail().session, title: '流式会话' },
     })
-    const resyncedAtGap = makeBaseDetail({
-      session: { ...makeBaseDetail().session, title: '流式会话', status: 'running', messageCount: 2 },
+    // Simulate server completing turn & clearing approval BEFORE HTTP GET was served
+    const authoritativeIdleFromGet = makeBaseDetail({
+      session: { ...makeBaseDetail().session, title: '流式会话', status: 'idle', messageCount: 2 },
+      canRetryLatest: true,
+      pendingApprovals: [],
       messages: [
         ...initial.messages,
-        makeStreamingWidgetMessage('<div>from-get-at-4</div>'),
+        {
+          id: 'entry-2',
+          entryId: 2,
+          role: 'assistant',
+          createdAt: '2026-12-01T00:00:08.000Z',
+          blocks: [{ type: 'text', text: '最终权威结论' }],
+          stopReason: 'stop',
+          errorMessage: null,
+          streaming: false,
+        },
       ],
     })
 
@@ -476,6 +488,7 @@ describe('agent-sessions-api SSE incremental projection', () => {
       onSnapshot: detail => received.push(detail),
       resyncSnapshot,
       resyncRetryBaseMs: 10,
+      resyncCooldownMs: 250,
     })
     const source = MockEventSource.instances[0]!
 
@@ -492,11 +505,11 @@ describe('agent-sessions-api SSE incremental projection', () => {
       updatedAt: '2026-12-01T00:00:04.000Z',
       messageCount: 2,
       canRetryLatest: false,
-      liveMessage: makeStreamingWidgetMessage('<div>delta-4</div>'),
+      liveMessage: makeStreamingWidgetMessage('<div>stale-delta-4</div>'),
     })
     expect(resyncSnapshot).toHaveBeenCalledTimes(1)
 
-    // While GET is in flight, 40ms active stream emits contiguous seq=5 and seq=6
+    // While GET is in flight, older streaming delta & status-patch with an old approval arrive
     source.emitEvent('live-delta', {
       type: 'live-delta',
       seq: 5,
@@ -506,47 +519,41 @@ describe('agent-sessions-api SSE incremental projection', () => {
       updatedAt: '2026-12-01T00:00:05.000Z',
       messageCount: 2,
       canRetryLatest: false,
-      liveMessage: makeStreamingWidgetMessage('<div>delta-5-longer-stream</div>'),
+      liveMessage: makeStreamingWidgetMessage('<div>stale-delta-5-should-not-resurrect</div>'),
     })
-    source.emitEvent('live-delta', {
-      type: 'live-delta',
+    source.emitEvent('status-patch', {
+      type: 'status-patch',
       seq: 6,
       sessionId: 'asess-sse-1',
-      status: 'running',
-      lastError: null,
-      updatedAt: '2026-12-01T00:00:06.000Z',
-      messageCount: 2,
-      canRetryLatest: false,
-      liveMessage: makeStreamingWidgetMessage('<div>delta-6-even-longer-stream</div>'),
+      pendingApprovals: [{
+        approvalId: 'appr-stale-old',
+        taskId: 12,
+        callId: 'call-old',
+        operationId: 'doctor.prescription.create',
+        toolName: 'doctor_create_prescription',
+        title: '旧审批',
+        summary: '不应被回放复活',
+        risk: 'high-risk-write',
+        argumentsPreview: '{}',
+        createdAt: '2026-12-01T00:00:05.000Z',
+        expiresAt: '2026-12-01T00:10:05.000Z',
+      }],
     })
 
-    // Resolve the single GET -> buffered contiguous seq 5 & 6 replay cleanly with NO second GET!
-    deferred.resolve?.(resyncedAtGap)
+    // Resolve GET with authoritative idle state -> MUST NOT resurrect stale streaming block or old approval,
+    // AND MUST NOT immediately fire a 2nd GET during the cooldown window!
+    deferred.resolve?.(authoritativeIdleFromGet)
     await vi.waitFor(() => {
-      expect(received.at(-1)?.messages.at(-1)?.blocks[1]).toMatchObject({
-        type: 'widget',
-        previewHtml: '<div>delta-6-even-longer-stream</div>',
-      })
+      expect(received.at(-1)?.session.status).toBe('idle')
     })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(received.at(-1)?.pendingApprovals).toEqual([])
+    expect(received.at(-1)?.messages.some(m => m.streaming)).toBe(false)
+    await new Promise(resolve => setTimeout(resolve, 25))
     expect(resyncSnapshot).toHaveBeenCalledTimes(1)
 
-    // Next contiguous seq=7 merges locally with still only 1 GET total
-    source.emitEvent('live-delta', {
-      type: 'live-delta',
-      seq: 7,
-      sessionId: 'asess-sse-1',
-      status: 'running',
-      lastError: null,
-      updatedAt: '2026-12-01T00:00:07.000Z',
-      messageCount: 2,
-      canRetryLatest: false,
-      liveMessage: makeStreamingWidgetMessage('<div>delta-7-final-chunk-stream</div>'),
-    })
-    expect(received.at(-1)?.messages.at(-1)?.blocks[1]).toMatchObject({
-      type: 'widget',
-      previewHtml: '<div>delta-7-final-chunk-stream</div>',
-    })
+    // Authoritative SSE snapshot cancels the pending cooldown timer completely
+    source.emitEvent('snapshot', { type: 'snapshot', seq: 7, detail: authoritativeIdleFromGet })
+    await new Promise(resolve => setTimeout(resolve, 280))
     expect(resyncSnapshot).toHaveBeenCalledTimes(1)
 
     unsub()

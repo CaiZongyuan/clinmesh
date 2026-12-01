@@ -497,24 +497,73 @@ function buildCompactIndexLine(
   return null
 }
 
-async function appendAndRotateIndexJsonl(
-  indexPath: string,
-  indexLine: string | null,
-  maxIndexLines: number,
-  maxIndexBytes: number,
-): Promise<void> {
+const FALLBACK_OWNED_INDEX_FILENAME = 'dev-reflections.index.jsonl'
+
+function isOwnedReflectionIndexLine(line: string): boolean {
+  try {
+    const parsed = JSON.parse(line) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return false
+    }
+    const record = parsed as Record<string, unknown>
+    return typeof record.reflectionId === 'string'
+      && record.reflectionId.length > 0
+      && typeof record.file === 'string'
+      && OWNED_REFLECTION_FILENAME_RE.test(record.file)
+  } catch {
+    return false
+  }
+}
+
+async function resolveOwnedIndexPath(realTargetDir: string): Promise<{
+  indexPath: string
+  existingLines: string[]
+}> {
+  const defaultIndexPath = resolve(realTargetDir, 'index.jsonl')
+  await assertSafeTargetFile(realTargetDir, defaultIndexPath)
+
   let existingText = ''
   try {
-    existingText = await readFile(indexPath, 'utf8')
+    existingText = await readFile(defaultIndexPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+      throw error
+    }
+    return { indexPath: defaultIndexPath, existingLines: [] }
+  }
+
+  const defaultLines = existingText
+    .split(/\r?\n/)
+    .filter(line => line.trim().length > 0)
+
+  if (defaultLines.every(isOwnedReflectionIndexLine)) {
+    return { indexPath: defaultIndexPath, existingLines: defaultLines }
+  }
+
+  // Existing `index.jsonl` belongs to unrelated user/tool data: never overwrite or rotate it.
+  const isolatedIndexPath = resolve(realTargetDir, FALLBACK_OWNED_INDEX_FILENAME)
+  await assertSafeTargetFile(realTargetDir, isolatedIndexPath)
+  let isolatedText = ''
+  try {
+    isolatedText = await readFile(isolatedIndexPath, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
       throw error
     }
   }
-
-  const existingLines = existingText
+  const isolatedLines = isolatedText
     .split(/\r?\n/)
     .filter(line => line.trim().length > 0)
+  return { indexPath: isolatedIndexPath, existingLines: isolatedLines }
+}
+
+async function appendAndRotateIndexJsonl(
+  ownedIndex: { indexPath: string; existingLines: string[] },
+  indexLine: string | null,
+  maxIndexLines: number,
+  maxIndexBytes: number,
+): Promise<void> {
+  const { indexPath, existingLines } = ownedIndex
 
   const combined = indexLine === null ? existingLines : [...existingLines, indexLine]
   const lineCapped = combined.slice(-maxIndexLines)
@@ -660,7 +709,6 @@ export async function persistDevReflectionToDisk(
   const shortId = sanitizeShortId(sanitized.reflectionId)
   const fileName = `${datePrefix}-${slugifyCategory(sanitized.category)}-${shortId}.md`
   const fullPath = resolve(realTargetDir, fileName)
-  const indexPath = resolve(realTargetDir, 'index.jsonl')
 
   const maxFiles = Math.max(1, Math.floor(options?.maxFiles ?? DEFAULT_MAX_REFLECTION_FILES))
   const maxFileBytes = Math.max(64, Math.floor(options?.maxFileBytes ?? DEFAULT_MAX_REFLECTION_FILE_BYTES))
@@ -672,10 +720,10 @@ export async function persistDevReflectionToDisk(
 
   await withSerializedReflectionDir(realTargetDir, async () => {
     await assertSafeTargetFile(realTargetDir, fullPath)
-    await assertSafeTargetFile(realTargetDir, indexPath)
+    const ownedIndex = await resolveOwnedIndexPath(realTargetDir)
     await writeFile(fullPath, markdown, 'utf8')
     await pruneOldReflectionFiles(realTargetDir, maxFiles, fileName)
-    await appendAndRotateIndexJsonl(indexPath, indexLine, maxIndexLines, maxIndexBytes)
+    await appendAndRotateIndexJsonl(ownedIndex, indexLine, maxIndexLines, maxIndexBytes)
   })
 
   const realRepoRoot = await realpath(DEFAULT_REPO_ROOT).catch(() => DEFAULT_REPO_ROOT)
