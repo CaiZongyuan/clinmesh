@@ -93,7 +93,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(activeCheck.size).toBe(3)
   })
 
-  it('builds 100% offline single-file HTML stripping external CDN tags and preserving CSP + disclaimer + sources', () => {
+  it('builds 100% offline single-file HTML stripping external CDN tags and preserving CSP + sandbox srcdoc + disclaimer + sources', () => {
     const html = buildOfflineStandaloneHtml({
       title: 'WBC 检验趋势对比',
       artifactId: 'art_0123456789ab',
@@ -103,6 +103,9 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     })
     expect(html).toContain('Content-Security-Policy')
     expect(html).toContain("connect-src 'none'")
+    expect(html).toContain("frame-src 'none'")
+    expect(html).toContain("child-src 'none'")
+    expect(html).toContain('sandbox="allow-scripts"')
     expect(html).toContain('合成演示数据，非正式临床医嘱')
     expect(html).toContain('血常规 WBC')
     expect(html).not.toContain('cdn.evil.test')
@@ -850,7 +853,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(mergeNewerSessionDetail(delayedHttp, sseSnapshot)).toBe(sseSnapshot)
   })
 
-  it('hardens offline HTML export with DOMPurify, lockSandboxEnvironment before user scripts, @ui-sdk/web bundle, and strict CSS/theme sanitization', async () => {
+  it('isolates offline HTML exports inside a sandboxed srcdoc iframe under outer frame-src none CSP while preserving @ui-sdk/web and defense-in-depth lockdown', async () => {
     const uiSdkMod = await import('virtual:clinmesh-ui-sdk-web-raw')
     expect(typeof uiSdkMod.default).toBe('string')
     expect(uiSdkMod.default.length).toBeGreaterThan(10_000)
@@ -862,7 +865,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
         .z { behavior/\\*x*/: url("https://attacker.example/bypass.htc"); -moz-binding\\2f *x*\\2f : url("https://attacker.example/bypass.xml"); }
       </style>
       <div onclick="alert(1)" style="background: -webkit-image-set(url(https://attacker.example/inline.png)); -moz-binding: url(x); behavior/\\*x*/: url(https://attacker.example/inline.htc)">
-        <ui-tabs value="a"><ui-tab-panel value="a">临床指标</ui-tab-panel></ui-tabs>
+        <ui-tabs value="a"><ui-tab-panel value="a">临床指标 "quote" &amp; &lt;/iframe&gt;</ui-tab-panel></ui-tabs>
         <img src="https://attacker.example/track.png" srcset="https://attacker.example/p.png 1x, https://attacker.example/p2.png 2x" onerror="alert(2)" />
         <picture><source srcset="https://attacker.example/pic.webp 1x" /><img src="data:image/png;base64,iVBORw0KGgo=" /></picture>
         <a id="ext" href="https://attacker.example/phish" target="_blank">外链</a>
@@ -870,7 +873,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
         <svg><rect fill="u\\72l(https://attacker.example/svg.png)" /></svg>
       </div>
       <script src="https://attacker.example/evil.js"></script>
-      <script>window.__userWidgetRan = true;</script>
+      <script>window.__userWidgetRan = "ok";</script>
     `
     const exported = buildOfflineStandaloneHtml({
       title: '离线安全验证',
@@ -878,21 +881,54 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
       uiSdkWebCode: uiSdkMod.default,
     })
 
-    const bodySection = exported.slice(exported.indexOf('<section class="cm-exp-body">'), exported.indexOf('</section>'))
+    const outerDoc = new DOMParser().parseFromString(exported, 'text/html')
+    const outerCsp = outerDoc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? ''
+    expect(outerCsp).toContain("default-src 'none'")
+    expect(outerCsp).toContain("connect-src 'none'")
+    expect(outerCsp).toContain("frame-src 'none'")
+    expect(outerCsp).toContain("child-src 'none'")
+    expect(outerCsp).toContain("form-action 'none'")
+    expect(outerCsp).toContain("base-uri 'none'")
+
+    // Outer document must NEVER run model inline scripts directly — only the static resize listener
+    const outerScripts = Array.from(outerDoc.querySelectorAll('script')).map(s => s.textContent ?? '')
+    expect(outerScripts).toHaveLength(1)
+    expect(outerScripts[0]).toContain('installOfflineFrameResizeListener')
+    expect(outerScripts[0]).not.toContain('__userWidgetRan')
+
+    // Model markup and inline scripts live strictly inside <iframe id="cm-export-frame" sandbox="allow-scripts" srcdoc="...">
+    const exportFrame = outerDoc.querySelector('iframe#cm-export-frame')
+    expect(exportFrame).not.toBeNull()
+    expect(exportFrame?.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(exportFrame?.getAttribute('referrerpolicy')).toBe('no-referrer')
+
+    const srcdoc = exportFrame?.getAttribute('srcdoc') ?? ''
+    expect(srcdoc.length).toBeGreaterThan(10_000)
     expect(exported).not.toContain('attacker.example')
-    expect(bodySection).not.toContain('onclick')
-    expect(bodySection).not.toContain('onerror')
-    expect(bodySection).not.toContain('<iframe')
-    expect(bodySection).not.toContain('target="_blank"')
-    expect(bodySection).not.toContain('-webkit-image-set(')
-    expect(bodySection).not.toContain('-moz-binding:')
-    expect(bodySection).not.toContain('behavior:')
-    expect(bodySection).not.toContain('srcset=')
-    expect(bodySection).toContain('data:image/png;base64,iVBORw0KGgo=')
-    expect(bodySection).toContain('<ui-tabs')
-    expect(exported).toContain('lockSandboxEnvironment')
-    expect(exported).toContain('window.__userWidgetRan = true;')
-    expect(exported.indexOf('lockSandboxEnvironment')).toBeLessThan(exported.indexOf('window.__userWidgetRan = true;'))
+    expect(srcdoc).not.toContain('attacker.example')
+
+    const innerDoc = new DOMParser().parseFromString(srcdoc, 'text/html')
+    const innerCsp = innerDoc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? ''
+    expect(innerCsp).toContain("frame-src 'none'")
+    expect(innerCsp).toContain("connect-src 'none'")
+
+    const innerBody = innerDoc.querySelector('#cm-exp-root')?.innerHTML ?? ''
+    expect(innerBody).not.toContain('onclick')
+    expect(innerBody).not.toContain('onerror')
+    expect(innerBody).not.toContain('<iframe')
+    expect(innerBody).not.toContain('target="_blank"')
+    expect(innerBody).not.toContain('-webkit-image-set(')
+    expect(innerBody).not.toContain('-moz-binding:')
+    expect(innerBody).not.toContain('behavior:')
+    expect(innerBody).not.toContain('srcset=')
+    expect(innerBody).toContain('data:image/png;base64,iVBORw0KGgo=')
+    expect(innerBody).toContain('<ui-tabs')
+    expect(innerBody).toContain('临床指标 "quote"')
+
+    expect(srcdoc).toContain('lockSandboxEnvironment')
+    expect(srcdoc).toContain('installOfflineHeightReporter')
+    expect(srcdoc).toContain('window.__userWidgetRan = "ok";')
+    expect(srcdoc.indexOf('lockSandboxEnvironment')).toBeLessThan(srcdoc.indexOf('window.__userWidgetRan = "ok";'))
   })
 
   it('rejects dangerous widget theme variables and sanitizes live runtime CSS/SVG attributes', () => {

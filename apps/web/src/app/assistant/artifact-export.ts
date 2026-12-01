@@ -28,6 +28,16 @@ function escapeStyleValue(value: string): string {
   return value.replace(/<\/(style)/gi, '<\\/$1')
 }
 
+function escapeSrcdocAttribute(html: string): string {
+  return html
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+}
+
+const OFFLINE_EXPORT_CSP_POLICY = `${WIDGET_SANDBOX_CSP_POLICY}; child-src 'none'`
+
 const SVG_EXPORT_FORBIDDEN_TAGS = [
   'script',
   'foreignObject',
@@ -101,13 +111,13 @@ const HTML_EXPORT_ALLOWED_ATTRS = [
 ]
 
 /**
- * Defense-in-depth runtime lockdown embedded in offline standalone HTML exports before user scripts.
- * Note on `file://` semantics: standalone exported files opened directly from disk rely primarily
- * on the document `<meta http-equiv="Content-Security-Policy">` (`connect-src 'none'`, `frame-src 'none'`,
- * `form-action 'none'`, `base-uri 'none'`), while this script neutralizes ambient network and
- * navigation APIs (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `navigator.sendBeacon`,
- * `window.open`, `Location.prototype` navigation methods, and external `<a target>` clicks) as
- * defense-in-depth for local `file://` viewing where HTTP CSP headers are absent.
+ * Defense-in-depth runtime lockdown embedded inside the sandboxed `srcdoc` iframe before user scripts.
+ * Primary isolation is enforced by the browser itself via `<iframe sandbox="allow-scripts" srcdoc="...">`
+ * (opaque origin, no `allow-top-navigation`, no `allow-popups`, no `allow-forms`, no `allow-same-origin`)
+ * combined with the trusted outer document's `<meta http-equiv="Content-Security-Policy">` carrying
+ * `frame-src 'none'; child-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'` —
+ * which hard-blocks top-level navigation, iframe self-navigation (`location.href`, `<meta refresh>`,
+ * `<a href>` clicks), popups, and network requests even when opened directly over `file://`.
  */
 const OFFLINE_LOCK_SANDBOX_ENVIRONMENT_SCRIPT = `(function lockSandboxEnvironment() {
   var nativeApply = Reflect.apply;
@@ -208,6 +218,49 @@ const OFFLINE_LOCK_SANDBOX_ENVIRONMENT_SCRIPT = `(function lockSandboxEnvironmen
     nativeApply(nativePreventDefault, event, []);
     nativeApply(nativeStopImmediatePropagation, event, []);
   }, true);
+})();`
+
+const OFFLINE_INNER_RESIZE_REPORTER_SCRIPT = `(function installOfflineHeightReporter() {
+  var parentWin = window.parent;
+  var post = parentWin && parentWin !== window ? parentWin.postMessage.bind(parentWin) : null;
+  if (!post) return;
+  var root = document.getElementById('cm-exp-root');
+  var lastHeight = 0;
+  var report = function () {
+    var rootHeight = root ? Math.max(root.scrollHeight, root.getBoundingClientRect().height) : 0;
+    var bodyHeight = document.body ? document.body.getBoundingClientRect().height : 0;
+    var next = Math.ceil(Math.max(rootHeight, bodyHeight));
+    if (!Number.isFinite(next) || next <= 0 || next === lastHeight) return;
+    lastHeight = next;
+    try {
+      post({ type: 'cm-export-height', height: next }, '*');
+    } catch (_err) {
+      // Ignore postMessage errors
+    }
+  };
+  if (typeof ResizeObserver === 'function' && root) {
+    var ro = new ResizeObserver(report);
+    ro.observe(root);
+  }
+  window.addEventListener('load', report);
+  report();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(report);
+  }
+})();`
+
+const OFFLINE_OUTER_RESIZE_LISTENER_SCRIPT = `(function installOfflineFrameResizeListener() {
+  var frame = document.getElementById('cm-export-frame');
+  if (!frame) return;
+  window.addEventListener('message', function (event) {
+    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+    var data = event.data;
+    if (!data || typeof data !== 'object' || data.type !== 'cm-export-height') return;
+    var height = Number(data.height);
+    if (!Number.isFinite(height)) return;
+    var clamped = Math.max(160, Math.min(12000, Math.ceil(height)));
+    frame.style.height = clamped + 'px';
+  });
 })();`
 
 export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
@@ -318,64 +371,18 @@ function buildSourcesFooterHtml(sources: readonly ArtifactSource[]): string {
   `
 }
 
-export function buildOfflineStandaloneHtml(input: {
-  title: string
-  html: string
-  sources?: readonly ArtifactSource[] | undefined
-  revision?: number | undefined
-  artifactId?: string | undefined
-  exportedAt?: string | undefined
-  chartUmdCode?: string | null | undefined
-  uiSdkWebCode?: string | null | undefined
-}): string {
-  const theme = readHostWidgetThemeSnapshot()
-  const cssVars = ALLOWED_WIDGET_THEME_VARS
-    .map((key) => {
-      const val = theme.vars[key]
-      if (typeof val !== 'string' || !isSafeWidgetThemeVarValue(val)) return null
-      return `  ${key}: ${escapeStyleValue(val.trim())};`
-    })
-    .filter((line): line is string => line !== null)
-    .join('\n')
-
-  const { bodyHtml: cleanedBody, inlineScripts } = sanitizeHtmlForOfflineExport(input.html)
-  const exportedAt = input.exportedAt ?? new Date().toISOString()
-  const metaParts = [
-    input.artifactId ? `ID: ${input.artifactId}` : null,
-    input.revision !== undefined ? `版本: v${input.revision}` : null,
-    `导出时间: ${exportedAt}`,
-  ].filter(Boolean).join(' · ')
-
-  const chartScriptTag = input.chartUmdCode
-    ? `<script>${escapeInlineScript(input.chartUmdCode)}</script>`
-    : ''
-  const uiSdkWebScriptTag = input.uiSdkWebCode
-    ? `<script>${escapeInlineScript(input.uiSdkWebCode)}</script>`
-    : ''
-  const lockdownScriptTag = `<script>${escapeInlineScript(OFFLINE_LOCK_SANDBOX_ENVIRONMENT_SCRIPT)}</script>`
-  const userScriptTag = inlineScripts.length > 0
-    ? `\n  <script>(function(){\n${escapeInlineScript(inlineScripts.join('\n;\n'))}\n})();</script>`
-    : ''
-
-  return `<!doctype html>
-<html lang="zh-CN"${theme.dark ? ' class="dark"' : ''}>
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="${WIDGET_SANDBOX_CSP_POLICY.replaceAll('"', '&quot;')}" />
-  <title>${escapeHtml(input.title)} — ClinMesh 离线临床分析产物</title>
-  <style>
-    :root {
-      color-scheme: ${theme.dark ? 'dark' : 'light'};
-      --background: ${theme.dark ? '#0f172a' : '#ffffff'};
-      --foreground: ${theme.dark ? '#f8fafc' : '#0f172a'};
-      --card: ${theme.dark ? '#111827' : '#ffffff'};
-      --muted: ${theme.dark ? '#1e293b' : '#f1f5f9'};
-      --muted-foreground: ${theme.dark ? '#94a3b8' : '#475569'};
-      --border: ${theme.dark ? '#334155' : '#e2e8f0'};
+function buildOfflineThemeRootCss(dark: boolean, cssVars: string): string {
+  return `    :root {
+      color-scheme: ${dark ? 'dark' : 'light'};
+      --background: ${dark ? '#0f172a' : '#ffffff'};
+      --foreground: ${dark ? '#f8fafc' : '#0f172a'};
+      --card: ${dark ? '#111827' : '#ffffff'};
+      --muted: ${dark ? '#1e293b' : '#f1f5f9'};
+      --muted-foreground: ${dark ? '#94a3b8' : '#475569'};
+      --border: ${dark ? '#334155' : '#e2e8f0'};
       --primary: #0f766e;
       --primary-foreground: #ffffff;
-      --secondary: ${theme.dark ? '#1e293b' : '#f1f5f9'};
+      --secondary: ${dark ? '#1e293b' : '#f1f5f9'};
       --ring: #0f766e;
       --info: #0284c7;
       --success: #059669;
@@ -401,7 +408,101 @@ ${cssVars}
       --ui-accent-fg: var(--primary-foreground);
       --ui-ring: var(--ring);
       --ui-radius: var(--radius);
+    }`
+}
+
+export function buildOfflineStandaloneHtml(input: {
+  title: string
+  html: string
+  sources?: readonly ArtifactSource[] | undefined
+  revision?: number | undefined
+  artifactId?: string | undefined
+  exportedAt?: string | undefined
+  chartUmdCode?: string | null | undefined
+  uiSdkWebCode?: string | null | undefined
+}): string {
+  const theme = readHostWidgetThemeSnapshot()
+  const cssVars = ALLOWED_WIDGET_THEME_VARS
+    .map((key) => {
+      const val = theme.vars[key]
+      if (typeof val !== 'string' || !isSafeWidgetThemeVarValue(val)) return null
+      return `      ${key}: ${escapeStyleValue(val.trim())};`
+    })
+    .filter((line): line is string => line !== null)
+    .join('\n')
+  const themeRootCss = buildOfflineThemeRootCss(theme.dark, cssVars)
+
+  const { bodyHtml: cleanedBody, inlineScripts } = sanitizeHtmlForOfflineExport(input.html)
+  const exportedAt = input.exportedAt ?? new Date().toISOString()
+  const metaParts = [
+    input.artifactId ? `ID: ${input.artifactId}` : null,
+    input.revision !== undefined ? `版本: v${input.revision}` : null,
+    `导出时间: ${exportedAt}`,
+  ].filter(Boolean).join(' · ')
+
+  const chartScriptTag = input.chartUmdCode
+    ? `<script>${escapeInlineScript(input.chartUmdCode)}</script>`
+    : ''
+  const uiSdkWebScriptTag = input.uiSdkWebCode
+    ? `<script>${escapeInlineScript(input.uiSdkWebCode)}</script>`
+    : ''
+  const lockdownScriptTag = `<script>${escapeInlineScript(OFFLINE_LOCK_SANDBOX_ENVIRONMENT_SCRIPT)}</script>`
+  const resizeReporterScriptTag = `<script>${escapeInlineScript(OFFLINE_INNER_RESIZE_REPORTER_SCRIPT)}</script>`
+  const userScriptTag = inlineScripts.length > 0
+    ? `\n  <script>(function(){\n${escapeInlineScript(inlineScripts.join('\n;\n'))}\n})();</script>`
+    : ''
+  const cspAttr = OFFLINE_EXPORT_CSP_POLICY.replaceAll('"', '&quot;')
+
+  const innerDocumentHtml = `<!doctype html>
+<html lang="zh-CN"${theme.dark ? ' class="dark"' : ''}>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="${cspAttr}" />
+  <style>
+${themeRootCss}
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.6;
+      overflow-x: auto;
     }
+    .cm-exp-body {
+      padding: 18px;
+      background: var(--background);
+    }
+    .cm-exp-body table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .cm-exp-body th, .cm-exp-body td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    .cm-exp-body th { background: var(--muted); color: var(--muted-foreground); font-weight: 600; }
+  </style>
+  ${chartScriptTag}
+  ${uiSdkWebScriptTag}
+  ${lockdownScriptTag}
+</head>
+<body>
+  <div id="cm-exp-root" class="cm-exp-body">
+    ${cleanedBody}
+  </div>
+  ${resizeReporterScriptTag}${userScriptTag}
+</body>
+</html>`
+
+  const outerResizeScriptTag = `<script>${escapeInlineScript(OFFLINE_OUTER_RESIZE_LISTENER_SCRIPT)}</script>`
+
+  return `<!doctype html>
+<html lang="zh-CN"${theme.dark ? ' class="dark"' : ''}>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="${cspAttr}" />
+  <title>${escapeHtml(input.title)} — ClinMesh 离线临床分析产物</title>
+  <style>
+${themeRootCss}
     *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
@@ -436,13 +537,17 @@ ${cssVars}
       font-size: 12px;
       color: var(--muted-foreground);
     }
-    .cm-exp-body {
-      padding: 18px;
+    .cm-exp-frame-wrap {
       background: var(--background);
     }
-    .cm-exp-body table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-    .cm-exp-body th, .cm-exp-body td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); }
-    .cm-exp-body th { background: var(--muted); color: var(--muted-foreground); font-weight: 600; }
+    .cm-exp-frame {
+      display: block;
+      width: 100%;
+      min-height: 240px;
+      height: 480px;
+      border: 0;
+      background: var(--background);
+    }
     .cm-exp-footer {
       padding: 14px 18px;
       border-top: 1px solid var(--border);
@@ -462,9 +567,6 @@ ${cssVars}
     }
     .cm-exp-muted { color: var(--muted-foreground); }
   </style>
-  ${chartScriptTag}
-  ${uiSdkWebScriptTag}
-  ${lockdownScriptTag}
 </head>
 <body>
   <article class="cm-exp-shell">
@@ -475,11 +577,19 @@ ${cssVars}
       </div>
       <div class="cm-exp-banner-disclaimer">ClinMesh 临床只读分析产物 · 合成演示数据，非正式临床医嘱</div>
     </header>
-    <section class="cm-exp-body">
-      ${cleanedBody}
-    </section>
+    <div class="cm-exp-frame-wrap">
+      <iframe
+        id="cm-export-frame"
+        class="cm-exp-frame"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        title="${escapeHtml(input.title)}"
+        srcdoc="${escapeSrcdocAttribute(innerDocumentHtml)}"
+      ></iframe>
+    </div>
     ${buildSourcesFooterHtml(input.sources ?? [])}
-  </article>${userScriptTag}
+  </article>
+  ${outerResizeScriptTag}
 </body>
 </html>
 `
