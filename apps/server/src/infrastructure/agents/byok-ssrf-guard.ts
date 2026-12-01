@@ -432,13 +432,13 @@ export function createByokSsrfGuard(options: {
     return parsed
   }
 
-  const guardedLookup = (
+  const makeGuardedLookup = (port: number) => (
     hostname: string,
     lookupOptions: LookupOptions,
     callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
   ): void => {
     const bareHost = stripIpv6Brackets(hostname)
-    const hostAllowlisted = hostnameMatchesRules(bareHost, null, rules)
+    const hostAllowlisted = hostnameMatchesRules(bareHost, port, rules)
 
     dnsLookup(hostname, { ...lookupOptions, all: true }, (err, addresses) => {
       if (err !== null) {
@@ -451,7 +451,7 @@ export function createByokSsrfGuard(options: {
       }
       for (const entry of addresses) {
         const ip = entry.address
-        const allowed = hostAllowlisted || ipMatchesRules(ip, null, rules)
+        const allowed = hostAllowlisted || ipMatchesRules(ip, port, rules)
         if (!allowed && isPrivateOrNonPublicIp(ip)) {
           callback(
             new ByokSsrfError(`BYOK 主机 "${hostname}" 解析到受限地址 ${ip}（回环/私网/链路本地/元数据），已拦截。`) as NodeJS.ErrnoException,
@@ -469,13 +469,22 @@ export function createByokSsrfGuard(options: {
     })
   }
 
-  const agent = new Agent({
-    connect: {
-      lookup: guardedLookup as NonNullable<ConstructorParameters<typeof Agent>[0]> extends { connect?: infer C }
-        ? C extends { lookup?: infer L } ? L : never
-        : never,
-    },
-  })
+  type AgentConnectLookup = NonNullable<ConstructorParameters<typeof Agent>[0]> extends { connect?: infer C }
+    ? C extends { lookup?: infer L } ? L : never
+    : never
+
+  const agentsByPort = new Map<number, Agent>()
+  const getAgentForPort = (port: number): Agent => {
+    const existing = agentsByPort.get(port)
+    if (existing !== undefined) return existing
+    const created = new Agent({
+      connect: {
+        lookup: makeGuardedLookup(port) as AgentConnectLookup,
+      },
+    })
+    agentsByPort.set(port, created)
+    return created
+  }
 
   const safeFetch: FetchFunction = (async (
     input: string | URL | Request,
@@ -501,6 +510,7 @@ export function createByokSsrfGuard(options: {
     }
 
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+      const targetPort = effectivePort(currentUrl)
       const response = globalThis.fetch !== ORIGINAL_GLOBAL_FETCH
         ? await globalThis.fetch(currentUrl, {
             ...(method === undefined ? {} : { method }),
@@ -515,7 +525,7 @@ export function createByokSsrfGuard(options: {
             ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
             ...(signal === undefined || signal === null ? {} : { signal }),
             redirect: 'manual',
-            dispatcher: agent,
+            dispatcher: getAgentForPort(targetPort),
           })
       if (!REDIRECT_STATUSES.has(response.status)) {
         return response as unknown as Response
@@ -530,8 +540,12 @@ export function createByokSsrfGuard(options: {
         throw new ByokSsrfError('BYOK 请求重定向次数超过安全上限，已拦截。')
       }
 
-      const nextUrl = assertSafeUrl(new URL(location, currentUrl))
-      await response.body?.cancel().catch(() => undefined)
+      let nextUrl: URL
+      try {
+        nextUrl = assertSafeUrl(new URL(location, currentUrl))
+      } finally {
+        await response.body?.cancel().catch(() => undefined)
+      }
 
       if (nextUrl.origin !== currentUrl.origin) {
         for (const sensitiveHeader of SENSITIVE_REDIRECT_HEADERS) {
@@ -552,7 +566,9 @@ export function createByokSsrfGuard(options: {
     assertSafeUrl,
     fetch: safeFetch,
     close: async () => {
-      await agent.close().catch(() => undefined)
+      const agents = [...agentsByPort.values()]
+      agentsByPort.clear()
+      await Promise.all(agents.map(agent => agent.close().catch(() => undefined)))
     },
   }
 }

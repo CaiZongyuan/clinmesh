@@ -514,7 +514,7 @@ export class ClinMeshProviderRegistry {
   readonly #ssrfGuard: ByokSsrfGuard
   readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
-  readonly #selectedTokenBySession = new Map<string, string>()
+  readonly #selectedTokenBySession = new Map<string, string | null>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
   readonly #faux: ReturnType<typeof fauxProvider>
@@ -812,6 +812,9 @@ export class ClinMeshProviderRegistry {
     } else {
       queue.push(entry)
     }
+    if (this.#selectedTokenBySession.get(providerSessionId) === null) {
+      this.#selectedTokenBySession.delete(providerSessionId)
+    }
     return token
   }
 
@@ -863,7 +866,8 @@ export class ClinMeshProviderRegistry {
       return unassociated.config
     }
 
-    this.#selectedTokenBySession.delete(providerSessionId)
+    // Record an explicit strict miss (`null`) so `#activeBinding` cannot fall back to another submission's BYOK key.
+    this.#selectedTokenBySession.set(providerSessionId, null)
     return undefined
   }
 
@@ -876,6 +880,7 @@ export class ClinMeshProviderRegistry {
     const next = queue.filter(entry => entry.token !== token)
     if (next.length === 0) {
       this.#ephemeralBySession.delete(providerSessionId)
+      this.#selectedTokenBySession.delete(providerSessionId)
     } else {
       this.#ephemeralBySession.set(providerSessionId, next)
     }
@@ -900,7 +905,7 @@ export class ClinMeshProviderRegistry {
         } else {
           this.#ephemeralBySession.set(sessionId, remaining)
           const selected = this.#selectedTokenBySession.get(sessionId)
-          if (selected !== undefined && !remaining.some(e => e.token === selected)) {
+          if (typeof selected === 'string' && !remaining.some(e => e.token === selected)) {
             this.#selectedTokenBySession.delete(sessionId)
           }
         }
@@ -919,41 +924,61 @@ export class ClinMeshProviderRegistry {
   }
 
   hasEphemeralBinding(providerSessionId: string): boolean {
-    return this.#activeBinding(providerSessionId) !== undefined
+    return this.#validBindings(providerSessionId).length > 0
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.#ephemeralBySession.clear()
     this.#selectedTokenBySession.clear()
     this.#lastTtftBySession.clear()
-    void this.#ssrfGuard.close()
+    await this.#ssrfGuard.close()
   }
 
   peekActiveTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
     return this.#activeBinding(providerSessionId)?.config
   }
 
-  #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
+  /**
+   * Peeks the next queued turn's non-secret model/thinking config after releasing a finished turn so
+   * `conversation.configure` can align model metadata ahead of the next turn's `beforeRequest`.
+   */
+  peekNextQueuedTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
     if (providerSessionId === undefined) return undefined
+    return this.#validBindings(providerSessionId)[0]?.config
+  }
+
+  #validBindings(providerSessionId: string): EphemeralTurnBinding[] {
     const queue = this.#ephemeralBySession.get(providerSessionId)
-    if (queue === undefined) return undefined
+    if (queue === undefined) return []
     const now = Date.now()
     const valid = queue.filter(entry => now - entry.createdAt <= this.#ephemeralBindingTtlMs)
     if (valid.length !== queue.length) {
       if (valid.length === 0) {
         this.#ephemeralBySession.delete(providerSessionId)
         this.#selectedTokenBySession.delete(providerSessionId)
-        return undefined
+        return []
       }
       this.#ephemeralBySession.set(providerSessionId, valid)
     }
+    return valid
+  }
+
+  #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
+    if (providerSessionId === undefined) return undefined
+    const valid = this.#validBindings(providerSessionId)
+    if (valid.length === 0) return undefined
     const selectedToken = this.#selectedTokenBySession.get(providerSessionId)
+    if (selectedToken === null) {
+      // Explicit strict miss from `selectBindingForSubmissions`: never borrow another submission's BYOK key.
+      return undefined
+    }
     if (selectedToken !== undefined) {
       const matched = valid.find(entry => entry.token === selectedToken)
       if (matched !== undefined) return matched
       this.#selectedTokenBySession.delete(providerSessionId)
     }
-    return valid.find(entry => entry.submissionId === undefined) ?? valid[0]
+    // Never select an entry tagged with a specific `submissionId` unless it matched `#selectedTokenBySession`.
+    return valid.find(entry => entry.submissionId === undefined)
   }
 
   #collectActiveSecrets(): Set<string> {

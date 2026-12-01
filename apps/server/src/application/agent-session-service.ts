@@ -1685,7 +1685,7 @@ export class AgentSessionService {
     const { providerSessionId, bindingToken } = binding
     const release = async () => {
       this.#providers.releaseTurn(providerSessionId, bindingToken)
-      const nextQueued = this.#providers.peekActiveTurnConfig(providerSessionId)
+      const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)
       if (nextQueued !== undefined) {
         await conversation.configure({
           model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
@@ -1783,7 +1783,7 @@ export class AgentSessionService {
     this.#activeActorByConversation.clear()
     this.#lastTurnModelBySession.clear()
     this.#queuedBindingBySubmission.clear()
-    this.#providers.close()
+    await this.#providers.close()
     this.#openArtifact.close()
     await this.#harness.close(BACKGROUND_CONTEXT)
     await this.#adapter.close()
@@ -2183,7 +2183,7 @@ export class AgentSessionService {
         .finally(async () => {
           this.#queuedBindingBySubmission.delete(submission.id)
           this.#providers.releaseTurn(providerSessionId, bindingToken)
-          const nextQueued = this.#providers.peekActiveTurnConfig(providerSessionId)
+          const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)
           if (nextQueued !== undefined) {
             await conversation.configure({
               model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
@@ -3483,6 +3483,7 @@ export class AgentSessionService {
         whenBusy: 'reject',
       }, BACKGROUND_CONTEXT)
       this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
+      this.#providers.selectBindingForSubmissions(providerSessionId, [submission.id])
 
       const settled = await (async () => {
         const onAbort = () => {

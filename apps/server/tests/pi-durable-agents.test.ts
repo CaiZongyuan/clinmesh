@@ -48,10 +48,20 @@ import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../sr
 
 const origin = 'http://localhost'
 const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
+const providerRegistries: ClinMeshProviderRegistry[] = []
 const directories: string[] = []
+
+function createTrackedProviderRegistry(
+  options?: ConstructorParameters<typeof ClinMeshProviderRegistry>[0],
+): ClinMeshProviderRegistry {
+  const registry = new ClinMeshProviderRegistry(options)
+  providerRegistries.push(registry)
+  return registry
+}
 
 afterEach(async () => {
   await Promise.all(runtimes.splice(0).map(runtime => runtime.close()))
+  await Promise.all(providerRegistries.splice(0).map(registry => registry.close()))
   await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
 })
 
@@ -1488,7 +1498,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const attackerBaseUrl = 'https://attacker.example.invalid/v1'
     const serverSecret = 'sk-server-default-secret-999'
 
-    const registry = new ClinMeshProviderRegistry({
+    const registry = createTrackedProviderRegistry({
       serverDefault: {
         provider: 'openai-compatible',
         baseUrl: trustedBaseUrl,
@@ -1734,7 +1744,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const turnOneSecret = 'ephemeral-byok-alpha-778899'
     const turnTwoSecret = 'ephemeral-byok-beta-445566'
 
-    const registry = new ClinMeshProviderRegistry({
+    const registry = createTrackedProviderRegistry({
       serverDefault: {
         provider: 'openai-compatible',
         baseUrl: 'https://trusted-provider.example.invalid/v1',
@@ -1780,7 +1790,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
   })
 
   it('applies a queued follow-up turn model, provider, thinking level, and credentials when it promotes to active', async () => {
-    const registry = new ClinMeshProviderRegistry()
+    const registry = createTrackedProviderRegistry()
     const seenDispatches: Array<{ url: string; auth: string; xApiKey: string; model: string }> = []
     const originalFetch = globalThis.fetch
     globalThis.fetch = (async (input, init) => {
@@ -2016,7 +2026,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
 
   it('returns structured AGENT_AUTH_CONTEXT_EXPIRED when EphemeralTurnBinding expires or is lost, recovers on re-bind, and cleans memory maps on delete/close', async () => {
     // 1. Unit check on EphemeralTurnBinding TTL expiration + structured recoverable error + re-bind recovery
-    const registry = new ClinMeshProviderRegistry({ ephemeralBindingTtlMs: 25 })
+    const registry = createTrackedProviderRegistry({ ephemeralBindingTtlMs: 25 })
     const model = registry.models.getModel(INTERNAL_PROVIDER_IDS.openaiCompatible, 'gpt-4.1-mini')!
     const sessionKey = 'prov-session-expired-1'
     registry.bindTurn(sessionKey, {
@@ -2271,14 +2281,107 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(probeRedirectBody.errorCode).toBe('LLM_SSRF_BLOCKED')
       expect(victimHits).toBe(0)
     } finally {
+      redirectorServer.closeAllConnections()
+      victimServer.closeAllConnections()
       await new Promise<void>(r => redirectorServer.close(() => r()))
       await new Promise<void>(r => victimServer.close(() => r()))
     }
   })
 
+  it('allows port-pinned hostname allowlist entries (localhost:<port>) through guardedLookup while blocking other ports (#638 review fix #1)', async () => {
+    const { createServer } = await import('node:http')
+    let allowedPortHits = 0
+    const allowedPortServer = createServer((_req, res) => {
+      allowedPortHits += 1
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' })
+      res.write(`data: ${JSON.stringify({
+        id: 'chatcmpl-port-pinned',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: 'gpt-4.1-mini',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: null }],
+      })}\n\n`)
+      res.write(`data: ${JSON.stringify({
+        id: 'chatcmpl-port-pinned',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: 'gpt-4.1-mini',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      })}\n\n`)
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>(r => allowedPortServer.listen(0, () => r()))
+    const allowedAddr = allowedPortServer.address()
+    const allowedPort = typeof allowedAddr === 'object' && allowedAddr !== null ? allowedAddr.port : 0
+
+    let blockedPortHits = 0
+    const blockedPortServer = createServer((_req, res) => {
+      blockedPortHits += 1
+      res.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
+      res.end(JSON.stringify({ ok: false }))
+    })
+    await new Promise<void>(r => blockedPortServer.listen(0, () => r()))
+    const blockedAddr = blockedPortServer.address()
+    const blockedPort = typeof blockedAddr === 'object' && blockedAddr !== null ? blockedAddr.port : 0
+
+    try {
+      const { runtime: hostPortRuntime } = await createTestRuntime({
+        llmAllowPrivateHosts: [`localhost:${allowedPort}`],
+      })
+      const hpDoctorCookie = await signIn(hostPortRuntime, 'doctor@demo.clinmesh.local')
+
+      const okRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          cookie: hpDoctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-port-pinned',
+        },
+        body: JSON.stringify({
+          mode: 'live',
+          provider: 'openai-compatible',
+          baseUrl: `http://localhost:${allowedPort}/v1`,
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(okRes.status).toBe(200)
+      const okBody = testLlmProviderResponseSchema.parse(await okRes.json())
+      expect(okBody.ok).toBe(true)
+      expect(allowedPortHits).toBe(1)
+
+      const denyOtherPortRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          cookie: hpDoctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-other-port',
+        },
+        body: JSON.stringify({
+          mode: 'live',
+          provider: 'openai-compatible',
+          baseUrl: `http://localhost:${blockedPort}/v1`,
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(denyOtherPortRes.status).toBe(200)
+      const denyOtherPortBody = testLlmProviderResponseSchema.parse(await denyOtherPortRes.json())
+      expect(denyOtherPortBody.ok).toBe(false)
+      expect(denyOtherPortBody.errorCode).toBe('LLM_SSRF_BLOCKED')
+      expect(blockedPortHits).toBe(0)
+    } finally {
+      allowedPortServer.closeAllConnections()
+      blockedPortServer.closeAllConnections()
+      await new Promise<void>(r => allowedPortServer.close(() => r()))
+      await new Promise<void>(r => blockedPortServer.close(() => r()))
+    }
+  })
+
   it('selects ephemeral BYOK bindings per submissionId on steering/followUp and wipes bindings on stopClinicianSession (#638 Item 5)', async () => {
     // 1. Per-submissionId selection in ClinMeshProviderRegistry
-    const registry = new ClinMeshProviderRegistry()
+    const registry = createTrackedProviderRegistry()
     const cfg1 = registry.resolveTurnConfig('assistant', new Headers({
       [LLM_RUNTIME_HEADERS.mode]: 'live',
       [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
@@ -2299,18 +2402,40 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const tok2 = registry.bindTurn(provSess, cfg2)
     registry.associateSubmission(provSess, tok2, 102)
 
+    // Before selectBindingForSubmissions runs, #activeBinding MUST NOT pick a submission-tagged entry
+    expect(registry.peekActiveTurnConfig(provSess)).toBeUndefined()
+
     // When both submission 101 and steering submission 102 are active in run.inputs, steering (102) wins
     expect(registry.selectBindingForSubmissions(provSess, [101, 102])?.modelId).toBe('model-turn-2')
     expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-2')
 
     // When only submission 101 is active, submission 101 gets its own binding
     expect(registry.selectBindingForSubmissions(provSess, [101])?.modelId).toBe('model-turn-1')
+    expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-1')
 
-    // Releasing submission 101 must NOT silently fall back to submission 102's binding when selecting for [101]
+    // Releasing submission 101 must NOT silently fall back to submission 102's binding when selecting for [101] (#638 review fix #4)
     registry.releaseTurn(provSess, tok1)
     expect(registry.selectBindingForSubmissions(provSess, [101])).toBeUndefined()
+    expect(registry.peekActiveTurnConfig(provSess)).toBeUndefined()
+
+    // Actually dispatching streamSimple after an unmatched submission MUST fail closed and NEVER send submission 102's BYOK key
+    const model = registry.models.getModel(INTERNAL_PROVIDER_IDS.openaiCompatible, 'model-turn-1')!
+    const missStream = registry.models.streamSimple(
+      model,
+      {
+        systemPrompt: 'test',
+        messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }],
+      },
+      { sessionId: provSess },
+    )
+    const missResult = await missStream.result()
+    expect(missResult.stopReason).toBe('error')
+    expect(missResult.errorMessage).toContain('AGENT_AUTH_CONTEXT_EXPIRED')
+    expect(missResult.errorMessage).not.toContain('sk-key-turn-2')
+
     // Submission 102 still keeps its own binding until released
     expect(registry.selectBindingForSubmissions(provSess, [102])?.modelId).toBe('model-turn-2')
+    expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-2')
     registry.releaseTurn(provSess, tok2)
 
     // 2. stopClinicianSession wipes activeHisAuthCount and ephemeral provider bindings immediately

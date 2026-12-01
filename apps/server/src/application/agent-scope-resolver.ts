@@ -58,9 +58,13 @@ const ENCOUNTER_SEARCHABLE_FHIR_TYPES = new Set([
 export const BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS = new Set([
   'inpatient.admission.swap-bed',
   'patient.search',
+  'patient.create',
   'doctor.queue.list',
   'inpatient.admission.list',
   'registration.list',
+  'registration.synthetic-case.list',
+  'registration.synthetic-case.start',
+  'registration.synthetic-case.start-inpatient',
   'triage.queue.list',
   'billing.queue.list',
   'pharmacy.queue.list',
@@ -518,7 +522,7 @@ function lookupChargeRecordScope(
     WHERE workspace_id = ? AND epoch = ? AND charge_item_id = ?
   `).get(ws.workspaceId, ws.epoch, chargeItemId) as { case_id: string } | undefined
   if (row === undefined) return null
-  return lookupOutpatientCaseByCaseId(database, ws, row.case_id)
+  return resolveCaseOrAdmissionScope(database, ws, row.case_id)
 }
 
 function lookupCollectionTransactionScope(
@@ -574,6 +578,15 @@ function assertSubResourceOwnership(
     return database
   }
 
+  // 0. doctor.completed-cases.list (optional patientId -> must strictly match bound patient)
+  if (operationId === 'doctor.completed-cases.list') {
+    const requestedPatientId = trimOrNull(input.patientId)
+    if (requestedPatientId === null || bound.patientId === null || requestedPatientId !== bound.patientId) {
+      scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），doctor.completed-cases.list 必须显式限定当前患者 patientId。`)
+    }
+    return
+  }
+
   // 1. prescription.withdraw
   if (operationId === 'prescription.withdraw') {
     const prescriptionId = trimOrNull(input.prescriptionId)
@@ -600,7 +613,7 @@ function assertSubResourceOwnership(
     `).get(ws.workspaceId, ws.epoch, serviceRequestId) as { case_id: string } | undefined
     let target: ResolvedPatientScope | null = labRow === undefined
       ? null
-      : lookupOutpatientCaseByCaseId(db, ws, labRow.case_id)
+      : resolveCaseOrAdmissionScope(db, ws, labRow.case_id)
     if (target === null) {
       const caseRow = db.driver.prepare(`
         SELECT case_id, encounter_id, patient_id FROM outpatient_case
@@ -632,7 +645,7 @@ function assertSubResourceOwnership(
     `).get(ws.workspaceId, ws.epoch, requestId) as
       | { case_id: string; diagnostic_report_id: string | null }
       | undefined
-    const target = row === undefined ? null : lookupOutpatientCaseByCaseId(db, ws, row.case_id)
+    const target = row === undefined ? null : resolveCaseOrAdmissionScope(db, ws, row.case_id)
     assertTargetMatchesBoundScope(bound, target, `requestId=${requestId}`)
     const diagnosticReportId = trimOrNull(input.diagnosticReportId)
     if (diagnosticReportId !== null) {

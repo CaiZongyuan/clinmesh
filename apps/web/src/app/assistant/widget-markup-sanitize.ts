@@ -1,24 +1,96 @@
 export const SAFE_LOCAL_FRAGMENT_RE = /^#[A-Za-z0-9_-]+$/
 export const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i
 const SAFE_BLOB_URL_RE = /^blob:/i
+const SRCSET_DESCRIPTOR_RE = /^\d+(?:\.\d+)?[wx]$/i
 
 export function decodeCssEscapesAndComments(rawCss: string): string {
-  const withoutComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
-  return withoutComments
-    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_match, hex: string) => {
-      const codePoint = Number.parseInt(hex, 16)
-      if (
-        !Number.isFinite(codePoint)
-        || codePoint <= 0
-        || codePoint > 0x10ffff
-        || (codePoint >= 0xd800 && codePoint <= 0xdfff)
-      ) {
-        return '\uFFFD'
+  let current = rawCss
+  for (let iter = 0; iter < 4; iter += 1) {
+    const next = current
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_match, hex: string) => {
+        const codePoint = Number.parseInt(hex, 16)
+        if (
+          !Number.isFinite(codePoint)
+          || codePoint <= 0
+          || codePoint > 0x10ffff
+          || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ) {
+          return '\uFFFD'
+        }
+        return String.fromCodePoint(codePoint)
+      })
+      .replace(/\\([^\r\n\f])/g, '$1')
+      .replaceAll('\\', '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
+export function isSafeWidgetAssetUrl(
+  rawUrl: string,
+  options: { tag: string; allowRasterData: boolean; allowBlobMedia: boolean },
+): boolean {
+  const value = rawUrl.trim()
+  if (value.length === 0) return false
+  const isAllowedRaster = options.allowRasterData
+    && (options.tag === 'img' || options.tag === 'source')
+    && SAFE_RASTER_DATA_IMAGE_RE.test(value)
+  const isAllowedBlob = options.allowBlobMedia
+    && (options.tag === 'img' || options.tag === 'video' || options.tag === 'audio' || options.tag === 'source')
+    && SAFE_BLOB_URL_RE.test(value)
+  return isAllowedRaster || isAllowedBlob
+}
+
+function sanitizeSrcsetValue(
+  rawSrcset: string,
+  options: { tag: string; allowRasterData: boolean; allowBlobMedia: boolean },
+): string | null {
+  const sanitizedCandidates: string[] = []
+  let pos = 0
+  const len = rawSrcset.length
+
+  while (pos < len) {
+    while (pos < len && /[\s,]/.test(rawSrcset[pos]!)) pos += 1
+    if (pos >= len) break
+
+    let urlEnd = pos
+    if (rawSrcset.slice(pos, pos + 5).toLowerCase() === 'data:') {
+      let seenComma = false
+      while (urlEnd < len) {
+        const ch = rawSrcset[urlEnd]!
+        if (/\s/.test(ch)) break
+        if (ch === ',') {
+          if (seenComma) break
+          seenComma = true
+        }
+        urlEnd += 1
       }
-      return String.fromCodePoint(codePoint)
-    })
-    .replace(/\\([^\r\n\f])/g, '$1')
-    .replaceAll('\\', '')
+    } else {
+      while (urlEnd < len && !/[\s,]/.test(rawSrcset[urlEnd]!)) urlEnd += 1
+    }
+
+    const candidateUrl = rawSrcset.slice(pos, urlEnd).trim()
+    pos = urlEnd
+
+    while (pos < len && /\s/.test(rawSrcset[pos]!)) pos += 1
+    let descEnd = pos
+    while (descEnd < len && rawSrcset[descEnd] !== ',') descEnd += 1
+    const descriptor = rawSrcset.slice(pos, descEnd).trim()
+    pos = descEnd < len ? descEnd + 1 : descEnd
+
+    if (
+      !isSafeWidgetAssetUrl(candidateUrl, options)
+      || (descriptor.length > 0 && !SRCSET_DESCRIPTOR_RE.test(descriptor))
+    ) {
+      return null
+    }
+    sanitizedCandidates.push(descriptor.length > 0 ? `${candidateUrl} ${descriptor}` : candidateUrl)
+  }
+
+  return sanitizedCandidates.length > 0 ? sanitizedCandidates.join(', ') : null
 }
 
 export function sanitizeCssUrlReferences(
@@ -77,12 +149,25 @@ export function sanitizeWidgetContainerTree(
         continue
       }
       const value = el.getAttribute(attrName)?.trim() ?? ''
-      const isAllowedRaster = tag === 'img' && SAFE_RASTER_DATA_IMAGE_RE.test(value)
-      const isAllowedBlob = allowBlobMedia
-        && (tag === 'img' || tag === 'video' || tag === 'audio' || tag === 'source')
-        && SAFE_BLOB_URL_RE.test(value)
-      if (!isAllowedRaster && !isAllowedBlob) {
+      if (!isSafeWidgetAssetUrl(value, { tag, allowRasterData, allowBlobMedia })) {
         el.removeAttribute(attrName)
+      }
+    }
+
+    if (el.hasAttribute('srcset')) {
+      if (options.mode === 'svg-export') {
+        el.removeAttribute('srcset')
+      } else {
+        const sanitizedSrcset = sanitizeSrcsetValue(el.getAttribute('srcset') ?? '', {
+          tag,
+          allowRasterData,
+          allowBlobMedia,
+        })
+        if (sanitizedSrcset === null) {
+          el.removeAttribute('srcset')
+        } else {
+          el.setAttribute('srcset', sanitizedSrcset)
+        }
       }
     }
 
@@ -112,7 +197,14 @@ export function sanitizeWidgetContainerTree(
 
     for (const attr of Array.from(el.attributes)) {
       const lowerName = attr.name.toLowerCase()
-      if (lowerName === 'style' || lowerName === 'href' || lowerName === 'xlink:href' || lowerName === 'src' || lowerName === 'poster') {
+      if (
+        lowerName === 'style'
+        || lowerName === 'href'
+        || lowerName === 'xlink:href'
+        || lowerName === 'src'
+        || lowerName === 'poster'
+        || lowerName === 'srcset'
+      ) {
         continue
       }
       const decodedAttr = decodeCssEscapesAndComments(attr.value)

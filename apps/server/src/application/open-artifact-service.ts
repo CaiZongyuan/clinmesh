@@ -169,6 +169,7 @@ async function readResponseBytesWithCap(resp: Response, maxBytes: number): Promi
   if (declaredLen !== null) {
     const parsedLen = Number.parseInt(declaredLen, 10)
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      await resp.body?.cancel().catch(() => undefined)
       throw new OpenArtifactServiceError('OPEN_ARTIFACT_THUMBNAIL_TOO_LARGE', '缩略图体积超过上限。', 502)
     }
   }
@@ -1301,9 +1302,13 @@ export class OpenArtifactService {
     } catch {
       return null
     }
-    if (!resp.ok) return null
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => undefined)
+      return null
+    }
     const contentType = normalizeThumbnailMime(resp.headers.get('content-type'))
     if (contentType === null) {
+      await resp.body?.cancel().catch(() => undefined)
       throw new OpenArtifactServiceError(
         'OPEN_ARTIFACT_UNSAFE_THUMBNAIL',
         '缩略图 MIME 类型不受支持（仅允许 PNG/JPEG/WebP/GIF 光栅图片）。',

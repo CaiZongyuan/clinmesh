@@ -2432,5 +2432,99 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       'command.receipt.get',
       { operationId: 'doctor.case.get', idempotencyKey: 'idem-pat-b-1' },
     )).toThrow(/AGENT_SCOPE_CONFLICT/)
+
+    // 6. ID-less / optional-patientId ops in a bound session (#638 review fix #3)
+    for (const [opId, args] of [
+      ['patient.create', { name: '新患者', gender: 'male', birthDate: '1990-01-01', identifier: 'ID-1' }],
+      ['registration.synthetic-case.list', {}],
+      ['doctor.completed-cases.list', {}],
+      ['doctor.completed-cases.list', { patientId: patientB }],
+    ] as const) {
+      expect(
+        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        `Expected AGENT_SCOPE_CONFLICT for ${opId}`,
+      ).toThrow(/AGENT_SCOPE_CONFLICT/)
+    }
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'doctor.completed-cases.list',
+      { patientId: patientA },
+    )).not.toThrow()
+
+    // 7. Bound inpatient session succeeds on its OWN inpatient lab/service requests and blocks another inpatient's (#638 review fix #2)
+    const wardRow = db.prepare(`
+      SELECT ward_id, organization_id
+      FROM inpatient_ward
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1'
+      LIMIT 1
+    `).get() as { ward_id: string; organization_id: string }
+    const admA = 'adm-scope-inp-a'
+    const admB = 'adm-scope-inp-b'
+    db.prepare(`
+      INSERT INTO inpatient_admission (
+        workspace_id, epoch, admission_id, patient_id, inpatient_number,
+        admission_route, ward_id, organization_id, status, registered_at
+      ) VALUES
+        ('workspace-demo', 'epoch-1', ?, ?, 'IP-SCOPE-A', 'direct', ?, ?, 'admitted', ?),
+        ('workspace-demo', 'epoch-1', ?, ?, 'IP-SCOPE-B', 'direct', ?, ?, 'admitted', ?)
+    `).run(admA, patientA, wardRow.ward_id, wardRow.organization_id, nowIso, admB, patientB, wardRow.ward_id, wardRow.organization_id, nowIso)
+    db.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, admission_id, patient_id, encounter_id
+      ) VALUES
+        ('workspace-demo', 'epoch-1', ?, ?, ?, ?),
+        ('workspace-demo', 'epoch-1', ?, ?, ?, ?)
+    `).run(admA, admA, patientA, admA, admB, admB, patientB, admB)
+    db.prepare(`
+      INSERT INTO laboratory_request (
+        workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id, reference_json, indication_code,
+        service_request_id, execution_task_id, status, version, authored_by, authored_at
+      ) VALUES
+        ('workspace-demo', 'epoch-1', 'req-inp-a-1', ?, 'laboratory', 'lab-cbc', '{}', 'fever', 'sr-inp-a-1', 'task-inp-a-1', 'issued', 1, 'actor-inpatient-doctor', ?),
+        ('workspace-demo', 'epoch-1', 'req-inp-b-1', ?, 'laboratory', 'lab-cbc', '{}', 'fever', 'sr-inp-b-1', 'task-inp-b-1', 'issued', 1, 'actor-inpatient-doctor', ?)
+    `).run(admA, nowIso, admB, nowIso)
+
+    const inpatientAuthA: EphemeralHisAuthContext = {
+      cookie: visitA.doctorCookie,
+      origin,
+      roleCode: 'inpatient-doctor',
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      actorId: 'actor-inpatient-doctor',
+      caseId: admA,
+      encounterId: admA,
+      patientId: patientA,
+    }
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'laboratory-request.cancel',
+      { requestId: 'req-inp-a-1' },
+    )).not.toThrow()
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'imaging-report.acknowledge',
+      { requestId: 'req-inp-a-1' },
+    )).not.toThrow()
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'service.complete',
+      { serviceRequestId: 'sr-inp-a-1' },
+    )).not.toThrow()
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'laboratory-request.cancel',
+      { requestId: 'req-inp-b-1' },
+    )).toThrow(/AGENT_SCOPE_CONFLICT/)
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'service.complete',
+      { serviceRequestId: 'sr-inp-b-1' },
+    )).toThrow(/AGENT_SCOPE_CONFLICT/)
   })
 })

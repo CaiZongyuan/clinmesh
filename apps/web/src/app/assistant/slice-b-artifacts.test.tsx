@@ -859,10 +859,12 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
       <style>
         .x { background: -webkit-image-set(url("https://attacker.example/a.png") 1x); -moz-binding: url("https://attacker.example/xbl.xml"); }
         .y { background: u\\72l("https://attacker.example/escaped.png"); behavior: url(https://attacker.example/htc); }
+        .z { behavior/\\*x*/: url("https://attacker.example/bypass.htc"); -moz-binding\\2f *x*\\2f : url("https://attacker.example/bypass.xml"); }
       </style>
-      <div onclick="alert(1)" style="background: -webkit-image-set(url(https://attacker.example/inline.png)); -moz-binding: url(x)">
+      <div onclick="alert(1)" style="background: -webkit-image-set(url(https://attacker.example/inline.png)); -moz-binding: url(x); behavior/\\*x*/: url(https://attacker.example/inline.htc)">
         <ui-tabs value="a"><ui-tab-panel value="a">临床指标</ui-tab-panel></ui-tabs>
-        <img src="https://attacker.example/track.png" onerror="alert(2)" />
+        <img src="https://attacker.example/track.png" srcset="https://attacker.example/p.png 1x, https://attacker.example/p2.png 2x" onerror="alert(2)" />
+        <picture><source srcset="https://attacker.example/pic.webp 1x" /><img src="data:image/png;base64,iVBORw0KGgo=" /></picture>
         <a id="ext" href="https://attacker.example/phish" target="_blank">外链</a>
         <iframe src="https://attacker.example/frame"></iframe>
         <svg><rect fill="u\\72l(https://attacker.example/svg.png)" /></svg>
@@ -885,6 +887,8 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(bodySection).not.toContain('-webkit-image-set(')
     expect(bodySection).not.toContain('-moz-binding:')
     expect(bodySection).not.toContain('behavior:')
+    expect(bodySection).not.toContain('srcset=')
+    expect(bodySection).toContain('data:image/png;base64,iVBORw0KGgo=')
     expect(bodySection).toContain('<ui-tabs')
     expect(exported).toContain('lockSandboxEnvironment')
     expect(exported).toContain('window.__userWidgetRan = true;')
@@ -907,7 +911,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(isSafeWidgetThemeVarValue('ui-sans-serif, system-ui, "PingFang SC", sans-serif')).toBe(true)
 
     const css = sanitizeWidgetCssText(
-      '.a { background: -webkit-image-set(url(https://evil.example/a.png)); -moz-binding: url(x); behavior: url(y); background-image: u/**/\\72l(https://evil.example/b.png); } @namespace svg url(https://evil.example); </style><script>x</script>',
+      '.a { background: -webkit-image-set(url(https://evil.example/a.png)); -moz-binding: url(x); behavior: url(y); behavior/\\*x*/: url(https://evil.example/z.htc); -moz-binding\\2f *x*\\2f : url(https://evil.example/z.xml); background-image: u/**/\\72l(https://evil.example/b.png); } @namespace svg url(https://evil.example); </style><script>x</script>',
       { allowRasterData: true },
     )
     expect(css).not.toContain('evil.example')
@@ -919,14 +923,21 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
 
     const container = document.createElement('div')
     container.innerHTML = `
-      <div style="background: -webkit-image-set(url(https://evil.example/s.png)); -moz-binding: url(x)"></div>
+      <div style="background: -webkit-image-set(url(https://evil.example/s.png)); -moz-binding\\2f *x*\\2f : url(x); behavior/\\*x*/: url(y)"></div>
       <svg><rect filter="u\\72l(https://evil.example/f.svg)" fill="url(#safe_grad)"></rect><image href="data:image/svg+xml;base64,PHN2Zz4=" /></svg>
-      <img src="https://evil.example/img.png" />
+      <img id="bad-srcset" src="https://evil.example/img.png" srcset="https://evil.example/p.png 1x" />
+      <source id="bad-source" srcset="https://evil.example/s.png 1x, https://evil.example/s2.png 2x" />
+      <img id="good-srcset" srcset="data:image/png;base64,iVBORw0KGgo= 1x" />
       <a href="https://evil.example/link" target="_blank">Link</a>
     `
     sanitizeWidgetContainerTree(container, { mode: 'live-runtime' })
     expect(container.innerHTML).not.toContain('evil.example')
     expect(container.innerHTML).not.toContain('image/svg+xml')
+    expect(container.innerHTML).not.toContain('-moz-binding:')
+    expect(container.innerHTML).not.toContain('behavior:')
+    expect(container.querySelector('#bad-srcset')?.hasAttribute('srcset')).toBe(false)
+    expect(container.querySelector('#bad-source')?.hasAttribute('srcset')).toBe(false)
+    expect(container.querySelector('#good-srcset')?.getAttribute('srcset')).toBe('data:image/png;base64,iVBORw0KGgo= 1x')
     expect(container.innerHTML).toContain('url(#safe_grad)')
     expect(container.querySelector('a')?.getAttribute('href')).toBe('#')
     expect(container.querySelector('a')?.hasAttribute('target')).toBe(false)
