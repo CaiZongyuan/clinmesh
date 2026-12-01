@@ -8,10 +8,17 @@ import {
 } from '@earendil-works/pi-durable'
 import { TOOL_DEFINITIONS, toolCallContent } from '@open-artifact/protocol'
 import { z } from 'zod'
-import { OpenArtifactService, OpenArtifactServiceError } from './open-artifact-service.ts'
+import {
+  assertSafeOpenArtifactToolArgs,
+  OpenArtifactService,
+  OpenArtifactServiceError,
+  type OpenArtifactOwnerScope,
+} from './open-artifact-service.ts'
 
 export interface OpenArtifactSessionContext {
   readonly sessionId: string
+  readonly actorId: string
+  readonly workspaceId?: string | undefined
   readonly kind: 'clinician-assistant' | 'patient-agent'
   readonly presentationEnabled: boolean
   readonly isClinicalDrawer: boolean
@@ -165,9 +172,15 @@ export function createOpenArtifactToolsBundle(options: {
   openArtifact: OpenArtifactService
   resolveSessionContext: (conversationId: ConversationId) => Promise<OpenArtifactSessionContext | undefined>
 }): OpenArtifactToolsBundle {
+  const toOwnerScope = (ctx: OpenArtifactSessionContext): OpenArtifactOwnerScope => ({
+    actorId: ctx.actorId,
+    sessionId: ctx.sessionId,
+    ...(ctx.workspaceId === undefined ? {} : { workspaceId: ctx.workspaceId }),
+  })
+
   const requireAuthorizedSession = async (api: ToolExecutionApi): Promise<OpenArtifactSessionContext> => {
     const ctx = await options.resolveSessionContext(api.conversationId)
-    if (ctx === undefined || ctx.kind !== 'clinician-assistant') {
+    if (ctx === undefined || ctx.kind !== 'clinician-assistant' || !ctx.actorId || !ctx.sessionId) {
       throw new OpenArtifactServiceError('OPEN_ARTIFACT_FORBIDDEN', '仅临床助手会话可使用协作画布工具。', 403)
     }
     if (!options.openArtifact.isEnabledForSession({
@@ -197,7 +210,8 @@ export function createOpenArtifactToolsBundle(options: {
           const args = typeof raw === 'object' && raw !== null && !Array.isArray(raw)
             ? (raw as Record<string, unknown>)
             : {}
-          const result = await options.openArtifact.callTool(toolName, args, ctx.sessionId)
+          assertSafeOpenArtifactToolArgs(toolName, args)
+          const result = await options.openArtifact.callTool(toolName, args, toOwnerScope(ctx))
           const mcpResult = toolCallContent(result)
           const contentList = Array.isArray(mcpResult.content) ? mcpResult.content : []
           const rendered = contentList
@@ -250,12 +264,12 @@ export function createOpenArtifactToolsBundle(options: {
     replay: 'safe',
     execute: async (raw, api) => {
       try {
-        await requireAuthorizedSession(api)
+        const ctx = await requireAuthorizedSession(api)
         const parsed = oaListFilesInputSchema.safeParse(raw ?? {})
         if (!parsed.success) {
           return asErrorResult('参数 path 必须为非空字符串。')
         }
-        const entries = await options.openArtifact.listArtifactFiles(parsed.data.path)
+        const entries = await options.openArtifact.listArtifactFiles(parsed.data.path, toOwnerScope(ctx))
         return {
           output: [{ type: 'text', text: JSON.stringify({ ok: true, entries }) }],
         }
@@ -283,12 +297,12 @@ export function createOpenArtifactToolsBundle(options: {
     replay: 'safe',
     execute: async (raw, api) => {
       try {
-        await requireAuthorizedSession(api)
+        const ctx = await requireAuthorizedSession(api)
         const parsed = oaReadFileInputSchema.safeParse(raw ?? {})
         if (!parsed.success) {
           return asErrorResult('参数 path 必须为非空字符串。')
         }
-        const file = await options.openArtifact.readArtifactFile(parsed.data.path)
+        const file = await options.openArtifact.readArtifactFile(parsed.data.path, toOwnerScope(ctx))
         return {
           output: [{ type: 'text', text: file.content }],
         }
@@ -328,7 +342,7 @@ export function createOpenArtifactToolsBundle(options: {
         const written = await options.openArtifact.writeArtifactFile(
           parsed.data.path,
           parsed.data.content,
-          ctx.sessionId,
+          toOwnerScope(ctx),
         )
         return {
           output: [{ type: 'text', text: JSON.stringify({ ok: true, ...written }) }],

@@ -139,6 +139,7 @@ export interface CreateClinMeshRuntimeOptions {
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
   openArtifact?: OpenArtifactServiceOptions
+  llmAllowPrivateHosts?: readonly string[]
   activeReferenceReleaseId?: string
   ai?: {
     apiKey: string
@@ -428,6 +429,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
       ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
       ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+      ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
     })
     const artifacts = new ArtifactService(new ArtifactRepository(database))
     const openArtifact = new OpenArtifactService({

@@ -95,7 +95,7 @@ export default defineConfig({
         config.plugins = config.plugins ?? []
         config.plugins.push(
           new rspack.NormalModuleReplacementPlugin(
-            /^virtual:clinmesh-chart-umd-raw$/,
+            /^virtual:clinmesh-(?:chart-umd|ui-sdk-web)-raw$/,
             resolve(docsRoot, 'src/components/sandbox/chart-umd-raw-stub.ts'),
           ),
         )

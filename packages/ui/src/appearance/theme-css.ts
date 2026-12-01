@@ -17,9 +17,73 @@ import type {
 } from './types.ts'
 
 const FORBIDDEN_AT_RULES = /@(?:import|namespace)\b/gi
-const FORBIDDEN_FUNCTIONS = /\b(?:image-set|-webkit-image-set|expression)\s*\(/gi
-const FORBIDDEN_PROPERTIES = /\b(?:-moz-binding|behavior)\s*:/gi
+const FORBIDDEN_FUNCTIONS = /(?<![a-z0-9_-])(?:image-set|-webkit-image-set|expression)\s*\(/gi
+const FORBIDDEN_PROPERTIES = /(?<![a-z0-9_-])(?:-moz-binding|behavior)\s*:/gi
 const PROTECTED_SELECTOR_TAMPER = /\[[^\]]*\bdata-agent-(?:confirm|secret|hidden)\b[^\]]*\]/gi
+
+const LOCKED_CLINICAL_VARIABLE_SET = new Set<string>(LOCKED_CLINICAL_VARIABLES)
+const OPTION_ID_SAFE_RE = /^[a-z][a-z0-9-]{0,47}$/
+
+export const ALLOWED_THEME_OPTION_UNITS = [
+  '',
+  'px',
+  'rem',
+  'em',
+  '%',
+  'vw',
+  'vh',
+  'ch',
+  'ms',
+  's',
+  'deg',
+] as const
+
+const ALLOWED_THEME_OPTION_UNIT_SET = new Set<string>(ALLOWED_THEME_OPTION_UNITS)
+
+export function isAllowedThemeOptionUnit(unit: unknown): unit is (typeof ALLOWED_THEME_OPTION_UNITS)[number] {
+  return typeof unit === 'string' && ALLOWED_THEME_OPTION_UNIT_SET.has(unit)
+}
+
+export function isLockedClinicalVariableId(id: string): boolean {
+  return LOCKED_CLINICAL_VARIABLE_SET.has(id) || id.startsWith('specimen-cap-')
+}
+
+const THEME_DATA_IMAGE_HEADER_RE = /^data:image\/(?:png|jpeg|webp|gif);base64$/i
+const BASE64_PAYLOAD_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const THEME_DATA_URL_MAX_LENGTH = 2 * 1024 * 1024
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+export function isSafeThemeDataImageUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.length === 0 || value.length > THEME_DATA_URL_MAX_LENGTH) return false
+  if (hasControlChar(value) || /["'()\\\s]/.test(value)) return false
+  const commaIdx = value.indexOf(',')
+  if (commaIdx <= 0) return false
+  const header = value.slice(0, commaIdx)
+  const payload = value.slice(commaIdx + 1)
+  if (!THEME_DATA_IMAGE_HEADER_RE.test(header)) return false
+  if (payload.length === 0 || payload.length % 4 !== 0 || !BASE64_PAYLOAD_RE.test(payload)) return false
+  return true
+}
+
+export function validateThemeAssetDataUrl(
+  value: unknown,
+): { ok: true; url: string } | { ok: false; error: string } {
+  if (!isSafeThemeDataImageUrl(value)) {
+    return {
+      ok: false,
+      error: 'Theme asset must be a valid base64 raster image data URL (image/png, image/jpeg, image/webp, or image/gif).',
+    }
+  }
+  return { ok: true, url: value }
+}
 
 function lineAt(source: string, index: number): number {
   let line = 1
@@ -108,11 +172,18 @@ export function sanitizeThemeCss(
         return 'none'
       }
       const normalized = target.replace(/^\.\//, '').replaceAll('\\', '/')
-      const resolved = assets[normalized]
+      const resolved = Object.hasOwn(assets, normalized) ? assets[normalized] : undefined
       if (resolved === undefined) {
         errors.push({
           line: lineAt(cleaned, offset),
           message: `Referenced local asset "${normalized}" was not found in the theme package.`,
+        })
+        return 'none'
+      }
+      if (!isSafeThemeDataImageUrl(resolved)) {
+        errors.push({
+          line: lineAt(cleaned, offset),
+          message: `Referenced local asset "${normalized}" has an invalid or disallowed data URL.`,
         })
         return 'none'
       }
@@ -145,10 +216,18 @@ const CONTENT_LEADING_MAP: Record<AppearancePreferences['contentLeading'], strin
   relaxed: '1.85',
 }
 
-function safeCssColorOrValue(value: string): string | null {
+export function safeCssColorOrValue(value: string): string | null {
+  if (hasControlChar(value)) return null
   const trimmed = value.trim()
   if (trimmed.length === 0 || trimmed.length > 160) return null
-  if (/[;{}<>\\]|url\(|expression\(|@import/i.test(trimmed)) return null
+  if (/[;{}<>\\]|\/\*|\*\//.test(trimmed)) return null
+  if (
+    /url\s*\(|expression\s*\(|@(?:import|namespace)\b/i.test(trimmed)
+    || /(?<![a-z0-9_-])(?:-webkit-)?image-set\s*\(/i.test(trimmed)
+    || /(?<![a-z0-9_-])(?:-moz-binding|behavior)(?=$|[^a-z0-9_-])/i.test(trimmed)
+  ) {
+    return null
+  }
   return trimmed
 }
 
@@ -272,6 +351,9 @@ export function compileAppearanceOverrides(
   }
 
   for (const option of manifest.options ?? []) {
+    if (!OPTION_ID_SAFE_RE.test(option.id) || isLockedClinicalVariableId(option.id)) {
+      continue
+    }
     if (manifest.id === 'warm-atelier' && WARM_ATELIER_MANAGED_OPTIONS.has(option.id)) {
       continue
     }
@@ -290,6 +372,9 @@ export function compileAppearanceOverrides(
       if (lightVal) lightVars.push(`  --${option.id}: ${lightVal};`)
       if (darkVal) darkVars.push(`  --${option.id}: ${darkVal};`)
     } else if (option.type === 'number' || option.type === 'slider') {
+      if (option.unit !== undefined && !isAllowedThemeOptionUnit(option.unit)) {
+        continue
+      }
       const num = typeof raw === 'number' && Number.isFinite(raw) ? raw : option.default
       const clamped = Math.min(option.max ?? num, Math.max(option.min ?? num, num))
       sharedVars.push(`  --${option.id}: ${clamped}${option.unit ?? ''};`)

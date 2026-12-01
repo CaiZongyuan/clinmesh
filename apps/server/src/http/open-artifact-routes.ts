@@ -231,6 +231,8 @@ export function registerOpenArtifactRoutes(
         headers: {
           'content-type': thumb.contentType,
           'cache-control': 'private, max-age=60',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
         },
       })
     } catch (error) {

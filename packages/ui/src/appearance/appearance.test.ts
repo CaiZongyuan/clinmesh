@@ -3,15 +3,19 @@ import { describe, expect, it } from 'vitest'
 import {
   auditBuiltInTheme,
   auditTokenTableContrast,
+  buildZipArchive,
   BUILT_IN_THEMES,
   checkThemePackage,
   compileAppearanceOverrides,
   exportThemeArchive,
   findBuiltInTheme,
   inspectThemeZipBytes,
+  isSafeThemeDataImageUrl,
   migrateLegacyPreferences,
   normalizeMotionPreferences,
+  parseThemePackage,
   readZipArchive,
+  safeCssColorOrValue,
   sanitizeThemeCss,
   validateThemeManifest,
 } from './index.ts'
@@ -266,5 +270,136 @@ describe('ClinMesh Appearance & Theme Engine', () => {
       ],
     })
     expect(valid.ok).toBe(true)
+  })
+
+  it('blocks CSS injection via numeric unit allowlist, locked specimen-cap option ids, option values, and regex -webkit-image-set / -moz-binding', () => {
+    const base = { apiVersion: 1 as const, id: 'sec-hardening', name: 'Sec Hardening' }
+
+    // 1. Numeric unit allowlist
+    expect(validateThemeManifest({
+      ...base,
+      options: [{ type: 'slider', id: 'radius', label: 'Radius', default: 10, min: 0, max: 16, unit: 'px; } body { background: url(https://evil.example) }' }],
+    }).ok).toBe(false)
+    expect(validateThemeManifest({
+      ...base,
+      options: [{ type: 'number', id: 'scale', label: 'Scale', default: 1, unit: '' }],
+    }).ok).toBe(true)
+
+    // Defense-in-depth in compileAppearanceOverrides even for tampered manifests
+    const tamperedCss = compileAppearanceOverrides({
+      ...base,
+      options: [
+        { type: 'slider', id: 'radius', label: 'Radius', default: 10, min: 0, max: 16, unit: 'px; } body { color: red' },
+        { type: 'color', id: 'specimen-cap-purple', label: 'Cap', default: { light: '#fff', dark: '#000' } },
+      ],
+    }, {
+      themeOptions: {},
+      uiFont: 'system',
+      uiCjkFont: 'sans',
+      fontSize: 14,
+      contentLeading: 'default',
+      highContrast: false,
+      reduceMotion: false,
+    })
+    expect(tamperedCss).not.toContain('specimen-cap-purple')
+    expect(tamperedCss).not.toContain('body { color: red')
+
+    // 2. Locked clinical variables forbidden in manifest.options[].id
+    const lockedRes = validateThemeManifest({
+      ...base,
+      options: [{ type: 'color', id: 'specimen-cap-purple', label: 'Cap', default: { light: '#111111', dark: '#eeeeee' } }],
+    })
+    expect(lockedRes.ok).toBe(false)
+
+    // 3. Validate color.default, variable-select.choices[].value, text/font.default, select.choices[].swatch
+    for (const unsafeOption of [
+      { type: 'color', id: 'c1', label: 'C', default: { light: 'image-set(url(https://evil.example/a.png))', dark: '#000' } },
+      { type: 'variable-select', id: 'v1', label: 'V', default: 'behavior: url(x)', choices: [{ value: 'behavior: url(x)', label: 'Bad' }] },
+      { type: 'text', id: 't1', label: 'T', default: 'Inter /* comment */' },
+      { type: 'font', id: 'f1', label: 'F', default: 'Arial\n@namespace foo;' },
+      { type: 'select', id: 's1', label: 'S', default: 'a', choices: [{ value: 'a', label: 'A', swatch: '-webkit-image-set(url(x))' }] },
+    ]) {
+      expect(validateThemeManifest({ ...base, options: [unsafeOption] }).ok, JSON.stringify(unsafeOption)).toBe(false)
+    }
+
+    // 4. safeCssColorOrValue hardening
+    for (const bad of [
+      'image-set("a.png" 1x)',
+      '-webkit-image-set("a.png" 1x)',
+      'red /* comment */',
+      'red\ncolor: blue',
+      'red\rcolor: blue',
+      '@namespace svg',
+      '-moz-binding: url(x)',
+      'behavior: url(x)',
+      'url (https://evil.example/a)',
+      'u\\72l(https://evil.example/a)',
+    ]) {
+      expect(safeCssColorOrValue(bad), bad).toBeNull()
+    }
+
+    // 5. Regex word-boundary bug fix for -webkit-image-set and -moz-binding after whitespace/colon/brace
+    const webkitRes = sanitizeThemeCss(':root { background: -webkit-image-set("a.png" 1x); }')
+    expect(webkitRes.ok).toBe(false)
+    const mozRes = sanitizeThemeCss(':root { -moz-binding: none; }')
+    expect(mozRes.ok).toBe(false)
+
+    // 6. Object.hasOwn prevents prototype property lookup in assets
+    const protoRes = sanitizeThemeCss(':root { background: url("toString"); }', {})
+    expect(protoRes.ok).toBe(false)
+  })
+
+  it('validates theme asset data URLs strictly for raster image MIME and rejects injection payloads', () => {
+    const validPng = 'data:image/png;base64,iVBORw0KGgo='
+    expect(isSafeThemeDataImageUrl(validPng)).toBe(true)
+    expect(isSafeThemeDataImageUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe(false)
+    expect(isSafeThemeDataImageUrl('data:text/html;base64,PHNjcmlwdD4=')).toBe(false)
+    expect(isSafeThemeDataImageUrl('data:image/png;base64,AAAA"); } body { background: red }')).toBe(false)
+    expect(isSafeThemeDataImageUrl('data:image/png;base64,AAAA\nBBBB')).toBe(false)
+
+    const badPkg = parseThemePackage({
+      manifest: { apiVersion: 1, id: 'asset-test', name: 'Asset Test' },
+      css: ':root { background: url("logo.svg"); }',
+      assets: { 'logo.svg': 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+    })
+    expect(badPkg.ok).toBe(false)
+
+    const goodPkg = parseThemePackage({
+      manifest: { apiVersion: 1, id: 'asset-test', name: 'Asset Test' },
+      css: ':root { background: url("logo.png"); }',
+      assets: { 'logo.png': validPng },
+    })
+    expect(goodPkg.ok).toBe(true)
+    if (goodPkg.ok) {
+      expect(goodPkg.theme.css).toContain(`url("${validPng}")`)
+    }
+  })
+
+  it('hardens readZipArchive with CRC32 verification, LFH/CD consistency checks, bounds checks, and duplicate path rejection', async () => {
+    const encoder = new TextEncoder()
+    const goodZip = buildZipArchive([
+      { path: 'demo/manifest.json', data: encoder.encode('{"apiVersion":1,"id":"demo","name":"Demo"}') },
+      { path: 'demo/theme.css', data: encoder.encode(':root { --brand: #1764c0; }') },
+    ])
+    const entries = await readZipArchive(goodZip)
+    expect(entries).toHaveLength(2)
+
+    // 1. Corrupt 1 byte of payload -> CRC32 mismatch
+    const corruptCrc = new Uint8Array(goodZip)
+    const cssIdx = new TextDecoder().decode(corruptCrc).indexOf('--brand')
+    corruptCrc[cssIdx] = corruptCrc[cssIdx]! ^ 0xff
+    await expect(readZipArchive(corruptCrc)).rejects.toThrow(/CRC32/)
+
+    // 2. Mismatch local file header method vs central directory method
+    const mismatchMethod = new Uint8Array(goodZip)
+    new DataView(mismatchMethod.buffer).setUint16(8, 8, true) // LFH method=8 while CD method=0
+    await expect(readZipArchive(mismatchMethod)).rejects.toThrow(/local file header does not match/)
+
+    // 3. Duplicate entry paths rejected
+    const dupZip = buildZipArchive([
+      { path: 'demo/theme.css', data: encoder.encode(':root { --brand: #111111; }') },
+      { path: 'demo/theme.css', data: encoder.encode(':root { --brand: #222222; }') },
+    ])
+    await expect(readZipArchive(dupZip)).rejects.toThrow(/duplicate entry path/)
   })
 })

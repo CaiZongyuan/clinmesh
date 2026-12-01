@@ -1,8 +1,13 @@
 import DOMPurify from 'dompurify'
 import type { ArtifactKind, ArtifactSource } from '@clinmesh/contracts/artifacts'
 import {
+  sanitizeWidgetContainerTree,
+  sanitizeWidgetCssText,
+} from './widget-markup-sanitize.ts'
+import {
   ALLOWED_WIDGET_THEME_VARS,
   WIDGET_SANDBOX_CSP_POLICY,
+  isSafeWidgetThemeVarValue,
   readHostWidgetThemeSnapshot,
 } from './widget-runtime-protocol.ts'
 
@@ -17,6 +22,10 @@ function escapeHtml(text: string): string {
 
 function escapeInlineScript(code: string): string {
   return code.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
+}
+
+function escapeStyleValue(value: string): string {
+  return value.replace(/<\/(style)/gi, '<\\/$1')
 }
 
 const SVG_EXPORT_FORBIDDEN_TAGS = [
@@ -35,93 +44,183 @@ const SVG_EXPORT_FORBIDDEN_TAGS = [
   'handler',
 ]
 
-const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
-const SAFE_LOCAL_FRAGMENT_RE = /^#[A-Za-z0-9_-]+$/
+const HTML_EXPORT_ALLOWED_TAGS = [
+  'style',
+  'canvas',
+  'details',
+  'summary',
+  'svg',
+  'path',
+  'g',
+  'circle',
+  'ellipse',
+  'rect',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'tspan',
+  'defs',
+  'linearGradient',
+  'radialGradient',
+  'stop',
+  'clipPath',
+  'marker',
+  'title',
+  'desc',
+]
 
-function decodeCssEscapesAndComments(rawCss: string): string {
-  const withoutComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
-  return withoutComments
-    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_match, hex: string) => {
-      const codePoint = Number.parseInt(hex, 16)
-      if (
-        !Number.isFinite(codePoint)
-        || codePoint <= 0
-        || codePoint > 0x10ffff
-        || (codePoint >= 0xd800 && codePoint <= 0xdfff)
-      ) {
-        return '\uFFFD'
+const HTML_EXPORT_FORBIDDEN_TAGS = [
+  'script',
+  'iframe',
+  'frame',
+  'frameset',
+  'object',
+  'embed',
+  'portal',
+  'fencedframe',
+  'link',
+  'meta',
+  'base',
+  'form',
+  'noscript',
+]
+
+const HTML_EXPORT_ALLOWED_ATTRS = [
+  'data-value',
+  'data-state',
+  'data-orientation',
+  'role',
+  'aria-label',
+  'aria-labelledby',
+  'aria-describedby',
+  'aria-expanded',
+  'aria-selected',
+  'aria-controls',
+  'tabindex',
+]
+
+/**
+ * Defense-in-depth runtime lockdown embedded in offline standalone HTML exports before user scripts.
+ * Note on `file://` semantics: standalone exported files opened directly from disk rely primarily
+ * on the document `<meta http-equiv="Content-Security-Policy">` (`connect-src 'none'`, `frame-src 'none'`,
+ * `form-action 'none'`, `base-uri 'none'`), while this script neutralizes ambient network and
+ * navigation APIs (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `navigator.sendBeacon`,
+ * `window.open`, `Location.prototype` navigation methods, and external `<a target>` clicks) as
+ * defense-in-depth for local `file://` viewing where HTTP CSP headers are absent.
+ */
+const OFFLINE_LOCK_SANDBOX_ENVIRONMENT_SCRIPT = `(function lockSandboxEnvironment() {
+  var nativeApply = Reflect.apply;
+  var nativePreventDefault = Event.prototype.preventDefault;
+  var nativeStopImmediatePropagation = Event.prototype.stopImmediatePropagation;
+  var nativeComposedPath = Event.prototype.composedPath;
+  var nativeMatches = Element.prototype.matches;
+  var nativeGetAttribute = Element.prototype.getAttribute;
+  var nativeRemoveAttribute = Element.prototype.removeAttribute;
+  var nativeGetElementById = Document.prototype.getElementById;
+  var nativeScrollIntoView = Element.prototype.scrollIntoView;
+
+  var blockedNetwork = function () {
+    throw new DOMException('Network access is disabled inside offline ClinMesh artifacts.', 'SecurityError');
+  };
+  var blockedFetch = function () {
+    return Promise.reject(
+      new DOMException('Network fetch is disabled inside offline ClinMesh artifacts.', 'SecurityError')
+    );
+  };
+  var blockedNavigation = function () {
+    throw new DOMException('Programmatic navigation is disabled inside offline ClinMesh artifacts.', 'SecurityError');
+  };
+  var defineLocked = function (target, prop, value) {
+    if (!target) return;
+    try {
+      Object.defineProperty(target, prop, {
+        value: value,
+        writable: false,
+        configurable: false
+      });
+    } catch (_err) {
+      // Property may be non-configurable in this browser environment (e.g. window.location on file://)
+    }
+  };
+
+  defineLocked(window, 'fetch', blockedFetch);
+  defineLocked(window, 'XMLHttpRequest', blockedNetwork);
+  defineLocked(window, 'WebSocket', blockedNetwork);
+  defineLocked(window, 'EventSource', blockedNetwork);
+  defineLocked(window, 'open', function () { return null; });
+  if (typeof navigator !== 'undefined') {
+    defineLocked(navigator, 'sendBeacon', function () { return false; });
+    if (typeof Navigator !== 'undefined' && Navigator.prototype) {
+      defineLocked(Navigator.prototype, 'sendBeacon', function () { return false; });
+    }
+  }
+  if (typeof Location !== 'undefined' && Location.prototype) {
+    defineLocked(Location.prototype, 'assign', blockedNavigation);
+    defineLocked(Location.prototype, 'replace', blockedNavigation);
+    defineLocked(Location.prototype, 'reload', blockedNavigation);
+  }
+  defineLocked(window, 'location', Object.freeze({
+    href: 'about:blank',
+    assign: blockedNavigation,
+    replace: blockedNavigation,
+    reload: blockedNavigation
+  }));
+
+  var findTarget = function (event, selector) {
+    var path = nativeApply(nativeComposedPath, event, []);
+    for (var i = 0; i < path.length; i += 1) {
+      var node = path[i];
+      if (node instanceof Element && nativeApply(nativeMatches, node, [selector])) {
+        return node;
       }
-      return String.fromCodePoint(codePoint)
-    })
-    .replace(/\\([^\r\n\f])/g, '$1')
-    .replaceAll('\\', '')
-}
+    }
+    return null;
+  };
 
-function sanitizeSvgUrlReferences(rawValue: string): string {
-  return rawValue
-    .replace(
-      /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
-      (_match, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
-        const target = (dq ?? sq ?? bare ?? '').trim()
-        return SAFE_LOCAL_FRAGMENT_RE.test(target) ? `url(${target})` : 'none'
-      },
-    )
-    .replace(/url\s*\((?!#[A-Za-z0-9_-]+\))/gi, 'invalid(')
-}
+  var handleLinkNavigation = function (event) {
+    var link = findTarget(event, 'a[href], area[href]');
+    if (!link) return;
+    nativeApply(nativeRemoveAttribute, link, ['target']);
+    nativeApply(nativePreventDefault, event, []);
+    nativeApply(nativeStopImmediatePropagation, event, []);
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    var href = nativeApply(nativeGetAttribute, link, ['href']) || '';
+    if (href.charAt(0) === '#' && href.length > 1) {
+      var id = href.slice(1);
+      try {
+        id = decodeURIComponent(id);
+      } catch (_err) {
+        // Keep raw fragment
+      }
+      var el = nativeApply(nativeGetElementById, document, [id]);
+      if (el) {
+        nativeApply(nativeScrollIntoView, el, [{ behavior: 'smooth', block: 'nearest' }]);
+      }
+    }
+  };
 
-function sanitizeSvgStyleText(rawCss: string): string {
-  const decoded = decodeCssEscapesAndComments(rawCss)
-  return sanitizeSvgUrlReferences(
-    decoded
-      .replace(/@(?:import|namespace)\b[^;{}]*(?:;|$)/gi, '')
-      .replace(/\b(?:expression|image-set|-webkit-image-set)\s*\(/gi, 'invalid(')
-      .replace(/\b(?:-moz-binding|behavior)\s*:/gi, 'invalid:'),
-  )
-}
+  window.addEventListener('click', handleLinkNavigation, true);
+  window.addEventListener('auxclick', handleLinkNavigation, true);
+  window.addEventListener('submit', function (event) {
+    nativeApply(nativePreventDefault, event, []);
+    nativeApply(nativeStopImmediatePropagation, event, []);
+  }, true);
+})();`
 
 export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
   const fragment = DOMPurify.sanitize(rawSvg, {
     RETURN_DOM_FRAGMENT: true,
     USE_PROFILES: { svg: true, svgFilters: true },
     FORBID_TAGS: SVG_EXPORT_FORBIDDEN_TAGS,
-    FORBID_ATTR: ['formaction', 'srcdoc'],
+    FORBID_ATTR: ['formaction', 'srcdoc', 'shadowrootmode'],
     ALLOW_UNKNOWN_PROTOCOLS: false,
   })
   const wrapper = document.createElement('div')
   wrapper.appendChild(fragment)
-
-  for (const el of wrapper.querySelectorAll('*')) {
-    const tag = el.tagName.toLowerCase()
-    for (const attrName of ['src', 'poster']) {
-      if (el.hasAttribute(attrName)) {
-        el.removeAttribute(attrName)
-      }
-    }
-    for (const attrName of ['href', 'xlink:href']) {
-      const value = el.getAttribute(attrName)?.trim()
-      if (!value) continue
-      const allowed = SAFE_LOCAL_FRAGMENT_RE.test(value)
-        || (tag === 'image' && SAFE_RASTER_DATA_IMAGE_RE.test(value))
-      if (!allowed) {
-        el.removeAttribute(attrName)
-      }
-    }
-    const inlineStyle = el.getAttribute('style')
-    if (inlineStyle !== null) {
-      el.setAttribute('style', sanitizeSvgStyleText(inlineStyle))
-    }
-    for (const attr of Array.from(el.attributes)) {
-      const lowerName = attr.name.toLowerCase()
-      if (lowerName === 'style' || lowerName === 'href' || lowerName === 'xlink:href') continue
-      const decodedAttr = decodeCssEscapesAndComments(attr.value)
-      if (/(?:url|image-set|-webkit-image-set|expression)\s*\(/i.test(decodedAttr)) {
-        el.setAttribute(attr.name, sanitizeSvgStyleText(attr.value))
-      }
-    }
-  }
-  for (const styleEl of wrapper.querySelectorAll('style')) {
-    styleEl.textContent = sanitizeSvgStyleText(styleEl.textContent ?? '')
-  }
+  sanitizeWidgetContainerTree(wrapper, { mode: 'svg-export' })
 
   const rootSvg = wrapper.querySelector('svg')
   if (rootSvg !== null) {
@@ -136,16 +235,62 @@ export function sanitizeSvgForStandaloneExport(rawSvg: string): string {
   return wrapper.innerHTML
 }
 
-function stripExternalNetworkTags(html: string): string {
-  return html
-    .replace(/<script\b[^>]*\bsrc\s*=\s*(?:['"][^'"]+['"]|[^\s>]+)[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<meta\b[^>]*>/gi, '')
-    .replace(/<link\b[^>]*>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-    .replace(/<embed\b[^>]*>/gi, '')
-    .replace(/<base\b[^>]*>/gi, '')
-    .replace(/@import\b[^;]*;?/gi, '')
+function sanitizeHtmlForOfflineExport(rawHtml: string): {
+  bodyHtml: string
+  inlineScripts: string[]
+} {
+  const parser = new DOMParser()
+  const doc = parser.parseFromString(rawHtml, 'text/html')
+  const inlineScripts: string[] = []
+
+  for (const el of Array.from(doc.querySelectorAll('meta, link, base, noscript, iframe, frame, frameset, object, embed, portal, fencedframe'))) {
+    el.remove()
+  }
+
+  for (const scriptEl of Array.from(doc.querySelectorAll('script'))) {
+    const src = scriptEl.getAttribute('src')?.trim()
+    if (src && src.length > 0) {
+      scriptEl.remove()
+      continue
+    }
+    const type = scriptEl.getAttribute('type')?.trim().toLowerCase()
+    if (!type || type === 'text/javascript' || type === 'application/javascript') {
+      const body = scriptEl.textContent?.trim() ?? ''
+      if (body.length > 0) {
+        inlineScripts.push(body)
+      }
+    }
+    scriptEl.remove()
+  }
+
+  const headStyles = Array.from(doc.head.querySelectorAll('style'))
+    .map(el => `<style>${sanitizeWidgetCssText(el.textContent ?? '', { allowRasterData: true })}</style>`)
+    .join('\n')
+
+  const clean = DOMPurify.sanitize(`${headStyles}${doc.body.innerHTML}`, {
+    RETURN_DOM_FRAGMENT: true,
+    FORCE_BODY: true,
+    USE_PROFILES: { html: true, svg: true, svgFilters: true },
+    FORBID_TAGS: HTML_EXPORT_FORBIDDEN_TAGS,
+    FORBID_ATTR: ['formaction', 'srcdoc', 'shadowrootmode'],
+    ADD_TAGS: HTML_EXPORT_ALLOWED_TAGS,
+    ADD_ATTR: HTML_EXPORT_ALLOWED_ATTRS,
+    ALLOW_UNKNOWN_PROTOCOLS: false,
+    CUSTOM_ELEMENT_HANDLING: {
+      tagNameCheck: /^ui-[a-z0-9-]+$/,
+      attributeNameCheck: /^[a-z0-9-]+$/,
+      allowCustomizedBuiltInElements: false,
+    },
+  })
+
+  const wrapper = document.createElement('div')
+  wrapper.appendChild(clean)
+  sanitizeWidgetContainerTree(wrapper, { mode: 'html-export' })
+
+  return {
+    bodyHtml: wrapper.innerHTML,
+    inlineScripts,
+  }
 }
 
 function sanitizeExportFilename(title: string, ext: string): string {
@@ -181,17 +326,19 @@ export function buildOfflineStandaloneHtml(input: {
   artifactId?: string | undefined
   exportedAt?: string | undefined
   chartUmdCode?: string | null | undefined
+  uiSdkWebCode?: string | null | undefined
 }): string {
   const theme = readHostWidgetThemeSnapshot()
   const cssVars = ALLOWED_WIDGET_THEME_VARS
     .map((key) => {
       const val = theme.vars[key]
-      return val ? `  ${key}: ${val};` : null
+      if (typeof val !== 'string' || !isSafeWidgetThemeVarValue(val)) return null
+      return `  ${key}: ${escapeStyleValue(val.trim())};`
     })
     .filter((line): line is string => line !== null)
     .join('\n')
 
-  const cleanedBody = stripExternalNetworkTags(input.html)
+  const { bodyHtml: cleanedBody, inlineScripts } = sanitizeHtmlForOfflineExport(input.html)
   const exportedAt = input.exportedAt ?? new Date().toISOString()
   const metaParts = [
     input.artifactId ? `ID: ${input.artifactId}` : null,
@@ -201,6 +348,13 @@ export function buildOfflineStandaloneHtml(input: {
 
   const chartScriptTag = input.chartUmdCode
     ? `<script>${escapeInlineScript(input.chartUmdCode)}</script>`
+    : ''
+  const uiSdkWebScriptTag = input.uiSdkWebCode
+    ? `<script>${escapeInlineScript(input.uiSdkWebCode)}</script>`
+    : ''
+  const lockdownScriptTag = `<script>${escapeInlineScript(OFFLINE_LOCK_SANDBOX_ENVIRONMENT_SCRIPT)}</script>`
+  const userScriptTag = inlineScripts.length > 0
+    ? `\n  <script>(function(){\n${escapeInlineScript(inlineScripts.join('\n;\n'))}\n})();</script>`
     : ''
 
   return `<!doctype html>
@@ -220,6 +374,9 @@ export function buildOfflineStandaloneHtml(input: {
       --muted-foreground: ${theme.dark ? '#94a3b8' : '#475569'};
       --border: ${theme.dark ? '#334155' : '#e2e8f0'};
       --primary: #0f766e;
+      --primary-foreground: #ffffff;
+      --secondary: ${theme.dark ? '#1e293b' : '#f1f5f9'};
+      --ring: #0f766e;
       --info: #0284c7;
       --success: #059669;
       --warning: #d97706;
@@ -233,6 +390,17 @@ export function buildOfflineStandaloneHtml(input: {
       --font-sans: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 ${cssVars}
+      --ui-bg: var(--background);
+      --ui-bg-subtle: var(--muted);
+      --ui-bg-muted: var(--secondary);
+      --ui-bg-elevated: var(--card);
+      --ui-fg: var(--foreground);
+      --ui-fg-muted: var(--muted-foreground);
+      --ui-border: var(--border);
+      --ui-accent: var(--primary);
+      --ui-accent-fg: var(--primary-foreground);
+      --ui-ring: var(--ring);
+      --ui-radius: var(--radius);
     }
     *, *::before, *::after { box-sizing: border-box; }
     body {
@@ -295,6 +463,8 @@ ${cssVars}
     .cm-exp-muted { color: var(--muted-foreground); }
   </style>
   ${chartScriptTag}
+  ${uiSdkWebScriptTag}
+  ${lockdownScriptTag}
 </head>
 <body>
   <article class="cm-exp-shell">
@@ -309,7 +479,7 @@ ${cssVars}
       ${cleanedBody}
     </section>
     ${buildSourcesFooterHtml(input.sources ?? [])}
-  </article>
+  </article>${userScriptTag}
 </body>
 </html>
 `
@@ -344,6 +514,16 @@ async function loadChartUmdIfNeeded(html: string): Promise<string | null> {
   }
 }
 
+async function loadUiSdkWebIfNeeded(html: string): Promise<string | null> {
+  if (!/<ui-[a-z0-9-]+\b/i.test(html)) return null
+  try {
+    const mod = await import('virtual:clinmesh-ui-sdk-web-raw')
+    return typeof mod.default === 'string' ? mod.default : null
+  } catch {
+    return null
+  }
+}
+
 export async function exportArtifactToOfflineFile(input: {
   title: string
   kind: ArtifactKind
@@ -354,7 +534,10 @@ export async function exportArtifactToOfflineFile(input: {
   artifactId?: string
 }): Promise<void> {
   if (input.kind === 'html') {
-    const chartUmdCode = await loadChartUmdIfNeeded(input.content)
+    const [chartUmdCode, uiSdkWebCode] = await Promise.all([
+      loadChartUmdIfNeeded(input.content),
+      loadUiSdkWebIfNeeded(input.content),
+    ])
     const html = buildOfflineStandaloneHtml({
       title: input.title,
       html: input.content,
@@ -362,6 +545,7 @@ export async function exportArtifactToOfflineFile(input: {
       revision: input.revision,
       artifactId: input.artifactId,
       chartUmdCode,
+      uiSdkWebCode,
     })
     triggerTrustedFileDownload(
       sanitizeExportFilename(input.title, 'html'),

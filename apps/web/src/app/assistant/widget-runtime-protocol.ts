@@ -96,6 +96,24 @@ export function createWidgetBridgeNonce(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
+export function isSafeWidgetThemeVarValue(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > 240) return false
+  if (/[;{}<>\\]|\/\*|\*\//.test(trimmed)) return false
+  if (
+    /url\s*\(|expression\s*\(|@(?:import|namespace)\b/i.test(trimmed)
+    || /(?<![a-z0-9_-])(?:-webkit-)?image-set\s*\(/i.test(trimmed)
+    || /(?<![a-z0-9_-])(?:-moz-binding|behavior)(?=$|[^a-z0-9_-])/i.test(trimmed)
+  ) {
+    return false
+  }
+  return true
+}
+
 export function readHostWidgetThemeSnapshot(): WidgetThemeSnapshot {
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
     return { vars: {}, dark: false, reducedMotion: false }
@@ -105,7 +123,7 @@ export function readHostWidgetThemeSnapshot(): WidgetThemeSnapshot {
   const vars: Partial<Record<AllowedWidgetThemeVar, string>> = {}
   for (const key of ALLOWED_WIDGET_THEME_VARS) {
     const val = computed.getPropertyValue(key).trim()
-    if (val.length > 0 && val.length <= 240 && !/url\s*\(|expression\s*\(|@import/i.test(val)) {
+    if (isSafeWidgetThemeVarValue(val)) {
       vars[key] = val
     }
   }

@@ -103,9 +103,17 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
   })
 
   try {
-    // 1. Verify production Hono serveStatic serves /widget-runtime/index.html directly with 200
+    // 1. Verify production Hono serveStatic serves /widget-runtime/index.html directly with 200 and strict HTTP CSP headers
     const rtResponse = await page.request.get(`${server.origin}/widget-runtime/index.html`)
     expect(rtResponse.status()).toBe(200)
+    const rtCsp = rtResponse.headers()['content-security-policy'] ?? ''
+    expect(rtCsp).toContain('sandbox allow-scripts')
+    expect(rtCsp).toContain("script-src 'self' 'unsafe-inline'")
+    expect(rtCsp).toContain("style-src 'self' 'unsafe-inline'")
+    expect(rtCsp).toContain("connect-src 'none'")
+    expect(rtCsp).toContain("frame-ancestors 'self'")
+    expect(rtResponse.headers()['x-content-type-options']).toBe('nosniff')
+    expect(rtResponse.headers()['referrer-policy']).toBe('no-referrer')
     const rtHtml = await rtResponse.text()
     expect(rtHtml).toContain('cm-widget-root')
 

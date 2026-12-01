@@ -14,6 +14,11 @@ declare module 'virtual:clinmesh-chart-umd-raw' {
   export default chartUmdRaw
 }
 
+declare module 'virtual:clinmesh-ui-sdk-web-raw' {
+  const uiSdkWebRaw: string
+  export default uiSdkWebRaw
+}
+
 declare module 'openseadragon/build/openseadragon/openseadragon.min.js' {
   function OpenSeadragon(options: Record<string, unknown>): OpenSeadragon.Viewer
 
