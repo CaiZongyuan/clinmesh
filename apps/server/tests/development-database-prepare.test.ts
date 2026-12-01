@@ -404,7 +404,8 @@ describe('development database preparation', () => {
       `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'requested'); process.exit(1)\n`)
     const publicKey = Buffer.alloc(32)
     const publicKeySha256 = createHash('sha256').update(publicKey).digest('hex')
-    await writeFile(join(directory, 'reference-data.lock.json'), JSON.stringify({
+    await mkdir(join(directory, 'data/manifests'), { recursive: true })
+    await writeFile(join(directory, 'data/manifests/reference-data.lock.json'), JSON.stringify({
       schemaVersion: 1, retrievedAt: '2026-10-22T00:00:00.000Z',
       cli: { package: 'cn-health', version: '0.5.2' },
       compositeRelease: { createdAt: '2026-10-22T00:00:00.000Z', releaseId: 'synthetic-clinical-reference', schemaVersion: '1' },

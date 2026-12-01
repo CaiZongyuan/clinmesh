@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { loadImagingCatalog } from '../src/infrastructure/imaging-assets/imaging-catalog.ts'
 import { checkImagingReport } from '../src/infrastructure/imaging-assets/imaging-report-check.ts'
 
-const catalogDirectory = resolve(import.meta.dirname, '../../../imaging-assets')
+const catalogDirectory = resolve(import.meta.dirname, '../../../data/imaging')
 
 describe('repository imaging catalog', () => {
   it('records hashes, source annotations and consistent report drafts for every asset', async () => {

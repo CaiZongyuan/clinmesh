@@ -17,7 +17,7 @@ ClinMesh 是面向 Agent 的中国公立医院仿真 HIS。修改业务或接口
 | [`docs/TESTING.md`](docs/TESTING.md) | 测试策略、可观察证据与验证门禁合同 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 仓内唯一允许登记 `planned` 方向的演进路线图 |
 
-其余文档与配置按固定二级目录归位：操作手册入 `docs/guides/`，架构与前端／DRG 详细合同入 `docs/architecture/`，工程规范与模板入 `docs/engineering/`，业务本体入 `docs/ontology/`，四上下文词表入 `docs/glossaries/`，决策记录入 `docs/decisions/`，工程记忆入 `docs/memory/`，内部资料入 `docs/research/`、`docs/postmortem/`、`docs/benchmarks/`；运行时 CLI Skills 位于 `apps/cli/skills/`，DRG 运行配置位于 `apps/server/config/drg/`，PR 模板位于 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归类于 `scripts/{ci,dev,verify}/` 与 `apps/docs/scripts/`。
+其余文档与配置按固定二级目录归位：操作手册入 `docs/guides/`，架构与前端／DRG 详细合同入 `docs/architecture/`，工程规范与模板入 `docs/engineering/`，业务本体入 `docs/ontology/`，四上下文词表入 `docs/glossaries/`，决策记录入 `docs/decisions/`，工程记忆入 `docs/memory/`，内部资料入 `docs/research/`、`docs/postmortem/`、`docs/benchmarks/`；仓内受控数据清单、素材清单与锁文件统一归 `data/`（`data/{manifests,imaging,pathology}/`），运行时 CLI Skills 位于 `apps/cli/skills/`，DRG 运行配置位于 `apps/server/config/drg/`，PR 模板位于 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归类于 `scripts/{ci,dev,verify}/` 与 `apps/docs/scripts/`。
 
 ## Agent skills
 
@@ -55,6 +55,6 @@ pnpm check
 - TanStack Query 拥有服务端状态，Zustand 只保存客户端视图状态，禁止同一接口结果双写。
 - 前端与共享包遵循 [packages/AGENTS.md](packages/AGENTS.md) 与 [apps/web/AGENTS.md](apps/web/AGENTS.md) 的依赖方向、Tailwind CSS 4 语义 Token 与 `@ui-sdk/react` Agent-Ready 契约（高风险提交标 `data-agent-confirm`，侧栏与私密字段标 `data-agent-hidden` / `data-agent-secret`）。
 - 临床助手与患者代理统一运行于 `pi-durable` 持久引擎（动态 BYOK / 本地 CLI / 显式 Mock 模式，实时语音经阿里云百炼代理与 Web Speech 降级）；Agent tools 使用窄 schema、受信 context binding、确定性幂等键、预期版本和完整审计，高危确认严格以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为唯一真相源，禁止提供任意 URL、SQL、Bundle 或任意 method/path/body 写工具。Agent-facing CLI 的 `cliPath`、schema、错误或恢复合同变化时，同一 diff 同步 owning Operation Catalog、对应 `apps/cli/skills/clinmesh-*` Skill 与命令示例漂移测试。
-- 演示数据必须全为合成数据，严禁提交真实患者信息、医保/支付凭证或密钥。唯一例外是 [影像素材清单](imaging-assets/README.md) 与 [病理切片素材清单](pathology-assets/README.md) 登记的去标识公开像素（像素与源文件不入 Git、日志、模型输入或 SQLite，展示保留署名；Agent 不读取含影像或切片的像素及截图，仅用文字快照与聚合量，无影像界面与原型图可正常读取）。
+- 数据合规严格遵守[两区数据合规红线](docs/DATA.md)：**Zone 1（Git 仓库与公开文档门户）**永久严禁提交真实患者病例、原始第三方数据集、不可再分发参考目录与 `Case Truth`，仓内 `data/` 仅存声明式 Manifest、契约、医院配置、摄取配方、[影像素材清单](data/imaging/README.md)、[病理切片素材清单](data/pathology/README.md)与小规模纯合成／CC0 夹具；**Zone 2（本机 `.data/` 与受控导入资产）**允许本机导入授权开源数据集与已完成去标识化的真实病例，入库前必须通过 `Asset Manifest` 的强制 `Data Classification` 与 `De-identification Attestation` 校验；未脱敏原始 PHI 与真实生产医院／医保／支付凭证全境永久禁止。像素与源文件不入 Git、日志、模型输入或 SQLite，展示保留署名；Agent 不读取含影像或切片的像素及截图，仅用文字快照与聚合量（无影像界面与原型图可正常读取），`Case Truth` 保持硬隔离。
 - 开发与验收默认使用合成 Provider、受控模型流和临时数据库。压测或真实模型运行须获用户针对当次运行的明确许可；失败后停止并保留诊断，不自行重试、改参或扩载。
 - 非平凡架构、流程、协议或测试策略变更必须新增或更新 [Agent Note](docs/decisions/README.md)。文档只写当前状态且单一事实单一 owner（仅 [演进路线图](docs/ROADMAP.md) 允许登记 `planned` 方向）；不修改只读的本地 `references/`；文件以单个 LF 换行结束，禁止提交生成目录、构建产物或密钥。

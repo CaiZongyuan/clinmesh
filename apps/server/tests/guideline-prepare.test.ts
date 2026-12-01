@@ -589,7 +589,7 @@ it.each([['../escape', '0'], ['/absolute', '0'], ['linked', '1'], ['symlink', '2
 })
 
 it('内置 guidelines-2026-10-26-v1 覆盖层对全部 58 项来源做 1:1 标注并在 SQLite FTS 与按页读取中验证 coronary-20-2021 第 4 页净文本勘误', async () => {
-  const referenceDir = join(import.meta.dirname, '../reference-data')
+  const referenceDir = join(import.meta.dirname, '../../../data/manifests')
   const manifest = JSON.parse(await readFile(join(referenceDir, 'guideline-release-manifest.json'), 'utf8')) as {
     packageId: string
     releaseId: string

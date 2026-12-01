@@ -157,6 +157,7 @@ const FORBIDDEN_PUBLIC_PATH_PATTERNS: readonly RegExp[] = [
   /^docs\/research\//i,
   /^references\//i,
   /^\.agents\//i,
+  /^data\//i,
   /^imaging-assets\//i,
   /^pathology-assets\//i,
   /patient-case-truth/i,
@@ -164,7 +165,7 @@ const FORBIDDEN_PUBLIC_PATH_PATTERNS: readonly RegExp[] = [
   /hidden[-_]fact/i,
 ]
 
-const FORBIDDEN_PUBLIC_TEXT_PATH_PATTERN = /\b(?:docs\/memory\/|docs\/research\/|\.agents\/|references\/)/i
+const FORBIDDEN_PUBLIC_TEXT_PATH_PATTERN = /(?<![A-Za-z0-9_./-])(?:docs\/memory\/|docs\/research\/|\.agents\/|references\/|data\/)/i
 const FORBIDDEN_PUBLIC_FIELD_NAME_PATTERN = /^(?:case[_-]?truth|hidden[_-]?facts?|truth[_-]?bundle|answer[_-]?key)$/i
 
 export function extractLayoutElementIds(layout: string): {

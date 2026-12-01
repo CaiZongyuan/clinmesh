@@ -12,7 +12,7 @@ ClinMesh 是面向 Agent 的中国公立医院仿真 HIS（医院信息系统）
 | 标准接口 | FHIR R5 `5.0.0`，只读互操作面：read、vread、instance history 和白名单 Search |
 | 业务写入 | 只通过显式、受控的业务 Command，不开放通用 FHIR 写入或任意 CRUD |
 | 病例数据 | 患者、就诊、费用等 HIS 数据全部为虚构或合成数据，不存储真实患者信息 |
-| 影像与病理素材 | 阅片使用[影像素材清单](../imaging-assets/README.md)与[病理切片素材清单](../pathology-assets/README.md)登记的公开授权、已去标识像素；仓库只提交清单，像素留在本地素材目录 |
+| 影像与病理素材 | 阅片使用[影像素材清单](../data/imaging/README.md)与[病理切片素材清单](../data/pathology/README.md)登记的公开授权、已去标识像素；仓库 `data/` 只提交清单，像素留在本地 `.data/` 目录 |
 | 外部依赖 | 医保、支付、LIS 等院内外围系统均为确定性模拟器，不连接真实平台；内置助手、患者对话与语音能力可按[部署指南](guides/deployment.md)配置模型与百炼密钥，开发与验收默认使用合成 Provider 与浏览器语音回退 |
 
 ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server。它不用于真实诊疗、真实结算或真实患者信息存储；明确不做的范围见[系统范围：明确不做](architecture/system.md#14-明确不做)。

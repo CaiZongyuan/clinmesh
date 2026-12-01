@@ -30,7 +30,7 @@ cp .env.example .env
 
 ## 3. 参考目录、DRG 与指南同步
 
-`pnpm dev:server` 与 `pnpm dev:lan` 首次启动会自动按 `reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照；Server 运行期只读该库，不联网调用 `cn-health`。维护者可显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
+`pnpm dev:server` 与 `pnpm dev:lan` 首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照；Server 运行期只读该库，不联网调用 `cn-health`。维护者可显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
 
 ```sh
 pnpm reference:sync -- --check
@@ -41,7 +41,7 @@ pnpm reference:sync
 
 ### 离线 DRG 资料核对
 
-启动准备与 `pnpm reference:sync` 会按[离线清单](../../apps/server/reference-data/drg-offline.lock.json)和[分发锁](../../apps/server/reference-data/drg-distribution.lock.json)自动下载并核验五目录 r3 与 OpenDRG 固定精简包，默认安装于 `.data/drg-reference/`（物理表示、无损读取与维护制包命令见[DRG 离线资料储存合同](../architecture/drg-reference-storage.md)）。已安装完整版本离线复用，准备前跨分页校验全部现存登记格式与内容哈希，缺失或损坏时在临时目录重验通过后才原子替换；用途固定为离线核对（`runtimeEnabled=false`），管理员会话可通过 `GET /api/sim/v1/reference-data/offline-inventories` 分页回读摘要（审计边界见[参考数据策略](../architecture/fhir-and-commands.md#54-中国术语与参考数据策略)）。维护者核对与单独修复命令如下：
+启动准备与 `pnpm reference:sync` 会按[离线清单](../../data/manifests/drg-offline.lock.json)和[分发锁](../../data/manifests/drg-distribution.lock.json)自动下载并核验五目录 r3 与 OpenDRG 固定精简包，默认安装于 `.data/drg-reference/`（物理表示、无损读取与维护制包命令见[DRG 离线资料储存合同](../architecture/drg-reference-storage.md)）。已安装完整版本离线复用，准备前跨分页校验全部现存登记格式与内容哈希，缺失或损坏时在临时目录重验通过后才原子替换；用途固定为离线核对（`runtimeEnabled=false`），管理员会话可通过 `GET /api/sim/v1/reference-data/offline-inventories` 分页回读摘要（审计边界见[参考数据策略](../architecture/fhir-and-commands.md#54-中国术语与参考数据策略)）。维护者核对与单独修复命令如下：
 
 ```sh
 pnpm --filter @clinmesh/server drg:prepare --check
@@ -53,7 +53,7 @@ pnpm --filter @clinmesh/server reference-db verify --database ../../.data/clinme
 
 ### 运行时 DRG 规则启用
 
-离线资料就绪默认不启用住院分组。`db:prepare` 在精简资料齐备时会自动按 `drg-rules-source.lock.json` 将 `clinmesh-chs-drg-30-2026-10-25.conditions-v2` 物化到 `.data/drg-rules/clinmesh-chs-drg-30-2026-10-25.conditions-v2`（也可使用绝对路径执行 `pnpm --filter @clinmesh/server drg:rules:prepare --input-root <精简资料根绝对路径> --output-directory <输出绝对路径>` 单独物化，条件编译边界见[DRG 条件分组](../architecture/drg-grouping.md#规则产物与交接)）。部署审核 JSON（`clinmesh.drg-rules-review.v1`）须绑定实际 `releaseId/sourceVersion/manifestSha256/referenceReleaseId` 且 `usageTerms`、`codingCompatibility`、`sourceApplicability`、`algorithmValidation` 四项均为 `verified`（本机合成演示可直接复用已核验的 [`apps/server/config/drg/pci-demo-review.json`](../../apps/server/config/drg/README.md)，证据见[DRG 条件核验记录](../research/2026-10-25-drg-condition-verification.md)）。在根 `.env` 同时配置以下两项并重启 Server 即可开启 CHS-DRG 3.0 预分组、归档冻结与医保办核定（缺一、哈希不符或临床 Release 不匹配均启动失败）：
+离线资料就绪默认不启用住院分组。`db:prepare` 在精简资料齐备时会自动按 `data/manifests/drg-rules-source.lock.json` 将 `clinmesh-chs-drg-30-2026-10-25.conditions-v2` 物化到 `.data/drg-rules/clinmesh-chs-drg-30-2026-10-25.conditions-v2`（也可使用绝对路径执行 `pnpm --filter @clinmesh/server drg:rules:prepare --input-root <精简资料根绝对路径> --output-directory <输出绝对路径>` 单独物化，条件编译边界见[DRG 条件分组](../architecture/drg-grouping.md#规则产物与交接)）。部署审核 JSON（`clinmesh.drg-rules-review.v1`）须绑定实际 `releaseId/sourceVersion/manifestSha256/referenceReleaseId` 且 `usageTerms`、`codingCompatibility`、`sourceApplicability`、`algorithmValidation` 四项均为 `verified`（本机合成演示可直接复用已核验的 [`apps/server/config/drg/pci-demo-review.json`](../../apps/server/config/drg/README.md)，证据见[DRG 条件核验记录](../research/2026-10-25-drg-condition-verification.md)）。在根 `.env` 同时配置以下两项并重启 Server 即可开启 CHS-DRG 3.0 预分组、归档冻结与医保办核定（缺一、哈希不符或临床 Release 不匹配均启动失败）：
 
 ```dotenv
 CLINMESH_DRG_RULES_DIRECTORY=.data/drg-rules/clinmesh-chs-drg-30-2026-10-25.conditions-v2
@@ -68,7 +68,7 @@ CLINMESH_DRG_RULES_REVIEW_PATH=apps/server/config/drg/pci-demo-review.json
 
 <a id="冠心病资料的本地流程验证"></a>
 
-正常启动准备会自动按[`guideline-release.lock.json`](../../apps/server/reference-data/guideline-release.lock.json)、[`guideline-release-manifest.json`](../../apps/server/reference-data/guideline-release-manifest.json)与[`guideline-release-overlay.json`](../../apps/server/reference-data/guideline-release-overlay.json)离线核验或下载安装 58 份锁定指南快照到 `.data/clinmesh-guidelines.sqlite`（`CLINMESH_GUIDELINE_DATABASE_PATH` 可覆盖；异常中断遗留 `.prepare.lock` 时确认无准备进程后再删除；人群隔离、共享正文与检索规则见[临床决策支持与质控](../architecture/clinical-decision-support.md)，schema 升级与回滚备份边界见[数据库迁移边界](../architecture/storage.md#99-数据库迁移边界)，来源考证见[临床指南研究](../research/2026-10-13-clinical-recommendation-guidelines.md)）。常用准备、官方注册表同步与已复核单来源恢复命令如下：
+正常启动准备会自动按[`guideline-release.lock.json`](../../data/manifests/guideline-release.lock.json)、[`guideline-release-manifest.json`](../../data/manifests/guideline-release-manifest.json)与[`guideline-release-overlay.json`](../../data/manifests/guideline-release-overlay.json)离线核验或下载安装 58 份锁定指南快照到 `.data/clinmesh-guidelines.sqlite`（`CLINMESH_GUIDELINE_DATABASE_PATH` 可覆盖；异常中断遗留 `.prepare.lock` 时确认无准备进程后再删除；人群隔离、共享正文与检索规则见[临床决策支持与质控](../architecture/clinical-decision-support.md)，schema 升级与回滚备份边界见[数据库迁移边界](../architecture/storage.md#99-数据库迁移边界)，来源考证见[临床指南研究](../research/2026-10-13-clinical-recommendation-guidelines.md)）。常用准备、官方注册表同步与已复核单来源恢复命令如下：
 
 ```sh
 pnpm guidelines:prepare
@@ -78,7 +78,7 @@ pnpm guidelines:sync
 pnpm guidelines:sync -- --check
 ```
 
-默认用途策略下固定包可检索全文为 `0`。内部测试环境可在 `.env` 显式设置 `CLINMESH_GUIDELINE_DEPLOYMENT_POLICY=internal-testing` 并重启 Server 启用锁定包中正文核验通过的可靠段落；`default` 策略下核实非商业科研用途后设置 `CLINMESH_GUIDELINE_NON_COMMERCIAL_USE=true` 仅启用 WHO 非商业许可段落。维护者对本地原始冠心病 PDF（按 `<sha256>.pdf` 放入目录并匹配 `local-guideline-sources.json`）做内部验证时，运行 `pnpm guidelines:local-sync -- --source-dir <原件目录> --database <指南库路径>` 并设置独立的 `CLINMESH_GUIDELINE_LOCAL_EVALUATION=true`。
+默认用途策略下固定包可检索全文为 `0`。内部测试环境可在 `.env` 显式设置 `CLINMESH_GUIDELINE_DEPLOYMENT_POLICY=internal-testing` 并重启 Server 启用锁定包中正文核验通过的可靠段落；`default` 策略下核实非商业科研用途后设置 `CLINMESH_GUIDELINE_NON_COMMERCIAL_USE=true` 仅启用 WHO 非商业许可段落。维护者对本地原始冠心病 PDF（按 `<sha256>.pdf` 放入目录并匹配 `data/manifests/local-guideline-sources.json`）做内部验证时，运行 `pnpm guidelines:local-sync -- --source-dir <原件目录> --database <指南库路径>` 并设置独立的 `CLINMESH_GUIDELINE_LOCAL_EVALUATION=true`。
 
 <a id="4-配置-ai-provider患者档案必需"></a>
 
@@ -148,7 +148,7 @@ pnpm dev:server
 
 ### 影像素材
 
-胸片与胸部 CT 阅片按[影像素材清单](../../imaging-assets/README.md)从公开数据源拉取 DICOM 到 `.data/imaging-assets`（可用 `CLINMESH_IMAGING_ASSET_DIRECTORY` 覆盖，支持重复 `--asset <assetId>` 限定范围，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`；不安装时放射服务仅显示未开展）：
+胸片与胸部 CT 阅片按[影像素材清单](../../data/imaging/README.md)从公开数据源拉取 DICOM 到 `.data/imaging-assets`（可用 `CLINMESH_IMAGING_ASSET_DIRECTORY` 覆盖，支持重复 `--asset <assetId>` 限定范围，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`；不安装时放射服务仅显示未开展）：
 
 ```sh
 pnpm imaging:sync
@@ -160,7 +160,7 @@ pnpm imaging:repair
 
 ### 病理切片素材
 
-乳腺切片病理会诊按[病理切片素材清单](../../pathology-assets/README.md)独立拉取 TCGA-BRCA 公开切片到 `.data/pathology-assets`（`CLINMESH_PATHOLOGY_ASSET_DIRECTORY`，与放射素材互不依赖，支持 `--asset <assetId>` 按需安装，最大单张摄取进程内存峰值约 1.2 GB）：
+乳腺切片病理会诊按[病理切片素材清单](../../data/pathology/README.md)独立拉取 TCGA-BRCA 公开切片到 `.data/pathology-assets`（`CLINMESH_PATHOLOGY_ASSET_DIRECTORY`，与放射素材互不依赖，支持 `--asset <assetId>` 按需安装，最大单张摄取进程内存峰值约 1.2 GB）：
 
 ```sh
 pnpm pathology:sync

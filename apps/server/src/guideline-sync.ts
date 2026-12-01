@@ -28,7 +28,7 @@ export async function runGuidelineSync(args: readonly string[], options: {
   const cacheDirectory = resolve(values['cache-dir'] ?? join(repositoryRoot, '.data/guidelines/cache'))
   let sources: z.output<typeof registrySchema>['sources'] = []
   if (!values.check) {
-    const manifestPath = resolve(values.manifest ?? join(repositoryRoot, 'apps/server/reference-data/guideline-sources.json'))
+    const manifestPath = resolve(values.manifest ?? join(repositoryRoot, 'data/manifests/guideline-sources.json'))
     if ((await stat(manifestPath)).size > 2 * 1024 * 1024) throw new Error('Guideline source registry exceeds 2 MiB')
     sources = registrySchema.parse(JSON.parse(await readFile(manifestPath, 'utf8'))).sources
   }

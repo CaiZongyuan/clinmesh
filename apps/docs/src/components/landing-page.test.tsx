@@ -81,7 +81,7 @@ describe('landing-fixtures compliance & schema validation', () => {
       expect(check.pattern.test(serialized), `Forbidden pattern matched: ${check.label}`).toBe(false)
     }
     for (const prefix of FORBIDDEN_PUBLIC_PREFIXES) {
-      if (prefix === 'imaging-assets/' || prefix === 'pathology-assets/') {
+      if (prefix === 'data/' || prefix === 'imaging-assets/' || prefix === 'pathology-assets/') {
         expect(serialized.includes(prefix), `Forbidden asset prefix leaked: ${prefix}`).toBe(false)
       }
     }

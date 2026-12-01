@@ -72,7 +72,7 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import
   if (outputPath === undefined) throw new Error('Usage: drg-reference-package --input-root <repository> --manifest <lock> --output <archive.tar.gz>')
   const result = await createDrgReferencePackage({
     repositoryRoot, outputPath,
-    lockPath: option('--manifest') ?? join(repositoryRoot, 'apps/server/reference-data/drg-offline.lock.json'),
+    lockPath: option('--manifest') ?? join(repositoryRoot, 'data/manifests/drg-offline.lock.json'),
   })
   process.stdout.write(`${JSON.stringify(result)}\n`)
 }

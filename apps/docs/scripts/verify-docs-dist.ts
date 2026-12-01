@@ -57,7 +57,7 @@ export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: numbe
   }
 
   // 3. Ensure no forbidden private or throwaway prototype directory was emitted into .dist
-  const forbiddenDistDirs = ['memory', 'research', 'postmortem', 'decisions/proposed', 'decisions/rejected', 'imaging-assets', 'pathology-assets', 'prototype']
+  const forbiddenDistDirs = ['memory', 'research', 'postmortem', 'decisions/proposed', 'decisions/rejected', 'data', 'imaging-assets', 'pathology-assets', 'prototype']
   for (const dir of forbiddenDistDirs) {
     if (existsSync(resolve(targetDistRoot, dir)) || existsSync(resolve(targetDistRoot, 'docs', dir))) {
       errors.push(`Forbidden private directory emitted in .dist: ${dir}`)

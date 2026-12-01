@@ -29,7 +29,7 @@
 
 ## 已有诊断目录与版本
 
-[reference-data.lock.json](../../reference-data.lock.json)固定的诊断 Dataset 为 `nhc-icd10-clinical`，Release 为 `nhc-icd10-clinical@2022.r4`，Manifest SHA-256 为 `75702c6aec00dc5b869babe176d67d13024d10996b501f8f65bae61803b15e39`。本次下载的 Manifest 字节与锁文件哈希一致；Manifest 的来源文件名为《疾病分类与代码国家临床版2.0(2022汇总版).xlsx》，工作表为 `2.0（2022版）`，规范化条目数为 37,294，`dataset.sourceVersion` 为 `2022`。[S2][S3]
+[reference-data.lock.json](../../data/manifests/reference-data.lock.json)固定的诊断 Dataset 为 `nhc-icd10-clinical`，Release 为 `nhc-icd10-clinical@2022.r4`，Manifest SHA-256 为 `75702c6aec00dc5b869babe176d67d13024d10996b501f8f65bae61803b15e39`。本次下载的 Manifest 字节与锁文件哈希一致；Manifest 的来源文件名为《疾病分类与代码国家临床版2.0(2022汇总版).xlsx》，工作表为 `2.0（2022版）`，规范化条目数为 37,294，`dataset.sourceVersion` 为 `2022`。[S2][S3]
 
 建议复用这一固定来源作为首页诊断编码的候选目录，沿用现有审核与安装过程；每个已确认编码至少保留完整代码、名称、来源 Dataset、来源版本和固定 Release。Manifest 的 `authorityVerified: false`、`sourceReacquirable: false` 及 `sourceUrl: null` 是真实的来源限制，应保留在血缘中，不能把锁文件哈希匹配解释为原始官方工作簿身份已获独立验证。[S3]
 
@@ -103,7 +103,7 @@
 ## 来源与核验范围
 
 - **[S1] 国家卫生计生委《住院病案首页数据填写质量规范（暂行）》**：[官方 PDF][S1]。本次下载并使用 Python 标准库解析 PDF 文字及字体 Unicode 映射，读取全部六页，未使用图片或 OCR；文件 326,870 字节，SHA-256 为 `2327e2d14c683f3a68144814ceefc2c4a39a3609efa2fb11dea4b4529e46bc00`。规范第六条及第二十二至二十七条是编码与人员职责依据；第八条是入出院时间依据。
-- **[S2] 项目锁文件与 cn-health Registry**：[锁文件](../../reference-data.lock.json)、[Registry][S2]。本次读取仓库固定版本，并直接读取 Registry，确认无手术操作 Dataset；没有在本研究中重新执行完整 Registry 签名验证或下载其全部数据。
+- **[S2] 项目锁文件与 cn-health Registry**：[锁文件](../../data/manifests/reference-data.lock.json)、[Registry][S2]。本次读取仓库固定版本，并直接读取 Registry，确认无手术操作 Dataset；没有在本研究中重新执行完整 Registry 签名验证或下载其全部数据。
 - **[S3] cn-health 临床版 ICD-10 `2022.r4` Manifest**：[Manifest][S3]。本次直接读取 JSON，计算取得字节 SHA-256 并与项目锁文件一致，核验来源文件名、工作表、条目数、来源版本和权威性限制；未取得原始官方工作簿。
 - **[S4] 海南省卫生健康委员会公开手术操作工作簿**：[XLSX][S4]。本次下载并读取工作表结构、`说明` 页、`3.0` 页主要编码计数及上表八条源行；固定哈希见本文。未取得完整再分发许可或该文件的全国适用及生效声明，未将文件内部修改日期当作规范生效日期。
 

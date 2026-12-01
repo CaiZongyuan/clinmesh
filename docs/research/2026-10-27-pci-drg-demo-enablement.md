@@ -10,7 +10,7 @@
 
 ## 固定身份
 
-锁定规则包 `clinmesh-chs-drg-30-2026-10-25.conditions-v2`（Manifest `23dcd363076bbf1956d62788698819d1693b457c2b383818f209b963b7cc9d44`，哈希与 [`drg-rules-source.lock.json`](../../apps/server/reference-data/drg-rules-source.lock.json) 及 [`drg-offline.lock.json`](../../apps/server/reference-data/drg-offline.lock.json) 一致）与实际发布的临床参考库 `clinmesh-cn-health-2026-09-15.r1`（contentHash `1f4693925350643d55914005b531cb4f9472100caa330c390795d3dcfc4ad2d7`）联调，适用范围限定为 `simulation-source-equivalence-only`。
+锁定规则包 `clinmesh-chs-drg-30-2026-10-25.conditions-v2`（Manifest `23dcd363076bbf1956d62788698819d1693b457c2b383818f209b963b7cc9d44`，哈希与 [`drg-rules-source.lock.json`](../../data/manifests/drg-rules-source.lock.json) 及 [`drg-offline.lock.json`](../../data/manifests/drg-offline.lock.json) 一致）与实际发布的临床参考库 `clinmesh-cn-health-2026-09-15.r1`（contentHash `1f4693925350643d55914005b531cb4f9472100caa330c390795d3dcfc4ad2d7`）联调，适用范围限定为 `simulation-source-equivalence-only`。
 
 ## 编码与适用性
 

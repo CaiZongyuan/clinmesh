@@ -209,8 +209,8 @@ describe('GuidelineCorpus 公共存储与检索接口', () => {
     '真实冠心病来源编号在导入时补齐持久关联，撤回换哈希后旧副本仍停用：%s', order => {
       const path = join(directory(), 'guidelines.sqlite')
       const writer = open(path)
-      const released = JSON.parse(readFileSync(new URL('../reference-data/guideline-release-manifest.json', import.meta.url), 'utf8'))
-      const registry = JSON.parse(readFileSync(new URL('../reference-data/local-guideline-sources.json', import.meta.url), 'utf8'))
+      const released = JSON.parse(readFileSync(new URL('../../../data/manifests/guideline-release-manifest.json', import.meta.url), 'utf8'))
+      const registry = JSON.parse(readFileSync(new URL('../../../data/manifests/local-guideline-sources.json', import.meta.url), 'utf8'))
       const overlaidDocuments = buildOverlaidReleaseDocuments(released)
       const original = { source: structuredClone(overlaidDocuments.find(item => item.source.id === 'coronary-01-2021')!.source),
         passages: [{ locator: '合成物理第1页', text: 'Coronary synthetic assessment evidence.' }] }
@@ -803,7 +803,7 @@ describe('GuidelineCorpus 公共存储与检索接口', () => {
 
   it('全部 58 项固定包来源在单独 internal-testing 下启用，成人上下文零召回全部 16 项儿童血液肿瘤指南并保留 42 项成人与全人群指南', () => {
     const path = join(directory(), 'guidelines-58.sqlite')
-    const released = JSON.parse(readFileSync(new URL('../reference-data/guideline-release-manifest.json', import.meta.url), 'utf8')) as {
+    const released = JSON.parse(readFileSync(new URL('../../../data/manifests/guideline-release-manifest.json', import.meta.url), 'utf8')) as {
       packageId: string
       releaseId: string
       sources: Array<{ source: Record<string, unknown> & { id: string; sha256: string } }>

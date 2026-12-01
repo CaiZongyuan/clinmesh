@@ -4,7 +4,7 @@ import {
 } from '@clinmesh/contracts/scenario'
 import { referenceCodingIdentity } from '@clinmesh/contracts/reference-data'
 import { z } from 'zod'
-import packageData from '../../../reference-data/loinc-ucum-mappings.json' with { type: 'json' }
+import packageData from '../../../../../data/manifests/loinc-ucum-mappings.json' with { type: 'json' }
 
 const observationMappingSchema = z.object({
   source: scenarioLoincCodingSchema,

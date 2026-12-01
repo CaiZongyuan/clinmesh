@@ -412,6 +412,7 @@ export const FORBIDDEN_PUBLIC_PREFIXES: readonly string[] = [
   'docs/postmortem/',
   'docs/decisions/proposed/',
   'docs/decisions/rejected/',
+  'data/',
   'imaging-assets/',
   'pathology-assets/',
   'references/',

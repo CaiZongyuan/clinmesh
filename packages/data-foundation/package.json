@@ -9,6 +9,7 @@
     "./storage": "./src/storage.ts",
     "./distribution": "./src/distribution.ts",
     "./packs": "./src/packs.ts",
+    "./repo-inventory": "./src/repo-inventory.ts",
     "./secrets": "./src/secrets.ts"
   },
   "scripts": {

@@ -15,8 +15,8 @@ import { applyReferenceMigrations, openReferenceDatabase } from './infrastructur
 import { openCompactStorage, safeArtifactPath } from './infrastructure/reference-data/drg-compact-storage.ts'
 
 const defaultRepositoryRoot = resolve(import.meta.dirname, '../../..')
-const defaultLockPath = resolve(import.meta.dirname, '../reference-data/drg-offline.lock.json')
-const defaultDistributionPath = resolve(import.meta.dirname, '../reference-data/drg-distribution.lock.json')
+const defaultLockPath = resolve(defaultRepositoryRoot, 'data/manifests/drg-offline.lock.json')
+const defaultDistributionPath = resolve(defaultRepositoryRoot, 'data/manifests/drg-distribution.lock.json')
 
 const distributionSchema = z.object({
   schemaVersion: z.literal(1), inventoryId: z.string().min(1),

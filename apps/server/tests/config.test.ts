@@ -112,7 +112,7 @@ describe('Node.js server configuration', () => {
       guidelineLocalEvaluation: false,
       demoPassword: 'Synthetic-password-2026!',
       hostname: '127.0.0.1',
-      // 影像素材默认位置：清单在仓库根目录，像素安装在 .data 下。
+      // 影像素材默认位置：清单在仓库 data/imaging 目录，像素安装在 .data 下。
       imagingAssetDirectory: defaultImagingAssetDirectory,
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
       localCliProvidersEnabled: false,
@@ -128,8 +128,10 @@ describe('Node.js server configuration', () => {
       CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
       CLINMESH_LOCAL_CLI_PROVIDERS: 'true',
     }, '/clinmesh-config-test-isolated')).toHaveProperty('localCliProvidersEnabled', true)
-    expect(defaultImagingCatalogDirectory).toMatch(/[\\/]imaging-assets$/)
+    expect(defaultImagingCatalogDirectory).toMatch(/[\\/]data[\\/]imaging$/)
     expect(defaultImagingAssetDirectory).toMatch(/[\\/]\.data[\\/]imaging-assets$/)
+    expect(defaultPathologyCatalogDirectory).toMatch(/[\\/]data[\\/]pathology$/)
+    expect(defaultPathologyAssetDirectory).toMatch(/[\\/]\.data[\\/]pathology-assets$/)
   })
 
   it('requires runtime secrets and the controlled synthetic account password', () => {
@@ -210,8 +212,9 @@ describe('Node.js server configuration', () => {
     const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-server-lock-'))
     const serverDirectory = join(workspace, 'apps/server')
     await mkdir(serverDirectory, { recursive: true })
+    await mkdir(join(workspace, 'data/manifests'), { recursive: true })
     await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n', 'utf8')
-    await writeFile(join(workspace, 'reference-data.lock.json'), JSON.stringify({
+    await writeFile(join(workspace, 'data/manifests/reference-data.lock.json'), JSON.stringify({
       compositeRelease: { releaseId: 'clinmesh-cn-health-locked.r1' },
     }), 'utf8')
     const requiredEnvironment = {
@@ -236,8 +239,9 @@ describe('Node.js server configuration', () => {
 
   it('keeps the reference release unset when no valid lock exists in the workspace', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-server-nolock-'))
+    await mkdir(join(workspace, 'data/manifests'), { recursive: true })
     await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n', 'utf8')
-    await writeFile(join(workspace, 'reference-data.lock.json'), 'not json', 'utf8')
+    await writeFile(join(workspace, 'data/manifests/reference-data.lock.json'), 'not json', 'utf8')
     const requiredEnvironment = {
       CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
       CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',

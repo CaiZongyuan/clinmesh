@@ -32,7 +32,7 @@ export async function runLocalGuidelineSync(args: readonly string[], options: {
   const { values } = parseArgs({ args: [...args], allowPositionals: false, strict: true, options: {
     manifest: { type: 'string' }, database: { type: 'string' }, 'source-dir': { type: 'string' },
   } })
-  const manifest = resolve(values.manifest ?? join(repositoryRoot, 'apps/server/reference-data/local-guideline-sources.json'))
+  const manifest = resolve(values.manifest ?? join(repositoryRoot, 'data/manifests/local-guideline-sources.json'))
   if ((await stat(manifest)).size > 2 * 1024 * 1024) throw new Error('Local guideline manifest exceeds 2 MiB')
   const registry = registrySchema.parse(JSON.parse(await readFile(manifest, 'utf8')))
   const entries = registry.sources.map(entry => {
