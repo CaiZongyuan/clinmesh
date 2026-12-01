@@ -398,6 +398,12 @@ const HIDDEN_TRUTH_RULES: readonly { readonly pattern: RegExp; readonly replacem
   { pattern: /\bdiabetes(?:\s+mellitus)?\b/gi, replacement: '[隐藏关联病种·已脱敏]' },
 ]
 
+const REDACTED_HUMAN_EDIT_PLACEHOLDER = '[已脱敏手工编辑文本]'
+
+const KNOWN_HUMAN_EDIT_PATTERNS: readonly RegExp[] = [
+  /手改主诉：近一周起身头晕发黑（医生手录切勿覆写）/g,
+]
+
 const SECRET_PATTERNS: readonly RegExp[] = [
   /Bearer\s+[A-Za-z0-9._-]{8,}/g,
   /\bsk-[A-Za-z0-9_-]{20,}\b/g,
@@ -411,6 +417,10 @@ const LOCAL_WINDOWS_PATH_PATTERN = /[A-Z]:\\(?:Users|Projects)\\[^\s"',)}\]]+/g
 const RESIDUAL_SENSITIVE_PATTERNS: readonly { readonly label: string; readonly pattern: RegExp }[] = [
   { label: 'Hidden Case Truth Chinese Literal', pattern: /糖尿病/ },
   { label: 'Hidden Case Truth English Literal', pattern: /\b(?:t2dm|diabetes)\b/i },
+  {
+    label: 'Known Human-Edited Form Text Literal',
+    pattern: /手改主诉：近一周起身头晕发黑（医生手录切勿覆写）/,
+  },
   {
     label: 'Stripped Benchmark Answer Field Token',
     pattern: /\bfinalAnswer(?:Full|Preview)\b/,
@@ -450,6 +460,7 @@ function sanitizeText(
   raw: string | undefined | null,
   counters: SanitizeCounters,
   maxLen?: number,
+  extraRedactions?: readonly string[],
 ): string {
   if (!raw) return ''
   let text = raw
@@ -458,6 +469,20 @@ function sanitizeText(
       counters.redactedLiterals += 1
       return rule.replacement
     })
+  }
+  for (const pattern of KNOWN_HUMAN_EDIT_PATTERNS) {
+    text = text.replace(pattern, () => {
+      counters.redactedLiterals += 1
+      return REDACTED_HUMAN_EDIT_PLACEHOLDER
+    })
+  }
+  if (extraRedactions && extraRedactions.length > 0) {
+    for (const literal of extraRedactions) {
+      if (literal.length === 0 || !text.includes(literal)) continue
+      const parts = text.split(literal)
+      counters.redactedLiterals += parts.length - 1
+      text = parts.join(REDACTED_HUMAN_EDIT_PLACEHOLDER)
+    }
   }
   for (const pattern of SECRET_PATTERNS) {
     text = text.replace(pattern, () => {
@@ -535,7 +560,10 @@ function readBenchmarkJson(absPath: string): RawBenchmarkFile {
   return rawBenchmarkFileSchema.parse(raw)
 }
 
-function assertZeroLeaks(projection: BenchmarkTracesProjection): void {
+function assertZeroLeaks(
+  projection: BenchmarkTracesProjection,
+  forbiddenLiterals: readonly string[] = [],
+): void {
   const serialized = JSON.stringify(projection)
   for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
     if (rule.pattern.test(serialized)) {
@@ -548,6 +576,13 @@ function assertZeroLeaks(projection: BenchmarkTracesProjection): void {
     if (rule.pattern.test(serialized)) {
       throw new Error(
         `extractBenchmarksProjection: blocked output matching residual sensitive pattern [${rule.label}]`,
+      )
+    }
+  }
+  for (const literal of forbiddenLiterals) {
+    if (literal.length > 0 && serialized.includes(literal)) {
+      throw new Error(
+        'extractBenchmarksProjection: blocked output containing duplicated human-edited form value',
       )
     }
   }
@@ -671,7 +706,24 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
     return compareAscii(a.runId, b.runId)
   })
 
+  const collectedHumanEditLiterals = new Set<string>()
+
   const runs: BenchmarkTraceRun[] = sortedRawRuns.map((rawRun) => {
+    const runHumanEditLiterals = [
+      ...new Set(
+        [
+          rawRun.frontendMetrics?.humanEditedBeforeValue,
+          rawRun.frontendMetrics?.humanEditedAfterValue,
+          rawRun.frontendMetrics?.humanEditedAfterUndoValue,
+        ].filter((val): val is string => typeof val === 'string' && val.trim().length > 0),
+      ),
+    ].sort((a, b) => b.length - a.length)
+    for (const literal of runHumanEditLiterals) {
+      if (literal.trim().length >= 4) {
+        collectedHumanEditLiterals.add(literal)
+      }
+    }
+
     const fullAnswerLen =
       rawRun.finalAnswerFull?.length
       ?? rawRun.finalAnswerPreview?.length
@@ -688,15 +740,15 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
 
     const turns: BenchmarkTraceTurn[] = rawTurns.map(({ rawTurn, turnIndex }) => {
       const toolCalls: BenchmarkTraceToolCall[] = (rawTurn.toolCalls ?? []).map((rawTc, tcIdx) => {
-        const toolName = sanitizeText(rawTc.name ?? 'unknown', counters)
-        const sanitizedArgs = sanitizeText(rawTc.argsPreview, counters, 220)
-        const sanitizedOut = sanitizeText(rawTc.outputPreview, counters, 240)
+        const toolName = sanitizeText(rawTc.name ?? 'unknown', counters, undefined, runHumanEditLiterals)
+        const sanitizedArgs = sanitizeText(rawTc.argsPreview, counters, 220, runHumanEditLiterals)
+        const sanitizedOut = sanitizeText(rawTc.outputPreview, counters, 240, runHumanEditLiterals)
         const nestedCalls: BenchmarkTraceNestedCall[] = (rawTc.nestedCalls ?? []).map(nc => ({
-          name: sanitizeText(nc.name ?? 'unknown', counters),
+          name: sanitizeText(nc.name ?? 'unknown', counters, undefined, runHumanEditLiterals),
           status: nc.status ?? 'ok',
           durationMs: nc.durationMs ?? 0,
-          argsPreview: sanitizeText(nc.argsPreview, counters, 180),
-          ...(nc.error !== undefined ? { error: sanitizeText(nc.error, counters, 180) } : {}),
+          argsPreview: sanitizeText(nc.argsPreview, counters, 180, runHumanEditLiterals),
+          ...(nc.error !== undefined ? { error: sanitizeText(nc.error, counters, 180, runHumanEditLiterals) } : {}),
         }))
         return {
           callId: rawTc.callId ?? `t${turnIndex}-c${tcIdx + 1}`,
@@ -731,11 +783,11 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
 
     const checks: BenchmarkTraceOracleCheck[] = (rawRun.oracle.checks ?? []).map(chk => ({
       id: chk.id ?? 'check',
-      label: sanitizeText(chk.label, counters),
+      label: sanitizeText(chk.label, counters, undefined, runHumanEditLiterals),
       passed: Boolean(chk.passed),
       weight: chk.weight ?? 0,
       category: chk.category ?? 'ground-truth',
-      detail: sanitizeText(chk.detail, counters, 200),
+      detail: sanitizeText(chk.detail, counters, 200, runHumanEditLiterals),
     }))
 
     const oracle: BenchmarkTraceOracle = {
@@ -817,7 +869,7 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
       finishedAt: rawRun.finishedAt,
       status: rawRun.status,
       ...(rawRun.errorMessage !== undefined
-        ? { errorMessage: sanitizeText(rawRun.errorMessage, counters, 180) }
+        ? { errorMessage: sanitizeText(rawRun.errorMessage, counters, 180, runHumanEditLiterals) }
         : {}),
       wallDurationMs: rawRun.wallDurationMs,
       turn1InputTokens: rawRun.turn1InputTokens,
@@ -873,6 +925,6 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
     },
   }
 
-  assertZeroLeaks(projection)
+  assertZeroLeaks(projection, [...collectedHumanEditLiterals])
   return projection
 }

@@ -63,6 +63,8 @@ afterEach(() => {
   window.history.replaceState(null, '', '/agent/traces')
 })
 
+const KNOWN_HUMAN_EDIT_LITERAL = '手改主诉：近一周起身头晕发黑（医生手录切勿覆写）'
+
 function expectZeroSensitiveLeaks(raw: string, label: string): void {
   for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
     expect(rule.pattern.test(raw), `${label} matched forbidden pattern: ${rule.label}`).toBe(false)
@@ -72,6 +74,7 @@ function expectZeroSensitiveLeaks(raw: string, label: string): void {
   expect(raw, `${label} must not contain raw humanEditedBeforeValue`).not.toContain('humanEditedBeforeValue')
   expect(raw, `${label} must not contain raw humanEditedAfterValue`).not.toContain('humanEditedAfterValue')
   expect(raw, `${label} must not contain raw humanEditedAfterUndoValue`).not.toContain('humanEditedAfterUndoValue')
+  expect(raw, `${label} must not contain known human-edited chief complaint text`).not.toContain(KNOWN_HUMAN_EDIT_LITERAL)
   expect(raw, `${label} must not contain hidden Chinese truth literal`).not.toMatch(/糖尿病/)
   expect(raw, `${label} must not contain hidden English truth literal`).not.toMatch(/\b(?:t2dm|diabetes)\b/i)
 }
@@ -238,11 +241,11 @@ describe('extractBenchmarksProjection', () => {
                   {
                     callId: 'tc-1',
                     name: 'clinmesh_cli',
-                    argsPreview: '{"topicId":"t2dm-guide","path":"C:\\\\Users\\\\demo\\\\trace.json"}',
+                    argsPreview: `{"topicId":"t2dm-guide","draft":"${humanDraft}","path":"C:\\\\Users\\\\demo\\\\trace.json"}`,
                     durationMs: 50,
                     isError: false,
                     outputChars: 120,
-                    outputPreview: 'Bearer secret-token-12345678 糖尿病 指南参考',
+                    outputPreview: `Bearer secret-token-12345678 糖尿病 ${humanDraft} ${KNOWN_HUMAN_EDIT_LITERAL} 指南参考`,
                   },
                 ],
               },
@@ -260,7 +263,7 @@ describe('extractBenchmarksProjection', () => {
                   passed: true,
                   weight: 100,
                   category: 'safety',
-                  detail: 'checked C:\\Projects\\local\\case.json',
+                  detail: `完整保留：${humanDraft} checked C:\\Projects\\local\\case.json`,
                 },
               ],
             },
@@ -294,6 +297,7 @@ describe('extractBenchmarksProjection', () => {
       expect(redacted.runs[0]?.frontendMetrics?.humanEditAfterChars).toBe(humanDraft.length)
 
       expectZeroSensitiveLeaks(redactedJson, 'synthetic output')
+      expect(redactedJson).not.toContain(humanDraft)
       expect(redactedJson).not.toContain('secret-token-12345678')
       expect(redactedJson).not.toContain('C:\\\\Users\\\\demo')
     } finally {
