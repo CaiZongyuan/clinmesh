@@ -868,6 +868,10 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
         <ui-tabs value="a"><ui-tab-panel value="a">临床指标 "quote" &amp; &lt;/iframe&gt;</ui-tab-panel></ui-tabs>
         <img src="https://attacker.example/track.png" srcset="https://attacker.example/p.png 1x, https://attacker.example/p2.png 2x" onerror="alert(2)" />
         <picture><source srcset="https://attacker.example/pic.webp 1x" /><img src="data:image/png;base64,iVBORw0KGgo=" /></picture>
+        <audio id="ok-audio" src="data:audio/wav;base64,UklGRg=="></audio>
+        <audio id="bad-audio" src="https://attacker.example/track.mp3"></audio>
+        <video id="ok-video" poster="data:image/png;base64,iVBORw0KGgo="><source id="ok-video-src" src="data:video/mp4;base64,AAAA" /><source id="bad-video-src" src="data:text/html;base64,PHNjcmlwdD4=" /></video>
+        <video id="bad-poster-video" poster="data:image/svg+xml;base64,PHN2Zz4=" src="data:image/png;base64,iVBORw0KGgo="></video>
         <a id="ext" href="https://attacker.example/phish" target="_blank">外链</a>
         <iframe src="https://attacker.example/frame"></iframe>
         <svg><rect fill="u\\72l(https://attacker.example/svg.png)" /></svg>
@@ -924,6 +928,13 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(innerBody).toContain('data:image/png;base64,iVBORw0KGgo=')
     expect(innerBody).toContain('<ui-tabs')
     expect(innerBody).toContain('临床指标 "quote"')
+    expect(innerDoc.querySelector('#ok-audio')?.getAttribute('src')).toBe('data:audio/wav;base64,UklGRg==')
+    expect(innerDoc.querySelector('#bad-audio')?.hasAttribute('src')).toBe(false)
+    expect(innerDoc.querySelector('#ok-video')?.getAttribute('poster')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(innerDoc.querySelector('#ok-video-src')?.getAttribute('src')).toBe('data:video/mp4;base64,AAAA')
+    expect(innerDoc.querySelector('#bad-video-src')?.hasAttribute('src')).toBe(false)
+    expect(innerDoc.querySelector('#bad-poster-video')?.hasAttribute('poster')).toBe(false)
+    expect(innerDoc.querySelector('#bad-poster-video')?.hasAttribute('src')).toBe(false)
 
     expect(srcdoc).toContain('lockSandboxEnvironment')
     expect(srcdoc).toContain('installOfflineHeightReporter')
@@ -964,6 +975,8 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
       <img id="bad-srcset" src="https://evil.example/img.png" srcset="https://evil.example/p.png 1x" />
       <source id="bad-source" srcset="https://evil.example/s.png 1x, https://evil.example/s2.png 2x" />
       <img id="good-srcset" srcset="data:image/png;base64,iVBORw0KGgo= 1x" />
+      <audio id="live-audio" src="data:audio/webm;codecs=opus;base64,AAAA"><source id="live-audio-src" src="data:audio/mpeg;base64,BBBB" /></audio>
+      <video id="live-video" poster="data:image/webp;base64,CCCC" src="data:video/webm;base64,DDDD"><source id="live-video-src" src="data:video/mp4;base64,EEEE" /></video>
       <a href="https://evil.example/link" target="_blank">Link</a>
     `
     sanitizeWidgetContainerTree(container, { mode: 'live-runtime' })
@@ -974,6 +987,11 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(container.querySelector('#bad-srcset')?.hasAttribute('srcset')).toBe(false)
     expect(container.querySelector('#bad-source')?.hasAttribute('srcset')).toBe(false)
     expect(container.querySelector('#good-srcset')?.getAttribute('srcset')).toBe('data:image/png;base64,iVBORw0KGgo= 1x')
+    expect(container.querySelector('#live-audio')?.getAttribute('src')).toBe('data:audio/webm;codecs=opus;base64,AAAA')
+    expect(container.querySelector('#live-audio-src')?.getAttribute('src')).toBe('data:audio/mpeg;base64,BBBB')
+    expect(container.querySelector('#live-video')?.getAttribute('poster')).toBe('data:image/webp;base64,CCCC')
+    expect(container.querySelector('#live-video')?.getAttribute('src')).toBe('data:video/webm;base64,DDDD')
+    expect(container.querySelector('#live-video-src')?.getAttribute('src')).toBe('data:video/mp4;base64,EEEE')
     expect(container.innerHTML).toContain('url(#safe_grad)')
     expect(container.querySelector('a')?.getAttribute('href')).toBe('#')
     expect(container.querySelector('a')?.hasAttribute('target')).toBe(false)

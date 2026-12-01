@@ -1,5 +1,7 @@
 export const SAFE_LOCAL_FRAGMENT_RE = /^#[A-Za-z0-9_-]+$/
 export const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i
+export const SAFE_DATA_AUDIO_RE = /^data:audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|aac|flac|mp4)(?:;\s*codecs=[A-Za-z0-9._,-]+)?;base64,[A-Za-z0-9+/]+={0,2}$/i
+export const SAFE_DATA_VIDEO_RE = /^data:video\/(?:mp4|webm|ogg)(?:;\s*codecs=[A-Za-z0-9._,-]+)?;base64,[A-Za-z0-9+/]+={0,2}$/i
 const SAFE_BLOB_URL_RE = /^blob:/i
 const SRCSET_DESCRIPTOR_RE = /^\d+(?:\.\d+)?[wx]$/i
 
@@ -31,17 +33,63 @@ export function decodeCssEscapesAndComments(rawCss: string): string {
 
 export function isSafeWidgetAssetUrl(
   rawUrl: string,
-  options: { tag: string; allowRasterData: boolean; allowBlobMedia: boolean },
+  options: {
+    tag: string
+    attrName?: 'src' | 'poster' | 'srcset'
+    parentTag?: string | null
+    allowRasterData: boolean
+    allowBlobMedia: boolean
+  },
 ): boolean {
   const value = rawUrl.trim()
   if (value.length === 0) return false
-  const isAllowedRaster = options.allowRasterData
-    && (options.tag === 'img' || options.tag === 'source')
-    && SAFE_RASTER_DATA_IMAGE_RE.test(value)
+  const attrName = options.attrName ?? 'src'
+
+  if (attrName === 'poster') {
+    if (options.tag !== 'video') return false
+    return (options.allowRasterData && SAFE_RASTER_DATA_IMAGE_RE.test(value))
+      || (options.allowBlobMedia && SAFE_BLOB_URL_RE.test(value))
+  }
+
+  if (attrName === 'srcset') {
+    if (options.tag !== 'img' && options.tag !== 'source') return false
+    return (options.allowRasterData && SAFE_RASTER_DATA_IMAGE_RE.test(value))
+      || (options.allowBlobMedia && SAFE_BLOB_URL_RE.test(value))
+  }
+
   const isAllowedBlob = options.allowBlobMedia
     && (options.tag === 'img' || options.tag === 'video' || options.tag === 'audio' || options.tag === 'source')
     && SAFE_BLOB_URL_RE.test(value)
-  return isAllowedRaster || isAllowedBlob
+  if (isAllowedBlob) return true
+
+  if (!options.allowRasterData) return false
+
+  if (options.tag === 'img') {
+    return SAFE_RASTER_DATA_IMAGE_RE.test(value)
+  }
+  if (options.tag === 'audio') {
+    return SAFE_DATA_AUDIO_RE.test(value)
+  }
+  if (options.tag === 'video') {
+    return SAFE_DATA_VIDEO_RE.test(value)
+  }
+  if (options.tag === 'source') {
+    if (options.parentTag === 'audio') {
+      return SAFE_DATA_AUDIO_RE.test(value)
+    }
+    if (options.parentTag === 'video') {
+      return SAFE_DATA_VIDEO_RE.test(value) || SAFE_DATA_AUDIO_RE.test(value)
+    }
+    if (options.parentTag === 'picture') {
+      return SAFE_RASTER_DATA_IMAGE_RE.test(value)
+    }
+    return (
+      SAFE_RASTER_DATA_IMAGE_RE.test(value)
+      || SAFE_DATA_AUDIO_RE.test(value)
+      || SAFE_DATA_VIDEO_RE.test(value)
+    )
+  }
+  return false
 }
 
 function sanitizeSrcsetValue(
@@ -82,7 +130,7 @@ function sanitizeSrcsetValue(
     pos = descEnd < len ? descEnd + 1 : descEnd
 
     if (
-      !isSafeWidgetAssetUrl(candidateUrl, options)
+      !isSafeWidgetAssetUrl(candidateUrl, { ...options, attrName: 'srcset' })
       || (descriptor.length > 0 && !SRCSET_DESCRIPTOR_RE.test(descriptor))
     ) {
       return null
@@ -142,14 +190,15 @@ export function sanitizeWidgetContainerTree(
 
   for (const el of container.querySelectorAll('*')) {
     const tag = el.tagName.toLowerCase()
-    for (const attrName of ['src', 'poster']) {
+    const parentTag = el.parentElement?.tagName.toLowerCase() ?? null
+    for (const attrName of ['src', 'poster'] as const) {
       if (!el.hasAttribute(attrName)) continue
       if (options.mode === 'svg-export') {
         el.removeAttribute(attrName)
         continue
       }
       const value = el.getAttribute(attrName)?.trim() ?? ''
-      if (!isSafeWidgetAssetUrl(value, { tag, allowRasterData, allowBlobMedia })) {
+      if (!isSafeWidgetAssetUrl(value, { tag, attrName, parentTag, allowRasterData, allowBlobMedia })) {
         el.removeAttribute(attrName)
       }
     }

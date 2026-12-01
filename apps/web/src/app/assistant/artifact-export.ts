@@ -328,6 +328,7 @@ function sanitizeHtmlForOfflineExport(rawHtml: string): {
     FORBID_ATTR: ['formaction', 'srcdoc', 'shadowrootmode'],
     ADD_TAGS: HTML_EXPORT_ALLOWED_TAGS,
     ADD_ATTR: HTML_EXPORT_ALLOWED_ATTRS,
+    ADD_URI_SAFE_ATTR: ['poster'],
     ALLOW_UNKNOWN_PROTOCOLS: false,
     CUSTOM_ELEMENT_HANDLING: {
       tagNameCheck: /^ui-[a-z0-9-]+$/,

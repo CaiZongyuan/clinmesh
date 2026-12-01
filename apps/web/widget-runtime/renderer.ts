@@ -162,6 +162,7 @@ function sanitizeMarkupToFragment(rawHtml: string, isSvg: boolean): DocumentFrag
     FORBID_ATTR: ['formaction', 'srcdoc', 'shadowrootmode'],
     ADD_TAGS: ALLOWED_SVG_AND_WIDGET_TAGS,
     ADD_ATTR: ['data-value', 'data-state', 'data-orientation', 'role', 'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-expanded', 'aria-selected', 'aria-controls', 'tabindex'],
+    ADD_URI_SAFE_ATTR: ['poster'],
     ALLOW_UNKNOWN_PROTOCOLS: false,
     CUSTOM_ELEMENT_HANDLING: {
       tagNameCheck: /^ui-[a-z0-9-]+$/,
