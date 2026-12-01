@@ -21,6 +21,7 @@ import {
   sideChatResponseSchema,
   testLlmProviderResponseSchema,
   type AgentSessionDetail,
+  type AgentSessionSseEvent,
   type CompactAgentSessionRequest,
   type CreateAgentSessionRequest,
   type CreateClinicianMemoryRequest,
@@ -371,35 +372,289 @@ export function retryLatestAgentMessage(sessionId: string) {
   )
 }
 
+export function applyAgentSessionSseEvent(
+  current: AgentSessionDetail | null,
+  event: AgentSessionSseEvent,
+): AgentSessionDetail | null {
+  switch (event.type) {
+    case 'snapshot':
+      return event.detail
+    case 'live-delta': {
+      if (current === null || current.session.sessionId !== event.sessionId) {
+        return null
+      }
+      const nextMessages = current.messages.filter(msg => !msg.streaming)
+      if (event.patchedMessages !== undefined && event.patchedMessages.length > 0) {
+        const patchedById = new Map(event.patchedMessages.map(msg => [msg.id, msg]))
+        for (let i = 0; i < nextMessages.length; i += 1) {
+          const existing = nextMessages[i]
+          if (existing === undefined) continue
+          const replacement = patchedById.get(existing.id)
+          if (replacement !== undefined) {
+            nextMessages[i] = replacement
+          }
+        }
+      }
+      if (event.liveMessage !== null) {
+        nextMessages.push(event.liveMessage)
+      }
+      return {
+        ...current,
+        session: {
+          ...current.session,
+          status: event.status,
+          lastError: event.lastError,
+          updatedAt: event.updatedAt,
+          messageCount: event.messageCount,
+        },
+        messages: nextMessages,
+        canRetryLatest: event.canRetryLatest,
+        ...(event.queuedInputs !== undefined ? { queuedInputs: event.queuedInputs } : {}),
+        ...(event.retryState !== undefined ? { retryState: event.retryState } : {}),
+        ...(event.compactionState !== undefined ? { compactionState: event.compactionState } : {}),
+      }
+    }
+    case 'status-patch': {
+      if (current === null || current.session.sessionId !== event.sessionId) {
+        return null
+      }
+      return {
+        ...current,
+        ...(event.session !== undefined ? { session: event.session } : {}),
+        ...(event.canRetryLatest !== undefined ? { canRetryLatest: event.canRetryLatest } : {}),
+        ...(event.latestContextCall !== undefined ? { latestContextCall: event.latestContextCall } : {}),
+        ...(event.queuedInputs !== undefined ? { queuedInputs: event.queuedInputs } : {}),
+        ...(event.retryState !== undefined ? { retryState: event.retryState } : {}),
+        ...(event.compactionState !== undefined ? { compactionState: event.compactionState } : {}),
+        ...(event.pendingApprovals !== undefined ? { pendingApprovals: event.pendingApprovals } : {}),
+        ...(event.pendingUiRequests !== undefined ? { pendingUiRequests: event.pendingUiRequests } : {}),
+        ...(event.devReflections !== undefined ? { devReflections: event.devReflections } : {}),
+        ...(event.pendingOpenArtifactWakes !== undefined
+          ? { pendingOpenArtifactWakes: event.pendingOpenArtifactWakes }
+          : {}),
+        ...(event.mutationVersion !== undefined ? { mutationVersion: event.mutationVersion } : {}),
+      }
+    }
+    case 'heartbeat':
+    case 'error':
+      return current
+  }
+}
+
 export function subscribeAgentSessionEvents(
   sessionId: string,
   handlers: {
     onSnapshot: (detail: AgentSessionDetail) => void
     onError?: () => void
     onOpen?: () => void
+    resyncSnapshot?: (sessionId: string, signal: AbortSignal) => Promise<AgentSessionDetail>
+    resyncRetryBaseMs?: number
+    resyncCooldownMs?: number
   },
 ): () => void {
   if (typeof EventSource === 'undefined') return () => {}
   const url = resolveApiPath(`/api/agents/sessions/${encodeURIComponent(sessionId)}/events`, 'GET')
   const source = new EventSource(url, { withCredentials: true })
+  const fetchSnapshot = handlers.resyncSnapshot ?? getAgentSession
+  const retryBaseMs = Math.max(5, handlers.resyncRetryBaseMs ?? 250)
+  const cooldownMs = Math.max(retryBaseMs, handlers.resyncCooldownMs ?? 1_000)
+  const MAX_AUTO_RESYNC_RETRIES = 5
 
-  const handlePayload = (event: MessageEvent<string>) => {
-    try {
-      const parsed = agentSessionSseEventSchema.safeParse(JSON.parse(event.data))
-      if (parsed.success && parsed.data.type === 'snapshot') {
-        handlers.onSnapshot(parsed.data.detail)
-      }
-    } catch {
-      // Ignore malformed SSE frames.
+  let closed = false
+  let hasOpenedOnce = false
+  let lastSeq: number | null = null
+  let lastObservedSeq: number | null = null
+  let latestDetail: AgentSessionDetail | null = null
+  let awaitingResync = false
+  let resyncInFlight = false
+  let resyncPending = false
+  let resyncRetryAttempt = 0
+  let resyncRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let resyncController: AbortController | null = null
+
+  const clearRetryTimer = () => {
+    if (resyncRetryTimer !== null) {
+      clearTimeout(resyncRetryTimer)
+      resyncRetryTimer = null
     }
   }
 
-  source.addEventListener('snapshot', handlePayload as EventListener)
-  source.addEventListener('open', () => handlers.onOpen?.())
-  source.addEventListener('error', () => handlers.onError?.())
+  const cancelPendingResync = () => {
+    clearRetryTimer()
+    resyncPending = false
+    resyncRetryAttempt = 0
+    if (resyncController !== null) {
+      resyncController.abort()
+      resyncController = null
+    }
+    resyncInFlight = false
+  }
+
+  const scheduleDelayedResync = (delayMs: number) => {
+    if (closed || !awaitingResync || resyncRetryTimer !== null) return
+    resyncRetryTimer = setTimeout(() => {
+      resyncRetryTimer = null
+      if (!closed && awaitingResync) {
+        triggerResync()
+      }
+    }, delayMs)
+  }
+
+  const scheduleErrorRetry = () => {
+    if (closed || !awaitingResync || resyncRetryTimer !== null) return
+    resyncRetryAttempt += 1
+    if (resyncRetryAttempt <= MAX_AUTO_RESYNC_RETRIES) {
+      const delayMs = Math.min(5_000, retryBaseMs * (2 ** (resyncRetryAttempt - 1)))
+      scheduleDelayedResync(delayMs)
+    }
+  }
+
+  const triggerResync = () => {
+    if (closed) return
+    awaitingResync = true
+    clearRetryTimer()
+    if (resyncInFlight) {
+      resyncPending = true
+      return
+    }
+    resyncInFlight = true
+    resyncPending = false
+    const anchorSeq = lastObservedSeq
+    resyncController = new AbortController()
+    const { signal } = resyncController
+    void fetchSnapshot(sessionId, signal)
+      .then((fresh) => {
+        if (closed || signal.aborted) return
+        resyncRetryAttempt = 0
+        // Never replay unversioned pre-GET deltas over an authoritative GET response.
+        latestDetail = fresh
+        handlers.onSnapshot(fresh)
+
+        if (!resyncPending && lastObservedSeq === anchorSeq) {
+          lastSeq = anchorSeq
+          awaitingResync = false
+        } else if (!resyncPending) {
+          // Active stream advanced during GET: coalesce at a bounded cooldown instead of
+          // replaying unversioned deltas or tightly looping full GETs.
+          scheduleDelayedResync(cooldownMs)
+        }
+      })
+      .catch(() => {
+        if (closed || signal.aborted) return
+        handlers.onError?.()
+        scheduleErrorRetry()
+      })
+      .finally(() => {
+        if (resyncController?.signal === signal) {
+          resyncController = null
+          resyncInFlight = false
+        }
+        if (resyncPending && !closed) {
+          resyncPending = false
+          triggerResync()
+        }
+      })
+  }
+
+  const handlePayload = (event: MessageEvent<string>) => {
+    if (closed) return
+    let raw: unknown
+    try {
+      raw = JSON.parse(event.data)
+    } catch {
+      triggerResync()
+      return
+    }
+    const parsed = agentSessionSseEventSchema.safeParse(raw)
+    if (!parsed.success) {
+      triggerResync()
+      return
+    }
+
+    const payload = parsed.data
+    if (payload.type === 'heartbeat') return
+    if (payload.type === 'error') {
+      handlers.onError?.()
+      return
+    }
+
+    if (payload.type === 'snapshot') {
+      cancelPendingResync()
+      awaitingResync = false
+      lastSeq = payload.seq
+      lastObservedSeq = payload.seq
+      latestDetail = payload.detail
+      handlers.onSnapshot(payload.detail)
+      return
+    }
+
+    // Incremental event (`live-delta` or `status-patch`): enforce strict contiguous `seq` ordering.
+    if (lastObservedSeq === null || payload.seq > lastObservedSeq) {
+      lastObservedSeq = payload.seq
+    }
+    if (lastSeq !== null && payload.seq <= lastSeq) {
+      return
+    }
+    if (awaitingResync) {
+      if (!resyncInFlight && resyncRetryTimer === null) {
+        resyncRetryAttempt = 0
+        triggerResync()
+      }
+      return
+    }
+    if (latestDetail === null || lastSeq === null || payload.seq !== lastSeq + 1) {
+      triggerResync()
+      return
+    }
+
+    const merged = applyAgentSessionSseEvent(latestDetail, payload)
+    if (merged === null) {
+      triggerResync()
+      return
+    }
+    lastSeq = payload.seq
+    latestDetail = merged
+    handlers.onSnapshot(merged)
+  }
+
+  const handleOpen = () => {
+    if (closed) return
+    if (hasOpenedOnce) {
+      lastSeq = null
+      lastObservedSeq = null
+      triggerResync()
+    } else {
+      hasOpenedOnce = true
+    }
+    handlers.onOpen?.()
+  }
+
+  const handleError = (event: Event) => {
+    if (closed) return
+    if ('data' in event && typeof (event as MessageEvent<unknown>).data === 'string') {
+      handlePayload(event as MessageEvent<string>)
+      return
+    }
+    handlers.onError?.()
+  }
+
+  const payloadListener = handlePayload as EventListener
+  source.addEventListener('snapshot', payloadListener)
+  source.addEventListener('live-delta', payloadListener)
+  source.addEventListener('status-patch', payloadListener)
+  source.addEventListener('heartbeat', payloadListener)
+  source.addEventListener('open', handleOpen)
+  source.addEventListener('error', handleError)
 
   return () => {
-    source.removeEventListener('snapshot', handlePayload as EventListener)
+    closed = true
+    cancelPendingResync()
+    source.removeEventListener('snapshot', payloadListener)
+    source.removeEventListener('live-delta', payloadListener)
+    source.removeEventListener('status-patch', payloadListener)
+    source.removeEventListener('heartbeat', payloadListener)
+    source.removeEventListener('open', handleOpen)
+    source.removeEventListener('error', handleError)
     source.close()
   }
 }

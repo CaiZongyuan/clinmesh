@@ -22,9 +22,16 @@ import {
   type ParaformerSessionCallbacks,
 } from '../infrastructure/voice/paraformer-realtime-client.ts'
 import { synthesizeSambertWav } from '../infrastructure/voice/sambert-tts-client.ts'
+import {
+  VoiceRateLimiter,
+  type VoiceRateLimitConfig,
+} from '../infrastructure/voice/voice-rate-limiter.ts'
+
+export { VoiceServiceError } from '../infrastructure/voice/bailian-voice-config.ts'
 
 export interface VoiceServiceOptions {
   config?: ServerVoiceConfig | undefined
+  limits?: Partial<VoiceRateLimitConfig> | undefined
   connectUpstream?: ConnectVoiceUpstream | undefined
   now?: (() => Date) | undefined
 }
@@ -36,6 +43,7 @@ export interface SynthesizedSpeechResult {
 }
 
 export class VoiceService {
+  readonly limiter: VoiceRateLimiter
   readonly #config: ServerVoiceConfig | undefined
   readonly #connectUpstream: ConnectVoiceUpstream
   readonly #now: () => Date
@@ -44,6 +52,10 @@ export class VoiceService {
     this.#config = options.config
     this.#connectUpstream = options.connectUpstream ?? connectDashScopeWebSocket
     this.#now = options.now ?? (() => new Date())
+    this.limiter = new VoiceRateLimiter({
+      config: options.limits,
+      now: () => this.#now().getTime(),
+    })
   }
 
   getConfig(overrides?: VoiceCredentialOverrides): VoiceConfigResponse {
@@ -110,6 +122,7 @@ export class VoiceService {
     languageHints?: readonly ('zh' | 'en')[] | undefined
     overrides?: VoiceCredentialOverrides | undefined
     callbacks: ParaformerSessionCallbacks
+    signal?: AbortSignal | undefined
   }): Promise<ParaformerSession> {
     const credentials = resolveBailianCredentials(this.#config, input.overrides)
     if (credentials === null) {
@@ -121,7 +134,7 @@ export class VoiceService {
     }
     return await createParaformerSession({
       credentials,
-      connectUpstream: this.#connectUpstream,
+      connectUpstream: (creds, upstreamSignal) => this.#connectUpstream(creds, upstreamSignal ?? input.signal),
       mode: input.mode,
       languageHints: input.languageHints,
       callbacks: input.callbacks,

@@ -44,6 +44,7 @@ const runtime = await createClinMeshRuntime({
     : { referenceDatabasePath: config.referenceDatabasePath }),
   trustedOrigins: config.trustedOrigins,
   ...(config.voice === undefined ? {} : { voice: config.voice }),
+  voiceLimits: config.voiceLimits,
   webRoot,
 })
 const server = startServer({

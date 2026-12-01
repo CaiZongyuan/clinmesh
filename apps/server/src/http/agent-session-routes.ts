@@ -563,8 +563,8 @@ export function registerAgentSessionRoutes(
     const sessionId = context.req.param('sessionId')
     try {
       actor = await resolveActor(context)
-      // Verify session access before opening the SSE response stream.
-      await agentSessions.getClinicianSession(actor, sessionId)
+      // Verify session access before opening the SSE response stream without double-projecting detail.
+      await agentSessions.assertClinicianSessionAccess(actor, sessionId)
     } catch (error) {
       return apiErrorResponse(context, error)
     }
@@ -596,8 +596,8 @@ export function registerAgentSessionRoutes(
       }, 15_000)
 
       try {
-        await agentSessions.watchClinicianSession(actor, sessionId, controller.signal, (detail) => {
-          enqueueEvent({ type: 'snapshot', detail })
+        await agentSessions.watchClinicianSession(actor, sessionId, controller.signal, (event) => {
+          enqueueEvent(event)
         })
         await writeChain
       } finally {

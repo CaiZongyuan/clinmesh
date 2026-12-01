@@ -22,6 +22,7 @@ export function startServer(options: StartServerOptions) {
   if (options.identity !== undefined && options.voice !== undefined) {
     attachVoiceSttWebSocket(server as HttpServer, {
       identity: options.identity,
+      limiter: options.voice.limiter,
       voice: options.voice,
     })
   }

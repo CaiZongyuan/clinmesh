@@ -8,20 +8,28 @@ import {
 export const DEFAULT_DASHSCOPE_WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000
 
+export type VoiceServiceErrorCode =
+  | 'VOICE_PROVIDER_UNCONFIGURED'
+  | 'VOICE_UPSTREAM_AUTH_FAILED'
+  | 'VOICE_UPSTREAM_FAILED'
+  | 'VOICE_UPSTREAM_TIMEOUT'
+  | 'VOICE_INVALID_AUDIO'
+  | 'VOICE_SESSION_ABORTED'
+  | 'VOICE_RATE_LIMITED'
+  | 'VOICE_CONCURRENCY_LIMIT'
+
+export type VoiceServiceErrorStatus = 400 | 401 | 429 | 502 | 503 | 504
+
 export class VoiceServiceError extends Error {
-  readonly code:
-    | 'VOICE_PROVIDER_UNCONFIGURED'
-    | 'VOICE_UPSTREAM_AUTH_FAILED'
-    | 'VOICE_UPSTREAM_FAILED'
-    | 'VOICE_UPSTREAM_TIMEOUT'
-    | 'VOICE_INVALID_AUDIO'
-    | 'VOICE_SESSION_ABORTED'
-  readonly status: 400 | 401 | 502 | 503 | 504
+  readonly code: VoiceServiceErrorCode
+  readonly status: VoiceServiceErrorStatus
+  readonly retryAfterSec?: number | undefined
 
   constructor(
-    code: VoiceServiceError['code'],
+    code: VoiceServiceErrorCode,
     message: string,
-    status?: 400 | 401 | 502 | 503 | 504,
+    status?: VoiceServiceErrorStatus,
+    retryAfterSec?: number,
   ) {
     super(message)
     this.name = 'VoiceServiceError'
@@ -31,12 +39,17 @@ export class VoiceServiceError extends Error {
         ? 503
         : code === 'VOICE_UPSTREAM_AUTH_FAILED'
           ? 401
-          : code === 'VOICE_UPSTREAM_TIMEOUT'
-            ? 504
-            : code === 'VOICE_SESSION_ABORTED'
-              ? 400
-              : 502
+          : code === 'VOICE_RATE_LIMITED' || code === 'VOICE_CONCURRENCY_LIMIT'
+            ? 429
+            : code === 'VOICE_UPSTREAM_TIMEOUT'
+              ? 504
+              : code === 'VOICE_SESSION_ABORTED'
+                ? 400
+                : 502
     )
+    if (retryAfterSec !== undefined) {
+      this.retryAfterSec = Math.max(1, Math.ceil(retryAfterSec))
+    }
   }
 }
 

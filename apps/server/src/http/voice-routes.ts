@@ -15,6 +15,10 @@ import {
   VoiceServiceError,
 } from '../infrastructure/voice/bailian-voice-config.ts'
 import type { ParaformerSession } from '../infrastructure/voice/paraformer-realtime-client.ts'
+import type {
+  SttConnectionLease,
+  VoiceRateLimiter,
+} from '../infrastructure/voice/voice-rate-limiter.ts'
 
 const MAX_STT_SESSION_MS = 10 * 60 * 1_000
 const MAX_PENDING_BINARY_BYTES = 128 * 1024
@@ -45,20 +49,33 @@ export function registerVoiceRoutes(
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await identity.resolveSessionContext(context.req.raw.headers)
+      const session = await identity.resolveSessionContext(context.req.raw.headers)
       const body = voiceSynthesizeRequestSchema.parse(await context.req.json())
       const overrides = extractVoiceCredentialOverrides(context.req.raw.headers)
-      const result = await voice.synthesize(body, overrides, context.req.raw.signal)
-      const wavBuffer = new ArrayBuffer(result.wav.byteLength)
-      new Uint8Array(wavBuffer).set(result.wav)
-      return new Response(wavBuffer, {
-        status: 200,
-        headers: {
-          'Cache-Control': 'no-store',
-          'Content-Type': 'audio/wav',
-          'X-ClinMesh-Voice-Model': result.voice,
-        },
-      })
+      const acquired = voice.limiter.acquireTtsRequest(session.actor.actorId)
+      if (!acquired.allowed) {
+        throw new VoiceServiceError(
+          acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED',
+          acquired.message,
+          429,
+          acquired.retryAfterSec,
+        )
+      }
+      try {
+        const result = await voice.synthesize(body, overrides, context.req.raw.signal)
+        const wavBuffer = new ArrayBuffer(result.wav.byteLength)
+        new Uint8Array(wavBuffer).set(result.wav)
+        return new Response(wavBuffer, {
+          status: 200,
+          headers: {
+            'Cache-Control': 'no-store',
+            'Content-Type': 'audio/wav',
+            'X-ClinMesh-Voice-Model': result.voice,
+          },
+        })
+      } finally {
+        acquired.lease.release()
+      }
     } catch (error) {
       return apiErrorResponse(context, error, 'The voice synthesis request is invalid')
     }
@@ -78,20 +95,55 @@ function incomingMessageToHeaders(request: IncomingMessage): Headers {
   return headers
 }
 
-function rejectUpgrade(socket: Duplex, status: 401 | 403 | 500, message: string): void {
-  const reason = status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : 'Internal Server Error'
+function rejectUpgrade(
+  socket: Duplex,
+  status: 401 | 403 | 429 | 500,
+  message: string,
+  options?: {
+    code?: string | undefined
+    retryAfterSec?: number | undefined
+  },
+): void {
+  const reason = status === 401
+    ? 'Unauthorized'
+    : status === 403
+      ? 'Forbidden'
+      : status === 429
+        ? 'Too Many Requests'
+        : 'Internal Server Error'
+  const code = options?.code ?? (
+    status === 401
+      ? 'UNAUTHORIZED'
+      : status === 403
+        ? 'FORBIDDEN'
+        : status === 429
+          ? 'VOICE_RATE_LIMITED'
+          : 'INTERNAL_ERROR'
+  )
+  const body = JSON.stringify({ error: { code, message } })
+  const retryAfterHeader = options?.retryAfterSec !== undefined
+    ? `Retry-After: ${Math.max(1, Math.ceil(options.retryAfterSec))}\r\n`
+    : ''
+  const rawResponse = (
+    `HTTP/1.1 ${status} ${reason}\r\n`
+    + 'Connection: close\r\n'
+    + 'Cache-Control: no-store\r\n'
+    + 'Content-Type: application/json; charset=utf-8\r\n'
+    + retryAfterHeader
+    + `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n`
+    + body
+  )
   try {
-    socket.write(
-      `HTTP/1.1 ${status} ${reason}\r\n`
-      + 'Connection: close\r\n'
-      + 'Content-Type: text/plain; charset=utf-8\r\n'
-      + `Content-Length: ${Buffer.byteLength(message)}\r\n\r\n`
-      + message,
-    )
+    if (socket.destroyed) return
+    const destroyTimer = setTimeout(() => {
+      if (!socket.destroyed) socket.destroy()
+    }, 1_000)
+    destroyTimer.unref()
+    socket.once('close', () => clearTimeout(destroyTimer))
+    socket.end(rawResponse)
   } catch {
-    // Socket may already be closed
+    try { socket.destroy() } catch { /* ignore */ }
   }
-  socket.destroy()
 }
 
 function rawDataToUint8Array(data: WebSocket.RawData): Uint8Array {
@@ -116,13 +168,21 @@ function sendJson(ws: WebSocket, message: VoiceSttServerMessage): void {
   }
 }
 
-function handleVoiceSttConnection(ws: WebSocket, voice: VoiceService): void {
+function handleVoiceSttConnection(
+  ws: WebSocket,
+  voice: VoiceService,
+  lease: SttConnectionLease,
+  idleTimeoutMs: number,
+): void {
   let activeSession: ParaformerSession | null = null
   let openingPromise: Promise<void> | null = null
+  let openingAbort: AbortController | null = null
   let generation = 0
   let closed = false
   let pendingBinaryBytes = 0
   const pendingBinary: Uint8Array[] = []
+  let lifetimeTimer: ReturnType<typeof setTimeout> | undefined
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
 
   const clearPendingBinary = () => {
     pendingBinary.length = 0
@@ -132,6 +192,10 @@ function handleVoiceSttConnection(ws: WebSocket, voice: VoiceService): void {
   const teardownSession = (mode: 'close' | 'cancel') => {
     generation += 1
     clearPendingBinary()
+    if (openingAbort !== null) {
+      openingAbort.abort()
+      openingAbort = null
+    }
     const current = activeSession
     activeSession = null
     if (current !== null) {
@@ -140,40 +204,100 @@ function handleVoiceSttConnection(ws: WebSocket, voice: VoiceService): void {
     }
   }
 
-  const lifetimeTimer = setTimeout(() => {
-    sendJson(ws, {
-      type: 'error',
-      code: 'VOICE_SESSION_TIMEOUT',
-      message: 'Voice recognition session reached the 10-minute safety limit.',
-    })
-    teardownSession('close')
-    try { ws.close(1000, 'session-timeout') } catch { /* ignore */ }
+  const clearTimers = () => {
+    if (lifetimeTimer !== undefined) {
+      clearTimeout(lifetimeTimer)
+      lifetimeTimer = undefined
+    }
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
+  }
+
+  const closeWithError = (
+    code: string,
+    message: string,
+    wsCode: number,
+    wsReason: string,
+    teardownMode: 'close' | 'cancel' = 'cancel',
+  ) => {
+    if (closed) {
+      lease.release()
+      return
+    }
+    closed = true
+    clearTimers()
+    sendJson(ws, { type: 'error', code, message })
+    teardownSession(teardownMode)
+    lease.release()
+    try { ws.close(wsCode, wsReason) } catch { /* ignore */ }
+  }
+
+  const cleanup = () => {
+    if (closed) {
+      lease.release()
+      return
+    }
+    closed = true
+    clearTimers()
+    teardownSession('cancel')
+    lease.release()
+  }
+
+  lifetimeTimer = setTimeout(() => {
+    closeWithError(
+      'VOICE_SESSION_TIMEOUT',
+      'Voice recognition session reached the 10-minute safety limit.',
+      1000,
+      'session-timeout',
+      'close',
+    )
   }, MAX_STT_SESSION_MS)
 
-  ws.on('close', () => {
-    closed = true
-    clearTimeout(lifetimeTimer)
-    teardownSession('cancel')
-  })
+  const resetIdleTimer = () => {
+    if (closed) return
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+    }
+    idleTimer = setTimeout(() => {
+      closeWithError(
+        'VOICE_IDLE_TIMEOUT',
+        'Voice recognition connection closed due to inactivity.',
+        4008,
+        'idle-timeout',
+      )
+    }, idleTimeoutMs)
+  }
+  resetIdleTimer()
 
-  ws.on('error', () => {
-    closed = true
-    clearTimeout(lifetimeTimer)
-    teardownSession('cancel')
-  })
+  ws.on('close', cleanup)
+  ws.on('error', cleanup)
 
   ws.on('message', (data, isBinary) => {
     if (closed) return
 
     if (isBinary) {
       const chunk = rawDataToUint8Array(data)
+      const audioDecision = lease.consumeAudio(chunk.byteLength)
+      if (!audioDecision.allowed) {
+        closeWithError('VOICE_RATE_LIMITED', audioDecision.message, 1008, 'audio-rate-limited')
+        return
+      }
       if (chunk.byteLength === 0) return
+      resetIdleTimer()
       if (activeSession !== null) {
         activeSession.feedAudio(chunk)
       } else if (openingPromise !== null && pendingBinaryBytes + chunk.byteLength <= MAX_PENDING_BINARY_BYTES) {
         pendingBinary.push(chunk)
         pendingBinaryBytes += chunk.byteLength
       }
+      return
+    }
+
+    const controlDecision = lease.consumeControl()
+    if (!controlDecision.allowed) {
+      closeWithError('VOICE_RATE_LIMITED', controlDecision.message, 1008, 'control-rate-limited')
       return
     }
 
@@ -197,10 +321,13 @@ function handleVoiceSttConnection(ws: WebSocket, voice: VoiceService): void {
       return
     }
 
+    resetIdleTimer()
     const message = parsed.data
     if (message.type === 'start') {
       teardownSession('cancel')
       const currentGen = generation
+      const controller = new AbortController()
+      openingAbort = controller
       openingPromise = voice.openSttSession({
         mode: message.mode,
         languageHints: message.languageHints,
@@ -208,6 +335,7 @@ function handleVoiceSttConnection(ws: WebSocket, voice: VoiceService): void {
           ...(message.apiKey === undefined ? {} : { apiKey: message.apiKey }),
           ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
         },
+        signal: controller.signal,
         callbacks: {
           onReady: () => {
             if (closed || currentGen !== generation) return
@@ -247,6 +375,9 @@ function handleVoiceSttConnection(ws: WebSocket, voice: VoiceService): void {
         const errorMessage = error instanceof Error ? error.message : 'Failed to start voice recognition'
         sendJson(ws, { type: 'error', code, message: errorMessage })
       }).finally(() => {
+        if (openingAbort === controller) {
+          openingAbort = null
+        }
         if (currentGen === generation) {
           openingPromise = null
         }
@@ -295,8 +426,10 @@ export function attachVoiceSttWebSocket(
   options: {
     identity: IdentityService
     voice: VoiceService
+    limiter?: VoiceRateLimiter | undefined
   },
 ): WebSocketServer {
+  const limiter = options.limiter ?? options.voice.limiter
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WS_PAYLOAD_BYTES,
@@ -311,23 +444,63 @@ export function attachVoiceSttWebSocket(
     }
     if (pathname !== '/api/voice/stt') return
 
+    // Guard the raw upgrade socket against unhandled ECONNRESET while async auth resolves.
+    const onPreUpgradeError = () => {
+      try {
+        socket.destroy()
+      } catch {
+        // Ignore teardown errors on already-closed sockets.
+      }
+    }
+    socket.once('error', onPreUpgradeError)
+
     const headers = incomingMessageToHeaders(request)
     void (async () => {
+      let actorId: string
       try {
         options.identity.assertTrustedMutation(headers)
-        await options.identity.resolveSessionContext(headers)
+        const session = await options.identity.resolveSessionContext(headers)
+        actorId = session.actor.actorId
       } catch (error) {
         if (error instanceof IdentityError) {
-          rejectUpgrade(socket, error.status === 401 ? 401 : 403, error.message)
+          rejectUpgrade(socket, error.status === 401 ? 401 : 403, error.message, { code: error.code })
         } else {
-          rejectUpgrade(socket, 401, 'Authentication required for voice stream')
+          rejectUpgrade(socket, 401, 'Authentication required for voice stream', { code: 'UNAUTHORIZED' })
         }
         return
       }
 
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        handleVoiceSttConnection(ws, options.voice)
-      })
+      if (socket.destroyed || !socket.writable) {
+        return
+      }
+
+      const acquired = limiter.acquireSttConnection(actorId)
+      if (!acquired.allowed) {
+        rejectUpgrade(socket, 429, acquired.message, {
+          code: acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED',
+          retryAfterSec: acquired.retryAfterSec,
+        })
+        return
+      }
+
+      const lease = acquired.lease
+      const releaseSlot = () => {
+        lease.release()
+      }
+      socket.once('close', releaseSlot)
+      socket.once('error', releaseSlot)
+      socket.off('error', onPreUpgradeError)
+
+      try {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          handleVoiceSttConnection(ws, options.voice, lease, limiter.config.sttIdleTimeoutMs)
+        })
+      } catch {
+        releaseSlot()
+        rejectUpgrade(socket, 500, 'Failed to establish voice WebSocket connection', {
+          code: 'VOICE_UPGRADE_FAILED',
+        })
+      }
     })()
   }
 

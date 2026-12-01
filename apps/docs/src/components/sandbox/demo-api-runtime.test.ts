@@ -114,6 +114,13 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     expect(started.session.status).toBe('running')
 
     await new Promise(resolve => setTimeout(resolve, 40))
+    const seqs = events
+      .filter((ev): ev is Extract<AgentSessionSseEvent, { seq: number }> => 'seq' in ev)
+      .map(ev => ev.seq)
+    expect(seqs.length).toBeGreaterThanOrEqual(2)
+    for (let i = 1; i < seqs.length; i += 1) {
+      expect(seqs[i]).toBeGreaterThan(seqs[i - 1]!)
+    }
     const latestSnap = events[events.length - 1]
     expect(latestSnap?.type).toBe('snapshot')
     const approvalId = latestSnap?.type === 'snapshot' ? latestSnap.detail.pendingApprovals?.[0]?.approvalId : undefined

@@ -21,6 +21,7 @@ import {
   ResetEntry,
   ToolResultEntry,
   UserEntry,
+  type CommitPublication,
   type Conversation,
   type ConversationId,
   type ConversationView,
@@ -50,6 +51,7 @@ import {
   type AgentSessionKind,
   type AgentSessionMessage,
   type AgentSessionScope,
+  type AgentSessionSseEvent,
   type AgentSessionSummary,
   type ClinicalEntitiesResponse,
   type ClinicianMemoryItem,
@@ -109,7 +111,6 @@ import {
   ClinMeshDevReflectionConfigDoc,
   ClinMeshDevReflectionsDoc,
   createDevReflectionRuntime,
-  persistDevReflectionToDisk,
   type DevReflectionConfig,
   type DevReflectionRuntime,
 } from './agent-dev-reflection.ts'
@@ -707,12 +708,72 @@ function matchCallForAssistantMessage(
   return best
 }
 
-function projectMessagesFromEntries(
+export const SESSION_HISTORY_WINDOW_LIMIT = 500
+
+type DocState<T extends { readonly definition: { initial: () => unknown } }> = ReturnType<T['definition']['initial']>
+
+interface CommittedAssistantEntryRef {
+  readonly entryId: EntryId
+  readonly assistantMsg: AssistantMessage
+  readonly messageIndex: number
+  readonly baseMessage: AgentSessionMessage
+}
+
+interface CommittedEntriesProjection {
+  readonly committedMessages: AgentSessionMessage[]
+  readonly toolResultsByCallId: Map<string, { output: string; isError: boolean }>
+  readonly assistantEntriesByToolCallId: Map<string, CommittedAssistantEntryRef>
+  readonly hasUserMessage: boolean
+}
+
+function sameEntryWindow(
+  next: readonly EntryRecord[],
+  prev: readonly EntryRecord[] | null,
+): boolean {
+  if (prev === null) return false
+  if (next === prev) return true
+  if (next.length !== prev.length) return false
+  if (next.length === 0) return true
+  return next[0]?.id === prev[0]?.id && next[next.length - 1]?.id === prev[prev.length - 1]?.id
+}
+
+function projectLiveAssistantMessage(
+  sessionId: string,
+  live: LiveState | undefined,
+  toolResultsByCallId: ReadonlyMap<string, { output: string; isError: boolean }>,
+  liveSlotsByCallId: ReadonlyMap<string, ToolSlot>,
+): AgentSessionMessage | null {
+  if (live?.run === undefined) return null
+  const partial = live.generation?.message as AssistantMessage | undefined
+  const streamingBlocks = partial !== undefined
+    ? projectAssistantBlocks(partial, toolResultsByCallId, liveSlotsByCallId, {
+        sessionId,
+        isStreamingMessage: true,
+      })
+    : []
+  return {
+    id: `live-${live.run.taskId}-${live.generation?.attempt ?? 1}`,
+    entryId: null,
+    role: 'assistant',
+    createdAt: new Date(partial?.timestamp ?? Date.now()).toISOString(),
+    blocks: streamingBlocks,
+    stopReason: 'pending',
+    errorMessage: null,
+    streaming: true,
+    model: partial?.model ?? null,
+    provider: partial?.provider ? publicProviderLabel(partial.provider) : null,
+    durationMs: null,
+    usage: null,
+    modelCallId: null,
+  }
+}
+
+function projectCommittedEntries(
   sessionId: string,
   entries: readonly EntryRecord[],
-  live: LiveState | undefined,
+  liveSlotsByCallId: ReadonlyMap<string, ToolSlot>,
   modelCalls: readonly ModelCallSummary[] = [],
-): { messages: AgentSessionMessage[]; canRetryLatest: boolean } {
+): CommittedEntriesProjection {
   const omittedIds = collectOmittedEntryIds(entries)
   const toolResultsByCallId = new Map<string, { output: string; isError: boolean }>()
   for (const entry of entries) {
@@ -725,19 +786,16 @@ function projectMessagesFromEntries(
       })
     }
   }
-  const liveSlotsByCallId = new Map<string, ToolSlot>()
-  for (const slot of live?.tools ?? []) {
-    liveSlotsByCallId.set(slot.callId, slot)
-  }
 
   const usedCallIds = new Set<string>()
-  const messages: AgentSessionMessage[] = []
+  const committedMessages: AgentSessionMessage[] = []
+  const assistantEntriesByToolCallId = new Map<string, CommittedAssistantEntryRef>()
   let hasUserMessage = false
   for (const entry of entries) {
     if (omittedIds.has(entry.id)) continue
     if (CompactionEntry.is(entry)) {
       const summaryText = extractUserText(entry.model) || '（上下文已自动压缩）'
-      messages.push({
+      committedMessages.push({
         id: `entry-${entry.id}`,
         entryId: entry.id,
         role: 'system',
@@ -752,7 +810,7 @@ function projectMessagesFromEntries(
     }
     if (ResetEntry.is(entry)) {
       const handoff = extractUserText(entry.model)
-      messages.push({
+      committedMessages.push({
         id: `entry-${entry.id}`,
         entryId: entry.id,
         role: 'system',
@@ -769,7 +827,7 @@ function projectMessagesFromEntries(
       const text = extractUserText(entry.model)
       const ts = entry.model?.[0]?.timestamp ?? Date.now()
       hasUserMessage = true
-      messages.push({
+      committedMessages.push({
         id: `entry-${entry.id}`,
         entryId: entry.id,
         role: 'user',
@@ -789,7 +847,7 @@ function projectMessagesFromEntries(
         isStreamingMessage: false,
       })
       const matchedCall = matchCallForAssistantMessage(assistantMsg, modelCalls, usedCallIds)
-      messages.push({
+      const baseMessage: AgentSessionMessage = {
         id: `entry-${entry.id}`,
         entryId: entry.id,
         role: 'assistant',
@@ -805,34 +863,54 @@ function projectMessagesFromEntries(
         tokensPerSecond: matchedCall?.tokensPerSecond ?? null,
         usage: matchedCall?.usage ?? null,
         modelCallId: matchedCall?.id ?? null,
-      })
+      }
+      const messageIndex = committedMessages.length
+      committedMessages.push(baseMessage)
+      const ref: CommittedAssistantEntryRef = {
+        entryId: entry.id,
+        assistantMsg,
+        messageIndex,
+        baseMessage,
+      }
+      for (const part of assistantMsg.content) {
+        if (part.type === 'toolCall') {
+          assistantEntriesByToolCallId.set(part.id, ref)
+        }
+      }
     }
   }
 
-  const partial = live?.generation?.message as AssistantMessage | undefined
-  if (live?.run !== undefined) {
-    const streamingBlocks = partial !== undefined
-      ? projectAssistantBlocks(partial, toolResultsByCallId, liveSlotsByCallId, {
-          sessionId,
-          isStreamingMessage: true,
-        })
-      : []
-    messages.push({
-      id: `live-${live.run.taskId}-${live.generation?.attempt ?? 1}`,
-      entryId: null,
-      role: 'assistant',
-      createdAt: new Date(partial?.timestamp ?? Date.now()).toISOString(),
-      blocks: streamingBlocks,
-      stopReason: 'pending',
-      errorMessage: null,
-      streaming: true,
-      model: partial?.model ?? null,
-      provider: partial?.provider ? publicProviderLabel(partial.provider) : null,
-      durationMs: null,
-      usage: null,
-      modelCallId: null,
-    })
+  return {
+    committedMessages,
+    toolResultsByCallId,
+    assistantEntriesByToolCallId,
+    hasUserMessage,
   }
+}
+
+function projectMessagesFromEntries(
+  sessionId: string,
+  entries: readonly EntryRecord[],
+  live: LiveState | undefined,
+  modelCalls: readonly ModelCallSummary[] = [],
+): { messages: AgentSessionMessage[]; canRetryLatest: boolean } {
+  const liveSlotsByCallId = new Map<string, ToolSlot>()
+  for (const slot of live?.tools ?? []) {
+    liveSlotsByCallId.set(slot.callId, slot)
+  }
+  const { committedMessages, toolResultsByCallId, hasUserMessage } = projectCommittedEntries(
+    sessionId,
+    entries,
+    liveSlotsByCallId,
+    modelCalls,
+  )
+  const liveMessage = projectLiveAssistantMessage(
+    sessionId,
+    live,
+    toolResultsByCallId,
+    liveSlotsByCallId,
+  )
+  const messages = liveMessage === null ? committedMessages : [...committedMessages, liveMessage]
 
   return {
     messages,
@@ -1831,8 +1909,8 @@ export class AgentSessionService {
       const live = await this.#harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT)
       const conv = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT)
       if (conv === undefined) continue
-      const page = await conv.entries({ order: 'ascending' }, 200, undefined, BACKGROUND_CONTEXT)
-      const { messages } = projectMessagesFromEntries(meta.sessionId, page.items, live)
+      const latestEntries = await this.#loadLatestEntries(conv)
+      const { messages } = projectMessagesFromEntries(meta.sessionId, latestEntries, live)
       summaries.push(this.#summarizeSession(conversationId, meta, live, messages.length))
     }
     return summaries.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
@@ -2018,6 +2096,7 @@ export class AgentSessionService {
       }
     }
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
+    this.#devReflection.clearConversation(conversation.id)
     this.#lastTurnModelBySession.delete(sessionId)
     this.#activeActorByConversation.delete(conversation.id)
     this.#activeActorRolesByConversation.delete(conversation.id)
@@ -2038,8 +2117,9 @@ export class AgentSessionService {
     input: ForkAgentSessionRequest,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const page = await conversation.entries({ order: 'ascending' }, 500, undefined, BACKGROUND_CONTEXT)
-    const targetEntryId = (input.atEntryId ?? page.items[page.items.length - 1]?.id) as EntryId | undefined
+    const targetEntryId = input.atEntryId !== undefined
+      ? (input.atEntryId as EntryId)
+      : (await conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id
     if (targetEntryId === undefined) {
       // Empty conversation: create a fresh sibling session inheriting scope & title.
       return this.createClinicianSession(actor, {
@@ -2596,8 +2676,8 @@ export class AgentSessionService {
       const live = await this.#harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT)
       const conv = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT)
       if (conv === undefined) continue
-      const page = await conv.entries({ order: 'ascending' }, 200, undefined, BACKGROUND_CONTEXT)
-      const { messages } = projectMessagesFromEntries(meta.sessionId, page.items, live)
+      const latestEntries = await this.#loadLatestEntries(conv)
+      const { messages } = projectMessagesFromEntries(meta.sessionId, latestEntries, live)
       const summary = this.#summarizeSession(conversationId, meta, live, messages.length)
 
       if (
@@ -2886,7 +2966,7 @@ export class AgentSessionService {
 
     let savedPath: string | null = target.savedPath
     if (input.action === 'save' && target.status !== 'saved') {
-      savedPath = await persistDevReflectionToDisk(this.#devReflection.outputDir, target, {
+      savedPath = await this.#devReflection.persistToDisk(target, {
         roleCode: meta.roleCode,
         sessionId: meta.sessionId,
       })
@@ -2953,7 +3033,7 @@ export class AgentSessionService {
       defaults: this.#devReflection.getDefaultSettings(),
       items,
       total: items.length,
-      outputDir: this.#devReflection.outputDir,
+      outputDir: this.#devReflection.getPublicOutputDirLabel(),
     }
   }
 
@@ -3342,11 +3422,18 @@ export class AgentSessionService {
     return this.#buildDetail(conversation)
   }
 
+  async assertClinicianSessionAccess(
+    actor: ActorContext,
+    sessionId: string,
+  ): Promise<void> {
+    await this.#resolveOwnedClinicianSession(actor, sessionId)
+  }
+
   async watchClinicianSession(
     actor: ActorContext,
     sessionId: string,
     signal: AbortSignal,
-    onSnapshot: (detail: AgentSessionDetail) => void,
+    onEvent: (event: AgentSessionSseEvent) => void,
   ): Promise<void> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
     const watchController = new AbortController()
@@ -3357,43 +3444,353 @@ export class AgentSessionService {
       watchController.abort()
     }
 
+    type CustomDocKind = 'meta' | 'contextSnapshots' | 'approvals' | 'uiBridge' | 'reflections' | 'pendingWakes'
+    const META_KIND = ClinMeshSessionMetaDoc.definition.kind
+    const CONTEXT_KIND = ClinMeshContextSnapshotsDoc.definition.kind
+    const APPROVALS_KIND = ClinMeshPendingApprovalsDoc.definition.kind
+    const UI_BRIDGE_KIND = ClinMeshUiBridgeDoc.definition.kind
+    const REFLECTIONS_KIND = ClinMeshDevReflectionsDoc.definition.kind
+    const PENDING_WAKES_KIND = ClinMeshOpenArtifactPendingWakesDoc.definition.kind
+
+    let cachedMeta: StoredSessionMeta | undefined
+    let cachedSnapDoc: StoredContextSnapshotsDoc | undefined
+    let cachedApprovalsDoc: DocState<typeof ClinMeshPendingApprovalsDoc> | undefined
+    let cachedUiBridgeDoc: DocState<typeof ClinMeshUiBridgeDoc> | undefined
+    let cachedReflectionsDoc: DocState<typeof ClinMeshDevReflectionsDoc> | undefined
+    let cachedPendingWakesDoc: DocState<typeof ClinMeshOpenArtifactPendingWakesDoc> | undefined
+
+    const bufferedDocs = new Map<CustomDocKind, { retired: boolean; value: unknown }>()
+    const dirtyCustomDocs = new Set<CustomDocKind>()
+    let hydrated = false
+    let flushScheduled = false
+
+    let seq = 0
+    const nextSeq = (): number => {
+      seq += 1
+      return seq
+    }
+
+    let lastEntriesRef: readonly EntryRecord[] | null = null
+    let lastLive: LiveState | undefined
+    let lastInbox: InboxState | undefined
+    let lastWasRunning = false
+    let prevLiveToolCallIds = new Set<string>()
+    let committedProjection: CommittedEntriesProjection = {
+      committedMessages: [],
+      toolResultsByCallId: new Map(),
+      assistantEntriesByToolCallId: new Map(),
+      hasUserMessage: false,
+    }
+    let currentMessageCount = 0
+
+    const applyDocValue = (kind: CustomDocKind, value: unknown, retired: boolean) => {
+      switch (kind) {
+        case 'meta':
+          cachedMeta = retired ? undefined : (value as StoredSessionMeta)
+          break
+        case 'contextSnapshots':
+          cachedSnapDoc = retired ? undefined : (value as StoredContextSnapshotsDoc)
+          break
+        case 'approvals':
+          cachedApprovalsDoc = retired ? undefined : (value as DocState<typeof ClinMeshPendingApprovalsDoc>)
+          break
+        case 'uiBridge':
+          cachedUiBridgeDoc = retired ? undefined : (value as DocState<typeof ClinMeshUiBridgeDoc>)
+          break
+        case 'reflections':
+          cachedReflectionsDoc = retired ? undefined : (value as DocState<typeof ClinMeshDevReflectionsDoc>)
+          break
+        case 'pendingWakes':
+          cachedPendingWakesDoc = retired ? undefined : (value as DocState<typeof ClinMeshOpenArtifactPendingWakesDoc>)
+          break
+      }
+    }
+
+    const buildFullSnapshot = (
+      entries: readonly EntryRecord[],
+      live: LiveState | undefined,
+      inbox: InboxState | undefined,
+    ): AgentSessionDetail | null => {
+      if (cachedMeta === undefined || cachedMeta.deleted) return null
+      const liveSlotsByCallId = new Map<string, ToolSlot>()
+      for (const slot of live?.tools ?? []) {
+        liveSlotsByCallId.set(slot.callId, slot)
+      }
+      const modelCalls = cachedSnapDoc?.calls.map(item => toPublicModelCallSummary(item.summary)) ?? []
+      const latestContextCall = modelCalls.length > 0 ? modelCalls[modelCalls.length - 1]! : null
+      committedProjection = projectCommittedEntries(
+        cachedMeta.sessionId,
+        entries,
+        liveSlotsByCallId,
+        modelCalls,
+      )
+      const liveMessage = projectLiveAssistantMessage(
+        cachedMeta.sessionId,
+        live,
+        committedProjection.toolResultsByCallId,
+        liveSlotsByCallId,
+      )
+      const messages = liveMessage === null
+        ? [...committedProjection.committedMessages]
+        : [...committedProjection.committedMessages, liveMessage]
+      prevLiveToolCallIds = new Set(liveSlotsByCallId.keys())
+      currentMessageCount = messages.length
+      lastEntriesRef = entries
+      lastLive = live
+      lastInbox = inbox
+      lastWasRunning = live?.run !== undefined
+      dirtyCustomDocs.clear()
+
+      return {
+        session: this.#summarizeSession(conversation.id, cachedMeta, live, messages.length),
+        messages,
+        canRetryLatest: committedProjection.hasUserMessage && live?.run === undefined,
+        latestContextCall,
+        queuedInputs: projectQueuedInputs(inbox),
+        retryState: projectRetryState(live, text => this.#providers.redact(text)),
+        compactionState: projectCompactionState(live, text => this.#providers.redact(text)),
+        pendingApprovals: cachedApprovalsDoc?.items ?? [],
+        pendingUiRequests: cachedUiBridgeDoc?.requests ?? [],
+        pendingOpenArtifactWakes: cachedPendingWakesDoc?.items ?? [],
+        devReflections: (cachedReflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
+        mutationVersion: cachedApprovalsDoc?.mutationVersion ?? 0,
+      }
+    }
+
+    const flushCustomDocChanges = () => {
+      flushScheduled = false
+      if (watchController.signal.aborted || !hydrated || dirtyCustomDocs.size === 0) return
+      if (cachedMeta === undefined || cachedMeta.deleted) {
+        watchController.abort()
+        return
+      }
+      if (dirtyCustomDocs.has('contextSnapshots') && lastEntriesRef !== null) {
+        const detail = buildFullSnapshot(lastEntriesRef, lastLive, lastInbox)
+        if (detail !== null) {
+          onEvent({ type: 'snapshot', seq: nextSeq(), detail })
+        }
+        return
+      }
+
+      const dirty = new Set(dirtyCustomDocs)
+      dirtyCustomDocs.clear()
+      const patch: Extract<AgentSessionSseEvent, { type: 'status-patch' }> = {
+        type: 'status-patch',
+        seq: nextSeq(),
+        sessionId: cachedMeta.sessionId,
+        ...(dirty.has('meta')
+          ? { session: this.#summarizeSession(conversation.id, cachedMeta, lastLive, currentMessageCount) }
+          : {}),
+        ...(dirty.has('approvals')
+          ? {
+              pendingApprovals: cachedApprovalsDoc?.items ?? [],
+              mutationVersion: cachedApprovalsDoc?.mutationVersion ?? 0,
+            }
+          : {}),
+        ...(dirty.has('uiBridge')
+          ? { pendingUiRequests: cachedUiBridgeDoc?.requests ?? [] }
+          : {}),
+        ...(dirty.has('reflections')
+          ? {
+              devReflections: (cachedReflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
+            }
+          : {}),
+        ...(dirty.has('pendingWakes')
+          ? { pendingOpenArtifactWakes: cachedPendingWakesDoc?.items ?? [] }
+          : {}),
+      }
+      onEvent(patch)
+    }
+
+    const matchCustomDocKind = (kind: string): CustomDocKind | null => {
+      switch (kind) {
+        case META_KIND:
+          return 'meta'
+        case CONTEXT_KIND:
+          return 'contextSnapshots'
+        case APPROVALS_KIND:
+          return 'approvals'
+        case UI_BRIDGE_KIND:
+          return 'uiBridge'
+        case REFLECTIONS_KIND:
+          return 'reflections'
+        case PENDING_WAKES_KIND:
+          return 'pendingWakes'
+        default:
+          return null
+      }
+    }
+
+    // Attach synchronous commit observer BEFORE hydrating initial docs & watch so lazy-created
+    // custom ClinMesh*Docs committed during/after hydration are never missed (zero extra SQLite reads).
+    const commitObservation = this.#harness.observeCommits({
+      advance: (publication: CommitPublication) => {
+        if (watchController.signal.aborted) return
+        let matchedAny = false
+        for (const change of publication.changes) {
+          if (change.type !== 'document' || change.conversationId !== conversation.id) continue
+          const customKind = matchCustomDocKind(change.record.kind)
+          if (customKind === null) continue
+          const retired = change.kind === 'retire'
+          const value = change.kind === 'change' ? change.value : undefined
+          if (!hydrated) {
+            bufferedDocs.set(customKind, { retired, value })
+          } else {
+            applyDocValue(customKind, value, retired)
+            dirtyCustomDocs.add(customKind)
+            matchedAny = true
+          }
+        }
+        if (matchedAny && !flushScheduled) {
+          flushScheduled = true
+          queueMicrotask(flushCustomDocChanges)
+        }
+      },
+      end: () => {
+        watchController.abort()
+      },
+    })
+
     const watchContext = withAbortSignal(watchController.signal, BACKGROUND_CONTEXT)
+    let activeWatch: Awaited<ReturnType<Conversation['watch']>> | undefined
     try {
-      const watch = await conversation.watch(watchContext, { min: 90, max: 180 })
-      const emitView = async (view: ConversationView) => {
-        const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT)
-        if (meta === undefined || meta.deleted) return
+      const [
+        initialMeta,
+        initialSnapDoc,
+        initialApprovalsDoc,
+        initialUiBridgeDoc,
+        initialReflectionsDoc,
+        initialPendingWakesDoc,
+        watch,
+      ] = await Promise.all([
+        this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT),
+        this.#harness.snapshot(ClinMeshContextSnapshotsDoc, conversation.id, BACKGROUND_CONTEXT),
+        this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT),
+        this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT),
+        this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
+        this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
+        conversation.watch(watchContext, {
+          min: SESSION_HISTORY_WINDOW_LIMIT,
+          max: SESSION_HISTORY_WINDOW_LIMIT,
+        }),
+      ])
+      activeWatch = watch
+
+      const initialInbox = (watch.value.docs['pi.inbox'] as InboxState | undefined)
+        ?? await this.#harness.snapshot(InboxDoc, conversation.id, BACKGROUND_CONTEXT)
+
+      cachedMeta = initialMeta
+      cachedSnapDoc = initialSnapDoc
+      cachedApprovalsDoc = initialApprovalsDoc
+      cachedUiBridgeDoc = initialUiBridgeDoc
+      cachedReflectionsDoc = initialReflectionsDoc
+      cachedPendingWakesDoc = initialPendingWakesDoc
+      for (const [kind, entry] of bufferedDocs) {
+        applyDocValue(kind, entry.value, entry.retired)
+      }
+      bufferedDocs.clear()
+      hydrated = true
+
+      if (watchController.signal.aborted || cachedMeta === undefined || cachedMeta.deleted) {
+        watch.stop()
+        return
+      }
+
+      const emitView = (view: ConversationView, forceSnapshot = false) => {
+        if (watchController.signal.aborted || cachedMeta === undefined || cachedMeta.deleted) return
         const live = view.docs['pi.live'] as LiveState | undefined
-        const inbox = (view.docs['pi.inbox'] as InboxState | undefined)
-          ?? await this.#harness.snapshot(InboxDoc, conversation.id, BACKGROUND_CONTEXT)
-        const snapDoc = await this.#harness.snapshot(ClinMeshContextSnapshotsDoc, conversation.id, BACKGROUND_CONTEXT)
-        const approvalsDoc = await this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT)
-        const uiBridgeDoc = await this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT)
-        const reflectionsDoc = await this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT)
-        const pendingWakesDoc = await this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT)
-        const modelCalls = snapDoc?.calls.map(item => toPublicModelCallSummary(item.summary)) ?? []
-        const latestContextCall = modelCalls.length > 0 ? modelCalls[modelCalls.length - 1]! : null
-        const { messages, canRetryLatest } = projectMessagesFromEntries(meta.sessionId, view.entries, live, modelCalls)
-        onSnapshot({
-          session: this.#summarizeSession(conversation.id, meta, live, messages.length),
-          messages,
-          canRetryLatest,
-          latestContextCall,
+        const inbox = (view.docs['pi.inbox'] as InboxState | undefined) ?? lastInbox
+        const isRunning = live?.run !== undefined
+        const entriesChanged = !sameEntryWindow(view.entries, lastEntriesRef)
+        const completedRun = lastWasRunning && !isRunning
+
+        if (forceSnapshot || entriesChanged || completedRun || dirtyCustomDocs.has('contextSnapshots')) {
+          const detail = buildFullSnapshot(view.entries, live, inbox)
+          if (detail !== null) {
+            onEvent({ type: 'snapshot', seq: nextSeq(), detail })
+          }
+          return
+        }
+
+        // High-frequency streaming tick (40ms): zero SQLite reads & zero historical message resend.
+        const liveSlotsByCallId = new Map<string, ToolSlot>()
+        for (const slot of live?.tools ?? []) {
+          liveSlotsByCallId.set(slot.callId, slot)
+        }
+        const currentLiveToolCallIds = new Set(liveSlotsByCallId.keys())
+        const touchedMessageIndices = new Set<number>()
+        for (const callId of currentLiveToolCallIds) {
+          const ref = committedProjection.assistantEntriesByToolCallId.get(callId)
+          if (ref !== undefined) touchedMessageIndices.add(ref.messageIndex)
+        }
+        for (const callId of prevLiveToolCallIds) {
+          const ref = committedProjection.assistantEntriesByToolCallId.get(callId)
+          if (ref !== undefined) touchedMessageIndices.add(ref.messageIndex)
+        }
+
+        const patchedMessages: AgentSessionMessage[] = []
+        if (touchedMessageIndices.size > 0) {
+          const refsByIndex = new Map<number, CommittedAssistantEntryRef>()
+          for (const ref of committedProjection.assistantEntriesByToolCallId.values()) {
+            if (touchedMessageIndices.has(ref.messageIndex) && !refsByIndex.has(ref.messageIndex)) {
+              refsByIndex.set(ref.messageIndex, ref)
+            }
+          }
+          for (const [messageIndex, ref] of refsByIndex) {
+            const nextBlocks = projectAssistantBlocks(
+              ref.assistantMsg,
+              committedProjection.toolResultsByCallId,
+              liveSlotsByCallId,
+              {
+                sessionId: cachedMeta.sessionId,
+                isStreamingMessage: false,
+              },
+            )
+            const updatedMsg: AgentSessionMessage = {
+              ...ref.baseMessage,
+              blocks: nextBlocks,
+            }
+            committedProjection.committedMessages[messageIndex] = updatedMsg
+            patchedMessages.push(updatedMsg)
+          }
+        }
+
+        const liveMessage = projectLiveAssistantMessage(
+          cachedMeta.sessionId,
+          live,
+          committedProjection.toolResultsByCallId,
+          liveSlotsByCallId,
+        )
+        prevLiveToolCallIds = currentLiveToolCallIds
+        lastLive = live
+        lastInbox = inbox
+        lastWasRunning = isRunning
+        currentMessageCount = committedProjection.committedMessages.length + (liveMessage !== null ? 1 : 0)
+
+        const summary = this.#summarizeSession(conversation.id, cachedMeta, live, currentMessageCount)
+        onEvent({
+          type: 'live-delta',
+          seq: nextSeq(),
+          sessionId: cachedMeta.sessionId,
+          status: summary.status,
+          lastError: summary.lastError,
+          updatedAt: summary.updatedAt,
+          messageCount: summary.messageCount,
+          canRetryLatest: committedProjection.hasUserMessage && !isRunning,
+          liveMessage,
+          ...(patchedMessages.length > 0 ? { patchedMessages } : {}),
           queuedInputs: projectQueuedInputs(inbox),
           retryState: projectRetryState(live, text => this.#providers.redact(text)),
           compactionState: projectCompactionState(live, text => this.#providers.redact(text)),
-          pendingApprovals: approvalsDoc?.items ?? [],
-          pendingUiRequests: uiBridgeDoc?.requests ?? [],
-          pendingOpenArtifactWakes: pendingWakesDoc?.items ?? [],
-          devReflections: (reflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
-          mutationVersion: approvalsDoc?.mutationVersion ?? 0,
         })
       }
 
-      await emitView(watch.value)
+      lastInbox = initialInbox
+      emitView(watch.value, true)
 
       await new Promise<void>((resolve) => {
         const cleanup = () => {
+          commitObservation.detach()
           watch.stop()
           resolve()
         }
@@ -3405,12 +3802,15 @@ export class AgentSessionService {
         watch.start(async (call) => {
           if (watchController.signal.aborted) return
           if ('value' in call && call.value !== undefined) {
-            await emitView(call.value)
+            emitView(call.value, false)
           }
         })
-        void watch.closed.then(() => resolve(), () => resolve())
+        void watch.closed.then(() => cleanup(), () => cleanup())
       })
     } finally {
+      watchController.abort()
+      activeWatch?.stop()
+      commitObservation.detach()
       signal.removeEventListener('abort', onExternalAbort)
       this.#activeWatchers.delete(watchController)
     }
@@ -3750,13 +4150,13 @@ export class AgentSessionService {
     scope: ArtifactSessionScope
   }> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const page = await conversation.entries({ order: 'ascending' }, 500, undefined, BACKGROUND_CONTEXT)
-    const omittedIds = collectOmittedEntryIds(page.items)
+    const latestEntries = await this.#loadLatestEntries(conversation)
+    const omittedIds = collectOmittedEntryIds(latestEntries)
 
     let matchedArgs: Record<string, unknown> | undefined
     let settledResult: { output: string; isError: boolean } | undefined
 
-    for (const entry of page.items) {
+    for (const entry of latestEntries) {
       if (omittedIds.has(entry.id)) continue
       if (AssistantEntry.is(entry)) {
         const msg = entry.model?.[0]
@@ -3808,22 +4208,42 @@ export class AgentSessionService {
     }
   }
 
+  async #loadLatestEntries(
+    conversation: Conversation,
+    limit = SESSION_HISTORY_WINDOW_LIMIT,
+  ): Promise<EntryRecord[]> {
+    const page = await conversation.entries({ order: 'descending' }, limit, undefined, BACKGROUND_CONTEXT)
+    return page.items.toReversed()
+  }
+
   async #buildDetail(conversation: Conversation): Promise<AgentSessionDetail> {
-    const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT)
+    const [
+      meta,
+      live,
+      inbox,
+      snapDoc,
+      approvalsDoc,
+      uiBridgeDoc,
+      reflectionsDoc,
+      pendingWakesDoc,
+      latestEntries,
+    ] = await Promise.all([
+      this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(InboxDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(ClinMeshContextSnapshotsDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#loadLatestEntries(conversation),
+    ])
     if (meta === undefined) {
       throw new AgentSessionError('AGENT_SESSION_NOT_FOUND', '会话元数据不存在。', 404)
     }
-    const live = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
-    const inbox = await this.#harness.snapshot(InboxDoc, conversation.id, BACKGROUND_CONTEXT)
-    const snapDoc = await this.#harness.snapshot(ClinMeshContextSnapshotsDoc, conversation.id, BACKGROUND_CONTEXT)
-    const approvalsDoc = await this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT)
-    const uiBridgeDoc = await this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT)
-    const reflectionsDoc = await this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT)
-    const pendingWakesDoc = await this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT)
     const modelCalls = snapDoc?.calls.map(item => toPublicModelCallSummary(item.summary)) ?? []
     const latestContextCall = modelCalls.length > 0 ? modelCalls[modelCalls.length - 1]! : null
-    const page = await conversation.entries({ order: 'ascending' }, 500, undefined, BACKGROUND_CONTEXT)
-    const { messages, canRetryLatest } = projectMessagesFromEntries(meta.sessionId, page.items, live, modelCalls)
+    const { messages, canRetryLatest } = projectMessagesFromEntries(meta.sessionId, latestEntries, live, modelCalls)
     return {
       session: this.#summarizeSession(conversation.id, meta, live, messages.length),
       messages,
