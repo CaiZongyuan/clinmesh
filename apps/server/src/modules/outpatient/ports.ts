@@ -827,11 +827,24 @@ export interface OutpatientPort {
     idempotencyKey: string,
   ): z.infer<typeof confirmDoctorPreparationResponseSchema>
 
-  // Cross-cutting outpatient helpers exposed for runtime/legacy adapters
+  // Cross-cutting outpatient helpers exposed for runtime/legacy adapters & inpatient referral checks
   completeScenarioIfReady(
     context: ActorContext,
     now?: string,
   ): { status: 'active' | 'completed'; effects: CommandEffect[] }
+  findResponsibleEncounterPatientId(
+    context: RepositoryContext,
+    encounterId: string,
+    practitionerRoleId: string,
+  ): string | undefined
+  listResponsibleEncounterIds(
+    context: RepositoryContext,
+    practitionerRoleId: string,
+  ): Set<string>
+  findEncounterDepartmentId(
+    context: RepositoryContext,
+    encounterId: string,
+  ): string | undefined
 }
 
 export const OUTPATIENT_PORT = createPortToken<OutpatientPort>('outpatient.service', {

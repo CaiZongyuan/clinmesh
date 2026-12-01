@@ -6,6 +6,7 @@ import type {
   CommandEffect,
   CommandTransaction,
   DomainEventBus,
+  RepositoryContext,
 } from '../../../kernel/index.ts'
 import type {
   OutpatientConsultationDialoguePort,
@@ -365,5 +366,27 @@ export class OutpatientService implements OutpatientPort {
     input: { reportName: string; reportReference: string },
   ) {
     this.consultation.appendReportCardTurn(transaction, context, caseId, input)
+  }
+
+  findResponsibleEncounterPatientId(
+    context: RepositoryContext,
+    encounterId: string,
+    practitionerRoleId: string,
+  ): string | undefined {
+    return this.context.cases.findResponsibleEncounterPatientId(context, encounterId, practitionerRoleId)
+  }
+
+  listResponsibleEncounterIds(
+    context: RepositoryContext,
+    practitionerRoleId: string,
+  ): Set<string> {
+    return this.context.cases.listResponsibleEncounterIds(context, practitionerRoleId)
+  }
+
+  findEncounterDepartmentId(
+    context: RepositoryContext,
+    encounterId: string,
+  ): string | undefined {
+    return this.context.cases.findEncounterDepartmentId(context, encounterId)
   }
 }

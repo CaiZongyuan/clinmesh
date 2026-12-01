@@ -116,9 +116,11 @@ function createStubDrgCnPort(): {
     payerReview: unsupported,
     readPayerReviews: unsupported,
     readFollowup: unsupported,
+    readFollowupState: unsupported,
     startFollowup: unsupported,
     stopFollowup: unsupported,
     currentFollowup: unsupported,
+    listActiveFollowupTaskIds: () => [],
     processFollowupEvent: unsupported,
     readReview: unsupported,
     readRecordChecks: unsupported,
@@ -131,6 +133,13 @@ function createStubDrgCnPort(): {
     confirmAgentPlan: unsupported,
     listAgentPlans: () => [],
     listAgentAnalyses: () => [],
+    findAuxiliaryAnalysis: () => undefined,
+    listAuxiliaryAnalysesByKind: () => [],
+    findLatestSurgeryRequestReasonTaskId: () => undefined,
+    ownsAuxiliaryAnalysisTask: () => false,
+    hasIntraoperativeReviewForMaterialUse: () => false,
+    insertAuxiliaryAnalysis: unsupported,
+    updateAuxiliaryAnalysis: unsupported,
     processAgentEvent: unsupported,
     refreshPending: () => undefined,
     close: () => {
@@ -466,7 +475,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(directory, 'hospital.sqlite'),
       demoPassword: password,
-      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
       migrationMode: 'apply',
       patientPersonaModel: 'synthetic',
       referenceDatabasePath,
@@ -485,6 +494,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'diagnostics',
       'pharmacy',
       'outpatient',
+      'inpatient',
     ])
     expect(runtime.moduleHost.ports.has(BILLING_PORT)).toBe(true)
     expect(runtime.moduleHost.ports.has(DRG_CN_PORT)).toBe(false)
@@ -527,6 +537,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'diagnostics',
       'pharmacy',
       'outpatient',
+      'inpatient',
     ])
     expect(profile.availableModules.find(m => m.id === 'billing')?.implementedInModuleHost).toBe(true)
     expect(profile.availableModules.find(m => m.id === 'drg-cn')?.implementedInModuleHost).toBe(true)
@@ -884,6 +895,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'drg-cn',
       'pharmacy',
       'outpatient',
+      'inpatient',
     ])
     expect(runtime1.moduleHost.ports.resolve(BILLING_PORT)).toBe(runtime1.billing)
     expect(runtime1.moduleHost.ports.resolve(DRG_CN_PORT)).toBe(runtime1.drgCn)
@@ -963,6 +975,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'diagnostics',
       'pharmacy',
       'outpatient',
+      'inpatient',
     ])
     expect(runtime2.drgCn).toBeUndefined()
 

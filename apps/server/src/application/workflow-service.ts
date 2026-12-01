@@ -47,6 +47,7 @@ import {
   HospitalCatalogRepository,
   type ReferenceDataService,
 } from '../modules/hospital-catalog/index.ts'
+import type { InpatientPort } from '../modules/inpatient/ports.ts'
 import {
   DoctorRecommendationsService,
   OutpatientCaseRepository,
@@ -128,6 +129,7 @@ export class WorkflowService {
   readonly #requests: ClinicalRequestKernel
   #billingInvestigationPort: BillingInvestigationPort | undefined
   #billingPharmacyPort: BillingPharmacyPort | undefined
+  #inpatientPort: InpatientPort | undefined
   readonly diagnosticsRepository: DiagnosticsRepository
   readonly diagnosticsContextPort: DiagnosticsContextPort
   readonly diagnosticsOutpatientHost: DiagnosticsOutpatientHostPort
@@ -208,7 +210,9 @@ export class WorkflowService {
 
     // 2. Outpatient module repositories, context & standalone L2 ports (upgraded via attachRuntimePorts in runtime.ts)
     const outpatientEvents = new OutpatientEventPublisher()
-    const outpatientExternalContext = createOutpatientExternalContextAdapter(database)
+    const outpatientExternalContext = createOutpatientExternalContextAdapter(database, {
+      getInpatientPort: () => this.#inpatientPort,
+    })
     const outpatientCatalog = createOutpatientCatalogAdapter(hospitalCatalogRepository, options.referenceData)
     const standaloneBillingPort = createStandaloneOutpatientBillingPort({
       billingRepository,
@@ -531,6 +535,10 @@ export class WorkflowService {
 
   attachBillingPharmacyPort(port: BillingPharmacyPort): void {
     this.#billingPharmacyPort = port
+  }
+
+  attachInpatientPort(port: InpatientPort): void {
+    this.#inpatientPort = port
   }
 
   attachRuntimePorts(ports: {

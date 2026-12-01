@@ -27,6 +27,7 @@ import type {
   HospitalCatalogRepository,
   ReferenceDataService,
 } from '../modules/hospital-catalog/index.ts'
+import type { InpatientPort } from '../modules/inpatient/ports.ts'
 import {
   WorkflowError,
   type OutpatientCatalogPort,
@@ -129,6 +130,9 @@ function readInpatientHistoryAdmissions(
 
 export function createOutpatientExternalContextAdapter(
   database: ClinMeshDatabase,
+  options?: {
+    readonly getInpatientPort?: () => InpatientPort | undefined
+  },
 ): OutpatientExternalContextPort {
   const workspaces = new WorkspaceRepository(database)
   const syntheticCases = new SyntheticCaseRepository(database)
@@ -136,12 +140,16 @@ export function createOutpatientExternalContextAdapter(
   const hasActiveInpatientAdmission = (
     context: RepositoryContext,
     patientId: string,
-  ): boolean => (
-    database.driver.prepare(`
+  ): boolean => {
+    const inpatientPort = options?.getInpatientPort?.()
+    if (inpatientPort !== undefined) {
+      return inpatientPort.hasActiveInpatientAdmission(context, patientId)
+    }
+    return database.driver.prepare(`
       SELECT 1 FROM inpatient_admission
       WHERE workspace_id=? AND epoch=? AND patient_id=? AND status NOT IN ('departed','cleared') LIMIT 1
     `).get(context.workspaceId, context.epoch, patientId) !== undefined
-  )
+  }
 
   return {
     virtualTime(context) {
@@ -216,6 +224,10 @@ export function createOutpatientExternalContextAdapter(
     },
 
     isInpatientCase(context, caseId) {
+      const inpatientPort = options?.getInpatientPort?.()
+      if (inpatientPort !== undefined) {
+        return inpatientPort.isInpatientCase(context, caseId)
+      }
       return database.driver.prepare(`
         SELECT 1 FROM inpatient_admission
         WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
@@ -231,6 +243,10 @@ export function createOutpatientExternalContextAdapter(
     },
 
     hasActiveInpatientWork(context) {
+      const inpatientPort = options?.getInpatientPort?.()
+      if (inpatientPort !== undefined) {
+        return inpatientPort.hasActiveInpatientWork(context)
+      }
       const row = countRowSchema.parse(
         database.driver.prepare(`
           SELECT EXISTS(SELECT 1 FROM inpatient_admission WHERE workspace_id=? AND epoch=? AND record_status!='archived')
@@ -386,6 +402,10 @@ export function createOutpatientExternalContextAdapter(
     },
 
     listInpatientHistoryItems(context, patientId) {
+      const inpatientPort = options?.getInpatientPort?.()
+      if (inpatientPort !== undefined) {
+        return inpatientPort.listInpatientHistoryItems(context, patientId)
+      }
       return readInpatientHistoryAdmissions(database, context, patientId).map(row => ({
         entryId: `${INPATIENT_HISTORY_PREFIX}${row.admissionId}`,
         clinicalDate: row.dischargedAt,
@@ -396,6 +416,14 @@ export function createOutpatientExternalContextAdapter(
     },
 
     readInpatientHistoryDetail(context, patientId, entryId) {
+      const inpatientPort = options?.getInpatientPort?.()
+      if (inpatientPort !== undefined) {
+        const detail = inpatientPort.readInpatientHistoryDetail(context, patientId, entryId)
+        if (detail === undefined) {
+          throw new WorkflowError('WORKFLOW_CONFLICT', 'The authorized history entry was not found')
+        }
+        return detail
+      }
       const admission = readInpatientHistoryAdmissions(database, context, patientId)
         .find(row => `${INPATIENT_HISTORY_PREFIX}${row.admissionId}` === entryId)
       if (admission === undefined) {

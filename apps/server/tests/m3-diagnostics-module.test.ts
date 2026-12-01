@@ -205,6 +205,13 @@ function createStubDiagnosticsPort(): {
     listInpatientAngiographyReports: unsupported,
     processInpatientAngiographyEvent: unsupported,
     readInpatientAngiographyReports: unsupported,
+    registerInpatientRequestContext: unsupported,
+    hasUnsentInpatientInvestigations: unsupported,
+    assertNoPendingInpatientInvestigations: unsupported,
+    readInpatientRecordLaboratorySources: unsupported,
+    scheduleInpatientAngiography: unsupported,
+    listSupersededDiagnosticReportIds: unsupported,
+    listAngiographyReportIdsByAdmission: unsupported,
   }
   return {
     port,

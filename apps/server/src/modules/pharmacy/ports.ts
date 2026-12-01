@@ -16,6 +16,7 @@ import type {
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
 import type {
+  InpatientCatalogCandidate,
   inpatientChargesResponseSchema,
   inpatientChargesSchema,
   inpatientDiagnosisSchema,
@@ -27,7 +28,8 @@ import type {
   inpatientPharmacyResponseSchema,
   inpatientPharmacySchema,
 } from '@clinmesh/contracts/inpatient-clinical'
-import type { PreopOrderPolicy } from '@clinmesh/contracts/inpatient-surgery'
+import type { InpatientSurgeryAutoStopOrderPreview, PreopOrderPolicy } from '@clinmesh/contracts/inpatient-surgery'
+import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import type {
   OrderSetDraftBundle,
   OrderSetScope,
@@ -678,6 +680,98 @@ export interface PharmacyPort {
     raw: unknown,
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  applyDueInpatientExecutions(
+    context: ActorContext,
+    from: string,
+    through: string,
+    effects: CommandEffect[],
+  ): void
+  hasPendingInpatientOrders(context: RepositoryContext, admissionId: string): boolean
+  hasPendingInpatientExecutions(context: RepositoryContext, admissionId: string): boolean
+  previewAutoStopPreopOrders(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+  ): InpatientSurgeryAutoStopOrderPreview[]
+  requestStopInpatientOrdersForSurgeryCompletion(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    executionId: string,
+    procedureDisplay: string,
+    effects: CommandEffect[],
+  ): void
+  listInpatientSurgeryMedications(
+    context: RepositoryContext,
+    executionId: string,
+  ): Array<{
+    medication_use_id: string
+    administration_id: string
+    medication_id: string
+    catalog_version: number
+    display: string
+    dose_text: string
+    quantity: number
+    unit: string
+    route_code: MedicationRoute
+    price_fen: number
+    amount_fen: number
+    recorded_at: string
+    recorded_by: string
+    practitioner_role_id: string
+    note: string
+  }>
+  insertInpatientSurgeryMedication(
+    context: RepositoryContext,
+    input: {
+      readonly medicationUseId: string
+      readonly executionId: string
+      readonly administrationId: string
+      readonly medicationId: string
+      readonly catalogVersion: number
+      readonly display: string
+      readonly doseText: string
+      readonly quantity: number
+      readonly unit: string
+      readonly routeCode: MedicationRoute
+      readonly priceFen: number
+      readonly amountFen: number
+      readonly recordedAt: string
+      readonly recordedBy: string
+      readonly practitionerRoleId: string
+      readonly note: string
+    },
+  ): void
+  listInventoryLotsByMedication(
+    context: RepositoryContext,
+    medicationId: string,
+  ): Array<{ id: string; version: number; quantityOnHand: number; expiresOn: string }>
+  hasInventoryLotForMedication(context: RepositoryContext, medicationId: string): boolean
+  insertInventoryLot(
+    context: RepositoryContext,
+    input: {
+      readonly lotId: string
+      readonly medicationId: string
+      readonly locationId: string
+      readonly lotNumber: string
+      readonly expiresOn: string
+      readonly quantityOnHand: number
+    },
+  ): void
+  listInpatientCatalogMedications(
+    context: ActorContext,
+    ids?: string[],
+  ): ReadonlyArray<InpatientCatalogCandidate['medication']>
+  listInpatientMedicationsForHistory(
+    context: RepositoryContext,
+    admissionId: string,
+  ): Array<{
+    display: string
+    doseText: string
+    frequencyCode: string
+    routeCode: MedicationRoute
+    state: 'signed' | 'verified' | 'stop-requested' | 'stopped' | 'completed'
+  }>
 }
 
 export const PHARMACY_PORT = createPortToken<PharmacyPort>('pharmacy.service', {

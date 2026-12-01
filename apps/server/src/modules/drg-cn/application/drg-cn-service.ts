@@ -13,6 +13,7 @@ import type {
 import type {
   BillingMaterialEstimateCurrent,
   BillingPort,
+  DrgAgentAnalysisStatus,
   DrgMaterialEstimateReadPort,
 } from '../../billing/ports.ts'
 import { DrgRepository } from '../infra/drg-repository.ts'
@@ -246,6 +247,79 @@ export class DrgCnService implements DrgCnPort {
 
   processAgentEvent(event: OutboxHandlerInput, options: DrgModelExecutionOptions) {
     return this.drgAgent.process(event, options)
+  }
+
+  readFollowupState(context: ActorContext, admissionId: string) {
+    return this.followup.state(context, admissionId)
+  }
+
+  listActiveFollowupTaskIds(workspaceId?: string, epoch?: string): string[] {
+    return this.repository.listActiveFollowupTaskIds(workspaceId, epoch)
+  }
+
+  findAuxiliaryAnalysis(workspaceId: string, epoch: string, taskId: string, analysisId: string) {
+    return this.repository.findAgentAnalysis(workspaceId, epoch, analysisId, taskId)
+  }
+
+  listAuxiliaryAnalysesByKind(
+    context: RepositoryContext,
+    admissionId: string,
+    kind: 'intraoperative-review' | 'surgery-request-reason',
+  ) {
+    return this.repository.listAuxiliaryAnalysesByKind(context, admissionId, kind)
+  }
+
+  findLatestSurgeryRequestReasonTaskId(
+    context: RepositoryContext,
+    admissionId: string,
+    actorId: string,
+    practitionerRoleId: string | undefined,
+  ): string | undefined {
+    return this.repository.findLatestSurgeryRequestReasonTaskId(context, admissionId, actorId, practitionerRoleId)
+  }
+
+  ownsAuxiliaryAnalysisTask(
+    workspaceId: string,
+    epoch: string,
+    taskId: string,
+    kind: 'intraoperative-review' | 'surgery-request-reason',
+  ): boolean {
+    return this.repository.ownsAuxiliaryAnalysisTask(workspaceId, epoch, taskId, kind)
+  }
+
+  hasIntraoperativeReviewForMaterialUse(
+    context: RepositoryContext,
+    admissionId: string,
+    materialUseId: string,
+  ): boolean {
+    return this.repository.hasIntraoperativeReviewForMaterialUse(context, admissionId, materialUseId)
+  }
+
+  insertAuxiliaryAnalysis(input: {
+    workspaceId: string
+    epoch: string
+    analysisId: string
+    taskId: string
+    admissionId: string
+    revision: number
+    taskVersion: number
+    basisFingerprint: string
+    stage: 'preoperative' | 'intraoperative' | 'postoperative'
+    inputJson: string
+    createdAt: string
+  }): void {
+    this.repository.insertAgentAnalysis(input)
+  }
+
+  updateAuxiliaryAnalysis(input: {
+    workspaceId: string
+    epoch: string
+    analysisId: string
+    status: DrgAgentAnalysisStatus
+    errorCode: string | null
+    resultJson: string | null
+  }): void {
+    this.repository.updateAuxiliaryAnalysisById(input)
   }
 
   refreshPending(workspaceId?: string, epoch?: string): void {

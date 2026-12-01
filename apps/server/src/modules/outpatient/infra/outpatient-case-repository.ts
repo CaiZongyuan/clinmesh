@@ -651,4 +651,55 @@ export class OutpatientCaseRepository {
       `).get(context.workspaceId, context.epoch, caseId),
     )
   }
+
+  findResponsibleEncounterPatientId(
+    context: RepositoryContext,
+    encounterId: string,
+    practitionerRoleId: string,
+  ): string | undefined {
+    return z.object({ patient_id: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT c.patient_id
+        FROM outpatient_case c
+        JOIN outpatient_case_responsibility p
+          ON p.workspace_id = c.workspace_id
+         AND p.epoch = c.epoch
+         AND p.case_id = c.case_id
+        WHERE c.workspace_id = ? AND c.epoch = ?
+          AND c.encounter_id = ? AND p.practitioner_role_id = ?
+      `).get(context.workspaceId, context.epoch, encounterId, practitionerRoleId),
+    )?.patient_id
+  }
+
+  listResponsibleEncounterIds(
+    context: RepositoryContext,
+    practitionerRoleId: string,
+  ): Set<string> {
+    const rows = z.array(z.object({ encounter_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT c.encounter_id
+        FROM outpatient_case c
+        JOIN outpatient_case_responsibility p
+          ON p.workspace_id = c.workspace_id
+         AND p.epoch = c.epoch
+         AND p.case_id = c.case_id
+        WHERE c.workspace_id = ? AND c.epoch = ?
+          AND p.practitioner_role_id = ?
+      `).all(context.workspaceId, context.epoch, practitionerRoleId),
+    )
+    return new Set(rows.map(row => row.encounter_id))
+  }
+
+  findEncounterDepartmentId(
+    context: RepositoryContext,
+    encounterId: string,
+  ): string | undefined {
+    return z.object({ department_id: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT department_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND encounter_id = ?
+      `).get(context.workspaceId, context.epoch, encounterId),
+    )?.department_id
+  }
 }

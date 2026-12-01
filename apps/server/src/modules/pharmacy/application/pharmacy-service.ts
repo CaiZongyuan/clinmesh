@@ -2,7 +2,7 @@ import type {
   OrderSetScope,
   OrderSetTemplateId,
 } from '@clinmesh/contracts/order-set-templates'
-import type { ActorContext, CommandTransaction, DomainEventBus, RepositoryContext } from '../../../kernel/index.ts'
+import type { ActorContext, CommandEffect, CommandTransaction, DomainEventBus, RepositoryContext } from '../../../kernel/index.ts'
 import type { MedicationRuleSelection, PharmacyCatalogRow, PharmacyPort } from '../ports.ts'
 import type { InpatientOrders } from './inpatient-orders.ts'
 import type { OrderSetDraftService } from './order-set-draft-service.ts'
@@ -313,5 +313,73 @@ export class PharmacyService implements PharmacyPort {
 
   confirmInpatientDiagnosis(context: ActorContext, raw: unknown, idempotencyKey: string) {
     return this.#inpatientOrders.confirmDiagnosis(context, raw, idempotencyKey)
+  }
+
+  applyDueInpatientExecutions(context: ActorContext, from: string, through: string, effects: CommandEffect[]): void {
+    this.#inpatientOrders.applyDueExecutions(context, from, through, effects)
+  }
+
+  hasPendingInpatientOrders(context: RepositoryContext, admissionId: string): boolean {
+    return this.#inpatientOrders.hasPendingOrders(context, admissionId)
+  }
+
+  hasPendingInpatientExecutions(context: RepositoryContext, admissionId: string): boolean {
+    return this.#inpatientOrders.hasPendingExecutions(context, admissionId)
+  }
+
+  previewAutoStopPreopOrders(context: ActorContext, admissionId: string, requestId: string) {
+    return this.#inpatientOrders.previewAutoStopPreopOrders(context, admissionId, requestId)
+  }
+
+  requestStopInpatientOrdersForSurgeryCompletion(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    executionId: string,
+    procedureDisplay: string,
+    effects: CommandEffect[],
+  ): void {
+    this.#inpatientOrders.requestStopForSurgeryCompletion(
+      context,
+      admissionId,
+      requestId,
+      executionId,
+      procedureDisplay,
+      effects,
+    )
+  }
+
+  listInpatientSurgeryMedications(context: RepositoryContext, executionId: string) {
+    return this.#inpatientOrders.listSurgeryMedications(context, executionId)
+  }
+
+  insertInpatientSurgeryMedication(
+    context: RepositoryContext,
+    input: Parameters<PharmacyPort['insertInpatientSurgeryMedication']>[1],
+  ): void {
+    this.#inpatientOrders.insertSurgeryMedication(context, input)
+  }
+
+  listInventoryLotsByMedication(context: RepositoryContext, medicationId: string) {
+    return this.#inpatientOrders.listInventoryLotsByMedication(context, medicationId)
+  }
+
+  hasInventoryLotForMedication(context: RepositoryContext, medicationId: string): boolean {
+    return this.#inpatientOrders.hasInventoryLotForMedication(context, medicationId)
+  }
+
+  insertInventoryLot(
+    context: RepositoryContext,
+    input: Parameters<PharmacyPort['insertInventoryLot']>[1],
+  ): void {
+    this.#inpatientOrders.insertInventoryLot(context, input)
+  }
+
+  listInpatientCatalogMedications(context: ActorContext, ids?: string[]) {
+    return this.#inpatientOrders.medications(context, ids)
+  }
+
+  listInpatientMedicationsForHistory(context: RepositoryContext, admissionId: string) {
+    return this.#inpatientOrders.listMedicationsForHistory(context, admissionId)
   }
 }

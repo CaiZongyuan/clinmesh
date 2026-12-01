@@ -936,6 +936,28 @@ export interface DiagnosticsPort {
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
     admissionId: string,
   ): Array<z.infer<typeof inpatientAngiographyReportSchema>>
+  registerInpatientRequestContext(
+    context: RepositoryContext,
+    input: { admissionId: string; patientId: string },
+  ): void
+  hasUnsentInpatientInvestigations(context: RepositoryContext, admissionId: string): boolean
+  assertNoPendingInpatientInvestigations(context: ActorContext, admissionId: string): void
+  readInpatientRecordLaboratorySources(
+    context: RepositoryContext,
+    admissionId: string,
+  ): {
+    requests: Array<Record<string, string | number | null>>
+    revisions: Array<Record<string, string | number | null>>
+    acknowledgements: Array<Record<string, string | number | null>>
+  }
+  scheduleInpatientAngiography(
+    context: ActorContext,
+    admissionId: string,
+    procedureId: string,
+    transaction: CommandTransaction,
+  ): void
+  listSupersededDiagnosticReportIds(context: RepositoryContext): Set<string>
+  listAngiographyReportIdsByAdmission(context: RepositoryContext, admissionId: string): Map<string, string>
 }
 
 export const DIAGNOSTICS_PORT = createPortToken<DiagnosticsPort>('diagnostics.service', {

@@ -1312,4 +1312,504 @@ export class HospitalCatalogRepository {
       `).get(workspaceId, epoch, serviceId),
     )
   }
+
+  // ── Inpatient wards, beds, surgery catalog & materials (hospital-catalog-owned) ──
+
+  listInpatientWards(
+    workspaceId: string,
+    epoch: string,
+    filter?: { readonly organizationId?: string | undefined; readonly wardId?: string | undefined },
+  ): Array<{ ward_id: string; organization_id: string; name: string }> {
+    const scoped = filter?.organizationId !== undefined && filter?.wardId !== undefined
+    return z.array(z.object({
+      ward_id: z.string(),
+      organization_id: z.string(),
+      name: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT ward_id, organization_id, name
+        FROM inpatient_ward
+        WHERE workspace_id = ? AND epoch = ?
+        ${scoped ? 'AND organization_id = ? AND ward_id = ?' : ''}
+        ORDER BY ward_id
+      `).all(workspaceId, epoch, ...(scoped ? [filter.organizationId!, filter.wardId!] : [])),
+    )
+  }
+
+  findInpatientWard(
+    workspaceId: string,
+    epoch: string,
+    wardId: string,
+  ): { ward_id: string; organization_id: string; name: string } | undefined {
+    return z.object({
+      ward_id: z.string(),
+      organization_id: z.string(),
+      name: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT ward_id, organization_id, name
+        FROM inpatient_ward
+        WHERE workspace_id = ? AND epoch = ? AND ward_id = ?
+      `).get(workspaceId, epoch, wardId),
+    )
+  }
+
+  insertInpatientWard(
+    workspaceId: string,
+    epoch: string,
+    input: { readonly wardId: string; readonly organizationId: string; readonly name: string },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_ward (workspace_id, epoch, ward_id, organization_id, name)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(workspaceId, epoch, input.wardId, input.organizationId, input.name)
+  }
+
+  updateInpatientWardNameIfMatches(
+    workspaceId: string,
+    epoch: string,
+    wardId: string,
+    oldName: string,
+    newName: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE inpatient_ward SET name = ?
+      WHERE workspace_id = ? AND epoch = ? AND ward_id = ? AND name = ?
+    `).run(newName, workspaceId, epoch, wardId, oldName)
+  }
+
+  listInpatientBeds(
+    workspaceId: string,
+    epoch: string,
+    wardId?: string,
+  ): Array<{ bed_id: string; ward_id: string; room_id: string; name: string; daily_price_fen: number }> {
+    return z.array(z.object({
+      bed_id: z.string(),
+      ward_id: z.string(),
+      room_id: z.string(),
+      name: z.string(),
+      daily_price_fen: z.number().int().nonnegative().safe(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT bed_id, ward_id, room_id, name, daily_price_fen
+        FROM inpatient_bed
+        WHERE workspace_id = ? AND epoch = ?
+        ${wardId === undefined ? '' : 'AND ward_id = ?'}
+        ORDER BY bed_id
+      `).all(workspaceId, epoch, ...(wardId === undefined ? [] : [wardId])),
+    )
+  }
+
+  findInpatientBed(
+    workspaceId: string,
+    epoch: string,
+    bedId: string,
+  ): { bed_id: string; ward_id: string; room_id: string; name: string; daily_price_fen: number } | undefined {
+    return z.object({
+      bed_id: z.string(),
+      ward_id: z.string(),
+      room_id: z.string(),
+      name: z.string(),
+      daily_price_fen: z.number().int().nonnegative().safe(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT bed_id, ward_id, room_id, name, daily_price_fen
+        FROM inpatient_bed
+        WHERE workspace_id = ? AND epoch = ? AND bed_id = ?
+      `).get(workspaceId, epoch, bedId),
+    )
+  }
+
+  insertInpatientBed(
+    workspaceId: string,
+    epoch: string,
+    input: {
+      readonly bedId: string
+      readonly wardId: string
+      readonly roomId: string
+      readonly name: string
+      readonly dailyPriceFen: number
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_bed (workspace_id, epoch, bed_id, ward_id, room_id, name, daily_price_fen)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(workspaceId, epoch, input.bedId, input.wardId, input.roomId, input.name, input.dailyPriceFen)
+  }
+
+  listInpatientSurgeryCatalog(
+    workspaceId: string,
+    epoch: string,
+  ): Array<{ item_id: string; kind: 'procedure' | 'material'; version: number; snapshot_json: string }> {
+    return z.array(z.object({
+      item_id: z.string(),
+      kind: z.enum(['procedure', 'material']),
+      version: z.number().int().positive(),
+      snapshot_json: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, kind, version, snapshot_json
+        FROM inpatient_surgery_catalog
+        WHERE workspace_id = ? AND epoch = ?
+        ORDER BY item_id
+      `).all(workspaceId, epoch),
+    )
+  }
+
+  hasInpatientSurgeryCatalogItem(
+    workspaceId: string,
+    epoch: string,
+    itemId: string,
+    kind: 'procedure' | 'material',
+  ): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_surgery_catalog
+      WHERE workspace_id = ? AND epoch = ? AND item_id = ? AND kind = ?
+    `).get(workspaceId, epoch, itemId, kind) !== undefined
+  }
+
+  insertInpatientSurgeryCatalogIfAbsent(
+    workspaceId: string,
+    epoch: string,
+    input: {
+      readonly itemId: string
+      readonly kind: 'procedure' | 'material'
+      readonly version: number
+      readonly snapshotJson: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      INSERT INTO inpatient_surgery_catalog (workspace_id, epoch, item_id, kind, version, snapshot_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(workspace_id, epoch, item_id) DO NOTHING
+    `).run(workspaceId, epoch, input.itemId, input.kind, input.version, input.snapshotJson)
+    return result.changes === 1
+  }
+
+  listInpatientSurgeryMaterialsByExecution(
+    workspaceId: string,
+    epoch: string,
+    executionId: string,
+  ): Array<{ material_use_id: string; execution_id: string; item_json: string; quantity: number; amount_fen: number }> {
+    return z.array(z.object({
+      material_use_id: z.string(),
+      execution_id: z.string(),
+      item_json: z.string(),
+      quantity: z.number().int().positive(),
+      amount_fen: z.number().int().nonnegative().safe(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT material_use_id, execution_id, item_json, quantity, amount_fen
+        FROM inpatient_surgery_material
+        WHERE workspace_id = ? AND epoch = ? AND execution_id = ?
+        ORDER BY material_use_id
+      `).all(workspaceId, epoch, executionId),
+    )
+  }
+
+  findInpatientSurgeryMaterial(
+    workspaceId: string,
+    epoch: string,
+    executionId: string,
+    materialUseId: string,
+  ): { material_use_id: string; execution_id: string; item_json: string; quantity: number; amount_fen: number } | undefined {
+    return z.object({
+      material_use_id: z.string(),
+      execution_id: z.string(),
+      item_json: z.string(),
+      quantity: z.number().int().positive(),
+      amount_fen: z.number().int().nonnegative().safe(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT material_use_id, execution_id, item_json, quantity, amount_fen
+        FROM inpatient_surgery_material
+        WHERE workspace_id = ? AND epoch = ? AND execution_id = ? AND material_use_id = ?
+      `).get(workspaceId, epoch, executionId, materialUseId),
+    )
+  }
+
+  insertInpatientSurgeryMaterial(
+    workspaceId: string,
+    epoch: string,
+    input: {
+      readonly materialUseId: string
+      readonly executionId: string
+      readonly itemJson: string
+      readonly quantity: number
+      readonly amountFen: number
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_surgery_material (workspace_id, epoch, material_use_id, execution_id, item_json, quantity, amount_fen)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(workspaceId, epoch, input.materialUseId, input.executionId, input.itemJson, input.quantity, input.amountFen)
+  }
+
+  findOutpatientDepartmentNameZh(
+    workspaceId: string,
+    epoch: string,
+    departmentId: string,
+  ): string | undefined {
+    return z.object({ name_zh: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT name_zh FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND item_id = ? AND kind = 'department'
+      `).get(workspaceId, epoch, departmentId),
+    )?.name_zh
+  }
+
+  listSurgicalBaseStockMedications(
+    workspaceId: string,
+    epoch: string,
+  ): Array<{
+    item_id: string
+    code: string
+    name_zh: string
+    version: number
+    active: number
+    price_fen: number
+    config_json: string
+  }> {
+    return z.array(z.object({
+      item_id: z.string(),
+      code: z.string(),
+      name_zh: z.string(),
+      version: z.number().int().positive(),
+      active: z.number(),
+      price_fen: z.number().int().nonnegative(),
+      config_json: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, code, name_zh, version, active, price_fen, config_json
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND kind = 'medication'
+          AND json_extract(config_json, '$.surgicalBaseStock') = 1
+        ORDER BY item_id
+      `).all(workspaceId, epoch),
+    )
+  }
+
+  listMedicationsByProductRef(
+    workspaceId: string,
+    epoch: string,
+    product: { readonly id: string; readonly system: string; readonly version: string },
+  ): Array<{ item_id: string; version: number; active: number; price_fen: number; config_json: string }> {
+    return z.array(z.object({
+      item_id: z.string(),
+      version: z.number(),
+      active: z.number(),
+      price_fen: z.number(),
+      config_json: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, version, active, price_fen, config_json
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND kind = 'medication'
+          AND json_extract(config_json, '$.product.id') = ?
+          AND json_extract(config_json, '$.product.system') = ?
+          AND json_extract(config_json, '$.product.version') = ?
+      `).all(workspaceId, epoch, product.id, product.system, product.version),
+    )
+  }
+
+  insertOutpatientMedicationIfAbsent(
+    workspaceId: string,
+    epoch: string,
+    input: {
+      readonly itemId: string
+      readonly code: string
+      readonly nameZh: string
+      readonly nameEn: string
+      readonly priceFen: number
+      readonly configJson: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      INSERT INTO outpatient_catalog (
+        workspace_id, epoch, item_id, kind, code, name_zh, name_en, price_fen, version, active, config_json
+      ) VALUES (?, ?, ?, 'medication', ?, ?, ?, ?, 1, 1, ?)
+      ON CONFLICT(workspace_id, epoch, item_id) DO NOTHING
+    `).run(workspaceId, epoch, input.itemId, input.code, input.nameZh, input.nameEn, input.priceFen, input.configJson)
+    return result.changes === 1
+  }
+
+  updateOutpatientMedicationConfigJson(
+    workspaceId: string,
+    epoch: string,
+    input: {
+      readonly itemId: string
+      readonly expectedVersion: number
+      readonly configJson: string
+      readonly incrementVersion: boolean
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outpatient_catalog
+      SET config_json = ?${input.incrementVersion ? ', version = version + 1' : ''}
+      WHERE workspace_id = ? AND epoch = ? AND item_id = ? AND version = ?
+    `).run(input.configJson, workspaceId, epoch, input.itemId, input.expectedVersion)
+  }
+
+  listMedicationItemIdsMissingPackageInsert(workspaceId: string, epoch: string): string[] {
+    return z.array(z.object({ item_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND kind = 'medication'
+          AND json_type(config_json, '$.packageInsert') IS NULL
+      `).all(workspaceId, epoch),
+    ).map(row => row.item_id)
+  }
+
+  setMedicationPackageInsertIfMissing(
+    workspaceId: string,
+    epoch: string,
+    itemId: string,
+    packageInsertJson: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outpatient_catalog
+      SET config_json = json_set(config_json, '$.packageInsert', json(?))
+      WHERE workspace_id = ? AND epoch = ? AND item_id = ? AND kind = 'medication'
+        AND json_type(config_json, '$.packageInsert') IS NULL
+    `).run(packageInsertJson, workspaceId, epoch, itemId)
+  }
+
+  setMedicationInpatientDefaultsIfMissing(
+    workspaceId: string,
+    epoch: string,
+    itemId: string,
+    unit: string,
+    inpatientDosesJson: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outpatient_catalog
+      SET config_json = json_set(
+        config_json,
+        '$.availableScopes', json('["outpatient","inpatient"]'),
+        '$.unit', ?,
+        '$.inpatientDoses', json(?),
+        '$.inpatientBillingTrigger', 'dispense'
+      )
+      WHERE workspace_id = ? AND epoch = ? AND item_id = ?
+        AND json_type(config_json, '$.inpatientDoses') IS NULL
+    `).run(unit, inpatientDosesJson, workspaceId, epoch, itemId)
+  }
+
+  setMedicationInpatientIndicationsIfMissing(
+    workspaceId: string,
+    epoch: string,
+    itemId: string,
+    indicationsJson: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outpatient_catalog
+      SET config_json = json_set(config_json, '$.inpatientIndications', json(?))
+      WHERE workspace_id = ? AND epoch = ? AND item_id = ?
+        AND json_type(config_json, '$.inpatientIndications') IS NULL
+    `).run(indicationsJson, workspaceId, epoch, itemId)
+  }
+
+  markSurgicalBaseStockMedications(workspaceId: string, epoch: string, itemIds: readonly string[]): void {
+    if (itemIds.length === 0) return
+    this.#database.driver.prepare(`
+      UPDATE outpatient_catalog
+      SET config_json = json_set(config_json, '$.surgicalBaseStock', json('true'))
+      WHERE workspace_id = ? AND epoch = ? AND kind = 'medication'
+        AND item_id IN (${itemIds.map(() => '?').join(', ')})
+        AND json_type(config_json, '$.surgicalBaseStock') IS NULL
+    `).run(workspaceId, epoch, ...itemIds)
+  }
+
+  listSurgicalCompletionNursingServices(
+    workspaceId: string,
+    epoch: string,
+  ): Array<{ service_id: string; name_zh: string; version: number; config_json: string }> {
+    return z.array(z.object({
+      service_id: z.string(),
+      name_zh: z.string(),
+      version: z.number().int().positive(),
+      config_json: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT service_id, name_zh, version, config_json
+        FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ? AND active = 1
+          AND json_extract(config_json, '$.inpatientBillingTrigger') = 'surgery-completion'
+        ORDER BY service_id
+      `).all(workspaceId, epoch),
+    )
+  }
+
+  listDoctorOrderableLabsByReferenceConcept(
+    workspaceId: string,
+    epoch: string,
+    coding: { readonly id: string; readonly system: string; readonly version: string },
+  ): Array<{ service_id: string; version: number; config_json: string }> {
+    return z.array(z.object({
+      service_id: z.string(),
+      version: z.number(),
+      config_json: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT service_id, version, config_json
+        FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ?
+          AND json_extract(config_json, '$.laboratoryService.referenceConcept.id') = ?
+          AND json_extract(config_json, '$.laboratoryService.referenceConcept.system') = ?
+          AND json_extract(config_json, '$.laboratoryService.referenceConcept.version') = ?
+          AND json_extract(config_json, '$.laboratoryService.doctorOrderable') = 1
+      `).all(workspaceId, epoch, coding.id, coding.system, coding.version),
+    )
+  }
+
+  insertHospitalServiceIfAbsent(
+    workspaceId: string,
+    epoch: string,
+    input: {
+      readonly serviceId: string
+      readonly code: string
+      readonly nameZh: string
+      readonly nameEn: string
+      readonly configJson: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      INSERT INTO hospital_service_catalog (
+        workspace_id, epoch, service_id, code, name_zh, name_en, version, active, config_json
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)
+      ON CONFLICT(workspace_id, epoch, service_id) DO NOTHING
+    `).run(workspaceId, epoch, input.serviceId, input.code, input.nameZh, input.nameEn, input.configJson)
+    return result.changes === 1
+  }
+
+  updateHospitalServiceConfigVersioned(
+    workspaceId: string,
+    epoch: string,
+    serviceId: string,
+    expectedVersion: number,
+    configJson: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog
+      SET config_json = ?, version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ? AND version = ?
+    `).run(configJson, workspaceId, epoch, serviceId, expectedVersion)
+  }
+
+  setHospitalServiceInpatientExecutionDefaultsIfMissing(
+    workspaceId: string,
+    epoch: string,
+    serviceId: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog
+      SET config_json = json_set(
+        config_json,
+        '$.availableScopes', json('["outpatient","inpatient"]'),
+        '$.inpatientBillingTrigger', 'execution'
+      )
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ?
+        AND json_type(config_json, '$.inpatientBillingTrigger') IS NULL
+    `).run(workspaceId, epoch, serviceId)
+  }
 }

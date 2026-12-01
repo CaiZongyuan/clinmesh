@@ -1573,6 +1573,83 @@ export class DiagnosticsRepository {
     `).run(context.workspaceId, context.epoch, input.caseId, input.caseId, input.patientId, input.encounterId)
   }
 
+  insertInpatientRequestContext(
+    context: RepoScope,
+    input: { admissionId: string; patientId: string },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, admission_id, patient_id, encounter_id
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(context.workspaceId, context.epoch, input.admissionId, input.admissionId, input.patientId, input.admissionId)
+  }
+
+  hasUnsentInpatientInvestigations(context: RepoScope, admissionId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_investigation i
+      JOIN laboratory_request r
+        ON r.workspace_id = i.workspace_id
+       AND r.epoch = i.epoch
+       AND r.request_id = i.request_id
+      WHERE i.workspace_id = ? AND i.epoch = ? AND i.admission_id = ?
+        AND i.sent_at IS NULL AND r.status <> 'cancelled'
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, admissionId) !== undefined
+  }
+
+  readInpatientRecordLaboratorySources(
+    context: RepoScope,
+    admissionId: string,
+  ): {
+    requests: Array<Record<string, string | number | null>>
+    revisions: Array<Record<string, string | number | null>>
+    acknowledgements: Array<Record<string, string | number | null>>
+  } {
+    const rawRowSchema = z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()])))
+    const requests = rawRowSchema.parse(
+      this.#database.driver.prepare(
+        'SELECT * FROM laboratory_request WHERE workspace_id = ? AND epoch = ? AND case_id = ? ORDER BY request_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+    const revisions = rawRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT v.* FROM laboratory_report_revision v
+        JOIN laboratory_request r
+          ON r.workspace_id = v.workspace_id AND r.epoch = v.epoch AND r.request_id = v.request_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id = ?
+        ORDER BY v.revision_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+    const acknowledgements = rawRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT a.* FROM laboratory_report_acknowledgement a
+        JOIN laboratory_request r
+          ON r.workspace_id = a.workspace_id AND r.epoch = a.epoch AND r.request_id = a.request_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id = ?
+        ORDER BY a.acknowledgement_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+    return { requests, revisions, acknowledgements }
+  }
+
+  listSupersededDiagnosticReportIds(context: RepoScope): Set<string> {
+    const rows = z.array(z.object({ revision_of_diagnostic_report_id: z.string() })).parse(
+      this.#database.driver.prepare(
+        'SELECT revision_of_diagnostic_report_id FROM laboratory_report_revision WHERE workspace_id = ? AND epoch = ?',
+      ).all(context.workspaceId, context.epoch),
+    )
+    return new Set(rows.map(row => row.revision_of_diagnostic_report_id))
+  }
+
+  listAngiographyReportIdsByAdmission(context: RepoScope, admissionId: string): Map<string, string> {
+    const rows = z.array(z.object({ procedure_id: z.string(), report_id: z.string() })).parse(
+      this.#database.driver.prepare(
+        'SELECT procedure_id, report_id FROM inpatient_angiography_report WHERE workspace_id = ? AND epoch = ? AND admission_id = ?',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+    return new Map(rows.map(row => [row.procedure_id, row.report_id]))
+  }
+
   findFirstUnacknowledgedRequestKind(
     context: RepoScope,
     caseId: string,

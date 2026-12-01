@@ -14,6 +14,8 @@ import type {
 } from '@clinmesh/contracts/his'
 import type {
   inpatientChargeSchema,
+  inpatientChargesResponseSchema,
+  inpatientChargesSchema,
   inpatientDiagnosisSchema,
   inpatientDispenseSchema,
   inpatientExecutionSchema,
@@ -65,6 +67,7 @@ import type {
   InsuranceTarget,
   insurancePreviewSchema,
   insuranceResponseSchema,
+  insuranceSettlementSchema,
   insuranceStateSchema,
 } from '@clinmesh/contracts/insurance'
 import type { medicationFrequencySchema } from '@clinmesh/contracts/medication-safety'
@@ -87,7 +90,11 @@ import type { MaterialEstimateBasis } from './domain/inpatient-cost-helpers.ts'
 import type { InvestigationCategory } from './domain/investigation-pricing.ts'
 import type { PaymentChannelOutcome } from './domain/payment-channel-plan.ts'
 
-export { materialEstimateBasisSchema, type MaterialEstimateBasis } from './domain/inpatient-cost-helpers.ts'
+export {
+  materialEstimateBasisSchema,
+  validateInpatientCostExplanation,
+  type MaterialEstimateBasis,
+} from './domain/inpatient-cost-helpers.ts'
 export {
   CLASS_A_COVERAGE,
   CLASS_B_10_COVERAGE,
@@ -803,6 +810,181 @@ export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPo
     equivalentAmounts?: readonly number[],
   ): void
   readInpatientSurgeryUsage(context: ActorContext, admissionId: string): InpatientSurgeryUsage[]
+
+  // Inpatient charges, settlements, deposits & surgery material reservation lifecycle (consumed by inpatient via ports.ts)
+  readInpatientCharges(context: ActorContext, admissionId: string): z.infer<typeof inpatientChargesSchema>
+  reverseInpatientChargeCommand(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientChargesResponseSchema.shape.data>>
+  recordInpatientCharge(
+    context: ActorContext,
+    input: {
+      admissionId: string
+      organizationId: string
+      kind: 'bed' | 'medication' | 'service' | 'surgery' | 'material' | 'laboratory' | 'imaging' | 'examination'
+      sourceId: string
+      serviceDate: string
+      amountFen: number
+      virtualTime: string
+      label: string
+      coverageJson?: string | null | undefined
+    },
+    effects: CommandEffect[],
+  ): boolean
+  sumInpatientChargesFen(context: RepositoryContext, admissionId: string): number
+  sumInpatientDepositsFen(context: RepositoryContext, admissionId: string): number
+  listInpatientChargeLookupByKind(
+    context: RepositoryContext,
+    admissionId: string,
+    kind: 'material' | 'medication' | 'service',
+  ): Array<{
+    source_id: string
+    charge_id: string
+    version: number
+    amount_fen: number
+    reversal_id: string | null
+  }>
+  findInpatientChargeReversalId(
+    context: RepositoryContext,
+    admissionId: string,
+    originalChargeId: string,
+  ): string | undefined
+  recordInpatientRegistrationDeposit(context: ActorContext, admissionId: string, amountFen: number): string
+  readInpatientOutstandingFen(context: ActorContext, admissionId: string): number | null
+  readInpatientFundingFingerprint(context: ActorContext, admissionId: string): string | undefined
+  readInpatientSettlementLedger(context: RepositoryContext, admissionId: string): {
+    readonly deposits: Array<{ transaction_id: string; amount_fen: number; virtual_time: string }>
+    readonly settlementTransactions: Array<{
+      transaction_id: string
+      kind: 'supplement' | 'refund'
+      amount_fen: number
+      source_deposit_id: string | null
+      virtual_time: string
+    }>
+    readonly supplementRefunds: Array<{
+      refund_id: string
+      source_payment_id: string
+      amount_fen: number
+      virtual_time: string
+    }>
+    readonly settlementRow: { settlement_id: string; preview_json: string; settled_at: string } | undefined
+  }
+  listInpatientSettlementRawRows(
+    context: RepositoryContext,
+    admissionId: string,
+  ): Array<Record<string, string | number | null>>
+  readCurrentInpatientInsuranceAllocation(context: ActorContext, admissionId: string): {
+    readonly allocation: z.infer<typeof insuranceSettlementSchema> | undefined
+    readonly stale: boolean
+  }
+  prepareInpatientFirstSettlement(context: ActorContext, admissionId: string): void
+  commitInpatientFirstSettlementLedger(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly settlementId: string
+      readonly previewJson: string
+      readonly settledAt: string
+    },
+    effects: CommandEffect[],
+  ): void
+  releaseRequestReservationsInTransaction(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    releaseReason: string,
+    effects: CommandEffect[],
+  ): void
+  listActiveStageReservationQuantities(
+    context: RepositoryContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage,
+  ): Array<{ reservation_id: string; quantity: number }>
+  findInpatientMaterialReservation(
+    context: RepositoryContext,
+    admissionId: string,
+    reservationId: string,
+  ): {
+    reservation_id: string
+    request_id: string | null
+    surgery_stage: SurgeryExecutionStage
+    material_id: string
+    material_display: string
+    catalog_version: number
+    quantity: number
+    price_fen: number
+    status: string
+    consumed_quantity: number
+    version: number
+    release_reason: string | null
+    material_use_id: string | null
+    reason: string
+    created_at: string
+    material_snapshot_json: string | null
+  } | undefined
+  findInpatientMaterialReservationById(
+    context: RepositoryContext,
+    reservationId: string,
+  ): {
+    reservation_id: string
+    quantity: number
+    consumed_quantity: number
+    status: string
+    version: number
+    release_reason: string | null
+  } | undefined
+  listInpatientMaterialReservationSnapshots(
+    context: RepositoryContext,
+    admissionId: string,
+  ): Array<{ reservation_id: string; material_snapshot_json: string | null }>
+  consumeInpatientMaterialReservation(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly consumedQuantity: number
+      readonly status: string
+      readonly materialUseId: string | null
+    },
+    effects: CommandEffect[],
+  ): void
+  restoreInpatientMaterialReservation(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly quantity: number
+      readonly released: boolean
+      readonly fallbackReleaseReason: string
+    },
+    effects: CommandEffect[],
+  ): void
+  finalizeInpatientMaterialReservation(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly releaseReason: string
+    },
+    effects: CommandEffect[],
+  ): void
+  triggerAutomaticMaterialEstimate(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    transaction: CommandTransaction,
+    stage?: SurgeryExecutionStage,
+  ): void
+  cancelStageMaterialEstimateInTransaction(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage,
+    effects: CommandEffect[],
+  ): void
 }
 
 export const BILLING_PORT = createPortToken<BillingPort>('billing.port')

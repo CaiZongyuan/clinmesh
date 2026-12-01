@@ -128,6 +128,8 @@ function createStubCdsPort(): CdsPort {
     evaluateOutpatientPrescriptionQuality: unsupported,
     evaluateOutpatientCompletionQuality: unsupported,
     evaluateInpatientOrderQuality: unsupported,
+    evaluateInpatientDischargeQuality: unsupported,
+    evaluateInpatientPciPlanQuality: unsupported,
     readInpatientClinicalScores: unsupported,
     readInpatientGuidelineTopics: unsupported,
     recordInpatientVitalSigns: unsupported,
@@ -223,6 +225,13 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     listInpatientAngiographyReports: unsupported,
     processInpatientAngiographyEvent: unsupported,
     readInpatientAngiographyReports: unsupported,
+    registerInpatientRequestContext: unsupported,
+    hasUnsentInpatientInvestigations: unsupported,
+    assertNoPendingInpatientInvestigations: unsupported,
+    readInpatientRecordLaboratorySources: unsupported,
+    scheduleInpatientAngiography: unsupported,
+    listSupersededDiagnosticReportIds: unsupported,
+    listAngiographyReportIdsByAdmission: unsupported,
   }
 }
 
@@ -294,6 +303,18 @@ function createStubPharmacyPort(): {
     readInpatientCharges: unsupported,
     reverseInpatientCharge: unsupported,
     confirmInpatientDiagnosis: unsupported,
+    applyDueInpatientExecutions: unsupported,
+    hasPendingInpatientOrders: unsupported,
+    hasPendingInpatientExecutions: unsupported,
+    previewAutoStopPreopOrders: unsupported,
+    requestStopInpatientOrdersForSurgeryCompletion: unsupported,
+    listInpatientSurgeryMedications: unsupported,
+    insertInpatientSurgeryMedication: unsupported,
+    listInventoryLotsByMedication: unsupported,
+    hasInventoryLotForMedication: unsupported,
+    insertInventoryLot: unsupported,
+    listInpatientCatalogMedications: unsupported,
+    listInpatientMedicationsForHistory: unsupported,
   }
   return {
     port,
@@ -593,6 +614,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'drg-cn',
       'pharmacy',
       'outpatient',
+      'inpatient',
     ])
     expect(runtime.moduleHost.ports.resolve(PHARMACY_PORT)).toBe(runtime.pharmacy)
 

@@ -29,15 +29,14 @@ import {
   WorkflowError,
   type OutpatientPort,
 } from './modules/outpatient/index.ts'
-import { inpatientPciSelectionConfirmInputSchema, inpatientPciSelectionSaveInputSchema } from '@clinmesh/contracts/inpatient-pci-selection'
-import { inpatientRecordSubmitInputSchema, inpatientRecordReviewInputSchema, inpatientRecordArchiveInputSchema } from '@clinmesh/contracts/inpatient-record'
-import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpatientSettleInputSchema, inpatientDepartInputSchema } from '@clinmesh/contracts/inpatient-discharge'
-import { inpatientSurgeryRequestBodySchema, inpatientLegacySurgeryRequestBodySchema, inpatientSurgeryConfirmConsentBodySchema, inpatientSurgeryActionInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryCompletionReviewInputSchema, inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from '@clinmesh/contracts/inpatient-surgery'
-import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
-import { inpatientChargeReverseInputSchema, inpatientDiagnosisConfirmInputSchema } from '@clinmesh/contracts/inpatient-clinical'
-import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
-import { InpatientError, type InpatientService } from './application/inpatient-service.ts'
-import { inpatientRegistrationInputSchema, inpatientBedInputSchema, inpatientSwapInputSchema, advanceVirtualTimeInputSchema, inpatientReferralInputSchema } from '@clinmesh/contracts/inpatient'
+import {
+  createInpatientRouter,
+  InpatientError,
+  type InpatientPort,
+} from './modules/inpatient/index.ts'
+import { authoredCasePackPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
+import type { InpatientService } from './application/inpatient-service.ts'
+import { advanceVirtualTimeInputSchema } from '@clinmesh/contracts/inpatient'
 import { modelUsageFilterSchema, modelUsageControlUpdateSchema, modelUsageReconcileSchema, modelUsageRepriceSchema, modelUsageRetentionUpdateSchema } from '@clinmesh/contracts/model-usage'
 import { ModelUsagePolicyError } from './application/model-usage-control.ts'
 import type { ModelUsageService } from './application/model-usage-service.ts'
@@ -134,6 +133,7 @@ export interface CreateAppOptions {
   cds?: CdsPort
   dataGovernance?: DataGovernancePort
   diagnostics?: DiagnosticsPort
+  inpatientPort?: InpatientPort
   outpatient?: OutpatientPort
   pharmacy?: PharmacyPort
   moduleHost?: ModuleHost
@@ -382,6 +382,13 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       app.route('/', createOutpatientRouter({
         identity: options.identity,
         outpatient: fallbackOutpatient,
+      }))
+    }
+    const fallbackInpatient = options.inpatientPort ?? options.inpatient?.moduleService
+    if (fallbackInpatient !== undefined) {
+      app.route('/', createInpatientRouter({
+        identity: options.identity,
+        inpatient: fallbackInpatient,
       }))
     }
   }
@@ -826,277 +833,10 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     })
   }
 
-  if (options.identity !== undefined && options.inpatient !== undefined) {
+  if (options.identity !== undefined && (options.inpatientPort !== undefined || options.inpatient !== undefined)) {
     const identity = options.identity
-    const inpatient = options.inpatient
+    const inpatient = options.inpatientPort ?? options.inpatient!
     const actor = (context: Context) => identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
-    app.get('/api/his/v1/inpatient/catalog-search', async context => {
-      try { return context.json(inpatient.catalogSearch.search(await actor(context), context.req.query())) }
-      catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/pci-data', async context => {
-      try { return context.json(inpatient.pciData.read(await actor(context))) }
-      catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/pci-data/prepare', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = inpatientPciDataPrepareRequestSchema.parse(await context.req.json())
-        return context.json(inpatient.pciData.prepare(await actor(context), body.input,
-          z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/record', async context => {
-      try { return context.json(inpatient.records.read(await actor(context), context.req.param('admissionId'))) } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/record/submit', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers); const body=z.object({input:inpatientRecordSubmitInputSchema.omit({admissionId:true})}).strict().parse(await context.req.json())
-        return context.json(inpatient.records.submit(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/record/review', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers); const body=z.object({input:z.object(inpatientRecordReviewInputSchema.shape).omit({admissionId:true})}).strict().parse(await context.req.json())
-        return context.json(inpatient.records.review(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/record/archive', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers); const body=z.object({input:inpatientRecordArchiveInputSchema.omit({admissionId:true})}).strict().parse(await context.req.json())
-        return context.json(inpatient.records.archive(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/discharge', async context => {
-      try { return context.json(inpatient.discharge.read(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    const dischargeAction = (action: 'issue' | 'depart' | 'recall' | 'clear') => async (context: Context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const schema = action === 'depart' ? inpatientDepartInputSchema : action === 'issue' ? inpatientDischargeIssueInputSchema : inpatientDischargeInputSchema
-        const body = z.object({ input: schema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.discharge.action(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key')), action))
-      } catch (error) { return apiErrorResponse(context, error) }
-    }
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/discharge/issue', dischargeAction('issue'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/discharge/depart', dischargeAction('depart'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/discharge/recall', dischargeAction('recall'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/discharge/clear', dischargeAction('clear'))
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/discharge/preview', async context => {
-      try { return context.json(inpatient.discharge.preview(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/discharge/settle', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSettleInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.discharge.settle(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/pci-selection', async context => {
-      try { return context.json(inpatient.pciSelection.read(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/pci-selection/save', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientPciSelectionSaveInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.pciSelection.save(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/pci-selection/confirm', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientPciSelectionConfirmInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.pciSelection.confirm(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/surgery-catalog', async context => {
-      try { return context.json(inpatient.surgery.catalog(await actor(context))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/surgeries', async context => {
-      try { return context.json(inpatient.surgery.read(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason', async context => {
-      try { return context.json(inpatient.surgeryRequestReasons.read(await actor(context), context.req.param('admissionId'))) }
-      catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        z.object({ input: z.object({}).strict() }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgeryRequestReasons.request(await actor(context), { admissionId: context.req.param('admissionId') },
-          z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/request', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: z.union([inpatientSurgeryRequestBodySchema, inpatientLegacySurgeryRequestBodySchema]) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.request(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    const surgeryPreparation = (action: 'check-preop' | 'cancel') => async (context: Context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryActionInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.prepare(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key')), action))
-      } catch (error) { return apiErrorResponse(context, error) }
-    }
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/check-preop', surgeryPreparation('check-preop'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/confirm-consent', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: z.union([inpatientSurgeryConfirmConsentBodySchema, inpatientSurgeryActionInputSchema.omit({ admissionId: true })]) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.confirmConsent(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/cancel', surgeryPreparation('cancel'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/start', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryStartInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.start(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/record-material', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryRecordMaterialInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.recordMaterial(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/record-medication', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryRecordMedicationInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.recordMedication(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/supplement-material', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgerySupplementMaterialInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.supplementMaterial(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/correct-material', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryCorrectMaterialInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.correctMaterial(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/preview-completion', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryCompletionReviewInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatientSurgeryCompletionPreviewSchema.parse(inpatient.surgery.previewCompletion(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') })))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/complete', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryCompleteInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.complete(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/execute', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryExecuteInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.execute(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/convert-to-pci', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryConvertToPciInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.convertToPci(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/surgeries/finalize-standby', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientSurgeryFinalizeStandbyInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.surgery.finalizeStandby(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/transfer-catalog', async context=>{
-      try { return context.json(inpatient.transfers.catalog(await actor(context))) } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.get('/api/his/v1/inpatient/transfers/incoming', async context=>{
-      try { return context.json(inpatient.transfers.incoming(await actor(context))) } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/transfers', async context=>{
-      try { return context.json(inpatient.transfers.read(await actor(context),context.req.param('admissionId'))) } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/request', async context=>{
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({input:inpatientTransferRequestInputSchema.omit({admissionId:true})}).strict().parse(await context.req.json())
-        return context.json(inpatient.transfers.request(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    const transferAction=(action:'handover'|'receive'|'cancel')=>async(context:Context)=>{
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const schema=action==='receive'?inpatientTransferReceiveInputSchema:inpatientTransferActionInputSchema
-        const body=z.object({input:schema.omit({admissionId:true})}).strict().parse(await context.req.json())
-        return context.json(inpatient.transfers.action(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key')),action))
-      } catch(error) { return apiErrorResponse(context,error) }
-    }
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/handover',transferAction('handover'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/receive',transferAction('receive'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/cancel',transferAction('cancel'))
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/charges', async context => {
-      try { return context.json(inpatient.orders.charges(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/diagnoses/confirm', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: z.object(inpatientDiagnosisConfirmInputSchema.shape).omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.orders.confirmDiagnosis(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/charges/reverse', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({ input: inpatientChargeReverseInputSchema.omit({ admissionId:true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.orders.reverseCharge(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.get('/api/his/v1/inpatient/catalog', async context => {
-      try { return context.json(inpatient.catalog(await actor(context))) }
-      catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/referrals', async context => {
-      try { return context.json(inpatient.referrals(await actor(context))) }
-      catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/referrals', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientReferralInputSchema }).strict().parse(await context.req.json())
-        return context.json(inpatient.issueReferral(await actor(context), body.input, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions', async context => {
-      try { return context.json(inpatient.list(await actor(context))) }
-      catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId', async context => {
-      try { return context.json(inpatient.detail(await actor(context), context.req.param('admissionId'))) }
-      catch (error) { return apiErrorResponse(context, error) }
-    })
-    const bedAction = (action: 'receive' | 'move-bed' | 'swap-bed') => async (context: Context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const schema = action === 'swap-bed' ? inpatientSwapInputSchema.omit({ admissionId: true }) : inpatientBedInputSchema.omit({ admissionId: true })
-        const body = z.object({ input: schema }).strict().parse(await context.req.json())
-        const input = { ...body.input, admissionId: context.req.param('admissionId') }
-        const bound = await actor(context)
-        const key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-        return context.json(action === 'swap-bed' ? inpatient.swapBeds(bound, input, key) : inpatient.assignBed(bound, input, key, action))
-      } catch (error) { return apiErrorResponse(context, error) }
-    }
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/receive', bedAction('receive'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/move-bed', bedAction('move-bed'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/swap-bed', bedAction('swap-bed'))
     app.post('/api/sim/v1/scenario-runs/:scenarioRunId/actions/advance-time', async context => {
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
@@ -1104,14 +844,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         if (bound.scenarioRunId !== context.req.param('scenarioRunId')) throw new InpatientError('SCENARIO_RUN_MISMATCH', '场景轮次已变化')
         const body = z.object({ input: advanceVirtualTimeInputSchema }).strict().parse(await context.req.json())
         return context.json(inpatient.advanceTime(bound, body.input, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientRegistrationInputSchema }).strict().parse(await context.req.json())
-        return context.json(inpatient.register(await actor(context), body.input,
-          z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
       } catch (error) { return apiErrorResponse(context, error) }
     })
   }

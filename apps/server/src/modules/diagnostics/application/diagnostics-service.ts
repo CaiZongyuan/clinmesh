@@ -518,6 +518,42 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#requireInpatientAngiography().reports(context, admissionId)
   }
 
+  registerInpatientRequestContext(
+    context: RepositoryContext,
+    input: { admissionId: string; patientId: string },
+  ): void {
+    this.#requests.registerInpatientRequestContext(context, input)
+  }
+
+  hasUnsentInpatientInvestigations(context: RepositoryContext, admissionId: string): boolean {
+    return this.#requests.hasUnsentInpatientInvestigations(context, admissionId)
+  }
+
+  assertNoPendingInpatientInvestigations(context: ActorContext, admissionId: string): void {
+    this.#requireInpatientInvestigations().assertNoPending(context, admissionId)
+  }
+
+  readInpatientRecordLaboratorySources(context: RepositoryContext, admissionId: string) {
+    return this.#requests.readInpatientRecordLaboratorySources(context, admissionId)
+  }
+
+  scheduleInpatientAngiography(
+    context: ActorContext,
+    admissionId: string,
+    procedureId: string,
+    transaction: CommandTransaction,
+  ): void {
+    this.#requireInpatientAngiography().schedule(context, admissionId, procedureId, transaction)
+  }
+
+  listSupersededDiagnosticReportIds(context: RepositoryContext): Set<string> {
+    return this.#requests.listSupersededDiagnosticReportIds(context)
+  }
+
+  listAngiographyReportIdsByAdmission(context: RepositoryContext, admissionId: string): Map<string, string> {
+    return this.#requests.listAngiographyReportIdsByAdmission(context, admissionId)
+  }
+
   #requireInpatientInvestigations(): InpatientInvestigations {
     if (this.#inpatientInvestigations === undefined) {
       throw new Error('InpatientInvestigations is not configured on DiagnosticsService')

@@ -284,6 +284,194 @@ export class InpatientBillingRepository {
       .run(context.workspaceId, context.epoch, transactionId, admissionId, amountFen, recordedAt)
   }
 
+  sumInpatientChargesFen(context: RepositoryContext, admissionId: string): number {
+    return z.object({ amount: z.number().int().nonnegative().safe() }).parse(
+      this.database.driver.prepare(
+        'SELECT COALESCE(SUM(amount_fen), 0) AS amount FROM inpatient_charge WHERE workspace_id = ? AND epoch = ? AND admission_id = ?',
+      ).get(context.workspaceId, context.epoch, admissionId),
+    ).amount
+  }
+
+  sumInpatientDepositsFen(context: RepositoryContext, admissionId: string): number {
+    return z.object({ amount: z.number().int().nonnegative().safe() }).parse(
+      this.database.driver.prepare(
+        'SELECT COALESCE(SUM(amount_fen), 0) AS amount FROM inpatient_deposit WHERE workspace_id = ? AND epoch = ? AND admission_id = ?',
+      ).get(context.workspaceId, context.epoch, admissionId),
+    ).amount
+  }
+
+  listInpatientChargeLookupByKind(
+    context: RepositoryContext,
+    admissionId: string,
+    kind: 'material' | 'medication' | 'service',
+  ): Array<{
+    source_id: string
+    charge_id: string
+    version: number
+    amount_fen: number
+    reversal_id: string | null
+  }> {
+    return z.array(z.object({
+      source_id: z.string(),
+      charge_id: z.string(),
+      version: z.number(),
+      amount_fen: z.number(),
+      reversal_id: z.string().nullable(),
+    })).parse(
+      this.database.driver.prepare(`
+        SELECT b.source_id, b.charge_id, b.version, b.amount_fen, r.charge_id AS reversal_id
+        FROM inpatient_charge b
+        LEFT JOIN inpatient_charge r
+          ON r.workspace_id = b.workspace_id
+         AND r.epoch = b.epoch
+         AND r.reversal_of = b.charge_id
+         AND r.admission_id = b.admission_id
+        WHERE b.workspace_id = ? AND b.epoch = ? AND b.admission_id = ? AND b.kind = ?
+        ORDER BY b.source_id
+      `).all(context.workspaceId, context.epoch, admissionId, kind),
+    )
+  }
+
+  findInpatientChargeReversalId(
+    context: RepositoryContext,
+    admissionId: string,
+    originalChargeId: string,
+  ): string | undefined {
+    return z.object({ charge_id: z.string() }).optional().parse(
+      this.database.driver.prepare(
+        'SELECT charge_id FROM inpatient_charge WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND reversal_of = ?',
+      ).get(context.workspaceId, context.epoch, admissionId, originalChargeId),
+    )?.charge_id
+  }
+
+  listInpatientDepositRows(context: RepositoryContext, admissionId: string) {
+    return z.array(z.object({
+      transaction_id: z.string(),
+      amount_fen: z.number().int().positive().safe(),
+      virtual_time: z.string(),
+    })).parse(
+      this.database.driver.prepare(
+        'SELECT transaction_id, amount_fen, virtual_time FROM inpatient_deposit WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY transaction_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  listInpatientSettlementTransactionRows(context: RepositoryContext, admissionId: string) {
+    return z.array(z.object({
+      transaction_id: z.string(),
+      kind: z.enum(['supplement', 'refund']),
+      amount_fen: z.number().int().safe(),
+      source_deposit_id: z.string().nullable(),
+      virtual_time: z.string(),
+    })).parse(
+      this.database.driver.prepare(
+        'SELECT transaction_id, kind, amount_fen, source_deposit_id, virtual_time FROM inpatient_settlement_transaction WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY transaction_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  listInpatientSupplementRefundRows(context: RepositoryContext, admissionId: string) {
+    return z.array(z.object({
+      refund_id: z.string(),
+      source_payment_id: z.string(),
+      amount_fen: z.number().int().negative().safe(),
+      virtual_time: z.string(),
+    })).parse(
+      this.database.driver.prepare(
+        'SELECT refund_id, source_payment_id, amount_fen, virtual_time FROM inpatient_collection_supplement_refund WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY refund_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  findInpatientSettlementRow(context: RepositoryContext, admissionId: string) {
+    return z.object({
+      settlement_id: z.string(),
+      preview_json: z.string(),
+      settled_at: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(
+        'SELECT settlement_id, preview_json, settled_at FROM inpatient_settlement WHERE workspace_id = ? AND epoch = ? AND admission_id = ?',
+      ).get(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  listInpatientSettlementRawRows(
+    context: RepositoryContext,
+    admissionId: string,
+  ): Array<Record<string, string | number | null>> {
+    return z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))).parse(
+      this.database.driver.prepare(
+        'SELECT * FROM inpatient_settlement WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY settlement_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  insertInpatientSettlement(
+    context: RepositoryContext,
+    input: {
+      readonly settlementId: string
+      readonly admissionId: string
+      readonly previewJson: string
+      readonly settledAt: string
+    },
+  ): void {
+    this.database.driver.prepare(
+      'INSERT INTO inpatient_settlement VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(context.workspaceId, context.epoch, input.settlementId, input.admissionId, input.previewJson, input.settledAt)
+  }
+
+  insertInpatientSettlementTransaction(
+    context: RepositoryContext,
+    input: {
+      readonly transactionId: string
+      readonly admissionId: string
+      readonly settlementId: string
+      readonly kind: 'supplement' | 'refund'
+      readonly amountFen: number
+      readonly sourceDepositId: string | null
+      readonly virtualTime: string
+    },
+  ): void {
+    this.database.driver.prepare(
+      'INSERT INTO inpatient_settlement_transaction VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      context.workspaceId,
+      context.epoch,
+      input.transactionId,
+      input.admissionId,
+      input.settlementId,
+      input.kind,
+      input.amountFen,
+      input.sourceDepositId,
+      input.virtualTime,
+    )
+  }
+
+  insertInpatientSupplementRefund(
+    context: RepositoryContext,
+    input: {
+      readonly refundId: string
+      readonly admissionId: string
+      readonly settlementId: string
+      readonly sourcePaymentId: string
+      readonly amountFen: number
+      readonly virtualTime: string
+    },
+  ): void {
+    this.database.driver.prepare(
+      'INSERT INTO inpatient_collection_supplement_refund VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      context.workspaceId,
+      context.epoch,
+      input.refundId,
+      input.admissionId,
+      input.settlementId,
+      input.sourcePaymentId,
+      input.amountFen,
+      input.virtualTime,
+    )
+  }
+
   // ── Inpatient payments & refund previews ────────────────────────────────────
 
   listInpatientPaymentRows(context: RepositoryContext, admissionId: string, firstOnly = false): InpatientPaymentDbRow[] {
@@ -699,6 +887,146 @@ export class InpatientBillingRepository {
     this.database.driver.prepare(
       "UPDATE inpatient_material_reservation SET status = 'released', version = version + 1, release_reason = ? WHERE workspace_id = ? AND epoch = ? AND reservation_id = ? AND status = 'reserved'",
     ).run(releaseReason, context.workspaceId, context.epoch, reservationId)
+  }
+
+  listActiveRequestReservations(
+    context: RepositoryContext,
+    admissionId: string,
+    requestId: string,
+  ): Array<{ reservation_id: string; version: number }> {
+    return z.array(z.object({ reservation_id: z.string(), version: z.number() })).parse(
+      this.database.driver.prepare(
+        "SELECT reservation_id, version FROM inpatient_material_reservation WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND request_id = ? AND status = 'reserved' ORDER BY created_at, reservation_id",
+      ).all(context.workspaceId, context.epoch, admissionId, requestId),
+    )
+  }
+
+  listActiveStageReservationQuantities(
+    context: RepositoryContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage,
+  ): Array<{ reservation_id: string; quantity: number }> {
+    return z.array(z.object({ reservation_id: z.string(), quantity: z.number() })).parse(
+      this.database.driver.prepare(
+        "SELECT reservation_id, quantity FROM inpatient_material_reservation WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND request_id = ? AND surgery_stage = ? AND status = 'reserved'",
+      ).all(context.workspaceId, context.epoch, admissionId, requestId, stage),
+    )
+  }
+
+  findMaterialReservation(
+    context: RepositoryContext,
+    admissionId: string,
+    reservationId: string,
+  ): MaterialReservationDbRow | undefined {
+    return materialReservationRowSchema.optional().parse(
+      this.database.driver.prepare(
+        'SELECT * FROM inpatient_material_reservation WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND reservation_id = ?',
+      ).get(context.workspaceId, context.epoch, admissionId, reservationId),
+    )
+  }
+
+  findMaterialReservationById(
+    context: RepositoryContext,
+    reservationId: string,
+  ): MaterialReservationDbRow | undefined {
+    return materialReservationRowSchema.optional().parse(
+      this.database.driver.prepare(
+        'SELECT * FROM inpatient_material_reservation WHERE workspace_id = ? AND epoch = ? AND reservation_id = ?',
+      ).get(context.workspaceId, context.epoch, reservationId),
+    )
+  }
+
+  listMaterialReservationSnapshots(
+    context: RepositoryContext,
+    admissionId: string,
+  ): Array<{ reservation_id: string; material_snapshot_json: string | null }> {
+    return z.array(z.object({
+      reservation_id: z.string(),
+      material_snapshot_json: z.string().nullable(),
+    })).parse(
+      this.database.driver.prepare(
+        'SELECT reservation_id, material_snapshot_json FROM inpatient_material_reservation WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY reservation_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  consumeMaterialReservationVersioned(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly consumedQuantity: number
+      readonly status: string
+      readonly materialUseId: string | null
+    },
+  ): void {
+    this.database.driver.prepare(`
+      UPDATE inpatient_material_reservation
+      SET consumed_quantity = ?, version = version + 1, status = ?, material_use_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND reservation_id = ? AND version = ?
+    `).run(
+      input.consumedQuantity,
+      input.status,
+      input.materialUseId,
+      context.workspaceId,
+      context.epoch,
+      input.reservationId,
+      input.expectedVersion,
+    )
+  }
+
+  restoreMaterialReservationVersioned(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly quantity: number
+      readonly released: boolean
+      readonly fallbackReleaseReason: string
+    },
+  ): void {
+    this.database.driver.prepare(`
+      UPDATE inpatient_material_reservation
+      SET consumed_quantity = consumed_quantity - ?,
+          version = version + 1,
+          status = ?,
+          material_use_id = NULL,
+          release_reason = CASE WHEN ? THEN COALESCE(release_reason, ?) ELSE release_reason END
+      WHERE workspace_id = ? AND epoch = ? AND reservation_id = ? AND version = ?
+    `).run(
+      input.quantity,
+      input.released ? 'released' : 'reserved',
+      input.released ? 1 : 0,
+      input.fallbackReleaseReason,
+      context.workspaceId,
+      context.epoch,
+      input.reservationId,
+      input.expectedVersion,
+    )
+  }
+
+  finalizeMaterialReservationVersioned(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly releaseReason: string
+    },
+  ): void {
+    this.database.driver.prepare(`
+      UPDATE inpatient_material_reservation
+      SET status = CASE WHEN consumed_quantity = quantity THEN 'replaced' ELSE 'released' END,
+          release_reason = ?,
+          version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND reservation_id = ? AND version = ?
+    `).run(
+      input.releaseReason,
+      context.workspaceId,
+      context.epoch,
+      input.reservationId,
+      input.expectedVersion,
+    )
   }
 
   // ── Inpatient material estimates & plan confirmations ───────────────────────

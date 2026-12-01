@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { LaboratoryServiceSnapshot, OutpatientInvestigationPrice } from '@clinmesh/contracts/his'
 import type {
   InpatientCosts,
@@ -687,5 +688,285 @@ export class BillingService implements BillingPort {
 
   hasPendingCancellationRefunds(context: ActorContext): boolean {
     return this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').hasPendingCancellationRefunds(context)
+  }
+
+  // ── Inpatient charges, settlements, deposits & surgery material reservation lifecycle ─
+
+  readInpatientCharges(context: ActorContext, admissionId: string) {
+    return this.#require(this.#inpatientBilling, 'inpatientBilling').readCharges(context, admissionId)
+  }
+
+  reverseInpatientChargeCommand(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientBilling, 'inpatientBilling').reverseChargeCommand(context, raw, idempotencyKey)
+  }
+
+  recordInpatientCharge(
+    context: ActorContext,
+    input: {
+      admissionId: string
+      organizationId: string
+      kind: 'bed' | 'medication' | 'service' | 'surgery' | 'material' | 'laboratory' | 'imaging' | 'examination'
+      sourceId: string
+      serviceDate: string
+      amountFen: number
+      virtualTime: string
+      label: string
+      coverageJson?: string | null | undefined
+    },
+    effects: CommandEffect[],
+  ): boolean {
+    return this.#require(this.#inpatientBilling, 'inpatientBilling').record(context, input, effects)
+  }
+
+  sumInpatientChargesFen(context: RepositoryContext, admissionId: string): number {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository').sumInpatientChargesFen(context, admissionId)
+  }
+
+  sumInpatientDepositsFen(context: RepositoryContext, admissionId: string): number {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository').sumInpatientDepositsFen(context, admissionId)
+  }
+
+  listInpatientChargeLookupByKind(
+    context: RepositoryContext,
+    admissionId: string,
+    kind: 'material' | 'medication' | 'service',
+  ) {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository').listInpatientChargeLookupByKind(context, admissionId, kind)
+  }
+
+  findInpatientChargeReversalId(
+    context: RepositoryContext,
+    admissionId: string,
+    originalChargeId: string,
+  ): string | undefined {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository').findInpatientChargeReversalId(context, admissionId, originalChargeId)
+  }
+
+  recordInpatientRegistrationDeposit(context: ActorContext, admissionId: string, amountFen: number): string {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').recordRegistrationDeposit(context, admissionId, amountFen)
+  }
+
+  readInpatientOutstandingFen(context: ActorContext, admissionId: string): number | null {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').outstandingFen(context, admissionId)
+  }
+
+  readInpatientFundingFingerprint(context: ActorContext, admissionId: string): string | undefined {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').fundingFingerprint(context, admissionId)
+  }
+
+  readInpatientSettlementLedger(context: RepositoryContext, admissionId: string) {
+    const repo = this.#require(this.#inpatientRepository, 'inpatientRepository')
+    return {
+      deposits: repo.listInpatientDepositRows(context, admissionId),
+      settlementTransactions: repo.listInpatientSettlementTransactionRows(context, admissionId),
+      supplementRefunds: repo.listInpatientSupplementRefundRows(context, admissionId),
+      settlementRow: repo.findInpatientSettlementRow(context, admissionId),
+    }
+  }
+
+  listInpatientSettlementRawRows(context: RepositoryContext, admissionId: string) {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository').listInpatientSettlementRawRows(context, admissionId)
+  }
+
+  readCurrentInpatientInsuranceAllocation(context: ActorContext, admissionId: string) {
+    const target = { kind: 'inpatient' as const, id: admissionId }
+    const active = this.#insurance.validAllocation(context, target)
+    if (active === undefined) {
+      return { allocation: undefined, stale: false }
+    }
+    const source = this.#insurance.options.readSource(context, target)
+    const fingerprint = createHash('sha256').update(JSON.stringify(source)).digest('hex')
+    return {
+      allocation: active,
+      stale: fingerprint !== active.sourceFingerprint,
+    }
+  }
+
+  prepareInpatientFirstSettlement(context: ActorContext, admissionId: string): void {
+    this.#require(this.#inpatientPayments, 'inpatientPayments').prepareFirstSettlement(context, admissionId)
+  }
+
+  commitInpatientFirstSettlementLedger(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly settlementId: string
+      readonly previewJson: string
+      readonly settledAt: string
+    },
+    effects: CommandEffect[],
+  ): void {
+    const repo = this.#require(this.#inpatientRepository, 'inpatientRepository')
+    const payments = this.#require(this.#inpatientPayments, 'inpatientPayments')
+    repo.insertInpatientSettlement(context, input)
+    effects.push({ kind: 'created', reference: `InpatientSettlement/${input.settlementId}`, versionId: '1' })
+    const funding = payments.read(context, input.admissionId)
+    for (const payment of funding.payments.filter(item => item.kind === 'supplement' && item.outcome === 'success')) {
+      repo.insertInpatientSettlementTransaction(context, {
+        transactionId: payment.paymentId,
+        admissionId: input.admissionId,
+        settlementId: input.settlementId,
+        kind: 'supplement',
+        amountFen: payment.amountFen,
+        sourceDepositId: null,
+        virtualTime: payment.createdAt,
+      })
+      effects.push({ kind: 'created', reference: `InpatientSettlementTransaction/${payment.paymentId}`, versionId: '1' })
+    }
+    for (const refund of funding.refunds.filter(item => item.outcome === 'success')) {
+      if (refund.sourceKind === 'inpatient-deposit') {
+        repo.insertInpatientSettlementTransaction(context, {
+          transactionId: refund.refundId,
+          admissionId: input.admissionId,
+          settlementId: input.settlementId,
+          kind: 'refund',
+          amountFen: -refund.amountFen,
+          sourceDepositId: refund.sourceId,
+          virtualTime: refund.createdAt,
+        })
+      } else {
+        repo.insertInpatientSupplementRefund(context, {
+          refundId: refund.refundId,
+          admissionId: input.admissionId,
+          settlementId: input.settlementId,
+          sourcePaymentId: refund.sourceId,
+          amountFen: -refund.amountFen,
+          virtualTime: refund.createdAt,
+        })
+      }
+      effects.push({ kind: 'created', reference: `InpatientSettlementTransaction/${refund.refundId}`, versionId: '1' })
+    }
+  }
+
+  releaseRequestReservationsInTransaction(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    releaseReason: string,
+    effects: CommandEffect[],
+  ): void {
+    const repo = this.#require(this.#inpatientRepository, 'inpatientRepository')
+    const active = repo.listActiveRequestReservations(context, admissionId, requestId)
+    for (const reservation of active) {
+      repo.releaseMaterialReservationVersioned(context, reservation.reservation_id, reservation.version, releaseReason)
+      effects.push({
+        kind: 'updated',
+        reference: `InpatientMaterialReservation/${reservation.reservation_id}`,
+        versionId: String(reservation.version + 1),
+      })
+    }
+  }
+
+  listActiveStageReservationQuantities(
+    context: RepositoryContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage,
+  ) {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository')
+      .listActiveStageReservationQuantities(context, admissionId, requestId, stage)
+  }
+
+  findInpatientMaterialReservation(
+    context: RepositoryContext,
+    admissionId: string,
+    reservationId: string,
+  ) {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository')
+      .findMaterialReservation(context, admissionId, reservationId)
+  }
+
+  findInpatientMaterialReservationById(
+    context: RepositoryContext,
+    reservationId: string,
+  ) {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository')
+      .findMaterialReservationById(context, reservationId)
+  }
+
+  listInpatientMaterialReservationSnapshots(
+    context: RepositoryContext,
+    admissionId: string,
+  ) {
+    return this.#require(this.#inpatientRepository, 'inpatientRepository')
+      .listMaterialReservationSnapshots(context, admissionId)
+  }
+
+  consumeInpatientMaterialReservation(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly consumedQuantity: number
+      readonly status: string
+      readonly materialUseId: string | null
+    },
+    effects: CommandEffect[],
+  ): void {
+    this.#require(this.#inpatientRepository, 'inpatientRepository')
+      .consumeMaterialReservationVersioned(context, input)
+    effects.push({
+      kind: 'updated',
+      reference: `InpatientMaterialReservation/${input.reservationId}`,
+      versionId: String(input.expectedVersion + 1),
+    })
+  }
+
+  restoreInpatientMaterialReservation(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly quantity: number
+      readonly released: boolean
+      readonly fallbackReleaseReason: string
+    },
+    effects: CommandEffect[],
+  ): void {
+    this.#require(this.#inpatientRepository, 'inpatientRepository')
+      .restoreMaterialReservationVersioned(context, input)
+    effects.push({
+      kind: 'updated',
+      reference: `InpatientMaterialReservation/${input.reservationId}`,
+      versionId: String(input.expectedVersion + 1),
+    })
+  }
+
+  finalizeInpatientMaterialReservation(
+    context: RepositoryContext,
+    input: {
+      readonly reservationId: string
+      readonly expectedVersion: number
+      readonly releaseReason: string
+    },
+    effects: CommandEffect[],
+  ): void {
+    this.#require(this.#inpatientRepository, 'inpatientRepository')
+      .finalizeMaterialReservationVersioned(context, input)
+    effects.push({
+      kind: 'updated',
+      reference: `InpatientMaterialReservation/${input.reservationId}`,
+      versionId: String(input.expectedVersion + 1),
+    })
+  }
+
+  triggerAutomaticMaterialEstimate(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    transaction: CommandTransaction,
+    stage: SurgeryExecutionStage = 'primary',
+  ): void {
+    this.#require(this.#materialEstimates, 'materialEstimates').automatic(context, admissionId, requestId, transaction, stage)
+  }
+
+  cancelStageMaterialEstimateInTransaction(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage,
+    effects: CommandEffect[],
+  ): void {
+    this.#require(this.#materialEstimates, 'materialEstimates').cancelStageInTransaction(context, admissionId, requestId, stage, effects)
   }
 }

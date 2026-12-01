@@ -178,6 +178,44 @@ export class CdsService implements CdsPort {
     )
   }
 
+  evaluateInpatientDischargeQuality(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly patientId: string
+      readonly cutoff: string
+      readonly issueEventId?: string | undefined
+    },
+  ): ClinicalQualityCheck {
+    return this.#clinicalQuality.inpatientDischarge(
+      this.#requireInpatientData(),
+      context,
+      input.admissionId,
+      input.patientId,
+      input.cutoff,
+      input.issueEventId,
+    )
+  }
+
+  evaluateInpatientPciPlanQuality(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly requestId?: string | undefined
+      readonly reportReferences?: readonly string[] | undefined
+    },
+  ): ClinicalQualityCheck {
+    return this.#clinicalQuality.inpatientPciPlan(
+      this.#requireInpatientData(),
+      context,
+      input.admissionId,
+      {
+        ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+        ...(input.reportReferences === undefined ? {} : { reportReferences: input.reportReferences }),
+      },
+    )
+  }
+
   readInpatientClinicalScores(context: ActorContext, admissionId: string): ClinicalScoreBundle {
     return this.#clinicalScores.readInpatientClinicalScores(this.#requireInpatientData(), context, admissionId)
   }

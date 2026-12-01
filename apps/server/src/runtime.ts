@@ -69,6 +69,9 @@ import {
 import {
   createOutpatientModule,
 } from './modules/outpatient/index.ts'
+import {
+  createInpatientModule,
+} from './modules/inpatient/index.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
@@ -334,7 +337,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ? [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn']
       : [...options.enabledModules]
     dataGovernance = new DataGovernanceService({
-      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
+      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
       initialEnabledModules,
       hospitalCatalog,
       runtimeDataDir: resolvedRuntimeDataDir,
@@ -368,6 +371,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'diagnostics',
       'pharmacy',
       'outpatient',
+      'inpatient',
       ...(drgCnEnabled ? (['drg-cn'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
@@ -1049,6 +1053,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       pharmacy,
     })
     const outpatient = workflow.outpatientService
+    inpatient.attachRuntimePorts({
+      billing,
+      cds,
+      diagnostics,
+      pharmacy,
+      outpatient,
+    })
+    workflow.attachInpatientPort(inpatient.moduleService)
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -1066,6 +1078,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         createDiagnosticsModule({ diagnostics }),
         createPharmacyModule({ pharmacy }),
         createOutpatientModule({ outpatient }),
+        createInpatientModule({ inpatient: inpatient.moduleService }),
       ],
       optionalLoader,
       enabledModules: enabledModuleHostModules,
@@ -1078,6 +1091,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       cds,
       dataGovernance,
       diagnostics,
+      inpatientPort: inpatient.moduleService,
       outpatient,
       pharmacy,
       moduleHost,
@@ -1210,6 +1224,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       hospitalCatalog,
       identity,
       imagingResults,
+      inpatient: inpatient.moduleService,
       caseVisits,
       investigation,
       laboratoryServicePublisher,

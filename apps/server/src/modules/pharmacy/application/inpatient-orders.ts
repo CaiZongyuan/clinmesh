@@ -1368,6 +1368,44 @@ export class InpatientOrders {
     }
   }
 
+  hasPendingOrders(context: RepositoryContext, admissionId: string): boolean {
+    return this.#repository.hasPendingInpatientOrders(context, admissionId)
+  }
+
+  hasPendingExecutions(context: RepositoryContext, admissionId: string): boolean {
+    return this.#repository.hasPendingInpatientExecutions(context, admissionId)
+  }
+
+  listSurgeryMedications(context: RepositoryContext, executionId: string) {
+    return this.#repository.listSurgeryMedicationsForExecution(context, executionId)
+  }
+
+  insertSurgeryMedication(
+    context: RepositoryContext,
+    input: Parameters<PharmacyRepository['insertSurgeryMedication']>[1],
+  ): void {
+    this.#repository.insertSurgeryMedication(context, input)
+  }
+
+  listInventoryLotsByMedication(context: RepositoryContext, medicationId: string) {
+    return this.#repository.listInventoryLotsByMedication(context, medicationId)
+  }
+
+  hasInventoryLotForMedication(context: RepositoryContext, medicationId: string): boolean {
+    return this.#repository.hasInventoryLotForMedication(context, medicationId)
+  }
+
+  insertInventoryLot(
+    context: RepositoryContext,
+    input: Parameters<PharmacyRepository['insertInventoryLot']>[1],
+  ): void {
+    this.#repository.insertInventoryLot(context, input)
+  }
+
+  listMedicationsForHistory(context: RepositoryContext, admissionId: string) {
+    return this.#repository.listInpatientMedicationsForHistory(context, admissionId)
+  }
+
   diagnosis(context: ActorContext, admissionId: string) {
     return this.#inpatient.readDiagnosis(context, admissionId)
   }

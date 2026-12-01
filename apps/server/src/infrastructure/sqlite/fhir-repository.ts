@@ -189,6 +189,37 @@ export class FhirRepository {
     return row === undefined ? undefined : parseStoredResource(row.content_json)
   }
 
+  exists(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceId: string,
+    options: { readonly includeDeleted?: boolean } = {},
+  ): boolean {
+    const deletedClause = options.includeDeleted === true ? '' : 'AND deleted = 0'
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM fhir_resource
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND resource_type = ?
+        AND resource_id = ?
+        ${deletedClause}
+    `).get(context.workspaceId, context.epoch, resourceType, resourceId) !== undefined
+  }
+
+  listActiveByType(context: RepositoryContext, resourceType: string): FhirResource[] {
+    const rows = this.#database.driver.prepare(`
+      SELECT content_json
+      FROM fhir_resource
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND resource_type = ?
+        AND deleted = 0
+      ORDER BY resource_id
+    `).all(context.workspaceId, context.epoch, resourceType) as Array<{ content_json: string }>
+    return rows.map(row => parseStoredResource(row.content_json))
+  }
+
   readBatch(
     context: RepositoryContext,
     resourceType: string,

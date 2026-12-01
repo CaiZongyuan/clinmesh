@@ -448,6 +448,23 @@ export interface CdsPort {
       readonly skipRenal?: boolean | undefined
     },
   ): ClinicalQualityCheck
+  evaluateInpatientDischargeQuality(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly patientId: string
+      readonly cutoff: string
+      readonly issueEventId?: string | undefined
+    },
+  ): ClinicalQualityCheck
+  evaluateInpatientPciPlanQuality(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly requestId?: string | undefined
+      readonly reportReferences?: readonly string[] | undefined
+    },
+  ): ClinicalQualityCheck
   readInpatientClinicalScores(context: ActorContext, admissionId: string): ClinicalScoreBundle
   readInpatientGuidelineTopics(context: ActorContext, admissionId: string, topicId?: GuidelineTopicId): GuidelineTopicBundle
   recordInpatientVitalSigns(

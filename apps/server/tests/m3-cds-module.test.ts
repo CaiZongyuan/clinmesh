@@ -346,6 +346,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'drg-cn',
       'pharmacy',
       'outpatient',
+      'inpatient',
     ])
     expect(fixture.runtime.moduleHost.ports.resolve(CDS_PORT)).toBe(fixture.runtime.cds)
 
@@ -372,6 +373,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'drg-cn',
       'pharmacy',
       'outpatient',
+      'inpatient',
     ])
     expect(assembly.availableModules.find(m => m.id === 'cds')?.implementedInModuleHost).toBe(true)
 

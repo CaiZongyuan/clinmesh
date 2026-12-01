@@ -6,6 +6,9 @@ import {
   paymentTendersSchema,
 } from '@clinmesh/contracts/his'
 import {
+  inpatientChargeReverseInputSchema,
+} from '@clinmesh/contracts/inpatient-clinical'
+import {
   inpatientPaymentConfirmInputSchema,
   inpatientPaymentInputSchema,
   inpatientPaymentRecoverInputSchema,
@@ -431,6 +434,32 @@ export function createBillingRouter(deps: BillingRouterDeps): Hono {
         idempotencyKey: requestIdempotencyKey(context),
         previewId: context.req.param('previewId'),
       }))
+    } catch (error) {
+      return billingErrorResponse(context, error)
+    }
+  })
+
+  // ── Inpatient charges & charge reversal ─────────────────────────────────────
+
+  router.get('/api/his/v1/inpatient/admissions/:admissionId/charges', async (context) => {
+    try {
+      return context.json(billing.readInpatientCharges(await actor(context), context.req.param('admissionId')))
+    } catch (error) {
+      return billingErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/charges/reverse', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({
+        input: inpatientChargeReverseInputSchema.omit({ admissionId: true }),
+      }).strict().parse(await context.req.json())
+      return context.json(billing.reverseInpatientChargeCommand(
+        await actor(context),
+        { ...body.input, admissionId: context.req.param('admissionId') },
+        requestIdempotencyKey(context),
+      ))
     } catch (error) {
       return billingErrorResponse(context, error)
     }

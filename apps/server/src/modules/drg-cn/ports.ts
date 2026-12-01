@@ -46,6 +46,7 @@ import type {
   BillingInpatientChargeFacts,
   BillingInpatientOrderFacts,
   DrgAgentAnalysisRow,
+  DrgAgentAnalysisStatus,
   DrgMaterialEstimateReadPort,
   InpatientDiagnosisRecord,
   InpatientSurgeryCatalogView,
@@ -291,6 +292,59 @@ export interface DrgCnPort {
     event: OutboxHandlerInput,
     options: DrgModelExecutionOptions,
   ): Promise<OutboxHandlerResult>
+
+  // Auxiliary inpatient DRG-linked analyses (surgery-request-reason & intraoperative-review)
+  readFollowupState(context: ActorContext, admissionId: string): InpatientDrgFollowupView
+  listActiveFollowupTaskIds(workspaceId?: string, epoch?: string): string[]
+  findAuxiliaryAnalysis(
+    workspaceId: string,
+    epoch: string,
+    taskId: string,
+    analysisId: string,
+  ): DrgAgentAnalysisRow | undefined
+  listAuxiliaryAnalysesByKind(
+    context: RepositoryContext,
+    admissionId: string,
+    kind: 'intraoperative-review' | 'surgery-request-reason',
+  ): DrgAgentAnalysisRow[]
+  findLatestSurgeryRequestReasonTaskId(
+    context: RepositoryContext,
+    admissionId: string,
+    actorId: string,
+    practitionerRoleId: string | undefined,
+  ): string | undefined
+  ownsAuxiliaryAnalysisTask(
+    workspaceId: string,
+    epoch: string,
+    taskId: string,
+    kind: 'intraoperative-review' | 'surgery-request-reason',
+  ): boolean
+  hasIntraoperativeReviewForMaterialUse(
+    context: RepositoryContext,
+    admissionId: string,
+    materialUseId: string,
+  ): boolean
+  insertAuxiliaryAnalysis(input: {
+    workspaceId: string
+    epoch: string
+    analysisId: string
+    taskId: string
+    admissionId: string
+    revision: number
+    taskVersion: number
+    basisFingerprint: string
+    stage: 'preoperative' | 'intraoperative' | 'postoperative'
+    inputJson: string
+    createdAt: string
+  }): void
+  updateAuxiliaryAnalysis(input: {
+    workspaceId: string
+    epoch: string
+    analysisId: string
+    status: DrgAgentAnalysisStatus
+    errorCode: string | null
+    resultJson: string | null
+  }): void
 
   // Lifecycle
   refreshPending(workspaceId?: string, epoch?: string): void

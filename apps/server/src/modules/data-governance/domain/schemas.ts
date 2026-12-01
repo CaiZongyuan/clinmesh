@@ -130,8 +130,8 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     id: 'inpatient',
     layer: 2,
     tier: 'domain',
-    dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
-    implementedInModuleHost: false,
+    dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing', 'outpatient'],
+    implementedInModuleHost: true,
     summary: 'Inpatient admission, ward/bed allocation, transfers, surgery/PCI workflows, discharge, and medical records',
   },
   {

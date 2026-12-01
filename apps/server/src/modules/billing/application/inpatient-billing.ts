@@ -1,7 +1,12 @@
-import { inpatientChargeSchema } from '@clinmesh/contracts/inpatient-clinical'
+import {
+  inpatientChargeReverseInputSchema,
+  inpatientChargeSchema,
+  inpatientChargesResponseSchema,
+  inpatientChargesSchema,
+} from '@clinmesh/contracts/inpatient-clinical'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, FhirRepository, RepositoryContext } from '../../../kernel/index.ts'
+import type { ActorContext, CommandExecutor, FhirRepository, RepositoryContext } from '../../../kernel/index.ts'
 import type { InpatientBillingRepository } from '../infra/inpatient-billing-repository.ts'
 import { BillingError, type BillingInpatientChargeFacts, type BillingInpatientContextPort } from '../ports.ts'
 
@@ -11,6 +16,11 @@ export interface InpatientBillingOptions {
   readonly repository: InpatientBillingRepository
   readonly inpatientContext: BillingInpatientContextPort
   readonly fhir: FhirRepository
+  readonly commands?: CommandExecutor | undefined
+}
+
+function shanghaiBusinessDate(iso: string): string {
+  return new Date(Date.parse(iso) + 8 * 3_600_000).toISOString().slice(0, 10)
 }
 
 /** 调用者持有 Command 事务；费用与 FHIR 投影一起提交。 */
@@ -18,11 +28,13 @@ export class InpatientBilling {
   readonly #repository: InpatientBillingRepository
   readonly #inpatientContext: BillingInpatientContextPort
   readonly #fhir: FhirRepository
+  readonly #commands: CommandExecutor | undefined
 
   constructor(options: InpatientBillingOptions) {
     this.#repository = options.repository
     this.#inpatientContext = options.inpatientContext
     this.#fhir = options.fhir
+    this.#commands = options.commands
   }
 
   record(
@@ -149,5 +161,44 @@ export class InpatientBilling {
         ...(row.reason === null ? {} : { reason: row.reason }),
       }))
     return { charges, chargesFen: charges.reduce((sum, charge) => sum + charge.amountFen, 0) }
+  }
+
+  readCharges(context: ActorContext, admissionId: string) {
+    this.#inpatientContext.assertReadRole(context, ['cashier'])
+    const admission = this.#inpatientContext.readAdmissionBinding(context, admissionId)
+    return inpatientChargesSchema.parse({
+      admissionId,
+      financialStatus: admission.financialStatus,
+      ...this.readChargeFacts(context, admissionId),
+    })
+  }
+
+  reverseChargeCommand(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    if (this.#commands === undefined) {
+      throw new BillingError('BILLING_SUBSERVICE_UNAVAILABLE', 'Billing command executor is not wired', 503)
+    }
+    const input = inpatientChargeReverseInputSchema.parse(raw)
+    return this.#commands.execute({
+      context,
+      input,
+      idempotencyKey,
+      operation: 'inpatient.charge.reverse',
+      expectedVersions: {},
+      dataSchema: inpatientChargesResponseSchema.shape.data,
+      authorize: () => {
+        this.#inpatientContext.assertRole(context, ['cashier'])
+        this.#inpatientContext.admissionBinding(context, input.admissionId)
+      },
+    }, () => {
+      this.#inpatientContext.assertNotArchived(context, input.admissionId)
+      const effects: InpatientEffects = []
+      const now = this.#inpatientContext.virtualTime(context)
+      this.reverse(context, {
+        ...input,
+        serviceDate: shanghaiBusinessDate(now),
+        virtualTime: now,
+      }, effects)
+      return { data: this.readCharges(context, input.admissionId), effects }
+    })
   }
 }

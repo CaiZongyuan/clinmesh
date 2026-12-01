@@ -13,7 +13,9 @@ import { HospitalCatalogRepository, type CatalogSearchRow } from '../infra/hospi
 import type { ReferenceDataService } from './reference-data-service.ts'
 
 export interface InpatientCatalogSearchOwner {
-  readonly database: ClinMeshDatabase
+  readonly database?: ClinMeshDatabase | undefined
+  readonly repository?: HospitalCatalogRepository | undefined
+  readonly inTransaction?: (() => boolean) | undefined
   readonly commands: CommandExecutor
   readonly referenceData: ReferenceDataService
   assertReadRole(context: ActorContext, roles: readonly string[]): void
@@ -27,11 +29,20 @@ export class InpatientCatalogSearch {
   readonly #repository: HospitalCatalogRepository
 
   constructor(readonly owner: InpatientCatalogSearchOwner) {
-    this.#repository = new HospitalCatalogRepository(owner.database)
+    if (owner.repository !== undefined) {
+      this.#repository = owner.repository
+    } else if (owner.database !== undefined) {
+      this.#repository = new HospitalCatalogRepository(owner.database)
+    } else {
+      throw new Error('InpatientCatalogSearch requires either repository or database')
+    }
   }
 
   search(context: ActorContext, raw: unknown) {
-    const audit = !this.owner.database.driver.inTransaction
+    const inTx = this.owner.inTransaction !== undefined
+      ? this.owner.inTransaction()
+      : (this.owner.database?.driver.inTransaction ?? false)
+    const audit = !inTx
     let result: z.infer<typeof inpatientCatalogSearchSchema>
     let summary: unknown = { validInput: false }
     try {

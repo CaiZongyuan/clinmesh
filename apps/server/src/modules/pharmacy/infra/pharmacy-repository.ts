@@ -1283,31 +1283,204 @@ export class PharmacyRepository {
     executionId: string,
   ): Array<{
     medication_use_id: string
-    catalog_item_id: string
+    administration_id: string
+    medication_id: string
+    catalog_version: number
     display: string
-    quantity: number
     dose_text: string
+    quantity: number
     unit: string
-    route_code: string
+    route_code: z.infer<typeof medicationRouteSchema>
+    price_fen: number
+    amount_fen: number
     recorded_at: string
+    recorded_by: string
+    practitioner_role_id: string
+    note: string
   }> {
     return z.array(z.object({
       medication_use_id: z.string(),
-      catalog_item_id: z.string(),
+      administration_id: z.string(),
+      medication_id: z.string(),
+      catalog_version: z.number().int().positive(),
       display: z.string(),
-      quantity: z.number(),
       dose_text: z.string(),
+      quantity: z.number().int().positive(),
       unit: z.string(),
-      route_code: z.string(),
+      route_code: medicationRouteSchema,
+      price_fen: z.number().int().nonnegative(),
+      amount_fen: z.number().int().nonnegative(),
       recorded_at: z.string(),
+      recorded_by: z.string(),
+      practitioner_role_id: z.string(),
+      note: z.string(),
     })).parse(
       this.#database.driver.prepare(`
-        SELECT medication_use_id, catalog_item_id, display, quantity, dose_text, unit, route_code, recorded_at
+        SELECT medication_use_id, administration_id, medication_id, catalog_version,
+          display, dose_text, quantity, unit, route_code, price_fen, amount_fen,
+          recorded_at, recorded_by, practitioner_role_id, note
         FROM inpatient_surgery_medication
         WHERE workspace_id = ? AND epoch = ? AND execution_id = ?
         ORDER BY julianday(recorded_at), medication_use_id
       `).all(context.workspaceId, context.epoch, executionId),
     )
+  }
+
+  insertSurgeryMedication(
+    context: ScopeContext,
+    input: {
+      readonly medicationUseId: string
+      readonly executionId: string
+      readonly administrationId: string
+      readonly medicationId: string
+      readonly catalogVersion: number
+      readonly display: string
+      readonly doseText: string
+      readonly quantity: number
+      readonly unit: string
+      readonly routeCode: z.infer<typeof medicationRouteSchema>
+      readonly priceFen: number
+      readonly amountFen: number
+      readonly recordedAt: string
+      readonly recordedBy: string
+      readonly practitionerRoleId: string
+      readonly note: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_surgery_medication (
+        workspace_id, epoch, medication_use_id, execution_id, administration_id,
+        medication_id, catalog_version, display, dose_text, quantity, unit,
+        route_code, price_fen, amount_fen, recorded_at, recorded_by, practitioner_role_id, note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.medicationUseId,
+      input.executionId,
+      input.administrationId,
+      input.medicationId,
+      input.catalogVersion,
+      input.display,
+      input.doseText,
+      input.quantity,
+      input.unit,
+      input.routeCode,
+      input.priceFen,
+      input.amountFen,
+      input.recordedAt,
+      input.recordedBy,
+      input.practitionerRoleId,
+      input.note,
+    )
+  }
+
+  hasPendingInpatientOrders(context: ScopeContext, admissionId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_order
+      WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+        AND state NOT IN ('stopped', 'completed')
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, admissionId) !== undefined
+  }
+
+  hasPendingInpatientExecutions(context: ScopeContext, admissionId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_execution e
+      JOIN inpatient_order o
+        ON o.workspace_id = e.workspace_id
+       AND o.epoch = e.epoch
+       AND o.order_id = e.order_id
+      WHERE o.workspace_id = ? AND o.epoch = ? AND o.admission_id = ?
+        AND e.status NOT IN ('completed', 'cancelled')
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, admissionId) !== undefined
+  }
+
+  listInventoryLotsByMedication(
+    context: ScopeContext,
+    medicationId: string,
+  ): Array<{ id: string; version: number; quantityOnHand: number; expiresOn: string }> {
+    return z.array(z.object({
+      id: z.string(),
+      version: z.number(),
+      quantityOnHand: z.number(),
+      expiresOn: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT lot_id AS id, version, quantity_on_hand AS quantityOnHand, expires_on AS expiresOn
+        FROM inventory_lot
+        WHERE workspace_id = ? AND epoch = ? AND medication_id = ?
+        ORDER BY lot_id
+      `).all(context.workspaceId, context.epoch, medicationId),
+    )
+  }
+
+  hasInventoryLotForMedication(context: ScopeContext, medicationId: string): boolean {
+    return this.#database.driver.prepare(
+      'SELECT 1 FROM inventory_lot WHERE workspace_id = ? AND epoch = ? AND medication_id = ? LIMIT 1',
+    ).get(context.workspaceId, context.epoch, medicationId) !== undefined
+  }
+
+  insertInventoryLot(
+    context: ScopeContext,
+    input: {
+      readonly lotId: string
+      readonly medicationId: string
+      readonly locationId: string
+      readonly lotNumber: string
+      readonly expiresOn: string
+      readonly quantityOnHand: number
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inventory_lot (
+        workspace_id, epoch, lot_id, medication_id, location_id, lot_number, expires_on, quantity_on_hand, version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.lotId,
+      input.medicationId,
+      input.locationId,
+      input.lotNumber,
+      input.expiresOn,
+      input.quantityOnHand,
+    )
+  }
+
+  listInpatientMedicationsForHistory(
+    context: ScopeContext,
+    admissionId: string,
+  ): Array<{
+    display: string
+    doseText: string
+    frequencyCode: string
+    routeCode: z.infer<typeof medicationRouteSchema>
+    state: 'signed' | 'verified' | 'stop-requested' | 'stopped' | 'completed'
+  }> {
+    return z.array(z.object({
+      display: z.string(),
+      dose_text: z.string(),
+      frequency_code: z.string(),
+      route_code: medicationRouteSchema,
+      state: z.enum(['signed', 'verified', 'stop-requested', 'stopped', 'completed']),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT display, dose_text, frequency_code, route_code, state
+        FROM inpatient_order
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+          AND kind = 'medication'
+          AND state IN ('signed', 'verified', 'stop-requested', 'stopped', 'completed')
+        ORDER BY signed_at, order_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    ).map(row => ({
+      display: row.display,
+      doseText: row.dose_text,
+      frequencyCode: row.frequency_code,
+      routeCode: row.route_code,
+      state: row.state,
+    }))
   }
 
   // ── Outpatient completion & legacy revisit prescription helpers ────────────

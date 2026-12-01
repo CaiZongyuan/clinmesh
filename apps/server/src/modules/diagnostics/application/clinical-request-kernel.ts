@@ -73,6 +73,40 @@ export class ClinicalRequestKernel {
     return this.#repository.listRequestTimingsByIds(context, requestIds)
   }
 
+  registerInpatientRequestContext(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    input: { admissionId: string; patientId: string },
+  ): void {
+    this.#repository.insertInpatientRequestContext(context, input)
+  }
+
+  hasUnsentInpatientInvestigations(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): boolean {
+    return this.#repository.hasUnsentInpatientInvestigations(context, admissionId)
+  }
+
+  readInpatientRecordLaboratorySources(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ) {
+    return this.#repository.readInpatientRecordLaboratorySources(context, admissionId)
+  }
+
+  listSupersededDiagnosticReportIds(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+  ): Set<string> {
+    return this.#repository.listSupersededDiagnosticReportIds(context)
+  }
+
+  listAngiographyReportIdsByAdmission(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): Map<string, string> {
+    return this.#repository.listAngiographyReportIdsByAdmission(context, admissionId)
+  }
+
   /** 相关 FHIR 资源版本变化时，按申请当前状态给出稳定冲突。 */
   relatedVersionConflict(
     policy: ClinicalRequestPolicy,

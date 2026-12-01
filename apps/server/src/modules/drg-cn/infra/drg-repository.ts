@@ -695,4 +695,80 @@ export class DrgRepository {
         WHERE workspace_id=? AND epoch=? AND analysis_id=? AND task_version=?`,
     ).run(input.resultJson, input.workspaceId, input.epoch, input.analysisId, input.taskVersion)
   }
+
+  // ── Auxiliary DRG-linked inpatient analysis helpers (surgery-request-reason & intraoperative-review) ─
+
+  listAuxiliaryAnalysesByKind(
+    context: RepositoryContext,
+    admissionId: string,
+    kind: 'intraoperative-review' | 'surgery-request-reason',
+  ): DrgAgentAnalysisRow[] {
+    return z.array(analysisRowSchema).parse(
+      this.database.driver.prepare(`
+        SELECT * FROM inpatient_drg_agent_analysis
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+          AND json_extract(input_json, '$.kind') = ?
+        ORDER BY analysis_id
+      `).all(context.workspaceId, context.epoch, admissionId, kind),
+    )
+  }
+
+  findLatestSurgeryRequestReasonTaskId(
+    context: RepositoryContext,
+    admissionId: string,
+    actorId: string,
+    practitionerRoleId: string | undefined,
+  ): string | undefined {
+    return z.object({ task_id: z.string() }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT task_id FROM inpatient_drg_agent_analysis
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+          AND json_extract(input_json, '$.kind') = 'surgery-request-reason'
+          AND json_extract(input_json, '$.context.actorId') = ?
+          AND json_extract(input_json, '$.context.practitionerRoleId') = ?
+        ORDER BY rowid DESC LIMIT 1
+      `).get(context.workspaceId, context.epoch, admissionId, actorId, practitionerRoleId ?? ''),
+    )?.task_id
+  }
+
+  ownsAuxiliaryAnalysisTask(
+    workspaceId: string,
+    epoch: string,
+    taskId: string,
+    kind: 'intraoperative-review' | 'surgery-request-reason',
+  ): boolean {
+    return this.database.driver.prepare(`
+      SELECT 1 FROM inpatient_drg_agent_analysis
+      WHERE workspace_id = ? AND epoch = ? AND task_id = ?
+        AND json_extract(input_json, '$.kind') = ?
+    `).get(workspaceId, epoch, taskId, kind) !== undefined
+  }
+
+  hasIntraoperativeReviewForMaterialUse(
+    context: RepositoryContext,
+    admissionId: string,
+    materialUseId: string,
+  ): boolean {
+    return this.database.driver.prepare(`
+      SELECT 1 FROM inpatient_drg_agent_analysis
+      WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+        AND json_extract(input_json, '$.kind') = 'intraoperative-review'
+        AND json_extract(input_json, '$.deviation.use.id') = ?
+    `).get(context.workspaceId, context.epoch, admissionId, materialUseId) !== undefined
+  }
+
+  updateAuxiliaryAnalysisById(input: {
+    workspaceId: string
+    epoch: string
+    analysisId: string
+    status: DrgAgentAnalysisStatus
+    errorCode: string | null
+    resultJson: string | null
+  }): void {
+    this.database.driver.prepare(`
+      UPDATE inpatient_drg_agent_analysis
+      SET status = ?, error_code = ?, result_json = ?
+      WHERE workspace_id = ? AND epoch = ? AND analysis_id = ?
+    `).run(input.status, input.errorCode, input.resultJson, input.workspaceId, input.epoch, input.analysisId)
+  }
 }
