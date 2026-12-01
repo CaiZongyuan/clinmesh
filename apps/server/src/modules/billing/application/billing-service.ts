@@ -655,4 +655,37 @@ export class BillingService implements BillingPort {
   ): string {
     return this.#require(this.#inpatientBilling, 'inpatientBilling').reverse(context, input, effects)
   }
+
+  // ── Outpatient registration & readiness billing (consumed by outpatient) ────
+
+  recordOutpatientRegistrationCharge(
+    context: ActorContext,
+    input: {
+      chargeId: string
+      caseId: string
+      accountId: string
+      chargeItemId: string
+      sourceReference: string
+      descriptionZh: string
+      descriptionEn: string
+      unitPriceFen: number
+      totalFen: number
+      createdAt: string
+      coverageJson?: string | null | undefined
+    },
+  ): void {
+    this.#require(this.#billingRepository, 'billingRepository').insertChargeRecord(context, {
+      ...input,
+      category: 'registration',
+      coverageJson: input.coverageJson ?? null,
+    })
+  }
+
+  hasBillableNonRegistrationCharge(context: RepositoryContext, caseId: string): boolean {
+    return this.#require(this.#billingRepository, 'billingRepository').hasBillableNonRegistrationCharge(context, caseId)
+  }
+
+  hasPendingCancellationRefunds(context: ActorContext): boolean {
+    return this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').hasPendingCancellationRefunds(context)
+  }
 }

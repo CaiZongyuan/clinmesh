@@ -66,6 +66,9 @@ import {
   PharmacyService,
   createPharmacyModule,
 } from './modules/pharmacy/index.ts'
+import {
+  createOutpatientModule,
+} from './modules/outpatient/index.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
@@ -108,7 +111,6 @@ import type { ScenarioGenerationProvider } from './application/scenario-data/pro
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 import { GenerationModelBinding } from './application/generation-model-binding.ts'
-import { DoctorRecommendationsService } from './application/doctor-recommendations-service.ts'
 import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
 import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
@@ -332,7 +334,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ? [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn']
       : [...options.enabledModules]
     dataGovernance = new DataGovernanceService({
-      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics', 'pharmacy'],
+      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
       initialEnabledModules,
       hospitalCatalog,
       runtimeDataDir: resolvedRuntimeDataDir,
@@ -365,6 +367,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'cds',
       'diagnostics',
       'pharmacy',
+      'outpatient',
       ...(drgCnEnabled ? (['drg-cn'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
@@ -657,18 +660,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const aiTimeoutMs = options.ai?.timeoutMs ?? 60_000
     const recommendationTimeoutMs = 2 * aiTimeoutMs
     const recommendationModel = consultationModel ?? investigationModel ?? patientPersonaModel
-    const doctorRecommendations = new DoctorRecommendationsService({
-      database,
-      workflow,
-      commands,
-      referenceData,
-      contextStatus: context => identity.doctorTaskContextStatus(context),
-      investigationCatalogs: async (context, caseId, kind) => {
-        if (kind === 'imaging') return { imaging: workflow.imaging.serviceCatalog(context, await imagingLibrary.readyExamCodes()) }
-        const offering = await pathologyPreparation.offering(context, { outpatientCaseId: caseId })
-        return { pathology: workflow.pathology.serviceCatalog(context, offering.readyExamCodes, offering.sourceProcedures) }
-      },
+    const doctorRecommendations = workflow.outpatientService.recommendations
+    doctorRecommendations.attachContextStatus(context => identity.doctorTaskContextStatus(context))
+    doctorRecommendations.attachInvestigationCatalogs(async (context, caseId, kind) => {
+      if (kind === 'imaging') return { imaging: workflow.imaging.serviceCatalog(context, await imagingLibrary.readyExamCodes()) }
+      const offering = await pathologyPreparation.offering(context, { outpatientCaseId: caseId })
+      return { pathology: workflow.pathology.serviceCatalog(context, offering.readyExamCodes, offering.sourceProcedures) }
     })
+    workflow.outpatientService.attachConsultationDialogue(consultationDialogue)
     const dispatcher = new OutboxDispatcher(database, {
       handlers: {
         'inpatient.angiography.report': event => inpatient.angiography.process(event, lisActorContext(event)),
@@ -1043,6 +1042,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       orderSets: workflow.orderSets,
       outpatientPrescriptions: workflow.outpatientPrescriptions,
     })
+    workflow.attachRuntimePorts({
+      billing,
+      cds,
+      diagnostics,
+      pharmacy,
+    })
+    const outpatient = workflow.outpatientService
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -1059,6 +1065,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         createCdsModule({ cds }),
         createDiagnosticsModule({ diagnostics }),
         createPharmacyModule({ pharmacy }),
+        createOutpatientModule({ outpatient }),
       ],
       optionalLoader,
       enabledModules: enabledModuleHostModules,
@@ -1071,11 +1078,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       cds,
       dataGovernance,
       diagnostics,
+      outpatient,
       pharmacy,
       moduleHost,
       modelUsage,
       inpatient,
-      doctorRecommendations,
       fhir: {
         repository: fhir,
         resolveContext: request => identity.resolveRequestActor(
@@ -1207,6 +1214,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       investigation,
       laboratoryServicePublisher,
       moduleHost,
+      outpatient,
       patientPersona,
       pharmacy,
       referenceData,

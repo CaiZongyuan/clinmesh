@@ -147,6 +147,16 @@ export class CdsService implements CdsPort {
     return this.#clinicalQuality.outpatientPrescription(context, input)
   }
 
+  evaluateOutpatientCompletionQuality(
+    context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly encounterId: string
+    },
+  ): ClinicalQualityCheck {
+    return this.#clinicalQuality.outpatientCompletion(context, input)
+  }
+
   evaluateInpatientOrderQuality(
     context: ActorContext,
     input: {

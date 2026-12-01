@@ -139,6 +139,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'diagnostics',
       'drg-cn',
       'pharmacy',
+      'outpatient',
     ])
 
     // Epoch 1 was initialized under cn-renhe-general@2026-12-01.r1
@@ -571,6 +572,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'diagnostics',
       'drg-cn',
       'pharmacy',
+      'outpatient',
     ])
     expect(initial.availableModules).toHaveLength(16)
 

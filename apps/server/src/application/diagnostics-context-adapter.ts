@@ -19,6 +19,8 @@ import type {
   DiagnosticsInpatientHostPort,
   DiagnosticsOutpatientHostPort,
 } from '../modules/diagnostics/ports.ts'
+import type { ReferenceDataService } from '../modules/hospital-catalog/index.ts'
+import type { InvestigationService } from './investigation-service.ts'
 import {
   createBillingOutpatientContextAdapter,
   createStandaloneBillingInpatientContextAdapter,
@@ -198,6 +200,8 @@ export function createDiagnosticsOutpatientHostAdapter(
   outpatientContext: OutpatientWorkflowContext,
   options: {
     readonly assertDoctorCaseAccessible?: (context: ActorContext, caseId: string) => void
+    readonly investigation?: Pick<InvestigationService, 'generationCapabilityForCase'> | undefined
+    readonly referenceData?: ReferenceDataService | undefined
     readonly reportPublished?: (
       transaction: CommandTransaction,
       context: ActorContext,
@@ -286,13 +290,13 @@ export function createDiagnosticsOutpatientHostAdapter(
       )
     },
     hasReferenceLaboratoryItem(context, catalogItemId) {
-      return outpatientContext.referenceData?.laboratoryById(context, catalogItemId) !== undefined
+      return options.referenceData?.laboratoryById(context, catalogItemId) !== undefined
     },
-    ...(outpatientContext.investigation === undefined
+    ...(options.investigation === undefined
       ? {}
       : {
           generationCapabilityForCase: (workspaceId, epoch, outpatientCaseId, concept) => (
-            outpatientContext.investigation!.generationCapabilityForCase(
+            options.investigation!.generationCapabilityForCase(
               workspaceId,
               epoch,
               outpatientCaseId,

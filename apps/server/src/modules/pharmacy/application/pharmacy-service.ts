@@ -2,8 +2,8 @@ import type {
   OrderSetScope,
   OrderSetTemplateId,
 } from '@clinmesh/contracts/order-set-templates'
-import type { ActorContext, DomainEventBus } from '../../../kernel/index.ts'
-import type { PharmacyPort } from '../ports.ts'
+import type { ActorContext, CommandTransaction, DomainEventBus, RepositoryContext } from '../../../kernel/index.ts'
+import type { MedicationRuleSelection, PharmacyCatalogRow, PharmacyPort } from '../ports.ts'
 import type { InpatientOrders } from './inpatient-orders.ts'
 import type { OrderSetDraftService } from './order-set-draft-service.ts'
 import type { OutpatientPrescriptionService } from './outpatient-prescription-service.ts'
@@ -43,6 +43,165 @@ export class PharmacyService implements PharmacyPort {
   }
 
   // ── Outpatient prescriptions & pharmacy queue ─────────────────────────────
+
+  outpatientMedicationCatalogSlice(
+    context: ActorContext,
+    rows?: Array<PharmacyCatalogRow & { config_json: string }>,
+  ) {
+    return this.#outpatientPrescriptions.catalogSlice(context, rows)
+  }
+
+  doctorRecommendationMedications(context: ActorContext) {
+    return this.#outpatientPrescriptions.doctorRecommendationMedications(context)
+  }
+
+  medicationConclusionState(context: ActorContext, caseId: string) {
+    return this.#outpatientPrescriptions.medicationConclusionState(context, caseId)
+  }
+
+  completedCaseMedicationConclusion(context: ActorContext, caseId: string) {
+    return this.#outpatientPrescriptions.completedCaseMedicationConclusion(context, caseId)
+  }
+
+  medicationCompletionStatus(context: ActorContext, caseId: string) {
+    return this.#outpatientPrescriptions.medicationCompletionStatus(context, caseId)
+  }
+
+  hasNoMedicationConclusion(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.hasNoMedicationConclusion(context, caseId)
+  }
+
+  hasActiveUndispensedPrescription(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.hasActiveUndispensedPrescription(context, caseId)
+  }
+
+  hasPrescriptionDraftState(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.hasPrescriptionDraftState(context, caseId)
+  }
+
+  assertMedicationAllergies(
+    context: ActorContext,
+    patientId: string,
+    medications: Array<{ code: string; item_id?: string; name_en?: string; name_zh?: string }>,
+    reason?: string,
+  ): void {
+    this.#outpatientPrescriptions.assertMedicationAllergies(context, patientId, medications, reason)
+  }
+
+  assertMedicationCatalogRules(
+    medications: MedicationRuleSelection[],
+    dosageReason?: Parameters<PharmacyPort['assertMedicationCatalogRules']>[1],
+    diagnosisCodes?: readonly string[],
+  ): void {
+    this.#outpatientPrescriptions.assertMedicationCatalogRules(medications, dosageReason, diagnosisCodes)
+  }
+
+  readLegacyDraftPrescriptionSummary(context: ActorContext, caseId: string) {
+    return this.#outpatientPrescriptions.readLegacyDraftPrescriptionSummary(context, caseId)
+  }
+
+  listCasePrescriptionMedicationRequestIds(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.listCasePrescriptionMedicationRequestIds(context, caseId)
+  }
+
+  readLegacyCasePrescription(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.readLegacyCasePrescription(context, caseId)
+  }
+
+  readLegacyDraftPrescriptionByCase(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.readLegacyDraftPrescriptionByCase(context, caseId)
+  }
+
+  readLegacyDraftPrescriptionById(context: RepositoryContext, prescriptionId: string) {
+    return this.#outpatientPrescriptions.readLegacyDraftPrescriptionById(context, prescriptionId)
+  }
+
+  listLegacyPrescriptionItemsWithCatalog(context: ActorContext, prescriptionId: string) {
+    return this.#outpatientPrescriptions.listLegacyPrescriptionItemsWithCatalog(context, prescriptionId)
+  }
+
+  listLegacyPrescriptionItemIds(context: RepositoryContext, prescriptionId: string) {
+    return this.#outpatientPrescriptions.listLegacyPrescriptionItemIds(context, prescriptionId)
+  }
+
+  countEpochPrescriptions(context: RepositoryContext) {
+    return this.#outpatientPrescriptions.countEpochPrescriptions(context)
+  }
+
+  insertLegacyDraftPrescription(
+    context: RepositoryContext,
+    input: Parameters<PharmacyPort['insertLegacyDraftPrescription']>[1],
+  ): void {
+    this.#outpatientPrescriptions.insertLegacyDraftPrescription(context, input)
+  }
+
+  incrementLegacyDraftPrescriptionVersion(
+    context: RepositoryContext,
+    prescriptionId: string,
+    expectedVersion: number,
+  ): boolean {
+    return this.#outpatientPrescriptions.incrementLegacyDraftPrescriptionVersion(
+      context,
+      prescriptionId,
+      expectedVersion,
+    )
+  }
+
+  insertLegacyPrescriptionItem(
+    context: RepositoryContext,
+    input: Parameters<PharmacyPort['insertLegacyPrescriptionItem']>[1],
+  ): void {
+    this.#outpatientPrescriptions.insertLegacyPrescriptionItem(context, input)
+  }
+
+  updateLegacyPrescriptionItem(
+    context: RepositoryContext,
+    input: Parameters<PharmacyPort['updateLegacyPrescriptionItem']>[1],
+  ): void {
+    this.#outpatientPrescriptions.updateLegacyPrescriptionItem(context, input)
+  }
+
+  deleteLegacyPrescriptionItem(
+    context: RepositoryContext,
+    prescriptionId: string,
+    medicationRequestId: string,
+  ): void {
+    this.#outpatientPrescriptions.deleteLegacyPrescriptionItem(context, prescriptionId, medicationRequestId)
+  }
+
+  markLegacyPrescriptionSigned(context: RepositoryContext, prescriptionId: string, signedAt: string): void {
+    this.#outpatientPrescriptions.markLegacyPrescriptionSigned(context, prescriptionId, signedAt)
+  }
+
+  freezeLegacyPrescriptionItemCoverage(
+    context: RepositoryContext,
+    prescriptionId: string,
+    medicationRequestId: string,
+    unitPriceFen: number,
+    coverageJson: string,
+  ): void {
+    this.#outpatientPrescriptions.freezeLegacyPrescriptionItemCoverage(
+      context,
+      prescriptionId,
+      medicationRequestId,
+      unitPriceFen,
+      coverageJson,
+    )
+  }
+
+  applySavePrescriptionDraft(
+    transaction: CommandTransaction,
+    input: Parameters<PharmacyPort['applySavePrescriptionDraft']>[1],
+  ) {
+    return this.#outpatientPrescriptions.applySavePrescriptionDraft(transaction, input)
+  }
+
+  applyIssuePrescription(
+    transaction: CommandTransaction,
+    input: Parameters<PharmacyPort['applyIssuePrescription']>[1],
+  ) {
+    return this.#outpatientPrescriptions.applyIssuePrescription(transaction, input)
+  }
 
   savePrescriptionDraft(input: Parameters<PharmacyPort['savePrescriptionDraft']>[0]) {
     return this.#outpatientPrescriptions.savePrescriptionDraft(input)

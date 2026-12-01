@@ -195,6 +195,8 @@ export interface BillingOutpatientCaseBinding {
   readonly encounterId: string
   readonly status: string
   readonly scenarioRunId: string
+  readonly prescriptionId?: string | null
+  readonly serviceRequestId?: string | null
 }
 
 export interface BillingPrescriptionItemRow {
@@ -206,11 +208,24 @@ export interface BillingPrescriptionItemRow {
   readonly coverageJson: string | null
 }
 
+export interface BillingPrescriptionChargeLine {
+  readonly descriptionEn: string
+  readonly descriptionZh: string
+  readonly quantity: number
+  readonly sourceReference: string
+  readonly subtotalFen: number
+  readonly unitPriceFen: number
+}
+
 export interface BillingOutpatientContextPort {
   readCaseBinding(
     context: RepositoryContext,
     caseId: string,
   ): BillingOutpatientCaseBinding | undefined
+  readCaseBindingsByIds?(
+    context: RepositoryContext,
+    caseIds: readonly string[],
+  ): Map<string, BillingOutpatientCaseBinding>
   listCaseIdsForScenarioRun(context: ActorContext): string[]
   readInvestigationRequestState(
     context: RepositoryContext,
@@ -229,6 +244,23 @@ export interface BillingOutpatientContextPort {
     prescriptionId: string,
   ): BillingPrescriptionItemRow[]
   listWithdrawnPrescriptionIds(context: RepositoryContext): Set<string>
+  readPrescriptionPaymentState?(
+    context: RepositoryContext,
+    prescriptionId: string,
+  ): { readonly status: string; readonly withdrawn: boolean } | undefined
+  listPrescriptionChargeLines?(
+    context: RepositoryContext,
+    prescriptionId: string,
+  ): BillingPrescriptionChargeLine[]
+  markCaseAwaitingPaymentFollowUp?(
+    context: RepositoryContext,
+    input: {
+      readonly caseId: string
+      readonly status: 'awaiting-lis' | 'awaiting-dispense'
+      readonly updatedAt: string
+      readonly prescriptionId: string | null
+    },
+  ): void
 }
 
 export interface BillingAdmissionBinding {
@@ -618,7 +650,28 @@ export interface BillingPharmacyPort {
   ): string
 }
 
-export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPort {
+export interface BillingOutpatientPort {
+  recordOutpatientRegistrationCharge(
+    context: ActorContext,
+    input: {
+      chargeId: string
+      caseId: string
+      accountId: string
+      chargeItemId: string
+      sourceReference: string
+      descriptionZh: string
+      descriptionEn: string
+      unitPriceFen: number
+      totalFen: number
+      createdAt: string
+      coverageJson?: string | null | undefined
+    },
+  ): void
+  hasBillableNonRegistrationCharge(context: RepositoryContext, caseId: string): boolean
+  hasPendingCancellationRefunds(context: ActorContext): boolean
+}
+
+export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPort, BillingOutpatientPort {
   // Optional DRG read bridge lifecycle
   attachDrgReadPort(port: DrgMaterialEstimateReadPort): void
   detachDrgReadPort(): void

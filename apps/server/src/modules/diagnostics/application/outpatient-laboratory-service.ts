@@ -2498,7 +2498,7 @@ export class OutpatientLaboratoryService {
         display: coding.display ?? coding.code,
         ...(mappedInterpretation === undefined ? {} : { interpretation: mappedInterpretation }),
         observationId,
-        ...(referenceRange?.text === undefined ? {} : { referenceRange }),
+        ...(referenceRange?.text === undefined ? {} : { referenceRange: { ...referenceRange, text: referenceRange.text } }),
         ...(unit === undefined
           ? {}
           : {

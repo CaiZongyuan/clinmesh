@@ -1559,4 +1559,58 @@ export class DiagnosticsRepository {
       'UPDATE inpatient_angiography_report SET report_json = ? WHERE workspace_id = ? AND epoch = ? AND procedure_id = ?',
     ).run(input.reportJson, context.workspaceId, context.epoch, input.procedureId)
   }
+
+  // ── Outpatient clinical request context & timing helpers ───────────────────
+
+  insertOutpatientRequestContext(
+    context: RepoScope,
+    input: { caseId: string; patientId: string; encounterId: string },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, outpatient_case_id, patient_id, encounter_id
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(context.workspaceId, context.epoch, input.caseId, input.caseId, input.patientId, input.encounterId)
+  }
+
+  findFirstUnacknowledgedRequestKind(
+    context: RepoScope,
+    caseId: string,
+  ): ClinicalRequestKind | undefined {
+    return z.object({
+      request_kind: z.enum(['laboratory', 'imaging', 'pathology', 'examination']),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT request_kind FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status NOT IN ('cancelled', 'acknowledged')
+        ORDER BY authored_at, request_id LIMIT 1
+      `).get(context.workspaceId, context.epoch, caseId),
+    )?.request_kind
+  }
+
+  listRequestTimingsByIds(
+    context: RepoScope,
+    requestIds: readonly string[],
+  ): Map<string, { readonly authoredAt: string; readonly cancelledAt: string | null }> {
+    const result = new Map<string, { readonly authoredAt: string; readonly cancelledAt: string | null }>()
+    if (requestIds.length === 0) return result
+    const rows = z.array(z.object({
+      request_id: z.string(),
+      authored_at: z.iso.datetime({ offset: true }),
+      cancelled_at: z.iso.datetime({ offset: true }).nullable(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT request_id, authored_at, cancelled_at
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id IN (${requestIds.map(() => '?').join(', ')})
+      `).all(context.workspaceId, context.epoch, ...requestIds),
+    )
+    for (const row of rows) {
+      result.set(row.request_id, {
+        authoredAt: row.authored_at,
+        cancelledAt: row.cancelled_at,
+      })
+    }
+    return result
+  }
 }

@@ -1,0 +1,369 @@
+import type { DoctorCaseHistoryDetailInput, DoctorCaseHistoryInput } from '@clinmesh/contracts/agent'
+import type { ConfirmDoctorPreparationRequest, DoctorRecommendationKind } from '@clinmesh/contracts/doctor-recommendations'
+import type { DoctorQueueView, PrescriptionConflictReason } from '@clinmesh/contracts/his'
+import type {
+  ActorContext,
+  CommandEffect,
+  CommandTransaction,
+  DomainEventBus,
+} from '../../../kernel/index.ts'
+import type {
+  OutpatientConsultationDialoguePort,
+  OutpatientPort,
+} from '../ports.ts'
+
+class ConsultationDialogueUnavailableError extends Error {
+  readonly code = 'CONSULTATION_REPLY_UNAVAILABLE' as const
+  readonly status = 503 as const
+
+  constructor(message = 'Patient dialogue generation is not configured') {
+    super(message)
+    this.name = 'ConsultationDialogueUnavailableError'
+  }
+}
+import type { DoctorRecommendationsService } from './doctor-recommendations-service.ts'
+import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
+import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
+import type { OutpatientConsultationService } from './outpatient-consultation-service.ts'
+import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
+import type { OutpatientEventPublisher } from './outpatient-events.ts'
+import type { OutpatientRegistrationService } from './outpatient-registration-service.ts'
+import type { OutpatientTriageService } from './outpatient-triage-service.ts'
+import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
+
+export interface OutpatientServiceOptions {
+  readonly context: OutpatientWorkflowContext
+  readonly events: OutpatientEventPublisher
+  readonly caseSources: OutpatientCaseSourceService
+  readonly registration: OutpatientRegistrationService
+  readonly triage: OutpatientTriageService
+  readonly consultation: OutpatientConsultationService
+  readonly diagnoses: OutpatientDiagnosisService
+  readonly clinicalDocuments: OutpatientClinicalDocumentService
+  readonly recommendations: DoctorRecommendationsService
+  readonly consultationDialogue?: OutpatientConsultationDialoguePort | undefined
+}
+
+/**
+ * Thin façade implementing `OutpatientPort` for the L2 `outpatient` module.
+ * Composes cohesive use-case services (registration, triage, consultation,
+ * diagnosis, clinical documents, case-sources, and doctor recommendations).
+ */
+export class OutpatientService implements OutpatientPort {
+  readonly context: OutpatientWorkflowContext
+  readonly events: OutpatientEventPublisher
+  readonly caseSources: OutpatientCaseSourceService
+  readonly registration: OutpatientRegistrationService
+  readonly triage: OutpatientTriageService
+  readonly consultation: OutpatientConsultationService
+  readonly diagnoses: OutpatientDiagnosisService
+  readonly clinicalDocuments: OutpatientClinicalDocumentService
+  readonly recommendations: DoctorRecommendationsService
+  #consultationDialogue: OutpatientConsultationDialoguePort | undefined
+
+  constructor(options: OutpatientServiceOptions) {
+    this.context = options.context
+    this.events = options.events
+    this.caseSources = options.caseSources
+    this.registration = options.registration
+    this.triage = options.triage
+    this.consultation = options.consultation
+    this.diagnoses = options.diagnoses
+    this.clinicalDocuments = options.clinicalDocuments
+    this.recommendations = options.recommendations
+    this.#consultationDialogue = options.consultationDialogue
+  }
+
+  attachEventBus(eventBus: DomainEventBus): void {
+    this.events.attach(eventBus)
+  }
+
+  detachEventBus(): void {
+    this.events.detach()
+  }
+
+  attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void {
+    this.#consultationDialogue = dialogue
+  }
+
+  // ── Catalogs & Hospital Services ───────────────────────────────────────────
+
+  registrationCatalog(context: ActorContext) {
+    return this.registration.registrationCatalog(context)
+  }
+
+  clinicalCatalog(context: ActorContext) {
+    return this.consultation.clinicalCatalog(context)
+  }
+
+  serviceCatalog(context: ActorContext, input: { page: number; pageSize: number; query?: string }) {
+    return this.consultation.serviceCatalog(context, input)
+  }
+
+  orderHospitalService(input: Parameters<OutpatientConsultationService['orderHospitalService']>[0]) {
+    return this.consultation.orderHospitalService(input)
+  }
+
+  completeHospitalService(input: Parameters<OutpatientConsultationService['completeHospitalService']>[0]) {
+    return this.consultation.completeHospitalService(input)
+  }
+
+  // ── Registration & Patients ────────────────────────────────────────────────
+
+  registrationQueue(context: ActorContext, pageSize: number, page = 1) {
+    return this.registration.registrationQueue(context, pageSize, page)
+  }
+
+  createPatient(input: Parameters<OutpatientRegistrationService['createPatient']>[0]) {
+    return this.registration.createPatient(input)
+  }
+
+  searchPatients(input: Parameters<OutpatientRegistrationService['searchPatients']>[0]) {
+    return this.registration.searchPatients(input)
+  }
+
+  register(input: Parameters<OutpatientRegistrationService['register']>[0]) {
+    return this.registration.register(input)
+  }
+
+  replaySyntheticCases(input: Parameters<OutpatientRegistrationService['replaySyntheticCases']>[0]) {
+    this.registration.replaySyntheticCases(input)
+  }
+
+  startSyntheticCase(input: Parameters<OutpatientRegistrationService['startSyntheticCase']>[0]) {
+    return this.registration.startSyntheticCase(input)
+  }
+
+  applyStartSyntheticCase<Data>(
+    transaction: CommandTransaction,
+    input: Parameters<OutpatientRegistrationService['applyStartSyntheticCase']>[1],
+    materialize: (transaction: CommandTransaction) => { data: Data; effects: CommandEffect[] },
+  ) {
+    return this.registration.applyStartSyntheticCase(transaction, input, materialize)
+  }
+
+  applyMaterializeSyntheticPatient(
+    input: Parameters<OutpatientRegistrationService['applyMaterializeSyntheticPatient']>[0],
+  ) {
+    return this.registration.applyMaterializeSyntheticPatient(input)
+  }
+
+  // ── Triage ─────────────────────────────────────────────────────────────────
+
+  triageQueue(
+    context: ActorContext,
+    pageSize: number,
+    status: 'completed' | 'exception' | 'pending' = 'pending',
+    page = 1,
+  ) {
+    return this.triage.triageQueue(context, pageSize, status, page)
+  }
+
+  recordTriage(input: Parameters<OutpatientTriageService['recordTriage']>[0]) {
+    return this.triage.recordTriage(input)
+  }
+
+  // ── Doctor Workbench, Queue, History & Consultation ────────────────────────
+
+  doctorQueue(context: ActorContext, pageSize: number, page = 1, view?: DoctorQueueView) {
+    return this.consultation.doctorQueue(context, pageSize, page, view)
+  }
+
+  doctorCaseDetail(context: ActorContext, caseId: string) {
+    return this.consultation.doctorCaseDetail(context, caseId)
+  }
+
+  doctorRecommendationCase(context: ActorContext, caseId: string, inactiveReason?: PrescriptionConflictReason) {
+    return this.consultation.doctorRecommendationCase(context, caseId, inactiveReason)
+  }
+
+  doctorRecommendationMedications(context: ActorContext) {
+    return this.consultation.doctorRecommendationMedications(context)
+  }
+
+  doctorCompletedCases(context: ActorContext, filters: Parameters<OutpatientConsultationService['doctorCompletedCases']>[1]) {
+    return this.consultation.doctorCompletedCases(context, filters)
+  }
+
+  doctorCompletedCaseDetail(context: ActorContext, caseId: string) {
+    return this.consultation.doctorCompletedCaseDetail(context, caseId)
+  }
+
+  doctorCaseHistory(context: ActorContext, currentCaseId: string, input: DoctorCaseHistoryInput) {
+    return this.consultation.doctorCaseHistory(context, currentCaseId, input)
+  }
+
+  doctorCaseHistoryDetail(context: ActorContext, currentCaseId: string, input: DoctorCaseHistoryDetailInput) {
+    return this.consultation.doctorCaseHistoryDetail(context, currentCaseId, input)
+  }
+
+  doctorRecommendationHistory(context: ActorContext, currentCaseId: string) {
+    return this.consultation.doctorRecommendationHistory(context, currentCaseId)
+  }
+
+  startFirstVisit(input: Parameters<OutpatientConsultationService['startFirstVisit']>[0]) {
+    return this.consultation.startFirstVisit(input)
+  }
+
+  startRevisit(input: Parameters<OutpatientConsultationService['startRevisit']>[0]) {
+    return this.consultation.startRevisit(input)
+  }
+
+  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number) {
+    return this.consultation.authorizeConsultation(context, encounterId, doctorSequence)
+  }
+
+  casePersonaBinding(context: ActorContext, caseId: string) {
+    return this.consultation.casePersonaBinding(context, caseId)
+  }
+
+  caseIdByEncounter(context: ActorContext, encounterId: string) {
+    return this.consultation.caseIdByEncounter(context, encounterId)
+  }
+
+  appendDoctorConsultationTurn(input: Parameters<OutpatientConsultationService['appendDoctorConsultationTurn']>[0]) {
+    return this.consultation.appendDoctorConsultationTurn(input)
+  }
+
+  appendPatientConsultationTurn(input: Parameters<OutpatientConsultationService['appendPatientConsultationTurn']>[0]) {
+    return this.consultation.appendPatientConsultationTurn(input)
+  }
+
+  patientTurnAfter(context: ActorContext, encounterId: string, doctorSequence: number) {
+    return this.consultation.patientTurnAfter(context, encounterId, doctorSequence)
+  }
+
+  lastUnansweredDoctorTurn(context: ActorContext, encounterId: string) {
+    return this.consultation.lastUnansweredDoctorTurn(context, encounterId)
+  }
+
+  async askConsultationQuestion(input: Parameters<OutpatientConsultationDialoguePort['ask']>[0]) {
+    if (this.#consultationDialogue === undefined) {
+      throw new ConsultationDialogueUnavailableError()
+    }
+    return this.#consultationDialogue.ask(input)
+  }
+
+  async retryConsultationReply(input: Parameters<OutpatientConsultationDialoguePort['retryReply']>[0]) {
+    if (this.#consultationDialogue === undefined) {
+      throw new ConsultationDialogueUnavailableError()
+    }
+    return this.#consultationDialogue.retryReply(input)
+  }
+
+  // ── Diagnosis ──────────────────────────────────────────────────────────────
+
+  saveDiagnosisDraft(input: Parameters<OutpatientDiagnosisService['saveDiagnosisDraft']>[0]) {
+    return this.diagnoses.saveDiagnosisDraft(input)
+  }
+
+  applySaveDiagnosisDraft(
+    transaction: CommandTransaction,
+    input: Parameters<OutpatientDiagnosisService['applySaveDiagnosisDraft']>[1],
+  ) {
+    return this.diagnoses.applySaveDiagnosisDraft(transaction, input)
+  }
+
+  confirmDiagnosis(input: Parameters<OutpatientDiagnosisService['confirmDiagnosis']>[0]) {
+    return this.diagnoses.confirmDiagnosis(input)
+  }
+
+  applyConfirmDiagnosis(
+    transaction: CommandTransaction,
+    input: Parameters<OutpatientDiagnosisService['applyConfirmDiagnosis']>[1],
+  ) {
+    return this.diagnoses.applyConfirmDiagnosis(transaction, input)
+  }
+
+  // ── Clinical Documents & Encounter Completion ──────────────────────────────
+
+  encounterCompletionPreview(context: ActorContext, encounterId: string) {
+    return this.clinicalDocuments.encounterCompletionPreview(context, encounterId)
+  }
+
+  completeEncounter(input: Parameters<OutpatientClinicalDocumentService['completeEncounter']>[0]) {
+    return this.clinicalDocuments.completeEncounter(input)
+  }
+
+  saveFirstVisitDraft(input: Parameters<OutpatientClinicalDocumentService['saveFirstVisitDraft']>[0]) {
+    return this.clinicalDocuments.saveFirstVisitDraft(input)
+  }
+
+  saveClinicalDocumentDraft(input: Parameters<OutpatientClinicalDocumentService['saveClinicalDocumentDraft']>[0]) {
+    return this.clinicalDocuments.saveClinicalDocumentDraft(input)
+  }
+
+  confirmClinicalVisitKind(input: Parameters<OutpatientClinicalDocumentService['confirmClinicalVisitKind']>[0]) {
+    return this.clinicalDocuments.confirmClinicalVisitKind(input)
+  }
+
+  previewStructuredClinicalDocumentSign(
+    input: Parameters<OutpatientClinicalDocumentService['previewStructuredClinicalDocumentSign']>[0],
+  ) {
+    return this.clinicalDocuments.previewStructuredClinicalDocumentSign(input)
+  }
+
+  signStructuredClinicalDocument(
+    input: Parameters<OutpatientClinicalDocumentService['signStructuredClinicalDocument']>[0],
+  ) {
+    return this.clinicalDocuments.signStructuredClinicalDocument(input)
+  }
+
+  cancelStructuredClinicalDocumentSign(
+    input: Parameters<OutpatientClinicalDocumentService['cancelStructuredClinicalDocumentSign']>[0],
+  ) {
+    return this.clinicalDocuments.cancelStructuredClinicalDocumentSign(input)
+  }
+
+  saveRevisitDraft(input: Parameters<OutpatientClinicalDocumentService['saveRevisitDraft']>[0]) {
+    return this.clinicalDocuments.saveRevisitDraft(input)
+  }
+
+  previewClinicalSign(input: Parameters<OutpatientClinicalDocumentService['previewClinicalSign']>[0]) {
+    return this.clinicalDocuments.previewClinicalSign(input)
+  }
+
+  signAndComplete(input: Parameters<OutpatientClinicalDocumentService['signAndComplete']>[0]) {
+    return this.clinicalDocuments.signAndComplete(input)
+  }
+
+  reviseClinicalDocument(input: Parameters<OutpatientClinicalDocumentService['reviseClinicalDocument']>[0]) {
+    return this.clinicalDocuments.reviseClinicalDocument(input)
+  }
+
+  // ── Doctor Recommendations ─────────────────────────────────────────────────
+
+  confirmDoctorRecommendations(
+    context: ActorContext,
+    caseId: string,
+    kind: DoctorRecommendationKind,
+    request: ConfirmDoctorPreparationRequest,
+    idempotencyKey: string,
+  ) {
+    return this.recommendations.confirm(context, caseId, kind, request, idempotencyKey)
+  }
+
+  doctorRecommendationsConfirmationReceipt(
+    context: ActorContext,
+    caseId: string,
+    kind: DoctorRecommendationKind,
+    idempotencyKey: string,
+  ) {
+    return this.recommendations.confirmationReceipt(context, caseId, kind, idempotencyKey)
+  }
+
+  // ── Scenario Completion & Report Card Hooks ────────────────────────────────
+
+  completeScenarioIfReady(context: ActorContext, now?: string) {
+    return this.context.completeScenarioIfReady(context, now)
+  }
+
+  appendReportCardTurn(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    caseId: string,
+    input: { reportName: string; reportReference: string },
+  ) {
+    this.consultation.appendReportCardTurn(transaction, context, caseId, input)
+  }
+}

@@ -19,11 +19,13 @@ export {
   type BillingOutpatientCaseBinding,
   type BillingOutpatientContextPort,
   type BillingOutpatientPaymentsPort,
+  type BillingOutpatientPort,
   type BillingPendingMaterialDraft,
   type BillingPendingOrderRow,
   type BillingPharmacyPort,
   type BillingPlannedMaterialInput,
   type BillingPort,
+  type BillingPrescriptionChargeLine,
   type BillingPrescriptionItemRow,
   type BillingReservationDependencyRow,
   type BillingSimulatorPort,
@@ -159,6 +161,10 @@ export {
   OutpatientInvestigationBilling,
   type OutpatientInvestigationBillingOptions,
 } from './application/outpatient-investigation-billing.ts'
+export {
+  OutpatientPaymentsService,
+  type OutpatientPaymentsServiceOptions,
+} from './application/outpatient-payments.ts'
 export {
   OutpatientRefunds,
   type OutpatientRefundsOptions,

@@ -1309,4 +1309,247 @@ export class PharmacyRepository {
       `).all(context.workspaceId, context.epoch, executionId),
     )
   }
+
+  // ── Outpatient completion & legacy revisit prescription helpers ────────────
+
+  hasActiveUndispensedPrescription(context: ScopeContext, caseId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM prescription AS p
+      LEFT JOIN prescription_withdrawal AS w
+        ON w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id
+      WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ?
+        AND w.withdrawal_id IS NULL AND p.status != 'dispensed'
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId) !== undefined
+  }
+
+  hasPrescriptionDraftState(context: ScopeContext, caseId: string): boolean {
+    return this.#database.driver.prepare(
+      'SELECT 1 FROM prescription_draft_state WHERE workspace_id = ? AND epoch = ? AND case_id = ? LIMIT 1',
+    ).get(context.workspaceId, context.epoch, caseId) !== undefined
+  }
+
+  findLegacyCasePrescription(context: ScopeContext, caseId: string) {
+    return z.object({
+      prescription_id: z.string(),
+      prescription_number: z.string(),
+      status: z.string(),
+      version: z.number().int().positive(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT prescription_id, prescription_number, status, version
+        FROM prescription
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  findLegacyDraftPrescriptionByCase(context: ScopeContext, caseId: string) {
+    return z.object({
+      prescription_id: z.string(),
+      version: z.number().int().positive(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT prescription_id, version FROM prescription
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'draft'
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  findLegacyDraftPrescriptionById(context: ScopeContext, prescriptionId: string) {
+    return z.object({
+      prescription_number: z.string(),
+      version: z.number().int().positive(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT prescription_number, version FROM prescription
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ? AND status = 'draft'
+      `).get(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  listLegacyPrescriptionItemDetails(context: ScopeContext, prescriptionId: string) {
+    return z.array(z.object({
+      medication_request_id: z.string(),
+      medication_id: z.string(),
+      quantity: z.number().int().positive(),
+      dose_text: z.string(),
+      frequency_code: z.string(),
+      route_code: z.string(),
+      course_days: z.number().int().positive(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT medication_request_id, medication_id, quantity, dose_text, frequency_code, route_code, course_days
+        FROM prescription_item
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        ORDER BY medication_request_id
+      `).all(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  listCasePrescriptionMedicationRequestIds(context: ScopeContext, caseId: string): string[] {
+    return z.array(z.object({ medication_request_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT item.medication_request_id
+        FROM prescription_item AS item
+        JOIN prescription
+          ON prescription.workspace_id = item.workspace_id
+         AND prescription.epoch = item.epoch
+         AND prescription.prescription_id = item.prescription_id
+        WHERE item.workspace_id = ? AND item.epoch = ? AND prescription.case_id = ?
+        ORDER BY item.medication_request_id
+      `).all(context.workspaceId, context.epoch, caseId),
+    ).map(row => row.medication_request_id)
+  }
+
+  countEpochPrescriptions(context: ScopeContext): number {
+    return z.object({ count: z.number().int().nonnegative() }).parse(
+      this.#database.driver.prepare(
+        'SELECT COUNT(*) AS count FROM prescription WHERE workspace_id = ? AND epoch = ?',
+      ).get(context.workspaceId, context.epoch),
+    ).count
+  }
+
+  insertLegacyDraftPrescription(
+    context: ScopeContext,
+    input: {
+      readonly prescriptionId: string
+      readonly caseId: string
+      readonly prescriptionNumber: string
+      readonly authoredBy: string
+      readonly authoredAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO prescription (
+        workspace_id, epoch, prescription_id, case_id, prescription_number,
+        status, version, authored_by, authored_at
+      ) VALUES (?, ?, ?, ?, ?, 'draft', 1, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.prescriptionId,
+      input.caseId,
+      input.prescriptionNumber,
+      input.authoredBy,
+      input.authoredAt,
+    )
+  }
+
+  incrementLegacyDraftPrescriptionVersion(
+    context: ScopeContext,
+    prescriptionId: string,
+    expectedVersion: number,
+  ): boolean {
+    const update = this.#database.driver.prepare(`
+      UPDATE prescription SET version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        AND status = 'draft' AND version = ?
+    `).run(context.workspaceId, context.epoch, prescriptionId, expectedVersion)
+    return update.changes === 1
+  }
+
+  insertLegacyPrescriptionItem(
+    context: ScopeContext,
+    input: {
+      readonly prescriptionId: string
+      readonly medicationRequestId: string
+      readonly medicationId: string
+      readonly snapshotJson: string
+      readonly quantity: number
+      readonly doseText: string
+      readonly frequencyCode: string
+      readonly routeCode: string
+      readonly courseDays: number
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO prescription_item (
+        workspace_id, epoch, prescription_id, medication_request_id,
+        medication_id, medication_snapshot_json, quantity, dose_text,
+        frequency_code, route_code, course_days
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.prescriptionId,
+      input.medicationRequestId,
+      input.medicationId,
+      input.snapshotJson,
+      input.quantity,
+      input.doseText,
+      input.frequencyCode,
+      input.routeCode,
+      input.courseDays,
+    )
+  }
+
+  updateLegacyPrescriptionItem(
+    context: ScopeContext,
+    input: {
+      readonly prescriptionId: string
+      readonly medicationRequestId: string
+      readonly medicationId: string
+      readonly snapshotJson: string
+      readonly quantity: number
+      readonly doseText: string
+      readonly frequencyCode: string
+      readonly routeCode: string
+      readonly courseDays: number
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE prescription_item
+      SET medication_id = ?, medication_snapshot_json = ?, quantity = ?,
+        dose_text = ?, frequency_code = ?, route_code = ?, course_days = ?
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        AND medication_request_id = ?
+    `).run(
+      input.medicationId,
+      input.snapshotJson,
+      input.quantity,
+      input.doseText,
+      input.frequencyCode,
+      input.routeCode,
+      input.courseDays,
+      context.workspaceId,
+      context.epoch,
+      input.prescriptionId,
+      input.medicationRequestId,
+    )
+  }
+
+  deleteLegacyPrescriptionItem(
+    context: ScopeContext,
+    prescriptionId: string,
+    medicationRequestId: string,
+  ): void {
+    this.#database.driver.prepare(`
+      DELETE FROM prescription_item
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        AND medication_request_id = ?
+    `).run(context.workspaceId, context.epoch, prescriptionId, medicationRequestId)
+  }
+
+  markLegacyPrescriptionSigned(context: ScopeContext, prescriptionId: string, signedAt: string): void {
+    this.#database.driver.prepare(`
+      UPDATE prescription
+      SET status = 'signed', version = version + 1, signed_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ? AND status = 'draft'
+    `).run(signedAt, context.workspaceId, context.epoch, prescriptionId)
+  }
+
+  freezeLegacyPrescriptionItemCoverage(
+    context: ScopeContext,
+    prescriptionId: string,
+    medicationRequestId: string,
+    unitPriceFen: number,
+    coverageJson: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE prescription_item
+      SET unit_price_fen = ?, coverage_json = ?
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ? AND medication_request_id = ?
+    `).run(unitPriceFen, coverageJson, context.workspaceId, context.epoch, prescriptionId, medicationRequestId)
+  }
 }

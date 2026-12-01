@@ -8,9 +8,12 @@ import type {
   caseImagingServiceCatalogSchema,
   caseLaboratoryCatalogSearchSchema,
   casePathologyServiceCatalogSchema,
+  ClinicalCatalog,
+  completedCaseLaboratoryRequestSchema,
   correctImagingReportResponseSchema,
   correctLaboratoryReportResponseSchema,
   correctPathologyReportResponseSchema,
+  doctorCaseDetailSchema,
   examinationRequestActionResponseSchema,
   examinationRequestDraftResponseSchema,
   examinationRequestStateSchema,
@@ -25,6 +28,7 @@ import type {
   laboratoryOrderResponseSchema,
   laboratoryRequestActionResponseSchema,
   laboratoryRequestDraftResponseSchema,
+  laboratoryRequestStateSchema,
   LaboratoryRequestCatalogItemId,
   pathologyRequestActionResponseSchema,
   pathologyRequestDraftResponseSchema,
@@ -56,6 +60,7 @@ import {
   createPortToken,
   defineDomainEvent,
   type ActorContext,
+  type CommandEffect,
   type CommandResponse,
   type CommandTransaction,
   type DomainEventBus,
@@ -477,8 +482,73 @@ export interface DiagnosticsPort {
   // Shared clinical request kernel helpers
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
+  registerOutpatientRequestContext(
+    context: RepositoryContext,
+    input: { caseId: string; patientId: string; encounterId: string },
+  ): void
+  firstUnacknowledgedRequestKind(
+    context: RepositoryContext,
+    caseId: string,
+  ): ClinicalRequestKind | undefined
+  pendingInvestigationDraftTarget(
+    context: ActorContext,
+    caseId: string,
+  ): ClinicalRequestKind | undefined
+  listRequestTimingsByIds(
+    context: RepositoryContext,
+    requestIds: readonly string[],
+  ): Map<string, { readonly authoredAt: string; readonly cancelledAt: string | null }>
 
   // Outpatient laboratory
+  outpatientLaboratoryCatalogItems(
+    context: ActorContext,
+    rows: Array<DiagnosticsCatalogRow & { config_json: string }>,
+  ): ClinicalCatalog['laboratory']
+  laboratoryState(
+    context: ActorContext,
+    caseId: string,
+  ): z.infer<typeof laboratoryRequestStateSchema> | undefined
+  lisOrderSummary(
+    context: ActorContext,
+    diagnosticReportId: string,
+  ): NonNullable<z.infer<typeof doctorCaseDetailSchema>['report']>
+  completedCaseLaboratoryRequests(
+    context: ActorContext,
+    caseId: string,
+  ): Array<z.infer<typeof completedCaseLaboratoryRequestSchema>>
+  applySaveLaboratoryRequestDraft(
+    transaction: CommandTransaction,
+    input: {
+      catalogItemId: LaboratoryRequestCatalogItemId
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      indicationCode: string
+    },
+  ): { data: z.infer<typeof laboratoryRequestDraftResponseSchema.shape.data>; effects: CommandEffect[] }
+  applyDeleteLaboratoryRequestDraft(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+    },
+  ): { data: z.infer<typeof laboratoryRequestDraftResponseSchema.shape.data>; effects: CommandEffect[] }
+  applyIssueLaboratoryRequest(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      supportingInfo?: Array<{ reference: { reference: string } }>
+    },
+  ): { data: z.infer<typeof issueLaboratoryRequestResponseSchema.shape.data>; effects: CommandEffect[] }
   caseLaboratoryCatalog(
     context: ActorContext,
     caseId: string,
@@ -603,7 +673,45 @@ export interface DiagnosticsPort {
 
   // Imaging requests & study reader
   imagingServiceCatalog(context: ActorContext): Promise<z.infer<typeof caseImagingServiceCatalogSchema>>
+  imagingServiceCatalogWithReadyCodes(
+    context: ActorContext,
+    readyExamCodes: ReadonlySet<ImagingExamCode>,
+  ): z.infer<typeof caseImagingServiceCatalogSchema>
   imagingState(context: ActorContext, caseId: string): z.infer<typeof imagingRequestStateSchema>
+  applySaveImagingDraft(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      indication: string
+      serviceId: string
+    },
+  ): { data: z.infer<typeof imagingRequestDraftResponseSchema.shape.data>; effects: CommandEffect[] }
+  applyDeleteImagingDraft(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+    },
+  ): { data: z.infer<typeof imagingRequestDraftResponseSchema.shape.data>; effects: CommandEffect[] }
+  applyIssueImagingRequest(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      readyExamCodes: ReadonlySet<ImagingExamCode>
+      supportingInfo?: Array<{ reference: { reference: string } }>
+    },
+  ): { data: z.infer<typeof issueImagingRequestResponseSchema.shape.data>; effects: CommandEffect[] }
   saveImagingDraft(input: {
     context: ActorContext
     encounterId: string
@@ -681,7 +789,48 @@ export interface DiagnosticsPort {
     context: ActorContext,
     outpatientCaseId: string,
   ): Promise<z.infer<typeof casePathologyServiceCatalogSchema>>
+  pathologyServiceCatalogWithOffering(
+    context: ActorContext,
+    readyExamCodes: ReadonlySet<PathologyExamCode>,
+    sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>,
+  ): z.infer<typeof casePathologyServiceCatalogSchema>
   pathologyState(context: ActorContext, caseId: string): z.infer<typeof pathologyRequestStateSchema>
+  applySavePathologyDraft(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      purpose: string
+      serviceId: string
+      sourceProcedureReference: string
+      sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
+    },
+  ): { data: z.infer<typeof pathologyRequestDraftResponseSchema.shape.data>; effects: CommandEffect[] }
+  applyDeletePathologyDraft(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+    },
+  ): { data: z.infer<typeof pathologyRequestDraftResponseSchema.shape.data>; effects: CommandEffect[] }
+  applyIssuePathologyRequest(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      readyExamCodes: ReadonlySet<PathologyExamCode>
+      sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
+    },
+  ): { data: z.infer<typeof issuePathologyRequestResponseSchema.shape.data>; effects: CommandEffect[] }
   savePathologyDraft(input: {
     context: ActorContext
     encounterId: string

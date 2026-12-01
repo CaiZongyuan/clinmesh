@@ -52,6 +52,27 @@ export class ClinicalRequestKernel {
     return this.#repository.listOpenRequestStatuses(context, caseId)
   }
 
+  registerOutpatientRequestContext(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    input: { caseId: string; patientId: string; encounterId: string },
+  ): void {
+    this.#repository.insertOutpatientRequestContext(context, input)
+  }
+
+  firstUnacknowledgedRequestKind(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ) {
+    return this.#repository.findFirstUnacknowledgedRequestKind(context, caseId)
+  }
+
+  listRequestTimingsByIds(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    requestIds: readonly string[],
+  ) {
+    return this.#repository.listRequestTimingsByIds(context, requestIds)
+  }
+
   /** 相关 FHIR 资源版本变化时，按申请当前状态给出稳定冲突。 */
   relatedVersionConflict(
     policy: ClinicalRequestPolicy,

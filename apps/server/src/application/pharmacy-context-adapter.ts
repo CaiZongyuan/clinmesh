@@ -210,7 +210,7 @@ export function createPharmacyOutpatientContextAdapter(
     },
 
     referenceMedicationById(context, itemId) {
-      return outpatientContext.referenceData?.medicationById(context, itemId)
+      return outpatientContext.catalog.medicationReferenceById?.(context, itemId)
     },
 
     expectedVersionWorkflowError(error, details) {

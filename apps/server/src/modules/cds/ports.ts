@@ -37,6 +37,8 @@ import type {
   SupplementaryClinicalIndicators,
 } from './domain/guideline-topic-rules.ts'
 
+export { buildVitalObservationComponents } from './domain/clinical-score-helpers.ts'
+
 /** 事中临床质控拒绝：红线不可越权；警示须补齐事实或附覆盖全部警示的 Clinical Override。 */
 export class ClinicalQualityError extends Error {
   readonly status = 409 as const
@@ -427,6 +429,13 @@ export interface CdsPort {
       readonly patientId?: string | undefined
       readonly diagnosisCodes?: readonly string[] | undefined
       readonly medications: readonly QualityMedicationCandidate[]
+    },
+  ): ClinicalQualityCheck
+  evaluateOutpatientCompletionQuality(
+    context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly encounterId: string
     },
   ): ClinicalQualityCheck
   evaluateInpatientOrderQuality(

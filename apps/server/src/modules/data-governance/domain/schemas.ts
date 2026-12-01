@@ -123,7 +123,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 2,
     tier: 'domain',
     dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'Outpatient registration, triage, consultation, EMR, diagnoses, and visit completion gates',
   },
   {

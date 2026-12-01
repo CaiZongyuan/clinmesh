@@ -71,29 +71,49 @@ export function createBillingContextAdapter(database: ClinMeshDatabase): Billing
 }
 
 export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase): BillingOutpatientContextPort {
+  const caseBindingRowSchema = z.object({
+    case_id: z.string(),
+    patient_id: z.string(),
+    account_id: z.string(),
+    encounter_id: z.string(),
+    status: z.string(),
+    scenario_run_id: z.string(),
+    prescription_id: z.string().nullable(),
+    service_request_id: z.string().nullable(),
+  })
+  const mapCaseBinding = (row: z.infer<typeof caseBindingRowSchema>) => ({
+    caseId: row.case_id,
+    patientId: row.patient_id,
+    accountId: row.account_id,
+    encounterId: row.encounter_id,
+    status: row.status,
+    scenarioRunId: row.scenario_run_id,
+    prescriptionId: row.prescription_id,
+    serviceRequestId: row.service_request_id,
+  })
   return {
     readCaseBinding(context, caseId) {
-      const row = z.object({
-        case_id: z.string(),
-        patient_id: z.string(),
-        account_id: z.string(),
-        encounter_id: z.string(),
-        status: z.string(),
-        scenario_run_id: z.string(),
-      }).optional().parse(
+      const row = caseBindingRowSchema.optional().parse(
         database.driver.prepare(
-          'SELECT case_id, patient_id, account_id, encounter_id, status, scenario_run_id FROM outpatient_case WHERE workspace_id=? AND epoch=? AND case_id=?',
+          'SELECT case_id, patient_id, account_id, encounter_id, status, scenario_run_id, prescription_id, service_request_id FROM outpatient_case WHERE workspace_id=? AND epoch=? AND case_id=?',
         ).get(context.workspaceId, context.epoch, caseId),
       )
-      if (row === undefined) return undefined
-      return {
-        caseId: row.case_id,
-        patientId: row.patient_id,
-        accountId: row.account_id,
-        encounterId: row.encounter_id,
-        status: row.status,
-        scenarioRunId: row.scenario_run_id,
+      return row === undefined ? undefined : mapCaseBinding(row)
+    },
+    readCaseBindingsByIds(context, caseIds) {
+      const result = new Map<string, ReturnType<typeof mapCaseBinding>>()
+      if (caseIds.length === 0) return result
+      const rows = z.array(caseBindingRowSchema).parse(
+        database.driver.prepare(
+          `SELECT case_id, patient_id, account_id, encounter_id, status, scenario_run_id, prescription_id, service_request_id
+            FROM outpatient_case
+            WHERE workspace_id=? AND epoch=? AND case_id IN (${caseIds.map(() => '?').join(', ')})`,
+        ).all(context.workspaceId, context.epoch, ...caseIds),
+      )
+      for (const row of rows) {
+        result.set(row.case_id, mapCaseBinding(row))
       }
+      return result
     },
     listCaseIdsForScenarioRun(context) {
       return z.array(z.object({ case_id: z.string() })).parse(
@@ -165,6 +185,60 @@ export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase
           ).all(context.workspaceId, context.epoch),
         ).map((row) => row.prescription_id),
       )
+    },
+    readPrescriptionPaymentState(context, prescriptionId) {
+      const row = z.object({
+        status: z.string(),
+        withdrawal_id: z.string().nullable(),
+      }).optional().parse(
+        database.driver.prepare(`
+          SELECT p.status, w.withdrawal_id
+          FROM prescription AS p
+          LEFT JOIN prescription_withdrawal AS w
+            ON w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id
+          WHERE p.workspace_id = ? AND p.epoch = ? AND p.prescription_id = ?
+        `).get(context.workspaceId, context.epoch, prescriptionId),
+      )
+      return row === undefined ? undefined : { status: row.status, withdrawn: row.withdrawal_id !== null }
+    },
+    listPrescriptionChargeLines(context, prescriptionId) {
+      return z.array(z.object({
+        medication_request_id: z.string(),
+        name_en: z.string(),
+        name_zh: z.string(),
+        price_fen: z.number().int().nonnegative(),
+        quantity: z.number().int().positive(),
+      })).parse(
+        database.driver.prepare(`
+          SELECT item.medication_request_id, item.quantity, catalog.name_zh, catalog.name_en, catalog.price_fen
+          FROM prescription_item AS item
+          JOIN outpatient_catalog AS catalog
+            ON catalog.workspace_id = item.workspace_id
+           AND catalog.epoch = item.epoch
+           AND catalog.item_id = item.medication_id
+          WHERE item.workspace_id = ? AND item.epoch = ? AND item.prescription_id = ?
+          ORDER BY item.medication_request_id
+        `).all(context.workspaceId, context.epoch, prescriptionId),
+      ).map(row => ({
+        descriptionEn: row.name_en,
+        descriptionZh: row.name_zh,
+        quantity: row.quantity,
+        sourceReference: `MedicationRequest/${row.medication_request_id}`,
+        subtotalFen: row.price_fen * row.quantity,
+        unitPriceFen: row.price_fen,
+      }))
+    },
+    markCaseAwaitingPaymentFollowUp(context, input) {
+      database.driver.prepare(`
+        UPDATE outpatient_case SET status = ?, version = version + 1, updated_at = ?
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).run(input.status, input.updatedAt, context.workspaceId, context.epoch, input.caseId)
+      if (input.status === 'awaiting-dispense' && input.prescriptionId !== null) {
+        database.driver.prepare(`
+          UPDATE prescription SET status = 'paid', version = version + 1
+          WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        `).run(context.workspaceId, context.epoch, input.prescriptionId)
+      }
     },
   }
 }

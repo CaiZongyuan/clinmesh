@@ -189,6 +189,145 @@ export class FhirRepository {
     return row === undefined ? undefined : parseStoredResource(row.content_json)
   }
 
+  readBatch(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceIds: readonly string[],
+  ): Map<string, FhirResource> {
+    const result = new Map<string, FhirResource>()
+    const uniqueIds = [...new Set(resourceIds)]
+    if (uniqueIds.length === 0) return result
+    const chunkSize = 500
+    for (let offset = 0; offset < uniqueIds.length; offset += chunkSize) {
+      const chunk = uniqueIds.slice(offset, offset + chunkSize)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = this.#database.driver.prepare(`
+        SELECT resource_id, content_json
+        FROM fhir_resource
+        WHERE workspace_id = ?
+          AND epoch = ?
+          AND resource_type = ?
+          AND resource_id IN (${placeholders})
+          AND deleted = 0
+      `).all(context.workspaceId, context.epoch, resourceType, ...chunk) as Array<{
+        content_json: string
+        resource_id: string
+      }>
+      for (const row of rows) {
+        result.set(row.resource_id, parseStoredResource(row.content_json))
+      }
+    }
+    return result
+  }
+
+  readVersionIdsBatch(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceIds: readonly string[],
+  ): Map<string, string> {
+    const result = new Map<string, string>()
+    const uniqueIds = [...new Set(resourceIds)]
+    if (uniqueIds.length === 0) return result
+    const chunkSize = 500
+    for (let offset = 0; offset < uniqueIds.length; offset += chunkSize) {
+      const chunk = uniqueIds.slice(offset, offset + chunkSize)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = this.#database.driver.prepare(`
+        SELECT resource_id, version_id
+        FROM fhir_resource
+        WHERE workspace_id = ?
+          AND epoch = ?
+          AND resource_type = ?
+          AND resource_id IN (${placeholders})
+          AND deleted = 0
+      `).all(context.workspaceId, context.epoch, resourceType, ...chunk) as Array<{
+        resource_id: string
+        version_id: number
+      }>
+      for (const row of rows) {
+        result.set(row.resource_id, String(row.version_id))
+      }
+    }
+    return result
+  }
+
+  hasExactSearchValue(
+    context: RepositoryContext,
+    resourceType: string,
+    param: string,
+    exactValue: string,
+  ): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 AS present
+      FROM fhir_sp_string
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND resource_type = ?
+        AND param = ?
+        AND exact_value = ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, resourceType, param, exactValue) !== undefined
+  }
+
+  searchPatientsMatching(
+    context: RepositoryContext,
+    input: {
+      readonly normalizedPrefix: string
+      readonly extraPatientIds: readonly string[]
+      readonly page: number
+      readonly pageSize: number
+    },
+  ): { readonly total: number; readonly resources: FhirResource[] } {
+    const escaped = input.normalizedPrefix
+      .replaceAll('\\', '\\\\')
+      .replaceAll('%', '\\%')
+      .replaceAll('_', '\\_')
+    const likePattern = `${escaped}%`
+    const uniqueExtra = [...new Set(input.extraPatientIds)]
+    const extraClause = uniqueExtra.length === 0
+      ? ''
+      : ` OR resource.resource_id IN (${uniqueExtra.map(() => '?').join(', ')})`
+    const bindings: Array<string | number> = [
+      context.workspaceId,
+      context.epoch,
+      likePattern,
+      ...uniqueExtra,
+    ]
+    const whereClause = `
+      WHERE resource.workspace_id = ? AND resource.epoch = ?
+        AND resource.resource_type = 'Patient' AND resource.deleted = 0
+        AND (
+          EXISTS (
+            SELECT 1 FROM fhir_sp_string AS lookup
+            WHERE lookup.workspace_id = resource.workspace_id
+              AND lookup.epoch = resource.epoch
+              AND lookup.resource_type = resource.resource_type
+              AND lookup.resource_id = resource.resource_id
+              AND lookup.param IN ('name', 'identifier')
+              AND lookup.normalized LIKE ? ESCAPE '\\'
+          )${extraClause}
+        )
+    `
+    const total = (this.#database.driver.prepare(`
+      SELECT COUNT(*) AS count
+      FROM fhir_resource AS resource
+      ${whereClause}
+    `).get(...bindings) as { count: number }).count
+    const rows = this.#database.driver.prepare(`
+      SELECT resource.content_json
+      FROM fhir_resource AS resource
+      ${whereClause}
+      ORDER BY resource.last_updated DESC, resource.resource_id
+      LIMIT ? OFFSET ?
+    `).all(...bindings, input.pageSize, (input.page - 1) * input.pageSize) as Array<{
+      content_json: string
+    }>
+    return {
+      total,
+      resources: rows.map(row => parseStoredResource(row.content_json)),
+    }
+  }
+
   vread(
     context: RepositoryContext,
     resourceType: string,

@@ -1,10 +1,15 @@
-import type { ClinicalOverrideInput, ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
+import type { ClinicalOverrideInput, ClinicalQualityCheck, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import type { DoctorRecommendationMedicationCatalogItem } from './domain/pharmacy-helpers.ts'
 import type {
   ApiConflict,
+  ClinicalCatalog,
   DiagnosisConfirmation,
+  PrescriptionConflictReason,
   PrescriptionDraftItem,
   confirmNoMedicationResponseSchema,
   dispenseResponseSchema,
+  doctorCaseDetailSchema,
+  doctorCompletedCaseDetailSchema,
   issuePrescriptionResponseSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
@@ -37,11 +42,14 @@ import {
   type ActorContext,
   type CommandEffect,
   type CommandResponse,
+  type CommandTransaction,
   type DomainEventBus,
   type ExpectedVersionConflictError,
   type RepositoryContext,
 } from '../../kernel/index.ts'
-import type { PharmacyCatalogRow } from './domain/pharmacy-helpers.ts'
+import type { MedicationRuleSelection, PharmacyCatalogRow } from './domain/pharmacy-helpers.ts'
+
+export type { MedicationRuleSelection, PharmacyCatalogRow }
 
 export type PharmacyErrorStatus = 400 | 403 | 404 | 409 | 503
 
@@ -372,11 +380,172 @@ export interface PharmacyInpatientContextPort {
 
 // ── Public PharmacyPort ─────────────────────────────────────────────────────
 
+export type { DoctorRecommendationMedicationCatalogItem }
+
 export interface PharmacyPort {
   attachEventBus(eventBus: DomainEventBus): void
   detachEventBus(): void
 
   // Outpatient prescriptions & pharmacy queue
+  outpatientMedicationCatalogSlice(
+    context: ActorContext,
+    rows?: Array<PharmacyCatalogRow & { config_json: string }>,
+  ): {
+    medications: ClinicalCatalog['medications']
+    prescriptionConclusionSupported: boolean
+  }
+  doctorRecommendationMedications(context: ActorContext): DoctorRecommendationMedicationCatalogItem[]
+  medicationConclusionState(
+    context: ActorContext,
+    caseId: string,
+  ): z.infer<typeof doctorCaseDetailSchema>['medicationConclusion']
+  completedCaseMedicationConclusion(
+    context: ActorContext,
+    caseId: string,
+  ): z.infer<typeof doctorCompletedCaseDetailSchema>['medicationConclusion']
+  medicationCompletionStatus(
+    context: ActorContext,
+    caseId: string,
+  ): {
+    hasDraft: boolean
+    hasIssuedPrescription: boolean
+    hasNoMedicationConclusion: boolean
+    prescriptionConclusionSupported: boolean
+  }
+  hasNoMedicationConclusion(context: RepositoryContext, caseId: string): boolean
+  hasActiveUndispensedPrescription(context: RepositoryContext, caseId: string): boolean
+  hasPrescriptionDraftState(context: RepositoryContext, caseId: string): boolean
+  assertMedicationAllergies(
+    context: ActorContext,
+    patientId: string,
+    medications: Array<{ code: string; item_id?: string; name_en?: string; name_zh?: string }>,
+    reason?: string,
+  ): void
+  assertMedicationCatalogRules(
+    medications: MedicationRuleSelection[],
+    dosageReason?: PrescriptionConflictReason,
+    diagnosisCodes?: readonly string[],
+  ): void
+  readLegacyDraftPrescriptionSummary(
+    context: ActorContext,
+    caseId: string,
+  ): NonNullable<z.infer<typeof doctorCaseDetailSchema>['drafts']>['prescription']
+  listCasePrescriptionMedicationRequestIds(context: RepositoryContext, caseId: string): string[]
+  readLegacyCasePrescription(
+    context: RepositoryContext,
+    caseId: string,
+  ): { prescription_id: string; prescription_number: string; status: string; version: number } | undefined
+  readLegacyDraftPrescriptionByCase(
+    context: RepositoryContext,
+    caseId: string,
+  ): { prescription_id: string; version: number } | undefined
+  readLegacyDraftPrescriptionById(
+    context: RepositoryContext,
+    prescriptionId: string,
+  ): { prescription_number: string; version: number } | undefined
+  listLegacyPrescriptionItemsWithCatalog(
+    context: ActorContext,
+    prescriptionId: string,
+  ): Array<{
+    code: string
+    config_json: string
+    course_days: number
+    dose_text: string
+    frequency_code: string
+    medication_id: string
+    medication_request_id: string
+    name_en: string
+    name_zh: string
+    price_fen: number
+    quantity: number
+    route_code: string
+    version: number
+  }>
+  listLegacyPrescriptionItemIds(context: RepositoryContext, prescriptionId: string): string[]
+  countEpochPrescriptions(context: RepositoryContext): number
+  insertLegacyDraftPrescription(
+    context: RepositoryContext,
+    input: {
+      readonly prescriptionId: string
+      readonly caseId: string
+      readonly prescriptionNumber: string
+      readonly authoredBy: string
+      readonly authoredAt: string
+    },
+  ): void
+  incrementLegacyDraftPrescriptionVersion(
+    context: RepositoryContext,
+    prescriptionId: string,
+    expectedVersion: number,
+  ): boolean
+  insertLegacyPrescriptionItem(
+    context: RepositoryContext,
+    input: {
+      readonly prescriptionId: string
+      readonly medicationRequestId: string
+      readonly medicationId: string
+      readonly snapshotJson: string
+      readonly quantity: number
+      readonly doseText: string
+      readonly frequencyCode: string
+      readonly routeCode: string
+      readonly courseDays: number
+    },
+  ): void
+  updateLegacyPrescriptionItem(
+    context: RepositoryContext,
+    input: {
+      readonly prescriptionId: string
+      readonly medicationRequestId: string
+      readonly medicationId: string
+      readonly snapshotJson: string
+      readonly quantity: number
+      readonly doseText: string
+      readonly frequencyCode: string
+      readonly routeCode: string
+      readonly courseDays: number
+    },
+  ): void
+  deleteLegacyPrescriptionItem(
+    context: RepositoryContext,
+    prescriptionId: string,
+    medicationRequestId: string,
+  ): void
+  markLegacyPrescriptionSigned(context: RepositoryContext, prescriptionId: string, signedAt: string): void
+  freezeLegacyPrescriptionItemCoverage(
+    context: RepositoryContext,
+    prescriptionId: string,
+    medicationRequestId: string,
+    unitPriceFen: number,
+    coverageJson: string,
+  ): void
+  applySavePrescriptionDraft(
+    transaction: CommandTransaction,
+    input: {
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      items: PrescriptionDraftItem[]
+    },
+  ): { data: z.infer<typeof prescriptionDraftResponseSchema.shape.data>; effects: CommandEffect[] }
+  applyIssuePrescription(
+    transaction: CommandTransaction,
+    input: {
+      clinicalOverride?: ClinicalOverrideInput | undefined
+      context: ActorContext
+      encounterId: string
+      expectedDraftVersion: number
+      expectedVersions: Record<string, string>
+      idempotencyKey: string
+      operation?: 'encounter.issue-prescription' | 'doctor.recommendations.confirm' | undefined
+    },
+  ): {
+    clinicalQuality?: ClinicalQualityReceipt | undefined
+    data: z.infer<typeof issuePrescriptionResponseSchema.shape.data>
+    effects: CommandEffect[]
+  }
   savePrescriptionDraft(input: {
     context: ActorContext
     encounterId: string

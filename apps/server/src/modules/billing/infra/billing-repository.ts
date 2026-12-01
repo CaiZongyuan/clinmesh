@@ -692,6 +692,29 @@ export class BillingRepository {
       coverageJson: string | null
     },
   ): void {
+    if (input.coverageJson === null) {
+      this.database.driver.prepare(`INSERT INTO charge_record (
+        workspace_id, epoch, charge_id, case_id, account_id, charge_item_id, category, source_reference,
+        description_zh, description_en, quantity, unit_price_fen, total_fen, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'billable', ?)`)
+        .run(
+          context.workspaceId,
+          context.epoch,
+          input.chargeId,
+          input.caseId,
+          input.accountId,
+          input.chargeItemId,
+          input.category,
+          input.sourceReference,
+          input.descriptionZh,
+          input.descriptionEn,
+          input.quantity ?? 1,
+          input.unitPriceFen,
+          input.totalFen,
+          input.createdAt,
+        )
+      return
+    }
     this.database.driver.prepare(`INSERT INTO charge_record (
       workspace_id, epoch, charge_id, case_id, account_id, charge_item_id, category, source_reference,
       description_zh, description_en, quantity, unit_price_fen, total_fen, status, created_at, coverage_json
@@ -884,5 +907,330 @@ export class BillingRepository {
     this.database.driver.prepare(
       'UPDATE outpatient_refund_preview SET consumed_at = ? WHERE workspace_id = ? AND epoch = ? AND preview_id = ?',
     ).run(consumedAt, context.workspaceId, context.epoch, previewId)
+  }
+
+  // ── Outpatient payments & billing queue ─────────────────────────────────────
+
+  hasBillableNonRegistrationCharge(context: RepositoryContext, caseId: string): boolean {
+    return this.database.driver.prepare(`
+      SELECT 1 FROM charge_record
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND category != 'registration' AND status = 'billable'
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId) !== undefined
+  }
+
+  findChargeRecordStatusAndCategory(
+    context: RepositoryContext,
+    chargeItemId: string,
+  ): { status: string; category: string } | undefined {
+    return z.object({ status: z.string(), category: z.string() }).optional().parse(
+      this.database.driver.prepare(
+        'SELECT status, category FROM charge_record WHERE workspace_id = ? AND epoch = ? AND charge_item_id = ?',
+      ).get(context.workspaceId, context.epoch, chargeItemId),
+    )
+  }
+
+  findOutpatientChargeWithAdjustmentsByItemId(context: RepositoryContext, chargeItemId: string) {
+    return z.object({
+      charge_id: z.string(),
+      charge_item_id: z.string(),
+      current_amount_fen: z.number().int().nonnegative(),
+      charge_version: z.number().int().positive(),
+      category: z.enum(['laboratory', 'imaging', 'pathology', 'examination', 'medication']),
+      case_id: z.string(),
+      status: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT c.charge_id, c.charge_item_id,
+          c.total_fen - COALESCE((
+            SELECT SUM(adjustment.amount_fen) FROM financial_charge_adjustment adjustment
+            WHERE adjustment.workspace_id = c.workspace_id AND adjustment.epoch = c.epoch
+              AND adjustment.charge_item_id = c.charge_item_id
+          ), 0) AS current_amount_fen,
+          c.version AS charge_version, c.category, c.case_id, c.status
+        FROM charge_record c
+        WHERE c.workspace_id = ? AND c.epoch = ? AND c.charge_item_id = ?
+      `).get(context.workspaceId, context.epoch, chargeItemId),
+    )
+  }
+
+  findOutpatientPaymentCharge(
+    context: RepositoryContext,
+    caseId: string,
+    category: 'laboratory' | 'imaging' | 'pathology' | 'examination' | 'medication',
+    chargeItemId: string,
+  ) {
+    return z.object({
+      charge_id: z.string(),
+      charge_item_id: z.string(),
+      total_fen: z.number().int().nonnegative(),
+      version: z.number().int().positive(),
+      status: z.string(),
+      source_reference: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT charge.charge_id, charge.charge_item_id,
+          charge.total_fen - COALESCE((
+            SELECT SUM(adjustment.amount_fen) FROM financial_charge_adjustment adjustment
+            WHERE adjustment.workspace_id = charge.workspace_id AND adjustment.epoch = charge.epoch
+              AND adjustment.charge_item_id = charge.charge_item_id
+          ), 0) AS total_fen,
+          charge.version, charge.status, charge.source_reference
+        FROM charge_record AS charge
+        WHERE charge.workspace_id = ? AND charge.epoch = ? AND charge.case_id = ?
+          AND charge.category = ? AND charge.charge_item_id = ?
+      `).get(context.workspaceId, context.epoch, caseId, category, chargeItemId),
+    )
+  }
+
+  listBillingCaseCharges(context: RepositoryContext, caseId: string) {
+    return z.array(z.object({
+      amountFen: z.number().int().nonnegative(),
+      category: z.enum(['registration', 'laboratory', 'imaging', 'pathology', 'examination', 'medication']),
+      chargeItemId: z.string(),
+      chargeVersion: z.number().int().positive(),
+      descriptionEn: z.string(),
+      descriptionZh: z.string(),
+      status: z.string(),
+      sourceReference: z.string(),
+    })).parse(
+      this.database.driver.prepare(`
+        SELECT total_fen AS amountFen, category, charge_item_id AS chargeItemId, version AS chargeVersion,
+          description_en AS descriptionEn, description_zh AS descriptionZh, status, source_reference AS sourceReference
+        FROM charge_record
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+        ORDER BY created_at, charge_id
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  listInvestigationBillingChargeMappings(context: RepositoryContext) {
+    return z.array(z.object({
+      request_id: z.string(),
+      charge_item_id: z.string(),
+    })).parse(
+      this.database.driver.prepare(`
+        SELECT request_id, charge_item_id FROM outpatient_investigation_billing
+        WHERE workspace_id = ? AND epoch = ? AND charge_item_id IS NOT NULL
+      `).all(context.workspaceId, context.epoch),
+    )
+  }
+
+  listBillingQueuePage(
+    context: RepositoryContext,
+    input: {
+      category: 'laboratory' | 'imaging' | 'pathology' | 'examination' | 'medication'
+      statuses: readonly string[]
+      refundChargeIds: readonly string[]
+      excludedWithdrawnSourceRefs: readonly string[]
+      excludedCancelledChargeItemIds: readonly string[]
+      page: number
+      pageSize: number
+    },
+  ) {
+    const statusPlaceholders = input.statuses.map(() => '?').join(', ')
+    const bindings: Array<string | number> = [context.workspaceId, context.epoch, input.category, ...input.statuses]
+    let notCancelledClause = ''
+    if (input.excludedCancelledChargeItemIds.length > 0) {
+      notCancelledClause = ` AND charge.charge_item_id NOT IN (${input.excludedCancelledChargeItemIds.map(() => '?').join(', ')})`
+      bindings.push(...input.excludedCancelledChargeItemIds)
+    }
+    let refundClause = ''
+    if (input.refundChargeIds.length > 0) {
+      refundClause = ` OR charge.charge_item_id IN (${input.refundChargeIds.map(() => '?').join(', ')})`
+      bindings.push(...input.refundChargeIds)
+    }
+    let withdrawnClause = ''
+    if (input.excludedWithdrawnSourceRefs.length > 0) {
+      withdrawnClause = ` AND charge.source_reference NOT IN (${input.excludedWithdrawnSourceRefs.map(() => '?').join(', ')})`
+      bindings.push(...input.excludedWithdrawnSourceRefs)
+    }
+    const whereSql = `
+      WHERE charge.workspace_id = ? AND charge.epoch = ? AND charge.category = ?
+        AND ((charge.status IN (${statusPlaceholders})${notCancelledClause})${refundClause})
+        ${withdrawnClause}
+    `
+    const total = z.object({ count: z.number().int().nonnegative() }).parse(
+      this.database.driver.prepare(`SELECT COUNT(*) AS count FROM charge_record AS charge ${whereSql}`).get(...bindings),
+    ).count
+    const rows = z.array(z.object({
+      account_id: z.string(),
+      case_id: z.string(),
+      category: z.string(),
+      charge_item_id: z.string(),
+      description_en: z.string(),
+      description_zh: z.string(),
+      quantity: z.number().int().positive(),
+      source_reference: z.string(),
+      status: z.string(),
+      total_fen: z.number().int().nonnegative(),
+      unit_price_fen: z.number().int().nonnegative(),
+      version: z.number().int().positive(),
+    })).parse(
+      this.database.driver.prepare(`
+        SELECT account_id, case_id, category, charge_item_id, description_en, description_zh,
+          quantity, source_reference, status, total_fen, unit_price_fen, version
+        FROM charge_record AS charge
+        ${whereSql}
+        ORDER BY charge.created_at, charge.charge_id
+        LIMIT ? OFFSET ?
+      `).all(...bindings, input.pageSize, (input.page - 1) * input.pageSize),
+    )
+    return { total, rows }
+  }
+
+  insertPaymentPreview(
+    context: RepositoryContext,
+    input: {
+      previewId: string
+      caseId: string
+      category: 'laboratory' | 'imaging' | 'pathology' | 'examination' | 'medication'
+      amountFen: number
+      expectedChargeVersion: number
+      simulatorRule: string
+      tokenHash: string
+      expiresAt: string
+      tendersJson: string
+      actorContextHash: string
+      chargeItemId: string
+    },
+  ): void {
+    this.database.driver.prepare(`
+      INSERT INTO payment_preview (
+        workspace_id, epoch, preview_id, case_id, category, amount_fen,
+        expected_charge_version, simulator_rule, token_hash, expires_at, tenders_json, actor_context_hash, charge_item_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.previewId,
+      input.caseId,
+      input.category,
+      input.amountFen,
+      input.expectedChargeVersion,
+      input.simulatorRule,
+      input.tokenHash,
+      input.expiresAt,
+      input.tendersJson,
+      input.actorContextHash,
+      input.chargeItemId,
+    )
+  }
+
+  findPaymentPreviewWithCharge(context: RepositoryContext, previewId: string) {
+    return z.object({
+      actor_context_hash: z.string(),
+      amount_fen: z.number().int().nonnegative(),
+      case_id: z.string(),
+      category: z.enum(['laboratory', 'imaging', 'pathology', 'examination', 'medication']),
+      charge_id: z.string(),
+      charge_item_id: z.string(),
+      charge_status: z.string(),
+      charge_version: z.number().int().positive(),
+      consumed_at: z.string().nullable(),
+      current_amount_fen: z.number().int().nonnegative(),
+      expected_charge_version: z.number().int().positive(),
+      expires_at: z.string(),
+      preview_id: z.string(),
+      simulator_rule: z.string(),
+      tenders_json: z.string().nullable(),
+      token_hash: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT preview.actor_context_hash, preview.amount_fen, preview.case_id, preview.category,
+          preview.consumed_at, preview.expected_charge_version, preview.expires_at,
+          preview.preview_id, preview.simulator_rule, preview.tenders_json, preview.token_hash,
+          charge.charge_id, charge.charge_item_id,
+          charge.status AS charge_status, charge.version AS charge_version,
+          charge.total_fen - COALESCE((
+            SELECT SUM(adjustment.amount_fen) FROM financial_charge_adjustment adjustment
+            WHERE adjustment.workspace_id = charge.workspace_id AND adjustment.epoch = charge.epoch
+              AND adjustment.charge_item_id = charge.charge_item_id
+          ), 0) AS current_amount_fen
+        FROM payment_preview AS preview
+        JOIN charge_record AS charge
+          ON charge.workspace_id = preview.workspace_id
+         AND charge.epoch = preview.epoch
+         AND charge.case_id = preview.case_id
+         AND charge.category = preview.category
+         AND charge.charge_item_id = preview.charge_item_id
+        WHERE preview.workspace_id = ? AND preview.epoch = ? AND preview.preview_id = ?
+      `).get(context.workspaceId, context.epoch, previewId),
+    )
+  }
+
+  consumePaymentPreview(context: RepositoryContext, previewId: string, consumedAt: string): void {
+    this.database.driver.prepare(`
+      UPDATE payment_preview SET consumed_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND preview_id = ? AND consumed_at IS NULL
+    `).run(consumedAt, context.workspaceId, context.epoch, previewId)
+  }
+
+  insertMultiChargePaymentPreview(
+    context: RepositoryContext,
+    input: {
+      previewId: string
+      caseId: string
+      patientId: string
+      encounterId: string
+      actorContextJson: string
+      expectedVersionsJson: string
+      snapshotJson: string
+      simulatorRule: string
+      tokenHash: string
+      expiresAt: string
+    },
+  ): void {
+    this.database.driver.prepare(`
+      INSERT INTO multi_charge_payment_preview (
+        workspace_id, epoch, preview_id, case_id, patient_id, encounter_id, actor_context_json,
+        expected_versions_json, snapshot_json, simulator_rule, token_hash, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.previewId,
+      input.caseId,
+      input.patientId,
+      input.encounterId,
+      input.actorContextJson,
+      input.expectedVersionsJson,
+      input.snapshotJson,
+      input.simulatorRule,
+      input.tokenHash,
+      input.expiresAt,
+    )
+  }
+
+  findMultiChargePaymentPreview(context: RepositoryContext, previewId: string) {
+    return z.object({
+      actor_context_json: z.string(),
+      snapshot_json: z.string(),
+      token_hash: z.string(),
+      simulator_rule: z.string(),
+      expires_at: z.string(),
+      consumed_at: z.string().nullable(),
+    }).optional().parse(
+      this.database.driver.prepare(
+        'SELECT actor_context_json, snapshot_json, token_hash, simulator_rule, expires_at, consumed_at FROM multi_charge_payment_preview WHERE workspace_id = ? AND epoch = ? AND preview_id = ?',
+      ).get(context.workspaceId, context.epoch, previewId),
+    )
+  }
+
+  consumeMultiChargePaymentPreview(context: RepositoryContext, previewId: string, consumedAt: string): void {
+    this.database.driver.prepare(
+      'UPDATE multi_charge_payment_preview SET consumed_at = ? WHERE workspace_id = ? AND epoch = ? AND preview_id = ?',
+    ).run(consumedAt, context.workspaceId, context.epoch, previewId)
+  }
+
+  updateChargeRecordStatusAndBumpVersion(
+    context: RepositoryContext,
+    chargeId: string,
+    status: string,
+  ): void {
+    this.database.driver.prepare(`
+      UPDATE charge_record SET status = ?, version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND charge_id = ?
+    `).run(status, context.workspaceId, context.epoch, chargeId)
   }
 }

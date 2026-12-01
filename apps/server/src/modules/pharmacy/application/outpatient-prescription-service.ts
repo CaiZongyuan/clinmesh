@@ -344,6 +344,159 @@ export class OutpatientPrescriptionService {
     }
   }
 
+  hasNoMedicationConclusion(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string): boolean {
+    return this.#repository.hasNoMedicationConclusion(context, caseId)
+  }
+
+  hasActiveUndispensedPrescription(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string): boolean {
+    return this.#repository.hasActiveUndispensedPrescription(context, caseId)
+  }
+
+  hasPrescriptionDraftState(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string): boolean {
+    return this.#repository.hasPrescriptionDraftState(context, caseId)
+  }
+
+  readLegacyDraftPrescriptionSummary(context: ActorContext, caseId: string) {
+    const prescription = this.#repository.findLegacyCasePrescription(context, caseId)
+    if (prescription === undefined) return undefined
+    const items = this.#repository.listLegacyPrescriptionItemDetails(context, prescription.prescription_id)
+    return {
+      id: prescription.prescription_id,
+      items: items.map(item => ({
+        doseText: item.dose_text,
+        frequencyCode: item.frequency_code,
+        medicationId: item.medication_id,
+        medicationRequestId: item.medication_request_id,
+        quantity: item.quantity,
+        routeCode: medicationRouteSchema.parse(item.route_code),
+        versionId: this.#fhir.read(context, 'MedicationRequest', item.medication_request_id).meta?.versionId ?? '1',
+      })),
+      number: prescription.prescription_number,
+      status: prescription.status,
+      version: prescription.version,
+    }
+  }
+
+  listCasePrescriptionMedicationRequestIds(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string[] {
+    return this.#repository.listCasePrescriptionMedicationRequestIds(context, caseId)
+  }
+
+  readLegacyCasePrescription(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string) {
+    return this.#repository.findLegacyCasePrescription(context, caseId)
+  }
+
+  readLegacyDraftPrescriptionByCase(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string) {
+    return this.#repository.findLegacyDraftPrescriptionByCase(context, caseId)
+  }
+
+  readLegacyDraftPrescriptionById(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, prescriptionId: string) {
+    return this.#repository.findLegacyDraftPrescriptionById(context, prescriptionId)
+  }
+
+  listLegacyPrescriptionItemsWithCatalog(context: ActorContext, prescriptionId: string) {
+    const items = this.#repository.listLegacyPrescriptionItemDetails(context, prescriptionId)
+    if (items.length === 0) return []
+    const catalogRows = this.#catalog.listActiveOutpatientMedications(context.workspaceId, context.epoch)
+    const catalogById = new Map(catalogRows.map(row => [row.item_id, row]))
+    return items.flatMap(item => {
+      const catalog = catalogById.get(item.medication_id)
+      if (catalog === undefined) return []
+      return [{
+        code: catalog.code,
+        config_json: catalog.config_json,
+        course_days: item.course_days,
+        dose_text: item.dose_text,
+        frequency_code: item.frequency_code,
+        medication_id: item.medication_id,
+        medication_request_id: item.medication_request_id,
+        name_en: catalog.name_en,
+        name_zh: catalog.name_zh,
+        price_fen: catalog.price_fen,
+        quantity: item.quantity,
+        route_code: item.route_code,
+        version: catalog.version,
+      }]
+    })
+  }
+
+  listLegacyPrescriptionItemIds(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, prescriptionId: string): string[] {
+    return this.#repository.listLegacyPrescriptionItemDetails(context, prescriptionId).map(item => item.medication_request_id)
+  }
+
+  countEpochPrescriptions(context: Pick<ActorContext, 'workspaceId' | 'epoch'>): number {
+    return this.#repository.countEpochPrescriptions(context)
+  }
+
+  insertLegacyDraftPrescription(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly prescriptionId: string
+      readonly caseId: string
+      readonly prescriptionNumber: string
+      readonly authoredBy: string
+      readonly authoredAt: string
+    },
+  ): void {
+    this.#repository.insertLegacyDraftPrescription(context, input)
+  }
+
+  incrementLegacyDraftPrescriptionVersion(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    prescriptionId: string,
+    expectedVersion: number,
+  ): boolean {
+    return this.#repository.incrementLegacyDraftPrescriptionVersion(context, prescriptionId, expectedVersion)
+  }
+
+  insertLegacyPrescriptionItem(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    input: Parameters<PharmacyRepository['insertLegacyPrescriptionItem']>[1],
+  ): void {
+    this.#repository.insertLegacyPrescriptionItem(context, input)
+  }
+
+  updateLegacyPrescriptionItem(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    input: Parameters<PharmacyRepository['updateLegacyPrescriptionItem']>[1],
+  ): void {
+    this.#repository.updateLegacyPrescriptionItem(context, input)
+  }
+
+  deleteLegacyPrescriptionItem(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    prescriptionId: string,
+    medicationRequestId: string,
+  ): void {
+    this.#repository.deleteLegacyPrescriptionItem(context, prescriptionId, medicationRequestId)
+  }
+
+  markLegacyPrescriptionSigned(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    prescriptionId: string,
+    signedAt: string,
+  ): void {
+    this.#repository.markLegacyPrescriptionSigned(context, prescriptionId, signedAt)
+  }
+
+  freezeLegacyPrescriptionItemCoverage(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    prescriptionId: string,
+    medicationRequestId: string,
+    unitPriceFen: number,
+    coverageJson: string,
+  ): void {
+    this.#repository.freezeLegacyPrescriptionItemCoverage(
+      context,
+      prescriptionId,
+      medicationRequestId,
+      unitPriceFen,
+      coverageJson,
+    )
+  }
+
   savePrescriptionDraft(input: {
     context: ActorContext
     encounterId: string

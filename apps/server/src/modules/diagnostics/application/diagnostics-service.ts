@@ -1,8 +1,11 @@
-import type { ImagingStudyView } from '@clinmesh/contracts/imaging'
+import type { ImagingExamCode, ImagingStudyView } from '@clinmesh/contracts/imaging'
 import { inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
-import type { ActorContext, DomainEventBus, OutboxHandlerInput } from '../../../kernel/index.ts'
+import type { PathologyExamCode, PathologySourceProcedure } from '@clinmesh/contracts/pathology'
+import type { ActorContext, CommandTransaction, DomainEventBus, OutboxHandlerInput, RepositoryContext } from '../../../kernel/index.ts'
 import {
   ImagingStudyReadError,
+  type ClinicalRequestKind,
+  type DiagnosticsCatalogRow,
   type DiagnosticsExternalResolversPort,
   type DiagnosticsOutpatientHostPort,
   type DiagnosticsPort,
@@ -95,7 +98,79 @@ export class DiagnosticsService implements DiagnosticsPort {
     this.#outpatientHost.requireDoctorCase(context, caseId)
   }
 
+  registerOutpatientRequestContext(
+    context: RepositoryContext,
+    input: { caseId: string; patientId: string; encounterId: string },
+  ): void {
+    this.#requests.registerOutpatientRequestContext(context, input)
+  }
+
+  firstUnacknowledgedRequestKind(
+    context: RepositoryContext,
+    caseId: string,
+  ): ClinicalRequestKind | undefined {
+    return this.#requests.firstUnacknowledgedRequestKind(context, caseId)
+  }
+
+  pendingInvestigationDraftTarget(
+    context: ActorContext,
+    caseId: string,
+  ): ClinicalRequestKind | undefined {
+    if (this.#laboratory.hasDraft(context, caseId)) return 'laboratory'
+    if (this.#examination.hasDraft(context, caseId)) return 'examination'
+    if (this.#imaging.hasDraft(context, caseId)) return 'imaging'
+    if (this.#pathology.hasDraft(context, caseId)) return 'pathology'
+    return undefined
+  }
+
+  listRequestTimingsByIds(
+    context: RepositoryContext,
+    requestIds: readonly string[],
+  ) {
+    return this.#requests.listRequestTimingsByIds(context, requestIds)
+  }
+
   // ── Outpatient Laboratory ───────────────────────────────────────────────────
+
+  outpatientLaboratoryCatalogItems(
+    context: ActorContext,
+    rows: Array<DiagnosticsCatalogRow & { config_json: string }>,
+  ) {
+    return this.#laboratory.catalogItems(context, rows)
+  }
+
+  laboratoryState(context: ActorContext, caseId: string) {
+    return this.#laboratory.state(context, caseId)
+  }
+
+  lisOrderSummary(context: ActorContext, diagnosticReportId: string) {
+    return this.#laboratory.lisOrderSummary(context, diagnosticReportId)
+  }
+
+  completedCaseLaboratoryRequests(context: ActorContext, caseId: string) {
+    return this.#laboratory.completedCaseLaboratoryRequests(context, caseId)
+  }
+
+  applySaveLaboratoryRequestDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applySaveLaboratoryRequestDraft']>[1],
+  ) {
+    return this.#laboratory.applySaveLaboratoryRequestDraft(transaction, input)
+  }
+
+  applyDeleteLaboratoryRequestDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyDeleteLaboratoryRequestDraft']>[1],
+  ) {
+    return this.#laboratory.applyDeleteLaboratoryRequestDraft(transaction, input)
+  }
+
+  applyIssueLaboratoryRequest(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyIssueLaboratoryRequest']>[1],
+  ) {
+    return this.#laboratory.applyIssueLaboratoryRequest(transaction, input)
+  }
 
   caseLaboratoryCatalog(
     context: ActorContext,
@@ -181,8 +256,33 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#imaging.serviceCatalog(context, readyExamCodes)
   }
 
+  imagingServiceCatalogWithReadyCodes(context: ActorContext, readyExamCodes: ReadonlySet<ImagingExamCode>) {
+    return this.#imaging.serviceCatalog(context, readyExamCodes)
+  }
+
   imagingState(context: ActorContext, caseId: string) {
     return this.#imaging.state(context, caseId)
+  }
+
+  applySaveImagingDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applySaveImagingDraft']>[1],
+  ) {
+    return this.#imaging.applySaveDraft(transaction, input)
+  }
+
+  applyDeleteImagingDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyDeleteImagingDraft']>[1],
+  ) {
+    return this.#imaging.applyDeleteDraft(transaction, input)
+  }
+
+  applyIssueImagingRequest(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyIssueImagingRequest']>[1],
+  ) {
+    return this.#imaging.applyIssue(transaction, input)
   }
 
   saveImagingDraft(input: Parameters<DiagnosticsPort['saveImagingDraft']>[0]) {
@@ -265,8 +365,37 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#pathology.serviceCatalog(context, offering.readyExamCodes, offering.sourceProcedures)
   }
 
+  pathologyServiceCatalogWithOffering(
+    context: ActorContext,
+    readyExamCodes: ReadonlySet<PathologyExamCode>,
+    sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>,
+  ) {
+    return this.#pathology.serviceCatalog(context, readyExamCodes, sourceProcedures)
+  }
+
   pathologyState(context: ActorContext, caseId: string) {
     return this.#pathology.state(context, caseId)
+  }
+
+  applySavePathologyDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applySavePathologyDraft']>[1],
+  ) {
+    return this.#pathology.applySaveDraft(transaction, input)
+  }
+
+  applyDeletePathologyDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyDeletePathologyDraft']>[1],
+  ) {
+    return this.#pathology.applyDeleteDraft(transaction, input)
+  }
+
+  applyIssuePathologyRequest(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyIssuePathologyRequest']>[1],
+  ) {
+    return this.#pathology.applyIssue(transaction, input)
   }
 
   async savePathologyDraft(input: Parameters<DiagnosticsPort['savePathologyDraft']>[0]) {
