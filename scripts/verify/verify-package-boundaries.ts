@@ -1,4 +1,5 @@
 import { globSync, readFileSync } from 'node:fs'
+import { builtinModules } from 'node:module'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -6,7 +7,17 @@ const defaultRoot = resolve(import.meta.dirname, '../..')
 
 const platformRuntimeImport = /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)['"](?:@hono\/[^'"]+|hono(?:\/[^'"]+)?|react(?:-dom|-native)?(?:\/[^'"]+)?|@libsql\/client|better-sqlite3|bun:sqlite|drizzle-orm\/(?:better-sqlite3|bun-sqlite|libsql|sqlite-core)|node:sqlite|sqlite3?|node:process|process)['"]/
 const environmentAccess = /\b(?:(?:Bun|Deno|process)\.env|import\.meta\.env)\b/
-const nodeBuiltinImport = /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)['"](?:node:[^'"]+|(?:fs(?:\/promises)?|path(?:\/(?:posix|win32))?|child_process|os|crypto|net|http2?|https|tls|dgram|dns|worker_threads|module|url|stream(?:\/[^'"]+)?|zlib|util|readline|perf_hooks|async_hooks|v8|vm|inspector))['"]/
+const bareNodeBuiltins = [
+  ...new Set(
+    builtinModules
+      .map(name => name.replace(/^node:/, ''))
+      .filter(name => name.length > 0 && !name.startsWith('_'))
+      .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+  ),
+]
+const nodeBuiltinImport = new RegExp(
+  `(?:\\bfrom\\s+|\\bimport\\s*(?:\\(\\s*)?)['"](?:node:[^'"]+|(?:${bareNodeBuiltins.join('|')}))['"]`,
+)
 
 export interface PackageBoundaryRule {
   readonly scope: string

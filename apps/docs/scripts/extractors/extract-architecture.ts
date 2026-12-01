@@ -1,4 +1,5 @@
 import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
+import { builtinModules } from 'node:module'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { fhirCapabilityRegistry } from '@clinmesh/contracts/fhir'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
@@ -94,8 +95,17 @@ const EMPTY_STATS = { sourceFiles: 0, testFiles: 0, totalLines: 0, exportCount: 
 const PLATFORM_IMPORT_RE =
   /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)['"](?:@hono\/[^'"]+|hono(?:\/[^'"]+)?|react(?:-dom|-native)?(?:\/[^'"]+)?|@libsql\/client|better-sqlite3|bun:sqlite|drizzle-orm\/(?:better-sqlite3|bun-sqlite|libsql|sqlite-core)|node:sqlite|sqlite3?|node:process|process)['"]/
 const ENV_ACCESS_RE = /\b(?:(?:Bun|Deno|process)\.env|import\.meta\.env)\b/
-const NODE_BUILTIN_IMPORT_RE =
-  /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)['"](?:node:[^'"]+|(?:fs(?:\/promises)?|path(?:\/(?:posix|win32))?|child_process|os|crypto|net|http2?|https|tls|dgram|dns|worker_threads|module|url|stream(?:\/[^'"]+)?|zlib|util|readline|perf_hooks|async_hooks|v8|vm|inspector))['"]/
+const BARE_NODE_BUILTINS = [
+  ...new Set(
+    builtinModules
+      .map(name => name.replace(/^node:/, ''))
+      .filter(name => name.length > 0 && !name.startsWith('_'))
+      .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+  ),
+]
+const NODE_BUILTIN_IMPORT_RE = new RegExp(
+  `(?:\\bfrom\\s+|\\bimport\\s*(?:\\(\\s*)?)['"](?:node:[^'"]+|(?:${BARE_NODE_BUILTINS.join('|')}))['"]`,
+)
 const PLATFORM_OR_ENV_RE = new RegExp(`(?:${PLATFORM_IMPORT_RE.source}|${ENV_ACCESS_RE.source})`)
 const CORE_NODE_BUILTIN_EXEMPTIONS = new Set(['packages/ontology/src/node.ts'])
 

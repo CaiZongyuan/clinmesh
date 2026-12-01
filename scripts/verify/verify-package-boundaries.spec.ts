@@ -36,10 +36,10 @@ describe('verify-package-boundaries core rules', () => {
 
     expect(verifyPackageBoundaries(repo)).toEqual([])
 
-    // Forbidden: node:* and bare Node builtins in core src/**
+    // Forbidden: node:* and every bare Node builtin (including events/buffer/assert/timers) in core src/**
     writeRel(repo, 'packages/ontology/src/schema.ts', `import { readFileSync } from 'node:fs'\nexport const bad = readFileSync\n`)
-    writeRel(repo, 'packages/core/src/helper.ts', `import { join } from 'path'\nexport const p = join('a', 'b')\n`)
-    writeRel(repo, 'apps/server/src/domain/order.ts', `import { randomUUID } from 'node:crypto'\nexport const id = randomUUID()\n`)
+    writeRel(repo, 'packages/core/src/helper.ts', `import { EventEmitter } from 'events'\nexport const ee = new EventEmitter()\n`)
+    writeRel(repo, 'apps/server/src/domain/order.ts', `import { Buffer } from 'buffer'\nexport const b = Buffer.from('x')\n`)
 
     const errors = verifyPackageBoundaries(repo)
     expect(errors.some(e => e.startsWith('packages/ontology/src/schema.ts:'))).toBe(true)

@@ -686,6 +686,22 @@ export class OpenArtifactService {
     }
   }
 
+  async #fallbackEmbedOriginsFromDaemon(): Promise<void> {
+    try {
+      const daemon = await readDaemon(this.#home)
+      if (daemon?.url) {
+        const parsed = new URL(daemon.url)
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          this.#embedOrigins = new Set([parsed.origin])
+          return
+        }
+      }
+    } catch {
+      // Fall through to fail-closed empty set
+    }
+    this.#embedOrigins = new Set()
+  }
+
   async #refreshEmbedOrigins(harness: Harness): Promise<void> {
     try {
       if (harness.features.includes('embed.origins')) {
@@ -693,19 +709,13 @@ export class OpenArtifactService {
         const parsed = embedOriginsResultSchema.safeParse(res)
         if (parsed.success) {
           this.#embedOrigins = new Set(parsed.data.origins)
-        }
-      } else {
-        const daemon = await readDaemon(this.#home)
-        if (daemon?.url) {
-          this.#embedOrigins = new Set([new URL(daemon.url).origin])
+          return
         }
       }
     } catch {
-      const daemon = await readDaemon(this.#home)
-      if (daemon?.url) {
-        this.#embedOrigins = new Set([new URL(daemon.url).origin])
-      }
+      // Fall through to daemon-origin fallback (or fail-closed empty set)
     }
+    await this.#fallbackEmbedOriginsFromDaemon()
   }
 
   async #ensureConnected(startIfStopped = true): Promise<Harness> {
