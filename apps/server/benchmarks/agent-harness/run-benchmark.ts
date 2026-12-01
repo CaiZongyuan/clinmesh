@@ -143,7 +143,7 @@ async function main(): Promise<void> {
     .filter(Boolean) as FrontendTaskId[]
   const outPath = resolve(
     REPO_ROOT,
-    parseArg('out', 'benchmarks/agent-harness/results/latest.json'),
+    parseArg('out', 'docs/benchmarks/agent-harness/results/latest.json'),
   )
   const stopOnProviderError = parseArg('stop-on-error', 'true') !== 'false'
   const resumeMode = process.argv.includes('--resume') || parseArg('resume', 'false') === 'true'

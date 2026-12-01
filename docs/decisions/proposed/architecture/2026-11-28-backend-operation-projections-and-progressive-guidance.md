@@ -6,7 +6,7 @@ Status: proposed
 
 > 注：本提案中关于单一 `Clinical Risk Tier` 真源与住院/门诊高危操作确认红线的决策已由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；本提案继续保留四层渐进指导、Agent-First CLI 扩展旗标与 2026 Stateless MCP 门面等后续演进规划。
 
-基于对仓库 [HIS Operation Catalog](../../../../packages/contracts/src/his-operations.ts) 与 `skills/*/SKILL.md` 的实测分析，ClinMesh 后端操作面面临五个结构性问题：
+基于对仓库 [HIS Operation Catalog](../../../../packages/contracts/src/his-operations.ts) 与 `apps/cli/skills/*/SKILL.md` 的实测分析，ClinMesh 后端操作面面临五个结构性问题：
 
 1. **工具定义与静态 Skill 严重膨胀**：仓库已有 `225` 个规范 HIS Operations（`read: 79`、`write: 103`、`high-risk-write: 43`）。若按传统 MCP 平铺全量 JSON Schema，首轮即消耗约 `51,283` tokens（单岗位住院医生 `77` 项仍需 ~`19,897` tokens，门诊医生 `73` 项需 ~`16,670` tokens）；而现有单体 Skill 文件同样过度膨胀（`clinmesh-inpatient/SKILL.md` 达 `95 KB` / ~`27,634` tokens），反而比直接暴露 schema 更重。
 2. **内置工具与规范目录割裂且绑定语言实现**：Step 3 在 `agent-session-service.ts` 手写了 5 个仅返回拼接中文纯文本的只读工具，既无法复用全院 `79` 个规范只读操作，也没有 `structuredOutputSchema`，无法支持多步编程式聚合；同时若将 Agent 层硬耦合于特定宿主运行时，会在未来后端拆出或改写为 Rust/Go 服务时造成架构返工。
@@ -32,7 +32,7 @@ Status: proposed
    - 3–5 个高频固定多步只读核查沉淀为确定性 `Clinical Workflow Macro` 并登记于只读目录，供内置助手、CLI 与 MCP 共享。
    - 基线启用 `@earendil-works/pi-durable/tool-search` + 宏工作流（~`1,000–1,500` tokens）；增强档位叠加 `@earendil-works/pi-durable/codemode`（Node 用 `CodemodeSandbox`，边缘可选 `RemoteCodemodeSandbox`，无沙箱自动回退基线）。
 5. **一等门面 A：Agent-First CLI**：
-   - 省 Token 有界读取旗标（`--summary`、`--compact`、`--fields`、`--tail`、`--since`）；`stdout` 纯 JSON / `stderr` 放游标与警告；宏读命令 + 局部精准补丁（带 `--base-revision`）+ `--dry-run` + 工作区内 `--*-file`；Agent 运行内自动确定性幂等键；分组 `--help` 与缺参自动回显 Help；`<3 KB` 瘦身 `skills/` 路由卡。
+   - 省 Token 有界读取旗标（`--summary`、`--compact`、`--fields`、`--tail`、`--since`）；`stdout` 纯 JSON / `stderr` 放游标与警告；宏读命令 + 局部精准补丁（带 `--base-revision`）+ `--dry-run` + 工作区内 `--*-file`；Agent 运行内自动确定性幂等键；分组 `--help` 与缺参自动回显 Help；`<3 KB` 瘦身 `apps/cli/skills/` 路由卡。
 6. **一等门面 B：2026 Stateless Progressive MCP（独立模块 `mod-mcp`）**：
    - 遵循 MCP `2026-07-28` 无状态 Streamable HTTP（`POST /api/mcp`、`server/discover`、`_meta`、`Mcp-Method`/`Mcp-Name`、严格 `Origin` 校验、`ttlMs`/`cacheScope`）。
    - 仅暴露 3 个固定渐进元工具（`clinmesh_search_operations`、`clinmesh_get_operation`、`clinmesh_run_operation`）+ 只读 `MCP Resources` + 复用 `Clinical Playbook` 的 `MCP Prompts` + `Tool Annotations`；浏览器实时界面协同由 WebMCP（`@ui-sdk/react` `registerTools`）承担。

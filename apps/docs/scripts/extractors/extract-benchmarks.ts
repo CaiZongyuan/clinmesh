@@ -317,6 +317,9 @@ const rawFrontendMetricsSchema = z.object({
   snapshotControlsCount: z.number().optional(),
   sidebarControlsExposed: z.number().optional(),
   snapshotChars: z.number().optional(),
+  humanEditPreserved: z.boolean().optional(),
+  humanEditBeforeChars: z.number().optional(),
+  humanEditAfterChars: z.number().optional(),
   humanEditedBeforeValue: z.string().optional(),
   humanEditedAfterValue: z.string().optional(),
   humanEditedAfterUndoValue: z.string().optional(),
@@ -352,6 +355,7 @@ const rawRunSchema = z.object({
   toolErrorCount: z.number(),
   avgTtftMs: z.number().nullable(),
   firstTurnTtftMs: z.number().nullable(),
+  finalAnswerChars: z.number().optional(),
   finalAnswerPreview: z.string().optional(),
   finalAnswerFull: z.string().optional(),
   turns: z.array(rawTurnSchema).optional(),
@@ -668,7 +672,11 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
   })
 
   const runs: BenchmarkTraceRun[] = sortedRawRuns.map((rawRun) => {
-    const fullAnswerLen = rawRun.finalAnswerFull?.length ?? rawRun.finalAnswerPreview?.length ?? 0
+    const fullAnswerLen =
+      rawRun.finalAnswerFull?.length
+      ?? rawRun.finalAnswerPreview?.length
+      ?? rawRun.finalAnswerChars
+      ?? 0
     counters.rawAnswerCharsDropped +=
       (rawRun.finalAnswerFull?.length ?? 0) + (rawRun.finalAnswerPreview?.length ?? 0)
 
@@ -760,7 +768,9 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
       const preserved =
         fm.humanEditedBeforeValue !== undefined && fm.humanEditedAfterValue !== undefined
           ? fm.humanEditedBeforeValue === fm.humanEditedAfterValue
-          : undefined
+          : fm.humanEditPreserved
+      const humanEditBeforeChars = fm.humanEditedBeforeValue?.length ?? fm.humanEditBeforeChars
+      const humanEditAfterChars = fm.humanEditedAfterValue?.length ?? fm.humanEditAfterChars
       frontendMetrics = {
         ...(fm.snapshotControlsCount !== undefined
           ? { snapshotControlsCount: fm.snapshotControlsCount }
@@ -770,12 +780,8 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
           : {}),
         ...(fm.snapshotChars !== undefined ? { snapshotChars: fm.snapshotChars } : {}),
         ...(preserved !== undefined ? { humanEditPreserved: preserved } : {}),
-        ...(fm.humanEditedBeforeValue !== undefined
-          ? { humanEditBeforeChars: fm.humanEditedBeforeValue.length }
-          : {}),
-        ...(fm.humanEditedAfterValue !== undefined
-          ? { humanEditAfterChars: fm.humanEditedAfterValue.length }
-          : {}),
+        ...(humanEditBeforeChars !== undefined ? { humanEditBeforeChars } : {}),
+        ...(humanEditAfterChars !== undefined ? { humanEditAfterChars } : {}),
         ...(fm.agentFieldAfterUndoCleared !== undefined
           ? { agentFieldAfterUndoCleared: fm.agentFieldAfterUndoCleared }
           : {}),
@@ -856,7 +862,9 @@ export function extractBenchmarksProjection(rootDir: string): BenchmarkTracesPro
       secretMatchesRedacted: counters.secretMatchesRedacted,
       truncatedPreviews: counters.truncatedPreviews,
       rawAnswerCharsDropped: counters.rawAnswerCharsDropped,
-      note: '提取阶段已剥离全部模型长回复原文与手改表单原文，对隐藏病例真值及关联病种字面量完成正则脱敏，并阻断凭证与本机路径泄露。',
+      note: counters.redactedLiterals === 0 && counters.rawAnswerCharsDropped === 0
+        ? '随库源 JSON 已预脱敏并剥离模型长回复与手改表单原文；提取期持续执行隐藏病例真值脱敏、凭证与本机路径阻断及构建期零泄露校验。'
+        : '提取阶段已剥离全部模型长回复原文与手改表单原文，对隐藏病例真值及关联病种字面量完成正则脱敏，并阻断凭证与本机路径泄露。',
     },
     sources: {
       latestResults: latestRelPath,

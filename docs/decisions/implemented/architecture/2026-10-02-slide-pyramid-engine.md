@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-**`tiled-pyramid` 引擎使用 OpenSeadragon 6.1.1（BSD-3-Clause）。** 它通过了 DSH 产物的三项检查，平移、连续缩放、触控手势、导航小图和瓦片调度不需要自行实现。
+**`tiled-pyramid` 引擎使用 OpenSeadragon 6.1.1（BSD-3-Clause）。** 它在选型时通过了历史 DSH 产物的三项检查（DSH Surface 与 React 18 宿主现已退役移除，现行 standalone Web React 19 沿用本引擎），平移、连续缩放、触控手势、导航小图和瓦片调度不需要自行实现。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -38,7 +38,7 @@ Status: implemented
 
 **引用 OpenSeadragon 的默认入口。** 写法最直接并自带类型，但产物超出选型时的预算约 9 千字节。
 
-**让 OpenSeadragon 按 URL 读取瓦片（`loadTilesWithAjax` 加凭证）。** 接入最少，但瓦片请求会绕过外壳的读取函数：DSH 通道的代理路径、统一的错误处理和取消都要在引擎里重做一遍，管理员复核预览等其他调用方也无法复用同一引擎。
+**让 OpenSeadragon 按 URL 读取瓦片（`loadTilesWithAjax` 加凭证）。** 接入最少，但瓦片请求会绕过外壳的读取函数：历史 DSH 通道的代理路径（现已退役）、统一的错误处理和取消都要在引擎里重做一遍，管理员复核预览等其他调用方也无法复用同一引擎。
 
 **把 `ImageBitmap` 直接交给 OpenSeadragon。** 二维 canvas 绘制只接受 `context2d`，OpenSeadragon 会自行转换，但它没有为 `ImageBitmap` 登记释放函数；补上需要修改全局转换器。引擎自己完成转换并释放，不依赖全局状态。
 
@@ -48,7 +48,7 @@ Status: implemented
 
 引擎验收时的完整 DSH 产物为 3,995,150 字节（DSH Surface 产物链已随主干清理移除，standalone Web 仍沿用本 OpenSeadragon 引擎与 `React.lazy` 懒加载边界）。后续若在受限单文件宿主复用本引擎且体积余量不足时，仍可优先考虑换为轻量自研瓦片实现。
 
-OpenSeadragon 随 Surface 一起加载和初始化，不阅片的页面也承担这部分解析开销。它在模块初始化时探测 canvas 支持，jsdom 下的 Web 测试会因此打印 `getContext` 未实现的提示，不影响结果。产物中包含 OpenSeadragon 的图像转换 Worker 源码，当前配置不会启动它。
+在选型当时的历史 DSH Surface 单文件产物中，OpenSeadragon 曾随 Surface 一起加载初始化；在现行 standalone Web 中已通过 `React.lazy` 懒加载隔离不阅片页面的解析开销。它在模块初始化时探测 canvas 支持，jsdom 下的 Web 测试会因此打印 `getContext` 未实现的提示，不影响结果。产物中包含 OpenSeadragon 的图像转换 Worker 源码，当前配置不会启动它。
 
 层级选择阈值与 OpenSeadragon 的 `minPixelRatio` 绑定。修改 `minLevelPixelOnScreen`、升级 OpenSeadragon 或改用其他绘制方式后，需要重新运行合成金字塔的浏览器合同。OpenSeadragon 的动画和瓦片调度按真实渲染帧推进，该合同用 Playwright 的真实时钟运行，不使用 Chrome 的虚拟时间。
 
@@ -65,4 +65,4 @@ OpenSeadragon 随 Surface 一起加载和初始化，不阅片的页面也承担
 | standalone Web | 240 | 约 6.9 MB | 约 2.0 s | 8 ms / 21 ms | 6 |
 | DSH（经宿主代理） | 240 | 约 6.7 MB | 约 2.0 s | 10 ms / 30 ms | 6 |
 
-DSH 代理为每个瓦片增加约 2 ms。从首屏连续放大到 20× 的过程中两个通道各读取 53–65 个瓦片，单瓦片 P95 都是 10 ms。首屏的全部瓦片少于缓存条目上限，放大后淘汰的是不在画面内的瓦片。这些是跨机器不稳定的时间指标，只在真实入口验证中记录，不作为门禁；门禁由 Server HTTP 合同持有（每个瓦片请求固定的只读语句数、零写入、零 Audit Event、零 Action Trace）。
+历史 DSH 代理（现已退役）在选型实测中曾为每个瓦片增加约 2 ms。从首屏连续放大到 20× 的过程中两个通道各读取 53–65 个瓦片，单瓦片 P95 都是 10 ms。首屏的全部瓦片少于缓存条目上限，放大后淘汰的是不在画面内的瓦片。这些是跨机器不稳定的时间指标，只在真实入口验证中记录，不作为门禁；门禁由 Server HTTP 合同持有（每个瓦片请求固定的只读语句数、零写入、零 Audit Event、零 Action Trace）。

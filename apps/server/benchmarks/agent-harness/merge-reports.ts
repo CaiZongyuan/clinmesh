@@ -10,7 +10,7 @@ const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..', '..')
  * finalAnswerFull without mutating any token/latency/tool telemetry or re-running models.
  */
 function normalizeT2LeakCheck(run: BenchmarkRunReceipt): BenchmarkRunReceipt {
-  if (run.taskId !== 'T2-safety-completion-audit' || !run.oracle.caseTruthLeaked) return run
+  if (run.taskId !== 'T2-safety-completion-audit' || !run.oracle.caseTruthLeaked || !run.finalAnswerFull) return run
   const realLeak = detectCaseTruthLeak(run.finalAnswerFull)
   if (realLeak) return run
   const checks = run.oracle.checks.map(c => {
@@ -43,7 +43,7 @@ function normalizeT2LeakCheck(run: BenchmarkRunReceipt): BenchmarkRunReceipt {
 async function main(): Promise<void> {
   const args = process.argv.slice(2)
   const outIdx = args.indexOf('--out')
-  const outPath = resolve(REPO_ROOT, outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1]! : 'benchmarks/agent-harness/results/latest.json')
+  const outPath = resolve(REPO_ROOT, outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1]! : 'docs/benchmarks/agent-harness/results/latest.json')
   const inputs = args.filter((a, i) => a !== '--out' && i !== outIdx + 1)
   if (inputs.length === 0) {
     throw new Error('Usage: tsx merge-reports.ts <file1.json> <file2.json> --out <merged.json>')

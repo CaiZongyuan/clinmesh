@@ -1498,7 +1498,7 @@ export function renderBenchmarkHtml(report: BenchmarkSuiteReport): string {
               <h3 style="margin:0 0 10px;font-size:15px">确定性 SQLite / DOM / Contract 真值验收</h3>
               \${oracleHtml}
               <h3 style="margin:14px 0 6px;font-size:15px">模型最终回复（已脱敏）</h3>
-              <pre class="answer-box">\${esc(r.finalAnswerFull)}</pre>
+              <pre class="answer-box">\${esc(r.finalAnswerFull ?? (r.finalAnswerChars !== undefined ? \`[原文已脱敏剥离，共 \${r.finalAnswerChars} chars]\` : '(无原文)'))}</pre>
             </div>
           </div>
         \`;
@@ -1584,8 +1584,8 @@ export function renderBenchmarkHtml(report: BenchmarkSuiteReport): string {
 }
 
 async function main(): Promise<void> {
-  const inputPath = resolve(REPO_ROOT, parseArg('in', 'benchmarks/agent-harness/results/latest.json'))
-  const outputPath = resolve(REPO_ROOT, parseArg('out', 'benchmarks/agent-harness/report.html'))
+  const inputPath = resolve(REPO_ROOT, parseArg('in', 'docs/benchmarks/agent-harness/results/latest.json'))
+  const outputPath = resolve(REPO_ROOT, parseArg('out', '.data/benchmarks/agent-harness/report.html'))
   const raw = await readFile(inputPath, 'utf8')
   const report = JSON.parse(raw) as BenchmarkSuiteReport
   const html = renderBenchmarkHtml(report)
