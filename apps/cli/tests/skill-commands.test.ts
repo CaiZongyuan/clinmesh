@@ -936,6 +936,21 @@ describe('ClinMesh CLI Agent Skills', () => {
     expect(skillNames).toEqual(expectedSkills)
 
     const sharedPaths = ['auth login', 'auth logout', 'auth role use', 'auth status', 'context show', 'operations list', 'operations schema']
+    const administratorDataPaths = [
+      'data list',
+      'data inspect',
+      'data schema',
+      'data sync',
+      'data pack list',
+      'data pack verify',
+      'data pack activate',
+      'data pack switch',
+      'data pack rollback',
+      'data pack push',
+      'data pack pull',
+      'data remote list',
+      'data remote discover',
+    ]
     const program = createCliProgram({
       stderr: { write: () => undefined },
       stdout: { write: () => undefined },
@@ -954,13 +969,19 @@ describe('ClinMesh CLI Agent Skills', () => {
         )
       }
       expect(commands.some(command => command.includes('agent client') || command.includes('agent grant'))).toBe(false)
+      const matchedAdminDataPaths = new Set<string>()
       for (const line of commands) {
         const { commandPath, operation } = inspectExample(program, line)
         const matchesShared = sharedPaths.includes(commandPath)
-        expect(operation !== undefined || matchesShared, `${skillName}: ${line}`).toBe(true)
+        const matchesAdminData = skillName === 'clinmesh-administrator' && administratorDataPaths.includes(commandPath)
+        if (matchesAdminData) matchedAdminDataPaths.add(commandPath)
+        expect(operation !== undefined || matchesShared || matchesAdminData, `${skillName}: ${line}`).toBe(true)
         if (operation !== undefined && operation.id !== 'command.receipt.get') {
           expect(operation.skill, `${skillName}: ${operation.id}`).toBe(skillName)
         }
+      }
+      if (skillName === 'clinmesh-administrator') {
+        expect([...matchedAdminDataPaths].toSorted()).toEqual([...administratorDataPaths].toSorted())
       }
     }
     expect(() => inspectExample(program, 'clinmesh patient search --bogus value'))

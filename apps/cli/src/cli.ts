@@ -26,6 +26,7 @@ import {
   parseHttpResponse,
   transportError,
 } from './http-executor.ts'
+import { registerDataCommands } from './data-commands.ts'
 
 interface WritableStream {
   write(chunk: string): unknown
@@ -910,6 +911,25 @@ export function createCliProgram(
     .action((operationId: string) => {
       writeSuccess({ operation: operationSchema(getHisOperation(operationId)) })
     })
+
+  registerDataCommands(program, {
+    humanQuery: (profileName, operationId, path, schema) => humanQuery(
+      profileName,
+      operationId,
+      path,
+      schema,
+      dependencies,
+    ),
+    humanMutation: (profileName, operationId, path, body, schema) => humanMutation(
+      profileName,
+      operationId,
+      path,
+      body,
+      schema,
+      dependencies,
+    ),
+    writeSuccess,
+  })
 
   for (const operation of listHisOperations()) {
     registerOperation(program, operation, writeSuccess, dependencies)

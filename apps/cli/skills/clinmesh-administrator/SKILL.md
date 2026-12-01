@@ -44,3 +44,25 @@ clinmesh command receipt get --operation-id admin.authored-case-pack.prepare --i
 ```
 
 传输结果未知时保留原键与原输入先查询 `admin.authored-case-pack.prepare` 回执。`AUTHORED_CASE_PACK_EPOCH_CONFLICT` 表示受信上下文的 `epoch` 已变化，刷新上下文核对当前轮次后再决定新意图；`AUTHORED_CASE_PACK_PERSONA_RUNNING`（409）表示仍有运行中或已选修订病例的排队生成任务，待原任务全部结束后沿原键与原输入恢复；历史未选用病例仅有排队任务时，准备会原子终止这些旧任务并记为 `failed / PERSONA_JOB_SUPERSEDED`，已人工修订或已消费病例保持原选用与绑定。
+
+## 统一数据目录、数据包与远程仓治理（`clinmesh data`）
+
+管理员通过 `clinmesh data` 命令族管理统一数据目录（`DataCatalogStore`）、声明式医院配置包／参考数据包／病例包及外部 Artifact Remotes。所有命令均需要管理员人类会话档案（`--profile <name>`）。
+
+```bash
+clinmesh data list --profile <name> --category hospital --classification synthetic
+clinmesh data inspect <asset-id> --profile <name> --version <version>
+clinmesh data schema <asset-id> --profile <name> --version <version>
+clinmesh data sync --profile <name>
+clinmesh data pack list --profile <name> --pack-kind hospital-config-pack
+clinmesh data pack verify --profile <name> --pack-id <id> --version <version>
+clinmesh data pack activate --profile <name> --pack-kind hospital-config-pack --pack-id <id> --version <version>
+clinmesh data pack switch --profile <name> --pack-kind hospital-config-pack --pack-id <id> --version <version>
+clinmesh data pack rollback --profile <name> --pack-kind hospital-config-pack --pack-id <id>
+clinmesh data pack push --profile <name> --remote-id <remote-id> --pack-id <id> --version <version>
+clinmesh data pack pull --profile <name> --remote-id <remote-id> --pack-id <id> --version <version>
+clinmesh data remote list --profile <name>
+clinmesh data remote discover <remote-id> --profile <name>
+```
+
+数据包激活、切换与回滚严格遵循 **Epoch 版本冻结（Epoch Version Freeze）**：工作空间级切换仅记录为下次新 `Epoch` 生效（`effectiveFor: "next-epoch"`），绝不改写已激活或历史 `Epoch` 的快照与绑定；直接修改 `epoch:*` 作用域会返回 `EPOCH_BINDING_IMMUTABLE`。`pack push` 强制执行两区隐私隔离：含 `controlled-deidentified` 分类（或 `origin: deidentified-real` / `redistribution: false`）的病例包仅允许推送到 `private` 远程仓，推送到 `public` 远程仓会被拒绝并返回 `REMOTE_VISIBILITY_VIOLATION`。本地 `--pack-dir` 与 `--bundle-dir` 仅允许位于工作空间 `data/` 或运行时 `.data/` 根目录下，越界路径返回 `INVALID_PATH`。

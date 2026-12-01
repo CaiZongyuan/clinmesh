@@ -1,5 +1,26 @@
+import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
 import type { RepositoryContext } from './fhir-repository.ts'
+
+const workspaceStateRowSchema = z.object({
+  workspace_id: z.string(),
+  active_epoch: z.string().nullable(),
+  policy_version: z.number().int(),
+})
+
+const scenarioRunIdRowSchema = z.object({
+  scenario_run_id: z.string(),
+})
+
+const scenarioRunStatusRowSchema = z.object({
+  status: z.string(),
+})
+
+const activeWorkspaceRowSchema = z.object({
+  workspaceId: z.string(),
+  epoch: z.string(),
+  scenarioRunId: z.string(),
+})
 
 export interface InstallWorkspaceInput extends RepositoryContext {
   scenarioId: string
@@ -101,5 +122,63 @@ export class WorkspaceRepository {
     if (row === undefined) {
       throw new WorkspaceContextError('The Workspace, Epoch, or Scenario Run is unknown')
     }
+  }
+
+  getWorkspaceState(workspaceId: string): {
+    readonly workspaceId: string
+    readonly activeEpoch: string | null
+    readonly policyVersion: number
+  } | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT workspace_id, active_epoch, policy_version
+      FROM workspace
+      WHERE workspace_id = ?
+    `).get(workspaceId)
+    if (raw === undefined) return undefined
+    const row = workspaceStateRowSchema.parse(raw)
+    return {
+      workspaceId: row.workspace_id,
+      activeEpoch: row.active_epoch,
+      policyVersion: row.policy_version,
+    }
+  }
+
+  getActiveScenarioRunId(workspaceId: string, epoch: string): string | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT scenario_run_id
+      FROM scenario_run
+      WHERE workspace_id = ? AND epoch = ?
+      ORDER BY started_at DESC, scenario_run_id DESC
+      LIMIT 1
+    `).get(workspaceId, epoch)
+    if (raw === undefined) return undefined
+    return scenarioRunIdRowSchema.parse(raw).scenario_run_id
+  }
+
+  getScenarioRunStatus(workspaceId: string, epoch: string, scenarioRunId: string): string | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT status
+      FROM scenario_run
+      WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+    `).get(workspaceId, epoch, scenarioRunId)
+    if (raw === undefined) return undefined
+    return scenarioRunStatusRowSchema.parse(raw).status
+  }
+
+  listActiveWorkspaces(): Array<{
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scenarioRunId: string
+  }> {
+    const rows = this.#database.driver.prepare(`
+      SELECT workspace.workspace_id AS workspaceId, workspace.active_epoch AS epoch,
+        run.scenario_run_id AS scenarioRunId
+      FROM workspace
+      JOIN scenario_run AS run
+        ON run.workspace_id = workspace.workspace_id
+       AND run.epoch = workspace.active_epoch
+      WHERE workspace.active_epoch IS NOT NULL
+    `).all()
+    return z.array(activeWorkspaceRowSchema).parse(rows)
   }
 }

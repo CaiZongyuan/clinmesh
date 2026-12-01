@@ -31,7 +31,6 @@ import { inpatientDrgPayerReviewCreateInputSchema } from '@clinmesh/contracts/in
 import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { InpatientError, type InpatientService } from './application/inpatient-service.ts'
 import { inpatientRegistrationInputSchema, inpatientBedInputSchema, inpatientSwapInputSchema, advanceVirtualTimeInputSchema, inpatientReferralInputSchema } from '@clinmesh/contracts/inpatient'
-import { randomUUID } from 'node:crypto'
 import { chargeAdjustmentInputSchema, refundConfirmInputSchema, refundPreviewInputSchema, refundAllocationPreviewInputSchema, refundRecoverInputSchema } from '@clinmesh/contracts/refunds'
 import { modelUsageFilterSchema, modelUsageControlUpdateSchema, modelUsageReconcileSchema, modelUsageRepriceSchema, modelUsageRetentionUpdateSchema } from '@clinmesh/contracts/model-usage'
 import { ModelUsagePolicyError } from './application/model-usage-control.ts'
@@ -39,10 +38,6 @@ import type { ModelUsageService } from './application/model-usage-service.ts'
 import { extname } from 'node:path'
 import type { HealthResponse } from '@clinmesh/contracts/health'
 import { syntheticCaseRegistrationListInputSchema } from '@clinmesh/contracts/his-operations'
-import {
-  createAgentCapabilityGrantInputSchema,
-  createAgentClientInputSchema,
-} from '@clinmesh/contracts/agent'
 import {
   resetScenarioRequestSchema,
   paymentTendersSchema,
@@ -82,9 +77,6 @@ import {
   deletePrescriptionDraftRequestSchema,
   issueLaboratoryRequestRequestSchema,
   issuePrescriptionRequestSchema,
-  laboratoryServiceCandidateSearchInputSchema,
-  laboratoryServicePublicationJobSchema,
-  publishLaboratoryServicesRequestSchema,
   orderHospitalServiceRequestSchema,
   previewClinicalDocumentSignRequestSchema,
   cancelClinicalDocumentSignRequestSchema,
@@ -121,15 +113,29 @@ import {
   startSyntheticCaseRequestSchema,
   updateSyntheticPatientProfileRequestSchema,
 } from '@clinmesh/contracts/scenario'
-import type { IdentityService } from './application/identity-service.ts'
-import { IdentityError } from './application/identity-service.ts'
+import type { IdentityService } from './modules/identity/index.ts'
+import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
 import type { InvestigationService } from './application/investigation-service.ts'
-import type { LaboratoryServicePublisher } from './application/laboratory-service-publisher.ts'
 import {
+  createHospitalCatalogRouter,
   LaboratoryServicePublisherError,
-} from './application/laboratory-service-publisher.ts'
-import type { ReferenceDataService } from './application/reference-data-service.ts'
-import { ReferenceDataError } from './application/reference-data-service.ts'
+  ReferenceDataError,
+  type LaboratoryServicePublisher,
+  type ReferenceDataService,
+} from './modules/hospital-catalog/index.ts'
+import {
+  createDataGovernanceRouter,
+  DataGovernanceError,
+  type DataGovernancePort,
+} from './modules/data-governance/index.ts'
+import type { ModuleHost } from './kernel/index.ts'
+import {
+  apiErrorBody,
+  ensureRequestCorrelationId,
+  invalidInputResponse,
+  requestCorrelationId,
+  requestIdempotencyKey,
+} from './http/http-helpers.ts'
 import {
   CommandConflictError,
   CommandReceiptNotFoundError,
@@ -185,6 +191,8 @@ interface FhirRuntime {
 }
 
 export interface CreateAppOptions {
+  dataGovernance?: DataGovernancePort
+  moduleHost?: ModuleHost
   modelUsage?: ModelUsageService
   inpatient?: InpatientService
   doctorRecommendations?: DoctorRecommendationsService
@@ -213,16 +221,6 @@ export interface CreateAppOptions {
   webRoot?: string
 }
 
-const requestCorrelationIds = new WeakMap<Request, string>()
-
-function requestCorrelationId(context: Context): string {
-  const existing = requestCorrelationIds.get(context.req.raw)
-  if (existing !== undefined) return existing
-  const correlationId = randomUUID()
-  requestCorrelationIds.set(context.req.raw, correlationId)
-  return correlationId
-}
-
 const pixelBlockIndexSchema = z.string().regex(/^(0|[1-9]\d{0,5})$/).transform(Number)
 const pixelBlockPositionSchema = z.object({
   blockIndex: pixelBlockIndexSchema,
@@ -244,30 +242,6 @@ function operationOutcome(code: string, diagnostics: string) {
   }
 }
 
-function apiErrorBody(
-  context: Context,
-  code: string,
-  message: string,
-  conflict?: unknown,
-  reason?: string,
-  clinicalQuality?: unknown,
-) {
-  return {
-    error: {
-      ...(clinicalQuality === undefined ? {} : { clinicalQuality }),
-      code,
-      ...(conflict === undefined ? {} : { conflict }),
-      correlationId: requestCorrelationId(context),
-      message,
-      ...(reason === undefined ? {} : { reason }),
-    },
-  }
-}
-
-function invalidInputResponse(context: Context, message = 'The request is invalid') {
-  return context.json(apiErrorBody(context, 'INVALID_INPUT', message), 400)
-}
-
 function apiErrorResponse(
   context: Context,
   error: unknown,
@@ -278,6 +252,15 @@ function apiErrorResponse(
   }
   if (error instanceof ClinicalQualityError) {
     return context.json(apiErrorBody(context, error.code, error.message, undefined, undefined, error.check), error.status)
+  }
+  if (error instanceof DataGovernanceError) {
+    const base = apiErrorBody(context, error.code, error.message)
+    return context.json(
+      error.details === undefined
+        ? base
+        : { ...base, error: { ...base.error, details: error.details } },
+      error.status,
+    )
   }
     if (
       error instanceof IdentityError
@@ -367,10 +350,6 @@ const referenceCatalogQuerySchema = z.object({
   query: z.string().trim().min(2).max(100).optional(),
 }).strict()
 
-const referenceMedicationCatalogQuerySchema = referenceCatalogQuerySchema.extend({
-  query: z.string().trim().min(1).max(100).optional(),
-}).strict()
-
 function referenceCatalogQuery(context: Context): {
   page: number
   pageSize: number
@@ -384,50 +363,11 @@ function referenceCatalogQuery(context: Context): {
   }
 }
 
-function referenceMedicationCatalogQuery(context: Context): {
-  page: number
-  pageSize: number
-  query?: string
-} {
-  const parsed = referenceMedicationCatalogQuerySchema.parse(context.req.query())
-  return {
-    page: parsed.page,
-    pageSize: parsed.pageSize,
-    ...(parsed.query === undefined ? {} : { query: parsed.query }),
-  }
-}
-
-const laboratoryServiceCandidateQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(50).default(20),
-  panelOnly: z.enum(['false', 'true']).transform(value => value === 'true').default(false),
-  query: z.string().trim().min(2).max(100).optional(),
-  sourceDataset: z.enum(['laboratory-cn', 'loinc-zh-cn']).optional(),
-}).strict()
-
-function laboratoryServiceCandidateQuery(context: Context) {
-  const parsed = laboratoryServiceCandidateSearchInputSchema.parse(
-    laboratoryServiceCandidateQuerySchema.parse(context.req.query()),
-  )
-  return {
-    page: parsed.page,
-    pageSize: parsed.pageSize,
-    panelOnly: parsed.panelOnly,
-    ...(parsed.query === undefined ? {} : { query: parsed.query }),
-    ...(parsed.sourceDataset === undefined ? {} : { sourceDataset: parsed.sourceDataset }),
-  }
-}
-
-function requestIdempotencyKey(context: Context): string {
-  return z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-}
-
 export function createApp(options: CreateAppOptions = {}): Hono {
   const app = new Hono()
 
   app.use('*', async (context, next) => {
-    const correlationId = randomUUID()
-    requestCorrelationIds.set(context.req.raw, correlationId)
+    const correlationId = ensureRequestCorrelationId(context)
     await next()
     context.header('X-Correlation-Id', correlationId)
   })
@@ -467,188 +407,94 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     return context.json(response)
   })
 
-  if (options.identity !== undefined) {
+  if (options.moduleHost !== undefined) {
+    app.route('/', options.moduleHost.app)
+  } else if (options.identity !== undefined) {
+    app.route('/', createIdentityRouter({ identity: options.identity }))
+    if (options.referenceData !== undefined || options.laboratoryServicePublisher !== undefined) {
+      app.route('/', createHospitalCatalogRouter({
+        identity: options.identity,
+        ...(options.referenceData === undefined ? {} : { referenceData: options.referenceData }),
+        ...(options.laboratoryServicePublisher === undefined
+          ? {}
+          : { laboratoryServicePublisher: options.laboratoryServicePublisher }),
+      }))
+    }
+    if (options.dataGovernance !== undefined) {
+      app.route('/', createDataGovernanceRouter({
+        identity: options.identity,
+        dataGovernance: options.dataGovernance,
+      }))
+    }
+  }
+
+  if (options.identity !== undefined && options.modelUsage !== undefined) {
     const identity = options.identity
-    if (options.modelUsage !== undefined) {
-      const usage = options.modelUsage
-      app.get('/api/model-usage/retention', async context => {
-        try {
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(usage.retention(session.actor.workspaceId))
-        } catch (error) { return apiErrorResponse(context, error) }
-      })
-      app.put('/api/model-usage/retention', async context => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(usage.updateRetention(session.actor, modelUsageRetentionUpdateSchema.parse(await context.req.json()), requestIdempotencyKey(context)))
-        } catch (error) { return apiErrorResponse(context, error) }
-      })
-      app.get('/api/model-usage/pricing', async context => {
-        try {
-          await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(usage.pricing())
-        } catch (error) { return apiErrorResponse(context, error) }
-      })
-      for (const operation of ['reconcile', 'reprice'] as const) {
-        app.post(`/api/model-usage/requests/:attemptId/${operation}`, async context => {
-          try {
-            identity.assertTrustedMutation(context.req.raw.headers)
-            const id = z.uuid().parse(context.req.param('attemptId'))
-            const body: unknown = await context.req.json()
-            const administrator = await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
-            return context.json(operation === 'reconcile'
-              ? usage.reconcile(administrator, id, modelUsageReconcileSchema.parse(body), requestIdempotencyKey(context), true)
-              : usage.reprice(administrator, id, modelUsageRepriceSchema.parse(body), requestIdempotencyKey(context), true))
-          } catch (error) { return apiErrorResponse(context, error) }
-        })
-      }
-      app.get('/api/model-usage/control', async context => {
-        try {
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(usage.controlFor(session.actor))
-        } catch (error) { return apiErrorResponse(context, error) }
-      })
-      app.put('/api/model-usage/control', async context => {
+    const usage = options.modelUsage
+    app.get('/api/model-usage/retention', async context => {
+      try {
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        return context.json(usage.retention(session.actor.workspaceId))
+      } catch (error) { return apiErrorResponse(context, error) }
+    })
+    app.put('/api/model-usage/retention', async context => {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        return context.json(usage.updateRetention(session.actor, modelUsageRetentionUpdateSchema.parse(await context.req.json()), requestIdempotencyKey(context)))
+      } catch (error) { return apiErrorResponse(context, error) }
+    })
+    app.get('/api/model-usage/pricing', async context => {
+      try {
+        await identity.resolveSessionContext(context.req.raw.headers)
+        return context.json(usage.pricing())
+      } catch (error) { return apiErrorResponse(context, error) }
+    })
+    for (const operation of ['reconcile', 'reprice'] as const) {
+      app.post(`/api/model-usage/requests/:attemptId/${operation}`, async context => {
         try {
           identity.assertTrustedMutation(context.req.raw.headers)
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(usage.updateControl(session.actor, modelUsageControlUpdateSchema.parse(await context.req.json()), requestIdempotencyKey(context)))
-        } catch (error) { return apiErrorResponse(context, error) }
-      })
-      app.get('/api/model-usage/overview', async context => {
-        try {
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(usage.overview(session.actor, modelUsageFilterSchema.parse(context.req.query())))
-        } catch (error) { return apiErrorResponse(context, error) }
-      })
-      app.get('/api/model-usage/requests', async context => {
-        try {
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(usage.list(session.actor, modelUsageFilterSchema.parse(context.req.query())))
-        } catch (error) { return apiErrorResponse(context, error) }
-      })
-      app.get('/api/model-usage/requests/:attemptId', async context => {
-        try {
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          const record = usage.detail(session.actor, z.string().uuid().parse(context.req.param('attemptId')))
-          return record === undefined ? context.json(apiErrorBody(context, 'NOT_FOUND', 'The model request was not found'), 404) : context.json(record)
+          const id = z.uuid().parse(context.req.param('attemptId'))
+          const body: unknown = await context.req.json()
+          const administrator = await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+          return context.json(operation === 'reconcile'
+            ? usage.reconcile(administrator, id, modelUsageReconcileSchema.parse(body), requestIdempotencyKey(context), true)
+            : usage.reprice(administrator, id, modelUsageRepriceSchema.parse(body), requestIdempotencyKey(context), true))
         } catch (error) { return apiErrorResponse(context, error) }
       })
     }
-    app.post('/api/auth/sign-up/email', context => context.json(apiErrorBody(
-      context,
-      'PUBLIC_SIGN_UP_DISABLED',
-      'Public account registration is disabled',
-    ), 403))
-    app.get('/api/auth/context', async (context) => {
+    app.get('/api/model-usage/control', async context => {
       try {
-        return context.json(await identity.resolveSessionContext(context.req.raw.headers))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        return context.json(usage.controlFor(session.actor))
+      } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.post('/api/auth/role', async (context) => {
+    app.put('/api/model-usage/control', async context => {
       try {
-        const input = z.object({
-          practitionerRoleId: z.string().min(1),
-        }).parse(await context.req.json())
-        return context.json(await identity.selectRole(
-          context.req.raw.headers,
-          input.practitionerRoleId,
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        return context.json(usage.updateControl(session.actor, modelUsageControlUpdateSchema.parse(await context.req.json()), requestIdempotencyKey(context)))
+      } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/agent/v1/clients', async (context) => {
+    app.get('/api/model-usage/overview', async context => {
       try {
-        return context.json(await identity.listAgentClients(context.req.raw.headers))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        return context.json(usage.overview(session.actor, modelUsageFilterSchema.parse(context.req.query())))
+      } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/agent/v1/clients/:agentClientId', async (context) => {
+    app.get('/api/model-usage/requests', async context => {
       try {
-        const agentClientId = z.string().uuid().parse(context.req.param('agentClientId'))
-        return context.json(await identity.getAgentClient(context.req.raw.headers, agentClientId))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        return context.json(usage.list(session.actor, modelUsageFilterSchema.parse(context.req.query())))
+      } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.post('/api/agent/v1/clients', async (context) => {
+    app.get('/api/model-usage/requests/:attemptId', async context => {
       try {
-        const input = createAgentClientInputSchema.parse(await context.req.json())
-        return context.json(await identity.createAgentClient(
-          context.req.raw.headers,
-          input,
-          requestIdempotencyKey(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        const record = usage.detail(session.actor, z.string().uuid().parse(context.req.param('attemptId')))
+        return record === undefined ? context.json(apiErrorBody(context, 'NOT_FOUND', 'The model request was not found'), 404) : context.json(record)
+      } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.post('/api/agent/v1/clients/:agentClientId/actions/disable', async (context) => {
-      try {
-        z.object({}).strict().parse(await context.req.json())
-        const agentClientId = z.string().uuid().parse(context.req.param('agentClientId'))
-        return context.json(await identity.disableAgentClient(
-          context.req.raw.headers,
-          agentClientId,
-          requestIdempotencyKey(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/agent/v1/grants', async (context) => {
-      try {
-        return context.json(await identity.listAgentGrants(context.req.raw.headers))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/agent/v1/grants/:grantId', async (context) => {
-      try {
-        const grantId = z.string().uuid().parse(context.req.param('grantId'))
-        return context.json(await identity.getAgentGrant(context.req.raw.headers, grantId))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/agent/v1/grants', async (context) => {
-      try {
-        const input = createAgentCapabilityGrantInputSchema.parse(await context.req.json())
-        return context.json(await identity.createAgentGrant(
-          context.req.raw.headers,
-          input,
-          requestIdempotencyKey(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/agent/v1/grants/:grantId/actions/revoke', async (context) => {
-      try {
-        z.object({}).strict().parse(await context.req.json())
-        const grantId = z.string().uuid().parse(context.req.param('grantId'))
-        return context.json(await identity.revokeAgentGrant(
-          context.req.raw.headers,
-          grantId,
-          requestIdempotencyKey(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/agent/v1/context', async (context) => {
-      try {
-        return context.json(await identity.resolveAgentCapabilityContext(context.req.raw.headers))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.all('/api/auth/*', context => identity.handle(context.req.raw))
   }
 
   if (options.identity !== undefined && options.scenario !== undefined) {
@@ -697,118 +543,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         }))
       } catch (error) {
         return apiErrorResponse(context, error, 'The Scenario installation request is invalid')
-      }
-    })
-  }
-
-  if (options.identity !== undefined && options.referenceData !== undefined) {
-    const identity = options.identity
-    const referenceData = options.referenceData
-    app.get('/api/sim/v1/reference-data/offline-inventories', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(referenceData.offlineInventories(session.actor, context.req.query()))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/sim/v1/reference-data/releases', async (context) => {
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(referenceData.list(session.actor))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/his/v1/reference-catalogs/diagnoses', async (context) => {
-      try {
-        const actor = await identity.resolveRequestActor(
-          context.req.raw.headers,
-          context.req.raw.method,
-          context.req.path,
-        )
-        return context.json(referenceData.searchDiagnoses(
-          actor,
-          referenceCatalogQuery(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/his/v1/reference-catalogs/medications', async (context) => {
-      try {
-        const actor = await identity.resolveRequestActor(
-          context.req.raw.headers,
-          context.req.raw.method,
-          context.req.path,
-        )
-        return context.json(referenceData.searchMedications(
-          actor,
-          referenceMedicationCatalogQuery(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/his/v1/reference-catalogs/laboratory', async (context) => {
-      try {
-        const actor = await identity.resolveRequestActor(
-          context.req.raw.headers,
-          context.req.raw.method,
-          context.req.path,
-        )
-        return context.json(referenceData.searchLaboratory(
-          actor,
-          referenceCatalogQuery(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-  }
-
-  if (options.identity !== undefined && options.laboratoryServicePublisher !== undefined) {
-    const identity = options.identity
-    const publisher = options.laboratoryServicePublisher
-    const actor = (context: Context) => identity.resolveRequestActor(
-      context.req.raw.headers,
-      context.req.raw.method,
-      context.req.path,
-    )
-    app.get('/api/his/v1/admin/laboratory-services/candidates', async (context) => {
-      try {
-        return context.json(publisher.candidates(
-          await actor(context),
-          laboratoryServiceCandidateQuery(context),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/admin/laboratory-services/actions/publish', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const request = publishLaboratoryServicesRequestSchema.parse(await context.req.json())
-        return context.json(await publisher.enqueue({
-          context: await actor(context),
-          entries: request.input.entries,
-          idempotencyKey: requestIdempotencyKey(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error, 'The Laboratory Service publication request is invalid')
-      }
-    })
-    app.get('/api/his/v1/admin/laboratory-services/jobs/:jobId', async (context) => {
-      try {
-        const jobId = laboratoryServicePublicationJobSchema.shape.jobId.parse(
-          context.req.param('jobId'),
-        )
-        return context.json(publisher.getJob(
-          await actor(context),
-          jobId,
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
       }
     })
   }

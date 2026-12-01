@@ -184,6 +184,11 @@ export class FhirRepository {
     return parseStoredResource(row.content_json)
   }
 
+  tryRead(context: RepositoryContext, resourceType: string, resourceId: string): FhirResource | undefined {
+    const row = this.#currentRow(context, resourceType, resourceId)
+    return row === undefined ? undefined : parseStoredResource(row.content_json)
+  }
+
   vread(
     context: RepositoryContext,
     resourceType: string,

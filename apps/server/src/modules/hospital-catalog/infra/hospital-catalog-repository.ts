@@ -1,0 +1,442 @@
+import { z } from 'zod'
+import type { ClinMeshDatabase } from '../../../kernel/index.ts'
+
+const catalogRowSchema = z.object({
+  id: z.string(),
+  name_zh: z.string(),
+  version: z.number().int().positive(),
+  active: z.number(),
+  price_fen: z.number().int().nonnegative(),
+  config_json: z.string(),
+})
+
+export type CatalogSearchRow = z.infer<typeof catalogRowSchema>
+
+const inpatientLabPriceRowSchema = z.object({
+  availableScopesJson: z.string(),
+  code: z.string(),
+  epoch: z.string(),
+  id: z.string(),
+  nameZh: z.string(),
+  priceFen: z.number().int().nonnegative(),
+  service_id: z.string(),
+  system: z.string(),
+  version: z.string(),
+  workspace_id: z.string(),
+})
+
+export type InpatientLabPriceRow = z.infer<typeof inpatientLabPriceRowSchema>
+
+const specimenContainerRowSchema = z.object({
+  code: z.string(),
+  epoch: z.string(),
+  service_id: z.string(),
+  specimenCode: z.string().nullable(),
+  specimenDisplay: z.string().nullable(),
+  workspace_id: z.string(),
+})
+
+export type SpecimenContainerRow = z.infer<typeof specimenContainerRowSchema>
+
+const insuranceCoverageRowSchema = z.object({
+  code: z.string(),
+  epoch: z.string(),
+  service_id: z.string(),
+  workspace_id: z.string(),
+})
+
+export type InsuranceCoverageRow = z.infer<typeof insuranceCoverageRowSchema>
+
+const outpatientLabPriceRowSchema = z.object({
+  code: z.string(),
+  epoch: z.string(),
+  id: z.string(),
+  priceFen: z.number().int().nonnegative(),
+  service_id: z.string(),
+  system: z.string(),
+  version: z.number().int().positive(),
+  versionStr: z.string(),
+  workspace_id: z.string(),
+})
+
+export type OutpatientLabPriceRow = z.infer<typeof outpatientLabPriceRowSchema>
+
+/**
+ * Infrastructure SQLite repository for `hospital-catalog`-owned tables ONLY:
+ * `hospital_service_catalog`, `outpatient_catalog`, `diagnosis_catalog`,
+ * `inpatient_ward`, `inpatient_bed`, `inpatient_surgery_catalog`,
+ * `inpatient_surgery_material`, `laboratory_service_publication_*`.
+ */
+export class HospitalCatalogRepository {
+  readonly #database: ClinMeshDatabase
+
+  constructor(database: ClinMeshDatabase) {
+    this.#database = database
+  }
+
+  listLabServicesMissingInpatientBilling(workspaceId: string, epoch: string): InpatientLabPriceRow[] {
+    return z.array(inpatientLabPriceRowSchema).parse(this.#database.driver.prepare(`
+      SELECT workspace_id, epoch, service_id,
+        json_extract(config_json, '$.availableScopes') AS availableScopesJson,
+        json_extract(config_json, '$.laboratoryService.id') AS id,
+        json_extract(config_json, '$.laboratoryService.nameZh') AS nameZh,
+        json_extract(config_json, '$.laboratoryService.priceFen') AS priceFen,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.system') AS system,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.version') AS version,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.code') AS code
+      FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ? AND active = 1
+        AND json_type(config_json, '$.laboratoryService') = 'object'
+        AND json_type(config_json, '$.inpatientInvestigationBilling') IS NULL
+    `).all(workspaceId, epoch))
+  }
+
+  updateLabInpatientBillingBatch(
+    updates: ReadonlyArray<{
+      readonly workspaceId: string
+      readonly epoch: string
+      readonly serviceId: string
+      readonly billingJson: string
+      readonly scopesJson: string
+    }>,
+  ): void {
+    if (updates.length === 0) return
+    const stmt = this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog
+      SET config_json = json_set(config_json, '$.inpatientInvestigationBilling', json(?), '$.availableScopes', json(?))
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ?
+    `)
+    this.#database.driver.transaction(() => {
+      for (const item of updates) {
+        stmt.run(item.billingJson, item.scopesJson, item.workspaceId, item.epoch, item.serviceId)
+      }
+    })()
+  }
+
+  listActiveLoincLabServices(workspaceId: string, epoch: string): Array<{ id: string; version: number }> {
+    return z.array(z.object({ id: z.string(), version: z.number().int() })).parse(this.#database.driver.prepare(`
+      SELECT service_id AS id, version FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ? AND active = 1
+        AND json_extract(config_json, '$.laboratoryService.referenceConcept.system') = 'http://loinc.org'
+    `).all(workspaceId, epoch))
+  }
+
+  listInstalledDefaultLabServices(
+    workspaceId: string,
+    epoch: string,
+    referenceReleaseId: string,
+    policyVersion: string,
+  ): Array<{ configJson: string | null; conceptId: string }> {
+    return z.array(z.object({ configJson: z.string().nullable(), conceptId: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT CASE
+            WHEN json_extract(config_json, '$.laboratoryService.referenceConcept.id') = 'laboratory-panel-cn:2026-09-01:CN-LAB-CARDIAC'
+              THEN config_json
+            ELSE NULL
+          END AS configJson,
+          json_extract(config_json, '$.laboratoryService.referenceConcept.id') AS conceptId
+        FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ? AND active = 1
+          AND json_extract(config_json, '$.laboratoryService.doctorOrderable') = 1
+          AND json_extract(config_json, '$.laboratoryService.referenceReleaseId') = ?
+          AND json_extract(config_json, '$.laboratoryService.publicationPolicyVersion') = ?
+      `).all(workspaceId, epoch, referenceReleaseId, policyVersion),
+    )
+  }
+
+  deactivateHospitalServiceVersion(
+    workspaceId: string,
+    epoch: string,
+    serviceId: string,
+    version: number,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog SET active = 0, version = version + 1,
+        config_json = json_set(config_json, '$.laboratoryService.version', version + 1)
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ? AND version = ?
+    `).run(workspaceId, epoch, serviceId, version)
+  }
+
+  listLabServicesMissingSpecimenContainer(workspaceId: string, epoch: string): SpecimenContainerRow[] {
+    return z.array(specimenContainerRowSchema).parse(this.#database.driver.prepare(`
+      SELECT workspace_id, epoch, service_id,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.code') AS code,
+        json_extract(config_json, '$.laboratoryService.specimen.code') AS specimenCode,
+        json_extract(config_json, '$.laboratoryService.specimen.display') AS specimenDisplay
+      FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ? AND active = 1
+        AND json_type(config_json, '$.laboratoryService') = 'object'
+        AND json_type(config_json, '$.laboratoryService.specimenContainer') IS NULL
+    `).all(workspaceId, epoch))
+  }
+
+  updateLabSpecimenContainersBatch(
+    updates: ReadonlyArray<{
+      readonly workspaceId: string
+      readonly epoch: string
+      readonly serviceId: string
+      readonly containerJson: string
+    }>,
+  ): void {
+    if (updates.length === 0) return
+    const stmt = this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog
+      SET config_json = json_set(config_json, '$.laboratoryService.specimenContainer', json(?))
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ?
+    `)
+    this.#database.driver.transaction(() => {
+      for (const item of updates) {
+        stmt.run(item.containerJson, item.workspaceId, item.epoch, item.serviceId)
+      }
+    })()
+  }
+
+  listLabServicesMissingInsuranceCoverage(workspaceId: string, epoch: string): InsuranceCoverageRow[] {
+    return z.array(insuranceCoverageRowSchema).parse(this.#database.driver.prepare(`
+      SELECT workspace_id, epoch, service_id,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.code') AS code
+      FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ? AND active = 1
+        AND json_type(config_json, '$.laboratoryService') = 'object'
+        AND json_type(config_json, '$.laboratoryService.insuranceCoverage') IS NULL
+        AND json_type(config_json, '$.insuranceCoverage') IS NULL
+    `).all(workspaceId, epoch))
+  }
+
+  updateLabInsuranceCoverageBatch(
+    updates: ReadonlyArray<{
+      readonly workspaceId: string
+      readonly epoch: string
+      readonly serviceId: string
+      readonly coverageJson: string
+    }>,
+  ): void {
+    if (updates.length === 0) return
+    const stmt = this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog
+      SET config_json = json_set(config_json, '$.laboratoryService.insuranceCoverage', json(?), '$.insuranceCoverage', json(?))
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ?
+    `)
+    this.#database.driver.transaction(() => {
+      for (const item of updates) {
+        stmt.run(item.coverageJson, item.coverageJson, item.workspaceId, item.epoch, item.serviceId)
+      }
+    })()
+  }
+
+  listLabServicesMissingOutpatientBilling(workspaceId: string, epoch: string): OutpatientLabPriceRow[] {
+    return z.array(outpatientLabPriceRowSchema).parse(this.#database.driver.prepare(`
+      SELECT workspace_id, epoch, service_id,
+        json_extract(config_json, '$.laboratoryService.id') AS id,
+        json_extract(config_json, '$.laboratoryService.version') AS version,
+        json_extract(config_json, '$.laboratoryService.priceFen') AS priceFen,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.system') AS system,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.version') AS versionStr,
+        json_extract(config_json, '$.laboratoryService.referenceConcept.code') AS code
+      FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ? AND active = 1
+        AND json_type(config_json, '$.laboratoryService') = 'object'
+        AND json_type(config_json, '$.laboratoryService.outpatientBilling') IS NULL
+    `).all(workspaceId, epoch))
+  }
+
+  updateLabOutpatientBillingBatch(
+    updates: ReadonlyArray<{
+      readonly workspaceId: string
+      readonly epoch: string
+      readonly serviceId: string
+      readonly billingJson: string
+    }>,
+  ): void {
+    if (updates.length === 0) return
+    const stmt = this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog
+      SET config_json = json_set(config_json, '$.laboratoryService.outpatientBilling', json(?))
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ?
+    `)
+    this.#database.driver.transaction(() => {
+      for (const item of updates) {
+        stmt.run(item.billingJson, item.workspaceId, item.epoch, item.serviceId)
+      }
+    })()
+  }
+
+  getHospitalServiceVersion(workspaceId: string, epoch: string, serviceId: string): number | undefined {
+    const row = z.object({ version: z.number().int().positive() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT version FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ? AND service_id = ?
+      `).get(workspaceId, epoch, serviceId),
+    )
+    return row?.version
+  }
+
+  insertHospitalService(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly serviceId: string
+    readonly code: string
+    readonly nameZh: string
+    readonly nameEn: string
+    readonly version: number
+    readonly configJson: string
+  }): void {
+    this.#database.driver.prepare(`
+      INSERT INTO hospital_service_catalog (
+        workspace_id, epoch, service_id, code, name_zh, name_en,
+        version, active, config_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+    `).run(
+      input.workspaceId,
+      input.epoch,
+      input.serviceId,
+      input.code,
+      input.nameZh,
+      input.nameEn,
+      input.version,
+      input.configJson,
+    )
+  }
+
+  updateHospitalServiceOptimistic(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly serviceId: string
+    readonly code: string
+    readonly nameZh: string
+    readonly nameEn: string
+    readonly nextVersion: number
+    readonly expectedVersion: number
+    readonly configJson: string
+  }): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE hospital_service_catalog
+      SET code = ?, name_zh = ?, name_en = ?, version = ?, active = 1, config_json = ?
+      WHERE workspace_id = ? AND epoch = ? AND service_id = ? AND version = ?
+    `).run(
+      input.code,
+      input.nameZh,
+      input.nameEn,
+      input.nextVersion,
+      input.configJson,
+      input.workspaceId,
+      input.epoch,
+      input.serviceId,
+      input.expectedVersion,
+    )
+    return result.changes === 1
+  }
+
+  listPublishedLabServicesByConceptIds(
+    workspaceId: string,
+    epoch: string,
+    conceptIds: readonly string[],
+  ): Array<{ service_id: string; config_json: string }> {
+    if (conceptIds.length === 0) return []
+    return z.array(z.object({
+      config_json: z.string(),
+      service_id: z.string(),
+    }).strict()).parse(this.#database.driver.prepare(`
+      SELECT service_id, config_json
+      FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ? AND active = 1
+        AND json_extract(config_json, '$.laboratoryService.doctorOrderable') = 1
+        AND json_extract(config_json, '$.laboratoryService.referenceConcept.id')
+          IN (${conceptIds.map(() => '?').join(', ')})
+    `).all(workspaceId, epoch, ...conceptIds))
+  }
+
+  searchHospitalInpatientCatalog(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly kind: 'medication' | 'laboratory'
+    readonly query: string
+    readonly page: number
+    readonly pageSize: number
+  }): { readonly total: number; readonly rows: CatalogSearchRow[] } {
+    if (input.kind === 'medication') {
+      const where = `workspace_id = ? AND epoch = ? AND kind = 'medication'
+        AND NOT (json_array_length(config_json, '$.availableScopes') = 1 AND json_extract(config_json, '$.availableScopes[0]') = 'surgical-base')
+        AND (instr(lower(name_zh), lower(?)) > 0 OR instr(lower(code), lower(?)) > 0)`
+      const params = [input.workspaceId, input.epoch, input.query, input.query]
+      const total = z.object({ total: z.number().int().nonnegative() }).parse(
+        this.#database.driver.prepare(`SELECT COUNT(*) AS total FROM outpatient_catalog WHERE ${where}`).get(...params),
+      ).total
+      const rows = z.array(catalogRowSchema).parse(
+        this.#database.driver.prepare(`
+          SELECT item_id AS id, name_zh, version, active, price_fen, config_json
+          FROM outpatient_catalog
+          WHERE ${where}
+          ORDER BY name_zh, item_id
+          LIMIT ? OFFSET ?
+        `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
+      )
+      return { total, rows }
+    }
+
+    const where = `workspace_id = ? AND epoch = ?
+      AND (json_type(config_json, '$.laboratoryService') = 'object' OR json_array_length(config_json, '$.requestCatalogItemIds') > 0)
+      AND (instr(lower(name_zh), lower(?)) > 0 OR instr(lower(service_id), lower(?)) > 0)`
+    const params = [input.workspaceId, input.epoch, input.query, input.query]
+    const total = z.object({ total: z.number().int().nonnegative() }).parse(
+      this.#database.driver.prepare(`SELECT COUNT(*) AS total FROM hospital_service_catalog WHERE ${where}`).get(...params),
+    ).total
+    const rows = z.array(catalogRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT service_id AS id, name_zh, version, active, 0 AS price_fen, config_json
+        FROM hospital_service_catalog
+        WHERE ${where}
+        ORDER BY name_zh, service_id
+        LIMIT ? OFFSET ?
+      `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
+    )
+    return { total, rows }
+  }
+
+  findHospitalCatalogRowsByReference(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly kind: 'medication' | 'laboratory'
+    readonly referenceId: string
+    readonly referenceSystem: string
+    readonly referenceVersion: string
+  }): CatalogSearchRow[] {
+    if (input.kind === 'medication') {
+      return z.array(catalogRowSchema).parse(this.#database.driver.prepare(`
+        SELECT item_id AS id, name_zh, version, active, price_fen, config_json
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ?
+          AND kind = 'medication'
+          AND NOT (json_array_length(config_json, '$.availableScopes') = 1 AND json_extract(config_json, '$.availableScopes[0]') = 'surgical-base')
+          AND json_extract(config_json, '$.product.id') = ?
+          AND json_extract(config_json, '$.product.system') = ?
+          AND json_extract(config_json, '$.product.version') = ?
+        ORDER BY item_id
+        LIMIT 2
+      `).all(
+        input.workspaceId,
+        input.epoch,
+        input.referenceId,
+        input.referenceSystem,
+        input.referenceVersion,
+      ))
+    }
+
+    return z.array(catalogRowSchema).parse(this.#database.driver.prepare(`
+      SELECT service_id AS id, name_zh, version, active, 0 AS price_fen, config_json
+      FROM hospital_service_catalog
+      WHERE workspace_id = ? AND epoch = ?
+        AND json_extract(config_json, '$.laboratoryService.referenceConcept.id') = ?
+        AND json_extract(config_json, '$.laboratoryService.referenceConcept.system') = ?
+        AND json_extract(config_json, '$.laboratoryService.referenceConcept.version') = ?
+      ORDER BY service_id
+      LIMIT 2
+    `).all(
+      input.workspaceId,
+      input.epoch,
+      input.referenceId,
+      input.referenceSystem,
+      input.referenceVersion,
+    ))
+  }
+}

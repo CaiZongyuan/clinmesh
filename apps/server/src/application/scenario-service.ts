@@ -17,6 +17,7 @@ import type {
 } from './command-executor.ts'
 import { CommandExecutor } from './command-executor.ts'
 import { syntheticAccounts } from './identity-service.ts'
+import type { HospitalCatalogPort } from '../modules/hospital-catalog/index.ts'
 import { createHospitalBaseline } from './scenario-data/hospital-baseline.ts'
 
 const clinicalReviewSchema = z.record(z.string(), z.unknown())
@@ -28,12 +29,13 @@ function installedMedicationConfigJson(
   medication: HospitalBaseline['catalog']['medications'][number],
   diagnosisIdByCode: ReadonlyMap<string, string>,
   allowedCombinationIds = medication.workflow.allowedCombinationIds,
+  resolveDoseBasis: (id: string) => { amount: number; unit: string } | undefined = standardMedicationDoseBasis,
 ) {
   return JSON.stringify({
     allowedCombinationIds,
     safety: medication.workflow.safety,
     unit: medication.unit,
-    inpatientDoseBasis: standardMedicationDoseBasis(medication.id),
+    inpatientDoseBasis: resolveDoseBasis(medication.id),
     inpatientMaxDoseQuantity: 100,
     inpatientDoses: [{ doseText: medication.defaultDose, quantity: 1 }],
     inpatientBillingTrigger: 'dispense',
@@ -307,7 +309,12 @@ export class ScenarioService {
   readonly #commands: CommandExecutor
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
-  readonly #hospitalBaseline: ReturnType<typeof createHospitalBaseline>
+  readonly #hospitalBaseline: HospitalBaseline
+  readonly #hospitalCatalog: HospitalCatalogPort | undefined
+  readonly #medicationProducts: readonly ReferenceMedicationProduct[]
+  readonly #medicalServices: readonly ReferenceMedicalService[]
+  readonly #valueSetEntries: readonly ReferenceValueSetEntry[]
+  readonly #referenceReleaseId: string | undefined
   readonly #replaySyntheticCases: ((input: ReplaySyntheticCasesInput) => void) | undefined
 
   constructor(
@@ -317,17 +324,54 @@ export class ScenarioService {
     medicationProducts: readonly ReferenceMedicationProduct[],
     medicalServices: readonly ReferenceMedicalService[],
     valueSetEntries: readonly ReferenceValueSetEntry[],
-    options: { replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void } = {},
+    options: {
+      hospitalCatalog?: HospitalCatalogPort
+      referenceReleaseId?: string
+      replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void
+    } = {},
   ) {
     this.#commands = commands
     this.#database = database
     this.#fhir = fhir
-    this.#hospitalBaseline = createHospitalBaseline(
-      medicationProducts,
-      medicalServices,
-      valueSetEntries,
-    )
+    this.#medicationProducts = medicationProducts
+    this.#medicalServices = medicalServices
+    this.#valueSetEntries = valueSetEntries
+    this.#hospitalCatalog = options.hospitalCatalog
+    this.#referenceReleaseId = options.referenceReleaseId
+    this.#hospitalBaseline = options.hospitalCatalog !== undefined
+      ? options.hospitalCatalog.createBaselineForWorkspace(
+          'workspace-demo',
+          medicationProducts,
+          medicalServices,
+          valueSetEntries,
+        )
+      : createHospitalBaseline(
+          medicationProducts,
+          medicalServices,
+          valueSetEntries,
+        )
     this.#replaySyntheticCases = options.replaySyntheticCases
+  }
+
+  #resolveBaselineForNewEpoch(workspaceId: string): HospitalBaseline {
+    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline
+    return this.#hospitalCatalog.createBaselineForWorkspace(
+      workspaceId,
+      this.#medicationProducts,
+      this.#medicalServices,
+      this.#valueSetEntries,
+    )
+  }
+
+  #resolveBaselineForExistingEpoch(workspaceId: string, epoch: string): HospitalBaseline {
+    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline
+    return this.#hospitalCatalog.createBaselineForEpoch(
+      workspaceId,
+      epoch,
+      this.#medicationProducts,
+      this.#medicalServices,
+      this.#valueSetEntries,
+    )
   }
 
   ensureInitialEpoch(input: {
@@ -342,15 +386,31 @@ export class ScenarioService {
       WHERE state.workspace_id = ?
     `).get(input.workspaceId))
     if (existing !== undefined) {
+      // Load the existing Epoch's FROZEN pack binding so workspace pack switches NEVER leak on restart!
+      const epochBaseline = this.#resolveBaselineForExistingEpoch(input.workspaceId, existing.epoch)
       this.#database.driver.exec('BEGIN IMMEDIATE')
       try {
         const epochContext = { workspaceId: input.workspaceId, epoch: existing.epoch }
-        seedInpatientEnvironment(this.#database, this.#fhir, epochContext, this.#hospitalBaseline.catalog.medications)
+        seedInpatientEnvironment(this.#database, this.#fhir, epochContext, epochBaseline.catalog.medications, {
+          currencyCode: epochBaseline.currency.code,
+          defaultManufacturer: epochBaseline.defaultManufacturer,
+          resolveMedicationDoseBasis: epochBaseline.resolveMedicationDoseBasis,
+          resolveMedicationRoutes: epochBaseline.resolveMedicationRoutes,
+          resolveMedicationSafety: epochBaseline.resolveMedicationSafety,
+          resolvePackageInsert: epochBaseline.resolvePackageInsert,
+          surgeryCatalog: epochBaseline.inpatientSurgeryCatalog,
+          wards: epochBaseline.organization.wards,
+        })
         this.#database.driver.exec('COMMIT')
       } catch (error) {
         this.#database.driver.exec('ROLLBACK')
         throw error
       }
+      this.#hospitalCatalog?.bindEpochPack({
+        workspaceId: input.workspaceId,
+        epoch: existing.epoch,
+        ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
+      })
       return
     }
     this.#database.driver.exec('BEGIN IMMEDIATE')
@@ -366,6 +426,11 @@ export class ScenarioService {
       this.#database.driver.exec('ROLLBACK')
       throw error
     }
+    this.#hospitalCatalog?.bindEpochPack({
+      workspaceId: input.workspaceId,
+      epoch: input.epoch,
+      ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
+    })
   }
 
   current(context: ActorContext): ScenarioState {
@@ -407,7 +472,7 @@ export class ScenarioService {
     idempotencyKey: string
     scenarioRunId: string
   }): CommandResponse<ScenarioState> {
-    return this.#commands.execute({
+    const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
       dataSchema: scenarioStateSchema,
@@ -465,6 +530,13 @@ export class ScenarioService {
       })
       return transition
     })
+    this.#hospitalCatalog?.bindEpochPack({
+      workspaceId: input.context.workspaceId,
+      epoch: response.data.epoch,
+      activatedBy: input.context.actorId,
+      ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
+    })
+    return response
   }
 
   install(input: {
@@ -472,7 +544,7 @@ export class ScenarioService {
     idempotencyKey: string
     kind: keyof typeof installableScenarioBlueprints
   }): CommandResponse<ScenarioState> {
-    return this.#commands.execute({
+    const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
       dataSchema: scenarioStateSchema,
@@ -487,6 +559,13 @@ export class ScenarioService {
       }
       return this.#transitionEpoch(input.context, installableScenarioBlueprints[input.kind])
     })
+    this.#hospitalCatalog?.bindEpochPack({
+      workspaceId: input.context.workspaceId,
+      epoch: response.data.epoch,
+      activatedBy: input.context.actorId,
+      ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
+    })
+    return response
   }
 
   #transitionEpoch(context: ActorContext, blueprint: ScenarioBlueprint) {
@@ -668,16 +747,11 @@ export class ScenarioService {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)
     `)
     const supportsPrescriptionConclusion = blueprint.medicationRulesVersion === 'prescription-conclusion-v1'
-    const hospitalBaseline = this.#hospitalBaseline
+    const hospitalBaseline = this.#resolveBaselineForNewEpoch(input.workspaceId)
+    const activeMedicationIds = new Set(hospitalBaseline.catalog.medications.map(medication => medication.id))
     const hospitalDiagnosisIdByCode = new Map(
       hospitalBaseline.catalog.diagnoses.map(diagnosis => [diagnosis.code, diagnosis.id]),
     )
-    const hospitalAcetaminophen = hospitalBaseline.catalog.medications.find(
-      medication => medication.id === 'medication-acetaminophen',
-    )
-    if (hospitalAcetaminophen === undefined) {
-      throw new Error('The Hospital Baseline is missing medication-acetaminophen')
-    }
     const legacyDepartmentCatalog = [
       'department-general-medicine', 'department', 'GM', '全科医学科', 'General Medicine', 0, '{}',
     ] as const
@@ -705,28 +779,30 @@ export class ScenarioService {
       ['lab-cbc', 'laboratory', 'CBC', '血常规', 'Complete blood count', 2500, '{"allowedIndicationCodes":["fever"],"contraindicatedAllergyCodes":[],"insuranceCoverage":{"included":true,"priorSelfPayBps":1000}}'],
       ['lab-crp', 'laboratory', 'CRP', 'C 反应蛋白', 'C-reactive protein', 4300, '{"allowedIndicationCodes":["fever"],"contraindicatedAllergyCodes":[],"insuranceCoverage":{"included":true,"priorSelfPayBps":1000}}'],
       ...(supportsPrescriptionConclusion
-        ? []
-        : [['medication-oseltamivir', 'medication', 'OSELTAMIVIR', '磷酸奥司他韦胶囊', 'Oseltamivir phosphate capsules', 760, '{"dose":"75 mg","frequency":"BID","defaultRouteCode":"PO","allowedRouteCodes":["PO"],"allowedDoseTexts":["75 mg"],"allowedFrequencyCodes":["BID"],"allowedCombinationIds":["medication-acetaminophen"],"insuranceCoverage":{"included":true,"priorSelfPayBps":2000}}'] as const]),
-      ['medication-acetaminophen', 'medication', 'ACETAMINOPHEN', '对乙酰氨基酚片', 'Acetaminophen tablets', 120, supportsPrescriptionConclusion
-        ? installedMedicationConfigJson(
-            hospitalAcetaminophen,
-            hospitalDiagnosisIdByCode,
-            ['medication-oseltamivir'],
-          )
-        : '{"dose":"0.5 g","frequency":"PRN","defaultRouteCode":"PO","allowedRouteCodes":["PO"],"allowedDoseTexts":["0.5 g"],"allowedFrequencyCodes":["PRN"],"allowedCombinationIds":["medication-oseltamivir"],"insuranceCoverage":{"included":true,"priorSelfPayBps":0}}'],
-      ...(supportsPrescriptionConclusion
-        ? hospitalBaseline.catalog.medications
-            .filter(medication => medication.id !== 'medication-acetaminophen')
-            .map(medication => [
-              medication.id,
-              'medication',
-              medication.code,
-              medication.name,
-              medication.id === 'medication-oseltamivir' ? 'Oseltamivir phosphate capsules' : medication.name,
-              medication.priceFen,
-              installedMedicationConfigJson(medication, hospitalDiagnosisIdByCode),
-            ] as const)
-        : []),
+        ? hospitalBaseline.catalog.medications.map(medication => [
+            medication.id,
+            'medication',
+            medication.code,
+            medication.name,
+            medication.id === 'medication-oseltamivir'
+              ? 'Oseltamivir phosphate capsules'
+              : medication.id === 'medication-acetaminophen'
+                ? 'Acetaminophen tablets'
+                : medication.name,
+            medication.priceFen,
+            installedMedicationConfigJson(
+              medication,
+              hospitalDiagnosisIdByCode,
+              medication.id === 'medication-acetaminophen'
+                ? (activeMedicationIds.has('medication-oseltamivir') ? ['medication-oseltamivir'] : [])
+                : medication.workflow.allowedCombinationIds.filter(id => activeMedicationIds.has(id)),
+              hospitalBaseline.resolveMedicationDoseBasis,
+            ),
+          ] as const)
+        : [
+            ['medication-oseltamivir', 'medication', 'OSELTAMIVIR', '磷酸奥司他韦胶囊', 'Oseltamivir phosphate capsules', 760, '{"dose":"75 mg","frequency":"BID","defaultRouteCode":"PO","allowedRouteCodes":["PO"],"allowedDoseTexts":["75 mg"],"allowedFrequencyCodes":["BID"],"allowedCombinationIds":["medication-acetaminophen"],"insuranceCoverage":{"included":true,"priorSelfPayBps":2000}}'] as const,
+            ['medication-acetaminophen', 'medication', 'ACETAMINOPHEN', '对乙酰氨基酚片', 'Acetaminophen tablets', 120, '{"dose":"0.5 g","frequency":"PRN","defaultRouteCode":"PO","allowedRouteCodes":["PO"],"allowedDoseTexts":["0.5 g"],"allowedFrequencyCodes":["PRN"],"allowedCombinationIds":["medication-oseltamivir"],"insuranceCoverage":{"included":true,"priorSelfPayBps":0}}'] as const,
+          ]),
     ] as const
     const installedCatalog = new Map(legacyCatalog.map(item => [item[0], item])).values()
     for (const item of installedCatalog) {
@@ -791,23 +867,31 @@ export class ScenarioService {
         lot_number, expires_on, quantity_on_hand, version
       ) VALUES (?, ?, ?, ?, 'location-pharmacist', ?, ?, ?, 1)
     `)
-    const inventory = [{
-      expiresOn: '2027-12-31',
-      itemId: 'medication-oseltamivir',
-      lotId: 'lot-oseltamivir-202608',
-      lotNumber: 'SYN-OSE-202608',
-      quantity: 1_000,
-    }, {
-      expiresOn: '2027-12-31',
-      itemId: 'medication-acetaminophen',
-      lotId: 'lot-acetaminophen-202608',
-      lotNumber: 'SYN-ACE-202608',
-      quantity: 1_000,
-    }, ...(supportsPrescriptionConclusion
-      ? hospitalBaseline.inventory
-          .filter(lot => !['medication-acetaminophen', 'medication-oseltamivir'].includes(lot.itemId))
-          .map(lot => ({ ...lot, lotNumber: lot.lotId }))
-      : [])]
+    const inventory = [
+      ...(!supportsPrescriptionConclusion || activeMedicationIds.has('medication-oseltamivir')
+        ? [{
+            expiresOn: '2027-12-31',
+            itemId: 'medication-oseltamivir',
+            lotId: 'lot-oseltamivir-202608',
+            lotNumber: 'SYN-OSE-202608',
+            quantity: 1_000,
+          }]
+        : []),
+      ...(!supportsPrescriptionConclusion || activeMedicationIds.has('medication-acetaminophen')
+        ? [{
+            expiresOn: '2027-12-31',
+            itemId: 'medication-acetaminophen',
+            lotId: 'lot-acetaminophen-202608',
+            lotNumber: 'SYN-ACE-202608',
+            quantity: 1_000,
+          }]
+        : []),
+      ...(supportsPrescriptionConclusion
+        ? hospitalBaseline.inventory
+            .filter(lot => !['medication-acetaminophen', 'medication-oseltamivir'].includes(lot.itemId) && activeMedicationIds.has(lot.itemId))
+            .map(lot => ({ ...lot, lotNumber: lot.lotId }))
+        : []),
+    ]
     for (const lot of inventory) {
       insertLot.run(
         input.workspaceId,
@@ -819,19 +903,29 @@ export class ScenarioService {
         lot.quantity,
       )
     }
-    this.#seedFhirResources(input)
-    seedInpatientEnvironment(this.#database, this.#fhir, input, this.#hospitalBaseline.catalog.medications, {
+    this.#seedFhirResources(input, hospitalBaseline)
+    seedInpatientEnvironment(this.#database, this.#fhir, input, hospitalBaseline.catalog.medications, {
+      currencyCode: hospitalBaseline.currency.code,
+      defaultManufacturer: hospitalBaseline.defaultManufacturer,
+      resolveMedicationDoseBasis: hospitalBaseline.resolveMedicationDoseBasis,
+      resolveMedicationRoutes: hospitalBaseline.resolveMedicationRoutes,
+      resolveMedicationSafety: hospitalBaseline.resolveMedicationSafety,
+      resolvePackageInsert: hospitalBaseline.resolvePackageInsert,
       skipPackageInsertBackfill: true,
+      surgeryCatalog: hospitalBaseline.inpatientSurgeryCatalog,
+      wards: hospitalBaseline.organization.wards,
     })
   }
 
-  #seedFhirResources(input: {
-    blueprint: ScenarioBlueprint
-    epoch: string
-    workspaceId: string
-  }): void {
+  #seedFhirResources(
+    input: {
+      blueprint: ScenarioBlueprint
+      epoch: string
+      workspaceId: string
+    },
+    hospitalBaseline: HospitalBaseline,
+  ): void {
     const context = { epoch: input.epoch, workspaceId: input.workspaceId }
-    const hospitalBaseline = this.#hospitalBaseline
     this.#fhir.create(context, {
       resourceType: 'Organization',
       id: 'organization-clinmesh',
@@ -894,25 +988,27 @@ export class ScenarioService {
         location: [{ reference: `Location/location-${account.roleCode}` }],
       })
     }
-    const legacyMedications = input.blueprint.medicationRulesVersion === 'prescription-conclusion-v1'
+    const medications = input.blueprint.medicationRulesVersion === 'prescription-conclusion-v1'
       ? hospitalBaseline.catalog.medications.map(medication => ({
           code: medication.code,
           id: medication.id,
           name: medication.name,
           product: medication.product,
         }))
-      : [{
-          code: 'ACETAMINOPHEN',
-          id: 'medication-acetaminophen',
-          name: '对乙酰氨基酚片',
-          product: undefined,
-        }]
-    const medications = [...legacyMedications, {
-        id: 'medication-oseltamivir',
-        code: 'OSELTAMIVIR',
-        name: '磷酸奥司他韦胶囊',
-        product: undefined,
-      }]
+      : [
+          {
+            code: 'ACETAMINOPHEN',
+            id: 'medication-acetaminophen',
+            name: '对乙酰氨基酚片',
+            product: undefined,
+          },
+          {
+            id: 'medication-oseltamivir',
+            code: 'OSELTAMIVIR',
+            name: '磷酸奥司他韦胶囊',
+            product: undefined,
+          },
+        ]
     for (const medication of medications.filter((item, index, all) => all.findIndex(candidate => candidate.id === item.id) === index)) {
       this.#fhir.create(context, {
         resourceType: 'Medication',

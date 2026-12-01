@@ -1,0 +1,175 @@
+import type { ArtifactRemoteConfig } from '@clinmesh/contracts/data-foundation'
+import type {
+  CatalogAssetRecord,
+  CatalogContractRecord,
+  CatalogPackActivationRecord,
+  CatalogValidationRunRecord,
+  DataCatalogStore,
+  LineageGraph,
+} from '@clinmesh/data-foundation/catalog'
+import type {
+  DiscoveredPackRecord,
+  InstalledPackRecord,
+  PackVerificationReport,
+} from '@clinmesh/data-foundation/packs'
+import type { SyncWorkspaceDataCatalogResult } from '@clinmesh/data-foundation/repo-inventory'
+import type { RedactedRemoteCredential } from '@clinmesh/data-foundation/secrets'
+import {
+  createPortToken,
+  type AssemblyChangeDiff,
+  type BootRollbackRecord,
+  type ClinMeshModuleId,
+  type LastKnownGoodSnapshot,
+  type RuntimeAssemblyProfile,
+} from '../../kernel/index.ts'
+import {
+  DataGovernanceError,
+  type AssemblyProfileUpdateRequest,
+  type CanonicalModuleDescriptor,
+  type CatalogAssetsQuery,
+  type PackActivateRequest,
+  type PackListQuery,
+  type PackRollbackRequest,
+  type PackSwitchRequest,
+  type PackVerifyRequest,
+  type RemotePullRequest,
+  type RemotePushRequest,
+  type RemoteUpsertRequest,
+} from './domain/schemas.ts'
+
+export { DataGovernanceError }
+
+export interface AssetInspectionView {
+  readonly asset: CatalogAssetRecord
+  readonly contracts: readonly CatalogContractRecord[]
+  readonly upstreamLineage: LineageGraph
+  readonly downstreamLineage: LineageGraph
+  readonly validationRuns: readonly CatalogValidationRunRecord[]
+  readonly activeScopes: readonly CatalogPackActivationRecord[]
+}
+
+export interface AssetSchemaView {
+  readonly assetId: string
+  readonly version: string
+  readonly schemaVersion: CatalogAssetRecord['manifest']['schemaVersion']
+  readonly category: CatalogAssetRecord['manifest']['category']
+  readonly packKind: CatalogAssetRecord['manifest']['packKind']
+  readonly classification: CatalogAssetRecord['manifest']['classification']
+  readonly storageFormat: string
+  readonly contractSchemaId: string
+  readonly contractRef?: string
+  readonly columns: ReadonlyArray<CatalogContractRecord['contract']['fields'][number]>
+  readonly contracts: ReadonlyArray<{
+    readonly contractId: string
+    readonly version: string
+    readonly title: string
+    readonly fields: CatalogContractRecord['contract']['fields']
+    readonly qualityRules: CatalogContractRecord['contract']['qualityRules']
+  }>
+}
+
+export interface RedactedRemoteView {
+  readonly remote: ArtifactRemoteConfig
+  readonly hasCredentials: boolean
+  readonly redactedCredentials?: RedactedRemoteCredential
+}
+
+export interface RemoteTestResult {
+  readonly ok: boolean
+  readonly remoteId: string
+  readonly kind: ArtifactRemoteConfig['kind']
+  readonly visibility: ArtifactRemoteConfig['visibility']
+  readonly packCount?: number
+  readonly latencyMs: number
+  readonly error?: string
+}
+
+export interface PackListView {
+  readonly installed: readonly InstalledPackRecord[]
+  readonly active: readonly CatalogPackActivationRecord[]
+  readonly workspaceDeclarative: ReadonlyArray<{
+    readonly packId: string
+    readonly version: string
+    readonly packKind: 'hospital-config-pack'
+    readonly contentHash: string
+  }>
+}
+
+export interface AssemblyProfileView {
+  readonly activeModules: readonly ClinMeshModuleId[]
+  readonly bootedModuleHostModules: readonly ClinMeshModuleId[]
+  readonly desiredProfile: RuntimeAssemblyProfile
+  readonly pendingRestart: boolean
+  readonly diff: AssemblyChangeDiff
+  readonly lastKnownGood?: LastKnownGoodSnapshot
+  readonly lastBootRollback?: BootRollbackRecord
+  readonly availableModules: readonly CanonicalModuleDescriptor[]
+}
+
+export interface AssemblyProfileUpdateResult {
+  readonly requiresRestart: boolean
+  readonly hotApplicableOnNewEpoch: boolean
+  readonly diff: AssemblyChangeDiff
+  readonly profile: RuntimeAssemblyProfile
+}
+
+export type AssemblyRestartResult =
+  | {
+      readonly accepted: true
+      readonly mode: 'supervised'
+    }
+  | {
+      readonly accepted: false
+      readonly mode: 'manual'
+      readonly command: string
+    }
+
+export type SupervisedRestartHandler = (input: {
+  readonly requestedBy: string
+  readonly profile: RuntimeAssemblyProfile
+}) => Promise<void> | void
+
+export interface DataGovernancePort {
+  readonly catalog: DataCatalogStore
+  syncCatalog(): SyncWorkspaceDataCatalogResult
+  listAssets(filter?: CatalogAssetsQuery): CatalogAssetRecord[]
+  inspectAsset(assetId: string, version?: string): AssetInspectionView
+  getAssetSchema(assetId: string, version?: string): AssetSchemaView
+  listPacks(filter?: PackListQuery): Promise<PackListView>
+  verifyPack(input: PackVerifyRequest): Promise<PackVerificationReport>
+  activatePack(actorId: string, input: PackActivateRequest): Promise<{
+    readonly activation: CatalogPackActivationRecord
+    readonly effectiveFor: 'next-epoch'
+  }>
+  switchPack(actorId: string, input: PackSwitchRequest): Promise<{
+    readonly activated: CatalogPackActivationRecord
+    readonly supersededPacks: readonly CatalogPackActivationRecord[]
+    readonly effectiveFor: 'next-epoch'
+  }>
+  rollbackPack(actorId: string, input: PackRollbackRequest): Promise<{
+    readonly activation: CatalogPackActivationRecord
+    readonly effectiveFor: 'next-epoch'
+  }>
+  listRemotes(): Promise<RedactedRemoteView[]>
+  upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView>
+  deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }>
+  testRemote(remoteId: string): Promise<RemoteTestResult>
+  listRemotePacks(remoteId: string): Promise<DiscoveredPackRecord[]>
+  pushPack(remoteId: string, input: RemotePushRequest): Promise<{
+    readonly remoteId: string
+    readonly packId: string
+    readonly version: string
+    readonly packKind: string
+    readonly assetId: string
+  }>
+  pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord>
+  getAssemblyProfile(): AssemblyProfileView
+  updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult
+  requestRestart(actorId: string): Promise<AssemblyRestartResult>
+  close(): void
+}
+
+export const DATA_GOVERNANCE_PORT = createPortToken<DataGovernancePort>('data-governance.service', {
+  owner: 'data-governance',
+  description: 'Unified data catalog, pack lifecycle, artifact remotes, and Runtime Assembly Profile governance',
+})

@@ -1,0 +1,997 @@
+import {
+  safeSingleSegmentIdSchema,
+  type PackKind,
+} from '@clinmesh/contracts/data-foundation'
+import { z } from 'zod'
+import {
+  ModuleGraphError,
+  diffAssemblyChanges,
+  validateAndSortModules,
+  validateToggleOff,
+  type ActivatedPacks,
+  type ClinMeshModuleId,
+  type ModuleDefinition,
+  type RuntimeAssemblyProfile,
+} from '../../../kernel/index.ts'
+import type { HospitalCatalogPort } from '../../hospital-catalog/ports.ts'
+import {
+  CANONICAL_MODULE_CATALOG,
+  DEFAULT_ENABLED_MODULE_IDS,
+  DataGovernanceError,
+  assertScopeMutable,
+  type AssemblyProfileUpdateRequest,
+  type CatalogAssetsQuery,
+  type PackActivateRequest,
+  type PackListQuery,
+  type PackRollbackRequest,
+  type PackSwitchRequest,
+  type PackVerifyRequest,
+  type RemotePullRequest,
+  type RemotePushRequest,
+  type RemoteUpsertRequest,
+} from '../domain/schemas.ts'
+import {
+  DataFoundationAdapter,
+  RemoteVisibilityViolationError,
+  redactCredential,
+  type DataFoundationAdapterOptions,
+} from '../infra/data-foundation-adapter.ts'
+import type {
+  AssemblyProfileUpdateResult,
+  AssemblyProfileView,
+  AssemblyRestartResult,
+  AssetInspectionView,
+  AssetSchemaView,
+  DataGovernancePort,
+  PackListView,
+  RedactedRemoteView,
+  RemoteTestResult,
+  SupervisedRestartHandler,
+} from '../ports.ts'
+
+const CANONICAL_MODULE_DEFINITIONS: readonly ModuleDefinition[] = CANONICAL_MODULE_CATALOG.map(entry => ({
+  id: entry.id,
+  layer: entry.layer,
+  tier: entry.tier,
+  dependsOn: entry.dependsOn,
+  register() {
+    // Structural metadata used by assembly topology validation.
+  },
+}))
+
+const DEFAULT_WORKSPACE_SCOPE = 'workspace:workspace-demo'
+
+function workspaceIdFromScope(scope: string): string {
+  if (scope.startsWith('workspace:')) {
+    return scope.slice('workspace:'.length)
+  }
+  return 'workspace-demo'
+}
+
+function mapKnownAdapterError(error: unknown): DataGovernanceError | undefined {
+  if (error instanceof DataGovernanceError) return error
+  if (error instanceof z.ZodError) {
+    return new DataGovernanceError(
+      'INVALID_INPUT',
+      error.issues[0]?.message ?? 'The request input failed schema validation',
+      400,
+    )
+  }
+  if (error instanceof RemoteVisibilityViolationError) {
+    return new DataGovernanceError(error.code, error.message, 403, {
+      assetId: error.assetId,
+      remoteId: error.remoteId,
+      reasons: [...error.reasons],
+    })
+  }
+  if (error instanceof ModuleGraphError) {
+    return new DataGovernanceError(error.code, error.message, 409, {
+      ...(error.moduleId === undefined ? {} : { moduleId: error.moduleId }),
+      ...(error.missingDependencies === undefined ? {} : { missingDependencies: [...error.missingDependencies] }),
+      ...(error.cycle === undefined ? {} : { cycle: [...error.cycle] }),
+    })
+  }
+  if (error instanceof Error) {
+    const message = error.message
+    const colonIndex = message.indexOf(':')
+    if (colonIndex > 0) {
+      const prefix = message.slice(0, colonIndex)
+      if (
+        prefix === 'INVALID_PATH'
+        || prefix === 'HOSPITAL_PACK_UNSAFE_SUBFILE'
+        || prefix === 'MISSING_REMOTE_CREDENTIALS'
+        || prefix === 'INVALID_REMOTE_CREDENTIAL'
+      ) {
+        return new DataGovernanceError(prefix, message, 400)
+      }
+      if (prefix === 'REMOTE_NOT_FOUND' || prefix === 'HOSPITAL_PACK_NOT_FOUND') {
+        return new DataGovernanceError(prefix, message, 404)
+      }
+      if (
+        prefix === 'NO_ACTIVE_PACK'
+        || prefix === 'NO_PREVIOUS_VERSION'
+        || prefix === 'SELF_ROLLBACK_FORBIDDEN'
+        || prefix === 'PACK_ACTIVATION_REJECTED'
+        || prefix === 'PACK_SWITCH_REJECTED'
+        || prefix === 'PACK_ROLLBACK_REJECTED'
+        || prefix === 'PACK_KIND_MISMATCH'
+        || prefix === 'PACK_TAMPER_DETECTED'
+        || prefix === 'PACK_IDENTITY_MISMATCH'
+        || prefix === 'HOSPITAL_PACK_IDENTITY_MISMATCH'
+      ) {
+        return new DataGovernanceError(prefix, message, 409)
+      }
+    }
+  }
+  return undefined
+}
+
+function rethrowMappedAdapterError(error: unknown): never {
+  const mapped = mapKnownAdapterError(error)
+  if (mapped !== undefined) throw mapped
+  throw error
+}
+
+function sanitizeRemoteTestError(error: unknown): string {
+  if (error instanceof Error) {
+    const message = error.message
+    if (message.startsWith('MISSING_REMOTE_CREDENTIALS:') || message.startsWith('INVALID_REMOTE_CREDENTIAL:')) {
+      return 'Missing or invalid remote credentials'
+    }
+    if (message.startsWith('REMOTE_VISIBILITY_VIOLATION:')) {
+      return 'Remote visibility policy rejected operation'
+    }
+    if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {
+      const code = (error as { code: string }).code
+      if (code === 'ENOENT' || code === 'EACCES' || code === 'ENOTDIR') {
+        return 'Remote storage location is unavailable or inaccessible'
+      }
+    }
+  }
+  return 'Remote connectivity test failed'
+}
+
+function parsePackReference(
+  ref: string,
+  slot: string,
+): { readonly packId: string; readonly version: string } {
+  const atIndex = ref.indexOf('@')
+  if (atIndex <= 0 || atIndex === ref.length - 1 || ref.indexOf('@', atIndex + 1) !== -1) {
+    throw new DataGovernanceError(
+      'INVALID_PACK_REFERENCE',
+      `Assembly pack reference for "${slot}" must have format "<packId>@<version>"`,
+      400,
+    )
+  }
+  const packId = safeSingleSegmentIdSchema.safeParse(ref.slice(0, atIndex))
+  const version = safeSingleSegmentIdSchema.safeParse(ref.slice(atIndex + 1))
+  if (!packId.success || !version.success) {
+    throw new DataGovernanceError(
+      'INVALID_PACK_REFERENCE',
+      `Assembly pack reference "${ref}" for "${slot}" contains invalid identifier segments`,
+      400,
+    )
+  }
+  return { packId: packId.data, version: version.data }
+}
+
+function updateActivatedPackSlot(
+  current: ActivatedPacks,
+  packKind: PackKind,
+  packId: string,
+  version: string,
+): ActivatedPacks {
+  const ref = `${packId}@${version}`
+  switch (packKind) {
+    case 'environment-bundle':
+      return { ...current, environmentBundle: ref }
+    case 'hospital-config-pack':
+      return { ...current, hospitalConfig: ref }
+    case 'reference-package':
+      return { ...current, reference: ref }
+    case 'knowledge-package':
+      return { ...current, knowledge: ref }
+    case 'case-pack': {
+      const existing = (current.casePacks ?? []).filter(entry => !entry.startsWith(`${packId}@`))
+      return { ...current, casePacks: [...existing, ref].toSorted() }
+    }
+    case 'dataset-package': {
+      const existing = (current.datasetPackages ?? []).filter(entry => !entry.startsWith(`${packId}@`))
+      return { ...current, datasetPackages: [...existing, ref].toSorted() }
+    }
+  }
+}
+
+export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptions {
+  readonly hospitalCatalog: HospitalCatalogPort
+  readonly bootedModuleHostModules?: readonly ClinMeshModuleId[]
+  readonly onSupervisedRestart?: SupervisedRestartHandler
+}
+
+export class DataGovernanceService implements DataGovernancePort {
+  readonly #adapter: DataFoundationAdapter
+  readonly #hospitalCatalog: HospitalCatalogPort
+  readonly #bootedModuleHostModules: readonly ClinMeshModuleId[]
+  readonly #onSupervisedRestart: SupervisedRestartHandler | undefined
+  readonly #now: () => Date
+  readonly #activeBootProfile: RuntimeAssemblyProfile
+
+  constructor(options: DataGovernanceServiceOptions) {
+    this.#adapter = new DataFoundationAdapter(options)
+    try {
+      this.#hospitalCatalog = options.hospitalCatalog
+      this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
+      this.#onSupervisedRestart = options.onSupervisedRestart
+      this.#now = options.now ?? (() => new Date())
+
+      // Wire DataCatalogStore and installed pack payload resolution into HospitalCatalogPort.
+      this.#hospitalCatalog.attachCatalogStore(this.#adapter.catalog)
+      this.#hospitalCatalog.registerPackPayloadResolver((packId, version) => (
+        this.#adapter.resolveInstalledPayloadDir(packId, version)
+      ))
+
+      // Initialize or read RuntimeAssemblyProfile snapshot at boot.
+      const activePack = this.#hospitalCatalog.getActivePack()
+      const existingProfile = this.#adapter.assemblyStore.read()
+      if (existingProfile !== undefined) {
+        this.#activeBootProfile = existingProfile
+      } else {
+        const nowIso = this.#now().toISOString()
+        const initialProfile: RuntimeAssemblyProfile = {
+          schemaVersion: 1,
+          enabledModules: [...DEFAULT_ENABLED_MODULE_IDS],
+          activatedPacks: {
+            hospitalConfig: `${activePack.packId}@${activePack.version}`,
+          },
+          lastKnownGood: {
+            enabledModules: [...DEFAULT_ENABLED_MODULE_IDS],
+            verifiedAt: nowIso,
+          },
+          updatedAt: nowIso,
+        }
+        this.#activeBootProfile = this.#adapter.assemblyStore.write(initialProfile)
+      }
+    } catch (error) {
+      this.#adapter.close()
+      throw error
+    }
+  }
+
+  get catalog() {
+    return this.#adapter.catalog
+  }
+
+  syncCatalog() {
+    const result = this.#adapter.syncWorkspaceCatalog()
+    // Ensure default workspace has an active hospital pack entry in catalog if none recorded yet.
+    const activeHospital = this.#adapter.catalog.listActivePacks({
+      scope: DEFAULT_WORKSPACE_SCOPE,
+      packKind: 'hospital-config-pack',
+    })
+    if (activeHospital.length === 0) {
+      const activePack = this.#hospitalCatalog.getActivePack('workspace-demo')
+      this.#adapter.catalog.activatePack({
+        scope: DEFAULT_WORKSPACE_SCOPE,
+        packKind: 'hospital-config-pack',
+        packId: activePack.packId,
+        version: activePack.version,
+        activatedBy: 'system-boot',
+        notes: 'Initial workspace hospital configuration pack binding',
+      })
+    }
+    return result
+  }
+
+  listAssets(filter?: CatalogAssetsQuery) {
+    if (filter === undefined) return this.#adapter.catalog.listAssets()
+    return this.#adapter.catalog.listAssets({
+      ...(filter.category === undefined ? {} : { category: filter.category }),
+      ...(filter.classification === undefined ? {} : { classification: filter.classification }),
+      ...(filter.packKind === undefined ? {} : { packKind: filter.packKind }),
+      ...(filter.query === undefined ? {} : { query: filter.query }),
+    })
+  }
+
+  inspectAsset(assetId: string, version?: string): AssetInspectionView {
+    const asset = this.#adapter.catalog.getAsset(assetId, version)
+    if (asset === undefined) {
+      throw new DataGovernanceError(
+        'CATALOG_ASSET_NOT_FOUND',
+        `Catalog asset "${assetId}"${version === undefined ? '' : `@${version}`} was not found`,
+        404,
+      )
+    }
+    const contracts = this.#adapter.catalog.listContracts({ assetId: asset.assetId })
+    const upstreamLineage = this.#adapter.catalog.getUpstreamLineage(asset.assetId)
+    const downstreamLineage = this.#adapter.catalog.getDownstreamLineage(asset.assetId)
+    const validationRuns = this.#adapter.catalog.listValidationRuns({
+      assetId: asset.assetId,
+      assetVersion: asset.version,
+    })
+    const activeScopes = this.#adapter.catalog
+      .listActivePacks()
+      .filter(record => record.packId === asset.assetId && record.version === asset.version)
+
+    return {
+      asset,
+      contracts,
+      upstreamLineage,
+      downstreamLineage,
+      validationRuns,
+      activeScopes,
+    }
+  }
+
+  getAssetSchema(assetId: string, version?: string): AssetSchemaView {
+    const asset = this.#adapter.catalog.getAsset(assetId, version)
+    if (asset === undefined) {
+      throw new DataGovernanceError(
+        'CATALOG_ASSET_NOT_FOUND',
+        `Catalog asset "${assetId}"${version === undefined ? '' : `@${version}`} was not found`,
+        404,
+      )
+    }
+    const contracts = this.#adapter.catalog.listContracts({ assetId: asset.assetId })
+    return {
+      assetId: asset.assetId,
+      version: asset.version,
+      schemaVersion: asset.manifest.schemaVersion,
+      category: asset.manifest.category,
+      packKind: asset.manifest.packKind,
+      classification: asset.manifest.classification,
+      storageFormat: asset.manifest.storage.format,
+      contractSchemaId: asset.manifest.contractRef ?? asset.manifest.storage.format,
+      ...(asset.manifest.contractRef === undefined ? {} : { contractRef: asset.manifest.contractRef }),
+      columns: contracts.flatMap(record => record.contract.fields),
+      contracts: contracts.map(record => ({
+        contractId: record.contractId,
+        version: record.version,
+        title: record.contract.title,
+        fields: record.contract.fields,
+        qualityRules: record.contract.qualityRules,
+      })),
+    }
+  }
+
+  async listPacks(filter?: PackListQuery): Promise<PackListView> {
+    const installedAll = await this.#adapter.packManager.listInstalledPacks()
+    const installed = filter?.packKind === undefined
+      ? installedAll
+      : installedAll.filter(entry => entry.packKind === filter.packKind)
+    const active = this.#adapter.catalog.listActivePacks({
+      ...(filter?.scope === undefined ? {} : { scope: filter.scope }),
+      ...(filter?.packKind === undefined ? {} : { packKind: filter.packKind }),
+    })
+    const activePack = this.#hospitalCatalog.getActivePack()
+    const workspaceDeclarative = filter?.packKind === undefined || filter.packKind === 'hospital-config-pack'
+      ? [{
+          packId: activePack.packId,
+          version: activePack.version,
+          packKind: 'hospital-config-pack' as const,
+          contentHash: activePack.contentHash,
+        }]
+      : []
+
+    return {
+      installed,
+      active,
+      workspaceDeclarative,
+    }
+  }
+
+  async verifyPack(input: PackVerifyRequest) {
+    const installedBundle = this.#adapter.resolveInstalledBundleDir(input.packId, input.version)
+    if (installedBundle !== undefined) {
+      const verifyOptions = input.verifyMediaBlobs === undefined
+        ? undefined
+        : { verifyMediaBlobs: input.verifyMediaBlobs }
+      return this.#adapter.packManager.verifyInstalledPack(input.packId, input.version, verifyOptions)
+    }
+
+    // Fallback: verify compiled declarative hospital pack.
+    const compiled = this.#hospitalCatalog.getCompiledPack(input.packId, input.version)
+    if (compiled !== undefined) {
+      return {
+        packId: compiled.packId,
+        version: compiled.version,
+        valid: true,
+        verifiedPayloadFiles: 1
+          + (compiled.catalog.medicationPackageInsertsFile !== undefined ? 1 : 0)
+          + (compiled.catalog.inpatientSurgery.cardiovascularMaterialsFile !== undefined ? 1 : 0),
+        verifiedMediaBlobs: 0,
+        errors: [],
+      }
+    }
+
+    return {
+      packId: input.packId,
+      version: input.version,
+      valid: false,
+      verifiedPayloadFiles: 0,
+      verifiedMediaBlobs: 0,
+      errors: [`Pack ${input.packId}@${input.version} is neither installed nor registered as a declarative hospital pack`],
+    }
+  }
+
+  async #applyPackLifecycleAction(
+    mode: 'activate' | 'switch',
+    actorId: string,
+    input: PackActivateRequest | PackSwitchRequest,
+  ): Promise<{
+    readonly activated: Awaited<ReturnType<DataGovernancePort['switchPack']>>['activated']
+    readonly supersededPacks: Awaited<ReturnType<DataGovernancePort['switchPack']>>['supersededPacks']
+  }> {
+    assertScopeMutable(input.scope)
+    try {
+      const validatedPackDir = input.packDir === undefined
+        ? undefined
+        : this.#adapter.assertContainedPath(input.packDir, 'packDir')
+
+      const installedBundle = this.#adapter.resolveInstalledBundleDir(input.packId, input.version)
+      let activated: Awaited<ReturnType<DataGovernancePort['switchPack']>>['activated']
+      let supersededPacks: Awaited<ReturnType<DataGovernancePort['switchPack']>>['supersededPacks'] = []
+
+      if (installedBundle !== undefined) {
+        if (mode === 'activate') {
+          activated = await this.#adapter.packManager.activatePack({
+            scope: input.scope,
+            packKind: input.packKind,
+            packId: input.packId,
+            version: input.version,
+            activatedBy: actorId,
+            ...(input.notes === undefined ? {} : { notes: input.notes }),
+          })
+        } else {
+          const switched = await this.#adapter.packManager.switchPack({
+            scope: input.scope,
+            packKind: input.packKind,
+            packId: input.packId,
+            version: input.version,
+            activatedBy: actorId,
+            ...(input.notes === undefined ? {} : { notes: input.notes }),
+          })
+          activated = switched.activated
+          supersededPacks = switched.supersededPacks
+        }
+        if (input.packKind === 'hospital-config-pack') {
+          this.#hospitalCatalog.getCompiledPack(input.packId, input.version)
+        }
+      } else if (input.packKind === 'hospital-config-pack') {
+        if (validatedPackDir !== undefined) {
+          const previousActive = this.#adapter.catalog.listActivePacks({
+            scope: input.scope,
+            packKind: input.packKind,
+          })
+          this.#hospitalCatalog.switchWorkspacePack({
+            workspaceId: workspaceIdFromScope(input.scope),
+            scope: input.scope,
+            packId: input.packId,
+            version: input.version,
+            packDir: validatedPackDir,
+            activatedBy: actorId,
+            ...(input.notes === undefined ? {} : { notes: input.notes }),
+          })
+          const active = this.#adapter.catalog.getActivePack(input.scope, input.packKind, input.packId)
+          if (active === undefined) {
+            throw new DataGovernanceError(
+              'HOSPITAL_PACK_NOT_FOUND',
+              `Hospital configuration pack ${input.packId}@${input.version} could not be activated`,
+              404,
+            )
+          }
+          activated = active
+          supersededPacks = previousActive.map(item => ({ ...item, status: 'superseded' as const }))
+        } else {
+          const compiled = this.#hospitalCatalog.getCompiledPack(input.packId, input.version)
+          if (compiled === undefined) {
+            throw new DataGovernanceError(
+              'HOSPITAL_PACK_NOT_FOUND',
+              `Hospital configuration pack ${input.packId}@${input.version} is not installed or registered`,
+              404,
+            )
+          }
+          if (mode === 'activate') {
+            activated = this.#adapter.catalog.activatePack({
+              scope: input.scope,
+              packKind: input.packKind,
+              packId: compiled.packId,
+              version: compiled.version,
+              activatedBy: actorId,
+              ...(input.notes === undefined ? {} : { notes: input.notes }),
+            })
+          } else {
+            const switched = this.#adapter.catalog.switchPack({
+              scope: input.scope,
+              packKind: input.packKind,
+              packId: compiled.packId,
+              version: compiled.version,
+              activatedBy: actorId,
+              ...(input.notes === undefined ? {} : { notes: input.notes }),
+            })
+            activated = switched.activated
+            supersededPacks = switched.supersededPacks
+          }
+        }
+      } else if (mode === 'activate') {
+        activated = await this.#adapter.packManager.activatePack({
+          scope: input.scope,
+          packKind: input.packKind,
+          packId: input.packId,
+          version: input.version,
+          activatedBy: actorId,
+          ...(input.notes === undefined ? {} : { notes: input.notes }),
+        })
+      } else {
+        const switched = await this.#adapter.packManager.switchPack({
+          scope: input.scope,
+          packKind: input.packKind,
+          packId: input.packId,
+          version: input.version,
+          activatedBy: actorId,
+          ...(input.notes === undefined ? {} : { notes: input.notes }),
+        })
+        activated = switched.activated
+        supersededPacks = switched.supersededPacks
+      }
+
+      this.#syncAssemblyActivatedPack(input.packKind, input.packId, input.version)
+      return { activated, supersededPacks }
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async activatePack(actorId: string, input: PackActivateRequest) {
+    const { activated } = await this.#applyPackLifecycleAction('activate', actorId, input)
+    return {
+      activation: activated,
+      effectiveFor: 'next-epoch' as const,
+    }
+  }
+
+  async switchPack(actorId: string, input: PackSwitchRequest) {
+    const { activated, supersededPacks } = await this.#applyPackLifecycleAction('switch', actorId, input)
+    return {
+      activated,
+      supersededPacks,
+      effectiveFor: 'next-epoch' as const,
+    }
+  }
+
+  async rollbackPack(actorId: string, input: PackRollbackRequest) {
+    assertScopeMutable(input.scope)
+    try {
+      const plan = this.#adapter.catalog.resolveRollbackTarget({
+        scope: input.scope,
+        packKind: input.packKind,
+        packId: input.packId,
+        ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
+      })
+      const targetInstalled = this.#adapter.resolveInstalledBundleDir(input.packId, plan.targetVersion)
+      let activation
+      if (targetInstalled !== undefined) {
+        activation = await this.#adapter.packManager.rollbackPack({
+          scope: input.scope,
+          packKind: input.packKind,
+          packId: input.packId,
+          ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
+          activatedBy: actorId,
+          ...(input.notes === undefined ? {} : { notes: input.notes }),
+        })
+      } else if (
+        input.packKind === 'hospital-config-pack'
+        && this.#hospitalCatalog.getCompiledPack(input.packId, plan.targetVersion) !== undefined
+      ) {
+        activation = this.#adapter.catalog.rollbackPack({
+          scope: input.scope,
+          packKind: input.packKind,
+          packId: input.packId,
+          ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
+          activatedBy: actorId,
+          ...(input.notes === undefined ? {} : { notes: input.notes }),
+        })
+      } else {
+        activation = await this.#adapter.packManager.rollbackPack({
+          scope: input.scope,
+          packKind: input.packKind,
+          packId: input.packId,
+          ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
+          activatedBy: actorId,
+          ...(input.notes === undefined ? {} : { notes: input.notes }),
+        })
+      }
+
+      this.#syncAssemblyActivatedPack(input.packKind, activation.packId, activation.version)
+      return {
+        activation,
+        effectiveFor: 'next-epoch' as const,
+      }
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async listRemotes(): Promise<RedactedRemoteView[]> {
+    const remotes = this.#adapter.catalog.listRemotes()
+    const results: RedactedRemoteView[] = []
+    for (const remote of remotes) {
+      const credential = remote.kind === 's3' || remote.kind === 'huggingface'
+        ? await this.#adapter.credentialStore.get(remote.id, remote.kind)
+        : undefined
+      results.push({
+        remote,
+        hasCredentials: credential !== undefined,
+        ...(credential === undefined ? {} : { redactedCredentials: redactCredential(credential) }),
+      })
+    }
+    return results
+  }
+
+  async upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView> {
+    // Validate credential/remote kind compatibility BEFORE any write to SQLite so mismatches leave zero rows.
+    if (input.credentials !== undefined && input.remote.kind !== input.credentials.kind) {
+      throw new DataGovernanceError(
+        'REMOTE_CREDENTIAL_KIND_MISMATCH',
+        `Credential kind "${input.credentials.kind}" does not match remote kind "${input.remote.kind}"`,
+        400,
+      )
+    }
+    try {
+      const previousRemote = this.#adapter.catalog.getRemote(input.remote.id)
+      const saved = this.#adapter.catalog.upsertRemote(input.remote)
+      if (input.credentials !== undefined) {
+        try {
+          await this.#adapter.credentialStore.set(saved.id, input.credentials)
+        } catch (credError) {
+          // Roll back catalog_remote mutation if credential storage fails.
+          if (previousRemote === undefined) {
+            this.#adapter.catalog.deleteRemote(saved.id)
+          } else {
+            this.#adapter.catalog.upsertRemote(previousRemote)
+          }
+          throw credError
+        }
+      }
+      const credential = saved.kind === 's3' || saved.kind === 'huggingface'
+        ? await this.#adapter.credentialStore.get(saved.id, saved.kind)
+        : undefined
+      return {
+        remote: saved,
+        hasCredentials: credential !== undefined,
+        ...(credential === undefined ? {} : { redactedCredentials: redactCredential(credential) }),
+      }
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }> {
+    const deletedRemote = this.#adapter.catalog.deleteRemote(remoteId)
+    const deletedCred = await this.#adapter.credentialStore.delete(remoteId)
+    return {
+      deleted: deletedRemote || deletedCred,
+      remoteId,
+    }
+  }
+
+  async testRemote(remoteId: string): Promise<RemoteTestResult> {
+    const remote = this.#adapter.catalog.getRemote(remoteId)
+    if (remote === undefined) {
+      throw new DataGovernanceError('REMOTE_NOT_FOUND', `Remote "${remoteId}" was not found`, 404)
+    }
+    const startedAt = Date.now()
+    try {
+      const adapter = await this.#adapter.createRemoteAdapter(remote)
+      const packs = await adapter.listPacks()
+      return {
+        ok: true,
+        remoteId: remote.id,
+        kind: remote.kind,
+        visibility: remote.visibility,
+        packCount: packs.length,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        remoteId: remote.id,
+        kind: remote.kind,
+        visibility: remote.visibility,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        error: sanitizeRemoteTestError(error),
+      }
+    }
+  }
+
+  async listRemotePacks(remoteId: string) {
+    try {
+      return await this.#adapter.packManager.discoverPacks(remoteId)
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async pushPack(remoteId: string, input: RemotePushRequest) {
+    try {
+      if (input.bundleDir !== undefined) {
+        const containedBundleDir = this.#adapter.assertContainedPath(input.bundleDir, 'bundleDir')
+        const published = await this.#adapter.packManager.publishToRemote({
+          remoteId,
+          bundleDir: containedBundleDir,
+        })
+        return {
+          remoteId,
+          packId: published.manifest.packId,
+          version: published.manifest.version,
+          packKind: published.manifest.packKind,
+          assetId: published.assetRecord.assetId,
+        }
+      }
+
+      const packId = input.packId!
+      const version = input.version!
+      const installedBundle = this.#adapter.resolveInstalledBundleDir(packId, version)
+      if (installedBundle !== undefined) {
+        const published = await this.#adapter.packManager.publishToRemote({
+          remoteId,
+          bundleDir: installedBundle,
+        })
+        return {
+          remoteId,
+          packId: published.manifest.packId,
+          version: published.manifest.version,
+          packKind: published.manifest.packKind,
+          assetId: published.assetRecord.assetId,
+        }
+      }
+
+      const assetRecord = this.#adapter.catalog.getAsset(packId, version)
+      if (assetRecord !== undefined && assetRecord.manifest.packKind === 'hospital-config-pack') {
+        const sourceDir = this.#adapter.resolveHospitalPackSourceDir(
+          packId,
+          version,
+          assetRecord.manifest.storage.uri,
+        )
+        if (sourceDir !== undefined) {
+          const published = await this.#adapter.withTemporaryPackBundle(
+            {
+              sourceDir,
+              packId,
+              version,
+              assetManifest: assetRecord.manifest,
+            },
+            bundleDir => this.#adapter.packManager.publishToRemote({ remoteId, bundleDir }),
+          )
+          return {
+            remoteId,
+            packId: published.manifest.packId,
+            version: published.manifest.version,
+            packKind: published.manifest.packKind,
+            assetId: published.assetRecord.assetId,
+          }
+        }
+      }
+
+      throw new DataGovernanceError(
+        'PACK_NOT_FOUND',
+        `Pack ${packId}@${version} was not found locally for pushing`,
+        404,
+      )
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async pullPack(remoteId: string, input: RemotePullRequest) {
+    try {
+      const installed = await this.#adapter.packManager.installFromRemote({
+        remoteId,
+        packId: input.packId,
+        version: input.version,
+        ...(input.downloadMedia === undefined ? {} : { downloadMedia: input.downloadMedia }),
+      })
+      if (installed.packKind === 'hospital-config-pack') {
+        // Pre-compile and cache newly installed hospital configuration pack.
+        this.#hospitalCatalog.getCompiledPack(installed.packId, installed.version)
+      }
+      return installed
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  getAssemblyProfile(): AssemblyProfileView {
+    const desiredProfile = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
+    return {
+      activeModules: [...this.#activeBootProfile.enabledModules],
+      bootedModuleHostModules: [...this.#bootedModuleHostModules],
+      desiredProfile,
+      pendingRestart: diff.requiresRestart,
+      diff,
+      ...(desiredProfile.lastKnownGood === undefined ? {} : { lastKnownGood: desiredProfile.lastKnownGood }),
+      ...(desiredProfile.lastBootRollback === undefined ? {} : { lastBootRollback: desiredProfile.lastBootRollback }),
+      availableModules: CANONICAL_MODULE_CATALOG,
+    }
+  }
+
+  updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult {
+    const currentDesired = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const nextEnabledModules = [...new Set(input.enabledModules)] as ClinMeshModuleId[]
+    const nextEnabledSet = new Set<ClinMeshModuleId>(nextEnabledModules)
+
+    // Validate toggle-off safety for every module being disabled.
+    const removedFromDesired = currentDesired.enabledModules.filter(id => !nextEnabledSet.has(id))
+    for (const removedId of removedFromDesired) {
+      const checkSet = [...new Set([...nextEnabledModules, removedId])]
+      const toggleResult = validateToggleOff(CANONICAL_MODULE_DEFINITIONS, checkSet, removedId)
+      if (!toggleResult.canDisable) {
+        throw new DataGovernanceError(
+          'MODULE_TOGGLE_OFF_BLOCKED',
+          `Cannot disable module "${removedId}" (${toggleResult.reason ?? 'blocked'})`,
+          409,
+          {
+            targetId: toggleResult.targetId,
+            reason: toggleResult.reason,
+            dependentModules: [...toggleResult.dependentModules],
+            dependentChains: toggleResult.dependentChains.map(chain => [...chain]),
+          },
+        )
+      }
+    }
+
+    // Validate complete enabled topology DAG.
+    try {
+      validateAndSortModules(CANONICAL_MODULE_DEFINITIONS, nextEnabledModules)
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+
+    const nextActivatedPacks = input.activatedPacks ?? currentDesired.activatedPacks
+
+    // Validate & collect pack updates to synchronize into DataCatalogStore before writing profile.
+    const plannedCatalogSwitches: Array<{
+      readonly packKind: PackKind
+      readonly packId: string
+      readonly version: string
+    }> = []
+
+    if (input.activatedPacks !== undefined) {
+      const scalarMappings = [
+        ['hospitalConfig', 'hospital-config-pack'],
+        ['reference', 'reference-package'],
+        ['knowledge', 'knowledge-package'],
+        ['environmentBundle', 'environment-bundle'],
+      ] as const
+
+      for (const [slot, packKind] of scalarMappings) {
+        const nextRef = nextActivatedPacks[slot]
+        const prevRef = currentDesired.activatedPacks[slot]
+        if (nextRef !== undefined) {
+          const parsed = parsePackReference(nextRef, slot)
+          const currentActive = this.#adapter.catalog
+            .listActivePacks({ scope: DEFAULT_WORKSPACE_SCOPE, packKind })
+            .toSorted((left, right) => right.activationId - left.activationId)[0]
+          const catalogMatches = currentActive !== undefined
+            && currentActive.packId === parsed.packId
+            && currentActive.version === parsed.version
+          if (nextRef !== prevRef || !catalogMatches) {
+            if (packKind === 'hospital-config-pack') {
+              const compiled = this.#hospitalCatalog.getCompiledPack(parsed.packId, parsed.version)
+              if (compiled === undefined) {
+                throw new DataGovernanceError(
+                  'HOSPITAL_PACK_NOT_FOUND',
+                  `Hospital configuration pack ${parsed.packId}@${parsed.version} is not installed or registered`,
+                  404,
+                )
+              }
+            }
+            plannedCatalogSwitches.push({ packKind, ...parsed })
+          }
+        }
+      }
+
+      const arrayMappings = [
+        ['casePacks', 'case-pack'],
+        ['datasetPackages', 'dataset-package'],
+      ] as const
+
+      for (const [slot, packKind] of arrayMappings) {
+        const nextList = nextActivatedPacks[slot] ?? []
+        const prevSet = new Set(currentDesired.activatedPacks[slot] ?? [])
+        for (const ref of nextList) {
+          const parsed = parsePackReference(ref, slot)
+          const existingActive = this.#adapter.catalog.getActivePack(
+            DEFAULT_WORKSPACE_SCOPE,
+            packKind,
+            parsed.packId,
+          )
+          const catalogMatches = existingActive !== undefined && existingActive.version === parsed.version
+          if (!prevSet.has(ref) || !catalogMatches) {
+            plannedCatalogSwitches.push({ packKind, ...parsed })
+          }
+        }
+      }
+    }
+
+    // Apply synchronized catalog pack switches so hot-applicable changes take effect on the next Epoch.
+    for (const target of plannedCatalogSwitches) {
+      if (target.packKind === 'case-pack' || target.packKind === 'dataset-package') {
+        this.#adapter.catalog.activatePack({
+          scope: DEFAULT_WORKSPACE_SCOPE,
+          packKind: target.packKind,
+          packId: target.packId,
+          version: target.version,
+          activatedBy: actorId,
+          notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
+        })
+      } else {
+        this.#adapter.catalog.switchPack({
+          scope: DEFAULT_WORKSPACE_SCOPE,
+          packKind: target.packKind,
+          packId: target.packId,
+          version: target.version,
+          activatedBy: actorId,
+          notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
+        })
+      }
+    }
+
+    const nextProfile: RuntimeAssemblyProfile = {
+      schemaVersion: 1,
+      enabledModules: nextEnabledModules,
+      activatedPacks: nextActivatedPacks,
+      ...(currentDesired.lastKnownGood === undefined ? {} : { lastKnownGood: currentDesired.lastKnownGood }),
+      ...(currentDesired.lastBootRollback === undefined ? {} : { lastBootRollback: currentDesired.lastBootRollback }),
+      updatedAt: this.#now().toISOString(),
+    }
+
+    const saved = this.#adapter.assemblyStore.write(nextProfile)
+    const diff = diffAssemblyChanges(this.#activeBootProfile, saved)
+
+    return {
+      requiresRestart: diff.requiresRestart,
+      hotApplicableOnNewEpoch: diff.hotApplicableOnNewEpoch,
+      diff,
+      profile: saved,
+    }
+  }
+
+  async requestRestart(actorId: string): Promise<AssemblyRestartResult> {
+    if (this.#onSupervisedRestart === undefined) {
+      return {
+        accepted: false,
+        mode: 'manual',
+        command: 'pnpm dev:server',
+      }
+    }
+    const desiredProfile = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    await this.#onSupervisedRestart({
+      requestedBy: actorId,
+      profile: desiredProfile,
+    })
+    return {
+      accepted: true,
+      mode: 'supervised',
+    }
+  }
+
+  #syncAssemblyActivatedPack(
+    packKind: PackKind,
+    packId: string,
+    version: string,
+  ): void {
+    this.#adapter.assemblyStore.update(
+      current => ({
+        ...current,
+        activatedPacks: updateActivatedPackSlot(current.activatedPacks, packKind, packId, version),
+        updatedAt: this.#now().toISOString(),
+      }),
+      this.#activeBootProfile.enabledModules,
+    )
+  }
+
+  close(): void {
+    this.#adapter.close()
+  }
+}

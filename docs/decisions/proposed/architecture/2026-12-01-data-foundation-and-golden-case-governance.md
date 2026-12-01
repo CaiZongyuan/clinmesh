@@ -6,7 +6,7 @@ Status: proposed
 
 当前 `main` 分支的数据管理存在五类结构性瓶颈，制约外部临床数据接入、黄金病例建设与跨地域医院配置扩展：
 
-1. **七套资产各自为政、锁文件散落**：Operational SQLite（143 个迁移）、Reference SQLite（根 [reference-data.lock.json](../../../../data/manifests/reference-data.lock.json) + `cn-health@0.5.2`）、Guideline SQLite（[guideline-release.lock.json](../../../../data/manifests/guideline-release.lock.json)）、DRG 离线包与编译规则、根 `imaging-assets/`、根 `pathology-assets/` 以及硬编码在 `apps/server/src/application/scenario-data/` 的仁和医院基线（含 6,112 行 [cardiovascular-materials.json](../../../../apps/server/src/application/scenario-data/cardiovascular-materials.json)）缺少统一资产目录、统一契约与血缘追踪。
+1. **七套资产各自为政、锁文件散落**：Operational SQLite（143 个迁移）、Reference SQLite（根 [reference-data.lock.json](../../../../data/manifests/reference-data.lock.json) + `cn-health@0.5.2`）、Guideline SQLite（[guideline-release.lock.json](../../../../data/manifests/guideline-release.lock.json)）、DRG 离线包与编译规则、根 `imaging-assets/`、根 `pathology-assets/` 以及原硬编码在 `apps/server/src/application/scenario-data/` 的仁和医院基线（含 6,112 行 [cardiovascular-materials.json](../../../../data/hospital-packs/cn-renhe-general/cardiovascular-materials.json)）缺少统一资产目录、统一契约与血缘追踪。
 2. **动态合成管线已退役但遗留模型与合规红线未同步更新**：[runtime.ts](../../../../apps/server/src/runtime.ts) 已停用动态 Synthea 生成器，产品已转向“导入去标识真实病例与开源数据集制作 **Golden Case**”；但代码中仍残留 `compileSyntheaIndexCase` 编译路径、`scenario_generation_job` 队列与 `Synthetic-*` 命名，且 [DATA.md](../../../DATA.md) 仍停留在“全合成数据 + 影像/病理两项窄例外”的旧二元规则。
 3. **参考目录与医院配置强耦合**：医院启用药品、服务、耗材与政策硬编码在 TypeScript 中，尚未与外部参考标准包（`cn-health` → 未来全球化 `health-reference-data`）解耦。
 4. **缺少大体积数据集与黄金病例的离仓存储与分发机制**：制作完成的科研 Parquet 数据集、DuckLake 快照、多模态素材以及完整 **Case Pack** 远超 GitHub 仓库承载上限，既不能提交进 Git，也缺少统一的本机、S3 兼容对象存储（如 Cloudflare R2 / RustFS）与 Hugging Face Hub 上传拉取能力。

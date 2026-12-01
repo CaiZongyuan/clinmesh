@@ -1,0 +1,325 @@
+import {
+  artifactRemoteConfigSchema,
+  assetCategorySchema,
+  dataClassificationSchema,
+  packKindSchema,
+  safeSingleSegmentIdSchema,
+} from '@clinmesh/contracts/data-foundation'
+import { z } from 'zod'
+import type {
+  ClinMeshModuleId,
+  ModuleLayer,
+  ModuleTier,
+} from '../../../kernel/runtime-assembly.ts'
+
+export type DataGovernanceErrorStatus = 400 | 403 | 404 | 409 | 500 | 502 | 503
+
+export class DataGovernanceError extends Error {
+  readonly code: string
+  readonly status: DataGovernanceErrorStatus
+  readonly details?: Record<string, unknown>
+
+  constructor(
+    code: string,
+    message: string,
+    status: DataGovernanceErrorStatus,
+    details?: Record<string, unknown>,
+  ) {
+    super(message)
+    this.name = 'DataGovernanceError'
+    this.code = code
+    this.status = status
+    if (details !== undefined) this.details = details
+  }
+}
+
+export function assertScopeMutable(scope: string): void {
+  if (scope.startsWith('epoch:')) {
+    throw new DataGovernanceError(
+      'EPOCH_BINDING_IMMUTABLE',
+      `Epoch scope "${scope}" is frozen and immutable; switch packs at workspace scope so changes apply on the next Epoch`,
+      409,
+      { scope },
+    )
+  }
+}
+
+export interface CanonicalModuleDescriptor {
+  readonly id: ClinMeshModuleId
+  readonly layer: ModuleLayer
+  readonly tier: ModuleTier
+  readonly dependsOn: readonly ClinMeshModuleId[]
+  readonly implementedInModuleHost: boolean
+  readonly summary: string
+}
+
+export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
+  {
+    id: 'identity',
+    layer: 1,
+    tier: 'core',
+    dependsOn: [],
+    implementedInModuleHost: true,
+    summary: 'Authentication, sessions, RBAC roles, workspace memberships, and scoped agent grants',
+  },
+  {
+    id: 'hospital-catalog',
+    layer: 1,
+    tier: 'core',
+    dependsOn: ['identity'],
+    implementedInModuleHost: true,
+    summary: 'Declarative Hospital Configuration Pack resolution, reference data provider, and Epoch version freeze',
+  },
+  {
+    id: 'data-governance',
+    layer: 1,
+    tier: 'core',
+    dependsOn: ['identity', 'hospital-catalog'],
+    implementedInModuleHost: true,
+    summary: 'Unified DataCatalogStore, pack lifecycle management, remotes, and Runtime Assembly Profile governance',
+  },
+  {
+    id: 'cds',
+    layer: 2,
+    tier: 'domain',
+    dependsOn: ['identity', 'hospital-catalog'],
+    implementedInModuleHost: false,
+    summary: 'Clinical decision support, deterministic clinical quality checks, and offline guideline retrieval',
+  },
+  {
+    id: 'diagnostics',
+    layer: 2,
+    tier: 'domain',
+    dependsOn: ['identity', 'hospital-catalog'],
+    implementedInModuleHost: false,
+    summary: 'Shared ClinicalRequestKernel for laboratory, imaging, examination, and pathology orders/results',
+  },
+  {
+    id: 'pharmacy',
+    layer: 2,
+    tier: 'domain',
+    dependsOn: ['identity', 'hospital-catalog'],
+    implementedInModuleHost: false,
+    summary: 'Outpatient prescriptions, inpatient medication orders, medication safety rules, and pharmacy inventory',
+  },
+  {
+    id: 'billing',
+    layer: 2,
+    tier: 'domain',
+    dependsOn: ['identity', 'hospital-catalog'],
+    implementedInModuleHost: false,
+    summary: 'Outpatient/inpatient billing, insurance coverage, refunds, and settlement ledger',
+  },
+  {
+    id: 'drg-cn',
+    layer: 2,
+    tier: 'optional',
+    dependsOn: ['hospital-catalog', 'billing'],
+    implementedInModuleHost: false,
+    summary: 'Optional CHS-DRG 3.0 grouping rules and synthetic payment estimation module',
+  },
+  {
+    id: 'outpatient',
+    layer: 2,
+    tier: 'domain',
+    dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
+    implementedInModuleHost: false,
+    summary: 'Outpatient registration, triage, consultation, EMR, diagnoses, and visit completion gates',
+  },
+  {
+    id: 'inpatient',
+    layer: 2,
+    tier: 'domain',
+    dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
+    implementedInModuleHost: false,
+    summary: 'Inpatient admission, ward/bed allocation, transfers, surgery/PCI workflows, discharge, and medical records',
+  },
+  {
+    id: 'case-simulation',
+    layer: 3,
+    tier: 'domain',
+    dependsOn: ['identity', 'hospital-catalog', 'data-governance', 'outpatient', 'inpatient'],
+    implementedInModuleHost: false,
+    summary: 'Golden Case / Case Pack materialization, Case Truth isolation, Patient Persona, Epoch reset, and simulators',
+  },
+  {
+    id: 'agent-runtime',
+    layer: 4,
+    tier: 'domain',
+    dependsOn: ['identity', 'outpatient', 'inpatient', 'case-simulation'],
+    implementedInModuleHost: false,
+    summary: 'pi-durable assistant runtime, OperationClient tool projections, OpenArtifact, and patient dialogue agents',
+  },
+  {
+    id: 'voice',
+    layer: 4,
+    tier: 'optional',
+    dependsOn: ['identity', 'agent-runtime'],
+    implementedInModuleHost: false,
+    summary: 'Optional realtime speech STT/TTS proxy and Web Speech degradation module',
+  },
+  {
+    id: 'fhir-interop',
+    layer: 4,
+    tier: 'optional',
+    dependsOn: ['identity', 'hospital-catalog'],
+    implementedInModuleHost: false,
+    summary: 'Optional FHIR R5 5.0.0 HTTP interoperability façade',
+  },
+  {
+    id: 'lakehouse',
+    layer: 4,
+    tier: 'optional',
+    dependsOn: ['data-governance'],
+    implementedInModuleHost: false,
+    summary: 'Optional analytical lakehouse sync and research cohort export module',
+  },
+  {
+    id: 'agent-mirage',
+    layer: 4,
+    tier: 'optional',
+    dependsOn: ['data-governance', 'agent-runtime'],
+    implementedInModuleHost: false,
+    summary: 'Optional Mirage VFS and virtual CLI projection adapter',
+  },
+] as const
+
+export const DEFAULT_ENABLED_MODULE_IDS: readonly ClinMeshModuleId[] = CANONICAL_MODULE_CATALOG
+  .filter(entry => entry.tier !== 'optional')
+  .map(entry => entry.id)
+
+const nonBlankString = z.string().trim().min(1)
+const localDirectoryPathSchema = z.string().trim().min(1).max(1_024).refine(
+  value => !value.includes('\0'),
+  'Directory path must not contain NUL bytes',
+)
+
+export const catalogAssetsQuerySchema = z.object({
+  category: assetCategorySchema.optional(),
+  classification: dataClassificationSchema.optional(),
+  packKind: packKindSchema.optional(),
+  query: z.string().trim().min(1).max(200).optional(),
+}).strict()
+
+export const assetInspectQuerySchema = z.object({
+  version: z.string().trim().min(1).max(128).optional(),
+}).strict()
+
+export const packListQuerySchema = z.object({
+  scope: z.string().trim().min(1).max(256).optional(),
+  packKind: packKindSchema.optional(),
+}).strict()
+
+export const packVerifyRequestSchema = z.object({
+  packId: safeSingleSegmentIdSchema,
+  version: safeSingleSegmentIdSchema,
+  verifyMediaBlobs: z.boolean().optional(),
+}).strict()
+
+export const packActivateRequestSchema = z.object({
+  scope: z.string().trim().min(1).max(256).default('workspace:workspace-demo'),
+  packKind: packKindSchema,
+  packId: safeSingleSegmentIdSchema,
+  version: safeSingleSegmentIdSchema,
+  packDir: localDirectoryPathSchema.optional(),
+  notes: z.string().trim().min(1).max(1_000).optional(),
+}).strict()
+
+export const packSwitchRequestSchema = z.object({
+  scope: z.string().trim().min(1).max(256).default('workspace:workspace-demo'),
+  packKind: packKindSchema,
+  packId: safeSingleSegmentIdSchema,
+  version: safeSingleSegmentIdSchema,
+  packDir: localDirectoryPathSchema.optional(),
+  notes: z.string().trim().min(1).max(1_000).optional(),
+}).strict()
+
+export const packRollbackRequestSchema = z.object({
+  scope: z.string().trim().min(1).max(256).default('workspace:workspace-demo'),
+  packKind: packKindSchema,
+  packId: safeSingleSegmentIdSchema,
+  targetVersion: safeSingleSegmentIdSchema.optional(),
+  notes: z.string().trim().min(1).max(1_000).optional(),
+}).strict()
+
+export const remoteCredentialInputSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('s3'),
+    accessKeyId: z.string().min(1).max(512),
+    secretAccessKey: z.string().min(1).max(2_048),
+    sessionToken: z.string().min(1).max(4_096).optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('huggingface'),
+    token: z.string().min(1).max(2_048),
+  }).strict(),
+])
+
+export const remoteUpsertRequestSchema = z.object({
+  remote: artifactRemoteConfigSchema,
+  credentials: remoteCredentialInputSchema.optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.credentials !== undefined && value.remote.kind !== value.credentials.kind) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['credentials', 'kind'],
+      message: `Credential kind "${value.credentials.kind}" does not match remote kind "${value.remote.kind}"`,
+    })
+  }
+})
+
+export const remotePushRequestSchema = z.object({
+  bundleDir: localDirectoryPathSchema.optional(),
+  packId: safeSingleSegmentIdSchema.optional(),
+  version: safeSingleSegmentIdSchema.optional(),
+}).strict().refine(
+  value => value.bundleDir !== undefined || (value.packId !== undefined && value.version !== undefined),
+  { message: 'Either bundleDir or both packId and version must be provided' },
+)
+
+export const remotePullRequestSchema = z.object({
+  packId: safeSingleSegmentIdSchema,
+  version: safeSingleSegmentIdSchema,
+  downloadMedia: z.boolean().optional(),
+}).strict()
+
+export const assemblyProfileUpdateRequestSchema = z.object({
+  enabledModules: z.array(z.enum([
+    'identity',
+    'hospital-catalog',
+    'data-governance',
+    'cds',
+    'diagnostics',
+    'pharmacy',
+    'billing',
+    'drg-cn',
+    'outpatient',
+    'inpatient',
+    'case-simulation',
+    'agent-runtime',
+    'voice',
+    'fhir-interop',
+    'lakehouse',
+    'agent-mirage',
+  ])).min(1),
+  activatedPacks: z.object({
+    environmentBundle: nonBlankString.optional(),
+    hospitalConfig: nonBlankString.optional(),
+    reference: nonBlankString.optional(),
+    knowledge: nonBlankString.optional(),
+    casePacks: z.array(nonBlankString).optional(),
+    datasetPackages: z.array(nonBlankString).optional(),
+  }).strict().optional(),
+}).strict()
+
+export type CatalogAssetsQuery = z.infer<typeof catalogAssetsQuerySchema>
+export type PackListQuery = z.infer<typeof packListQuerySchema>
+export type PackVerifyRequest = z.infer<typeof packVerifyRequestSchema>
+export type PackActivateRequest = z.infer<typeof packActivateRequestSchema>
+export type PackSwitchRequest = z.infer<typeof packSwitchRequestSchema>
+export type PackRollbackRequest = z.infer<typeof packRollbackRequestSchema>
+export type RemoteCredentialInput = z.infer<typeof remoteCredentialInputSchema>
+export type RemoteUpsertRequest = z.infer<typeof remoteUpsertRequestSchema>
+export type RemotePushRequest = z.infer<typeof remotePushRequestSchema>
+export type RemotePullRequest = z.infer<typeof remotePullRequestSchema>
+export type AssemblyProfileUpdateRequest = z.infer<typeof assemblyProfileUpdateRequestSchema>

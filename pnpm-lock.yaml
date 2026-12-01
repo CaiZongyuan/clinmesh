@@ -274,6 +274,9 @@ importers:
       '@clinmesh/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@clinmesh/data-foundation':
+        specifier: workspace:*
+        version: link:../../packages/data-foundation
       '@cornerstonejs/codec-openjpeg':
         specifier: 1.3.6
         version: 1.3.6

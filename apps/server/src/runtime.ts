@@ -6,10 +6,8 @@ import { createApp } from './app.ts'
 import { ModelUsageService } from './application/model-usage-service.ts'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
-import { IdentityService } from './application/identity-service.ts'
 import { CommandExecutor, type ActorContext } from './application/command-executor.ts'
 import { ScenarioService } from './application/scenario-service.ts'
-import { ReferenceDataService } from './application/reference-data-service.ts'
 import { ScenarioDataService } from './application/scenario-data/scenario-data-service.ts'
 import { ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
 import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
@@ -23,7 +21,6 @@ import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
 import { ClinMeshProviderRegistry, type CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
 import { PatientPersonaService } from './application/patient-persona-service.ts'
-import { LaboratoryServicePublisher } from './application/laboratory-service-publisher.ts'
 import { SyntheticCaseVisitService } from './application/synthetic-case-visit-service.ts'
 import {
   InvestigationService,
@@ -33,7 +30,24 @@ import { UnavailableScenarioGenerationProvider } from './application/scenario-da
 import { WorkflowService } from './application/workflow-service.ts'
 import { OutboxDispatcher } from './application/outbox-dispatcher.ts'
 import { z } from 'zod'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { ModuleHost, SqliteUnitOfWork } from './kernel/index.ts'
+import { createIdentityModule, IdentityService } from './modules/identity/index.ts'
+import {
+  createHospitalCatalogModule,
+  HospitalPackService,
+  LaboratoryServicePublisher,
+  ReferenceDataService,
+  SqliteReferenceProvider,
+  type CompiledHospitalPack,
+} from './modules/hospital-catalog/index.ts'
+import {
+  createDataGovernanceModule,
+  DataGovernanceService,
+  type SupervisedRestartHandler,
+} from './modules/data-governance/index.ts'
 import {
   applyMigrations,
   openClinMeshDatabase,
@@ -154,6 +168,22 @@ export interface CreateClinMeshRuntimeOptions {
   authSecret: string
   autoDispatchIntervalMs?: number
   cursorSecret: string
+  dataGovernance?: {
+    readonly catalogDatabasePath?: string
+    readonly blobRootDir?: string
+    readonly packsRootDir?: string
+    readonly remoteCredentialsPath?: string
+    readonly runtimeAssemblyPath?: string
+    readonly repoRoot?: string
+    readonly dataDir?: string
+    readonly runtimeDataDir?: string
+    readonly fetchImpl?: typeof fetch
+    readonly env?: Readonly<Record<string, string | undefined>>
+    readonly syncOnBoot?: boolean
+    readonly onSupervisedRestart?: SupervisedRestartHandler
+    readonly initialHospitalPackDir?: string
+    readonly initialHospitalPack?: CompiledHospitalPack
+  }
   databasePath: string
   /** DRG 规则数据包目录（含 manifest.json）；缺省时住院 DRG 预分组返回未配置错误。 */
   drgRulesDirectory?: string
@@ -200,6 +230,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let referenceDatabase: ReferenceDatabase | undefined
   let guidelineCorpus: GuidelineCorpus | undefined
   let agentSessions: AgentSessionService | undefined
+  let dataGovernance: DataGovernanceService | undefined
+  let moduleHost: ModuleHost | undefined
+  let ephemeralDataDir: string | undefined
   try {
     if (options.migrationMode === 'apply') applyMigrations(database)
     else verifyMigrations(database)
@@ -238,11 +271,58 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       })
       verifyReferenceDatabase(referenceDatabase)
     }
+    const referenceDataReader = referenceDatabase === undefined
+      ? undefined
+      : new SqliteReferenceDataRepository(referenceDatabase)
     const referenceData = new ReferenceDataService(
-      referenceDatabase === undefined ? undefined : new SqliteReferenceDataRepository(referenceDatabase),
+      referenceDataReader,
       options.activeReferenceReleaseId,
       (context, outcome, inventoryIds) => commands.auditRead(context, 'reference.offline-inventories.read', { inventoryIds }, outcome),
     )
+    const referenceProvider = new SqliteReferenceProvider({
+      ...(referenceDataReader === undefined ? {} : { reader: referenceDataReader }),
+      ...(options.activeReferenceReleaseId === undefined ? {} : { defaultReleaseId: options.activeReferenceReleaseId }),
+    })
+    const hospitalCatalog = new HospitalPackService({
+      referenceProvider,
+      ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
+      ...(options.dataGovernance?.initialHospitalPack === undefined
+        ? {}
+        : { initialPack: options.dataGovernance.initialHospitalPack }),
+      ...(options.dataGovernance?.initialHospitalPackDir === undefined
+        ? {}
+        : { initialPackDir: options.dataGovernance.initialHospitalPackDir }),
+      ...clockOptions,
+    })
+    const isMemoryDb = options.databasePath === ':memory:'
+    if (isMemoryDb && options.dataGovernance?.runtimeDataDir === undefined) {
+      ephemeralDataDir = mkdtempSync(join(tmpdir(), 'clinmesh-data-gov-'))
+    }
+    const resolvedRuntimeDataDir = options.dataGovernance?.runtimeDataDir
+      ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolve(options.databasePath)))
+    const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
+      ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
+    dataGovernance = new DataGovernanceService({
+      hospitalCatalog,
+      runtimeDataDir: resolvedRuntimeDataDir,
+      catalogDatabasePath: resolvedCatalogDatabasePath,
+      ...(options.dataGovernance?.blobRootDir === undefined ? {} : { blobRootDir: options.dataGovernance.blobRootDir }),
+      ...(options.dataGovernance?.packsRootDir === undefined ? {} : { packsRootDir: options.dataGovernance.packsRootDir }),
+      ...(options.dataGovernance?.remoteCredentialsPath === undefined
+        ? {}
+        : { remoteCredentialsPath: options.dataGovernance.remoteCredentialsPath }),
+      ...(options.dataGovernance?.runtimeAssemblyPath === undefined
+        ? {}
+        : { runtimeAssemblyPath: options.dataGovernance.runtimeAssemblyPath }),
+      ...(options.dataGovernance?.repoRoot === undefined ? {} : { repoRoot: options.dataGovernance.repoRoot }),
+      ...(options.dataGovernance?.dataDir === undefined ? {} : { dataDir: options.dataGovernance.dataDir }),
+      ...(options.dataGovernance?.fetchImpl === undefined ? {} : { fetchImpl: options.dataGovernance.fetchImpl }),
+      ...(options.dataGovernance?.env === undefined ? {} : { env: options.dataGovernance.env }),
+      ...(options.dataGovernance?.onSupervisedRestart === undefined
+        ? {}
+        : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
+      ...clockOptions,
+    })
     const generationJobs = new ScenarioGenerationJobRepository(database)
     const syntheticPatientProfiles = new SyntheticPatientProfileRepository(database)
     const syntheticCases = new SyntheticCaseRepository(database)
@@ -313,7 +393,21 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
       publications: laboratoryServicePublications,
       referenceData,
+      resolveVirtualTime: context => z.object({ virtual_time: z.iso.datetime({ offset: true }) }).parse(
+        database.driver.prepare(`
+          SELECT virtual_time FROM scenario_epoch_state
+          WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+        `).get(context.workspaceId, context.epoch, context.scenarioRunId),
+      ).virtual_time,
     })
+    let initialReferenceReleaseId = options.activeReferenceReleaseId
+    if (initialReferenceReleaseId === undefined) {
+      try {
+        initialReferenceReleaseId = referenceData.current().releaseId
+      } catch {
+        // Leave undefined when multiple or zero reference releases are mounted without an active release selection.
+      }
+    }
     const scenario = new ScenarioService(
       database,
       fhir,
@@ -321,7 +415,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       syntheticNhsaMedicationProductSnapshot,
       syntheticNhcMedicalServiceSnapshot,
       syntheticWstValueSetSnapshot,
-      { replaySyntheticCases: input => { workflow.replaySyntheticCases(input); caseVisits.replayInpatientCases(input) } },
+      {
+        hospitalCatalog,
+        ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
+        replaySyntheticCases: input => { workflow.replaySyntheticCases(input); caseVisits.replayInpatientCases(input) },
+      },
     )
     const syntheaProvider = options.syntheaProvider
       ?? new UnavailableScenarioGenerationProvider({
@@ -807,7 +905,32 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       connectUpstream: options.voiceConnectUpstream,
       now: options.now,
     })
+    const unitOfWork = new SqliteUnitOfWork({
+      database,
+      fhir,
+      commands,
+      ...clockOptions,
+    })
+    moduleHost = await ModuleHost.boot({
+      modules: [
+        createIdentityModule({ identity }),
+        createHospitalCatalogModule({
+          hospitalPackService: hospitalCatalog,
+          referenceData,
+          laboratoryServicePublisher,
+        }),
+        createDataGovernanceModule({
+          dataGovernance,
+          syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
+        }),
+      ],
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      unitOfWork,
+      ...clockOptions,
+    })
     const app = createApp({
+      dataGovernance,
+      moduleHost,
       modelUsage,
       inpatient,
       doctorRecommendations,
@@ -879,22 +1002,58 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         inpatient.materialEstimates.close()
         inpatient.drgReview.close()
         closePromise = (async () => {
-          await Promise.all([
-            consultationDialogue.close(),
-            ...dispatchCycles.values(),
-            generationCycle,
-            laboratoryServicePublicationCycle,
-            patientPersonaCycle,
-          ])
-          await agentSessions?.close()
-          referenceDatabase?.close()
-          referenceDatabase = undefined
-          guidelineCorpus?.close()
-          guidelineCorpus = undefined
-          database.close()
+          try {
+            await Promise.all([
+              consultationDialogue.close(),
+              ...dispatchCycles.values(),
+              generationCycle,
+              laboratoryServicePublicationCycle,
+              patientPersonaCycle,
+            ])
+          } finally {
+            try {
+              await agentSessions?.close()
+            } finally {
+              try {
+                if (moduleHost !== undefined) {
+                  const host = moduleHost
+                  moduleHost = undefined
+                  await host.shutdown()
+                } else {
+                  dataGovernance?.close()
+                }
+              } finally {
+                dataGovernance = undefined
+                try {
+                  referenceDatabase?.close()
+                } finally {
+                  referenceDatabase = undefined
+                  try {
+                    guidelineCorpus?.close()
+                  } finally {
+                    guidelineCorpus = undefined
+                    try {
+                      database.close()
+                    } finally {
+                      if (ephemeralDataDir !== undefined) {
+                        const dir = ephemeralDataDir
+                        ephemeralDataDir = undefined
+                        try {
+                          rmSync(dir, { recursive: true, force: true })
+                        } catch {
+                          // Best-effort temp cleanup on Windows.
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         })()
         return closePromise
       },
+      dataGovernance,
       database,
       dispatchPending,
       dispatchScenarioGenerationJobs,
@@ -903,11 +1062,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       dispatcher,
       doctorRecommendations,
       fhir,
+      hospitalCatalog,
       identity,
       imagingResults,
       caseVisits,
       investigation,
       laboratoryServicePublisher,
+      moduleHost,
       patientPersona,
       referenceData,
       scenario,
@@ -916,10 +1077,42 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       workflow,
     }
   } catch (error) {
-    await agentSessions?.close().catch(() => undefined)
-    referenceDatabase?.close()
-    guidelineCorpus?.close()
-    database.close()
+    try {
+      await agentSessions?.close()
+    } catch {
+      // Preserve startup error while releasing remaining handles.
+    }
+    try {
+      if (moduleHost !== undefined) {
+        await moduleHost.shutdown()
+      } else {
+        dataGovernance?.close()
+      }
+    } catch {
+      // Preserve startup error while releasing remaining handles.
+    }
+    try {
+      referenceDatabase?.close()
+    } catch {
+      // Preserve startup error while releasing remaining handles.
+    }
+    try {
+      guidelineCorpus?.close()
+    } catch {
+      // Preserve startup error while releasing remaining handles.
+    }
+    try {
+      database.close()
+    } catch {
+      // Preserve startup error while releasing remaining handles.
+    }
+    if (ephemeralDataDir !== undefined) {
+      try {
+        rmSync(ephemeralDataDir, { recursive: true, force: true })
+      } catch {
+        // Best-effort temp cleanup on Windows.
+      }
+    }
     throw error
   }
 }

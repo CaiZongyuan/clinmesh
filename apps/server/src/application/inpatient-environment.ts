@@ -1,5 +1,14 @@
 import { z } from 'zod'
+import type {
+  MedicationPackageInsert,
+  MedicationRoute,
+  MedicationSafetyRule,
+} from '@clinmesh/contracts/medication-safety'
 import { SURGICAL_LOCATIONS } from '@clinmesh/core/inpatient-surgery-consent'
+import {
+  getDefaultCompiledHospitalPack,
+  type StructuredHospitalOrganization,
+} from '../modules/hospital-catalog/index.ts'
 import { CLASS_A_COVERAGE } from './catalog-insurance-coverage.ts'
 import { syntheticInpatientSurgeryCatalog } from './scenario-data/inpatient-surgery-catalog.ts'
 import { storeMaterialSnapshot } from './scenario-data/cardiovascular-materials.ts'
@@ -10,19 +19,21 @@ import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { FhirRepository, RepositoryContext } from '../infrastructure/sqlite/fhir-repository.ts'
 import { syntheticAccounts } from './identity-service.ts'
 
-const SURGICAL_LIDOCAINE_PRODUCT = {
-  id: 'synthetic-medication-product-surgical-lidocaine',
-  code: 'CM-NHSA-PRODUCT-SURGICAL-LIDOCAINE',
-  system: 'urn:clinmesh:reference:nhsa-medication-product',
-  version: 'clinmesh-synthetic-medications-2026-11-24',
-  approvalNumber: 'CM-SYNTHETIC-SURGICAL-LIDOCAINE',
-  brandName: null,
-  dosageForm: '注射剂',
-  genericName: '盐酸利多卡因注射液',
-  manufacturer: '仁和仿真制药厂',
-  packageDescription: '5mL:100mg×5支/盒',
-  strength: '5 mL:100 mg',
-} as const
+function createSurgicalLidocaineProduct(manufacturer: string) {
+  return {
+    id: 'synthetic-medication-product-surgical-lidocaine',
+    code: 'CM-NHSA-PRODUCT-SURGICAL-LIDOCAINE',
+    system: 'urn:clinmesh:reference:nhsa-medication-product',
+    version: 'clinmesh-synthetic-medications-2026-11-24',
+    approvalNumber: 'CM-SYNTHETIC-SURGICAL-LIDOCAINE',
+    brandName: null,
+    dosageForm: '注射剂',
+    genericName: '盐酸利多卡因注射液',
+    manufacturer,
+    packageDescription: '5mL:100mg×5支/盒',
+    strength: '5 mL:100 mg',
+  } as const
+}
 
 const INTRAOPERATIVE_NURSING_SERVICES = [
   {
@@ -78,7 +89,11 @@ const POSTOPERATIVE_WARD_NURSING_SERVICES = [
   },
 ] as const
 
-export function backfillMedicationPackageInserts(database: ClinMeshDatabase, context: RepositoryContext) {
+export function backfillMedicationPackageInserts(
+  database: ClinMeshDatabase,
+  context: RepositoryContext,
+  resolveInsert: (id: string) => MedicationPackageInsert | undefined = standardMedicationPackageInsert,
+) {
   const missing = z.array(z.object({ item_id: z.string() })).parse(database.driver.prepare(`
     SELECT item_id FROM outpatient_catalog
     WHERE workspace_id=? AND epoch=? AND kind='medication' AND json_type(config_json,'$.packageInsert') IS NULL
@@ -89,7 +104,7 @@ export function backfillMedicationPackageInserts(database: ClinMeshDatabase, con
     WHERE workspace_id=? AND epoch=? AND item_id=? AND kind='medication' AND json_type(config_json,'$.packageInsert') IS NULL
   `)
   for (const { item_id } of missing) {
-    const packageInsert = standardMedicationPackageInsert(item_id)
+    const packageInsert = resolveInsert(item_id)
     if (packageInsert) update.run(JSON.stringify(packageInsert), context.workspaceId, context.epoch, item_id)
   }
 }
@@ -99,12 +114,32 @@ export function seedInpatientEnvironment(
   fhir: FhirRepository,
   context: RepositoryContext,
   medications: ReturnType<typeof createHospitalBaseline>['catalog']['medications'],
-  options?: { skipPackageInsertBackfill?: boolean },
+  options?: {
+    currencyCode?: string
+    defaultManufacturer?: string
+    resolveMedicationDoseBasis?: (id: string) => { amount: number; unit: string } | undefined
+    resolveMedicationRoutes?: (id: string) => { defaultRouteCode: MedicationRoute; allowedRouteCodes: MedicationRoute[] } | undefined
+    resolveMedicationSafety?: (id: string) => MedicationSafetyRule | undefined
+    resolvePackageInsert?: (id: string) => MedicationPackageInsert | undefined
+    skipPackageInsertBackfill?: boolean
+    surgeryCatalog?: typeof syntheticInpatientSurgeryCatalog
+    wards?: StructuredHospitalOrganization['wards']
+  },
 ) {
-  if (!options?.skipPackageInsertBackfill) backfillMedicationPackageInserts(database, context)
+  const defaultPack = getDefaultCompiledHospitalPack()
+  const currencyCode = options?.currencyCode ?? defaultPack.raw.hospital.currency.code
+  const defaultManufacturer = options?.defaultManufacturer ?? defaultPack.catalog.standardMedications.defaultManufacturer
+  const resolveInsert = options?.resolvePackageInsert ?? standardMedicationPackageInsert
+  const resolveDoseBasis = options?.resolveMedicationDoseBasis ?? standardMedicationDoseBasis
+  const resolveRoutes = options?.resolveMedicationRoutes ?? standardMedicationRoutes
+  const resolveSafety = options?.resolveMedicationSafety ?? standardMedicationSafety
+  if (!options?.skipPackageInsertBackfill) backfillMedicationPackageInserts(database, context, resolveInsert)
+  const surgeryCatalog = options?.surgeryCatalog ?? syntheticInpatientSurgeryCatalog
+  const wards = options?.wards ?? defaultPack.organization.wards
+  const surgicalLidocaineProduct = createSurgicalLidocaineProduct(defaultManufacturer)
   const existingSurgeryItems = new Set(z.array(z.object({ item_id: z.string() })).parse(database.driver.prepare(
     'SELECT item_id FROM inpatient_surgery_catalog WHERE workspace_id=? AND epoch=?').all(context.workspaceId, context.epoch)).map(row => row.item_id))
-  for (const [kind, items] of [['procedure', syntheticInpatientSurgeryCatalog.procedures], ['material', syntheticInpatientSurgeryCatalog.materials.map(storeMaterialSnapshot)]] as const) {
+  for (const [kind, items] of [['procedure', surgeryCatalog.procedures], ['material', surgeryCatalog.materials.map(storeMaterialSnapshot)]] as const) {
     for (const item of items) if (!existingSurgeryItems.has(item.id)) database.driver.prepare(`INSERT INTO inpatient_surgery_catalog VALUES(?,?,?,?,?,?)
       ON CONFLICT(workspace_id,epoch,item_id) DO NOTHING`).run(context.workspaceId, context.epoch, item.id, kind, item.version, JSON.stringify(item))
   }
@@ -131,20 +166,20 @@ export function seedInpatientEnvironment(
     dose: '5 mL',
     frequency: 'ONCE',
     route: '注射',
-    ...standardMedicationRoutes('medication-surgical-lidocaine')!,
-    product: SURGICAL_LIDOCAINE_PRODUCT,
+    ...resolveRoutes('medication-surgical-lidocaine')!,
+    product: surgicalLidocaineProduct,
     inpatientDoses: [
       { doseText: '5 mL', quantity: 5 },
       { doseText: '100 mg', quantity: 5 },
     ],
-    inpatientDoseBasis: standardMedicationDoseBasis('medication-surgical-lidocaine')!,
+    inpatientDoseBasis: resolveDoseBasis('medication-surgical-lidocaine')!,
     inpatientMaxDoseQuantity: 20,
     allowedFrequencyCodes: ['ONCE'],
     allowedCombinationIds: [],
     inpatientBillingTrigger: 'dispense',
     insuranceCoverage: CLASS_A_COVERAGE,
-    safety: standardMedicationSafety('medication-surgical-lidocaine')!,
-    packageInsert: standardMedicationPackageInsert('medication-surgical-lidocaine')!,
+    safety: resolveSafety('medication-surgical-lidocaine')!,
+    packageInsert: resolveInsert('medication-surgical-lidocaine')!,
   }
   database.driver.prepare(`
     INSERT INTO outpatient_catalog(workspace_id,epoch,item_id,kind,code,name_zh,name_en,price_fen,version,active,config_json)
@@ -176,7 +211,7 @@ export function seedInpatientEnvironment(
       },
       chargeDefinition: {
         id: `charge-definition-${nursing.serviceId}`,
-        currency: 'CNY',
+        currency: currencyCode,
         effectiveOn: '2026-11-24',
         priceFen: nursing.priceFen,
       },
@@ -221,7 +256,7 @@ export function seedInpatientEnvironment(
       },
       chargeDefinition: {
         id: `charge-definition-${nursing.serviceId}`,
-        currency: 'CNY',
+        currency: currencyCode,
         effectiveOn: '2026-11-25',
         priceFen: nursing.priceFen,
       },
@@ -259,12 +294,12 @@ export function seedInpatientEnvironment(
       status: 'active',
       code: {
         coding: [{
-          system: SURGICAL_LIDOCAINE_PRODUCT.system,
-          version: SURGICAL_LIDOCAINE_PRODUCT.version,
-          code: SURGICAL_LIDOCAINE_PRODUCT.code,
-          display: SURGICAL_LIDOCAINE_PRODUCT.genericName,
+          system: surgicalLidocaineProduct.system,
+          version: surgicalLidocaineProduct.version,
+          code: surgicalLidocaineProduct.code,
+          display: surgicalLidocaineProduct.genericName,
         }],
-        text: SURGICAL_LIDOCAINE_PRODUCT.genericName,
+        text: surgicalLidocaineProduct.genericName,
       },
     })
   }
@@ -299,52 +334,90 @@ export function seedInpatientEnvironment(
       qualification: [{ code: { text: title } }],
     })
   }
-  for (const [suffix, name, department] of [['general', '住院病区', 'medicine']] as const) {
-    const wardId = `ward-${suffix}`
+  for (const ward of wards) {
+    const wardId = ward.id
+    const suffix = wardId.startsWith('ward-') ? wardId.slice('ward-'.length) : wardId
     if (database.driver.prepare('SELECT 1 FROM inpatient_ward WHERE workspace_id=? AND epoch=? AND ward_id=?')
       .get(context.workspaceId, context.epoch, wardId) !== undefined) {
-      // 仅升级原默认显示名；稳定引用、自定义名称和临床事实保持原样。
-      for (const [type, id, oldName, newName] of [
-        ['Organization', 'organization-inpatient-medicine', '合成住院内科', '住院科'],
-        ['Location', wardId, '内科病区', name],
-        ['Location', 'room-general-101', '内科病区101室', `${name}101室`],
-        ...[1, 2, 3].map(number => ['Location', `bed-general-${number}`, `内科病区${number}床`, `${name}${number}床`] as const),
-      ] as const) {
-        if (!exists(type, id)) continue
-        const resource = fhir.read(context, type, id)
-        if (resource.name === oldName) fhir.update(context, { ...resource, name: newName }, resource.meta!.versionId!)
+      if (wardId === 'ward-general') {
+        // 仅升级原默认显示名；稳定引用、自定义名称和临床事实保持原样。
+        const firstRoom = ward.rooms[0]
+        const bedNumbers = firstRoom?.bedNumbers ?? [1, 2, 3]
+        for (const [type, id, oldName, newName] of [
+          ['Organization', ward.organizationId, '合成住院内科', ward.organizationName],
+          ['Location', wardId, '内科病区', ward.name],
+          ...(firstRoom === undefined ? [] : [['Location', firstRoom.id, '内科病区101室', `${ward.name}101室`] as const]),
+          ...bedNumbers.map(number => ['Location', `bed-${suffix}-${number}`, `内科病区${number}床`, `${ward.name}${number}床`] as const),
+        ] as const) {
+          if (!exists(type, id)) continue
+          const resource = fhir.read(context, type, id)
+          if (resource.name === oldName) fhir.update(context, { ...resource, name: newName }, resource.meta!.versionId!)
+        }
+        database.driver.prepare('UPDATE inpatient_ward SET name=? WHERE workspace_id=? AND epoch=? AND ward_id=? AND name=?')
+          .run(ward.name, context.workspaceId, context.epoch, wardId, '内科病区')
       }
-      database.driver.prepare('UPDATE inpatient_ward SET name=? WHERE workspace_id=? AND epoch=? AND ward_id=? AND name=?')
-        .run(name, context.workspaceId, context.epoch, wardId, '内科病区')
       continue
     }
-    const organizationId = `organization-inpatient-${department}`
-    fhir.create(context, { resourceType: 'Organization', id: organizationId, active: true,
-      name: '住院科', partOf: { reference: 'Organization/organization-clinmesh' } })
-    fhir.create(context, { resourceType: 'Location', id: wardId, status: 'active', name,
+    const organizationId = ward.organizationId
+    if (!hasResourceRow('Organization', organizationId)) {
+      fhir.create(context, {
+        resourceType: 'Organization',
+        id: organizationId,
+        active: true,
+        name: ward.organizationName,
+        partOf: { reference: 'Organization/organization-clinmesh' },
+      })
+    }
+    fhir.create(context, {
+      resourceType: 'Location',
+      id: wardId,
+      status: 'active',
+      name: ward.name,
       managingOrganization: { reference: `Organization/${organizationId}` },
-      form: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/location-physical-type', code: 'wa' }] } })
+      form: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/location-physical-type', code: 'wa' }] },
+    })
     database.driver.prepare('INSERT INTO inpatient_ward VALUES (?, ?, ?, ?, ?)')
-      .run(context.workspaceId, context.epoch, wardId, organizationId, name)
-    const roomId = `room-${suffix}-101`
-    fhir.create(context, { resourceType: 'Location', id: roomId, status: 'active', name: `${name}101室`,
-      partOf: { reference: `Location/${wardId}` }, managingOrganization: { reference: `Organization/${organizationId}` },
-      form: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/location-physical-type', code: 'ro' }] } })
-    for (const number of [1, 2, 3]) {
-      const bedId = `bed-${suffix}-${number}`
-      fhir.create(context, { resourceType: 'Location', id: bedId, status: 'active', name: `${name}${number}床`,
-        partOf: { reference: `Location/${roomId}` }, managingOrganization: { reference: `Organization/${organizationId}` },
-        form: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/location-physical-type', code: 'bd' }] } })
-      database.driver.prepare('INSERT INTO inpatient_bed VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(context.workspaceId, context.epoch, bedId, wardId, roomId, `${number}床`, 5000)
+      .run(context.workspaceId, context.epoch, wardId, organizationId, ward.name)
+    for (const room of ward.rooms) {
+      const roomCode = room.id.split('-').at(-1) ?? '101'
+      fhir.create(context, {
+        resourceType: 'Location',
+        id: room.id,
+        status: 'active',
+        name: `${ward.name}${roomCode}室`,
+        partOf: { reference: `Location/${wardId}` },
+        managingOrganization: { reference: `Organization/${organizationId}` },
+        form: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/location-physical-type', code: 'ro' }] },
+      })
+      for (const number of room.bedNumbers) {
+        const bedId = `bed-${suffix}-${number}`
+        fhir.create(context, {
+          resourceType: 'Location',
+          id: bedId,
+          status: 'active',
+          name: `${ward.name}${number}床`,
+          partOf: { reference: `Location/${room.id}` },
+          managingOrganization: { reference: `Organization/${organizationId}` },
+          form: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/location-physical-type', code: 'bd' }] },
+        })
+        database.driver.prepare('INSERT INTO inpatient_bed VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(context.workspaceId, context.epoch, bedId, wardId, room.id, `${number}床`, room.bedPriceFen)
+      }
     }
     for (const roleCode of ['inpatient-doctor', 'ward-nurse']) {
-      const roleId = `practitioner-role-${roleCode}${suffix === 'general' ? '' : '-surgery'}`
-      const resource = { resourceType: 'PractitionerRole', id: roleId, active: true,
-        practitioner: { reference: `Practitioner/practitioner-${roleCode}` },
-        organization: { reference: `Organization/${organizationId}` }, code: [{ text: roleCode }],
-        location: [{ reference: `Location/${wardId}` }] }
-      fhir.create(context, resource)
+      const roleId = `practitioner-role-${roleCode}${suffix === 'general' ? '' : `-${suffix}`}`
+      if (!hasResourceRow('PractitionerRole', roleId)) {
+        const resource = {
+          resourceType: 'PractitionerRole',
+          id: roleId,
+          active: true,
+          practitioner: { reference: `Practitioner/practitioner-${roleCode}` },
+          organization: { reference: `Organization/${organizationId}` },
+          code: [{ text: roleCode }],
+          location: [{ reference: `Location/${wardId}` }],
+        }
+        fhir.create(context, resource)
+      }
     }
   }
 }
