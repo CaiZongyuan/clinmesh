@@ -6,7 +6,16 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
-import { TOOL_DEFINITIONS, toolCallContent } from '@open-artifact/protocol'
+import {
+  ARTIFACT_ACTIONS,
+  ARTIFACT_PANELS,
+  COMMENTS_ACTIONS,
+  DATA_ACTIONS,
+  TOOL_DEFINITIONS,
+  toolCallContent,
+  type ToolCallResult,
+  type ToolName,
+} from '@open-artifact/protocol'
 import { z } from 'zod'
 import {
   assertSafeOpenArtifactToolArgs,
@@ -65,6 +74,123 @@ const oaWriteFileInputSchema = z.object({
   content: z.string(),
 }).strict()
 
+const publishFileValueSchema = z.union([
+  z.string(),
+  z.object({
+    content: z.string(),
+    encoding: z.enum(['utf8', 'base64']).optional(),
+  }).passthrough(),
+  z.null(),
+])
+
+const artifactToolArgsSchema = z.object({
+  action: z.enum(ARTIFACT_ACTIONS).optional(),
+  intent: z.string().optional(),
+  scope: z.enum(['types', 'mine', 'all']).optional(),
+  type: z.string().optional(),
+  query: z.string().optional(),
+  limit: z.number().int().optional(),
+  cursor: z.string().optional(),
+  type_url: z.string().optional(),
+  title: z.string().optional(),
+  folder: z.string().optional(),
+  location: z.enum(['home', 'workspace']).optional(),
+  url: z.string().optional(),
+  files: z.record(z.string(), publishFileValueSchema).optional(),
+  if_match: z.record(z.string(), z.union([z.string(), z.null()])).optional(),
+  check: z.boolean().optional(),
+  capabilities: z.record(z.string(), z.unknown()).optional(),
+  open: z.enum(['after_first_write', 'now', 'never']).optional(),
+  related: z.boolean().optional(),
+  path: z.string().optional(),
+  paths: z.array(z.string()).optional(),
+  name: z.string().optional(),
+  args: z.record(z.string(), z.unknown()).optional(),
+  panel: z.enum(ARTIFACT_PANELS).optional(),
+  cloud: z.string().optional(),
+  lan: z.boolean().optional(),
+  links: z.object({
+    editor: z.boolean().optional(),
+    commenter: z.boolean().optional(),
+    viewer: z.boolean().optional(),
+  }).passthrough().optional(),
+  file_path: z.string().optional(),
+  asset: z.boolean().optional(),
+}).passthrough()
+
+const artifactDataToolArgsSchema = z.object({
+  action: z.enum(DATA_ACTIONS),
+  url: z.string().trim().min(1),
+  collection: z.string().optional(),
+  doc_id: z.string().optional(),
+  path: z.string().optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
+  file_path: z.string().optional(),
+  if_match: z.union([z.string(), z.null()]).optional(),
+  field: z.string().optional(),
+  old: z.string().optional(),
+  new: z.string().optional(),
+  where: z.array(z.record(z.string(), z.unknown())).optional(),
+  order_by: z.record(z.string(), z.unknown()).optional(),
+  limit: z.number().int().optional(),
+  cursor: z.string().optional(),
+  out_file: z.string().optional(),
+  writes: z.array(z.record(z.string(), z.unknown())).optional(),
+}).passthrough()
+
+const artifactCommentsToolArgsSchema = z.object({
+  action: z.enum(COMMENTS_ACTIONS),
+  url: z.string().optional(),
+  thread_id: z.string().optional(),
+  text: z.string().optional(),
+  resolve: z.boolean().optional(),
+  all: z.boolean().optional(),
+  since: z.union([z.string(), z.number()]).optional(),
+  acknowledge_duplicate: z.boolean().optional(),
+  timeout_ms: z.number().optional(),
+}).passthrough()
+
+const NATIVE_TOOL_ARG_SCHEMAS: Record<ToolName, z.ZodType<Record<string, unknown>>> = {
+  Artifact: artifactToolArgsSchema,
+  ArtifactData: artifactDataToolArgsSchema,
+  ArtifactComments: artifactCommentsToolArgsSchema,
+}
+
+const openArtifactToolErrorObjectSchema = z.object({
+  code: z.string().optional(),
+  message: z.string().optional(),
+  fix: z.string().optional(),
+}).passthrough()
+
+const openArtifactToolCallResultSchema = z.object({
+  error: z.union([openArtifactToolErrorObjectSchema, z.string()]).nullable().optional(),
+  messages: z.array(z.string()).nullable().optional(),
+}).passthrough()
+
+const mcpContentPartSchema = z.object({
+  type: z.string().optional(),
+  text: z.string().optional(),
+}).passthrough()
+
+const mcpToolCallContentSchema = z.object({
+  content: z.array(mcpContentPartSchema),
+  isError: z.boolean().optional(),
+}).passthrough()
+
+const artifactReceiptFieldsSchema = z.object({
+  id: z.string().trim().optional(),
+  url: z.string().trim().optional(),
+  view_url: z.string().trim().nullable().optional(),
+  type: z.string().trim().nullable().optional(),
+  type_url: z.string().trim().nullable().optional(),
+  title: z.string().trim().nullable().optional(),
+}).passthrough()
+
+const artifactToolReceiptEnvelopeSchema = artifactReceiptFieldsSchema.extend({
+  error: z.unknown().optional(),
+  artifact: artifactReceiptFieldsSchema.nullable().optional(),
+}).passthrough()
+
 export const OPEN_ARTIFACT_SYSTEM_PROMPT_GUIDANCE = [
   '## 协作画布（已启用）',
   '- 当用户要求使用协作画布制作可交互编辑、批注与多格式导出的 **演示文稿（Slides / PPTX）**、**电子表格（Sheets / XLSX）**、**分标签协同文档（Docs / Word / PDF）**、**实时数据看板（Data）**、**无限白板（Whiteboard）**、**界面画板（Design）**、**设计系统（Design System）**、**动态短片（Motion / MP4）**、**自由应用页（Page）**，或输入 `/canvas <type> ...`（兼容 `/open-artifact <type> ...`）时，优先使用协作画布工具链：',
@@ -96,27 +222,20 @@ function extractReceiptFromArtifactResult(
   rawResult: unknown,
   args: Record<string, unknown>,
 ): VerifiedOpenArtifactReceipt | null {
-  if (typeof rawResult !== 'object' || rawResult === null) return null
-  const rec = rawResult as Record<string, unknown>
+  const parsedEnvelope = artifactToolReceiptEnvelopeSchema.safeParse(rawResult)
+  if (!parsedEnvelope.success) return null
+  const rec = parsedEnvelope.data
   if (rec.error) return null
-  const artifactObj = (typeof rec.artifact === 'object' && rec.artifact !== null
-    ? rec.artifact
-    : rec) as Record<string, unknown>
-  const url = typeof artifactObj.url === 'string'
+  const artifactObj = rec.artifact ?? rec
+  const url = artifactObj.url && artifactObj.url.length > 0
     ? artifactObj.url
-    : typeof rec.url === 'string'
-      ? rec.url
-      : ''
+    : rec.url ?? ''
   if (!url.startsWith('open-artifact://artifact/')) return null
-  const artifactId = typeof artifactObj.id === 'string' && artifactObj.id.length > 0
+  const artifactId = artifactObj.id && artifactObj.id.length > 0
     ? artifactObj.id
     : url.slice('open-artifact://artifact/'.length).split(/[/?#]/)[0] || ''
   if (!artifactId) return null
-  const viewUrl = typeof artifactObj.view_url === 'string'
-    ? artifactObj.view_url
-    : typeof rec.view_url === 'string'
-      ? rec.view_url
-      : null
+  const viewUrl = artifactObj.view_url ?? rec.view_url ?? null
   const artifactType = extractTypeId(artifactObj.type)
     ?? extractTypeId(rec.type)
     ?? extractTypeId(artifactObj.type_url)
@@ -124,14 +243,14 @@ function extractReceiptFromArtifactResult(
     ?? extractTypeId(args.type_url)
     ?? extractTypeId(args.type)
     ?? 'artifact'
-  const title = typeof artifactObj.title === 'string' && artifactObj.title.trim().length > 0
-    ? artifactObj.title.trim()
-    : typeof rec.title === 'string' && rec.title.trim().length > 0
-      ? rec.title.trim()
+  const title = artifactObj.title && artifactObj.title.length > 0
+    ? artifactObj.title
+    : rec.title && rec.title.length > 0
+      ? rec.title
       : typeof args.title === 'string' && args.title.trim().length > 0
         ? args.title.trim()
         : artifactId
-  return {
+  const verified = verifiedOpenArtifactReceiptSchema.safeParse({
     ok: true,
     kind: 'open-artifact',
     action,
@@ -140,7 +259,8 @@ function extractReceiptFromArtifactResult(
     viewUrl,
     artifactType,
     title,
-  }
+  })
+  return verified.success ? verified.data : null
 }
 
 export function parseVerifiedOpenArtifactReceipt(rawOutput: string): VerifiedOpenArtifactReceipt | null {
@@ -207,36 +327,63 @@ export function createOpenArtifactToolsBundle(options: {
       execute: async (raw, api) => {
         try {
           const ctx = await requireAuthorizedSession(api)
-          const args = typeof raw === 'object' && raw !== null && !Array.isArray(raw)
-            ? (raw as Record<string, unknown>)
-            : {}
+          const parsedArgs = NATIVE_TOOL_ARG_SCHEMAS[toolName].safeParse(raw)
+          if (!parsedArgs.success) {
+            const summary = parsedArgs.error.issues
+              .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
+              .join('; ')
+            return asErrorResult(`工具 ${toolName} 参数校验失败：${summary}`)
+          }
+          const args = parsedArgs.data
           assertSafeOpenArtifactToolArgs(toolName, args)
-          const result = await options.openArtifact.callTool(toolName, args, toOwnerScope(ctx))
-          const mcpResult = toolCallContent(result)
-          const contentList = Array.isArray(mcpResult.content) ? mcpResult.content : []
-          const rendered = contentList
-            .map((part: unknown) => (
-              typeof part === 'object' && part !== null && 'text' in part && typeof (part as { text?: unknown }).text === 'string'
-                ? (part as { text: string }).text
-                : ''
-            ))
+          const rawResult: unknown = await options.openArtifact.callTool(toolName, args, toOwnerScope(ctx))
+          const parsedResult = openArtifactToolCallResultSchema.safeParse(rawResult)
+          if (!parsedResult.success) {
+            return asErrorResult(`工具 ${toolName} 返回了不符合协议格式的响应。`)
+          }
+          const { error: rawError, messages: rawMessages, ...restResult } = parsedResult.data
+          const normalizedError: NonNullable<ToolCallResult['error']> | undefined =
+            rawError === undefined || rawError === null
+              ? undefined
+              : typeof rawError === 'string'
+                ? { code: 'tool_error', message: rawError }
+                : (() => {
+                    const { code: errCode, message: errMessage, fix: errFix, ...extraErr } = rawError
+                    return {
+                      ...extraErr,
+                      code: errCode ?? 'tool_error',
+                      message: errMessage ?? 'Open Artifact tool failed',
+                      ...(errFix !== undefined ? { fix: errFix } : {}),
+                    }
+                  })()
+          const normalizedResult: ToolCallResult = {
+            ...restResult,
+            ...(normalizedError !== undefined ? { error: normalizedError } : {}),
+            ...(rawMessages !== undefined && rawMessages !== null ? { messages: rawMessages } : {}),
+          }
+          const parsedContent = mcpToolCallContentSchema.safeParse(toolCallContent(normalizedResult))
+          if (!parsedContent.success) {
+            return asErrorResult(`工具 ${toolName} 响应内容解析失败。`)
+          }
+          const rendered = parsedContent.data.content
+            .map(part => part.text ?? '')
             .filter(Boolean)
             .join('\n\n')
-          if (result && typeof result === 'object' && 'error' in result && result.error) {
+          if (normalizedError !== undefined) {
             return {
-              output: [{ type: 'text', text: rendered || JSON.stringify(result) }],
+              output: [{ type: 'text', text: rendered || JSON.stringify(normalizedResult) }],
               isError: true,
             }
           }
           const action = typeof args.action === 'string' ? args.action : (toolName === 'Artifact' ? 'publish' : 'call')
           const receipt = toolName === 'Artifact'
-            ? extractReceiptFromArtifactResult(action, result, args)
+            ? extractReceiptFromArtifactResult(action, normalizedResult, args)
             : null
           const suffix = receipt ? `\n\n<!--CLINMESH_OA_RECEIPT:${JSON.stringify(receipt)}-->` : ''
           return {
             output: [{
               type: 'text',
-              text: `${rendered || JSON.stringify(result)}${suffix}`,
+              text: `${rendered || JSON.stringify(normalizedResult)}${suffix}`,
             }],
           }
         } catch (error) {

@@ -1,4 +1,3 @@
-import { Link } from '@rspress/core/runtime'
 import type { KubaiIconComponent } from 'kubai-icons-react'
 import BookOpen from 'kubai-icons-react/duotone/icons/book-open'
 import GitBranch from 'kubai-icons-react/duotone/icons/git-branch'
@@ -11,6 +10,7 @@ import Check from 'kubai-icons-react/line/icons/check'
 import AlertCircle from 'kubai-icons-react/line/icons/circle-alert'
 import Copy from 'kubai-icons-react/line/icons/copy'
 import { useEffect, useId, useRef, useState } from 'react'
+import { PortalLink } from '../portal/portal-link.tsx'
 import type { PortalBuildMeta } from '../source-link.tsx'
 import { LANDING_FIXTURES, handleRovingTabKeyDown } from './landing-fixtures.ts'
 
@@ -246,12 +246,12 @@ export function QuickstartSection({
               ))}
             </ol>
             <div className="cm-qs-actions">
-              <Link className="cm-pill cm-pill--dark" to={active.primaryLink.to}>
+              <PortalLink className="cm-pill cm-pill--dark" to={active.primaryLink.to}>
                 {active.primaryLink.label}
-              </Link>
-              <Link className="cm-pill" to="/agent/">
+              </PortalLink>
+              <PortalLink className="cm-pill" to="/agent/">
                 Agent 操作面与 CLI
-              </Link>
+              </PortalLink>
             </div>
           </div>
         </div>
@@ -280,22 +280,22 @@ export function QuickstartSection({
             </div>
             <p>查看正在推进的 Spec Issue、评测路线图与问题讨论。</p>
           </a>
-          <Link className="cm-community-card" to="/docs/">
+          <PortalLink className="cm-community-card" to="/docs/">
             <div className="cm-community-top">
               <BookOpen aria-hidden="true" size={16} />
               <strong>系统地图与文档</strong>
               <ArrowUpRight aria-hidden="true" size={15} />
             </div>
             <p>按分层架构、业务本体与三上下文词汇表快速建立全局心智。</p>
-          </Link>
-          <Link className="cm-community-card" to="/agent/operations">
+          </PortalLink>
+          <PortalLink className="cm-community-card" to="/agent/operations">
             <div className="cm-community-top">
               <Terminal aria-hidden="true" size={16} />
               <strong>{`${catalogOperationCount} 项操作与 Skills`}</strong>
               <ArrowUpRight aria-hidden="true" size={15} />
             </div>
             <p>离线浏览全部受控 HIS Operation 契约与 9 个岗位 CLI Skills。</p>
-          </Link>
+          </PortalLink>
         </div>
       </div>
     </section>

@@ -7,7 +7,7 @@ import {
 } from '@clinmesh/contracts/agent-capabilities'
 import { roleCodeSchema } from '@clinmesh/contracts/his'
 import { excludedHisRoutes, hisOperationCatalog } from '@clinmesh/contracts/his-operations'
-import { loadClinMeshOntologyPackage } from '@clinmesh/ontology/bindings'
+import { loadClinMeshOntologyPackage } from '@clinmesh/ontology/node'
 import {
   projectClinMeshOntology,
   type ClinMeshOntologyProjection,

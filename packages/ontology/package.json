@@ -7,7 +7,8 @@
     "./schema": "./src/schema.ts",
     "./bindings": "./src/bindings.ts",
     "./validator": "./src/validator.ts",
-    "./projection": "./src/projection.ts"
+    "./projection": "./src/projection.ts",
+    "./node": "./src/node.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

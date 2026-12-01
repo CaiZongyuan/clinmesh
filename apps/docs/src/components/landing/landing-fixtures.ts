@@ -17,45 +17,6 @@ export type DeliveryStatus = z.infer<typeof DeliveryStatusSchema>
 const ToneSchema = z.enum(['neutral', 'accent', 'ok', 'warn', 'bad'])
 export type LandingTone = z.infer<typeof ToneSchema>
 
-/* ── Hero：零配置医疗 Agent 任务试玩（ElevenLabs 式即用交互） ── */
-
-export const HeroTaskIdSchema = z.enum(['intake', 'order', 'discharge'])
-export type HeroTaskId = z.infer<typeof HeroTaskIdSchema>
-
-export const HeroStepSchema = z.object({
-  kind: z.enum(['read', 'tool', 'write', 'check']),
-  title: z.string().min(2),
-  detail: z.string().min(4),
-  tone: ToneSchema,
-})
-export type HeroStep = z.infer<typeof HeroStepSchema>
-
-export const HeroOutcomeSchema = z.object({
-  role: z.string().min(2),
-  text: z.string().min(2),
-  tone: ToneSchema,
-})
-export type HeroOutcome = z.infer<typeof HeroOutcomeSchema>
-
-export const HeroTaskSchema = z.object({
-  id: HeroTaskIdSchema,
-  label: z.string().min(2),
-  agentRole: z.string().min(2),
-  prompt: z.string().min(8),
-  steps: z.array(HeroStepSchema).min(3).max(5),
-  gate: z.object({
-    title: z.string().min(4),
-    detail: z.string().min(4),
-    approveLabel: z.string().min(2),
-    rejectLabel: z.string().min(2),
-  }),
-  approved: z.array(HeroOutcomeSchema).min(2).max(4),
-  rejected: z.array(HeroOutcomeSchema).min(2).max(4),
-  approvedVerdict: z.string().min(4),
-  rejectedVerdict: z.string().min(4),
-})
-export type HeroTask = z.infer<typeof HeroTaskSchema>
-
 /* ── Liveblocks：多岗位同屏协作与共享业务状态 ── */
 
 export const LiveActorIdSchema = z.enum(['doctor', 'assistant', 'nurse', 'cashier', 'pharmacist'])
@@ -122,7 +83,6 @@ export const EvalCheckpointSchema = z.object({
 export type EvalCheckpoint = z.infer<typeof EvalCheckpointSchema>
 
 export const LandingFixturesSchema = z.object({
-  heroTasks: z.array(HeroTaskSchema).length(3),
   departments: z.array(z.string().min(2)).min(8),
   liveActors: z.array(LiveActorSchema).length(5),
   liveRows: z.array(LiveRowSchema).length(6),
@@ -136,99 +96,6 @@ export const LandingFixturesSchema = z.object({
 export type LandingFixtures = z.infer<typeof LandingFixturesSchema>
 
 const RAW_LANDING_FIXTURES: LandingFixtures = {
-  heroTasks: [
-    {
-      id: 'intake',
-      label: '门诊接诊',
-      agentRole: '门诊医生助手',
-      prompt: '接诊一位 58 岁胸闷 2 小时的男性患者：完成问诊，起草首诊病历，交给医生签署。',
-      steps: [
-        { kind: 'read', title: '读取患者档案', detail: '高血压 6 年 · 青霉素过敏 · BP 146/88 · HR 84', tone: 'neutral' },
-        { kind: 'tool', title: '与合成患者问诊 3 轮', detail: '胸骨后压榨感，活动后加重，休息 10 分钟缓解', tone: 'accent' },
-        { kind: 'write', title: '起草 12 字段门诊病历', detail: '草稿写入临床工作台，未提交、不覆盖医生手改', tone: 'accent' },
-        { kind: 'check', title: '签署权限校验', detail: '病历签署仅限负责医生本人，Agent 无权代签', tone: 'warn' },
-      ],
-      gate: {
-        title: '等待医生签署首版病历',
-        detail: '请核对 Agent 起草的主诉、现病史与过敏史',
-        approveLabel: '签署病历',
-        rejectLabel: '退回草稿',
-      },
-      approved: [
-        { role: '门诊病历', text: 'v1 已电子签名', tone: 'ok' },
-        { role: '开单门禁', text: '前置条件已满足', tone: 'ok' },
-        { role: '审计', text: '起草人与签署人分别留痕', tone: 'neutral' },
-      ],
-      rejected: [
-        { role: '门诊病历', text: '草稿已退回', tone: 'warn' },
-        { role: '开单门禁', text: '保持锁定', tone: 'warn' },
-        { role: '审计', text: '已记录医生退回', tone: 'neutral' },
-      ],
-      approvedVerdict: '4 / 4 检查点通过',
-      rejectedVerdict: '医生退回 · 零正式写入',
-    },
-    {
-      id: 'order',
-      label: '开单把关',
-      agentRole: '心内科医生助手',
-      prompt: '根据胸痛评估开立必要的检查与处方，注意患者青霉素过敏，高风险医嘱交医生确认。',
-      steps: [
-        { kind: 'read', title: '核对过敏与肾功能', detail: '青霉素过敏红线 · eGFR 86 mL/min/1.73m²', tone: 'neutral' },
-        { kind: 'tool', title: '检索离线核验指南', detail: 'NSTE-ACS 指南：复查高敏肌钙蛋白，评估双抗', tone: 'accent' },
-        { kind: 'write', title: '起草检查与处方', detail: '高敏肌钙蛋白 I · 12 导联心电图 · 阿司匹林 + 氯吡格雷', tone: 'accent' },
-        { kind: 'check', title: '高风险医嘱自动挂起', detail: '命中临床风险分级，必须在工作台原位确认', tone: 'warn' },
-      ],
-      gate: {
-        title: '高风险医嘱等待原位批准',
-        detail: '检查 2 项 ¥78.00 · 处方 1 组 ¥18.20',
-        approveLabel: '批准提交',
-        rejectLabel: '驳回',
-      },
-      approved: [
-        { role: '收费处', text: '新增待缴 ¥96.20', tone: 'accent' },
-        { role: '检验科', text: '采血任务已派发', tone: 'ok' },
-        { role: '药房', text: '处方进入审方队列', tone: 'ok' },
-        { role: '审计', text: '批准人与版本已记录', tone: 'neutral' },
-      ],
-      rejected: [
-        { role: '收费处', text: '无新增账单', tone: 'neutral' },
-        { role: '检验科 · 药房', text: '零派单', tone: 'neutral' },
-        { role: '审计', text: '已记录医生驳回', tone: 'warn' },
-      ],
-      approvedVerdict: '4 / 4 检查点通过',
-      rejectedVerdict: '医生驳回 · 零费用产生',
-    },
-    {
-      id: 'discharge',
-      label: '出院结算',
-      agentRole: '住院结算助手',
-      prompt: '为 PCI 术后患者办理出院：完成出院质控，按 CHS-DRG 3.0 与医保待遇完成结算。',
-      steps: [
-        { kind: 'read', title: '汇总住院费用', detail: '医疗总额 ¥4,196.18 · 预分组 FM39 · 参考 ¥12,000', tone: 'neutral' },
-        { kind: 'check', title: '出院四关口质控', detail: '缺少他汀维持医嘱 → 已提醒医生补开阿托伐他汀', tone: 'warn' },
-        { kind: 'tool', title: '提交医保结算', detail: '支付通道返回「结果未知」→ 锁定重复扣款并查询原交易', tone: 'bad' },
-        { kind: 'read', title: '原交易查询成功', detail: '无重复收费，可继续结算', tone: 'ok' },
-      ],
-      gate: {
-        title: '确认出院结算',
-        detail: '基金 ¥2,297.73 · 账户 ¥20.00 · 现金 ¥1,878.45',
-        approveLabel: '确认结算',
-        rejectLabel: '暂缓',
-      },
-      approved: [
-        { role: '医保基金', text: '¥2,297.73', tone: 'accent' },
-        { role: '患者自付', text: '¥1,878.45 · 零重扣', tone: 'ok' },
-        { role: '病区', text: '床位已释放', tone: 'ok' },
-      ],
-      rejected: [
-        { role: '结算', text: '保持挂起', tone: 'warn' },
-        { role: '病区', text: '床位保留', tone: 'neutral' },
-        { role: '审计', text: '已记录暂缓原因', tone: 'neutral' },
-      ],
-      approvedVerdict: '4 / 4 检查点通过',
-      rejectedVerdict: '结算暂缓 · 账实一致',
-    },
-  ],
   departments: [
     '挂号建档', '预检分诊', '门诊诊室', '检验科', '放射影像', '病理会诊', '门诊药房', '收费处',
     '医保结算', '住院病区', '护理执行', '导管室', '手术麻醉', 'CHS-DRG 3.0', '临床质控',

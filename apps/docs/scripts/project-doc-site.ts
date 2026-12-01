@@ -17,9 +17,11 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import { hisOperationCatalog } from '../../../packages/contracts/src/his-operations.ts'
-import { loadClinMeshOntologyPackage } from '../../../packages/ontology/src/bindings.ts'
+import {
+  loadClinMeshOntologyPackage,
+  validateClinMeshOntology,
+} from '../../../packages/ontology/src/node.ts'
 import { projectClinMeshOntology } from '../../../packages/ontology/src/projection.ts'
-import { validateClinMeshOntology } from '../../../packages/ontology/src/validator.ts'
 import {
   INTERACTIVE_PORTAL_PAGES,
   PUBLIC_DOC_PAGES,
@@ -28,7 +30,7 @@ import {
   type PublicDocPage,
 } from '../public-manifest.ts'
 import type { AgentSurfaceStats } from '../src/components/agent-surface-overview.tsx'
-import type { LandingMetrics } from '../src/components/docs-portal-index.tsx'
+import type { LandingMetrics } from '../src/components/landing-page.tsx'
 import { validateLandingFixtures } from '../src/components/landing/landing-fixtures.ts'
 import type { PortalBuildMeta } from '../src/components/source-link.tsx'
 import {

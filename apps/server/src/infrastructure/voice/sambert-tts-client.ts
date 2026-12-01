@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { VOICE_SAMPLE_RATE, type SambertVoiceId } from '@clinmesh/contracts/voice'
+import { z } from 'zod'
 import {
   VoiceServiceError,
   type ConnectVoiceUpstream,
@@ -84,13 +85,14 @@ export interface SynthesizeSambertOptions {
   signal?: AbortSignal | undefined
 }
 
-interface DashScopeControlEvent {
-  header?: {
-    event?: string
-    error_code?: string
-    error_message?: string
-  }
-}
+export const dashScopeControlEventSchema = z.object({
+  header: z.object({
+    event: z.string().min(1),
+    error_code: z.string().nullable().optional(),
+    error_message: z.string().nullable().optional(),
+  }),
+  payload: z.record(z.string(), z.unknown()).nullable().optional(),
+})
 
 /**
  * Synthesizes complete WAV audio using Alibaba Cloud Bailian Sambert WebSocket protocol.
@@ -146,14 +148,18 @@ export async function synthesizeSambertWav(options: SynthesizeSambertOptions): P
 
     socket.onText((payload) => {
       if (settled) return
-      let parsed: DashScopeControlEvent
+      let rawJson: unknown
       try {
-        parsed = JSON.parse(payload) as DashScopeControlEvent
+        rawJson = JSON.parse(payload)
       } catch {
         return
       }
-      const event = parsed.header?.event
-      if (event === 'task-finished') {
+      const parsedEvent = dashScopeControlEventSchema.safeParse(rawJson)
+      if (!parsedEvent.success) {
+        return
+      }
+      const { header } = parsedEvent.data
+      if (header.event === 'task-finished') {
         try {
           const wav = repairFinishedWav(concatChunks(chunks, totalBytes))
           finish({ ok: true, wav })
@@ -167,9 +173,9 @@ export async function synthesizeSambertWav(options: SynthesizeSambertOptions): P
         }
         return
       }
-      if (event === 'task-failed') {
-        const code = parsed.header?.error_code ?? 'TASK_FAILED'
-        const message = parsed.header?.error_message ?? 'Sambert synthesis failed'
+      if (header.event === 'task-failed') {
+        const code = header.error_code ?? 'TASK_FAILED'
+        const message = header.error_message ?? 'Sambert synthesis failed'
         finish({
           ok: false,
           error: new VoiceServiceError('VOICE_UPSTREAM_FAILED', `${code}: ${message}`),

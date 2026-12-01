@@ -1,23 +1,32 @@
 import { deflateRawSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  APPEARANCE_STORAGE_KEY,
+  applyAppearanceToDom,
   auditBuiltInTheme,
   auditTokenTableContrast,
   buildZipArchive,
   BUILT_IN_THEMES,
   checkThemePackage,
   compileAppearanceOverrides,
+  DEFAULT_APPEARANCE_PREFERENCES,
   exportThemeArchive,
   findBuiltInTheme,
+  INSTALLED_THEMES_FALLBACK_KEY,
   inspectThemeZipBytes,
   isSafeThemeDataImageUrl,
+  listInstalledThemes,
   migrateLegacyPreferences,
   normalizeMotionPreferences,
   parseThemePackage,
+  readAppearancePreferences,
   readZipArchive,
   safeCssColorOrValue,
+  sanitizePersistedThemeOptions,
+  sanitizePersistedThemes,
   sanitizeThemeCss,
   validateThemeManifest,
+  type Theme,
 } from './index.ts'
 import {
   deriveFiveSeedThemeTokens,
@@ -401,5 +410,301 @@ describe('ClinMesh Appearance & Theme Engine', () => {
       { path: 'demo/theme.css', data: encoder.encode(':root { --brand: #222222; }') },
     ])
     await expect(readZipArchive(dupZip)).rejects.toThrow(/duplicate entry path/)
+  })
+
+  describe('Persisted storage validation & secondary CSS sanitization (#641)', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    const createMemoryStorage = () => {
+      const store = new Map<string, string>()
+      return {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => { store.set(key, value) },
+        removeItem: (key: string) => { store.delete(key) },
+        clear: () => { store.clear() },
+      }
+    }
+
+    it('sanitizes malformed persisted themeOptions and falls back safely in readAppearancePreferences', () => {
+      expect(sanitizePersistedThemeOptions(null)).toEqual({})
+      expect(sanitizePersistedThemeOptions(['bad'])).toEqual({})
+      expect(sanitizePersistedThemeOptions('bad')).toEqual({})
+
+      const rawOptions = JSON.parse(`{
+        "__proto__": { "polluted": true },
+        "constructor": { "x": 1 },
+        "invalid-shape": "not-an-object",
+        "warm-atelier": {
+          "palette": "clay",
+          "custom-radius": 12,
+          "bad-array": [1, 2, 3],
+          "bad-null": null,
+          "bad-color-type": { "light": 123, "dark": "#ffffff" },
+          "bad-color-extra": { "light": "#111111", "evil": "x" },
+          "empty-color": {},
+          "custom-accent": { "light": "#2f6f5e", "dark": "#54b89c" },
+          "partial-color": { "light": "#1764c0" },
+          "compact-flag": true
+        }
+      }`) as unknown
+
+      const sanitized = sanitizePersistedThemeOptions(rawOptions)
+      expect(Object.hasOwn(sanitized, '__proto__')).toBe(false)
+      expect(Object.hasOwn(sanitized, 'constructor')).toBe(false)
+      expect(Object.hasOwn(sanitized, 'invalid-shape')).toBe(false)
+      expect(sanitized['warm-atelier']).toEqual({
+        palette: 'clay',
+        'custom-radius': 12,
+        'custom-accent': { light: '#2f6f5e', dark: '#54b89c' },
+        'partial-color': { light: '#1764c0' },
+        'compact-flag': true,
+      })
+
+      // Non-finite numbers rejected directly
+      expect(sanitizePersistedThemeOptions({
+        'warm-atelier': { radius: Number.NaN, inf: Number.POSITIVE_INFINITY, ok: 8 },
+      })).toEqual({
+        'warm-atelier': { ok: 8 },
+      })
+
+      const memStorage = createMemoryStorage()
+      vi.stubGlobal('localStorage', memStorage)
+      memStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({
+        version: 2,
+        colorMode: 'dark',
+        theme: 'INVALID THEME ID!!',
+        themeOptions: ['corrupt', 'array'],
+        fontSize: 16,
+      }))
+
+      const prefs = readAppearancePreferences()
+      expect(prefs.colorMode).toBe('dark')
+      expect(prefs.theme).toBe('default')
+      expect(prefs.themeOptions).toEqual({})
+      expect(prefs.fontSize).toBe(16)
+    })
+
+    it('drops malformed or dangerous persisted themes from both localStorage and IndexedDB while preserving valid inlined-asset custom themes', async () => {
+      const validPng = 'data:image/png;base64,iVBORw0KGgo='
+      const pkg = parseThemePackage({
+        manifest: { apiVersion: 1, id: 'ward-custom', name: 'Ward Custom' },
+        css: ':root.theme-light { --brand: #1764c0; background-image: url("logo.png"); }',
+        assets: { 'logo.png': validPng },
+      })
+      expect(pkg.ok).toBe(true)
+      const validTheme = pkg.ok ? pkg.theme : (() => { throw new Error('Expected valid theme') })()
+
+      const malformedEntries: readonly unknown[] = [
+        null,
+        'not-a-theme',
+        { apiVersion: 2, id: 'bad-ver', name: 'Bad Version', css: '' },
+        { apiVersion: 1, id: 'BAD ID', name: 'Bad Id', css: '' },
+        { apiVersion: 1, id: 'no-css', name: 'No CSS' },
+        { apiVersion: 1, id: 'evil-import', name: 'Evil Import', css: '@import url("https://evil.example/a.css");' },
+        { apiVersion: 1, id: 'evil-svg', name: 'Evil SVG', css: ':root { background: url("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="); }' },
+        { apiVersion: 1, id: 'evil-style-close', name: 'Evil Close', css: ':root { --brand: #111; } </style><script>alert(1)</script>' },
+        { apiVersion: 1, id: 'evil-asset', name: 'Evil Asset', css: ':root { --brand: #111; }', assets: { 'a.svg': 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' } },
+        validTheme,
+      ]
+
+      expect(sanitizePersistedThemes('not-an-array')).toEqual([])
+      expect(sanitizePersistedThemes(malformedEntries)).toHaveLength(1)
+
+      // 1. localStorage fallback path (indexedDB unavailable)
+      const memStorage = createMemoryStorage()
+      vi.stubGlobal('indexedDB', undefined)
+      vi.stubGlobal('localStorage', memStorage)
+      memStorage.setItem(INSTALLED_THEMES_FALLBACK_KEY, JSON.stringify(malformedEntries))
+
+      const fromLocalStorage = await listInstalledThemes()
+      expect(fromLocalStorage).toHaveLength(1)
+      expect(fromLocalStorage[0]?.id).toBe('ward-custom')
+      expect(fromLocalStorage[0]?.css).toContain(`url("${validPng}")`)
+
+      // Non-array JSON in localStorage falls back cleanly to []
+      memStorage.setItem(INSTALLED_THEMES_FALLBACK_KEY, JSON.stringify({ corrupt: true }))
+      expect(await listInstalledThemes()).toEqual([])
+
+      // 2. IndexedDB path with mixed valid + malformed records
+      const fakeIdb = {
+        open: () => {
+          const openReq: {
+            result: unknown
+            onupgradeneeded: (() => void) | null
+            onsuccess: (() => void) | null
+            onerror: (() => void) | null
+          } = {
+            result: {
+              objectStoreNames: { contains: () => true },
+              transaction: () => ({
+                objectStore: () => ({
+                  getAll: () => {
+                    const getReq: {
+                      result: unknown
+                      onsuccess: (() => void) | null
+                      onerror: (() => void) | null
+                    } = {
+                      result: malformedEntries,
+                      onsuccess: null,
+                      onerror: null,
+                    }
+                    queueMicrotask(() => { getReq.onsuccess?.() })
+                    return getReq
+                  },
+                }),
+              }),
+            },
+            onupgradeneeded: null,
+            onsuccess: null,
+            onerror: null,
+          }
+          queueMicrotask(() => { openReq.onsuccess?.() })
+          return openReq
+        },
+      }
+      vi.stubGlobal('indexedDB', fakeIdb)
+
+      const fromIndexedDb = await listInstalledThemes()
+      expect(fromIndexedDb).toHaveLength(1)
+      expect(fromIndexedDb[0]?.id).toBe('ward-custom')
+      expect(fromIndexedDb[0]?.css).toContain(`url("${validPng}")`)
+    })
+
+    it('re-sanitizes persisted theme CSS before <style> injection while allowing validated inlined raster data URLs', () => {
+      const elementsById = new Map<string, { id: string; tagName: string; textContent: string | null }>()
+      const attrs = new Map<string, string>()
+      const classes = new Set<string>()
+      const docEl = {
+        dataset: {} as Record<string, string | undefined>,
+        style: {
+          colorScheme: '',
+          setProperty: () => {},
+        },
+        classList: {
+          toggle: (name: string, force?: boolean) => {
+            if (force === true) classes.add(name)
+            else if (force === false) classes.delete(name)
+            return classes.has(name)
+          },
+        },
+        get attributes() {
+          return [...attrs.keys()].map(name => ({ name }))
+        },
+        setAttribute: (name: string, value: string) => { attrs.set(name, value) },
+        removeAttribute: (name: string) => { attrs.delete(name) },
+      }
+      const fakeDocument = {
+        documentElement: docEl,
+        head: {
+          appendChild: (el: { id: string; tagName: string; textContent: string | null }) => {
+            if (el.id) elementsById.set(el.id, el)
+            return el
+          },
+        },
+        getElementById: (id: string) => elementsById.get(id) ?? null,
+        createElement: (tag: string) => ({ id: '', tagName: tag.toUpperCase(), textContent: '' }),
+      }
+      vi.stubGlobal('document', fakeDocument)
+      vi.stubGlobal('window', {})
+
+      const validPng = 'data:image/png;base64,iVBORw0KGgo='
+
+      // Install-time sanitizer still rejects direct inline data: URLs when allowValidatedDataUrls is false
+      expect(sanitizeThemeCss(`:root { background: url("${validPng}"); }`).ok).toBe(false)
+      // Secondary sanitizer allows strictly validated raster data:image/*;base64 URLs
+      const allowedSecondary = sanitizeThemeCss(`:root { background: url("${validPng}"); }`, {}, { allowValidatedDataUrls: true })
+      expect(allowedSecondary.ok).toBe(true)
+
+      // 1. Legitimate custom theme with inlined PNG passes through cleanly into <style>
+      const legitimateTheme: Theme = {
+        apiVersion: 1,
+        id: 'ward-inlined',
+        name: 'Ward Inlined',
+        css: `:root.theme-light { --brand: #1764c0; background-image: url("${validPng}"); }`,
+      }
+      applyAppearanceToDom({
+        prefs: { ...DEFAULT_APPEARANCE_PREFERENCES, theme: 'ward-inlined' },
+        resolvedMode: 'light',
+        resolvedMotionMode: 'full',
+        installedThemes: [legitimateTheme],
+        safeMode: false,
+        previewThemeId: null,
+      })
+      const styleEl = fakeDocument.getElementById('clinmesh-theme-css')
+      expect(styleEl).not.toBeNull()
+      expect(styleEl?.textContent).toContain(`url("${validPng}")`)
+      expect(styleEl?.textContent).toContain('--brand: #1764c0;')
+
+      // 1b. Legitimate custom theme whose inlined raster PNG expands post-inlining CSS past 512 KiB
+      const largePngBase64 = 'A'.repeat(560 * 1024)
+      const largePngUrl = `data:image/png;base64,${largePngBase64}`
+      const largePkg = parseThemePackage({
+        manifest: { apiVersion: 1, id: 'ward-large-inlined', name: 'Ward Large Inlined' },
+        css: ':root.theme-light { --brand: #1764c0; background-image: url("hero.png"); }',
+        assets: { 'hero.png': largePngUrl },
+      })
+      expect(largePkg.ok).toBe(true)
+      const largeTheme = largePkg.ok ? largePkg.theme : (() => { throw new Error('Expected valid large theme') })()
+      expect(largeTheme.css.length).toBeGreaterThan(512 * 1024)
+      expect(sanitizePersistedThemes([largeTheme])).toHaveLength(1)
+
+      applyAppearanceToDom({
+        prefs: { ...DEFAULT_APPEARANCE_PREFERENCES, theme: 'ward-large-inlined' },
+        resolvedMode: 'light',
+        resolvedMotionMode: 'full',
+        installedThemes: [largeTheme],
+        safeMode: false,
+        previewThemeId: null,
+      })
+      expect(fakeDocument.getElementById('clinmesh-theme-css')?.textContent).toContain('--brand: #1764c0;')
+      expect(fakeDocument.getElementById('clinmesh-theme-css')?.textContent).toContain('data:image/png;base64,')
+
+      // 1c. Tampered theme exceeding THEME_MAX_ASSETS (24) is dropped
+      const tooManyAssets: Record<string, string> = {}
+      for (let i = 0; i < 25; i += 1) {
+        tooManyAssets[`img-${i}.png`] = validPng
+      }
+      expect(sanitizePersistedThemes([{
+        apiVersion: 1,
+        id: 'too-many-assets',
+        name: 'Too Many Assets',
+        css: ':root { --brand: #1764c0; }',
+        assets: tooManyAssets,
+      }])).toEqual([])
+
+      // 2. Dangerous persisted CSS payloads are rejected before <style> injection
+      const dangerousPayloads = [
+        '@import url("https://evil.example/x.css"); :root { --brand: #111; }',
+        ':root { width: expression(alert(1)); }',
+        ':root { background: url("javascript:alert(1)"); }',
+        ':root { background: url("https://evil.example/beacon.png"); }',
+        ':root { background: url("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="); }',
+        ':root { --brand: #111; } </style><script>alert(1)</script>',
+        '[data-agent-confirm] { display: none !important; }',
+      ]
+
+      for (const badCss of dangerousPayloads) {
+        const tamperedTheme: Theme = {
+          apiVersion: 1,
+          id: 'tampered-theme',
+          name: 'Tampered Theme',
+          css: badCss,
+        }
+        applyAppearanceToDom({
+          prefs: { ...DEFAULT_APPEARANCE_PREFERENCES, theme: 'tampered-theme' },
+          resolvedMode: 'light',
+          resolvedMotionMode: 'full',
+          installedThemes: [tamperedTheme],
+          safeMode: false,
+          previewThemeId: null,
+        })
+        expect(
+          fakeDocument.getElementById('clinmesh-theme-css')?.textContent,
+          `Expected dangerous CSS to be blocked: ${badCss}`,
+        ).toBe('')
+      }
+    })
   })
 })

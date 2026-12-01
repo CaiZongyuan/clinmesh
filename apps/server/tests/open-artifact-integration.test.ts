@@ -23,9 +23,13 @@ import {
 } from '@clinmesh/contracts/open-artifact'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import {
+  bundledOpenArtifactPackageSchema,
   discoverBundledOpenArtifactRuntime,
+  OpenArtifactService,
+  OpenArtifactServiceError,
   type OpenArtifactServiceOptions,
 } from '../src/application/open-artifact-service.ts'
+import { createOpenArtifactToolsBundle } from '../src/application/open-artifact-tools.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
@@ -1217,6 +1221,234 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
       }
     } finally {
       await new Promise<void>(r => libraryServer.close(() => r()))
+    }
+  })
+
+  it('validates runtime boundaries with Zod for bundled package metadata, embed/origins, library JSON, and native tool args/responses (#641)', async () => {
+    // 1. Bundled CLI package.json schema validation
+    expect(bundledOpenArtifactPackageSchema.safeParse({
+      version: '0.18.0',
+      openArtifact: { protocols: { min: 1, max: 1 } },
+    }).success).toBe(true)
+    expect(bundledOpenArtifactPackageSchema.safeParse({ version: '' }).success).toBe(false)
+    expect(bundledOpenArtifactPackageSchema.safeParse({
+      version: '0.18.0',
+      openArtifact: { protocols: { min: 2, max: 1 } },
+    }).success).toBe(false)
+    expect(bundledOpenArtifactPackageSchema.safeParse({
+      version: '0.18.0',
+      openArtifact: { protocols: { min: '1', max: 1 } },
+    }).success).toBe(false)
+
+    // 2. Malformed library HTTP JSON / schema-invalid responses rejected cleanly with 502 OPEN_ARTIFACT_INVALID_RESPONSE
+    const libraryHome = await mkdtemp(join(tmpdir(), 'clinmesh-oa-zod-lib-'))
+    directories.push(libraryHome)
+    const token = 'zod-boundary-token'
+    let libMode: 'non-json' | 'bad-artifact' | 'bad-list' = 'non-json'
+    const libraryServer = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      req.resume()
+      if (url.pathname === '/__open-artifact/health') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ openArtifact: 1, version: '0.18.0-stub', pid: process.pid }))
+        return
+      }
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 'unauthorized' }))
+        return
+      }
+      if (libMode === 'non-json') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end('<html>not json</html>')
+        return
+      }
+      if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifact}`) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(libMode === 'bad-artifact'
+          ? { id: 123, url: null, type: 'slides' }
+          : { id: 'art-valid', url: 'open-artifact://artifact/art-valid', type: 'slides', title: 'Valid' }))
+        return
+      }
+      if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifacts}`) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(libMode === 'bad-list'
+          ? { artifacts: [{ id: 999 }] }
+          : { artifacts: [] }))
+        return
+      }
+      if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.types}`) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(libMode === 'bad-list'
+          ? { types: 'not-an-array' }
+          : { types: [] }))
+        return
+      }
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 'not_found' }))
+    })
+    await new Promise<void>(r => libraryServer.listen(0, '127.0.0.1', r))
+    const addr = libraryServer.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    await writeFile(
+      join(libraryHome, 'daemon.json'),
+      JSON.stringify({ url: `http://127.0.0.1:${port}`, port, pid: process.pid, token, version: '0.18.0-stub' }),
+      'utf8',
+    )
+
+    const libService = new OpenArtifactService({
+      enabled: true,
+      autoStart: false,
+      home: libraryHome,
+      workspaceDir: join(dirOrFallback(), 'ws-zod-lib'),
+    })
+    try {
+      libMode = 'non-json'
+      await expect(libService.getArtifactSummary('art-1')).rejects.toMatchObject({
+        name: OpenArtifactServiceError.name,
+        code: 'OPEN_ARTIFACT_INVALID_RESPONSE',
+        status: 502,
+      })
+
+      libMode = 'bad-artifact'
+      await expect(libService.getArtifactSummary('art-1')).rejects.toMatchObject({
+        code: 'OPEN_ARTIFACT_INVALID_RESPONSE',
+        status: 502,
+      })
+
+      libMode = 'bad-list'
+      const degraded = await libService.listArtifactsAndTypes()
+      expect(degraded.artifacts).toEqual([])
+      expect(degraded.types).toEqual([])
+    } finally {
+      libService.close()
+      await new Promise<void>(r => libraryServer.close(() => r()))
+    }
+
+    // 3. embed/origins event validation + native tool arg/response Zod validation via FakeDaemon
+    let daemonToolHits = 0
+    let toolResponseMode: 'valid' | 'non-object' | 'bad-messages' | 'bad-error' = 'valid'
+    const fake = await startFakeDaemon({
+      onToolCall: (_name, args) => {
+        daemonToolHits += 1
+        if (toolResponseMode === 'non-object') {
+          return 'not-an-object' as unknown as Record<string, unknown>
+        }
+        if (toolResponseMode === 'bad-messages') {
+          return { ok: true, messages: [123] } as unknown as Record<string, unknown>
+        }
+        if (toolResponseMode === 'bad-error') {
+          return { error: 500 } as unknown as Record<string, unknown>
+        }
+        return {
+          id: 'art-zod-1',
+          url: 'open-artifact://artifact/art-zod-1',
+          view_url: `${fake.url}/a/art-zod-1`,
+          type: 'slides',
+          title: String(args.title ?? 'Valid Deck'),
+        }
+      },
+    })
+    fakeDaemons.push(fake)
+
+    const service = new OpenArtifactService({
+      enabled: true,
+      autoStart: false,
+      home: fake.home,
+      workspaceDir: join(dirOrFallback(), 'ws-zod-tools'),
+    })
+    try {
+      await service.startDaemon()
+      const initialOrigins = service.getEmbedOrigins()
+      expect(initialOrigins).toEqual([fake.url])
+
+      // Malformed embed/origins events must be ignored and must not corrupt #embedOrigins
+      fake.emit({ type: 'embed/origins', origins: 'not-an-array' } as never)
+      fake.emit({ type: 'embed/origins', origins: [123, null] } as never)
+      fake.emit({ type: 'embed/origins', origins: ['http://127.0.0.1:4800', 'javascript:alert(1)'] } as never)
+      fake.emit({ type: 'embed/origins', origins: ['http://evil.example/with-path'] } as never)
+      await new Promise(r => setTimeout(r, 40))
+      expect(service.getEmbedOrigins()).toEqual(initialOrigins)
+
+      // Valid embed/origins event (exact origin + wildcard frame origin) is accepted
+      fake.emit({
+        type: 'embed/origins',
+        origins: [fake.url, 'http://*.frame.localhost:4890'],
+        entries: [],
+      })
+      await new Promise(r => setTimeout(r, 40))
+      expect(service.getEmbedOrigins()).toEqual([fake.url, 'http://*.frame.localhost:4890'])
+
+      // Native protocol tools validate args and responses via Zod
+      const bundle = createOpenArtifactToolsBundle({
+        openArtifact: service,
+        resolveSessionContext: async () => ({
+          sessionId: 'sess-zod-1',
+          actorId: 'actor-doc-1',
+          kind: 'clinician-assistant',
+          presentationEnabled: true,
+          isClinicalDrawer: false,
+        }),
+      })
+      const artifactTool = bundle.tools.find(t => t.name === 'Artifact')!
+      const dataTool = bundle.tools.find(t => t.name === 'ArtifactData')!
+      const commentsTool = bundle.tools.find(t => t.name === 'ArtifactComments')!
+      const fakeApi = { conversationId: 'conv-zod-1' } as unknown as Parameters<typeof artifactTool.execute>[1]
+      const fakeCtx = { abortSignal: new AbortController().signal } as unknown as Parameters<typeof artifactTool.execute>[2]
+
+      const invalidArgCases: Array<[typeof artifactTool, unknown]> = [
+        [artifactTool, null],
+        [artifactTool, 'not-an-object'],
+        [artifactTool, []],
+        [artifactTool, { action: 'unknown_action' }],
+        [artifactTool, { action: 'publish', type_url: 123 }],
+        [artifactTool, { action: 'publish', title: ['bad'] }],
+        [artifactTool, { action: 'call', name: 42, args: 'not-record' }],
+        [artifactTool, { action: 'publish', files: { 'index.html': 999 } }],
+        [dataTool, { action: 'get' }],
+        [dataTool, { action: 'get', url: 123 }],
+        [dataTool, { action: 'invalid', url: 'open-artifact://artifact/art-zod-1' }],
+        [dataTool, { action: 'batch', url: 'open-artifact://artifact/art-zod-1', writes: 'bad' }],
+        [commentsTool, {}],
+        [commentsTool, { action: 'invalid' }],
+        [commentsTool, { action: 'reply', thread_id: 99, text: 'hi' }],
+      ]
+
+      for (const [tool, badArgs] of invalidArgCases) {
+        const res = await tool.execute(badArgs, fakeApi, fakeCtx)
+        expect(res.isError, `Expected validation failure for ${tool.name}: ${JSON.stringify(badArgs)}`).toBe(true)
+        const text = (res.output ?? []).map(o => ('text' in o ? o.text : '')).join('')
+        expect(text).toContain('"ok":false')
+      }
+      // None of the invalid argument calls should ever reach the daemon
+      expect(daemonToolHits).toBe(0)
+
+      // Malformed daemon tool responses are rejected cleanly via asErrorResult
+      for (const mode of ['non-object', 'bad-messages', 'bad-error'] as const) {
+        toolResponseMode = mode
+        const res = await artifactTool.execute(
+          { action: 'publish', type_url: 'open-artifact://type/slides', title: 'Test' },
+          fakeApi,
+          fakeCtx,
+        )
+        expect(res.isError, `Expected response validation failure for mode=${mode}`).toBe(true)
+        const text = (res.output ?? []).map(o => ('text' in o ? o.text : '')).join('')
+        expect(text).toContain('"ok":false')
+      }
+
+      // Valid args + valid response succeed and emit verified receipt
+      toolResponseMode = 'valid'
+      const okRes = await artifactTool.execute(
+        { action: 'publish', type_url: 'open-artifact://type/slides', title: '合法画布' },
+        fakeApi,
+        fakeCtx,
+      )
+      expect(okRes.isError).toBeUndefined()
+      const okText = (okRes.output ?? []).map(o => ('text' in o ? o.text : '')).join('')
+      expect(okText).toContain('<!--CLINMESH_OA_RECEIPT:')
+      expect(okText).toContain('art-zod-1')
+    } finally {
+      service.close()
     }
   })
 })

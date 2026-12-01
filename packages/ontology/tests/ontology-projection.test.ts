@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest'
 import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 import {
   CLINMESH_MODEL_VOCABULARY,
-  loadClinMeshOntologyPackage,
   projectClinMeshOntology,
 } from '../src/index.ts'
+import { loadClinMeshOntologyPackage } from '../src/node.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const OUTPATIENT_DIR = resolve(REPO_ROOT, 'docs', 'ontology', 'outpatient')

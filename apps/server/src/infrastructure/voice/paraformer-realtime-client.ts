@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { VOICE_SAMPLE_RATE, type VoiceCaptureMode } from '@clinmesh/contracts/voice'
+import { z } from 'zod'
 import {
   VoiceServiceError,
   type ConnectVoiceUpstream,
@@ -35,22 +36,22 @@ export interface ParaformerSession {
   close: () => void
 }
 
-interface ParaformerServerEvent {
-  header?: {
-    event?: string
-    error_code?: string
-    error_message?: string
-  }
-  payload?: {
-    output?: {
-      sentence?: {
-        text?: string
-        sentence_end?: boolean
-        heartbeat?: boolean
-      }
-    }
-  }
-}
+export const paraformerServerEventSchema = z.object({
+  header: z.object({
+    event: z.string().min(1),
+    error_code: z.string().nullable().optional(),
+    error_message: z.string().nullable().optional(),
+  }),
+  payload: z.object({
+    output: z.object({
+      sentence: z.object({
+        text: z.string().nullable().optional(),
+        sentence_end: z.boolean().nullable().optional(),
+        heartbeat: z.boolean().nullable().optional(),
+      }).nullable().optional(),
+    }).nullable().optional(),
+  }).nullable().optional(),
+})
 
 /**
  * Manages one duplex streaming recognition session with Alibaba Cloud Bailian Paraformer v2.
@@ -130,13 +131,18 @@ export async function createParaformerSession(
 
   socket.onText((payload) => {
     if (closed) return
-    let event: ParaformerServerEvent
+    let rawJson: unknown
     try {
-      event = JSON.parse(payload) as ParaformerServerEvent
+      rawJson = JSON.parse(payload)
     } catch {
       return
     }
-    const eventName = event.header?.event
+    const parsedEvent = paraformerServerEventSchema.safeParse(rawJson)
+    if (!parsedEvent.success) {
+      return
+    }
+    const event = parsedEvent.data
+    const eventName = event.header.event
 
     if (eventName === 'task-started') {
       started = true
@@ -154,7 +160,7 @@ export async function createParaformerSession(
 
     if (eventName === 'result-generated') {
       const sentence = event.payload?.output?.sentence
-      if (sentence === undefined || sentence.heartbeat === true) return
+      if (sentence === undefined || sentence === null || sentence.heartbeat === true) return
       const text = typeof sentence.text === 'string' ? sentence.text.trim() : ''
       const sentenceEnd = sentence.sentence_end === true
 
@@ -199,8 +205,8 @@ export async function createParaformerSession(
     }
 
     if (eventName === 'task-failed') {
-      const code = event.header?.error_code ?? 'VOICE_UPSTREAM_FAILED'
-      const message = event.header?.error_message ?? 'Paraformer recognition failed'
+      const code = event.header.error_code ?? 'VOICE_UPSTREAM_FAILED'
+      const message = event.header.error_message ?? 'Paraformer recognition failed'
       shutdown('task-failed')
       options.callbacks.onError(code, message)
     }

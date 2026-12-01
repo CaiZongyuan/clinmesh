@@ -1,11 +1,11 @@
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import { projectClinMeshOntology } from '../src/index.ts'
 import {
   loadClinMeshOntologyPackage,
-  projectClinMeshOntology,
   validateClinMeshOntology,
-} from '../src/index.ts'
+} from '../src/node.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const OUTPATIENT_DIR = resolve(REPO_ROOT, 'docs', 'ontology', 'outpatient')

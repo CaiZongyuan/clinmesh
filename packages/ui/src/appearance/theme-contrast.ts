@@ -21,6 +21,7 @@ import type {
 } from './types.ts'
 import {
   THEME_API_VERSION,
+  THEME_MAX_ASSETS,
   THEME_MAX_CHOICES,
   THEME_MAX_OPTIONS,
 } from './types.ts'
@@ -366,35 +367,49 @@ function extractSimpleCssVars(css: string): { light: Record<string, string>; dar
   return { light, dark }
 }
 
+export function validateThemeAssets(
+  rawAssets: unknown,
+): { ok: true; assets: Record<string, string> } | { ok: false; error: string } {
+  const assets: Record<string, string> = {}
+  if (rawAssets === undefined) {
+    return { ok: true, assets }
+  }
+  if (!isRecord(rawAssets)) {
+    return { ok: false, error: 'Theme assets must be a JSON object mapping paths to data URLs.' }
+  }
+  const entries = Object.entries(rawAssets)
+  if (entries.length > THEME_MAX_ASSETS) {
+    return { ok: false, error: `Theme assets exceed the maximum count of ${THEME_MAX_ASSETS}.` }
+  }
+  for (const [key, val] of entries) {
+    const trimmedKey = key.trim()
+    if (
+      trimmedKey.length === 0
+      || trimmedKey.length > 256
+      || trimmedKey === '__proto__'
+      || trimmedKey === 'constructor'
+      || trimmedKey === 'prototype'
+      || trimmedKey.includes('..')
+      || trimmedKey.includes('\0')
+    ) {
+      return { ok: false, error: `Invalid theme asset key "${key}".` }
+    }
+    const checked = validateThemeAssetDataUrl(val)
+    if (!checked.ok) {
+      return { ok: false, error: `Invalid theme asset "${key}": ${checked.error}` }
+    }
+    assets[trimmedKey] = checked.url
+  }
+  return { ok: true, assets }
+}
+
 export function parseThemePackage(input: ThemePackageInput): ThemePackageResult {
   const manifestResult = validateThemeManifest(input.manifest)
   if (!manifestResult.ok) return { ok: false, errors: manifestResult.errors }
   if (typeof input.css !== 'string') return { ok: false, errors: ['theme.css must be a string.'] }
-  const assets: Record<string, string> = {}
-  if (input.assets !== undefined) {
-    if (!isRecord(input.assets)) {
-      return { ok: false, errors: ['Theme assets must be a JSON object mapping paths to data URLs.'] }
-    }
-    for (const [key, val] of Object.entries(input.assets)) {
-      const trimmedKey = key.trim()
-      if (
-        trimmedKey.length === 0
-        || trimmedKey.length > 256
-        || trimmedKey === '__proto__'
-        || trimmedKey === 'constructor'
-        || trimmedKey === 'prototype'
-        || trimmedKey.includes('..')
-        || trimmedKey.includes('\0')
-      ) {
-        return { ok: false, errors: [`Invalid theme asset key "${key}".`] }
-      }
-      const checked = validateThemeAssetDataUrl(val)
-      if (!checked.ok) {
-        return { ok: false, errors: [`Invalid theme asset "${key}": ${checked.error}`] }
-      }
-      assets[trimmedKey] = checked.url
-    }
-  }
+  const assetResult = validateThemeAssets(input.assets)
+  if (!assetResult.ok) return { ok: false, errors: [assetResult.error] }
+  const assets = assetResult.assets
   const sanitized = sanitizeThemeCss(input.css, assets)
   if (!sanitized.ok) {
     return {

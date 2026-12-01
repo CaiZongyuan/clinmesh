@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
 
@@ -1305,54 +1303,4 @@ export function parseOntologySuiteFromFiles(
   }
 
   return { suite, parseErrors }
-}
-
-export function loadOntologySuiteFromDir(dir: string): LoadedOntologySuite {
-  const absDir = resolve(dir)
-  const manifestPath = resolve(absDir, 'manifest.json')
-  if (!existsSync(manifestPath)) {
-    throw new Error(`Ontology manifest.json not found at ${manifestPath}`)
-  }
-
-  const manifest = parseManifestJson(readFileSync(manifestPath, 'utf8'))
-  const suite: OntologySuite = {}
-  const loadedFiles: Partial<Record<ModelCode, string>> = {}
-  const parseErrors: OntologyParseError[] = []
-
-  for (const code of MODEL_CODES) {
-    const declaredRelPath = manifest.models[code]
-    const relPath = declaredRelPath ?? MODEL_FILE_NAMES[code]
-    const fullPath = resolve(absDir, relPath)
-
-    if (!existsSync(fullPath)) {
-      if (declaredRelPath !== undefined) {
-        parseErrors.push({
-          model: code,
-          filePath: relPath,
-          message: `Manifest declares model "${code}" at "${relPath}", but the file does not exist.`,
-        })
-      }
-      continue
-    }
-
-    try {
-      const yamlText = readFileSync(fullPath, 'utf8')
-      ;(suite as Record<string, unknown>)[code] = parseModelYaml(code, yamlText)
-      loadedFiles[code] = relPath
-    } catch (error) {
-      parseErrors.push({
-        model: code,
-        filePath: relPath,
-        message: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  return {
-    directory: absDir,
-    manifest,
-    suite,
-    loadedFiles,
-    parseErrors,
-  }
 }

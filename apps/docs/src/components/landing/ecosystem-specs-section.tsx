@@ -1,10 +1,10 @@
-import { Link } from '@rspress/core/runtime'
 import type { KubaiIconComponent } from 'kubai-icons-react'
 import Cpu from 'kubai-icons-react/icons/cpu'
 import Database from 'kubai-icons-react/icons/database'
 import ShieldCheck from 'kubai-icons-react/icons/shield-check'
 import ArrowUpRight from 'kubai-icons-react/line/icons/arrow-up-right'
 import type { LandingSummaryProjection } from '../../../scripts/extractors/extract-landing-summary.ts'
+import { PortalLink } from '../portal/portal-link.tsx'
 
 interface TrustAnchor {
   readonly sub: string
@@ -114,18 +114,18 @@ export function EcosystemSpecsSection({
             <div className="cm-spec-items">
               {row.items.map(item => (
                 item.to !== undefined ? (
-                  <Link className="cm-spec-chip cm-spec-chip--link" key={item.text} to={item.to}>
+                  <PortalLink className="cm-spec-chip cm-spec-chip--link" key={item.text} to={item.to}>
                     {item.text}
-                  </Link>
+                  </PortalLink>
                 ) : (
                   <span className="cm-spec-chip" key={item.text}>{item.text}</span>
                 )
               ))}
             </div>
-            <Link className="cm-spec-more" to={row.moreTo}>
+            <PortalLink className="cm-spec-more" to={row.moreTo}>
               {row.moreLabel}
               <ArrowUpRight aria-hidden="true" size={13} />
-            </Link>
+            </PortalLink>
           </div>
         ))}
       </div>

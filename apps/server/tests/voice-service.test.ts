@@ -302,6 +302,105 @@ describe('Sambert TTS & Paraformer STT upstream clients', () => {
     fakeHold.emitText({ header: { event: 'task-finished' } })
     expect(holdFinals).toEqual(['最近有没有胸痛，活动后气促？'])
   })
+
+  it('safely ignores malformed JSON and schema-invalid Bailian WS frames in Paraformer and Sambert clients (#641)', async () => {
+    // 1. Paraformer: malformed text frames must never crash or fire bogus callbacks, and subsequent valid frames still work
+    const fakeParaformer = createFakeUpstream()
+    const readyEvents: number[] = []
+    const interims: string[] = []
+    const finals: string[] = []
+    const empties: number[] = []
+    const errors: Array<{ code: string; message: string }> = []
+
+    const session = await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fakeParaformer.socket,
+      mode: 'continuous',
+      callbacks: {
+        onReady: () => { readyEvents.push(1) },
+        onInterim: (text) => { interims.push(text) },
+        onFinal: (text) => { finals.push(text) },
+        onEmpty: () => { empties.push(1) },
+        onError: (code, message) => { errors.push({ code, message }) },
+      },
+    })
+
+    const malformedParaformerFrames: readonly unknown[] = [
+      '{not-valid-json',
+      'null',
+      '123',
+      '"plain-string"',
+      '[]',
+      {},
+      { header: null },
+      { header: 'task-started' },
+      { header: { event: '' } },
+      { header: { event: 123 } },
+      { header: { event: 'task-failed', error_code: 500, error_message: ['bad'] } },
+      { header: { event: 'result-generated' }, payload: 'corrupt-payload' },
+      { header: { event: 'result-generated' }, payload: { output: 'corrupt-output' } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: 'corrupt-sentence' } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 42, sentence_end: true } } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 'bad', sentence_end: 'true' } } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 'bad', heartbeat: 'yes' } } } },
+    ]
+    for (const frame of malformedParaformerFrames) {
+      expect(() => fakeParaformer.emitText(frame)).not.toThrow()
+    }
+    expect(readyEvents).toEqual([])
+    expect(interims).toEqual([])
+    expect(finals).toEqual([])
+    expect(empties).toEqual([])
+    expect(errors).toEqual([])
+    expect(fakeParaformer.closed).toBe(false)
+
+    // Valid frames after malformed noise still process normally
+    fakeParaformer.emitText({ header: { event: 'task-started', task_id: 't1' }, payload: {} })
+    fakeParaformer.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: '血常规复查', sentence_end: true } } },
+    })
+    expect(readyEvents).toEqual([1])
+    expect(finals).toEqual(['血常规复查'])
+    session.cancel()
+
+    // 2. Sambert: malformed control frames must be ignored without rejecting or resolving prematurely
+    const fakeSambert = createFakeUpstream()
+    const rawWav = makeSentinelWav(320)
+    const wavPromise = synthesizeSambertWav({
+      credentials,
+      connectUpstream: async () => fakeSambert.socket,
+      text: '请明天空腹复查肝功能。',
+      voice: 'sambert-zhiyue-v1',
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const malformedSambertFrames: readonly unknown[] = [
+      '{broken-json',
+      'null',
+      '[]',
+      '42',
+      {},
+      { header: null },
+      { header: { event: 123 } },
+      { header: { event: '' } },
+      { header: { event: 'task-failed', error_code: 500 } },
+      { header: { event: 'task-failed', error_message: { bad: true } } },
+      { header: { event: 'task-finished' }, payload: 'non-object-payload' },
+    ]
+    for (const frame of malformedSambertFrames) {
+      expect(() => fakeSambert.emitText(frame)).not.toThrow()
+    }
+    expect(fakeSambert.closed).toBe(false)
+
+    // Subsequent valid audio + task-finished resolves cleanly
+    fakeSambert.emitText({ header: { event: 'task-started' }, payload: {} })
+    fakeSambert.emitBinary(rawWav)
+    fakeSambert.emitText({ header: { event: 'task-finished' }, payload: { usage: { characters: 11 } } })
+    const repaired = await wavPromise
+    const view = new DataView(repaired.buffer, repaired.byteOffset, repaired.byteLength)
+    expect(view.getUint32(40, true)).toBe(320)
+  })
 })
 
 describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {

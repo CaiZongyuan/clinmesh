@@ -1,7 +1,5 @@
-import { Link } from '@rspress/core/runtime'
 import ArrowRight from 'kubai-icons-react/line/icons/arrow-right'
 import type { LandingSummaryProjection } from '../../scripts/extractors/extract-landing-summary.ts'
-import { type LandingMetrics } from './docs-portal-index.tsx'
 import { ArchitecturePillarsSection } from './landing/architecture-pillars-section.tsx'
 import { BenchmarkComparisonSection } from './landing/benchmark-comparison-section.tsx'
 import { CartesiaLabSection } from './landing/cartesia-lab-section.tsx'
@@ -13,9 +11,19 @@ import { LiveAppShowcase } from './landing/live-app-showcase.tsx'
 import { LiveblocksCollaboration } from './landing/liveblocks-collaboration.tsx'
 import { QuickstartSection } from './landing/quickstart-section.tsx'
 import { ThesysClinicalShowcase } from './landing/thesys-clinical-showcase.tsx'
+import { PortalLink } from './portal/portal-link.tsx'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
-export type { LandingMetrics, LandingSummaryProjection }
+export interface LandingMetrics {
+  readonly objectCount: number
+  readonly actionCount: number
+  readonly ruleCount: number
+  readonly catalogOperationCount: number
+  readonly workspacePackageCount: number
+  readonly publicDocCount: number
+}
+
+export type { LandingSummaryProjection }
 
 export function LandingPage({
   meta,
@@ -44,11 +52,11 @@ export function LandingPage({
           <i className="cm-glow cm-glow--b" />
           <i className="cm-glow cm-glow--c" />
         </div>
-        <Link className="cm-announce" to="/docs/pci-demo">
+        <PortalLink className="cm-announce" to="/docs/pci-demo">
           <span className="cm-announce-tag">新</span>
           胸痛 PCI 合成病例全流程可演示
           <ArrowRight aria-hidden="true" size={14} />
-        </Link>
+        </PortalLink>
         <h1>
           为医疗 Agent 打造的
           <br />
@@ -60,7 +68,7 @@ export function LandingPage({
         <div className="cm-hero-ctas">
           <a className="cm-pill cm-pill--dark cm-pill--lg" href="#try">实时体验工作台</a>
           <a className="cm-pill cm-pill--lg" href="#quickstart">本地快速上手</a>
-          <Link className="cm-pill cm-pill--lg" to="/docs/">阅读文档</Link>
+          <PortalLink className="cm-pill cm-pill--lg" to="/docs/">阅读文档</PortalLink>
         </div>
         <LiveAppShowcase />
       </section>
@@ -123,19 +131,19 @@ export function LandingPage({
           </div>
           <nav aria-label="产品" className="cm-footer-col">
             <h2>产品</h2>
-            <Link to="/docs/overview">产品全景与架构概览</Link>
-            <Link to="/workflows/">门诊工作流演练</Link>
-            <Link to="/ui/">真实 UI 组件画廊</Link>
-            <Link to="/docs/pci-demo">PCI 黄金病例演示</Link>
+            <PortalLink to="/docs/overview">产品全景与架构概览</PortalLink>
+            <PortalLink to="/workflows/">门诊工作流演练</PortalLink>
+            <PortalLink to="/ui/">真实 UI 组件画廊</PortalLink>
+            <PortalLink to="/docs/pci-demo">PCI 黄金病例演示</PortalLink>
           </nav>
           <nav aria-label="开发者" className="cm-footer-col">
             <h2>开发者</h2>
-            <Link to="/docs/">文档总览与研发指标</Link>
-            <Link to="/architecture/">系统架构探索</Link>
-            <Link to="/ontology/">业务本体</Link>
-            <Link to="/agent/">Agent 操作面与 CLI</Link>
-            <Link to="/agent/traces">实测评测瀑布流</Link>
-            <Link to="/docs/deployment">本地部署指南</Link>
+            <PortalLink to="/docs/">文档总览与研发指标</PortalLink>
+            <PortalLink to="/architecture/">系统架构探索</PortalLink>
+            <PortalLink to="/ontology/">业务本体</PortalLink>
+            <PortalLink to="/agent/">Agent 操作面与 CLI</PortalLink>
+            <PortalLink to="/agent/traces">实测评测瀑布流</PortalLink>
+            <PortalLink to="/docs/deployment">本地部署指南</PortalLink>
           </nav>
           <div className="cm-footer-col">
             <h2>源文件</h2>
