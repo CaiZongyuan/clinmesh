@@ -51,6 +51,7 @@ import {
 } from './modules/data-governance/index.ts'
 import {
   createBillingModule,
+  type BillingService,
 } from './modules/billing/index.ts'
 import {
   CdsService,
@@ -262,8 +263,17 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let guidelineCorpus: GuidelineCorpus | undefined
   let agentSessions: AgentSessionService | undefined
   let dataGovernance: DataGovernanceService | undefined
+  let inpatientRef: InpatientService | undefined
+  let billingRef: BillingService | undefined
+  let drgCn: DrgCnService | undefined
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
+  let generationAbortRef: AbortController | undefined
+  let unsubscribeModelRecovery: (() => void) | undefined
+  let dispatchTimer: ReturnType<typeof setInterval> | undefined
+  let laboratoryServicePublicationTimer: ReturnType<typeof setInterval> | undefined
+  let modelUsageRetentionTimer: ReturnType<typeof setInterval> | undefined
+  let closed = false
   try {
     if (options.migrationMode === 'apply') applyMigrations(database)
     else verifyMigrations(database)
@@ -439,8 +449,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const inpatient = new InpatientService(database, fhir, commands, referenceData, workflow, drgRules,
       context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
       (context, operations) => identity.modelTaskContextStatus(context, operations), guidelineCorpus)
+    inpatientRef = inpatient
     const billing = inpatient.billingService
-    let drgCn: DrgCnService | undefined
+    billingRef = billing
     workflow.clinicalScores.attachInpatientData(inpatient.cdsInpatientPort)
     const cds = new CdsService({
       clinicalData: workflow.cdsClinicalData,
@@ -888,13 +899,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...clockOptions,
       retryDelayMs: options.outboxRetryDelayMs ?? 250,
     })
-    let closed = false
     const dispatchCycles = new Map<string, Promise<number>>()
     let generationCycle: Promise<void> | undefined
     let patientPersonaCycle: Promise<void> | undefined
     let laboratoryServicePublicationCycle: Promise<void> | undefined
     let closePromise: Promise<void> | undefined
     const generationAbort = new AbortController()
+    generationAbortRef = generationAbort
     const lanes = [
       { id: 'business', concurrency: 2, filter: {} },
     ]
@@ -954,32 +965,6 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       })
       return laboratoryServicePublicationCycle
     }
-    const unsubscribeModelRecovery = modelUsage.subscribe(() => {
-      modelTasks.wake()
-      void dispatchPending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
-      void dispatchPatientPersonaJobs().catch(error => reportRuntimeError({ error, scope: 'patient-brief-dispatch' }))
-      void dispatchLaboratoryServicePublicationJobs().catch(error => reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' }))
-    })
-    const dispatchTimer = options.autoDispatchIntervalMs === undefined
-      ? undefined
-      : setInterval(() => {
-          modelTasks.wake()
-          try { drgCn?.drgReview.refreshPending(); billing.refreshPendingMaterialEstimates() } catch (error) { reportRuntimeError({ error, scope: 'outbox-dispatch' }) }
-          void consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
-          for (const lane of lanes) for (let slot = 0; slot < lane.concurrency; slot++) {
-            if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
-            void pumpSlot(lane, slot).catch(error => {
-              reportRuntimeError({ error, scope: 'outbox-dispatch' })
-            })
-          }
-        }, options.autoDispatchIntervalMs)
-    const laboratoryServicePublicationTimer = options.autoDispatchIntervalMs === undefined
-      ? undefined
-      : setInterval(() => {
-          void dispatchLaboratoryServicePublicationJobs().catch(error => {
-            reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' })
-          })
-        }, options.autoDispatchIntervalMs)
     const voice = new VoiceService({
       config: options.voice,
       connectUpstream: options.voiceConnectUpstream,
@@ -994,7 +979,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const optionalLoader = new OptionalModuleLoader([
       ['drg-cn', async () => {
         const { DrgCnService, createDrgCnModule } = await import('./modules/drg-cn/index.ts')
-        drgCn = new DrgCnService({
+        const createdDrgCn = new DrgCnService({
           database,
           commands,
           inpatientContext: createDrgInpatientContextAdapter(inpatient),
@@ -1005,8 +990,19 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           explanationContextStatus: (context, operations) => identity.modelTaskContextStatus(context, operations),
           auxiliaryTasks: createDrgAuxiliaryTaskAdapter(inpatient),
         })
-        inpatient.attachDrgCn(drgCn)
-        return createDrgCnModule({ drgCn })
+        drgCn = createdDrgCn
+        return createDrgCnModule({
+          drgCn: createdDrgCn,
+          onAttach: () => {
+            inpatient.attachDrgCn(createdDrgCn)
+          },
+          onDetach: () => {
+            inpatient.attachDrgCn(undefined)
+            if (drgCn === createdDrgCn) {
+              drgCn = undefined
+            }
+          },
+        })
       }],
     ])
     const imagingReader = new ImagingStudyReader({
@@ -1072,6 +1068,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         createDataGovernanceModule({
           dataGovernance,
           syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
+          closeOnShutdown: false,
         }),
         createBillingModule({ billing }),
         createCdsModule({ cds }),
@@ -1085,6 +1082,15 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       unitOfWork,
       ...clockOptions,
     })
+    if (!moduleHost.bootedModules.includes('drg-cn') && drgCn !== undefined) {
+      const staleDrgCn = drgCn
+      drgCn = undefined
+      try {
+        inpatient.attachDrgCn(undefined)
+      } finally {
+        staleDrgCn.close()
+      }
+    }
     dataGovernance.setBootedModuleHostModules(moduleHost.bootedModules)
     const app = createApp({
       billing,
@@ -1135,7 +1141,33 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     agentSessions.attachHttpDispatcher({
       dispatch: request => Promise.resolve(app.fetch(request)),
     })
-    const modelUsageRetentionTimer = setInterval(() => {
+    unsubscribeModelRecovery = modelUsage.subscribe(() => {
+      modelTasks.wake()
+      void dispatchPending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
+      void dispatchPatientPersonaJobs().catch(error => reportRuntimeError({ error, scope: 'patient-brief-dispatch' }))
+      void dispatchLaboratoryServicePublicationJobs().catch(error => reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' }))
+    })
+    if (options.autoDispatchIntervalMs !== undefined) {
+      dispatchTimer = setInterval(() => {
+        modelTasks.wake()
+        try { drgCn?.drgReview.refreshPending(); billing.refreshPendingMaterialEstimates() } catch (error) { reportRuntimeError({ error, scope: 'outbox-dispatch' }) }
+        void consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
+        for (const lane of lanes) for (let slot = 0; slot < lane.concurrency; slot++) {
+          if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
+          void pumpSlot(lane, slot).catch(error => {
+            reportRuntimeError({ error, scope: 'outbox-dispatch' })
+          })
+        }
+      }, options.autoDispatchIntervalMs)
+      dispatchTimer.unref()
+      laboratoryServicePublicationTimer = setInterval(() => {
+        void dispatchLaboratoryServicePublicationJobs().catch(error => {
+          reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' })
+        })
+      }, options.autoDispatchIntervalMs)
+      laboratoryServicePublicationTimer.unref()
+    }
+    modelUsageRetentionTimer = setInterval(() => {
       try { modelUsage.compactUsage() } catch (error) { reportRuntimeError({ error, scope: 'model-usage-retention' }) }
     }, 60 * 60 * 1000)
     modelUsageRetentionTimer.unref()
@@ -1147,14 +1179,24 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       close: (): Promise<void> => {
         if (closePromise !== undefined) return closePromise
         closed = true
-        clearInterval(modelUsageRetentionTimer)
-        if (dispatchTimer !== undefined) clearInterval(dispatchTimer)
+        if (modelUsageRetentionTimer !== undefined) {
+          clearInterval(modelUsageRetentionTimer)
+          modelUsageRetentionTimer = undefined
+        }
+        if (dispatchTimer !== undefined) {
+          clearInterval(dispatchTimer)
+          dispatchTimer = undefined
+        }
         if (laboratoryServicePublicationTimer !== undefined) {
           clearInterval(laboratoryServicePublicationTimer)
+          laboratoryServicePublicationTimer = undefined
         }
         generationAbort.abort()
-        unsubscribeModelRecovery()
+        unsubscribeModelRecovery?.()
+        unsubscribeModelRecovery = undefined
+        inpatient.attachDrgCn(undefined)
         drgCn?.close()
+        drgCn = undefined
         billing.close()
         closePromise = (async () => {
           try {
@@ -1174,29 +1216,31 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
                   const host = moduleHost
                   moduleHost = undefined
                   await host.shutdown()
-                } else {
-                  dataGovernance?.close()
                 }
               } finally {
-                dataGovernance = undefined
                 try {
-                  referenceDatabase?.close()
+                  dataGovernance?.close()
                 } finally {
-                  referenceDatabase = undefined
+                  dataGovernance = undefined
                   try {
-                    guidelineCorpus?.close()
+                    referenceDatabase?.close()
                   } finally {
-                    guidelineCorpus = undefined
+                    referenceDatabase = undefined
                     try {
-                      database.close()
+                      guidelineCorpus?.close()
                     } finally {
-                      if (ephemeralDataDir !== undefined) {
-                        const dir = ephemeralDataDir
-                        ephemeralDataDir = undefined
-                        try {
-                          rmSync(dir, { recursive: true, force: true })
-                        } catch {
-                          // Best-effort temp cleanup on Windows.
+                      guidelineCorpus = undefined
+                      try {
+                        database.close()
+                      } finally {
+                        if (ephemeralDataDir !== undefined) {
+                          const dir = ephemeralDataDir
+                          ephemeralDataDir = undefined
+                          try {
+                            rmSync(dir, { recursive: true, force: true })
+                          } catch {
+                            // Best-effort temp cleanup on Windows.
+                          }
                         }
                       }
                     }
@@ -1239,40 +1283,89 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       workflow,
     }
   } catch (error) {
-    try {
-      await agentSessions?.close()
-    } catch {
-      // Preserve startup error while releasing remaining handles.
-    }
-    try {
-      if (moduleHost !== undefined) {
-        await moduleHost.shutdown()
-      } else {
-        dataGovernance?.close()
-      }
-    } catch {
-      // Preserve startup error while releasing remaining handles.
-    }
-    try {
-      referenceDatabase?.close()
-    } catch {
-      // Preserve startup error while releasing remaining handles.
-    }
-    try {
-      guidelineCorpus?.close()
-    } catch {
-      // Preserve startup error while releasing remaining handles.
-    }
-    try {
-      database.close()
-    } catch {
-      // Preserve startup error while releasing remaining handles.
-    }
-    if (ephemeralDataDir !== undefined) {
+    closed = true
+    const runCleanup = (step: () => void): void => {
       try {
-        rmSync(ephemeralDataDir, { recursive: true, force: true })
+        step()
       } catch {
-        // Best-effort temp cleanup on Windows.
+        // Preserve startup error while releasing remaining handles.
+      }
+    }
+    const runAsyncCleanup = async (step: () => Promise<void> | void): Promise<void> => {
+      try {
+        await step()
+      } catch {
+        // Preserve startup error while releasing remaining handles.
+      }
+    }
+    try {
+      runCleanup(() => {
+        if (modelUsageRetentionTimer !== undefined) {
+          clearInterval(modelUsageRetentionTimer)
+          modelUsageRetentionTimer = undefined
+        }
+      })
+      runCleanup(() => {
+        if (dispatchTimer !== undefined) {
+          clearInterval(dispatchTimer)
+          dispatchTimer = undefined
+        }
+      })
+      runCleanup(() => {
+        if (laboratoryServicePublicationTimer !== undefined) {
+          clearInterval(laboratoryServicePublicationTimer)
+          laboratoryServicePublicationTimer = undefined
+        }
+      })
+      runCleanup(() => {
+        unsubscribeModelRecovery?.()
+        unsubscribeModelRecovery = undefined
+      })
+      runCleanup(() => {
+        generationAbortRef?.abort()
+      })
+      runCleanup(() => {
+        inpatientRef?.attachDrgCn(undefined)
+      })
+      runCleanup(() => {
+        drgCn?.close()
+        drgCn = undefined
+      })
+      runCleanup(() => {
+        billingRef?.close()
+      })
+      await runAsyncCleanup(async () => {
+        if (moduleHost !== undefined) {
+          const host = moduleHost
+          moduleHost = undefined
+          await host.shutdown()
+        }
+      })
+      await runAsyncCleanup(async () => {
+        await agentSessions?.close()
+      })
+    } finally {
+      runCleanup(() => {
+        dataGovernance?.close()
+        dataGovernance = undefined
+      })
+      runCleanup(() => {
+        referenceDatabase?.close()
+        referenceDatabase = undefined
+      })
+      runCleanup(() => {
+        guidelineCorpus?.close()
+        guidelineCorpus = undefined
+      })
+      runCleanup(() => {
+        database.close()
+      })
+      if (ephemeralDataDir !== undefined) {
+        const dir = ephemeralDataDir
+        ephemeralDataDir = undefined
+        runCleanup(() => {
+          rmSync(dir, { recursive: true, force: true })
+        })
       }
     }
     throw error

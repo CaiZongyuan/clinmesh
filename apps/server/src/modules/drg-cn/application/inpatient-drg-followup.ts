@@ -46,6 +46,7 @@ export interface InpatientDrgFollowupDeps {
   readonly runtimeContext: DrgRuntimeContextPort
   readonly drg: InpatientDrg
   readonly contextStatus: (context: ActorContext) => 'active' | 'inactive' | 'superseded'
+  readonly subscribeToCommands?: boolean
 }
 
 /** 病例跟进拥有授权与规则结果；病历、收费、分组和模型用量保留各自 owner。 */
@@ -53,9 +54,11 @@ export class InpatientDrgFollowup {
   readonly #unsubscribe: () => void
 
   constructor(private readonly deps: InpatientDrgFollowupDeps) {
-    this.#unsubscribe = deps.commands.subscribe((context, effects) => {
-      if (effects.length > 0) this.refreshPending(context.workspaceId, context.epoch)
-    })
+    this.#unsubscribe = deps.subscribeToCommands === false
+      ? () => undefined
+      : deps.commands.subscribe((context, effects) => {
+          if (effects.length > 0) this.refreshPending(context.workspaceId, context.epoch)
+        })
   }
 
   close(): void {
@@ -272,8 +275,8 @@ export class InpatientDrgFollowup {
   }
 
   /** 现有 pump 与公开读取恢复丢失通知；不依赖页面存在，也不新建调度器。 */
-  refreshPending(workspaceId?: string, epoch?: string): void {
-    const rows = this.deps.repository.listActiveFollowups(workspaceId, epoch)
+  refreshPending(workspaceId?: string, epoch?: string, preloadedRows?: readonly DrgFollowupRow[]): void {
+    const rows = preloadedRows ?? this.deps.repository.listActiveFollowups(workspaceId, epoch)
     for (const row of rows) {
       const context = this.#binding(row)
       if (!context) continue

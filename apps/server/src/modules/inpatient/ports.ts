@@ -576,7 +576,7 @@ export interface InpatientPort {
     readonly intraoperativePlans: z.infer<typeof inpatientIntraoperativePlanSchema>[]
     readonly intraoperativeReviews: z.infer<typeof inpatientIntraoperativeReviewSchema>[]
   }
-  refreshPendingIntraoperativeReviews(workspaceId?: string, epoch?: string): void
+  refreshPendingIntraoperativeReviews(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void
   ownsIntraoperativeReviewTask(workspaceId: string, epoch: string, taskId: string): boolean
   processIntraoperativeReviewEvent(
     event: OutboxHandlerInput,

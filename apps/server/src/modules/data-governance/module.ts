@@ -13,6 +13,7 @@ import {
 export interface CreateDataGovernanceModuleOptions {
   readonly dataGovernance: DataGovernancePort
   readonly syncOnBoot?: boolean
+  readonly closeOnShutdown?: boolean
 }
 
 const DATA_GOVERNANCE_MODULE_METADATA = {
@@ -55,7 +56,9 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
           },
         }),
         shutdown: () => {
-          options.dataGovernance.close()
+          if (options.closeOnShutdown !== false) {
+            options.dataGovernance.close()
+          }
         },
       }
     },

@@ -36,6 +36,7 @@ import { verifyPackageBoundaries } from '../../../scripts/verify/verify-package-
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/application/scenario-data/medical-service-snapshot.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
 import {
+  DomainEventBus,
   ModuleGraphError,
   ModuleHost,
   getTablesByOwner,
@@ -59,6 +60,7 @@ import {
   INPATIENT_SURGERY_COMPLETED_EVENT,
   INPATIENT_TRANSFER_COMPLETED_EVENT,
   InpatientError,
+  InpatientEventPublisher,
   assertAdmissionBedActionAllowed,
   assertIntraoperativeExplanationHasNoAmounts,
   assertRecordNotArchived,
@@ -1104,5 +1106,79 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     const archivedDetail = inpatientDetailSchema.parse(await (await getJson(coder, basePath)).json()).admission
     expect(archivedDetail.recordStatus).toBe('archived')
     expect(archivedDetail.archivedDrgCode).toBeNull()
+  })
+
+  it('isolates throwing and rejecting subscribers in InpatientEventPublisher without unhandled rejections or blocking subsequent subscribers', async () => {
+    const eventBus = new DomainEventBus()
+    const publisher = new InpatientEventPublisher()
+    publisher.attach(eventBus)
+
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+
+    try {
+      const received: Array<{ payload: InpatientAdmissionCreatedPayload; workspaceId?: string; epoch?: string }> = []
+      eventBus.subscribe(INPATIENT_ADMISSION_CREATED_EVENT, () => {
+        throw new Error('Sync inpatient subscriber failure')
+      })
+      eventBus.subscribe(INPATIENT_ADMISSION_CREATED_EVENT, async () => {
+        await Promise.resolve()
+        throw new Error('Async inpatient subscriber failure')
+      })
+      eventBus.subscribe(INPATIENT_ADMISSION_CREATED_EVENT, (event) => {
+        received.push({
+          payload: event.payload,
+          ...(event.workspaceId === undefined ? {} : { workspaceId: event.workspaceId }),
+          ...(event.epoch === undefined ? {} : { epoch: event.epoch }),
+        })
+      })
+
+      const payload1: InpatientAdmissionCreatedPayload = {
+        admissionId: 'adm-iso-1',
+        patientId: 'pat-iso-1',
+        inpatientNumber: 'IP-ISO-001',
+        wardId: 'ward-general',
+        organizationId: 'organization-clinmesh',
+        admissionRoute: 'direct',
+        referralId: null,
+        registeredAt: '2026-08-24T09:00:00+08:00',
+      }
+      const payload2: InpatientAdmissionCreatedPayload = {
+        ...payload1,
+        admissionId: 'adm-iso-2',
+      }
+
+      publisher.publish(INPATIENT_ADMISSION_CREATED_EVENT, payload1, {
+        workspaceId: 'ws-iso',
+        epoch: 'epoch-1',
+      })
+      publisher.publishAll([
+        {
+          event: INPATIENT_ADMISSION_CREATED_EVENT,
+          payload: payload2,
+          meta: { workspaceId: 'ws-iso', epoch: 'epoch-2' },
+        },
+      ])
+      // Also guard against payload validation rejection in fire-and-forget publish
+      publisher.publish(
+        INPATIENT_ADMISSION_CREATED_EVENT,
+        { invalid: true } as unknown as InpatientAdmissionCreatedPayload,
+        { workspaceId: 'ws-iso', epoch: 'epoch-3' },
+      )
+
+      await new Promise(resolveTimer => setTimeout(resolveTimer, 20))
+
+      expect(received).toEqual([
+        { payload: payload1, workspaceId: 'ws-iso', epoch: 'epoch-1' },
+        { payload: payload2, workspaceId: 'ws-iso', epoch: 'epoch-2' },
+      ])
+      expect(unhandledRejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+      publisher.detach()
+    }
   })
 })

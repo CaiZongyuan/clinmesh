@@ -1,5 +1,4 @@
 import type {
-  ActorContext,
   DomainEventBus,
   DomainEventDescriptor,
   DomainEventMetadata,
@@ -26,22 +25,25 @@ export class OutpatientEventPublisher {
   publish<Payload>(
     event: DomainEventDescriptor<string, Payload>,
     payload: Payload,
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'> & Partial<Pick<ActorContext, 'actorId'>>,
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
   ): void {
     if (this.#eventBus === undefined) return
     void this.#eventBus.emit(event, payload, {
       metadata: {
         workspaceId: context.workspaceId,
         epoch: context.epoch,
-        ...(context.actorId === undefined ? {} : { actorId: context.actorId }),
       },
-    })
+      isolateErrors: true,
+    }).catch(() => undefined)
   }
 
   publishAll(events: readonly PendingOutpatientEvent[]): void {
     if (this.#eventBus === undefined || events.length === 0) return
     for (const pending of events) {
-      void this.#eventBus.emit(pending.event, pending.payload, { metadata: pending.meta })
+      void this.#eventBus.emit(pending.event, pending.payload, {
+        metadata: pending.meta,
+        isolateErrors: true,
+      }).catch(() => undefined)
     }
   }
 }

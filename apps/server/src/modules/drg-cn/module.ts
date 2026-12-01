@@ -10,6 +10,8 @@ import { DRG_CN_PORT, type DrgCnPort } from './ports.ts'
 
 export interface CreateDrgCnModuleOptions {
   readonly drgCn: DrgCnPort
+  readonly onAttach?: () => void
+  readonly onDetach?: () => void
 }
 
 const DRG_CN_OWNED_TABLES = getTablesByOwner('billing', { subModule: 'drg-cn' })
@@ -31,15 +33,35 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions): ModuleDefi
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
       const billing = context.ports.resolve(BILLING_PORT)
 
-      billing.attachDrgReadPort(options.drgCn.materialEstimateReadPort)
-      context.ports.register(DRG_CN_PORT, options.drgCn, { providerModuleId: 'drg-cn' })
+      try {
+        billing.attachDrgReadPort(options.drgCn.materialEstimateReadPort)
+        options.onAttach?.()
+        context.ports.register(DRG_CN_PORT, options.drgCn, { providerModuleId: 'drg-cn' })
 
-      if (context.ports.has(IDENTITY_PORT)) {
-        const identity = context.ports.resolve(IDENTITY_PORT)
-        context.mountRoutes('/', createDrgCnRouter({
-          identity,
-          drgCn: options.drgCn,
-        }))
+        if (context.ports.has(IDENTITY_PORT)) {
+          const identity = context.ports.resolve(IDENTITY_PORT)
+          context.mountRoutes('/', createDrgCnRouter({
+            identity,
+            drgCn: options.drgCn,
+          }))
+        }
+      } catch (error) {
+        try {
+          options.onDetach?.()
+        } catch {
+          // Preserve registration error while unwinding partial attachment.
+        }
+        try {
+          billing.detachDrgReadPort()
+        } catch {
+          // Preserve registration error while unwinding partial attachment.
+        }
+        try {
+          options.drgCn.close()
+        } catch {
+          // Preserve registration error while unwinding partial attachment.
+        }
+        throw error
       }
 
       return {
@@ -52,8 +74,15 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions): ModuleDefi
           },
         }),
         shutdown: () => {
-          billing.detachDrgReadPort()
-          options.drgCn.close()
+          try {
+            options.onDetach?.()
+          } finally {
+            try {
+              billing.detachDrgReadPort()
+            } finally {
+              options.drgCn.close()
+            }
+          }
         },
       }
     },

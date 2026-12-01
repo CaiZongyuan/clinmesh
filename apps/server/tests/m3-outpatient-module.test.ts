@@ -34,6 +34,7 @@ import {
 } from '../src/application/billing-context-adapter.ts'
 import {
   CommandExecutor,
+  DomainEventBus,
   FhirRepository,
   ModuleGraphError,
   ModuleHost,
@@ -81,6 +82,7 @@ import {
   OUTPATIENT_PORT,
   OUTPATIENT_REGISTRATION_CREATED_EVENT,
   OUTPATIENT_TRIAGE_RECORDED_EVENT,
+  OutpatientEventPublisher,
   canTransitionOutpatientCase,
   createOutpatientModule,
   evaluateEncounterCompletionGate,
@@ -959,5 +961,79 @@ describe('M3.5 Outpatient module', () => {
     expect(reviseResp.status).toBe(200)
     const revised = clinicalDocumentRevisionResponseSchema.parse(await reviseResp.json()).data
     expect(revised.revisionNumber).toBe(2)
+  })
+
+  it('isolates throwing and rejecting subscribers in OutpatientEventPublisher without unhandled rejections or blocking subsequent subscribers', async () => {
+    const eventBus = new DomainEventBus()
+    const publisher = new OutpatientEventPublisher()
+    publisher.attach(eventBus)
+
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+
+    try {
+      const received: Array<{ payload: OutpatientRegistrationCreatedPayload; workspaceId?: string; epoch?: string }> = []
+      eventBus.subscribe(OUTPATIENT_REGISTRATION_CREATED_EVENT, () => {
+        throw new Error('Sync outpatient subscriber failure')
+      })
+      eventBus.subscribe(OUTPATIENT_REGISTRATION_CREATED_EVENT, async () => {
+        await Promise.resolve()
+        throw new Error('Async outpatient subscriber failure')
+      })
+      eventBus.subscribe(OUTPATIENT_REGISTRATION_CREATED_EVENT, (event) => {
+        received.push({
+          payload: event.payload,
+          ...(event.workspaceId === undefined ? {} : { workspaceId: event.workspaceId }),
+          ...(event.epoch === undefined ? {} : { epoch: event.epoch }),
+        })
+      })
+
+      const payload1: OutpatientRegistrationCreatedPayload = {
+        registrationId: 'reg-iso-1',
+        registrationNumber: 'REG-ISO-001',
+        caseId: 'case-iso-1',
+        encounterId: 'enc-iso-1',
+        patientId: 'pat-iso-1',
+        departmentId: 'department-general-medicine',
+        visitDate: '2026-08-24',
+      }
+      const payload2: OutpatientRegistrationCreatedPayload = {
+        ...payload1,
+        registrationId: 'reg-iso-2',
+        caseId: 'case-iso-2',
+      }
+
+      publisher.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, payload1, {
+        workspaceId: 'ws-iso',
+        epoch: 'epoch-1',
+      })
+      publisher.publishAll([
+        {
+          event: OUTPATIENT_REGISTRATION_CREATED_EVENT,
+          payload: payload2,
+          meta: { workspaceId: 'ws-iso', epoch: 'epoch-2' },
+        },
+      ])
+      // Also guard against payload validation rejection in fire-and-forget publish
+      publisher.publish(
+        OUTPATIENT_REGISTRATION_CREATED_EVENT,
+        { invalid: true } as unknown as OutpatientRegistrationCreatedPayload,
+        { workspaceId: 'ws-iso', epoch: 'epoch-3' },
+      )
+
+      await new Promise(resolveTimer => setTimeout(resolveTimer, 20))
+
+      expect(received).toEqual([
+        { payload: payload1, workspaceId: 'ws-iso', epoch: 'epoch-1' },
+        { payload: payload2, workspaceId: 'ws-iso', epoch: 'epoch-2' },
+      ])
+      expect(unhandledRejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+      publisher.detach()
+    }
   })
 })

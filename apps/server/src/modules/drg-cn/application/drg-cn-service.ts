@@ -54,6 +54,7 @@ export class DrgCnService implements DrgCnPort {
   readonly drgExplanations: InpatientDrgExplanation
   readonly drgAgent: InpatientDrgAgent
   readonly materialEstimateReadPort: DrgMaterialEstimateReadPort
+  readonly #unsubscribe: () => void
 
   constructor(options: DrgCnServiceOptions) {
     this.repository = new DrgRepository(options.database)
@@ -71,6 +72,7 @@ export class DrgCnService implements DrgCnPort {
       runtimeContext: options.runtimeContext,
       drg: this.drg,
       contextStatus: options.followupContextStatus,
+      subscribeToCommands: false,
     })
     this.drgReview = new InpatientDrgReview({
       repository: this.repository,
@@ -80,6 +82,7 @@ export class DrgCnService implements DrgCnPort {
       billing: options.billing,
       drg: this.drg,
       followup: this.followup,
+      subscribeToCommands: false,
     })
     this.drgExplanations = new InpatientDrgExplanation({
       repository: this.repository,
@@ -100,8 +103,12 @@ export class DrgCnService implements DrgCnPort {
       drgReview: this.drgReview,
       drgExplanations: this.drgExplanations,
       ...(options.auxiliaryTasks === undefined ? {} : { auxiliaryTasks: options.auxiliaryTasks }),
+      subscribeToCommands: false,
     })
     this.drgReview.attachAgentReader((context, admissionId) => this.drgAgent.read(context, admissionId))
+    this.#unsubscribe = options.commands.subscribe((context, effects) => {
+      if (effects.length > 0) this.refreshPending(context.workspaceId, context.epoch)
+    })
 
     this.materialEstimateReadPort = {
       simulate: (context, admissionId, draft) => this.drg.simulate(context, admissionId, draft),
@@ -323,12 +330,19 @@ export class DrgCnService implements DrgCnPort {
   }
 
   refreshPending(workspaceId?: string, epoch?: string): void {
-    this.followup.refreshPending(workspaceId, epoch)
-    this.drgAgent.refreshPending(workspaceId, epoch)
-    this.drgReview.refreshPending(workspaceId, epoch)
+    const activeFollowups = this.repository.listActiveFollowups(workspaceId, epoch)
+    if (activeFollowups.length === 0) {
+      this.drgReview.refreshPending(workspaceId, epoch, [])
+      return
+    }
+    const taskIds = activeFollowups.map((row) => row.task_id)
+    this.followup.refreshPending(workspaceId, epoch, activeFollowups)
+    this.drgReview.refreshPending(workspaceId, epoch, taskIds)
+    this.drgAgent.refreshPending(workspaceId, epoch, taskIds)
   }
 
   close(): void {
+    this.#unsubscribe()
     this.followup.close()
     this.drgAgent.close()
     this.drgReview.close()

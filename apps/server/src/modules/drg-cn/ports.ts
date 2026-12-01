@@ -216,7 +216,7 @@ export interface DrgAuxiliaryTaskPort {
     readonly intraoperativePlans: z.infer<typeof inpatientIntraoperativePlanSchema>[]
     readonly intraoperativeReviews: z.infer<typeof inpatientIntraoperativeReviewSchema>[]
   }
-  refreshIntraoperativeReviews(workspaceId?: string, epoch?: string): void
+  refreshIntraoperativeReviews(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void
   tryProcessDelegatedEvent(
     event: OutboxHandlerInput,
     options: DrgModelExecutionOptions,

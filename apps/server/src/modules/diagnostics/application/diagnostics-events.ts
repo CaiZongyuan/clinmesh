@@ -56,20 +56,8 @@ export class DiagnosticsEventPublisher {
       void this.#eventBus.emit(event.descriptor, event.payload, {
         metadata: event.metadata,
         isolateErrors: true,
-      })
+      }).catch(() => undefined)
     }
-  }
-
-  emitNow<Kind extends string, Payload>(
-    descriptor: DomainEventDescriptor<Kind, Payload>,
-    payload: Payload,
-    metadata: DomainEventMetadata,
-  ): void {
-    if (this.#eventBus === undefined) return
-    void this.#eventBus.emit(descriptor, payload, {
-      metadata,
-      isolateErrors: true,
-    })
   }
 }
 

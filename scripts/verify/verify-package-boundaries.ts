@@ -1734,14 +1734,17 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
                 )
               }
             } else {
-              const allowed = ownership.owner === modA
-                || (ownership.subModule !== undefined && ownership.subModule === modA)
+              const allowed = (ownership.subModule === undefined && ownership.owner === modA)
+                || ownership.subModule === modA
               if (!allowed) {
                 const dedupKey = `cross-owner:${tableName}:${literal.line}`
                 if (!reportedForFile.has(dedupKey)) {
                   reportedForFile.add(dedupKey)
+                  const ownerLabel = ownership.subModule === undefined
+                    ? `"${ownership.owner}"`
+                    : `"${ownership.owner}" (subModule "${ownership.subModule}")`
                   errors.push(
-                    `${relPath}:${literal.line}: module "${modA}" infra must not directly query table "${tableName}" owned by "${ownership.owner}"`,
+                    `${relPath}:${literal.line}: module "${modA}" infra must not directly query table "${tableName}" owned by ${ownerLabel}`,
                   )
                 }
               }

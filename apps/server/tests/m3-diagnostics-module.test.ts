@@ -26,13 +26,15 @@ import {
   sessionContextSchema,
 } from '@clinmesh/contracts/his'
 import { imagingStudyViewSchema } from '@clinmesh/contracts/imaging'
-import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
+import { inpatientCommandResponseSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
 import {
   inpatientInvestigationResponseSchema,
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
+import { inpatientSurgeryResponseSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import {
   CommandExecutor,
   FhirRepository,
@@ -110,6 +112,7 @@ import {
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 import {
   createPciPaymentDrgFixture,
+  parsePciResponse,
   preparePciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
 
@@ -1326,5 +1329,149 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
 
     // Unauthorized role rejected
     expect((await pciFixture.request('cashier', `${stay.path}/angiography-reports`)).status).toBe(403)
+  })
+
+  it('defers diagnostics.angiography.recorded via CommandTransaction.onCommit: emits zero events on rollback, one on commit, and zero duplicates on idempotent replay', async () => {
+    const prepared = await preparePciPaymentDrgFixture()
+    temporaryDirectories.push(prepared.directory)
+    const pciFixture = await createPciPaymentDrgFixture(prepared)
+    closeCallbacks.push(() => pciFixture.runtime.close())
+
+    const angioEvents: DiagnosticsAngiographyRecordedPayload[] = []
+    closeCallbacks.push(
+      pciFixture.runtime.moduleHost.events.subscribe(
+        DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
+        (event) => { angioEvents.push(event.payload) },
+      ),
+    )
+
+    const stay = await pciFixture.preparePciAdmission([])
+    const procedure = stay.catalog.procedures.find(item => item.coding.code === '88.5500')!
+    const admission = await pciFixture.read('inpatient-doctor', stay.path, inpatientDetailSchema)
+    const requested = await parsePciResponse(
+      inpatientSurgeryResponseSchema,
+      await pciFixture.request('inpatient-doctor', `${stay.path}/surgeries/request`, {
+        encounterVersion: admission.admission.versionId,
+        surgeryType: 'elective',
+        procedureId: procedure.id,
+        catalogVersion: procedure.version,
+        plannedFor: '2026-08-24T15:00:00+08:00',
+        locationId: 'location-catheterization-lab',
+        surgeonPractitionerId: 'practitioner-inpatient-doctor',
+        anesthesiaMethod: 'local-infiltration',
+        preopOrderPolicy: 'continue-active',
+        reason: '验证造影事件提交安全性的合成冠脉造影',
+      }),
+    )
+    const requestId = requested.data.requests.find(item => item.plannedProcedure.id === procedure.id)!.id
+    const execInput = await pciFixture.pciExecutionInput({ ...stay, procedure, requestId, reservations: [] })
+    const started = await parsePciResponse(
+      inpatientSurgeryResponseSchema,
+      await pciFixture.request('inpatient-doctor', `${stay.path}/surgeries/start`, {
+        requestId,
+        expectedRequestVersion: execInput.expectedRequestVersion,
+        procedureId: procedure.id,
+        catalogVersion: procedure.version,
+        note: '开始冠脉造影操作以验证 onCommit 事务语义',
+      }),
+    )
+    const startedExecution = started.data.inProgress.find(item => item.requestId === requestId)!
+    expect(angioEvents).toHaveLength(0)
+
+    const rawDoctor = sessionContextSchema.parse(
+      await (await pciFixture.request('inpatient-doctor', '/api/auth/context')).json(),
+    ).actor
+    const doctorContext = {
+      actorId: rawDoctor.actorId,
+      epoch: rawDoctor.epoch,
+      roleCode: rawDoctor.roleCode,
+      scenarioRunId: rawDoctor.scenarioRunId,
+      workspaceId: rawDoctor.workspaceId,
+      ...(rawDoctor.locationId === undefined ? {} : { locationId: rawDoctor.locationId }),
+      ...(rawDoctor.organizationId === undefined ? {} : { organizationId: rawDoctor.organizationId }),
+      ...(rawDoctor.practitionerId === undefined ? {} : { practitionerId: rawDoctor.practitionerId }),
+      ...(rawDoctor.practitionerRoleId === undefined ? {} : { practitionerRoleId: rawDoctor.practitionerRoleId }),
+    }
+    const commands = new CommandExecutor(pciFixture.runtime.database, pciFixture.runtime.fhir)
+    const resultSchema = z.object({ scheduled: z.boolean() }).strict()
+
+    const countReports = () => (
+      pciFixture.runtime.database.driver.prepare(
+        'SELECT COUNT(*) AS count FROM inpatient_angiography_report WHERE procedure_id = ?',
+      ).get(startedExecution.id) as { count: number }
+    ).count
+    const countOutbox = () => (
+      pciFixture.runtime.database.driver.prepare(
+        "SELECT COUNT(*) AS count FROM outbox_event WHERE kind = 'inpatient.angiography.report' AND dedup_key = ?",
+      ).get(`angiography:${startedExecution.id}`) as { count: number }
+    ).count
+
+    // 1. Error thrown AFTER schedule(...) inside CommandExecutor.execute -> SQLite rollback AND 0 domain events
+    expect(() => commands.execute(
+      {
+        context: doctorContext,
+        dataSchema: resultSchema,
+        expectedVersions: {},
+        idempotencyKey: `angio-rollback-${randomUUID()}`,
+        input: { admissionId: stay.admissionId, procedureId: startedExecution.id, mode: 'rollback' },
+        operation: 'inpatient.angiography.schedule.rollback-check',
+      },
+      (transaction) => {
+        pciFixture.runtime.diagnostics.scheduleInpatientAngiography(
+          doctorContext,
+          stay.admissionId,
+          startedExecution.id,
+          transaction,
+        )
+        throw new Error('Forced post-schedule transaction failure')
+      },
+    )).toThrow('Forced post-schedule transaction failure')
+
+    await new Promise(resolveImmediate => setImmediate(resolveImmediate))
+    expect(countReports()).toBe(0)
+    expect(countOutbox()).toBe(0)
+    expect(angioEvents).toHaveLength(0)
+
+    // 2. Clean commit -> persisted row + outbox entry + exactly 1 domain event
+    const commitKey = `angio-commit-${randomUUID()}`
+    const commitInvocation = {
+      context: doctorContext,
+      dataSchema: resultSchema,
+      expectedVersions: {},
+      idempotencyKey: commitKey,
+      input: { admissionId: stay.admissionId, procedureId: startedExecution.id, mode: 'commit' },
+      operation: 'inpatient.angiography.schedule.commit-check',
+    }
+    const committed = commands.execute(commitInvocation, (transaction) => {
+      pciFixture.runtime.diagnostics.scheduleInpatientAngiography(
+        doctorContext,
+        stay.admissionId,
+        startedExecution.id,
+        transaction,
+      )
+      return { data: { scheduled: true }, effects: [] }
+    })
+
+    await new Promise(resolveImmediate => setImmediate(resolveImmediate))
+    expect(committed.data).toEqual({ scheduled: true })
+    expect(countReports()).toBe(1)
+    expect(countOutbox()).toBe(1)
+    expect(angioEvents).toHaveLength(1)
+    expect(angioEvents[0]).toMatchObject({
+      admissionId: stay.admissionId,
+      procedureId: startedExecution.id,
+      status: 'processing',
+      version: 1,
+      issuedAt: null,
+    })
+
+    // 3. Idempotent replay with same key -> returns stored response with 0 additional deliveries
+    const replayed = commands.execute(commitInvocation, () => {
+      throw new Error('Idempotent replay must not re-run command handler')
+    })
+    await new Promise(resolveImmediate => setImmediate(resolveImmediate))
+    expect(replayed.requestId).toBe(committed.requestId)
+    expect(replayed.auditId).toBe(committed.auditId)
+    expect(angioEvents).toHaveLength(1)
   })
 })

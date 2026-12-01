@@ -41,6 +41,7 @@ export interface InpatientDrgReviewDeps {
   readonly drg: InpatientDrg
   readonly followup: InpatientDrgFollowup
   readonly readAgent?: (context: ActorContext, admissionId: string) => InpatientDrgAgentView
+  readonly subscribeToCommands?: boolean
 }
 
 /** 术后核查保存依据与岗位处置；正式临床、收费及分组仍由原 owner 拥有。 */
@@ -50,9 +51,11 @@ export class InpatientDrgReview {
 
   constructor(private readonly deps: InpatientDrgReviewDeps) {
     this.#readAgent = deps.readAgent
-    this.#unsubscribe = deps.commands.subscribe((context, effects) => {
-      if (effects.length > 0) this.refreshPending(context.workspaceId, context.epoch)
-    })
+    this.#unsubscribe = deps.subscribeToCommands === false
+      ? () => undefined
+      : deps.commands.subscribe((context, effects) => {
+          if (effects.length > 0) this.refreshPending(context.workspaceId, context.epoch)
+        })
   }
 
   attachAgentReader(reader: (context: ActorContext, admissionId: string) => InpatientDrgAgentView): void {
@@ -691,9 +694,9 @@ export class InpatientDrgReview {
     })
   }
 
-  refreshPending(workspaceId?: string, epoch?: string): void {
+  refreshPending(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void {
     const refreshed = new Set<string>()
-    const taskIds = this.deps.repository.listActiveFollowupTaskIds(workspaceId, epoch)
+    const taskIds = preloadedTaskIds ?? this.deps.repository.listActiveFollowupTaskIds(workspaceId, epoch)
     for (const taskId of taskIds) {
       try {
         const current = this.deps.followup.current(taskId)

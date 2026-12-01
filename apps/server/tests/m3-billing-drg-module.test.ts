@@ -20,13 +20,15 @@ import {
 import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import { insuranceStateSchema } from '@clinmesh/contracts/insurance'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AgentSessionService } from '../src/application/agent-session-service.ts'
 import {
   CommandExecutor,
   FhirRepository,
   ModuleGraphError,
   ModuleHost,
   OptionalModuleLoader,
+  PortRegistry,
   WorkspaceRepository,
   applyMigrations,
   getTableOwnership,
@@ -48,6 +50,7 @@ import {
 } from '../src/modules/billing/index.ts'
 import {
   DRG_CN_PORT,
+  DrgCnService,
   createDrgCnModule,
   type DrgCnPort,
 } from '../src/modules/drg-cn/index.ts'
@@ -987,5 +990,234 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
     expect(await disabledDrgResp.json()).toMatchObject({
       error: { code: 'MODULE_DISABLED' },
     })
+  })
+
+  it('cleans up timers, listeners, modules, and SQLite handles with zero lingering intervals when createClinMeshRuntime fails during boot', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-boot-fail-'))
+    temporaryDirectories.push(directory)
+
+    const activeTimers = new Set<ReturnType<typeof setInterval>>()
+    const realSetInterval = globalThis.setInterval
+    const realClearInterval = globalThis.clearInterval
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+      const handle = realSetInterval(...args)
+      activeTimers.add(handle)
+      return handle
+    }) as typeof setInterval)
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation((handle) => {
+      if (handle !== undefined) activeTimers.delete(handle as ReturnType<typeof setInterval>)
+      realClearInterval(handle)
+    })
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const unhandledRejections: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
+      // Sub-case 1: ModuleHost.boot rejects while autoDispatchIntervalMs is configured
+      const bootSpy = vi.spyOn(ModuleHost, 'boot').mockRejectedValueOnce(new Error('Simulated ModuleHost.boot failure'))
+      await expect(createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        autoDispatchIntervalMs: 5,
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'boot-fail-1.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })).rejects.toThrow('Simulated ModuleHost.boot failure')
+      bootSpy.mockRestore()
+      expect(activeTimers.size).toBe(0)
+
+      // Sub-case 2: Failure after ModuleHost.boot and createApp (e.g. attachHttpDispatcher) tears down moduleHost, drgCn, billing, DB, and leaves zero intervals
+      const drgCloseSpy = vi.spyOn(DrgCnService.prototype, 'close')
+      const attachSpy = vi.spyOn(AgentSessionService.prototype, 'attachHttpDispatcher').mockImplementationOnce(() => {
+        throw new Error('Simulated late boot failure')
+      })
+      await expect(createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        autoDispatchIntervalMs: 5,
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'boot-fail-2.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })).rejects.toThrow('Simulated late boot failure')
+      attachSpy.mockRestore()
+
+      expect(activeTimers.size).toBe(0)
+      expect(drgCloseSpy).toHaveBeenCalled()
+      drgCloseSpy.mockRestore()
+
+      // Wait multiple autoDispatch intervals to confirm zero timer callbacks hit the closed DB
+      await new Promise(resolveTimer => setTimeout(resolveTimer, 40))
+      expect(consoleErrorSpy).not.toHaveBeenCalled()
+      expect(unhandledRejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      for (const timer of activeTimers) realClearInterval(timer)
+      setIntervalSpy.mockRestore()
+      clearIntervalSpy.mockRestore()
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('detaches drg-cn symmetrically and unsubscribes command listeners on both moduleHost.shutdown() and runtime.close()', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-drg-detach-'))
+    temporaryDirectories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+
+    const runtime1 = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'detach-1.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(runtime1)
+
+    expect(runtime1.inpatient.drgEnabled).toBe(true)
+    expect(runtime1.drgCn).toBeDefined()
+
+    const refreshSpy = vi.spyOn(runtime1.drgCn!, 'refreshPending')
+    const registrarContext = {
+      actorId: 'actor-registrar',
+      epoch: 'epoch-1',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-registrar',
+      practitionerRoleId: 'practitioner-role-registrar',
+      roleCode: 'registrar',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    }
+
+    // While drg-cn is booted, committed commands with effects invoke its single consolidated listener once
+    runtime1.workflow.createPatient({
+      context: registrarContext,
+      expectedVersions: {},
+      idempotencyKey: `before-shutdown-${randomUUID()}`,
+      patient: {
+        birthDate: '1980-01-01',
+        gender: 'male',
+        identifier: `DETACH-1-${randomUUID().slice(0, 8)}`,
+        name: '关闭前测试患者',
+      },
+    })
+    expect(refreshSpy).toHaveBeenCalledTimes(1)
+
+    // moduleHost.shutdown() must symmetrically detach inpatient.drgEnabled and remove drgCn command listeners
+    await runtime1.moduleHost.shutdown()
+    expect(runtime1.inpatient.drgEnabled).toBe(false)
+
+    refreshSpy.mockClear()
+    runtime1.workflow.createPatient({
+      context: registrarContext,
+      expectedVersions: {},
+      idempotencyKey: `after-shutdown-${randomUUID()}`,
+      patient: {
+        birthDate: '1980-01-02',
+        gender: 'female',
+        identifier: `DETACH-2-${randomUUID().slice(0, 8)}`,
+        name: '关闭后测试患者',
+      },
+    })
+    expect(refreshSpy).not.toHaveBeenCalled()
+
+    await runtime1.close()
+    runtimes.pop()
+
+    // runtime.close() directly also detaches inpatient.drgEnabled and closes drgCn
+    const runtime2 = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'detach-2.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(runtime2)
+
+    expect(runtime2.inpatient.drgEnabled).toBe(true)
+    const closeSpy = vi.spyOn(runtime2.drgCn!, 'close')
+    await runtime2.close()
+    runtimes.pop()
+
+    expect(runtime2.inpatient.drgEnabled).toBe(false)
+    expect(closeSpy).toHaveBeenCalled()
+  })
+
+  it('cleanly closes and detaches drgCn when drg-cn fails during register() and ModuleHost enters Safe-Mode Rollback', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-drg-rollback-'))
+    temporaryDirectories.push(directory)
+
+    const drgCloseSpy = vi.spyOn(DrgCnService.prototype, 'close')
+    const drgRefreshSpy = vi.spyOn(DrgCnService.prototype, 'refreshPending')
+    const originalRegister = PortRegistry.prototype.register
+    const registerSpy = vi.spyOn(PortRegistry.prototype, 'register').mockImplementation(
+      function (this: PortRegistry, token, implementation, opts) {
+        if (token === DRG_CN_PORT) {
+          throw new Error('Simulated drg-cn register() failure')
+        }
+        return originalRegister.call(this, token, implementation, opts)
+      },
+    )
+
+    try {
+      const runtime = await createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'rollback.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })
+      runtimes.push(runtime)
+
+      expect(runtime.moduleHost.safeMode).toBe(true)
+      expect(runtime.moduleHost.lastBootRollback?.failedModuleId).toBe('drg-cn')
+      expect(runtime.moduleHost.bootedModules).not.toContain('drg-cn')
+      expect(runtime.moduleHost.ports.has(DRG_CN_PORT)).toBe(false)
+      expect(runtime.inpatient.drgEnabled).toBe(false)
+      expect(runtime.drgCn).toBeUndefined()
+      expect(drgCloseSpy).toHaveBeenCalled()
+
+      // Committed commands after Safe-Mode Rollback must NOT trigger leaked drg-cn listeners
+      drgRefreshSpy.mockClear()
+      runtime.workflow.createPatient({
+        context: {
+          actorId: 'actor-registrar',
+          epoch: 'epoch-1',
+          organizationId: 'organization-clinmesh',
+          practitionerId: 'practitioner-registrar',
+          practitionerRoleId: 'practitioner-role-registrar',
+          roleCode: 'registrar',
+          scenarioRunId: 'scenario-run-1',
+          workspaceId: 'workspace-demo',
+        },
+        expectedVersions: {},
+        idempotencyKey: `safe-mode-patient-${randomUUID()}`,
+        patient: {
+          birthDate: '1982-06-15',
+          gender: 'male',
+          identifier: `SAFE-MODE-${randomUUID().slice(0, 8)}`,
+          name: '安全模式回滚患者',
+        },
+      })
+      expect(drgRefreshSpy).not.toHaveBeenCalled()
+
+      await runtime.close()
+      runtimes.pop()
+    } finally {
+      registerSpy.mockRestore()
+      drgCloseSpy.mockRestore()
+      drgRefreshSpy.mockRestore()
+    }
   })
 })

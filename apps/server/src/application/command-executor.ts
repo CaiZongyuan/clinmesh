@@ -200,17 +200,27 @@ export class CommandTransaction {
   readonly #context: ActorContext
   readonly #database: ClinMeshDatabase
   readonly #now: () => Date
+  readonly #onCommit: ((callback: () => void) => void) | undefined
 
   constructor(
     database: ClinMeshDatabase,
     fhir: FhirRepository,
     context: ActorContext,
     now: () => Date,
+    onCommit?: (callback: () => void) => void,
   ) {
     this.#database = database
     this.fhir = fhir
     this.#context = context
     this.#now = now
+    this.#onCommit = onCommit
+  }
+
+  onCommit(callback: () => void): void {
+    if (this.#onCommit === undefined) {
+      throw new Error('CommandTransaction.onCommit requires a CommandExecutor-managed transaction')
+    }
+    this.#onCommit(callback)
   }
 
   enqueue(input: EnqueueInput): void {
@@ -415,7 +425,12 @@ export class CommandExecutor {
         now,
       )
 
-      const result = handler(new CommandTransaction(this.#database, this.#fhir, context, this.#now))
+      const onCommitCallbacks: Array<() => void> = []
+      const result = handler(
+        new CommandTransaction(this.#database, this.#fhir, context, this.#now, callback => {
+          onCommitCallbacks.push(callback)
+        }),
+      )
       const auditId = uuidv7()
       const requestId = uuidv7()
       const response: CommandResponse<Data> = {
@@ -467,6 +482,14 @@ export class CommandExecutor {
         ...receiptKey,
       )
       this.#database.driver.exec('COMMIT')
+      for (const callback of onCommitCallbacks) {
+        // Best-effort post-commit hooks cannot turn a committed Command into a failure.
+        try {
+          callback()
+        } catch {
+          // Isolate post-commit hook failures so commit completion and remaining hooks succeed.
+        }
+      }
       for (const listener of this.#listeners) {
         // Best-effort notifications cannot turn a committed Command into a failure.
         try { listener(context, result.effects) } catch { /* Queries recover missed notifications. */ }

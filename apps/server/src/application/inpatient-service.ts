@@ -113,7 +113,7 @@ export class InpatientService {
   readonly intraoperativeReviews: {
     owns(workspaceId: string, epoch: string, taskId: string): boolean
     read(context: ActorContext, admissionId: string): ReturnType<InpatientModuleService['readIntraoperativeReviews']>
-    refreshPending(workspaceId?: string, epoch?: string): void
+    refreshPending(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void
     process(event: OutboxHandlerInput, options: StandaloneModelExecutionArgs): Promise<OutboxHandlerResult>
   }
   readonly materialReservations: InpatientMaterialReservations
@@ -378,7 +378,7 @@ export class InpatientService {
     this.intraoperativeReviews = {
       owns: (workspaceId, epoch, taskId) => this.moduleService.ownsIntraoperativeReviewTask(workspaceId, epoch, taskId),
       read: (context, admissionId) => this.moduleService.readIntraoperativeReviews(context, admissionId),
-      refreshPending: (workspaceId, epoch) => this.moduleService.refreshPendingIntraoperativeReviews(workspaceId, epoch),
+      refreshPending: (workspaceId, epoch, preloadedTaskIds) => this.moduleService.refreshPendingIntraoperativeReviews(workspaceId, epoch, preloadedTaskIds),
       process: (event, options) => this.moduleService.processIntraoperativeReviewEvent(
         event,
         createInpatientModelExecutionOptions(options),

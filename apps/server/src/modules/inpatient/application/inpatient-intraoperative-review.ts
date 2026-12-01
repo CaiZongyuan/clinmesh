@@ -196,10 +196,10 @@ export class InpatientIntraoperativeReviewService {
     }
   }
 
-  refreshPending(workspaceId?: string, epoch?: string): void {
+  refreshPending(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void {
     const bridge = this.#unit.drgBridge
     if (bridge === undefined) return
-    const taskIds = bridge.listActiveFollowupTaskIds(workspaceId, epoch)
+    const taskIds = preloadedTaskIds ?? bridge.listActiveFollowupTaskIds(workspaceId, epoch)
     for (const taskId of taskIds) {
       try {
         const current = bridge.currentFollowup(taskId)

@@ -689,7 +689,7 @@ export function createDrgModelExecutionOptions(
 export function createDrgAuxiliaryTaskAdapter(owner: InpatientService): DrgAuxiliaryTaskPort {
   return {
     readIntraoperativeReview: (context, admissionId) => owner.intraoperativeReviews.read(context, admissionId),
-    refreshIntraoperativeReviews: (workspaceId, epoch) => owner.intraoperativeReviews.refreshPending(workspaceId, epoch),
+    refreshIntraoperativeReviews: (workspaceId, epoch, preloadedTaskIds) => owner.intraoperativeReviews.refreshPending(workspaceId, epoch, preloadedTaskIds),
     async tryProcessDelegatedEvent(event: OutboxHandlerInput, options: DrgModelExecutionOptions) {
       const legacy = (options as { readonly __legacy?: LegacyDrgModelExecutionOptions }).__legacy
       if (legacy === undefined) return undefined

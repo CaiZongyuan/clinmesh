@@ -22,8 +22,8 @@ export class InpatientIntraoperativeReview {
     return this.owner.moduleService.readIntraoperativeReviews(context, admissionId)
   }
 
-  refreshPending(workspaceId?: string, epoch?: string): void {
-    this.owner.moduleService.refreshPendingIntraoperativeReviews(workspaceId, epoch)
+  refreshPending(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void {
+    this.owner.moduleService.refreshPendingIntraoperativeReviews(workspaceId, epoch, preloadedTaskIds)
   }
 
   process(event: OutboxHandlerInput, options: StandaloneModelExecutionArgs): Promise<OutboxHandlerResult> {

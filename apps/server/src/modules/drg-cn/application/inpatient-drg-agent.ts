@@ -88,15 +88,18 @@ export interface InpatientDrgAgentDeps {
   readonly drgReview: InpatientDrgReview
   readonly drgExplanations: InpatientDrgExplanation
   readonly auxiliaryTasks?: DrgAuxiliaryTaskPort
+  readonly subscribeToCommands?: boolean
 }
 
 export class InpatientDrgAgent {
   readonly #unsubscribe: () => void
 
   constructor(private readonly deps: InpatientDrgAgentDeps) {
-    this.#unsubscribe = deps.commands.subscribe((context, effects) => {
-      if (effects.length > 0) this.refreshPending(context.workspaceId, context.epoch)
-    })
+    this.#unsubscribe = deps.subscribeToCommands === false
+      ? () => undefined
+      : deps.commands.subscribe((context, effects) => {
+          if (effects.length > 0) this.refreshPending(context.workspaceId, context.epoch)
+        })
   }
 
   close(): void {
@@ -400,9 +403,10 @@ export class InpatientDrgAgent {
     })
   }
 
-  refreshPending(workspaceId?: string, epoch?: string): void {
-    this.deps.auxiliaryTasks?.refreshIntraoperativeReviews(workspaceId, epoch)
-    const taskIds = this.deps.repository.listActiveFollowupTaskIds(workspaceId, epoch)
+  refreshPending(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void {
+    const taskIds = preloadedTaskIds ?? this.deps.repository.listActiveFollowupTaskIds(workspaceId, epoch)
+    if (taskIds.length === 0) return
+    this.deps.auxiliaryTasks?.refreshIntraoperativeReviews(workspaceId, epoch, taskIds)
     for (const taskId of taskIds) {
       let basis: ReturnType<InpatientDrgAgent['basis']>
       try {

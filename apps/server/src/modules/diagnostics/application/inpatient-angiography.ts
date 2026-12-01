@@ -117,7 +117,9 @@ export class InpatientAngiography {
       dedupKey: `angiography:${procedureId}`,
       payload: { admissionId, procedureId },
     })
-    this.#events.emitNow(
+    const pendingEvents: PendingDiagnosticsEvent[] = []
+    this.#events.record(
+      pendingEvents,
       DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
       {
         reportId: report.id,
@@ -133,6 +135,9 @@ export class InpatientAngiography {
         occurredAt: this.#contextPort.virtualTime(context),
       },
     )
+    transaction.onCommit(() => {
+      this.#events.flush(pendingEvents)
+    })
   }
 
   async process(event: OutboxHandlerInput, context: ActorContext): Promise<OutboxHandlerResult> {

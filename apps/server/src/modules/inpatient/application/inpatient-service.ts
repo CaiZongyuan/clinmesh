@@ -347,8 +347,8 @@ export class InpatientModuleService implements InpatientPort {
     return this.intraoperativeReviews.read(context, admissionId)
   }
 
-  refreshPendingIntraoperativeReviews(workspaceId?: string, epoch?: string): void {
-    this.intraoperativeReviews.refreshPending(workspaceId, epoch)
+  refreshPendingIntraoperativeReviews(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void {
+    this.intraoperativeReviews.refreshPending(workspaceId, epoch, preloadedTaskIds)
   }
 
   ownsIntraoperativeReviewTask(workspaceId: string, epoch: string, taskId: string): boolean {

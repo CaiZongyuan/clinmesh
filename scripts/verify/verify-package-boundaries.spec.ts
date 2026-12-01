@@ -392,6 +392,40 @@ export const q8 = 'DELETE FROM charge_record WHERE id = ?'
     expect(result.errors.some(e => e.includes('bad-routes.ts') && e.includes('"charge_record"') && e.includes('outside modules/billing/infra/'))).toBe(true)
   })
 
+  it('enforces strict subModule SQL isolation: rejects billing/infra/ querying drg-cn tables while allowing drg-cn/infra/', () => {
+    const fixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE charge_record (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE inpatient_drg_review (id TEXT PRIMARY KEY) STRICT;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  charge_record: { owner: 'billing' },
+  inpatient_drg_review: { owner: 'billing', subModule: 'drg-cn' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+      'apps/server/src/modules/billing/infra/leak-drg.ts': `
+export const leakedQuery = 'SELECT id FROM inpatient_drg_review WHERE id = ?'
+`,
+      'apps/server/src/modules/billing/infra/own-billing.ts': `
+export const ownQuery = 'SELECT id FROM charge_record WHERE id = ?'
+`,
+      'apps/server/src/modules/drg-cn/infra/own-drg.ts': `
+export const drgQuery = 'SELECT id FROM inpatient_drg_review WHERE id = ?'
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors).toHaveLength(1)
+    expect(result.errors[0]).toContain('modules/billing/infra/leak-drg.ts')
+    expect(result.errors[0]).toContain('"inpatient_drg_review"')
+    expect(result.errors[0]).toContain('subModule "drg-cn"')
+    expect(result.errors.some(e => e.includes('own-billing.ts'))).toBe(false)
+    expect(result.errors.some(e => e.includes('own-drg.ts'))).toBe(false)
+  })
+
   it('flags unowned active migration tables and phantom manifest tables', () => {
     const fixture = createFixture({
       'apps/server/drizzle/0000_init.sql': [
