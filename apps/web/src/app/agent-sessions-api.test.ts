@@ -452,4 +452,103 @@ describe('agent-sessions-api SSE incremental projection', () => {
 
     unsub()
   })
+
+  it('buffers and replays contiguous live-deltas arriving during an active resync GET without triggering repeated GET loops', async () => {
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource
+    const initial = makeBaseDetail({
+      session: { ...makeBaseDetail().session, title: '流式会话' },
+    })
+    const resyncedAtGap = makeBaseDetail({
+      session: { ...makeBaseDetail().session, title: '流式会话', status: 'running', messageCount: 2 },
+      messages: [
+        ...initial.messages,
+        makeStreamingWidgetMessage('<div>from-get-at-4</div>'),
+      ],
+    })
+
+    const received: AgentSessionDetail[] = []
+    const deferred: { resolve: ((detail: AgentSessionDetail) => void) | null } = { resolve: null }
+    const resyncSnapshot = vi.fn(() => new Promise<AgentSessionDetail>((resolve) => {
+      deferred.resolve = resolve
+    }))
+
+    const unsub = subscribeAgentSessionEvents('asess-sse-1', {
+      onSnapshot: detail => received.push(detail),
+      resyncSnapshot,
+      resyncRetryBaseMs: 10,
+    })
+    const source = MockEventSource.instances[0]!
+
+    source.emitOpen()
+    source.emitEvent('snapshot', { type: 'snapshot', seq: 1, detail: initial })
+
+    // Gap 1 -> 4 starts ONE GET
+    source.emitEvent('live-delta', {
+      type: 'live-delta',
+      seq: 4,
+      sessionId: 'asess-sse-1',
+      status: 'running',
+      lastError: null,
+      updatedAt: '2026-12-01T00:00:04.000Z',
+      messageCount: 2,
+      canRetryLatest: false,
+      liveMessage: makeStreamingWidgetMessage('<div>delta-4</div>'),
+    })
+    expect(resyncSnapshot).toHaveBeenCalledTimes(1)
+
+    // While GET is in flight, 40ms active stream emits contiguous seq=5 and seq=6
+    source.emitEvent('live-delta', {
+      type: 'live-delta',
+      seq: 5,
+      sessionId: 'asess-sse-1',
+      status: 'running',
+      lastError: null,
+      updatedAt: '2026-12-01T00:00:05.000Z',
+      messageCount: 2,
+      canRetryLatest: false,
+      liveMessage: makeStreamingWidgetMessage('<div>delta-5-longer-stream</div>'),
+    })
+    source.emitEvent('live-delta', {
+      type: 'live-delta',
+      seq: 6,
+      sessionId: 'asess-sse-1',
+      status: 'running',
+      lastError: null,
+      updatedAt: '2026-12-01T00:00:06.000Z',
+      messageCount: 2,
+      canRetryLatest: false,
+      liveMessage: makeStreamingWidgetMessage('<div>delta-6-even-longer-stream</div>'),
+    })
+
+    // Resolve the single GET -> buffered contiguous seq 5 & 6 replay cleanly with NO second GET!
+    deferred.resolve?.(resyncedAtGap)
+    await vi.waitFor(() => {
+      expect(received.at(-1)?.messages.at(-1)?.blocks[1]).toMatchObject({
+        type: 'widget',
+        previewHtml: '<div>delta-6-even-longer-stream</div>',
+      })
+    })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(resyncSnapshot).toHaveBeenCalledTimes(1)
+
+    // Next contiguous seq=7 merges locally with still only 1 GET total
+    source.emitEvent('live-delta', {
+      type: 'live-delta',
+      seq: 7,
+      sessionId: 'asess-sse-1',
+      status: 'running',
+      lastError: null,
+      updatedAt: '2026-12-01T00:00:07.000Z',
+      messageCount: 2,
+      canRetryLatest: false,
+      liveMessage: makeStreamingWidgetMessage('<div>delta-7-final-chunk-stream</div>'),
+    })
+    expect(received.at(-1)?.messages.at(-1)?.blocks[1]).toMatchObject({
+      type: 'widget',
+      previewHtml: '<div>delta-7-final-chunk-stream</div>',
+    })
+    expect(resyncSnapshot).toHaveBeenCalledTimes(1)
+
+    unsub()
+  })
 })

@@ -457,6 +457,9 @@ export function subscribeAgentSessionEvents(
   const fetchSnapshot = handlers.resyncSnapshot ?? getAgentSession
   const retryBaseMs = Math.max(5, handlers.resyncRetryBaseMs ?? 250)
   const MAX_AUTO_RESYNC_RETRIES = 5
+  const MAX_BUFFERED_RESYNC_EVENTS = 64
+
+  type IncrementalSseEvent = Extract<AgentSessionSseEvent, { type: 'live-delta' | 'status-patch' }>
 
   let closed = false
   let hasOpenedOnce = false
@@ -469,6 +472,7 @@ export function subscribeAgentSessionEvents(
   let resyncRetryAttempt = 0
   let resyncRetryTimer: ReturnType<typeof setTimeout> | null = null
   let resyncController: AbortController | null = null
+  let bufferedPostGapEvents: IncrementalSseEvent[] = []
 
   const clearRetryTimer = () => {
     if (resyncRetryTimer !== null) {
@@ -481,11 +485,26 @@ export function subscribeAgentSessionEvents(
     clearRetryTimer()
     resyncPending = false
     resyncRetryAttempt = 0
+    bufferedPostGapEvents = []
     if (resyncController !== null) {
       resyncController.abort()
       resyncController = null
     }
     resyncInFlight = false
+  }
+
+  const scheduleBoundedResyncRetry = () => {
+    if (closed || !awaitingResync || resyncRetryTimer !== null) return
+    resyncRetryAttempt += 1
+    if (resyncRetryAttempt <= MAX_AUTO_RESYNC_RETRIES) {
+      const delayMs = Math.min(5_000, retryBaseMs * (2 ** (resyncRetryAttempt - 1)))
+      resyncRetryTimer = setTimeout(() => {
+        resyncRetryTimer = null
+        if (!closed && awaitingResync) {
+          triggerResync()
+        }
+      }, delayMs)
+    }
   }
 
   const triggerResync = () => {
@@ -499,34 +518,56 @@ export function subscribeAgentSessionEvents(
     resyncInFlight = true
     resyncPending = false
     const anchorSeq = lastObservedSeq
+    bufferedPostGapEvents = []
     resyncController = new AbortController()
     const { signal } = resyncController
     void fetchSnapshot(sessionId, signal)
       .then((fresh) => {
         if (closed || signal.aborted) return
-        resyncRetryAttempt = 0
-        latestDetail = fresh
-        if (!resyncPending && lastObservedSeq === anchorSeq) {
-          lastSeq = anchorSeq
-          awaitingResync = false
-        } else if (lastObservedSeq !== anchorSeq) {
-          resyncPending = true
+        let nextDetail = fresh
+        let nextSeq = anchorSeq
+        let replayClean = true
+
+        // Replay contiguous incremental frames captured while HTTP GET was in flight
+        // instead of kicking off repeated full snapshot GETs during 40ms active streams.
+        const postAnchor = bufferedPostGapEvents
+          .filter(ev => anchorSeq === null || ev.seq > anchorSeq)
+          .sort((a, b) => a.seq - b.seq)
+        bufferedPostGapEvents = []
+
+        for (const ev of postAnchor) {
+          if (nextSeq !== null && ev.seq <= nextSeq) continue
+          if (nextSeq !== null && ev.seq !== nextSeq + 1) {
+            replayClean = false
+            break
+          }
+          const applied = applyAgentSessionSseEvent(nextDetail, ev)
+          if (applied === null) {
+            replayClean = false
+            break
+          }
+          nextDetail = ev.type === 'live-delta'
+            ? mergeNewerSessionDetail(nextDetail, applied)
+            : applied
+          nextSeq = ev.seq
         }
-        handlers.onSnapshot(fresh)
+
+        latestDetail = nextDetail
+        handlers.onSnapshot(nextDetail)
+
+        if (!resyncPending && replayClean && (nextSeq !== null || lastObservedSeq === null)) {
+          resyncRetryAttempt = 0
+          lastSeq = nextSeq
+          awaitingResync = false
+        } else {
+          resyncPending = false
+          scheduleBoundedResyncRetry()
+        }
       })
       .catch(() => {
         if (closed || signal.aborted) return
         handlers.onError?.()
-        resyncRetryAttempt += 1
-        if (resyncRetryAttempt <= MAX_AUTO_RESYNC_RETRIES) {
-          const delayMs = Math.min(5_000, retryBaseMs * (2 ** (resyncRetryAttempt - 1)))
-          resyncRetryTimer = setTimeout(() => {
-            resyncRetryTimer = null
-            if (!closed && awaitingResync) {
-              triggerResync()
-            }
-          }, delayMs)
-        }
+        scheduleBoundedResyncRetry()
       })
       .finally(() => {
         if (resyncController?.signal === signal) {
@@ -535,7 +576,7 @@ export function subscribeAgentSessionEvents(
         }
         if (resyncPending && !closed) {
           resyncPending = false
-          triggerResync()
+          scheduleBoundedResyncRetry()
         }
       })
   }
@@ -580,6 +621,10 @@ export function subscribeAgentSessionEvents(
       return
     }
     if (awaitingResync) {
+      bufferedPostGapEvents.push(payload)
+      if (bufferedPostGapEvents.length > MAX_BUFFERED_RESYNC_EVENTS) {
+        bufferedPostGapEvents.shift()
+      }
       if (!resyncInFlight && resyncRetryTimer === null) {
         resyncRetryAttempt = 0
         triggerResync()

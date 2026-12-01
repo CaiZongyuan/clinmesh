@@ -748,5 +748,32 @@ describe('agent-dev-reflection clearConversation cleanup', () => {
     )
     const tinyIndex = await readFile(join(tinyDir, 'index.jsonl'), 'utf8')
     expect(Buffer.byteLength(tinyIndex, 'utf8')).toBeLessThanOrEqual(128)
+
+    // 3. Quota pruning ONLY counts and removes exporter-owned reflection files, never user README/notes
+    const mixedDir = await createTempDir()
+    const readmePath = join(mixedDir, 'README.md')
+    const customNotesPath = join(mixedDir, '2026-10-01-my-notes.md')
+    await writeFile(readmePath, '# Developer README\n', 'utf8')
+    await writeFile(customNotesPath, '# Custom notes\n', 'utf8')
+    const oldTime = new Date('2026-01-01T00:00:00.000Z')
+    await utimes(readmePath, oldTime, oldTime)
+    await utimes(customNotesPath, oldTime, oldTime)
+
+    for (let i = 1; i <= 3; i += 1) {
+      await persistDevReflectionToDisk(
+        mixedDir,
+        buildSampleReflection({
+          reflectionId: `refl-owned-${i}`,
+          createdAt: `2026-12-0${i}T10:00:00.000Z`,
+        }),
+        { roleCode: 'doctor', sessionId: `asess-owned-${i}` },
+        { enabledOverride: true, maxFiles: 2 },
+      )
+    }
+    const remainingFiles = await readdir(mixedDir)
+    expect(remainingFiles).toContain('README.md')
+    expect(remainingFiles).toContain('2026-10-01-my-notes.md')
+    const ownedRemaining = remainingFiles.filter(name => name.endsWith('.md') && name !== 'README.md' && name !== '2026-10-01-my-notes.md')
+    expect(ownedRemaining).toHaveLength(2)
   })
 })

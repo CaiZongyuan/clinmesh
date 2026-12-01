@@ -377,6 +377,11 @@ async function assertSafeTargetFile(realBaseDir: string, filePath: string): Prom
   assertContainedPath(realBaseDir, realFile)
 }
 
+const OWNED_REFLECTION_CATEGORY_PATTERN = agentDevReflectionCategorySchema.options.join('|')
+const OWNED_REFLECTION_FILENAME_RE = new RegExp(
+  `^\\d{4}-\\d{2}-\\d{2}-(?:${OWNED_REFLECTION_CATEGORY_PATTERN})-[A-Za-z0-9][A-Za-z0-9-]{0,9}\\.md$`,
+)
+
 async function pruneOldReflectionFiles(
   realTargetDir: string,
   maxFiles: number,
@@ -386,7 +391,7 @@ async function pruneOldReflectionFiles(
   const mdFiles: Array<{ name: string; fullPath: string; mtimeMs: number }> = []
 
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+    if (!entry.isFile() || !OWNED_REFLECTION_FILENAME_RE.test(entry.name)) continue
     const candidatePath = resolve(realTargetDir, entry.name)
     assertContainedPath(realTargetDir, candidatePath)
     let stats
