@@ -654,6 +654,26 @@ export class BillingRepository {
     )
   }
 
+  listChargesBySourceReference(
+    context: RepositoryContext,
+    sourceReference: string,
+  ): Array<{
+    case_id: string
+    charge_item_id: string
+    total_fen: number
+  }> {
+    return z.array(z.object({
+      case_id: z.string(),
+      charge_item_id: z.string(),
+      total_fen: z.number().int().nonnegative(),
+    })).parse(
+      this.database.driver.prepare(`
+        SELECT case_id, charge_item_id, total_fen FROM charge_record
+        WHERE workspace_id = ? AND epoch = ? AND source_reference = ?
+      `).all(context.workspaceId, context.epoch, sourceReference),
+    )
+  }
+
   insertChargeRecord(
     context: RepositoryContext,
     input: {
@@ -665,6 +685,7 @@ export class BillingRepository {
       sourceReference: string
       descriptionZh: string
       descriptionEn: string
+      quantity?: number | undefined
       unitPriceFen: number
       totalFen: number
       createdAt: string
@@ -674,7 +695,7 @@ export class BillingRepository {
     this.database.driver.prepare(`INSERT INTO charge_record (
       workspace_id, epoch, charge_id, case_id, account_id, charge_item_id, category, source_reference,
       description_zh, description_en, quantity, unit_price_fen, total_fen, status, created_at, coverage_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'billable', ?, ?)`)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'billable', ?, ?)`)
       .run(
         context.workspaceId,
         context.epoch,
@@ -686,6 +707,7 @@ export class BillingRepository {
         input.sourceReference,
         input.descriptionZh,
         input.descriptionEn,
+        input.quantity ?? 1,
         input.unitPriceFen,
         input.totalFen,
         input.createdAt,

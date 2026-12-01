@@ -756,7 +756,9 @@ export interface DiagnosticsPort {
 
   // Inpatient investigations & coronary angiography
   inpatientInvestigationCatalog(context: ActorContext): Promise<z.infer<typeof inpatientInvestigationCatalogSchema>>
+  inpatientInvestigationCatalogSync(context: ActorContext): z.infer<typeof inpatientInvestigationCatalogSchema>
   readInpatientInvestigations(context: ActorContext, admissionId: string): z.infer<typeof inpatientInvestigationsSchema>
+  readInpatientInvestigationSnapshot(context: ActorContext, admissionId: string): z.infer<typeof inpatientInvestigationsSchema>
   issueInpatientInvestigation(
     context: ActorContext,
     raw: unknown,

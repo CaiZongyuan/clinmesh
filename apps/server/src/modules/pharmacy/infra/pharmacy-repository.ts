@@ -1,0 +1,1312 @@
+import {
+  inpatientExecutionSchema,
+  inpatientMedicationOrderSchema,
+} from '@clinmesh/contracts/inpatient-clinical'
+import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
+import { z } from 'zod'
+import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+
+const countRowSchema = z.object({ count: z.number().int().nonnegative() }).strict()
+
+export const prescriptionDraftStateRowSchema = z.object({
+  draft_json: z.string().nullable(),
+  version: z.number().int().positive(),
+})
+
+export const noMedicationConclusionRowSchema = z.object({
+  authored_at: z.string().datetime({ offset: true }),
+  authored_by_actor_id: z.string().min(1),
+  authored_by_practitioner_role_id: z.string().min(1),
+  conclusion_id: z.string().min(1),
+  version: z.number().int().positive(),
+})
+
+export const prescriptionWithdrawalRowSchema = z.object({
+  version: z.number().int().positive(),
+  withdrawal_id: z.string().min(1),
+  withdrawn_at: z.string().datetime({ offset: true }),
+  withdrawn_by_actor_id: z.string().min(1),
+  withdrawn_by_practitioner_role_id: z.string().min(1),
+})
+
+const prescriptionStatusRowSchema = z.enum(['dispensed', 'draft', 'paid', 'signed'])
+
+export const prescriptionWithdrawalLookupRowSchema = z.object({
+  case_id: z.string().min(1),
+  status: prescriptionStatusRowSchema,
+  version: z.number().int().positive(),
+  withdrawal_id: z.string().nullable(),
+})
+
+export const prescriptionReviewLookupRowSchema = z.object({
+  authored_by: z.string(),
+  case_id: z.string().min(1),
+  prescription_id: z.string().min(1),
+  prescription_number: z.string().min(1),
+  review_id: z.string().min(1).nullable(),
+  review_note: z.string().nullable(),
+  reviewed_at: z.string().nullable(),
+  reviewed_by: z.string().nullable(),
+  status: prescriptionStatusRowSchema,
+  version: z.number().int().positive(),
+  withdrawal_id: z.string().nullable(),
+})
+
+export const issuedPrescriptionRowSchema = z.object({
+  authored_at: z.string().datetime({ offset: true }),
+  authored_by_practitioner_role_id: z.string().min(1).nullable(),
+  prescription_id: z.string().min(1),
+  prescription_number: z.string().min(1),
+  status: z.enum(['dispensed', 'paid', 'signed']),
+  version: z.number().int().positive(),
+})
+
+export const issuedPrescriptionItemRowSchema = z.object({
+  course_days: z.number().int().positive(),
+  dose_text: z.string().min(1),
+  frequency_code: z.string().min(1),
+  medication_id: z.string().min(1),
+  medication_request_id: z.string().min(1),
+  medication_snapshot_json: z.string(),
+  quantity: z.number().int().positive(),
+  route_code: medicationRouteSchema,
+})
+
+export const prescriptionQueueItemRowSchema = z.object({
+  dispensed_quantity: z.number().int().nonnegative(),
+  dose_text: z.string(),
+  frequency_code: z.string(),
+  medication_id: z.string(),
+  medication_request_id: z.string(),
+  quantity: z.number().int().positive(),
+  route_code: z.string(),
+})
+
+export const inventoryLotRowSchema = z.object({
+  expires_on: z.string(),
+  location_id: z.string(),
+  lot_id: z.string(),
+  lot_number: z.string(),
+  medication_id: z.string(),
+  quantity_on_hand: z.number(),
+  version: z.number(),
+})
+
+export const inpatientOrderRowSchema = z.object({
+  order_id: z.string(),
+  admission_id: z.string(),
+  kind: z.enum(['medication', 'service']),
+  duration: z.enum(['long', 'temporary']),
+  catalog_item_id: z.string(),
+  catalog_version: z.number(),
+  display: z.string(),
+  dose_text: z.string(),
+  dose_quantity: z.number(),
+  unit: z.string(),
+  frequency_code: z.enum(['QD', 'BID', 'TID', 'QN', 'PRN', 'ONCE']),
+  route_code: medicationRouteSchema.nullable(),
+  price_fen: z.number(),
+  state: inpatientMedicationOrderSchema.shape.state,
+  version: z.number(),
+  organization_id: z.string(),
+  signed_at: z.string(),
+  signed_by: z.string(),
+  verified_at: z.string().nullable(),
+  stopped_at: z.string().nullable(),
+  coverage_json: z.string().nullable(),
+})
+
+export const inpatientExecutionRowSchema = z.object({
+  execution_id: z.string(),
+  order_id: z.string(),
+  scheduled_for: z.string(),
+  status: inpatientExecutionSchema.shape.status,
+  version: z.number(),
+  administration_id: z.string().nullable(),
+  reason: z.string().nullable(),
+})
+
+export const inpatientDispenseRowSchema = z.object({
+  dispense_id: z.string(),
+  execution_id: z.string(),
+  lot_id: z.string(),
+  quantity: z.number(),
+  dispensed_at: z.string(),
+  dispensed_by: z.string(),
+})
+
+export type PrescriptionDraftStateRow = z.infer<typeof prescriptionDraftStateRowSchema>
+export type NoMedicationConclusionRow = z.infer<typeof noMedicationConclusionRowSchema>
+export type PrescriptionWithdrawalRow = z.infer<typeof prescriptionWithdrawalRowSchema>
+export type PrescriptionWithdrawalLookupRow = z.infer<typeof prescriptionWithdrawalLookupRowSchema>
+export type PrescriptionReviewLookupRow = z.infer<typeof prescriptionReviewLookupRowSchema>
+export type IssuedPrescriptionRow = z.infer<typeof issuedPrescriptionRowSchema>
+export type IssuedPrescriptionItemRow = z.infer<typeof issuedPrescriptionItemRowSchema>
+export type PrescriptionQueueItemRow = z.infer<typeof prescriptionQueueItemRowSchema>
+export type InventoryLotRow = z.infer<typeof inventoryLotRowSchema>
+export type InpatientOrderRow = z.infer<typeof inpatientOrderRowSchema>
+export type InpatientExecutionRow = z.infer<typeof inpatientExecutionRowSchema>
+export type InpatientDispenseRow = z.infer<typeof inpatientDispenseRowSchema>
+
+type ScopeContext = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+
+/**
+ * Infrastructure SQLite repository for `pharmacy`-owned tables ONLY:
+ * `dispense`, `inpatient_dispense`, `inpatient_execution`, `inpatient_order`,
+ * `inpatient_order_verification`, `inpatient_postoperative_order`,
+ * `inpatient_surgery_medication`, `inventory_lot`, `inventory_movement`,
+ * `no_medication_conclusion`, `prescription`, `prescription_authorship`,
+ * `prescription_draft_state`, `prescription_item`, `prescription_review`,
+ * `prescription_withdrawal`.
+ */
+export class PharmacyRepository {
+  readonly #database: ClinMeshDatabase
+
+  constructor(database: ClinMeshDatabase) {
+    this.#database = database
+  }
+
+  // ── Prescription drafts & no-medication conclusions ─────────────────────────
+
+  findPrescriptionDraftState(context: ScopeContext, caseId: string): PrescriptionDraftStateRow | undefined {
+    return prescriptionDraftStateRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT version, draft_json FROM prescription_draft_state
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertPrescriptionDraftState(
+    context: ScopeContext,
+    input: {
+      readonly caseId: string
+      readonly version: number
+      readonly draftJson: string | null
+      readonly updatedBy: string
+      readonly updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO prescription_draft_state (
+        workspace_id, epoch, case_id, version, draft_json, updated_by, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.version,
+      input.draftJson,
+      input.updatedBy,
+      input.updatedAt,
+    )
+  }
+
+  updatePrescriptionDraftStateOptimistic(
+    context: ScopeContext,
+    input: {
+      readonly caseId: string
+      readonly expectedVersion: number
+      readonly nextVersion: number
+      readonly draftJson: string | null
+      readonly updatedBy: string
+      readonly updatedAt: string
+      readonly requireNonNullDraft?: boolean
+    },
+  ): boolean {
+    const nonNullClause = input.requireNonNullDraft === true ? 'AND draft_json IS NOT NULL' : ''
+    const result = this.#database.driver.prepare(`
+      UPDATE prescription_draft_state
+      SET version = ?, draft_json = ?, updated_by = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND version = ? ${nonNullClause}
+    `).run(
+      input.nextVersion,
+      input.draftJson,
+      input.updatedBy,
+      input.updatedAt,
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.expectedVersion,
+    )
+    return result.changes === 1
+  }
+
+  hasNoMedicationConclusion(context: ScopeContext, caseId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 AS present FROM no_medication_conclusion
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId) !== undefined
+  }
+
+  findNoMedicationConclusion(context: ScopeContext, caseId: string): NoMedicationConclusionRow | undefined {
+    return noMedicationConclusionRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT conclusion_id, version, authored_by_actor_id,
+          authored_by_practitioner_role_id, authored_at
+        FROM no_medication_conclusion
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertNoMedicationConclusion(
+    context: ScopeContext,
+    input: {
+      readonly conclusionId: string
+      readonly caseId: string
+      readonly authoredByActorId: string
+      readonly authoredByPractitionerRoleId: string
+      readonly authoredAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO no_medication_conclusion (
+        workspace_id, epoch, conclusion_id, case_id, version,
+        authored_by_actor_id, authored_by_practitioner_role_id, authored_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.conclusionId,
+      input.caseId,
+      input.authoredByActorId,
+      input.authoredByPractitionerRoleId,
+      input.authoredAt,
+    )
+  }
+
+  // ── Outpatient prescriptions, items, reviews, withdrawals & dispenses ───────
+
+  hasPrescriptionForCase(context: ScopeContext, caseId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 AS present FROM prescription
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId) !== undefined
+  }
+
+  hasActivePrescriptionForCase(context: ScopeContext, caseId: string): boolean {
+    const row = z.object({ withdrawal_id: z.string().nullable() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT withdrawal.withdrawal_id
+        FROM prescription
+        LEFT JOIN prescription_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = prescription.workspace_id
+         AND withdrawal.epoch = prescription.epoch
+         AND withdrawal.prescription_id = prescription.prescription_id
+        WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+          AND prescription.case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+    return row !== undefined && row.withdrawal_id === null
+  }
+
+  countPrescriptions(context: ScopeContext): number {
+    return countRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count FROM prescription WHERE workspace_id = ? AND epoch = ?
+      `).get(context.workspaceId, context.epoch),
+    ).count
+  }
+
+  insertPrescription(
+    context: ScopeContext,
+    input: {
+      readonly prescriptionId: string
+      readonly caseId: string
+      readonly prescriptionNumber: string
+      readonly authoredBy: string
+      readonly authoredByPractitionerRoleId: string
+      readonly authoredAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO prescription (
+        workspace_id, epoch, prescription_id, case_id, prescription_number,
+        status, version, authored_by, authored_at, signed_at
+      ) VALUES (?, ?, ?, ?, ?, 'signed', 1, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.prescriptionId,
+      input.caseId,
+      input.prescriptionNumber,
+      input.authoredBy,
+      input.authoredAt,
+      input.authoredAt,
+    )
+    this.#database.driver.prepare(`
+      INSERT INTO prescription_authorship (
+        workspace_id, epoch, prescription_id,
+        authored_by_actor_id, authored_by_practitioner_role_id
+      ) VALUES (?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.prescriptionId,
+      input.authoredBy,
+      input.authoredByPractitionerRoleId,
+    )
+  }
+
+  insertPrescriptionItem(
+    context: ScopeContext,
+    input: {
+      readonly prescriptionId: string
+      readonly medicationRequestId: string
+      readonly medicationId: string
+      readonly medicationSnapshotJson: string
+      readonly quantity: number
+      readonly doseText: string
+      readonly frequencyCode: string
+      readonly routeCode: string
+      readonly courseDays: number
+      readonly unitPriceFen: number
+      readonly coverageJson: string | null
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO prescription_item (
+        workspace_id, epoch, prescription_id, medication_request_id,
+        medication_id, medication_snapshot_json, quantity, dose_text,
+        frequency_code, route_code, course_days, unit_price_fen, coverage_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.prescriptionId,
+      input.medicationRequestId,
+      input.medicationId,
+      input.medicationSnapshotJson,
+      input.quantity,
+      input.doseText,
+      input.frequencyCode,
+      input.routeCode,
+      input.courseDays,
+      input.unitPriceFen,
+      input.coverageJson,
+    )
+  }
+
+  findPrescriptionCaseId(context: ScopeContext, prescriptionId: string): string | undefined {
+    return z.object({ case_id: z.string().min(1) }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id FROM prescription
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+      `).get(context.workspaceId, context.epoch, prescriptionId),
+    )?.case_id
+  }
+
+  findPrescriptionForWithdrawal(
+    context: ScopeContext,
+    prescriptionId: string,
+  ): PrescriptionWithdrawalLookupRow | undefined {
+    return prescriptionWithdrawalLookupRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT prescription.case_id, prescription.version, prescription.status,
+          withdrawal.withdrawal_id
+        FROM prescription
+        LEFT JOIN prescription_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = prescription.workspace_id
+         AND withdrawal.epoch = prescription.epoch
+         AND withdrawal.prescription_id = prescription.prescription_id
+        WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+          AND prescription.prescription_id = ?
+      `).get(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  findPrescriptionWithReviewAndWithdrawal(
+    context: ScopeContext,
+    prescriptionId: string,
+  ): PrescriptionReviewLookupRow | undefined {
+    return prescriptionReviewLookupRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT prescription.prescription_id, prescription.prescription_number,
+          prescription.case_id, prescription.version, prescription.status,
+          prescription.authored_by,
+          review.review_id, review.note AS review_note,
+          review.reviewed_at, review.reviewed_by,
+          withdrawal.withdrawal_id
+        FROM prescription
+        LEFT JOIN prescription_review AS review
+          ON review.workspace_id = prescription.workspace_id
+         AND review.epoch = prescription.epoch
+         AND review.prescription_id = prescription.prescription_id
+        LEFT JOIN prescription_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = prescription.workspace_id
+         AND withdrawal.epoch = prescription.epoch
+         AND withdrawal.prescription_id = prescription.prescription_id
+        WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+          AND prescription.prescription_id = ?
+      `).get(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  listNonWithdrawnPrescriptionsByStatus(
+    context: ScopeContext,
+    status: 'paid' | 'dispensed',
+  ): PrescriptionReviewLookupRow[] {
+    return z.array(prescriptionReviewLookupRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT prescription.prescription_id, prescription.prescription_number,
+          prescription.case_id, prescription.version, prescription.status,
+          prescription.authored_by,
+          review.review_id, review.note AS review_note,
+          review.reviewed_at, review.reviewed_by,
+          NULL AS withdrawal_id
+        FROM prescription
+        LEFT JOIN prescription_review AS review
+          ON review.workspace_id = prescription.workspace_id
+         AND review.epoch = prescription.epoch
+         AND review.prescription_id = prescription.prescription_id
+        WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+          AND prescription.status = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM prescription_withdrawal AS withdrawal
+            WHERE withdrawal.workspace_id = prescription.workspace_id
+              AND withdrawal.epoch = prescription.epoch
+              AND withdrawal.prescription_id = prescription.prescription_id
+          )
+      `).all(context.workspaceId, context.epoch, status),
+    )
+  }
+
+  findIssuedPrescriptionByCase(context: ScopeContext, caseId: string): IssuedPrescriptionRow | undefined {
+    return issuedPrescriptionRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT prescription.prescription_id, prescription.prescription_number,
+          prescription.status, prescription.version, prescription.authored_at,
+          authorship.authored_by_practitioner_role_id
+        FROM prescription
+        LEFT JOIN prescription_authorship AS authorship
+          ON authorship.workspace_id = prescription.workspace_id
+         AND authorship.epoch = prescription.epoch
+         AND authorship.prescription_id = prescription.prescription_id
+        WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+          AND prescription.case_id = ? AND prescription.status != 'draft'
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  listIssuedPrescriptionItems(context: ScopeContext, prescriptionId: string): IssuedPrescriptionItemRow[] {
+    return z.array(issuedPrescriptionItemRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT medication_request_id, medication_id, medication_snapshot_json, quantity, dose_text,
+          frequency_code, route_code, course_days
+        FROM prescription_item
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        ORDER BY medication_request_id
+      `).all(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  listPrescriptionItemsForQueue(context: ScopeContext, prescriptionId: string): PrescriptionQueueItemRow[] {
+    return z.array(prescriptionQueueItemRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT medication_request_id, medication_id, quantity, dispensed_quantity,
+          dose_text, frequency_code, route_code
+        FROM prescription_item
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        ORDER BY medication_request_id
+      `).all(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  listPrescriptionItemDispensingState(
+    context: ScopeContext,
+    prescriptionId: string,
+  ): Array<{
+    dispensed_quantity: number
+    medication_id: string
+    medication_request_id: string
+    quantity: number
+  }> {
+    return z.array(z.object({
+      dispensed_quantity: z.number().int().nonnegative(),
+      medication_id: z.string().min(1),
+      medication_request_id: z.string().min(1),
+      quantity: z.number().int().positive(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT medication_request_id, medication_id, quantity, dispensed_quantity
+        FROM prescription_item
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        ORDER BY medication_request_id
+      `).all(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  listPrescriptionMedicationRequestIds(context: ScopeContext, prescriptionId: string): string[] {
+    return z.array(z.object({ medication_request_id: z.string().min(1) })).parse(
+      this.#database.driver.prepare(`
+        SELECT medication_request_id FROM prescription_item
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        ORDER BY medication_request_id
+      `).all(context.workspaceId, context.epoch, prescriptionId),
+    ).map(row => row.medication_request_id)
+  }
+
+  hasPrescriptionDispensedQuantity(context: ScopeContext, prescriptionId: string): boolean {
+    const row = countRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count
+        FROM prescription_item
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+          AND dispensed_quantity > 0
+      `).get(context.workspaceId, context.epoch, prescriptionId),
+    )
+    return row.count > 0
+  }
+
+  incrementPrescriptionItemDispensed(
+    context: ScopeContext,
+    prescriptionId: string,
+    medicationRequestId: string,
+    quantity: number,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE prescription_item
+      SET dispensed_quantity = dispensed_quantity + ?
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        AND medication_request_id = ?
+        AND dispensed_quantity + ? <= quantity
+    `).run(
+      quantity,
+      context.workspaceId,
+      context.epoch,
+      prescriptionId,
+      medicationRequestId,
+      quantity,
+    )
+    return result.changes === 1
+  }
+
+  countIncompletePrescriptionItems(context: ScopeContext, prescriptionId: string): number {
+    return countRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count
+        FROM prescription_item
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+          AND dispensed_quantity < quantity
+      `).get(context.workspaceId, context.epoch, prescriptionId),
+    ).count
+  }
+
+  findPrescriptionWithdrawal(context: ScopeContext, prescriptionId: string): PrescriptionWithdrawalRow | undefined {
+    return prescriptionWithdrawalRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT withdrawal_id, version, withdrawn_by_actor_id,
+          withdrawn_by_practitioner_role_id, withdrawn_at
+        FROM prescription_withdrawal
+        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+      `).get(context.workspaceId, context.epoch, prescriptionId),
+    )
+  }
+
+  insertPrescriptionWithdrawal(
+    context: ScopeContext,
+    input: {
+      readonly withdrawalId: string
+      readonly prescriptionId: string
+      readonly withdrawnByActorId: string
+      readonly withdrawnByPractitionerRoleId: string
+      readonly withdrawnAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO prescription_withdrawal (
+        workspace_id, epoch, withdrawal_id, prescription_id, version,
+        withdrawn_by_actor_id, withdrawn_by_practitioner_role_id, withdrawn_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.withdrawalId,
+      input.prescriptionId,
+      input.withdrawnByActorId,
+      input.withdrawnByPractitionerRoleId,
+      input.withdrawnAt,
+    )
+  }
+
+  bumpPrescriptionVersionForWithdrawal(
+    context: ScopeContext,
+    prescriptionId: string,
+    expectedVersion: number,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE prescription SET version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        AND status IN ('signed', 'paid') AND version = ?
+    `).run(context.workspaceId, context.epoch, prescriptionId, expectedVersion)
+    return result.changes === 1
+  }
+
+  insertPrescriptionReview(
+    context: ScopeContext,
+    input: {
+      readonly reviewId: string
+      readonly prescriptionId: string
+      readonly note: string
+      readonly reviewedBy: string
+      readonly reviewedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO prescription_review (
+        workspace_id, epoch, review_id, prescription_id, status,
+        note, reviewed_by, reviewed_at
+      ) VALUES (?, ?, ?, ?, 'approved', ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.reviewId,
+      input.prescriptionId,
+      input.note,
+      input.reviewedBy,
+      input.reviewedAt,
+    )
+  }
+
+  bumpPaidPrescriptionVersion(
+    context: ScopeContext,
+    prescriptionId: string,
+    expectedVersion: number,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE prescription SET version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        AND status = 'paid' AND version = ?
+    `).run(context.workspaceId, context.epoch, prescriptionId, expectedVersion)
+    return result.changes === 1
+  }
+
+  updatePaidPrescriptionStatus(
+    context: ScopeContext,
+    prescriptionId: string,
+    nextStatus: 'paid' | 'dispensed',
+    expectedVersion: number,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE prescription SET status = ?, version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+        AND status = 'paid' AND version = ?
+    `).run(nextStatus, context.workspaceId, context.epoch, prescriptionId, expectedVersion)
+    return result.changes === 1
+  }
+
+  insertOutpatientDispense(
+    context: ScopeContext,
+    input: {
+      readonly dispenseId: string
+      readonly prescriptionId: string
+      readonly medicationDispenseId: string
+      readonly dispensedBy: string
+      readonly dispensedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO dispense (
+        workspace_id, epoch, dispense_id, prescription_id,
+        medication_dispense_id, status, dispensed_by, dispensed_at
+      ) VALUES (?, ?, ?, ?, ?, 'completed', ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.dispenseId,
+      input.prescriptionId,
+      input.medicationDispenseId,
+      input.dispensedBy,
+      input.dispensedAt,
+    )
+  }
+
+  // ── Shared Pharmacy Inventory ───────────────────────────────────────────────
+
+  listAvailableInventoryLots(
+    context: ScopeContext,
+    medicationId: string,
+    locationId: string,
+    minExpiresOn: string,
+  ): InventoryLotRow[] {
+    return z.array(inventoryLotRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT lot_id, medication_id, location_id, lot_number, expires_on, quantity_on_hand, version
+        FROM inventory_lot
+        WHERE workspace_id = ? AND epoch = ? AND medication_id = ?
+          AND location_id = ? AND expires_on >= ? AND quantity_on_hand > 0
+        ORDER BY expires_on, lot_id
+      `).all(context.workspaceId, context.epoch, medicationId, locationId, minExpiresOn),
+    )
+  }
+
+  findInventoryLot(context: ScopeContext, lotId: string): InventoryLotRow | undefined {
+    return inventoryLotRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT lot_id, medication_id, location_id, lot_number, expires_on,
+          quantity_on_hand, version
+        FROM inventory_lot
+        WHERE workspace_id = ? AND epoch = ? AND lot_id = ?
+      `).get(context.workspaceId, context.epoch, lotId),
+    )
+  }
+
+  decrementInventoryLotOptimistic(
+    context: ScopeContext,
+    input: {
+      readonly lotId: string
+      readonly locationId: string
+      readonly medicationId?: string | undefined
+      readonly expectedVersion: number
+      readonly quantity: number
+      readonly minExpiresOn: string
+    },
+  ): boolean {
+    if (input.medicationId !== undefined) {
+      const result = this.#database.driver.prepare(`
+        UPDATE inventory_lot
+        SET quantity_on_hand = quantity_on_hand - ?, version = version + 1
+        WHERE workspace_id = ? AND epoch = ? AND lot_id = ? AND medication_id = ?
+          AND location_id = ? AND version = ? AND quantity_on_hand >= ? AND expires_on >= ?
+      `).run(
+        input.quantity,
+        context.workspaceId,
+        context.epoch,
+        input.lotId,
+        input.medicationId,
+        input.locationId,
+        input.expectedVersion,
+        input.quantity,
+        input.minExpiresOn,
+      )
+      return result.changes === 1
+    }
+    const result = this.#database.driver.prepare(`
+      UPDATE inventory_lot
+      SET quantity_on_hand = quantity_on_hand - ?, version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND lot_id = ?
+        AND location_id = ? AND version = ? AND quantity_on_hand >= ? AND expires_on >= ?
+    `).run(
+      input.quantity,
+      context.workspaceId,
+      context.epoch,
+      input.lotId,
+      input.locationId,
+      input.expectedVersion,
+      input.quantity,
+      input.minExpiresOn,
+    )
+    return result.changes === 1
+  }
+
+  insertOutpatientInventoryMovement(
+    context: ScopeContext,
+    input: {
+      readonly movementId: string
+      readonly prescriptionId: string
+      readonly lotId: string
+      readonly quantity: number
+      readonly occurredAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inventory_movement (
+        workspace_id, epoch, movement_id, prescription_id, lot_id,
+        quantity, occurred_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.movementId,
+      input.prescriptionId,
+      input.lotId,
+      input.quantity,
+      input.occurredAt,
+    )
+  }
+
+  insertInpatientInventoryMovement(
+    context: ScopeContext,
+    input: {
+      readonly movementId: string
+      readonly inpatientDispenseId: string
+      readonly lotId: string
+      readonly quantity: number
+      readonly occurredAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inventory_movement (
+        workspace_id, epoch, movement_id, inpatient_dispense_id, lot_id, quantity, occurred_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.movementId,
+      input.inpatientDispenseId,
+      input.lotId,
+      input.quantity,
+      input.occurredAt,
+    )
+  }
+
+  // ── Inpatient orders, verifications, postoperative links, executions, dispenses ─
+
+  listInpatientOrders(
+    context: ScopeContext,
+    admissionId: string,
+    medicationOnly = false,
+  ): InpatientOrderRow[] {
+    const kindClause = medicationOnly ? "AND kind = 'medication'" : ''
+    return z.array(inpatientOrderRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT * FROM inpatient_order
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ${kindClause}
+        ORDER BY julianday(signed_at), order_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  listVerifiedInpatientOrders(context: ScopeContext): InpatientOrderRow[] {
+    return z.array(inpatientOrderRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT * FROM inpatient_order
+        WHERE workspace_id = ? AND epoch = ? AND state = 'verified'
+      `).all(context.workspaceId, context.epoch),
+    )
+  }
+
+  listAdmissionIdsWithMedicationOrders(context: ScopeContext): string[] {
+    return z.array(z.object({ admission_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT DISTINCT admission_id FROM inpatient_order
+        WHERE workspace_id = ? AND epoch = ? AND kind = 'medication'
+      `).all(context.workspaceId, context.epoch),
+    ).map(row => row.admission_id)
+  }
+
+  findInpatientOrder(
+    context: ScopeContext,
+    admissionId: string,
+    orderId: string,
+  ): InpatientOrderRow | undefined {
+    return inpatientOrderRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT * FROM inpatient_order
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND order_id = ?
+      `).get(context.workspaceId, context.epoch, admissionId, orderId),
+    )
+  }
+
+  findPostoperativeOrderSurgeryExecutionId(
+    context: ScopeContext,
+    orderId: string,
+  ): string | undefined {
+    return z.object({ surgery_execution_id: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT surgery_execution_id FROM inpatient_postoperative_order
+        WHERE workspace_id = ? AND epoch = ? AND order_id = ?
+      `).get(context.workspaceId, context.epoch, orderId),
+    )?.surgery_execution_id
+  }
+
+  listAutoStoppableLongTermOrders(
+    context: ScopeContext,
+    admissionId: string,
+    excludedSurgeryExecutionIds: readonly string[],
+  ): InpatientOrderRow[] {
+    if (excludedSurgeryExecutionIds.length === 0) {
+      return z.array(inpatientOrderRowSchema).parse(
+        this.#database.driver.prepare(`
+          SELECT o.* FROM inpatient_order o
+          WHERE o.workspace_id = ? AND o.epoch = ? AND o.admission_id = ?
+            AND o.duration = 'long' AND o.state IN ('signed', 'verified')
+          ORDER BY julianday(o.signed_at), o.order_id
+        `).all(context.workspaceId, context.epoch, admissionId),
+      )
+    }
+    const placeholders = excludedSurgeryExecutionIds.map(() => '?').join(', ')
+    return z.array(inpatientOrderRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT o.* FROM inpatient_order o
+        WHERE o.workspace_id = ? AND o.epoch = ? AND o.admission_id = ?
+          AND o.duration = 'long' AND o.state IN ('signed', 'verified')
+          AND NOT EXISTS (
+            SELECT 1
+            FROM inpatient_postoperative_order po
+            WHERE po.workspace_id = o.workspace_id
+              AND po.epoch = o.epoch
+              AND po.order_id = o.order_id
+              AND po.surgery_execution_id IN (${placeholders})
+          )
+        ORDER BY julianday(o.signed_at), o.order_id
+      `).all(context.workspaceId, context.epoch, admissionId, ...excludedSurgeryExecutionIds),
+    )
+  }
+
+  insertInpatientOrder(
+    context: ScopeContext,
+    input: {
+      readonly orderId: string
+      readonly admissionId: string
+      readonly kind: 'medication' | 'service'
+      readonly duration: 'long' | 'temporary'
+      readonly catalogItemId: string
+      readonly catalogVersion: number
+      readonly display: string
+      readonly doseText: string
+      readonly doseQuantity: number
+      readonly unit: string
+      readonly frequencyCode: 'QD' | 'BID' | 'TID' | 'QN' | 'PRN' | 'ONCE'
+      readonly routeCode: string | null
+      readonly priceFen: number
+      readonly organizationId: string
+      readonly signedAt: string
+      readonly signedBy: string
+      readonly coverageJson: string
+      readonly surgeryExecutionId?: string | undefined
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_order (
+        workspace_id, epoch, order_id, admission_id, kind, duration,
+        catalog_item_id, catalog_version, display, dose_text, dose_quantity,
+        unit, frequency_code, route_code, price_fen, state, organization_id,
+        signed_at, signed_by, coverage_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'signed', ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.orderId,
+      input.admissionId,
+      input.kind,
+      input.duration,
+      input.catalogItemId,
+      input.catalogVersion,
+      input.display,
+      input.doseText,
+      input.doseQuantity,
+      input.unit,
+      input.frequencyCode,
+      input.routeCode,
+      input.priceFen,
+      input.organizationId,
+      input.signedAt,
+      input.signedBy,
+      input.coverageJson,
+    )
+    if (input.surgeryExecutionId !== undefined) {
+      this.#database.driver.prepare(`
+        INSERT INTO inpatient_postoperative_order (
+          workspace_id, epoch, admission_id, order_id, surgery_execution_id
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(
+        context.workspaceId,
+        context.epoch,
+        input.admissionId,
+        input.orderId,
+        input.surgeryExecutionId,
+      )
+    }
+  }
+
+  markInpatientOrderStopRequestedOptimistic(
+    context: ScopeContext,
+    orderId: string,
+    expectedVersion: number,
+    stoppedAt: string,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE inpatient_order
+      SET state = 'stop-requested', version = version + 1, stopped_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND order_id = ?
+        AND version = ? AND state IN ('signed', 'verified')
+    `).run(stoppedAt, context.workspaceId, context.epoch, orderId, expectedVersion)
+    return result.changes === 1
+  }
+
+  applyInpatientOrderVerification(
+    context: ScopeContext,
+    input: {
+      readonly orderId: string
+      readonly action: 'verify' | 'verify-stop'
+      readonly nextState: 'verified' | 'stopped'
+      readonly expectedVersion: number
+      readonly actorId: string
+      readonly practitionerRoleId: string | undefined
+      readonly verifiedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE inpatient_order
+      SET state = ?, version = version + 1,
+        verified_at = CASE WHEN ? = 'verify' THEN ? ELSE verified_at END
+      WHERE workspace_id = ? AND epoch = ? AND order_id = ? AND version = ?
+    `).run(
+      input.nextState,
+      input.action,
+      input.verifiedAt,
+      context.workspaceId,
+      context.epoch,
+      input.orderId,
+      input.expectedVersion,
+    )
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_order_verification (
+        workspace_id, epoch, order_id, kind, order_version,
+        actor_id, practitioner_role_id, virtual_time
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.orderId,
+      input.action,
+      input.expectedVersion,
+      input.actorId,
+      input.practitionerRoleId,
+      input.verifiedAt,
+    )
+  }
+
+  markInpatientOrderCompleted(context: ScopeContext, orderId: string): void {
+    this.#database.driver.prepare(`
+      UPDATE inpatient_order SET state = 'completed', version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND order_id = ?
+    `).run(context.workspaceId, context.epoch, orderId)
+  }
+
+  listInpatientExecutions(
+    context: ScopeContext,
+    admissionId: string,
+    medicationOnly = false,
+  ): InpatientExecutionRow[] {
+    const kindClause = medicationOnly ? "AND o.kind = 'medication'" : ''
+    return z.array(inpatientExecutionRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT e.* FROM inpatient_execution e
+        JOIN inpatient_order o
+          ON o.workspace_id = e.workspace_id
+         AND o.epoch = e.epoch
+         AND o.order_id = e.order_id
+        WHERE o.workspace_id = ? AND o.epoch = ? AND o.admission_id = ? ${kindClause}
+        ORDER BY julianday(e.scheduled_for), e.execution_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  listPendingOrDispensedExecutionsForOrder(
+    context: ScopeContext,
+    orderId: string,
+  ): InpatientExecutionRow[] {
+    return z.array(inpatientExecutionRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT * FROM inpatient_execution
+        WHERE workspace_id = ? AND epoch = ? AND order_id = ?
+          AND status IN ('pending', 'dispensed')
+      `).all(context.workspaceId, context.epoch, orderId),
+    )
+  }
+
+  findInpatientExecution(
+    context: ScopeContext,
+    admissionId: string,
+    executionId: string,
+  ): InpatientExecutionRow | undefined {
+    return inpatientExecutionRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT e.* FROM inpatient_execution e
+        JOIN inpatient_order o
+          ON o.workspace_id = e.workspace_id
+         AND o.epoch = e.epoch
+         AND o.order_id = e.order_id
+        WHERE e.workspace_id = ? AND e.epoch = ? AND e.execution_id = ? AND o.admission_id = ?
+      `).get(context.workspaceId, context.epoch, executionId, admissionId),
+    )
+  }
+
+  hasInpatientExecutionForOrder(context: ScopeContext, orderId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_execution
+      WHERE workspace_id = ? AND epoch = ? AND order_id = ?
+    `).get(context.workspaceId, context.epoch, orderId) !== undefined
+  }
+
+  hasInpatientExecutionAtExactTime(context: ScopeContext, orderId: string, scheduledFor: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_execution
+      WHERE workspace_id = ? AND epoch = ? AND order_id = ? AND scheduled_for = ?
+    `).get(context.workspaceId, context.epoch, orderId, scheduledFor) !== undefined
+  }
+
+  hasInpatientExecutionAtJulianTime(context: ScopeContext, orderId: string, scheduledFor: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_execution
+      WHERE workspace_id = ? AND epoch = ? AND order_id = ?
+        AND julianday(scheduled_for) = julianday(?)
+    `).get(context.workspaceId, context.epoch, orderId, scheduledFor) !== undefined
+  }
+
+  insertInpatientExecution(
+    context: ScopeContext,
+    input: {
+      readonly executionId: string
+      readonly orderId: string
+      readonly scheduledFor: string
+      readonly reason: string | null
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_execution (
+        workspace_id, epoch, execution_id, order_id, scheduled_for, status, reason
+      ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.executionId,
+      input.orderId,
+      input.scheduledFor,
+      input.reason,
+    )
+  }
+
+  updateInpatientExecutionStatusOptimistic(
+    context: ScopeContext,
+    input: {
+      readonly executionId: string
+      readonly expectedVersion: number
+      readonly status: 'dispensed' | 'completed' | 'cancelled'
+      readonly administrationId: string | null
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE inpatient_execution
+      SET status = ?, version = version + 1, administration_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND execution_id = ? AND version = ?
+    `).run(
+      input.status,
+      input.administrationId,
+      context.workspaceId,
+      context.epoch,
+      input.executionId,
+      input.expectedVersion,
+    )
+    return result.changes === 1
+  }
+
+  readDailyInpatientMedicationUsage(
+    context: ScopeContext,
+    admissionId: string,
+    catalogItemIds: readonly string[],
+    now: string,
+  ): { readonly prnTasks: number; readonly dailyQuantity: number } {
+    if (catalogItemIds.length === 0) {
+      return { prnTasks: 0, dailyQuantity: 0 }
+    }
+    const placeholders = catalogItemIds.map(() => '?').join(', ')
+    const row = z.object({ prn_tasks: z.number(), daily_quantity: z.number() }).parse(
+      this.#database.driver.prepare(`
+        SELECT
+          COALESCE(SUM(CASE WHEN o.frequency_code = 'PRN' THEN 1 ELSE 0 END), 0) AS prn_tasks,
+          COALESCE(SUM(o.dose_quantity), 0) AS daily_quantity
+        FROM inpatient_execution e
+        JOIN inpatient_order o
+          ON o.workspace_id = e.workspace_id
+         AND o.epoch = e.epoch
+         AND o.order_id = e.order_id
+        WHERE e.workspace_id = ? AND e.epoch = ? AND o.admission_id = ?
+          AND o.kind = 'medication'
+          AND o.catalog_item_id IN (${placeholders})
+          AND date(e.scheduled_for, '+8 hours') = date(?, '+8 hours')
+          AND e.status <> 'cancelled'
+      `).get(context.workspaceId, context.epoch, admissionId, ...catalogItemIds, now),
+    )
+    return { prnTasks: row.prn_tasks, dailyQuantity: row.daily_quantity }
+  }
+
+  listInpatientDispenses(
+    context: ScopeContext,
+    admissionId: string,
+    medicationOnly = false,
+  ): InpatientDispenseRow[] {
+    const kindClause = medicationOnly ? "AND o.kind = 'medication'" : ''
+    return z.array(inpatientDispenseRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT d.* FROM inpatient_dispense d
+        JOIN inpatient_execution e
+          ON e.workspace_id = d.workspace_id
+         AND e.epoch = d.epoch
+         AND e.execution_id = d.execution_id
+        JOIN inpatient_order o
+          ON o.workspace_id = e.workspace_id
+         AND o.epoch = e.epoch
+         AND o.order_id = e.order_id
+        WHERE o.workspace_id = ? AND o.epoch = ? AND o.admission_id = ? ${kindClause}
+        ORDER BY julianday(d.dispensed_at), d.dispense_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  insertInpatientDispense(
+    context: ScopeContext,
+    input: {
+      readonly dispenseId: string
+      readonly executionId: string
+      readonly lotId: string
+      readonly quantity: number
+      readonly dispensedAt: string
+      readonly dispensedBy: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_dispense (
+        workspace_id, epoch, dispense_id, execution_id, lot_id, quantity, dispensed_at, dispensed_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.dispenseId,
+      input.executionId,
+      input.lotId,
+      input.quantity,
+      input.dispensedAt,
+      input.dispensedBy,
+    )
+  }
+
+  // ── Intraoperative medication records (table owned by pharmacy) ─────────────
+
+  listSurgeryMedicationsForExecution(
+    context: ScopeContext,
+    executionId: string,
+  ): Array<{
+    medication_use_id: string
+    catalog_item_id: string
+    display: string
+    quantity: number
+    dose_text: string
+    unit: string
+    route_code: string
+    recorded_at: string
+  }> {
+    return z.array(z.object({
+      medication_use_id: z.string(),
+      catalog_item_id: z.string(),
+      display: z.string(),
+      quantity: z.number(),
+      dose_text: z.string(),
+      unit: z.string(),
+      route_code: z.string(),
+      recorded_at: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT medication_use_id, catalog_item_id, display, quantity, dose_text, unit, route_code, recorded_at
+        FROM inpatient_surgery_medication
+        WHERE workspace_id = ? AND epoch = ? AND execution_id = ?
+        ORDER BY julianday(recorded_at), medication_use_id
+      `).all(context.workspaceId, context.epoch, executionId),
+    )
+  }
+}

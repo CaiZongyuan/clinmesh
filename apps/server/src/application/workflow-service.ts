@@ -61,7 +61,7 @@ import { allocateRegistrationNumber } from '../infrastructure/sqlite/registratio
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
 import { readClinicalHistoryContext } from './clinical-history-context.ts'
 import { inpatientRequestOwner } from './clinical-request-context.ts'
-import type { BillingInvestigationPort } from '../modules/billing/ports.ts'
+import type { BillingInvestigationPort, BillingPharmacyPort } from '../modules/billing/ports.ts'
 import {
   ClinicalRequestKernel,
   DiagnosticsEventPublisher,
@@ -75,10 +75,22 @@ import {
 } from '../modules/diagnostics/index.ts'
 import { HospitalCatalogRepository } from '../modules/hospital-catalog/index.ts'
 import {
+  PharmacyEventPublisher,
+  PharmacyRepository,
+  type PharmacyContextPort,
+} from '../modules/pharmacy/index.ts'
+import {
   createDiagnosticsBillingAdapter,
   createDiagnosticsContextAdapter,
   createDiagnosticsOutpatientHostAdapter,
 } from './diagnostics-context-adapter.ts'
+import {
+  createOrderSetCdsAdapter,
+  createOutpatientPrescriptionCdsAdapter,
+  createPharmacyBillingAdapter,
+  createPharmacyContextAdapter,
+  createPharmacyOutpatientContextAdapter,
+} from './pharmacy-context-adapter.ts'
 import {
   CommandExecutor,
   CommandReceiptNotFoundError,
@@ -324,10 +336,14 @@ export class WorkflowService
   readonly #outpatientBilling: OutpatientInvestigationBilling
   readonly #requests: ClinicalRequestKernel
   #billingInvestigationPort: BillingInvestigationPort | undefined
+  #billingPharmacyPort: BillingPharmacyPort | undefined
   readonly diagnosticsRepository: DiagnosticsRepository
   readonly diagnosticsContextPort: DiagnosticsContextPort
   readonly diagnosticsOutpatientHost: DiagnosticsOutpatientHostPort
   readonly diagnosticsEvents: DiagnosticsEventPublisher
+  readonly pharmacyRepository: PharmacyRepository
+  readonly pharmacyContextPort: PharmacyContextPort
+  readonly pharmacyEvents: PharmacyEventPublisher
 
   readonly #prescriptions: OutpatientPrescriptionService
   readonly #laboratory: OutpatientLaboratoryService
@@ -521,8 +537,43 @@ export class WorkflowService
       repository: this.diagnosticsRepository,
       requests: this.#requests,
     })
+    this.pharmacyRepository = new PharmacyRepository(database)
+    this.pharmacyContextPort = createPharmacyContextAdapter(database)
+    this.pharmacyEvents = new PharmacyEventPublisher()
+    const pharmacyBilling = createPharmacyBillingAdapter(
+      database,
+      fhir,
+      () => this.#billingPharmacyPort,
+    )
+    const pharmacyOutpatientContext = createPharmacyOutpatientContextAdapter(
+      database,
+      this.#context,
+      {
+        completeScenarioIfReady: (context, now) => (
+          this.#completeScenarioIfReady(context, now ?? this.#context.virtualTime(context))
+        ),
+      },
+    )
     this.orderSets = new OrderSetDraftService({
-      clinicalScores: this.clinicalScores, commands, database, examination: this.examination, fhir, outpatientContext: this.#context,
+      catalogRepository: hospitalCatalogRepository,
+      cds: createOrderSetCdsAdapter({
+        clinicalQuality: this.clinicalQuality,
+        clinicalScores: this.clinicalScores,
+      }),
+      commands,
+      contextPort: this.pharmacyContextPort,
+      diagnostics: {
+        examinationServiceCatalog: (context) => this.examination.serviceCatalog(context),
+        examinationState: (context, caseId) => this.examination.state(context, caseId),
+        inpatientInvestigationCatalogSync: () => {
+          throw new WorkflowError('WORKFLOW_CONFLICT', '住院检查目录尚未挂载')
+        },
+        readInpatientInvestigationSnapshot: () => {
+          throw new WorkflowError('WORKFLOW_CONFLICT', '住院检查快照尚未挂载')
+        },
+      },
+      fhir,
+      outpatientContext: pharmacyOutpatientContext,
     })
     this.imaging = new ImagingRequestService({
       billing: diagnosticsBilling,
@@ -547,13 +598,15 @@ export class WorkflowService
       requests: this.#requests,
     })
     this.#prescriptions = new OutpatientPrescriptionService({
-      context: this.#context,
-      host: {
-        clinicalQuality: this.clinicalQuality,
-        completeScenarioIfReady: (context, now) => (
-          this.#completeScenarioIfReady(context, now ?? this.#context.virtualTime(context))
-        ),
-      },
+      billing: pharmacyBilling,
+      catalog: hospitalCatalogRepository,
+      cds: createOutpatientPrescriptionCdsAdapter(this.clinicalQuality),
+      commands,
+      contextPort: this.pharmacyContextPort,
+      events: this.pharmacyEvents,
+      fhir,
+      outpatientContext: pharmacyOutpatientContext,
+      repository: this.pharmacyRepository,
     })
     this.#laboratory = new OutpatientLaboratoryService({
       billing: diagnosticsBilling,
@@ -604,12 +657,20 @@ export class WorkflowService
     return this.#laboratory
   }
 
+  get outpatientPrescriptions(): OutpatientPrescriptionService {
+    return this.#prescriptions
+  }
+
   get outpatientInvestigationBilling(): OutpatientInvestigationBilling {
     return this.#outpatientBilling
   }
 
   attachBillingInvestigationPort(port: BillingInvestigationPort): void {
     this.#billingInvestigationPort = port
+  }
+
+  attachBillingPharmacyPort(port: BillingPharmacyPort): void {
+    this.#billingPharmacyPort = port
   }
 
   commandReceipt(context: ActorContext, operationId: string, idempotencyKey: string) {

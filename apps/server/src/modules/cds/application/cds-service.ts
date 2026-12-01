@@ -36,6 +36,8 @@ import {
   type CdsReadOutpatientQualityInput,
   type InpatientFullClinicalData,
   type OutpatientRiskAssessmentData,
+  type QualityMedication,
+  type QualityMedicationCandidate,
 } from '../ports.ts'
 import type { ClinicalQualityService } from './clinical-quality-service.ts'
 import type { ClinicalScoreService } from './clinical-score-service.ts'
@@ -123,6 +125,47 @@ export class CdsService implements CdsPort {
 
   readOutpatientClinicalQuality(context: ActorContext, input: CdsReadOutpatientQualityInput): ClinicalQualityCheck {
     return this.#clinicalQuality.readOutpatient(context, input)
+  }
+
+  outpatientClinicalScoreSnapshot(context: ActorContext, caseId: string): ClinicalScoreBundle {
+    return this.#clinicalScores.outpatientSnapshot(context, caseId)
+  }
+
+  inpatientClinicalScoreSnapshot(context: ActorContext, admissionId: string): ClinicalScoreBundle {
+    return this.#clinicalScores.inpatientSnapshot(this.#requireInpatientData(), context, admissionId)
+  }
+
+  evaluateOutpatientPrescriptionQuality(
+    context: ActorContext,
+    input: {
+      readonly caseId?: string | undefined
+      readonly patientId?: string | undefined
+      readonly diagnosisCodes?: readonly string[] | undefined
+      readonly medications: readonly QualityMedicationCandidate[]
+    },
+  ): ClinicalQualityCheck {
+    return this.#clinicalQuality.outpatientPrescription(context, input)
+  }
+
+  evaluateInpatientOrderQuality(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly patientId: string
+      readonly medication: QualityMedicationCandidate
+      readonly active: readonly QualityMedication[]
+      readonly skipRenal?: boolean | undefined
+    },
+  ): ClinicalQualityCheck {
+    return this.#clinicalQuality.inpatientOrder(
+      this.#requireInpatientData(),
+      context,
+      input.admissionId,
+      input.patientId,
+      input.medication,
+      input.active,
+      input.skipRenal === undefined ? undefined : { skipRenal: input.skipRenal },
+    )
   }
 
   readInpatientClinicalScores(context: ActorContext, admissionId: string): ClinicalScoreBundle {

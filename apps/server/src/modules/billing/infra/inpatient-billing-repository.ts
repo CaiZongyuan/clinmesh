@@ -246,6 +246,25 @@ export class InpatientBillingRepository {
       )
   }
 
+  listInpatientCharges(context: RepositoryContext, admissionId: string) {
+    return z.array(z.object({
+      charge_id: z.string(),
+      kind: z.string(),
+      source_id: z.string(),
+      organization_id: z.string(),
+      service_date: z.string(),
+      amount_fen: z.number(),
+      virtual_time: z.string(),
+      version: z.number(),
+      reversal_of: z.string().nullable(),
+      reason: z.string().nullable(),
+    })).parse(
+      this.database.driver.prepare(
+        'SELECT charge_id, kind, source_id, organization_id, service_date, amount_fen, virtual_time, version, reversal_of, reason FROM inpatient_charge WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY julianday(virtual_time), charge_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
   listInpatientChargeCoverages(context: RepositoryContext, admissionId: string) {
     return z.array(z.object({ charge_id: z.string(), coverage_json: z.string().nullable() })).parse(
       this.database.driver.prepare(

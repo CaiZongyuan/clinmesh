@@ -62,6 +62,10 @@ import {
   PathologySlideReader,
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
+import {
+  PharmacyService,
+  createPharmacyModule,
+} from './modules/pharmacy/index.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
@@ -328,7 +332,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ? [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn']
       : [...options.enabledModules]
     dataGovernance = new DataGovernanceService({
-      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds'],
+      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics', 'pharmacy'],
       initialEnabledModules,
       hospitalCatalog,
       runtimeDataDir: resolvedRuntimeDataDir,
@@ -360,6 +364,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'billing',
       'cds',
       'diagnostics',
+      'pharmacy',
       ...(drgCnEnabled ? (['drg-cn'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
@@ -1028,6 +1033,16 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       }),
       events: workflow.diagnosticsEvents,
     })
+    workflow.orderSets.attachDependencies({
+      cds,
+      diagnostics,
+    })
+    const pharmacy = new PharmacyService({
+      events: workflow.pharmacyEvents,
+      inpatientOrders: inpatient.orders,
+      orderSets: workflow.orderSets,
+      outpatientPrescriptions: workflow.outpatientPrescriptions,
+    })
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -1043,6 +1058,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         createBillingModule({ billing }),
         createCdsModule({ cds }),
         createDiagnosticsModule({ diagnostics }),
+        createPharmacyModule({ pharmacy }),
       ],
       optionalLoader,
       enabledModules: enabledModuleHostModules,
@@ -1055,6 +1071,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       cds,
       dataGovernance,
       diagnostics,
+      pharmacy,
       moduleHost,
       modelUsage,
       inpatient,
@@ -1191,6 +1208,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       laboratoryServicePublisher,
       moduleHost,
       patientPersona,
+      pharmacy,
       referenceData,
       scenario,
       scenarioData,

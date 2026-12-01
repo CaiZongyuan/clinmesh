@@ -621,7 +621,7 @@ export class InpatientSurgery {
           name: patientName,
           gender: patientGender,
           birthDate: patientBirthDate,
-          inpatientNumber: admission.row.inpatient_number,
+          inpatientNumber: admission.inpatientNumber,
         },
         primaryDiagnosis: primaryEntry ? { code: primaryEntry.coding.code, display: primaryEntry.coding.display } : null,
         surgeryNotice: {

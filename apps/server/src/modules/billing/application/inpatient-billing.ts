@@ -1,8 +1,9 @@
+import { inpatientChargeSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, FhirRepository } from '../../../kernel/index.ts'
+import type { ActorContext, FhirRepository, RepositoryContext } from '../../../kernel/index.ts'
 import type { InpatientBillingRepository } from '../infra/inpatient-billing-repository.ts'
-import { BillingError, type BillingInpatientContextPort } from '../ports.ts'
+import { BillingError, type BillingInpatientChargeFacts, type BillingInpatientContextPort } from '../ports.ts'
 
 export type InpatientEffects = Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }>
 
@@ -130,5 +131,23 @@ export class InpatientBilling {
     })
     effects.push({ kind: 'created', reference: `ChargeItem/${id}`, versionId: '1' })
     return id
+  }
+
+  readChargeFacts(context: RepositoryContext, admissionId: string): BillingInpatientChargeFacts {
+    const charges = this.#repository.listInpatientCharges(context, admissionId)
+      .map(row => inpatientChargeSchema.parse({
+        id: row.charge_id,
+        label: z.object({ text: z.string().min(1) }).parse(this.#fhir.read(context, 'ChargeItem', row.charge_id).code).text,
+        kind: row.kind,
+        sourceId: row.source_id,
+        organizationId: row.organization_id,
+        serviceDate: row.service_date,
+        amountFen: row.amount_fen,
+        virtualTime: row.virtual_time,
+        version: row.version,
+        ...(row.reversal_of === null ? {} : { reversalOf: row.reversal_of }),
+        ...(row.reason === null ? {} : { reason: row.reason }),
+      }))
+    return { charges, chargesFen: charges.reduce((sum, charge) => sum + charge.amountFen, 0) }
   }
 }

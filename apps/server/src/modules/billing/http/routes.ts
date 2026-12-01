@@ -60,6 +60,7 @@ import { BillingError, InsuranceError, type BillingPort } from '../ports.ts'
 type HttpErrorStatus = 400 | 403 | 404 | 409 | 503
 
 interface CodedHttpError extends Error {
+  readonly check?: unknown
   readonly clinicalQuality?: unknown
   readonly code: string
   readonly conflict?: unknown
@@ -107,7 +108,7 @@ function billingErrorResponse(
         error.message,
         error.conflict,
         error.reason,
-        error.clinicalQuality,
+        error.clinicalQuality ?? error.check,
       ),
       error.status,
     )

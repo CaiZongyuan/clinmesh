@@ -244,7 +244,17 @@ export function createBillingInpatientContextAdapter(owner: InpatientService): B
     assertRole: (context, roles) => owner.assertRole(context, roles),
     assertReadRole: (context, roles) => owner.assertReadRole(context, roles),
     assertNotArchived: (context, admissionId) => owner.assertNotArchived(context, admissionId),
-    assertAdmitted: (context, admissionId) => mapBinding(owner.orders.assertAdmitted(context, admissionId)),
+    assertAdmitted: (context, admissionId) => {
+      const binding = owner.orders.assertAdmitted(context, admissionId)
+      return {
+        id: binding.id,
+        patientId: binding.patientId,
+        organizationId: binding.organizationId,
+        status: binding.status,
+        financialStatus: binding.financialStatus,
+        recordStatus: binding.recordStatus,
+      }
+    },
     admissionBinding: (context, admissionId) => mapBinding(owner.admissionBinding(context, admissionId)),
     readAdmissionBinding: (context, admissionId) => mapBinding(owner.readAdmissionBinding(context, admissionId)),
     readAdmissionFinancialState(context, admissionId) {
@@ -374,7 +384,18 @@ export function createDrgInpatientContextAdapter(owner: InpatientService): DrgIn
     assertRole: (context, roles) => owner.assertRole(context, roles),
     assertReadRole: (context, roles) => owner.assertReadRole(context, roles),
     assertNotArchived: (context, admissionId) => owner.assertNotArchived(context, admissionId),
-    assertAdmitted: (context, admissionId) => mapBinding(owner.orders.assertAdmitted(context, admissionId)),
+    assertAdmitted: (context, admissionId) => {
+      const binding = owner.orders.assertAdmitted(context, admissionId)
+      return {
+        id: binding.id,
+        patientId: binding.patientId,
+        organizationId: binding.organizationId,
+        status: binding.status,
+        financialStatus: binding.financialStatus,
+        recordStatus: binding.recordStatus,
+        admittedAt: binding.admittedAt,
+      }
+    },
     admissionBinding: (context, admissionId) => mapBinding(owner.admissionBinding(context, admissionId)),
     readAdmissionBinding: (context, admissionId) => mapBinding(owner.readAdmissionBinding(context, admissionId)),
     readAdmissionRecordStatus(context, admissionId) {

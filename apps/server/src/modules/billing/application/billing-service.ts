@@ -49,6 +49,7 @@ import type { InpatientMaterialReservations } from './inpatient-material-reserva
 import type { InpatientPayments } from './inpatient-payments.ts'
 import type { InsuranceService } from './insurance-service.ts'
 import type { OutpatientInvestigationBilling } from './outpatient-investigation-billing.ts'
+import { readOutpatientInsuranceAllocationsFromRepository } from './outpatient-insurance.ts'
 import type { OutpatientRefunds } from './outpatient-refunds.ts'
 
 export interface BillingServiceOptions {
@@ -576,5 +577,82 @@ export class BillingService implements BillingPort {
     effects: CommandEffect[],
   ): boolean {
     return this.#require(this.#inpatientBilling, 'inpatientBilling').record(context, input, effects)
+  }
+
+  // ── Pharmacy & clinical order billing (consumed by pharmacy via ports.ts) ───
+
+  recordOutpatientPrescriptionCharge(
+    context: ActorContext,
+    input: {
+      chargeId: string
+      caseId: string
+      accountId: string
+      chargeItemId: string
+      sourceReference: string
+      quantity: number
+      unitPriceFen: number
+      totalFen: number
+      createdAt: string
+    },
+  ): void {
+    this.#require(this.#billingRepository, 'billingRepository').insertChargeRecord(context, {
+      ...input,
+      category: 'medication',
+      descriptionZh: '门诊药品',
+      descriptionEn: 'Outpatient medication',
+      coverageJson: null,
+    })
+  }
+
+  prescriptionHasUnsettledFunds(context: ActorContext, prescriptionId: string): boolean {
+    const repository = this.#require(this.#billingRepository, 'billingRepository')
+    const charges = repository.listChargesBySourceReference(context, `Prescription/${prescriptionId}`)
+    const firstCharge = charges[0]
+    if (firstCharge === undefined) return false
+    const allocated = readOutpatientInsuranceAllocationsFromRepository(repository, context, firstCharge.case_id)
+    return charges.some(charge => {
+      const balance = repository.readOutpatientChargeBalance(context, charge.charge_item_id)
+      const amountFen = charge.total_fen - repository.sumFinancialChargeAdjustments(context, charge.charge_item_id)
+      return balance.unresolved > 0
+        || allocated.has(`ChargeItem/${charge.charge_item_id}`)
+        || (balance.paidFen > 0 && balance.paidFen < amountFen)
+    })
+  }
+
+  recordInpatientOrderCharge(
+    context: ActorContext,
+    input: {
+      admissionId: string
+      organizationId: string
+      kind: 'medication' | 'service'
+      sourceId: string
+      serviceDate: string
+      amountFen: number
+      virtualTime: string
+      label: string
+      coverageJson?: string | null | undefined
+    },
+    effects: CommandEffect[],
+  ): boolean {
+    return this.#require(this.#inpatientBilling, 'inpatientBilling').record(context, input, effects)
+  }
+
+  readInpatientChargeFacts(context: RepositoryContext, admissionId: string) {
+    return this.#require(this.#inpatientBilling, 'inpatientBilling').readChargeFacts(context, admissionId)
+  }
+
+  reverseInpatientCharge(
+    context: ActorContext,
+    input: {
+      admissionId: string
+      chargeId: string
+      expectedChargeVersion: number
+      reason: string
+      serviceDate: string
+      virtualTime: string
+    },
+    effects: CommandEffect[],
+  ): string {
+    return this.#require(this.#inpatientBilling, 'inpatientBilling').reverse(context, input, effects)
   }
 }

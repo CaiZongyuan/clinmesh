@@ -20,6 +20,12 @@ import {
 import { HospitalCatalogRepository } from '../modules/hospital-catalog/index.ts'
 import { createDiagnosticsInpatientHostAdapter } from './diagnostics-context-adapter.ts'
 import {
+  createInpatientOrdersCdsAdapter,
+  createOrderSetCdsAdapter,
+  createPharmacyBillingAdapter,
+  createPharmacyInpatientContextAdapter,
+} from './pharmacy-context-adapter.ts'
+import {
   BillingRepository,
   BillingService,
   InpatientBilling,
@@ -135,17 +141,35 @@ export class InpatientService {
     const modelTasks = createBillingModelTaskAdapter(database)
     const inpatientContext = createBillingInpatientContextAdapter(this)
 
+    const hospitalCatalogRepository = new HospitalCatalogRepository(database)
+    const pharmacyInpatientContext = createPharmacyInpatientContextAdapter(this)
+    const pharmacyBilling = createPharmacyBillingAdapter(database, fhir, () => this.billingService)
+    const inpatientOrdersCds = createInpatientOrdersCdsAdapter({
+      clinicalQuality: workflow.clinicalQuality,
+      clinicalScores: workflow.clinicalScores,
+      getInpatientData: () => this.cdsInpatientPort,
+    })
+
     this.billing = new InpatientBilling({
       repository: inpatientBillingRepository,
       inpatientContext,
       fhir,
     })
-    this.orders = new InpatientOrders(this)
+    this.orders = new InpatientOrders({
+      billing: pharmacyBilling,
+      catalogRepository: hospitalCatalogRepository,
+      cds: inpatientOrdersCds,
+      commands,
+      contextPort: workflow.pharmacyContextPort,
+      events: workflow.pharmacyEvents,
+      fhir,
+      inpatientContext: pharmacyInpatientContext,
+      repository: workflow.pharmacyRepository,
+    })
     this.catalogSearch = new InpatientCatalogSearch(this)
     this.pciData = new InpatientPciData(this)
     this.pciSelection = new InpatientPciSelection(this)
     const diagnosticsInpatientHost = createDiagnosticsInpatientHostAdapter(this)
-    const hospitalCatalogRepository = new HospitalCatalogRepository(database)
     this.angiography = new InpatientAngiography({
       commands,
       contextPort: workflow.diagnosticsContextPort,
@@ -262,6 +286,25 @@ export class InpatientService {
       },
     })
     workflow.attachBillingInvestigationPort(this.billingService)
+    workflow.attachBillingPharmacyPort(this.billingService)
+    workflow.orderSets.attachDependencies({
+      cds: createOrderSetCdsAdapter({
+        clinicalQuality: workflow.clinicalQuality,
+        clinicalScores: workflow.clinicalScores,
+        getInpatientData: () => this.cdsInpatientPort,
+      }),
+      diagnostics: {
+        examinationServiceCatalog: (context) => workflow.examination.serviceCatalog(context),
+        examinationState: (context, caseId) => workflow.examination.state(context, caseId),
+        inpatientInvestigationCatalogSync: (context) => this.investigations.catalog(context, new Set()),
+        readInpatientInvestigationSnapshot: (context, admissionId) => this.investigations.readSnapshot(context, admissionId),
+      },
+      inpatient: {
+        commands,
+        inpatientContext: pharmacyInpatientContext,
+        orders: this.orders,
+      },
+    })
     this.surgeryRequestReasons = new InpatientSurgeryRequestReason(this, estimateContextStatus)
     this.intraoperativeReviews = new InpatientIntraoperativeReview(this)
   }

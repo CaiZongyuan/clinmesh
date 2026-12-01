@@ -98,8 +98,8 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     id: 'pharmacy',
     layer: 2,
     tier: 'domain',
-    dependsOn: ['identity', 'hospital-catalog'],
-    implementedInModuleHost: false,
+    dependsOn: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'],
+    implementedInModuleHost: true,
     summary: 'Outpatient prescriptions, inpatient medication orders, medication safety rules, and pharmacy inventory',
   },
   {

@@ -19,14 +19,18 @@ import {
   type ImagingStudyReader,
   type PathologySlideReader,
 } from './modules/diagnostics/index.ts'
+import {
+  createPharmacyRouter,
+  PharmacyError,
+  type PharmacyPort,
+} from './modules/pharmacy/index.ts'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
-import { inpatientOrderSetDraftQuerySchema, orderSetDraftQuerySchema, orderSetTemplateListQuerySchema } from '@clinmesh/contracts/order-set-templates'
 import { inpatientPciSelectionConfirmInputSchema, inpatientPciSelectionSaveInputSchema } from '@clinmesh/contracts/inpatient-pci-selection'
 import { inpatientRecordSubmitInputSchema, inpatientRecordReviewInputSchema, inpatientRecordArchiveInputSchema } from '@clinmesh/contracts/inpatient-record'
 import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpatientSettleInputSchema, inpatientDepartInputSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { inpatientSurgeryRequestBodySchema, inpatientLegacySurgeryRequestBodySchema, inpatientSurgeryConfirmConsentBodySchema, inpatientSurgeryActionInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryCompletionReviewInputSchema, inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
-import { inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientChargeReverseInputSchema, inpatientDiagnosisConfirmInputSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { InpatientError, type InpatientService } from './application/inpatient-service.ts'
 import { inpatientRegistrationInputSchema, inpatientBedInputSchema, inpatientSwapInputSchema, advanceVirtualTimeInputSchema, inpatientReferralInputSchema } from '@clinmesh/contracts/inpatient'
@@ -42,9 +46,6 @@ import {
   completeHospitalServiceRequestSchema,
   completeEncounterRequestSchema,
   confirmDiagnosisRequestSchema,
-  confirmNoMedicationRequestSchema,
-  deletePrescriptionDraftRequestSchema,
-  issuePrescriptionRequestSchema,
   orderHospitalServiceRequestSchema,
   previewClinicalDocumentSignRequestSchema,
   cancelClinicalDocumentSignRequestSchema,
@@ -52,9 +53,7 @@ import {
   saveClinicalDocumentDraftRequestSchema,
   confirmClinicalVisitKindRequestSchema,
   saveDiagnosisDraftRequestSchema,
-  savePrescriptionDraftRequestSchema,
   signClinicalDocumentRequestSchema,
-  withdrawPrescriptionRequestSchema,
 } from '@clinmesh/contracts/his'
 import { referenceDataItemIdSchema } from '@clinmesh/contracts/reference-data'
 import { serveStatic } from '@hono/node-server/serve-static'
@@ -153,6 +152,7 @@ export interface CreateAppOptions {
   cds?: CdsPort
   dataGovernance?: DataGovernancePort
   diagnostics?: DiagnosticsPort
+  pharmacy?: PharmacyPort
   moduleHost?: ModuleHost
   modelUsage?: ModelUsageService
   inpatient?: InpatientService
@@ -227,6 +227,7 @@ function apiErrorResponse(
     || error instanceof PathologyPreparationError
     || error instanceof DiagnosticsError
     || error instanceof ImagingStudyReadError
+    || error instanceof PharmacyError
     || error instanceof SyntheticCaseVisitError
     || error instanceof AuthoredCasePackError
     || error instanceof PciCaseSourceError
@@ -241,9 +242,9 @@ function apiErrorResponse(
       context,
       error.code,
       error.message,
-      error instanceof WorkflowError || error instanceof DiagnosticsError ? error.conflict : undefined,
-      error instanceof WorkflowError || error instanceof DiagnosticsError || error instanceof InpatientError || error instanceof BillingError ? error.reason : undefined,
-      error instanceof WorkflowError || error instanceof InpatientError ? error.clinicalQuality : undefined,
+      error instanceof WorkflowError || error instanceof DiagnosticsError || error instanceof PharmacyError ? error.conflict : undefined,
+      error instanceof WorkflowError || error instanceof DiagnosticsError || error instanceof PharmacyError || error instanceof InpatientError || error instanceof BillingError ? error.reason : undefined,
+      error instanceof WorkflowError || error instanceof InpatientError || error instanceof PharmacyError ? error.clinicalQuality : undefined,
     ), error.status)
   }
   if (
@@ -386,6 +387,12 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       app.route('/', createDiagnosticsRouter({
         identity: options.identity,
         diagnostics: options.diagnostics,
+      }))
+    }
+    if (options.pharmacy !== undefined) {
+      app.route('/', createPharmacyRouter({
+        identity: options.identity,
+        pharmacy: options.pharmacy,
       }))
     }
   }
@@ -1058,29 +1065,8 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/handover',transferAction('handover'))
     app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/receive',transferAction('receive'))
     app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/cancel',transferAction('cancel'))
-    app.get('/api/his/v1/inpatient/pharmacy/admissions', async context => {
-      try { return context.json(inpatient.orders.pharmacyList(await actor(context))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/pharmacy', async context => {
-      try { return context.json(inpatient.orders.pharmacy(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
     app.get('/api/his/v1/inpatient/admissions/:admissionId/charges', async context => {
       try { return context.json(inpatient.orders.charges(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/clinical-catalog', async context => {
-      try { return context.json(inpatient.orders.catalog(await actor(context))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/clinical', async context => {
-      try { return context.json(inpatient.orders.read(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/order-set-drafts', async context => {
-      try {
-        const query = inpatientOrderSetDraftQuerySchema.parse(context.req.query())
-        return context.json(inpatient.workflow.orderSets.readInpatient(inpatient, await actor(context), context.req.param('admissionId'), {
-          ...(query.surgeryExecutionId === undefined ? {} : { surgeryExecutionId: query.surgeryExecutionId }),
-          ...(query.templateId === undefined ? {} : { templateId: query.templateId }),
-        }))
-      } catch (error) { return apiErrorResponse(context, error) }
     })
     app.post('/api/his/v1/inpatient/admissions/:admissionId/diagnoses/confirm', async context => {
       try {
@@ -1089,66 +1075,10 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         return context.json(inpatient.orders.confirmDiagnosis(await actor(context), { ...body.input, admissionId: context.req.param('admissionId') }, z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
       } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/orders/issue', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientOrderIssueInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        const input = { ...body.input, admissionId: context.req.param('admissionId') }, bound = await actor(context), key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-        return context.json(inpatient.orders.issue(bound,input,key))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/orders/verify', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientOrderActionInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        const input = { ...body.input, admissionId: context.req.param('admissionId') }, bound = await actor(context), key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-        return context.json(inpatient.orders.action(bound,input,key,'verify'))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/orders/request-stop', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientOrderReasonInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        const input = { ...body.input, admissionId: context.req.param('admissionId') }, bound = await actor(context), key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-        return context.json(inpatient.orders.action(bound,input,key,'request-stop'))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/orders/verify-stop', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientOrderActionInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        const input = { ...body.input, admissionId: context.req.param('admissionId') }, bound = await actor(context), key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-        return context.json(inpatient.orders.action(bound,input,key,'verify-stop'))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/executions/dispense', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({ input: inpatientDispenseInputSchema.omit({ admissionId:true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.orders.dispense(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/executions/administer', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({ input: inpatientExecutionActionInputSchema.omit({ admissionId:true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.orders.administer(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/executions/complete', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({ input: inpatientExecutionActionInputSchema.omit({ admissionId:true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.orders.completeService(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
     app.post('/api/his/v1/inpatient/admissions/:admissionId/charges/reverse', async context => {
       try { identity.assertTrustedMutation(context.req.raw.headers)
         const body=z.object({ input: inpatientChargeReverseInputSchema.omit({ admissionId:true }) }).strict().parse(await context.req.json())
         return context.json(inpatient.orders.reverseCharge(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/executions/request-prn', async context => {
-      try { identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({ input: inpatientOrderReasonInputSchema.omit({ admissionId:true }) }).strict().parse(await context.req.json())
-        return context.json(inpatient.orders.requestPrn(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key'))))
       } catch(error) { return apiErrorResponse(context,error) }
     })
     app.get('/api/his/v1/inpatient/catalog', async context => {
@@ -1266,14 +1196,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           pageSize: query.pageSize,
           ...(query.query === undefined ? {} : { query: query.query }),
         }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/his/v1/catalogs/order-set-templates', async (context) => {
-      try {
-        const query = orderSetTemplateListQuerySchema.parse(context.req.query())
-        return context.json(workflow.orderSets.listTemplates(await actor(context), query.scope))
       } catch (error) {
         return apiErrorResponse(context, error)
       }
@@ -1534,14 +1456,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         return apiErrorResponse(context, error)
       }
     })
-    app.get('/api/his/v1/doctor/cases/:caseId/order-set-drafts', async (context) => {
-      try {
-        const query = orderSetDraftQuerySchema.parse(context.req.query())
-        return context.json(workflow.orderSets.readOutpatient(await actor(context), context.req.param('caseId'), query.templateId))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
     app.get('/api/his/v1/encounters/:encounterId/completion', async (context) => {
       try {
         return context.json(workflow.encounterCompletionPreview(
@@ -1633,68 +1547,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         identity.assertTrustedMutation(context.req.raw.headers)
         const body = confirmDiagnosisRequestSchema.parse(await context.req.json())
         return context.json(workflow.confirmDiagnosis({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.put('/api/his/v1/encounters/:encounterId/prescription/draft', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = savePrescriptionDraftRequestSchema.parse(await context.req.json())
-        return context.json(workflow.savePrescriptionDraft({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          items: body.input.items,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.delete('/api/his/v1/encounters/:encounterId/prescription/draft', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = deletePrescriptionDraftRequestSchema.parse(await context.req.json())
-        return context.json(workflow.deletePrescriptionDraft({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/encounters/:encounterId/prescription/actions/issue', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = issuePrescriptionRequestSchema.parse(await context.req.json())
-        return context.json(workflow.issuePrescription({
-          clinicalOverride: body.input.clinicalOverride,
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/encounters/:encounterId/medication-conclusion/actions/confirm-no-medication', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = confirmNoMedicationRequestSchema.parse(await context.req.json())
-        return context.json(workflow.confirmNoMedication({
           context: await actor(context),
           encounterId: context.req.param('encounterId'),
           expectedDraftVersion: body.input.expectedDraftVersion,
@@ -1928,84 +1780,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           revision: 'document' in body.input
             ? { document: body.input.document }
             : { assessment: body.input.assessment, plan: body.input.plan },
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/his/v1/pharmacy/queue', async (context) => {
-      try {
-        const query = z.object({
-          page: z.coerce.number().int().min(1).default(1),
-          pageSize: z.coerce.number().int().min(1).max(100).default(20),
-          status: z.enum(['completed', 'exception', 'pending']).default('pending'),
-        }).parse(context.req.query())
-        return context.json(workflow.pharmacyQueue({
-          ...query,
-          context: await actor(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/prescriptions/:prescriptionId/actions/dispense', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({
-          expectedVersions: z.record(z.string(), z.string()),
-          input: z.object({
-            expectedPrescriptionVersion: z.number().int().min(1),
-            lotSelections: z.array(z.object({
-              expectedVersion: z.number().int().min(1),
-              lotId: z.string().min(1).max(128),
-              quantity: z.number().int().min(1).max(100_000),
-            })).min(1).max(32),
-          }),
-        }).parse(await context.req.json())
-        return context.json(workflow.dispensePrescription({
-          context: await actor(context),
-          expectedPrescriptionVersion: body.input.expectedPrescriptionVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          lotSelections: body.input.lotSelections,
-          prescriptionId: context.req.param('prescriptionId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/prescriptions/:prescriptionId/actions/withdraw', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = withdrawPrescriptionRequestSchema.parse(await context.req.json())
-        return context.json(workflow.withdrawPrescription({
-          context: await actor(context),
-          expectedPrescriptionVersion: body.input.expectedPrescriptionVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          prescriptionId: context.req.param('prescriptionId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/prescriptions/:prescriptionId/actions/review', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({
-          expectedVersions: z.record(z.string(), z.string()),
-          input: z.object({
-            expectedPrescriptionVersion: z.number().int().min(1),
-            note: z.string().trim().min(2).max(500),
-          }),
-        }).parse(await context.req.json())
-        return context.json(workflow.reviewPrescription({
-          context: await actor(context),
-          expectedPrescriptionVersion: body.input.expectedPrescriptionVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          note: body.input.note,
-          prescriptionId: context.req.param('prescriptionId'),
         }))
       } catch (error) {
         return apiErrorResponse(context, error)

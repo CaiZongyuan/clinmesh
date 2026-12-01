@@ -572,7 +572,53 @@ export interface BillingInvestigationPort {
   ): boolean
 }
 
-export interface BillingPort extends BillingInvestigationPort {
+export interface BillingPharmacyPort {
+  recordOutpatientPrescriptionCharge(
+    context: ActorContext,
+    input: {
+      chargeId: string
+      caseId: string
+      accountId: string
+      chargeItemId: string
+      sourceReference: string
+      quantity: number
+      unitPriceFen: number
+      totalFen: number
+      createdAt: string
+    },
+  ): void
+  prescriptionHasUnsettledFunds(context: ActorContext, prescriptionId: string): boolean
+  recordInpatientOrderCharge(
+    context: ActorContext,
+    input: {
+      admissionId: string
+      organizationId: string
+      kind: 'medication' | 'service'
+      sourceId: string
+      serviceDate: string
+      amountFen: number
+      virtualTime: string
+      label: string
+      coverageJson?: string | null | undefined
+    },
+    effects: CommandEffect[],
+  ): boolean
+  readInpatientChargeFacts(context: RepositoryContext, admissionId: string): BillingInpatientChargeFacts
+  reverseInpatientCharge(
+    context: ActorContext,
+    input: {
+      admissionId: string
+      chargeId: string
+      expectedChargeVersion: number
+      reason: string
+      serviceDate: string
+      virtualTime: string
+    },
+    effects: CommandEffect[],
+  ): string
+}
+
+export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPort {
   // Optional DRG read bridge lifecycle
   attachDrgReadPort(port: DrgMaterialEstimateReadPort): void
   detachDrgReadPort(): void

@@ -1,0 +1,158 @@
+import type {
+  OrderSetScope,
+  OrderSetTemplateId,
+} from '@clinmesh/contracts/order-set-templates'
+import type { ActorContext, DomainEventBus } from '../../../kernel/index.ts'
+import type { PharmacyPort } from '../ports.ts'
+import type { InpatientOrders } from './inpatient-orders.ts'
+import type { OrderSetDraftService } from './order-set-draft-service.ts'
+import type { OutpatientPrescriptionService } from './outpatient-prescription-service.ts'
+import type { PharmacyEventPublisher } from './pharmacy-events.ts'
+
+export interface PharmacyServiceOptions {
+  readonly events: PharmacyEventPublisher
+  readonly inpatientOrders: InpatientOrders
+  readonly orderSets: OrderSetDraftService
+  readonly outpatientPrescriptions: OutpatientPrescriptionService
+}
+
+/**
+ * Facade implementing `PharmacyPort` for the L2 `pharmacy` module.
+ * Coordinates outpatient prescriptions, inpatient orders/executions/dispensing,
+ * pharmacy queue/inventory, and clinical order-set templates & drafts.
+ */
+export class PharmacyService implements PharmacyPort {
+  readonly #events: PharmacyEventPublisher
+  readonly #inpatientOrders: InpatientOrders
+  readonly #orderSets: OrderSetDraftService
+  readonly #outpatientPrescriptions: OutpatientPrescriptionService
+
+  constructor(options: PharmacyServiceOptions) {
+    this.#events = options.events
+    this.#inpatientOrders = options.inpatientOrders
+    this.#orderSets = options.orderSets
+    this.#outpatientPrescriptions = options.outpatientPrescriptions
+  }
+
+  attachEventBus(eventBus: DomainEventBus): void {
+    this.#events.attach(eventBus)
+  }
+
+  detachEventBus(): void {
+    this.#events.detach()
+  }
+
+  // ── Outpatient prescriptions & pharmacy queue ─────────────────────────────
+
+  savePrescriptionDraft(input: Parameters<PharmacyPort['savePrescriptionDraft']>[0]) {
+    return this.#outpatientPrescriptions.savePrescriptionDraft(input)
+  }
+
+  deletePrescriptionDraft(input: Parameters<PharmacyPort['deletePrescriptionDraft']>[0]) {
+    return this.#outpatientPrescriptions.deletePrescriptionDraft(input)
+  }
+
+  issuePrescription(input: Parameters<PharmacyPort['issuePrescription']>[0]) {
+    return this.#outpatientPrescriptions.issuePrescription(input)
+  }
+
+  confirmNoMedication(input: Parameters<PharmacyPort['confirmNoMedication']>[0]) {
+    return this.#outpatientPrescriptions.confirmNoMedication(input)
+  }
+
+  withdrawPrescription(input: Parameters<PharmacyPort['withdrawPrescription']>[0]) {
+    return this.#outpatientPrescriptions.withdrawPrescription(input)
+  }
+
+  pharmacyQueue(input: Parameters<PharmacyPort['pharmacyQueue']>[0]) {
+    return this.#outpatientPrescriptions.pharmacyQueue(input)
+  }
+
+  reviewPrescription(input: Parameters<PharmacyPort['reviewPrescription']>[0]) {
+    return this.#outpatientPrescriptions.reviewPrescription(input)
+  }
+
+  dispensePrescription(input: Parameters<PharmacyPort['dispensePrescription']>[0]) {
+    return this.#outpatientPrescriptions.dispensePrescription(input)
+  }
+
+  // ── Order-set templates & drafts ──────────────────────────────────────────
+
+  listOrderSetTemplates(context: ActorContext, scope?: OrderSetScope) {
+    return this.#orderSets.listTemplates(context, scope)
+  }
+
+  readOutpatientOrderSetDrafts(context: ActorContext, caseId: string, templateId?: OrderSetTemplateId) {
+    return this.#orderSets.readOutpatient(context, caseId, templateId)
+  }
+
+  readInpatientOrderSetDrafts(
+    context: ActorContext,
+    admissionId: string,
+    options?: {
+      readonly surgeryExecutionId?: string | undefined
+      readonly templateId?: OrderSetTemplateId | undefined
+    },
+  ) {
+    return this.#orderSets.readInpatient(context, admissionId, options)
+  }
+
+  // ── Inpatient pharmacy, clinical catalog, orders, executions & PRN ────────
+
+  inpatientPharmacyList(context: ActorContext) {
+    return this.#inpatientOrders.pharmacyList(context)
+  }
+
+  readInpatientPharmacy(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.pharmacy(context, admissionId)
+  }
+
+  inpatientClinicalCatalog(context: ActorContext) {
+    return this.#inpatientOrders.catalog(context)
+  }
+
+  readInpatientClinical(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.read(context, admissionId)
+  }
+
+  issueInpatientOrder(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#inpatientOrders.issue(context, raw, idempotencyKey)
+  }
+
+  actionInpatientOrder(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    action: 'verify' | 'request-stop' | 'verify-stop',
+  ) {
+    return this.#inpatientOrders.action(context, raw, idempotencyKey, action)
+  }
+
+  dispenseInpatientExecution(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#inpatientOrders.dispense(context, raw, idempotencyKey)
+  }
+
+  administerInpatientExecution(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#inpatientOrders.administer(context, raw, idempotencyKey)
+  }
+
+  completeInpatientServiceExecution(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#inpatientOrders.completeService(context, raw, idempotencyKey)
+  }
+
+  requestInpatientPrnExecution(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#inpatientOrders.requestPrn(context, raw, idempotencyKey)
+  }
+
+  readInpatientCharges(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.charges(context, admissionId)
+  }
+
+  reverseInpatientCharge(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#inpatientOrders.reverseCharge(context, raw, idempotencyKey)
+  }
+
+  confirmInpatientDiagnosis(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#inpatientOrders.confirmDiagnosis(context, raw, idempotencyKey)
+  }
+}

@@ -21,6 +21,7 @@ export {
   type BillingOutpatientPaymentsPort,
   type BillingPendingMaterialDraft,
   type BillingPendingOrderRow,
+  type BillingPharmacyPort,
   type BillingPlannedMaterialInput,
   type BillingPort,
   type BillingPrescriptionItemRow,

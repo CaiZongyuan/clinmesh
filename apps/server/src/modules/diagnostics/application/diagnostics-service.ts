@@ -334,8 +334,16 @@ export class DiagnosticsService implements DiagnosticsPort {
     return investigations.catalog(context, ready)
   }
 
+  inpatientInvestigationCatalogSync(context: ActorContext) {
+    return this.#requireInpatientInvestigations().catalog(context, new Set())
+  }
+
   readInpatientInvestigations(context: ActorContext, admissionId: string) {
     return this.#requireInpatientInvestigations().read(context, admissionId)
+  }
+
+  readInpatientInvestigationSnapshot(context: ActorContext, admissionId: string) {
+    return this.#requireInpatientInvestigations().readSnapshot(context, admissionId)
   }
 
   async issueInpatientInvestigation(context: ActorContext, raw: unknown, idempotencyKey: string) {

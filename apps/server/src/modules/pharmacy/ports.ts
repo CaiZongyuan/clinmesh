@@ -1,0 +1,517 @@
+import type { ClinicalOverrideInput, ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
+import type {
+  ApiConflict,
+  DiagnosisConfirmation,
+  PrescriptionDraftItem,
+  confirmNoMedicationResponseSchema,
+  dispenseResponseSchema,
+  issuePrescriptionResponseSchema,
+  prescriptionDraftResponseSchema,
+  prescriptionReviewResponseSchema,
+  withdrawPrescriptionResponseSchema,
+} from '@clinmesh/contracts/his'
+import type {
+  inpatientChargesResponseSchema,
+  inpatientChargesSchema,
+  inpatientDiagnosisSchema,
+  inpatientFullCatalogSchema,
+  inpatientFullClinicalResponseSchema,
+  inpatientFullClinicalSchema,
+  inpatientOrderIssueInputSchema,
+  inpatientPharmacyListSchema,
+  inpatientPharmacyResponseSchema,
+  inpatientPharmacySchema,
+} from '@clinmesh/contracts/inpatient-clinical'
+import type { PreopOrderPolicy } from '@clinmesh/contracts/inpatient-surgery'
+import type {
+  OrderSetDraftBundle,
+  OrderSetScope,
+  OrderSetTemplateId,
+  OrderSetTemplateList,
+} from '@clinmesh/contracts/order-set-templates'
+import type { ReferenceMedicationCatalogItem } from '@clinmesh/contracts/reference-data'
+import { z } from 'zod'
+import {
+  createPortToken,
+  defineDomainEvent,
+  type ActorContext,
+  type CommandEffect,
+  type CommandResponse,
+  type DomainEventBus,
+  type ExpectedVersionConflictError,
+  type RepositoryContext,
+} from '../../kernel/index.ts'
+import type { PharmacyCatalogRow } from './domain/pharmacy-helpers.ts'
+
+export type PharmacyErrorStatus = 400 | 403 | 404 | 409 | 503
+
+export type PharmacyWorkflowErrorCode =
+  | 'CATALOG_CONFLICT'
+  | 'CLINICAL_DOCUMENT_UNSIGNED'
+  | 'DIAGNOSIS_UNCONFIRMED'
+  | 'ROLE_NOT_ALLOWED'
+  | 'WORKFLOW_CONFLICT'
+
+export class PharmacyError extends Error {
+  readonly code: string
+  readonly conflict: ApiConflict | undefined
+  readonly reason: string | undefined
+  readonly clinicalQuality: ClinicalQualityCheck | undefined
+  readonly status: PharmacyErrorStatus
+
+  constructor(
+    code: string,
+    message: string,
+    status?: PharmacyErrorStatus,
+    conflict?: ApiConflict,
+    reason?: string,
+    clinicalQuality?: ClinicalQualityCheck,
+  ) {
+    super(message)
+    this.name = 'PharmacyError'
+    this.code = code
+    this.conflict = conflict
+    this.reason = reason
+    this.clinicalQuality = clinicalQuality
+    this.status = status ?? (code === 'ROLE_NOT_ALLOWED' ? 403 : 409)
+  }
+}
+
+// ── Typed Domain Events ─────────────────────────────────────────────────────
+
+export const pharmacyPrescriptionIssuedPayloadSchema = z.object({
+  prescriptionId: z.string().min(1),
+  prescriptionNumber: z.string().min(1),
+  caseId: z.string().min(1),
+  encounterId: z.string().min(1),
+  itemCount: z.number().int().positive(),
+  isExternal: z.boolean(),
+  authoredBy: z.string().min(1),
+}).strict()
+
+export const pharmacyPrescriptionDispensedPayloadSchema = z.object({
+  prescriptionId: z.string().min(1),
+  caseId: z.string().min(1),
+  status: z.enum(['partial', 'completed']),
+  prescriptionVersion: z.number().int().positive(),
+  medicationDispenseIds: z.array(z.string().min(1)),
+}).strict()
+
+export const pharmacyPrescriptionWithdrawnPayloadSchema = z.object({
+  prescriptionId: z.string().min(1),
+  caseId: z.string().min(1),
+  withdrawalId: z.string().min(1),
+  prescriptionVersion: z.number().int().positive(),
+}).strict()
+
+export const pharmacyInpatientOrderIssuedPayloadSchema = z.object({
+  orderId: z.string().min(1),
+  admissionId: z.string().min(1),
+  kind: z.enum(['medication', 'service']),
+  duration: z.enum(['long', 'temporary']),
+  catalogItemId: z.string().min(1),
+  signedBy: z.string().min(1),
+}).strict()
+
+export const pharmacyInpatientExecutionDispensedPayloadSchema = z.object({
+  executionId: z.string().min(1),
+  orderId: z.string().min(1),
+  admissionId: z.string().min(1),
+  dispenseIds: z.array(z.string().min(1)),
+}).strict()
+
+export const pharmacyInpatientExecutionAdministeredPayloadSchema = z.object({
+  executionId: z.string().min(1),
+  orderId: z.string().min(1),
+  admissionId: z.string().min(1),
+  administrationId: z.string().min(1),
+}).strict()
+
+export type PharmacyPrescriptionIssuedPayload = z.infer<typeof pharmacyPrescriptionIssuedPayloadSchema>
+export type PharmacyPrescriptionDispensedPayload = z.infer<typeof pharmacyPrescriptionDispensedPayloadSchema>
+export type PharmacyPrescriptionWithdrawnPayload = z.infer<typeof pharmacyPrescriptionWithdrawnPayloadSchema>
+export type PharmacyInpatientOrderIssuedPayload = z.infer<typeof pharmacyInpatientOrderIssuedPayloadSchema>
+export type PharmacyInpatientExecutionDispensedPayload = z.infer<typeof pharmacyInpatientExecutionDispensedPayloadSchema>
+export type PharmacyInpatientExecutionAdministeredPayload = z.infer<typeof pharmacyInpatientExecutionAdministeredPayloadSchema>
+
+export const PHARMACY_PRESCRIPTION_ISSUED_EVENT = defineDomainEvent(
+  'pharmacy.prescription.issued',
+  pharmacyPrescriptionIssuedPayloadSchema,
+  { producerModuleId: 'pharmacy' },
+)
+
+export const PHARMACY_PRESCRIPTION_DISPENSED_EVENT = defineDomainEvent(
+  'pharmacy.prescription.dispensed',
+  pharmacyPrescriptionDispensedPayloadSchema,
+  { producerModuleId: 'pharmacy' },
+)
+
+export const PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT = defineDomainEvent(
+  'pharmacy.prescription.withdrawn',
+  pharmacyPrescriptionWithdrawnPayloadSchema,
+  { producerModuleId: 'pharmacy' },
+)
+
+export const PHARMACY_INPATIENT_ORDER_ISSUED_EVENT = defineDomainEvent(
+  'pharmacy.inpatient_order.issued',
+  pharmacyInpatientOrderIssuedPayloadSchema,
+  { producerModuleId: 'pharmacy' },
+)
+
+export const PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT = defineDomainEvent(
+  'pharmacy.inpatient_execution.dispensed',
+  pharmacyInpatientExecutionDispensedPayloadSchema,
+  { producerModuleId: 'pharmacy' },
+)
+
+export const PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT = defineDomainEvent(
+  'pharmacy.inpatient_execution.administered',
+  pharmacyInpatientExecutionAdministeredPayloadSchema,
+  { producerModuleId: 'pharmacy' },
+)
+
+export const PHARMACY_DOMAIN_EVENTS = [
+  PHARMACY_PRESCRIPTION_ISSUED_EVENT,
+  PHARMACY_PRESCRIPTION_DISPENSED_EVENT,
+  PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT,
+  PHARMACY_INPATIENT_ORDER_ISSUED_EVENT,
+  PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT,
+  PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT,
+] as const
+
+// ── Narrow Context Ports (bridged by legacy adapter until M3.5/M3.6) ────────
+
+export interface PharmacyContextPort {
+  virtualTime(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'> & { scenarioRunId?: string | undefined }): string
+  scenarioSupportsPrescriptionConclusion(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>): boolean
+  createWorkflowError?: (
+    code: PharmacyWorkflowErrorCode,
+    message: string,
+    conflict?: ApiConflict,
+    reason?: string,
+    clinicalQuality?: ClinicalQualityCheck,
+  ) => Error
+  createInpatientError?: (
+    code: string,
+    message: string,
+    status?: PharmacyErrorStatus,
+    reason?: string,
+    clinicalQuality?: ClinicalQualityCheck,
+  ) => Error
+}
+
+export interface PharmacyOutpatientCaseRow {
+  readonly account_id: string
+  readonly case_id: string
+  readonly doctor_task_id: string | null
+  readonly encounter_id: string
+  readonly patient_id: string
+  readonly status: string
+}
+
+export interface PharmacyOutpatientCaseStatusRow {
+  readonly case_id: string
+  readonly encounter_id: string
+  readonly patient_id: string
+  readonly scenario_run_id: string
+  readonly status: string
+}
+
+export interface PharmacyQueueCaseRow {
+  readonly case_id: string
+  readonly case_status: string
+  readonly encounter_id: string
+  readonly patient_id: string
+  readonly prescription_id: string
+}
+
+export interface PharmacyOutpatientContextPort {
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
+  assertNoLegacyPrescriptionOwner(context: ActorContext, caseId: string): void
+  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
+  requireDoctorCase(context: ActorContext, caseId: string): void
+  caseByEncounter(context: ActorContext, encounterId: string): PharmacyOutpatientCaseRow
+  readCaseById(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): PharmacyOutpatientCaseStatusRow | undefined
+  listPharmacyQueueCases(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly caseStatus: string
+      readonly prescriptionIds: readonly string[]
+      readonly page: number
+      readonly pageSize: number
+    },
+  ): { readonly total: number; readonly rows: PharmacyQueueCaseRow[] }
+  bindCasePrescriptionIfUnset(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    prescriptionId: string,
+    updatedAt: string,
+  ): boolean
+  markCaseCompletedIfAwaitingDispense(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    updatedAt: string,
+  ): void
+  confirmedDiagnoses(context: ActorContext, caseId: string): DiagnosisConfirmation | undefined
+  patientAllergyCodes(context: ActorContext, patientId: string): ReadonlySet<string>
+  patientAllergyWarnings(context: ActorContext, patientId: string): Array<{ code: string; display: string }>
+  catalogItem(context: ActorContext, itemId: string, kind: 'medication'): PharmacyCatalogRow
+  referenceMedicationById(context: ActorContext, itemId: string): ReferenceMedicationCatalogItem | undefined
+  expectedVersionWorkflowError(
+    error: ExpectedVersionConflictError,
+    details: {
+      code: PharmacyWorkflowErrorCode
+      currentStatus: NonNullable<ApiConflict['currentStatus']>
+      message: string
+      owner: ApiConflict['owner']
+      resource: string
+    },
+  ): Error
+  completeScenarioIfReady(
+    context: ActorContext,
+    now?: string,
+  ): { status: 'active' | 'completed'; effects: CommandEffect[] }
+}
+
+export interface PharmacyInpatientAdmissionBinding {
+  readonly id: string
+  readonly patientId: string
+  readonly organizationId: string
+  readonly inpatientNumber: string
+  readonly wardId: string
+  readonly status: 'registered' | 'admitted' | 'discharge-pending' | 'departed' | 'cleared'
+  readonly financialStatus: 'open' | 'settled'
+  readonly recordStatus: 'open' | 'submitted' | 'reviewed' | 'archived'
+  readonly admittedAt: string | null
+}
+
+export interface PharmacyInpatientSurgeryContext {
+  readonly executionId: string
+  readonly procedureCode: string
+  readonly procedureDisplay: string
+  readonly preopOrderPolicy: PreopOrderPolicy
+}
+
+export interface PharmacyInpatientContextPort {
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  assertReadRole(context: ActorContext, roles: readonly string[]): void
+  assertNotArchived(context: ActorContext, admissionId: string): void
+  admissionBinding(context: ActorContext, admissionId: string): PharmacyInpatientAdmissionBinding
+  readAdmissionBinding(context: ActorContext, admissionId: string): PharmacyInpatientAdmissionBinding
+  readAdmissionDetail(
+    context: ActorContext,
+    admissionId: string,
+  ): {
+    readonly id: string
+    readonly patientId: string
+    readonly status: string
+    readonly versionId: string
+  }
+  listAdmissionsByIdsOrdered(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionIds: readonly string[],
+  ): string[]
+  listActiveAdmittedUnarchivedAdmissionIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlySet<string>
+  assertSurgeryExecution(context: ActorContext, admissionId: string, surgeryExecutionId: string): void
+  listSurgeryExecutionIdsForRequest(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+    requestId: string,
+  ): string[]
+  readSurgeryExecutionContext(
+    context: ActorContext,
+    admissionId: string,
+    surgeryExecutionId: string,
+  ): PharmacyInpatientSurgeryContext | undefined
+  assertDrgOrderReview(
+    context: ActorContext,
+    admissionId: string,
+    selection: z.infer<typeof inpatientOrderIssueInputSchema>['selection'],
+    expectedDrgFingerprint: string,
+  ): void
+  readDiagnosis(
+    context: ActorContext,
+    admissionId: string,
+  ): z.infer<typeof inpatientDiagnosisSchema>
+  resolveReferenceDiagnosis(
+    context: ActorContext,
+    catalogItemId: string,
+  ): {
+    readonly id: string
+    readonly system: string
+    readonly version: string
+    readonly code: string
+    readonly display: string
+    readonly sourceLocator: string
+    readonly releaseId: string
+  } | undefined
+  recordDiagnosisConfirmation(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly revision: number
+      readonly recordedAt: string
+      readonly entries: ReadonlyArray<{
+        readonly conditionId: string
+        readonly role: 'primary' | 'secondary'
+        readonly codingJson: string
+        readonly note: string | null
+        readonly admissionCondition: '1' | '2' | '3' | '4'
+        readonly ordinal: number
+      }>
+    },
+  ): void
+}
+
+// ── Public PharmacyPort ─────────────────────────────────────────────────────
+
+export interface PharmacyPort {
+  attachEventBus(eventBus: DomainEventBus): void
+  detachEventBus(): void
+
+  // Outpatient prescriptions & pharmacy queue
+  savePrescriptionDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    items: PrescriptionDraftItem[]
+  }): CommandResponse<z.infer<typeof prescriptionDraftResponseSchema.shape.data>>
+  deletePrescriptionDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof prescriptionDraftResponseSchema.shape.data>>
+  issuePrescription(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof issuePrescriptionResponseSchema.shape.data>>
+  confirmNoMedication(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof confirmNoMedicationResponseSchema.shape.data>>
+  withdrawPrescription(input: {
+    context: ActorContext
+    expectedPrescriptionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    prescriptionId: string
+  }): CommandResponse<z.infer<typeof withdrawPrescriptionResponseSchema.shape.data>>
+  pharmacyQueue(input: {
+    context: ActorContext
+    page: number
+    pageSize: number
+    status: 'completed' | 'exception' | 'pending'
+  }): {
+    items: unknown[]
+    page: number
+    pageSize: number
+    total: number
+  }
+  reviewPrescription(input: {
+    context: ActorContext
+    expectedPrescriptionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    note: string
+    prescriptionId: string
+  }): CommandResponse<z.infer<typeof prescriptionReviewResponseSchema.shape.data>>
+  dispensePrescription(input: {
+    context: ActorContext
+    expectedPrescriptionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    lotSelections: Array<{
+      expectedVersion: number
+      lotId: string
+      quantity: number
+    }>
+    prescriptionId: string
+  }): CommandResponse<z.infer<typeof dispenseResponseSchema.shape.data>>
+
+  // Order-set templates & drafts
+  listOrderSetTemplates(context: ActorContext, scope?: OrderSetScope): OrderSetTemplateList
+  readOutpatientOrderSetDrafts(
+    context: ActorContext,
+    caseId: string,
+    templateId?: OrderSetTemplateId,
+  ): OrderSetDraftBundle
+  readInpatientOrderSetDrafts(
+    context: ActorContext,
+    admissionId: string,
+    options?: {
+      readonly surgeryExecutionId?: string | undefined
+      readonly templateId?: OrderSetTemplateId | undefined
+    },
+  ): OrderSetDraftBundle
+
+  // Inpatient pharmacy, clinical catalog, orders, executions & PRN
+  inpatientPharmacyList(context: ActorContext): z.infer<typeof inpatientPharmacyListSchema>
+  readInpatientPharmacy(context: ActorContext, admissionId: string): z.infer<typeof inpatientPharmacySchema>
+  inpatientClinicalCatalog(context: ActorContext): z.infer<typeof inpatientFullCatalogSchema>
+  readInpatientClinical(context: ActorContext, admissionId: string): z.infer<typeof inpatientFullClinicalSchema>
+  issueInpatientOrder(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  actionInpatientOrder(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    action: 'verify' | 'request-stop' | 'verify-stop',
+  ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  dispenseInpatientExecution(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientPharmacyResponseSchema.shape.data>>
+  administerInpatientExecution(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  completeInpatientServiceExecution(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  requestInpatientPrnExecution(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  readInpatientCharges(context: ActorContext, admissionId: string): z.infer<typeof inpatientChargesSchema>
+  reverseInpatientCharge(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientChargesResponseSchema.shape.data>>
+  confirmInpatientDiagnosis(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+}
+
+export const PHARMACY_PORT = createPortToken<PharmacyPort>('pharmacy.service', {
+  owner: 'pharmacy',
+  description: 'Outpatient prescriptions, inpatient medication and service orders, verification/execution/dispensing, pharmacy inventory, and order-set templates & drafts',
+})

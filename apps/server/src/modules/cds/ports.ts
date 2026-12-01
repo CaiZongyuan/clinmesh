@@ -68,6 +68,7 @@ export class CdsDomainError extends Error {
   }
 }
 
+export type { QualityMedication }
 export type QualityMedicationCandidate = QualityMedication & { code?: string | undefined }
 
 export type InpatientFullClinicalData = z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>
@@ -417,6 +418,27 @@ export interface CdsPort {
     readonly payload: OutpatientRiskAssessmentInput
   }): CommandResponse<OutpatientRiskAssessmentData>
   readOutpatientClinicalQuality(context: ActorContext, input: CdsReadOutpatientQualityInput): ClinicalQualityCheck
+  outpatientClinicalScoreSnapshot(context: ActorContext, caseId: string): ClinicalScoreBundle
+  inpatientClinicalScoreSnapshot(context: ActorContext, admissionId: string): ClinicalScoreBundle
+  evaluateOutpatientPrescriptionQuality(
+    context: ActorContext,
+    input: {
+      readonly caseId?: string | undefined
+      readonly patientId?: string | undefined
+      readonly diagnosisCodes?: readonly string[] | undefined
+      readonly medications: readonly QualityMedicationCandidate[]
+    },
+  ): ClinicalQualityCheck
+  evaluateInpatientOrderQuality(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly patientId: string
+      readonly medication: QualityMedicationCandidate
+      readonly active: readonly QualityMedication[]
+      readonly skipRenal?: boolean | undefined
+    },
+  ): ClinicalQualityCheck
   readInpatientClinicalScores(context: ActorContext, admissionId: string): ClinicalScoreBundle
   readInpatientGuidelineTopics(context: ActorContext, admissionId: string, topicId?: GuidelineTopicId): GuidelineTopicBundle
   recordInpatientVitalSigns(
