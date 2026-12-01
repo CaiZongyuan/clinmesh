@@ -49,7 +49,7 @@ export class InpatientDischarge {
       const id = uuidv7(), now = this.owner.virtualTime(context)
       const quality = action === 'issue'
         ? this.owner.workflow.clinicalQuality.enforce(context, {
-            check: this.owner.workflow.clinicalQuality.inpatientDischarge(this.owner, context, input.admissionId, admission.patientId, now),
+            check: this.owner.workflow.clinicalQuality.inpatientDischarge(this.owner.cdsInpatientPort, context, input.admissionId, admission.patientId, now),
             operation: 'inpatient.discharge.issue',
             override: issueInput?.clinicalOverride,
             patientId: admission.patientId,

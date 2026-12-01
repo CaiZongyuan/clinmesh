@@ -1,15 +1,10 @@
 import {
-  inpatientClinicalQualityInputSchema,
-  outpatientClinicalQualityInputSchema,
-} from '@clinmesh/contracts/clinical-quality'
-import { ClinicalQualityError, ClinicalQualityReadError } from './application/clinical-quality-service.ts'
-import {
-  inpatientRiskAssessmentInputSchema,
-  inpatientVitalSignsInputSchema,
-  outpatientRiskAssessmentInputSchema,
-} from '@clinmesh/contracts/clinical-scores'
+  ClinicalQualityError,
+  ClinicalQualityReadError,
+  createCdsRouter,
+  type CdsPort,
+} from './modules/cds/index.ts'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
-import { guidelineTopicQuerySchema } from '@clinmesh/contracts/guideline-topics'
 import { inpatientOrderSetDraftQuerySchema, orderSetDraftQuerySchema, orderSetTemplateListQuerySchema } from '@clinmesh/contracts/order-set-templates'
 import { inpatientDrgReviewTodoActionInputSchema, inpatientDrgReviewHandoffInputSchema } from '@clinmesh/contracts/inpatient-drg-review'
 import { inpatientDrgExplainInputSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
@@ -191,6 +186,7 @@ interface FhirRuntime {
 }
 
 export interface CreateAppOptions {
+  cds?: CdsPort
   dataGovernance?: DataGovernancePort
   moduleHost?: ModuleHost
   modelUsage?: ModelUsageService
@@ -424,6 +420,12 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       app.route('/', createDataGovernanceRouter({
         identity: options.identity,
         dataGovernance: options.dataGovernance,
+      }))
+    }
+    if (options.cds !== undefined) {
+      app.route('/', createCdsRouter({
+        identity: options.identity,
+        cds: options.cds,
       }))
     }
   }
@@ -1038,12 +1040,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       try { return context.json(inpatient.drgReview.readRecordChecks(await actor(context), context.req.param('admissionId'))) }
       catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/guideline-topics', async context => {
-      try {
-        const query = guidelineTopicQuerySchema.parse(context.req.query())
-        return context.json(inpatient.guidelineAdvice.readTopics(await actor(context), context.req.param('admissionId'), query.topicId))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
     app.get('/api/his/v1/inpatient/admissions/:admissionId/material-estimates', async context => {
       try { return context.json(inpatient.materialEstimates.list(await actor(context), context.req.param('admissionId'))) }
       catch (error) { return apiErrorResponse(context, error) }
@@ -1387,47 +1383,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     })
     app.get('/api/his/v1/inpatient/admissions/:admissionId/clinical', async context => {
       try { return context.json(inpatient.orders.read(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/vital-signs', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: z.record(z.string(), z.unknown()) }).strict().parse(await context.req.json())
-        const input = inpatientVitalSignsInputSchema.parse({ ...body.input, admissionId: context.req.param('admissionId') })
-        return context.json(inpatient.recordVitalSigns(
-          await actor(context),
-          input,
-          z.string().min(8).max(128).parse(context.req.header('idempotency-key')),
-        ))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.put('/api/his/v1/inpatient/admissions/:admissionId/risk-assessment', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({ input: inpatientRiskAssessmentInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
-        const input = { ...body.input, admissionId: context.req.param('admissionId') }
-        return context.json(inpatient.recordRiskAssessment(
-          await actor(context),
-          input,
-          z.string().min(8).max(128).parse(context.req.header('idempotency-key')),
-        ))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/clinical-scores', async context => {
-      try {
-        z.object({}).strict().parse(context.req.query())
-        return context.json(inpatient.readClinicalScores(await actor(context), context.req.param('admissionId')))
-      } catch (error) { return apiErrorResponse(context, error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/clinical-quality', async context => {
-      try {
-        const rawQuery = context.req.query()
-        z.object({ admissionId: z.never().optional() }).loose().parse(rawQuery)
-        const input = inpatientClinicalQualityInputSchema.parse({
-          ...rawQuery,
-          admissionId: context.req.param('admissionId'),
-        })
-        return context.json(inpatient.readClinicalQuality(await actor(context), input))
-      } catch (error) { return apiErrorResponse(context, error) }
     })
     app.get('/api/his/v1/inpatient/admissions/:admissionId/order-set-drafts', async context => {
       try {
@@ -1903,63 +1858,10 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         return apiErrorResponse(context, error)
       }
     })
-    app.get('/api/his/v1/doctor/cases/:caseId/clinical-scores', async (context) => {
-      try {
-        z.object({}).strict().parse(context.req.query())
-        return context.json(workflow.clinicalScores.readOutpatientClinicalScores(
-          await actor(context),
-          context.req.param('caseId'),
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/his/v1/doctor/cases/:caseId/guideline-topics', async (context) => {
-      try {
-        const query = guidelineTopicQuerySchema.parse(context.req.query())
-        return context.json(workflow.clinicalScores.readOutpatientGuidelineTopics(
-          await actor(context),
-          context.req.param('caseId'),
-          query.topicId,
-        ))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
     app.get('/api/his/v1/doctor/cases/:caseId/order-set-drafts', async (context) => {
       try {
         const query = orderSetDraftQuerySchema.parse(context.req.query())
         return context.json(workflow.orderSets.readOutpatient(await actor(context), context.req.param('caseId'), query.templateId))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.put('/api/his/v1/encounters/:encounterId/risk-assessment', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({
-          expectedVersions: z.record(z.string(), z.string()),
-          input: outpatientRiskAssessmentInputSchema,
-        }).strict().parse(await context.req.json())
-        return context.json(workflow.clinicalScores.recordOutpatientRiskAssessment({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          payload: body.input,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get('/api/his/v1/encounters/:encounterId/clinical-quality', async (context) => {
-      try {
-        const query = outpatientClinicalQualityInputSchema.omit({ encounterId: true }).parse(context.req.query())
-        const input = outpatientClinicalQualityInputSchema.parse({
-          ...query,
-          encounterId: context.req.param('encounterId'),
-        })
-        return context.json(workflow.clinicalQuality.readOutpatient(await actor(context), input))
       } catch (error) {
         return apiErrorResponse(context, error)
       }

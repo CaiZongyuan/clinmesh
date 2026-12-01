@@ -86,8 +86,18 @@ import { OutpatientInvestigationBilling } from './outpatient-investigation-billi
 import { OutpatientLaboratoryService } from './outpatient-laboratory-service.ts'
 import { OutpatientPrescriptionService } from './outpatient-prescription-service.ts'
 import type { GuidelineCorpus } from '../infrastructure/sqlite/guideline-corpus.ts'
-import { ClinicalScoreService, buildVitalObservationComponents } from './clinical-score-service.ts'
-import { ClinicalQualityService } from './clinical-quality-service.ts'
+import {
+  CdsRepository,
+  ClinicalQualityService,
+  ClinicalScoreService,
+  buildVitalObservationComponents,
+  type CdsClinicalDataPort,
+} from '../modules/cds/index.ts'
+import {
+  createCdsClinicalDataAdapter,
+  createCdsMedicationCatalogAdapter,
+  createCdsOutpatientDataAdapter,
+} from './cds-context-adapter.ts'
 import { OrderSetDraftService } from './order-set-draft-service.ts'
 import { OutpatientRefunds } from './outpatient-refunds.ts'
 import {
@@ -311,6 +321,8 @@ export class WorkflowService
   readonly pathology: PathologyRequestService
   readonly clinicalScores: ClinicalScoreService
   readonly clinicalQuality: ClinicalQualityService
+  readonly cdsClinicalData: CdsClinicalDataPort
+  readonly cdsRepository: CdsRepository
   /** 专病组套只读草稿预装配；不写入任何正式业务事实。 */
   readonly orderSets: OrderSetDraftService
 
@@ -349,14 +361,28 @@ export class WorkflowService
       requests: this.#requests,
       tokenSecret: options.tokenSecret,
     })
+    this.cdsRepository = new CdsRepository(database)
+    this.cdsClinicalData = createCdsClinicalDataAdapter(database)
+    const cdsOutpatientData = createCdsOutpatientDataAdapter(database, this.#context)
+    const cdsMedicationCatalog = createCdsMedicationCatalogAdapter(database)
     this.clinicalScores = new ClinicalScoreService({
+      clinicalData: this.cdsClinicalData,
       commands,
-      database,
       fhir,
       ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
-      outpatientContext: this.#context,
+      medicationCatalog: cdsMedicationCatalog,
+      outpatientData: cdsOutpatientData,
+      repository: this.cdsRepository,
     })
-    this.clinicalQuality = new ClinicalQualityService({ commands, database, fhir, outpatientContext: this.#context, scores: this.clinicalScores })
+    this.clinicalQuality = new ClinicalQualityService({
+      clinicalData: this.cdsClinicalData,
+      commands,
+      fhir,
+      medicationCatalog: cdsMedicationCatalog,
+      outpatientData: cdsOutpatientData,
+      repository: this.cdsRepository,
+      scores: this.clinicalScores,
+    })
     this.insurance = new InsuranceService(database, commands, {
       now: this.#now,
       readSource: (context, target) => {

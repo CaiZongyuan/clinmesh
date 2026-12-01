@@ -188,7 +188,7 @@ export class InpatientOrders {
           frequencyCode: selection.frequencyCode,
         }
         const redLineCheck = () => {
-          const check = this.owner.workflow.clinicalQuality.inpatientOrder(this.owner, context, admission.id, admission.patientId, candidate, activeQuality, { skipRenal: true })
+          const check = this.owner.workflow.clinicalQuality.inpatientOrder(this.owner.cdsInpatientPort, context, admission.id, admission.patientId, candidate, activeQuality, { skipRenal: true })
           return check.redLines.length > 0 ? check : undefined
         }
         if (!medicationRouteAllowed(routes.allowedRouteCodes, selection.routeCode)) {
@@ -214,7 +214,7 @@ export class InpatientOrders {
           }
         }
         quality = this.owner.workflow.clinicalQuality.enforce(context, {
-          check: this.owner.workflow.clinicalQuality.inpatientOrder(this.owner, context, admission.id, admission.patientId, candidate, activeQuality),
+          check: this.owner.workflow.clinicalQuality.inpatientOrder(this.owner.cdsInpatientPort, context, admission.id, admission.patientId, candidate, activeQuality),
           operation: 'inpatient.order.issue',
           override: input.clinicalOverride,
           patientId: admission.patientId,

@@ -132,7 +132,7 @@ export class InpatientRecords {
         ? { effects: [] }
         : this.owner.workflow.clinicalQuality.enforce(context, {
             check: this.owner.workflow.clinicalQuality.inpatientDischarge(
-              this.owner,
+              this.owner.cdsInpatientPort,
               context,
               input.admissionId,
               admission.patientId,

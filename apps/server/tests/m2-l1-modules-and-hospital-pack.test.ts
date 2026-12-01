@@ -129,8 +129,8 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-epoch-freeze-')
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
-    // Verify ModuleHost booted all 3 L1 core modules
-    expect(runtime.moduleHost.bootedModules).toEqual(['identity', 'hospital-catalog', 'data-governance'])
+    // Verify ModuleHost booted all L1 core modules + L2 CDS module
+    expect(runtime.moduleHost.bootedModules).toEqual(['identity', 'hospital-catalog', 'data-governance', 'cds'])
 
     // Epoch 1 was initialized under cn-renhe-general@2026-12-01.r1
     const epoch1Binding = runtime.hospitalCatalog.getEpochPackBinding('workspace-demo', 'epoch-1')
@@ -553,7 +553,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       availableModules: Array<{ id: string; dependsOn: string[]; tier: string }>
     }
     expect(initial.pendingRestart).toBe(false)
-    expect(initial.bootedModuleHostModules).toEqual(['identity', 'hospital-catalog', 'data-governance'])
+    expect(initial.bootedModuleHostModules).toEqual(['identity', 'hospital-catalog', 'data-governance', 'cds'])
     expect(initial.availableModules).toHaveLength(16)
 
     // 2. Toggle-off blocked with dependentChains when trying to disable `billing` while `inpatient`/`outpatient` remain enabled

@@ -208,7 +208,7 @@ export class OrderSetDraftService {
         }
       }
       const templates = this.#inpatientTemplates(templateId, surgeryContext)
-      const scores = this.#clinicalScores.inpatientSnapshot(inpatient, context, admissionId)
+      const scores = this.#clinicalScores.inpatientSnapshot(inpatient.cdsInpatientPort, context, admissionId)
       const weighted = this.#clinicalScores.latestInpatientVitalSignsWithWeight(context, admissionId)
       const facts = this.#facts(
         context,

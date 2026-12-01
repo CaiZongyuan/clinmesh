@@ -49,6 +49,10 @@ import {
   type SupervisedRestartHandler,
 } from './modules/data-governance/index.ts'
 import {
+  CdsService,
+  createCdsModule,
+} from './modules/cds/index.ts'
+import {
   applyMigrations,
   openClinMeshDatabase,
   verifyMigrations,
@@ -303,6 +307,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
     dataGovernance = new DataGovernanceService({
+      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'cds'],
       hospitalCatalog,
       runtimeDataDir: resolvedRuntimeDataDir,
       catalogDatabasePath: resolvedCatalogDatabasePath,
@@ -382,6 +387,16 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const inpatient = new InpatientService(database, fhir, commands, referenceData, workflow, drgRules,
       context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
       (context, operations) => identity.modelTaskContextStatus(context, operations), guidelineCorpus)
+    workflow.clinicalScores.attachInpatientData(inpatient.cdsInpatientPort)
+    const cds = new CdsService({
+      clinicalData: workflow.cdsClinicalData,
+      clinicalQuality: workflow.clinicalQuality,
+      clinicalScores: workflow.clinicalScores,
+      fhir,
+      guidelineAdvice: inpatient.guidelineAdvice,
+      ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
+      inpatientData: inpatient.cdsInpatientPort,
+    })
     const inpatientInsurance = new InpatientInsuranceSource(inpatient)
     const laboratoryServicePublisher = new LaboratoryServicePublisher({
       canResume: (workspaceId, taskId) => modelTasks.claimable(workspaceId, taskId),
@@ -923,12 +938,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           dataGovernance,
           syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
         }),
+        createCdsModule({ cds }),
       ],
-      enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'cds'],
       unitOfWork,
       ...clockOptions,
     })
     const app = createApp({
+      cds,
       dataGovernance,
       moduleHost,
       modelUsage,
@@ -1053,6 +1070,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         })()
         return closePromise
       },
+      cds,
       dataGovernance,
       database,
       dispatchPending,

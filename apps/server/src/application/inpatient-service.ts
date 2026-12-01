@@ -26,7 +26,8 @@ import { InpatientDrg } from './inpatient-drg.ts'
 import { InpatientDrgAgent } from './inpatient-drg-agent.ts'
 import { InpatientMaterialEstimate } from './inpatient-material-estimate.ts'
 import { InpatientDrgExplanation } from './inpatient-drg-explanation.ts'
-import { InpatientGuidelineAdvice } from './inpatient-guideline-advice.ts'
+import { InpatientGuidelineAdvice, type CdsInpatientDataPort } from '../modules/cds/index.ts'
+import { createCdsInpatientDataAdapter } from './cds-context-adapter.ts'
 import type { GuidelineCorpus } from '../infrastructure/sqlite/guideline-corpus.ts'
 import { z } from 'zod'
 import { v7 as uuidv7 } from 'uuid'
@@ -88,6 +89,7 @@ export class InpatientService {
   readonly surgeryRequestReasons: InpatientSurgeryRequestReason
   readonly drgExplanations: InpatientDrgExplanation
   readonly guidelineAdvice: InpatientGuidelineAdvice
+  readonly cdsInpatientPort: CdsInpatientDataPort
   readonly #workspaces: WorkspaceRepository
   constructor(readonly database: ClinMeshDatabase, readonly fhir: FhirRepository, readonly commands: CommandExecutor, readonly referenceData: ReferenceDataService, readonly workflow: WorkflowService, drgRules: DrgRules | null = null, backgroundContextStatus: (context: ActorContext) => 'active' | 'inactive' | 'superseded' = () => 'inactive', estimateContextStatus: (context: ActorContext, operations: readonly string[]) => 'active' | 'inactive' | 'superseded' = () => 'inactive', guidelines?: GuidelineCorpus) {
     this.#workspaces = new WorkspaceRepository(database)
@@ -109,7 +111,16 @@ export class InpatientService {
     this.followup = new InpatientDrgFollowup(this, backgroundContextStatus)
     this.drgAgent = new InpatientDrgAgent(this)
     this.materialPlans = new InpatientMaterialPlans(this)
-    this.guidelineAdvice = new InpatientGuidelineAdvice(this, guidelines === undefined ? {} : { guidelines })
+    this.cdsInpatientPort = createCdsInpatientDataAdapter(this)
+    this.guidelineAdvice = new InpatientGuidelineAdvice({
+      clinicalData: workflow.cdsClinicalData,
+      commands,
+      fhir,
+      ...(guidelines === undefined ? {} : { guidelines }),
+      inpatientData: this.cdsInpatientPort,
+      repository: workflow.cdsRepository,
+      scores: workflow.clinicalScores,
+    })
     this.materialEstimates = new InpatientMaterialEstimate(this, estimateContextStatus)
     this.drgReview = new InpatientDrgReview(this)
     this.surgeryRequestReasons = new InpatientSurgeryRequestReason(this, estimateContextStatus)
@@ -117,16 +128,16 @@ export class InpatientService {
     this.intraoperativeReviews = new InpatientIntraoperativeReview(this)
   }
   recordVitalSigns(context: ActorContext, input: InpatientVitalSignsInput, idempotencyKey: string) {
-    return this.workflow.clinicalScores.recordInpatientVitalSigns(this, context, input, idempotencyKey)
+    return this.workflow.clinicalScores.recordInpatientVitalSigns(this.cdsInpatientPort, context, input, idempotencyKey)
   }
   recordRiskAssessment(context: ActorContext, input: InpatientRiskAssessmentInput, idempotencyKey: string) {
-    return this.workflow.clinicalScores.recordInpatientRiskAssessment(this, context, input, idempotencyKey)
+    return this.workflow.clinicalScores.recordInpatientRiskAssessment(this.cdsInpatientPort, context, input, idempotencyKey)
   }
   readClinicalScores(context: ActorContext, admissionId: string) {
-    return this.workflow.clinicalScores.readInpatientClinicalScores(this, context, admissionId)
+    return this.workflow.clinicalScores.readInpatientClinicalScores(this.cdsInpatientPort, context, admissionId)
   }
   readClinicalQuality(context: ActorContext, input: Parameters<WorkflowService['clinicalQuality']['readInpatient']>[2]) {
-    return this.workflow.clinicalQuality.readInpatient(this, context, input)
+    return this.workflow.clinicalQuality.readInpatient(this.cdsInpatientPort, context, input)
   }
   assertRole(context: ActorContext, roles: readonly string[]) {
     if (!roles.includes(context.roleCode)) throw new InpatientError('INPATIENT_ROLE_FORBIDDEN', '当前岗位不能办理该住院业务', 403)

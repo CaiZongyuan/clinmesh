@@ -529,7 +529,7 @@ export class InpatientSurgery {
       }
       const quality = pciSelectionProcedureCodes.includes(item.coding.code)
         ? this.owner.workflow.clinicalQuality.enforce(context, {
-            check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner, context, admission.id),
+            check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner.cdsInpatientPort, context, admission.id),
             operation: 'inpatient.surgery.request',
             override: input.clinicalOverride,
             patientId: admission.patientId,
@@ -739,7 +739,7 @@ export class InpatientSurgery {
         throw new InpatientError('INPATIENT_SURGERY_CONFLICT', '同台转行仅支持冠脉介入治疗（PCI）术式', 400)
       }
       const quality = this.owner.workflow.clinicalQuality.enforce(context, {
-        check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner, context, admission.id, {
+        check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner.cdsInpatientPort, context, admission.id, {
           reportReferences: [`DiagnosticReport/${report.id}`],
         }),
         operation: 'inpatient.surgery.convert-to-pci',
@@ -1421,7 +1421,7 @@ export class InpatientSurgery {
     }
     const redLineCheck = () => {
       const check = this.owner.workflow.clinicalQuality.inpatientOrder(
-        this.owner,
+        this.owner.cdsInpatientPort,
         context,
         admission.id,
         admission.patientId,

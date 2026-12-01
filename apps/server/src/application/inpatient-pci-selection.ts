@@ -158,7 +158,7 @@ export class InpatientPciSelection {
       const effects: CommandEffect[] = []
       const confirmation = this.confirmInTransaction(context, input, effects)
       const quality = this.owner.workflow.clinicalQuality.enforce(context, {
-        check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner, context, admission.id, {
+        check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner.cdsInpatientPort, context, admission.id, {
           requestId: input.parameters.requestId,
           reportReferences: confirmation.parameters.measurements.map(item => item.source.reference),
         }),
@@ -190,7 +190,7 @@ export class InpatientPciSelection {
     if (selected.confirmation === null || draft?.confirmedSelectionVersion === null) {
       const admission = this.owner.admissionBinding(context, admissionId)
       this.owner.workflow.clinicalQuality.enforce(context, {
-        check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner, context, admissionId, {
+        check: this.owner.workflow.clinicalQuality.inpatientPciPlan(this.owner.cdsInpatientPort, context, admissionId, {
           requestId,
           reportReferences: draft?.parameters.measurements.map(item => item.source.reference),
         }),

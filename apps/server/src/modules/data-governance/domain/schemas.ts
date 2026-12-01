@@ -83,7 +83,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 2,
     tier: 'domain',
     dependsOn: ['identity', 'hospital-catalog'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'Clinical decision support, deterministic clinical quality checks, and offline guideline retrieval',
   },
   {
