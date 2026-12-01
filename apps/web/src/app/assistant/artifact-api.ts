@@ -69,11 +69,30 @@ export function getArtifactDetail(artifactId: string, signal?: AbortSignal) {
   )
 }
 
-export function listArtifactVersions(artifactId: string, signal?: AbortSignal) {
+export function listArtifactVersions(
+  artifactId: string,
+  options?: {
+    limit?: number | undefined
+    cursor?: string | undefined
+    offset?: number | undefined
+    signal?: AbortSignal | undefined
+  },
+) {
+  const searchParams = new URLSearchParams()
+  if (options?.limit !== undefined) {
+    searchParams.set('limit', String(options.limit))
+  }
+  if (options?.cursor !== undefined) {
+    searchParams.set('cursor', options.cursor)
+  }
+  if (options?.offset !== undefined) {
+    searchParams.set('offset', String(options.offset))
+  }
+  const qs = searchParams.toString()
   return apiGet(
-    `/api/artifacts/${encodeURIComponent(artifactId)}/versions`,
+    `/api/artifacts/${encodeURIComponent(artifactId)}/versions${qs.length > 0 ? `?${qs}` : ''}`,
     listArtifactVersionsResponseSchema,
-    signal,
+    options?.signal,
   )
 }
 

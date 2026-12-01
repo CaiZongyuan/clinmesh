@@ -1,22 +1,27 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
   deriveAgentSessionCareSetting,
   resolveAccessibleDoctorSessionRoles,
   type AgentContentBlock,
+  type AgentSessionDetail,
   type AgentSessionMessage,
   type AgentSessionSummary,
   type ModelCallSummary,
 } from '@clinmesh/contracts/agent-sessions'
+import type { SessionContext } from '@clinmesh/contracts/his'
 import { toAgentHisToolName } from '@clinmesh/contracts/agent-capabilities'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildGroupedSessionSections,
   ChatSessionList,
   resolveVisibleChatTabs,
 } from '../spaces/chat-session-list.tsx'
-import { collectSessionArtifacts } from '../spaces/chat-space.tsx'
+import { ChatSpace, collectSessionArtifacts } from '../spaces/chat-space.tsx'
 import { AgentContentRenderer } from './agent-content-renderer.tsx'
 import { shouldPlaySoundCue } from './assistant-sound-cues.ts'
 import {
@@ -356,7 +361,8 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     expect(screen.getByTestId('assistant-waiting-line')).toBeTruthy()
     expect(container.querySelectorAll('.cm-waiting-text')).toHaveLength(1)
 
-    // Once a tool call (e.g. show_widget) or thinking block starts, WorkProcessBlock owns status without duplicating AssistantWaitingLine
+    // During tool call (show_widget), WorkProcessBlock shows the step disclosure while
+    // AssistantWaitingLine stays reachable with phase="visualizing", orbit dot pattern, and non-duplicate label
     const toolTurn: AgentSessionMessage = {
       ...connectingTurn,
       blocks: [
@@ -382,15 +388,116 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       />,
     )
     expect(screen.getByTestId('assistant-work-process')).toBeTruthy()
+    const vizWaiting = screen.getByTestId('assistant-waiting-line')
+    expect(vizWaiting.getAttribute('data-phase')).toBe('visualizing')
+    expect(vizWaiting.querySelector('.cm-waiting-dots')?.getAttribute('data-pattern')).toBe('orbit')
+    expect(vizWaiting.querySelector('.cm-waiting-text')?.textContent).toContain('交互可视化')
+    // Must not duplicate WorkProcessBlock trigger header text verbatim
+    const workHeader = screen.getByTestId('assistant-work-process-toggle').textContent ?? ''
+    const waitingText = vizWaiting.querySelector('.cm-waiting-text')?.textContent ?? ''
+    expect(workHeader).not.toContain(waitingText)
+
+    // In [tool-call(done), widget(ready)] gap waiting for final prose, AssistantWaitingLine stays visible
+    const postWidgetGapTurn: AgentSessionMessage = {
+      ...connectingTurn,
+      blocks: [
+        { type: 'tool-call', callId: 'w1', name: 'show_widget', argumentsJson: '{}', status: 'done' },
+        {
+          type: 'widget',
+          callId: 'w1',
+          title: '血压趋势图',
+          status: 'ready',
+          revision: 1,
+          runtimeVersion: 'cm-widget-rt-v1',
+          sources: [],
+        },
+      ],
+    }
+    rerender(
+      <AssistantTurnView
+        canRetry={false}
+        forkPending={false}
+        isEditingBranch={false}
+        isLatestAssistant
+        isRunning
+        message={postWidgetGapTurn}
+        onForkAtEntry={vi.fn()}
+        onInspectCall={vi.fn()}
+        onQuoteText={vi.fn()}
+        onRetry={vi.fn()}
+        onSideChatQuote={vi.fn()}
+        retryPending={false}
+        showLiveThinking
+        zh
+      />,
+    )
+    expect(screen.getByTestId('assistant-waiting-line').querySelector('.cm-waiting-text')?.textContent).toContain('整理最终临床结论')
+
+    // Once trailing non-empty prose starts streaming, AssistantWaitingLine hides cleanly
+    const streamingProseTurn: AgentSessionMessage = {
+      ...postWidgetGapTurn,
+      blocks: [
+        ...postWidgetGapTurn.blocks,
+        { type: 'text', text: '综合上述趋势，建议继续监测清晨血压。' },
+      ],
+    }
+    rerender(
+      <AssistantTurnView
+        canRetry={false}
+        forkPending={false}
+        isEditingBranch={false}
+        isLatestAssistant
+        isRunning
+        message={streamingProseTurn}
+        onForkAtEntry={vi.fn()}
+        onInspectCall={vi.fn()}
+        onQuoteText={vi.fn()}
+        onRetry={vi.fn()}
+        onSideChatQuote={vi.fn()}
+        retryPending={false}
+        showLiveThinking
+        zh
+      />,
+    )
     expect(screen.queryByTestId('assistant-waiting-line')).toBeNull()
+
+    // When showLiveThinking is false, thinkingText must not leak raw reasoning phrases into AssistantWaitingLine
+    const hiddenThinkingTurn: AgentSessionMessage = {
+      ...connectingTurn,
+      blocks: [
+        { type: 'thinking', thinking: '隐秘内部推理：排除主动脉夹层' },
+      ],
+    }
+    rerender(
+      <AssistantTurnView
+        canRetry={false}
+        forkPending={false}
+        isEditingBranch={false}
+        isLatestAssistant
+        isRunning
+        message={hiddenThinkingTurn}
+        onForkAtEntry={vi.fn()}
+        onInspectCall={vi.fn()}
+        onQuoteText={vi.fn()}
+        onRetry={vi.fn()}
+        onSideChatQuote={vi.fn()}
+        retryPending={false}
+        showLiveThinking={false}
+        zh
+      />,
+    )
+    const hiddenWait = screen.getByTestId('assistant-waiting-line')
+    expect(hiddenWait.getAttribute('data-phase')).toBe('thinking')
+    expect(hiddenWait.querySelector('.cm-waiting-text')?.textContent).toBe('正在思考分析…')
+    expect(hiddenWait.textContent).not.toContain('主动脉夹层')
   })
 
-  it('extracts live thinking phrases and renders single-layer shimmer waiting line with overtime cue', () => {
+  it('extracts live thinking phrases, renders single-layer compositor shimmer with Grid Sizer, 3 dot patterns, and sleep protection (#640)', () => {
     expect(extractLiveThinkingPhrase('## 分析思路\n- 先核查血钾和肌酐。再评估利尿剂剂量')).toBe('再评估利尿剂剂量')
     expect(extractLiveThinkingPhrase('   \n---\n  ')).toBeNull()
 
     const twentySecondsAgo = new Date(Date.now() - 20_000).toISOString()
-    const { container } = render(
+    const { container, rerender } = render(
       <AssistantWaitingLine
         phase="thinking"
         startedAtIso={twentySecondsAgo}
@@ -401,8 +508,32 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
 
     // Single text layer — zero duplicate overlaid text copies that can ghost on CJK/HiDPI
     expect(container.querySelectorAll('.cm-waiting-text')).toHaveLength(1)
+    expect(container.querySelector('.cm-swap-sizer')).toBeTruthy()
+    expect(container.querySelector('.cm-waiting-dots')?.getAttribute('data-pattern')).toBe('wave')
     expect(container.querySelector('.cm-waiting-text')?.textContent).toContain('核对 D-二聚体')
     expect(screen.getByTestId('assistant-waiting-overtime').textContent).toContain('响应较慢')
+
+    // Approval phase activates the 3rd dot pattern ('pulse')
+    rerender(
+      <AssistantWaitingLine
+        phase="approval"
+        startedAtIso={twentySecondsAgo}
+        zh
+      />,
+    )
+    expect(container.querySelector('.cm-waiting-dots')?.getAttribute('data-pattern')).toBe('pulse')
+
+    // CSS contract: compositor-only shimmer (no background-position animation), sleep guard on .cm-waiting-dot,
+    // and packages/ui styles.css has no unlayered universal letter-spacing reset blocking Tailwind tracking-*
+    const panelCss = readFileSync(resolve(import.meta.dirname, 'assistant-panel.css'), 'utf8')
+    expect(panelCss).not.toContain('background-position:')
+    expect(panelCss).toContain(':root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-waiting-dot')
+    expect(panelCss).toContain('.cm-waiting-dots[data-pattern="pulse"]')
+    expect(panelCss).toContain('filter: blur(')
+
+    const uiStylesCss = readFileSync(resolve(import.meta.dirname, '../../../../../packages/ui/src/styles.css'), 'utf8')
+    expect(uiStylesCss).not.toMatch(/\[data-clinmesh-app="web"\]\s*\*\s*,?\s*\{[^}]*letter-spacing/s)
+    expect(uiStylesCss).toMatch(/@layer base\s*\{[\s\S]*\[data-clinmesh-app="web"\] :lang\(zh\)\s*\{\s*letter-spacing:\s*0;/)
   })
 
   it('supports edge tick-rail hover expansion and Alt+ArrowUp/ArrowDown keyboard turn navigation', () => {
@@ -492,7 +623,7 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     ])
   })
 
-  it('scopes care-setting tabs by user role, defaults to general, hides general row badges, and surfaces running indicators on both rows and tabs', () => {
+  it('scopes 4 care-setting tabs by user role, defaults to all, hides general row badges, and surfaces running indicators on both rows and tabs (#640)', () => {
     expect(deriveAgentSessionCareSetting({ encounterId: null, roleCode: 'outpatient-doctor' })).toBe('general')
     expect(deriveAgentSessionCareSetting({ encounterId: 'enc-101', roleCode: 'outpatient-doctor' })).toBe('outpatient')
     expect(deriveAgentSessionCareSetting({ encounterId: 'adm-202', roleCode: 'inpatient-doctor' })).toBe('inpatient')
@@ -509,25 +640,25 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       availableRoleCodes: ['outpatient-doctor'],
       hasOutpatientSessions: false,
       hasInpatientSessions: false,
-    })).toEqual(['general', 'outpatient'])
+    })).toEqual(['all', 'general', 'outpatient'])
     expect(resolveVisibleChatTabs({
       actorRoleCode: 'inpatient-doctor',
       availableRoleCodes: ['inpatient-doctor'],
       hasOutpatientSessions: false,
       hasInpatientSessions: false,
-    })).toEqual(['general', 'inpatient'])
+    })).toEqual(['all', 'general', 'inpatient'])
     expect(resolveVisibleChatTabs({
       actorRoleCode: 'outpatient-doctor',
       availableRoleCodes: ['outpatient-doctor', 'inpatient-doctor'],
       hasOutpatientSessions: false,
       hasInpatientSessions: false,
-    })).toEqual(['general', 'outpatient', 'inpatient'])
+    })).toEqual(['all', 'general', 'outpatient', 'inpatient'])
     expect(resolveVisibleChatTabs({
       actorRoleCode: 'administrator',
       availableRoleCodes: ['administrator'],
       hasOutpatientSessions: false,
       hasInpatientSessions: false,
-    })).toEqual(['general'])
+    })).toEqual(['all'])
 
     const makeSession = (
       id: string,
@@ -558,7 +689,7 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     render(
       <ChatSessionList
         deletePending={false}
-        filter="general"
+        filter="all"
         onCreateNew={vi.fn()}
         onDeleteSession={vi.fn()}
         onExportSession={vi.fn()}
@@ -576,11 +707,12 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
         searchText=""
         selectedSessionId="s1"
         tabStats={{
+          all: { count: 3, runningCount: 2 },
           general: { count: 1, runningCount: 1 },
           outpatient: { count: 1, runningCount: 1 },
           inpatient: { count: 1, runningCount: 0 },
         }}
-        visibleTabs={['general', 'outpatient', 'inpatient']}
+        visibleTabs={['all', 'general', 'outpatient', 'inpatient']}
         zh
       />,
     )
@@ -594,9 +726,11 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     const careMeta = screen.getAllByTestId('chat-session-care-meta').map(el => el.textContent)
     expect(careMeta).toEqual(['门诊 · 张琴', '住院 · 李明'])
 
-    // Running visual cues present on both the running row and tabs with running sessions
+    // Running visual cues present on both the running row and tabs with running sessions (including All)
+    expect(screen.getByTestId('chat-care-tab-all').getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByTestId('chat-session-running-dot')).toBeTruthy()
     expect(screen.getByTestId('chat-session-running-pill').textContent).toBe('生成中')
+    expect(screen.getByTestId('chat-care-tab-running-all')).toBeTruthy()
     expect(screen.getByTestId('chat-care-tab-running-general')).toBeTruthy()
     expect(screen.getByTestId('chat-care-tab-running-outpatient')).toBeTruthy()
     expect(screen.queryByTestId('chat-care-tab-running-inpatient')).toBeNull()
@@ -662,5 +796,319 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     expect(collected).toHaveLength(2)
     expect(collected[0]).toMatchObject({ kind: 'builtin', artifactId: 'art-1', versionId: 'v2', revision: 2 })
     expect(collected[1]).toMatchObject({ kind: 'open-artifact', artifactId: 'oa-1', title: '科会汇报稿' })
+  })
+
+  it('overwrites shortened retry/approval snapshots and syncs compact/reset query cache in ChatSpace while defaulting to All tab (#640)', async () => {
+    const baseSession: AgentSessionSummary = {
+      sessionId: 'asess-retry-1',
+      conversationId: 101,
+      kind: 'clinician-assistant',
+      title: '门诊检验复核',
+      scope: {
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        roleCode: 'outpatient-doctor',
+        encounterId: 'enc-1',
+        caseId: 'case-1',
+        patientId: 'pat-1',
+      },
+      patientName: '张琴',
+      careSetting: 'outpatient',
+      forkedFromSessionId: null,
+      status: 'idle',
+      lastError: null,
+      messageCount: 3,
+      createdAt: '2026-12-01T09:00:00.000Z',
+      updatedAt: '2026-12-01T09:05:00.000Z',
+    }
+
+    const longDetail: AgentSessionDetail = {
+      session: baseSession,
+      messages: [
+        {
+          id: 'u-1',
+          entryId: 1,
+          role: 'user',
+          createdAt: '2026-12-01T09:00:00.000Z',
+          blocks: [{ type: 'text', text: '请复核血常规并开立检验申请' }],
+          stopReason: null,
+          errorMessage: null,
+          streaming: false,
+        },
+        {
+          id: 'a-1',
+          entryId: 2,
+          role: 'assistant',
+          createdAt: '2026-12-01T09:01:00.000Z',
+          blocks: [
+            { type: 'tool-call', callId: 'tc-1', name: 'his_doctor_case_get', argumentsJson: '{}', status: 'done', output: '{"ok":true}' },
+            { type: 'text', text: '这是一段包含多步工具调用与长文本输出的旧回复内容。' },
+          ],
+          stopReason: 'stop',
+          errorMessage: null,
+          streaming: false,
+        },
+      ],
+      canRetryLatest: true,
+      latestContextCall: null,
+      queuedInputs: [],
+      retryState: null,
+      compactionState: { active: false },
+      pendingApprovals: [
+        {
+          approvalId: 'appr-1',
+          taskId: 11,
+          callId: 'call-appr-1',
+          operationId: 'encounter.laboratory-request.issue',
+          toolName: 'his_encounter_laboratory_request_issue',
+          title: '开立血常规检验',
+          summary: '确认开立血常规检验申请',
+          risk: 'high-risk-write',
+          argumentsPreview: '{}',
+          createdAt: '2026-12-01T09:01:00.000Z',
+          expiresAt: '2026-12-01T09:31:00.000Z',
+        },
+      ],
+      pendingUiRequests: [],
+      pendingOpenArtifactWakes: [],
+      devReflections: [],
+      mutationVersion: 0,
+    }
+
+    // Shorter snapshot returned by retry (assistant tool turn omitted and replaced by fresh running placeholder)
+    const retriedDetail: AgentSessionDetail = {
+      ...longDetail,
+      session: { ...baseSession, status: 'running', messageCount: 1, updatedAt: '2026-12-01T09:06:00.000Z' },
+      messages: [longDetail.messages[0]!],
+      canRetryLatest: false,
+      pendingApprovals: [],
+    }
+
+    // Snapshot returned by approval resolution (pendingApprovals cleared, status idle, fewer blocks)
+    const approvedDetail: AgentSessionDetail = {
+      ...longDetail,
+      session: { ...baseSession, status: 'idle', updatedAt: '2026-12-01T09:05:30.000Z' },
+      messages: [
+        longDetail.messages[0]!,
+        {
+          id: 'a-1',
+          entryId: 2,
+          role: 'assistant',
+          createdAt: '2026-12-01T09:01:00.000Z',
+          blocks: [{ type: 'text', text: '已确认' }],
+          stopReason: 'stop',
+          errorMessage: null,
+          streaming: false,
+        },
+      ],
+      pendingApprovals: [],
+      mutationVersion: 1,
+    }
+
+    const compactedDetail: AgentSessionDetail = {
+      ...approvedDetail,
+      session: { ...baseSession, updatedAt: '2026-12-01T09:07:00.000Z' },
+      messages: [
+        {
+          id: 'sys-compact-1',
+          entryId: 3,
+          role: 'system',
+          createdAt: '2026-12-01T09:07:00.000Z',
+          blocks: [{ type: 'text', text: '上下文压缩摘要' }],
+          stopReason: null,
+          errorMessage: null,
+          streaming: false,
+          isCompactionSummary: true,
+        },
+      ],
+    }
+
+    const resetDetail: AgentSessionDetail = {
+      ...compactedDetail,
+      session: { ...baseSession, updatedAt: '2026-12-01T09:08:00.000Z' },
+      messages: [
+        {
+          id: 'sys-reset-1',
+          entryId: 4,
+          role: 'system',
+          createdAt: '2026-12-01T09:08:00.000Z',
+          blocks: [{ type: 'text', text: '上下文已重置' }],
+          stopReason: null,
+          errorMessage: null,
+          streaming: false,
+          isResetBoundary: true,
+        },
+      ],
+    }
+
+    let currentDetail = longDetail
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return new Response(JSON.stringify({ sessions: [currentDetail.session] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-retry-1' && method === 'GET') {
+        return new Response(JSON.stringify(currentDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-retry-1/approvals/appr-1' && method === 'POST') {
+        currentDetail = approvedDetail
+        return new Response(JSON.stringify(approvedDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-retry-1/retry' && method === 'POST') {
+        currentDetail = retriedDetail
+        return new Response(JSON.stringify(retriedDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-retry-1/stop' && method === 'POST') {
+        currentDetail = approvedDetail
+        return new Response(JSON.stringify(approvedDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-retry-1/compact' && method === 'POST') {
+        currentDetail = compactedDetail
+        return new Response(JSON.stringify(compactedDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-retry-1/reset' && method === 'POST') {
+        currentDetail = resetDetail
+        return new Response(JSON.stringify(resetDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/providers/catalog') {
+        return new Response(JSON.stringify({
+          fetchedAt: '2026-12-01T09:00:00.000Z',
+          providers: [],
+          localProviders: [],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-retry-1/clinical-entities') {
+        return new Response(JSON.stringify({ encounterId: 'enc-1', caseId: 'case-1', entities: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'not found' } }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const sessionCtx = {
+      actor: {
+        actorId: 'actor-doc-1',
+        userId: 'user-doc-1',
+        email: 'doctor@demo.clinmesh.local',
+        name: '王医生',
+        roleCode: 'outpatient-doctor',
+        roleLabel: '门诊医生',
+        practitionerId: 'prac-1',
+        practitionerRoleId: 'pr-1',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        scenarioRunId: 'run-1',
+      },
+      availableRoles: [
+        { id: 'pr-1', code: 'outpatient-doctor', label: '门诊医生' },
+        { id: 'pr-2', code: 'inpatient-doctor', label: '住院医生' },
+      ],
+      workspace: { id: 'workspace-demo', name: '演示医院', epoch: 'epoch-1', scenarioRunId: 'run-1' },
+    } as unknown as SessionContext
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ChatSpace locale="zh-CN" onNavigate={vi.fn()} session={sessionCtx} />
+      </QueryClientProvider>,
+    )
+
+    try {
+      // 1. Default tab is 'all' so an outpatient-only session is immediately visible & auto-selected (no empty general screen)
+      await waitFor(() => {
+        expect(screen.getByTestId('chat-care-tab-all').getAttribute('aria-pressed')).toBe('true')
+        expect(screen.getByTestId('assistant-approval-card')).toBeTruthy()
+      })
+
+      // 2. Resolving approval directly replaces cache even when new snapshot has shorter blocks
+      fireEvent.click(screen.getByTestId('assistant-approval-approve'))
+      await waitFor(() => {
+        expect(screen.queryByTestId('assistant-approval-card')).toBeNull()
+        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        expect(cached?.pendingApprovals).toHaveLength(0)
+        expect(cached?.messages[1]?.blocks[0]).toMatchObject({ type: 'text', text: '已确认' })
+      })
+
+      // 3. Retry directly overwrites cache even when retried snapshot has fewer messages
+      fireEvent.click(screen.getByRole('button', { name: '重试最新问题' }))
+      await waitFor(() => {
+        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        expect(cached?.messages).toHaveLength(1)
+        expect(cached?.session.status).toBe('running')
+      })
+
+      // 4. Restore idle detail and verify /compact and /reset update ['chat-space-detail', id] cache
+      // Trigger /compact and /reset via the composer slash commands after session is idle again
+      currentDetail = approvedDetail
+      fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: '停止生成' })).toBeNull()
+      })
+      const composer = screen.getByLabelText('向临床助手提问')
+      fireEvent.change(composer, { target: { value: '/compact' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送临床助手消息' }))
+      await waitFor(() => {
+        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        expect(cached?.messages.some(m => m.isCompactionSummary === true)).toBe(true)
+      })
+
+      fireEvent.change(composer, { target: { value: '/reset' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送临床助手消息' }))
+      await waitFor(() => {
+        const cached = queryClient.getQueryData<AgentSessionDetail>(['chat-space-detail', 'asess-retry-1'])
+        expect(cached?.messages.some(m => m.isResetBoundary === true)).toBe(true)
+      })
+
+      // 5. Search input + care-setting tab highlight stay strictly in sync
+      const searchInput = screen.getByLabelText('全文搜索历史会话')
+      fireEvent.change(searchInput, { target: { value: '门诊检验' } })
+      expect(screen.getAllByTestId('chat-session-row')).toHaveLength(1)
+      fireEvent.click(screen.getByTestId('chat-care-tab-general'))
+      await waitFor(() => {
+        expect(screen.getByTestId('chat-care-tab-general').getAttribute('aria-pressed')).toBe('true')
+        expect(screen.queryAllByTestId('chat-session-row')).toHaveLength(0)
+      })
+      fireEvent.click(screen.getByTestId('chat-care-tab-outpatient'))
+      await waitFor(() => {
+        expect(screen.getByTestId('chat-care-tab-outpatient').getAttribute('aria-pressed')).toBe('true')
+        expect(screen.getAllByTestId('chat-session-row')).toHaveLength(1)
+      })
+    } finally {
+      unmount()
+      await act(async () => {
+        queryClient.clear()
+      })
+      fetchSpy.mockRestore()
+    }
   })
 })

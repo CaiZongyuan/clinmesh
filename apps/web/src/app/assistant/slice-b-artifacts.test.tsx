@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { WIDGET_RUNTIME_VERSION } from '@clinmesh/contracts/artifacts'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -187,6 +187,32 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (url.pathname === '/api/artifacts/art_0123456789ab/versions') {
+        const cursor = url.searchParams.get('cursor')
+        if (cursor === '2') {
+          return new Response(JSON.stringify({
+            artifactId: 'art_0123456789ab',
+            versions: [
+              {
+                versionId: 'artv_00000000oldest00',
+                artifactId: 'art_0123456789ab',
+                revision: 1,
+                parentVersionId: null,
+                restoredFromVersionId: null,
+                title: '肺炎诊治复盘报告',
+                language: 'markdown',
+                runtimeVersion: WIDGET_RUNTIME_VERSION,
+                sources: [],
+                contentHash: '000012345678',
+                contentBytes: 32,
+                actorId: 'actor-doctor-1',
+                sourceSessionId: 'asess-1',
+                createdAt: '2026-11-29T07:00:00Z',
+              },
+            ],
+            total: 3,
+            nextCursor: null,
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
         return new Response(JSON.stringify({
           artifactId: 'art_0123456789ab',
           versions: [
@@ -223,6 +249,8 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
               createdAt: '2026-11-29T08:00:00Z',
             },
           ],
+          total: 2,
+          nextCursor: null,
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (url.pathname === '/api/artifacts/art_0123456789ab/versions/artv_00000001aaaaaaaa') {
@@ -995,5 +1023,159 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(container.innerHTML).toContain('url(#safe_grad)')
     expect(container.querySelector('a')?.getAttribute('href')).toBe('#')
     expect(container.querySelector('a')?.hasAttribute('target')).toBe(false)
+  })
+
+  it('loads additional artifact versions via cursor pagination when nextCursor is returned (#640)', async () => {
+    const requestedCursors: Array<string | null> = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(rawUrl, 'http://localhost')
+
+      if (url.pathname === '/api/artifacts/art_0123456789ab') {
+        return new Response(JSON.stringify({
+          artifact: {
+            artifactId: 'art_0123456789ab',
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            roleCode: 'outpatient-doctor',
+            actorId: 'actor-doctor-1',
+            encounterId: null,
+            caseId: null,
+            patientId: null,
+            originatingSessionId: 'asess-1',
+            originatingCallId: 'call-1',
+            kind: 'markdown',
+            title: '分页历史测试产物',
+            currentVersionId: 'artv_00000003cccccccc',
+            currentRevision: 3,
+            runtimeVersion: WIDGET_RUNTIME_VERSION,
+            archivedAt: null,
+            createdAt: '2026-11-29T08:00:00Z',
+            updatedAt: '2026-11-29T10:00:00Z',
+          },
+          latestVersion: {
+            versionId: 'artv_00000003cccccccc',
+            artifactId: 'art_0123456789ab',
+            revision: 3,
+            parentVersionId: 'artv_00000002bbbbbbbb',
+            restoredFromVersionId: null,
+            title: '分页历史测试产物',
+            language: 'markdown',
+            runtimeVersion: WIDGET_RUNTIME_VERSION,
+            sources: [],
+            contentHash: 'ccc123',
+            contentBytes: 64,
+            actorId: 'actor-doctor-1',
+            sourceSessionId: 'asess-1',
+            createdAt: '2026-11-29T10:00:00Z',
+            content: '## 第三版正文',
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/artifacts/art_0123456789ab/versions') {
+        const cursor = url.searchParams.get('cursor')
+        requestedCursors.push(cursor)
+        if (cursor === '2') {
+          return new Response(JSON.stringify({
+            artifactId: 'art_0123456789ab',
+            versions: [
+              {
+                versionId: 'artv_00000001aaaaaaaa',
+                artifactId: 'art_0123456789ab',
+                revision: 1,
+                parentVersionId: null,
+                restoredFromVersionId: null,
+                title: '分页历史测试产物',
+                language: 'markdown',
+                runtimeVersion: WIDGET_RUNTIME_VERSION,
+                sources: [],
+                contentHash: 'aaa123',
+                contentBytes: 40,
+                actorId: 'actor-doctor-1',
+                sourceSessionId: 'asess-1',
+                createdAt: '2026-11-29T08:00:00Z',
+              },
+            ],
+            total: 3,
+            nextCursor: null,
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          artifactId: 'art_0123456789ab',
+          versions: [
+            {
+              versionId: 'artv_00000003cccccccc',
+              artifactId: 'art_0123456789ab',
+              revision: 3,
+              parentVersionId: 'artv_00000002bbbbbbbb',
+              restoredFromVersionId: null,
+              title: '分页历史测试产物',
+              language: 'markdown',
+              runtimeVersion: WIDGET_RUNTIME_VERSION,
+              sources: [],
+              contentHash: 'ccc123',
+              contentBytes: 64,
+              actorId: 'actor-doctor-1',
+              sourceSessionId: 'asess-1',
+              createdAt: '2026-11-29T10:00:00Z',
+            },
+            {
+              versionId: 'artv_00000002bbbbbbbb',
+              artifactId: 'art_0123456789ab',
+              revision: 2,
+              parentVersionId: 'artv_00000001aaaaaaaa',
+              restoredFromVersionId: null,
+              title: '分页历史测试产物',
+              language: 'markdown',
+              runtimeVersion: WIDGET_RUNTIME_VERSION,
+              sources: [],
+              contentHash: 'bbb123',
+              contentBytes: 50,
+              actorId: 'actor-doctor-1',
+              sourceSessionId: 'asess-1',
+              createdAt: '2026-11-29T09:00:00Z',
+            },
+          ],
+          total: 3,
+          nextCursor: '2',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ArtifactPanel
+          artifactId="art_0123456789ab"
+          initialVersionId={null}
+          layout="overlay"
+          onClose={vi.fn()}
+          zh
+        />
+      </QueryClientProvider>,
+    )
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByText('分页历史测试产物')).toBeTruthy()
+      })
+      fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+      const loadMoreBtn = await screen.findByTestId('artifact-versions-load-more')
+      expect(loadMoreBtn.textContent).toContain('2/3')
+      fireEvent.click(loadMoreBtn)
+
+      await waitFor(() => {
+        expect(screen.getByText('v1')).toBeTruthy()
+        expect(screen.queryByTestId('artifact-versions-load-more')).toBeNull()
+      })
+      expect(requestedCursors).toEqual([null, '2'])
+    } finally {
+      unmount()
+      queryClient.clear()
+      fetchSpy.mockRestore()
+    }
   })
 })

@@ -114,9 +114,9 @@ function WaitingElapsedClock({
 
 /**
  * Unified waiting-line indicator:
- * - Multi-pattern compositor-only 3-dot loader (`wave` / `orbit`)
- * - Debounced live-thinking phrase swapping with crisp vertical entrance
- * - Single-layer paint-isolated text sheen (zero double-vision/subpixel ghosting on CJK/HiDPI)
+ * - Multi-pattern compositor-only 3-dot loader (`wave` / `orbit` / `pulse`)
+ * - Debounced live-thinking phrase swapping with Grid Sizer + soft blur entrance
+ * - Single-layer compositor-only text sheen (zero background-position repaint, zero ghosting)
  * - Leaf-isolated elapsed timer with gentle overtime hint (>= 15s)
  */
 export function AssistantWaitingLine({
@@ -136,6 +136,7 @@ export function AssistantWaitingLine({
   const isDynamicLivePhrase = explicitDetail === null && livePhrase !== null
 
   const [displayText, setDisplayText] = useState<string>(targetText)
+  const [sizerText, setSizerText] = useState<string>(targetText)
   const lastPhaseRef = useRef<AssistantWaitingPhase>(phase)
 
   useEffect(() => {
@@ -144,21 +145,28 @@ export function AssistantWaitingLine({
 
     if (phaseChanged || !isDynamicLivePhrase || displayText === targetText) {
       setDisplayText(targetText)
+      setSizerText(prev => (phaseChanged ? targetText : (targetText.length >= prev.length ? targetText : prev)))
       return
     }
 
     if (typeof window === 'undefined') {
       setDisplayText(targetText)
+      setSizerText(targetText)
       return
     }
 
     const timer = window.setTimeout(() => {
       setDisplayText(targetText)
+      setSizerText(prev => (targetText.length >= prev.length ? targetText : prev))
     }, PHRASE_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
   }, [displayText, isDynamicLivePhrase, phase, targetText])
 
-  const dotPattern = phase === 'tools' || phase === 'visualizing' ? 'orbit' : 'wave'
+  const dotPattern = phase === 'approval'
+    ? 'pulse'
+    : phase === 'tools' || phase === 'visualizing'
+      ? 'orbit'
+      : 'wave'
 
   return (
     <div
@@ -177,8 +185,13 @@ export function AssistantWaitingLine({
         <span className="cm-waiting-dot" />
         <span className="cm-waiting-dot" />
       </span>
-      <span className="cm-swap-label min-w-0 flex-1" key={displayText}>
-        <span className="cm-waiting-text">{displayText}</span>
+      <span className="cm-swap-sizer min-w-0 flex-1">
+        <span aria-hidden="true" className="cm-swap-sizer-ghost">
+          {sizerText}
+        </span>
+        <span className="cm-swap-label" key={displayText}>
+          <span className="cm-waiting-text">{displayText}</span>
+        </span>
       </span>
       <WaitingElapsedClock startedAtIso={startedAtIso} zh={zh} />
     </div>

@@ -227,6 +227,71 @@ function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
   return cleaned
 }
 
+const OPTIMISTIC_LOCK_VERSION_KEYS: ReadonlySet<string> = new Set([
+  'activeBriefRevision',
+  'catalogVersion',
+  'chargeVersion',
+  'compositionVersion',
+  'consultationVersion',
+  'diagnosticReportVersion',
+  'encounterVersion',
+  'expectedBalanceVersion',
+  'expectedBasisFingerprint',
+  'expectedCaseRevision',
+  'expectedChargeVersion',
+  'expectedConsultationVersion',
+  'expectedDiagnosisRevision',
+  'expectedDraftRevision',
+  'expectedDraftVersion',
+  'expectedDrgFingerprint',
+  'expectedExecutionVersion',
+  'expectedFingerprint',
+  'expectedOrderVersion',
+  'expectedPaymentVersion',
+  'expectedPrescriptionVersion',
+  'expectedRefundVersion',
+  'expectedRequestVersion',
+  'expectedReservationFingerprint',
+  'expectedReservationVersion',
+  'expectedRevision',
+  'expectedSourceVersion',
+  'expectedSourcesHash',
+  'expectedTodoVersion',
+  'expectedTransferVersion',
+  'expectedVersion',
+  'expectedVersions',
+  'fingerprint',
+  'medicationRequestVersion',
+  'otherEncounterVersion',
+  'patientVersion',
+  'prescriptionVersion',
+  'reportRevision',
+  'serviceRequestVersion',
+  'serviceVersion',
+  'taskVersion',
+  'version',
+  'versionId',
+])
+
+export function stripDynamicVersionFields(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => stripDynamicVersionFields(item))
+  }
+  const result: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === undefined || OPTIMISTIC_LOCK_VERSION_KEYS.has(key)) continue
+    result[key] = stripDynamicVersionFields(entry)
+  }
+  return result
+}
+
+export function canonicalIdempotencyInputHash(value: unknown): string {
+  return sha256Short(canonicalJson(stripDynamicVersionFields(value)))
+}
+
 function sha256Short(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
@@ -946,7 +1011,7 @@ export function createProductionHisToolsBundle(
             operationId: op.id,
             conversationId,
             ...(callScope === undefined ? {} : { callId: callScope }),
-            canonicalInputHash: sha256Short(canonicalJson(input)),
+            canonicalInputHash: canonicalIdempotencyInputHash(input),
           })
       headers.set('idempotency-key', idempotencyKey)
     }
@@ -1386,7 +1451,7 @@ export function createProductionHisToolsBundle(
                 taskId: api.taskId,
                 ...(approvalId ? { approvalId } : {}),
                 callId: api.callId,
-                canonicalInputHash: sha256Short(canonicalJson(rawArgs ?? {})),
+                canonicalInputHash: canonicalIdempotencyInputHash(rawArgs ?? {}),
               })
             : undefined
           const raw = await executeHisOperation(
@@ -1692,7 +1757,7 @@ export function createProductionHisToolsBundle(
                   taskId: api.taskId,
                   callId: api.callId,
                   stepKey: 'retry-pending-reply',
-                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, consultationVersion })),
+                  canonicalInputHash: canonicalIdempotencyInputHash({ encounterId }),
                 }),
               },
             )
@@ -1716,7 +1781,7 @@ export function createProductionHisToolsBundle(
                   taskId: api.taskId,
                   callId: api.callId,
                   stepKey: 'ask-after-retry',
-                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
+                  canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
                 }),
               },
             ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
@@ -1751,7 +1816,7 @@ export function createProductionHisToolsBundle(
                 taskId: api.taskId,
                 callId: api.callId,
                 stepKey: 'ask',
-                canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
+                canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
               }),
             },
           ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }

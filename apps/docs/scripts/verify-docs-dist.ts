@@ -1,15 +1,149 @@
 import { existsSync, globSync, readFileSync, statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { z } from 'zod'
 import {
+  FORBIDDEN_DIST_DIRS,
   FORBIDDEN_OUTPUT_PATTERNS,
   FORBIDDEN_PUBLIC_PREFIXES,
+  FORBIDDEN_SEARCH_INDEX_EXTRA_PREFIXES,
   PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
 } from '../public-manifest.ts'
 
 const repoRoot = resolve(import.meta.dirname, '../../..')
 const distRoot = resolve(repoRoot, 'apps/docs/.dist')
+
+export const REQUIRED_PORTAL_DIST_FILES: readonly string[] = [
+  'index.html',
+  'sandbox/index.html',
+  'docs/index.html',
+  'docs/entities.html',
+  'docs/glossary.html',
+  'docs/roadmap.html',
+  'workflows/index.html',
+  'ontology/index.html',
+  'ontology/actions.html',
+  'ontology/models.html',
+  'architecture/index.html',
+  'architecture/mechanisms/command-pipeline.html',
+  'architecture/decisions/index.html',
+  'ui/index.html',
+  'agent/index.html',
+  'agent/operations.html',
+  'agent/traces.html',
+]
+
+const searchIndexEntrySchema = z.object({
+  routePath: z.string().optional(),
+  source: z.string().optional(),
+  filePath: z.string().optional(),
+  frontmatter: z.record(z.string(), z.unknown()).optional(),
+}).passthrough()
+
+const searchIndexArraySchema = z.array(searchIndexEntrySchema)
+
+function normalizeSearchIndexPath(rawPath: string): string {
+  let decoded = rawPath
+  try {
+    decoded = decodeURIComponent(rawPath)
+  } catch {
+    // Keep raw path when percent-encoding is malformed so traversal/leak checks still run.
+  }
+  return decoded
+    .replaceAll('\\', '/')
+    .replace(/[?#].*$/, '')
+    .replace(/^\/clinmesh\//, '/')
+    .replace(/^(?:\.\/|\/)+/, '')
+    .toLowerCase()
+}
+
+function buildForbiddenIndexCandidates(): ReadonlyArray<{ readonly rawPrefix: string; readonly matchBase: string; readonly isDotEnv: boolean }> {
+  const seen = new Set<string>()
+  const candidates: Array<{ rawPrefix: string; matchBase: string; isDotEnv: boolean }> = []
+  const add = (rawPrefix: string, candidate: string) => {
+    const clean = candidate.replace(/\/+$/, '').toLowerCase()
+    if (clean.length === 0 || seen.has(clean)) return
+    seen.add(clean)
+    candidates.push({ rawPrefix, matchBase: clean, isDotEnv: clean === '.env' })
+  }
+
+  for (const prefix of [...FORBIDDEN_PUBLIC_PREFIXES, ...FORBIDDEN_SEARCH_INDEX_EXTRA_PREFIXES]) {
+    add(prefix, prefix)
+    if (prefix.startsWith('docs/')) {
+      const withoutDocs = prefix.slice('docs/'.length)
+      add(prefix, withoutDocs)
+      if (withoutDocs.startsWith('decisions/')) {
+        add(prefix, `architecture/${withoutDocs}`)
+      }
+    }
+  }
+  return candidates
+}
+
+const FORBIDDEN_INDEX_CANDIDATES = buildForbiddenIndexCandidates()
+
+export function findForbiddenSearchIndexPrefix(rawPath: string): string | null {
+  const normalized = normalizeSearchIndexPath(rawPath)
+  if (normalized.length === 0) return null
+  for (const candidate of FORBIDDEN_INDEX_CANDIDATES) {
+    const { matchBase, isDotEnv, rawPrefix } = candidate
+    if (isDotEnv) {
+      if (
+        normalized === '.env'
+        || normalized.startsWith('.env.')
+        || normalized.startsWith('.env/')
+        || normalized.includes('/.env')
+      ) {
+        return rawPrefix
+      }
+      continue
+    }
+    if (
+      normalized === matchBase
+      || normalized.startsWith(`${matchBase}/`)
+      || normalized.includes(`/${matchBase}/`)
+      || normalized.endsWith(`/${matchBase}`)
+    ) {
+      return rawPrefix
+    }
+  }
+  return null
+}
+
+function inspectSearchIndexEntries(rel: string, content: string, errors: string[]): void {
+  let rawJson: unknown
+  try {
+    rawJson = JSON.parse(content)
+  } catch {
+    errors.push(`${rel}: failed to parse Rspress search_index JSON`)
+    return
+  }
+  const parsed = searchIndexArraySchema.safeParse(rawJson)
+  if (!parsed.success) {
+    errors.push(`${rel}: invalid Rspress search_index JSON structure`)
+    return
+  }
+  for (let index = 0; index < parsed.data.length; index += 1) {
+    const entry = parsed.data[index]!
+    const frontmatterSource = typeof entry.frontmatter?.source === 'string'
+      ? entry.frontmatter.source
+      : undefined
+    const pathFields: ReadonlyArray<readonly [string, string | undefined]> = [
+      ['routePath', entry.routePath],
+      ['source', entry.source],
+      ['filePath', entry.filePath],
+      ['frontmatter.source', frontmatterSource],
+    ]
+    for (const [field, value] of pathFields) {
+      if (value === undefined || value.trim().length === 0) continue
+      const matchedPrefix = findForbiddenSearchIndexPrefix(value)
+      if (matchedPrefix !== null) {
+        errors.push(`${rel}[${index}].${field}: forbidden private path indexed (${matchedPrefix} -> ${value})`)
+      }
+    }
+  }
+}
 
 export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: number; errors: string[] } {
   const errors: string[] = []
@@ -26,26 +160,7 @@ export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: numbe
   }
 
   // 2. Verify required portal entry HTML routes exist
-  const requiredFiles = [
-    'index.html',
-    'sandbox/index.html',
-    'docs/index.html',
-    'docs/entities.html',
-    'docs/glossary.html',
-    'docs/roadmap.html',
-    'workflows/index.html',
-    'ontology/index.html',
-    'ontology/actions.html',
-    'ontology/models.html',
-    'architecture/index.html',
-    'architecture/mechanisms/command-pipeline.html',
-    'architecture/decisions/index.html',
-    'ui/index.html',
-    'agent/index.html',
-    'agent/operations.html',
-    'agent/traces.html',
-  ]
-  for (const rel of requiredFiles) {
+  for (const rel of REQUIRED_PORTAL_DIST_FILES) {
     const dirIndex = rel.endsWith('.html') && !rel.endsWith('index.html')
       ? `${rel.slice(0, -'.html'.length)}/index.html`
       : undefined
@@ -57,8 +172,7 @@ export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: numbe
   }
 
   // 3. Ensure no forbidden private or throwaway prototype directory was emitted into .dist
-  const forbiddenDistDirs = ['memory', 'research', 'postmortem', 'decisions/proposed', 'decisions/rejected', 'imaging-assets', 'pathology-assets', 'prototype']
-  for (const dir of forbiddenDistDirs) {
+  for (const dir of FORBIDDEN_DIST_DIRS) {
     if (existsSync(resolve(targetDistRoot, dir)) || existsSync(resolve(targetDistRoot, 'docs', dir))) {
       errors.push(`Forbidden private directory emitted in .dist: ${dir}`)
     }
@@ -82,12 +196,8 @@ export function verifyDocsDist(targetDistRoot = distRoot): { filesChecked: numbe
         errors.push(`${rel}: matched forbidden pattern [${rule.label}]`)
       }
     }
-    if (rel.includes('search_index')) {
-      for (const prefix of FORBIDDEN_PUBLIC_PREFIXES) {
-        if (prefix.startsWith('docs/decisions/') && content.includes(prefix)) {
-          errors.push(`${rel}: forbidden private decision path indexed (${prefix})`)
-        }
-      }
+    if (rel.includes('search_index') && rel.endsWith('.json')) {
+      inspectSearchIndexEntries(rel, content, errors)
     }
   }
 

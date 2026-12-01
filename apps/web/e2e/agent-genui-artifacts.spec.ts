@@ -328,6 +328,52 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await expect(page.locator('[data-cm-artifact-panel]').first()).toBeVisible()
     await expect(page.locator('[data-cm-artifact-panel]').first().getByText('病例时间轴 v1')).toBeVisible()
 
+    // 5d. Verify paginated GET /api/artifacts/:id/versions returns total + nextCursor and pages cleanly (#640)
+    const timelineArtifactId = await page.locator('[data-cm-artifact-panel]').first().getAttribute('data-cm-artifact-panel')
+    expect(timelineArtifactId).toBeTruthy()
+    const initialVersionsRes = await page.request.get(`${server.origin}/api/artifacts/${timelineArtifactId}/versions`)
+    expect(initialVersionsRes.ok()).toBe(true)
+    const initialVersions = await initialVersionsRes.json() as {
+      versions: Array<{ versionId: string; revision: number }>
+      total: number
+      nextCursor: string | null
+    }
+    expect(initialVersions.total).toBe(1)
+    expect(initialVersions.nextCursor).toBeNull()
+    const v1Id = initialVersions.versions[0]!.versionId
+    const restoreRes = await page.request.post(
+      `${server.origin}/api/artifacts/${timelineArtifactId}/versions/${v1Id}/restore`,
+      {
+        headers: { origin: server.origin },
+        data: { expectedVersionId: v1Id },
+      },
+    )
+    expect(restoreRes.status()).toBe(201)
+
+    const versionsPage1Res = await page.request.get(`${server.origin}/api/artifacts/${timelineArtifactId}/versions?limit=1`)
+    expect(versionsPage1Res.ok()).toBe(true)
+    const versionsPage1 = await versionsPage1Res.json() as {
+      versions: Array<{ revision: number }>
+      total: number
+      nextCursor: string | null
+    }
+    expect(versionsPage1.total).toBe(2)
+    expect(versionsPage1.versions).toHaveLength(1)
+    expect(versionsPage1.versions[0]?.revision).toBe(2)
+    expect(versionsPage1.nextCursor).toBe('1')
+    const versionsPage2Res = await page.request.get(
+      `${server.origin}/api/artifacts/${timelineArtifactId}/versions?limit=1&cursor=${versionsPage1.nextCursor}`,
+    )
+    expect(versionsPage2Res.ok()).toBe(true)
+    const versionsPage2 = await versionsPage2Res.json() as {
+      versions: Array<{ revision: number }>
+      total: number
+      nextCursor: string | null
+    }
+    expect(versionsPage2.versions).toHaveLength(1)
+    expect(versionsPage2.versions[0]?.revision).toBe(1)
+    expect(versionsPage2.nextCursor).toBeNull()
+
     // 6. Navigate to /agents -> Artifacts library tab lists all 3 saved artifacts!
     await page.goto(`${server.origin}/agents`)
     await page.getByRole('button', { name: /我的产物 \(3\)/ }).click()

@@ -38,11 +38,13 @@ import { createDevReflectionRuntime } from '../src/application/agent-dev-reflect
 import {
   APPROVAL_SUMMARY_MAP,
   APPROVAL_TITLE_MAP,
+  canonicalIdempotencyInputHash,
   createProductionHisToolsBundle,
   deriveDeterministicIdempotencyKey,
   formatApprovalSummary,
   formatApprovalTitle,
   hisOpToToolName,
+  stripDynamicVersionFields,
   type EphemeralHisAuthContext,
 } from '../src/application/agent-his-tools.ts'
 import {
@@ -2526,5 +2528,189 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       'service.complete',
       { serviceRequestId: 'sr-inp-b-1' },
     )).toThrow(/AGENT_SCOPE_CONFLICT/)
+  })
+
+  it('strips all dynamic optimistic-lock version/fingerprint fields from idempotency keys across executeHisOperation, single-step tools, and macro_consultation_ask retry (#640)', async () => {
+    // 1. Pure recursive sanitizer strips all top-level and nested version/revision/fingerprint fields
+    const payloadV1 = {
+      encounterId: 'enc-1',
+      encounterVersion: '1',
+      expectedDraftVersion: 0,
+      expectedRequestVersion: 1,
+      catalogVersion: 2,
+      taskVersion: '3',
+      chargeVersion: '4',
+      expectedVersion: 5,
+      expectedFingerprint: 'fp-1',
+      diagnosticReportVersion: '6',
+      expectedConsultationVersion: 7,
+      consultationVersion: 8,
+      expectedSourcesHash: 'hash-1',
+      charges: [{ chargeItemId: 'chg-1', chargeVersion: '1', amountFen: 500 }],
+      medicationRequests: [{ id: 'mr-1', version: '2' }],
+      reconciliation: {
+        expectedFingerprint: 'rec-fp-1',
+        finalMaterials: [{ itemId: 'mat-1', catalogVersion: 1, expectedReservationVersion: 2 }],
+      },
+      document: { chiefComplaint: '头晕三天' },
+    }
+    const payloadV2 = {
+      ...payloadV1,
+      encounterVersion: '99',
+      expectedDraftVersion: 12,
+      expectedRequestVersion: 44,
+      catalogVersion: 88,
+      taskVersion: '77',
+      chargeVersion: '66',
+      expectedVersion: 55,
+      expectedFingerprint: 'fp-999',
+      diagnosticReportVersion: '33',
+      expectedConsultationVersion: 22,
+      consultationVersion: 23,
+      expectedSourcesHash: 'hash-999',
+      charges: [{ chargeItemId: 'chg-1', chargeVersion: '9', amountFen: 500 }],
+      medicationRequests: [{ id: 'mr-1', version: '10' }],
+      reconciliation: {
+        expectedFingerprint: 'rec-fp-999',
+        finalMaterials: [{ itemId: 'mat-1', catalogVersion: 9, expectedReservationVersion: 11 }],
+      },
+    }
+    expect(stripDynamicVersionFields(payloadV1)).toEqual(stripDynamicVersionFields(payloadV2))
+    expect(canonicalIdempotencyInputHash(payloadV1)).toBe(canonicalIdempotencyInputHash(payloadV2))
+    // Changing actual clinical business data MUST still change the hash
+    expect(canonicalIdempotencyInputHash({
+      ...payloadV1,
+      document: { chiefComplaint: '胸痛两小时' },
+    })).not.toBe(canonicalIdempotencyInputHash(payloadV1))
+
+    // 2. End-to-end executeHisOperation: incrementing encounterVersion/expectedDraftVersion reuses the exact same
+    // idempotency key and hits CommandExecutor 409 conflict instead of creating a duplicate write
+    const runtime = await createRuntime(() => fauxAssistantMessage([fauxText('ok')]))
+    const started = await startDoctorVisit(runtime)
+    const { doctorCookie } = started
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+
+    const capturedKeys: string[] = []
+    const bundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (req: Request) => {
+          const key = req.headers.get('idempotency-key')
+          if (key !== null) capturedKeys.push(key)
+          return runtime.app.request(req)
+        },
+      }),
+      getAuthContext: () => ({
+        cookie: doctorCookie,
+        origin,
+        roleCode: 'outpatient-doctor',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        caseId: started.outpatientCaseId,
+        encounterId: started.encounterId,
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+
+    const baseDraft = {
+      encounterId: started.encounterId,
+      encounterVersion: detail.encounter.versionId,
+      expectedDraftVersion: 0,
+      document: {
+        chiefComplaint: '幂等版本剥离验证主诉',
+        historyOfPresentIllness: '站起时加重',
+        priorMedicalHistory: '无',
+        allergyHistory: '无',
+        familyHistory: '无',
+        menstrualHistory: '已绝经',
+        obstetricHistory: '孕2产2',
+        physicalExamination: '神清',
+        auxiliaryExamination: '待查',
+        assessment: '待排查',
+        disposition: '随访',
+        followUp: '一周复诊',
+      },
+    }
+
+    await bundle.executeHisOperation(42, 'encounter.clinical-document.draft.set', baseDraft, 'call-ver-strip-1')
+    const afterFirst = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(afterFirst.clinicalDocument?.draft?.version).toBe(1)
+
+    await expect(bundle.executeHisOperation(
+      42,
+      'encounter.clinical-document.draft.set',
+      {
+        ...baseDraft,
+        encounterVersion: afterFirst.encounter.versionId,
+        expectedDraftVersion: 1,
+      },
+      'call-ver-strip-1',
+    )).rejects.toThrow(/409|idempotency key was already used/i)
+    expect(capturedKeys).toHaveLength(2)
+    expect(capturedKeys[0]).toBe(capturedKeys[1])
+
+    // 3. macro_consultation_ask retry path produces identical idempotency-key even when consultationVersion increments
+    const retryKeys: string[] = []
+    let mockConsultationVersion = 3
+    const macroBundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (req: Request) => {
+          const pathname = new URL(req.url).pathname
+          if (pathname.endsWith('/doctor/cases/case-macro-1')) {
+            return new Response(JSON.stringify({
+              encounter: { id: 'enc-macro-1', versionId: `v-${mockConsultationVersion}` },
+              taskId: 'task-macro-1',
+              taskVersion: `tv-${mockConsultationVersion}`,
+              consultation: {
+                version: mockConsultationVersion,
+                turns: [{ kind: 'text', speaker: 'doctor', messageText: '既往有无高血压？' }],
+              },
+            }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          if (pathname.endsWith('/actions/retry-consultation-reply')) {
+            retryKeys.push(req.headers.get('idempotency-key') ?? '')
+            return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          if (pathname.endsWith('/consultation/messages') || pathname.endsWith('/actions/ask-consultation')) {
+            return new Response(JSON.stringify({
+              data: {
+                consultationVersion: mockConsultationVersion + 1,
+                doctorTurn: { messageText: '有无胸痛？' },
+                patientTurn: { messageText: '无明显胸痛。' },
+              },
+            }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          return new Response('{}', { status: 404 })
+        },
+      }),
+      getAuthContext: () => ({
+        cookie: doctorCookie,
+        origin,
+        roleCode: 'outpatient-doctor',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        caseId: 'case-macro-1',
+        encounterId: 'enc-macro-1',
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+
+    const macroAskTool = macroBundle.macroTools.find(t => t.name === 'macro_consultation_ask')!
+    const fakeApi = {
+      conversationId: 77,
+      taskId: 88,
+      callId: 'call-macro-retry-1',
+    } as never
+    await macroAskTool.execute({ message: '有无胸痛？' }, fakeApi, new AbortController().signal as never)
+    mockConsultationVersion = 4
+    await macroAskTool.execute({ message: '有无胸痛？' }, fakeApi, new AbortController().signal as never)
+    expect(retryKeys).toHaveLength(2)
+    expect(retryKeys[0]).toBeTruthy()
+    expect(retryKeys[0]).toBe(retryKeys[1])
   })
 })

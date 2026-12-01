@@ -414,6 +414,32 @@ export const FORBIDDEN_PUBLIC_PREFIXES: readonly string[] = [
   '.prototypes/',
 ]
 
+/**
+ * 除 `FORBIDDEN_PUBLIC_PREFIXES` 之外，在 Rspress `search_index` 与静态产物目录中
+ * 同样禁止直出或索引的私有基准源路径（公开门户仅消费经脱敏器投影后的 `/agent/traces`）。
+ */
+export const FORBIDDEN_SEARCH_INDEX_EXTRA_PREFIXES: readonly string[] = [
+  'docs/benchmarks/',
+  'benchmarks/',
+]
+
+export const FORBIDDEN_DIST_DIRS: readonly string[] = [
+  'memory',
+  'research',
+  'postmortem',
+  'benchmarks',
+  'decisions/proposed',
+  'decisions/rejected',
+  'imaging-assets',
+  'pathology-assets',
+  'references',
+  '.data',
+  '.agents',
+  '.claude',
+  '.prototypes',
+  'prototype',
+]
+
 export const FORBIDDEN_OUTPUT_PATTERNS: readonly { readonly label: string; readonly pattern: RegExp }[] = [
   { label: 'OpenAI / API Secret Key', pattern: /\bsk-[A-Za-z0-9]{20,}\b/ },
   { label: 'GitHub PAT', pattern: /\bghp_[A-Za-z0-9]{20,}\b/ },

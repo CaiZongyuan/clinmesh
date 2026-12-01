@@ -91,28 +91,35 @@
 }
 
 .cm-assistant-running-dot[data-indicator="shimmer"] {
+  position: relative;
+  overflow: hidden;
   width: 8px;
   height: 8px;
-  background: linear-gradient(
-    110deg,
-    color-mix(in srgb, var(--info) 45%, transparent) 25%,
-    var(--info) 50%,
-    color-mix(in srgb, var(--info) 45%, transparent) 75%
-  );
-  background-size: 220% 100%;
+  background: color-mix(in srgb, var(--info) 45%, transparent);
 }
 
-:root:not([data-motion="reduced"]) .cm-assistant-running-dot,
-:root:not([data-motion="reduced"]) .cm-assistant-running-dot[data-indicator="breathe"] {
+.cm-assistant-running-dot[data-indicator="shimmer"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(110deg, transparent 15%, var(--info) 50%, transparent 85%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-assistant-running-dot,
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-assistant-running-dot[data-indicator="breathe"] {
   animation: cm-assistant-pulse var(--cm-period-breathe, 1400ms) var(--cm-ease-in-out, ease-in-out) infinite;
 }
 
-:root:not([data-motion="reduced"]) .cm-assistant-running-dot[data-indicator="ring"] {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-assistant-running-dot[data-indicator="ring"] {
   animation: cm-assistant-spin var(--cm-period-spin, 850ms) linear infinite;
 }
 
-:root:not([data-motion="reduced"]) .cm-assistant-running-dot[data-indicator="shimmer"] {
-  animation: cm-sweep-bg var(--cm-period-sweep, 1500ms) linear infinite;
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-assistant-running-dot[data-indicator="shimmer"]::after {
+  opacity: 1;
+  animation: cm-shimmer-translate var(--cm-period-sweep, 1500ms) linear infinite;
 }
 
 @keyframes cm-assistant-pulse {
@@ -132,40 +139,39 @@
   }
 }
 
-@keyframes cm-sweep-bg {
+@keyframes cm-shimmer-translate {
   0% {
-    background-position: 100% 50%;
+    transform: translate3d(-115%, 0, 0);
   }
   70%, 100% {
-    background-position: 0% 50%;
+    transform: translate3d(115%, 0, 0);
   }
 }
 
-/* ─── Ongoing Session Title Shimmer (Sidebar / Chat List) ─── */
+/* ─── Ongoing Session Title Shimmer (Compositor-Only Transform Sheen) ─── */
 .cm-ongoing-title-shimmer {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
   color: var(--foreground);
   contain: paint;
 }
 
-:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-ongoing-title-shimmer {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-ongoing-title-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: linear-gradient(
     105deg,
-    var(--foreground) 0%,
-    var(--foreground) 38%,
-    var(--info) 50%,
-    var(--foreground) 62%,
-    var(--foreground) 100%
+    transparent 24%,
+    color-mix(in srgb, var(--info) 38%, transparent) 50%,
+    transparent 76%
   );
-  background-size: 260% 100%;
-  background-position: 100% 50%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  animation: cm-sweep-bg var(--cm-period-sweep, 2200ms) var(--cm-ease-in-out, ease-in-out) infinite;
+  animation: cm-shimmer-translate var(--cm-period-sweep, 2200ms) var(--cm-ease-in-out, ease-in-out) infinite;
 }
 
-/* ─── Waiting Line (3-dot harmonic wave + sweep shimmer) ─── */
+/* ─── Waiting Line (3-dot harmonic wave / orbit / pulse + compositor sheen) ─── */
 .cm-waiting-line {
   display: inline-flex;
   align-items: center;
@@ -196,30 +202,36 @@
   background: var(--warning);
 }
 
-:root:not([data-motion="reduced"]) .cm-waiting-dot {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-waiting-dot {
   animation: cm-dot-wave var(--cm-period-dot-wave, 1200ms) var(--cm-ease-harmonic, cubic-bezier(0.37, 0, 0.63, 1)) infinite;
 }
 
-:root:not([data-motion="reduced"]) .cm-waiting-dot:nth-child(2) {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-waiting-dot:nth-child(2) {
   animation-delay: 180ms;
 }
 
-:root:not([data-motion="reduced"]) .cm-waiting-dot:nth-child(3) {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-waiting-dot:nth-child(3) {
   animation-delay: 360ms;
+}
+
+:root[data-motion="reduced"] .cm-waiting-dot,
+:root[data-cm-asleep="true"] .cm-waiting-dot {
+  animation: none;
 }
 
 @keyframes cm-dot-wave {
   0%, 100% {
-    transform: translateY(0) scale(0.85);
+    transform: translate3d(0, 0, 0) scale(0.85);
     opacity: 0.45;
   }
   45% {
-    transform: translateY(-3.5px) scale(1.08);
+    transform: translate3d(0, -3.5px, 0) scale(1.08);
     opacity: 1;
   }
 }
 
 .cm-waiting-text {
+  position: relative;
   display: inline-block;
   max-width: 100%;
   overflow: hidden;
@@ -230,31 +242,25 @@
   contain: paint;
 }
 
-:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-waiting-text {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-waiting-text::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: linear-gradient(
     105deg,
-    var(--muted-foreground) 0%,
-    var(--muted-foreground) 38%,
-    var(--foreground) 50%,
-    var(--muted-foreground) 62%,
-    var(--muted-foreground) 100%
+    transparent 24%,
+    color-mix(in srgb, var(--background) 62%, transparent) 50%,
+    transparent 76%
   );
-  background-size: 260% 100%;
-  background-position: 100% 50%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  animation: cm-sweep-bg var(--cm-period-sweep, 2200ms) var(--cm-ease-in-out, ease-in-out) infinite;
+  animation: cm-shimmer-translate var(--cm-period-sweep, 2200ms) var(--cm-ease-in-out, ease-in-out) infinite;
 }
 
-:root[data-motion="reduced"] .cm-waiting-text,
-:root[data-cm-asleep="true"] .cm-waiting-text,
-:root[data-motion="reduced"] .cm-ongoing-title-shimmer,
-:root[data-cm-asleep="true"] .cm-ongoing-title-shimmer {
-  background: none;
-  color: var(--muted-foreground);
-  -webkit-text-fill-color: currentColor;
+:root[data-motion="reduced"] .cm-waiting-text::after,
+:root[data-cm-asleep="true"] .cm-waiting-text::after,
+:root[data-motion="reduced"] .cm-ongoing-title-shimmer::after,
+:root[data-cm-asleep="true"] .cm-ongoing-title-shimmer::after {
+  display: none;
   animation: none;
 }
 
@@ -970,30 +976,34 @@
   font-size: var(--text-xs);
 }
 
-/* ─── Generative Widget Streaming Progress Shimmer ─── */
+/* ─── Generative Widget Streaming Progress Shimmer (Compositor-Only) ─── */
 .cm-widget-stream-bar {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.cm-widget-stream-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: linear-gradient(
     90deg,
     transparent 0%,
     var(--primary) 50%,
     transparent 100%
   );
-  background-size: 200% 100%;
-  animation: cm-widget-bar-sweep var(--cm-period-sweep, 1800ms) linear infinite;
 }
 
-:root[data-motion="reduced"] .cm-widget-stream-bar {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-widget-stream-bar::after {
+  animation: cm-shimmer-translate var(--cm-period-sweep, 1800ms) linear infinite;
+}
+
+:root[data-motion="reduced"] .cm-widget-stream-bar::after,
+:root[data-cm-asleep="true"] .cm-widget-stream-bar::after {
   animation: none;
-  background: color-mix(in srgb, var(--primary) 45%, transparent);
-}
-
-@keyframes cm-widget-bar-sweep {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
+  opacity: 0.45;
 }
 
 /* ─── Editorial Markdown Prose, GFM Tables & Semantic Code Highlighting ─── */
@@ -1418,8 +1428,28 @@
   box-shadow: var(--composer-focus-shadow, none);
 }
 
-/* ─── Phase 3: Crisp Swapping Text & Non-Colliding Loader Dots ─── */
+/* ─── Phase 3: Crisp Swapping Text (Grid Sizer + Soft Blur) & 3-Pattern Loader Dots ─── */
+.cm-swap-sizer {
+  display: inline-grid;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.cm-swap-sizer-ghost {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .cm-swap-label {
+  grid-area: 1 / 1;
   display: inline-flex;
   align-items: center;
   min-width: 0;
@@ -1427,18 +1457,20 @@
   overflow: hidden;
 }
 
-:root:not([data-motion="reduced"]) .cm-swap-label {
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-swap-label {
   animation: cm-swap-in var(--cm-duration-surface, 160ms) var(--cm-ease-out, ease-out) both;
 }
 
 @keyframes cm-swap-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 3px, 0);
+    transform: translate3d(0, 4px, 0);
+    filter: blur(var(--cm-blur-soft, 2px));
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);
+    filter: blur(0);
   }
 }
 
@@ -1454,6 +1486,20 @@
 @keyframes cm-dot-pulse-ripple {
   0%, 100% { transform: translate3d(0, 0, 0) scale(0.8); opacity: 0.45; }
   45% { transform: translate3d(0, -2.5px, 0) scale(1.1); opacity: 1; }
+}
+
+.cm-waiting-dots[data-pattern="pulse"] .cm-waiting-dot {
+  background: var(--warning);
+}
+
+:root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-waiting-dots[data-pattern="pulse"] .cm-waiting-dot {
+  animation-name: cm-dot-approval-pulse;
+  animation-duration: 1600ms;
+}
+
+@keyframes cm-dot-approval-pulse {
+  0%, 100% { transform: scale(0.75); opacity: 0.4; }
+  50% { transform: scale(1.18); opacity: 1; }
 }
 
 /* ─── Phase 3: Single-Column Process Card & Teleprompter Reasoning Window ─── */

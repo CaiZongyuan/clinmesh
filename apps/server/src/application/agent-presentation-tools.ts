@@ -30,6 +30,7 @@ export interface PresentationSessionContext {
   readonly workspaceId: string
   readonly epoch: string
   readonly roleCode: string
+  readonly accessibleRoleCodes?: readonly string[] | undefined
   readonly actorId: string
   readonly encounterId: string | null
   readonly caseId: string | null
@@ -431,6 +432,7 @@ export function createPresentationToolsBundle(options: {
           workspaceId: ctx.workspaceId,
           epoch: ctx.epoch,
           roleCode: ctx.roleCode,
+          accessibleRoleCodes: ctx.accessibleRoleCodes,
           actorId: ctx.actorId,
         }
         const sessionScope: ArtifactSessionScope = {
@@ -522,6 +524,7 @@ export function createPresentationToolsBundle(options: {
             workspaceId: ctx.workspaceId,
             epoch: ctx.epoch,
             roleCode: ctx.roleCode,
+            accessibleRoleCodes: ctx.accessibleRoleCodes,
             actorId: ctx.actorId,
           },
           sessionScope: {

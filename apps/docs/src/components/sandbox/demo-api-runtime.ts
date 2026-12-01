@@ -2007,9 +2007,21 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       const artId = decodeURIComponent(artVersionsMatch[1])
       const stored = state.artifacts.get(artId)
       if (!stored) return errorResponse(404, 'ARTIFACT_NOT_FOUND', `Artifact ${artId} not found`)
+      const allVersions = stored.versions.map(({ content: _content, ...summary }) => summary)
+      const limitParam = parsedUrl.searchParams.get('limit')
+      const cursorParam = parsedUrl.searchParams.get('cursor')
+      const offsetParam = parsedUrl.searchParams.get('offset')
+      const parsedLimit = limitParam !== null ? Number(limitParam) : 50
+      const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(100, parsedLimit) : 50
+      const rawOffset = cursorParam !== null ? Number(cursorParam) : (offsetParam !== null ? Number(offsetParam) : 0)
+      const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
+      const page = allVersions.slice(offset, offset + limit)
+      const nextOffset = offset + page.length
       return jsonResponse({
         artifactId: artId,
-        versions: stored.versions.map(({ content: _content, ...summary }) => summary),
+        versions: page,
+        total: allVersions.length,
+        nextCursor: nextOffset < allVersions.length ? String(nextOffset) : null,
       })
     }
     const artDetailMatch = /^\/api\/artifacts\/([^/]+)$/.exec(pathname)
