@@ -244,14 +244,23 @@ function canonicalJson(value: unknown): string {
 
 export function deriveDeterministicIdempotencyKey(parts: {
   operationId: string
+  conversationId?: number | string
+  taskId?: number | string
   approvalId?: string
   callId?: string
   stepKey?: string
   canonicalInputHash?: string
 }): string {
   const scope = parts.approvalId?.trim() || parts.callId?.trim() || 'call'
+  const ownerScope = parts.approvalId?.trim()
+    ? ''
+    : [
+        parts.conversationId === undefined ? '' : `conv:${String(parts.conversationId)}`,
+        parts.taskId === undefined ? '' : `task:${String(parts.taskId)}`,
+      ].filter(Boolean).join(':')
   const material = [
     parts.operationId,
+    ownerScope,
     scope,
     parts.stepKey ?? '',
     parts.canonicalInputHash ?? '',
@@ -954,6 +963,7 @@ export function createProductionHisToolsBundle(
         ? explicitKey.slice(0, 128)
         : deriveDeterministicIdempotencyKey({
             operationId: op.id,
+            conversationId,
             ...(callScope === undefined ? {} : { callId: callScope }),
             canonicalInputHash: sha256Short(canonicalJson(input)),
           })
@@ -1391,6 +1401,8 @@ export function createProductionHisToolsBundle(
           const idempotencyKey = op.requirements.idempotency === 'required'
             ? deriveDeterministicIdempotencyKey({
                 operationId: op.id,
+                conversationId: api.conversationId,
+                taskId: api.taskId,
                 ...(approvalId ? { approvalId } : {}),
                 callId: api.callId,
                 canonicalInputHash: sha256Short(canonicalJson(rawArgs ?? {})),
@@ -1695,8 +1707,11 @@ export function createProductionHisToolsBundle(
               {
                 idempotencyKey: deriveDeterministicIdempotencyKey({
                   operationId: 'encounter.consultation.reply.retry',
+                  conversationId: api.conversationId,
+                  taskId: api.taskId,
                   callId: api.callId,
                   stepKey: 'retry-pending-reply',
+                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, consultationVersion })),
                 }),
               },
             )
@@ -1716,8 +1731,11 @@ export function createProductionHisToolsBundle(
               {
                 idempotencyKey: deriveDeterministicIdempotencyKey({
                   operationId: 'encounter.consultation.ask',
+                  conversationId: api.conversationId,
+                  taskId: api.taskId,
                   callId: api.callId,
                   stepKey: 'ask-after-retry',
+                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
                 }),
               },
             ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
@@ -1748,8 +1766,11 @@ export function createProductionHisToolsBundle(
             {
               idempotencyKey: deriveDeterministicIdempotencyKey({
                 operationId: 'encounter.consultation.ask',
+                conversationId: api.conversationId,
+                taskId: api.taskId,
                 callId: api.callId,
                 stepKey: 'ask',
+                canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
               }),
             },
           ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
@@ -2128,11 +2149,12 @@ export function createProductionHisToolsBundle(
 
           // Clinician approved ONCE -> execute every item in clinical gate order with fresh versions
           // and deterministic per-step idempotency keys derived from approvalId/callId + stepKey.
-          const batchScope = approvalId || api.callId
           const stepIdempotency = (operationId: string, stepKey: string): ExecuteHisOperationOptions => ({
             idempotencyKey: deriveDeterministicIdempotencyKey({
               operationId,
-              approvalId: batchScope,
+              conversationId: api.conversationId,
+              taskId: api.taskId,
+              ...(approvalId ? { approvalId } : { callId: api.callId }),
               stepKey,
             }),
           })

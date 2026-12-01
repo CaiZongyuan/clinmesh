@@ -1672,25 +1672,54 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       .join('\n')
     expect(assistantText).toContain('重启恢复成功')
     expect(assistantText).toContain('含字段标志=true')
+
+    // Post-restart wake binding must be released once the resumed submission settles (zero FIFO leak)
+    const releaseDeadline = Date.now() + 3_000
+    while (runtime2.agentSessions!.providers.activeEphemeralBindingCount > 0 && Date.now() < releaseDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    expect(runtime2.agentSessions!.providers.activeEphemeralBindingCount).toBe(0)
   })
 
   it('uses deterministic idempotency keys in executeHisOperation so replaying the same single-step write does not duplicate orders', async () => {
     const keyA1 = deriveDeterministicIdempotencyKey({
       operationId: 'encounter.clinical-document.draft.set',
-      callId: 'call-001',
+      conversationId: 10,
+      taskId: 100,
+      callId: 'call_1',
       canonicalInputHash: 'abc123',
     })
     const keyA2 = deriveDeterministicIdempotencyKey({
       operationId: 'encounter.clinical-document.draft.set',
-      callId: 'call-001',
+      conversationId: 10,
+      taskId: 100,
+      callId: 'call_1',
+      canonicalInputHash: 'abc123',
+    })
+    const keyDifferentConv = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      conversationId: 11,
+      taskId: 100,
+      callId: 'call_1',
+      canonicalInputHash: 'abc123',
+    })
+    const keyDifferentTask = deriveDeterministicIdempotencyKey({
+      operationId: 'encounter.clinical-document.draft.set',
+      conversationId: 10,
+      taskId: 101,
+      callId: 'call_1',
       canonicalInputHash: 'abc123',
     })
     const keyB = deriveDeterministicIdempotencyKey({
       operationId: 'encounter.clinical-document.draft.set',
-      callId: 'call-002',
+      conversationId: 10,
+      taskId: 100,
+      callId: 'call_2',
       canonicalInputHash: 'abc123',
     })
     expect(keyA1).toBe(keyA2)
+    expect(keyA1).not.toBe(keyDifferentConv)
+    expect(keyA1).not.toBe(keyDifferentTask)
     expect(keyA1).not.toBe(keyB)
     expect(keyA1.length).toBeGreaterThanOrEqual(8)
     expect(keyA1.length).toBeLessThanOrEqual(128)

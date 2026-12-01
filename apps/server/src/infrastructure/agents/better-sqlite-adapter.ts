@@ -22,10 +22,13 @@ function cloneParam(value: SqliteValue): SqliteValue {
  * For file-backed WAL databases (`BetterSqliteAdapter.openForDatabase`), opens an independent
  * better-sqlite3 connection to the same SQLite file so `pi_*` tables remain co-located with HIS
  * domain tables while keeping async transaction state isolated from the main synchronous HIS
- * connection. Within `transaction()`, pure write statements (`run`) are validated immediately and
- * flushed atomically in one synchronous `BEGIN IMMEDIATE ... COMMIT` burst (or flushed earlier if
- * a subsequent read in the same transaction needs read-your-own-writes), preventing SQLite write
- * locks from being held across JS `await` boundaries on the single Node.js event loop.
+ * connection. Within `transaction()`, each write statement (`run`, `runCounted`, `exec`) is
+ * immediately executed and validated inside a short synchronous `BEGIN IMMEDIATE ... ROLLBACK`
+ * probe (and read-after-write queries replay pending writes in the same short rollback probe)
+ * before its Promise settles, then all accepted writes are committed atomically in one synchronous
+ * `BEGIN IMMEDIATE ... COMMIT` burst when the callback completes. This preserves immediate
+ * `SqliteExecutor` error/return semantics while ensuring no SQLite write lock is ever held across
+ * JS `await` boundaries on the single Node.js event loop.
  */
 export class BetterSqliteAdapter implements SqliteDatabase {
   readonly #driver: Database.Database
@@ -34,6 +37,7 @@ export class BetterSqliteAdapter implements SqliteDatabase {
   readonly #statements = new Map<string, Database.Statement>()
   #tail: Promise<void> = Promise.resolve()
   #closed = false
+  #closePromise: Promise<void> | undefined
 
   constructor(driver: Database.Database, options: BetterSqliteAdapterOptions = {}) {
     this.#driver = driver
@@ -86,94 +90,142 @@ export class BetterSqliteAdapter implements SqliteDatabase {
   async transaction<T>(callback: (transaction: SqliteExecutor) => Promise<T>): Promise<T> {
     return this.#enqueue(async () => {
       let active = true
-      let txStarted = false
+      let hasDdl = false
       const pendingWrites: Array<() => void> = []
 
       const assertActive = () => {
         if (!active) throw new Error('SQLite transaction handle is no longer active')
       }
 
-      const flushBufferedWritesInTransaction = () => {
-        if (!txStarted) {
-          this.#driver.exec('BEGIN IMMEDIATE')
-          txStarted = true
+      const prepareStmt = (sql: string) => (hasDdl ? this.#driver.prepare(sql) : this.#prepare(sql))
+
+      const replayInDryRun = <R>(probe: () => R): R => {
+        this.#driver.exec('BEGIN IMMEDIATE')
+        let probeError: unknown
+        let hasProbeError = false
+        let value!: R
+        try {
+          for (const op of pendingWrites) {
+            op()
+          }
+          value = probe()
+        } catch (error) {
+          probeError = error
+          hasProbeError = true
         }
-        while (pendingWrites.length > 0) {
-          const op = pendingWrites.shift()!
-          op()
+        try {
+          if (this.#driver.inTransaction) {
+            this.#driver.exec('ROLLBACK')
+          }
+        } catch (rollbackError) {
+          if (hasProbeError) {
+            throw new AggregateError([probeError, rollbackError], 'SQLite transaction dry-run rollback failed')
+          }
+          throw rollbackError
         }
+        if (hasProbeError) throw probeError
+        return value
       }
 
       const txExecutor: SqliteExecutor = {
         exec: async (sql) => {
           assertActive()
-          flushBufferedWritesInTransaction()
-          this.#driver.exec(sql)
+          const prevHasDdl = hasDdl
+          hasDdl = true
+          try {
+            replayInDryRun(() => {
+              this.#driver.exec(sql)
+            })
+          } catch (error) {
+            hasDdl = prevHasDdl
+            throw error
+          }
+          pendingWrites.push(() => {
+            this.#driver.exec(sql)
+          })
         },
         run: async (sql, ...params) => {
           assertActive()
-          const statement = this.#prepare(sql)
-          if (txStarted) {
-            statement.run(...params)
-            return
-          }
           const frozenParams = params.map(cloneParam)
-          pendingWrites.push(() => {
-            statement.run(...frozenParams)
-          })
+          const execute = () => {
+            prepareStmt(sql).run(...frozenParams)
+          }
+          replayInDryRun(execute)
+          pendingWrites.push(execute)
         },
         runCounted: async (sql, ...params) => {
           assertActive()
-          flushBufferedWritesInTransaction()
-          return Number(this.#prepare(sql).run(...params).changes)
+          const frozenParams = params.map(cloneParam)
+          const execute = () => Number(prepareStmt(sql).run(...frozenParams).changes)
+          const changes = replayInDryRun(execute)
+          pendingWrites.push(() => {
+            execute()
+          })
+          return changes
         },
         get: async <R extends object>(sql: string, ...params: SqliteValue[]) => {
           assertActive()
-          if (pendingWrites.length > 0) {
-            flushBufferedWritesInTransaction()
+          if (pendingWrites.length === 0) {
+            return prepareStmt(sql).get(...params) as R | undefined
           }
-          return this.#prepare(sql).get(...params) as R | undefined
+          return replayInDryRun(() => prepareStmt(sql).get(...params) as R | undefined)
         },
         all: async <R extends object>(sql: string, ...params: SqliteValue[]) => {
           assertActive()
-          if (pendingWrites.length > 0) {
-            flushBufferedWritesInTransaction()
+          if (pendingWrites.length === 0) {
+            return prepareStmt(sql).all(...params) as R[]
           }
-          return this.#prepare(sql).all(...params) as R[]
+          return replayInDryRun(() => prepareStmt(sql).all(...params) as R[])
         },
       }
 
+      let result: T
       try {
-        const result = await callback(txExecutor)
-        active = false
-        if (pendingWrites.length > 0) {
-          flushBufferedWritesInTransaction()
-        }
-        if (txStarted) {
-          this.#driver.exec('COMMIT')
-        }
-        return result
+        result = await callback(txExecutor)
       } catch (callbackError) {
         active = false
         pendingWrites.length = 0
-        try {
-          if (txStarted && this.#driver.inTransaction) this.#driver.exec('ROLLBACK')
-        } catch (rollbackError) {
-          throw new AggregateError([callbackError, rollbackError], 'SQLite transaction rollback failed')
-        }
         throw callbackError
       }
+      active = false
+
+      if (pendingWrites.length > 0) {
+        this.#driver.exec('BEGIN IMMEDIATE')
+        try {
+          for (const op of pendingWrites) {
+            op()
+          }
+          this.#driver.exec('COMMIT')
+        } catch (commitError) {
+          try {
+            if (this.#driver.inTransaction) this.#driver.exec('ROLLBACK')
+          } catch (rollbackError) {
+            throw new AggregateError([commitError, rollbackError], 'SQLite transaction rollback failed')
+          }
+          throw commitError
+        } finally {
+          pendingWrites.length = 0
+          if (hasDdl) {
+            this.#statements.clear()
+          }
+        }
+      }
+
+      return result
     })
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return
+  close(): Promise<void> {
+    if (this.#closePromise !== undefined) return this.#closePromise
     this.#closed = true
-    await this.#tail.catch(() => undefined)
-    this.#statements.clear()
-    if (this.#ownsDriver && this.#driver.open) {
-      this.#driver.close()
-    }
+    this.#closePromise = (async () => {
+      await this.#tail.catch(() => undefined)
+      this.#statements.clear()
+      if (this.#ownsDriver && this.#driver.open) {
+        this.#driver.close()
+      }
+    })()
+    return this.#closePromise
   }
 
   #enqueue<T>(work: () => T | Promise<T>): Promise<T> {

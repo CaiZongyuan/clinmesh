@@ -101,6 +101,7 @@ describe('CI stage execution contracts', () => {
 
   it('keeps all frontend consumers and real browser journeys without the full Server unit suite', () => {
     const plan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
+    expect(ciCommands(plan, 'checks')).toContainEqual(['lint:ui-consistency'])
     const commands = ciCommands(plan, 'unit', '2/2')
     expect(commands).toEqual([['-r', '--filter', '@clinmesh/ui',
       '--filter', '@clinmesh/web', 'test', '--shard=2/2']])

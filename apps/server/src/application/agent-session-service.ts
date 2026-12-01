@@ -29,6 +29,7 @@ import {
   type Extension,
   type InboxState,
   type LiveState,
+  type SignalToken,
   type SubmissionId,
   type TaskId,
   type ToolRegistration,
@@ -1086,13 +1087,13 @@ export class AgentSessionService {
 
   static async open(options: AgentSessionServiceOptions): Promise<AgentSessionService> {
     const adapter = BetterSqliteAdapter.openForDatabase(options.database)
+    let harnessRef: Harness | undefined
     try {
       const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
       const registry = createRegistry()
       const artifacts = options.artifacts ?? new ArtifactService(new ArtifactRepository(options.database))
       const openArtifact = options.openArtifact ?? new OpenArtifactService({ onReport: options.onReport })
 
-      let harnessRef: Harness | undefined
       const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
       const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
       const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
@@ -1513,6 +1514,7 @@ export class AgentSessionService {
       openArtifact.setWakeHandler(params => service.handleOpenArtifactWake(params))
       return service
     } catch (error) {
+      await harnessRef?.close(BACKGROUND_CONTEXT).catch(() => undefined)
       await adapter.close().catch(() => undefined)
       throw error
     }
@@ -1612,18 +1614,103 @@ export class AgentSessionService {
     })
   }
 
-  async #refreshProviderBindingIfProvided(
+  async #bindWakeProviderIfNeeded(
     conversation: Conversation,
     actor: ActorContext,
     headers: Headers,
-  ): Promise<void> {
+  ): Promise<{ providerSessionId: string; bindingToken: string } | null> {
     const providerSessionId = await this.#ensureProviderSessionId(conversation)
-    if (this.#providers.hasEphemeralBinding(providerSessionId)) return
+    if (this.#providers.hasEphemeralBinding(providerSessionId)) return null
     const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
       allowLocalProviders: actor.roleCode === 'administrator',
     })
-    if (resolved === null) return
-    this.#providers.bindTurn(providerSessionId, resolved)
+    if (resolved === null) return null
+
+    const hasExplicitLlmHeaders = Boolean(
+      headers.get(LLM_RUNTIME_HEADERS.mode)?.trim()
+      || headers.get(LLM_RUNTIME_HEADERS.provider)?.trim()
+      || headers.get(LLM_RUNTIME_HEADERS.apiKey)?.trim()
+      || headers.get(LLM_RUNTIME_HEADERS.localProvider)?.trim(),
+    )
+    if (!hasExplicitLlmHeaders) {
+      const agent = await conversation.agent(BACKGROUND_CONTEXT).catch(() => undefined)
+      const persistedProvider = agent?.model?.provider
+      if (persistedProvider !== undefined && persistedProvider !== resolved.internalProviderId) {
+        return null
+      }
+    }
+
+    const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+    return { providerSessionId, bindingToken }
+  }
+
+  async #scheduleWakeBindingRelease(
+    conversation: Conversation,
+    binding: { providerSessionId: string; bindingToken: string } | null,
+    activeSubmissionId: SubmissionId | undefined,
+  ): Promise<void> {
+    if (binding === null) return
+    const { providerSessionId, bindingToken } = binding
+    const release = async () => {
+      this.#providers.releaseTurn(providerSessionId, bindingToken)
+      const nextQueued = this.#providers.peekActiveTurnConfig(providerSessionId)
+      if (nextQueued !== undefined) {
+        await conversation.configure({
+          model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
+          thinkingLevel: nextQueued.thinkingLevel,
+        }, BACKGROUND_CONTEXT).catch(() => undefined)
+      }
+    }
+    const submission = activeSubmissionId === undefined
+      ? undefined
+      : await this.#harness.submission(activeSubmissionId, BACKGROUND_CONTEXT).catch(() => undefined)
+    if (submission !== undefined) {
+      this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+      void submission.wait(BACKGROUND_CONTEXT)
+        .then(() => undefined, () => undefined)
+        .finally(async () => {
+          this.#queuedBindingBySubmission.delete(submission.id)
+          await release()
+        })
+      return
+    }
+    void conversation.waitForIdle(BACKGROUND_CONTEXT)
+      .then(() => undefined, () => undefined)
+      .finally(() => release())
+  }
+
+  async #deliverWakeSignal<T>(
+    conversation: Conversation,
+    meta: StoredSessionMeta,
+    actor: ActorContext,
+    headers: Headers,
+    taskId: TaskId,
+    token: SignalToken<T>,
+    key: string,
+    value: T,
+  ) {
+    const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+    const activeSubmissionId = liveBefore?.run?.inputs?.[0]
+    this.#activeActorByConversation.set(conversation.id, actor.actorId)
+    this.#bindEphemeralHisAuth(conversation.id, meta, headers)
+    const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, actor, headers)
+
+    try {
+      const delivery = await this.#harness.signal(taskId, token, key, value, BACKGROUND_CONTEXT)
+      if (delivery === 'not_found' || delivery === 'closed') {
+        if (wakeBinding !== null) {
+          this.#providers.releaseTurn(wakeBinding.providerSessionId, wakeBinding.bindingToken)
+        }
+      } else {
+        await this.#scheduleWakeBindingRelease(conversation, wakeBinding, activeSubmissionId)
+      }
+      return delivery
+    } catch (error) {
+      if (wakeBinding !== null) {
+        this.#providers.releaseTurn(wakeBinding.providerSessionId, wakeBinding.bindingToken)
+      }
+      throw error
+    }
   }
 
   get providers(): ClinMeshProviderRegistry {
@@ -2568,12 +2655,12 @@ export class AgentSessionService {
       throw new AgentSessionError('AGENT_APPROVAL_NOT_FOUND', '未找到待确认的高危操作，可能已处理或已超时。', 404)
     }
 
-    // Refresh ephemeral clinician cookie/origin (and LLM binding if headers provided) before waking
-    this.#activeActorByConversation.set(conversation.id, actor.actorId)
-    this.#bindEphemeralHisAuth(conversation.id, meta, headers)
-    await this.#refreshProviderBindingIfProvided(conversation, actor, headers)
-
-    const delivery = await this.#harness.signal(
+    // Refresh ephemeral clinician cookie/origin (and bounded LLM binding if needed) before waking
+    const delivery = await this.#deliverWakeSignal(
+      conversation,
+      meta,
+      actor,
+      headers,
       pending.taskId as TaskId,
       ClinicianApprovalSignal,
       approvalId,
@@ -2581,7 +2668,6 @@ export class AgentSessionService {
         approved: input.approved,
         ...(input.reason === undefined ? {} : { reason: input.reason }),
       },
-      BACKGROUND_CONTEXT,
     )
     if (delivery === 'not_found' || delivery === 'closed') {
       await conversation.commit(async (tx) => {
@@ -2606,11 +2692,12 @@ export class AgentSessionService {
       return { delivered: false }
     }
 
-    // Refresh ephemeral clinician cookie/origin (and LLM binding if headers provided) before waking
-    this.#activeActorByConversation.set(conversation.id, actor.actorId)
-    this.#bindEphemeralHisAuth(conversation.id, meta, headers)
-    await this.#refreshProviderBindingIfProvided(conversation, actor, headers)
-    const delivery = await this.#harness.signal(
+    // Refresh ephemeral clinician cookie/origin (and bounded LLM binding if needed) before waking
+    const delivery = await this.#deliverWakeSignal(
+      conversation,
+      meta,
+      actor,
+      headers,
       pending.taskId as TaskId,
       UiBridgeResultSignal,
       requestId,
@@ -2619,7 +2706,6 @@ export class AgentSessionService {
         ...(input.resultJson === undefined ? {} : { resultJson: input.resultJson }),
         ...(input.error === undefined ? {} : { error: input.error }),
       },
-      BACKGROUND_CONTEXT,
     )
     if (delivery === 'not_found' || delivery === 'closed') {
       await conversation.commit(async (tx) => {

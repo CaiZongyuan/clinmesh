@@ -27,7 +27,9 @@ import {
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { AgentSessionService } from '../src/application/agent-session-service.ts'
+import { ArtifactService } from '../src/application/artifact-service.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
+import { ArtifactRepository } from '../src/infrastructure/sqlite/artifact-repository.ts'
 import {
   classifyLlmError,
   ClinMeshProviderRegistry,
@@ -1887,6 +1889,8 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     await asyncTxStartedPromise
 
     // While BetterSqliteAdapter.transaction() is parked on an async await, execute 25 synchronous HIS writes
+    // and real ArtifactService writes on the main SQLite connection.
+    const artifactService = new ArtifactService(new ArtifactRepository(runtime.database))
     const syncErrors: unknown[] = []
     for (let i = 0; i < 25; i++) {
       try {
@@ -1898,11 +1902,55 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         syncErrors.push(error)
       }
     }
+    for (let i = 0; i < 5; i++) {
+      try {
+        artifactService.createArtifact({
+          actor: {
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            roleCode: 'outpatient-doctor',
+            actorId: 'actor-doctor-demo',
+          },
+          scope: { encounterId: null, caseId: null, patientId: null },
+          originatingSessionId: 'asess-wal-concurrency',
+          originatingCallId: `call-wal-${i}`,
+          kind: 'markdown',
+          title: `并发产物-${i}`,
+          content: `# 并发产物 ${i}`,
+          idempotencyScope: 'wal-concurrency-test',
+          idempotencyKey: `wal-artifact-idem-${i}`,
+        })
+      } catch (error) {
+        syncErrors.push(error)
+      }
+    }
     expect(syncErrors).toEqual([])
 
     // Also verify interleaved microtask stress: concurrent adapter transactions + synchronous HIS writes
     releaseAsyncBarrier()
     await expect(heldAsyncTx).resolves.toBe('committed')
+
+    // Verify awaited tx.run() rejects immediately inside callback try/catch on constraint violations
+    // rather than deferring failure past callback return, while still committing valid writes atomically.
+    runtime.database.driver.exec(`
+      CREATE TABLE IF NOT EXISTS _test_pi_unique_writes (id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE);
+    `)
+    let caughtImmediateConstraintError = false
+    let observedFalseSuccess = false
+    await adapter.transaction(async (tx) => {
+      await tx.run('INSERT INTO _test_pi_unique_writes (code) VALUES (?)', 'dup-code')
+      try {
+        await tx.run('INSERT INTO _test_pi_unique_writes (code) VALUES (?)', 'dup-code')
+        observedFalseSuccess = true
+      } catch (error) {
+        caughtImmediateConstraintError = error instanceof Error && /UNIQUE/i.test(error.message)
+      }
+      await tx.run('INSERT INTO _test_pi_unique_writes (code) VALUES (?)', 'after-caught-dup')
+    })
+    expect(caughtImmediateConstraintError).toBe(true)
+    expect(observedFalseSuccess).toBe(false)
+    const uniqueRows = runtime.database.driver.prepare('SELECT code FROM _test_pi_unique_writes ORDER BY id').all() as Array<{ code: string }>
+    expect(uniqueRows.map(r => r.code)).toEqual(['dup-code', 'after-caught-dup'])
 
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const interleavedResults = await Promise.all([
@@ -1925,12 +1973,16 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
 
     const hisCount = (runtime.database.driver.prepare('SELECT COUNT(*) AS cnt FROM _test_his_sync_writes').get() as { cnt: number }).cnt
     const piCount = (runtime.database.driver.prepare('SELECT COUNT(*) AS cnt FROM _test_pi_async_writes').get() as { cnt: number }).cnt
+    const artifactCount = (runtime.database.driver.prepare(
+      `SELECT COUNT(*) AS cnt FROM agent_artifacts WHERE originating_session_id = 'asess-wal-concurrency'`,
+    ).get() as { cnt: number }).cnt
     expect(hisCount).toBe(37)
     expect(piCount).toBe(2)
+    expect(artifactCount).toBe(5)
     expect(runtime.database.diagnostics().integrity).toBe('ok')
 
-    // 3. Closing AgentSessionService closes ONLY the isolated adapter connection, leaving main DB handle open until runtime.close()
-    await agentSessions.close()
+    // 3. Concurrent adapter.close() calls both await drain & driver close before resolving; main DB stays open
+    await Promise.all([agentSessions.close(), adapter.close(), adapter.close()])
     expect(adapter.isDriverOpen).toBe(false)
     expect(runtime.database.driver.open).toBe(true)
 
@@ -2051,7 +2103,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const ttlSessions = await AgentSessionService.open({
       database: ttlDb,
       providers: ttlProviders,
-      hisAuthTtlMs: 25,
+      hisAuthTtlMs: 150,
     })
     try {
       const actor = {
@@ -2071,7 +2123,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       })
       await ttlSessions.sendClinicianMessage(actor, createdTtl.session.sessionId, { content: '测试过期清理' }, headers)
       expect(ttlSessions.activeHisAuthCount).toBe(1)
-      await new Promise(resolve => setTimeout(resolve, 45))
+      await new Promise(resolve => setTimeout(resolve, 220))
       expect(ttlSessions.activeHisAuthCount).toBe(0)
     } finally {
       await ttlSessions.close()

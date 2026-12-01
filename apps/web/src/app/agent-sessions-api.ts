@@ -290,6 +290,9 @@ export function resolveAgentApproval(
     `/api/agents/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
     agentSessionDetailSchema,
     input,
+    {
+      extraHeaders: buildLlmRequestHeaders('assistant'),
+    },
   )
 }
 
@@ -302,6 +305,9 @@ export function submitAgentUiBridgeResult(
     `/api/agents/sessions/${encodeURIComponent(sessionId)}/ui-bridge/${encodeURIComponent(requestId)}`,
     uiBridgeResultResponseSchema,
     input,
+    {
+      extraHeaders: buildLlmRequestHeaders('assistant'),
+    },
   )
 }
 
