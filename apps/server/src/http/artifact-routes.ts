@@ -23,7 +23,7 @@ const artifactListQuerySchema = z.object({
 
 const artifactVersionListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
-  cursor: z.string().trim().regex(/^\d+$/).max(16).optional(),
+  cursor: z.string().trim().regex(/^(?:rev:[1-9]\d*|\d+)$/).max(24).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 }).strict()
 

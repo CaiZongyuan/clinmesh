@@ -265,17 +265,31 @@ export class ArtifactService {
     }
     this.assertCanAccessArtifact(actor, artifact, options.sessionScope)
     const limit = Math.min(100, Math.max(1, options.limit ?? 50))
-    const rawOffset = options.cursor !== undefined
-      ? Number(options.cursor)
-      : (options.offset ?? 0)
-    const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
-    const { rows, total } = this.#repository.listVersions(artifact.id, limit, offset)
-    const nextOffset = offset + rows.length
+    let beforeRevision: number | undefined
+    let offset = 0
+    if (options.cursor !== undefined) {
+      const revMatch = /^rev:([1-9]\d*)$/.exec(options.cursor)
+      if (revMatch?.[1] !== undefined) {
+        beforeRevision = Number(revMatch[1])
+      } else {
+        const rawOffset = Number(options.cursor)
+        if (Number.isInteger(rawOffset) && rawOffset >= 0) {
+          offset = rawOffset
+        }
+      }
+    } else if (options.offset !== undefined && Number.isInteger(options.offset) && options.offset >= 0) {
+      offset = options.offset
+    }
+    const { rows, total, hasMore } = this.#repository.listVersions(artifact.id, limit, {
+      beforeRevision,
+      offset,
+    })
+    const lastRow = rows[rows.length - 1]
     return {
       artifactId: artifact.id,
       versions: rows.map(mapVersionSummaryRow),
       total,
-      nextCursor: nextOffset < total ? String(nextOffset) : null,
+      nextCursor: hasMore && lastRow !== undefined ? `rev:${lastRow.revision}` : null,
     }
   }
 

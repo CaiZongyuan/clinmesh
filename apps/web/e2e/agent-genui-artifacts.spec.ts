@@ -360,7 +360,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     expect(versionsPage1.total).toBe(2)
     expect(versionsPage1.versions).toHaveLength(1)
     expect(versionsPage1.versions[0]?.revision).toBe(2)
-    expect(versionsPage1.nextCursor).toBe('1')
+    expect(versionsPage1.nextCursor).toBe('rev:2')
     const versionsPage2Res = await page.request.get(
       `${server.origin}/api/artifacts/${timelineArtifactId}/versions?limit=1&cursor=${versionsPage1.nextCursor}`,
     )

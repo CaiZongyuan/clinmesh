@@ -188,7 +188,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
       }
       if (url.pathname === '/api/artifacts/art_0123456789ab/versions') {
         const cursor = url.searchParams.get('cursor')
-        if (cursor === '2') {
+        if (cursor === 'rev:2') {
           return new Response(JSON.stringify({
             artifactId: 'art_0123456789ab',
             versions: [
@@ -1075,7 +1075,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
       if (url.pathname === '/api/artifacts/art_0123456789ab/versions') {
         const cursor = url.searchParams.get('cursor')
         requestedCursors.push(cursor)
-        if (cursor === '2') {
+        if (cursor === 'rev:2') {
           return new Response(JSON.stringify({
             artifactId: 'art_0123456789ab',
             versions: [
@@ -1137,7 +1137,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
             },
           ],
           total: 3,
-          nextCursor: '2',
+          nextCursor: 'rev:2',
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       return new Response('{}', { status: 404 })
@@ -1171,7 +1171,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
         expect(screen.getByText('v1')).toBeTruthy()
         expect(screen.queryByTestId('artifact-versions-load-more')).toBeNull()
       })
-      expect(requestedCursors).toEqual([null, '2'])
+      expect(requestedCursors).toEqual([null, 'rev:2'])
     } finally {
       unmount()
       queryClient.clear()

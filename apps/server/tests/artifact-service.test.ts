@@ -414,7 +414,18 @@ describe('ArtifactService dual-role access, cross-role widget promotion, and ver
     const page1 = listArtifactVersionsResponseSchema.parse(await page1Res.json())
     expect(page1.versions.map(v => v.revision)).toEqual([5, 4])
     expect(page1.total).toBe(5)
-    expect(page1.nextCursor).toBe('2')
+    expect(page1.nextCursor).toBe('rev:4')
+
+    // Append a new revision (v6) between page 1 and page 2: keyset cursor must NOT repeat v4 or skip older versions
+    runtime.artifacts.updateArtifact({
+      actor: ctx.actor,
+      sourceSessionId: 'asess-paging-test',
+      artifactId: created.artifact.artifactId,
+      expectedVersionId,
+      content: '版本 6 正文（翻页期间新增）',
+      idempotencyScope: 'test-paging',
+      idempotencyKey: 'paging-v6',
+    })
 
     const page2Res = await runtime.app.request(
       `/api/artifacts/${created.artifact.artifactId}/versions?limit=2&cursor=${page1.nextCursor}`,
@@ -423,8 +434,8 @@ describe('ArtifactService dual-role access, cross-role widget promotion, and ver
     expect(page2Res.status).toBe(200)
     const page2 = listArtifactVersionsResponseSchema.parse(await page2Res.json())
     expect(page2.versions.map(v => v.revision)).toEqual([3, 2])
-    expect(page2.total).toBe(5)
-    expect(page2.nextCursor).toBe('4')
+    expect(page2.total).toBe(6)
+    expect(page2.nextCursor).toBe('rev:2')
 
     const page3Res = await runtime.app.request(
       `/api/artifacts/${created.artifact.artifactId}/versions?limit=2&cursor=${page2.nextCursor}`,
@@ -433,18 +444,18 @@ describe('ArtifactService dual-role access, cross-role widget promotion, and ver
     expect(page3Res.status).toBe(200)
     const page3 = listArtifactVersionsResponseSchema.parse(await page3Res.json())
     expect(page3.versions.map(v => v.revision)).toEqual([1])
-    expect(page3.total).toBe(5)
+    expect(page3.total).toBe(6)
     expect(page3.nextCursor).toBeNull()
 
     // Offset parameter also works directly
     const offsetRes = await runtime.app.request(
-      `/api/artifacts/${created.artifact.artifactId}/versions?limit=2&offset=3`,
+      `/api/artifacts/${created.artifact.artifactId}/versions?limit=2&offset=4`,
       { headers: { cookie: doctorCookie } },
     )
     expect(offsetRes.status).toBe(200)
     const offsetPage = listArtifactVersionsResponseSchema.parse(await offsetRes.json())
     expect(offsetPage.versions.map(v => v.revision)).toEqual([2, 1])
-    expect(offsetPage.total).toBe(5)
+    expect(offsetPage.total).toBe(6)
     expect(offsetPage.nextCursor).toBeNull()
 
     // Invalid cursor returns 400

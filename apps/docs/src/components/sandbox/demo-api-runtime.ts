@@ -2007,21 +2007,34 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       const artId = decodeURIComponent(artVersionsMatch[1])
       const stored = state.artifacts.get(artId)
       if (!stored) return errorResponse(404, 'ARTIFACT_NOT_FOUND', `Artifact ${artId} not found`)
-      const allVersions = stored.versions.map(({ content: _content, ...summary }) => summary)
+      const allVersions = [...stored.versions]
+        .sort((a, b) => b.revision - a.revision)
+        .map(({ content: _content, ...summary }) => summary)
       const limitParam = parsedUrl.searchParams.get('limit')
       const cursorParam = parsedUrl.searchParams.get('cursor')
       const offsetParam = parsedUrl.searchParams.get('offset')
       const parsedLimit = limitParam !== null ? Number(limitParam) : 50
       const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(100, parsedLimit) : 50
-      const rawOffset = cursorParam !== null ? Number(cursorParam) : (offsetParam !== null ? Number(offsetParam) : 0)
-      const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
-      const page = allVersions.slice(offset, offset + limit)
-      const nextOffset = offset + page.length
+      const revMatch = cursorParam !== null ? /^rev:([1-9]\d*)$/.exec(cursorParam.trim()) : null
+      let page: typeof allVersions
+      let hasMore = false
+      if (revMatch?.[1] !== undefined) {
+        const beforeRevision = Number(revMatch[1])
+        const older = allVersions.filter(v => v.revision < beforeRevision)
+        page = older.slice(0, limit)
+        hasMore = older.length > limit
+      } else {
+        const rawOffset = cursorParam !== null ? Number(cursorParam) : (offsetParam !== null ? Number(offsetParam) : 0)
+        const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
+        page = allVersions.slice(offset, offset + limit)
+        hasMore = offset + page.length < allVersions.length
+      }
+      const lastItem = page[page.length - 1]
       return jsonResponse({
         artifactId: artId,
         versions: page,
         total: allVersions.length,
-        nextCursor: nextOffset < allVersions.length ? String(nextOffset) : null,
+        nextCursor: hasMore && lastItem !== undefined ? `rev:${lastItem.revision}` : null,
       })
     }
     const artDetailMatch = /^\/api\/artifacts\/([^/]+)$/.exec(pathname)

@@ -195,10 +195,10 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     expect(page1.versions).toHaveLength(1)
     expect(page1.versions[0]?.revision).toBe(2)
     expect(page1.total).toBe(2)
-    expect(page1.nextCursor).toBe('1')
+    expect(page1.nextCursor).toBe('rev:2')
 
     const page2 = listArtifactVersionsResponseSchema.parse(
-      await fetchJson(runtime, `/api/artifacts/${SANDBOX_BRIEF_ARTIFACT_ID}/versions?limit=1&cursor=1`),
+      await fetchJson(runtime, `/api/artifacts/${SANDBOX_BRIEF_ARTIFACT_ID}/versions?limit=1&cursor=${page1.nextCursor}`),
     )
     expect(page2.versions).toHaveLength(1)
     expect(page2.versions[0]?.revision).toBe(1)

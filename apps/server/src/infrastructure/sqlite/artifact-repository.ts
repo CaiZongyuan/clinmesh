@@ -182,19 +182,33 @@ export class ArtifactRepository {
     ).get(scope, key) as ArtifactVersionRow | undefined
   }
 
-  listVersions(artifactId: string, limit = 50, offset = 0): { rows: ArtifactVersionRow[]; total: number } {
+  listVersions(
+    artifactId: string,
+    limit = 50,
+    options: { beforeRevision?: number | undefined; offset?: number | undefined } = {},
+  ): { rows: ArtifactVersionRow[]; total: number; hasMore: boolean } {
     const countRow = this.#database.driver.prepare(
       'SELECT COUNT(*) AS count FROM agent_artifact_versions WHERE artifact_id = ?',
     ).get(artifactId) as { count: number }
 
-    const rows = this.#database.driver.prepare(`
-      SELECT * FROM agent_artifact_versions
-      WHERE artifact_id = ?
-      ORDER BY revision DESC
-      LIMIT ? OFFSET ?
-    `).all(artifactId, limit, offset) as ArtifactVersionRow[]
+    const fetchLimit = limit + 1
+    const fetched = options.beforeRevision !== undefined
+      ? this.#database.driver.prepare(`
+          SELECT * FROM agent_artifact_versions
+          WHERE artifact_id = ? AND revision < ?
+          ORDER BY revision DESC
+          LIMIT ?
+        `).all(artifactId, options.beforeRevision, fetchLimit) as ArtifactVersionRow[]
+      : this.#database.driver.prepare(`
+          SELECT * FROM agent_artifact_versions
+          WHERE artifact_id = ?
+          ORDER BY revision DESC
+          LIMIT ? OFFSET ?
+        `).all(artifactId, fetchLimit, options.offset ?? 0) as ArtifactVersionRow[]
 
-    return { rows, total: countRow.count }
+    const hasMore = fetched.length > limit
+    const rows = hasMore ? fetched.slice(0, limit) : fetched
+    return { rows, total: countRow.count, hasMore }
   }
 
   listScopedArtifacts(input: {
