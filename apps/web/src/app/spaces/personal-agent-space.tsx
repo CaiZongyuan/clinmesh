@@ -51,6 +51,7 @@ import {
   listClinicianMemories,
   updateClinicianMemory,
 } from '../agent-sessions-api.ts'
+import { agentQueryKeys } from '../assistant/agent-query-keys.ts'
 import { getArtifactDetail, listArtifacts } from '../assistant/artifact-api.ts'
 import { artifactKindMeta } from '../assistant/artifact-card.tsx'
 import { exportArtifactToOfflineFile } from '../assistant/artifact-export.ts'
@@ -157,19 +158,28 @@ export function PersonalAgentSpace({
     return () => window.clearTimeout(timer)
   }, [artifactSearch])
 
-  const memoryQueryKey = ['clinician-memories', session.actor.workspaceId, session.actor.roleCode] as const
+  const actorScope = {
+    workspaceId: session.actor.workspaceId,
+    epoch: session.actor.epoch,
+    roleCode: session.actor.roleCode,
+  } as const
+
+  const memoryQueryKey = agentQueryKeys.clinicianMemories({
+    workspaceId: session.actor.workspaceId,
+    roleCode: session.actor.roleCode,
+  })
   const memoryQuery = useQuery({
     queryKey: memoryQueryKey,
     queryFn: ({ signal }) => listClinicianMemories(signal),
   })
 
   const catalogQuery = useQuery({
-    queryKey: ['llm-provider-catalog'],
+    queryKey: agentQueryKeys.llmProviderCatalog(),
     queryFn: ({ signal }) => getLlmProviderCatalog({ signal }),
   })
 
   const sessionsQuery = useQuery({
-    queryKey: ['agent-sessions-all', session.actor.workspaceId, session.actor.epoch, session.actor.roleCode],
+    queryKey: agentQueryKeys.sessionListAll(actorScope),
     queryFn: ({ signal }) => listAgentSessions(undefined, signal),
   })
 
@@ -190,7 +200,7 @@ export function PersonalAgentSpace({
   })
 
   const capabilitiesQuery = useQuery({
-    queryKey: ['agent-capabilities', session.actor.roleCode],
+    queryKey: agentQueryKeys.capabilities(session.actor.roleCode),
     queryFn: ({ signal }) => getAgentCapabilities(signal),
     enabled: tab === 'skills',
   })

@@ -35,6 +35,7 @@ import {
   getLlmProviderStatus,
   testLlmProvider,
 } from './agent-sessions-api.ts'
+import { agentQueryKeys } from './assistant/agent-query-keys.ts'
 import {
   DEFAULT_PROVIDER_BASE_URLS,
   DEFAULT_PROVIDER_MODELS,
@@ -78,12 +79,12 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
   const [savedNotice, setSavedNotice] = useState(false)
 
   const serverStatus = useQuery({
-    queryKey: ['llm-provider-status'],
+    queryKey: agentQueryKeys.llmProviderStatus(),
     queryFn: ({ signal }) => getLlmProviderStatus(signal),
   })
 
   const providerCatalog = useQuery({
-    queryKey: ['llm-provider-catalog'],
+    queryKey: agentQueryKeys.llmProviderCatalog(),
     queryFn: ({ signal }) => getLlmProviderCatalog({ signal }),
     staleTime: 30_000,
     retry: false,
@@ -92,7 +93,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
   const refreshCatalog = useMutation({
     mutationFn: () => getLlmProviderCatalog({ refresh: true }),
     onSuccess: (fresh) => {
-      queryClient.setQueryData(['llm-provider-catalog'], fresh)
+      queryClient.setQueryData(agentQueryKeys.llmProviderCatalog(), fresh)
     },
   })
 
