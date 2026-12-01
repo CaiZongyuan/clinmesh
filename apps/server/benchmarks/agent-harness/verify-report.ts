@@ -3,8 +3,8 @@ import { pathToFileURL } from 'node:url'
 import { chromium } from '@playwright/test'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..', '..')
-const reportPath = resolve(REPO_ROOT, 'benchmarks', 'agent-harness', 'report.html')
-const outDir = process.argv[2] ?? resolve(REPO_ROOT, 'benchmarks', 'agent-harness', 'screenshots')
+const reportPath = resolve(REPO_ROOT, '.data', 'benchmarks', 'agent-harness', 'report.html')
+const outDir = process.argv[2] ?? resolve(REPO_ROOT, '.data', 'benchmarks', 'agent-harness', 'screenshots')
 
 async function main(): Promise<void> {
   const browser = await chromium.launch({

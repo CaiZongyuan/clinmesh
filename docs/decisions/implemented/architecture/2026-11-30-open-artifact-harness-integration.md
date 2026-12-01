@@ -36,5 +36,6 @@ ClinMesh 已内置面向临床只读展示的轻量 Generative UI（`show_widget
 ## Consequences
 
 - **外部守护进程与隔离边界**：`@open-artifact/cli` 为可选本机外部守护进程，其生成的产物保存在本机 Open Artifact 目录，不纳入 ClinMesh SQLite 事务、Epoch 重置与病例级强隔离；设置页与工作室页签均显式提示严禁写入真实患者隐私或密钥，且默认关闭临床抽屉接入。
-- **依赖与测试验证**：工作区接入 `@open-artifact/cli@0.18.0`、`@open-artifact/harness-kit@0.18.0` 与 `@open-artifact/protocol@0.18.0`；服务端假 daemon 集成测试（`open-artifact-integration.test.ts`）覆盖默认零开销、抽屉／患者代理隔离、路径监禁越界拦截、双向评论 `resumed`/`drafted` 唤醒与 token 零泄露；真实本机 `@open-artifact/cli@0.18.0` daemon 冒烟实测拉起全部 9 种内置类型、创建并打开 Docs 与 Slides 产物且 `harness.wrote` 成功回执；前端单测覆盖 `embedOrigins` 拦截、设置页与 `/agents` 9 大类型工作室入口。
+- **依赖口径与部分取代关系**：因服务端与前端代码静态导入 `@open-artifact/harness-kit` 与 `@open-artifact/protocol`，`apps/server/package.json`（`@open-artifact/cli`、`@open-artifact/harness-kit`、`@open-artifact/protocol`）与 `apps/web/package.json`（`@open-artifact/harness-kit`）将其声明为 `dependencies`，外部守护进程与二进制运行时默认关闭、按需启动并在未启用或运行时缺失时优雅降级、保持零临床抽屉开销；本决策部分取代 [对话流式动效底座、分入口能力隔离与轻量 Generative UI / Artifacts 架构](2026-11-29-agent-ux-motion-and-lightweight-genui-artifacts.md) 对 Open Artifact 服务端依赖的约束，同时保留其内置轻量 Widget / SQLite Artifact 的全部单向只读边界。
+- **测试验证**：服务端假 daemon 集成测试（`open-artifact-integration.test.ts`）覆盖默认零开销、抽屉／患者代理隔离、路径监禁越界拦截、双向评论 `resumed`/`drafted` 唤醒与 token 零泄露；真实本机 `@open-artifact/cli@0.18.0` daemon 冒烟实测拉起全部 9 种内置类型、创建并打开 Docs 与 Slides 产物且 `harness.wrote` 成功回执；前端单测覆盖 `embedOrigins` 拦截、设置页与 `/agents` 9 大类型工作室入口。
 - **生命周期清理**：`AgentSessionService.close()` 与 `runtime.close()` 同步关闭 Harness 连接，保证测试与开发服务退出不残留悬挂 WebSocket 句柄。

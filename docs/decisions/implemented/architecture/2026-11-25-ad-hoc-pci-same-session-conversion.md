@@ -23,7 +23,7 @@ Status: implemented
    - 阶段 2 Ad-hoc PCI 命中同 `serviceId` 护理绑定且同申请 `primary` 阶段已计收该项护理时，不再生成第二条护理费用行，省略 `linkedNursing` 并在 `previewCompletion` 与已完成 `execution` 上显式返回 `sameSessionNursingIncluded: true`；`InpatientDrg.costProjection` 同步排除重复护理承诺；两阶段术式费（`800 + 1,800` 元）、实际耗材与各自 `MedicationAdministration.partOf` 指向本阶段 `Procedure` 的台内基数用药照常全额计费。
 3. **显式在院主操作确认与兼容零漂移**：
    - 绝不自动改写病案主操作；Web 手术页在同台 PCI 完成后提供一键显式 CTA（「确认 `36.0700` 为在院主操作」）调用 `inpatient.record.submit` 保存并刷新 DRG 预分组至 `FM39`。
-   - 所有新增契约字段均设为可选，并在普通单阶段／历史记录上省略输出，保持既有分台 PCI 黄金基线、归档 `sourcesHash` 与 `pciDataPackage` 零漂移；不新增住院 DSH 写工具（沿用 `#527` 边界）。
+   - 所有新增契约字段均设为可选，并在普通单阶段／历史记录上省略输出，保持既有分台 PCI 黄金基线、归档 `sourcesHash` 与 `pciDataPackage` 零漂移；住院操作由 standalone Web 工作台、Agent CLI 与受审批约束的内置临床助手统一承接。
 
 ## Alternatives considered
 
