@@ -109,6 +109,8 @@ export type GetArtifactDetailResponse = z.infer<typeof getArtifactDetailResponse
 export const listArtifactVersionsResponseSchema = z.object({
   artifactId: artifactIdSchema,
   versions: z.array(artifactVersionSummarySchema),
+  total: z.number().int().nonnegative(),
+  nextCursor: z.string().nullable(),
 }).strict()
 export type ListArtifactVersionsResponse = z.infer<typeof listArtifactVersionsResponseSchema>
 

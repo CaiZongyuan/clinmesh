@@ -10,6 +10,10 @@ import {
   fauxThinking,
   type AssistantMessage,
 } from '@earendil-works/pi-ai'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import {
+  type ConversationId,
+} from '@earendil-works/pi-durable'
 import {
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
@@ -27,7 +31,7 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { AgentSessionService } from '../src/application/agent-session-service.ts'
+import { AgentDoc, AgentSessionService } from '../src/application/agent-session-service.ts'
 import { ArtifactService } from '../src/application/artifact-service.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
 import { ArtifactRepository } from '../src/infrastructure/sqlite/artifact-repository.ts'
@@ -2692,5 +2696,116 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       },
     })
     expect(wakeAnswer).toBe('failed')
+  })
+
+  it('rejects /compact with 409 AGENT_SESSION_BUSY when busy or concurrent and restores full extensions, thinkingLevel, instructions, and compaction policy afterward (#640)', async () => {
+    const turnGate: { release: () => void } = { release: () => {} }
+    const compactGate: { release: () => void } = { release: () => {} }
+    let turnStarted: (() => void) | null = null
+    let compactStarted: (() => void) | null = null
+    const turnStartedPromise = new Promise<void>(resolve => { turnStarted = resolve })
+    const compactStartedPromise = new Promise<void>(resolve => { compactStarted = resolve })
+    let mode: 'blocking-turn' | 'blocking-compact' | 'normal' = 'blocking-turn'
+
+    const { runtime } = await createTestRuntime({
+      withPersonaProvider: true,
+      mockResponder: async () => {
+        if (mode === 'blocking-turn') {
+          turnStarted?.()
+          await new Promise<void>(resolve => { turnGate.release = resolve })
+          return fauxAssistantMessage([fauxText('第一轮回复已完成，包含完整的临床分析内容。')])
+        }
+        if (mode === 'blocking-compact') {
+          compactStarted?.()
+          await new Promise<void>(resolve => { compactGate.release = resolve })
+          return fauxAssistantMessage([fauxText('压缩摘要：保留关键临床主诉与检验信息。')])
+        }
+        return fauxAssistantMessage([fauxText('正常回复。')])
+      },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Compact 还原测试会话', presentationEnabled: true }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    const headers = {
+      cookie: doctorCookie,
+      origin,
+      'content-type': 'application/json',
+      [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      [LLM_RUNTIME_HEADERS.provider]: 'mock',
+      [LLM_RUNTIME_HEADERS.modelId]: 'clinmesh-mock',
+      [LLM_RUNTIME_HEADERS.reasoningEffort]: 'medium',
+    }
+    const snapCtx = BACKGROUND_CONTEXT
+
+    // Snapshot baseline configured extensions before /compact
+    const baselineAgent = await runtime.agentSessions.harness.snapshot(AgentDoc, convId, snapCtx)
+    expect(baselineAgent).toBeDefined()
+    expect(Array.isArray(baselineAgent?.extensions)).toBe(true)
+    const baselineExtensionCount = Array.isArray(baselineAgent?.extensions) ? baselineAgent.extensions.length : 0
+    expect(baselineExtensionCount).toBeGreaterThan(2)
+
+    // 1. Start an in-flight turn -> /compact MUST reject with 409 AGENT_SESSION_BUSY
+    const sendPromise = runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ content: '帮我分析当前病例' }),
+    })
+    await turnStartedPromise
+    const busyCompactRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/compact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ instructions: '测试忙态拒绝' }),
+    })
+    expect(busyCompactRes.status).toBe(409)
+    const busyBody = (await busyCompactRes.json()) as { error: { code: string } }
+    expect(busyBody.error.code).toBe('AGENT_SESSION_BUSY')
+
+    // Release first turn and wait for idle
+    turnGate.release()
+    await sendPromise
+    await waitForSessionIdle(runtime, doctorCookie, sessionId)
+
+    const beforeCompactAgent = await runtime.agentSessions.harness.snapshot(AgentDoc, convId, snapCtx)
+    expect(beforeCompactAgent?.thinkingLevel).toBe('medium')
+    const beforeCompactExtensions = Array.isArray(beforeCompactAgent?.extensions) ? beforeCompactAgent.extensions : []
+    expect(beforeCompactExtensions.length).toBeGreaterThan(2)
+
+    // 2. Concurrent /compact requests: second request MUST hit single-session mutex and return 409 AGENT_SESSION_BUSY
+    mode = 'blocking-compact'
+    const compact1Promise = runtime.app.request(`/api/agents/sessions/${sessionId}/compact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ instructions: '第一次压缩' }),
+    })
+    await compactStartedPromise
+    const compact2Res = await runtime.app.request(`/api/agents/sessions/${sessionId}/compact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ instructions: '并发第二次压缩' }),
+    })
+    expect(compact2Res.status).toBe(409)
+    const compact2Body = (await compact2Res.json()) as { error: { code: string } }
+    expect(compact2Body.error.code).toBe('AGENT_SESSION_BUSY')
+
+    compactGate.release()
+    const compact1Res = await compact1Promise
+    expect(compact1Res.status).toBe(200)
+
+    // 3. After /compact completes, AgentDoc MUST have restored full extensions, tools, thinkingLevel, instructions, and compaction policy
+    const afterCompactAgent = await runtime.agentSessions.harness.snapshot(AgentDoc, convId, snapCtx)
+    expect(afterCompactAgent).toBeDefined()
+    const afterCompactExtensions = Array.isArray(afterCompactAgent?.extensions) ? afterCompactAgent.extensions : []
+    expect(afterCompactExtensions.length).toBe(beforeCompactExtensions.length)
+    expect(afterCompactAgent!.thinkingLevel).toBe('medium')
+    expect(afterCompactAgent!.compaction?.enabled).toBe(true)
+    expect(afterCompactAgent!.compaction?.keepRecentTokens).not.toBe(0)
+    expect(afterCompactAgent!.instructions).toContain('show_widget')
   })
 })

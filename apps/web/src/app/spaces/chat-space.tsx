@@ -223,7 +223,7 @@ export function ChatSpace({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [sidebarPeeking, setSidebarPeeking] = useState(false)
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false)
-  const [filter, setFilter] = useState<ThreadFilter>('general')
+  const [filter, setFilter] = useState<ThreadFilter>('all')
   const [searchText, setSearchText] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [draft, setDraft] = useState('')
@@ -434,14 +434,17 @@ export function ChatSpace({
 
   const tabStats = useMemo<Readonly<Record<ChatThreadFilter, ChatTabStats>>>(() => {
     const stats: Record<ChatThreadFilter, ChatTabStats> = {
+      all: { count: 0, runningCount: 0 },
       general: { count: 0, runningCount: 0 },
       outpatient: { count: 0, runningCount: 0 },
       inpatient: { count: 0, runningCount: 0 },
     }
     for (const item of allSessions) {
       const setting = resolveSessionCareSetting(item)
+      stats.all.count += 1
       stats[setting].count += 1
       if (item.status === 'running') {
+        stats.all.runningCount += 1
         stats[setting].runningCount += 1
       }
     }
@@ -466,7 +469,7 @@ export function ChatSpace({
   // Keep filter valid if the active role switches and hides a previously selected tab
   useEffect(() => {
     if (!visibleTabs.includes(filter)) {
-      setFilter('general')
+      setFilter('all')
     }
   }, [filter, visibleTabs])
 
@@ -475,15 +478,17 @@ export function ChatSpace({
     const searching = q.length > 0
 
     if (debouncedSearch.length > 0 && searchQuery.data !== undefined) {
-      return searchQuery.data.matches.map(match => ({
-        session: match.session,
-        snippet: match.snippet,
-      }))
+      return searchQuery.data.matches
+        .filter(match => filter === 'all' || resolveSessionCareSetting(match.session) === filter)
+        .map(match => ({
+          session: match.session,
+          snippet: match.snippet,
+        }))
     }
 
     return allSessions
       .filter(item => {
-        if (!searching && resolveSessionCareSetting(item) !== filter) return false
+        if (filter !== 'all' && resolveSessionCareSetting(item) !== filter) return false
         if (searching) {
           const titleHit = item.title.toLowerCase().includes(q)
           const patientHit = (item.patientName ?? '').toLowerCase().includes(q)
@@ -657,11 +662,9 @@ export function ChatSpace({
       return retryLatestAgentMessage(selectedSessionId)
     },
     onSuccess: detail => {
-      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
-      queryClient.setQueryData<AgentSessionDetail>(
-        ['chat-space-detail', detail.session.sessionId],
-        prev => mergeNewerSessionDetail(prev, detail),
-      )
+      setLiveDetail(detail)
+      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
     },
   })
 
@@ -723,11 +726,9 @@ export function ChatSpace({
       return resolveAgentApproval(selectedSessionId, approvalId, { approved })
     },
     onSuccess: detail => {
-      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
-      queryClient.setQueryData<AgentSessionDetail>(
-        ['chat-space-detail', detail.session.sessionId],
-        prev => mergeNewerSessionDetail(prev, detail),
-      )
+      setLiveDetail(detail)
+      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
     },
   })
 
@@ -752,6 +753,9 @@ export function ChatSpace({
     },
     onSuccess: detail => {
       setLiveDetail(detail)
+      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      void queryClient.invalidateQueries({ queryKey: ['agent-session-context', detail.session.sessionId] })
+      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
       setStatusNotice(zh ? '已完成上下文压缩 (/compact)' : 'Context compacted')
     },
   })
@@ -763,6 +767,9 @@ export function ChatSpace({
     },
     onSuccess: detail => {
       setLiveDetail(detail)
+      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      void queryClient.invalidateQueries({ queryKey: ['agent-session-context', detail.session.sessionId] })
+      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
       setStatusNotice(zh ? '已重置当前上下文窗口 (/reset)' : 'Context window reset')
     },
   })

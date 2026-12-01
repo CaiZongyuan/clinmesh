@@ -182,19 +182,39 @@ export class ArtifactRepository {
     ).get(scope, key) as ArtifactVersionRow | undefined
   }
 
-  listVersions(artifactId: string, limit = 50, offset = 0): ArtifactVersionRow[] {
-    return this.#database.driver.prepare(`
-      SELECT * FROM agent_artifact_versions
-      WHERE artifact_id = ?
-      ORDER BY revision DESC
-      LIMIT ? OFFSET ?
-    `).all(artifactId, limit, offset) as ArtifactVersionRow[]
+  listVersions(
+    artifactId: string,
+    limit = 50,
+    options: { beforeRevision?: number | undefined; offset?: number | undefined } = {},
+  ): { rows: ArtifactVersionRow[]; total: number; hasMore: boolean } {
+    const countRow = this.#database.driver.prepare(
+      'SELECT COUNT(*) AS count FROM agent_artifact_versions WHERE artifact_id = ?',
+    ).get(artifactId) as { count: number }
+
+    const fetchLimit = limit + 1
+    const fetched = options.beforeRevision !== undefined
+      ? this.#database.driver.prepare(`
+          SELECT * FROM agent_artifact_versions
+          WHERE artifact_id = ? AND revision < ?
+          ORDER BY revision DESC
+          LIMIT ?
+        `).all(artifactId, options.beforeRevision, fetchLimit) as ArtifactVersionRow[]
+      : this.#database.driver.prepare(`
+          SELECT * FROM agent_artifact_versions
+          WHERE artifact_id = ?
+          ORDER BY revision DESC
+          LIMIT ? OFFSET ?
+        `).all(artifactId, fetchLimit, options.offset ?? 0) as ArtifactVersionRow[]
+
+    const hasMore = fetched.length > limit
+    const rows = hasMore ? fetched.slice(0, limit) : fetched
+    return { rows, total: countRow.count, hasMore }
   }
 
   listScopedArtifacts(input: {
     workspaceId: string
     epoch: string
-    roleCode: string
+    roleCodes: readonly string[]
     actorId: string
     encounterId?: string | null | undefined
     caseId?: string | null | undefined
@@ -203,16 +223,23 @@ export class ArtifactRepository {
     limit: number
     offset: number
   }): { rows: ArtifactRow[]; total: number } {
+    const uniqueRoles = [...new Set(input.roleCodes.filter(role => role.length > 0))]
+    if (uniqueRoles.length === 0) {
+      return { rows: [], total: 0 }
+    }
+    const roleClause = uniqueRoles.length === 1
+      ? 'role_code = ?'
+      : `role_code IN (${uniqueRoles.map(() => '?').join(', ')})`
     const clauses: string[] = [
       'workspace_id = ?',
       'epoch = ?',
-      'role_code = ?',
+      roleClause,
       'archived_at IS NULL',
-      // Case/patient-bound artifacts are shared across same-role sessions of that clinical context;
+      // Case/patient-bound artifacts are shared across accessible role sessions of that clinical context;
       // unbound general artifacts stay private to the owning actor.
       '((encounter_id IS NOT NULL OR case_id IS NOT NULL OR patient_id IS NOT NULL) OR actor_id = ?)',
     ]
-    const params: unknown[] = [input.workspaceId, input.epoch, input.roleCode, input.actorId]
+    const params: unknown[] = [input.workspaceId, input.epoch, ...uniqueRoles, input.actorId]
 
     if (input.encounterId !== undefined) {
       if (input.encounterId === null) {

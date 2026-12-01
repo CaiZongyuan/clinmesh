@@ -1040,8 +1040,11 @@ export class AgentSessionService {
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
+  readonly #activeActorRolesByConversation: Map<number, readonly string[]>
   readonly #lastTurnModelBySession = new Map<string, LastTurnModelMetadata>()
   readonly #queuedBindingBySubmission = new Map<number, { providerSessionId: string; bindingToken: string }>()
+  readonly #compactingConversations = new Set<ConversationId>()
+  readonly #submittingConversations = new Set<ConversationId>()
   readonly #visibleCaseReader: VisibleCaseReader | undefined
   readonly #shutdown = new AbortController()
   readonly #activeWatchers = new Set<AbortController>()
@@ -1067,6 +1070,7 @@ export class AgentSessionService {
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
+    activeActorRolesByConversation: Map<number, readonly string[]>,
     visibleCaseReader: VisibleCaseReader | undefined,
   ) {
     this.#database = database
@@ -1088,6 +1092,7 @@ export class AgentSessionService {
     this.#hisAuthByConversation = hisAuthByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
+    this.#activeActorRolesByConversation = activeActorRolesByConversation
     this.#visibleCaseReader = visibleCaseReader
   }
 
@@ -1104,6 +1109,7 @@ export class AgentSessionService {
       const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
       const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
       const activeActorByConversation = new Map<number, string>()
+      const activeActorRolesByConversation = new Map<number, readonly string[]>()
       const devReflection = createDevReflectionRuntime(options.devReflection)
 
       const presentationBundle = createPresentationToolsBundle({
@@ -1114,6 +1120,7 @@ export class AgentSessionService {
           if (meta === undefined || meta.deleted) return undefined
           const actingActorId = activeActorByConversation.get(conversationId) ?? meta.actorId
           if (!actingActorId) return undefined
+          const accessibleRoleCodes = activeActorRolesByConversation.get(conversationId)
           return {
             sessionId: meta.sessionId,
             kind: meta.kind,
@@ -1121,6 +1128,7 @@ export class AgentSessionService {
             workspaceId: meta.workspaceId,
             epoch: meta.epoch,
             roleCode: meta.roleCode,
+            ...(accessibleRoleCodes === undefined ? {} : { accessibleRoleCodes }),
             actorId: actingActorId,
             encounterId: meta.encounterId,
             caseId: meta.caseId,
@@ -1528,6 +1536,7 @@ export class AgentSessionService {
         hisAuthByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
+        activeActorRolesByConversation,
         options.visibleCaseReader,
       )
       openArtifact.setWakeHandler(params => service.handleOpenArtifactWake(params))
@@ -1715,7 +1724,7 @@ export class AgentSessionService {
   async #deliverWakeSignal<T>(
     conversation: Conversation,
     meta: StoredSessionMeta,
-    actor: ActorContext,
+    actor: AgentSessionActor,
     headers: Headers,
     taskId: TaskId,
     token: SignalToken<T>,
@@ -1725,6 +1734,11 @@ export class AgentSessionService {
     const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
     const activeSubmissionId = liveBefore?.run?.inputs?.[0]
     this.#activeActorByConversation.set(conversation.id, actor.actorId)
+    if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
+      this.#activeActorRolesByConversation.set(conversation.id, actor.accessibleRoleCodes)
+    } else {
+      this.#activeActorRolesByConversation.delete(conversation.id)
+    }
     this.#bindEphemeralHisAuth(conversation.id, meta, headers)
     const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, actor, headers)
 
@@ -2005,6 +2019,8 @@ export class AgentSessionService {
     }
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
     this.#lastTurnModelBySession.delete(sessionId)
+    this.#activeActorByConversation.delete(conversation.id)
+    this.#activeActorRolesByConversation.delete(conversation.id)
     void this.#openArtifact.detachSession(sessionId).catch(() => undefined)
     await this.#harness.commit(async (tx) => {
       const meta = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
@@ -2077,12 +2093,15 @@ export class AgentSessionService {
   }
 
   async sendClinicianMessage(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     input: SendAgentMessageRequest,
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    if (this.#compactingConversations.has(conversation.id)) {
+      throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
+    }
     const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
       allowLocalProviders: actor.roleCode === 'administrator',
     })
@@ -2126,86 +2145,102 @@ export class AgentSessionService {
       actorId: actor.actorId,
     }
     const whenBusy = input.whenBusy ?? 'reject'
-    const liveBeforeSubmit = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
-    const isBusy = liveBeforeSubmit?.run !== undefined
-    if (isBusy && whenBusy === 'reject') {
-      throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请等待完成或先停止生成。', 409)
+    if (this.#compactingConversations.has(conversation.id)) {
+      throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
     }
-    const providerSessionId = await this.#ensureProviderSessionId(conversation)
-    const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
-    const approvedMemories = await this.#approvedMemoriesFor(actor)
-    this.#activeActorByConversation.set(conversation.id, actor.actorId)
-    this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-    this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
-    if (!isBusy) {
-      this.#devReflection.startTurn(conversation.id)
-    }
-    const openArtifactActive = this.#openArtifact.isEnabledForSession({
-      presentationEnabled: isPresentationEnabled(metaWithActor),
-      isClinicalDrawer: metaWithActor.encounterId !== null,
-    })
-    if (openArtifactActive && !isBusy) {
-      void this.#openArtifact.attachSession(metaWithActor.sessionId, metaWithActor.title, 'running').catch(() => undefined)
-    }
-
+    this.#submittingConversations.add(conversation.id)
     try {
-      if (!isBusy) {
-        await conversation.configure({
-          model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
-          thinkingLevel: resolved.thinkingLevel,
-          ...this.#clinicianAgentConfig(metaWithActor, approvedMemories, verifiedFocusedArtifact),
-        }, BACKGROUND_CONTEXT)
+      const liveBeforeSubmit = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+      if (this.#compactingConversations.has(conversation.id) || (liveBeforeSubmit?.compactions?.length ?? 0) > 0) {
+        throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
       }
-
-      await conversation.commit(async (tx) => {
-        const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
-        if (doc.actorId !== actor.actorId) {
-          throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权向缺少归属或属于其他账号的助手会话发送消息。', 403)
-        }
-        if (doc.title === '新临床助手对话' || doc.title === '新对话') {
-          doc.title = deriveSessionTitle(input.content)
-        }
-        doc.updatedAt = new Date().toISOString()
-      }, BACKGROUND_CONTEXT)
-
-      const submission = await conversation.submit({
-        type: 'input',
-        content: input.content,
-        whenBusy,
-        ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
-      }, BACKGROUND_CONTEXT)
-
-      this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
-      this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
-
-      void submission.wait(BACKGROUND_CONTEXT)
-        .then(() => undefined, () => undefined)
-        .finally(async () => {
-          this.#queuedBindingBySubmission.delete(submission.id)
-          this.#providers.releaseTurn(providerSessionId, bindingToken)
-          const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)
-          if (nextQueued !== undefined) {
-            await conversation.configure({
-              model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
-              thinkingLevel: nextQueued.thinkingLevel,
-            }, BACKGROUND_CONTEXT).catch(() => undefined)
-          }
-          if (openArtifactActive) {
-            const liveAfter = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)
-            if (liveAfter?.run === undefined) {
-              void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
-            }
-          }
-        })
-    } catch (error) {
-      this.#providers.releaseTurn(providerSessionId, bindingToken)
-      if (openArtifactActive && !isBusy) {
-        void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
-      }
-      if (error instanceof ConversationBusy) {
+      const isBusy = liveBeforeSubmit?.run !== undefined
+      if (isBusy && whenBusy === 'reject') {
         throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请等待完成或先停止生成。', 409)
       }
-      throw error
+      const providerSessionId = await this.#ensureProviderSessionId(conversation)
+      const approvedMemories = await this.#approvedMemoriesFor(actor)
+      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      this.#activeActorByConversation.set(conversation.id, actor.actorId)
+      if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
+        this.#activeActorRolesByConversation.set(conversation.id, actor.accessibleRoleCodes)
+      } else {
+        this.#activeActorRolesByConversation.delete(conversation.id)
+      }
+      this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
+      this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
+      if (!isBusy) {
+        this.#devReflection.startTurn(conversation.id)
+      }
+      const openArtifactActive = this.#openArtifact.isEnabledForSession({
+        presentationEnabled: isPresentationEnabled(metaWithActor),
+        isClinicalDrawer: metaWithActor.encounterId !== null,
+      })
+      if (openArtifactActive && !isBusy) {
+        void this.#openArtifact.attachSession(metaWithActor.sessionId, metaWithActor.title, 'running').catch(() => undefined)
+      }
+
+      try {
+        if (!isBusy) {
+          await conversation.configure({
+            model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
+            thinkingLevel: resolved.thinkingLevel,
+            ...this.#clinicianAgentConfig(metaWithActor, approvedMemories, verifiedFocusedArtifact),
+          }, BACKGROUND_CONTEXT)
+        }
+
+        await conversation.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
+          if (doc.actorId !== actor.actorId) {
+            throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权向缺少归属或属于其他账号的助手会话发送消息。', 403)
+          }
+          if (doc.title === '新临床助手对话' || doc.title === '新对话') {
+            doc.title = deriveSessionTitle(input.content)
+          }
+          doc.updatedAt = new Date().toISOString()
+        }, BACKGROUND_CONTEXT)
+
+        const submission = await conversation.submit({
+          type: 'input',
+          content: input.content,
+          whenBusy,
+          ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+        }, BACKGROUND_CONTEXT)
+
+        this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
+        this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+
+        void submission.wait(BACKGROUND_CONTEXT)
+          .then(() => undefined, () => undefined)
+          .finally(async () => {
+            this.#queuedBindingBySubmission.delete(submission.id)
+            this.#providers.releaseTurn(providerSessionId, bindingToken)
+            const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)
+            if (nextQueued !== undefined) {
+              await conversation.configure({
+                model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
+                thinkingLevel: nextQueued.thinkingLevel,
+              }, BACKGROUND_CONTEXT).catch(() => undefined)
+            }
+            if (openArtifactActive) {
+              const liveAfter = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)
+              if (liveAfter?.run === undefined) {
+                void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
+              }
+            }
+          })
+      } catch (error) {
+        this.#providers.releaseTurn(providerSessionId, bindingToken)
+        if (openArtifactActive && !isBusy) {
+          void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
+        }
+        if (error instanceof ConversationBusy) {
+          throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请等待完成或先停止生成。', 409)
+        }
+        throw error
+      }
+    } finally {
+      this.#submittingConversations.delete(conversation.id)
     }
 
     return this.#buildDetail(conversation)
@@ -2237,7 +2272,7 @@ export class AgentSessionService {
   }
 
   async compactClinicianSession(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     input: CompactAgentSessionRequest,
     headers: Headers,
@@ -2255,46 +2290,83 @@ export class AgentSessionService {
     }
     this.#assertSafeByokConfig(resolved)
 
-    const providerSessionId = await this.#ensureProviderSessionId(conversation)
-    const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
-    const approvedMemories = await this.#approvedMemoriesFor(actor)
+    if (this.#compactingConversations.has(conversation.id) || this.#submittingConversations.has(conversation.id)) {
+      throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请等待完成。', 409)
+    }
+    this.#compactingConversations.add(conversation.id)
 
     try {
-      await conversation.configure({
-        model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
-        thinkingLevel: 'off',
-        extensions: [this.#assistantExtension],
-        instructions: clinicianAssistantSystemPrompt(meta, approvedMemories),
-        // Manual /compact allows compacting shorter active transcripts too, while preserving
-        // the default automatic compaction policy right after completion.
-        compaction: {
-          ...DEFAULT_COMPACTION_POLICY,
-          enabled: meta.autoCompact ?? true,
-          keepRecentTokens: 0,
-        },
-      }, BACKGROUND_CONTEXT)
+      const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+      if (
+        this.#submittingConversations.has(conversation.id)
+        || liveBefore?.run !== undefined
+        || (liveBefore?.compactions?.length ?? 0) > 0
+      ) {
+        throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请等待完成或先停止生成。', 409)
+      }
 
-      const taskId = await conversation.compact(input.instructions, BACKGROUND_CONTEXT)
-      await this.#harness.waitForTask(taskId, BACKGROUND_CONTEXT)
+      const previousAgent = await this.#harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT)
+      const previousThinkingLevel = previousAgent?.thinkingLevel ?? resolved.thinkingLevel
+      const previousModel = previousAgent?.model ?? {
+        provider: resolved.internalProviderId,
+        modelId: resolved.modelId,
+      }
+
+      const providerSessionId = await this.#ensureProviderSessionId(conversation)
+      const approvedMemories = await this.#approvedMemoriesFor(actor)
+      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      let configuredForCompact = false
+
+      try {
+        configuredForCompact = true
+        await conversation.configure({
+          model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
+          thinkingLevel: 'off',
+          extensions: [this.#assistantExtension],
+          instructions: clinicianAssistantSystemPrompt(meta, approvedMemories),
+          // Manual /compact allows compacting shorter active transcripts too, while preserving
+          // the full clinician session extensions/tools/thinking/compaction policy right after completion.
+          compaction: {
+            ...DEFAULT_COMPACTION_POLICY,
+            enabled: meta.autoCompact ?? true,
+            keepRecentTokens: 0,
+          },
+        }, BACKGROUND_CONTEXT)
+
+        const taskId = await conversation.compact(input.instructions, BACKGROUND_CONTEXT)
+        await this.#harness.waitForTask(taskId, BACKGROUND_CONTEXT)
+      } finally {
+        if (configuredForCompact) {
+          const latestMeta = (await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)) ?? meta
+          const restoredConfig = this.#clinicianAgentConfig(latestMeta, approvedMemories)
+          await conversation.configure({
+            model: previousModel,
+            thinkingLevel: previousThinkingLevel,
+            ...restoredConfig,
+            compaction: {
+              ...DEFAULT_COMPACTION_POLICY,
+              enabled: latestMeta.autoCompact ?? true,
+            },
+          }, BACKGROUND_CONTEXT).catch(() => undefined)
+        }
+        this.#providers.releaseTurn(providerSessionId, bindingToken)
+      }
     } finally {
-      await conversation.configure({
-        compaction: {
-          ...DEFAULT_COMPACTION_POLICY,
-          enabled: meta.autoCompact ?? true,
-        },
-      }, BACKGROUND_CONTEXT).catch(() => undefined)
-      this.#providers.releaseTurn(providerSessionId, bindingToken)
+      this.#compactingConversations.delete(conversation.id)
     }
 
     return this.#buildDetail(conversation)
   }
 
   async resetClinicianSession(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     input: ResetAgentSessionRequest,
   ): Promise<AgentSessionDetail> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    if (this.#compactingConversations.has(conversation.id)) {
+      throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再重置。', 409)
+    }
     const contextView = await conversation.context(BACKGROUND_CONTEXT)
     const removedCount = contextView.entries.length
     const reclaimedTokens = buildIncludedItemsFromRequestMessages(contextView.messages)
@@ -3134,124 +3206,137 @@ export class AgentSessionService {
   }
 
   async retryLatestClinicianMessage(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const live = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
-    if (live?.run !== undefined) {
-      throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请先停止后再重试。', 409)
+    if (this.#compactingConversations.has(conversation.id)) {
+      throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再重试。', 409)
     }
-
-    const contextView = await conversation.context(BACKGROUND_CONTEXT)
-    const omittedIds = collectOmittedEntryIds(contextView.entries)
-    let lastUserIndex = -1
-    for (let i = contextView.entries.length - 1; i >= 0; i -= 1) {
-      const entry = contextView.entries[i]
-      if (entry !== undefined && !omittedIds.has(entry.id) && UserEntry.is(entry)) {
-        lastUserIndex = i
-        break
-      }
-    }
-    if (lastUserIndex === -1) {
-      throw new AgentSessionError('AGENT_SESSION_RETRY_UNAVAILABLE', '当前会话没有可重试的用户消息。', 409)
-    }
-
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
-      allowLocalProviders: actor.roleCode === 'administrator',
-    })
-    if (resolved === null) {
-      throw new AgentSessionError(
-        'LLM_PROVIDER_UNCONFIGURED',
-        '未配置模型 API Key。请前往“设置 -> 模型与服务商”填写 API Key，或显式开启“演示 / Mock 模式”。',
-        503,
-      )
-    }
-    this.#assertSafeByokConfig(resolved)
-
-    const entriesToOmit = contextView.entries
-      .slice(lastUserIndex + 1)
-      .filter(entry => !omittedIds.has(entry.id) && (AssistantEntry.is(entry) || ToolResultEntry.is(entry)))
-
-    if (entriesToOmit.length > 0) {
-      const reclaimedTokens = entriesToOmit.reduce((sum, entry) => {
-        const items = buildIncludedItemsFromRequestMessages(entry.model ?? [])
-        return sum + items.reduce((inner, item) => inner + estimateTextTokens(item.content), 0)
-      }, 0)
-      await conversation.submit({
-        type: 'write',
-        entry: {
-          kind: 'clinmesh.retry-omit',
-          edits: entriesToOmit.map(entry => ({ target: entry.id, action: 'omit' as const })),
-          data: { omittedEntryIds: entriesToOmit.map(entry => entry.id) },
-        },
-      }, BACKGROUND_CONTEXT)
-      await conversation.commit(async (tx) => {
-        const snapDoc = await tx.doc(ClinMeshContextSnapshotsDoc, conversation.id)
-        appendContextEvent(snapDoc, {
-          kind: 'RETRY_OMIT',
-          removedCount: entriesToOmit.length,
-          reclaimedTokens,
-          summaryTokens: 0,
-          summarizedByModel: false,
-        })
-      }, BACKGROUND_CONTEXT)
-    }
-
-    const providerSessionId = await this.#ensureProviderSessionId(conversation)
-    const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
-    const approvedMemories = await this.#approvedMemoriesFor(actor)
-    this.#activeActorByConversation.set(conversation.id, actor.actorId)
-    this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-    this.#bindEphemeralHisAuth(conversation.id, meta, headers)
-    this.#devReflection.startTurn(conversation.id)
-    const openArtifactActive = this.#openArtifact.isEnabledForSession({
-      presentationEnabled: isPresentationEnabled(meta),
-      isClinicalDrawer: meta.encounterId !== null,
-    })
-    if (openArtifactActive) {
-      void this.#openArtifact.attachSession(meta.sessionId, meta.title, 'running').catch(() => undefined)
-    }
-
+    this.#submittingConversations.add(conversation.id)
     try {
-      await conversation.configure({
-        model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
-        thinkingLevel: resolved.thinkingLevel,
-        ...this.#clinicianAgentConfig(meta, approvedMemories),
-      }, BACKGROUND_CONTEXT)
+      const live = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+      if (this.#compactingConversations.has(conversation.id) || live?.run !== undefined || (live?.compactions?.length ?? 0) > 0) {
+        throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请先等待完成或停止后再重试。', 409)
+      }
 
-      await conversation.commit(async (tx) => {
-        const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
-        doc.updatedAt = new Date().toISOString()
-      }, BACKGROUND_CONTEXT)
+      const contextView = await conversation.context(BACKGROUND_CONTEXT)
+      const omittedIds = collectOmittedEntryIds(contextView.entries)
+      let lastUserIndex = -1
+      for (let i = contextView.entries.length - 1; i >= 0; i -= 1) {
+        const entry = contextView.entries[i]
+        if (entry !== undefined && !omittedIds.has(entry.id) && UserEntry.is(entry)) {
+          lastUserIndex = i
+          break
+        }
+      }
+      if (lastUserIndex === -1) {
+        throw new AgentSessionError('AGENT_SESSION_RETRY_UNAVAILABLE', '当前会话没有可重试的用户消息。', 409)
+      }
 
-      const submission = await conversation.submit({
-        type: 'continue',
-        requestId: `retry-${randomUUID()}`,
-      }, BACKGROUND_CONTEXT)
+      const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
+        allowLocalProviders: actor.roleCode === 'administrator',
+      })
+      if (resolved === null) {
+        throw new AgentSessionError(
+          'LLM_PROVIDER_UNCONFIGURED',
+          '未配置模型 API Key。请前往“设置 -> 模型与服务商”填写 API Key，或显式开启“演示 / Mock 模式”。',
+          503,
+        )
+      }
+      this.#assertSafeByokConfig(resolved)
 
-      this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
-      this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+      const entriesToOmit = contextView.entries
+        .slice(lastUserIndex + 1)
+        .filter(entry => !omittedIds.has(entry.id) && (AssistantEntry.is(entry) || ToolResultEntry.is(entry)))
 
-      void submission.wait(BACKGROUND_CONTEXT)
-        .then(() => undefined, () => undefined)
-        .finally(() => {
-          this.#queuedBindingBySubmission.delete(submission.id)
-          this.#providers.releaseTurn(providerSessionId, bindingToken)
-          if (openArtifactActive) {
-            void this.#openArtifact.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
-          }
-        })
-    } catch (error) {
-      this.#providers.releaseTurn(providerSessionId, bindingToken)
+      if (entriesToOmit.length > 0) {
+        const reclaimedTokens = entriesToOmit.reduce((sum, entry) => {
+          const items = buildIncludedItemsFromRequestMessages(entry.model ?? [])
+          return sum + items.reduce((inner, item) => inner + estimateTextTokens(item.content), 0)
+        }, 0)
+        await conversation.submit({
+          type: 'write',
+          entry: {
+            kind: 'clinmesh.retry-omit',
+            edits: entriesToOmit.map(entry => ({ target: entry.id, action: 'omit' as const })),
+            data: { omittedEntryIds: entriesToOmit.map(entry => entry.id) },
+          },
+        }, BACKGROUND_CONTEXT)
+        await conversation.commit(async (tx) => {
+          const snapDoc = await tx.doc(ClinMeshContextSnapshotsDoc, conversation.id)
+          appendContextEvent(snapDoc, {
+            kind: 'RETRY_OMIT',
+            removedCount: entriesToOmit.length,
+            reclaimedTokens,
+            summaryTokens: 0,
+            summarizedByModel: false,
+          })
+        }, BACKGROUND_CONTEXT)
+      }
+
+      const providerSessionId = await this.#ensureProviderSessionId(conversation)
+      const approvedMemories = await this.#approvedMemoriesFor(actor)
+      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      this.#activeActorByConversation.set(conversation.id, actor.actorId)
+      if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
+        this.#activeActorRolesByConversation.set(conversation.id, actor.accessibleRoleCodes)
+      } else {
+        this.#activeActorRolesByConversation.delete(conversation.id)
+      }
+      this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
+      this.#bindEphemeralHisAuth(conversation.id, meta, headers)
+      this.#devReflection.startTurn(conversation.id)
+      const openArtifactActive = this.#openArtifact.isEnabledForSession({
+        presentationEnabled: isPresentationEnabled(meta),
+        isClinicalDrawer: meta.encounterId !== null,
+      })
       if (openArtifactActive) {
-        void this.#openArtifact.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
+        void this.#openArtifact.attachSession(meta.sessionId, meta.title, 'running').catch(() => undefined)
       }
-      if (error instanceof ConversationBusy) {
-        throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请稍后重试。', 409)
+
+      try {
+        await conversation.configure({
+          model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
+          thinkingLevel: resolved.thinkingLevel,
+          ...this.#clinicianAgentConfig(meta, approvedMemories),
+        }, BACKGROUND_CONTEXT)
+
+        await conversation.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
+          doc.updatedAt = new Date().toISOString()
+        }, BACKGROUND_CONTEXT)
+
+        const submission = await conversation.submit({
+          type: 'continue',
+          requestId: `retry-${randomUUID()}`,
+        }, BACKGROUND_CONTEXT)
+
+        this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
+        this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+
+        void submission.wait(BACKGROUND_CONTEXT)
+          .then(() => undefined, () => undefined)
+          .finally(() => {
+            this.#queuedBindingBySubmission.delete(submission.id)
+            this.#providers.releaseTurn(providerSessionId, bindingToken)
+            if (openArtifactActive) {
+              void this.#openArtifact.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
+            }
+          })
+      } catch (error) {
+        this.#providers.releaseTurn(providerSessionId, bindingToken)
+        if (openArtifactActive) {
+          void this.#openArtifact.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
+        }
+        if (error instanceof ConversationBusy) {
+          throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请稍后重试。', 409)
+        }
+        throw error
       }
-      throw error
+    } finally {
+      this.#submittingConversations.delete(conversation.id)
     }
 
     return this.#buildDetail(conversation)
@@ -3605,7 +3690,7 @@ export class AgentSessionService {
   }
 
   async getCompletedWidgetContent(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     callId: string,
   ): Promise<WidgetContentResponse> {
@@ -3623,12 +3708,13 @@ export class AgentSessionService {
   }
 
   async getCompletedWidgetForPromotion(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     callId: string,
   ): Promise<{
     sessionId: string
     callId: string
+    roleCode: string
     title: string
     html: string
     sources: ArtifactSource[]
@@ -3639,6 +3725,7 @@ export class AgentSessionService {
     return {
       sessionId: resolved.sessionId,
       callId: resolved.callId,
+      roleCode: resolved.roleCode,
       title: resolved.title,
       html: resolved.html,
       sources: resolved.sources,
@@ -3648,12 +3735,13 @@ export class AgentSessionService {
   }
 
   async #resolveCompletedWidget(
-    actor: ActorContext,
+    actor: AgentSessionActor,
     sessionId: string,
     callId: string,
   ): Promise<{
     sessionId: string
     callId: string
+    roleCode: string
     title: string
     html: string
     sources: ArtifactSource[]
@@ -3706,6 +3794,7 @@ export class AgentSessionService {
     return {
       sessionId: meta.sessionId,
       callId,
+      roleCode: meta.roleCode,
       title: receipt.title,
       html,
       sources: receipt.sources,

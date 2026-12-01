@@ -1,4 +1,5 @@
 import type { Context, Hono } from 'hono'
+import { resolveAccessibleDoctorSessionRoles } from '@clinmesh/contracts/agent-sessions'
 import {
   artifactIdSchema,
   artifactKindSchema,
@@ -7,7 +8,7 @@ import {
   restoreArtifactVersionRequestSchema,
 } from '@clinmesh/contracts/artifacts'
 import { z } from 'zod'
-import type { AgentSessionService } from '../application/agent-session-service.ts'
+import type { AgentSessionActor, AgentSessionService } from '../application/agent-session-service.ts'
 import type { ArtifactService } from '../application/artifact-service.ts'
 import type { IdentityService } from '../application/identity-service.ts'
 
@@ -18,6 +19,12 @@ const artifactListQuerySchema = z.object({
   search: z.string().trim().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().trim().max(256).optional(),
+}).strict()
+
+const artifactVersionListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  cursor: z.string().trim().regex(/^(?:rev:[1-9]\d*|\d+)$/).max(24).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
 }).strict()
 
 function normalizeOptionalQueryParam(value: string | undefined): string | undefined {
@@ -35,9 +42,16 @@ export function registerArtifactRoutes(
 ): void {
   const { identity, artifacts, agentSessions, apiErrorResponse } = options
 
-  async function resolveActor(context: Context) {
+  async function resolveActor(context: Context): Promise<AgentSessionActor> {
     const session = await identity.resolveSessionContext(context.req.raw.headers)
-    return session.actor
+    const accessibleRoleCodes = resolveAccessibleDoctorSessionRoles(
+      session.actor.roleCode,
+      session.availableRoles.map(role => role.code),
+    )
+    return {
+      ...session.actor,
+      accessibleRoleCodes,
+    }
   }
 
   app.get('/api/artifacts', async (context) => {
@@ -90,10 +104,19 @@ export function registerArtifactRoutes(
     try {
       const actor = await resolveActor(context)
       const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
-      const result = artifacts.listArtifactVersions(actor, artifactId)
+      const query = artifactVersionListQuerySchema.parse({
+        limit: normalizeOptionalQueryParam(context.req.query('limit')),
+        cursor: normalizeOptionalQueryParam(context.req.query('cursor')),
+        offset: normalizeOptionalQueryParam(context.req.query('offset')),
+      })
+      const result = artifacts.listArtifactVersions(actor, artifactId, {
+        limit: query.limit,
+        cursor: query.cursor,
+        offset: query.offset,
+      })
       return context.json(result)
     } catch (error) {
-      return apiErrorResponse(context, error, 'The artifact identifier is invalid')
+      return apiErrorResponse(context, error, 'The artifact versions query is invalid')
     }
   })
 
@@ -123,6 +146,7 @@ export function registerArtifactRoutes(
       )
       const mutation = artifacts.promoteWidgetToArtifact({
         actor,
+        roleCode: widget.roleCode,
         sessionId: widget.sessionId,
         callId: widget.callId,
         scope: widget.scope,
