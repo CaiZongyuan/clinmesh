@@ -12,7 +12,7 @@ Status: implemented
 
 文档归属由 [docs/AGENTS.md](../../../AGENTS.md)统一说明；正式需求与拆票由 [GitHub Issue](../../../engineering/agents/issue-tracker.md) 拥有（见 [恢复 GitHub Issue 为正式需求规格与自包含子票](2026-11-11-github-issue-canonical-specs.md)），当前合同与实现描述已交付行为，本目录保留决策理由，不再在仓库内保留平行的需求规格目录。工程记忆入口拥有稳定协作偏好，场景主题保留可操作经验和来源。后续针对临床流程单文件膨胀、工程记忆累积、决策演进链与外部调研语料的进一步收敛见 [精简全库文档体系、拆分临床合同与收敛历史决策语料](2026-11-20-documentation-context-consolidation.md)。
 
-公开文档站（现由 Rspress 2 交互门户白名单 `apps/docs/public-manifest.ts` 取代历史 VitePress 清单 `apps/docs/docs.ts`，演进决策见 [三上下文词汇表、解耦业务本体套件与交互式文档门户](../architecture/2026-11-29-interactive-docs-ontology-portal.md)）统一发布现行架构与演示手册（含 `drg-reference-storage.md` 与 `pci-demo.md`），退役与现行架构冲突的首期 `demo-architecture.md` 并将其备份／恢复边界并入存储、仿真与部署 owner。文档门户标题锚点与 `scripts/verify/verify-docs.ts`（原根目录 `scripts/verify-docs.ts` 与历史 VitePress 构建已分别归位和取代）共用同一套 GFM 兼容的 `slugifyHeading` 实现，避免数字编号章节产生 `#_1-4-...` 漂移；文档校验同时检查相对路径与 `#anchor` 片段，Agent Note 校验禁止空生命周期子目录、非模板二级标题及指向本仓库 `docs/` 的 GitHub 分支／提交 URL。
+公开文档站（现由 Rspress 2 交互门户白名单 `apps/docs/public-manifest.ts` 取代历史 VitePress 清单 `apps/docs/docs.ts`，演进决策见 [三上下文词汇表、解耦业务本体套件与交互式文档门户](../architecture/2026-11-29-interactive-docs-ontology-portal.md)）统一发布现行架构与演示手册（含 `drg-reference-storage.md` 与 `pci-demo.md`），退役与现行架构冲突的首期 `demo-architecture.md` 并将其备份／恢复边界并入存储、仿真与部署 owner。`scripts/verify/verify-docs.ts`（原根目录 `scripts/verify-docs.ts` 已归位；早期与已退役 VitePress 共享的自定义标题锚点插件随 Rspress 2 迁移结束）沿用 GFM 兼容的 `slugifyHeading` 校验 Markdown 标题锚点，避免数字编号章节产生 `#_1-4-...` 漂移；文档校验同时检查相对路径与 `#anchor` 片段，Agent Note 校验禁止空生命周期子目录、非模板二级标题及指向本仓库 `docs/` 的 GitHub 分支／提交 URL。
 
 ## Alternatives considered
 

@@ -43,7 +43,8 @@ function normalizeT2LeakCheck(run: BenchmarkRunReceipt): BenchmarkRunReceipt {
 async function main(): Promise<void> {
   const args = process.argv.slice(2)
   const outIdx = args.indexOf('--out')
-  const outPath = resolve(REPO_ROOT, outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1]! : 'docs/benchmarks/agent-harness/results/latest.json')
+  // Default merged raw results to gitignored `.data/` to prevent polluting tracked `docs/benchmarks/`.
+  const outPath = resolve(REPO_ROOT, outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1]! : '.data/benchmarks/agent-harness/results/latest.json')
   const inputs = args.filter((a, i) => a !== '--out' && i !== outIdx + 1)
   if (inputs.length === 0) {
     throw new Error('Usage: tsx merge-reports.ts <file1.json> <file2.json> --out <merged.json>')

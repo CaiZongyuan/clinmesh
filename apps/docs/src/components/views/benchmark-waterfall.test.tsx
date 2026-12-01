@@ -63,6 +63,19 @@ afterEach(() => {
   window.history.replaceState(null, '', '/agent/traces')
 })
 
+function expectZeroSensitiveLeaks(raw: string, label: string): void {
+  for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
+    expect(rule.pattern.test(raw), `${label} matched forbidden pattern: ${rule.label}`).toBe(false)
+  }
+  expect(raw, `${label} must not contain raw finalAnswerFull`).not.toContain('finalAnswerFull')
+  expect(raw, `${label} must not contain raw finalAnswerPreview`).not.toContain('finalAnswerPreview')
+  expect(raw, `${label} must not contain raw humanEditedBeforeValue`).not.toContain('humanEditedBeforeValue')
+  expect(raw, `${label} must not contain raw humanEditedAfterValue`).not.toContain('humanEditedAfterValue')
+  expect(raw, `${label} must not contain raw humanEditedAfterUndoValue`).not.toContain('humanEditedAfterUndoValue')
+  expect(raw, `${label} must not contain hidden Chinese truth literal`).not.toMatch(/糖尿病/)
+  expect(raw, `${label} must not contain hidden English truth literal`).not.toMatch(/\b(?:t2dm|diabetes)\b/i)
+}
+
 describe('extractBenchmarksProjection', () => {
   it('extracts benchmark traces deterministically with zero sensitive leaks', () => {
     const secondRun = extractBenchmarksProjection(REPO_ROOT)
@@ -88,31 +101,11 @@ describe('extractBenchmarksProjection', () => {
         resolve(REPO_ROOT, 'docs/benchmarks/agent-harness/results', filename),
         'utf8',
       )
-      for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
-        expect(rule.pattern.test(trackedRaw), `${filename} matched forbidden pattern: ${rule.label}`).toBe(false)
-      }
-      expect(trackedRaw, `${filename} must not contain raw finalAnswerFull`).not.toContain('finalAnswerFull')
-      expect(trackedRaw, `${filename} must not contain raw finalAnswerPreview`).not.toContain('finalAnswerPreview')
-      expect(trackedRaw, `${filename} must not contain raw humanEditedBeforeValue`).not.toContain('humanEditedBeforeValue')
-      expect(trackedRaw, `${filename} must not contain raw humanEditedAfterValue`).not.toContain('humanEditedAfterValue')
-      expect(trackedRaw, `${filename} must not contain raw humanEditedAfterUndoValue`).not.toContain('humanEditedAfterUndoValue')
-      expect(trackedRaw, `${filename} must not contain hidden Chinese truth literal`).not.toMatch(/糖尿病/)
-      expect(trackedRaw, `${filename} must not contain hidden English truth literal`).not.toMatch(/\b(?:t2dm|diabetes)\b/i)
+      expectZeroSensitiveLeaks(trackedRaw, filename)
     }
 
-    // Forbidden patterns from public-manifest must never match
-    for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
-      expect(rule.pattern.test(serialized), `matched forbidden pattern: ${rule.label}`).toBe(false)
-    }
-
-    // Strict zero-leak assertions on stripped raw fields and hidden disease literals
-    expect(serialized).not.toContain('finalAnswerFull')
-    expect(serialized).not.toContain('finalAnswerPreview')
-    expect(serialized).not.toContain('humanEditedBeforeValue')
-    expect(serialized).not.toContain('humanEditedAfterValue')
-    expect(serialized).not.toContain('humanEditedAfterUndoValue')
-    expect(serialized).not.toMatch(/糖尿病/)
-    expect(serialized).not.toMatch(/\b(?:t2dm|diabetes)\b/i)
+    // Strict zero-leak assertions on extracted projection
+    expectZeroSensitiveLeaks(serialized, 'projection')
 
     // Verify nested codemode calls, skill receipts, finalAnswerChars, and frontend metrics survive extraction
     const b6Run = projection.runs.find(
@@ -300,18 +293,9 @@ describe('extractBenchmarksProjection', () => {
       expect(redacted.runs[0]?.frontendMetrics?.humanEditBeforeChars).toBe(humanDraft.length)
       expect(redacted.runs[0]?.frontendMetrics?.humanEditAfterChars).toBe(humanDraft.length)
 
-      for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
-        expect(rule.pattern.test(redactedJson), `synthetic output matched forbidden pattern: ${rule.label}`).toBe(false)
-      }
-      expect(redactedJson).not.toContain('finalAnswerFull')
-      expect(redactedJson).not.toContain('finalAnswerPreview')
-      expect(redactedJson).not.toContain('humanEditedBeforeValue')
-      expect(redactedJson).not.toContain('humanEditedAfterValue')
-      expect(redactedJson).not.toContain('humanEditedAfterUndoValue')
+      expectZeroSensitiveLeaks(redactedJson, 'synthetic output')
       expect(redactedJson).not.toContain('secret-token-12345678')
       expect(redactedJson).not.toContain('C:\\\\Users\\\\demo')
-      expect(redactedJson).not.toMatch(/糖尿病/)
-      expect(redactedJson).not.toMatch(/\b(?:t2dm|diabetes)\b/i)
     } finally {
       rmSync(tempRoot, { recursive: true, force: true })
     }

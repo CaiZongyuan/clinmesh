@@ -313,13 +313,7 @@ export function BenchmarkWaterfallView({
             <strong>不含逐轮/逐工具 wall-clock 起始时间戳</strong>
             。下方瀑布流按轮次累计耗时与工具调用顺序排布，条宽严格反映真实耗时；
             {data.sanitization.redactedLiterals === 0 && data.sanitization.rawAnswerCharsDropped === 0 ? (
-              <>
-                随库源 JSON 已预脱敏并剥离模型长回复原文；提取期复核未检出残留病种字面量或长回复，凭证扫描命中{' '}
-                <strong className="font-mono">
-                  {formatInt(data.sanitization.secretMatchesRedacted)}
-                </strong>{' '}
-                处并通过构建期零泄露校验。
-              </>
+              <>随库源 JSON 已预脱敏并剥离模型长回复原文；提取期复核未检出残留病种字面量或长回复，</>
             ) : (
               <>
                 提取期已完成{' '}
@@ -328,13 +322,14 @@ export function BenchmarkWaterfallView({
                 <strong className="font-mono">
                   {formatInt(data.sanitization.rawAnswerCharsDropped)}
                 </strong>{' '}
-                字符长回复原文，凭证扫描命中{' '}
-                <strong className="font-mono">
-                  {formatInt(data.sanitization.secretMatchesRedacted)}
-                </strong>{' '}
-                处并通过构建期零泄露校验。
+                字符长回复原文，
               </>
             )}
+            凭证扫描命中{' '}
+            <strong className="font-mono">
+              {formatInt(data.sanitization.secretMatchesRedacted)}
+            </strong>{' '}
+            处并通过构建期零泄露校验。
           </AlertDescription>
         </Alert>
 
