@@ -1,15 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, posix, resolve } from 'node:path'
-import {
-  PUBLIC_DOC_PAGES,
-  isForbiddenPublicSource,
-  routeToUrlPath,
-} from '../../public-manifest.ts'
+import { isForbiddenPublicSource } from '../../public-manifest.ts'
 import type {
   DecisionCategory,
   DecisionRecord,
   DecisionsProjection,
 } from './extract-decisions.ts'
+import type { DocSourcesProjection } from './extract-doc-sources.ts'
 
 export type RoadmapThemeId =
   | 'clinical-his'
@@ -331,18 +326,28 @@ function stripInlineMarkdown(input: string): string {
   )
 }
 
-function readOptionalFile(absPath: string): string {
-  if (!existsSync(absPath)) return ''
-  return readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n')
-}
-
-function buildPublicRouteLookup(): ReadonlyMap<string, string> {
-  const map = new Map<string, string>()
-  for (const page of PUBLIC_DOC_PAGES) {
-    if (isForbiddenPublicSource(page.source)) continue
-    map.set(page.source, routeToUrlPath(page.route))
+function normalizePosixRelativePath(fromRepoFile: string, relTarget: string): string {
+  const cleanFrom = fromRepoFile.replaceAll('\\', '/')
+  const lastSlash = cleanFrom.lastIndexOf('/')
+  const baseSegments = lastSlash === -1 ? [] : cleanFrom.slice(0, lastSlash).split('/').filter(Boolean)
+  const targetClean = relTarget.replaceAll('\\', '/')
+  const combined = targetClean.startsWith('/')
+    ? targetClean.slice(1).split('/')
+    : [...baseSegments, ...targetClean.split('/')]
+  const stack: string[] = []
+  for (const segment of combined) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop()
+      } else {
+        stack.push('..')
+      }
+    } else {
+      stack.push(segment)
+    }
   }
-  return map
+  return stack.join('/')
 }
 
 function extractSection(markdown: string, headingRegex: RegExp): string {
@@ -416,14 +421,12 @@ function extractIssueNumbers(text: string): number[] {
 }
 
 function resolvePublicRepoDocRefs(
-  absRoot: string,
+  docSources: DocSourcesProjection,
   fromRepoFile: string,
   markdown: string,
-  publicRouteBySource: ReadonlyMap<string, string>,
 ): RoadmapDocRef[] {
   const refs: RoadmapDocRef[] = []
   const seen = new Set<string>()
-  const baseDir = dirname(fromRepoFile).replaceAll('\\', '/')
 
   for (const match of markdown.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)) {
     const rawLabel = match[1]?.trim() ?? ''
@@ -433,11 +436,12 @@ function resolvePublicRepoDocRefs(
     }
 
     const [relPathRaw, anchorRaw] = rawTarget.split('#')
-    if (relPathRaw === undefined || relPathRaw === '') continue
+    if (relPathRaw === undefined || relPathRaw === '' || /^[A-Za-z]:/.test(relPathRaw)) continue
 
-    const normalizedPath = posix.normalize(baseDir === '.' ? relPathRaw : `${baseDir}/${relPathRaw}`)
+    const normalizedPath = normalizePosixRelativePath(fromRepoFile, relPathRaw)
     if (
-      normalizedPath.startsWith('..')
+      normalizedPath === ''
+      || normalizedPath.startsWith('..')
       || /^[A-Za-z]:/.test(normalizedPath)
       || isForbiddenPublicSource(normalizedPath)
     ) {
@@ -445,7 +449,7 @@ function resolvePublicRepoDocRefs(
       continue
     }
 
-    if (!existsSync(resolve(absRoot, normalizedPath))) {
+    if (!docSources.pathExists(normalizedPath)) {
       continue
     }
 
@@ -454,7 +458,7 @@ function resolvePublicRepoDocRefs(
     if (seen.has(dedupeKey)) continue
     seen.add(dedupeKey)
 
-    const portalRoute = publicRouteBySource.get(normalizedPath)
+    const portalRoute = docSources.publicRouteBySource.get(normalizedPath)
     refs.push({
       label: stripInlineMarkdown(rawLabel) || normalizedPath,
       path: normalizedPath,
@@ -548,12 +552,10 @@ function fallbackTrackTheme(title: string, summary: string): RoadmapThemeId {
 }
 
 function parsePlannedTracks(
-  absRoot: string,
-  roadmapRaw: string,
-  publicRouteBySource: ReadonlyMap<string, string>,
+  docSources: DocSourcesProjection,
   implementedAdrIdByPath: ReadonlyMap<string, string>,
 ): RoadmapPlannedTrack[] {
-  const overviewSection = extractSection(roadmapRaw, /^规划方向总览/)
+  const overviewSection = extractSection(docSources.roadmapMarkdown, /^规划方向总览/)
   const tableRows = parseMarkdownTable(overviewSection)
   const tracks: RoadmapPlannedTrack[] = []
 
@@ -573,7 +575,7 @@ function parsePlannedTracks(
       : (rule?.defaultHorizon ?? 'next')
     const theme = rule?.theme ?? fallbackTrackTheme(title, summary)
     const issues = extractIssueNumbers(trackingCell)
-    const docs = resolvePublicRepoDocRefs(absRoot, 'docs/ROADMAP.md', trackingCell, publicRouteBySource)
+    const docs = resolvePublicRepoDocRefs(docSources, 'docs/ROADMAP.md', trackingCell)
 
     const relatedAdrIdsSet = new Set<string>()
     for (const ref of docs) {
@@ -602,25 +604,23 @@ function parsePlannedTracks(
 }
 
 function parseProductBaseline(
-  absRoot: string,
-  productRaw: string,
-  publicRouteBySource: ReadonlyMap<string, string>,
+  docSources: DocSourcesProjection,
 ): RoadmapProductBaseline {
-  const whatSection = extractSection(productRaw, /^ClinMesh\s*是什么/)
+  const whatSection = extractSection(docSources.productMarkdown, /^ClinMesh\s*是什么/)
   const positioning = extractFirstParagraph(whatSection)
     || 'ClinMesh 是面向 Agent 的中国公立医院仿真 HIS，让人类岗位与 Agent 在同一套业务内核上完成可审计的院内交接。'
 
-  const capabilitiesSection = extractSection(productRaw, /^能做什么/)
+  const capabilitiesSection = extractSection(docSources.productMarkdown, /^能做什么/)
   const capabilities: RoadmapProductCapability[] = parseMarkdownTable(capabilitiesSection)
     .map(cells => ({
       line: stripInlineMarkdown(cells[0] ?? ''),
       roles: stripInlineMarkdown(cells[1] ?? ''),
       summary: stripInlineMarkdown(cells[2] ?? ''),
-      docs: resolvePublicRepoDocRefs(absRoot, 'docs/PRODUCT.md', cells[2] ?? '', publicRouteBySource),
+      docs: resolvePublicRepoDocRefs(docSources, 'docs/PRODUCT.md', cells[2] ?? ''),
     }))
     .filter(item => item.line !== '')
 
-  const surfacesSection = extractSection(productRaw, /^使用入口与协作形态/)
+  const surfacesSection = extractSection(docSources.productMarkdown, /^使用入口与协作形态/)
   const entrySurfaces: RoadmapProductEntrySurface[] = parseMarkdownTable(surfacesSection)
     .map(cells => ({
       surface: stripInlineMarkdown(cells[0] ?? ''),
@@ -773,22 +773,18 @@ function buildMacroEras(
 }
 
 /**
- * Projects the Roadmap Evolution Timeline (12B) without duplicate ADR scanning.
+ * Projects the Roadmap Evolution Timeline (12B) with zero direct disk I/O.
  *
- * Consumes `decisions: DecisionsProjection` directly from `extract-decisions.ts`,
- * and reads only `docs/ROADMAP.md` (planned tracks & boundaries) and `docs/PRODUCT.md`
- * (implemented product baseline summary).
+ * Consumes `docSources: DocSourcesProjection` (from `extract-doc-sources.ts`) and
+ * `decisions: DecisionsProjection` (from `extract-decisions.ts`) directly.
  *
  * Security invariant: `docs/decisions/proposed/`, `docs/decisions/rejected/`, `docs/research/`,
  * and all other `FORBIDDEN_PUBLIC_PREFIXES` are never scanned and stripped from every reference.
  */
 export function extractRoadmapTimelineProjection(
-  rootDir: string,
+  docSources: DocSourcesProjection,
   decisions: DecisionsProjection,
 ): RoadmapTimelineProjection {
-  const absRoot = resolve(rootDir)
-  const publicRouteBySource = buildPublicRouteLookup()
-
   // Defensively filter to strictly public, implemented decisions (zero re-scanning of disk)
   const safeDecisions = decisions.decisions.filter(
     adr =>
@@ -839,20 +835,15 @@ export function extractRoadmapTimelineProjection(
     })
     .sort((a, b) => compareText(a.date, b.date) || compareText(a.id, b.id))
 
-  const roadmapRaw = readOptionalFile(resolve(absRoot, 'docs/ROADMAP.md'))
-  const productRaw = readOptionalFile(resolve(absRoot, 'docs/PRODUCT.md'))
-
   const plannedTracks = parsePlannedTracks(
-    absRoot,
-    roadmapRaw,
-    publicRouteBySource,
+    docSources,
     implementedAdrIdByPath,
   )
 
-  const boundariesSection = extractSection(roadmapRaw, /^路线图与正式规格的边界/)
+  const boundariesSection = extractSection(docSources.roadmapMarkdown, /^路线图与正式规格的边界/)
   const roadmapBoundaries = parseBullets(boundariesSection)
 
-  const productBaseline = parseProductBaseline(absRoot, productRaw, publicRouteBySource)
+  const productBaseline = parseProductBaseline(docSources)
   const eras = buildMacroEras(milestones, plannedTracks)
 
   const byCategory: Record<DecisionCategory, number> = {

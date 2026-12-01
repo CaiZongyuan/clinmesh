@@ -104,7 +104,7 @@ describe('CI stage execution contracts', () => {
     expect(ciCommands(plan, 'checks')).toContainEqual(['lint:ui-consistency'])
     const commands = ciCommands(plan, 'unit', '2/2')
     expect(commands).toEqual([['-r', '--filter', '@clinmesh/ui',
-      '--filter', '@clinmesh/web', 'test', '--shard=2/2']])
+      '--filter', '@clinmesh/web', '--filter', '@clinmesh/docs', 'test', '--shard=2/2']])
     expect(ciCommands(plan, 'browser', '1/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=1/2'],
     ])

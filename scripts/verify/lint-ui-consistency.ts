@@ -1,11 +1,12 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-interface Violation {
-  file: string
-  line: number
-  rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color'
-  detail: string
+export interface UiConsistencyViolation {
+  readonly file: string
+  readonly line: number
+  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color'
+  readonly detail: string
 }
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
@@ -20,11 +21,11 @@ const RAW_TW_COLOR_RE =
 const MAGIC_HEX_RE =
   /(?:^|[\s:'"(,:])#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![0-9a-fA-F\w])/g
 
-function walkSourceFiles(dir: string, out: string[] = []): string[] {
+export function walkUiSourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const fullPath = join(dir, entry.name)
     if (entry.isDirectory()) {
-      walkSourceFiles(fullPath, out)
+      walkUiSourceFiles(fullPath, out)
     } else if (
       /\.(?:ts|tsx)$/.test(entry.name) &&
       !/\.test\.(?:ts|tsx)$/.test(entry.name)
@@ -43,10 +44,8 @@ function stripCommentsPreserveLines(source: string): string {
     )
 }
 
-function scanFile(filePath: string): Violation[] {
-  const violations: Violation[] = []
-  const relPath = relative(REPO_ROOT, filePath).replaceAll('\\', '/')
-  const raw = readFileSync(filePath, 'utf8')
+export function scanUiConsistencySource(relPath: string, raw: string): UiConsistencyViolation[] {
+  const violations: UiConsistencyViolation[] = []
   const cleaned = stripCommentsPreserveLines(raw)
   const lines = cleaned.split(/\r?\n/)
   const isTsx = relPath.endsWith('.tsx')
@@ -101,9 +100,23 @@ function scanFile(filePath: string): Violation[] {
   return violations
 }
 
-function main(): void {
-  const files = walkSourceFiles(SCAN_ROOT)
-  const violations = files.flatMap(scanFile)
+export function scanUiConsistencyFile(filePath: string, repoRoot = REPO_ROOT): UiConsistencyViolation[] {
+  const relPath = relative(repoRoot, filePath).replaceAll('\\', '/')
+  const raw = readFileSync(filePath, 'utf8')
+  return scanUiConsistencySource(relPath, raw)
+}
+
+export function lintUiConsistency(
+  scanRoot = SCAN_ROOT,
+  repoRoot = REPO_ROOT,
+): { readonly checkedFiles: number; readonly violations: readonly UiConsistencyViolation[] } {
+  const files = walkUiSourceFiles(scanRoot)
+  const violations = files.flatMap(file => scanUiConsistencyFile(file, repoRoot))
+  return { checkedFiles: files.length, violations }
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { checkedFiles, violations } = lintUiConsistency()
 
   if (violations.length > 0) {
     console.error(`UI consistency lint failed with ${violations.length} violation(s):`)
@@ -111,10 +124,7 @@ function main(): void {
       console.error(`  ${v.file}:${v.line} [${v.rule}] ${v.detail}`)
     }
     process.exitCode = 1
-    return
+  } else {
+    console.log(`UI consistency lint passed (${checkedFiles} files checked).`)
   }
-
-  console.log(`UI consistency lint passed (${files.length} files checked).`)
 }
-
-main()

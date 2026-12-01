@@ -1,8 +1,8 @@
-import { Link } from '@rspress/core/runtime'
 import ArrowRight from 'kubai-icons-react/line/icons/arrow-right'
 import Check from 'kubai-icons-react/line/icons/check'
 import Minus from 'kubai-icons-react/line/icons/minus'
 import type { LandingSummaryProjection } from '../../../scripts/extractors/extract-landing-summary.ts'
+import { PortalLink } from '../portal/portal-link.tsx'
 
 interface PillarCard {
   readonly id: string
@@ -148,10 +148,10 @@ export function ArchitecturePillarsSection({
                 <span className="cm-pillar-pill">{pillar.nodeLabel}</span>
                 <h3>{pillar.title}</h3>
                 <p>{pillar.body}</p>
-                <Link className="cm-pillar-link" to={pillar.linkTo}>
+                <PortalLink className="cm-pillar-link" to={pillar.linkTo}>
                   {pillar.linkLabel}
                   <ArrowRight aria-hidden="true" size={14} />
-                </Link>
+                </PortalLink>
               </article>
             ))}
           </div>

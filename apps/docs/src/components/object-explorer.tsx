@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { BrowserOnly, Link, useInRouterContext, useSearchParams } from '@rspress/core/runtime'
+import { BrowserOnly, useInRouterContext, useSearchParams } from '@rspress/core/runtime'
 import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node } from '@xyflow/react'
 import type {
   ClinMeshBusinessObjectProjection,
@@ -24,6 +24,7 @@ import SearchIcon from 'kubai-icons-react/line/icons/search'
 import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
 import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
 import ZapIcon from 'kubai-icons-react/line/icons/zap'
+import { PortalLink } from './portal/portal-link.tsx'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 type ContextFilter = 'all' | 'clinical-business' | 'simulation'
@@ -51,30 +52,6 @@ function getRiskBadgeVariant(risk: 'read' | 'write' | 'high-risk-write'): 'info'
   if (risk === 'read') return 'info'
   if (risk === 'write') return 'warning'
   return 'destructive'
-}
-
-function PortalLink({
-  to,
-  className,
-  children,
-}: {
-  to: string
-  className?: string
-  children: React.ReactNode
-}): React.JSX.Element {
-  const inRouter = typeof useInRouterContext === 'function' ? useInRouterContext() : false
-  if (inRouter) {
-    return (
-      <Link className={className} to={to}>
-        {children}
-      </Link>
-    )
-  }
-  return (
-    <a className={className} href={to}>
-      {children}
-    </a>
-  )
 }
 
 function findObjectByParam(

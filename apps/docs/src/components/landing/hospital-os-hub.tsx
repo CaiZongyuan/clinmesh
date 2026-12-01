@@ -1,4 +1,3 @@
-import { Link } from '@rspress/core/runtime'
 import type { KubaiIconComponent } from 'kubai-icons-react'
 import ActivityIcon from 'kubai-icons-react/icons/activity'
 import BedIcon from 'kubai-icons-react/icons/bed'
@@ -20,6 +19,7 @@ import ShieldCheckIcon from 'kubai-icons-react/icons/shield-check'
 import SparklesIcon from 'kubai-icons-react/icons/sparkles'
 import ArrowRightIcon from 'kubai-icons-react/line/icons/arrow-right'
 import { useState } from 'react'
+import { PortalLink } from '../portal/portal-link.tsx'
 
 type HubCategory = 'all' | 'spaces' | 'outpatient' | 'inpatient' | 'agent'
 
@@ -358,10 +358,10 @@ export function HospitalOsHubSection(): React.JSX.Element {
           <p className="cm-hub-prompt-text">{activeTile.prompt}</p>
           <div className="cm-hub-prompt-foot">
             <span className="cm-hub-prompt-pill">共享业务内核 · 零双套状态机</span>
-            <Link className="cm-hub-prompt-link" to={activeTile.docTo}>
+            <PortalLink className="cm-hub-prompt-link" to={activeTile.docTo}>
               查看{activeTile.docLabel}
               <ArrowRightIcon aria-hidden="true" size={14} />
-            </Link>
+            </PortalLink>
           </div>
         </div>
       </div>

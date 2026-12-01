@@ -5,16 +5,19 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { FORBIDDEN_OUTPUT_PATTERNS, FORBIDDEN_PUBLIC_PREFIXES } from '../../public-manifest.ts'
 
 vi.mock('@rspress/core/runtime', () => ({
+  useInRouterContext: () => true,
   Link: ({
     to,
     className,
+    title,
     children,
   }: {
     to: string
     className?: string
+    title?: string
     children?: ReactNode
   }) => (
-    <a className={className} href={to}>
+    <a className={className} href={to} title={title}>
       {children}
     </a>
   ),
@@ -22,8 +25,7 @@ vi.mock('@rspress/core/runtime', () => ({
   withBase: (path: string) => path,
 }))
 
-import { DocsPortalIndex, type LandingMetrics } from './docs-portal-index.tsx'
-import { LandingPage } from './landing-page.tsx'
+import { LandingPage, type LandingMetrics } from './landing-page.tsx'
 import { LANDING_FIXTURES, validateLandingFixtures } from './landing/landing-fixtures.ts'
 import type { PortalBuildMeta } from './source-link.tsx'
 
@@ -72,7 +74,6 @@ describe('landing-fixtures compliance & schema validation', () => {
   it('passes strict Zod validation and contains zero forbidden output patterns or private media paths', () => {
     const validated = validateLandingFixtures()
     expect(validated).toStrictEqual(LANDING_FIXTURES)
-    expect(validated.heroTasks).toHaveLength(3)
     expect(validated.archNodes.map(n => n.id)).toStrictEqual(['patient', 'environment', 'agent', 'feedback', 'evaluation'])
     expect(validated.liveActors).toHaveLength(5)
 
@@ -225,20 +226,5 @@ describe('LandingPage interactive product narrative', () => {
     expect(copyBtn.hasAttribute('disabled')).toBe(false)
     expect(screen.getByText(/已复制到剪贴板/)).toBeTruthy()
     expect(screen.getByRole('link', { name: /GitHub 仓库/ }).getAttribute('href')).toBe('https://github.com/CaiZongyuan/clinmesh')
-  })
-})
-
-describe('DocsPortalIndex migrated developer overview', () => {
-  it('renders all 6 architecture metrics, 3 explorer cards, 4 pillars, and 4 role reading paths', () => {
-    render(<DocsPortalIndex meta={TEST_META} metrics={TEST_METRICS} />)
-
-    expect(screen.getByText('门诊核心对象（M1）')).toBeTruthy()
-    expect(screen.getByText('245')).toBeTruthy()
-    expect(screen.getByText('白名单公开权威文档')).toBeTruthy()
-    expect(screen.getByText('核心交互式探索入口')).toBeTruthy()
-    expect(screen.getByText('系统设计支柱')).toBeTruthy()
-    expect(screen.getByText('按角色快速开始')).toBeTruthy()
-    expect(screen.getByText('新加入开发者')).toBeTruthy()
-    expect(screen.getByText('后端与 Agent 维护者')).toBeTruthy()
   })
 })

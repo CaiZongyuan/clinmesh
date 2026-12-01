@@ -1,12 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { z } from 'zod'
-import {
-  loadOntologySuiteFromDir,
-  type LoadedOntologySuite,
-  type OntologyParseError,
-} from './schema.ts'
+import type { LoadedOntologySuite } from './schema.ts'
 
 export const BindingStatusSchema = z.enum(['implemented', 'planned', 'needs-verification'])
 export type BindingStatus = z.infer<typeof BindingStatusSchema>
@@ -284,58 +278,8 @@ export function parseActionFixturesYaml(yamlText: string): ActionFixturesDocumen
   return ActionFixturesDocumentSchema.parse(raw)
 }
 
-export function loadBindingsFromFile(filePath: string): ClinMeshBindings {
-  return parseBindingsYaml(readFileSync(filePath, 'utf8'))
-}
-
-export function loadActionFixturesFromFile(filePath: string): ActionFixturesDocument {
-  return parseActionFixturesYaml(readFileSync(filePath, 'utf8'))
-}
-
 export interface LoadedClinMeshOntologyPackage extends LoadedOntologySuite {
   readonly bindings?: ClinMeshBindings | undefined
   readonly actionFixtures?: ActionFixturesDocument | undefined
   readonly bindingParseErrors: readonly { readonly filePath: string; readonly message: string }[]
-}
-
-export function loadClinMeshOntologyPackage(dir: string): LoadedClinMeshOntologyPackage {
-  const base = loadOntologySuiteFromDir(dir)
-  const absDir = resolve(dir)
-  const bindingParseErrors: { filePath: string; message: string }[] = []
-
-  let bindings: ClinMeshBindings | undefined
-  const bindingsPath = resolve(absDir, BINDINGS_FILE_NAME)
-  if (existsSync(bindingsPath)) {
-    try {
-      bindings = loadBindingsFromFile(bindingsPath)
-    } catch (error) {
-      bindingParseErrors.push({
-        filePath: BINDINGS_FILE_NAME,
-        message: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  let actionFixtures: ActionFixturesDocument | undefined
-  const fixturesPath = resolve(absDir, ACTION_FIXTURES_FILE_NAME)
-  if (existsSync(fixturesPath)) {
-    try {
-      actionFixtures = loadActionFixturesFromFile(fixturesPath)
-    } catch (error) {
-      bindingParseErrors.push({
-        filePath: ACTION_FIXTURES_FILE_NAME,
-        message: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  const combinedParseErrors: OntologyParseError[] = [...base.parseErrors]
-
-  return {
-    ...base,
-    parseErrors: combinedParseErrors,
-    bindings,
-    actionFixtures,
-    bindingParseErrors,
-  }
 }

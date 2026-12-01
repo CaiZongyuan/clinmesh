@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { hisOperationCatalog } from '../../../packages/contracts/src/his-operations.ts'
-import { loadClinMeshOntologyPackage } from '../../../packages/ontology/src/bindings.ts'
+import { loadClinMeshOntologyPackage } from '../../../packages/ontology/src/node.ts'
 import { projectClinMeshOntology } from '../../../packages/ontology/src/projection.ts'
 import {
   FORBIDDEN_OUTPUT_PATTERNS,

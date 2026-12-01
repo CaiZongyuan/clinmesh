@@ -17,7 +17,7 @@ export function PortalLink({
   readonly title?: string
   readonly children: ReactNode
 }): React.JSX.Element {
-  const inRouter = useInRouterContext()
+  const inRouter = typeof useInRouterContext === 'function' ? useInRouterContext() : false
   if (inRouter) {
     return (
       <Link className={className} title={title} to={to}>

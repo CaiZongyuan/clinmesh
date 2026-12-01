@@ -8,12 +8,15 @@ import {
   serializeModelYaml,
   type OntologySuite,
 } from '../src/schema.ts'
+import type {
+  ActionFixturesDocument,
+  ClinMeshBindings,
+} from '../src/bindings.ts'
 import {
   loadClinMeshOntologyPackage,
-  type ActionFixturesDocument,
-  type ClinMeshBindings,
-} from '../src/bindings.ts'
-import { validateClinMeshOntology } from '../src/validator.ts'
+  validateClinMeshOntology,
+} from '../src/node.ts'
+import { validateClinMeshOntology as validateClinMeshOntologyPure } from '../src/validator.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const OUTPATIENT_DIR = resolve(REPO_ROOT, 'docs', 'ontology', 'outpatient')
@@ -133,6 +136,38 @@ describe('ClinMesh ontology validation', () => {
 
     expect(report.valid).toBe(false)
     expect(report.diagnostics.some((d) => d.code === 'BINDING_MISSING_SOURCE_FILE')).toBe(true)
+  })
+
+  it('supports platform-agnostic fileExists injection in core validateClinMeshOntology without node:fs', () => {
+    const loaded = loadClinMeshOntologyPackage(OUTPATIENT_DIR)
+    const bindings = cloneJson<ClinMeshBindings>(loaded.bindings!)
+    const targetPath = 'apps/server/src/application/virtual-missing-file.ts'
+    if (bindings.objects[0]?.sourceRefs[0]) {
+      bindings.objects[0].sourceRefs[0].path = targetPath
+    }
+
+    const missingReport = validateClinMeshOntologyPure({
+      suite: loaded.suite,
+      bindings,
+      operationCatalog: hisOperationCatalog,
+      fileExists: (relPath) => relPath !== targetPath,
+    })
+    expect(missingReport.valid).toBe(false)
+    expect(
+      missingReport.diagnostics.some(
+        (d) => d.code === 'BINDING_MISSING_SOURCE_FILE' && d.path === targetPath,
+      ),
+    ).toBe(true)
+
+    const presentReport = validateClinMeshOntologyPure({
+      suite: loaded.suite,
+      bindings,
+      operationCatalog: hisOperationCatalog,
+      fileExists: () => true,
+    })
+    expect(
+      presentReport.diagnostics.some((d) => d.code === 'BINDING_MISSING_SOURCE_FILE'),
+    ).toBe(false)
   })
 
   it('rejects public bindings or fixtures leaking internal paths or Case Truth keys', () => {
