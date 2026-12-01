@@ -37,6 +37,7 @@ const runtime = await createClinMeshRuntime({
   pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
   pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
   localProviders: { enabled: config.localCliProvidersEnabled },
+  llmAllowPrivateHosts: config.llmAllowPrivateHosts,
   migrationMode: 'verify',
   ...(config.referenceDatabasePath === undefined
     ? {}

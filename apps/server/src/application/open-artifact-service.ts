@@ -102,8 +102,218 @@ export interface OpenArtifactServiceOptions {
 
 const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../../../..')
 const MAX_WORKSPACE_FILE_BYTES = 1_048_576 // 1 MiB
+const MAX_THUMBNAIL_BYTES = 5 * 1_048_576 // 5 MiB
 const FORBIDDEN_ROOT_SUBDIRS = new Set(['_blobs', '_agent', '.git', 'node_modules'])
 const FORBIDDEN_ROOT_FILES = new Set(['.artifact.json'])
+
+const ALLOWED_THUMBNAIL_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+])
+
+export interface OpenArtifactOwnerScope {
+  readonly actorId: string
+  readonly sessionId: string
+  readonly workspaceId?: string | undefined
+}
+
+function normalizeThumbnailMime(rawHeader: string | null): string | null {
+  if (!rawHeader) return null
+  const base = rawHeader.split(';')[0]?.trim().toLowerCase() ?? ''
+  return ALLOWED_THUMBNAIL_MIMES.has(base) ? base : null
+}
+
+function matchesRasterMagicBytes(mime: string, bytes: Uint8Array): boolean {
+  if (mime === 'image/png') {
+    if (bytes.byteLength < 4) return false
+    if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return false
+    if (bytes.byteLength >= 8) {
+      return bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+    }
+    return true
+  }
+  if (mime === 'image/jpeg') {
+    return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  }
+  if (mime === 'image/gif') {
+    return (
+      bytes.byteLength >= 6
+      && bytes[0] === 0x47
+      && bytes[1] === 0x49
+      && bytes[2] === 0x46
+      && bytes[3] === 0x38
+      && (bytes[4] === 0x37 || bytes[4] === 0x39)
+      && bytes[5] === 0x61
+    )
+  }
+  if (mime === 'image/webp') {
+    return (
+      bytes.byteLength >= 12
+      && bytes[0] === 0x52
+      && bytes[1] === 0x49
+      && bytes[2] === 0x46
+      && bytes[3] === 0x46
+      && bytes[8] === 0x57
+      && bytes[9] === 0x45
+      && bytes[10] === 0x42
+      && bytes[11] === 0x50
+    )
+  }
+  return false
+}
+
+async function readResponseBytesWithCap(resp: Response, maxBytes: number): Promise<Uint8Array> {
+  const declaredLen = resp.headers.get('content-length')
+  if (declaredLen !== null) {
+    const parsedLen = Number.parseInt(declaredLen, 10)
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      await resp.body?.cancel().catch(() => undefined)
+      throw new OpenArtifactServiceError('OPEN_ARTIFACT_THUMBNAIL_TOO_LARGE', '缩略图体积超过上限。', 502)
+    }
+  }
+  if (!resp.body) {
+    const buf = new Uint8Array(await resp.arrayBuffer())
+    if (buf.byteLength > maxBytes) {
+      throw new OpenArtifactServiceError('OPEN_ARTIFACT_THUMBNAIL_TOO_LARGE', '缩略图体积超过上限。', 502)
+    }
+    return buf
+  }
+  const reader = resp.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new OpenArtifactServiceError('OPEN_ARTIFACT_THUMBNAIL_TOO_LARGE', '缩略图体积超过上限。', 502)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+export function assertSafeOpenArtifactToolArgs(
+  toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
+  args: Record<string, unknown>,
+): void {
+  if (toolName === 'Artifact') {
+    const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'publish'
+    if (args.folder !== undefined && args.folder !== null) {
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_FORBIDDEN',
+        '禁止在协作画布工具中指定宿主机目录路径参数 folder。',
+        403,
+      )
+    }
+    if (action === 'adopt') {
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_FORBIDDEN',
+        '禁止调用 Artifact adopt（不允许接管宿主机目录或其他会话的协作画布产物）。',
+        403,
+      )
+    }
+    if (action === 'list') {
+      const scope = typeof args.scope === 'string' ? args.scope.trim().toLowerCase() : 'mine'
+      if (scope === 'all') {
+        throw new OpenArtifactServiceError(
+          'OPEN_ARTIFACT_FORBIDDEN',
+          '禁止调用 Artifact list(scope="all") 枚举其他账号或全局协作画布产物。',
+          403,
+        )
+      }
+    }
+    if (action === 'call') {
+      const callName = typeof args.name === 'string' ? args.name.trim().toLowerCase() : ''
+      const callArgs = typeof args.args === 'object' && args.args !== null && !Array.isArray(args.args)
+        ? (args.args as Record<string, unknown>)
+        : undefined
+      if (callArgs !== undefined) {
+        const forbiddenCallKeys = callName === 'upload'
+          ? ['file', 'files', 'file_path', 'filePath', 'path', 'out_file', 'outFile']
+          : ['file', 'file_path', 'filePath', 'out_file', 'outFile']
+        for (const key of forbiddenCallKeys) {
+          if (callArgs[key] !== undefined && callArgs[key] !== null) {
+            throw new OpenArtifactServiceError(
+              'OPEN_ARTIFACT_FORBIDDEN',
+              `禁止在 Artifact call(${callName || 'action'}) 中传入宿主机文件路径参数 ${key}。`,
+              403,
+            )
+          }
+        }
+      }
+    }
+    if (action === 'publish' && typeof args.files === 'object' && args.files !== null && !Array.isArray(args.files)) {
+      for (const fileKey of Object.keys(args.files as Record<string, unknown>)) {
+        const normalized = fileKey.replaceAll('\\', '/').trim()
+        const segments = normalized.split('/').filter(Boolean)
+        if (
+          normalized.length === 0
+          || normalized.includes('\0')
+          || isAbsolute(normalized)
+          || normalized.startsWith('/')
+          || segments.some(seg => seg === '..')
+          || (segments[0] !== undefined && (FORBIDDEN_ROOT_SUBDIRS.has(segments[0]) || FORBIDDEN_ROOT_FILES.has(segments[0])))
+        ) {
+          throw new OpenArtifactServiceError(
+            'OPEN_ARTIFACT_PATH_FORBIDDEN',
+            `Artifact publish 包含非法或保留文件路径：${fileKey}`,
+            403,
+          )
+        }
+      }
+    }
+    return
+  }
+
+  if (toolName === 'ArtifactData') {
+    if (args.file_path !== undefined && args.file_path !== null) {
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_FORBIDDEN',
+        '禁止在 ArtifactData 中传入宿主机文件路径参数 file_path。',
+        403,
+      )
+    }
+    if (args.out_file !== undefined && args.out_file !== null) {
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_FORBIDDEN',
+        '禁止在 ArtifactData 中传入宿主机输出路径参数 out_file。',
+        403,
+      )
+    }
+    if (Array.isArray(args.writes)) {
+      for (const item of args.writes) {
+        if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
+          const rec = item as Record<string, unknown>
+          if (
+            (rec.file_path !== undefined && rec.file_path !== null)
+            || (rec.out_file !== undefined && rec.out_file !== null)
+          ) {
+            throw new OpenArtifactServiceError(
+              'OPEN_ARTIFACT_FORBIDDEN',
+              '禁止在 ArtifactData batch writes 中传入宿主机文件路径参数 file_path / out_file。',
+              403,
+            )
+          }
+        }
+      }
+    }
+  }
+}
 
 const BUILTIN_TYPE_STARTERS: Record<string, { zhTitle: string; promptZh: string }> = {
   slides: { zhTitle: '演示文稿 (Slides)', promptZh: '请使用协作画布制作一份 16:9 演示文稿：' },
@@ -237,7 +447,8 @@ export class OpenArtifactService {
   #daemonUrl: string | null = null
   #daemonError: string | null = null
   #embedOrigins = new Set<string>()
-  #trackedRoots = new Set<string>()
+  #trackedRootsBySession = new Map<string, { actorId: string | null; workspaceId: string | null; roots: Set<string> }>()
+  #artifactOwnerById = new Map<string, { actorId: string | null; sessionId: string; workspaceId: string | null; root: string | null }>()
   #attachedSessions = new Map<string, string>() // sessionId -> workspaceDir
   #listeners = new Set<(event: OpenArtifactSseEvent) => void>()
   #closed = false
@@ -459,13 +670,6 @@ export class OpenArtifactService {
             return this.#wakeHandler(params)
           },
           open: (request: OpenRequest) => {
-            if (request.viewUrl) {
-              try {
-                this.#embedOrigins.add(new URL(request.viewUrl).origin)
-              } catch {
-                // Ignore malformed url
-              }
-            }
             const artifactId = extractArtifactIdFromUrl(request.url)
             const event: OpenArtifactHostOpenEvent = {
               type: 'host-open',
@@ -507,13 +711,6 @@ export class OpenArtifactService {
         })
 
         harness.on('artifact', (report: ArtifactReport) => {
-          if (report.artifact.viewUrl) {
-            try {
-              this.#embedOrigins.add(new URL(report.artifact.viewUrl).origin)
-            } catch {
-              // Ignore
-            }
-          }
           this.#emit({
             type: 'artifact-changed',
             change: report.change,
@@ -528,7 +725,10 @@ export class OpenArtifactService {
 
         harness.on('event', (event) => {
           if (event.type === 'embed/origins' && Array.isArray((event as { origins?: unknown }).origins)) {
-            this.#embedOrigins = new Set((event as { origins: string[] }).origins)
+            const validOrigins = (event as { origins: unknown[] }).origins
+              .filter((o): o is string => typeof o === 'string' && /^https?:\/\//i.test(o.trim()))
+              .map(o => o.trim())
+            this.#embedOrigins = new Set(validOrigins)
             this.#emitState()
           }
         })
@@ -637,7 +837,41 @@ export class OpenArtifactService {
     }
   }
 
-  #recordRootsFromResult(result: unknown): void {
+  #recordRootForOwner(
+    rootDir: string,
+    owner: { actorId: string | null; sessionId: string; workspaceId: string | null },
+    artifactId?: string,
+  ): void {
+    const resolvedRoot = resolve(rootDir)
+    const existing = this.#trackedRootsBySession.get(owner.sessionId)
+    if (existing === undefined) {
+      this.#trackedRootsBySession.set(owner.sessionId, {
+        actorId: owner.actorId,
+        workspaceId: owner.workspaceId,
+        roots: new Set([resolvedRoot]),
+      })
+    } else {
+      if (owner.actorId !== null && existing.actorId === null) {
+        existing.actorId = owner.actorId
+      }
+      if (owner.workspaceId !== null && existing.workspaceId === null) {
+        existing.workspaceId = owner.workspaceId
+      }
+      if (existing.actorId === null || owner.actorId === null || existing.actorId === owner.actorId) {
+        existing.roots.add(resolvedRoot)
+      }
+    }
+    if (artifactId !== undefined && artifactId.length > 0) {
+      this.#artifactOwnerById.set(artifactId, {
+        actorId: owner.actorId,
+        sessionId: owner.sessionId,
+        workspaceId: owner.workspaceId,
+        root: resolvedRoot,
+      })
+    }
+  }
+
+  #recordRootsFromResult(result: unknown, owner: OpenArtifactOwnerScope): void {
     if (typeof result !== 'object' || result === null) return
     const visit = (value: unknown, depth: number) => {
       if (depth > 4 || typeof value !== 'object' || value === null) return
@@ -646,14 +880,26 @@ export class OpenArtifactService {
         return
       }
       const rec = value as Record<string, unknown>
+      const recId = typeof rec.id === 'string' && rec.id.trim().length > 0
+        ? rec.id.trim()
+        : typeof rec.url === 'string' && rec.url.startsWith('open-artifact://artifact/')
+          ? extractArtifactIdFromUrl(rec.url)
+          : undefined
       if (typeof rec.root === 'string' && rec.root.trim().length > 0 && isAbsolute(rec.root)) {
-        this.#trackedRoots.add(resolve(rec.root))
-      }
-      if (typeof rec.view_url === 'string') {
-        try {
-          this.#embedOrigins.add(new URL(rec.view_url).origin)
-        } catch {
-          // Ignore
+        this.#recordRootForOwner(
+          rec.root,
+          { actorId: owner.actorId, sessionId: owner.sessionId, workspaceId: owner.workspaceId ?? null },
+          recId,
+        )
+      } else if (recId !== undefined) {
+        const existing = this.#artifactOwnerById.get(recId)
+        if (existing === undefined) {
+          this.#artifactOwnerById.set(recId, {
+            actorId: owner.actorId,
+            sessionId: owner.sessionId,
+            workspaceId: owner.workspaceId ?? null,
+            root: null,
+          })
         }
       }
       for (const child of Object.values(rec)) {
@@ -665,24 +911,120 @@ export class OpenArtifactService {
     visit(result, 0)
   }
 
+  async assertArtifactOwnedBySession(artifactId: string, owner: OpenArtifactOwnerScope): Promise<void> {
+    const cached = this.#artifactOwnerById.get(artifactId)
+    if (cached !== undefined) {
+      const actorMatches = cached.actorId === null || cached.actorId === owner.actorId
+      const workspaceMatches = owner.workspaceId === undefined || cached.workspaceId === null || cached.workspaceId === owner.workspaceId
+      if (cached.sessionId === owner.sessionId && actorMatches && workspaceMatches) {
+        return
+      }
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_FORBIDDEN',
+        '无权访问其他账号或未归属当前会话的协作画布产物。',
+        403,
+      )
+    }
+
+    const summary = await this.getArtifactSummary(artifactId, { startIfStopped: false })
+    if (summary === null || !summary.ownedByClinMesh || summary.sessionId !== owner.sessionId) {
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_FORBIDDEN',
+        '无权访问其他账号或未归属当前会话的协作画布产物。',
+        403,
+      )
+    }
+    const existing = this.#artifactOwnerById.get(artifactId)
+    this.#artifactOwnerById.set(artifactId, {
+      actorId: owner.actorId,
+      sessionId: owner.sessionId,
+      workspaceId: owner.workspaceId ?? existing?.workspaceId ?? null,
+      root: existing?.root ?? null,
+    })
+  }
+
+  #filterToolResultToOwner(
+    toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
+    args: Record<string, unknown>,
+    result: ToolCallResult,
+    owner: OpenArtifactOwnerScope,
+  ): ToolCallResult {
+    if (toolName !== 'Artifact' || typeof result !== 'object' || result === null) {
+      return result
+    }
+    const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'publish'
+    if (action !== 'list' && action !== 'quickstart') {
+      return result
+    }
+    const rec = result as Record<string, unknown>
+    const filterList = (items: unknown): unknown => {
+      if (!Array.isArray(items)) return items
+      return items.filter((entry) => {
+        if (typeof entry !== 'object' || entry === null) return false
+        const item = entry as Record<string, unknown>
+        const itemOwner = item.owner as { harness?: unknown; session?: unknown } | undefined
+        if (itemOwner?.harness === OPEN_ARTIFACT_HARNESS_NAME && itemOwner.session === owner.sessionId) {
+          return true
+        }
+        const id = typeof item.id === 'string'
+          ? item.id
+          : typeof item.url === 'string' && item.url.startsWith('open-artifact://artifact/')
+            ? extractArtifactIdFromUrl(item.url)
+            : null
+        if (id !== null) {
+          const cached = this.#artifactOwnerById.get(id)
+          if (cached !== undefined && cached.sessionId === owner.sessionId && (cached.actorId === null || cached.actorId === owner.actorId)) {
+            return true
+          }
+        }
+        return false
+      })
+    }
+
+    const next: Record<string, unknown> = { ...rec }
+    if (Array.isArray(next.artifacts)) next.artifacts = filterList(next.artifacts)
+    if (Array.isArray(next.similar)) next.similar = filterList(next.similar)
+    if (Array.isArray(next.existing)) next.existing = filterList(next.existing)
+    return next as ToolCallResult
+  }
+
   async callTool(
     toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
     args: Record<string, unknown>,
-    sessionId: string,
+    owner: OpenArtifactOwnerScope,
   ): Promise<ToolCallResult> {
+    assertSafeOpenArtifactToolArgs(toolName, args)
+
+    const targetUrl = typeof args.url === 'string' && args.url.trim().length > 0
+      ? args.url.trim()
+      : null
+    if (targetUrl !== null) {
+      const targetArtifactId = extractArtifactIdFromUrl(targetUrl)
+      if (targetArtifactId.length === 0) {
+        throw new OpenArtifactServiceError('OPEN_ARTIFACT_FORBIDDEN', '无效的协作画布产物地址。', 403)
+      }
+      await this.assertArtifactOwnedBySession(targetArtifactId, owner)
+    } else if (toolName === 'ArtifactData') {
+      throw new OpenArtifactServiceError('OPEN_ARTIFACT_FORBIDDEN', 'ArtifactData 必须指定当前会话拥有的产物 url。', 403)
+    }
+
     const harness = await this.#ensureConnected(true)
     this.#ensureWorkspaceDirSync()
     const caller: SessionParams = {
-      session: sessionId,
+      session: owner.sessionId,
       workspace: this.#workspaceDir,
     }
-    if (!this.#attachedSessions.has(sessionId)) {
-      this.#attachedSessions.set(sessionId, this.#workspaceDir)
-      await harness.attach({ session: sessionId, workspace: this.#workspaceDir, status: 'running' }).catch(() => undefined)
+    if (!this.#attachedSessions.has(owner.sessionId)) {
+      this.#attachedSessions.set(owner.sessionId, this.#workspaceDir)
+      await harness.attach({ session: owner.sessionId, workspace: this.#workspaceDir, status: 'running' }).catch(() => undefined)
     }
-    const result = await harness.call(toolName, args, caller)
-    this.#recordRootsFromResult(result)
-    return result
+    const rawResult = await harness.call(toolName, args, caller)
+    const filtered = this.#filterToolResultToOwner(toolName, args, rawResult, owner)
+    const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'publish'
+    if (toolName === 'Artifact' && (action === 'publish' || action === 'read' || action === 'open')) {
+      this.#recordRootsFromResult(filtered, owner)
+    }
+    return filtered
   }
 
   async #readDaemonStateOrStart(startIfStopped: boolean): Promise<Pick<DaemonState, 'url' | 'token'> | null> {
@@ -760,14 +1102,28 @@ export class OpenArtifactService {
   }
 
   #mapArtifactView(view: ArtifactView): OpenArtifactSummary {
-    if (view.root && isAbsolute(view.root)) {
-      this.#trackedRoots.add(resolve(view.root))
-    }
-    if (view.view_url) {
-      try {
-        this.#embedOrigins.add(new URL(view.view_url).origin)
-      } catch {
-        // Ignore
+    const ownedByClinMesh = view.owner?.harness === OPEN_ARTIFACT_HARNESS_NAME
+    const ownerSessionId = ownedByClinMesh ? (view.owner?.session ?? null) : null
+    if (ownedByClinMesh && ownerSessionId !== null && ownerSessionId.length > 0) {
+      const existing = this.#artifactOwnerById.get(view.id)
+      const rootDir = view.root && isAbsolute(view.root) ? resolve(view.root) : (existing?.root ?? null)
+      if (rootDir !== null) {
+        this.#recordRootForOwner(
+          rootDir,
+          {
+            actorId: existing?.actorId ?? null,
+            sessionId: ownerSessionId,
+            workspaceId: existing?.workspaceId ?? null,
+          },
+          view.id,
+        )
+      } else if (existing === undefined) {
+        this.#artifactOwnerById.set(view.id, {
+          actorId: null,
+          sessionId: ownerSessionId,
+          workspaceId: null,
+          root: null,
+        })
       }
     }
     return {
@@ -777,8 +1133,8 @@ export class OpenArtifactService {
       publicUrl: view.remote?.url ?? null,
       title: view.title || view.id,
       type: view.type,
-      sessionId: view.owner?.harness === OPEN_ARTIFACT_HARNESS_NAME ? (view.owner.session ?? null) : null,
-      ownedByClinMesh: view.owner?.harness === OPEN_ARTIFACT_HARNESS_NAME,
+      sessionId: ownerSessionId,
+      ownedByClinMesh,
       pinned: Boolean(view.pinned),
       hasThumbnail: Boolean(view.thumbnail),
       thumbnailStamp: view.thumbnail ?? null,
@@ -900,7 +1256,7 @@ export class OpenArtifactService {
       throw new OpenArtifactServiceError('OPEN_ARTIFACT_NO_VIEW_URL', '未能获取该产物的可嵌入视图地址。', 502)
     }
     const origins = this.getEmbedOrigins()
-    if (origins.length > 0 && !isValidUrlInEmbedOrigins(viewUrl, origins)) {
+    if (origins.length === 0 || !isValidUrlInEmbedOrigins(viewUrl, origins)) {
       throw new OpenArtifactServiceError('OPEN_ARTIFACT_UNTRUSTED_ORIGIN', '目标视图地址不在守护进程授权的嵌入源白名单中。', 403)
     }
     return {
@@ -937,22 +1293,40 @@ export class OpenArtifactService {
 
   async fetchArtifactThumbnail(id: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null> {
     if (!this.#config.enabled) return null
+    let resp: Response
     try {
-      const resp = await this.#libraryRequest(LIBRARY_ROUTES.thumbnail, {
+      resp = await this.#libraryRequest(LIBRARY_ROUTES.thumbnail, {
         query: { id, v: version },
         startIfStopped: false,
       })
-      if (!resp.ok) return null
-      return {
-        bytes: new Uint8Array(await resp.arrayBuffer()),
-        contentType: resp.headers.get('content-type') ?? 'image/jpeg',
-      }
     } catch {
       return null
     }
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => undefined)
+      return null
+    }
+    const contentType = normalizeThumbnailMime(resp.headers.get('content-type'))
+    if (contentType === null) {
+      await resp.body?.cancel().catch(() => undefined)
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_UNSAFE_THUMBNAIL',
+        '缩略图 MIME 类型不受支持（仅允许 PNG/JPEG/WebP/GIF 光栅图片）。',
+        502,
+      )
+    }
+    const bytes = await readResponseBytesWithCap(resp, MAX_THUMBNAIL_BYTES)
+    if (!matchesRasterMagicBytes(contentType, bytes)) {
+      throw new OpenArtifactServiceError(
+        'OPEN_ARTIFACT_UNSAFE_THUMBNAIL',
+        '缩略图文件魔数与声明的图片格式不匹配，已拒绝返回。',
+        502,
+      )
+    }
+    return { bytes, contentType }
   }
 
-  // ── Strictly Path-Jailed Workspace File Access (ONLY daemon artifact roots & read-only Open Artifact skills) ──
+  // ── Strictly Path-Jailed Workspace File Access (ONLY owner-scoped daemon artifact roots & read-only Open Artifact skills) ──
 
   #getReadOnlyGuideDirs(): string[] {
     const dirs: string[] = []
@@ -970,12 +1344,35 @@ export class OpenArtifactService {
     return dirs
   }
 
-  async #syncTrackedRootsIfEmpty(): Promise<void> {
-    if (this.#trackedRoots.size > 0) return
+  async #syncTrackedRootsForOwner(owner: OpenArtifactOwnerScope | string | undefined): Promise<void> {
+    if (owner === undefined) return
+    const sessionId = typeof owner === 'string' ? owner : owner.sessionId
+    const entry = this.#trackedRootsBySession.get(sessionId)
+    if (entry !== undefined && entry.roots.size > 0) return
     await this.listArtifactsAndTypes().catch(() => undefined)
   }
 
-  #assertAllowedArtifactPath(rawPath: string, mode: 'read' | 'write'): {
+  #getOwnedRoots(owner: OpenArtifactOwnerScope | string | undefined): readonly string[] {
+    if (owner === undefined) return []
+    const sessionId = typeof owner === 'string' ? owner : owner.sessionId
+    const entry = this.#trackedRootsBySession.get(sessionId)
+    if (entry === undefined) return []
+    if (typeof owner !== 'string') {
+      if (entry.actorId !== null && entry.actorId !== owner.actorId) {
+        return []
+      }
+      if (owner.workspaceId !== undefined && entry.workspaceId !== null && entry.workspaceId !== owner.workspaceId) {
+        return []
+      }
+    }
+    return [...entry.roots]
+  }
+
+  #assertAllowedArtifactPath(
+    rawPath: string,
+    mode: 'read' | 'write',
+    owner?: OpenArtifactOwnerScope | string,
+  ): {
     resolvedPath: string
     matchedArtifactRoot: string | null
   } {
@@ -985,8 +1382,8 @@ export class OpenArtifactService {
     }
     const candidate = isAbsolute(trimmed) ? resolve(trimmed) : resolve(this.#workspaceDir, trimmed)
 
-    // Check against daemon-tracked artifact roots (read + write)
-    for (const root of this.#trackedRoots) {
+    // Check against owner-scoped daemon-tracked artifact roots (read + write)
+    for (const root of this.#getOwnedRoots(owner)) {
       if (!isPathInsideDir(candidate, root)) continue
       const rel = relative(canonicalizeExistingOrAncestor(root), canonicalizeExistingOrAncestor(candidate))
       const segments = rel.split(/[/\\]+/).filter(Boolean)
@@ -1034,15 +1431,18 @@ export class OpenArtifactService {
     throw new OpenArtifactServiceError(
       'OPEN_ARTIFACT_PATH_FORBIDDEN',
       mode === 'write'
-        ? '仅允许写入当前 Open Artifact 守护进程已创建产物的 <root> 目录内文件（请先调用 Artifact publish 获取 root）。'
-        : '仅允许读取已登记 Open Artifact 产物目录或 Open Artifact 类型规范（SKILL.md / reference/）内的文件。',
+        ? '仅允许写入当前会话在 Open Artifact 守护进程中已创建产物的 <root> 目录内文件（请先调用 Artifact publish 获取 root）。'
+        : '仅允许读取当前会话已登记 Open Artifact 产物目录或 Open Artifact 类型规范（SKILL.md / reference/）内的文件。',
       403,
     )
   }
 
-  async listArtifactFiles(dirPath: string): Promise<Array<{ path: string; kind: 'file' | 'dir'; bytes: number }>> {
-    await this.#syncTrackedRootsIfEmpty()
-    const { resolvedPath } = this.#assertAllowedArtifactPath(dirPath, 'read')
+  async listArtifactFiles(
+    dirPath: string,
+    owner?: OpenArtifactOwnerScope,
+  ): Promise<Array<{ path: string; kind: 'file' | 'dir'; bytes: number }>> {
+    await this.#syncTrackedRootsForOwner(owner)
+    const { resolvedPath } = this.#assertAllowedArtifactPath(dirPath, 'read', owner)
     const results: Array<{ path: string; kind: 'file' | 'dir'; bytes: number }> = []
     const walk = async (current: string, depth: number) => {
       if (depth > 4 || results.length >= 200) return
@@ -1065,9 +1465,12 @@ export class OpenArtifactService {
     return results
   }
 
-  async readArtifactFile(filePath: string): Promise<{ path: string; content: string; bytes: number }> {
-    await this.#syncTrackedRootsIfEmpty()
-    const { resolvedPath } = this.#assertAllowedArtifactPath(filePath, 'read')
+  async readArtifactFile(
+    filePath: string,
+    owner?: OpenArtifactOwnerScope,
+  ): Promise<{ path: string; content: string; bytes: number }> {
+    await this.#syncTrackedRootsForOwner(owner)
+    const { resolvedPath } = this.#assertAllowedArtifactPath(filePath, 'read', owner)
     const st = await stat(resolvedPath).catch(() => null)
     if (!st || !st.isFile()) {
       throw new OpenArtifactServiceError('OPEN_ARTIFACT_FILE_NOT_FOUND', '指定的产物文件不存在。', 404)
@@ -1082,14 +1485,15 @@ export class OpenArtifactService {
   async writeArtifactFile(
     filePath: string,
     content: string,
-    sessionId: string,
+    owner: OpenArtifactOwnerScope | string,
   ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }> {
-    await this.#syncTrackedRootsIfEmpty()
+    const sessionId = typeof owner === 'string' ? owner : owner.sessionId
+    await this.#syncTrackedRootsForOwner(owner)
     const bytes = Buffer.byteLength(content, 'utf8')
     if (bytes > MAX_WORKSPACE_FILE_BYTES) {
       throw new OpenArtifactServiceError('OPEN_ARTIFACT_FILE_TOO_LARGE', '单次写入文件超过 1 MiB 上限。', 400)
     }
-    const { resolvedPath } = this.#assertAllowedArtifactPath(filePath, 'write')
+    const { resolvedPath } = this.#assertAllowedArtifactPath(filePath, 'write', owner)
     await mkdir(dirname(resolvedPath), { recursive: true })
     await writeFile(resolvedPath, content, 'utf8')
 
@@ -1108,8 +1512,12 @@ export class OpenArtifactService {
     return { path: resolvedPath, bytes, notifiedDaemon }
   }
 
-  registerTrustedRootForTest(rootDir: string): void {
-    this.#trackedRoots.add(resolve(rootDir))
+  registerTrustedRootForTest(rootDir: string, owner: OpenArtifactOwnerScope): void {
+    this.#recordRootForOwner(rootDir, {
+      actorId: owner.actorId,
+      sessionId: owner.sessionId,
+      workspaceId: owner.workspaceId ?? null,
+    })
   }
 
   close(): void {

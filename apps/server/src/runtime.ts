@@ -139,6 +139,7 @@ export interface CreateClinMeshRuntimeOptions {
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
   openArtifact?: OpenArtifactServiceOptions
+  llmAllowPrivateHosts?: readonly string[]
   activeReferenceReleaseId?: string
   ai?: {
     apiKey: string
@@ -199,6 +200,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   })
   let referenceDatabase: ReferenceDatabase | undefined
   let guidelineCorpus: GuidelineCorpus | undefined
+  let providerRegistry: ClinMeshProviderRegistry | undefined
+  let openArtifact: OpenArtifactService | undefined
   let agentSessions: AgentSessionService | undefined
   try {
     if (options.migrationMode === 'apply') applyMigrations(database)
@@ -411,7 +414,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       profiles: syntheticPatientProfiles,
       workflow,
     })
-    const providerRegistry = new ClinMeshProviderRegistry({
+    providerRegistry = new ClinMeshProviderRegistry({
       ...(options.ai === undefined
         ? {}
         : {
@@ -428,9 +431,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
       ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
       ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+      ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
     })
     const artifacts = new ArtifactService(new ArtifactRepository(database))
-    const openArtifact = new OpenArtifactService({
+    openArtifact = new OpenArtifactService({
       trustedOrigins: options.trustedOrigins,
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
       ...options.openArtifact,
@@ -916,7 +920,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       workflow,
     }
   } catch (error) {
-    await agentSessions?.close().catch(() => undefined)
+    if (agentSessions !== undefined) {
+      await agentSessions.close().catch(() => undefined)
+    } else {
+      openArtifact?.close()
+      await providerRegistry?.close().catch(() => undefined)
+    }
     referenceDatabase?.close()
     guidelineCorpus?.close()
     database.close()

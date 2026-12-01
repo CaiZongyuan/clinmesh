@@ -46,6 +46,12 @@ import {
   type LocalCliProviderDiscoveryOptions,
   type ResolvedLocalModelRuntime,
 } from './local-cli-providers.ts'
+import {
+  ByokSsrfError,
+  createByokSsrfGuard,
+  parseAllowPrivateHostsEnv,
+  type ByokSsrfGuard,
+} from './byok-ssrf-guard.ts'
 
 export const INTERNAL_PROVIDER_IDS = {
   mock: 'clinmesh-mock',
@@ -98,6 +104,7 @@ export interface EphemeralTurnBinding {
   token: string
   config: ResolvedTurnConfig
   createdAt: number
+  submissionId?: number
 }
 
 const ZERO_USAGE: Usage = {
@@ -203,6 +210,9 @@ export function redactLlmSecrets(text: string, knownSecrets: Iterable<string> = 
 
 export function classifyLlmError(message: string): { code: string; message: string } {
   const lower = message.toLowerCase()
+  if (lower.includes('llm_ssrf_blocked')) {
+    return { code: 'LLM_SSRF_BLOCKED', message }
+  }
   if (lower.includes('agent_auth_context_expired')) {
     return { code: 'AGENT_AUTH_CONTEXT_EXPIRED', message }
   }
@@ -501,8 +511,10 @@ export class ClinMeshProviderRegistry {
   readonly #serverDefault: ServerDefaultLlmConfig | undefined
   readonly #injectedChatCompletions: JsonChatCompletionsProvider | undefined
   readonly #localProviders: LocalCliProviderStore
+  readonly #ssrfGuard: ByokSsrfGuard
   readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
+  readonly #selectedTokenBySession = new Map<string, string | null>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
   readonly #faux: ReturnType<typeof fauxProvider>
@@ -516,12 +528,16 @@ export class ClinMeshProviderRegistry {
     mockTokensPerSecond?: number
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
+    allowPrivateHosts?: readonly string[]
     ephemeralBindingTtlMs?: number
   } = {}) {
     this.#serverDefault = options.serverDefault
     this.#injectedChatCompletions = options.injectedChatCompletions
     this.#customMockResponder = options.mockResponder
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
+    this.#ssrfGuard = createByokSsrfGuard({
+      allowPrivateHosts: options.allowPrivateHosts ?? parseAllowPrivateHostsEnv(process.env.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
+    })
     this.#ephemeralBindingTtlMs = options.ephemeralBindingTtlMs ?? DEFAULT_EPHEMERAL_BINDING_TTL_MS
 
     this.#faux = fauxProvider({
@@ -642,6 +658,15 @@ export class ClinMeshProviderRegistry {
 
   get hasInjectedChatCompletions(): boolean {
     return this.#injectedChatCompletions !== undefined
+  }
+
+  assertSafeByokConfig(config: ResolvedTurnConfig): void {
+    if (config.isMock || config.isInjected || config.localRuntime !== undefined) {
+      return
+    }
+    if (config.baseUrl !== undefined) {
+      this.#ssrfGuard.assertSafeUrl(config.baseUrl)
+    }
   }
 
   resolveTurnConfig(
@@ -787,15 +812,75 @@ export class ClinMeshProviderRegistry {
     } else {
       queue.push(entry)
     }
+    if (this.#selectedTokenBySession.get(providerSessionId) === null) {
+      this.#selectedTokenBySession.delete(providerSessionId)
+    }
     return token
   }
 
+  associateSubmission(providerSessionId: string, token: string, submissionId: number): void {
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) return
+    const entry = queue.find(item => item.token === token)
+    if (entry !== undefined) {
+      entry.submissionId = submissionId
+    }
+  }
+
+  selectBindingForSubmissions(
+    providerSessionId: string,
+    submissionIds: readonly number[],
+  ): ResolvedTurnConfig | undefined {
+    const queue = this.#ephemeralBySession.get(providerSessionId)
+    if (queue === undefined) {
+      this.#selectedTokenBySession.delete(providerSessionId)
+      return undefined
+    }
+    const now = Date.now()
+    const valid = queue.filter(entry => now - entry.createdAt <= this.#ephemeralBindingTtlMs)
+    if (valid.length !== queue.length) {
+      if (valid.length === 0) {
+        this.#ephemeralBySession.delete(providerSessionId)
+        this.#selectedTokenBySession.delete(providerSessionId)
+        return undefined
+      }
+      this.#ephemeralBySession.set(providerSessionId, valid)
+    }
+
+    // Match active/steering submission IDs from newest to oldest so steering takes precedence over queued inputs.
+    for (let i = submissionIds.length - 1; i >= 0; i -= 1) {
+      const targetSubId = submissionIds[i]
+      if (targetSubId === undefined) continue
+      const matched = valid.find(entry => entry.submissionId === targetSubId)
+      if (matched !== undefined) {
+        this.#selectedTokenBySession.set(providerSessionId, matched.token)
+        return matched.config
+      }
+    }
+
+    // Fallback ONLY to an unassociated binding (e.g., compaction, wake-signal, or submit before association);
+    // never bind a request to a credential explicitly associated with a different submission.
+    const unassociated = valid.find(entry => entry.submissionId === undefined)
+    if (unassociated !== undefined) {
+      this.#selectedTokenBySession.set(providerSessionId, unassociated.token)
+      return unassociated.config
+    }
+
+    // Record an explicit strict miss (`null`) so `#activeBinding` cannot fall back to another submission's BYOK key.
+    this.#selectedTokenBySession.set(providerSessionId, null)
+    return undefined
+  }
+
   releaseTurn(providerSessionId: string, token: string): void {
+    if (this.#selectedTokenBySession.get(providerSessionId) === token) {
+      this.#selectedTokenBySession.delete(providerSessionId)
+    }
     const queue = this.#ephemeralBySession.get(providerSessionId)
     if (queue === undefined) return
     const next = queue.filter(entry => entry.token !== token)
     if (next.length === 0) {
       this.#ephemeralBySession.delete(providerSessionId)
+      this.#selectedTokenBySession.delete(providerSessionId)
     } else {
       this.#ephemeralBySession.set(providerSessionId, next)
     }
@@ -803,6 +888,7 @@ export class ClinMeshProviderRegistry {
 
   clearSession(providerSessionId: string): void {
     this.#ephemeralBySession.delete(providerSessionId)
+    this.#selectedTokenBySession.delete(providerSessionId)
     this.#lastTtftBySession.delete(providerSessionId)
   }
 
@@ -815,8 +901,13 @@ export class ClinMeshProviderRegistry {
         removed += dropped
         if (remaining.length === 0) {
           this.#ephemeralBySession.delete(sessionId)
+          this.#selectedTokenBySession.delete(sessionId)
         } else {
           this.#ephemeralBySession.set(sessionId, remaining)
+          const selected = this.#selectedTokenBySession.get(sessionId)
+          if (typeof selected === 'string' && !remaining.some(e => e.token === selected)) {
+            this.#selectedTokenBySession.delete(sessionId)
+          }
         }
       }
     }
@@ -833,32 +924,61 @@ export class ClinMeshProviderRegistry {
   }
 
   hasEphemeralBinding(providerSessionId: string): boolean {
-    return this.#activeBinding(providerSessionId) !== undefined
+    return this.#validBindings(providerSessionId).length > 0
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.#ephemeralBySession.clear()
+    this.#selectedTokenBySession.clear()
     this.#lastTtftBySession.clear()
+    await this.#ssrfGuard.close()
   }
 
   peekActiveTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
     return this.#activeBinding(providerSessionId)?.config
   }
 
-  #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
+  /**
+   * Peeks the next queued turn's non-secret model/thinking config after releasing a finished turn so
+   * `conversation.configure` can align model metadata ahead of the next turn's `beforeRequest`.
+   */
+  peekNextQueuedTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
     if (providerSessionId === undefined) return undefined
+    return this.#validBindings(providerSessionId)[0]?.config
+  }
+
+  #validBindings(providerSessionId: string): EphemeralTurnBinding[] {
     const queue = this.#ephemeralBySession.get(providerSessionId)
-    if (queue === undefined) return undefined
+    if (queue === undefined) return []
     const now = Date.now()
     const valid = queue.filter(entry => now - entry.createdAt <= this.#ephemeralBindingTtlMs)
     if (valid.length !== queue.length) {
       if (valid.length === 0) {
         this.#ephemeralBySession.delete(providerSessionId)
-      } else {
-        this.#ephemeralBySession.set(providerSessionId, valid)
+        this.#selectedTokenBySession.delete(providerSessionId)
+        return []
       }
+      this.#ephemeralBySession.set(providerSessionId, valid)
     }
-    return valid[0]
+    return valid
+  }
+
+  #activeBinding(providerSessionId: string | undefined): EphemeralTurnBinding | undefined {
+    if (providerSessionId === undefined) return undefined
+    const valid = this.#validBindings(providerSessionId)
+    if (valid.length === 0) return undefined
+    const selectedToken = this.#selectedTokenBySession.get(providerSessionId)
+    if (selectedToken === null) {
+      // Explicit strict miss from `selectBindingForSubmissions`: never borrow another submission's BYOK key.
+      return undefined
+    }
+    if (selectedToken !== undefined) {
+      const matched = valid.find(entry => entry.token === selectedToken)
+      if (matched !== undefined) return matched
+      this.#selectedTokenBySession.delete(providerSessionId)
+    }
+    // Never select an entry tagged with a specific `submissionId` unless it matched `#selectedTokenBySession`.
+    return valid.find(entry => entry.submissionId === undefined)
   }
 
   #collectActiveSecrets(): Set<string> {
@@ -1075,6 +1195,18 @@ export class ClinMeshProviderRegistry {
         latencyMs: 0,
         errorCode: 'LLM_PROVIDER_UNCONFIGURED',
         message: '未配置 API Key，请填写密钥、选择本地 CLI 服务商或显式开启演示 / Mock 模式。',
+      }
+    }
+    try {
+      this.#ssrfGuard.assertSafeUrl(baseUrl)
+    } catch (error) {
+      return {
+        ok: false,
+        provider: liveProvider,
+        modelId: request.modelId,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        errorCode: 'LLM_SSRF_BLOCKED',
+        message: error instanceof Error ? error.message : String(error),
       }
     }
     const probeSessionId = `probe:${Date.now()}:${Math.random().toString(36).slice(2)}`
@@ -1349,6 +1481,15 @@ export class ClinMeshProviderRegistry {
         )
       }
 
+      try {
+        this.#ssrfGuard.assertSafeUrl(resolvedBaseUrl)
+      } catch (error) {
+        const message = error instanceof ByokSsrfError
+          ? error.message
+          : `LLM_SSRF_BLOCKED: ${error instanceof Error ? error.message : String(error)}`
+        return this.#immediateErrorStream(model, message)
+      }
+
       const concreteModel = buildDynamicModel(providerId, model.id, {
         baseUrl: resolvedBaseUrl,
         ...(binding?.config.thinkingMode === undefined ? {} : { thinkingMode: binding.config.thinkingMode }),
@@ -1357,6 +1498,7 @@ export class ClinMeshProviderRegistry {
       const upstream = apiModule.streamSimple(concreteModel, context, {
         ...options,
         apiKey: resolvedApiKey,
+        fetch: options?.fetch ?? this.#ssrfGuard.fetch,
         timeoutMs: options?.timeoutMs ?? this.#serverDefault?.timeoutMs ?? 60_000,
       })
       return this.#wrapRedactedStream(upstream, [resolvedApiKey], options?.sessionId)

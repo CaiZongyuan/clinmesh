@@ -3700,10 +3700,29 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         context.header('Access-Control-Allow-Origin', '*')
       }
     })
+    const widgetRuntimeCsp = [
+      'sandbox allow-scripts',
+      "default-src 'none'",
+      "script-src 'self' 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline'",
+      'img-src data: blob:',
+      'font-src data:',
+      'media-src data: blob:',
+      "connect-src 'none'",
+      "worker-src 'none'",
+      "frame-src 'none'",
+      "object-src 'none'",
+      "form-action 'none'",
+      "base-uri 'none'",
+      "frame-ancestors 'self'",
+    ].join('; ')
     app.use('/widget-runtime/*', async (context, next) => {
       await next()
       if (context.req.method === 'GET' || context.req.method === 'HEAD') {
         context.header('Access-Control-Allow-Origin', '*')
+        context.header('Content-Security-Policy', widgetRuntimeCsp)
+        context.header('X-Content-Type-Options', 'nosniff')
+        context.header('Referrer-Policy', 'no-referrer')
       }
     })
     app.use('*', serveStatic({ root: options.webRoot, precompressed: true }))

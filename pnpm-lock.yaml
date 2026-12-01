@@ -337,6 +337,9 @@ importers:
       tar:
         specifier: 7.5.14
         version: 7.5.14
+      undici:
+        specifier: 8.10.0
+        version: 8.10.0
       uuid:
         specifier: 13.0.0
         version: 13.0.0

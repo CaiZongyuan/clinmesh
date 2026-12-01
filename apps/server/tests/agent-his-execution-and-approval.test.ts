@@ -43,7 +43,12 @@ import {
   formatApprovalSummary,
   formatApprovalTitle,
   hisOpToToolName,
+  type EphemeralHisAuthContext,
 } from '../src/application/agent-his-tools.ts'
+import {
+  assertBoundPatientScopeForOperation,
+  resolveAuthoritativeSessionScope,
+} from '../src/application/agent-scope-resolver.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
@@ -2076,5 +2081,450 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       failedCount: 2,
       skippedCount: 1,
     })
+  })
+
+  it('authoritatively backfills/rejects session scope and blocks all cross-patient sub-resource, swap-bed, and list ops', async () => {
+    const runtime = await createRuntime(() => fauxAssistantMessage([fauxText('ok')]))
+    const visitA = await startDoctorVisit(runtime)
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', 'Synthetic-Demo-Password-2026!', origin)
+    const regCatalog = (await (await runtime.app.request('/api/his/v1/catalogs/registration', {
+      headers: { cookie: registrarCookie },
+    })).json()) as {
+      departments: Array<{ id: string }>
+      locations: Array<{ id: string }>
+      visitTypes: Array<{ id: string }>
+      virtualDate: string
+    }
+    const createdPatientB = createPatientResponseSchema.parse(await (await runtime.app.request('/api/his/v1/patients', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: registrarCookie,
+        'idempotency-key': `scope-pat-b-${Date.now()}`,
+        origin,
+      },
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: { name: '合成作用域对比患者B', gender: 'male', birthDate: '1985-05-05', identifier: `SYN-SCOPE-B-${Date.now()}` },
+      }),
+    })).json())
+    const regBRes = await runtime.app.request('/api/his/v1/registrations/actions/register', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: registrarCookie,
+        'idempotency-key': `scope-reg-b-${Date.now()}`,
+        origin,
+      },
+      body: JSON.stringify({
+        expectedVersions: { [`Patient/${createdPatientB.data.patient.id}`]: createdPatientB.data.patient.versionId },
+        input: {
+          departmentId: regCatalog.departments[0]!.id,
+          locationId: regCatalog.locations[0]!.id,
+          patientId: createdPatientB.data.patient.id,
+          visitDate: regCatalog.virtualDate,
+          visitTypeId: regCatalog.visitTypes[0]!.id,
+        },
+      }),
+    })
+    expect(regBRes.status).toBe(200)
+    const regB = (await regBRes.json()) as { data: { encounterId: string; registrationId: string } }
+    const caseBRow = runtime.database.driver.prepare(`
+      SELECT case_id FROM outpatient_case
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND encounter_id = ?
+    `).get(regB.data.encounterId) as { case_id: string }
+    const visitB = {
+      encounterId: regB.data.encounterId,
+      outpatientCaseId: caseBRow.case_id,
+    }
+
+    const detailA = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visitA.outpatientCaseId}`,
+      { headers: { cookie: visitA.doctorCookie } },
+    )).json())
+
+    const patientA = detailA.patient.id
+    const patientB = createdPatientB.data.patient.id
+    expect(patientA).not.toBe(patientB)
+
+    // 1. Session creation with partial scope (only caseId OR only encounterId) backfills the full authoritative tuple
+    const byCaseOnlyRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: visitA.doctorCookie, origin },
+      body: JSON.stringify({ caseId: visitA.outpatientCaseId }),
+    })
+    expect(byCaseOnlyRes.status).toBe(201)
+    const byCaseOnly = agentSessionDetailSchema.parse(await byCaseOnlyRes.json())
+    expect(byCaseOnly.session.scope.caseId).toBe(visitA.outpatientCaseId)
+    expect(byCaseOnly.session.scope.encounterId).toBe(visitA.encounterId)
+    expect(byCaseOnly.session.scope.patientId).toBe(patientA)
+
+    const byEncOnlyRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: visitA.doctorCookie, origin },
+      body: JSON.stringify({ encounterId: visitA.encounterId }),
+    })
+    expect(byEncOnlyRes.status).toBe(201)
+    const byEncOnly = agentSessionDetailSchema.parse(await byEncOnlyRes.json())
+    expect(byEncOnly.session.scope.caseId).toBe(visitA.outpatientCaseId)
+    expect(byEncOnly.session.scope.encounterId).toBe(visitA.encounterId)
+    expect(byEncOnly.session.scope.patientId).toBe(patientA)
+
+    // 2. Non-existent or mutually conflicting (patientId, encounterId, caseId) fail closed with 400
+    for (const badBody of [
+      { caseId: 'case-does-not-exist' },
+      { encounterId: 'enc-does-not-exist' },
+      { patientId: 'pat-does-not-exist' },
+      { caseId: visitA.outpatientCaseId, patientId: patientB },
+      { caseId: visitA.outpatientCaseId, encounterId: visitB.encounterId },
+      { encounterId: visitA.encounterId, patientId: patientB },
+    ]) {
+      const badRes = await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: visitA.doctorCookie, origin },
+        body: JSON.stringify(badBody),
+      })
+      expect(badRes.status, `Expected 400 for ${JSON.stringify(badBody)}`).toBe(400)
+    }
+
+    // 3. Partial-binding bypass elimination: even an auth context with ONLY caseId resolves full tuple and blocks patientB
+    const partialAuthA: EphemeralHisAuthContext = {
+      cookie: visitA.doctorCookie,
+      origin,
+      roleCode: 'outpatient-doctor',
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      actorId: 'actor-outpatient-doctor',
+      caseId: visitA.outpatientCaseId,
+      encounterId: null,
+      patientId: null,
+    }
+    expect(resolveAuthoritativeSessionScope(runtime.database, {
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      caseId: visitA.outpatientCaseId,
+      encounterId: null,
+      patientId: null,
+    })).toEqual({
+      caseId: visitA.outpatientCaseId,
+      encounterId: visitA.encounterId,
+      patientId: patientA,
+    })
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'patient.get',
+      { patientId: patientB },
+    )).toThrow(/AGENT_SCOPE_CONFLICT/)
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'encounter.consultation.get',
+      { encounterId: visitB.encounterId },
+    )).toThrow(/AGENT_SCOPE_CONFLICT/)
+
+    // 4. Decided fail-closed policy: swap-bed and ID-less cross-patient list/search ops MUST reject in a bound session
+    for (const [opId, args] of [
+      ['inpatient.admission.swap-bed', { admissionId: visitA.encounterId, otherAdmissionId: visitB.encounterId }],
+      ['patient.search', { query: '张' }],
+      ['doctor.queue.list', {}],
+      ['inpatient.admission.list', {}],
+    ] as const) {
+      expect(
+        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        `Expected AGENT_SCOPE_CONFLICT for ${opId}`,
+      ).toThrow(/AGENT_SCOPE_CONFLICT/)
+    }
+
+    // 5. Seed sub-resource records belonging to patientB (and patientA) in SQLite to test all 34 sub-resource ops
+    const nowIso = '2026-08-25T08:00:00.000Z'
+    const db = runtime.database.driver
+    db.prepare(`
+      INSERT INTO laboratory_request (
+        workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id, reference_json, indication_code,
+        service_request_id, execution_task_id, status, version, authored_by, authored_at
+      ) VALUES (?, ?, ?, ?, 'laboratory', 'lab-cbc', '{}', 'fever', ?, ?, 'issued', 1, 'actor-outpatient-doctor', ?)
+    `).run('workspace-demo', 'epoch-1', 'req-pat-b-1', visitB.outpatientCaseId, 'sr-pat-b-1', 'task-pat-b-1', nowIso)
+    db.prepare(`
+      INSERT INTO laboratory_request (
+        workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id, reference_json, indication_code,
+        service_request_id, execution_task_id, status, version, authored_by, authored_at
+      ) VALUES (?, ?, ?, ?, 'laboratory', 'lab-cbc', '{}', 'fever', ?, ?, 'issued', 1, 'actor-outpatient-doctor', ?)
+    `).run('workspace-demo', 'epoch-1', 'req-pat-a-1', visitA.outpatientCaseId, 'sr-pat-a-1', 'task-pat-a-1', nowIso)
+
+    db.prepare(`
+      INSERT INTO prescription (
+        workspace_id, epoch, prescription_id, case_id, prescription_number,
+        status, version, authored_by, authored_at
+      ) VALUES (?, ?, 'rx-pat-b-1', ?, 'RX-B-001', 'draft', 1, 'actor-outpatient-doctor', ?)
+    `).run('workspace-demo', 'epoch-1', visitB.outpatientCaseId, nowIso)
+    db.prepare(`
+      INSERT INTO fhir_resource (
+        workspace_id, epoch, resource_type, resource_id, version_id, last_updated, owner_kind, deleted, content_json, content_hash
+      ) VALUES (?, ?, 'ServiceRequest', 'svc-pat-b-1', 1, ?, 'his', 0, ?, 'hash-svc-b-1')
+    `).run('workspace-demo', 'epoch-1', nowIso, JSON.stringify({
+      resourceType: 'ServiceRequest',
+      id: 'svc-pat-b-1',
+      status: 'active',
+      subject: { reference: `Patient/${patientB}` },
+      encounter: { reference: `Encounter/${visitB.encounterId}` },
+    }))
+
+    // Billing / payment / insurance / refund records for patientB & patientA
+    db.prepare(`
+      INSERT INTO charge_record (
+        workspace_id, epoch, charge_id, case_id, account_id, charge_item_id,
+        category, source_reference, description_zh, description_en,
+        quantity, unit_price_fen, total_fen, status, version, created_at
+      ) VALUES (?, ?, 'chg-pat-b-1', ?, 'acct-b', 'ci-pat-b-1', 'laboratory', 'ServiceRequest/sr-pat-b-1', '血常规', 'CBC', 1, 5000, 5000, 'billable', 1, ?)
+    `).run('workspace-demo', 'epoch-1', visitB.outpatientCaseId, nowIso)
+    db.prepare(`
+      INSERT INTO charge_record (
+        workspace_id, epoch, charge_id, case_id, account_id, charge_item_id,
+        category, source_reference, description_zh, description_en,
+        quantity, unit_price_fen, total_fen, status, version, created_at
+      ) VALUES (?, ?, 'chg-pat-a-1', ?, 'acct-a', 'ci-pat-a-1', 'laboratory', 'ServiceRequest/sr-pat-a-1', '血常规', 'CBC', 1, 5000, 5000, 'billable', 1, ?)
+    `).run('workspace-demo', 'epoch-1', visitA.outpatientCaseId, nowIso)
+    db.prepare(`
+      INSERT INTO payment_preview (
+        workspace_id, epoch, preview_id, case_id, category, amount_fen,
+        expected_charge_version, simulator_rule, token_hash, expires_at, charge_item_id
+      ) VALUES (?, ?, 'prev-pat-b-1', ?, 'laboratory', 5000, 1, 'always-succeed', 'tok-b', ?, 'ci-pat-b-1')
+    `).run('workspace-demo', 'epoch-1', visitB.outpatientCaseId, nowIso)
+    db.prepare(`
+      INSERT INTO multi_charge_payment_preview (
+        workspace_id, epoch, preview_id, case_id, patient_id, encounter_id,
+        actor_context_json, expected_versions_json, snapshot_json,
+        simulator_rule, token_hash, expires_at
+      ) VALUES (?, ?, 'mprev-pat-b-1', ?, ?, ?, '{}', '{}', '{}', 'always-succeed', 'mtok-b', ?)
+    `).run('workspace-demo', 'epoch-1', visitB.outpatientCaseId, patientB, visitB.encounterId, nowIso)
+    db.prepare(`
+      INSERT INTO collection_transaction (
+        workspace_id, epoch, payment_id, owner_kind, owner_id, patient_id, encounter_id,
+        purpose, preview_id, amount_fen, outcome, recovery_outcome, correlation_id, created_at
+      ) VALUES (?, ?, 'pay-pat-b-1', 'outpatient', ?, ?, ?, 'outpatient-charge', 'prev-pat-b-1', 5000, 'success', 'success', 'corr-b-1', ?)
+    `).run('workspace-demo', 'epoch-1', visitB.outpatientCaseId, patientB, visitB.encounterId, nowIso)
+    db.prepare(`
+      INSERT INTO outpatient_payment_allocation (
+        workspace_id, epoch, payment_id, case_id, charge_item_id, amount_fen, position
+      ) VALUES (?, ?, 'pay-pat-b-1', ?, 'ci-pat-b-1', 5000, 0)
+    `).run('workspace-demo', 'epoch-1', visitB.outpatientCaseId)
+    db.prepare(`
+      INSERT INTO insurance_event (
+        workspace_id, epoch, event_id, patient_id, year, plan_code,
+        target_kind, target_id, eligible_delta, fund_delta, account_delta, data_json
+      ) VALUES (?, ?, 'ins-pat-b-1', ?, '2026', 'employee-v1', 'outpatient', ?, 5000, 3000, 1000, '{}')
+    `).run('workspace-demo', 'epoch-1', patientB, visitB.outpatientCaseId)
+    db.prepare(`
+      INSERT INTO outpatient_refund_preview (
+        workspace_id, epoch, preview_id, payment_id, charge_item_id, amount_fen,
+        source_version, charge_version, simulator_rule, actor_context_hash, token_hash, expires_at
+      ) VALUES (?, ?, 'rprev-pat-b-1', 'pay-pat-b-1', 'ci-pat-b-1', 5000, 1, 1, 'always-succeed', 'ahash', 'rtok-b', ?)
+    `).run('workspace-demo', 'epoch-1', nowIso)
+    db.prepare(`
+      INSERT INTO refund_transaction (
+        workspace_id, epoch, refund_id, source_kind, source_id, basis_id,
+        owner_kind, owner_id, amount_fen, outcome, recovery_outcome, correlation_id, created_at
+      ) VALUES (?, ?, 'ref-pat-b-1', 'outpatient-payment', 'pay-pat-b-1', 'ci-pat-b-1', 'outpatient', ?, 5000, 'success', 'success', 'rcorr-b-1', ?)
+    `).run('workspace-demo', 'epoch-1', visitB.outpatientCaseId, nowIso)
+    db.prepare(`
+      INSERT INTO command_receipt (
+        workspace_id, epoch, actor_id, operation, idempotency_key,
+        request_hash, status, response_json, created_at, updated_at
+      ) VALUES (?, ?, 'actor-outpatient-doctor', 'doctor.case.get', 'idem-pat-b-1', 'hash-b', 'completed', ?, ?, ?)
+    `).run('workspace-demo', 'epoch-1', JSON.stringify({ patientId: patientB, encounterId: visitB.encounterId }), nowIso, nowIso)
+
+    // All 17 clinical sub-resource ops on patientB's resources MUST fail closed
+    for (const [opId, args] of [
+      ['prescription.withdraw', { prescriptionId: 'rx-pat-b-1' }],
+      ['service.complete', { serviceRequestId: 'svc-pat-b-1' }],
+      ['laboratory-request.cancel', { requestId: 'req-pat-b-1' }],
+      ['laboratory-request.retry-generation', { requestId: 'req-pat-b-1' }],
+      ['laboratory-report.acknowledge', { requestId: 'req-pat-b-1' }],
+      ['laboratory-report.correct', { requestId: 'req-pat-b-1' }],
+      ['examination-request.cancel', { requestId: 'req-pat-b-1' }],
+      ['examination-request.retry', { requestId: 'req-pat-b-1' }],
+      ['examination-report.acknowledge', { requestId: 'req-pat-b-1' }],
+      ['imaging-request.cancel', { requestId: 'req-pat-b-1' }],
+      ['imaging-request.retry', { requestId: 'req-pat-b-1' }],
+      ['imaging-report.acknowledge', { requestId: 'req-pat-b-1' }],
+      ['imaging-report.correct', { requestId: 'req-pat-b-1' }],
+      ['pathology-request.cancel', { requestId: 'req-pat-b-1' }],
+      ['pathology-request.retry', { requestId: 'req-pat-b-1' }],
+      ['pathology-report.acknowledge', { requestId: 'req-pat-b-1' }],
+      ['pathology-report.correct', { requestId: 'req-pat-b-1' }],
+    ] as const) {
+      expect(
+        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        `Expected AGENT_SCOPE_CONFLICT for clinical op ${opId}`,
+      ).toThrow(/AGENT_SCOPE_CONFLICT/)
+    }
+    // Same-patient lab request IS allowed
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'laboratory-request.cancel',
+      { requestId: 'req-pat-a-1' },
+    )).not.toThrow()
+
+    // All 12 billing/insurance/refund sub-resource ops on patientB's resources MUST fail closed
+    for (const [opId, args] of [
+      ['payment.confirm', { previewId: 'prev-pat-b-1', chargeItemId: 'ci-pat-b-1' }],
+      ['payment.recover', { paymentId: 'pay-pat-b-1', chargeItemId: 'ci-pat-b-1' }],
+      ['payment.multi-charge.confirm', { previewId: 'mprev-pat-b-1', charges: [{ chargeItemId: 'ci-pat-b-1' }] }],
+      ['payment.multi-charge.recover', { paymentId: 'pay-pat-b-1', charges: [{ chargeItemId: 'ci-pat-b-1' }] }],
+      ['insurance.get', { kind: 'outpatient', id: visitB.outpatientCaseId }],
+      ['insurance.preview', { kind: 'outpatient', id: visitB.outpatientCaseId }],
+      ['insurance.confirm', { kind: 'outpatient', id: visitB.outpatientCaseId }],
+      ['insurance.cancel', { kind: 'outpatient', id: visitB.outpatientCaseId, settlementId: 'ins-pat-b-1' }],
+      ['insurance.cancel', { kind: 'outpatient', id: visitA.outpatientCaseId, settlementId: 'ins-pat-b-1' }],
+      ['refund.allocation.preview', { paymentId: 'pay-pat-b-1', chargeItemId: 'ci-pat-b-1' }],
+      ['refund.preview', { paymentId: 'pay-pat-b-1', chargeItemId: 'ci-pat-b-1' }],
+      ['refund.confirm', { previewId: 'rprev-pat-b-1', chargeItemId: 'ci-pat-b-1' }],
+      ['refund.recover', { refundId: 'ref-pat-b-1', chargeItemId: 'ci-pat-b-1' }],
+    ] as const) {
+      expect(
+        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        `Expected AGENT_SCOPE_CONFLICT for billing/insurance/refund op ${opId}`,
+      ).toThrow(/AGENT_SCOPE_CONFLICT/)
+    }
+    // Same-patient insurance lookup IS allowed
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'insurance.get',
+      { kind: 'outpatient', id: visitA.outpatientCaseId },
+    )).not.toThrow()
+
+    // All 4 FHIR resource ops on patientB or unscoped searches MUST fail closed; bound patientA searches pass
+    for (const [opId, args] of [
+      ['fhir.resource.read', { resourceType: 'Patient', resourceId: patientB }],
+      ['fhir.resource.read', { resourceType: 'Encounter', resourceId: visitB.encounterId }],
+      ['fhir.resource.vread', { resourceType: 'Encounter', resourceId: visitB.encounterId, versionId: '1' }],
+      ['fhir.resource.history', { resourceType: 'Encounter', resourceId: visitB.encounterId }],
+      ['fhir.resource.search', { resourceType: 'Observation', parameters: {} }],
+      ['fhir.resource.search', { resourceType: 'Observation', parameters: { patient: patientB } }],
+      ['fhir.resource.search', { resourceType: 'Observation', parameters: { patient: `${patientA},${patientB}` } }],
+      ['fhir.resource.search', { resourceType: 'Patient', parameters: { name: '张' } }],
+    ] as const) {
+      expect(
+        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        `Expected AGENT_SCOPE_CONFLICT for FHIR op ${opId}`,
+      ).toThrow(/AGENT_SCOPE_CONFLICT/)
+    }
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'fhir.resource.read',
+      { resourceType: 'Patient', resourceId: patientA },
+    )).not.toThrow()
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'fhir.resource.search',
+      { resourceType: 'Observation', parameters: { patient: patientA } },
+    )).not.toThrow()
+
+    // 34th sub-resource op: command.receipt.get belonging to patientB MUST fail closed
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'command.receipt.get',
+      { operationId: 'doctor.case.get', idempotencyKey: 'idem-pat-b-1' },
+    )).toThrow(/AGENT_SCOPE_CONFLICT/)
+
+    // 6. ID-less / optional-patientId ops in a bound session (#638 review fix #3)
+    for (const [opId, args] of [
+      ['patient.create', { name: '新患者', gender: 'male', birthDate: '1990-01-01', identifier: 'ID-1' }],
+      ['registration.synthetic-case.list', {}],
+      ['doctor.completed-cases.list', {}],
+      ['doctor.completed-cases.list', { patientId: patientB }],
+    ] as const) {
+      expect(
+        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        `Expected AGENT_SCOPE_CONFLICT for ${opId}`,
+      ).toThrow(/AGENT_SCOPE_CONFLICT/)
+    }
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      partialAuthA,
+      'doctor.completed-cases.list',
+      { patientId: patientA },
+    )).not.toThrow()
+
+    // 7. Bound inpatient session succeeds on its OWN inpatient lab/service requests and blocks another inpatient's (#638 review fix #2)
+    const wardRow = db.prepare(`
+      SELECT ward_id, organization_id
+      FROM inpatient_ward
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1'
+      LIMIT 1
+    `).get() as { ward_id: string; organization_id: string }
+    const admA = 'adm-scope-inp-a'
+    const admB = 'adm-scope-inp-b'
+    db.prepare(`
+      INSERT INTO inpatient_admission (
+        workspace_id, epoch, admission_id, patient_id, inpatient_number,
+        admission_route, ward_id, organization_id, status, registered_at
+      ) VALUES
+        ('workspace-demo', 'epoch-1', ?, ?, 'IP-SCOPE-A', 'direct', ?, ?, 'admitted', ?),
+        ('workspace-demo', 'epoch-1', ?, ?, 'IP-SCOPE-B', 'direct', ?, ?, 'admitted', ?)
+    `).run(admA, patientA, wardRow.ward_id, wardRow.organization_id, nowIso, admB, patientB, wardRow.ward_id, wardRow.organization_id, nowIso)
+    db.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, admission_id, patient_id, encounter_id
+      ) VALUES
+        ('workspace-demo', 'epoch-1', ?, ?, ?, ?),
+        ('workspace-demo', 'epoch-1', ?, ?, ?, ?)
+    `).run(admA, admA, patientA, admA, admB, admB, patientB, admB)
+    db.prepare(`
+      INSERT INTO laboratory_request (
+        workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id, reference_json, indication_code,
+        service_request_id, execution_task_id, status, version, authored_by, authored_at
+      ) VALUES
+        ('workspace-demo', 'epoch-1', 'req-inp-a-1', ?, 'laboratory', 'lab-cbc', '{}', 'fever', 'sr-inp-a-1', 'task-inp-a-1', 'issued', 1, 'actor-inpatient-doctor', ?),
+        ('workspace-demo', 'epoch-1', 'req-inp-b-1', ?, 'laboratory', 'lab-cbc', '{}', 'fever', 'sr-inp-b-1', 'task-inp-b-1', 'issued', 1, 'actor-inpatient-doctor', ?)
+    `).run(admA, nowIso, admB, nowIso)
+
+    const inpatientAuthA: EphemeralHisAuthContext = {
+      cookie: visitA.doctorCookie,
+      origin,
+      roleCode: 'inpatient-doctor',
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      actorId: 'actor-inpatient-doctor',
+      caseId: admA,
+      encounterId: admA,
+      patientId: patientA,
+    }
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'laboratory-request.cancel',
+      { requestId: 'req-inp-a-1' },
+    )).not.toThrow()
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'imaging-report.acknowledge',
+      { requestId: 'req-inp-a-1' },
+    )).not.toThrow()
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'service.complete',
+      { serviceRequestId: 'sr-inp-a-1' },
+    )).not.toThrow()
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'laboratory-request.cancel',
+      { requestId: 'req-inp-b-1' },
+    )).toThrow(/AGENT_SCOPE_CONFLICT/)
+    expect(() => assertBoundPatientScopeForOperation(
+      runtime.database,
+      inpatientAuthA,
+      'service.complete',
+      { serviceRequestId: 'sr-inp-b-1' },
+    )).toThrow(/AGENT_SCOPE_CONFLICT/)
   })
 })

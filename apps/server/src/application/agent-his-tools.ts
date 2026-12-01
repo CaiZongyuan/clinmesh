@@ -26,7 +26,9 @@ import type {
   AgentUiBridgeAction,
   AgentUiBridgeRequest,
 } from '@clinmesh/contracts/agent-sessions'
+import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
+import { assertBoundPatientScopeForOperation } from './agent-scope-resolver.ts'
 import { z } from 'zod'
 
 export interface EphemeralHisAuthContext {
@@ -36,6 +38,7 @@ export interface EphemeralHisAuthContext {
   readonly roleCode: string
   readonly workspaceId: string
   readonly epoch: string
+  readonly actorId?: string | null
   readonly caseId: string | null
   readonly encounterId: string | null
   readonly patientId?: string | null
@@ -852,6 +855,7 @@ export interface HisToolsBundleOptions {
   readonly getAuthContext: (conversationId: number) => EphemeralHisAuthContext | undefined
   readonly onMutationCommitted: (conversationId: number, operationId: string) => Promise<void>
   readonly devReflection?: DevReflectionRuntime
+  readonly database?: ClinMeshDatabase
 }
 
 export interface ExecuteHisOperationOptions {
@@ -886,36 +890,13 @@ function formatHttpError(status: number, bodyText: string): string {
   return JSON.stringify({ status, error: { code: `HTTP_${status}`, message: bodyText.slice(0, 600) } })
 }
 
-function assertBoundPatientScope(auth: EphemeralHisAuthContext, rawArgs: unknown): void {
-  if (rawArgs === null || rawArgs === undefined || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
-    return
-  }
-  const boundAdmissionId = auth.encounterId ?? auth.caseId
-  const boundPatientId = auth.patientId ?? null
-  const inspectRecord = (record: Record<string, unknown>, depth: number): void => {
-    if (depth > 3) return
-    const checkId = (field: string, expected: string | null) => {
-      if (expected === null) return
-      const value = record[field]
-      if (typeof value === 'string') {
-        const trimmed = value.trim()
-        if (trimmed.length > 0 && trimmed !== expected) {
-          throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域（${field}=${expected}），禁止跨患者读取或修改 ${field}=${trimmed}。`)
-        }
-      }
-    }
-    checkId('caseId', auth.caseId)
-    checkId('outpatientCaseId', auth.caseId)
-    checkId('encounterId', auth.encounterId)
-    checkId('admissionId', boundAdmissionId)
-    checkId('patientId', boundPatientId)
-
-    const nestedInput = record.input
-    if (nestedInput !== null && nestedInput !== undefined && typeof nestedInput === 'object' && !Array.isArray(nestedInput)) {
-      inspectRecord(nestedInput as Record<string, unknown>, depth + 1)
-    }
-  }
-  inspectRecord(rawArgs as Record<string, unknown>, 0)
+function assertBoundPatientScope(
+  database: ClinMeshDatabase | undefined,
+  auth: EphemeralHisAuthContext,
+  operationId: string | undefined,
+  rawArgs: unknown,
+): void {
+  assertBoundPatientScopeForOperation(database, auth, operationId, rawArgs)
 }
 
 export function createProductionHisToolsBundle(
@@ -938,7 +919,7 @@ export function createProductionHisToolsBundle(
     const op = getHisOperation(operationId)
     const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
     try {
-      assertBoundPatientScope(auth, input)
+      assertBoundPatientScope(options.database, auth, operationId, input)
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error)
       const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
@@ -1304,7 +1285,7 @@ export function createProductionHisToolsBundle(
         const auth = options.getAuthContext(api.conversationId)
         if (auth !== undefined) {
           try {
-            assertBoundPatientScope(auth, rawArgs)
+            assertBoundPatientScope(options.database, auth, op.id, rawArgs)
           } catch (error) {
             const errText = error instanceof Error ? error.message : String(error)
             const watchdogHint = options.devReflection?.recordToolOutcome(api.conversationId, op.id, false, errText)
@@ -1665,7 +1646,7 @@ export function createProductionHisToolsBundle(
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
         try {
-          assertBoundPatientScope(auth, args)
+          assertBoundPatientScope(options.database, auth, undefined, args)
         } catch (error) {
           return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
         }
@@ -1982,7 +1963,7 @@ export function createProductionHisToolsBundle(
             const auth = options.getAuthContext(api.conversationId)
             if (auth === undefined) return authExpiredToolResult()
             try {
-              assertBoundPatientScope(auth, input)
+              assertBoundPatientScope(options.database, auth, undefined, input)
             } catch (error) {
               return {
                 isError: true,
@@ -2135,7 +2116,7 @@ export function createProductionHisToolsBundle(
           const auth = options.getAuthContext(api.conversationId)
           if (auth === undefined) return authExpiredToolResult()
           try {
-            assertBoundPatientScope(auth, input)
+            assertBoundPatientScope(options.database, auth, undefined, input)
           } catch (error) {
             return {
               isError: true,

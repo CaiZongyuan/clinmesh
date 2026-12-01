@@ -12,6 +12,10 @@ import '@ui-sdk/web/switch'
 import '@ui-sdk/web/tabs'
 import '@ui-sdk/web/timeline'
 import '@ui-sdk/web/toggle'
+import {
+  sanitizeWidgetContainerTree,
+  sanitizeWidgetCssText,
+} from '../src/app/assistant/widget-markup-sanitize.ts'
 
 Chart.register(...registerables)
 
@@ -142,37 +146,11 @@ export function cleanupWidgetRuntimeResources(): void {
 }
 
 function sanitizeStyleText(rawCss: string): string {
-  return rawCss
-    .replace(/@import\b[^;]*;?/gi, '')
-    .replace(/url\s*\(\s*['"]?\s*(?:https?:|\/\/)/gi, 'url(about:invalid#')
-    .replace(/expression\s*\(/gi, 'invalid(')
+  return sanitizeWidgetCssText(rawCss, { allowRasterData: true })
 }
 
 function stripExternalResourceAttributes(container: Element): void {
-  const elements = container.querySelectorAll('[src], [href], [xlink\\:href], [poster]')
-  for (const el of elements) {
-    for (const attrName of ['src', 'poster']) {
-      const value = el.getAttribute(attrName)?.trim()
-      if (value && /^(?:https?:|\/\/|ftp:)/i.test(value)) {
-        el.removeAttribute(attrName)
-      }
-    }
-    for (const attrName of ['href', 'xlink:href']) {
-      const value = el.getAttribute(attrName)?.trim()
-      if (!value) continue
-      if (el.tagName.toLowerCase() === 'a') {
-        if (!value.startsWith('#')) {
-          el.setAttribute('href', '#')
-          el.setAttribute('data-cm-blocked-href', 'true')
-        }
-      } else if (!value.startsWith('#') && !value.startsWith('data:')) {
-        el.removeAttribute(attrName)
-      }
-    }
-  }
-  for (const styleEl of container.querySelectorAll('style')) {
-    styleEl.textContent = sanitizeStyleText(styleEl.textContent ?? '')
-  }
+  sanitizeWidgetContainerTree(container, { mode: 'live-runtime' })
 }
 
 function sanitizeMarkupToFragment(rawHtml: string, isSvg: boolean): DocumentFragment {
@@ -181,9 +159,10 @@ function sanitizeMarkupToFragment(rawHtml: string, isSvg: boolean): DocumentFrag
     FORCE_BODY: !isSvg,
     USE_PROFILES: isSvg ? { svg: true, svgFilters: true } : { html: true, svg: true, svgFilters: true },
     FORBID_TAGS: FORBIDDEN_TAGS,
-    FORBID_ATTR: ['formaction', 'srcdoc'],
+    FORBID_ATTR: ['formaction', 'srcdoc', 'shadowrootmode'],
     ADD_TAGS: ALLOWED_SVG_AND_WIDGET_TAGS,
     ADD_ATTR: ['data-value', 'data-state', 'data-orientation', 'role', 'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-expanded', 'aria-selected', 'aria-controls', 'tabindex'],
+    ADD_URI_SAFE_ATTR: ['poster'],
     ALLOW_UNKNOWN_PROTOCOLS: false,
     CUSTOM_ELEMENT_HANDLING: {
       tagNameCheck: /^ui-[a-z0-9-]+$/,

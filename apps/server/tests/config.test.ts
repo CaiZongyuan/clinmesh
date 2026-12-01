@@ -115,6 +115,7 @@ describe('Node.js server configuration', () => {
       // 影像素材默认位置：清单在仓库根目录，像素安装在 .data 下。
       imagingAssetDirectory: defaultImagingAssetDirectory,
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
+      llmAllowPrivateHosts: [],
       localCliProvidersEnabled: false,
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
@@ -127,7 +128,11 @@ describe('Node.js server configuration', () => {
       CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
       CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
       CLINMESH_LOCAL_CLI_PROVIDERS: 'true',
-    }, '/clinmesh-config-test-isolated')).toHaveProperty('localCliProvidersEnabled', true)
+      CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: 'localhost:11434, 10.0.0.0/8',
+    }, '/clinmesh-config-test-isolated')).toMatchObject({
+      localCliProvidersEnabled: true,
+      llmAllowPrivateHosts: ['localhost:11434', '10.0.0.0/8'],
+    })
     expect(defaultImagingCatalogDirectory).toMatch(/[\\/]imaging-assets$/)
     expect(defaultImagingAssetDirectory).toMatch(/[\\/]\.data[\\/]imaging-assets$/)
   })

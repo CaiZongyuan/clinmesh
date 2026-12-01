@@ -131,6 +131,7 @@ import {
   type PresentationToolsBundle,
 } from './agent-presentation-tools.ts'
 import { ArtifactService, ArtifactServiceError, type ArtifactSessionScope } from './artifact-service.ts'
+import { resolveAuthoritativeSessionScope } from './agent-scope-resolver.ts'
 import { ArtifactRepository } from '../infrastructure/sqlite/artifact-repository.ts'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import { BetterSqliteAdapter } from '../infrastructure/agents/better-sqlite-adapter.ts'
@@ -141,6 +142,7 @@ import {
   type ClinMeshProviderRegistry,
   type ResolvedTurnConfig,
 } from '../infrastructure/agents/byok-provider-resolver.ts'
+import { ByokSsrfError } from '../infrastructure/agents/byok-ssrf-guard.ts'
 import type { VisibleCaseReader } from './agent-clinical-reader.ts'
 import {
   appendContextEvent,
@@ -164,6 +166,7 @@ import type { ActorContext } from './command-executor.ts'
 export type AgentSessionErrorCode =
   | 'AGENT_AUTH_CONTEXT_EXPIRED'
   | 'LLM_PROVIDER_UNCONFIGURED'
+  | 'LLM_SSRF_BLOCKED'
   | 'LLM_AUTH_FAILED'
   | 'LLM_RATE_LIMITED'
   | 'LLM_TIMEOUT'
@@ -1018,6 +1021,7 @@ function toNonSecretTurnMetadata(
 }
 
 export class AgentSessionService {
+  readonly #database: ClinMeshDatabase
   readonly #harness: Harness
   readonly #adapter: BetterSqliteAdapter
   readonly #providers: ClinMeshProviderRegistry
@@ -1044,6 +1048,7 @@ export class AgentSessionService {
   #closed = false
 
   private constructor(
+    database: ClinMeshDatabase,
     harness: Harness,
     adapter: BetterSqliteAdapter,
     providers: ClinMeshProviderRegistry,
@@ -1064,6 +1069,7 @@ export class AgentSessionService {
     activeActorByConversation: Map<number, string>,
     visibleCaseReader: VisibleCaseReader | undefined,
   ) {
+    this.#database = database
     this.#harness = harness
     this.#adapter = adapter
     this.#providers = providers
@@ -1129,8 +1135,12 @@ export class AgentSessionService {
           if (harnessRef === undefined) return undefined
           const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
           if (meta === undefined || meta.deleted) return undefined
+          const actingActorId = activeActorByConversation.get(conversationId) ?? meta.actorId
+          if (!actingActorId) return undefined
           return {
             sessionId: meta.sessionId,
+            actorId: actingActorId,
+            workspaceId: meta.workspaceId,
             kind: meta.kind,
             presentationEnabled: isPresentationEnabled(meta),
             isClinicalDrawer: meta.encounterId !== null,
@@ -1139,6 +1149,7 @@ export class AgentSessionService {
       })
 
       const hisBundle = createProductionHisToolsBundle({
+        database: options.database,
         getDispatcher: () => httpDispatcherRef.current,
         getAuthContext: (conversationId) => {
           const entry = hisAuthByConversation.get(conversationId)
@@ -1302,10 +1313,17 @@ export class AgentSessionService {
         hook(GenerationTask, {
           beforeRequest: async (request, api, context) => {
             try {
+              const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
+              const liveState = await api.snapshot(LiveDoc, api.conversationId, context)
+              if (providerDoc?.sessionId !== undefined) {
+                options.providers.selectBindingForSubmissions(
+                  providerDoc.sessionId,
+                  liveState?.run?.inputs ?? [],
+                )
+              }
               const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
               if (meta?.kind !== 'clinician-assistant') return undefined
               const agentState = await api.snapshot(AgentDoc, api.conversationId, context)
-              const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
               const activeTurn = options.providers.peekActiveTurnConfig(providerDoc?.sessionId)
               const modelRef = activeTurn !== undefined
                 ? { provider: activeTurn.internalProviderId, modelId: activeTurn.modelId }
@@ -1491,6 +1509,7 @@ export class AgentSessionService {
     harness.resume()
 
       const service = new AgentSessionService(
+        options.database,
         harness,
         adapter,
         options.providers,
@@ -1607,11 +1626,23 @@ export class AgentSessionService {
         roleCode: meta.roleCode,
         workspaceId: meta.workspaceId,
         epoch: meta.epoch,
+        actorId: meta.actorId ?? null,
         caseId: meta.caseId,
         encounterId: meta.encounterId,
         patientId: meta.patientId,
       },
     })
+  }
+
+  #assertSafeByokConfig(resolved: ResolvedTurnConfig): void {
+    try {
+      this.#providers.assertSafeByokConfig(resolved)
+    } catch (error) {
+      if (error instanceof ByokSsrfError) {
+        throw new AgentSessionError('LLM_SSRF_BLOCKED', error.message, 400)
+      }
+      throw error
+    }
   }
 
   async #bindWakeProviderIfNeeded(
@@ -1625,6 +1656,7 @@ export class AgentSessionService {
       allowLocalProviders: actor.roleCode === 'administrator',
     })
     if (resolved === null) return null
+    this.#assertSafeByokConfig(resolved)
 
     const hasExplicitLlmHeaders = Boolean(
       headers.get(LLM_RUNTIME_HEADERS.mode)?.trim()
@@ -1653,7 +1685,7 @@ export class AgentSessionService {
     const { providerSessionId, bindingToken } = binding
     const release = async () => {
       this.#providers.releaseTurn(providerSessionId, bindingToken)
-      const nextQueued = this.#providers.peekActiveTurnConfig(providerSessionId)
+      const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)
       if (nextQueued !== undefined) {
         await conversation.configure({
           model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
@@ -1665,6 +1697,7 @@ export class AgentSessionService {
       ? undefined
       : await this.#harness.submission(activeSubmissionId, BACKGROUND_CONTEXT).catch(() => undefined)
     if (submission !== undefined) {
+      this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
       this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
       void submission.wait(BACKGROUND_CONTEXT)
         .then(() => undefined, () => undefined)
@@ -1750,7 +1783,7 @@ export class AgentSessionService {
     this.#activeActorByConversation.clear()
     this.#lastTurnModelBySession.clear()
     this.#queuedBindingBySubmission.clear()
-    this.#providers.close()
+    await this.#providers.close()
     this.#openArtifact.close()
     await this.#harness.close(BACKGROUND_CONTEXT)
     await this.#adapter.close()
@@ -1778,7 +1811,7 @@ export class AgentSessionService {
       const conversationId = item.conversationId as ConversationId
       const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
       if (meta === undefined || meta.deleted) continue
-      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+      if (meta.actorId !== actor.actorId) {
         continue
       }
       const live = await this.#harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT)
@@ -1797,13 +1830,29 @@ export class AgentSessionService {
   ): Promise<AgentSessionDetail> {
     const sessionId = `asess-${randomUUID()}`
     const nowIso = new Date().toISOString()
+    let resolvedIds: { patientId: string | null; encounterId: string | null; caseId: string | null }
+    try {
+      resolvedIds = resolveAuthoritativeSessionScope(this.#database, {
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+        encounterId: input.encounterId ?? null,
+        caseId: input.caseId ?? null,
+        patientId: input.patientId ?? null,
+      })
+    } catch (error) {
+      throw new AgentSessionError(
+        'AGENT_SESSION_INVALID',
+        error instanceof Error ? error.message : '会话绑定的患者或就诊作用域无效。',
+        400,
+      )
+    }
     const scope: AgentSessionScope = {
       workspaceId: actor.workspaceId,
       epoch: actor.epoch,
       roleCode: actor.roleCode,
-      encounterId: input.encounterId ?? null,
-      caseId: input.caseId ?? null,
-      patientId: input.patientId ?? null,
+      encounterId: resolvedIds.encounterId,
+      caseId: resolvedIds.caseId,
+      patientId: resolvedIds.patientId,
     }
     const resolvedPatientName = scope.encounterId === null
       ? null
@@ -1915,8 +1964,8 @@ export class AgentSessionService {
       if (input.presentationEnabled !== undefined) {
         meta.presentationEnabled = input.presentationEnabled
       }
-      if (!meta.actorId) {
-        meta.actorId = actor.actorId
+      if (meta.actorId !== actor.actorId) {
+        throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权修改缺少归属或属于其他账号的助手会话。', 403)
       }
       meta.updatedAt = new Date().toISOString()
       updatedMeta = { ...meta }
@@ -2044,6 +2093,7 @@ export class AgentSessionService {
         503,
       )
     }
+    this.#assertSafeByokConfig(resolved)
 
     let verifiedFocusedArtifact: VerifiedFocusedArtifactPrompt | undefined
     if (
@@ -2109,8 +2159,8 @@ export class AgentSessionService {
 
       await conversation.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
-        if (!doc.actorId) {
-          doc.actorId = actor.actorId
+        if (doc.actorId !== actor.actorId) {
+          throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权向缺少归属或属于其他账号的助手会话发送消息。', 403)
         }
         if (doc.title === '新临床助手对话' || doc.title === '新对话') {
           doc.title = deriveSessionTitle(input.content)
@@ -2125,6 +2175,7 @@ export class AgentSessionService {
         ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
       }, BACKGROUND_CONTEXT)
 
+      this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
       this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
 
       void submission.wait(BACKGROUND_CONTEXT)
@@ -2132,7 +2183,7 @@ export class AgentSessionService {
         .finally(async () => {
           this.#queuedBindingBySubmission.delete(submission.id)
           this.#providers.releaseTurn(providerSessionId, bindingToken)
-          const nextQueued = this.#providers.peekActiveTurnConfig(providerSessionId)
+          const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)
           if (nextQueued !== undefined) {
             await conversation.configure({
               model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
@@ -2202,6 +2253,7 @@ export class AgentSessionService {
         503,
       )
     }
+    this.#assertSafeByokConfig(resolved)
 
     const providerSessionId = await this.#ensureProviderSessionId(conversation)
     const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
@@ -2284,6 +2336,7 @@ export class AgentSessionService {
         503,
       )
     }
+    this.#assertSafeByokConfig(resolved)
 
     const visibleSummary = this.#visibleCaseReader?.readVisibleCaseSummary({
       workspaceId: meta.workspaceId,
@@ -2332,9 +2385,16 @@ export class AgentSessionService {
     try {
       return await this.#providers.runEphemeralCompletion(resolved, { systemPrompt, messages }, signal)
     } catch (error) {
+      if (error instanceof ByokSsrfError) {
+        throw new AgentSessionError('LLM_SSRF_BLOCKED', error.message, 400)
+      }
       const safe = this.#providers.redact(error instanceof Error ? error.message : String(error))
       const classified = classifyLlmError(safe)
-      throw new AgentSessionError(classified.code as AgentSessionErrorCode, classified.message, 503)
+      throw new AgentSessionError(
+        classified.code as AgentSessionErrorCode,
+        classified.message,
+        classified.code === 'LLM_SSRF_BLOCKED' ? 400 : 503,
+      )
     }
   }
 
@@ -2354,6 +2414,7 @@ export class AgentSessionService {
         503,
       )
     }
+    this.#assertSafeByokConfig(resolved)
 
     const visibleSummary = this.#visibleCaseReader?.readVisibleCaseSummary({
       workspaceId: actor.workspaceId,
@@ -2382,9 +2443,16 @@ export class AgentSessionService {
     try {
       return await this.#providers.runEphemeralCompletion(resolved, { systemPrompt, messages }, signal)
     } catch (error) {
+      if (error instanceof ByokSsrfError) {
+        throw new AgentSessionError('LLM_SSRF_BLOCKED', error.message, 400)
+      }
       const safe = this.#providers.redact(error instanceof Error ? error.message : String(error))
       const classified = classifyLlmError(safe)
-      throw new AgentSessionError(classified.code as AgentSessionErrorCode, classified.message, 503)
+      throw new AgentSessionError(
+        classified.code as AgentSessionErrorCode,
+        classified.message,
+        classified.code === 'LLM_SSRF_BLOCKED' ? 400 : 503,
+      )
     }
   }
 
@@ -2450,7 +2518,7 @@ export class AgentSessionService {
       const conversationId = item.conversationId as ConversationId
       const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
       if (meta === undefined || meta.deleted) continue
-      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+      if (meta.actorId !== actor.actorId) {
         continue
       }
       const live = await this.#harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT)
@@ -2637,7 +2705,21 @@ export class AgentSessionService {
 
   async stopClinicianSession(actor: ActorContext, sessionId: string): Promise<AgentSessionDetail> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    await conversation.abort(BACKGROUND_CONTEXT)
+    const providerDoc = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
+    try {
+      await conversation.abort(BACKGROUND_CONTEXT)
+    } finally {
+      this.#hisAuthByConversation.delete(conversation.id)
+      this.#activeActorByConversation.delete(conversation.id)
+      if (providerDoc?.sessionId !== undefined) {
+        this.#providers.clearSession(providerDoc.sessionId)
+        for (const [subId, entry] of this.#queuedBindingBySubmission) {
+          if (entry.providerSessionId === providerDoc.sessionId) {
+            this.#queuedBindingBySubmission.delete(subId)
+          }
+        }
+      }
+    }
     return this.#buildDetail(conversation)
   }
 
@@ -2776,7 +2858,7 @@ export class AgentSessionService {
       const convId = entry.conversationId as ConversationId
       const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, convId, BACKGROUND_CONTEXT)
       if (meta === undefined || meta.deleted) continue
-      if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
+      if (meta.actorId !== actor.actorId) {
         continue
       }
       const reflDoc = await this.#harness.snapshot(ClinMeshDevReflectionsDoc, convId, BACKGROUND_CONTEXT)
@@ -2926,7 +3008,7 @@ export class AgentSessionService {
     const conversation = await this.#harness.conversation(entry.conversationId as ConversationId, BACKGROUND_CONTEXT)
     if (conversation === undefined) return 'failed'
     const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT)
-    if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
+    if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant' || !meta.actorId) {
       return 'failed'
     }
     if (!this.#openArtifact.isEnabledForSession({
@@ -3000,11 +3082,17 @@ export class AgentSessionService {
     }
 
     if (resolved !== null) {
+      try {
+        this.#providers.assertSafeByokConfig(resolved)
+      } catch {
+        return 'failed'
+      }
       const providerSessionId = await this.#ensureProviderSessionId(conversation)
       const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      this.#activeActorByConversation.set(conversation.id, meta.actorId)
       try {
         const actorScope: ActorContext = {
-          actorId: meta.actorId ?? 'open-artifact-wake',
+          actorId: meta.actorId,
           workspaceId: meta.workspaceId,
           epoch: meta.epoch,
           roleCode: meta.roleCode,
@@ -3023,9 +3111,12 @@ export class AgentSessionService {
           content: messageText,
           whenBusy: 'steer',
         }, BACKGROUND_CONTEXT)
+        this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
+        this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
         void submission.wait(BACKGROUND_CONTEXT)
           .then(() => undefined, () => undefined)
           .finally(() => {
+            this.#queuedBindingBySubmission.delete(submission.id)
             this.#providers.releaseTurn(providerSessionId, bindingToken)
             void this.#openArtifact.setSessionStatus(sessionId, 'idle').catch(() => undefined)
           })
@@ -3077,6 +3168,7 @@ export class AgentSessionService {
         503,
       )
     }
+    this.#assertSafeByokConfig(resolved)
 
     const entriesToOmit = contextView.entries
       .slice(lastUserIndex + 1)
@@ -3139,9 +3231,13 @@ export class AgentSessionService {
         requestId: `retry-${randomUUID()}`,
       }, BACKGROUND_CONTEXT)
 
+      this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
+      this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+
       void submission.wait(BACKGROUND_CONTEXT)
         .then(() => undefined, () => undefined)
         .finally(() => {
+          this.#queuedBindingBySubmission.delete(submission.id)
           this.#providers.releaseTurn(providerSessionId, bindingToken)
           if (openArtifactActive) {
             void this.#openArtifact.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
@@ -3336,6 +3432,20 @@ export class AgentSessionService {
     errorMessage?: string
   }> {
     const { conversation, sessionId, providerSessionId } = await this.ensurePatientAgentConversation(input.scope)
+    try {
+      this.#providers.assertSafeByokConfig(input.turnConfig)
+    } catch (error) {
+      if (error instanceof ByokSsrfError) {
+        return {
+          text: '',
+          sessionId,
+          conversationId: conversation.id,
+          stopReason: 'error',
+          errorMessage: error.message,
+        }
+      }
+      throw error
+    }
     const bindingToken = this.#providers.bindTurn(providerSessionId, input.turnConfig)
     const waitContext = input.signal === undefined
       ? BACKGROUND_CONTEXT
@@ -3372,6 +3482,8 @@ export class AgentSessionService {
         requestId: input.requestId,
         whenBusy: 'reject',
       }, BACKGROUND_CONTEXT)
+      this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
+      this.#providers.selectBindingForSubmissions(providerSessionId, [submission.id])
 
       const settled = await (async () => {
         const onAbort = () => {
@@ -3480,8 +3592,8 @@ export class AgentSessionService {
     if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
       throw new AgentSessionError('AGENT_SESSION_NOT_FOUND', '助手会话已删除。', 404)
     }
-    if (meta.actorId !== null && meta.actorId !== undefined && meta.actorId !== actor.actorId) {
-      throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权访问其他账号的助手会话。', 403)
+    if (meta.actorId === null || meta.actorId === undefined || meta.actorId !== actor.actorId) {
+      throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权访问缺少归属或属于其他账号的助手会话。', 403)
     }
     return { conversation, meta }
   }

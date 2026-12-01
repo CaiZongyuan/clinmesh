@@ -3,14 +3,21 @@ import type { ArchiveFile, Theme, ThemeCheckReport } from './types.ts'
 import { THEME_MAX_ASSETS, THEME_PACKAGE_MAX_BYTES } from './types.ts'
 
 const ALLOWED_ASSET_MIME: Record<string, string> = {
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+
+const MAX_ZIP_ENTRIES = 1024
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false
+  for (let i = 0; i < left.byteLength; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -143,43 +150,114 @@ export async function readZipArchive(bytes: Uint8Array): Promise<ArchiveFile[]> 
   }
   if (eocdPos < 0) throw new Error('Invalid .zip archive: missing end-of-central-directory record.')
 
+  const diskNumber = view.getUint16(eocdPos + 4, true)
+  const cdDisk = view.getUint16(eocdPos + 6, true)
+  const entriesOnDisk = view.getUint16(eocdPos + 8, true)
   const entryCount = view.getUint16(eocdPos + 10, true)
+  const cdSize = view.getUint32(eocdPos + 12, true)
   const cdOffset = view.getUint32(eocdPos + 16, true)
+  if (diskNumber !== 0 || cdDisk !== 0 || entriesOnDisk !== entryCount) {
+    throw new Error('Invalid .zip archive: multi-disk archives are not supported.')
+  }
+  if (entryCount > MAX_ZIP_ENTRIES) {
+    throw new Error(`Invalid .zip archive: entry count exceeds maximum of ${MAX_ZIP_ENTRIES}.`)
+  }
+  const cdEnd = cdOffset + cdSize
+  if (cdOffset > eocdPos || cdEnd > eocdPos) {
+    throw new Error('Invalid .zip archive: central directory bounds exceed archive size.')
+  }
+
   const decoder = new TextDecoder()
   const files: ArchiveFile[] = []
+  const seenPaths = new Set<string>()
   let pos = cdOffset
   let totalUncompressed = 0
 
   for (let i = 0; i < entryCount; i += 1) {
-    if (pos + 46 > bytes.byteLength || view.getUint32(pos, true) !== 0x02014b50) {
+    if (pos + 46 > cdEnd || view.getUint32(pos, true) !== 0x02014b50) {
       throw new Error('Invalid .zip central directory entry.')
     }
+    const cdFlags = view.getUint16(pos + 8, true)
     const method = view.getUint16(pos + 10, true)
+    const cdCrc = view.getUint32(pos + 16, true)
     const compressedSize = view.getUint32(pos + 20, true)
     const uncompressedSize = view.getUint32(pos + 24, true)
     const nameLen = view.getUint16(pos + 28, true)
     const extraLen = view.getUint16(pos + 30, true)
     const commentLen = view.getUint16(pos + 32, true)
     const localHeaderOffset = view.getUint32(pos + 42, true)
-    if (pos + 46 + nameLen > bytes.byteLength) {
+    const nextPos = pos + 46 + nameLen + extraLen + commentLen
+    if (nextPos > cdEnd) {
       throw new Error('Invalid .zip central directory entry.')
     }
-    const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen))
-    pos += 46 + nameLen + extraLen + commentLen
+    if ((cdFlags & 0x0001) !== 0) {
+      throw new Error('Encrypted .zip entries are not supported.')
+    }
+    const cdNameBytes = bytes.subarray(pos + 46, pos + 46 + nameLen)
+    const name = decoder.decode(cdNameBytes)
+    pos = nextPos
 
+    if (name.includes('\0')) {
+      throw new Error('Invalid .zip entry path.')
+    }
     if (name.endsWith('/') || name.includes('..') || name.startsWith('__MACOSX/')) continue
+
+    const dedupKey = name.replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase()
+    if (seenPaths.has(dedupKey)) {
+      throw new Error(`Invalid .zip archive: duplicate entry path "${name}".`)
+    }
+    seenPaths.add(dedupKey)
+
     const remainingBudget = THEME_PACKAGE_MAX_BYTES - totalUncompressed
     if (uncompressedSize > remainingBudget) {
       throw new Error('Theme archive uncompressed contents exceed the 1 MiB limit.')
     }
 
-    if (localHeaderOffset + 30 > bytes.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+    if (
+      localHeaderOffset >= cdOffset
+      || localHeaderOffset + 30 > cdOffset
+      || view.getUint32(localHeaderOffset, true) !== 0x04034b50
+    ) {
       throw new Error('Invalid .zip local file header.')
     }
+    const localFlags = view.getUint16(localHeaderOffset + 6, true)
+    const localMethod = view.getUint16(localHeaderOffset + 8, true)
+    const localCrc = view.getUint32(localHeaderOffset + 14, true)
+    const localCompressedSize = view.getUint32(localHeaderOffset + 18, true)
+    const localUncompressedSize = view.getUint32(localHeaderOffset + 22, true)
     const localNameLen = view.getUint16(localHeaderOffset + 26, true)
     const localExtraLen = view.getUint16(localHeaderOffset + 28, true)
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
-    if (dataStart + compressedSize > bytes.byteLength) {
+
+    if (localFlags !== cdFlags || localMethod !== method || localNameLen !== nameLen) {
+      throw new Error('Invalid .zip entry: local file header does not match central directory.')
+    }
+    const localNameEnd = localHeaderOffset + 30 + localNameLen
+    if (localNameEnd > cdOffset) {
+      throw new Error('Invalid .zip entry bounds.')
+    }
+    const localNameBytes = bytes.subarray(localHeaderOffset + 30, localNameEnd)
+    if (!bytesEqual(localNameBytes, cdNameBytes)) {
+      throw new Error('Invalid .zip entry: local filename does not match central directory.')
+    }
+    const hasDataDescriptor = (localFlags & 0x0008) !== 0
+    if (hasDataDescriptor) {
+      if (
+        (localCompressedSize !== 0 && localCompressedSize !== compressedSize)
+        || (localUncompressedSize !== 0 && localUncompressedSize !== uncompressedSize)
+        || (localCrc !== 0 && localCrc !== cdCrc)
+      ) {
+        throw new Error('Invalid .zip entry: local file header does not match central directory.')
+      }
+    } else if (
+      localCompressedSize !== compressedSize
+      || localUncompressedSize !== uncompressedSize
+      || localCrc !== cdCrc
+    ) {
+      throw new Error('Invalid .zip entry: local file header does not match central directory.')
+    }
+
+    const dataStart = localNameEnd + localExtraLen
+    if (dataStart > cdOffset || dataStart + compressedSize > cdOffset) {
       throw new Error('Invalid .zip entry bounds.')
     }
     const slice = bytes.subarray(dataStart, dataStart + compressedSize)
@@ -196,6 +274,9 @@ export async function readZipArchive(bytes: Uint8Array): Promise<ArchiveFile[]> 
       }
     } else {
       throw new Error(`Unsupported zip compression method ${method}.`)
+    }
+    if (crc32(data) !== cdCrc) {
+      throw new Error('Invalid .zip entry: CRC32 checksum mismatch.')
     }
     totalUncompressed += data.byteLength
     files.push({ path: name, data })
@@ -235,6 +316,18 @@ export async function inspectThemeZipBytes(bytes: Uint8Array): Promise<ThemeChec
       rawPath: e.path.replaceAll('\\', '/'),
       data: e.data,
     }))
+    const seenNormalized = new Set<string>()
+    for (const item of normalized) {
+      const key = item.path.toLowerCase()
+      if (seenNormalized.has(key)) {
+        return {
+          ok: false,
+          issues: [{ level: 'error', code: 'INVALID_MANIFEST', message: `Duplicate theme package entry "${item.path}".` }],
+          contrast: [],
+        }
+      }
+      seenNormalized.add(key)
+    }
     const manifestEntry = normalized.find(e => e.rawPath === 'manifest.json' || e.path === 'manifest.json')
     const cssEntry = normalized.find(e => e.rawPath === 'theme.css' || e.path === 'theme.css')
     if (!manifestEntry || !cssEntry) {

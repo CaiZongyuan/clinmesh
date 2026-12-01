@@ -7,6 +7,7 @@ import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/con
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
 import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
+import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
 
 export const guidelineNonCommercialUseSchema = z.enum(['true', 'false']).default('false').transform(value => value === 'true')
 export const guidelineDeploymentPolicySchema = z.enum(['default', 'internal-testing']).default('default')
@@ -51,6 +52,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -118,6 +120,7 @@ export interface ServerConfig {
   pathologyAssetDirectory: string
   pathologyCatalogDirectory: string
   localCliProvidersEnabled: boolean
+  llmAllowPrivateHosts: string[]
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
@@ -287,6 +290,7 @@ export function readServerConfig(
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
+    llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined
       ? {}

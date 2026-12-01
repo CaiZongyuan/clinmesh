@@ -60,6 +60,7 @@
     "mdast-util-from-markdown": "2.0.3",
     "pdfjs-dist": "6.4.299",
     "tar": "7.5.14",
+    "undici": "8.10.0",
     "uuid": "13.0.0",
     "ws": "8.23.0",
     "zod": "catalog:"
