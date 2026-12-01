@@ -1584,7 +1584,7 @@ export function renderBenchmarkHtml(report: BenchmarkSuiteReport): string {
 }
 
 async function main(): Promise<void> {
-  const inputPath = resolve(REPO_ROOT, parseArg('in', 'docs/benchmarks/agent-harness/results/latest.json'))
+  const inputPath = resolve(REPO_ROOT, parseArg('in', '.data/benchmarks/agent-harness/results/latest.json'))
   const outputPath = resolve(REPO_ROOT, parseArg('out', '.data/benchmarks/agent-harness/report.html'))
   const raw = await readFile(inputPath, 'utf8')
   const report = JSON.parse(raw) as BenchmarkSuiteReport
