@@ -1,3 +1,4 @@
+import type { LaboratoryServiceSnapshot, OutpatientInvestigationPrice } from '@clinmesh/contracts/his'
 import type {
   InpatientCosts,
   InpatientDrgSimulation,
@@ -9,7 +10,14 @@ import type {
 import type { InpatientMaterialPlanBasis } from '@clinmesh/contracts/inpatient-material-plan'
 import type { SurgeryExecutionStage } from '@clinmesh/contracts/inpatient-surgery'
 import type { InsuranceTarget } from '@clinmesh/contracts/insurance'
-import type { ActorContext, CommandEffect, RepositoryContext } from '../../../kernel/index.ts'
+import type { ActorContext, CommandEffect, CommandTransaction, RepositoryContext } from '../../../kernel/index.ts'
+import {
+  laboratoryOutpatientPrice,
+  serviceOutpatientPrice,
+  syntheticOutpatientInvestigationPrice,
+  type InvestigationCategory,
+} from '../domain/investigation-pricing.ts'
+import type { BillingRepository } from '../infra/billing-repository.ts'
 import type { InpatientBillingRepository } from '../infra/inpatient-billing-repository.ts'
 import {
   BillingError,
@@ -26,6 +34,7 @@ import {
   type InpatientDrgAgentAnalysis,
   type InpatientSurgeryView,
 } from '../ports.ts'
+import type { InpatientBilling } from './inpatient-billing.ts'
 import {
   assertInpatientCostExplanation,
   readInpatientCostsFromDeps,
@@ -39,12 +48,16 @@ import type { InpatientMaterialPlans } from './inpatient-material-plans.ts'
 import type { InpatientMaterialReservations } from './inpatient-material-reservations.ts'
 import type { InpatientPayments } from './inpatient-payments.ts'
 import type { InsuranceService } from './insurance-service.ts'
+import type { OutpatientInvestigationBilling } from './outpatient-investigation-billing.ts'
 import type { OutpatientRefunds } from './outpatient-refunds.ts'
 
 export interface BillingServiceOptions {
   readonly insurance: InsuranceService
   readonly outpatientRefunds: OutpatientRefunds
   readonly outpatientPayments?: BillingOutpatientPaymentsPort | undefined
+  readonly billingRepository?: BillingRepository | undefined
+  readonly outpatientInvestigationBilling?: OutpatientInvestigationBilling | undefined
+  readonly inpatientBilling?: InpatientBilling | undefined
   readonly inpatientRepository?: InpatientBillingRepository | undefined
   readonly inpatientContext?: BillingInpatientContextPort | undefined
   readonly inpatientPayments?: InpatientPayments | undefined
@@ -60,6 +73,9 @@ export class BillingService implements BillingPort {
   readonly #insurance: InsuranceService
   readonly #outpatientRefunds: OutpatientRefunds
   readonly #outpatientPayments: BillingOutpatientPaymentsPort | undefined
+  readonly #billingRepository: BillingRepository | undefined
+  readonly #outpatientInvestigationBilling: OutpatientInvestigationBilling | undefined
+  readonly #inpatientBilling: InpatientBilling | undefined
   readonly #inpatientRepository: InpatientBillingRepository | undefined
   readonly #inpatientContext: BillingInpatientContextPort | undefined
   readonly #inpatientPayments: InpatientPayments | undefined
@@ -75,6 +91,9 @@ export class BillingService implements BillingPort {
     this.#insurance = options.insurance
     this.#outpatientRefunds = options.outpatientRefunds
     this.#outpatientPayments = options.outpatientPayments
+    this.#billingRepository = options.billingRepository
+    this.#outpatientInvestigationBilling = options.outpatientInvestigationBilling
+    this.#inpatientBilling = options.inpatientBilling
     this.#inpatientRepository = options.inpatientRepository
     this.#inpatientContext = options.inpatientContext
     this.#inpatientPayments = options.inpatientPayments
@@ -450,5 +469,112 @@ export class BillingService implements BillingPort {
       context,
       admissionId,
     )
+  }
+
+  // ── Investigation & diagnostic billing (consumed by diagnostics via ports.ts) ─
+
+  priceForLaboratory(service: LaboratoryServiceSnapshot): OutpatientInvestigationPrice | undefined {
+    return laboratoryOutpatientPrice(service)
+  }
+
+  priceForPublishedLaboratory(item: { id: string; version: number; priceFen: number }): OutpatientInvestigationPrice | undefined {
+    return item.priceFen <= 0
+      ? undefined
+      : {
+          ...syntheticOutpatientInvestigationPrice(item.id, item.priceFen, '项目'),
+          version: item.version,
+          source: 'published-synthetic-laboratory-price',
+        }
+  }
+
+  priceForService(category: 'imaging' | 'pathology' | 'examination', serviceId: string): OutpatientInvestigationPrice | undefined {
+    return serviceOutpatientPrice(category, serviceId)
+  }
+
+  issueOutpatientInvestigation(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    input: {
+      requestId: string
+      serviceRequestId: string
+      caseId: string
+      category: InvestigationCategory
+      descriptionZh: string
+      descriptionEn: string
+      price: OutpatientInvestigationPrice | undefined
+      coverageJson?: string | null | undefined
+      now: string
+    },
+  ) {
+    return this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').issue(transaction, context, input)
+  }
+
+  readOutpatientInvestigation(context: ActorContext, requestId: string) {
+    return this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').read(context, requestId)
+  }
+
+  assertAndReleaseOutpatientInvestigation(context: ActorContext, requestId: string, now: string): void {
+    this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').assertAndRelease(context, requestId, now)
+  }
+
+  assertReleasedOutpatientInvestigation(context: ActorContext, requestId: string): void {
+    this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').assertReleased(context, requestId)
+  }
+
+  cancelOutpatientInvestigation(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    requestId: string,
+    now: string,
+    reasonCode: string,
+  ): CommandEffect[] {
+    return this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').cancel(
+      transaction,
+      context,
+      requestId,
+      now,
+      reasonCode,
+    )
+  }
+
+  recordLegacyOutpatientLaboratoryCharge(
+    context: ActorContext,
+    input: {
+      chargeId: string
+      caseId: string
+      accountId: string
+      chargeItemId: string
+      sourceReference: string
+      descriptionZh: string
+      descriptionEn: string
+      unitPriceFen: number
+      totalFen: number
+      createdAt: string
+      coverageJson: string | null
+    },
+  ): void {
+    this.#require(this.#billingRepository, 'billingRepository').insertChargeRecord(context, {
+      ...input,
+      category: 'laboratory',
+    })
+  }
+
+  recordInpatientInvestigationCharge(
+    _transaction: CommandTransaction,
+    context: ActorContext,
+    input: {
+      admissionId: string
+      organizationId: string
+      kind: 'laboratory' | 'imaging' | 'examination'
+      sourceId: string
+      serviceDate: string
+      amountFen: number
+      virtualTime: string
+      label: string
+      coverageJson?: string | null | undefined
+    },
+    effects: CommandEffect[],
+  ): boolean {
+    return this.#require(this.#inpatientBilling, 'inpatientBilling').record(context, input, effects)
   }
 }

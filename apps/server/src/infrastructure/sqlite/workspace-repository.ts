@@ -22,6 +22,14 @@ const activeWorkspaceRowSchema = z.object({
   scenarioRunId: z.string(),
 })
 
+const workspaceRoleResourceRowSchema = z.object({
+  epoch: z.string(),
+  scenario_run_id: z.string(),
+  resource_type: z.string(),
+  resource_id: z.string(),
+  content_json: z.string(),
+})
+
 export interface InstallWorkspaceInput extends RepositoryContext {
   scenarioId: string
   scenarioRunId: string
@@ -180,5 +188,81 @@ export class WorkspaceRepository {
       WHERE workspace.active_epoch IS NOT NULL
     `).all()
     return z.array(activeWorkspaceRowSchema).parse(rows)
+  }
+
+  /**
+   * Batched kernel-only read of active workspace epoch, latest scenario_run_id,
+   * and referenced PractitionerRole / Practitioner / Location FHIR resources
+   * in a single SQL statement (avoids N+1 lookups during session actor resolution).
+   */
+  resolveWorkspaceRoleResources(
+    workspaceId: string,
+    input: {
+      readonly practitionerRoleIds: readonly string[]
+      readonly practitionerIds: readonly string[]
+      readonly locationIds: readonly string[]
+    },
+  ): {
+    readonly epoch: string
+    readonly scenarioRunId: string
+    readonly resources: ReadonlyMap<string, string>
+  } | undefined {
+    const roleIds = [...new Set(input.practitionerRoleIds)]
+    const practitionerIds = [...new Set(input.practitionerIds)]
+    const locationIds = [...new Set(input.locationIds)]
+    if (roleIds.length === 0 || practitionerIds.length === 0) return undefined
+
+    const predicates: string[] = []
+    const params: string[] = [workspaceId]
+    predicates.push(
+      `(fr.resource_type = 'PractitionerRole' AND fr.resource_id IN (${roleIds.map(() => '?').join(', ')}))`,
+    )
+    params.push(...roleIds)
+    predicates.push(
+      `(fr.resource_type = 'Practitioner' AND fr.resource_id IN (${practitionerIds.map(() => '?').join(', ')}))`,
+    )
+    params.push(...practitionerIds)
+    if (locationIds.length > 0) {
+      predicates.push(
+        `(fr.resource_type = 'Location' AND fr.resource_id IN (${locationIds.map(() => '?').join(', ')}))`,
+      )
+      params.push(...locationIds)
+    }
+
+    const rawRows = this.#database.driver.prepare(`
+      SELECT
+        workspace.active_epoch AS epoch,
+        (
+          SELECT run.scenario_run_id
+          FROM scenario_run AS run
+          WHERE run.workspace_id = workspace.workspace_id
+            AND run.epoch = workspace.active_epoch
+          ORDER BY run.started_at DESC, run.scenario_run_id DESC
+          LIMIT 1
+        ) AS scenario_run_id,
+        fr.resource_type,
+        fr.resource_id,
+        fr.content_json
+      FROM workspace
+      JOIN fhir_resource AS fr
+        ON fr.workspace_id = workspace.workspace_id
+       AND fr.epoch = workspace.active_epoch
+       AND fr.deleted = 0
+      WHERE workspace.workspace_id = ?
+        AND workspace.active_epoch IS NOT NULL
+        AND (${predicates.join(' OR ')})
+    `).all(...params) as Array<{ scenario_run_id?: string | null }>
+
+    if (rawRows.length === 0 || rawRows[0]?.scenario_run_id == null) return undefined
+    const rows = z.array(workspaceRoleResourceRowSchema).parse(rawRows)
+    const resources = new Map<string, string>()
+    for (const row of rows) {
+      resources.set(`${row.resource_type}/${row.resource_id}`, row.content_json)
+    }
+    return {
+      epoch: rows[0]!.epoch,
+      scenarioRunId: rows[0]!.scenario_run_id,
+      resources,
+    }
   }
 }

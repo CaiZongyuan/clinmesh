@@ -68,6 +68,12 @@ interface ResolvedRoleEntry {
   readonly workspaceId: string
 }
 
+function parseResourceJson(raw: string | undefined): Record<string, unknown> | undefined {
+  if (raw === undefined) return undefined
+  const parsed: unknown = JSON.parse(raw)
+  return typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : undefined
+}
+
 function extractPractitionerName(resource: Record<string, unknown> | undefined): string | undefined {
   if (resource === undefined || !Array.isArray(resource.name)) return undefined
   const first = resource.name[0] as { text?: unknown } | undefined
@@ -551,46 +557,47 @@ export class IdentityService implements IdentityPort {
     if (authSession === null) {
       throw new IdentityError('AUTHENTICATION_REQUIRED', 'A valid session is required')
     }
-    const rawRoles = this.#repository.listMembershipRolesForUser(authSession.user.id)
-    const workspaceCache = new Map<string, { activeEpoch: string | null; scenarioRunId?: string }>()
-    const roles: ResolvedRoleEntry[] = []
-
+    const rawRoles = this.#repository.listMembershipRolesForSession(authSession.user.id, authSession.session.id)
+    const rowsByWorkspace = new Map<string, typeof rawRoles>()
     for (const row of rawRoles) {
-      let cached = workspaceCache.get(row.workspace_id)
-      if (cached === undefined) {
-        const ws = this.#workspaces.getWorkspaceState(row.workspace_id)
-        const activeEpoch = ws?.activeEpoch ?? null
-        const scenarioRunId = activeEpoch !== null
-          ? this.#workspaces.getActiveScenarioRunId(row.workspace_id, activeEpoch)
-          : undefined
-        cached = { activeEpoch, ...(scenarioRunId === undefined ? {} : { scenarioRunId }) }
-        workspaceCache.set(row.workspace_id, cached)
-      }
-      if (cached.activeEpoch === null || cached.scenarioRunId === undefined) continue
-      const repoContext = { workspaceId: row.workspace_id, epoch: cached.activeEpoch }
-      const currentRole = this.#fhir.tryRead(repoContext, 'PractitionerRole', row.practitioner_role_id)
-      if (currentRole === undefined) continue
-      const practitioner = this.#fhir.tryRead(repoContext, 'Practitioner', row.practitioner_id)
-      const practitionerName = extractPractitionerName(practitioner)
-      if (practitionerName === undefined) continue
-      const location = this.#fhir.tryRead(repoContext, 'Location', row.location_id)
-      roles.push({
-        actorId: row.actor_id,
-        epoch: cached.activeEpoch,
-        locationId: row.location_id,
-        locationName: extractLocationName(location),
-        membershipId: row.membership_id,
-        organizationId: row.organization_id,
-        practitionerId: row.practitioner_id,
-        practitionerName,
-        practitionerRoleId: row.practitioner_role_id,
-        roleCode: row.role_code,
-        scenarioRunId: cached.scenarioRunId,
-        workspaceId: row.workspace_id,
-      })
+      const group = rowsByWorkspace.get(row.workspace_id)
+      if (group === undefined) rowsByWorkspace.set(row.workspace_id, [row])
+      else group.push(row)
     }
 
-    const selectedRole = this.#selectedRole(authSession.session.id, roles) ?? roles[0]
+    const roles: Array<ResolvedRoleEntry & { readonly isSelected: boolean }> = []
+    for (const [workspaceId, workspaceRows] of rowsByWorkspace.entries()) {
+      const resolved = this.#workspaces.resolveWorkspaceRoleResources(workspaceId, {
+        locationIds: workspaceRows.map(row => row.location_id),
+        practitionerIds: workspaceRows.map(row => row.practitioner_id),
+        practitionerRoleIds: workspaceRows.map(row => row.practitioner_role_id),
+      })
+      if (resolved === undefined) continue
+      for (const row of workspaceRows) {
+        if (!resolved.resources.has(`PractitionerRole/${row.practitioner_role_id}`)) continue
+        const practitioner = parseResourceJson(resolved.resources.get(`Practitioner/${row.practitioner_id}`))
+        const practitionerName = extractPractitionerName(practitioner)
+        if (practitionerName === undefined) continue
+        const location = parseResourceJson(resolved.resources.get(`Location/${row.location_id}`))
+        roles.push({
+          actorId: row.actor_id,
+          epoch: resolved.epoch,
+          isSelected: row.is_selected === 1,
+          locationId: row.location_id,
+          locationName: extractLocationName(location),
+          membershipId: row.membership_id,
+          organizationId: row.organization_id,
+          practitionerId: row.practitioner_id,
+          practitionerName,
+          practitionerRoleId: row.practitioner_role_id,
+          roleCode: row.role_code,
+          scenarioRunId: resolved.scenarioRunId,
+          workspaceId: row.workspace_id,
+        })
+      }
+    }
+
+    const selectedRole = roles.find(role => role.isSelected) ?? roles[0]
     if (selectedRole === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The account has no active Workspace role')
     }
@@ -609,6 +616,7 @@ export class IdentityService implements IdentityPort {
       },
       availableRoles: roles
         .filter(role => role.workspaceId === selectedRole.workspaceId)
+        .toSorted((left, right) => left.practitionerRoleId.localeCompare(right.practitionerRoleId))
         .map(role => ({
           code: role.roleCode,
           id: role.practitionerRoleId,
@@ -674,14 +682,5 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The selected Practitioner Role must be administrator')
     }
     return session
-  }
-
-  #selectedRole(sessionId: string, roles: readonly ResolvedRoleEntry[]): ResolvedRoleEntry | undefined {
-    const selected = this.#repository.getSelectedSessionRole(sessionId)
-    if (selected === undefined) return undefined
-    return roles.find(role => (
-      role.membershipId === selected.membership_id
-      && role.practitionerRoleId === selected.practitioner_role_id
-    ))
   }
 }

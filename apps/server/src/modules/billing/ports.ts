@@ -1,9 +1,12 @@
 import type { DrgGroupingResult } from '@clinmesh/contracts/drg'
 import type {
   billingCaseSchema,
+  LaboratoryServiceSnapshot,
   multiChargePaymentPreviewInputSchema,
   multiChargePaymentPreviewResponseSchema,
   multiChargePaymentResponseSchema,
+  outpatientInvestigationBillingSchema,
+  OutpatientInvestigationPrice,
   paymentPreviewResponseSchema,
   paymentResponseSchema,
   paymentSimulatorRuleSchema,
@@ -81,9 +84,28 @@ import {
   type RepositoryContext,
 } from '../../kernel/index.ts'
 import type { MaterialEstimateBasis } from './domain/inpatient-cost-helpers.ts'
+import type { InvestigationCategory } from './domain/investigation-pricing.ts'
 import type { PaymentChannelOutcome } from './domain/payment-channel-plan.ts'
 
 export { materialEstimateBasisSchema, type MaterialEstimateBasis } from './domain/inpatient-cost-helpers.ts'
+export {
+  CLASS_A_COVERAGE,
+  CLASS_B_10_COVERAGE,
+  CLASS_B_15_COVERAGE,
+  CLASS_B_20_COVERAGE,
+  CLASS_C_COVERAGE,
+  buildFrozenCatalogCoverage,
+  freezeCatalogCoverageJson,
+  frozenCatalogCoverageSchema,
+  readConfigInsuranceCoverage,
+  type FrozenCatalogCoverage,
+} from './domain/catalog-insurance-coverage.ts'
+export {
+  laboratoryOutpatientPrice,
+  serviceOutpatientPrice,
+  syntheticOutpatientInvestigationPrice,
+  type InvestigationCategory,
+} from './domain/investigation-pricing.ts'
 
 export type BillingErrorStatus = 400 | 403 | 404 | 409 | 503
 
@@ -482,7 +504,75 @@ export interface BillingPendingMaterialDraft {
   readonly draft: InpatientMaterialEstimateDraft
 }
 
-export interface BillingPort {
+export type OutpatientInvestigationBillingView = z.infer<typeof outpatientInvestigationBillingSchema>
+
+export interface BillingInvestigationPort {
+  priceForLaboratory(service: LaboratoryServiceSnapshot): OutpatientInvestigationPrice | undefined
+  priceForPublishedLaboratory(item: { id: string; version: number; priceFen: number }): OutpatientInvestigationPrice | undefined
+  priceForService(category: 'imaging' | 'pathology' | 'examination', serviceId: string): OutpatientInvestigationPrice | undefined
+  issueOutpatientInvestigation(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    input: {
+      requestId: string
+      serviceRequestId: string
+      caseId: string
+      category: InvestigationCategory
+      descriptionZh: string
+      descriptionEn: string
+      price: OutpatientInvestigationPrice | undefined
+      coverageJson?: string | null | undefined
+      now: string
+    },
+  ): {
+    billing: OutpatientInvestigationBillingView
+    effects: CommandEffect[]
+  }
+  readOutpatientInvestigation(context: ActorContext, requestId: string): OutpatientInvestigationBillingView | undefined
+  assertAndReleaseOutpatientInvestigation(context: ActorContext, requestId: string, now: string): void
+  assertReleasedOutpatientInvestigation(context: ActorContext, requestId: string): void
+  cancelOutpatientInvestigation(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    requestId: string,
+    now: string,
+    reasonCode: string,
+  ): CommandEffect[]
+  recordLegacyOutpatientLaboratoryCharge(
+    context: ActorContext,
+    input: {
+      chargeId: string
+      caseId: string
+      accountId: string
+      chargeItemId: string
+      sourceReference: string
+      descriptionZh: string
+      descriptionEn: string
+      unitPriceFen: number
+      totalFen: number
+      createdAt: string
+      coverageJson: string | null
+    },
+  ): void
+  recordInpatientInvestigationCharge(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    input: {
+      admissionId: string
+      organizationId: string
+      kind: 'laboratory' | 'imaging' | 'examination'
+      sourceId: string
+      serviceDate: string
+      amountFen: number
+      virtualTime: string
+      label: string
+      coverageJson?: string | null | undefined
+    },
+    effects: CommandEffect[],
+  ): boolean
+}
+
+export interface BillingPort extends BillingInvestigationPort {
   // Optional DRG read bridge lifecycle
   attachDrgReadPort(port: DrgMaterialEstimateReadPort): void
   detachDrgReadPort(): void

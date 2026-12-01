@@ -11,6 +11,14 @@ import {
   createCdsRouter,
   type CdsPort,
 } from './modules/cds/index.ts'
+import {
+  createDiagnosticsRouter,
+  DiagnosticsError,
+  ImagingStudyReadError,
+  type DiagnosticsPort,
+  type ImagingStudyReader,
+  type PathologySlideReader,
+} from './modules/diagnostics/index.ts'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { inpatientOrderSetDraftQuerySchema, orderSetDraftQuerySchema, orderSetTemplateListQuerySchema } from '@clinmesh/contracts/order-set-templates'
 import { inpatientPciSelectionConfirmInputSchema, inpatientPciSelectionSaveInputSchema } from '@clinmesh/contracts/inpatient-pci-selection'
@@ -18,7 +26,6 @@ import { inpatientRecordSubmitInputSchema, inpatientRecordReviewInputSchema, inp
 import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpatientSettleInputSchema, inpatientDepartInputSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { inpatientSurgeryRequestBodySchema, inpatientLegacySurgeryRequestBodySchema, inpatientSurgeryConfirmConsentBodySchema, inpatientSurgeryActionInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryCompletionReviewInputSchema, inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
-import { inpatientInvestigationAcknowledgeInputSchema,inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { InpatientError, type InpatientService } from './application/inpatient-service.ts'
@@ -32,46 +39,19 @@ import { syntheticCaseRegistrationListInputSchema } from '@clinmesh/contracts/hi
 import {
   resetScenarioRequestSchema,
   doctorQueueViewSchema,
-  acknowledgeExaminationReportRequestSchema,
-  acknowledgeImagingReportRequestSchema,
-  acknowledgePathologyReportRequestSchema,
-  acknowledgeLaboratoryReportRequestSchema,
-  cancelExaminationRequestRequestSchema,
-  cancelImagingRequestRequestSchema,
-  cancelPathologyRequestRequestSchema,
-  correctImagingReportRequestSchema,
-  correctPathologyReportRequestSchema,
-  deleteExaminationRequestDraftRequestSchema,
-  deleteImagingRequestDraftRequestSchema,
-  deletePathologyRequestDraftRequestSchema,
-  issueExaminationRequestRequestSchema,
-  issueImagingRequestRequestSchema,
-  issuePathologyRequestRequestSchema,
-  retryExaminationRequestRequestSchema,
-  retryImagingRequestRequestSchema,
-  retryPathologyRequestRequestSchema,
-  saveExaminationRequestDraftRequestSchema,
-  saveImagingRequestDraftRequestSchema,
-  savePathologyRequestDraftRequestSchema,
-  cancelLaboratoryRequestRequestSchema,
   completeHospitalServiceRequestSchema,
   completeEncounterRequestSchema,
   confirmDiagnosisRequestSchema,
   confirmNoMedicationRequestSchema,
-  correctLaboratoryReportRequestSchema,
-  deleteLaboratoryRequestDraftRequestSchema,
   deletePrescriptionDraftRequestSchema,
-  issueLaboratoryRequestRequestSchema,
   issuePrescriptionRequestSchema,
   orderHospitalServiceRequestSchema,
   previewClinicalDocumentSignRequestSchema,
   cancelClinicalDocumentSignRequestSchema,
   reviseClinicalDocumentRequestSchema,
-  retryLaboratoryResultGenerationRequestSchema,
   saveClinicalDocumentDraftRequestSchema,
   confirmClinicalVisitKindRequestSchema,
   saveDiagnosisDraftRequestSchema,
-  saveLaboratoryRequestDraftRequestSchema,
   savePrescriptionDraftRequestSchema,
   signClinicalDocumentRequestSchema,
   withdrawPrescriptionRequestSchema,
@@ -82,18 +62,10 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { prepareImagingCasesRequestSchema } from '@clinmesh/contracts/imaging'
 import { preparePathologyCasesRequestSchema } from '@clinmesh/contracts/pathology'
-import {
-  ImagingResultUnavailableError,
-  type ImagingResultResolver,
-} from './application/imaging-result-resolver.ts'
+import type { ImagingResultResolver } from './application/imaging-result-resolver.ts'
 import type { ImagingAssetLibrary } from './infrastructure/imaging-assets/imaging-asset-library.ts'
-import { ImagingStudyReadError, type ImagingStudyReader } from './application/imaging-study-reader.ts'
 import { PathologyPreparationError, type PathologyPreparationService } from './application/pathology-preparation-service.ts'
-import {
-  PathologyResultUnavailableError,
-  type PathologyResultResolver,
-} from './application/pathology-result-resolver.ts'
-import type { PathologySlideReader } from './application/pathology-slide-reader.ts'
+import type { PathologyResultResolver } from './application/pathology-result-resolver.ts'
 import {
   selectPatientPersonaRevisionRequestSchema,
   startSyntheticCaseRequestSchema,
@@ -180,6 +152,7 @@ export interface CreateAppOptions {
   billing?: BillingPort
   cds?: CdsPort
   dataGovernance?: DataGovernancePort
+  diagnostics?: DiagnosticsPort
   moduleHost?: ModuleHost
   modelUsage?: ModelUsageService
   inpatient?: InpatientService
@@ -208,20 +181,6 @@ export interface CreateAppOptions {
   workflow?: WorkflowService
   webRoot?: string
 }
-
-const pixelBlockIndexSchema = z.string().regex(/^(0|[1-9]\d{0,5})$/).transform(Number)
-const pixelBlockPositionSchema = z.object({
-  blockIndex: pixelBlockIndexSchema,
-  frameIndex: pixelBlockIndexSchema,
-  seriesIndex: pixelBlockIndexSchema,
-})
-/** 切片瓦片位置：序列（切片）、层级（0 为最高分辨率）与瓦片的列、行。 */
-const slideTilePositionSchema = z.object({
-  column: pixelBlockIndexSchema,
-  level: pixelBlockIndexSchema,
-  row: pixelBlockIndexSchema,
-  seriesIndex: pixelBlockIndexSchema,
-})
 
 function operationOutcome(code: string, diagnostics: string) {
   return {
@@ -266,6 +225,7 @@ function apiErrorResponse(
     || error instanceof PatientPersonaError
     || error instanceof ImagingPreparationError
     || error instanceof PathologyPreparationError
+    || error instanceof DiagnosticsError
     || error instanceof ImagingStudyReadError
     || error instanceof SyntheticCaseVisitError
     || error instanceof AuthoredCasePackError
@@ -281,8 +241,8 @@ function apiErrorResponse(
       context,
       error.code,
       error.message,
-      error instanceof WorkflowError ? error.conflict : undefined,
-      error instanceof WorkflowError || error instanceof InpatientError || error instanceof BillingError ? error.reason : undefined,
+      error instanceof WorkflowError || error instanceof DiagnosticsError ? error.conflict : undefined,
+      error instanceof WorkflowError || error instanceof DiagnosticsError || error instanceof InpatientError || error instanceof BillingError ? error.reason : undefined,
       error instanceof WorkflowError || error instanceof InpatientError ? error.clinicalQuality : undefined,
     ), error.status)
   }
@@ -337,25 +297,6 @@ function isServicePath(path: string): boolean {
 
 function isStaticAssetPath(path: string): boolean {
   return extname(path) !== ''
-}
-
-const referenceCatalogQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(50).default(20),
-  query: z.string().trim().min(2).max(100).optional(),
-}).strict()
-
-function referenceCatalogQuery(context: Context): {
-  page: number
-  pageSize: number
-  query?: string
-} {
-  const parsed = referenceCatalogQuerySchema.parse(context.req.query())
-  return {
-    page: parsed.page,
-    pageSize: parsed.pageSize,
-    ...(parsed.query === undefined ? {} : { query: parsed.query }),
-  }
 }
 
 export function createApp(options: CreateAppOptions = {}): Hono {
@@ -439,6 +380,12 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       app.route('/', createCdsRouter({
         identity: options.identity,
         cds: options.cds,
+      }))
+    }
+    if (options.diagnostics !== undefined) {
+      app.route('/', createDiagnosticsRouter({
+        identity: options.identity,
+        diagnostics: options.diagnostics,
       }))
     }
   }
@@ -732,33 +679,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         return apiErrorResponse(context, error)
       }
     })
-    if (options.imaging !== undefined) {
-      const { reader } = options.imaging
-      // 管理员复核素材的预览入口；与影像准备一样不进入 Operation Catalog、CLI 或 Agent Tools。
-      app.get('/api/sim/v1/admin/imaging-assets/:assetId', async (context) => {
-        context.header('Cache-Control', 'no-store')
-        try {
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          return context.json(await reader.describeAsset(session.actor, context.req.param('assetId')))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.get(
-        '/api/sim/v1/admin/imaging-assets/:assetId/series/:seriesIndex/frames/:frameIndex/blocks/:blockIndex',
-        async (context) => {
-          context.header('Cache-Control', 'no-store')
-          try {
-            const session = await identity.resolveSessionContext(context.req.raw.headers)
-            const position = pixelBlockPositionSchema.parse(context.req.param())
-            const bytes = await reader.readAssetBlock(session.actor, context.req.param('assetId'), position)
-            return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
-          } catch (error) {
-            return apiErrorResponse(context, error)
-          }
-        },
-      )
-    }
     app.get('/api/sim/v1/admin/synthetic-cases/:caseId/imaging-preparation', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
@@ -772,8 +692,8 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
   if (options.identity !== undefined && options.pathology !== undefined) {
     const identity = options.identity
-    const { preparation, reader } = options.pathology
-    // 病理准备、覆盖清单与素材复核预览只面向管理员：不进入 Operation Catalog、CLI、Page Context 或 Agent Tools。
+    const { preparation } = options.pathology
+    // 病理准备与覆盖清单只面向管理员：不进入 Operation Catalog、CLI、Page Context 或 Agent Tools。
     app.post('/api/sim/v1/admin/pathology-preparations', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
@@ -801,29 +721,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         return apiErrorResponse(context, error)
       }
     })
-    app.get('/api/sim/v1/admin/pathology-assets/:assetId', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(await reader.describeAsset(session.actor, context.req.param('assetId')))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.get(
-      '/api/sim/v1/admin/pathology-assets/:assetId/series/:seriesIndex/levels/:level/tiles/:column/:row',
-      async (context) => {
-        context.header('Cache-Control', 'no-store')
-        try {
-          const session = await identity.resolveSessionContext(context.req.raw.headers)
-          const position = slideTilePositionSchema.parse(context.req.param())
-          const bytes = await reader.readAssetTile(session.actor, context.req.param('assetId'), position)
-          return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      },
-    )
     app.get('/api/sim/v1/admin/synthetic-cases/:caseId/pathology-preparation', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
@@ -1009,9 +906,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     app.get('/api/his/v1/inpatient/admissions/:admissionId/pci-selection', async context => {
       try { return context.json(inpatient.pciSelection.read(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
     })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/angiography-reports', async context => {
-      try { return context.json(inpatient.angiography.list(await actor(context), context.req.param('admissionId'))) } catch (error) { return apiErrorResponse(context, error) }
-    })
     app.post('/api/his/v1/inpatient/admissions/:admissionId/pci-selection/save', async context => {
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
@@ -1164,40 +1058,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/handover',transferAction('handover'))
     app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/receive',transferAction('receive'))
     app.post('/api/his/v1/inpatient/admissions/:admissionId/transfers/cancel',transferAction('cancel'))
-    app.get('/api/his/v1/inpatient/investigation-catalog', async context => {
-      try { return context.json(inpatient.investigations.catalog(await actor(context),await options.imaging?.library.readyExamCodes() ?? new Set())) } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.get('/api/his/v1/inpatient/admissions/:admissionId/investigations', async context => {
-      try { return context.json(inpatient.investigations.read(await actor(context),context.req.param('admissionId'))) } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/investigations/issue', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({input:inpatientInvestigationIssueInputSchema.omit({admissionId:true})}).strict().parse(await context.req.json())
-        return context.json(inpatient.investigations.issue(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key')),await options.imaging?.library.readyExamCodes() ?? new Set()))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/investigations/acknowledge',async context=>{
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({input:inpatientInvestigationAcknowledgeInputSchema.omit({admissionId:true})}).strict().parse(await context.req.json())
-        const bound=await actor(context),input={...body.input,admissionId:context.req.param('admissionId')}
-        inpatient.admissionBinding(bound,input.admissionId)
-        const request=inpatient.investigations.request(bound,input.admissionId,input.requestId)
-        const available=request.request_kind!=='imaging' || await options.imaging?.results.studyAvailable(bound.workspaceId,bound.epoch,input.requestId)===true
-        return context.json(inpatient.investigations.acknowledge(bound,input,z.string().min(8).max(128).parse(context.req.header('idempotency-key')),available))
-      } catch(error) { return apiErrorResponse(context,error) }
-    })
-    const investigationAction=(action:'send'|'cancel'|'retry')=>async(context:Context)=>{
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body=z.object({input:inpatientInvestigationActionInputSchema.omit({admissionId:true})}).strict().parse(await context.req.json())
-        return context.json(inpatient.investigations.action(await actor(context),{...body.input,admissionId:context.req.param('admissionId')},z.string().min(8).max(128).parse(context.req.header('idempotency-key')),action))
-      } catch(error) { return apiErrorResponse(context,error) }
-    }
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/investigations/send',investigationAction('send'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/investigations/cancel',investigationAction('cancel'))
-    app.post('/api/his/v1/inpatient/admissions/:admissionId/investigations/retry',investigationAction('retry'))
     app.get('/api/his/v1/inpatient/pharmacy/admissions', async context => {
       try { return context.json(inpatient.orders.pharmacyList(await actor(context))) } catch (error) { return apiErrorResponse(context, error) }
     })
@@ -1645,19 +1505,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         return apiErrorResponse(context, error)
       }
     })
-    if (options.investigation !== undefined && options.referenceData !== undefined) {
-      app.get('/api/his/v1/doctor/cases/:caseId/reference-catalogs/laboratory', async (context) => {
-        try {
-          return context.json(workflow.caseLaboratoryCatalog(
-            await actor(context),
-            context.req.param('caseId'),
-            referenceCatalogQuery(context),
-          ))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-    }
     if (options.doctorRecommendations !== undefined) {
       app.get('/api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey', async (context) => {
         try {
@@ -2081,650 +1928,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           revision: 'document' in body.input
             ? { document: body.input.document }
             : { assessment: body.input.assessment, plan: body.input.plan },
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.put('/api/his/v1/encounters/:encounterId/laboratory-request/draft', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = saveLaboratoryRequestDraftRequestSchema.parse(await context.req.json())
-        return context.json(workflow.saveLaboratoryRequestDraft({
-          catalogItemId: body.input.catalogItemId,
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          indicationCode: body.input.indicationCode,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.delete('/api/his/v1/encounters/:encounterId/laboratory-request/draft', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = deleteLaboratoryRequestDraftRequestSchema.parse(await context.req.json())
-        return context.json(workflow.deleteLaboratoryRequestDraft({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/encounters/:encounterId/laboratory-request/actions/issue', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = issueLaboratoryRequestRequestSchema.parse(await context.req.json())
-        return context.json(workflow.issueLaboratoryRequest({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/laboratory-requests/:requestId/actions/cancel', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = cancelLaboratoryRequestRequestSchema.parse(await context.req.json())
-        return context.json(workflow.cancelLaboratoryRequest({
-          context: await actor(context),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          reasonCode: body.input.reasonCode,
-          requestId: context.req.param('requestId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/laboratory-requests/:requestId/actions/retry-generation', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = retryLaboratoryResultGenerationRequestSchema.parse(await context.req.json())
-        return context.json(workflow.retryLaboratoryResultGeneration({
-          context: await actor(context),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          requestId: context.req.param('requestId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post(
-      '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-      async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = acknowledgeLaboratoryReportRequestSchema.parse(await context.req.json())
-          return context.json(workflow.acknowledgeLaboratoryReport({
-            context: await actor(context),
-            diagnosticReportId: context.req.param('diagnosticReportId'),
-            expectedRequestVersion: body.input.expectedRequestVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            requestId: context.req.param('requestId'),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      },
-    )
-    app.post(
-      '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/correct',
-      async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = correctLaboratoryReportRequestSchema.parse(await context.req.json())
-          const authenticatedContext = await identity.resolveAdministratorActor(
-            context.req.raw.headers,
-            context.req.raw.method,
-            context.req.path,
-          )
-          return context.json(workflow.correctLaboratoryReport({
-            conclusion: body.input.conclusion,
-            context: {
-              actorId: authenticatedContext.actorId,
-              epoch: authenticatedContext.epoch,
-              ...(authenticatedContext.organizationId === undefined ? {} : {
-                organizationId: authenticatedContext.organizationId,
-              }),
-              ...(authenticatedContext.locationId === undefined ? {} : {
-                locationId: authenticatedContext.locationId,
-              }),
-              ...(authenticatedContext.practitionerId === undefined ? {} : {
-                practitionerId: authenticatedContext.practitionerId,
-              }),
-              ...(authenticatedContext.practitionerRoleId === undefined ? {} : {
-                practitionerRoleId: authenticatedContext.practitionerRoleId,
-              }),
-              roleCode: 'lis-system',
-              scenarioRunId: authenticatedContext.scenarioRunId,
-              workspaceId: authenticatedContext.workspaceId,
-            },
-            diagnosticReportId: context.req.param('diagnosticReportId'),
-            expectedRequestVersion: body.input.expectedRequestVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            reason: body.input.reason,
-            requestId: context.req.param('requestId'),
-            results: body.input.results,
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      },
-    )
-    app.get('/api/his/v1/doctor/cases/:caseId/examination-services', async (context) => {
-      try {
-        const context_ = await actor(context)
-        workflow.doctorCaseDetail(context_, context.req.param('caseId'))
-        return context.json(workflow.examination.serviceCatalog(context_, new Set(['ecg-12-lead', 'tte'] as const)))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.put('/api/his/v1/encounters/:encounterId/examination-request/draft', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = saveExaminationRequestDraftRequestSchema.parse(await context.req.json())
-        return context.json(workflow.examination.saveDraft({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          indication: body.input.indication,
-          serviceId: body.input.serviceId,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.delete('/api/his/v1/encounters/:encounterId/examination-request/draft', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = deleteExaminationRequestDraftRequestSchema.parse(await context.req.json())
-        return context.json(workflow.examination.deleteDraft({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/encounters/:encounterId/examination-request/actions/issue', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = issueExaminationRequestRequestSchema.parse(await context.req.json())
-        return context.json(workflow.examination.issue({
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          readyExamCodes: new Set(['ecg-12-lead', 'tte'] as const),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/examination-requests/:requestId/actions/cancel', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = cancelExaminationRequestRequestSchema.parse(await context.req.json())
-        return context.json(workflow.examination.cancel({
-          context: await actor(context),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          reasonCode: body.input.reasonCode,
-          requestId: context.req.param('requestId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post('/api/his/v1/examination-requests/:requestId/actions/retry', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = retryExaminationRequestRequestSchema.parse(await context.req.json())
-        return context.json(workflow.examination.retry({
-          context: await actor(context),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          requestId: context.req.param('requestId'),
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-    app.post(
-      '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-      async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = acknowledgeExaminationReportRequestSchema.parse(await context.req.json())
-          const context_ = await actor(context)
-          const requestId = context.req.param('requestId')
-          return context.json(workflow.examination.acknowledge({
-            context: context_,
-            diagnosticReportId: context.req.param('diagnosticReportId'),
-            expectedRequestVersion: body.input.expectedRequestVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            requestId,
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      },
-    )
-    if (options.imaging !== undefined) {
-      const { library, reader, results } = options.imaging
-      // 阅片器的读取通道：描述与像素块都只面向责任医生，响应不进入任何共享缓存。
-      app.get('/api/his/v1/imaging-studies/:studyId', async (context) => {
-        context.header('Cache-Control', 'private, no-store')
-        try {
-          const context_ = await actor(context)
-          const studyId = context.req.param('studyId')
-          try {
-            return context.json(await reader.describeStudy(context_, studyId))
-          } catch (error) {
-            // 病理检查与放射检查共用同一个本院检查入口：不是放射检查时交给病理读取边界，放射读取的语句预算不变。
-            const pathologyStudy = error instanceof ImagingStudyReadError && error.code === 'IMAGING_STUDY_NOT_FOUND'
-              ? await options.pathology?.reader.describeStudy(context_, studyId)
-              : undefined
-            if (pathologyStudy === undefined) throw error
-            return context.json(pathologyStudy)
-          }
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.get(
-        '/api/his/v1/imaging-studies/:studyId/series/:seriesIndex/frames/:frameIndex/blocks/:blockIndex',
-        async (context) => {
-          context.header('Cache-Control', 'private, no-store')
-          try {
-            const position = pixelBlockPositionSchema.parse(context.req.param())
-            const bytes = await reader.readStudyBlock(await actor(context), context.req.param('studyId'), position)
-            return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
-          } catch (error) {
-            return apiErrorResponse(context, error)
-          }
-        },
-      )
-      app.get('/api/his/v1/doctor/cases/:caseId/imaging-services', async (context) => {
-        try {
-          const context_ = await actor(context)
-          workflow.doctorCaseDetail(context_, context.req.param('caseId'))
-          return context.json(workflow.imaging.serviceCatalog(context_, await library.readyExamCodes()))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.put('/api/his/v1/encounters/:encounterId/imaging-request/draft', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = saveImagingRequestDraftRequestSchema.parse(await context.req.json())
-          return context.json(workflow.imaging.saveDraft({
-            context: await actor(context),
-            encounterId: context.req.param('encounterId'),
-            expectedDraftVersion: body.input.expectedDraftVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            indication: body.input.indication,
-            serviceId: body.input.serviceId,
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.delete('/api/his/v1/encounters/:encounterId/imaging-request/draft', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = deleteImagingRequestDraftRequestSchema.parse(await context.req.json())
-          return context.json(workflow.imaging.deleteDraft({
-            context: await actor(context),
-            encounterId: context.req.param('encounterId'),
-            expectedDraftVersion: body.input.expectedDraftVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post('/api/his/v1/encounters/:encounterId/imaging-request/actions/issue', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = issueImagingRequestRequestSchema.parse(await context.req.json())
-          return context.json(workflow.imaging.issue({
-            context: await actor(context),
-            encounterId: context.req.param('encounterId'),
-            expectedDraftVersion: body.input.expectedDraftVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            readyExamCodes: await library.readyExamCodes(),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post('/api/his/v1/imaging-requests/:requestId/actions/cancel', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = cancelImagingRequestRequestSchema.parse(await context.req.json())
-          return context.json(workflow.imaging.cancel({
-            context: await actor(context),
-            expectedRequestVersion: body.input.expectedRequestVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            reasonCode: body.input.reasonCode,
-            requestId: context.req.param('requestId'),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post('/api/his/v1/imaging-requests/:requestId/actions/retry', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = retryImagingRequestRequestSchema.parse(await context.req.json())
-          return context.json(workflow.imaging.retry({
-            context: await actor(context),
-            expectedRequestVersion: body.input.expectedRequestVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            requestId: context.req.param('requestId'),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post(
-        '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-        async (context) => {
-          try {
-            identity.assertTrustedMutation(context.req.raw.headers)
-            const body = acknowledgeImagingReportRequestSchema.parse(await context.req.json())
-            const context_ = await actor(context)
-            const requestId = context.req.param('requestId')
-            return context.json(workflow.imaging.acknowledge({
-              context: context_,
-              diagnosticReportId: context.req.param('diagnosticReportId'),
-              expectedRequestVersion: body.input.expectedRequestVersion,
-              expectedVersions: body.expectedVersions,
-              idempotencyKey: idempotencyKey(context),
-              requestId,
-              studyAvailable: await results.studyAvailable(context_.workspaceId, context_.epoch, requestId),
-            }))
-          } catch (error) {
-            return apiErrorResponse(context, error)
-          }
-        },
-      )
-      app.post(
-        '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/correct',
-        async (context) => {
-          try {
-            identity.assertTrustedMutation(context.req.raw.headers)
-            const body = correctImagingReportRequestSchema.parse(await context.req.json())
-            const administrator = await identity.resolveAdministratorActor(
-              context.req.raw.headers,
-              context.req.raw.method,
-              context.req.path,
-            )
-            const requestId = context.req.param('requestId')
-            // 解析失败不在这里抛出：命令先按幂等键返回已提交的回执，只有真正执行时才使用解析结果。
-            const resolution = await results.resolveCorrection(
-              administrator.workspaceId,
-              administrator.epoch,
-              requestId,
-              body.input.reportRevision,
-            ).then(result => ({ result }), (error: unknown) => ({
-              error: error instanceof ImagingResultUnavailableError
-                ? new WorkflowError(
-                    'WORKFLOW_CONFLICT',
-                    'The correction must use a reviewed report revision of the same imaging asset',
-                  )
-                : error,
-            }))
-            return context.json(workflow.imaging.correct({
-              // 更正由管理员发起，以放射系统执行者的身份签发，与检验更正一致。
-              context: { ...administrator, roleCode: 'ris-system' },
-              diagnosticReportId: context.req.param('diagnosticReportId'),
-              expectedRequestVersion: body.input.expectedRequestVersion,
-              expectedVersions: body.expectedVersions,
-              idempotencyKey: idempotencyKey(context),
-              reason: body.input.reason,
-              reportRevision: body.input.reportRevision,
-              requestId,
-              resolution,
-            }))
-          } catch (error) {
-            return apiErrorResponse(context, error)
-          }
-        },
-      )
-    }
-    if (options.pathology !== undefined) {
-      const { preparation, reader, results } = options.pathology
-      // 切片瓦片的读取通道：只面向责任医生，响应不进入任何共享缓存。
-      app.get(
-        '/api/his/v1/imaging-studies/:studyId/series/:seriesIndex/levels/:level/tiles/:column/:row',
-        async (context) => {
-          context.header('Cache-Control', 'private, no-store')
-          try {
-            const position = slideTilePositionSchema.parse(context.req.param())
-            const bytes = await reader.readStudyTile(await actor(context), context.req.param('studyId'), position)
-            return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
-          } catch (error) {
-            return apiErrorResponse(context, error)
-          }
-        },
-      )
-      app.get('/api/his/v1/doctor/cases/:caseId/pathology-services', async (context) => {
-        try {
-          const context_ = await actor(context)
-          const outpatientCaseId = context.req.param('caseId')
-          workflow.doctorCaseDetail(context_, outpatientCaseId)
-          const offering = await preparation.offering(context_, { outpatientCaseId })
-          return context.json(workflow.pathology.serviceCatalog(context_, offering.readyExamCodes, offering.sourceProcedures))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.put('/api/his/v1/encounters/:encounterId/pathology-request/draft', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = savePathologyRequestDraftRequestSchema.parse(await context.req.json())
-          const context_ = await actor(context)
-          const encounterId = context.req.param('encounterId')
-          return context.json(workflow.pathology.saveDraft({
-            context: context_,
-            encounterId,
-            expectedDraftVersion: body.input.expectedDraftVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            purpose: body.input.purpose,
-            serviceId: body.input.serviceId,
-            sourceProcedureReference: body.input.sourceProcedureReference,
-            sourceProcedures: (await preparation.offering(context_, { encounterId })).sourceProcedures,
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.delete('/api/his/v1/encounters/:encounterId/pathology-request/draft', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = deletePathologyRequestDraftRequestSchema.parse(await context.req.json())
-          return context.json(workflow.pathology.deleteDraft({
-            context: await actor(context),
-            encounterId: context.req.param('encounterId'),
-            expectedDraftVersion: body.input.expectedDraftVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post('/api/his/v1/encounters/:encounterId/pathology-request/actions/issue', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = issuePathologyRequestRequestSchema.parse(await context.req.json())
-          const context_ = await actor(context)
-          const encounterId = context.req.param('encounterId')
-          const offering = await preparation.offering(context_, { encounterId })
-          return context.json(workflow.pathology.issue({
-            context: context_,
-            encounterId,
-            expectedDraftVersion: body.input.expectedDraftVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            readyExamCodes: offering.readyExamCodes,
-            sourceProcedures: offering.sourceProcedures,
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post('/api/his/v1/pathology-requests/:requestId/actions/cancel', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = cancelPathologyRequestRequestSchema.parse(await context.req.json())
-          return context.json(workflow.pathology.cancel({
-            context: await actor(context),
-            expectedRequestVersion: body.input.expectedRequestVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            reasonCode: body.input.reasonCode,
-            requestId: context.req.param('requestId'),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post('/api/his/v1/pathology-requests/:requestId/actions/retry', async (context) => {
-        try {
-          identity.assertTrustedMutation(context.req.raw.headers)
-          const body = retryPathologyRequestRequestSchema.parse(await context.req.json())
-          return context.json(workflow.pathology.retry({
-            context: await actor(context),
-            expectedRequestVersion: body.input.expectedRequestVersion,
-            expectedVersions: body.expectedVersions,
-            idempotencyKey: idempotencyKey(context),
-            requestId: context.req.param('requestId'),
-          }))
-        } catch (error) {
-          return apiErrorResponse(context, error)
-        }
-      })
-      app.post(
-        '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-        async (context) => {
-          try {
-            identity.assertTrustedMutation(context.req.raw.headers)
-            const body = acknowledgePathologyReportRequestSchema.parse(await context.req.json())
-            const context_ = await actor(context)
-            const requestId = context.req.param('requestId')
-            return context.json(workflow.pathology.acknowledge({
-              context: context_,
-              diagnosticReportId: context.req.param('diagnosticReportId'),
-              expectedRequestVersion: body.input.expectedRequestVersion,
-              expectedVersions: body.expectedVersions,
-              idempotencyKey: idempotencyKey(context),
-              requestId,
-              studyAvailable: await results.studyAvailable(context_.workspaceId, context_.epoch, requestId),
-            }))
-          } catch (error) {
-            return apiErrorResponse(context, error)
-          }
-        },
-      )
-      app.post(
-        '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/correct',
-        async (context) => {
-          try {
-            identity.assertTrustedMutation(context.req.raw.headers)
-            const body = correctPathologyReportRequestSchema.parse(await context.req.json())
-            const administrator = await identity.resolveAdministratorActor(
-              context.req.raw.headers,
-              context.req.raw.method,
-              context.req.path,
-            )
-            const requestId = context.req.param('requestId')
-            // 解析失败不在这里抛出：命令先按幂等键返回已提交的回执，只有真正执行时才使用解析结果。
-            const resolution = await results.resolveCorrection(
-              administrator.workspaceId,
-              administrator.epoch,
-              requestId,
-              body.input.reportRevision,
-            ).then(result => ({ result }), (error: unknown) => ({
-              error: error instanceof PathologyResultUnavailableError
-                ? new WorkflowError(
-                    'WORKFLOW_CONFLICT',
-                    'The correction must use a reviewed report revision of the same slide asset',
-                  )
-                : error,
-            }))
-            return context.json(workflow.pathology.correct({
-              // 更正由管理员发起，以病理系统执行者的身份签发，与检验、放射更正一致。
-              context: { ...administrator, roleCode: 'pathology-system' },
-              diagnosticReportId: context.req.param('diagnosticReportId'),
-              expectedRequestVersion: body.input.expectedRequestVersion,
-              expectedVersions: body.expectedVersions,
-              idempotencyKey: idempotencyKey(context),
-              reason: body.input.reason,
-              reportRevision: body.input.reportRevision,
-              requestId,
-              resolution,
-            }))
-          } catch (error) {
-            return apiErrorResponse(context, error)
-          }
-        },
-      )
-    }
-    app.post('/api/his/v1/encounters/:encounterId/actions/issue-laboratory-order', async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = z.object({
-          expectedVersions: z.record(z.string(), z.string()),
-          input: z.object({
-            catalogItemId: z.string().min(1),
-            expectedDraftVersion: z.number().int().min(1),
-            indicationCode: z.string().min(1).max(64),
-          }),
-        }).parse(await context.req.json())
-        return context.json(workflow.issueLaboratoryOrder({
-          catalogItemId: body.input.catalogItemId,
-          context: await actor(context),
-          encounterId: context.req.param('encounterId'),
-          expectedDraftVersion: body.input.expectedDraftVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          indicationCode: body.input.indicationCode,
         }))
       } catch (error) {
         return apiErrorResponse(context, error)

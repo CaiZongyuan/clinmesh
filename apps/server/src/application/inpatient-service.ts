@@ -7,14 +7,18 @@ import { InpatientDischarge } from './inpatient-discharge.ts'
 import { InpatientSurgery } from './inpatient-surgery.ts'
 import { InpatientTransfers } from './inpatient-transfers.ts'
 import type { WorkflowService } from './workflow-service.ts'
-import { InpatientInvestigations } from './inpatient-investigations.ts'
 import type { ReferenceDataService } from './reference-data-service.ts'
 import type { InpatientRiskAssessmentInput, InpatientVitalSignsInput } from '@clinmesh/contracts/clinical-scores'
 import { InpatientOrders } from './inpatient-orders.ts'
 import { InpatientCatalogSearch } from './inpatient-catalog-search.ts'
 import { InpatientPciSelection } from './inpatient-pci-selection.ts'
-import { InpatientAngiography } from './inpatient-angiography.ts'
 import { InpatientPciData } from './inpatient-pci-data.ts'
+import {
+  InpatientAngiography,
+  InpatientInvestigations,
+} from '../modules/diagnostics/index.ts'
+import { HospitalCatalogRepository } from '../modules/hospital-catalog/index.ts'
+import { createDiagnosticsInpatientHostAdapter } from './diagnostics-context-adapter.ts'
 import {
   BillingRepository,
   BillingService,
@@ -140,7 +144,16 @@ export class InpatientService {
     this.catalogSearch = new InpatientCatalogSearch(this)
     this.pciData = new InpatientPciData(this)
     this.pciSelection = new InpatientPciSelection(this)
-    this.angiography = new InpatientAngiography(this)
+    const diagnosticsInpatientHost = createDiagnosticsInpatientHostAdapter(this)
+    const hospitalCatalogRepository = new HospitalCatalogRepository(database)
+    this.angiography = new InpatientAngiography({
+      commands,
+      contextPort: workflow.diagnosticsContextPort,
+      events: workflow.diagnosticsEvents,
+      fhir,
+      inpatientHost: diagnosticsInpatientHost,
+      repository: workflow.diagnosticsRepository,
+    })
     this.surgery = new InpatientSurgery(this)
     this.records = new InpatientRecords(this)
     const collections = new PaymentCollection({
@@ -185,7 +198,18 @@ export class InpatientService {
       this.insuranceAdjustments.projection(context, admissionId)
     ))
     this.discharge = new InpatientDischarge(this)
-    this.investigations = new InpatientInvestigations(this, workflow)
+    this.investigations = new InpatientInvestigations({
+      catalog: hospitalCatalogRepository,
+      commands,
+      contextPort: workflow.diagnosticsContextPort,
+      events: workflow.diagnosticsEvents,
+      examination: workflow.examination,
+      imaging: workflow.imaging,
+      inpatientHost: diagnosticsInpatientHost,
+      laboratory: workflow.laboratory,
+      repository: workflow.diagnosticsRepository,
+      requests: workflow.clinicalRequestKernel,
+    })
     this.transfers = new InpatientTransfers(this)
     this.materialReservations = new InpatientMaterialReservations({
       repository: inpatientBillingRepository,
@@ -222,6 +246,9 @@ export class InpatientService {
       insurance: workflow.insurance,
       outpatientRefunds: workflow.refunds,
       outpatientPayments: workflow,
+      billingRepository,
+      outpatientInvestigationBilling: workflow.outpatientInvestigationBilling,
+      inpatientBilling: this.billing,
       inpatientRepository: inpatientBillingRepository,
       inpatientContext,
       inpatientPayments: this.payments,
@@ -234,6 +261,7 @@ export class InpatientService {
         this.#drgReadPort = port
       },
     })
+    workflow.attachBillingInvestigationPort(this.billingService)
     this.surgeryRequestReasons = new InpatientSurgeryRequestReason(this, estimateContextStatus)
     this.intraoperativeReviews = new InpatientIntraoperativeReview(this)
   }

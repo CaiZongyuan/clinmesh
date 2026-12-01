@@ -74,6 +74,12 @@ const membershipRoleRowSchema = z.object({
 
 export type MembershipRoleRow = z.infer<typeof membershipRoleRowSchema>
 
+const sessionMembershipRoleRowSchema = membershipRoleRowSchema.extend({
+  is_selected: z.number().int(),
+})
+
+export type SessionMembershipRoleRow = z.infer<typeof sessionMembershipRoleRowSchema>
+
 const selectedRoleRowSchema = z.object({
   membership_id: z.string().min(1),
   practitioner_role_id: z.string().min(1),
@@ -459,6 +465,39 @@ export class IdentityRepository {
         AND role.active = 1
       ORDER BY membership.workspace_id, role.practitioner_role_id
     `).all(userId))
+  }
+
+  listMembershipRolesForSession(
+    userId: string,
+    sessionId: string,
+  ): SessionMembershipRoleRow[] {
+    return z.array(sessionMembershipRoleRowSchema).parse(this.#database.driver.prepare(`
+      SELECT
+        membership.actor_id,
+        membership.membership_id,
+        membership.workspace_id,
+        role.practitioner_role_id,
+        role.practitioner_id,
+        role.role_code,
+        role.organization_id,
+        role.location_id,
+        CASE WHEN ctx.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_selected
+      FROM workspace_membership AS membership
+      JOIN membership_practitioner_role AS granted
+        ON granted.membership_id = membership.membership_id
+       AND granted.workspace_id = membership.workspace_id
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+      LEFT JOIN auth_session_context AS ctx
+        ON ctx.session_id = ?
+       AND ctx.membership_id = membership.membership_id
+       AND ctx.practitioner_role_id = role.practitioner_role_id
+      WHERE membership.user_id = ?
+        AND membership.status = 'active'
+        AND role.active = 1
+      ORDER BY is_selected DESC, membership.workspace_id, role.practitioner_role_id
+    `).all(sessionId, userId))
   }
 
   upsertAuthSessionContext(

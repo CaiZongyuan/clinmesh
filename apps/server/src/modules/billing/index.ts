@@ -12,6 +12,7 @@ export {
   type BillingInpatientContextPort,
   type BillingInpatientOrderFacts,
   type BillingInpatientOrdersCatalog,
+  type BillingInvestigationPort,
   type BillingMaterialEstimateBasisResult,
   type BillingMaterialEstimateCurrent,
   type BillingModelTaskPort,
@@ -46,6 +47,7 @@ export {
   type InpatientSurgeryCatalogView,
   type InpatientSurgeryView,
   type MaterialEstimateBasis,
+  type OutpatientInvestigationBillingView,
 } from './ports.ts'
 export {
   buildFrozenCatalogCoverage,

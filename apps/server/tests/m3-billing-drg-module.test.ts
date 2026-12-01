@@ -466,7 +466,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(directory, 'hospital.sqlite'),
       demoPassword: password,
-      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds'],
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds', 'diagnostics'],
       migrationMode: 'apply',
       patientPersonaModel: 'synthetic',
       referenceDatabasePath,
@@ -482,6 +482,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'data-governance',
       'billing',
       'cds',
+      'diagnostics',
     ])
     expect(runtime.moduleHost.ports.has(BILLING_PORT)).toBe(true)
     expect(runtime.moduleHost.ports.has(DRG_CN_PORT)).toBe(false)
@@ -521,6 +522,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'data-governance',
       'billing',
       'cds',
+      'diagnostics',
     ])
     expect(profile.availableModules.find(m => m.id === 'billing')?.implementedInModuleHost).toBe(true)
     expect(profile.availableModules.find(m => m.id === 'drg-cn')?.implementedInModuleHost).toBe(true)
@@ -874,6 +876,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'data-governance',
       'billing',
       'cds',
+      'diagnostics',
       'drg-cn',
     ])
     expect(runtime1.moduleHost.ports.resolve(BILLING_PORT)).toBe(runtime1.billing)
@@ -951,6 +954,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'data-governance',
       'billing',
       'cds',
+      'diagnostics',
     ])
     expect(runtime2.drgCn).toBeUndefined()
 

@@ -56,6 +56,12 @@ import {
   CdsService,
   createCdsModule,
 } from './modules/cds/index.ts'
+import {
+  DiagnosticsService,
+  ImagingStudyReader,
+  PathologySlideReader,
+  createDiagnosticsModule,
+} from './modules/diagnostics/index.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
@@ -63,6 +69,7 @@ import {
   createDrgModelExecutionOptions,
   createDrgRuntimeContextAdapter,
 } from './application/billing-context-adapter.ts'
+import { createDiagnosticsExternalResolversAdapter } from './application/diagnostics-context-adapter.ts'
 import {
   applyMigrations,
   openClinMeshDatabase,
@@ -102,13 +109,11 @@ import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
 import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
 import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
-import { ImagingStudyReader } from './application/imaging-study-reader.ts'
 import { PathologyPreparationService } from './application/pathology-preparation-service.ts'
 import {
   PathologyResultResolver,
   PathologyResultUnavailableError,
 } from './application/pathology-result-resolver.ts'
-import { PathologySlideReader } from './application/pathology-slide-reader.ts'
 import {
   ImagingResultResolver,
   ImagingResultUnavailableError,
@@ -354,6 +359,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'data-governance',
       'billing',
       'cds',
+      'diagnostics',
       ...(drgCnEnabled ? (['drg-cn'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
@@ -995,6 +1001,33 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         return createDrgCnModule({ drgCn })
       }],
     ])
+    const imagingReader = new ImagingStudyReader({
+      library: imagingLibrary,
+      studyAccess: (context, studyId) => workflow.imaging.studyAccess(context, studyId),
+    })
+    const pathologyReader = new PathologySlideReader({
+      library: pathologyLibrary,
+      studyAccess: (context, studyId) => workflow.pathology.studyAccess(context, studyId),
+    })
+    const diagnostics = new DiagnosticsService({
+      requests: workflow.clinicalRequestKernel,
+      laboratory: workflow.laboratory,
+      examination: workflow.examination,
+      imaging: workflow.imaging,
+      imagingReader,
+      pathology: workflow.pathology,
+      pathologyReader,
+      inpatientInvestigations: inpatient.investigations,
+      inpatientAngiography: inpatient.angiography,
+      outpatientHost: workflow.diagnosticsOutpatientHost,
+      externalResolvers: createDiagnosticsExternalResolversAdapter({
+        imagingLibrary,
+        imagingResults,
+        pathologyPreparation,
+        pathologyResults,
+      }),
+      events: workflow.diagnosticsEvents,
+    })
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -1009,6 +1042,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         }),
         createBillingModule({ billing }),
         createCdsModule({ cds }),
+        createDiagnosticsModule({ diagnostics }),
       ],
       optionalLoader,
       enabledModules: enabledModuleHostModules,
@@ -1020,6 +1054,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       billing,
       cds,
       dataGovernance,
+      diagnostics,
       moduleHost,
       modelUsage,
       inpatient,
@@ -1035,19 +1070,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       identity,
       imaging: {
         library: imagingLibrary,
-        reader: new ImagingStudyReader({
-          library: imagingLibrary,
-          studyAccess: (context, studyId) => workflow.imaging.studyAccess(context, studyId),
-        }),
+        reader: imagingReader,
         results: imagingResults,
       },
       imagingPreparation,
       pathology: {
         preparation: pathologyPreparation,
-        reader: new PathologySlideReader({
-          library: pathologyLibrary,
-          studyAccess: (context, studyId) => workflow.pathology.studyAccess(context, studyId),
-        }),
+        reader: pathologyReader,
         results: pathologyResults,
       },
       investigation,
@@ -1145,6 +1174,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       cds,
       dataGovernance,
       database,
+      diagnostics,
       drgCn,
       dispatchPending,
       dispatchScenarioGenerationJobs,

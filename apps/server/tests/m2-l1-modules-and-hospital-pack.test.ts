@@ -136,6 +136,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'data-governance',
       'billing',
       'cds',
+      'diagnostics',
       'drg-cn',
     ])
 
@@ -566,6 +567,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'data-governance',
       'billing',
       'cds',
+      'diagnostics',
       'drg-cn',
     ])
     expect(initial.availableModules).toHaveLength(16)

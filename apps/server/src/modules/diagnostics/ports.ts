@@ -1,0 +1,793 @@
+import type {
+  acknowledgeExaminationReportResponseSchema,
+  acknowledgeImagingReportResponseSchema,
+  acknowledgeLaboratoryReportResponseSchema,
+  acknowledgePathologyReportResponseSchema,
+  ApiConflict,
+  caseExaminationServiceCatalogSchema,
+  caseImagingServiceCatalogSchema,
+  caseLaboratoryCatalogSearchSchema,
+  casePathologyServiceCatalogSchema,
+  correctImagingReportResponseSchema,
+  correctLaboratoryReportResponseSchema,
+  correctPathologyReportResponseSchema,
+  examinationRequestActionResponseSchema,
+  examinationRequestDraftResponseSchema,
+  examinationRequestStateSchema,
+  imagingRequestActionResponseSchema,
+  imagingRequestDraftResponseSchema,
+  imagingRequestStateSchema,
+  InvestigationGenerationCapability,
+  issueExaminationRequestResponseSchema,
+  issueImagingRequestResponseSchema,
+  issueLaboratoryRequestResponseSchema,
+  issuePathologyRequestResponseSchema,
+  laboratoryOrderResponseSchema,
+  laboratoryRequestActionResponseSchema,
+  laboratoryRequestDraftResponseSchema,
+  LaboratoryRequestCatalogItemId,
+  pathologyRequestActionResponseSchema,
+  pathologyRequestDraftResponseSchema,
+  pathologyRequestStateSchema,
+} from '@clinmesh/contracts/his'
+import type {
+  administratorImagingAssetSchema,
+  ImagingExamCode,
+  ImagingStudyView,
+} from '@clinmesh/contracts/imaging'
+import type {
+  inpatientAngiographyReportSchema,
+  inpatientAngiographyReportsSchema,
+} from '@clinmesh/contracts/inpatient-angiography'
+import type {
+  inpatientInvestigationCatalogSchema,
+  inpatientInvestigationResponseSchema,
+  inpatientInvestigationsSchema,
+} from '@clinmesh/contracts/inpatient-investigations'
+import type {
+  administratorPathologyAssetSchema,
+  PathologyExamCode,
+  PathologySourceProcedure,
+} from '@clinmesh/contracts/pathology'
+import type { referenceConceptSnapshotSchema } from '@clinmesh/contracts/reference-data'
+import type { InvestigationResultContent } from '@clinmesh/contracts/scenario'
+import { z } from 'zod'
+import {
+  createPortToken,
+  defineDomainEvent,
+  type ActorContext,
+  type CommandResponse,
+  type CommandTransaction,
+  type DomainEventBus,
+  type ExpectedVersionConflictError,
+  type OutboxHandlerInput,
+  type OutboxHandlerResult,
+  type RepositoryContext,
+} from '../../kernel/index.ts'
+import type {
+  ClinicalRequestKind,
+  ClinicalRequestPolicy,
+  ClinicalRequestStatus,
+  DiagnosticsWorkflowErrorCode,
+} from './domain/request-policies.ts'
+
+export type {
+  ClinicalRequestKind,
+  ClinicalRequestPolicy,
+  ClinicalRequestStatus,
+  DiagnosticsWorkflowErrorCode,
+}
+
+export type DiagnosticsErrorStatus = 400 | 403 | 404 | 409 | 503
+
+export class DiagnosticsError extends Error {
+  readonly code: string
+  readonly conflict: ApiConflict | undefined
+  readonly reason: string | undefined
+  readonly status: DiagnosticsErrorStatus
+
+  constructor(
+    code: string,
+    message: string,
+    status?: DiagnosticsErrorStatus,
+    conflict?: ApiConflict,
+    reason?: string,
+  ) {
+    super(message)
+    this.name = 'DiagnosticsError'
+    this.code = code
+    this.conflict = conflict
+    this.reason = reason
+    this.status = status ?? (code === 'ROLE_NOT_ALLOWED' ? 403 : 409)
+  }
+}
+
+export type ImagingStudyReadErrorCode = 'IMAGING_STUDY_NOT_FOUND' | 'IMAGING_STUDY_UNAVAILABLE' | 'ROLE_NOT_ALLOWED'
+
+export class ImagingStudyReadError extends Error {
+  readonly code: ImagingStudyReadErrorCode
+  readonly status: 403 | 404 | 409
+
+  constructor(code: ImagingStudyReadErrorCode, message: string) {
+    super(message)
+    this.name = 'ImagingStudyReadError'
+    this.code = code
+    this.status = code === 'ROLE_NOT_ALLOWED' ? 403 : code === 'IMAGING_STUDY_NOT_FOUND' ? 404 : 409
+  }
+}
+
+// ── Typed Domain Events ─────────────────────────────────────────────────────
+
+export const clinicalRequestKindSchema = z.enum(['laboratory', 'imaging', 'pathology', 'examination'])
+export const clinicalRequestStatusSchema = z.enum([
+  'issued',
+  'accepted',
+  'in-progress',
+  'generation-failed',
+  'reported',
+  'acknowledged',
+  'cancelled',
+])
+
+export const diagnosticsRequestCreatedPayloadSchema = z.object({
+  requestId: z.string().min(1),
+  caseId: z.string().min(1),
+  encounterId: z.string().min(1),
+  kind: clinicalRequestKindSchema,
+  scope: z.enum(['outpatient', 'inpatient']),
+  serviceRequestId: z.string().min(1),
+  executionTaskId: z.string().min(1),
+  catalogItemId: z.string().min(1),
+  authoredBy: z.string().min(1),
+}).strict()
+
+export const diagnosticsRequestStatusChangedPayloadSchema = z.object({
+  requestId: z.string().min(1),
+  caseId: z.string().min(1),
+  kind: clinicalRequestKindSchema,
+  fromStatus: clinicalRequestStatusSchema,
+  toStatus: clinicalRequestStatusSchema,
+  version: z.number().int().positive(),
+  diagnosticReportId: z.string().min(1).optional(),
+  reason: z.string().min(1).optional(),
+}).strict()
+
+export const diagnosticsReportAcknowledgedPayloadSchema = z.object({
+  acknowledgementId: z.string().min(1),
+  requestId: z.string().min(1),
+  caseId: z.string().min(1),
+  kind: clinicalRequestKindSchema,
+  diagnosticReportId: z.string().min(1),
+  acknowledgedBy: z.string().min(1),
+  acknowledgedAt: z.iso.datetime({ offset: true }),
+  requestVersion: z.number().int().positive(),
+}).strict()
+
+export const diagnosticsAngiographyRecordedPayloadSchema = z.object({
+  reportId: z.string().min(1),
+  admissionId: z.string().min(1),
+  procedureId: z.string().min(1),
+  status: z.enum(['processing', 'final', 'partial', 'unavailable']),
+  version: z.number().int().positive(),
+  issuedAt: z.iso.datetime({ offset: true }).nullable(),
+}).strict()
+
+export type DiagnosticsRequestCreatedPayload = z.infer<typeof diagnosticsRequestCreatedPayloadSchema>
+export type DiagnosticsRequestStatusChangedPayload = z.infer<typeof diagnosticsRequestStatusChangedPayloadSchema>
+export type DiagnosticsReportAcknowledgedPayload = z.infer<typeof diagnosticsReportAcknowledgedPayloadSchema>
+export type DiagnosticsAngiographyRecordedPayload = z.infer<typeof diagnosticsAngiographyRecordedPayloadSchema>
+
+export const DIAGNOSTICS_REQUEST_CREATED_EVENT = defineDomainEvent(
+  'diagnostics.request.created',
+  diagnosticsRequestCreatedPayloadSchema,
+  { producerModuleId: 'diagnostics' },
+)
+
+export const DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT = defineDomainEvent(
+  'diagnostics.request.status_changed',
+  diagnosticsRequestStatusChangedPayloadSchema,
+  { producerModuleId: 'diagnostics' },
+)
+
+export const DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT = defineDomainEvent(
+  'diagnostics.report.acknowledged',
+  diagnosticsReportAcknowledgedPayloadSchema,
+  { producerModuleId: 'diagnostics' },
+)
+
+export const DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT = defineDomainEvent(
+  'diagnostics.angiography.recorded',
+  diagnosticsAngiographyRecordedPayloadSchema,
+  { producerModuleId: 'diagnostics' },
+)
+
+export const DIAGNOSTICS_DOMAIN_EVENTS = [
+  DIAGNOSTICS_REQUEST_CREATED_EVENT,
+  DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
+  DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
+  DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
+] as const
+
+// ── Shared Kernel / Result / Study Reader Contracts ─────────────────────────
+
+/** 生命周期只依赖的申请行字段；各类申请适配器读取的行都满足该形状。 */
+export interface ClinicalRequestRow {
+  readonly authored_by: string
+  readonly case_id: string
+  readonly diagnostic_report_id: string | null
+  readonly execution_task_id: string
+  readonly request_id: string
+  readonly service_request_id: string
+  readonly status: ClinicalRequestStatus
+  readonly version: number
+}
+
+export const reportAcknowledgementRowSchema = z.object({
+  acknowledgement_id: z.string().min(1),
+  acknowledged_at: z.iso.datetime({ offset: true }),
+  acknowledged_by: z.string().min(1),
+  diagnostic_report_id: z.string().min(1),
+  request_id: z.string().min(1),
+  request_version: z.number().int().positive(),
+}).strict()
+
+export interface ReportAcknowledgement {
+  acknowledgedAt: string
+  acknowledgedBy: string
+  acknowledgementId: string
+  created: boolean
+  diagnosticReportId: string
+  requestId: string
+  requestVersion: number
+}
+
+export interface ExaminationResult {
+  snapshotId: string
+  content: InvestigationResultContent
+}
+
+export interface ImagingResult {
+  assetId: string
+  assetOutput: unknown
+  findings: string
+  impression: string
+  reportContentSha256: string
+  reportRevision: number
+  technique: string
+}
+
+export interface PathologyResult {
+  assetId: string
+  assetOutput: unknown
+  diagnosis: string
+  immunohistochemistry: string
+  microscopy: string
+  note: string
+  reportContentSha256: string
+  reportRevision: number
+  slideCount: number
+}
+
+export interface ImagingStudyAccess {
+  assetId: string
+  assetOutput: unknown
+  examCode: ImagingExamCode
+}
+
+export interface PathologyStudyAccess {
+  assetId: string
+  assetOutput: unknown
+  examCode: PathologyExamCode
+  slideLabel: string
+}
+
+export interface SlideTilePosition {
+  column: number
+  level: number
+  row: number
+  seriesIndex: number
+}
+
+// ── Narrow Context Ports (bridged by legacy adapter until M3.5/M3.6/M4) ─────
+
+export interface DiagnosticsInpatientAdmissionOwner {
+  readonly admission_id: string
+  readonly patient_id: string
+  readonly organization_id: string
+  readonly ward_id: string
+  readonly status: string
+  readonly financial_status: string
+  readonly source_case_id: string | null
+}
+
+export interface DiagnosticsContextPort {
+  virtualTime(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>): string
+  listActiveWorkspaceEpochs(): Array<{ readonly workspaceId: string; readonly epoch: string }>
+  readInpatientAdmissionOwner(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): DiagnosticsInpatientAdmissionOwner | undefined
+  assertInpatientRecordWritable(context: ActorContext, caseId: string): void
+  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
+  hasMaterializedSyntheticCase(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): boolean
+  readScenarioHiddenFact(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    factCode: string,
+  ): string | undefined
+  readSyntheticCaseTruthForSimulator(
+    workspaceId: string,
+    sourceCaseId: string,
+  ): { readonly hiddenResources?: ReadonlyArray<{ readonly resource: unknown }> } | undefined
+  createWorkflowError?: (
+    code: DiagnosticsWorkflowErrorCode,
+    message: string,
+    conflict?: ApiConflict,
+  ) => Error
+  createInpatientError?: (
+    code: string,
+    message: string,
+    status?: DiagnosticsErrorStatus,
+  ) => Error
+}
+
+export interface DiagnosticsCatalogRow {
+  code: string
+  config_json?: string | undefined
+  item_id: string
+  name_en: string
+  name_zh: string
+  price_fen: number
+  version: number
+}
+
+export interface DiagnosticsOutpatientCaseRow {
+  account_id: string
+  case_id: string
+  doctor_task_id: string | null
+  encounter_id: string
+  patient_id: string
+  status: string
+}
+
+export interface DiagnosticsLegacyLisCaseRow {
+  case_id: string
+  diagnostic_report_id: string | null
+  encounter_id: string
+  patient_id: string
+  service_request_id: string | null
+  status: string
+}
+
+export interface DiagnosticsLegacyCompletedLabRefs {
+  diagnostic_report_id: string | null
+  laboratory_task_id: string | null
+  service_request_id: string | null
+}
+
+export interface DiagnosticsOutpatientHostPort {
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
+  assertDoctorCaseAccessible?(context: ActorContext, caseId: string): void
+  requireDoctorCase(context: ActorContext, caseId: string): void
+  caseByEncounter(context: ActorContext, encounterId: string): DiagnosticsOutpatientCaseRow
+  hasConsultation(context: ActorContext, caseId: string): boolean
+  patientAllergyCodes(context: ActorContext, patientId: string): ReadonlySet<string>
+  catalogItem(context: ActorContext, itemId: string, kind: 'laboratory'): DiagnosticsCatalogRow
+  reportPublished(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    caseId: string,
+    reportReference: string,
+    reportName?: string,
+  ): void
+  expectedVersionWorkflowError(
+    error: ExpectedVersionConflictError,
+    details: {
+      code: DiagnosticsWorkflowErrorCode
+      currentStatus: NonNullable<ApiConflict['currentStatus']>
+      message: string
+      owner: ApiConflict['owner']
+      resource: string
+    },
+  ): Error
+  readFirstVisitDraftVersion(context: ActorContext, caseId: string): number | undefined
+  markOutpatientCaseAwaitingLabPayment(
+    context: ActorContext,
+    caseId: string,
+    serviceRequestId: string,
+    now: string,
+  ): void
+  readOutpatientCaseForLegacyLis(context: ActorContext, caseId: string): DiagnosticsLegacyLisCaseRow | undefined
+  markOutpatientCaseAwaitingRevisit(
+    context: ActorContext,
+    caseId: string,
+    diagnosticReportId: string,
+    revisitTaskId: string,
+    now: string,
+  ): void
+  readLegacyCompletedCaseLaboratoryRefs(
+    context: ActorContext,
+    caseId: string,
+  ): DiagnosticsLegacyCompletedLabRefs | undefined
+  hasReferenceLaboratoryItem(context: ActorContext, catalogItemId: string): boolean
+  generationCapabilityForCase?: (
+    workspaceId: string,
+    epoch: string,
+    outpatientCaseId: string,
+    concept: z.infer<typeof referenceConceptSnapshotSchema>,
+  ) => InvestigationGenerationCapability
+}
+
+export interface DiagnosticsInpatientAdmissionBinding {
+  readonly id: string
+  readonly patientId: string
+  readonly organizationId: string
+  readonly wardId: string
+  readonly status: string
+  readonly financialStatus: string
+}
+
+export interface DiagnosticsInpatientHostPort {
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  assertReadRole(context: ActorContext, roles: readonly string[]): void
+  assertNotArchived(context: ActorContext, admissionId: string): void
+  assertAdmitted(context: ActorContext, admissionId: string): void
+  admissionBinding(context: ActorContext, admissionId: string): DiagnosticsInpatientAdmissionBinding
+  readAdmissionBinding(context: ActorContext, admissionId: string): DiagnosticsInpatientAdmissionBinding
+  assertSurgeryExecution(context: ActorContext, admissionId: string, surgeryExecutionId: string): void
+  preparePendingPciSelection(context: ActorContext, admissionId: string): void
+  inTransaction(): boolean
+}
+
+export interface DiagnosticsExternalResolversPort {
+  imagingReadyExamCodes(): Promise<ReadonlySet<ImagingExamCode>>
+  imagingStudyAvailable(workspaceId: string, epoch: string, requestId: string): Promise<boolean>
+  imagingResolveCorrection(
+    workspaceId: string,
+    epoch: string,
+    requestId: string,
+    reportRevision: number,
+  ): Promise<{ result: ImagingResult } | { error: unknown }>
+  pathologyOffering(
+    context: ActorContext,
+    target: { outpatientCaseId: string } | { encounterId: string },
+  ): Promise<{
+    readyExamCodes: ReadonlySet<PathologyExamCode>
+    sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
+  }>
+  pathologyStudyAvailable(workspaceId: string, epoch: string, requestId: string): Promise<boolean>
+  pathologyResolveCorrection(
+    workspaceId: string,
+    epoch: string,
+    requestId: string,
+    reportRevision: number,
+  ): Promise<{ result: PathologyResult } | { error: unknown }>
+}
+
+// ── Public DiagnosticsPort ──────────────────────────────────────────────────
+
+export interface DiagnosticsPort {
+  attachEventBus(eventBus: DomainEventBus): void
+  detachEventBus(): void
+
+  // Shared clinical request kernel helpers
+  openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
+  assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
+
+  // Outpatient laboratory
+  caseLaboratoryCatalog(
+    context: ActorContext,
+    caseId: string,
+    input: { page: number; pageSize: number; query?: string },
+  ): z.infer<typeof caseLaboratoryCatalogSearchSchema>
+  saveLaboratoryRequestDraft(input: {
+    catalogItemId: LaboratoryRequestCatalogItemId
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    indicationCode: string
+  }): CommandResponse<z.infer<typeof laboratoryRequestDraftResponseSchema.shape.data>>
+  deleteLaboratoryRequestDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof laboratoryRequestDraftResponseSchema.shape.data>>
+  issueLaboratoryRequest(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof issueLaboratoryRequestResponseSchema.shape.data>>
+  cancelLaboratoryRequest(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reasonCode: 'no-longer-needed'
+    requestId: string
+  }): CommandResponse<z.infer<typeof laboratoryRequestActionResponseSchema.shape.data>>
+  retryLaboratoryResultGeneration(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): CommandResponse<z.infer<typeof laboratoryRequestActionResponseSchema.shape.data>>
+  acknowledgeLaboratoryReport(input: {
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): CommandResponse<z.infer<typeof acknowledgeLaboratoryReportResponseSchema.shape.data>>
+  correctLaboratoryReport(input: {
+    conclusion: string
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    requestId: string
+    results: Array<{ code: string; value: number }>
+  }): CommandResponse<z.infer<typeof correctLaboratoryReportResponseSchema.shape.data>>
+  issueLaboratoryOrder(input: {
+    catalogItemId: string
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    indicationCode: string
+  }): CommandResponse<z.infer<typeof laboratoryOrderResponseSchema.shape.data>>
+
+  // Functional examination
+  examinationServiceCatalog(context: ActorContext): z.infer<typeof caseExaminationServiceCatalogSchema>
+  examinationState(context: ActorContext, caseId: string): z.infer<typeof examinationRequestStateSchema>
+  saveExaminationDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    indication: string
+    serviceId: string
+  }): CommandResponse<z.infer<typeof examinationRequestDraftResponseSchema.shape.data>>
+  deleteExaminationDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof examinationRequestDraftResponseSchema.shape.data>>
+  issueExaminationRequest(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof issueExaminationRequestResponseSchema.shape.data>>
+  cancelExaminationRequest(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reasonCode: 'no-longer-needed'
+    requestId: string
+  }): CommandResponse<z.infer<typeof examinationRequestActionResponseSchema.shape.data>>
+  retryExaminationRequest(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): CommandResponse<z.infer<typeof examinationRequestActionResponseSchema.shape.data>>
+  acknowledgeExaminationReport(input: {
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): CommandResponse<z.infer<typeof acknowledgeExaminationReportResponseSchema.shape.data>>
+
+  // Imaging requests & study reader
+  imagingServiceCatalog(context: ActorContext): Promise<z.infer<typeof caseImagingServiceCatalogSchema>>
+  imagingState(context: ActorContext, caseId: string): z.infer<typeof imagingRequestStateSchema>
+  saveImagingDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    indication: string
+    serviceId: string
+  }): CommandResponse<z.infer<typeof imagingRequestDraftResponseSchema.shape.data>>
+  deleteImagingDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof imagingRequestDraftResponseSchema.shape.data>>
+  issueImagingRequest(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): Promise<CommandResponse<z.infer<typeof issueImagingRequestResponseSchema.shape.data>>>
+  cancelImagingRequest(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reasonCode: 'no-longer-needed'
+    requestId: string
+  }): CommandResponse<z.infer<typeof imagingRequestActionResponseSchema.shape.data>>
+  retryImagingRequest(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): CommandResponse<z.infer<typeof imagingRequestActionResponseSchema.shape.data>>
+  acknowledgeImagingReport(input: {
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): Promise<CommandResponse<z.infer<typeof acknowledgeImagingReportResponseSchema.shape.data>>>
+  correctImagingReport(input: {
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    reportRevision: number
+    requestId: string
+  }): Promise<CommandResponse<z.infer<typeof correctImagingReportResponseSchema.shape.data>>>
+  describeStudy(context: ActorContext, studyId: string): Promise<ImagingStudyView>
+  readStudyBlock(
+    context: ActorContext,
+    studyId: string,
+    position: { blockIndex: number; frameIndex: number; seriesIndex: number },
+  ): Promise<Uint8Array>
+  describeImagingAsset(
+    context: ActorContext,
+    assetId: string,
+  ): Promise<z.infer<typeof administratorImagingAssetSchema>>
+  readImagingAssetBlock(
+    context: ActorContext,
+    assetId: string,
+    position: { blockIndex: number; frameIndex: number; seriesIndex: number },
+  ): Promise<Uint8Array>
+
+  // Pathology requests & slide reader
+  pathologyServiceCatalog(
+    context: ActorContext,
+    outpatientCaseId: string,
+  ): Promise<z.infer<typeof casePathologyServiceCatalogSchema>>
+  pathologyState(context: ActorContext, caseId: string): z.infer<typeof pathologyRequestStateSchema>
+  savePathologyDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    purpose: string
+    serviceId: string
+    sourceProcedureReference: string
+  }): Promise<CommandResponse<z.infer<typeof pathologyRequestDraftResponseSchema.shape.data>>>
+  deletePathologyDraft(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof pathologyRequestDraftResponseSchema.shape.data>>
+  issuePathologyRequest(input: {
+    context: ActorContext
+    encounterId: string
+    expectedDraftVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): Promise<CommandResponse<z.infer<typeof issuePathologyRequestResponseSchema.shape.data>>>
+  cancelPathologyRequest(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reasonCode: 'no-longer-needed'
+    requestId: string
+  }): CommandResponse<z.infer<typeof pathologyRequestActionResponseSchema.shape.data>>
+  retryPathologyRequest(input: {
+    context: ActorContext
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): CommandResponse<z.infer<typeof pathologyRequestActionResponseSchema.shape.data>>
+  acknowledgePathologyReport(input: {
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    requestId: string
+  }): Promise<CommandResponse<z.infer<typeof acknowledgePathologyReportResponseSchema.shape.data>>>
+  correctPathologyReport(input: {
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    reportRevision: number
+    requestId: string
+  }): Promise<CommandResponse<z.infer<typeof correctPathologyReportResponseSchema.shape.data>>>
+  readStudyTile(
+    context: ActorContext,
+    studyId: string,
+    position: SlideTilePosition,
+  ): Promise<Uint8Array>
+  describePathologyAsset(
+    context: ActorContext,
+    assetId: string,
+  ): Promise<z.infer<typeof administratorPathologyAssetSchema>>
+  readPathologyAssetTile(
+    context: ActorContext,
+    assetId: string,
+    position: SlideTilePosition,
+  ): Promise<Uint8Array>
+
+  // Inpatient investigations & coronary angiography
+  inpatientInvestigationCatalog(context: ActorContext): Promise<z.infer<typeof inpatientInvestigationCatalogSchema>>
+  readInpatientInvestigations(context: ActorContext, admissionId: string): z.infer<typeof inpatientInvestigationsSchema>
+  issueInpatientInvestigation(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): Promise<CommandResponse<z.infer<typeof inpatientInvestigationsSchema>>>
+  actionInpatientInvestigation(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    action: 'send' | 'cancel' | 'retry',
+  ): CommandResponse<z.infer<typeof inpatientInvestigationResponseSchema.shape.data>>
+  acknowledgeInpatientInvestigation(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): Promise<CommandResponse<z.infer<typeof inpatientInvestigationsSchema>>>
+  listInpatientAngiographyReports(
+    context: ActorContext,
+    admissionId: string,
+  ): z.infer<typeof inpatientAngiographyReportsSchema>
+  processInpatientAngiographyEvent(
+    event: OutboxHandlerInput,
+    context: ActorContext,
+  ): Promise<OutboxHandlerResult>
+  readInpatientAngiographyReports(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): Array<z.infer<typeof inpatientAngiographyReportSchema>>
+}
+
+export const DIAGNOSTICS_PORT = createPortToken<DiagnosticsPort>('diagnostics.service', {
+  owner: 'diagnostics',
+  description: 'Shared ClinicalRequestKernel, laboratory, functional examination, imaging, pathology, inpatient investigations, and coronary angiography',
+})

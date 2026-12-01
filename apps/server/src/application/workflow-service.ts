@@ -61,7 +61,24 @@ import { allocateRegistrationNumber } from '../infrastructure/sqlite/registratio
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
 import { readClinicalHistoryContext } from './clinical-history-context.ts'
 import { inpatientRequestOwner } from './clinical-request-context.ts'
-import { ClinicalRequestKernel } from './clinical-request-kernel.ts'
+import type { BillingInvestigationPort } from '../modules/billing/ports.ts'
+import {
+  ClinicalRequestKernel,
+  DiagnosticsEventPublisher,
+  DiagnosticsRepository,
+  ExaminationRequestService,
+  ImagingRequestService,
+  OutpatientLaboratoryService,
+  PathologyRequestService,
+  type DiagnosticsContextPort,
+  type DiagnosticsOutpatientHostPort,
+} from '../modules/diagnostics/index.ts'
+import { HospitalCatalogRepository } from '../modules/hospital-catalog/index.ts'
+import {
+  createDiagnosticsBillingAdapter,
+  createDiagnosticsContextAdapter,
+  createDiagnosticsOutpatientHostAdapter,
+} from './diagnostics-context-adapter.ts'
 import {
   CommandExecutor,
   CommandReceiptNotFoundError,
@@ -77,13 +94,10 @@ import {
   doctorVisibleHistoryDetail,
   doctorVisibleHistoryDetails,
 } from './doctor-case-history.ts'
-import { ExaminationRequestService } from './examination-request-service.ts'
-import { ImagingRequestService } from './imaging-request-service.ts'
 import { InsuranceError, InsuranceService, type InsuranceSource, type InsuranceTarget } from './insurance-service.ts'
 import { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import { readOutpatientInsuranceSource } from './outpatient-insurance.ts'
 import { OutpatientInvestigationBilling } from './outpatient-investigation-billing.ts'
-import { OutpatientLaboratoryService } from './outpatient-laboratory-service.ts'
 import { OutpatientPrescriptionService } from './outpatient-prescription-service.ts'
 import type { GuidelineCorpus } from '../infrastructure/sqlite/guideline-corpus.ts'
 import {
@@ -128,7 +142,6 @@ import {
 import { paymentChannelPlan } from './payment-channel.ts'
 import { PaymentCollection } from './payment-collection.ts'
 import { PaymentLedger } from './payment-ledger.ts'
-import { PathologyRequestService } from './pathology-request-service.ts'
 import type { ReferenceDataService } from './reference-data-service.ts'
 import { WorkflowError } from './workflow-error.ts'
 
@@ -310,6 +323,11 @@ export class WorkflowService
   readonly #collections: PaymentCollection
   readonly #outpatientBilling: OutpatientInvestigationBilling
   readonly #requests: ClinicalRequestKernel
+  #billingInvestigationPort: BillingInvestigationPort | undefined
+  readonly diagnosticsRepository: DiagnosticsRepository
+  readonly diagnosticsContextPort: DiagnosticsContextPort
+  readonly diagnosticsOutpatientHost: DiagnosticsOutpatientHostPort
+  readonly diagnosticsEvents: DiagnosticsEventPublisher
 
   readonly #prescriptions: OutpatientPrescriptionService
   readonly #laboratory: OutpatientLaboratoryService
@@ -348,7 +366,22 @@ export class WorkflowService
     this.#payments = new PaymentLedger(database)
     this.#collections = new PaymentCollection(database)
     this.#outpatientBilling = new OutpatientInvestigationBilling(database)
-    this.#requests = new ClinicalRequestKernel(database)
+    const hospitalCatalogRepository = new HospitalCatalogRepository(database)
+    this.diagnosticsRepository = new DiagnosticsRepository(database)
+    this.diagnosticsContextPort = createDiagnosticsContextAdapter(database)
+    this.diagnosticsEvents = new DiagnosticsEventPublisher()
+    const diagnosticsBilling = createDiagnosticsBillingAdapter(
+      database,
+      fhir,
+      this.#outpatientBilling,
+      () => this.#billingInvestigationPort,
+    )
+    this.#requests = new ClinicalRequestKernel({
+      repository: this.diagnosticsRepository,
+      contextPort: this.diagnosticsContextPort,
+      billing: diagnosticsBilling,
+      events: this.diagnosticsEvents,
+    })
     this.#context = new OutpatientWorkflowContext({
       commands,
       database,
@@ -361,6 +394,21 @@ export class WorkflowService
       requests: this.#requests,
       tokenSecret: options.tokenSecret,
     })
+    this.diagnosticsOutpatientHost = createDiagnosticsOutpatientHostAdapter(
+      database,
+      this.#context,
+      {
+        assertDoctorCaseAccessible: (context, caseId) => {
+          this.doctorCaseDetail(context, caseId)
+        },
+        reportPublished: (transaction, context, caseId, reportReference, reportName) => (
+          this.#appendReportCardTurn(transaction, context, caseId, {
+            reportName: reportName ?? '检验报告',
+            reportReference,
+          })
+        ),
+      },
+    )
     this.cdsRepository = new CdsRepository(database)
     this.cdsClinicalData = createCdsClinicalDataAdapter(database)
     const cdsOutpatientData = createCdsOutpatientDataAdapter(database, this.#context)
@@ -462,12 +510,42 @@ export class WorkflowService
       reportPublished: () => undefined,
       virtualTime: (context: ActorContext) => this.#context.virtualTime(context),
     }
-    this.examination = new ExaminationRequestService({ commands, database, fhir, host: requestHost, requests: this.#requests })
+    this.examination = new ExaminationRequestService({
+      billing: diagnosticsBilling,
+      catalog: hospitalCatalogRepository,
+      commands,
+      contextPort: this.diagnosticsContextPort,
+      events: this.diagnosticsEvents,
+      fhir,
+      host: requestHost,
+      repository: this.diagnosticsRepository,
+      requests: this.#requests,
+    })
     this.orderSets = new OrderSetDraftService({
       clinicalScores: this.clinicalScores, commands, database, examination: this.examination, fhir, outpatientContext: this.#context,
     })
-    this.imaging = new ImagingRequestService({ commands, database, fhir, host: requestHost, requests: this.#requests })
-    this.pathology = new PathologyRequestService({ commands, database, fhir, host: requestHost, requests: this.#requests })
+    this.imaging = new ImagingRequestService({
+      billing: diagnosticsBilling,
+      catalog: hospitalCatalogRepository,
+      commands,
+      contextPort: this.diagnosticsContextPort,
+      events: this.diagnosticsEvents,
+      fhir,
+      host: requestHost,
+      repository: this.diagnosticsRepository,
+      requests: this.#requests,
+    })
+    this.pathology = new PathologyRequestService({
+      billing: diagnosticsBilling,
+      catalog: hospitalCatalogRepository,
+      commands,
+      contextPort: this.diagnosticsContextPort,
+      events: this.diagnosticsEvents,
+      fhir,
+      host: requestHost,
+      repository: this.diagnosticsRepository,
+      requests: this.#requests,
+    })
     this.#prescriptions = new OutpatientPrescriptionService({
       context: this.#context,
       host: {
@@ -478,12 +556,20 @@ export class WorkflowService
       },
     })
     this.#laboratory = new OutpatientLaboratoryService({
-      context: this.#context,
+      billing: diagnosticsBilling,
+      catalog: hospitalCatalogRepository,
+      commands,
+      contextPort: this.diagnosticsContextPort,
+      events: this.diagnosticsEvents,
+      fhir,
       host: {
         reportPublished: (transaction, context, caseId, reportReference, reportName) => (
           this.#appendReportCardTurn(transaction, context, caseId, { reportName, reportReference })
         ),
       },
+      outpatientHost: this.diagnosticsOutpatientHost,
+      repository: this.diagnosticsRepository,
+      requests: this.#requests,
     })
     this.#clinicalDocuments = new OutpatientClinicalDocumentService({
       context: this.#context,
@@ -508,6 +594,22 @@ export class WorkflowService
         ),
       },
     })
+  }
+
+  get clinicalRequestKernel(): ClinicalRequestKernel {
+    return this.#requests
+  }
+
+  get laboratory(): OutpatientLaboratoryService {
+    return this.#laboratory
+  }
+
+  get outpatientInvestigationBilling(): OutpatientInvestigationBilling {
+    return this.#outpatientBilling
+  }
+
+  attachBillingInvestigationPort(port: BillingInvestigationPort): void {
+    this.#billingInvestigationPort = port
   }
 
   commandReceipt(context: ActorContext, operationId: string, idempotencyKey: string) {

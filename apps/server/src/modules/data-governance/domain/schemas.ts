@@ -90,8 +90,8 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     id: 'diagnostics',
     layer: 2,
     tier: 'domain',
-    dependsOn: ['identity', 'hospital-catalog'],
-    implementedInModuleHost: false,
+    dependsOn: ['identity', 'hospital-catalog', 'billing'],
+    implementedInModuleHost: true,
     summary: 'Shared ClinicalRequestKernel for laboratory, imaging, examination, and pathology orders/results',
   },
   {
