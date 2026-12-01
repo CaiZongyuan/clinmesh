@@ -838,7 +838,7 @@ export class InpatientSurgery {
       const effects: InpatientEffects = [
         { kind: 'updated', reference: `InpatientSurgeryRequest/${row.request_id}`, versionId: String(row.version + 1) },
       ]
-      this.owner.drg.releaseStageReservationsInTransaction(
+      this.owner.materialReservations.releaseStageReservationsInTransaction(
         context,
         input.admissionId,
         row.request_id,
@@ -1074,14 +1074,14 @@ export class InpatientSurgery {
           const selection = { materialId: row.item.id, catalogVersion: row.item.version,
             ...(row.reservationId === null ? {} : { reservationId: row.reservationId }) }
           if (row.deltaQuantity > 0) {
-            const reservation = this.owner.drg.reservations(context, input.admissionId).reservations.find(item => item.id === row.reservationId)
+            const reservation = this.owner.materialReservations.reservations(context, input.admissionId).reservations.find(item => item.id === row.reservationId)
             this.writeMaterial(context, execution, { ...selection, quantity: row.deltaQuantity,
               ...(reservation ? { expectedReservationVersion: reservation.version } : {}) }, resolvedNote, effects, { frozenItem: row.item })
           } else if (row.deltaQuantity < 0) {
             const snapshot = this.read(context, input.admissionId).inProgress.find(item => item.id === input.executionId)!
             const uses = row.materialUseIds.map(id => snapshot.materials.find(item => item.id === id)!)
             for (const { materialUseId, quantity } of materialReductions(uses, row.quantity)) {
-              const reservation = this.owner.drg.reservations(context, input.admissionId).reservations.find(item => item.id === row.reservationId)
+              const reservation = this.owner.materialReservations.reservations(context, input.admissionId).reservations.find(item => item.id === row.reservationId)
               this.applyCorrection(context, { ...common, note: resolvedNote, materialUseId,
                 ...(quantity === 0 ? {} : { replacement: { ...selection, quantity,
                   ...(reservation ? { expectedReservationVersion: reservation.version } : {}) } }) }, execution, effects, row.item)
@@ -1089,7 +1089,7 @@ export class InpatientSurgery {
           }
         }
         for (const selected of reconciliation.releaseReservations) {
-          const reservation = this.owner.drg.reservations(context, input.admissionId).reservations.find(item => item.id === selected.reservationId)!
+          const reservation = this.owner.materialReservations.reservations(context, input.admissionId).reservations.find(item => item.id === selected.reservationId)!
           this.owner.database.driver.prepare("UPDATE inpatient_material_reservation SET status=CASE WHEN consumed_quantity=quantity THEN 'replaced' ELSE 'released' END,release_reason=?,version=version+1 WHERE workspace_id=? AND epoch=? AND reservation_id=? AND version=?")
             .run(resolvedNote, context.workspaceId, context.epoch, reservation.id, reservation.version)
           effects.push({ kind: 'updated', reference: `InpatientMaterialReservation/${reservation.id}`, versionId: String(reservation.version + 1) })
@@ -1099,7 +1099,7 @@ export class InpatientSurgery {
         const plannedProcedure = stage === 'ad-hoc-pci' && request.ad_hoc_pci_json !== null
           ? inpatientAdHocPciConversionSchema.parse(JSON.parse(request.ad_hoc_pci_json)).procedure
           : inpatientProcedureItemSchema.parse(JSON.parse(request.planned_procedure_json))
-        const allReservations = this.owner.drg.reservations(context, input.admissionId).reservations
+        const allReservations = this.owner.materialReservations.reservations(context, input.admissionId).reservations
         const requestReservationIds = new Set(allReservations.filter(item => item.requestId === input.requestId && (item.surgeryStage ?? 'primary') === stage).map(item => item.id))
         const hasUnusedReservation = allReservations.some(item =>
           item.requestId === input.requestId && (item.surgeryStage ?? 'primary') === stage && item.status === 'reserved' && (item.remainingQuantity ?? item.quantity - item.consumedQuantity) > 0)
@@ -1119,7 +1119,7 @@ export class InpatientSurgery {
         resolvedNote = notePolicy.defaultNote
       }
       this.finish(context, request, execution, resolvedNote, effects, transaction, Boolean(explicitNote))
-      const retained = this.owner.drg.reservations(context, input.admissionId).reservations.filter(item => item.requestId === input.requestId && (item.surgeryStage ?? 'primary') === stage && item.status === 'reserved')
+      const retained = this.owner.materialReservations.reservations(context, input.admissionId).reservations.filter(item => item.requestId === input.requestId && (item.surgeryStage ?? 'primary') === stage && item.status === 'reserved')
       return { data: this.read(context, input.admissionId), effects,
         warnings: retained.map(item => `未选择释放的原预留已保留：${item.id}，余量 ${item.remainingQuantity} ${item.unit ?? '单位未确认'}`) }
     })
@@ -1168,7 +1168,7 @@ export class InpatientSurgery {
     const autoStopPreopOrders = !willEnterStandbyPci && request.preop_order_policy === 'stop-on-completion'
       ? this.owner.orders.previewAutoStopPreopOrders(context, input.admissionId, input.requestId)
       : []
-    return planSurgeryCompletion(input, execution, plannedProcedure, catalog, this.owner.drg.reservations(context, input.admissionId), reservationItems, charges,
+    return planSurgeryCompletion(input, execution, plannedProcedure, catalog, this.owner.materialReservations.reservations(context, input.admissionId), reservationItems, charges,
       { workspaceId: context.workspaceId, epoch: context.epoch, actorId: context.actorId, practitionerRoleId: context.practitionerRoleId! },
       this.owner.materialPlans.forRequestFacts(context, input.admissionId, input.requestId, stage),
       {

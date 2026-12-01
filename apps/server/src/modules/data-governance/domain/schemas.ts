@@ -107,7 +107,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 2,
     tier: 'domain',
     dependsOn: ['identity', 'hospital-catalog'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'Outpatient/inpatient billing, insurance coverage, refunds, and settlement ledger',
   },
   {
@@ -115,7 +115,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 2,
     tier: 'optional',
     dependsOn: ['hospital-catalog', 'billing'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'Optional CHS-DRG 3.0 grouping rules and synthetic payment estimation module',
   },
   {

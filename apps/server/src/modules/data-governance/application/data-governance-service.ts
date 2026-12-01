@@ -205,13 +205,14 @@ function updateActivatedPackSlot(
 export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptions {
   readonly hospitalCatalog: HospitalCatalogPort
   readonly bootedModuleHostModules?: readonly ClinMeshModuleId[]
+  readonly initialEnabledModules?: readonly ClinMeshModuleId[]
   readonly onSupervisedRestart?: SupervisedRestartHandler
 }
 
 export class DataGovernanceService implements DataGovernancePort {
   readonly #adapter: DataFoundationAdapter
   readonly #hospitalCatalog: HospitalCatalogPort
-  readonly #bootedModuleHostModules: readonly ClinMeshModuleId[]
+  #bootedModuleHostModules: readonly ClinMeshModuleId[]
   readonly #onSupervisedRestart: SupervisedRestartHandler | undefined
   readonly #now: () => Date
   readonly #activeBootProfile: RuntimeAssemblyProfile
@@ -237,14 +238,15 @@ export class DataGovernanceService implements DataGovernancePort {
         this.#activeBootProfile = existingProfile
       } else {
         const nowIso = this.#now().toISOString()
+        const seedModules = [...(options.initialEnabledModules ?? DEFAULT_ENABLED_MODULE_IDS)]
         const initialProfile: RuntimeAssemblyProfile = {
           schemaVersion: 1,
-          enabledModules: [...DEFAULT_ENABLED_MODULE_IDS],
+          enabledModules: seedModules,
           activatedPacks: {
             hospitalConfig: `${activePack.packId}@${activePack.version}`,
           },
           lastKnownGood: {
-            enabledModules: [...DEFAULT_ENABLED_MODULE_IDS],
+            enabledModules: seedModules,
             verifiedAt: nowIso,
           },
           updatedAt: nowIso,
@@ -255,6 +257,14 @@ export class DataGovernanceService implements DataGovernancePort {
       this.#adapter.close()
       throw error
     }
+  }
+
+  getBootProfile(): RuntimeAssemblyProfile {
+    return this.#activeBootProfile
+  }
+
+  setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
+    this.#bootedModuleHostModules = [...modules]
   }
 
   get catalog() {

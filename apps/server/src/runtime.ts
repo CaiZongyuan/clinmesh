@@ -33,7 +33,7 @@ import { z } from 'zod'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { ModuleHost, SqliteUnitOfWork } from './kernel/index.ts'
+import { ModuleHost, OptionalModuleLoader, SqliteUnitOfWork, type ClinMeshModuleId } from './kernel/index.ts'
 import { createIdentityModule, IdentityService } from './modules/identity/index.ts'
 import {
   createHospitalCatalogModule,
@@ -46,12 +46,23 @@ import {
 import {
   createDataGovernanceModule,
   DataGovernanceService,
+  DEFAULT_ENABLED_MODULE_IDS,
   type SupervisedRestartHandler,
 } from './modules/data-governance/index.ts'
+import {
+  createBillingModule,
+} from './modules/billing/index.ts'
 import {
   CdsService,
   createCdsModule,
 } from './modules/cds/index.ts'
+import type { DrgCnService } from './modules/drg-cn/index.ts'
+import {
+  createDrgAuxiliaryTaskAdapter,
+  createDrgInpatientContextAdapter,
+  createDrgModelExecutionOptions,
+  createDrgRuntimeContextAdapter,
+} from './application/billing-context-adapter.ts'
 import {
   applyMigrations,
   openClinMeshDatabase,
@@ -189,6 +200,8 @@ export interface CreateClinMeshRuntimeOptions {
     readonly initialHospitalPack?: CompiledHospitalPack
   }
   databasePath: string
+  /** 显式覆盖本运行时启用的模块集合（用于控制如 `drg-cn` 等可选模块开关）。 */
+  enabledModules?: readonly ClinMeshModuleId[]
   /** DRG 规则数据包目录（含 manifest.json）；缺省时住院 DRG 预分组返回未配置错误。 */
   drgRulesDirectory?: string
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
@@ -306,8 +319,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolve(options.databasePath)))
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
+    const initialEnabledModules: ClinMeshModuleId[] = options.enabledModules === undefined
+      ? [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn']
+      : [...options.enabledModules]
     dataGovernance = new DataGovernanceService({
-      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'cds'],
+      bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'billing', 'cds'],
+      initialEnabledModules,
       hospitalCatalog,
       runtimeDataDir: resolvedRuntimeDataDir,
       catalogDatabasePath: resolvedCatalogDatabasePath,
@@ -328,6 +345,18 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
       ...clockOptions,
     })
+    const drgCnEnabled = options.enabledModules !== undefined
+      ? options.enabledModules.includes('drg-cn')
+      : dataGovernance.getBootProfile().enabledModules.includes('drg-cn')
+    const enabledModuleHostModules: ClinMeshModuleId[] = [
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'billing',
+      'cds',
+      ...(drgCnEnabled ? (['drg-cn'] as const) : []),
+    ]
+    dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
     const generationJobs = new ScenarioGenerationJobRepository(database)
     const syntheticPatientProfiles = new SyntheticPatientProfileRepository(database)
     const syntheticCases = new SyntheticCaseRepository(database)
@@ -380,13 +409,20 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       referenceData,
       tokenSecret: options.cursorSecret,
     })
-    const drgRules = options.drgRulesDirectory === undefined ? null
-      : options.drgRulesReviewPath === undefined ? await loadDrgRules(options.drgRulesDirectory)
-        : await loadReviewedDrgRules({ directory: options.drgRulesDirectory, reviewPath: options.drgRulesReviewPath,
-            referenceReleaseId: options.activeReferenceReleaseId })
+    const drgRules = !drgCnEnabled || options.drgRulesDirectory === undefined
+      ? null
+      : options.drgRulesReviewPath === undefined
+        ? await loadDrgRules(options.drgRulesDirectory)
+        : await loadReviewedDrgRules({
+            directory: options.drgRulesDirectory,
+            reviewPath: options.drgRulesReviewPath,
+            referenceReleaseId: options.activeReferenceReleaseId,
+          })
     const inpatient = new InpatientService(database, fhir, commands, referenceData, workflow, drgRules,
       context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
       (context, operations) => identity.modelTaskContextStatus(context, operations), guidelineCorpus)
+    const billing = inpatient.billingService
+    let drgCn: DrgCnService | undefined
     workflow.clinicalScores.attachInpatientData(inpatient.cdsInpatientPort)
     const cds = new CdsService({
       clinicalData: workflow.cdsClinicalData,
@@ -625,11 +661,26 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const dispatcher = new OutboxDispatcher(database, {
       handlers: {
         'inpatient.angiography.report': event => inpatient.angiography.process(event, lisActorContext(event)),
-        'inpatient.drg.agent.analyze': event => inpatient.drgAgent.process(event, {
-          models, recovery: modelTasks, signal: AbortSignal.any([generationAbort.signal, AbortSignal.timeout(recommendationTimeoutMs)]),
-          ...(recommendationModel === undefined ? {} : { model: recommendationModel }),
-          ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
-        }),
+        'inpatient.drg.agent.analyze': async event => {
+          const modelOptions = {
+            models,
+            recovery: modelTasks,
+            signal: AbortSignal.any([generationAbort.signal, AbortSignal.timeout(recommendationTimeoutMs)]),
+            ...(recommendationModel === undefined ? {} : { model: recommendationModel }),
+            ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
+          }
+          const payload = z.object({ taskId: z.string() }).safeParse(event.payload)
+          if (payload.success) {
+            if (inpatient.surgeryRequestReasons.owns(event.workspaceId, event.epoch, payload.data.taskId)) {
+              return inpatient.surgeryRequestReasons.process(event, modelOptions)
+            }
+            if (inpatient.intraoperativeReviews.owns(event.workspaceId, event.epoch, payload.data.taskId)) {
+              return inpatient.intraoperativeReviews.process(event, modelOptions)
+            }
+          }
+          if (drgCn === undefined) return { status: 'completed' as const }
+          return drgCn.processAgentEvent(event, createDrgModelExecutionOptions(modelOptions))
+        },
         'laboratory.accept-request': async event => {
           const payload = laboratoryRequestPayloadSchema.parse(event.payload)
           workflow.acceptLaboratoryRequest({
@@ -846,8 +897,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       return cycle
     }
     const dispatchPending = async (): Promise<void> => {
-      inpatient.drgReview.refreshPending()
-      inpatient.materialEstimates.refreshPending()
+      drgCn?.drgReview.refreshPending()
+      billing.refreshPendingMaterialEstimates()
       modelTasks.wake()
       const dialogueRecovery = consultationDialogue.resumePending()
       for (let round = 0; !closed && round < 100; round += 1) {
@@ -899,7 +950,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ? undefined
       : setInterval(() => {
           modelTasks.wake()
-          try { inpatient.drgReview.refreshPending(); inpatient.materialEstimates.refreshPending() } catch (error) { reportRuntimeError({ error, scope: 'outbox-dispatch' }) }
+          try { drgCn?.drgReview.refreshPending(); billing.refreshPendingMaterialEstimates() } catch (error) { reportRuntimeError({ error, scope: 'outbox-dispatch' }) }
           void consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
           for (const lane of lanes) for (let slot = 0; slot < lane.concurrency; slot++) {
             if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
@@ -926,6 +977,24 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       commands,
       ...clockOptions,
     })
+    const optionalLoader = new OptionalModuleLoader([
+      ['drg-cn', async () => {
+        const { DrgCnService, createDrgCnModule } = await import('./modules/drg-cn/index.ts')
+        drgCn = new DrgCnService({
+          database,
+          commands,
+          inpatientContext: createDrgInpatientContextAdapter(inpatient),
+          runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
+          billing,
+          rules: drgRules,
+          followupContextStatus: context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
+          explanationContextStatus: (context, operations) => identity.modelTaskContextStatus(context, operations),
+          auxiliaryTasks: createDrgAuxiliaryTaskAdapter(inpatient),
+        })
+        inpatient.attachDrgCn(drgCn)
+        return createDrgCnModule({ drgCn })
+      }],
+    ])
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -938,13 +1007,17 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           dataGovernance,
           syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
         }),
+        createBillingModule({ billing }),
         createCdsModule({ cds }),
       ],
-      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'cds'],
+      optionalLoader,
+      enabledModules: enabledModuleHostModules,
       unitOfWork,
       ...clockOptions,
     })
+    dataGovernance.setBootedModuleHostModules(moduleHost.bootedModules)
     const app = createApp({
+      billing,
       cds,
       dataGovernance,
       moduleHost,
@@ -1014,10 +1087,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         }
         generationAbort.abort()
         unsubscribeModelRecovery()
-        inpatient.followup.close()
-        inpatient.drgAgent.close()
-        inpatient.materialEstimates.close()
-        inpatient.drgReview.close()
+        drgCn?.close()
+        billing.close()
         closePromise = (async () => {
           try {
             await Promise.all([
@@ -1070,9 +1141,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         })()
         return closePromise
       },
+      billing,
       cds,
       dataGovernance,
       database,
+      drgCn,
       dispatchPending,
       dispatchScenarioGenerationJobs,
       dispatchPatientPersonaJobs,

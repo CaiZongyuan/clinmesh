@@ -3,6 +3,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { inpatientSurgeryRequestReasonInputSchema, inpatientSurgeryRequestReasonGenerationSchema, inpatientSurgeryRequestReasonSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientDiagnosisSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientAngiographyReportSchema } from '@clinmesh/contracts/inpatient-angiography'
+import { isDomainCodedError } from '../modules/billing/ports.ts'
 import type { ActorContext } from './command-executor.ts'
 import { InpatientError, type InpatientService } from './inpatient-service.ts'
 import type { OutboxHandlerInput, OutboxHandlerResult } from './outbox-dispatcher.ts'
@@ -32,7 +33,7 @@ export class InpatientSurgeryRequestReason {
   }
   #basis(context: ActorContext, admissionId: string) {
     this.#authorize(context, admissionId)
-    const task = this.owner.followup.state(context, admissionId).task
+    const task = this.owner.drgEnabled ? this.owner.followup.state(context, admissionId).task : null
     const diagnosis = this.owner.orders.diagnosis(context, admissionId)
     const report = this.owner.angiography.reports(context, admissionId).filter(report => report.status === 'final')
       .sort((a, b) => (b.issuedAt ?? '').localeCompare(a.issuedAt ?? '') || b.id.localeCompare(a.id))[0]
@@ -45,7 +46,7 @@ export class InpatientSurgeryRequestReason {
       WHERE workspace_id=? AND epoch=? AND admission_id=? AND json_extract(input_json,'$.kind')='surgery-request-reason'
       AND json_extract(input_json,'$.context.actorId')=? AND json_extract(input_json,'$.context.practitionerRoleId')=? ORDER BY rowid DESC LIMIT 1`)
       .get(context.workspaceId, context.epoch, admissionId, context.actorId, context.practitionerRoleId))
-    return row ? this.owner.drgAgent.analyses(context.workspaceId, context.epoch, row.task_id)[0] : undefined
+    return row && this.owner.drgEnabled ? this.owner.drgAgent.analyses(context.workspaceId, context.epoch, row.task_id)[0] : undefined
   }
   state(context: ActorContext, admissionId: string) {
     const basis = this.#basis(context, admissionId), row = this.#row(context, admissionId)
@@ -81,6 +82,7 @@ export class InpatientSurgeryRequestReason {
   async process(event: OutboxHandlerInput, options: { models: GenerationModelBinding; recovery: ModelTaskRecovery;
     provider?: JsonChatCompletionsProvider; model?: string; signal: AbortSignal }): Promise<OutboxHandlerResult> {
     const payload = z.object({ taskId: z.string(), analysisId: z.string() }).strict().parse(event.payload)
+    if (!this.owner.drgEnabled) return { status: 'completed' }
     const row = this.owner.drgAgent.analyses(event.workspaceId, event.epoch, payload.taskId).find(item => item.analysis_id === payload.analysisId)
     if (!row || ['succeeded', 'unknown', 'stale', 'failed'].includes(row.status)) return { status: 'completed' }
     const input = inputSchema.parse(JSON.parse(row.input_json))
@@ -114,7 +116,7 @@ export class InpatientSurgeryRequestReason {
       this.owner.database.driver.transaction(() => { assertCurrent(); update('succeeded', null, JSON.stringify(generated)) })()
       return { status: 'completed' }
     } catch (error) {
-      if (error instanceof InpatientError || error instanceof WorkspaceContextError) { update('stale', 'INPATIENT_REQUEST_REASON_STALE'); return { status: 'completed' } }
+      if (isDomainCodedError(error) || error instanceof WorkspaceContextError) { update('stale', 'INPATIENT_REQUEST_REASON_STALE'); return { status: 'completed' } }
       const unknown = modelTaskOutcomeUnknown(error), failure = modelUsageControlFailure(error)
       update(unknown ? 'unknown' : failure ? 'blocked' : 'failed', unknown ? 'MODEL_OUTCOME_UNKNOWN' : failure?.code ?? 'INPATIENT_REQUEST_REASON_FAILED')
       return options.recovery.defer(event, error, waitUntil) ?? { status: 'completed' }

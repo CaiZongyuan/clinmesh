@@ -1,31 +1,49 @@
 import { resolvePractitionerRoleDisplayName } from './outpatient-workflow-context.ts'
 import { InpatientSurgeryRequestReason } from './inpatient-surgery-request-reason.ts'
 import { InpatientIntraoperativeReview } from './inpatient-intraoperative-review.ts'
-import { InpatientDrgReview } from './inpatient-drg-review.ts'
-import { InpatientMaterialPlans } from './inpatient-material-plans.ts'
-import { InpatientDrgFollowup } from './inpatient-drg-followup.ts'
 import { assertInpatientRecordWritable } from './inpatient-record-lock.ts'
 import { InpatientRecords } from './inpatient-records.ts'
-import { InpatientPayments } from './inpatient-payments.ts'
 import { InpatientDischarge } from './inpatient-discharge.ts'
 import { InpatientSurgery } from './inpatient-surgery.ts'
 import { InpatientTransfers } from './inpatient-transfers.ts'
 import type { WorkflowService } from './workflow-service.ts'
 import { InpatientInvestigations } from './inpatient-investigations.ts'
 import type { ReferenceDataService } from './reference-data-service.ts'
-import { InpatientBilling } from './inpatient-billing.ts'
-import { InpatientFinancialAdjustments } from './inpatient-financial-adjustments.ts'
-import { InpatientInsuranceAdjustments } from './inpatient-insurance-adjustments.ts'
 import type { InpatientRiskAssessmentInput, InpatientVitalSignsInput } from '@clinmesh/contracts/clinical-scores'
 import { InpatientOrders } from './inpatient-orders.ts'
 import { InpatientCatalogSearch } from './inpatient-catalog-search.ts'
 import { InpatientPciSelection } from './inpatient-pci-selection.ts'
 import { InpatientAngiography } from './inpatient-angiography.ts'
 import { InpatientPciData } from './inpatient-pci-data.ts'
-import { InpatientDrg } from './inpatient-drg.ts'
-import { InpatientDrgAgent } from './inpatient-drg-agent.ts'
-import { InpatientMaterialEstimate } from './inpatient-material-estimate.ts'
-import { InpatientDrgExplanation } from './inpatient-drg-explanation.ts'
+import {
+  BillingRepository,
+  BillingService,
+  InpatientBilling,
+  InpatientBillingRepository,
+  InpatientFinancialAdjustments,
+  InpatientInsuranceAdjustments,
+  InpatientMaterialEstimate,
+  InpatientMaterialPlans,
+  InpatientMaterialReservations,
+  InpatientPayments,
+  PaymentCollection,
+  RefundLedger,
+  type DrgMaterialEstimateReadPort,
+} from '../modules/billing/index.ts'
+import type {
+  DrgCnService,
+  InpatientDrg,
+  InpatientDrgAgent,
+  InpatientDrgExplanation,
+  InpatientDrgFollowup,
+  InpatientDrgReview,
+} from '../modules/drg-cn/index.ts'
+import {
+  createBillingContextAdapter,
+  createBillingInpatientContextAdapter,
+  createBillingModelTaskAdapter,
+  createBillingSimulatorAdapter,
+} from './billing-context-adapter.ts'
 import { InpatientGuidelineAdvice, type CdsInpatientDataPort } from '../modules/cds/index.ts'
 import { createCdsInpatientDataAdapter } from './cds-context-adapter.ts'
 import type { GuidelineCorpus } from '../infrastructure/sqlite/guideline-corpus.ts'
@@ -50,10 +68,13 @@ export class InpatientError extends Error {
   constructor(
     readonly code: string,
     message: string,
-    readonly status: 400 | 403 | 404 | 409 = 409,
+    readonly status: 400 | 403 | 404 | 409 | 503 = 409,
     readonly reason?: string,
     readonly clinicalQuality?: ClinicalQualityCheck,
-  ) { super(message) }
+  ) {
+    super(message)
+    this.name = 'InpatientError'
+  }
 }
 const rowSchema = z.object({ admission_id: z.string(), patient_id: z.string(), inpatient_number: z.string(),
   admission_route: inpatientAdmissionSchema.shape.admissionRoute, referral_id: z.string().nullable(),
@@ -66,6 +87,7 @@ const readers = ['registrar', 'inpatient-doctor', 'ward-nurse', 'medical-records
 
 export class InpatientService {
   readonly billing: InpatientBilling
+  readonly billingService: BillingService
   readonly financialAdjustments: InpatientFinancialAdjustments
   readonly insuranceAdjustments: InpatientInsuranceAdjustments
   readonly orders: InpatientOrders
@@ -79,23 +101,41 @@ export class InpatientService {
   readonly discharge: InpatientDischarge
   readonly investigations: InpatientInvestigations
   readonly transfers: InpatientTransfers
-  readonly followup: InpatientDrgFollowup
-  readonly drg: InpatientDrg
-  readonly drgReview: InpatientDrgReview
   readonly intraoperativeReviews: InpatientIntraoperativeReview
-  readonly drgAgent: InpatientDrgAgent
+  readonly materialReservations: InpatientMaterialReservations
   readonly materialEstimates: InpatientMaterialEstimate
   readonly materialPlans: InpatientMaterialPlans
   readonly surgeryRequestReasons: InpatientSurgeryRequestReason
-  readonly drgExplanations: InpatientDrgExplanation
   readonly guidelineAdvice: InpatientGuidelineAdvice
   readonly cdsInpatientPort: CdsInpatientDataPort
   readonly #workspaces: WorkspaceRepository
-  constructor(readonly database: ClinMeshDatabase, readonly fhir: FhirRepository, readonly commands: CommandExecutor, readonly referenceData: ReferenceDataService, readonly workflow: WorkflowService, drgRules: DrgRules | null = null, backgroundContextStatus: (context: ActorContext) => 'active' | 'inactive' | 'superseded' = () => 'inactive', estimateContextStatus: (context: ActorContext, operations: readonly string[]) => 'active' | 'inactive' | 'superseded' = () => 'inactive', guidelines?: GuidelineCorpus) {
+  #drgReadPort: DrgMaterialEstimateReadPort | undefined
+  #drgCn: DrgCnService | undefined
+
+  constructor(
+    readonly database: ClinMeshDatabase,
+    readonly fhir: FhirRepository,
+    readonly commands: CommandExecutor,
+    readonly referenceData: ReferenceDataService,
+    readonly workflow: WorkflowService,
+    _drgRules: DrgRules | null = null,
+    _backgroundContextStatus: (context: ActorContext) => 'active' | 'inactive' | 'superseded' = () => 'inactive',
+    estimateContextStatus: (context: ActorContext, operations: readonly string[]) => 'active' | 'inactive' | 'superseded' = () => 'inactive',
+    guidelines?: GuidelineCorpus,
+  ) {
     this.#workspaces = new WorkspaceRepository(database)
-    this.billing = new InpatientBilling(database, fhir)
-    this.financialAdjustments = new InpatientFinancialAdjustments(this)
-    this.insuranceAdjustments = new InpatientInsuranceAdjustments(this)
+    const billingRepository = new BillingRepository(database)
+    const inpatientBillingRepository = new InpatientBillingRepository(database)
+    const billingContext = createBillingContextAdapter(database)
+    const simulator = createBillingSimulatorAdapter(database)
+    const modelTasks = createBillingModelTaskAdapter(database)
+    const inpatientContext = createBillingInpatientContextAdapter(this)
+
+    this.billing = new InpatientBilling({
+      repository: inpatientBillingRepository,
+      inpatientContext,
+      fhir,
+    })
     this.orders = new InpatientOrders(this)
     this.catalogSearch = new InpatientCatalogSearch(this)
     this.pciData = new InpatientPciData(this)
@@ -103,14 +143,61 @@ export class InpatientService {
     this.angiography = new InpatientAngiography(this)
     this.surgery = new InpatientSurgery(this)
     this.records = new InpatientRecords(this)
-    this.payments = new InpatientPayments(this)
+    const collections = new PaymentCollection({
+      repository: billingRepository,
+      contextPort: billingContext,
+      simulator,
+    })
+    const refunds = new RefundLedger({
+      repository: billingRepository,
+      simulator,
+    })
+    this.payments = new InpatientPayments({
+      repository: inpatientBillingRepository,
+      inpatientContext,
+      simulator,
+      commands,
+      collections,
+      refunds,
+      insurance: workflow.insurance,
+    })
+    this.financialAdjustments = new InpatientFinancialAdjustments({
+      repository: inpatientBillingRepository,
+      contextPort: billingContext,
+      inpatientContext,
+      simulator,
+      commands,
+      ledger: refunds,
+      payments: this.payments,
+    })
+    this.insuranceAdjustments = new InpatientInsuranceAdjustments({
+      repository: inpatientBillingRepository,
+      inpatientContext,
+      commands,
+      insurance: workflow.insurance,
+      payments: this.payments,
+      financialAdjustments: this.financialAdjustments,
+    })
+    this.payments.attachFinancialAdjustmentsReader((context, admissionId) => (
+      this.financialAdjustments.snapshot(context, admissionId)
+    ))
+    this.financialAdjustments.attachInsuranceProjectionReader((context, admissionId) => (
+      this.insuranceAdjustments.projection(context, admissionId)
+    ))
     this.discharge = new InpatientDischarge(this)
-    this.investigations = new InpatientInvestigations(this,workflow)
+    this.investigations = new InpatientInvestigations(this, workflow)
     this.transfers = new InpatientTransfers(this)
-    this.drg = new InpatientDrg(this, drgRules)
-    this.followup = new InpatientDrgFollowup(this, backgroundContextStatus)
-    this.drgAgent = new InpatientDrgAgent(this)
-    this.materialPlans = new InpatientMaterialPlans(this)
+    this.materialReservations = new InpatientMaterialReservations({
+      repository: inpatientBillingRepository,
+      inpatientContext,
+      commands,
+      fhir,
+    })
+    this.materialPlans = new InpatientMaterialPlans({
+      repository: inpatientBillingRepository,
+      inpatientContext,
+      getDrgReadPort: () => this.#drgReadPort,
+    })
     this.cdsInpatientPort = createCdsInpatientDataAdapter(this)
     this.guidelineAdvice = new InpatientGuidelineAdvice({
       clinicalData: workflow.cdsClinicalData,
@@ -121,11 +208,73 @@ export class InpatientService {
       repository: workflow.cdsRepository,
       scores: workflow.clinicalScores,
     })
-    this.materialEstimates = new InpatientMaterialEstimate(this, estimateContextStatus)
-    this.drgReview = new InpatientDrgReview(this)
+    this.materialEstimates = new InpatientMaterialEstimate({
+      repository: inpatientBillingRepository,
+      inpatientContext,
+      modelTasks,
+      commands,
+      reservations: this.materialReservations,
+      materialPlans: this.materialPlans,
+      getDrgReadPort: () => this.#drgReadPort,
+      contextStatus: estimateContextStatus,
+    })
+    this.billingService = new BillingService({
+      insurance: workflow.insurance,
+      outpatientRefunds: workflow.refunds,
+      outpatientPayments: workflow,
+      inpatientRepository: inpatientBillingRepository,
+      inpatientContext,
+      inpatientPayments: this.payments,
+      inpatientFinancialAdjustments: this.financialAdjustments,
+      inpatientInsuranceAdjustments: this.insuranceAdjustments,
+      materialEstimates: this.materialEstimates,
+      materialPlans: this.materialPlans,
+      materialReservations: this.materialReservations,
+      onAttachDrgReadPort: (port) => {
+        this.#drgReadPort = port
+      },
+    })
     this.surgeryRequestReasons = new InpatientSurgeryRequestReason(this, estimateContextStatus)
-    this.drgExplanations = new InpatientDrgExplanation(this, estimateContextStatus)
     this.intraoperativeReviews = new InpatientIntraoperativeReview(this)
+  }
+
+  get drgReadPort(): DrgMaterialEstimateReadPort | undefined {
+    return this.#drgReadPort
+  }
+
+  get drgEnabled(): boolean {
+    return this.#drgCn !== undefined
+  }
+
+  attachDrgCn(drgCn: DrgCnService | undefined): void {
+    this.#drgCn = drgCn
+  }
+
+  #requireDrgCn(): DrgCnService {
+    if (this.#drgCn === undefined) {
+      throw new InpatientError('MODULE_DISABLED', '可选模块 "drg-cn" 未启用', 503)
+    }
+    return this.#drgCn
+  }
+
+  get drg(): InpatientDrg {
+    return this.#requireDrgCn().drg
+  }
+
+  get followup(): InpatientDrgFollowup {
+    return this.#requireDrgCn().followup
+  }
+
+  get drgAgent(): InpatientDrgAgent {
+    return this.#requireDrgCn().drgAgent
+  }
+
+  get drgReview(): InpatientDrgReview {
+    return this.#requireDrgCn().drgReview
+  }
+
+  get drgExplanations(): InpatientDrgExplanation {
+    return this.#requireDrgCn().drgExplanations
   }
   recordVitalSigns(context: ActorContext, input: InpatientVitalSignsInput, idempotencyKey: string) {
     return this.workflow.clinicalScores.recordInpatientVitalSigns(this.cdsInpatientPort, context, input, idempotencyKey)

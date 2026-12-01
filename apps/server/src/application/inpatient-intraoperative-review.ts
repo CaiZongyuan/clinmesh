@@ -4,6 +4,7 @@ import { inpatientMaterialPlanSchema } from '@clinmesh/contracts/inpatient-mater
 import { inpatientSurgeryMaterialHistorySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientCostsSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { inpatientIntraoperativeReviewSchema, inpatientIntraoperativeGenerationSchema, inpatientIntraoperativeVerificationSchema } from '@clinmesh/contracts/inpatient-drg-agent'
+import { isDomainCodedError } from '../modules/billing/ports.ts'
 import { CommandTransaction, type ActorContext } from './command-executor.ts'
 import { InpatientError, type InpatientService } from './inpatient-service.ts'
 import { canonicalJsonHash } from './scenario-data/canonical-json.ts'
@@ -71,7 +72,7 @@ export class InpatientIntraoperativeReview {
   }
   read(context: ActorContext, admissionId: string) {
     const facts = this.#facts(context, admissionId), rows = this.#rows(context, admissionId)
-    const task = this.owner.followup.state(context, admissionId).task
+    const task = this.owner.drgEnabled ? this.owner.followup.state(context, admissionId).task : null
     // 已发布说明校验当前费用；未知结果保留原状态，费用刷新不恢复派发。
     const costs = rows.some(row => row.status === 'succeeded') ? readInpatientCosts(this.owner, context, admissionId) : null
     return { intraoperativePlans: facts.map(({ plan, parameters, selection }) => ({ requestId: plan.requestId, reference: plan.reference,
@@ -98,6 +99,7 @@ export class InpatientIntraoperativeReview {
       })) }
   }
   refreshPending(workspaceId?: string, epoch?: string) {
+    if (!this.owner.drgEnabled) return
     const tasks = z.array(z.object({ task_id: z.string() })).parse(this.owner.database.driver.prepare(`SELECT task_id FROM inpatient_drg_followup
       WHERE status='active' ${workspaceId === undefined ? '' : 'AND workspace_id=? AND epoch=?'}`).all(...(workspaceId === undefined ? [] : [workspaceId, epoch ?? ''])))
     for (const { task_id: taskId } of tasks) {
@@ -123,7 +125,7 @@ export class InpatientIntraoperativeReview {
               kind: 'inpatient.drg.agent.analyze', dedupKey: `${id}:1`, payload: { taskId: id, analysisId: id } })
           }).immediate()
         }
-      } catch (error) { if (!(error instanceof InpatientError)) throw error }
+      } catch (error) { if (!isDomainCodedError(error)) throw error }
     }
   }
   async process(event: OutboxHandlerInput, options: { models: GenerationModelBinding; recovery: ModelTaskRecovery;
@@ -185,7 +187,7 @@ export class InpatientIntraoperativeReview {
       assertCurrent(); update('succeeded', null, JSON.stringify(result))
       return { status: 'completed' }
     } catch (error) {
-      if (error instanceof InpatientError && ['INPATIENT_DRG_AGENT_STALE', 'INPATIENT_DRG_FOLLOWUP_INACTIVE', 'INPATIENT_SCOPE_FORBIDDEN', 'INPATIENT_RECORD_ARCHIVED', 'INPATIENT_ROLE_FORBIDDEN'].includes(error.code)) {
+      if (isDomainCodedError(error) && ['INPATIENT_DRG_AGENT_STALE', 'INPATIENT_DRG_FOLLOWUP_INACTIVE', 'INPATIENT_SCOPE_FORBIDDEN', 'INPATIENT_RECORD_ARCHIVED', 'INPATIENT_ROLE_FORBIDDEN', 'MODULE_DISABLED'].includes(error.code)) {
         update('stale', error.code); return { status: 'completed' }
       }
       const failure = modelUsageControlFailure(error), unknown = modelTaskOutcomeUnknown(error)

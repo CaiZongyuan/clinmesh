@@ -159,8 +159,12 @@ export class InpatientOrders {
       this.owner.assertNotArchived(context,input.admissionId)
       const admission = this.assertAdmitted(context, input.admissionId)
       if (input.surgeryExecutionId !== undefined) this.owner.surgery.assertExecution(context, admission.id, input.surgeryExecutionId)
-      if (input.expectedDrgFingerprint !== undefined)
+      if (input.expectedDrgFingerprint !== undefined) {
+        if (!this.owner.drgEnabled) {
+          throw new InpatientError('MODULE_DISABLED', '可选模块 "drg-cn" 未启用，无法校验 DRG 推演指纹', 503)
+        }
         this.owner.drg.assertOrderReview(context, input.admissionId, input.selection, input.expectedDrgFingerprint)
+      }
       const selection = input.selection, catalog = this.catalog(context)
       if (selection.kind === 'medication' && selection.frequencyCode === 'ONCE' && input.duration !== 'temporary') throw new InpatientError('CATALOG_CONFLICT', 'ONCE 仅允许用于临时医嘱', 409, 'MEDICATION_ONCE_REQUIRES_TEMPORARY')
       let itemId: string, display: string, catalogVersion: number, unit: string, price: number, doseText = '', frequency: 'QD' | 'BID' | 'TID' | 'QN' | 'PRN' | 'ONCE' = 'QD', routeCode: MedicationRoute | null = null, quantity: number, coverageJson: string

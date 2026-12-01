@@ -340,7 +340,9 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'identity',
       'hospital-catalog',
       'data-governance',
+      'billing',
       'cds',
+      'drg-cn',
     ])
     expect(fixture.runtime.moduleHost.ports.resolve(CDS_PORT)).toBe(fixture.runtime.cds)
 
@@ -357,7 +359,14 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       bootedModuleHostModules: string[]
       availableModules: Array<{ id: string; implementedInModuleHost: boolean }>
     }
-    expect(assembly.bootedModuleHostModules).toEqual(['identity', 'hospital-catalog', 'data-governance', 'cds'])
+    expect(assembly.bootedModuleHostModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'billing',
+      'cds',
+      'drg-cn',
+    ])
     expect(assembly.availableModules.find(m => m.id === 'cds')?.implementedInModuleHost).toBe(true)
 
     // 2. Inpatient CDS routes: vital-signs (routed via CdsInpatientDataPort.insertVitalSigns), risk-assessment, clinical-scores, guideline-topics, clinical-quality

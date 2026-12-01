@@ -1,0 +1,454 @@
+import type {
+  InpatientCosts,
+  InpatientDrgSimulation,
+  InpatientDrgSimulationInput,
+  InpatientMaterialReservationBatchInput,
+  InpatientMaterialReservationList,
+  InpatientSurgeryUsage,
+} from '@clinmesh/contracts/inpatient-drg-simulation'
+import type { InpatientMaterialPlanBasis } from '@clinmesh/contracts/inpatient-material-plan'
+import type { SurgeryExecutionStage } from '@clinmesh/contracts/inpatient-surgery'
+import type { InsuranceTarget } from '@clinmesh/contracts/insurance'
+import type { ActorContext, CommandEffect, RepositoryContext } from '../../../kernel/index.ts'
+import type { InpatientBillingRepository } from '../infra/inpatient-billing-repository.ts'
+import {
+  BillingError,
+  type BillingCostProjectionResult,
+  type BillingInpatientContextPort,
+  type BillingInpatientOrderFacts,
+  type BillingMaterialEstimateCurrent,
+  type BillingOutpatientPaymentsPort,
+  type BillingPendingMaterialDraft,
+  type BillingPlannedMaterialInput,
+  type BillingPort,
+  type BillingReservationDependencyRow,
+  type DrgMaterialEstimateReadPort,
+  type InpatientDrgAgentAnalysis,
+  type InpatientSurgeryView,
+} from '../ports.ts'
+import {
+  assertInpatientCostExplanation,
+  readInpatientCostsFromDeps,
+  readInpatientSurgeryUsageFromDeps,
+} from './inpatient-costs.ts'
+import type { InpatientFinancialAdjustments } from './inpatient-financial-adjustments.ts'
+import type { InpatientInsuranceAdjustments } from './inpatient-insurance-adjustments.ts'
+import { readPendingMaterialDraftsFromDeps } from './inpatient-material-cost-projection.ts'
+import type { InpatientMaterialEstimate } from './inpatient-material-estimate.ts'
+import type { InpatientMaterialPlans } from './inpatient-material-plans.ts'
+import type { InpatientMaterialReservations } from './inpatient-material-reservations.ts'
+import type { InpatientPayments } from './inpatient-payments.ts'
+import type { InsuranceService } from './insurance-service.ts'
+import type { OutpatientRefunds } from './outpatient-refunds.ts'
+
+export interface BillingServiceOptions {
+  readonly insurance: InsuranceService
+  readonly outpatientRefunds: OutpatientRefunds
+  readonly outpatientPayments?: BillingOutpatientPaymentsPort | undefined
+  readonly inpatientRepository?: InpatientBillingRepository | undefined
+  readonly inpatientContext?: BillingInpatientContextPort | undefined
+  readonly inpatientPayments?: InpatientPayments | undefined
+  readonly inpatientFinancialAdjustments?: InpatientFinancialAdjustments | undefined
+  readonly inpatientInsuranceAdjustments?: InpatientInsuranceAdjustments | undefined
+  readonly materialEstimates?: InpatientMaterialEstimate | undefined
+  readonly materialPlans?: InpatientMaterialPlans | undefined
+  readonly materialReservations?: InpatientMaterialReservations | undefined
+  readonly onAttachDrgReadPort?: (port: DrgMaterialEstimateReadPort | undefined) => void
+}
+
+export class BillingService implements BillingPort {
+  readonly #insurance: InsuranceService
+  readonly #outpatientRefunds: OutpatientRefunds
+  readonly #outpatientPayments: BillingOutpatientPaymentsPort | undefined
+  readonly #inpatientRepository: InpatientBillingRepository | undefined
+  readonly #inpatientContext: BillingInpatientContextPort | undefined
+  readonly #inpatientPayments: InpatientPayments | undefined
+  readonly #inpatientFinancialAdjustments: InpatientFinancialAdjustments | undefined
+  readonly #inpatientInsuranceAdjustments: InpatientInsuranceAdjustments | undefined
+  readonly #materialEstimates: InpatientMaterialEstimate | undefined
+  readonly #materialPlans: InpatientMaterialPlans | undefined
+  readonly #materialReservations: InpatientMaterialReservations | undefined
+  readonly #onAttachDrgReadPort: ((port: DrgMaterialEstimateReadPort | undefined) => void) | undefined
+  #drgReadPort: DrgMaterialEstimateReadPort | undefined
+
+  constructor(options: BillingServiceOptions) {
+    this.#insurance = options.insurance
+    this.#outpatientRefunds = options.outpatientRefunds
+    this.#outpatientPayments = options.outpatientPayments
+    this.#inpatientRepository = options.inpatientRepository
+    this.#inpatientContext = options.inpatientContext
+    this.#inpatientPayments = options.inpatientPayments
+    this.#inpatientFinancialAdjustments = options.inpatientFinancialAdjustments
+    this.#inpatientInsuranceAdjustments = options.inpatientInsuranceAdjustments
+    this.#materialEstimates = options.materialEstimates
+    this.#materialPlans = options.materialPlans
+    this.#materialReservations = options.materialReservations
+    this.#onAttachDrgReadPort = options.onAttachDrgReadPort
+  }
+
+  attachDrgReadPort(port: DrgMaterialEstimateReadPort): void {
+    this.#drgReadPort = port
+    this.#onAttachDrgReadPort?.(port)
+  }
+
+  detachDrgReadPort(): void {
+    this.#drgReadPort = undefined
+    this.#onAttachDrgReadPort?.(undefined)
+  }
+
+  close(): void {
+    this.#materialEstimates?.close()
+  }
+
+  #require<T>(service: T | undefined, name: string): T {
+    if (service === undefined) {
+      throw new BillingError('BILLING_SUBSERVICE_UNAVAILABLE', `Billing capability "${name}" is not wired`, 503)
+    }
+    return service
+  }
+
+  // ── Shared insurance ────────────────────────────────────────────────────────
+
+  readInsuranceState(context: ActorContext, target: InsuranceTarget) {
+    return this.#insurance.state(context, target)
+  }
+
+  previewInsurance(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#insurance.preview(context, raw, idempotencyKey)
+  }
+
+  confirmInsurance(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#insurance.confirm(context, raw, idempotencyKey)
+  }
+
+  cancelInsurance(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#insurance.cancel(context, raw, idempotencyKey)
+  }
+
+  // ── Outpatient billing, payments & refunds ──────────────────────────────────
+
+  billingCase(input: Parameters<BillingOutpatientPaymentsPort['billingCase']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').billingCase(input)
+  }
+
+  billingQueue(input: Parameters<BillingOutpatientPaymentsPort['billingQueue']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').billingQueue(input)
+  }
+
+  previewPayment(input: Parameters<BillingOutpatientPaymentsPort['previewPayment']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').previewPayment(input)
+  }
+
+  confirmPayment(input: Parameters<BillingOutpatientPaymentsPort['confirmPayment']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').confirmPayment(input)
+  }
+
+  recoverPayment(input: Parameters<BillingOutpatientPaymentsPort['recoverPayment']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').recoverPayment(input)
+  }
+
+  previewMultiChargePayment(input: Parameters<BillingOutpatientPaymentsPort['previewMultiChargePayment']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').previewMultiChargePayment(input)
+  }
+
+  confirmMultiChargePayment(input: Parameters<BillingOutpatientPaymentsPort['confirmMultiChargePayment']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').confirmMultiChargePayment(input)
+  }
+
+  recoverMultiChargePayment(input: Parameters<BillingOutpatientPaymentsPort['recoverMultiChargePayment']>[0]) {
+    return this.#require(this.#outpatientPayments, 'outpatientPayments').recoverMultiChargePayment(input)
+  }
+
+  readOutpatientRefunds(context: ActorContext, caseId: string) {
+    return this.#outpatientRefunds.read(context, caseId)
+  }
+
+  adjustOutpatientCharge(
+    context: ActorContext,
+    caseId: string,
+    raw: unknown,
+    expectedVersions: Record<string, string>,
+    idempotencyKey: string,
+  ) {
+    return this.#outpatientRefunds.adjust(context, caseId, raw, expectedVersions, idempotencyKey)
+  }
+
+  previewOutpatientRefundAllocation(
+    context: ActorContext,
+    raw: unknown,
+    expectedVersions: Record<string, string>,
+    idempotencyKey: string,
+  ) {
+    return this.#outpatientRefunds.previewAllocation(context, raw, expectedVersions, idempotencyKey)
+  }
+
+  previewOutpatientRefund(
+    context: ActorContext,
+    raw: unknown,
+    expectedVersions: Record<string, string>,
+    idempotencyKey: string,
+  ) {
+    return this.#outpatientRefunds.preview(context, raw, expectedVersions, idempotencyKey)
+  }
+
+  confirmOutpatientRefund(
+    context: ActorContext,
+    previewId: string,
+    raw: unknown,
+    expectedVersions: Record<string, string>,
+    idempotencyKey: string,
+  ) {
+    return this.#outpatientRefunds.confirm(context, previewId, raw, expectedVersions, idempotencyKey)
+  }
+
+  recoverOutpatientRefund(
+    context: ActorContext,
+    refundId: string,
+    raw: unknown,
+    expectedVersions: Record<string, string>,
+    idempotencyKey: string,
+  ) {
+    return this.#outpatientRefunds.recover(context, refundId, raw, expectedVersions, idempotencyKey)
+  }
+
+  // ── Inpatient payments & refunds ────────────────────────────────────────────
+
+  readInpatientPayments(context: ActorContext, admissionId: string) {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').read(context, admissionId)
+  }
+
+  previewInpatientPayment(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').preview(context, raw, idempotencyKey)
+  }
+
+  confirmInpatientPayment(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').confirm(context, raw, idempotencyKey)
+  }
+
+  recoverInpatientPayment(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').recover(context, raw, idempotencyKey)
+  }
+
+  previewInpatientRefund(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').refundPreview(context, raw, idempotencyKey)
+  }
+
+  confirmInpatientRefund(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').refundConfirm(context, raw, idempotencyKey)
+  }
+
+  recoverInpatientRefund(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientPayments, 'inpatientPayments').refundRecover(context, raw, idempotencyKey)
+  }
+
+  // ── Inpatient financial & insurance adjustments ─────────────────────────────
+
+  readInpatientFinancialAdjustments(context: ActorContext, admissionId: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').read(context, admissionId)
+  }
+
+  adjustInpatientFinancial(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').adjust(context, raw, idempotencyKey)
+  }
+
+  previewInpatientFinancialPayment(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').paymentPreview(context, raw, idempotencyKey)
+  }
+
+  confirmInpatientFinancialPayment(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').paymentConfirm(context, raw, idempotencyKey)
+  }
+
+  recoverInpatientFinancialPayment(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').paymentRecover(context, raw, idempotencyKey)
+  }
+
+  previewInpatientFinancialRefund(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').refundPreview(context, raw, idempotencyKey)
+  }
+
+  confirmInpatientFinancialRefund(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').refundConfirm(context, raw, idempotencyKey)
+  }
+
+  recoverInpatientFinancialRefund(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientFinancialAdjustments, 'inpatientFinancialAdjustments').refundRecover(context, raw, idempotencyKey)
+  }
+
+  cancelInpatientFinancialInsurance(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientInsuranceAdjustments, 'inpatientInsuranceAdjustments').cancel(context, raw, idempotencyKey)
+  }
+
+  previewInpatientFinancialInsurance(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientInsuranceAdjustments, 'inpatientInsuranceAdjustments').preview(context, raw, idempotencyKey)
+  }
+
+  confirmInpatientFinancialInsurance(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#inpatientInsuranceAdjustments, 'inpatientInsuranceAdjustments').confirm(context, raw, idempotencyKey)
+  }
+
+  // ── Inpatient material estimates, plans, reservations & cost projections ────
+
+  listMaterialEstimates(context: ActorContext, admissionId: string) {
+    return this.#require(this.#materialEstimates, 'materialEstimates').list(context, admissionId)
+  }
+
+  requestMaterialEstimate(context: ActorContext, raw: unknown, idempotencyKey: string, cancel = false) {
+    return this.#require(this.#materialEstimates, 'materialEstimates').request(context, raw, idempotencyKey, cancel)
+  }
+
+  saveMaterialEstimate(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#materialEstimates, 'materialEstimates').save(context, raw, idempotencyKey)
+  }
+
+  confirmMaterialEstimate(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#materialEstimates, 'materialEstimates').confirm(context, raw, idempotencyKey)
+  }
+
+  refreshPendingMaterialEstimates(workspaceId?: string, epoch?: string): void {
+    this.#materialEstimates?.refreshPending(workspaceId, epoch)
+  }
+
+  currentMaterialEstimate(taskId: string): BillingMaterialEstimateCurrent | undefined {
+    return this.#materialEstimates?.current(taskId)
+  }
+
+  publishMaterialEstimateAnalysis(taskId: string, analysis: InpatientDrgAgentAnalysis, version: number): void {
+    this.#require(this.#materialEstimates, 'materialEstimates').publish(taskId, analysis, version)
+  }
+
+  materialPlansForRequest(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage = 'primary',
+  ): InpatientMaterialPlanBasis {
+    return this.#require(this.#materialPlans, 'materialPlans').forRequest(context, admissionId, requestId, stage)
+  }
+
+  materialPlansForRequestFacts(
+    context: RepositoryContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage = 'primary',
+  ): InpatientMaterialPlanBasis {
+    return this.#require(this.#materialPlans, 'materialPlans').forRequestFacts(context, admissionId, requestId, stage)
+  }
+
+  readPendingMaterialDrafts(
+    context: ActorContext,
+    admissionId: string,
+    overridden?: string | { requestId: string; surgeryStage: SurgeryExecutionStage },
+  ): BillingPendingMaterialDraft[] {
+    return readPendingMaterialDraftsFromDeps(
+      {
+        repository: this.#require(this.#inpatientRepository, 'inpatientRepository'),
+        inpatientContext: this.#require(this.#inpatientContext, 'inpatientContext'),
+      },
+      context,
+      admissionId,
+      overridden,
+    )
+  }
+
+  reservations(context: ActorContext, admissionId: string): InpatientMaterialReservationList {
+    return this.#require(this.#materialReservations, 'materialReservations').reservations(context, admissionId)
+  }
+
+  readReservations(context: ActorContext, admissionId: string): InpatientMaterialReservationList {
+    return this.#require(this.#materialReservations, 'materialReservations').readReservations(context, admissionId)
+  }
+
+  createReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#materialReservations, 'materialReservations').createReservation(context, raw, idempotencyKey)
+  }
+
+  batchReservations(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#materialReservations, 'materialReservations').batchReservations(context, raw, idempotencyKey)
+  }
+
+  replaceReservationsInTransaction(
+    context: ActorContext,
+    input: InpatientMaterialReservationBatchInput,
+    effects: CommandEffect[],
+  ): InpatientMaterialReservationList {
+    return this.#require(this.#materialReservations, 'materialReservations').replaceReservationsInTransaction(context, input, effects)
+  }
+
+  releaseReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.#require(this.#materialReservations, 'materialReservations').releaseReservation(context, raw, idempotencyKey)
+  }
+
+  releaseStageReservationsInTransaction(
+    context: ActorContext,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage,
+    releaseReason: string,
+    effects: CommandEffect[],
+  ): void {
+    this.#require(this.#materialReservations, 'materialReservations').releaseStageReservationsInTransaction(
+      context,
+      admissionId,
+      requestId,
+      stage,
+      releaseReason,
+      effects,
+    )
+  }
+
+  listReservationDependencyRows(context: RepositoryContext, admissionId: string): BillingReservationDependencyRow[] {
+    return this.#require(this.#materialReservations, 'materialReservations').listDependencyRows(context, admissionId)
+  }
+
+  costProjection(
+    context: ActorContext,
+    admissionId: string,
+    draft?: InpatientDrgSimulationInput,
+    planned?: BillingPlannedMaterialInput,
+    loaded?: { facts: BillingInpatientOrderFacts; surgery: InpatientSurgeryView },
+  ): BillingCostProjectionResult {
+    return this.#require(this.#materialReservations, 'materialReservations').costProjection(context, admissionId, draft, planned, loaded)
+  }
+
+  readInpatientCosts(
+    context: ActorContext,
+    admissionId: string,
+    planned?: BillingPlannedMaterialInput,
+    evaluated?: InpatientDrgSimulation | null,
+  ): InpatientCosts {
+    return readInpatientCostsFromDeps(
+      {
+        repository: this.#require(this.#inpatientRepository, 'inpatientRepository'),
+        inpatientContext: this.#require(this.#inpatientContext, 'inpatientContext'),
+        reservations: this.#require(this.#materialReservations, 'materialReservations'),
+        materialPlans: this.#require(this.#materialPlans, 'materialPlans'),
+        getDrgReadPort: () => this.#drgReadPort,
+      },
+      context,
+      admissionId,
+      planned,
+      evaluated,
+    )
+  }
+
+  assertInpatientCostExplanation(
+    explanation: string | null,
+    costs?: InpatientCosts | null,
+    usage: ReadonlyArray<Pick<InpatientSurgeryUsage, 'usedFen' | 'additionalFen'>> = [],
+    equivalentAmounts: readonly number[] = [],
+  ): void {
+    assertInpatientCostExplanation(explanation, costs, usage, equivalentAmounts)
+  }
+
+  readInpatientSurgeryUsage(context: ActorContext, admissionId: string): InpatientSurgeryUsage[] {
+    return readInpatientSurgeryUsageFromDeps(
+      {
+        inpatientContext: this.#require(this.#inpatientContext, 'inpatientContext'),
+        materialPlans: this.#require(this.#materialPlans, 'materialPlans'),
+      },
+      context,
+      admissionId,
+    )
+  }
+}
