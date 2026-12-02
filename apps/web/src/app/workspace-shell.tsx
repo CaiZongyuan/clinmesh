@@ -1035,12 +1035,13 @@ export function WorkspaceShell({
               {clinicalMode ? (
                 <SectionErrorBoundary
                   agentHidden
-                  className="w-80 shrink-0 border-l bg-card"
+                  className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}
                   locale={locale}
-                  resetKey={`${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
+                  onDismiss={() => setAssistantOpen(false)}
+                  resetKey={`${assistantOpen}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
                   sectionLabel={zh ? '临床助手侧栏' : 'Clinician Assistant'}
                   testId="assistant-sidebar-error-boundary"
-                  variant="panel"
+                  variant={assistantOpen ? 'panel' : 'silent'}
                 >
                   <ClinicianAssistantSidebar
                     locale={locale}

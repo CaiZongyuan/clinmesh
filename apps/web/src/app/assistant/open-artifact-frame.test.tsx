@@ -155,6 +155,47 @@ describe('OpenArtifactFrame unsaved-close lifecycle', () => {
     expect(screen.getByTestId('open-artifact-iframe')).not.toBe(firstIframe)
   })
 
+  it('requires confirmation before refreshing a canvas with unsaved edits', () => {
+    const onRefreshUrl = vi.fn()
+    render(
+      <OpenArtifactFrame
+        artifactId="art-dirty-refresh"
+        artifactType="slides"
+        embedOrigins={['http://127.0.0.1:4890']}
+        onClose={vi.fn()}
+        onRefreshUrl={onRefreshUrl}
+        title="未保存画布"
+        url="open-artifact://artifact/art-dirty-refresh"
+        viewUrl="http://127.0.0.1:4890/a/art-dirty-refresh"
+        zh
+      />,
+    )
+
+    expect(embedArtifactMock).toHaveBeenCalledTimes(1)
+    act(() => {
+      latestOptionsRef.current?.onSaved?.({ state: null, leaveLosesWork: true })
+    })
+
+    // First click asks for confirmation instead of silently destroying edits
+    fireEvent.click(screen.getByRole('button', { name: '刷新编辑器连接' }))
+    expect(onRefreshUrl).not.toHaveBeenCalled()
+    expect(destroySpies[0]).not.toHaveBeenCalled()
+    expect(embedArtifactMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('当前文档存在未保存更改，确认刷新编辑器连接？')).toBeTruthy()
+
+    // Keep editing preserves dirty state and current embed
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }))
+    expect(screen.getByText('未保存更改')).toBeTruthy()
+    expect(destroySpies[0]).not.toHaveBeenCalled()
+
+    // Explicit confirm recreates the embed and calls onRefreshUrl
+    fireEvent.click(screen.getByRole('button', { name: '刷新编辑器连接' }))
+    fireEvent.click(screen.getByRole('button', { name: '仍然刷新' }))
+    expect(onRefreshUrl).toHaveBeenCalledTimes(1)
+    expect(destroySpies[0]).toHaveBeenCalledTimes(1)
+    expect(embedArtifactMock).toHaveBeenCalledTimes(2)
+  })
+
   it('rebinds embedArtifact to the replacement iframe and resets shell-overridden title/type when artifactId changes', () => {
     const { rerender } = render(
       <OpenArtifactFrame

@@ -70,7 +70,7 @@ export function OpenArtifactFrame({
   const [resolvedTitle, setResolvedTitle] = useState(title)
   const [resolvedType, setResolvedType] = useState(artifactType)
   const [savedState, setSavedState] = useState<EmbedSavedState | null>(null)
-  const [confirmUnsavedClose, setConfirmUnsavedClose] = useState(false)
+  const [pendingUnsavedAction, setPendingUnsavedAction] = useState<'close' | 'refresh' | null>(null)
   const [frameError, setFrameError] = useState<string | null>(null)
   const [refreshNonce, setRefreshNonce] = useState(0)
 
@@ -87,28 +87,36 @@ export function OpenArtifactFrame({
   }, [artifactId, artifactType, viewUrl])
 
   useEffect(() => {
-    setConfirmUnsavedClose(false)
+    setPendingUnsavedAction(null)
     setFrameError(null)
     setShellReady(false)
     setSavedState(null)
   }, [artifactId, viewUrl])
 
-  const handleRefresh = useCallback(() => {
+  const executeRefresh = useCallback(() => {
     setFrameError(null)
     setShellReady(false)
     setSavedState(null)
-    setConfirmUnsavedClose(false)
+    setPendingUnsavedAction(null)
     setRefreshNonce(current => current + 1)
     onRefreshUrl?.()
   }, [onRefreshUrl])
 
+  const requestRefresh = useCallback(() => {
+    if (savedState?.leaveLosesWork && pendingUnsavedAction !== 'refresh') {
+      setPendingUnsavedAction('refresh')
+      return
+    }
+    executeRefresh()
+  }, [executeRefresh, pendingUnsavedAction, savedState?.leaveLosesWork])
+
   const requestClose = useCallback(() => {
-    if (savedState?.leaveLosesWork && !confirmUnsavedClose) {
-      setConfirmUnsavedClose(true)
+    if (savedState?.leaveLosesWork && pendingUnsavedAction !== 'close') {
+      setPendingUnsavedAction('close')
       return
     }
     onClose()
-  }, [confirmUnsavedClose, onClose, savedState?.leaveLosesWork])
+  }, [onClose, pendingUnsavedAction, savedState?.leaveLosesWork])
 
   // Keep latest callbacks in a ref so state changes (such as unsaved close confirmation)
   // and unmemoized parent handlers never tear down and reload the embedded canvas iframe.
@@ -148,7 +156,7 @@ export function OpenArtifactFrame({
       onSaved: (state) => {
         setSavedState(state)
         if (!state.leaveLosesWork) {
-          setConfirmUnsavedClose(false)
+          setPendingUnsavedAction(null)
         }
       },
       onNewSession: ({ prompt }) => {
@@ -263,7 +271,7 @@ export function OpenArtifactFrame({
             {onRefreshUrl ? (
               <Button
                 aria-label={zh ? '刷新编辑器连接' : 'Refresh editor view'}
-                onClick={handleRefresh}
+                onClick={requestRefresh}
                 size="icon-xs"
                 title={zh ? '刷新编辑器连接' : 'Refresh editor view'}
                 type="button"
@@ -298,18 +306,29 @@ export function OpenArtifactFrame({
         </div>
 
         {/* Unsaved Work Confirmation Bar */}
-        {confirmUnsavedClose ? (
+        {pendingUnsavedAction !== null ? (
           <div className="flex items-center justify-between gap-2 border-b bg-warning/10 px-3 py-1.5 text-xs">
             <span className="flex items-center gap-1.5 text-foreground">
               <AlertTriangleIcon aria-hidden="true" className="size-3.5 text-warning" />
-              <span>{zh ? '当前文档存在未保存更改，确认关闭编辑面板？' : 'This document has unsaved changes. Close anyway?'}</span>
+              <span>
+                {pendingUnsavedAction === 'refresh'
+                  ? (zh ? '当前文档存在未保存更改，确认刷新编辑器连接？' : 'This document has unsaved changes. Refresh anyway?')
+                  : (zh ? '当前文档存在未保存更改，确认关闭编辑面板？' : 'This document has unsaved changes. Close anyway?')}
+              </span>
             </span>
             <div className="flex items-center gap-1.5">
-              <Button onClick={() => setConfirmUnsavedClose(false)} size="xs" type="button" variant="outline">
+              <Button onClick={() => setPendingUnsavedAction(null)} size="xs" type="button" variant="outline">
                 {zh ? '继续编辑' : 'Keep editing'}
               </Button>
-              <Button onClick={onClose} size="xs" type="button" variant="destructive">
-                {zh ? '仍然关闭' : 'Close anyway'}
+              <Button
+                onClick={pendingUnsavedAction === 'refresh' ? executeRefresh : onClose}
+                size="xs"
+                type="button"
+                variant="destructive"
+              >
+                {pendingUnsavedAction === 'refresh'
+                  ? (zh ? '仍然刷新' : 'Refresh anyway')
+                  : (zh ? '仍然关闭' : 'Close anyway')}
               </Button>
             </div>
           </div>
@@ -342,7 +361,7 @@ export function OpenArtifactFrame({
                   <code className="break-all rounded bg-muted px-1.5 py-1 text-[11px]">{viewUrl}</code>
                   {onRefreshUrl ? (
                     <div>
-                      <Button onClick={handleRefresh} size="xs" type="button" variant="outline">
+                      <Button onClick={executeRefresh} size="xs" type="button" variant="outline">
                         {zh ? '重新获取编辑地址' : 'Retry loading editor'}
                       </Button>
                     </div>
