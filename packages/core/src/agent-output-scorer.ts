@@ -40,7 +40,7 @@ import {
   sortFactsMostRecentFirst,
   type TextConceptSignature,
 } from './agent-output-scorer-signatures.ts'
-import { isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs, toShanghaiCalendarDate } from './as-of-cutoff.ts'
 import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import { PUBLIC_CONCEPT_VOCABULARY } from './concept-vocabulary.ts'
 import { evaluatePackTrigger } from './disease-pack.ts'
@@ -793,7 +793,7 @@ export function scoreAgentDraftOutput(params: {
   }
 
   const effectiveLedger = filterLedgerAtEvaluatedAt(params.ledger, evaluatedAt)
-  const asOfDate = evaluatedAt.slice(0, 10)
+  const asOfDate = toShanghaiCalendarDate(evaluatedAt)
   const signatures = buildTextConceptSignaturesFromVocabulary(effectiveVocabulary, { asOfDate })
   const exactCodeMap = buildVocabularyExactCodeMap(effectiveVocabulary, asOfDate)
 

@@ -437,7 +437,7 @@ export class ClinicalPromptCardService {
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string }
     timing: ClinicalPromptTiming
   }): {
-    blockedRecords: ClinicalPromptSafetyBlock[]
+    blockedAuditCount: number
     primaryPack: { knowledgeSnapshotVersion: string | null; packId: string; packVersion: string } | undefined
     visibleCards: ClinicalPromptCard[]
   } {
@@ -498,7 +498,7 @@ export class ClinicalPromptCardService {
     const attached = attachRiskTagsAndSideBySide(filterResult.visibleCards, riskTagsByPackId)
     const firstActive = evaluatedPacks.find(item => item.entry.activationStatus === 'active')
     return {
-      blockedRecords: auditedBlocks,
+      blockedAuditCount: auditedBlocks.length,
       primaryPack: firstActive === undefined
         ? undefined
         : {
@@ -2119,6 +2119,14 @@ export class ClinicalPromptCardService {
       `).get(context.workspaceId, context.epoch, subject.kind, subject.id, dismissalCardId),
     )
 
+    if (existingDismissal === undefined && input.expectedAuditId !== undefined) {
+      throw new ClinicalPromptCardError(
+        'CLINICAL_PROMPT_ALREADY_DISMISSED',
+        '该临床提示卡当前未被忽略，不应传入 expectedAuditId',
+        409,
+      )
+    }
+
     if (existingDismissal !== undefined && input.expectedAuditId !== existingDismissal.audit_id) {
       throw new ClinicalPromptCardError(
         'CLINICAL_PROMPT_ALREADY_DISMISSED',
@@ -2127,31 +2135,64 @@ export class ClinicalPromptCardService {
       )
     }
 
-    this.#database.driver.prepare(`
-      INSERT INTO clinical_prompt_card_dismissal (
-        workspace_id, epoch, subject_kind, subject_id, card_id, pack_id,
-        reason_code, note, actor_id, dismissed_at, audit_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (workspace_id, epoch, subject_kind, subject_id, card_id) DO UPDATE SET
-        pack_id = excluded.pack_id,
-        reason_code = excluded.reason_code,
-        note = excluded.note,
-        actor_id = excluded.actor_id,
-        dismissed_at = excluded.dismissed_at,
-        audit_id = excluded.audit_id
-    `).run(
-      context.workspaceId,
-      context.epoch,
-      subject.kind,
-      subject.id,
-      dismissalCardId,
-      effectivePackId,
-      input.reasonCode,
-      input.note,
-      context.actorId,
-      now,
-      auditId,
-    )
+    if (input.expectedAuditId === undefined) {
+      const insertResult = this.#database.driver.prepare(`
+        INSERT OR IGNORE INTO clinical_prompt_card_dismissal (
+          workspace_id, epoch, subject_kind, subject_id, card_id, pack_id,
+          reason_code, note, actor_id, dismissed_at, audit_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.workspaceId,
+        context.epoch,
+        subject.kind,
+        subject.id,
+        dismissalCardId,
+        effectivePackId,
+        input.reasonCode,
+        input.note,
+        context.actorId,
+        now,
+        auditId,
+      )
+      if (insertResult.changes !== 1) {
+        throw new ClinicalPromptCardError(
+          'CLINICAL_PROMPT_ALREADY_DISMISSED',
+          '该临床提示卡已忽略，如需覆盖请传入当前 expectedAuditId',
+          409,
+        )
+      }
+    } else {
+      const updateResult = this.#database.driver.prepare(`
+        UPDATE clinical_prompt_card_dismissal
+        SET pack_id = ?,
+            reason_code = ?,
+            note = ?,
+            actor_id = ?,
+            dismissed_at = ?,
+            audit_id = ?
+        WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND card_id = ? AND audit_id = ?
+      `).run(
+        effectivePackId,
+        input.reasonCode,
+        input.note,
+        context.actorId,
+        now,
+        auditId,
+        context.workspaceId,
+        context.epoch,
+        subject.kind,
+        subject.id,
+        dismissalCardId,
+        input.expectedAuditId,
+      )
+      if (updateResult.changes !== 1) {
+        throw new ClinicalPromptCardError(
+          'CLINICAL_PROMPT_ALREADY_DISMISSED',
+          '该临床提示卡忽略记录已变更，请刷新后重试',
+          409,
+        )
+      }
+    }
 
     if (input.ruleOutItemId !== undefined) {
       const updatedCard = this.applyDismissalsToCards(

@@ -38,6 +38,30 @@ import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
+const auditDetailSchema = z.object({
+  cardId: z.string(),
+  ruleId: z.string().optional(),
+}).loose()
+
+function readSafetyBlockAuditRows(
+  fixture: PciPaymentDrgFixture,
+  subjectKind: 'outpatient' | 'inpatient',
+  subjectId: string,
+): Array<{ blockReason: string; cardId: string; ruleId: string | undefined }> {
+  const rows = fixture.runtime.database.driver.prepare(`
+    SELECT block_reason, detail_json FROM clinical_prompt_safety_block_audit
+    WHERE subject_kind = ? AND subject_id = ?
+  `).all(subjectKind, subjectId) as Array<{ block_reason: string; detail_json: string }>
+  return rows.map(row => {
+    const detail = auditDetailSchema.parse(JSON.parse(row.detail_json))
+    return {
+      blockReason: row.block_reason,
+      cardId: detail.cardId,
+      ruleId: detail.ruleId,
+    }
+  })
+}
+
 const pciParagraphs = [
   'In patients undergoing PCI, DES should be used in preference to BMS. Synthetic test passage; assess the clinical population.',
   'IVUS can be useful, particularly in left main or complex coronary artery stenting. OCT is a reasonable alternative, except in ostial left main disease.',
@@ -858,7 +882,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     })
     expect(filterOutcome.visibleCards.some(c => c.cardId === 'cand:safe-amlodipine')).toBe(true)
     expect(filterOutcome.visibleCards.some(c => c.cardId === 'cand:unsafe-metformin')).toBe(false)
-    expect(filterOutcome.blockedRecords.some(b => b.cardId === 'cand:unsafe-metformin')).toBe(true)
+    expect(filterOutcome.blockedAuditCount).toBeGreaterThanOrEqual(1)
+    expect('blockedRecords' in filterOutcome).toBe(false)
 
     // Safety block audit was recorded in SQLite
     const auditBlocks = fixture.runtime.database.driver.prepare(`
@@ -993,7 +1018,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
         trialDisclaimerZh: null,
       })],
       context: doctorActor,
-      recordAudit: false,
+      recordAudit: true,
       subject: {
         id: visit.caseId,
         kind: 'outpatient',
@@ -1002,9 +1027,13 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       timing: 'encounter-open',
     })
     expect(filtered.visibleCards).toEqual([])
-    expect(filtered.blockedRecords).toEqual([
+    expect(filtered.blockedAuditCount).toBe(1)
+    expect('blockedRecords' in filtered).toBe(false)
+    const citationBlocks = readSafetyBlockAuditRows(fixture, 'outpatient', visit.caseId)
+      .filter(row => row.cardId === 'card-cited-without-corpus')
+    expect(citationBlocks).toEqual([
       expect.objectContaining({
-        blockedReason: 'invalid-citation',
+        blockReason: 'invalid-citation',
         cardId: 'card-cited-without-corpus',
         ruleId: 'safety:invalid-citation:guideline-corpus-unavailable',
       }),
@@ -1092,11 +1121,11 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       trialBadgeZh: null,
       trialDisclaimerZh: null,
     })
-    const evalTicagrelorAt = (asOf?: string) => fixture.runtime.workflow.promptCards.filterCandidateCardsForSubject({
+    const evalTicagrelorAt = (asOf?: string, recordAudit = false) => fixture.runtime.workflow.promptCards.filterCandidateCardsForSubject({
       ...(asOf === undefined ? {} : { asOf }),
       cards: [ticagrelorCard],
       context: docActor,
-      recordAudit: false,
+      recordAudit,
       subject: { id: stay.admissionId, kind: 'inpatient', patientId: stay.patientId },
       timing: 'encounter-open',
     })
@@ -1104,7 +1133,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     // Before clopidogrel was signed: NO P2Y12 combination conflict
     const beforeSignFilter = evalTicagrelorAt(beforeSignIso)
     expect(beforeSignFilter.visibleCards).toHaveLength(1)
-    expect(beforeSignFilter.blockedRecords).toEqual([])
+    expect(beforeSignFilter.blockedAuditCount).toBe(0)
+    expect('blockedRecords' in beforeSignFilter).toBe(false)
 
     // Also verify HTTP historical replay before signing does NOT flag active P2Y12 combination risk
     const httpBeforeSign = await fixture.read(
@@ -1118,7 +1148,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     // At current time (after clopidogrel signed): P2Y12 combination conflict blocks ticagrelor
     const afterSignFilter = evalTicagrelorAt()
     expect(afterSignFilter.visibleCards).toEqual([])
-    expect(afterSignFilter.blockedRecords.some(b => b.blockedReason === 'red-line-violation')).toBe(true)
+    expect(afterSignFilter.blockedAuditCount).toBe(1)
+    expect('blockedRecords' in afterSignFilter).toBe(false)
 
     // Verify HTTP prompt bundle records the block audit cleanly WITHOUT leaking blocked card summaries or blockedRecords
     const candidateRes = fixture.runtime.workflow.promptCards.filterCandidateCardsForSubject({
@@ -1129,7 +1160,10 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       timing: 'order-draft-select',
     })
     expect(candidateRes.visibleCards).toEqual([])
-    expect(candidateRes.blockedRecords).toHaveLength(1)
+    expect(candidateRes.blockedAuditCount).toBe(1)
+    expect('blockedRecords' in candidateRes).toBe(false)
+    const redLineAudits = readSafetyBlockAuditRows(fixture, 'inpatient', stay.admissionId)
+    expect(redLineAudits.some(row => row.blockReason === 'red-line-violation' && row.cardId === ticagrelorCard.cardId)).toBe(true)
     const httpAfterBlocked = await fixture.read(
       'inpatient-doctor',
       `${stay.path}/clinical-prompts?timing=order-draft-select&selectedTemplateId=cad-pci-secondary-prevention`,
@@ -1164,12 +1198,12 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     // Historical asOf between signedAt (T1) and stoppedAt (T2): clopidogrel WAS active -> blocks ticagrelor
     const betweenFilter = evalTicagrelorAt(betweenIso)
     expect(betweenFilter.visibleCards).toEqual([])
-    expect(betweenFilter.blockedRecords.some(b => b.blockedReason === 'red-line-violation')).toBe(true)
+    expect(betweenFilter.blockedAuditCount).toBe(1)
 
     // After clopidogrel stopped (current time T2): NO longer active -> ticagrelor allowed
     const afterStopFilter = evalTicagrelorAt()
     expect(afterStopFilter.visibleCards).toHaveLength(1)
-    expect(afterStopFilter.blockedRecords).toEqual([])
+    expect(afterStopFilter.blockedAuditCount).toBe(0)
   })
 
   it('cuts off medication allergies at the requested historical asOf timestamp', async () => {
@@ -1241,11 +1275,11 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       trialBadgeZh: null,
       trialDisclaimerZh: null,
     })
-    const evalAspirinAt = (asOf?: string) => fixture.runtime.workflow.promptCards.filterCandidateCardsForSubject({
+    const evalAspirinAt = (asOf?: string, recordAudit = false) => fixture.runtime.workflow.promptCards.filterCandidateCardsForSubject({
       ...(asOf === undefined ? {} : { asOf }),
       cards: [aspirinCard],
       context: doctorActor,
-      recordAudit: false,
+      recordAudit,
       subject: { id: visit.caseId, kind: 'outpatient', patientId: visit.patientId },
       timing: 'encounter-open',
     })
@@ -1253,17 +1287,21 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     // Before allergy was recorded: NOT blocked
     const beforeRecorded = evalAspirinAt(beforeAllergyIso)
     expect(beforeRecorded.visibleCards).toHaveLength(1)
-    expect(beforeRecorded.blockedRecords).toEqual([])
+    expect(beforeRecorded.blockedAuditCount).toBe(0)
+    expect('blockedRecords' in beforeRecorded).toBe(false)
 
     // While allergy was inactive (between T1 and T2): NOT blocked
     const whileInactive = evalAspirinAt(betweenIso)
     expect(whileInactive.visibleCards).toHaveLength(1)
-    expect(whileInactive.blockedRecords).toEqual([])
+    expect(whileInactive.blockedAuditCount).toBe(0)
 
     // At current time T2 (allergy active): BLOCKED with allergy-conflict
-    const afterActivated = evalAspirinAt()
+    const afterActivated = evalAspirinAt(undefined, true)
     expect(afterActivated.visibleCards).toEqual([])
-    expect(afterActivated.blockedRecords.some(b => b.blockedReason === 'allergy-conflict')).toBe(true)
+    expect(afterActivated.blockedAuditCount).toBe(1)
+    expect('blockedRecords' in afterActivated).toBe(false)
+    const allergyAudits = readSafetyBlockAuditRows(fixture, 'outpatient', visit.caseId)
+    expect(allergyAudits.some(row => row.blockReason === 'allergy-conflict' && row.cardId === aspirinCard.cardId)).toBe(true)
   })
 
   it('excludes future manual pack overrides and future card dismissals from historical asOf prompt replays', async () => {
@@ -1443,6 +1481,22 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(ruleOutCard).toBeDefined()
     expect(ruleOutCard!.ruleOutItems.map(i => i.id)).toContain('d-dimer')
     expect(ruleOutCard!.ruleOutItems.length).toBeGreaterThanOrEqual(2)
+
+    // First dismiss MUST fail 409 if caller supplies an arbitrary expectedAuditId before dismissal exists
+    const spuriousAuditRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(ruleOutCard!.cardId)}/dismiss`,
+      {
+        expectedAuditId: 'stale-audit-id',
+        note: '首次忽略不应接受伪造或过期的 expectedAuditId',
+        packId: 'coronary-cad',
+        reasonCode: 'clinical-judgement',
+        ruleOutItemId: 'd-dimer',
+        timing: 'encounter-open',
+      },
+    )
+    expect(spuriousAuditRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await spuriousAuditRes.json()).error.code).toBe('CLINICAL_PROMPT_ALREADY_DISMISSED')
 
     const dismissRes = await fixture.request(
       'doctor',

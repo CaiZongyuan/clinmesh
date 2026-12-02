@@ -3,7 +3,6 @@ import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { z } from 'zod'
 import {
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
@@ -31,6 +30,7 @@ import {
   computeDiseasePackFingerprint,
   discoverDefaultDiseasePackDirs,
   DiseasePackRegistry,
+  DiseasePackRuntimeError,
   resolveServerPackageAsset,
 } from '../src/application/disease-pack-runtime-service.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
@@ -739,8 +739,9 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(allowedRes.status).toBe(200)
     expect(diseasePackToolAuthorizeResponseSchema.parse(await allowedRes.json()).authorized).toBe(true)
 
-    // 4. Outpatient Agent tool policy gateway: authorize with packId, enforce forbiddenActions & allowedTools without packId, and block inactive pack
+    // 4. Outpatient tool policy gateway: authorize with packId, enforce forbiddenActions & allowedTools across active packs, and block inactive pack
     const doctorCookie = await fixture.login('doctor')
+    const doctorActor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
     const readBundle = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(JSON.stringify(readBundle)).not.toMatch(/caseTruth|case_truth/i)
     expect(readBundle.packs.find(p => p.packId === 'synthetic-test-syndrome')?.activationStatus).toBe('active')
@@ -748,16 +749,11 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const authCountBeforePackAuth = (fixture.runtime.database.driver.prepare(`
       SELECT COUNT(*) AS cnt FROM audit_log WHERE operation = 'DSAP_TOOL_POLICY_AUTHORIZED'
     `).get() as { cnt: number }).cnt
-    const packAuthRes = await fixture.runtime.app.request('/api/agent/v1/disease-packs/tools/authorize', {
-      body: JSON.stringify({
-        operationId: 'outpatient.disease-packs.read',
-        packId: 'synthetic-test-syndrome',
-        subjectId: visit.caseId,
-        subjectKind: 'outpatient',
-      }),
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
-      method: 'POST',
-    })
+    const packAuthRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/synthetic-test-syndrome/tools/authorize`,
+      { operationId: 'outpatient.disease-packs.read' },
+    )
     expect(packAuthRes.status, await packAuthRes.clone().text()).toBe(200)
     expect(diseasePackToolAuthorizeResponseSchema.parse(await packAuthRes.json())).toMatchObject({
       authorized: true,
@@ -769,37 +765,41 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     `).get() as { cnt: number }).cnt
     expect(authCountAfterPackAuth).toBe(authCountBeforePackAuth + 1)
 
-    // Calling /api/agent/v1/disease-packs/tools/authorize WITHOUT packId still enforces active pack forbiddenActions & allowedTools whitelist (403 DSAP_TOOL_POLICY_DENIED + AuditEvent)
-    const noPackForbiddenRes = await fixture.runtime.app.request('/api/agent/v1/disease-packs/tools/authorize', {
-      body: JSON.stringify({
+    // Calling enforceActivePacksToolPolicy WITHOUT packId still enforces active pack forbiddenActions & allowedTools whitelist (403 DSAP_TOOL_POLICY_DENIED + AuditEvent)
+    let forbiddenErr: unknown
+    try {
+      fixture.runtime.workflow.diseasePacks.enforceActivePacksToolPolicy({
         actionTag: 'auto-prescribe-medication',
+        context: doctorActor,
         operationId: 'outpatient.disease-packs.read',
         subjectId: visit.caseId,
         subjectKind: 'outpatient',
-      }),
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
-      method: 'POST',
-    })
-    expect(noPackForbiddenRes.status).toBe(403)
-    expect(apiErrorSchema.parse(await noPackForbiddenRes.json()).error.code).toBe('DSAP_TOOL_POLICY_DENIED')
+      })
+    } catch (err) {
+      forbiddenErr = err
+    }
+    expect(forbiddenErr).toBeInstanceOf(DiseasePackRuntimeError)
+    expect((forbiddenErr as DiseasePackRuntimeError).code).toBe('DSAP_TOOL_POLICY_DENIED')
 
-    // Disable coronary-cad for this check so ONLY synthetic-test-syndrome is active; calling WITHOUT packId for a tool outside its allowedTools still returns 403 DSAP_TOOL_POLICY_DENIED
+    // Disable coronary-cad for this check so ONLY synthetic-test-syndrome is active; calling WITHOUT packId for a tool outside its allowedTools still throws 403 DSAP_TOOL_POLICY_DENIED
     await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
       { overrideMode: 'disabled' },
     )
-    const noPackUnlistedRes = await fixture.runtime.app.request('/api/agent/v1/disease-packs/tools/authorize', {
-      body: JSON.stringify({
+    let unlistedErr: unknown
+    try {
+      fixture.runtime.workflow.diseasePacks.enforceActivePacksToolPolicy({
+        context: doctorActor,
         operationId: 'outpatient.order-set-drafts.read',
         subjectId: visit.caseId,
         subjectKind: 'outpatient',
-      }),
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
-      method: 'POST',
-    })
-    expect(noPackUnlistedRes.status).toBe(403)
-    expect(apiErrorSchema.parse(await noPackUnlistedRes.json()).error.code).toBe('DSAP_TOOL_POLICY_DENIED')
+      })
+    } catch (err) {
+      unlistedErr = err
+    }
+    expect(unlistedErr).toBeInstanceOf(DiseasePackRuntimeError)
+    expect((unlistedErr as DiseasePackRuntimeError).code).toBe('DSAP_TOOL_POLICY_DENIED')
 
     // Disabling synthetic pack causes gateway authorization with packId to reject 409 DSAP_PACK_INACTIVE
     const toggleOff = await fixture.request(
@@ -808,16 +808,11 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       { overrideMode: 'disabled' },
     )
     expect(toggleOff.status).toBe(200)
-    const inactiveAuth = await fixture.runtime.app.request('/api/agent/v1/disease-packs/tools/authorize', {
-      body: JSON.stringify({
-        operationId: 'outpatient.disease-packs.read',
-        packId: 'synthetic-test-syndrome',
-        subjectId: visit.caseId,
-        subjectKind: 'outpatient',
-      }),
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
-      method: 'POST',
-    })
+    const inactiveAuth = await fixture.request(
+      'doctor',
+      `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/synthetic-test-syndrome/tools/authorize`,
+      { operationId: 'outpatient.disease-packs.read' },
+    )
     expect(inactiveAuth.status).toBe(409)
     expect(apiErrorSchema.parse(await inactiveAuth.json()).error.code).toBe('DSAP_PACK_INACTIVE')
   })
@@ -1015,6 +1010,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       })
     }
 
+    const doctorActor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
     const tier1Readiness = await fixture.read(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/t2dm-renal-care/tasks/t2dm-renal-medication/readiness`,
@@ -1024,19 +1020,17 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(tier1Readiness.canProceed).toBe(false)
     expect(tier1Readiness.missingCriticalItems.some(item => item.labelZh.includes('血清肌酐'))).toBe(true)
 
-    const blockedDraftNoPack = await fixture.runtime.app.request('/api/agent/v1/disease-packs/tools/authorize', {
-      body: JSON.stringify({
-        operationId: 'outpatient.prescription.draft.set',
-        subjectId: visit.caseId,
-        subjectKind: 'outpatient',
-      }),
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
-      method: 'POST',
+    const tier1Blocked = fixture.runtime.workflow.diseasePacks.evaluateSubjectStageReadiness({
+      auditBlockedOperation: 'outpatient.prescription.draft.set',
+      context: doctorActor,
+      relevantCategory: 'medication',
+      subjectId: visit.caseId,
+      subjectKind: 'outpatient',
     })
-    expect(blockedDraftNoPack.status, await blockedDraftNoPack.clone().text()).toBe(409)
-    expect(apiErrorSchema.parse(await blockedDraftNoPack.json()).error.code).toBe('DSAP_TASK_MISSING_CRITICAL_FACTS')
+    expect(tier1Blocked.blocked).toBe(true)
+    expect(tier1Blocked.missingCriticalLabels.some(label => label.includes('血清肌酐'))).toBe(true)
 
-    // Tier 2: insert valid creatinine (2160-0), missing HbA1c (4548-4) -> missing-secondary annotation, draft authorization succeeds (200) with readinessAnnotations
+    // Tier 2: insert valid creatinine (2160-0), missing HbA1c (4548-4) -> missing-secondary annotation, readiness allows draft (blocked: false) with annotations
     insertLocalObservation(fixture, {
       code: '2160-0',
       display: '血清肌酐',
@@ -1054,24 +1048,15 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(tier2Readiness.canProceed).toBe(true)
     expect(tier2Readiness.annotations.some(note => note.includes('HbA1c'))).toBe(true)
 
-    const allowedDraftTier2 = await fixture.runtime.app.request('/api/agent/v1/disease-packs/tools/authorize', {
-      body: JSON.stringify({
-        operationId: 'outpatient.prescription.draft.set',
-        subjectId: visit.caseId,
-        subjectKind: 'outpatient',
-      }),
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
-      method: 'POST',
+    const tier2StageReadiness = fixture.runtime.workflow.diseasePacks.evaluateSubjectStageReadiness({
+      auditBlockedOperation: 'outpatient.prescription.draft.set',
+      context: doctorActor,
+      relevantCategory: 'medication',
+      subjectId: visit.caseId,
+      subjectKind: 'outpatient',
     })
-    expect(allowedDraftTier2.status, await allowedDraftTier2.clone().text()).toBe(200)
-    const tier2Authorization = z.object({
-      auditId: z.string().min(1),
-      authorized: z.literal(true),
-      operationId: z.string().min(1),
-      packId: z.null(),
-      readinessAnnotations: z.array(z.string()).optional(),
-    }).strict().parse(await allowedDraftTier2.json())
-    expect(tier2Authorization.readinessAnnotations?.some(note => note.includes('HbA1c'))).toBe(true)
+    expect(tier2StageReadiness.blocked).toBe(false)
+    expect(tier2StageReadiness.annotations.some(note => note.includes('HbA1c'))).toBe(true)
 
     // Tier 3: insert valid HbA1c (4548-4) -> ready, no missing readiness labels remain
     insertLocalObservation(fixture, {
@@ -1090,24 +1075,15 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(tier3Readiness.status).toBe('ready')
     expect(tier3Readiness.canProceed).toBe(true)
     expect(tier3Readiness.annotations).toEqual([])
-    const allowedDraftTier3 = await fixture.runtime.app.request('/api/agent/v1/disease-packs/tools/authorize', {
-      body: JSON.stringify({
-        operationId: 'outpatient.prescription.draft.set',
-        subjectId: visit.caseId,
-        subjectKind: 'outpatient',
-      }),
-      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
-      method: 'POST',
+    const tier3StageReadiness = fixture.runtime.workflow.diseasePacks.evaluateSubjectStageReadiness({
+      auditBlockedOperation: 'outpatient.prescription.draft.set',
+      context: doctorActor,
+      relevantCategory: 'medication',
+      subjectId: visit.caseId,
+      subjectKind: 'outpatient',
     })
-    expect(allowedDraftTier3.status, await allowedDraftTier3.clone().text()).toBe(200)
-    const tier3Authorization = z.object({
-      auditId: z.string().min(1),
-      authorized: z.literal(true),
-      operationId: z.string().min(1),
-      packId: z.null(),
-      readinessAnnotations: z.array(z.string()).optional(),
-    }).strict().parse(await allowedDraftTier3.json())
-    expect(tier3Authorization.readinessAnnotations ?? []).toEqual([])
+    expect(tier3StageReadiness.blocked).toBe(false)
+    expect(tier3StageReadiness.annotations).toEqual([])
   })
 
   it('resolves built-in disease packs and frozen baseline from both source and bundled dist layouts', () => {

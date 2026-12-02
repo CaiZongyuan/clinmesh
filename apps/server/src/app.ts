@@ -767,46 +767,6 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     app.all('/api/auth/*', context => identity.handle(context.req.raw))
   }
 
-  if (options.identity !== undefined && options.workflow !== undefined) {
-    const identity = options.identity
-    const workflow = options.workflow
-    app.post('/api/agent/v1/disease-packs/tools/authorize', async context => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const body = z.object({
-          actionTag: z.string().trim().min(1).max(128).optional(),
-          operationId: z.string().trim().min(1).max(128),
-          packId: diseasePackSlugSchema.optional(),
-          subjectId: z.string().trim().min(1).max(64),
-          subjectKind: z.enum(['outpatient', 'inpatient']),
-        }).strict().parse(await context.req.json())
-        if (body.packId !== undefined) {
-          return context.json(workflow.diseasePacks.authorizePackToolInvocation({
-            context: session.actor,
-            ...(body.subjectKind === 'inpatient' && options.inpatient !== undefined ? { inpatient: options.inpatient } : {}),
-            packId: body.packId,
-            rawBody: {
-              ...(body.actionTag === undefined ? {} : { actionTag: body.actionTag }),
-              operationId: body.operationId,
-            },
-            subjectId: body.subjectId,
-            subjectKind: body.subjectKind,
-          }))
-        }
-        return context.json(workflow.diseasePacks.authorizeActivePacksToolInvocation({
-          ...(body.actionTag === undefined ? {} : { actionTag: body.actionTag }),
-          context: session.actor,
-          ...(body.subjectKind === 'inpatient' && options.inpatient !== undefined ? { inpatient: options.inpatient } : {}),
-          operationId: body.operationId,
-          subjectId: body.subjectId,
-          subjectKind: body.subjectKind,
-        }))
-      } catch (error) {
-        return apiErrorResponse(context, error)
-      }
-    })
-  }
   if (options.identity !== undefined && options.scenario !== undefined) {
     const identity = options.identity
     const scenario = options.scenario

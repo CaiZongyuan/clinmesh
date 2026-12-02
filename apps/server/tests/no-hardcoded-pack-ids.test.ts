@@ -64,6 +64,12 @@ describe('DSAP static hardcoded disease pack ID guardrail', () => {
         'packages/core/src/phenotype-synthetic-kb.ts',
         "packId: 'familial-hypercholesterolemia'",
       ),
-    ).toEqual([])
+    ).toEqual([
+      {
+        line: 1,
+        packId: 'familial-hypercholesterolemia',
+        path: 'packages/core/src/phenotype-synthetic-kb.ts',
+      },
+    ])
   })
 })

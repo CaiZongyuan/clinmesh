@@ -29,7 +29,6 @@ export const ALLOWED_NON_PRODUCTION_PACK_SCAN_PATHS: readonly RegExp[] = [
   /\.test\.tsx?$/,
   /\.spec\.tsx?$/,
   /\.browser\.test\.tsx?$/,
-  /^packages\/core\/src\/phenotype-synthetic-kb\.ts$/,
 ]
 
 /** Return whether a repository-relative source path is covered by production hardcoded-pack-ID enforcement. */

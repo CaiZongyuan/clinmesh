@@ -1316,10 +1316,10 @@ export class ClinicalFactLedgerService {
       const code = proc.data.coding?.code ?? proc.data.code
       const display = proc.data.coding?.display ?? proc.data.display ?? '计划手术'
       const system = proc.data.coding?.system ?? proc.data.system ?? 'urn:clinmesh:procedure'
-      if (code && /^(?:00\.66|36\.0[67]|36\.1|88\.5[56])/.test(code)) {
+      if (code !== undefined && code.trim().length > 0) {
         pushRequestCandidate({
           category: 'procedure',
-          code,
+          code: code.trim(),
           display,
           effectiveAt: row.requested_at,
           recordId: row.request_id,
