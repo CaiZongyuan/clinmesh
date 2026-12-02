@@ -398,7 +398,11 @@ function isWorkspacePackageSpecifier(spec: string, packageName: string): boolean
 }
 
 function isMirageSpecifier(spec: string): boolean {
-  return spec === '@struktoai/mirage' || spec.startsWith('@struktoai/mirage-')
+  return (
+    spec === '@struktoai/mirage'
+    || spec.startsWith('@struktoai/mirage-')
+    || spec.startsWith('@struktoai/mirage/')
+  )
 }
 
 function resolveRelativeTarget(
@@ -1682,12 +1686,13 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
         if (
           isReactSpecifier(imp.specifier)
           || isHonoSpecifier(imp.specifier)
+          || isSqliteOrDrizzleDriverSpecifier(imp.specifier)
           || isWorkspacePackageSpecifier(imp.specifier, 'ui')
           || isWorkspacePackageSpecifier(imp.specifier, 'server')
           || resolved?.startsWith('apps/server/') === true
         ) {
           errors.push(
-            `${relPath}:${imp.line}: agent-mirage may depend on contracts and data-foundation but must not import React, Hono, UI, or server internals ("${imp.specifier}")`,
+            `${relPath}:${imp.line}: agent-mirage may depend on contracts and data-foundation but must not import React, Hono, SQLite/Drizzle drivers, UI, or server internals ("${imp.specifier}")`,
           )
         }
       }

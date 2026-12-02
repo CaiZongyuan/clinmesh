@@ -349,9 +349,10 @@ export const bad = [React, Hono, runtime]
 `,
       'packages/agent-mirage/src/bad.ts': `
 import { Hono } from 'hono'
+import Database from 'better-sqlite3'
 import { Button } from '@clinmesh/ui'
 import { runtime } from '../../../apps/server/src/runtime.ts'
-export const bad = [Hono, Button, runtime]
+export const bad = [Hono, Database, Button, runtime]
 `,
     })
 
@@ -365,7 +366,8 @@ export const bad = [Hono, Button, runtime]
     expect(result.errors.some(e => e.startsWith('packages/ontology/src/bad.ts') && e.includes('"@clinmesh/server"'))).toBe(true)
     expect(result.errors.some(e => e.startsWith('packages/ui/src/bad.ts') && e.includes('@clinmesh/core'))).toBe(true)
     expect(result.errors.filter(e => e.startsWith('packages/data-foundation/src/bad.ts')).length).toBe(3)
-    expect(result.errors.filter(e => e.startsWith('packages/agent-mirage/src/bad.ts')).length).toBe(3)
+    expect(result.errors.filter(e => e.startsWith('packages/agent-mirage/src/bad.ts')).length).toBe(4)
+    expect(result.errors.some(e => e.startsWith('packages/agent-mirage/src/bad.ts') && e.includes('"better-sqlite3"'))).toBe(true)
   })
 
   it('rejects cross-module SQL (including concat, comma-joins, aliased UPDATE, DDL) and SQL outside infra/', () => {
@@ -597,8 +599,9 @@ export const bVal = aVal
     const badFixture = createFixture({
       'packages/data-foundation/src/leak-mirage.ts': `
 import { Workspace } from '@struktoai/mirage-node'
+import { helper } from '@struktoai/mirage/subpath'
 import { createClinMeshMirageWorkspace } from '@clinmesh/agent-mirage/vfs'
-export const leaked = [Workspace, createClinMeshMirageWorkspace]
+export const leaked = [Workspace, helper, createClinMeshMirageWorkspace]
 `,
       'apps/server/src/modules/agent-mirage/ports.ts': 'export interface AgentMiragePort { close(): void }\n',
       'apps/server/src/modules/agent-mirage/index.ts': 'export const mirageSvc = 1\n',
@@ -615,6 +618,7 @@ export const badCli = createClinMeshVirtualCli
 
     const badResult = verifyPackageBoundaries(badFixture)
     expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@struktoai/mirage/subpath'))).toBe(true)
     expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@clinmesh/agent-mirage/vfs'))).toBe(true)
     expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('lazy dynamic import'))).toBe(true)
     expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)

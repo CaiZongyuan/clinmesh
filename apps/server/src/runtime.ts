@@ -893,14 +893,15 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           visibleCaseReader,
           authBaseUrl: options.authBaseUrl,
           trustedOrigins: options.trustedOrigins,
-          readReferenceSummary: () => {
+          ...clockOptions,
+          readReferenceSummary: (actor) => {
             let current: ReturnType<typeof referenceData.current> | undefined
             try {
               current = referenceData.current()
             } catch {
               current = undefined
             }
-            const activeHospitalPack = hospitalCatalog.getActivePack('workspace-demo')
+            const activeHospitalPack = hospitalCatalog.getActivePack(actor.workspaceId)
             return {
               activeRelease: current === undefined ? null : {
                 releaseId: current.releaseId,
@@ -951,7 +952,6 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
             }))
           },
           readCasesProjection: async (actor) => {
-            const packs = await dataGovernance!.listPacks({ packKind: 'case-pack' })
             const caseItems: Array<{
               readonly caseId: string
               readonly title?: string
@@ -963,7 +963,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
               readonly patientPersonaSummary?: unknown
             }> = []
 
-            try {
+            if (actor.roleCode === 'registrar') {
               const ready = caseSimulation.listReadyForRegistration({
                 context: actor,
                 page: 1,
@@ -990,30 +990,67 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
                   },
                 })
               }
-            } catch {
-              // Non-registrar/non-admin roles gracefully skip registration queue listing while still viewing visible case packs.
             }
 
-            for (const pack of packs.installed) {
-              caseItems.push({
-                caseId: `pack-${pack.packId}-${pack.version}`,
-                packId: pack.packId,
-                version: pack.version,
-                title: pack.manifest.assetManifest.title,
-                metadata: {
+            if (actor.roleCode === 'administrator') {
+              const packs = await dataGovernance!.listPacks({ packKind: 'case-pack' })
+              for (const pack of packs.installed) {
+                caseItems.push({
+                  caseId: `pack-${pack.packId}-${pack.version}`,
                   packId: pack.packId,
                   version: pack.version,
-                  packKind: pack.packKind,
                   title: pack.manifest.assetManifest.title,
-                  createdAt: pack.manifest.createdAt,
-                  registered: pack.registered,
-                },
-                externalHistory: [],
-                patientPersonaSummary: null,
-              })
+                  metadata: {
+                    packId: pack.packId,
+                    version: pack.version,
+                    packKind: pack.packKind,
+                    title: pack.manifest.assetManifest.title,
+                    createdAt: pack.manifest.createdAt,
+                    registered: pack.registered,
+                  },
+                  externalHistory: [],
+                  patientPersonaSummary: null,
+                })
+              }
             }
 
             return caseItems
+          },
+          recordAuditEvent: (event) => {
+            const safePayload = {
+              action: event.action,
+              actorId: event.actor.actorId,
+              roleCode: event.actor.roleCode,
+              workspaceId: event.actor.workspaceId,
+              epoch: event.actor.epoch,
+              operationId: event.operationId,
+              outcome: event.outcome,
+              risk: event.risk,
+              ...(event.status === undefined ? {} : { status: event.status }),
+              ...(event.approvalId === undefined ? {} : { approvalId: event.approvalId }),
+              ...(event.idempotencyKey === undefined ? {} : { idempotencyKey: event.idempotencyKey }),
+            }
+            const details: Array<{ readonly type: string; readonly value: string }> = [
+              { type: 'action', value: event.action },
+              { type: 'operationId', value: event.operationId },
+              { type: 'outcome', value: event.outcome },
+              { type: 'risk', value: event.risk },
+              ...(event.status === undefined ? [] : [{ type: 'status', value: String(event.status) }]),
+              ...(event.approvalId === undefined ? [] : [{ type: 'approvalId', value: event.approvalId }]),
+              ...(event.idempotencyKey === undefined ? [] : [{ type: 'idempotencyKey', value: event.idempotencyKey }]),
+            ]
+            commands.recordAuditEvent(
+              event.actor,
+              event.action,
+              safePayload,
+              event.outcome === 'executed' ? 'success' : 'failed',
+              {
+                action: event.risk === 'read' ? 'R' : 'E',
+                entityReference: `MirageOperation/${event.operationId}`,
+                entityRole: 'agent-mirage-operation',
+                details,
+              },
+            )
           },
         })
         agentMirage = mirageService

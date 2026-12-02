@@ -4,6 +4,7 @@ import { apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.t
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import {
   AgentMirageError,
+  agentMirageApprovalRequestSchema,
   agentMirageExecRequestSchema,
 } from '../domain/schemas.ts'
 import type { AgentMiragePort } from '../ports.ts'
@@ -43,6 +44,21 @@ export function createAgentMirageRouter(deps: AgentMirageRouterDeps): Hono {
       return context.json(agentMirage.getStatus())
     } catch (error) {
       return agentMirageErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/agent/mirage/v1/approvals', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const session = await identity.resolveSessionContext(context.req.raw.headers)
+      const body = agentMirageApprovalRequestSchema.parse(await context.req.json())
+      const result = agentMirage.issueApproval({
+        actor: session.actor,
+        request: body,
+      })
+      return context.json(result, 201)
+    } catch (error) {
+      return agentMirageErrorResponse(context, error, 'The Agent Mirage approval payload is invalid')
     }
   })
 

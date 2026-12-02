@@ -35,10 +35,17 @@ export const agentMirageExecRequestSchema = z.object({
     ),
   encounterId: z.string().trim().min(1).max(128).optional(),
   caseId: z.string().trim().min(1).max(128).optional(),
-  approvedHighRiskOperationIds: z
-    .array(z.string().trim().min(1).max(128))
-    .max(32)
-    .optional(),
+  approvalToken: z.string().trim().min(16).max(256).optional(),
 }).strict()
 
 export type AgentMirageExecRequest = z.infer<typeof agentMirageExecRequestSchema>
+
+export const agentMirageApprovalRequestSchema = z.object({
+  operationId: z.string().trim().min(1).max(128),
+  params: z.record(z.string(), z.unknown()).optional(),
+  query: z.record(z.string(), z.unknown()).optional(),
+  body: z.record(z.string(), z.unknown()).optional(),
+  reason: z.string().trim().min(1).max(512).optional(),
+}).strict()
+
+export type AgentMirageApprovalRequest = z.infer<typeof agentMirageApprovalRequestSchema>

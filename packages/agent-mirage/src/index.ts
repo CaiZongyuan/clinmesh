@@ -8,12 +8,15 @@ export {
   createClinMeshSessionProfile,
   isForbiddenClinMeshMiragePath,
   scrubHiddenFields,
+  toCaseInsensitiveGlob,
   type ClinMeshCaseProjection,
   type ClinMeshCasesVfsProvider,
+  type ClinMeshCatalogRestrictedNotice,
   type ClinMeshCatalogVfsProvider,
   type ClinMeshClinicalReadViewProvider,
   type ClinMeshGuidelineTopicProjection,
   type ClinMeshGuidelinesVfsProvider,
+  type ClinMeshLakehouseRestrictedNotice,
   type ClinMeshLakehouseTableProjection,
   type ClinMeshLakehouseVfsProvider,
   type ClinMeshMirageMountPath,
@@ -25,6 +28,7 @@ export {
 } from './vfs.ts'
 
 export {
+  computeMirageOperationPayloadDigest,
   createClinMeshVirtualCli,
   deriveMirageIdempotencyKey,
   validateSafePathParam,

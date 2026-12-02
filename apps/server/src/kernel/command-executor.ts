@@ -277,6 +277,55 @@ export class CommandExecutor {
     }).immediate()
   }
 
+  recordAuditEvent(
+    context: ActorContext,
+    operation: string,
+    input: unknown,
+    outcome: 'failed' | 'success',
+    options: {
+      readonly action?: 'E' | 'R'
+      readonly entityReference?: string
+      readonly entityRole?: string
+      readonly details?: ReadonlyArray<{ readonly type: string; readonly value: string }>
+    } = {},
+  ): string {
+    const auditId = uuidv7()
+    const extraEntities = options.entityReference === undefined
+      ? []
+      : [{
+          role: { text: options.entityRole ?? 'event' },
+          what: {
+            identifier: {
+              system: 'https://caizongyuan.github.io/clinmesh/identifier/command-effect-reference',
+              value: options.entityReference,
+            },
+          },
+          ...(options.details === undefined || options.details.length === 0
+            ? {}
+            : {
+                detail: options.details.map(item => ({
+                  type: { text: item.type },
+                  valueString: item.value,
+                })),
+              }),
+        }]
+    this.#database.driver.transaction(() => {
+      this.#appendAudit(
+        context,
+        operation,
+        hashJson(input),
+        auditId,
+        this.#now().toISOString(),
+        outcome,
+        [],
+        options.action ?? 'E',
+        undefined,
+        extraEntities,
+      )
+    }).immediate()
+    return auditId
+  }
+
   /**
    * 仅当同幂等键已存在持久回执时校验请求哈希并重放响应，用于契约升级后旧版客户端丢失响应的重试恢复；
    * 若无既有回执则立即提交只读检查并返回 `null`，由调用方继续执行当前版本入参校验。
@@ -585,6 +634,7 @@ export class CommandExecutor {
     effects: CommandEffect[],
     action: 'E' | 'R' = 'E',
     clinicalQuality?: ClinicalQualityReceipt,
+    extraEntities: readonly Record<string, unknown>[] = [],
   ): void {
     const head = this.#database.driver.prepare(`
       SELECT sequence, hash FROM audit_head WHERE workspace_id = ? AND epoch = ?
@@ -674,20 +724,23 @@ export class CommandExecutor {
           },
         },
       },
-      entity: effects.map(effect => ({
-        ...(clinicalQuality !== undefined && effect.reference === `ClinicalQualityOverride/${clinicalQuality.overrideId}`
-          ? { detail: clinicalQualityAuditDetails(clinicalQuality) }
-          : {}),
-        role: { text: effect.kind },
-        what: isSupportedResourceType(effect.reference.split('/', 1)[0] ?? '')
-          ? { reference: effect.reference }
-          : {
-              identifier: {
-                system: 'https://caizongyuan.github.io/clinmesh/identifier/command-effect-reference',
-                value: effect.reference,
+      entity: [
+        ...effects.map(effect => ({
+          ...(clinicalQuality !== undefined && effect.reference === `ClinicalQualityOverride/${clinicalQuality.overrideId}`
+            ? { detail: clinicalQualityAuditDetails(clinicalQuality) }
+            : {}),
+          role: { text: effect.kind },
+          what: isSupportedResourceType(effect.reference.split('/', 1)[0] ?? '')
+            ? { reference: effect.reference }
+            : {
+                identifier: {
+                  system: 'https://caizongyuan.github.io/clinmesh/identifier/command-effect-reference',
+                  value: effect.reference,
+                },
               },
-            },
-      })),
+        })),
+        ...extraEntities,
+      ],
     })
   }
 

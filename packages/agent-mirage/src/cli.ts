@@ -63,6 +63,7 @@ export interface MirageOperationAttemptEvent {
   readonly outcome: 'executed' | 'approval-blocked' | 'blacklisted' | 'invalid-input' | 'http-error'
   readonly status?: number | undefined
   readonly idempotencyKey?: string | undefined
+  readonly approvalId?: string | undefined
 }
 
 export interface CreateClinMeshVirtualCliOptions {
@@ -71,7 +72,6 @@ export interface CreateClinMeshVirtualCliOptions {
   readonly approveHighRiskWrite?: (
     request: HighRiskWriteApprovalRequest,
   ) => Promise<HighRiskWriteApprovalResult> | HighRiskWriteApprovalResult
-  readonly approvedHighRiskOperationIds?: ReadonlySet<string> | readonly string[]
   readonly catalog?: readonly HisOperationDefinition[]
   readonly onOperationAttempt?: (event: MirageOperationAttemptEvent) => void
 }
@@ -131,6 +131,10 @@ function parseJsonObjectFlag(
   return { ok: true, value: checked.data }
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value)
@@ -140,9 +144,29 @@ function canonicalJson(value: unknown): string {
   }
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, entry]) => entry !== undefined)
-    .toSorted(([left], [right]) => left.localeCompare(right))
+    .toSorted(([left], [right]) => compareCodeUnits(left, right))
     .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
   return `{${entries.join(',')}}`
+}
+
+/**
+ * Computes a deterministic SHA-256 digest over an operation's exact target ID,
+ * path parameters, query parameters, and request body using code-unit-sorted
+ * canonical JSON so CLI and server high-risk approval checks agree byte-for-byte.
+ */
+export function computeMirageOperationPayloadDigest(input: {
+  readonly operationId: string
+  readonly params?: Readonly<Record<string, unknown>> | undefined
+  readonly query?: Readonly<Record<string, unknown>> | undefined
+  readonly body?: Readonly<Record<string, unknown>> | undefined
+}): string {
+  const material = canonicalJson({
+    operationId: input.operationId,
+    params: input.params ?? {},
+    query: input.query ?? {},
+    body: input.body ?? {},
+  })
+  return createHash('sha256').update(material).digest('hex')
 }
 
 export function deriveMirageIdempotencyKey(input: {
@@ -334,9 +358,6 @@ function buildClinMeshCliSpec(): CommandSpec {
 export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOptions): CLI {
   const catalog = options.catalog ?? hisOperationCatalog
   const catalogById = new Map(catalog.map(op => [op.id, op]))
-  const approvedIdSet: ReadonlySet<string> = options.approvedHighRiskOperationIds === undefined
-    ? new Set<string>()
-    : new Set(options.approvedHighRiskOperationIds)
 
   const baseOrigin = new URL(options.auth.origin).origin
 
@@ -467,6 +488,35 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
       return jsonErrorResult('INVALID_PATH_PARAM', pathResult.error, { operationId: op.id })
     }
 
+    // Reject conflicting path-param keys in `--query` or `--body` when they disagree with `--params`.
+    for (const paramName of extractPathParamNames(op.http.path)) {
+      const authoritativeValue = parsedParams.value[paramName]
+      if (
+        Object.prototype.hasOwnProperty.call(parsedQuery.value, paramName)
+        && parsedQuery.value[paramName] !== undefined
+        && parsedQuery.value[paramName] !== authoritativeValue
+      ) {
+        options.onOperationAttempt?.({ operationId: op.id, risk: op.risk, outcome: 'invalid-input' })
+        return jsonErrorResult(
+          'CONFLICTING_PATH_PARAM',
+          `Query parameter "${paramName}" conflicts with authoritative --params value`,
+          { operationId: op.id, paramName },
+        )
+      }
+      if (
+        Object.prototype.hasOwnProperty.call(parsedBody.value, paramName)
+        && parsedBody.value[paramName] !== undefined
+        && parsedBody.value[paramName] !== authoritativeValue
+      ) {
+        options.onOperationAttempt?.({ operationId: op.id, risk: op.risk, outcome: 'invalid-input' })
+        return jsonErrorResult(
+          'CONFLICTING_PATH_PARAM',
+          `Body field "${paramName}" conflicts with authoritative --params value`,
+          { operationId: op.id, paramName },
+        )
+      }
+    }
+
     const explicitIdempotencyKey = flags.asStr('idempotency_key')
     if (explicitIdempotencyKey !== undefined) {
       const checkedKey = idempotencyKeySchema.safeParse(explicitIdempotencyKey)
@@ -481,6 +531,7 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
     }
 
     const approvedFlagPassed = flags.asBool('approved')
+    let grantedApprovalId: string | undefined
 
     // Enforce high-risk-write confirmation strictly from hisOperationCatalog
     // (`requiresClinicianConfirmation(op)` / `op.risk === 'high-risk-write'`).
@@ -498,8 +549,6 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
             approvedFlagPassed,
           }),
         )
-      } else if (approvedIdSet.has(op.id)) {
-        approvalDecision = { approved: true }
       } else {
         approvalDecision = {
           approved: false,
@@ -524,24 +573,46 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
           },
         )
       }
+      grantedApprovalId = approvalDecision.approvalId
     }
 
     const url = new URL(pathResult.path, baseOrigin)
     if (url.origin !== baseOrigin || !url.pathname.startsWith('/')) {
-      options.onOperationAttempt?.({ operationId: op.id, risk: op.risk, outcome: 'invalid-input' })
+      options.onOperationAttempt?.({
+        operationId: op.id,
+        risk: op.risk,
+        outcome: 'invalid-input',
+        ...(grantedApprovalId === undefined ? {} : { approvalId: grantedApprovalId }),
+      })
       return jsonErrorResult('INVALID_OPERATION_URL', 'Resolved operation URL escaped trusted origin', {
         operationId: op.id,
       })
     }
 
-    const mergedReadInput = { ...parsedParams.value, ...parsedQuery.value }
+    const mergedReadInput = { ...parsedQuery.value, ...parsedParams.value }
     if (op.http.method === 'GET') {
       if (op.http.encodeQuery !== undefined) {
         const parsedInput = op.input.safeParse(mergedReadInput)
-        const queryObj = parsedInput.success
-          ? op.http.encodeQuery(parsedInput.data)
-          : parsedQuery.value
-        url.search = encodeQueryParams(queryObj).toString()
+        if (!parsedInput.success) {
+          options.onOperationAttempt?.({
+            operationId: op.id,
+            risk: op.risk,
+            outcome: 'invalid-input',
+            ...(grantedApprovalId === undefined ? {} : { approvalId: grantedApprovalId }),
+          })
+          return jsonErrorResult(
+            'INVALID_OPERATION_INPUT',
+            `Query validation failed for operation "${op.id}"`,
+            {
+              operationId: op.id,
+              issues: parsedInput.error.issues.map(issue => ({
+                path: issue.path.join('.'),
+                message: issue.message,
+              })),
+            },
+          )
+        }
+        url.search = encodeQueryParams(op.http.encodeQuery(parsedInput.data)).toString()
       } else {
         url.search = encodeQueryParams(parsedQuery.value).toString()
       }
@@ -578,7 +649,7 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
       headers.set('origin', baseOrigin)
       headers.set('content-type', 'application/json')
 
-      const mergedWriteInput = { ...parsedParams.value, ...parsedBody.value }
+      const mergedWriteInput = { ...parsedBody.value, ...parsedParams.value }
       if (op.http.encodeBody !== undefined) {
         const parsedInput = op.input.safeParse(mergedWriteInput)
         if (parsedInput.success) {
@@ -591,7 +662,12 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
           // server routes validate the wire schema strictly at the HTTP boundary.
           requestBody = JSON.stringify(parsedBody.value)
         } else {
-          options.onOperationAttempt?.({ operationId: op.id, risk: op.risk, outcome: 'invalid-input' })
+          options.onOperationAttempt?.({
+            operationId: op.id,
+            risk: op.risk,
+            outcome: 'invalid-input',
+            ...(grantedApprovalId === undefined ? {} : { approvalId: grantedApprovalId }),
+          })
           return jsonErrorResult(
             'INVALID_OPERATION_INPUT',
             `Input validation failed for operation "${op.id}"`,
@@ -633,6 +709,7 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
         outcome: 'http-error',
         status: response.status,
         idempotencyKey,
+        ...(grantedApprovalId === undefined ? {} : { approvalId: grantedApprovalId }),
       })
       return jsonErrorResult(
         'OPERATION_HTTP_ERROR',
@@ -652,6 +729,7 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
       outcome: 'executed',
       status: response.status,
       idempotencyKey,
+      ...(grantedApprovalId === undefined ? {} : { approvalId: grantedApprovalId }),
     })
 
     return jsonStdout({

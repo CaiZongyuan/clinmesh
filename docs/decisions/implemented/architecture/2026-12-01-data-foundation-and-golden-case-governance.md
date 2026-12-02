@@ -48,7 +48,7 @@ Status: implemented
 
 - `@clinmesh/data-foundation` 与 Mirage 保持**零依赖**（由 AST 边界门禁强制守卫）。
 - 可选包 `@clinmesh/agent-mirage`（基于 `@struktoai/mirage-core`、`@struktoai/mirage-node`、`@struktoai/mirage-pi-durable`）与服务端 L4 可选模块 `agent-mirage` 仅在配置启用时通过 `ModuleHost` 懒加载（禁用时 `/api/agent/mirage/*` 返回 `503 MODULE_DISABLED`），核心 HIS 零启动强依赖。
-- **6 个只读 VFS 挂载点与真值硬隐藏**：将受权数据投影为 `/data/catalog`、`/data/reference`、`/data/guidelines`、`/data/lakehouse`、`/data/cases` 与 `/clinical/read-view` 六个只读虚拟挂载点；通过 Mirage `SessionProfile` 的 `hide` 策略与字段递归剥离双层防线硬隐藏所有 **Case Truth**、`Hidden Fact`、原始来源快照与密钥路径（`ls`/`find`/`grep`/`cat`/`stat`/读取均返回 `ENOENT`），全部 POSIX 文件写操作（`write`/`unlink`/`mkdir`/`rmdir` 等）被直接拒绝。
+- **6 个只读 VFS 挂载点与真值硬隐藏**：将受权数据投影为 `/data/catalog`、`/data/reference`、`/data/guidelines`、`/data/lakehouse`、`/data/cases` 与 `/clinical/read-view` 六个只读虚拟挂载点；通过 Mirage `SessionProfile` 的大小写不敏感 `hide` 策略与字段递归剥离双层防线硬隐藏所有 **Case Truth**、`Hidden Fact`、原始来源快照与密钥路径（`ls`/`find`/`grep` 静默排除不可见，直接 `cat`/`stat`/`ws.vfs.read` 返回 `ENOENT` 或策略拒绝），全部 POSIX 文件写操作（`write`/`unlink`/`mkdir`/`rmdir` 等）与出站网络命令（`curl`/`wget`）均被直接拒绝。
 - **单一写入网关**：虚拟 `clinmesh` CLI 将所有业务写意图严格路由回 `OperationClient -> CommandExecutor / hisOperationCatalog`（保留受信身份上下文、确定性幂等键、乐观锁与高危审批语义，详见[Agent 接入与能力边界](../../../architecture/agent-integration.md)），绝不经 VFS 旁路写库。
 
 ## Alternatives considered

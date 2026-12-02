@@ -234,8 +234,8 @@ function computeBoundaryRules(
     }),
     scanScope({
       id: 'rule-ui-isolated', title: 'ui 原语层零医院业务依赖',
-      shortRule: 'ui ⊥ {core, ontology, contracts}', scopeLabel: 'packages/ui/**/*.{ts,tsx}',
-      forbidden: /from\s+['"]@clinmesh\/(?:core|ontology|contracts)(?:\/|['"])/,
+      shortRule: 'ui ⊥ {core, ontology, contracts, data-foundation, agent-mirage}', scopeLabel: 'packages/ui/**/*.{ts,tsx}',
+      forbidden: /from\s+['"]@clinmesh\/(?:core|ontology|contracts|data-foundation|agent-mirage)(?:\/|['"])/,
       pkgDep: { pkgId: 'packages/ui', allowed: [] }, governedModules: ['packages/ui'],
       description: '基于 @ui-sdk/react 与 Tailwind 4 的临床 UI 原语与外观主题引擎保持独立，不得导入业务包或耦合医院实体。',
     }),

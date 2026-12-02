@@ -46,7 +46,7 @@
 
 ### 确定性与故障注入
 
-- 生成请求固定 Provider commit、localization hash、模块模式、人口参数和 seed；相同来源 Bundle 的 Index Encounter 选择、历史／真值闭包与 case type 保持确定。
+- `GoldenCaseCompiler` 与 `Case Pack` 编译固定来源内容哈希、契约版本与确定性编译规则，`Epoch` 重放固定相同 Case Revision 与派生 seed；相同来源 Bundle 的 Index Encounter 选择、历史／真值闭包与 case type 保持确定。
 - Investigation resolver 先匹配 Case Truth 完全兼容的冻结 coding，并支持隐藏检验与功能检查 `Observation` 通过扩展 `urn:clinmesh:synthetic:truth-stage`（`initial`、`inpatient`、`repeat`、`follow-up` 及无标记兜底）按就诊阶段确定性选值：出院后跨就诊门诊复诊（`outpatient_case_source`）始终优先取 `follow-up`，同次就诊已有同编码终态报告时优先取 `repeat`，住院首次优先 `inpatient -> initial`，门诊首次优先 `initial`；所选阶段与就诊上下文计入 `inputHash` 独立冻结 `Investigation Result Snapshot`，在新 Epoch 重放时精确复用。功能检查同时支持 `urn:clinmesh:examination:ecg`／`tte` 指标与按 `exam-code` 区分的 `urn:clinmesh:examination:conclusion` 精确结论，保留 `clinmesh-authored` 零正常兜底与同阶段冲突拦截。作者来源快照标记 `case-truth-exact`，Synthea 快照标记 `synthea-exact`；缺失时按 Adult Reference Baseline 确定性生成，仅无规则 LOINC 叶子调用受限模型。
 - 支付与 LIS 模拟器确定性覆盖 `success`、`declined`、`ambiguous` 及 outbox retryable failure、租约回收与重复消费；当前 replay 是 Case Revision 到新 Epoch 的重新物化，而非 command-log replay。
 - 数据库备份的 canonical state hash 覆盖 FHIR current/history 与除派生 Search 索引、迁移和运行时元数据外的全部持久领域表，递归排除 FHIR `lastUpdated`、自引用哈希列以及问诊对话表 `message_text`／回执 `messageText`（轮次顺序、来源、档案版本和审计元数据仍参与计算）；`db:restore` 合并最新按日门诊号高水位后重算的新目标库 hash 允许与旧备份不同，见[数据库运维](storage.md#database-operations)与[部署指南](../guides/deployment.md#生产构建与-nodejs-直跑)。

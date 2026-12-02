@@ -4,6 +4,7 @@ import {
   FileStat,
   FileType,
   MountMode,
+  type CommandContext,
   type PathSpec,
   type Policy,
   type VfsContext,
@@ -34,40 +35,25 @@ export const CLINMESH_MIRAGE_MOUNTS = [
 
 export type ClinMeshMirageMountPath = (typeof CLINMESH_MIRAGE_MOUNTS)[number]
 
-/**
- * Mirage `SessionProfile.paths.hide` patterns enforcing hard `Case Truth`,
- * `Hidden Fact`, and `Secrets` isolation across `ls`, `find`, `grep`, `cat`,
- * `stat`, and `ws.vfs.read` (`ENOENT`).
- *
- * Mirage's `SessionProfile` requires every entry to be either an absolute path
- * pattern (starting with `/`) or a slashless component name glob (e.g. `*foo*`).
- */
-export const CLINMESH_MIRAGE_HIDE_PATTERNS = [
-  '/**/truth',
-  '/**/truth/**',
-  '/**/truth.json',
-  '*case-truth*',
-  '*case_truth*',
-  '*synthetic_case_truth*',
-  '*hidden-fact*',
-  '*hidden_fact*',
-  '/**/hidden',
-  '/**/hidden/**',
-  '*raw_source_json*',
-  '/**/secrets',
-  '/**/secrets/**',
-  '.secrets*',
-  '/**/secrets.json',
-] as const
-
-const FORBIDDEN_EXACT_SEGMENTS = new Set([
+const FORBIDDEN_HIDE_DIRECTORIES = [
   'truth',
-  'truth.json',
   'hidden',
   'secrets',
-  'secrets.json',
-  '.secrets',
-])
+] as const
+
+const FORBIDDEN_HIDE_PREFIX_GLOBS = [
+  'truth.*',
+  'secret.*',
+  'secrets.*',
+  '.secrets*',
+  '.env.*',
+] as const
+
+const FORBIDDEN_HIDE_EXACT_FILENAMES = [
+  '.env',
+  'golden-case.json',
+  'case-source.json',
+] as const
 
 const FORBIDDEN_SEGMENT_SUBSTRINGS = [
   'case-truth',
@@ -80,10 +66,120 @@ const FORBIDDEN_SEGMENT_SUBSTRINGS = [
   'hiddenfact',
   'unrevealed-fact',
   'unrevealed_fact',
+  'unrevealedfact',
   'raw_source_json',
   'raw-source-json',
   '.secrets',
 ] as const
+
+/**
+ * Mirage `SessionProfile.paths.hide` patterns enforcing hard `Case Truth`,
+ * `Hidden Fact`, and `Secrets` isolation across `ls`, `find`, `grep` (silent
+ * exclusion) and direct `cat`, `stat`, and `ws.vfs.read` (`ENOENT`).
+ *
+ * Mirage's `SessionProfile` requires every entry to be either an absolute path
+ * pattern (starting with `/`) or a slashless component name glob (e.g. `*foo*`).
+ */
+export const CLINMESH_MIRAGE_HIDE_PATTERNS = [
+  '/**/truth',
+  '/**/truth/**',
+  'truth.*',
+  '/**/hidden',
+  '/**/hidden/**',
+  '/**/secrets',
+  '/**/secrets/**',
+  'secret.*',
+  'secrets.*',
+  '.secrets*',
+  '/**/.env',
+  '.env.*',
+  '/**/golden-case.json',
+  '/**/case-source.json',
+  '*case-truth*',
+  '*case_truth*',
+  '*casetruth*',
+  '*synthetic_case_truth*',
+  '*synthetic-case-truth*',
+  '*hidden-fact*',
+  '*hidden_fact*',
+  '*hiddenfact*',
+  '*unrevealed-fact*',
+  '*unrevealed_fact*',
+  '*unrevealedfact*',
+  '*raw_source_json*',
+  '*raw-source-json*',
+] as const
+
+const FORBIDDEN_EXACT_SEGMENTS = new Set<string>([
+  ...FORBIDDEN_HIDE_DIRECTORIES,
+  '.secrets',
+  ...FORBIDDEN_HIDE_EXACT_FILENAMES,
+])
+
+const FORBIDDEN_SEGMENT_PREFIXES = [
+  'truth.',
+  'secret.',
+  'secrets.',
+  '.secrets',
+  '.env.',
+] as const
+
+const BLOCKED_NETWORK_COMMANDS = new Set([
+  'curl',
+  'wget',
+])
+
+/**
+ * Converts an ASCII literal or glob fragment to a case-insensitive Mirage glob
+ * by replacing every ASCII letter `a-z`/`A-Z` with `[Aa]`.
+ */
+export function toCaseInsensitiveGlob(literal: string): string {
+  let result = ''
+  for (const ch of literal) {
+    if (ch >= 'a' && ch <= 'z') {
+      result += `[${ch.toUpperCase()}${ch}]`
+    } else if (ch >= 'A' && ch <= 'Z') {
+      result += `[${ch}${ch.toLowerCase()}]`
+    } else {
+      result += ch
+    }
+  }
+  return result
+}
+
+function buildCaseInsensitiveHidePatterns(): readonly string[] {
+  const patterns = new Set<string>(CLINMESH_MIRAGE_HIDE_PATTERNS)
+
+  for (const dir of FORBIDDEN_HIDE_DIRECTORIES) {
+    const ci = toCaseInsensitiveGlob(dir)
+    patterns.add(ci)
+    patterns.add(`/**/${ci}`)
+    patterns.add(`/**/${ci}/**`)
+  }
+
+  for (const prefixGlob of FORBIDDEN_HIDE_PREFIX_GLOBS) {
+    const ci = toCaseInsensitiveGlob(prefixGlob)
+    patterns.add(ci)
+    patterns.add(`/**/${ci}`)
+    patterns.add(`/**/${ci}/**`)
+  }
+
+  for (const filename of FORBIDDEN_HIDE_EXACT_FILENAMES) {
+    const ci = toCaseInsensitiveGlob(filename)
+    patterns.add(ci)
+    patterns.add(`/**/${ci}`)
+    patterns.add(`/**/${ci}/**`)
+  }
+
+  for (const needle of FORBIDDEN_SEGMENT_SUBSTRINGS) {
+    const ci = toCaseInsensitiveGlob(needle)
+    patterns.add(`*${ci}*`)
+    patterns.add(`/**/*${ci}*`)
+    patterns.add(`/**/*${ci}*/**`)
+  }
+
+  return [...patterns]
+}
 
 /**
  * Normalized field keys scrubbed recursively during read-only VFS projection so
@@ -159,14 +255,22 @@ export function scrubHiddenFields<T>(value: T): T {
 
 /**
  * Returns true if any path segment references forbidden Case Truth, Hidden
- * Facts, raw source JSON, or secrets (case-insensitive defense-in-depth check).
+ * Facts, raw source JSON, Case Pack truth files, or secrets (case-insensitive
+ * defense-in-depth check that splits on both `/` and `\` and trims per segment).
  */
 export function isForbiddenClinMeshMiragePath(virtualPath: string): boolean {
-  const normalized = virtualPath.replaceAll('\\', '/').toLowerCase()
-  const segments = normalized.split('/').filter(segment => segment.length > 0)
+  const segments = virtualPath
+    .split(/[\\/]/)
+    .map(segment => segment.trim().toLowerCase())
+    .filter(segment => segment.length > 0)
   for (const segment of segments) {
     if (FORBIDDEN_EXACT_SEGMENTS.has(segment)) {
       return true
+    }
+    for (const prefix of FORBIDDEN_SEGMENT_PREFIXES) {
+      if (segment.startsWith(prefix)) {
+        return true
+      }
     }
     for (const needle of FORBIDDEN_SEGMENT_SUBSTRINGS) {
       if (segment.includes(needle)) {
@@ -177,15 +281,48 @@ export function isForbiddenClinMeshMiragePath(virtualPath: string): boolean {
   return false
 }
 
-function normalizeVirtualFilePath(rawPath: string): string {
-  const replaced = rawPath.replaceAll('\\', '/').trim()
-  const segments = replaced.split('/').filter(segment => segment.length > 0 && segment !== '.')
+/**
+ * Normalizes trusted internal virtual file keys when materializing a read-only
+ * tree. Rejects backslashes, NUL bytes, and `..` segments without trimming or
+ * rewriting path components.
+ */
+function normalizeBuiltTreePath(rawPath: string): string {
+  if (rawPath.includes('\\') || rawPath.includes('\0')) {
+    throw new Error(`Virtual file path must not contain backslashes or NUL bytes: ${rawPath}`)
+  }
+  const segments = rawPath.split('/').filter(segment => segment.length > 0 && segment !== '.')
   for (const segment of segments) {
     if (segment === '..') {
       throw new Error(`Virtual file path must not contain "..": ${rawPath}`)
     }
   }
   return segments.length === 0 ? '/' : `/${segments.join('/')}`
+}
+
+/**
+ * Strictly resolves an untrusted POSIX lookup `PathSpec` matching Mirage's
+ * path semantics without `.trim()` or backslash rewriting. Paths containing
+ * `\`, `\0`, or `..` segments fail cleanly with `ENOENT`.
+ */
+function resolveLookupPath(target: PathSpec, errorPath: PathSpec = target): string {
+  const raw = target.mountPath
+  if (raw.includes('\\') || raw.includes('\0')) {
+    throw enoent(errorPath)
+  }
+  const segments = raw.split('/').filter(segment => segment.length > 0 && segment !== '.')
+  for (const segment of segments) {
+    if (segment === '..') {
+      throw enoent(errorPath)
+    }
+  }
+  return segments.length === 0 ? '/' : `/${segments.join('/')}`
+}
+
+function normalizeCommandBasename(command: string): string {
+  const trimmed = command.trim()
+  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  const base = slashIdx === -1 ? trimmed : trimmed.slice(slashIdx + 1)
+  return base.toLowerCase()
 }
 
 function sanitizeFileSegment(raw: string): string {
@@ -229,7 +366,7 @@ function buildMaterializedTree(
   const dirs = new Set<string>(['/'])
 
   for (const [rawPath, content] of Object.entries(entries)) {
-    const filePath = normalizeVirtualFilePath(rawPath)
+    const filePath = normalizeBuiltTreePath(rawPath)
     if (filePath === '/') continue
     files.set(filePath, encodeFileValue(content))
     let cursor = filePath.slice(0, filePath.lastIndexOf('/'))
@@ -329,7 +466,7 @@ export class ClinMeshReadOnlyVFS extends BaseVFS {
 
   override async stat(path: PathSpec): Promise<FileStat> {
     const tree = await this.#tree()
-    const normalized = normalizeVirtualFilePath(path.mountPath)
+    const normalized = resolveLookupPath(path)
     const found = this.#statKey(tree, normalized)
     if (found !== null) return found
     this.#assertParentsExistOrThrow(tree, path, normalized)
@@ -339,7 +476,7 @@ export class ClinMeshReadOnlyVFS extends BaseVFS {
   override async readdir(path: PathSpec): Promise<readonly FileStat[]> {
     const tree = await this.#tree()
     const target = path.pattern !== null ? path.dir : path
-    const normalized = normalizeVirtualFilePath(target.mountPath)
+    const normalized = resolveLookupPath(target, path)
     if (tree.files.has(normalized)) {
       throw enotdir(path)
     }
@@ -370,7 +507,7 @@ export class ClinMeshReadOnlyVFS extends BaseVFS {
 
   override async read(path: PathSpec): Promise<Uint8Array> {
     const tree = await this.#tree()
-    const normalized = normalizeVirtualFilePath(path.mountPath)
+    const normalized = resolveLookupPath(path)
     if (tree.dirs.has(normalized)) {
       throw eisdir(path)
     }
@@ -385,15 +522,27 @@ export class ClinMeshReadOnlyVFS extends BaseVFS {
 
 /**
  * Builds the default fail-closed Mirage admission `Policy` for ClinMesh:
+ * - Denies outbound network client builtins (`curl`, `wget`) at `preCommand`
+ *   before any DNS lookup or socket call can fire.
  * - Denies ANY mutating VFS operation (`write`, `unlink`, `mkdir`, `rmdir`,
  *   `rename`, `setattr`, `truncate`, `append`, etc.).
  * - Denies ANY VFS access whose virtual or mount path contains Case Truth,
- *   Hidden Fact, raw source JSON, or secret segments (defense-in-depth beside
- *   Mirage's native `SessionProfile` hide layer).
- * - Denies outbound network connections.
+ *   Hidden Fact, raw source JSON, Case Pack truth files, or secret segments
+ *   (defense-in-depth beside Mirage's native `SessionProfile` hide layer).
+ * - Denies outbound network connections at `preNetwork`.
  */
 export function createClinMeshMiragePolicy(): Policy {
   return {
+    preCommand(ctx: CommandContext) {
+      const cmdName = normalizeCommandBasename(ctx.command)
+      if (BLOCKED_NETWORK_COMMANDS.has(cmdName)) {
+        return {
+          kind: 'deny',
+          reason: `Network command "${cmdName}" is disabled in ClinMesh Mirage workspaces`,
+        }
+      }
+      return null
+    },
     preVfs(ctx: VfsContext) {
       if (
         ctx.write === true
@@ -425,20 +574,9 @@ export function createClinMeshMiragePolicy(): Policy {
   }
 }
 
-const CASE_INSENSITIVE_EXTRA_HIDE_PATTERNS = [
-  '/**/[Tt][Rr][Uu][Tt][Hh]',
-  '/**/[Tt][Rr][Uu][Tt][Hh]/**',
-  '/**/[Tt][Rr][Uu][Tt][Hh].[Jj][Ss][Oo][Nn]',
-  '/**/[Hh][Ii][Dd][Dd][Ee][Nn]',
-  '/**/[Hh][Ii][Dd][Dd][Ee][Nn]/**',
-  '/**/[Ss][Ee][Cc][Rr][Ee][Tt][Ss]',
-  '/**/[Ss][Ee][Cc][Rr][Ee][Tt][Ss]/**',
-  '/**/[Ss][Ee][Cc][Rr][Ee][Tt][Ss].[Jj][Ss][Oo][Nn]',
-] as const
-
 /**
  * Compiles the canonical ClinMesh read-only Mirage `SessionProfile` with hard
- * Case Truth / Hidden Fact / Secrets hiding and `network: false`.
+ * case-insensitive Case Truth / Hidden Fact / Secrets hiding and `network: false`.
  */
 export function createClinMeshSessionProfile(
   extraHidePatterns: readonly string[] = [],
@@ -446,8 +584,7 @@ export function createClinMeshSessionProfile(
   return SessionProfile({
     paths: {
       hide: [
-        ...CLINMESH_MIRAGE_HIDE_PATTERNS,
-        ...CASE_INSENSITIVE_EXTRA_HIDE_PATTERNS,
+        ...buildCaseInsensitiveHidePatterns(),
         ...extraHidePatterns,
       ],
     },
@@ -537,12 +674,23 @@ export interface ClinMeshClinicalReadViewProvider {
   listMentions(): Promise<readonly unknown[]> | readonly unknown[]
 }
 
+export interface ClinMeshCatalogRestrictedNotice {
+  readonly roleCode: string
+  readonly reason?: string | undefined
+}
+
+export interface ClinMeshLakehouseRestrictedNotice {
+  readonly reason: string
+}
+
 export interface CreateClinMeshMirageWorkspaceOptions {
   readonly workspaceId?: string
   readonly catalog?: ClinMeshCatalogVfsProvider
+  readonly catalogRestricted?: ClinMeshCatalogRestrictedNotice
   readonly reference?: ClinMeshReferenceVfsProvider
   readonly guidelines?: ClinMeshGuidelinesVfsProvider
   readonly lakehouse?: ClinMeshLakehouseVfsProvider
+  readonly lakehouseRestricted?: ClinMeshLakehouseRestrictedNotice
   readonly cases?: ClinMeshCasesVfsProvider
   readonly clinicalReadView?: ClinMeshClinicalReadViewProvider
   /**
@@ -565,6 +713,7 @@ export interface CreateClinMeshMirageWorkspaceOptions {
 
 async function buildCatalogFiles(
   provider: ClinMeshCatalogVfsProvider | undefined,
+  restricted: ClinMeshCatalogRestrictedNotice | undefined,
 ): Promise<Record<string, string>> {
   const files: Record<string, string> = {
     '/README.md': [
@@ -577,6 +726,28 @@ async function buildCatalogFiles(
       '- `assets/<id>.json`: Per-asset manifest and lineage metadata.',
       '',
     ].join('\n'),
+  }
+  if (restricted !== undefined) {
+    files['/status.json'] = formatJson({
+      restricted: true,
+      roleCode: restricted.roleCode,
+      ...(restricted.reason === undefined ? {} : { reason: restricted.reason }),
+      assets: [],
+      packs: [],
+      activations: [],
+      remotes: [],
+    })
+    files['/assets.json'] = formatJson([])
+    files['/packs.json'] = formatJson({
+      restricted: true,
+      roleCode: restricted.roleCode,
+      installed: [],
+      active: [],
+      workspaceDeclarative: [],
+    })
+    files['/activations.json'] = formatJson([])
+    files['/remotes.json'] = formatJson([])
+    return files
   }
   if (provider === undefined) {
     files['/assets.json'] = formatJson([])
@@ -711,6 +882,7 @@ async function buildGuidelinesFiles(
 
 async function buildLakehouseFiles(
   provider: ClinMeshLakehouseVfsProvider | undefined,
+  restricted: ClinMeshLakehouseRestrictedNotice | undefined,
 ): Promise<Record<string, string>> {
   const files: Record<string, string> = {
     '/README.md': [
@@ -722,8 +894,19 @@ async function buildLakehouseFiles(
       '',
     ].join('\n'),
   }
+  if (restricted !== undefined) {
+    files['/status.json'] = formatJson({
+      enabled: false,
+      active: false,
+      restricted: true,
+      reason: restricted.reason,
+      tableCount: 0,
+    })
+    return files
+  }
   if (provider === undefined) {
     files['/status.json'] = formatJson({
+      enabled: false,
       active: false,
       reason: 'Optional lakehouse module is disabled or inactive; DuckDB was not loaded',
       tableCount: 0,
@@ -818,7 +1001,7 @@ async function buildCasesFiles(
 
   if (extraCasesFiles !== undefined) {
     for (const [rawPath, content] of Object.entries(extraCasesFiles)) {
-      files[normalizeVirtualFilePath(rawPath)] = content
+      files[normalizeBuiltTreePath(rawPath)] = content
     }
   }
 
@@ -874,7 +1057,7 @@ export function createClinMeshMirageWorkspace(
   const modifiedAt = options.modifiedAt ?? '2026-01-01T00:00:00.000Z'
 
   const catalogVfs = new ClinMeshReadOnlyVFS(
-    () => buildCatalogFiles(options.catalog),
+    () => buildCatalogFiles(options.catalog, options.catalogRestricted),
     {
       name: 'clinmesh-catalog',
       vfsMd: 'Read-only ClinMesh Data Catalog projection (`assets.json`, `packs.json`, `activations.json`, `remotes.json`).',
@@ -901,7 +1084,7 @@ export function createClinMeshMirageWorkspace(
   )
 
   const lakehouseVfs = new ClinMeshReadOnlyVFS(
-    () => buildLakehouseFiles(options.lakehouse),
+    () => buildLakehouseFiles(options.lakehouse, options.lakehouseRestricted),
     {
       name: 'clinmesh-lakehouse',
       vfsMd: 'Read-only ClinMesh Lakehouse projection (`status.json`, `tables.json`, `tables/<name>/*`).',

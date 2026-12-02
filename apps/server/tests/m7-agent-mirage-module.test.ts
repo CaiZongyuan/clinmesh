@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDuckDbLoaded } from '@clinmesh/data-foundation/lakehouse'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AuditQuery } from '../src/kernel/index.ts'
 import { AGENT_MIRAGE_PORT } from '../src/modules/agent-mirage/ports.ts'
 import {
   CANONICAL_MODULE_CATALOG,
@@ -35,8 +36,9 @@ async function mirageExec(
     readonly command: string
     readonly encounterId?: string
     readonly caseId?: string
-    readonly approvedHighRiskOperationIds?: readonly string[]
+    readonly approvalToken?: string
   },
+  extraHeaders: Readonly<Record<string, string>> = {},
 ) {
   const response = await runtime.app.request('/api/agent/mirage/v1/exec', {
     method: 'POST',
@@ -44,6 +46,7 @@ async function mirageExec(
       cookie,
       origin: 'http://localhost',
       'content-type': 'application/json',
+      ...extraHeaders,
     },
     body: JSON.stringify(payload),
   })
@@ -53,6 +56,36 @@ async function mirageExec(
     stderr: string
     exitCode: number
     decision: { kind: string; reason: string; policy: string; askId: string | null } | null
+  }
+}
+
+async function issueMirageApproval(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+  cookie: string,
+  payload: {
+    readonly operationId: string
+    readonly params?: Readonly<Record<string, unknown>>
+    readonly query?: Readonly<Record<string, unknown>>
+    readonly body?: Readonly<Record<string, unknown>>
+    readonly reason?: string
+  },
+) {
+  const response = await runtime.app.request('/api/agent/mirage/v1/approvals', {
+    method: 'POST',
+    headers: {
+      cookie,
+      origin: 'http://localhost',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  expect(response.status).toBe(201)
+  return await response.json() as {
+    approvalId: string
+    approvalToken: string
+    operationId: string
+    payloadDigest: string
+    expiresAt: string
   }
 }
 
@@ -191,6 +224,16 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       })
       expect(execResp.status).toBe(503)
       expect(await execResp.json()).toMatchObject({
+        error: { code: 'MODULE_DISABLED' },
+      })
+
+      const approvalResp = await runtime.app.request('/api/agent/mirage/v1/approvals', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ operationId: 'encounter.diagnosis.confirm' }),
+      })
+      expect(approvalResp.status).toBe(503)
+      expect(await approvalResp.json()).toMatchObject({
         error: { code: 'MODULE_DISABLED' },
       })
     } finally {
@@ -414,8 +457,24 @@ describe('M7a Optional L4 Agent Mirage module', () => {
 
       const lhStatus = await mirageExec(runtime, doctorCookie, { command: 'cat /data/lakehouse/status.json' })
       expect(lhStatus.exitCode).toBe(0)
-      expect(JSON.parse(lhStatus.stdout)).toMatchObject({ active: false, tableCount: 0 })
+      expect(JSON.parse(lhStatus.stdout)).toMatchObject({
+        enabled: false,
+        active: false,
+        restricted: true,
+        tableCount: 0,
+      })
       expect(isDuckDbLoaded()).toBe(false)
+
+      const legacySelfApproveRejected = await runtime.app.request('/api/agent/mirage/v1/exec', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin: 'http://localhost', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          command: 'ls /data/reference',
+          approvedHighRiskOperationIds: ['encounter.diagnosis.confirm'],
+        }),
+      })
+      expect(legacySelfApproveRejected.status).toBe(400)
+      expect(await legacySelfApproveRejected.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } })
 
       const refStatus = await mirageExec(runtime, doctorCookie, { command: 'cat /data/reference/status.json' })
       expect(refStatus.exitCode).toBe(0)
@@ -470,11 +529,21 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       expect(clinicalCatalog.ok).toBe(true)
       const diagItem = clinicalCatalog.data.diagnoses[0]!
 
-      const caseRead = await mirageExec(runtime, doctorCookie, {
-        command: `clinmesh ops run doctor.case.get --params '${JSON.stringify({ caseId: outpatientCaseId })}'`,
-      })
-      expect(caseRead.exitCode).toBe(0)
-      const caseDetail = JSON.parse(caseRead.stdout) as {
+      // H5: Forwarding ONLY cookie auth — a format-valid unverified/spoofed Agent Bearer token
+      // passes outer Origin+Cookie auth on /exec and MUST NOT be forwarded to OperationClient
+      // (forwarding it would fail with 401 AGENT_TOKEN_INVALID or split identity to another actor).
+      const caseReadWithSpoofedAuth = await mirageExec(
+        runtime,
+        doctorCookie,
+        {
+          command: `clinmesh ops run doctor.case.get --params '${JSON.stringify({ caseId: outpatientCaseId })}'`,
+        },
+        {
+          authorization: `Bearer cma_${'a'.repeat(40)}`,
+        },
+      )
+      expect(caseReadWithSpoofedAuth.exitCode, caseReadWithSpoofedAuth.stderr).toBe(0)
+      const caseDetail = JSON.parse(caseReadWithSpoofedAuth.stdout) as {
         ok: true
         data: { encounter: { id: string; versionId: string }; diagnosis?: { draftVersion?: number } }
       }
@@ -509,36 +578,174 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       expect(draftJson2.idempotencyKey).toBe(draftJson1.idempotencyKey)
       expect(draftJson2.data.auditId).toBe(draftJson1.data.auditId)
 
-      // 8. Virtual clinmesh CLI: high-risk-write (`encounter.diagnosis.confirm`) blocked WITHOUT approvedHighRiskOperationIds, succeeds WITH explicit approval
-      const confirmCmd = `clinmesh ops run encounter.diagnosis.confirm --params '${JSON.stringify({
-        encounterId: registered.encounterId,
-      })}' --body '${JSON.stringify({
-        encounterVersion,
-        expectedDraftVersion: 1,
-      })}' --approved`
-
-      const blockedConfirm = await mirageExec(runtime, doctorCookie, { command: confirmCmd })
-      expect(blockedConfirm.exitCode).toBe(1)
-      expect(blockedConfirm.stderr).toContain('APPROVAL_DENIED')
-
-      const approvedConfirm = await mirageExec(runtime, doctorCookie, {
-        command: confirmCmd,
-        approvedHighRiskOperationIds: ['encounter.diagnosis.confirm'],
+      // 8. H3: Server-issued single-use payload-bound high-risk approval token + real audit_log verification
+      const unauthApprovalMalformed = await runtime.app.request('/api/agent/mirage/v1/approvals', {
+        method: 'POST',
+        headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+        body: '{malformed-json',
       })
-      expect(approvedConfirm.exitCode, approvedConfirm.stderr).toBe(0)
-      const confirmJson = JSON.parse(approvedConfirm.stdout) as {
+      expect(unauthApprovalMalformed.status).toBe(401)
+      expect(await unauthApprovalMalformed.json()).toMatchObject({ error: { code: 'AUTHENTICATION_REQUIRED' } })
+
+      const approvalMissingOrigin = await runtime.app.request('/api/agent/mirage/v1/approvals', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ operationId: 'encounter.diagnosis.confirm' }),
+      })
+      expect(approvalMissingOrigin.status).toBe(403)
+      expect(await approvalMissingOrigin.json()).toMatchObject({ error: { code: 'CSRF_REJECTED' } })
+
+      for (const invalidOp of ['auth.sign-in', 'nonexistent.op', 'doctor.case.get', 'encounter.diagnosis.draft.set']) {
+        const badApprovalResp = await runtime.app.request('/api/agent/mirage/v1/approvals', {
+          method: 'POST',
+          headers: { cookie: doctorCookie, origin: 'http://localhost', 'content-type': 'application/json' },
+          body: JSON.stringify({ operationId: invalidOp }),
+        })
+        expect(badApprovalResp.status, `Expected 400 for approval of ${invalidOp}`).toBe(400)
+      }
+
+      const confirmParams = { encounterId: registered.encounterId }
+      const confirmBody = { encounterVersion, expectedDraftVersion: 1 }
+      const confirmCmdBase = `clinmesh ops run encounter.diagnosis.confirm --params '${JSON.stringify(
+        confirmParams,
+      )}' --body '${JSON.stringify(confirmBody)}'`
+      const confirmCmdWithFlag = `${confirmCmdBase} --approved`
+
+      // (a) Unapproved high-risk op without --approved or approvalToken fails (`APPROVAL_REQUIRED`)
+      const blockedNoFlag = await mirageExec(runtime, doctorCookie, { command: confirmCmdBase })
+      expect(blockedNoFlag.exitCode).toBe(1)
+      expect(blockedNoFlag.stderr).toContain('APPROVAL_REQUIRED')
+
+      // (b) `--approved` alone without `approvalToken` fails (`APPROVAL_DENIED`)
+      const blockedFlagOnly = await mirageExec(runtime, doctorCookie, { command: confirmCmdWithFlag })
+      expect(blockedFlagOnly.exitCode).toBe(1)
+      expect(blockedFlagOnly.stderr).toContain('APPROVAL_DENIED')
+
+      // Issue a real server-scoped single-use approval token for exact params + body
+      const approval = await issueMirageApproval(runtime, doctorCookie, {
+        operationId: 'encounter.diagnosis.confirm',
+        params: confirmParams,
+        body: confirmBody,
+        reason: 'Clinician confirmed primary diagnosis',
+      })
+      expect(approval.operationId).toBe('encounter.diagnosis.confirm')
+      expect(approval.approvalToken.length).toBeGreaterThanOrEqual(32)
+
+      // (c) Valid `approvalToken` WITHOUT `--approved` flag fails (`APPROVAL_REQUIRED`)
+      const blockedNoApprovedFlag = await mirageExec(runtime, doctorCookie, {
+        command: confirmCmdBase,
+        approvalToken: approval.approvalToken,
+      })
+      expect(blockedNoApprovedFlag.exitCode).toBe(1)
+      expect(blockedNoApprovedFlag.stderr).toContain('APPROVAL_REQUIRED')
+
+      // (d) Valid `approvalToken` + `--approved` with tampered `--params` fails (digest mismatch)
+      const tamperedParamsCmd = `clinmesh ops run encounter.diagnosis.confirm --params '${JSON.stringify({
+        encounterId: 'enc-tampered-other',
+      })}' --body '${JSON.stringify(confirmBody)}' --approved`
+      const blockedTamperedParams = await mirageExec(runtime, doctorCookie, {
+        command: tamperedParamsCmd,
+        approvalToken: approval.approvalToken,
+      })
+      expect(blockedTamperedParams.exitCode).toBe(1)
+      expect(blockedTamperedParams.stderr).toContain('APPROVAL_DENIED')
+
+      // (e) Valid `approvalToken` + `--approved` with tampered `--body` fails (digest mismatch)
+      const tamperedBodyCmd = `clinmesh ops run encounter.diagnosis.confirm --params '${JSON.stringify(
+        confirmParams,
+      )}' --body '${JSON.stringify({
+        encounterVersion,
+        expectedDraftVersion: 99,
+      })}' --approved`
+      const blockedTamperedBody = await mirageExec(runtime, doctorCookie, {
+        command: tamperedBodyCmd,
+        approvalToken: approval.approvalToken,
+      })
+      expect(blockedTamperedBody.exitCode).toBe(1)
+      expect(blockedTamperedBody.stderr).toContain('APPROVAL_DENIED')
+
+      // (f) Another actor/role (`registrar`) CANNOT use Doctor's `approvalToken`
+      const blockedWrongActor = await mirageExec(runtime, registrarCookie, {
+        command: confirmCmdWithFlag,
+        approvalToken: approval.approvalToken,
+      })
+      expect(blockedWrongActor.exitCode).toBe(1)
+      expect(blockedWrongActor.stderr).toContain('APPROVAL_DENIED')
+
+      // (g) Valid `approvalToken` + `--approved` in chained `cmd1 && cmd2`: cmd1 executes ONCE, cmd2 is blocked (single-use!)
+      const chainedRes = await mirageExec(runtime, doctorCookie, {
+        command: `${confirmCmdWithFlag} && ${confirmCmdWithFlag}`,
+        approvalToken: approval.approvalToken,
+      })
+      expect(chainedRes.exitCode).toBe(1)
+      expect(chainedRes.stderr).toContain('APPROVAL_DENIED')
+      const confirmJson = JSON.parse(chainedRes.stdout) as {
         ok: true
         operationId: string
+        idempotencyKey: string
         data: { auditId: string; data: { confirmation: { entries: Array<{ code: string }> } } }
       }
       expect(confirmJson.operationId).toBe('encounter.diagnosis.confirm')
       expect(confirmJson.data.data.confirmation.entries.length).toBeGreaterThan(0)
+
+      // (h) Blacklisted operation attempt writes real audit record too
+      const blacklistedRes = await mirageExec(runtime, doctorCookie, {
+        command: 'clinmesh ops run auth.sign-in',
+      })
+      expect(blacklistedRes.exitCode).toBe(1)
+      expect(blacklistedRes.stderr).toContain('OPERATION_BLACKLISTED')
+
+      // (i) Verify real `audit_log` + FHIR `AuditEvent` entries for blacklisted, approval-blocked, and approved/executed attempts with zero token/cookie leakage
+      const auditContext = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+      const mirageAuditRows = new AuditQuery(runtime.database)
+        .list(auditContext)
+        .filter(row => row.operation === 'agent.mirage.operation')
+      expect(mirageAuditRows.length).toBeGreaterThanOrEqual(4)
+
+      const auditDetails = mirageAuditRows.map((row) => {
+        const auditEvent = runtime.fhir.read(auditContext, 'AuditEvent', row.auditId) as {
+          entity?: Array<{ detail?: Array<{ type?: { text?: string }; valueString?: string }> }>
+        }
+        const detailMap = Object.fromEntries(
+          (auditEvent.entity?.[0]?.detail ?? []).map(item => [item.type?.text ?? '', item.valueString ?? '']),
+        )
+        const serializedEvent = JSON.stringify(auditEvent)
+        expect(serializedEvent).not.toContain(approval.approvalToken)
+        expect(serializedEvent).not.toContain(doctorCookie)
+        return { row, detailMap }
+      })
+
+      expect(
+        auditDetails.some(
+          entry => entry.row.outcome === 'failed'
+            && entry.detailMap.operationId === 'auth.sign-in'
+            && entry.detailMap.outcome === 'blacklisted',
+        ),
+      ).toBe(true)
+
+      expect(
+        auditDetails.some(
+          entry => entry.row.outcome === 'failed'
+            && entry.detailMap.operationId === 'encounter.diagnosis.confirm'
+            && entry.detailMap.outcome === 'approval-blocked',
+        ),
+      ).toBe(true)
+
+      expect(
+        auditDetails.some(
+          entry => entry.row.outcome === 'success'
+            && entry.detailMap.operationId === 'encounter.diagnosis.confirm'
+            && entry.detailMap.outcome === 'executed'
+            && entry.detailMap.approvalId === approval.approvalId
+            && entry.detailMap.idempotencyKey === confirmJson.idempotencyKey,
+        ),
+      ).toBe(true)
     } finally {
       await runtime.close()
     }
   })
 
-  it('projects live DuckLake tables into /data/lakehouse when both lakehouse and agent-mirage are enabled', async () => {
+  it('enforces administrator RBAC on /data/lakehouse, /data/catalog, and admin /data/cases packs while allowing admin reads (H2)', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m7a-lakehouse-'))
     directories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -557,6 +764,7 @@ describe('M7a Optional L4 Agent Mirage module', () => {
     try {
       expect(runtime.moduleHost.bootedModules).toEqual(expect.arrayContaining(['lakehouse', 'agent-mirage']))
       const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
+      const doctorCookie = await signIn(runtime, password, 'doctor@demo.clinmesh.local')
 
       const statusResp = await runtime.app.request('/api/agent/mirage/v1/status', {
         headers: { cookie: adminCookie },
@@ -568,7 +776,35 @@ describe('M7a Optional L4 Agent Mirage module', () => {
         operationClientAttached: true,
       })
 
-      // Ingest a real R4 FHIR bundle into DuckLake via the lakehouse pipeline
+      // Register a private admin S3 remote so /data/catalog/remotes.json is populated for admin
+      const remoteSecret = `SECRET-KEY-${randomUUID()}`
+      const createRemoteResp = await runtime.app.request('/api/data/v1/remotes', {
+        method: 'POST',
+        headers: {
+          cookie: adminCookie,
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          remote: {
+            id: 'admin-private-s3',
+            label: 'Admin Private S3',
+            kind: 's3',
+            visibility: 'private',
+            endpoint: 'https://s3.internal.example',
+            bucket: 'clinmesh-admin-packs',
+            region: 'us-east-1',
+          },
+          credentials: {
+            kind: 's3',
+            accessKeyId: 'AKIAEXAMPLEADMIN1234',
+            secretAccessKey: remoteSecret,
+          },
+        }),
+      })
+      expect(createRemoteResp.status).toBe(201)
+
+      // Ingest a real R4 FHIR bundle (containing '原发性高血压（隐蔽真值）') into DuckLake via the lakehouse pipeline
       const patientId = 'pat-mirage-lh-001'
       const pipelineResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
         method: 'POST',
@@ -598,7 +834,63 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       })
       expect(pipelineResp.status).toBe(201)
 
-      // Verify /data/lakehouse projects live DuckLake status, tables, schemas, snapshots, and rows!
+      // ── H2: Non-admin clinician (`outpatient-doctor`) MUST be restricted from lakehouse, admin catalog, and admin Case Packs ──
+      const doctorCondRows = await mirageExec(runtime, doctorCookie, {
+        command: 'cat /data/lakehouse/tables/clinical_conditions/rows.jsonl',
+      })
+      expect(doctorCondRows.exitCode).not.toBe(0)
+      expect(doctorCondRows.stdout).not.toContain('隐蔽真值')
+
+      const doctorLhStatus = await mirageExec(runtime, doctorCookie, {
+        command: 'cat /data/lakehouse/status.json',
+      })
+      expect(doctorLhStatus.exitCode).toBe(0)
+      expect(JSON.parse(doctorLhStatus.stdout)).toMatchObject({
+        enabled: false,
+        restricted: true,
+        reason: 'Administrator role required for lakehouse access',
+      })
+
+      const doctorGrepTruth = await mirageExec(runtime, doctorCookie, {
+        command: "grep -r '隐蔽真值' /data/lakehouse /data/cases /data/catalog /clinical/read-view",
+      })
+      expect(doctorGrepTruth.exitCode).not.toBe(0)
+      expect(doctorGrepTruth.stdout).not.toContain('隐蔽真值')
+
+      const doctorRemotes = await mirageExec(runtime, doctorCookie, {
+        command: 'cat /data/catalog/remotes.json',
+      })
+      expect(doctorRemotes.exitCode).toBe(0)
+      expect(JSON.parse(doctorRemotes.stdout)).toEqual([])
+      expect(doctorRemotes.stdout).not.toContain('admin-private-s3')
+
+      const doctorAssets = await mirageExec(runtime, doctorCookie, {
+        command: 'cat /data/catalog/assets.json',
+      })
+      expect(doctorAssets.exitCode).toBe(0)
+      expect(JSON.parse(doctorAssets.stdout)).toEqual([])
+
+      const doctorCatalogStatus = await mirageExec(runtime, doctorCookie, {
+        command: 'cat /data/catalog/status.json',
+      })
+      expect(doctorCatalogStatus.exitCode).toBe(0)
+      expect(JSON.parse(doctorCatalogStatus.stdout)).toMatchObject({
+        restricted: true,
+        roleCode: 'outpatient-doctor',
+        assets: [],
+        packs: [],
+        activations: [],
+        remotes: [],
+      })
+
+      const doctorCasesIndex = await mirageExec(runtime, doctorCookie, {
+        command: 'cat /data/cases/index.json',
+      })
+      expect(doctorCasesIndex.exitCode).toBe(0)
+      expect(JSON.parse(doctorCasesIndex.stdout)).toEqual([])
+      expect(doctorCasesIndex.stdout).not.toContain('mirage-golden-case-pack')
+
+      // ── Admin (`administrator`) continues to read authorized DuckLake tables, catalog, and Case Pack metadata cleanly ──
       const lhStatus = await mirageExec(runtime, adminCookie, { command: 'cat /data/lakehouse/status.json' })
       expect(lhStatus.exitCode).toBe(0)
       const parsedStatus = JSON.parse(lhStatus.stdout) as { active: boolean; tableCount: number }
@@ -629,11 +921,77 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       expect(obsRows.stdout).toContain('8480-6')
       expect(obsRows.stdout).toContain('146')
 
+      const adminRemotes = await mirageExec(runtime, adminCookie, { command: 'cat /data/catalog/remotes.json' })
+      expect(adminRemotes.exitCode).toBe(0)
+      expect(adminRemotes.stdout).toContain('admin-private-s3')
+      expect(adminRemotes.stdout).not.toContain(remoteSecret)
+
+      const adminAssets = await mirageExec(runtime, adminCookie, { command: 'cat /data/catalog/assets.json' })
+      expect(adminAssets.exitCode).toBe(0)
+      expect((JSON.parse(adminAssets.stdout) as unknown[]).length).toBeGreaterThan(0)
+
       // Verify /data/cases lists the installed Golden Case Pack metadata without leaking Case Truth
       const casesIndex = await mirageExec(runtime, adminCookie, { command: 'cat /data/cases/index.json' })
       expect(casesIndex.exitCode).toBe(0)
       expect(casesIndex.stdout).toContain('mirage-golden-case-pack')
       expect(casesIndex.stdout).not.toContain('隐蔽真值')
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  it('aborts in-flight Mirage executions when AgentMirageService.close() is called', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m7a-abort-'))
+    directories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'agent-mirage'],
+    })
+
+    try {
+      const doctorCookie = await signIn(runtime, password, 'doctor@demo.clinmesh.local')
+      const execPromise = runtime.app.request('/api/agent/mirage/v1/exec', {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ command: 'sleep 10' }),
+      })
+
+      // Give the shell execution a moment to enter `sleep 10`, then close the Mirage service
+      await new Promise(resolve => setTimeout(resolve, 60))
+      runtime.agentMirage?.close()
+
+      const resp = await execPromise
+      expect(resp.status).toBe(503)
+      expect(await resp.json()).toMatchObject({
+        error: { code: 'AGENT_MIRAGE_CLOSED' },
+      })
+
+      // Subsequent approval issuance after close also fails cleanly with 503
+      const postCloseApproval = await runtime.app.request('/api/agent/mirage/v1/approvals', {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ operationId: 'encounter.diagnosis.confirm' }),
+      })
+      expect(postCloseApproval.status).toBe(503)
+      expect(await postCloseApproval.json()).toMatchObject({
+        error: { code: 'AGENT_MIRAGE_CLOSED' },
+      })
     } finally {
       await runtime.close()
     }

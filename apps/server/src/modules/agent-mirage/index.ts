@@ -1,6 +1,9 @@
 export {
   AGENT_MIRAGE_PORT,
   AgentMirageError,
+  type AgentMirageApprovalInput,
+  type AgentMirageApprovalRequest,
+  type AgentMirageApprovalResponse,
   type AgentMirageErrorStatus,
   type AgentMirageExecInput,
   type AgentMirageExecRequest,
@@ -11,10 +14,12 @@ export {
 } from './ports.ts'
 export {
   MAX_MIRAGE_COMMAND_LENGTH,
+  agentMirageApprovalRequestSchema,
   agentMirageExecRequestSchema,
 } from './domain/schemas.ts'
 export {
   AgentMirageService,
+  type AgentMirageAuditEvent,
   type AgentMirageServiceOptions,
   type MirageReferenceSummarySnapshot,
 } from './application/agent-mirage-service.ts'

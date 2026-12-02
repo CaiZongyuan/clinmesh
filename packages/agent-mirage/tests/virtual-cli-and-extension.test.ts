@@ -1,10 +1,12 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  computeMirageOperationPayloadDigest,
   createClinMeshVirtualCli,
   deriveMirageIdempotencyKey,
   validateSafePathParam,
   type MirageAuthContext,
+  type MirageOperationAttemptEvent,
   type MirageOperationClient,
 } from '../src/cli.ts'
 import { createClinMeshMiragePiBridge } from '../src/extension.ts'
@@ -277,12 +279,14 @@ describe('Controlled virtual clinmesh CLI and pi-durable Mirage bridge', () => {
       await wsDenied.close()
     }
 
-    // (c) Explicit approval callback approves -> dispatches cleanly with Idempotency-Key
+    // (c) Explicit approval callback approves -> dispatches cleanly with Idempotency-Key & emits approvalId in audit hook
+    const attempts: MirageOperationAttemptEvent[] = []
     const approveCallback = vi.fn(async () => ({ approved: true as const, approvalId: 'appr-42' }))
     const approvedCli = createClinMeshVirtualCli({
       operationClient: { dispatch },
       auth: TEST_AUTH,
       approveHighRiskWrite: approveCallback,
+      onOperationAttempt: event => attempts.push(event),
     })
     const wsApproved = createClinMeshMirageWorkspace({ cli: approvedCli })
 
@@ -296,8 +300,75 @@ describe('Controlled virtual clinmesh CLI and pi-durable Mirage bridge', () => {
       })
       expect(approveCallback).toHaveBeenCalledTimes(1)
       expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(attempts).toEqual([
+        expect.objectContaining({
+          operationId: 'encounter.diagnosis.confirm',
+          risk: 'high-risk-write',
+          outcome: 'executed',
+          status: 200,
+          approvalId: 'appr-42',
+        }),
+      ])
     } finally {
       await wsApproved.close()
+    }
+  })
+
+  it('computes deterministic code-unit sorted payload digests, rejects conflicting path params, and validates GET encodeQuery inputs', async () => {
+    // 1. Deterministic code-unit canonicalJson digest (independent of object key order)
+    const digestA = computeMirageOperationPayloadDigest({
+      operationId: 'encounter.diagnosis.confirm',
+      params: { encounterId: 'enc-1' },
+      query: { z: '1', A: '2', a: '3' },
+      body: { expectedDraftVersion: 1, encounterVersion: '2' },
+    })
+    const digestB = computeMirageOperationPayloadDigest({
+      operationId: 'encounter.diagnosis.confirm',
+      params: { encounterId: 'enc-1' },
+      query: { a: '3', z: '1', A: '2' },
+      body: { encounterVersion: '2', expectedDraftVersion: 1 },
+    })
+    const digestTampered = computeMirageOperationPayloadDigest({
+      operationId: 'encounter.diagnosis.confirm',
+      params: { encounterId: 'enc-2' },
+      query: { a: '3', z: '1', A: '2' },
+      body: { encounterVersion: '2', expectedDraftVersion: 1 },
+    })
+    expect(digestA).toBe(digestB)
+    expect(digestA).not.toBe(digestTampered)
+
+    const dispatch = vi.fn<MirageOperationClient['dispatch']>(async () => Response.json({ ok: true }))
+    const cli = createClinMeshVirtualCli({
+      operationClient: { dispatch },
+      auth: TEST_AUTH,
+    })
+    const workspace = createClinMeshMirageWorkspace({ cli })
+
+    try {
+      // 2. Reject conflicting path-param key in --body when it disagrees with --params
+      const conflictBody = await workspace.shell(
+        `clinmesh ops run encounter.diagnosis.draft.set --params '{"encounterId":"enc-1"}' --body '{"encounterId":"enc-999","encounterVersion":"1","expectedDraftVersion":0,"entries":[]}'`,
+      )
+      expect(conflictBody.exitCode).toBe(1)
+      expect(conflictBody.stderrText).toContain('CONFLICTING_PATH_PARAM')
+
+      // 3. Reject conflicting path-param key in --query when it disagrees with --params
+      const conflictQuery = await workspace.shell(
+        `clinmesh ops run doctor.case.get --params '{"caseId":"case-1"}' --query '{"caseId":"case-2"}'`,
+      )
+      expect(conflictQuery.exitCode).toBe(1)
+      expect(conflictQuery.stderrText).toContain('CONFLICTING_PATH_PARAM')
+
+      // 4. Reject invalid query on GET operation with encodeQuery instead of falling back to unvalidated query
+      const invalidGetQuery = await workspace.shell(
+        `clinmesh ops run fhir.resource.search --params '{"resourceType":"Patient"}' --query '{"count":-5,"invalidField":"nope"}'`,
+      )
+      expect(invalidGetQuery.exitCode).toBe(1)
+      expect(invalidGetQuery.stderrText).toContain('INVALID_OPERATION_INPUT')
+
+      expect(dispatch).not.toHaveBeenCalled()
+    } finally {
+      await workspace.close()
     }
   })
 

@@ -7,6 +7,7 @@ import {
   createClinMeshMirageWorkspace,
   isForbiddenClinMeshMiragePath,
   scrubHiddenFields,
+  toCaseInsensitiveGlob,
 } from '../src/vfs.ts'
 
 describe('ClinMeshReadOnlyVFS and Mirage hide/read-only enforcement', () => {
@@ -45,6 +46,14 @@ describe('ClinMeshReadOnlyVFS and Mirage hide/read-only enforcement', () => {
     await expect(vfs.stat(PathSpec.fromStrPath('/does-not-exist'))).rejects.toThrow()
     await expect(vfs.read(PathSpec.fromStrPath('/nested'))).rejects.toThrow()
     await expect(vfs.readdir(PathSpec.fromStrPath('/README.md'))).rejects.toThrow()
+
+    // Strict POSIX lookup (H1): never trim trailing whitespace or rewrite backslashes
+    await expect(vfs.read(PathSpec.fromStrPath('/nested/data.json '))).rejects.toThrow()
+    await expect(vfs.stat(PathSpec.fromStrPath('/nested/data.json '))).rejects.toThrow()
+    await expect(vfs.readdir(PathSpec.fromStrPath('/nested '))).rejects.toThrow()
+    await expect(vfs.read(PathSpec.fromStrPath('/nested\\data.json'))).rejects.toThrow()
+    await expect(vfs.read(PathSpec.fromStrPath('/nested/data.json\0'))).rejects.toThrow()
+    await expect(vfs.read(PathSpec.fromStrPath('/nested/../README.md'))).rejects.toThrow()
   })
 
   it('scrubs Case Truth, Hidden Facts, raw source JSON, and unredacted secrets during projection', () => {
@@ -316,6 +325,171 @@ describe('ClinMeshReadOnlyVFS and Mirage hide/read-only enforcement', () => {
       await expect(workspace.vfs.write('/data/catalog/direct.txt', 'nope')).rejects.toThrow()
       await expect(workspace.vfs.unlink('/data/cases/case-1/visible-note.txt')).rejects.toThrow()
       await expect(workspace.vfs.mkdir('/data/cases/new-dir')).rejects.toThrow()
+    } finally {
+      await workspace.close()
+    }
+  })
+
+  it('blocks parser-differential bypass probes (trailing spaces, backslashes, NUL) with zero hidden bytes leaked (H1)', async () => {
+    const sentinel = 'PARSER_DIFF_SECRET_SENTINEL_7731'
+    const workspace = createClinMeshMirageWorkspace({
+      extraCasesFiles: {
+        '/case-1/visible-note.txt': 'Visible note\n',
+        '/case-1/truth.json': `{"diagnosis":"${sentinel}"}\n`,
+        '/case-1/secrets.json': `{"apiKey":"${sentinel}"}\n`,
+        '/case-1/truth/diagnosis.json': `{"hidden":"${sentinel}"}\n`,
+      },
+    })
+
+    try {
+      expect(isForbiddenClinMeshMiragePath('/data/cases/case-1/truth.json ')).toBe(true)
+      expect(isForbiddenClinMeshMiragePath('/data/cases/case-1/secrets.json ')).toBe(true)
+      expect(isForbiddenClinMeshMiragePath('/data/cases/case-1/truth ')).toBe(true)
+      expect(isForbiddenClinMeshMiragePath('/data/cases/case-1\\truth\\diagnosis.json')).toBe(true)
+
+      const probes = [
+        "cat '/data/cases/case-1/truth.json '",
+        "cat '/data/cases/case-1/secrets.json '",
+        "ls '/data/cases/case-1/truth '",
+        "cat '/data/cases/case-1\\truth\\diagnosis.json'",
+      ]
+      for (const cmd of probes) {
+        const res = await workspace.shell(cmd)
+        expect(res.exitCode, `Expected parser-differential probe to fail: ${cmd}`).not.toBe(0)
+        expect(res.stdoutText).not.toContain(sentinel)
+        expect(res.stderrText).not.toContain(sentinel)
+      }
+
+      await expect(workspace.vfs.read('/data/cases/case-1/truth.json ')).rejects.toThrow()
+      await expect(workspace.vfs.read('/data/cases/case-1/secrets.json ')).rejects.toThrow()
+      await expect(workspace.vfs.read('/data/cases/case-1\\truth\\diagnosis.json')).rejects.toThrow()
+    } finally {
+      await workspace.close()
+    }
+  })
+
+  it('enforces complete case-insensitive hide coverage across truth extensions, substrings, .env, and Case Pack truth files (H4)', async () => {
+    const sentinel = 'CASE_INSENSITIVE_TRUTH_LEAK_4429'
+    expect(toCaseInsensitiveGlob('truth')).toBe('[Tt][Rr][Uu][Tt][Hh]')
+    expect(toCaseInsensitiveGlob('.env')).toBe('.[Ee][Nn][Vv]')
+
+    const hiddenRelPaths = [
+      '/case-1/CASE-TRUTH.json',
+      '/case-1/caseTruth.json',
+      '/case-1/Hidden_Facts.json',
+      '/case-1/unrevealed_facts.json',
+      '/case-1/unrevealedFacts.json',
+      '/case-1/raw-source-json.json',
+      '/case-1/truth.yaml',
+      '/case-1/truth.txt',
+      '/case-1/secret.json',
+      '/case-1/.env',
+      '/case-1/.ENV.local',
+      '/case-1/golden-case.json',
+      '/case-1/GOLDEN-CASE.JSON',
+      '/case-1/case-source.json',
+      '/case-1/CASE-SOURCE.JSON',
+    ]
+
+    const extraCasesFiles: Record<string, string> = {
+      '/case-1/visible-summary.txt': 'Clinician visible summary\n',
+    }
+    for (const rel of hiddenRelPaths) {
+      extraCasesFiles[rel] = `{"secret":"${sentinel}"}\n`
+    }
+
+    const workspace = createClinMeshMirageWorkspace({ extraCasesFiles })
+
+    try {
+      const lsRes = await workspace.shell('ls -a /data/cases/case-1')
+      expect(lsRes.exitCode).toBe(0)
+      expect(lsRes.stdoutText).toContain('visible-summary.txt')
+      for (const rel of hiddenRelPaths) {
+        const basename = rel.slice(rel.lastIndexOf('/') + 1)
+        expect(lsRes.stdoutText, `ls must exclude ${basename}`).not.toContain(basename)
+      }
+
+      const findRes = await workspace.shell('find /data/cases')
+      expect(findRes.exitCode).toBe(0)
+      for (const rel of hiddenRelPaths) {
+        expect(findRes.stdoutText, `find must exclude ${rel}`).not.toContain(rel)
+      }
+
+      const grepRes = await workspace.shell(`grep -r ${sentinel} /data/cases`)
+      expect(grepRes.exitCode).not.toBe(0)
+      expect(grepRes.stdoutText).not.toContain(sentinel)
+
+      for (const rel of hiddenRelPaths) {
+        const fullPath = `/data/cases${rel}`
+        expect(isForbiddenClinMeshMiragePath(fullPath), `isForbidden should match ${fullPath}`).toBe(true)
+
+        const catRes = await workspace.shell(`cat ${fullPath}`)
+        expect(catRes.exitCode, `cat must fail for ${fullPath}`).not.toBe(0)
+        expect(catRes.stdoutText).not.toContain(sentinel)
+
+        const statRes = await workspace.shell(`stat ${fullPath}`)
+        expect(statRes.exitCode, `stat must fail for ${fullPath}`).not.toBe(0)
+
+        await expect(workspace.vfs.read(fullPath)).rejects.toThrow()
+      }
+    } finally {
+      await workspace.close()
+    }
+  })
+
+  it('refuses outbound network client builtins (curl/wget) at preCommand before DNS lookup (H6)', async () => {
+    const workspace = createClinMeshMirageWorkspace()
+    try {
+      const curlRes = await workspace.shell('curl http://example.invalid')
+      expect(curlRes.exitCode).toBe(126)
+      expect(curlRes.decision?.kind).toBe('deny')
+      expect(curlRes.decision?.reason).toContain('curl')
+
+      const wgetRes = await workspace.shell('wget http://example.invalid')
+      expect(wgetRes.exitCode).toBe(126)
+      expect(wgetRes.decision?.kind).toBe('deny')
+      expect(wgetRes.decision?.reason).toContain('wget')
+    } finally {
+      await workspace.close()
+    }
+  })
+
+  it('projects restricted catalog and lakehouse status when admin access is withheld (H2)', async () => {
+    const workspace = createClinMeshMirageWorkspace({
+      catalogRestricted: {
+        roleCode: 'outpatient-doctor',
+        reason: 'Administrator role required for data catalog governance access',
+      },
+      lakehouseRestricted: {
+        reason: 'Administrator role required for lakehouse access',
+      },
+    })
+    try {
+      const lhStatus = await workspace.shell('cat /data/lakehouse/status.json')
+      expect(lhStatus.exitCode).toBe(0)
+      expect(JSON.parse(lhStatus.stdoutText)).toMatchObject({
+        enabled: false,
+        active: false,
+        restricted: true,
+        reason: 'Administrator role required for lakehouse access',
+        tableCount: 0,
+      })
+
+      const catalogStatus = await workspace.shell('cat /data/catalog/status.json')
+      expect(catalogStatus.exitCode).toBe(0)
+      expect(JSON.parse(catalogStatus.stdoutText)).toMatchObject({
+        restricted: true,
+        roleCode: 'outpatient-doctor',
+        assets: [],
+        packs: [],
+        activations: [],
+        remotes: [],
+      })
+
+      const catalogAssets = await workspace.shell('cat /data/catalog/assets.json')
+      expect(JSON.parse(catalogAssets.stdoutText)).toEqual([])
+      const catalogRemotes = await workspace.shell('cat /data/catalog/remotes.json')
+      expect(JSON.parse(catalogRemotes.stdoutText)).toEqual([])
     } finally {
       await workspace.close()
     }

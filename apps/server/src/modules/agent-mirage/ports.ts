@@ -2,12 +2,14 @@ import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import type { OperationClient } from '../agent-runtime/ports.ts'
 import {
   AgentMirageError,
+  type AgentMirageApprovalRequest,
   type AgentMirageErrorStatus,
   type AgentMirageExecRequest,
 } from './domain/schemas.ts'
 
 export {
   AgentMirageError,
+  type AgentMirageApprovalRequest,
   type AgentMirageErrorStatus,
   type AgentMirageExecRequest,
 }
@@ -41,8 +43,22 @@ export interface AgentMirageExecInput {
   readonly request: AgentMirageExecRequest
 }
 
+export interface AgentMirageApprovalInput {
+  readonly actor: ActorContext
+  readonly request: AgentMirageApprovalRequest
+}
+
+export interface AgentMirageApprovalResponse {
+  readonly approvalId: string
+  readonly approvalToken: string
+  readonly operationId: string
+  readonly payloadDigest: string
+  readonly expiresAt: string
+}
+
 export interface AgentMiragePort {
   getStatus(): AgentMirageStatusResponse
+  issueApproval(input: AgentMirageApprovalInput): AgentMirageApprovalResponse
   exec(input: AgentMirageExecInput): Promise<AgentMirageExecResponse>
   attachOperationClient(client: OperationClient): void
   close(): void
