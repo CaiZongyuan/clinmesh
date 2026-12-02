@@ -80,11 +80,11 @@ export function OpenArtifactFrame({
 
   useEffect(() => {
     setResolvedTitle(title)
-  }, [title])
+  }, [artifactId, title, viewUrl])
 
   useEffect(() => {
     setResolvedType(artifactType)
-  }, [artifactType])
+  }, [artifactId, artifactType, viewUrl])
 
   useEffect(() => {
     setConfirmUnsavedClose(false)

@@ -155,14 +155,14 @@ describe('OpenArtifactFrame unsaved-close lifecycle', () => {
     expect(screen.getByTestId('open-artifact-iframe')).not.toBe(firstIframe)
   })
 
-  it('rebinds embedArtifact to the replacement iframe when artifactId changes with the same viewUrl', () => {
+  it('rebinds embedArtifact to the replacement iframe and resets shell-overridden title/type when artifactId changes', () => {
     const { rerender } = render(
       <OpenArtifactFrame
         artifactId="art-1"
         artifactType="slides"
         embedOrigins={['http://127.0.0.1:4890']}
         onClose={vi.fn()}
-        title="产物 1"
+        title="未命名画布"
         url="open-artifact://artifact/art-1"
         viewUrl="http://127.0.0.1:4890/a/shared"
         zh
@@ -172,13 +172,27 @@ describe('OpenArtifactFrame unsaved-close lifecycle', () => {
     expect(embedArtifactMock).toHaveBeenCalledTimes(1)
     const firstIframe = screen.getByTestId('open-artifact-iframe')
 
+    // Shell updates resolvedTitle and resolvedType on artifact A
+    act(() => {
+      latestOptionsRef.current?.onReady?.({
+        artifact: 'open-artifact://artifact/art-1',
+        id: 'art-1',
+        title: '产物 A 实际标题',
+        type: 'docs',
+        version: '1',
+        protocol: 1,
+      })
+    })
+    expect(screen.getByText('产物 A 实际标题')).toBeTruthy()
+
+    // Switch to artifact B with the same initial title/type props and same viewUrl
     rerender(
       <OpenArtifactFrame
         artifactId="art-2"
         artifactType="slides"
         embedOrigins={['http://127.0.0.1:4890']}
         onClose={vi.fn()}
-        title="产物 2"
+        title="未命名画布"
         url="open-artifact://artifact/art-2"
         viewUrl="http://127.0.0.1:4890/a/shared"
         zh
@@ -190,5 +204,8 @@ describe('OpenArtifactFrame unsaved-close lifecycle', () => {
     expect(destroySpies[0]).toHaveBeenCalledTimes(1)
     expect(embedArtifactMock).toHaveBeenCalledTimes(2)
     expect(embedArtifactMock.mock.calls[1]?.[0]).toBe(secondIframe)
+    expect(screen.queryByText('产物 A 实际标题')).toBeNull()
+    expect(screen.getByText('未命名画布')).toBeTruthy()
+    expect(screen.getByText('演示文稿')).toBeTruthy()
   })
 })
