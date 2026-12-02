@@ -29,6 +29,7 @@
     "pathology:sync": "pnpm --filter @clinmesh/server pathology sync",
     "pathology:verify": "pnpm --filter @clinmesh/server pathology verify",
     "reference:sync": "pnpm --filter @clinmesh/server reference:sync",
+    "disease-pack:check": "pnpm --filter @clinmesh/server disease-pack:check",
     "guidelines:sync": "pnpm --filter @clinmesh/server guidelines:sync",
     "guidelines:prepare": "pnpm --filter @clinmesh/server guidelines:prepare",
     "guidelines:package": "pnpm --filter @clinmesh/server guidelines:package",
