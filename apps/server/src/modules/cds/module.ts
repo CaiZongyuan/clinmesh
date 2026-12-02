@@ -4,7 +4,7 @@ import {
 } from '../../kernel/index.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
-import { listGuidelineTopicDefinitions } from './domain/guideline-topic-rules.ts'
+import { listGuidelineTopicDefinitions } from './application/guideline-topic-service.ts'
 import { createCdsRouter } from './http/routes.ts'
 import {
   CDS_GUIDELINE_TOPIC_PORT,

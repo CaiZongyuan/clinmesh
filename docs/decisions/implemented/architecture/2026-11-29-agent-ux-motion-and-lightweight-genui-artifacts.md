@@ -14,7 +14,7 @@ ClinMesh 内置基于 `pi-durable` 与 `@ui-sdk/react` 的 `Clinician Assistant`
 
 ## Decision
 
-采用零新增常驻服务、零新增服务端生产依赖、全站统一语义 Token 与洁净室实现，沿两条主线交付并保持单向只读边界：
+采用内置轻量只读展示无强制常驻服务、全站统一语义 Token 与洁净室实现，沿两条主线交付并保持单向只读边界（可选富编辑器与外部守护进程集成由 [可选 Open Artifact Harness 集成](2026-11-30-open-artifact-harness-integration.md) 独立拥有并部分取代本记录对 Open Artifact 依赖的约束）：
 
 1. **共享对话底座、Motion Tokens 与流式 UX 体系**：
    - 在 [`packages/ui/src/styles.css`](../../../../packages/ui/src/styles.css) 沉淀集中式 Motion Tokens（`--cm-duration-*`、`--cm-ease-*`、`--cm-distance-*`、`--cm-blur-*`），将 [`packages/ui/src/appearance/`](../../../../packages/ui/src/appearance) 的 `reduceMotion` 无损升级为三档 `motionMode: 'system' | 'reduced' | 'full'`，并配套本地助手偏好（`assistant-ux-storage.ts`）与默认关闭的纯前端 Web Audio 柔和提示音（`assistant-sound-cues.ts`）。
@@ -38,12 +38,14 @@ ClinMesh 内置基于 `pi-durable` 与 `@ui-sdk/react` 的 `Clinician Assistant`
 
 - **在临床工作台抽屉默认始终开启 GenUI/Artifacts**：会增加门诊每轮工具声明与提示词开销，且容易诱发模型在简单诊疗指令中输出冗长图表，拖慢门诊节奏。
 - **将 SSE 全量改写为 token-level WebSocket / delta patch 协议**：改动面广且增加长连接运维状态机；收紧现有 Snapshot 间隔配合前端合成器滑移和 `::highlight()` 渐显即可兼顾体感流畅与协议简洁。
-- **在宿主 DOM / Shadow DOM 中执行生成 JS 或引入独立 Open Artifact 守护进程 / Sandpack**：宿主 DOM 执行破坏隔离红线；独立守护进程或在线 JSX 编译违背零常驻服务与轻量包体积约束。
+- **在宿主 DOM / Shadow DOM 中执行生成 JS 或以在线 JSX 编译替代轻量只读渲染**：宿主 DOM 执行破坏隔离红线；在线 JSX 编译违背轻量包体积约束，内置临床只读展示坚持零常驻强制服务（面向 `/chat` 与 `/agents` 的可选富编辑器守护进程集成由 [可选 Open Artifact Harness 集成](2026-11-30-open-artifact-harness-integration.md) 独立拥有）。
 - **允许 Artifact 内部交互直接写回 `Staged Draft` 或触发临床写操作**：破坏“展示投影与临床写入单向隔离”的医疗安全边界，易引入隐式越权与盲点确认。
 - **在 Source 页签提供在线代码编辑器并保存人工修改**：增加重型编辑器依赖及破坏运行时的风险，偏离临床医生通过自然语言迭代产物的核心交互。
 
 ## Consequences
 
-- **性能与包体积实测**：服务端零新增生产依赖；前端 `apps/web` 新增 4 个运行时依赖（`@ui-sdk/web`、`chart.js`、`dompurify`、`morphdom`）。生产构建 `dist/widget-runtime/index.html` 为 `0.56 kB`（`0.33 kB` gzip）、`widgetRuntime.js` 为 `275.98 kB`（`95.93 kB` gzip）、`widgetRuntime.css` 为 `87.25 kB`（`11.95 kB` gzip）、共享 `@ui-sdk/core` chunk 为 `221.74 kB`（`76.61 kB` gzip），离线导出用 Chart.js UMD 独立惰性拆分为 `206.79 kB`（`70.23 kB` gzip，首屏不加载）。
+- **性能与包体积实测**：内置轻量 Generative UI / Artifacts 主线本身零新增服务端生产依赖；前端 `apps/web` 新增 4 个运行时依赖（`@ui-sdk/web`、`chart.js`、`dompurify`、`morphdom`）。生产构建 `dist/widget-runtime/index.html` 为 `0.56 kB`（`0.33 kB` gzip）、`widgetRuntime.js` 为 `275.98 kB`（`95.93 kB` gzip）、`widgetRuntime.css` 为 `87.25 kB`（`11.95 kB` gzip）、共享 `@ui-sdk/core` chunk 为 `221.74 kB`（`76.61 kB` gzip），离线导出用 Chart.js UMD 独立惰性拆分为 `206.79 kB`（`70.23 kB` gzip，首屏不加载）。
+- **部分取代说明（与 Open Artifact Harness 集成的关系）**：本记录对内置只读 Widget 与 SQLite Artifact 的沙箱隔离边界继续有效；针对 `/chat` 与 `/agents` 富编辑器的 Open Artifact 集成由 [可选 Open Artifact Harness 集成（9 大富编辑器与双向评论唤醒）](2026-11-30-open-artifact-harness-integration.md) 独立拥有并部分取代无 Open Artifact 服务端依赖的约束——`apps/server/package.json`（`@open-artifact/{cli,harness-kit,protocol}`）与 `apps/web/package.json`（`@open-artifact/harness-kit`）将其声明为 `dependencies`，而外部守护进程默认关闭且在未启用或缺失运行时时优雅降级。
+- **交付边界说明**：交互式可视化由内置 `Clinician Assistant` 的 5 个展示工具直接承载，不另行维护独立 CLI 可视化 Skill 或专项可视化评测集；高频流式 SSE 增量投影优化归口 [Issue #627](https://github.com/CaiZongyuan/clinmesh/issues/627)。
 - **已验证的安全边界与诚实限制**：真实 Chromium Playwright 回归验证了 opaque-origin `<iframe sandbox="allow-scripts">` 阻断父 DOM、`document.cookie`、`localStorage`、`fetch` 外连、外部 `<script>`/`<img>`/`<a>` 加载及伪造 `postMessage` 高度攻击，同时正常执行本地 `Chart.js` 与 `@ui-sdk/web` 组件。需持续明确：浏览器 iframe sandbox/CSP 无法硬性抢占恶意脚本的无限循环 CPU，且当前能力仅面向去标识合成临床数据。
 - **渐进降级兼容**：`::highlight()` 在不支持 CSS Custom Highlight API 的浏览器中自动降级为块级轻淡入；静态路径 CORS 规则仅限无凭证的 `/assets/*` 与 `/widget-runtime/*` `GET`/`HEAD`，后续维护切勿扩大至 `/api/*` 或 `/fhir/*`。

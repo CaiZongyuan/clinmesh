@@ -1,27 +1,44 @@
 import type {
+  ClinicalFactCategory,
+  ClinicalFactLedger,
+} from '@clinmesh/contracts/clinical-fact-ledger'
+import type {
   ClinicalOverrideInput,
   ClinicalQualityCheck,
+  ClinicalQualityGate,
+  ClinicalQualityPendingIndication,
   ClinicalQualityReceipt,
 } from '@clinmesh/contracts/clinical-quality'
 import type {
+  BedsideQuestionnaireState,
   ClinicalRiskAssessmentRecord,
   ClinicalScoreBundle,
+  InpatientBedsideQuestionnaireRecordInput,
   InpatientRiskAssessmentInput,
   InpatientVitalSignsInput,
   InpatientVitalSignsRecord,
+  OutpatientBedsideQuestionnaireRecordInput,
   OutpatientRiskAssessmentInput,
   outpatientRiskAssessmentResponseSchema,
 } from '@clinmesh/contracts/clinical-scores'
 import type {
+  DeduplicatedQuestionnaireItem,
+  DiseasePackRuntimeEntry,
+  EffectiveDiseasePack,
+} from '@clinmesh/contracts/disease-pack'
+import type {
   GuidelineTopicBundle,
   GuidelineTopicEvidence,
   GuidelineTopicId,
+  PackSourceSummary,
 } from '@clinmesh/contracts/guideline-topics'
 import type { CoronaryVesselFinding } from '@clinmesh/contracts/inpatient-angiography'
 import type { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import type { pciMeasurementSchema } from '@clinmesh/contracts/inpatient-pci-selection'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
+import type { FhirObservationLike } from '@clinmesh/core/clinical-fact-ledger'
 import type { QualityMedication } from '@clinmesh/core/clinical-quality'
+import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import type { z } from 'zod'
 import {
   createPortToken,
@@ -151,6 +168,7 @@ export interface CdsInpatientAdmissionBinding {
   readonly id: string
   readonly patientId: string
   readonly status: string
+  readonly versionId?: string | undefined
 }
 
 export interface CdsInpatientAngiographyReport {
@@ -376,18 +394,83 @@ export interface GuidelineTopicSourceReadResult {
   }
 }
 
+export interface CdsDiseasePackRegistryPort {
+  listEffective(): readonly EffectiveDiseasePack[]
+}
+
+export interface CdsActiveRuntimeSummary {
+  readonly activePacks: readonly EffectiveDiseasePack[]
+  readonly activeQuestionnaireItems: readonly DeduplicatedQuestionnaireItem[]
+  readonly allowedPackOrderSetIds: readonly string[]
+  readonly allowedPackTopicIds: readonly string[]
+  readonly entries: readonly DiseasePackRuntimeEntry[]
+  readonly hasStageScopeRestriction: boolean
+  readonly primaryPack: PackSourceSummary | undefined
+  readonly sourcePacks: readonly PackSourceSummary[]
+}
+
+export interface CdsDiseasePackRuntimePort {
+  readonly registry: CdsDiseasePackRegistryPort
+  activeRuntimeSummaryForSubject(
+    context: ActorContext,
+    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    asOf: string,
+    precomputedLedger?: ClinicalFactLedger,
+  ): CdsActiveRuntimeSummary
+  resolvePatientEncounterMap(
+    context: ActorContext,
+    patientId: string,
+  ): Record<string, string>
+}
+
+export interface CdsFactLedgerPort {
+  buildInternalLedger(
+    context: ActorContext,
+    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    options?: {
+      readonly asOf?: string | undefined
+      readonly categories?: readonly ClinicalFactCategory[] | undefined
+      readonly includeSuperseded?: boolean | undefined
+      readonly itemCodes?: readonly string[] | undefined
+    },
+  ): ClinicalFactLedger
+  listEligibleIngestedObservations(
+    context: RepositoryContext,
+    patientId: string,
+    asOf?: string,
+  ): ReadonlyArray<{
+    readonly ingestedAt: string
+    readonly observation: FhirObservationLike & {
+      readonly interpretation?: ReadonlyArray<{ readonly coding?: ReadonlyArray<{ readonly code?: string; readonly display?: string }> }>
+      readonly referenceRange?: ReadonlyArray<{ readonly high?: { readonly value?: number }; readonly low?: { readonly value?: number } }>
+    }
+    readonly orderedAt: string | null
+    readonly sourceSystemId: string
+  }>
+}
+
 export interface CdsGuidelineTopicPort {
-  listTopicDefinitions(): readonly GuidelineTopicDefinition[]
-  getTopicDefinition(topicId: GuidelineTopicId): GuidelineTopicDefinition
-  matchApplicableTopicIds(textCorpus: string): GuidelineTopicId[]
+  listTopicDefinitions(registry?: CdsDiseasePackRegistryPort): readonly GuidelineTopicDefinition[]
+  getTopicDefinition(topicId: GuidelineTopicId, registry?: CdsDiseasePackRegistryPort): GuidelineTopicDefinition
+  collectActivePackTopicIds(
+    activeRuntime: {
+      readonly allowedPackTopicIds: readonly string[]
+      readonly entries?: ReadonlyArray<{ readonly activationStatus: string; readonly currentStageId: string | null; readonly packId: string }>
+    } | undefined,
+    registry?: CdsDiseasePackRegistryPort,
+  ): GuidelineTopicId[]
   readTopicSource(
     topicId: GuidelineTopicId,
-    options?: { readonly population?: GuidelinePatientPopulation },
+    options?: {
+      readonly population?: GuidelinePatientPopulation | undefined
+      readonly registry?: CdsDiseasePackRegistryPort | undefined
+    },
   ): GuidelineTopicSourceReadResult
   extractSupplementaryIndicators(options: {
     readonly caseId: string
     readonly context: RepositoryContext
     readonly encounterId?: string | undefined
+    readonly ineligibleObservationIds?: ReadonlySet<string> | undefined
     readonly inpatient?: { readonly actor: ActorContext; readonly data: CdsInpatientDataPort } | undefined
     readonly isArchivedCutoff?: boolean | undefined
     readonly patientId?: string | undefined
@@ -410,8 +493,15 @@ export interface CdsReadOutpatientQualityInput {
 
 export interface CdsPort {
   readonly guidelineTopics: CdsGuidelineTopicPort
+  setDiseasePacks(diseasePacks: CdsDiseasePackRuntimePort): void
   readOutpatientClinicalScores(context: ActorContext, caseId: string): ClinicalScoreBundle
   readOutpatientGuidelineTopics(context: ActorContext, caseId: string, topicId?: GuidelineTopicId): GuidelineTopicBundle
+  readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState
+  recordOutpatientBedsideQuestionnaire(
+    context: ActorContext,
+    input: OutpatientBedsideQuestionnaireRecordInput,
+    idempotencyKey: string,
+  ): CommandResponse<BedsideQuestionnaireState>
   recordOutpatientRiskAssessment(input: {
     readonly context: ActorContext
     readonly encounterId: string
@@ -419,9 +509,20 @@ export interface CdsPort {
     readonly idempotencyKey: string
     readonly payload: OutpatientRiskAssessmentInput
   }): CommandResponse<OutpatientRiskAssessmentData>
+  previewOutpatientClinicalQuality(context: ActorContext, input: CdsReadOutpatientQualityInput): ClinicalQualityCheck
   readOutpatientClinicalQuality(context: ActorContext, input: CdsReadOutpatientQualityInput): ClinicalQualityCheck
-  outpatientClinicalScoreSnapshot(context: ActorContext, caseId: string): ClinicalScoreBundle
-  inpatientClinicalScoreSnapshot(context: ActorContext, admissionId: string): ClinicalScoreBundle
+  outpatientClinicalScoreSnapshot(
+    context: ActorContext,
+    caseId: string,
+    referenceCutoffIso?: string,
+    enforceAsOfCutoff?: boolean,
+  ): ClinicalScoreBundle
+  inpatientClinicalScoreSnapshot(
+    context: ActorContext,
+    admissionId: string,
+    referenceTimeIso?: string,
+    enforceAsOfCutoff?: boolean,
+  ): ClinicalScoreBundle
   evaluateOutpatientPrescriptionQuality(
     context: ActorContext,
     input: {
@@ -465,8 +566,46 @@ export interface CdsPort {
       readonly reportReferences?: readonly string[] | undefined
     },
   ): ClinicalQualityCheck
+  checkOrderIndication(input: {
+    readonly asOf: string
+    readonly candidateCodes?: readonly string[] | undefined
+    readonly catalogItemId?: string | undefined
+    readonly context: ActorContext
+    readonly gate: ClinicalQualityGate
+    readonly itemCode: string
+    readonly orderDisplay?: string | undefined
+    readonly orderKind: OrderIndicationOrderKind
+    readonly subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string }
+  }): ClinicalQualityCheck
+  mergeChecks(base: ClinicalQualityCheck, extra: ClinicalQualityCheck): ClinicalQualityCheck
+  enforceOrderIndication(
+    context: ActorContext,
+    input: {
+      readonly asOf: string
+      readonly candidateCodes?: readonly string[] | undefined
+      readonly catalogItemId?: string | undefined
+      readonly clinicalOverride?: ClinicalOverrideInput | undefined
+      readonly gate: ClinicalQualityGate
+      readonly itemCode: string
+      readonly operation: string
+      readonly orderDisplay?: string | undefined
+      readonly orderKind: OrderIndicationOrderKind
+      readonly subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string }
+      readonly subjectReference: string
+    },
+  ): {
+    effects: CommandEffect[]
+    pendingIndications?: ClinicalQualityPendingIndication[]
+    receipt?: ClinicalQualityReceipt
+  }
   readInpatientClinicalScores(context: ActorContext, admissionId: string): ClinicalScoreBundle
   readInpatientGuidelineTopics(context: ActorContext, admissionId: string, topicId?: GuidelineTopicId): GuidelineTopicBundle
+  readInpatientBedsideQuestionnaire(context: ActorContext, admissionId: string): BedsideQuestionnaireState
+  recordInpatientBedsideQuestionnaire(
+    context: ActorContext,
+    input: InpatientBedsideQuestionnaireRecordInput,
+    idempotencyKey: string,
+  ): CommandResponse<BedsideQuestionnaireState>
   recordInpatientVitalSigns(
     context: ActorContext,
     input: InpatientVitalSignsInput,
@@ -477,8 +616,10 @@ export interface CdsPort {
     input: InpatientRiskAssessmentInput,
     idempotencyKey: string,
   ): CommandResponse<InpatientFullClinicalData>
+  previewInpatientClinicalQuality(context: ActorContext, input: CdsReadInpatientQualityInput): ClinicalQualityCheck
   readInpatientClinicalQuality(context: ActorContext, input: CdsReadInpatientQualityInput): ClinicalQualityCheck
-  latestRiskAssessment(context: RepositoryContext, caseId: string): ClinicalRiskAssessmentRecord
+  satisfiedBedsideCodes(context: RepositoryContext, subjectId: string, cutoffIso?: string): string[]
+  latestRiskAssessment(context: RepositoryContext, caseId: string, cutoffIso?: string): ClinicalRiskAssessmentRecord
   latestInpatientVitalSigns(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     admissionId: string,
@@ -505,7 +646,11 @@ export interface CdsPort {
       readonly patientId: string
       readonly subjectReference: string
     },
-  ): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
+  ): {
+    effects: CommandEffect[]
+    pendingIndications?: ClinicalQualityPendingIndication[]
+    receipt?: ClinicalQualityReceipt
+  }
 }
 
 export const CDS_PORT = createPortToken<CdsPort>('cds.service', {

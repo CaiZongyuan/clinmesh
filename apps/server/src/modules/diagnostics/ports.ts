@@ -1,3 +1,4 @@
+import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type {
   acknowledgeExaminationReportResponseSchema,
   acknowledgeImagingReportResponseSchema,
@@ -541,6 +542,7 @@ export interface DiagnosticsPort {
   applyIssueLaboratoryRequest(
     transaction: CommandTransaction,
     input: {
+      clinicalOverride?: ClinicalOverrideInput | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -548,7 +550,11 @@ export interface DiagnosticsPort {
       idempotencyKey: string
       supportingInfo?: Array<{ reference: { reference: string } }>
     },
-  ): { data: z.infer<typeof issueLaboratoryRequestResponseSchema.shape.data>; effects: CommandEffect[] }
+  ): {
+    clinicalQuality?: ClinicalQualityReceipt | undefined
+    data: z.infer<typeof issueLaboratoryRequestResponseSchema.shape.data>
+    effects: CommandEffect[]
+  }
   caseLaboratoryCatalog(
     context: ActorContext,
     caseId: string,
@@ -571,6 +577,7 @@ export interface DiagnosticsPort {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof laboratoryRequestDraftResponseSchema.shape.data>>
   issueLaboratoryRequest(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -641,6 +648,7 @@ export interface DiagnosticsPort {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof examinationRequestDraftResponseSchema.shape.data>>
   issueExaminationRequest(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -703,6 +711,7 @@ export interface DiagnosticsPort {
   applyIssueImagingRequest(
     transaction: CommandTransaction,
     input: {
+      clinicalOverride?: ClinicalOverrideInput | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -711,7 +720,11 @@ export interface DiagnosticsPort {
       readyExamCodes: ReadonlySet<ImagingExamCode>
       supportingInfo?: Array<{ reference: { reference: string } }>
     },
-  ): { data: z.infer<typeof issueImagingRequestResponseSchema.shape.data>; effects: CommandEffect[] }
+  ): {
+    clinicalQuality?: ClinicalQualityReceipt | undefined
+    data: z.infer<typeof issueImagingRequestResponseSchema.shape.data>
+    effects: CommandEffect[]
+  }
   saveImagingDraft(input: {
     context: ActorContext
     encounterId: string
@@ -729,6 +742,7 @@ export interface DiagnosticsPort {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof imagingRequestDraftResponseSchema.shape.data>>
   issueImagingRequest(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -822,6 +836,7 @@ export interface DiagnosticsPort {
   applyIssuePathologyRequest(
     transaction: CommandTransaction,
     input: {
+      clinicalOverride?: ClinicalOverrideInput | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -830,7 +845,11 @@ export interface DiagnosticsPort {
       readyExamCodes: ReadonlySet<PathologyExamCode>
       sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
     },
-  ): { data: z.infer<typeof issuePathologyRequestResponseSchema.shape.data>; effects: CommandEffect[] }
+  ): {
+    clinicalQuality?: ClinicalQualityReceipt | undefined
+    data: z.infer<typeof issuePathologyRequestResponseSchema.shape.data>
+    effects: CommandEffect[]
+  }
   savePathologyDraft(input: {
     context: ActorContext
     encounterId: string
@@ -849,6 +868,7 @@ export interface DiagnosticsPort {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof pathologyRequestDraftResponseSchema.shape.data>>
   issuePathologyRequest(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number

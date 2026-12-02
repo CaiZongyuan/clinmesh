@@ -1,18 +1,24 @@
 import type {
   ClinicalOverrideInput,
   ClinicalQualityCheck,
+  ClinicalQualityGate,
+  ClinicalQualityPendingIndication,
   ClinicalQualityReceipt,
 } from '@clinmesh/contracts/clinical-quality'
 import type {
+  BedsideQuestionnaireState,
   ClinicalRiskAssessmentRecord,
   ClinicalScoreBundle,
+  InpatientBedsideQuestionnaireRecordInput,
   InpatientRiskAssessmentInput,
   InpatientVitalSignsInput,
   InpatientVitalSignsRecord,
+  OutpatientBedsideQuestionnaireRecordInput,
   OutpatientRiskAssessmentInput,
 } from '@clinmesh/contracts/clinical-scores'
 import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts/guideline-topics'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
+import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import type {
   ActorContext,
   CommandEffect,
@@ -21,13 +27,9 @@ import type {
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import {
-  getGuidelineTopicDefinition,
-  listGuidelineTopicDefinitions,
-  matchApplicableGuidelineTopicIds,
-} from '../domain/guideline-topic-rules.ts'
-import {
   CdsDomainError,
   type CdsClinicalDataPort,
+  type CdsDiseasePackRuntimePort,
   type CdsGuidelineCorpusPort,
   type CdsGuidelineTopicPort,
   type CdsInpatientDataPort,
@@ -42,7 +44,10 @@ import {
 import type { ClinicalQualityService } from './clinical-quality-service.ts'
 import type { ClinicalScoreService } from './clinical-score-service.ts'
 import {
+  collectActivePackGuidelineTopicIds,
   extractSupplementaryIndicators,
+  getGuidelineTopicDefinition,
+  listGuidelineTopicDefinitions,
   readGuidelineTopicSource,
 } from './guideline-topic-service.ts'
 import type { InpatientGuidelineAdvice } from './inpatient-guideline-advice.ts'
@@ -53,9 +58,9 @@ export function createCdsGuidelineTopicPort(options: {
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
 }): CdsGuidelineTopicPort {
   return {
-    listTopicDefinitions: () => listGuidelineTopicDefinitions(),
-    getTopicDefinition: topicId => getGuidelineTopicDefinition(topicId),
-    matchApplicableTopicIds: textCorpus => matchApplicableGuidelineTopicIds(textCorpus),
+    listTopicDefinitions: registry => listGuidelineTopicDefinitions(registry),
+    getTopicDefinition: (topicId, registry) => getGuidelineTopicDefinition(topicId, registry),
+    collectActivePackTopicIds: (activeRuntime, registry) => collectActivePackGuidelineTopicIds(activeRuntime, registry),
     readTopicSource: (topicId, readOptions) => readGuidelineTopicSource(topicId, options.guidelines, readOptions),
     extractSupplementaryIndicators: extractOptions => extractSupplementaryIndicators({
       ...extractOptions,
@@ -101,6 +106,12 @@ export class CdsService implements CdsPort {
     return this.#inpatientData
   }
 
+  setDiseasePacks(diseasePacks: CdsDiseasePackRuntimePort): void {
+    this.#clinicalQuality.setDiseasePacks(diseasePacks)
+    this.#clinicalScores.setDiseasePacks(diseasePacks)
+    this.#guidelineAdvice?.setDiseasePacks(diseasePacks)
+  }
+
   readOutpatientClinicalScores(context: ActorContext, caseId: string): ClinicalScoreBundle {
     return this.#clinicalScores.readOutpatientClinicalScores(context, caseId)
   }
@@ -113,6 +124,18 @@ export class CdsService implements CdsPort {
     return this.#clinicalScores.readOutpatientGuidelineTopics(context, caseId, topicId)
   }
 
+  readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState {
+    return this.#clinicalScores.readOutpatientBedsideQuestionnaire(context, caseId)
+  }
+
+  recordOutpatientBedsideQuestionnaire(
+    context: ActorContext,
+    input: OutpatientBedsideQuestionnaireRecordInput,
+    idempotencyKey: string,
+  ): CommandResponse<BedsideQuestionnaireState> {
+    return this.#clinicalScores.recordOutpatientBedsideQuestionnaire(context, input, idempotencyKey)
+  }
+
   recordOutpatientRiskAssessment(input: {
     readonly context: ActorContext
     readonly encounterId: string
@@ -123,16 +146,36 @@ export class CdsService implements CdsPort {
     return this.#clinicalScores.recordOutpatientRiskAssessment(input)
   }
 
+  previewOutpatientClinicalQuality(context: ActorContext, input: CdsReadOutpatientQualityInput): ClinicalQualityCheck {
+    return this.#clinicalQuality.previewOutpatient(context, input)
+  }
+
   readOutpatientClinicalQuality(context: ActorContext, input: CdsReadOutpatientQualityInput): ClinicalQualityCheck {
     return this.#clinicalQuality.readOutpatient(context, input)
   }
 
-  outpatientClinicalScoreSnapshot(context: ActorContext, caseId: string): ClinicalScoreBundle {
-    return this.#clinicalScores.outpatientSnapshot(context, caseId)
+  outpatientClinicalScoreSnapshot(
+    context: ActorContext,
+    caseId: string,
+    referenceCutoffIso?: string,
+    enforceAsOfCutoff?: boolean,
+  ): ClinicalScoreBundle {
+    return this.#clinicalScores.outpatientSnapshot(context, caseId, referenceCutoffIso, enforceAsOfCutoff)
   }
 
-  inpatientClinicalScoreSnapshot(context: ActorContext, admissionId: string): ClinicalScoreBundle {
-    return this.#clinicalScores.inpatientSnapshot(this.#requireInpatientData(), context, admissionId)
+  inpatientClinicalScoreSnapshot(
+    context: ActorContext,
+    admissionId: string,
+    referenceTimeIso?: string,
+    enforceAsOfCutoff?: boolean,
+  ): ClinicalScoreBundle {
+    return this.#clinicalScores.inpatientSnapshot(
+      this.#requireInpatientData(),
+      context,
+      admissionId,
+      referenceTimeIso,
+      enforceAsOfCutoff,
+    )
   }
 
   evaluateOutpatientPrescriptionQuality(
@@ -216,6 +259,47 @@ export class CdsService implements CdsPort {
     )
   }
 
+  checkOrderIndication(input: {
+    readonly asOf: string
+    readonly candidateCodes?: readonly string[] | undefined
+    readonly catalogItemId?: string | undefined
+    readonly context: ActorContext
+    readonly gate: ClinicalQualityGate
+    readonly itemCode: string
+    readonly orderDisplay?: string | undefined
+    readonly orderKind: OrderIndicationOrderKind
+    readonly subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string }
+  }): ClinicalQualityCheck {
+    return this.#clinicalQuality.checkOrderIndication(input)
+  }
+
+  mergeChecks(base: ClinicalQualityCheck, extra: ClinicalQualityCheck): ClinicalQualityCheck {
+    return this.#clinicalQuality.mergeChecks(base, extra)
+  }
+
+  enforceOrderIndication(
+    context: ActorContext,
+    input: {
+      readonly asOf: string
+      readonly candidateCodes?: readonly string[] | undefined
+      readonly catalogItemId?: string | undefined
+      readonly clinicalOverride?: ClinicalOverrideInput | undefined
+      readonly gate: ClinicalQualityGate
+      readonly itemCode: string
+      readonly operation: string
+      readonly orderDisplay?: string | undefined
+      readonly orderKind: OrderIndicationOrderKind
+      readonly subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string }
+      readonly subjectReference: string
+    },
+  ): {
+    effects: CommandEffect[]
+    pendingIndications?: ClinicalQualityPendingIndication[]
+    receipt?: ClinicalQualityReceipt
+  } {
+    return this.#clinicalQuality.enforceOrderIndication(context, input)
+  }
+
   readInpatientClinicalScores(context: ActorContext, admissionId: string): ClinicalScoreBundle {
     return this.#clinicalScores.readInpatientClinicalScores(this.#requireInpatientData(), context, admissionId)
   }
@@ -229,6 +313,18 @@ export class CdsService implements CdsPort {
       throw new CdsDomainError('CDS_INPATIENT_UNAVAILABLE', 'Inpatient guideline advice is not wired into CDS', 503)
     }
     return this.#guidelineAdvice.readTopics(context, admissionId, topicId)
+  }
+
+  readInpatientBedsideQuestionnaire(context: ActorContext, admissionId: string): BedsideQuestionnaireState {
+    return this.#clinicalScores.readInpatientBedsideQuestionnaire(this.#requireInpatientData(), context, admissionId)
+  }
+
+  recordInpatientBedsideQuestionnaire(
+    context: ActorContext,
+    input: InpatientBedsideQuestionnaireRecordInput,
+    idempotencyKey: string,
+  ): CommandResponse<BedsideQuestionnaireState> {
+    return this.#clinicalScores.recordInpatientBedsideQuestionnaire(this.#requireInpatientData(), context, input, idempotencyKey)
   }
 
   recordInpatientVitalSigns(
@@ -247,12 +343,20 @@ export class CdsService implements CdsPort {
     return this.#clinicalScores.recordInpatientRiskAssessment(this.#requireInpatientData(), context, input, idempotencyKey)
   }
 
+  previewInpatientClinicalQuality(context: ActorContext, input: CdsReadInpatientQualityInput): ClinicalQualityCheck {
+    return this.#clinicalQuality.previewInpatient(this.#requireInpatientData(), context, input)
+  }
+
   readInpatientClinicalQuality(context: ActorContext, input: CdsReadInpatientQualityInput): ClinicalQualityCheck {
     return this.#clinicalQuality.readInpatient(this.#requireInpatientData(), context, input)
   }
 
-  latestRiskAssessment(context: RepositoryContext, caseId: string): ClinicalRiskAssessmentRecord {
-    return this.#clinicalScores.latestRiskAssessment(context, caseId)
+  satisfiedBedsideCodes(context: RepositoryContext, subjectId: string, cutoffIso?: string): string[] {
+    return this.#clinicalScores.satisfiedBedsideCodes(context, subjectId, cutoffIso)
+  }
+
+  latestRiskAssessment(context: RepositoryContext, caseId: string, cutoffIso?: string): ClinicalRiskAssessmentRecord {
+    return this.#clinicalScores.latestRiskAssessment(context, caseId, cutoffIso)
   }
 
   latestInpatientVitalSigns(
@@ -296,7 +400,11 @@ export class CdsService implements CdsPort {
       readonly patientId: string
       readonly subjectReference: string
     },
-  ): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt } {
+  ): {
+    effects: CommandEffect[]
+    pendingIndications?: ClinicalQualityPendingIndication[]
+    receipt?: ClinicalQualityReceipt
+  } {
     return this.#clinicalQuality.enforce(context, input)
   }
 }

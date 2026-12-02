@@ -1,4 +1,5 @@
 import type { InsuranceSource, InsuranceTarget } from '@clinmesh/contracts/insurance'
+import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
@@ -10,6 +11,7 @@ import {
   type CommandExecutor,
   type CommandTransaction,
 } from '../kernel/index.ts'
+import type { AgentOutputScorerService } from '../modules/agent-runtime/index.ts'
 import {
   BillingRepository,
   InsuranceError,
@@ -73,7 +75,17 @@ import {
   type PharmacyContextPort,
   type PharmacyPort,
 } from '../modules/pharmacy/index.ts'
-import type { InvestigationService } from '../modules/case-simulation/index.ts'
+import type {
+  ClinicalFactLedgerService,
+  ClinicalPromptCardService,
+  DiseasePackExamService,
+  DiseasePackRuntimeService,
+  DsapGoldenBaselineRuntimeFactory,
+  InvestigationService,
+  KnowledgePipelineService,
+  KnowledgeSemanticService,
+  LocalSourceIngestionService,
+} from '../modules/case-simulation/index.ts'
 import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
@@ -90,6 +102,11 @@ import {
   createDiagnosticsContextAdapter,
   createDiagnosticsOutpatientHostAdapter,
 } from './diagnostics-context-adapter.ts'
+import {
+  createDsapCoreServices,
+  createDsapRuntimeServices,
+  createOrderIndicationEnforcer,
+} from './dsap-bundle.ts'
 import {
   createOutpatientCatalogAdapter,
   createOutpatientExternalContextAdapter,
@@ -142,17 +159,33 @@ export class WorkflowService {
   readonly examination: ExaminationRequestService
   readonly imaging: ImagingRequestService
   readonly pathology: PathologyRequestService
+  readonly clinicalFactLedger: ClinicalFactLedgerService
+  readonly localIngestion: LocalSourceIngestionService
   readonly clinicalScores: ClinicalScoreService
   readonly clinicalQuality: ClinicalQualityService
+  readonly diseasePacks: DiseasePackRuntimeService
+  readonly diseasePackExam: DiseasePackExamService
+  readonly knowledgeSemantics: KnowledgeSemanticService
+  readonly knowledgePipeline: KnowledgePipelineService
+  readonly agentOutputScorer: AgentOutputScorerService
   readonly cdsClinicalData: CdsClinicalDataPort
   readonly cdsRepository: CdsRepository
   readonly orderSets: OrderSetDraftService
+  readonly promptCards: ClinicalPromptCardService
 
   constructor(
     database: ClinMeshDatabase,
     fhir: FhirRepository,
     commands: CommandExecutor,
     options: {
+      createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory
+      diseasePacks?: readonly unknown[]
+      diseasePackDirs?: readonly string[]
+      diseasePackVerifyFingerprint?: boolean
+      hospitalOverlays?: readonly unknown[]
+      includeBuiltinDraftDiseasePacks?: boolean
+      registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
+      skipStartupExamVerification?: boolean
       guidelines?: GuidelineCorpus
       investigation?: Pick<InvestigationService, 'generationCapabilityForCase'>
       now?: () => Date
@@ -255,7 +288,15 @@ export class WorkflowService {
       },
     )
 
-    // 4. CDS services
+    // 4. DSAP Fact Ledger, Local Ingestion, CDS & DSAP Runtime services
+    const dsapCore = createDsapCoreServices({
+      commands,
+      database,
+      fhir,
+      outpatientContext: this.#context,
+    })
+    this.clinicalFactLedger = dsapCore.clinicalFactLedger
+    this.localIngestion = dsapCore.localIngestion
     this.cdsRepository = new CdsRepository(database)
     this.cdsClinicalData = createCdsClinicalDataAdapter(database)
     const cdsOutpatientData = createCdsOutpatientDataAdapter(database, this.#context)
@@ -263,6 +304,7 @@ export class WorkflowService {
     this.clinicalScores = new ClinicalScoreService({
       clinicalData: this.cdsClinicalData,
       commands,
+      factLedger: this.clinicalFactLedger,
       fhir,
       ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
       medicationCatalog: cdsMedicationCatalog,
@@ -272,12 +314,30 @@ export class WorkflowService {
     this.clinicalQuality = new ClinicalQualityService({
       clinicalData: this.cdsClinicalData,
       commands,
+      factLedger: this.clinicalFactLedger,
       fhir,
       medicationCatalog: cdsMedicationCatalog,
       outpatientData: cdsOutpatientData,
       repository: this.cdsRepository,
       scores: this.clinicalScores,
     })
+    const dsapRuntime = createDsapRuntimeServices({
+      clinicalFactLedger: this.clinicalFactLedger,
+      clinicalQuality: this.clinicalQuality,
+      clinicalScores: this.clinicalScores,
+      commands,
+      database,
+      fhir,
+      options: { ...options, now: this.#now },
+      outpatientContext: this.#context,
+      readAdapters: dsapCore.readAdapters,
+    })
+    this.diseasePacks = dsapRuntime.diseasePacks
+    this.diseasePackExam = dsapRuntime.diseasePackExam
+    this.knowledgeSemantics = dsapRuntime.knowledgeSemantics
+    this.knowledgePipeline = dsapRuntime.knowledgePipeline
+    this.agentOutputScorer = dsapRuntime.agentOutputScorer
+    this.promptCards = dsapRuntime.promptCards
 
     // 5. Billing outpatient payments, insurance & refunds
     this.outpatientPayments = new OutpatientPaymentsService({
@@ -343,6 +403,10 @@ export class WorkflowService {
     })
 
     // 6. Diagnostics & Pharmacy outpatient services
+    const enforceOrderIndication = createOrderIndicationEnforcer(
+      this.diagnosticsContextPort,
+      this.clinicalQuality,
+    )
     const requestHost = {
       assertCaseResponsibility: (context: ActorContext, caseId: string) => (
         this.#context.assertCaseResponsibility(context, caseId)
@@ -353,6 +417,7 @@ export class WorkflowService {
       caseByEncounter: (context: ActorContext, encounterId: string) => (
         this.#context.caseByEncounter(context, encounterId)
       ),
+      enforceOrderIndication,
       hasConsultation: (context: ActorContext, caseId: string) => (
         this.#context.hasConsultation(context, caseId)
       ),
@@ -408,6 +473,7 @@ export class WorkflowService {
       fhir,
       outpatientContext: pharmacyOutpatientContext,
     })
+    this.orderSets.setDiseasePacks(this.diseasePacks)
     this.imaging = new ImagingRequestService({
       billing: diagnosticsBilling,
       catalog: hospitalCatalogRepository,
@@ -449,6 +515,7 @@ export class WorkflowService {
       events: this.diagnosticsEvents,
       fhir,
       host: {
+        enforceOrderIndication,
         reportPublished: (transaction, context, caseId, reportReference, reportName) => {
           this.outpatientService.appendReportCardTurn(transaction, context, caseId, {
             reportName,
@@ -511,6 +578,10 @@ export class WorkflowService {
       clinicalDocuments,
       recommendations,
     })
+    this.diseasePackExam.restorePersistedActivations()
+    if (!options.skipStartupExamVerification) {
+      this.diseasePackExam.verifyStartupActivePacks()
+    }
   }
 
   get clinicalRequestKernel(): ClinicalRequestKernel {
@@ -816,172 +887,46 @@ export class WorkflowService {
 
   // ── Billing / Outpatient Payments Forwarding Façade ────────────────────────
 
-  billingCase(input: Parameters<OutpatientPaymentsService['billingCase']>[0]) {
-    return this.outpatientPayments.billingCase(input)
-  }
-
-  billingQueue(input: Parameters<OutpatientPaymentsService['billingQueue']>[0]) {
-    return this.outpatientPayments.billingQueue(input)
-  }
-
-  previewPayment(input: Parameters<OutpatientPaymentsService['previewPayment']>[0]) {
-    return this.outpatientPayments.previewPayment(input)
-  }
-
-  confirmPayment(input: Parameters<OutpatientPaymentsService['confirmPayment']>[0]) {
-    return this.outpatientPayments.confirmPayment(input)
-  }
-
-  recoverPayment(input: Parameters<OutpatientPaymentsService['recoverPayment']>[0]) {
-    return this.outpatientPayments.recoverPayment(input)
-  }
-
-  previewMultiChargePayment(input: Parameters<OutpatientPaymentsService['previewMultiChargePayment']>[0]) {
-    return this.outpatientPayments.previewMultiChargePayment(input)
-  }
-
-  confirmMultiChargePayment(input: Parameters<OutpatientPaymentsService['confirmMultiChargePayment']>[0]) {
-    return this.outpatientPayments.confirmMultiChargePayment(input)
-  }
-
-  recoverMultiChargePayment(input: Parameters<OutpatientPaymentsService['recoverMultiChargePayment']>[0]) {
-    return this.outpatientPayments.recoverMultiChargePayment(input)
-  }
+  billingCase(input: Parameters<OutpatientPaymentsService['billingCase']>[0]) { return this.outpatientPayments.billingCase(input) }
+  billingQueue(input: Parameters<OutpatientPaymentsService['billingQueue']>[0]) { return this.outpatientPayments.billingQueue(input) }
+  previewPayment(input: Parameters<OutpatientPaymentsService['previewPayment']>[0]) { return this.outpatientPayments.previewPayment(input) }
+  confirmPayment(input: Parameters<OutpatientPaymentsService['confirmPayment']>[0]) { return this.outpatientPayments.confirmPayment(input) }
+  recoverPayment(input: Parameters<OutpatientPaymentsService['recoverPayment']>[0]) { return this.outpatientPayments.recoverPayment(input) }
+  previewMultiChargePayment(input: Parameters<OutpatientPaymentsService['previewMultiChargePayment']>[0]) { return this.outpatientPayments.previewMultiChargePayment(input) }
+  confirmMultiChargePayment(input: Parameters<OutpatientPaymentsService['confirmMultiChargePayment']>[0]) { return this.outpatientPayments.confirmMultiChargePayment(input) }
+  recoverMultiChargePayment(input: Parameters<OutpatientPaymentsService['recoverMultiChargePayment']>[0]) { return this.outpatientPayments.recoverMultiChargePayment(input) }
 
   // ── Diagnostics / Laboratory Forwarding Façade ─────────────────────────────
 
-  caseLaboratoryCatalog(
-    context: ActorContext,
-    caseId: string,
-    input: { page: number; pageSize: number; query?: string },
-  ) {
-    return this.#laboratory.caseLaboratoryCatalog(context, caseId, input)
-  }
-
-  saveLaboratoryRequestDraft(input: Parameters<OutpatientLaboratoryService['saveLaboratoryRequestDraft']>[0]) {
-    return this.#laboratory.saveLaboratoryRequestDraft(input)
-  }
-
-  applySaveLaboratoryRequestDraft(
-    transaction: CommandTransaction,
-    input: Parameters<OutpatientLaboratoryService['applySaveLaboratoryRequestDraft']>[1],
-  ) {
-    return this.#laboratory.applySaveLaboratoryRequestDraft(transaction, input)
-  }
-
-  deleteLaboratoryRequestDraft(input: Parameters<OutpatientLaboratoryService['deleteLaboratoryRequestDraft']>[0]) {
-    return this.#laboratory.deleteLaboratoryRequestDraft(input)
-  }
-
-  applyDeleteLaboratoryRequestDraft(
-    transaction: CommandTransaction,
-    input: Parameters<OutpatientLaboratoryService['applyDeleteLaboratoryRequestDraft']>[1],
-  ) {
-    return this.#laboratory.applyDeleteLaboratoryRequestDraft(transaction, input)
-  }
-
-  issueLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['issueLaboratoryRequest']>[0]) {
-    return this.#laboratory.issueLaboratoryRequest(input)
-  }
-
-  applyIssueLaboratoryRequest(
-    transaction: CommandTransaction,
-    input: Parameters<OutpatientLaboratoryService['applyIssueLaboratoryRequest']>[1],
-  ) {
-    return this.#laboratory.applyIssueLaboratoryRequest(transaction, input)
-  }
-
-  cancelLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['cancelLaboratoryRequest']>[0]) {
-    return this.#laboratory.cancelLaboratoryRequest(input)
-  }
-
-  acceptLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['acceptLaboratoryRequest']>[0]) {
-    return this.#laboratory.acceptLaboratoryRequest(input)
-  }
-
-  startLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['startLaboratoryRequest']>[0]) {
-    return this.#laboratory.startLaboratoryRequest(input)
-  }
-
-  reportLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['reportLaboratoryRequest']>[0]) {
-    return this.#laboratory.reportLaboratoryRequest(input)
-  }
-
-  failLaboratoryResultGeneration(input: Parameters<OutpatientLaboratoryService['failLaboratoryResultGeneration']>[0]) {
-    return this.#laboratory.failLaboratoryResultGeneration(input)
-  }
-
-  retryLaboratoryResultGeneration(
-    input: Parameters<OutpatientLaboratoryService['retryLaboratoryResultGeneration']>[0],
-  ) {
-    return this.#laboratory.retryLaboratoryResultGeneration(input)
-  }
-
-  acknowledgeLaboratoryReport(input: Parameters<OutpatientLaboratoryService['acknowledgeLaboratoryReport']>[0]) {
-    return this.#laboratory.acknowledgeLaboratoryReport(input)
-  }
-
-  correctLaboratoryReport(input: Parameters<OutpatientLaboratoryService['correctLaboratoryReport']>[0]) {
-    return this.#laboratory.correctLaboratoryReport(input)
-  }
-
-  issueLaboratoryOrder(input: Parameters<OutpatientLaboratoryService['issueLaboratoryOrder']>[0]) {
-    return this.#laboratory.issueLaboratoryOrder(input)
-  }
-
-  processLisOrder(input: Parameters<OutpatientLaboratoryService['processLisOrder']>[0]) {
-    return this.#laboratory.processLisOrder(input)
-  }
-
-  inpatientLaboratoryRequests(context: ActorContext, admissionId: string) {
-    return this.#laboratory.inpatientLaboratoryRequests(context, admissionId)
-  }
+  caseLaboratoryCatalog(context: ActorContext, caseId: string, input: { page: number; pageSize: number; query?: string }) { return this.#laboratory.caseLaboratoryCatalog(context, caseId, input) }
+  saveLaboratoryRequestDraft(input: Parameters<OutpatientLaboratoryService['saveLaboratoryRequestDraft']>[0]) { return this.#laboratory.saveLaboratoryRequestDraft(input) }
+  applySaveLaboratoryRequestDraft(transaction: CommandTransaction, input: Parameters<OutpatientLaboratoryService['applySaveLaboratoryRequestDraft']>[1]) { return this.#laboratory.applySaveLaboratoryRequestDraft(transaction, input) }
+  deleteLaboratoryRequestDraft(input: Parameters<OutpatientLaboratoryService['deleteLaboratoryRequestDraft']>[0]) { return this.#laboratory.deleteLaboratoryRequestDraft(input) }
+  applyDeleteLaboratoryRequestDraft(transaction: CommandTransaction, input: Parameters<OutpatientLaboratoryService['applyDeleteLaboratoryRequestDraft']>[1]) { return this.#laboratory.applyDeleteLaboratoryRequestDraft(transaction, input) }
+  issueLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['issueLaboratoryRequest']>[0]) { return this.#laboratory.issueLaboratoryRequest(input) }
+  applyIssueLaboratoryRequest(transaction: CommandTransaction, input: Parameters<OutpatientLaboratoryService['applyIssueLaboratoryRequest']>[1]) { return this.#laboratory.applyIssueLaboratoryRequest(transaction, input) }
+  cancelLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['cancelLaboratoryRequest']>[0]) { return this.#laboratory.cancelLaboratoryRequest(input) }
+  acceptLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['acceptLaboratoryRequest']>[0]) { return this.#laboratory.acceptLaboratoryRequest(input) }
+  startLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['startLaboratoryRequest']>[0]) { return this.#laboratory.startLaboratoryRequest(input) }
+  reportLaboratoryRequest(input: Parameters<OutpatientLaboratoryService['reportLaboratoryRequest']>[0]) { return this.#laboratory.reportLaboratoryRequest(input) }
+  failLaboratoryResultGeneration(input: Parameters<OutpatientLaboratoryService['failLaboratoryResultGeneration']>[0]) { return this.#laboratory.failLaboratoryResultGeneration(input) }
+  retryLaboratoryResultGeneration(input: Parameters<OutpatientLaboratoryService['retryLaboratoryResultGeneration']>[0]) { return this.#laboratory.retryLaboratoryResultGeneration(input) }
+  acknowledgeLaboratoryReport(input: Parameters<OutpatientLaboratoryService['acknowledgeLaboratoryReport']>[0]) { return this.#laboratory.acknowledgeLaboratoryReport(input) }
+  correctLaboratoryReport(input: Parameters<OutpatientLaboratoryService['correctLaboratoryReport']>[0]) { return this.#laboratory.correctLaboratoryReport(input) }
+  issueLaboratoryOrder(input: Parameters<OutpatientLaboratoryService['issueLaboratoryOrder']>[0]) { return this.#laboratory.issueLaboratoryOrder(input) }
+  processLisOrder(input: Parameters<OutpatientLaboratoryService['processLisOrder']>[0]) { return this.#laboratory.processLisOrder(input) }
+  inpatientLaboratoryRequests(context: ActorContext, admissionId: string) { return this.#laboratory.inpatientLaboratoryRequests(context, admissionId) }
 
   // ── Pharmacy / Outpatient Prescriptions Forwarding Façade ──────────────────
 
-  savePrescriptionDraft(input: Parameters<OutpatientPrescriptionService['savePrescriptionDraft']>[0]) {
-    return this.#prescriptions.savePrescriptionDraft(input)
-  }
-
-  applySavePrescriptionDraft(
-    transaction: CommandTransaction,
-    input: Parameters<OutpatientPrescriptionService['applySavePrescriptionDraft']>[1],
-  ) {
-    return this.#prescriptions.applySavePrescriptionDraft(transaction, input)
-  }
-
-  deletePrescriptionDraft(input: Parameters<OutpatientPrescriptionService['deletePrescriptionDraft']>[0]) {
-    return this.#prescriptions.deletePrescriptionDraft(input)
-  }
-
-  issuePrescription(input: Parameters<OutpatientPrescriptionService['issuePrescription']>[0]) {
-    return this.#prescriptions.issuePrescription(input)
-  }
-
-  applyIssuePrescription(
-    transaction: CommandTransaction,
-    input: Parameters<OutpatientPrescriptionService['applyIssuePrescription']>[1],
-  ) {
-    return this.#prescriptions.applyIssuePrescription(transaction, input)
-  }
-
-  withdrawPrescription(input: Parameters<OutpatientPrescriptionService['withdrawPrescription']>[0]) {
-    return this.#prescriptions.withdrawPrescription(input)
-  }
-
-  confirmNoMedication(input: Parameters<OutpatientPrescriptionService['confirmNoMedication']>[0]) {
-    return this.#prescriptions.confirmNoMedication(input)
-  }
-
-  pharmacyQueue(input: Parameters<OutpatientPrescriptionService['pharmacyQueue']>[0]) {
-    return this.#prescriptions.pharmacyQueue(input)
-  }
-
-  reviewPrescription(input: Parameters<OutpatientPrescriptionService['reviewPrescription']>[0]) {
-    return this.#prescriptions.reviewPrescription(input)
-  }
-
-  dispensePrescription(input: Parameters<OutpatientPrescriptionService['dispensePrescription']>[0]) {
-    return this.#prescriptions.dispensePrescription(input)
-  }
+  savePrescriptionDraft(input: Parameters<OutpatientPrescriptionService['savePrescriptionDraft']>[0]) { return this.#prescriptions.savePrescriptionDraft(input) }
+  applySavePrescriptionDraft(transaction: CommandTransaction, input: Parameters<OutpatientPrescriptionService['applySavePrescriptionDraft']>[1]) { return this.#prescriptions.applySavePrescriptionDraft(transaction, input) }
+  deletePrescriptionDraft(input: Parameters<OutpatientPrescriptionService['deletePrescriptionDraft']>[0]) { return this.#prescriptions.deletePrescriptionDraft(input) }
+  issuePrescription(input: Parameters<OutpatientPrescriptionService['issuePrescription']>[0]) { return this.#prescriptions.issuePrescription(input) }
+  applyIssuePrescription(transaction: CommandTransaction, input: Parameters<OutpatientPrescriptionService['applyIssuePrescription']>[1]) { return this.#prescriptions.applyIssuePrescription(transaction, input) }
+  withdrawPrescription(input: Parameters<OutpatientPrescriptionService['withdrawPrescription']>[0]) { return this.#prescriptions.withdrawPrescription(input) }
+  confirmNoMedication(input: Parameters<OutpatientPrescriptionService['confirmNoMedication']>[0]) { return this.#prescriptions.confirmNoMedication(input) }
+  pharmacyQueue(input: Parameters<OutpatientPrescriptionService['pharmacyQueue']>[0]) { return this.#prescriptions.pharmacyQueue(input) }
+  reviewPrescription(input: Parameters<OutpatientPrescriptionService['reviewPrescription']>[0]) { return this.#prescriptions.reviewPrescription(input) }
+  dispensePrescription(input: Parameters<OutpatientPrescriptionService['dispensePrescription']>[0]) { return this.#prescriptions.dispensePrescription(input) }
 }

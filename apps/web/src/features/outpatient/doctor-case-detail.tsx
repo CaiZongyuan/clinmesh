@@ -61,6 +61,7 @@ import {
 import { PathologyPage, type PathologyPageActions } from './pathology-page.tsx'
 import { OutpatientReportReader } from './outpatient-report-reader.tsx'
 import { PatientBanner } from './patient-summary.tsx'
+import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, OutpatientClinicalScoresDisclosure } from '../cds/index.ts'
 import { DoctorHistoryPanel } from './doctor-history-panel.tsx'
 import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
@@ -466,11 +467,30 @@ export function CaseDetail({
           detail={detail}
           messages={messages}
           statusText={doctorCaseStatusLabel(detail.status, messages)}
-          assistant={<DoctorAssistantSummary key={detail.caseId} completion={completion} detail={detail} clinicalDocument={workingClinicalDocument}
-            locale={locale} messages={messages} scope={recommendationScope} onNavigateToCompletionTarget={navigateToCompletionTarget} />}
+          assistant={(
+            <SectionErrorBoundary
+              locale={locale}
+              resetKey={detail.caseId}
+              sectionLabel={locale === 'zh-CN' ? '门诊质控与辅助摘要' : 'Clinical assistant summary'}
+              testId="doctor-assistant-summary-error-boundary"
+              variant="inline"
+            >
+              <DoctorAssistantSummary key={detail.caseId} completion={completion} detail={detail} clinicalDocument={workingClinicalDocument}
+                locale={locale} messages={messages} scope={recommendationScope} onNavigateToCompletionTarget={navigateToCompletionTarget} />
+            </SectionErrorBoundary>
+          )}
         />
 
-        {clinicalReadOnly ? null : <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />}
+        {clinicalReadOnly ? null : (
+          <SectionErrorBoundary
+            locale={locale}
+            resetKey={detail.caseId}
+            sectionLabel={locale === 'zh-CN' ? '既往病史面板' : 'Clinical history panel'}
+            variant="inline"
+          >
+            <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />
+          </SectionErrorBoundary>
+        )}
 
         {overviewWorkflow === null ? null : (
           <div className="shrink-0 border-b p-4">{overviewWorkflow}</div>
@@ -603,16 +623,24 @@ export function CaseDetail({
                 referenceSearch={referenceCatalogSearches.diagnoses}
                 state={detail.diagnosis}
               />
-              <OutpatientClinicalScoresDisclosure
-                key={detail.caseId}
-                caseId={detail.caseId}
-                clinicalRevision={buildOutpatientClinicalScoreRevision(detail, recommendationRevision)}
-                encounterId={detail.encounter.id}
-                encounterVersion={detail.encounter.versionId}
+              <SectionErrorBoundary
                 locale={locale}
-                readOnly={clinicalReadOnly}
-                scope={recommendationScope}
-              /></fieldset>
+                resetKey={detail.caseId}
+                sectionLabel={locale === 'zh-CN' ? '临床评分卡片' : 'Clinical scores panel'}
+                testId="clinical-scores-error-boundary"
+                variant="inline"
+              >
+                <OutpatientClinicalScoresDisclosure
+                  key={detail.caseId}
+                  caseId={detail.caseId}
+                  clinicalRevision={buildOutpatientClinicalScoreRevision(detail, recommendationRevision)}
+                  encounterId={detail.encounter.id}
+                  encounterVersion={detail.encounter.versionId}
+                  locale={locale}
+                  readOnly={clinicalReadOnly}
+                  scope={recommendationScope}
+                />
+              </SectionErrorBoundary></fieldset>
             )}
           </DoctorDraftScope></DoctorCasePanel>
 

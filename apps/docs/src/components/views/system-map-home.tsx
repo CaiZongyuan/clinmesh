@@ -15,6 +15,51 @@ import { SystemMapInspector } from './home/system-map-inspector.tsx'
 
 export type { SystemMapHomeProjection }
 
+interface DeveloperRoleReadingPath {
+  readonly role: string
+  readonly goal: string
+  readonly links: readonly { readonly label: string; readonly to: string }[]
+}
+
+const DEVELOPER_ROLE_PATHS: readonly DeveloperRoleReadingPath[] = [
+  {
+    role: '新加入开发者',
+    goal: '15 分钟掌握项目定位、包拓扑、运行方式与首个入口',
+    links: [
+      { label: '产品与架构概览', to: '/docs/overview' },
+      { label: '分层架构剖面与边界', to: PORTAL_ROUTES.architecture },
+      { label: '部署与本地运行', to: '/docs/deployment' },
+    ],
+  },
+  {
+    role: '产品与临床协作人员',
+    goal: '梳理门诊跨岗位交接、开单／完诊门禁规则与当前边界',
+    links: [
+      { label: '现场普通门诊工作流', to: PORTAL_ROUTES.workflows },
+      { label: '医疗业务域与词表', to: '/docs/business' },
+      { label: '演进路线图（Planned）', to: PORTAL_ROUTES.roadmap },
+    ],
+  },
+  {
+    role: '前端开发者',
+    goal: '查找真实复用组件、临床设计 Token 与状态交互契约',
+    links: [
+      { label: '真实 UI 组件工作台', to: PORTAL_ROUTES.designSystem },
+      { label: '临床 UI 设计合同', to: '/ui/design' },
+      { label: '前端架构与包边界', to: '/architecture/frontend-architecture' },
+    ],
+  },
+  {
+    role: '后端与 Agent 维护者',
+    goal: '从业务对象定位 Operation、前后置条件、源码与合同测试',
+    links: [
+      { label: '业务对象与绑定索引', to: PORTAL_ROUTES.ontology },
+      { label: '操作演练场（合同校验）', to: PORTAL_ROUTES.ontologyActions },
+      { label: 'Agent 接入与工程规范', to: PORTAL_ROUTES.agentOverview },
+    ],
+  },
+]
+
 function leadSentence(text: string): string {
   const clean = text.trim()
   if (clean === '') return ''
@@ -334,6 +379,45 @@ export function SystemMapHome({
           />
         </ResizablePanel>
       </Resizable>
+
+      {/* Role-based Developer Reading Paths (kept in component layer so home-map.json stays < 60 KB) */}
+      <section
+        aria-label="按角色快速开始"
+        className="space-y-3 rounded-xl border border-border bg-card p-4"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="m-0 text-sm font-semibold text-foreground">按角色快速开始</h2>
+          <span className="text-xs text-muted-foreground">
+            4 条角色阅读路径，直达对应架构合同、业务本体与交互工作台
+          </span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {DEVELOPER_ROLE_PATHS.map(card => (
+            <article
+              className="flex flex-col justify-between rounded-lg border border-border bg-muted/30 p-3.5"
+              key={card.role}
+            >
+              <div className="space-y-1">
+                <h3 className="m-0 text-sm font-semibold text-foreground">{card.role}</h3>
+                <p className="m-0 text-xs leading-relaxed text-muted-foreground">{card.goal}</p>
+              </div>
+              <ul className="mt-3 list-none space-y-1.5 border-t border-border/70 p-0 pt-2.5">
+                {card.links.map(link => (
+                  <li key={link.to}>
+                    <PortalLink
+                      className="inline-flex items-center gap-1 text-xs font-medium text-info hover:underline"
+                      to={link.to}
+                    >
+                      <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
+                      {link.label}
+                    </PortalLink>
+                  </li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </div>
+      </section>
     </PortalShell>
   )
 }

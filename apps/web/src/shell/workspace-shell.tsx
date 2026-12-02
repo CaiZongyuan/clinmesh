@@ -82,6 +82,7 @@ import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import { GlobalCommandPalette } from './command-palette.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
+import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
@@ -92,7 +93,7 @@ import {
   WorkspaceHeaderPatientSlot,
   WorkspaceHeaderProvider,
 } from './workspace-card-layout.tsx'
-import { getWorkspaceMessages, type WorkspaceLocale, type WorkspaceMessageKey } from './workspace-i18n.ts'
+import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale, type WorkspaceMessageKey } from './workspace-i18n.ts'
 import { useWorkspaceMode, workspaceModeScope } from './workspace-mode.tsx'
 import {
   isPlatformSpaceSection,
@@ -169,18 +170,7 @@ const localeOptions = [
   label: WorkspaceMessageKey
 }>
 
-const roleMessageKeys: Record<SessionContext['actor']['roleCode'], WorkspaceMessageKey> = {
-  administrator: 'role_administrator',
-  cashier: 'role_cashier',
-  'outpatient-doctor': 'role_outpatientDoctor',
-  'inpatient-doctor': 'role_inpatientDoctor',
-  'ward-nurse': 'role_wardNurse',
-  'medical-records': 'role_medicalRecords',
-  'medical-insurance': 'role_medicalInsurance',
-  pharmacist: 'role_pharmacist',
-  registrar: 'role_registrar',
-  'triage-nurse': 'role_triageNurse',
-}
+const roleMessageKeys = ROLE_MESSAGE_KEYS
 
 const roleGroups: Record<SessionContext['actor']['roleCode'], 'outpatient' | 'inpatient' | 'system'> = {
   administrator: 'system',
@@ -934,7 +924,16 @@ export function WorkspaceShell({
             </FieldGroup>
           </FieldSet>
         ) : null}
-        {children}
+        <SectionErrorBoundary
+          className="min-h-0 flex-1"
+          locale={locale}
+          resetKey={`${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
+          sectionLabel={zh ? '工作区视图' : 'Workspace view'}
+          testId="workspace-main-error-boundary"
+          variant="panel"
+        >
+          {children}
+        </SectionErrorBoundary>
       </div>
     </>
   )
@@ -979,18 +978,33 @@ export function WorkspaceShell({
             >
               <NavigationProgress sectionKey={activeSection} />
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {clinicalMode ? <AgentPresenceOverlay locale={locale} /> : null}
+                {clinicalMode ? (
+                  <SectionErrorBoundary locale={locale} resetKey={activeSection} variant="silent">
+                    <AgentPresenceOverlay locale={locale} />
+                  </SectionErrorBoundary>
+                ) : null}
                 {content}
               </main>
               {clinicalMode ? (
-                <ClinicianAssistantSidebar
+                <SectionErrorBoundary
+                  agentHidden
+                  className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}
                   locale={locale}
-                  onCollapse={() => setAssistantOpen(false)}
-                  onExpand={() => setAssistantOpen(true)}
-                  onRunningChange={setAssistantRunning}
-                  open={assistantOpen}
-                  session={session}
-                />
+                  onDismiss={() => setAssistantOpen(false)}
+                  resetKey={`${assistantOpen}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
+                  sectionLabel={zh ? '临床助手侧栏' : 'Clinician Assistant'}
+                  testId="assistant-sidebar-error-boundary"
+                  variant={assistantOpen ? 'panel' : 'silent'}
+                >
+                  <ClinicianAssistantSidebar
+                    locale={locale}
+                    onCollapse={() => setAssistantOpen(false)}
+                    onExpand={() => setAssistantOpen(true)}
+                    onRunningChange={setAssistantRunning}
+                    open={assistantOpen}
+                    session={session}
+                  />
+                </SectionErrorBoundary>
               ) : null}
             </div>
           </div>

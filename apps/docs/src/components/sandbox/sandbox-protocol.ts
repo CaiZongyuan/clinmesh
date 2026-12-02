@@ -46,11 +46,24 @@ export const SANDBOX_ALLOWED_ROUTES = [
   '/settings/models',
 ] as const
 
-export function sanitizeSandboxRoute(raw: string | null | undefined): string {
+export type SandboxAllowedRoute = (typeof SANDBOX_ALLOWED_ROUTES)[number]
+
+const SANDBOX_ALLOWED_ROUTE_SET: ReadonlySet<string> = new Set(SANDBOX_ALLOWED_ROUTES)
+
+export function sanitizeSandboxRoute(raw: string | null | undefined): SandboxAllowedRoute {
   if (!raw) return '/chat'
   const trimmed = raw.trim()
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/chat'
-  return trimmed
+  if (trimmed.length === 0 || !trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    return '/chat'
+  }
+  if (/[\\?#%\0\r\n\t]/.test(trimmed) || trimmed.includes('..')) {
+    return '/chat'
+  }
+  const normalized = trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+  if (SANDBOX_ALLOWED_ROUTE_SET.has(normalized)) {
+    return normalized as SandboxAllowedRoute
+  }
+  return '/chat'
 }
 
 export function isSandboxToParentMessage(data: unknown): data is SandboxToParentMessage {

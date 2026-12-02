@@ -644,4 +644,27 @@ export async function loadMirage() {
     const goodResult = verifyPackageBoundaries(goodFixture)
     expect(goodResult.errors).toEqual([])
   })
+
+  it('blocks node:* and bare Node builtin imports in platform-agnostic core src/** while allowing tests/** and packages/ontology/src/node.ts', () => {
+    const allowedFixture = createFixture({
+      'packages/contracts/tests/native-esm.test.ts': `import { readFileSync } from 'node:fs'\nvoid readFileSync\n`,
+      'packages/ontology/tests/validator.test.ts': `import { resolve } from 'node:path'\nvoid resolve\n`,
+      'packages/ontology/src/node.ts': `import { existsSync } from 'node:fs'\nexport const ok = Boolean(existsSync)\n`,
+    })
+    expect(verifyPackageBoundaries(allowedFixture).errors).toEqual([])
+
+    const badFixture = createFixture({
+      'packages/ontology/src/node.ts': `import { existsSync } from 'node:fs'\nexport const ok = Boolean(existsSync)\n`,
+      'packages/contracts/tests/native-esm.test.ts': `import { readFileSync } from 'node:fs'\nvoid readFileSync\n`,
+      'packages/ontology/src/schema.ts': `import { readFileSync } from 'node:fs'\nexport const bad = readFileSync\n`,
+      'packages/core/src/helper.ts': `import { EventEmitter } from 'events'\nexport const ee = new EventEmitter()\n`,
+      'apps/server/src/domain/order.ts': `import { Buffer } from 'buffer'\nexport const b = Buffer.from('x')\n`,
+    })
+    const errors = verifyPackageBoundaries(badFixture).errors
+    expect(errors.some(e => e.startsWith('packages/ontology/src/schema.ts:'))).toBe(true)
+    expect(errors.some(e => e.startsWith('packages/core/src/helper.ts:'))).toBe(true)
+    expect(errors.some(e => e.startsWith('apps/server/src/domain/order.ts:'))).toBe(true)
+    expect(errors.some(e => e.includes('packages/ontology/src/node.ts'))).toBe(false)
+    expect(errors.some(e => e.includes('tests/'))).toBe(false)
+  })
 })

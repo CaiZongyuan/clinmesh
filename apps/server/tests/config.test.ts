@@ -11,6 +11,7 @@ import {
   readServerConfig,
   readServerEnvironment,
 } from '../src/config.ts'
+import { DEFAULT_VOICE_RATE_LIMIT_CONFIG } from '../src/infrastructure/voice/voice-rate-limiter.ts'
 
 describe('Node.js server configuration', () => {
   it('requires an explicit review file alongside a DRG rules package and leaves offline downloads disabled', () => {
@@ -115,11 +116,13 @@ describe('Node.js server configuration', () => {
       // 影像素材默认位置：清单在仓库 data/imaging 目录，像素安装在 .data 下。
       imagingAssetDirectory: defaultImagingAssetDirectory,
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
+      llmAllowPrivateHosts: [],
       localCliProvidersEnabled: false,
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
       trustedOrigins: ['http://127.0.0.1:51868', 'http://127.0.0.1:51888'],
+      voiceLimits: DEFAULT_VOICE_RATE_LIMIT_CONFIG,
     })
     expect(readServerConfig({
       CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
@@ -127,7 +130,11 @@ describe('Node.js server configuration', () => {
       CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
       CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
       CLINMESH_LOCAL_CLI_PROVIDERS: 'true',
-    }, '/clinmesh-config-test-isolated')).toHaveProperty('localCliProvidersEnabled', true)
+      CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: 'localhost:11434, 10.0.0.0/8',
+    }, '/clinmesh-config-test-isolated')).toMatchObject({
+      localCliProvidersEnabled: true,
+      llmAllowPrivateHosts: ['localhost:11434', '10.0.0.0/8'],
+    })
     expect(defaultImagingCatalogDirectory).toMatch(/[\\/]data[\\/]imaging$/)
     expect(defaultImagingAssetDirectory).toMatch(/[\\/]\.data[\\/]imaging-assets$/)
     expect(defaultPathologyCatalogDirectory).toMatch(/[\\/]data[\\/]pathology$/)

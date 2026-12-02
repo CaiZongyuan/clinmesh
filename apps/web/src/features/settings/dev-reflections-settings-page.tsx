@@ -23,10 +23,12 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
+  agentQueryKeys,
   listAgentDevReflections,
   resetAgentDevReflectionSettings,
   resolveAgentDevReflection,
   updateAgentDevReflectionSettings,
+  writeSessionDetailCache,
 } from '../assistant/index.ts'
 import {
   SettingsCard,
@@ -153,7 +155,7 @@ export function DevReflectionsSettingsPage({
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const reflectionsQuery = useQuery({
-    queryKey: ['dev-reflections', statusFilter],
+    queryKey: agentQueryKeys.devReflections(statusFilter),
     queryFn: ({ signal }) => listAgentDevReflections(statusFilter, signal),
   })
 
@@ -168,7 +170,7 @@ export function DevReflectionsSettingsPage({
     onSuccess: (res) => {
       setDraft(toSettingsDraft(res.settings))
       setSaveNotice(zh ? '反思策略参数已保存并实时生效。' : 'Reflection thresholds saved and applied.')
-      void queryClient.invalidateQueries({ queryKey: ['dev-reflections'] })
+      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.devReflectionsRoot() })
     },
   })
 
@@ -177,7 +179,7 @@ export function DevReflectionsSettingsPage({
     onSuccess: (res) => {
       setDraft(toSettingsDraft(res.settings))
       setSaveNotice(zh ? '已恢复默认保守反思策略。' : 'Restored default calm reflection thresholds.')
-      void queryClient.invalidateQueries({ queryKey: ['dev-reflections'] })
+      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.devReflectionsRoot() })
     },
   })
 
@@ -187,9 +189,13 @@ export function DevReflectionsSettingsPage({
       reflectionId: string
       action: 'save' | 'dismiss'
     }) => resolveAgentDevReflection(sessionId, reflectionId, { action }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['dev-reflections'] })
-      void queryClient.invalidateQueries({ queryKey: ['agent-session'] })
+    onSuccess: (res, variables) => {
+      writeSessionDetailCache(queryClient, res.detail)
+      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.devReflectionsRoot() })
+      void queryClient.invalidateQueries({
+        queryKey: agentQueryKeys.sessionDetail(variables.sessionId),
+        exact: true,
+      })
     },
   })
 

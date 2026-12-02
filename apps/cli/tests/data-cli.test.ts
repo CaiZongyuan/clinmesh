@@ -19,7 +19,7 @@ const sampleAssetManifest = {
   version: '1.0.0',
   category: 'hospital',
   packKind: 'hospital-config-pack',
-  title: '仁和合成综合医院配置包',
+  title: 'ClinMesh 临床仿真医院配置包',
   classification: 'synthetic',
   origin: 'authored-synthetic',
   source: {

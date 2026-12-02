@@ -486,6 +486,12 @@ export function createInpatientOrdersCdsAdapter(options: {
   readonly getInpatientData: () => CdsInpatientDataPort
 }): InpatientOrdersCdsPort {
   return {
+    checkOrderIndication(input) {
+      return options.clinicalQuality.checkOrderIndication(input)
+    },
+    enforceOrderIndication(context, input) {
+      return options.clinicalQuality.enforceOrderIndication(context, input)
+    },
     evaluateInpatientOrderQuality(context, input) {
       return options.clinicalQuality.inpatientOrder(
         options.getInpatientData(),
@@ -499,6 +505,9 @@ export function createInpatientOrdersCdsAdapter(options: {
     },
     enforceClinicalQuality(context, input) {
       return options.clinicalQuality.enforce(context, input)
+    },
+    mergeChecks(primary, extra) {
+      return options.clinicalQuality.mergeChecks(primary, extra)
     },
     inpatientSafetyDose(configJson, doseText, doseQuantity) {
       return options.clinicalQuality.inpatientSafetyDose(configJson, doseText, doseQuantity)

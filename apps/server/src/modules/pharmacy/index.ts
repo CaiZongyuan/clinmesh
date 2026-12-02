@@ -29,9 +29,20 @@ export {
   type PharmacyServiceOptions,
 } from './application/pharmacy-service.ts'
 export {
+  UnknownOrderSetTemplateError,
+  buildRegisteredOrderSetEntries,
+  toExecutableOrderSetTemplate,
+  type RegisteredOrderSetTemplateEntry,
+} from './domain/order-set-template-registry.ts'
+export {
+  getOrderSetTemplateEntry,
+  listHospitalGeneralLabPanels,
+  listOrderSetTemplates,
+  listRegisteredOrderSetEntries,
+  loadHospitalBaselineConfig,
   orderSetTemplate,
   orderSetTemplates,
-} from './domain/order-set-template-registry.ts'
+} from './infra/order-set-template-loader.ts'
 export {
   allergyIntoleranceResourceSchema,
   canonicalJsonHash,
@@ -109,7 +120,10 @@ export {
   pharmacyPrescriptionDispensedPayloadSchema,
   pharmacyPrescriptionIssuedPayloadSchema,
   pharmacyPrescriptionWithdrawnPayloadSchema,
+  type PharmacyActiveRuntimeSummary,
   type PharmacyContextPort,
+  type PharmacyDiseasePackRegistryPort,
+  type PharmacyDiseasePackRuntimePort,
   type PharmacyErrorStatus,
   type PharmacyInpatientAdmissionBinding,
   type PharmacyInpatientContextPort,

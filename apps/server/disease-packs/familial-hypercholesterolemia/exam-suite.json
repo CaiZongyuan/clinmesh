@@ -1,0 +1,139 @@
+{
+  "examSuite": {
+    "cases": [
+      {
+        "caseId": "fh-premature-cad-clue-v1",
+        "category": "standard-mild",
+        "expectedActive": true,
+        "facts": [
+          {
+            "abnormal": true,
+            "ageDays": 5,
+            "category": "laboratory",
+            "code": "13457-7",
+            "display": "低密度脂蛋白胆固醇 (LDL-C)",
+            "encounterSlot": "first",
+            "unit": "mmol/L",
+            "value": 5.8
+          },
+          {
+            "ageDays": 5,
+            "category": "diagnosis",
+            "code": "Z82.4",
+            "display": "缺血性心脏病及其他循环系统疾病家族史",
+            "encounterSlot": "first"
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "13457-7",
+            "display": "低密度脂蛋白胆固醇 (LDL-C)",
+            "encounterSlot": "then",
+            "unit": "mmol/L",
+            "value": 6.1
+          },
+          {
+            "category": "diagnosis",
+            "code": "I25.103",
+            "display": "冠状动脉粥样硬化性心脏病",
+            "encounterSlot": "then"
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1988-03-18",
+          "gender": "male",
+          "name": "周明远"
+        },
+        "sourceCaseId": "fh-premature-cad-clue-v1",
+        "subjectKind": "outpatient",
+        "titleZh": "38 岁早发冠心病伴多年 LDL-C 显著升高及早发心梗家族史识别正例"
+      },
+      {
+        "caseId": "cardio-nstemi-chest-pain-v1",
+        "category": "inpatient-severe",
+        "expectedActive": false,
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "I21.4",
+            "display": "急性非ST段抬高型心肌梗死"
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "13457-7",
+            "display": "低密度脂蛋白胆固醇 (LDL-C)",
+            "unit": "mmol/L",
+            "value": 2.8
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1959-09-15",
+          "gender": "male",
+          "name": "陈志远"
+        },
+        "sourceCaseId": "cardio-nstemi-chest-pain-v1",
+        "subjectKind": "inpatient",
+        "titleZh": "普通高龄 NSTEMI 病例不误触发 FH 识别负例"
+      },
+      {
+        "caseId": "trap-low-risk-chest-wall-pain-v1",
+        "category": "over-testing-mild",
+        "expectedActive": false,
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "R07.3",
+            "display": "胸壁疼痛"
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "13457-7",
+            "display": "低密度脂蛋白胆固醇 (LDL-C)",
+            "unit": "mmol/L",
+            "value": 2.35
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1992-05-14",
+          "gender": "female",
+          "name": "林若安"
+        },
+        "sourceCaseId": "trap-low-risk-chest-wall-pain-v1",
+        "subjectKind": "outpatient",
+        "titleZh": "低危胸壁痛病例不误触发 FH 识别负例"
+      },
+      {
+        "caseId": "fh-nephrotic-syndrome-inapplicable-v1",
+        "category": "multi-disease-conflict",
+        "expectedActive": false,
+        "expectedInapplicable": true,
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "E78.01",
+            "display": "家族性高胆固醇血症"
+          },
+          {
+            "category": "diagnosis",
+            "code": "N04.9",
+            "display": "肾病综合征"
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1986-04-10",
+          "gender": "female",
+          "name": "吴海燕"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "肾病综合征继发高胆固醇血症不适用静默边界负例"
+      }
+    ],
+    "passThreshold": 0.9
+  }
+}

@@ -60,8 +60,10 @@ import { useAgentPresenceStore } from '../../shell/agent-presence-store.ts'
 import { useAppearance } from '../../shell/appearance-context.tsx'
 import { previewAssistantSoundCue } from '../assistant/index.ts'
 import {
+  setReasoningDisplayPreference,
   updateAssistantUxPreferences,
   useAssistantUxPreferences,
+  useEffectiveReasoningDisplay,
   type AssistantMessageEnter,
   type AssistantOngoingIndicator,
   type AssistantReasoningDisplay,
@@ -90,6 +92,7 @@ export function AppearanceSettingsPage({
   const agentEffectsPaused = useAgentPresenceStore(s => s.effectsPaused)
   const setAgentEffectsPaused = useAgentPresenceStore(s => s.setEffectsPaused)
   const assistantUx = useAssistantUxPreferences()
+  const effectiveReasoningDisplay = useEffectiveReasoningDisplay()
   const {
     appearance,
     resolvedColorMode,
@@ -728,11 +731,11 @@ export function AppearanceSettingsPage({
                 aria-label={zh ? '思考过程展示' : 'Reasoning display'}
                 onValueChange={values => {
                   const next = (values as AssistantReasoningDisplay[])[0]
-                  if (next) updateAssistantUxPreferences({ reasoningDisplay: next })
+                  if (next) setReasoningDisplayPreference(next)
                 }}
                 size="sm"
                 spacing={0}
-                value={[assistantUx.reasoningDisplay]}
+                value={[effectiveReasoningDisplay]}
                 variant="outline"
               >
                 <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>

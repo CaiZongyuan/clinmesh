@@ -4,6 +4,7 @@ import { extractArchitectureProjection, type ArchitectureLayeredProjection } fro
 import { extractBenchmarksProjection, type BenchmarkTracesProjection } from './extract-benchmarks.ts'
 import { extractDecisionsProjection, type DecisionsProjection } from './extract-decisions.ts'
 import { extractDesignSystemProjection, type DesignSystemWorkbenchProjection } from './extract-design-system.ts'
+import { extractDocSources } from './extract-doc-sources.ts'
 import { extractEntityHubProjection, type EntityHubProjection } from './extract-entities.ts'
 import { extractGlossariesProjection, type GlossaryProjection } from './extract-glossaries.ts'
 import { extractSystemMapHomeProjection, type SystemMapHomeProjection } from './extract-home.ts'
@@ -41,6 +42,7 @@ export function extractAllPortalProjections(input: {
   const { rootDir, ontology, agentSurface } = input
 
   // 1. Leaf extractors (each reads its own canonical source once)
+  const docSources = extractDocSources(rootDir)
   const architecture = extractArchitectureProjection(rootDir)
   const glossaries = extractGlossariesProjection(rootDir, ontology)
   const decisions = extractDecisionsProjection(rootDir)
@@ -50,10 +52,10 @@ export function extractAllPortalProjections(input: {
   const benchmarks = extractBenchmarksProjection(rootDir)
   const workflowBlueprint = extractWorkflowBlueprintProjection(ontology)
 
-  // 2. Composite extractors (zero redundant parsing of GLOSSARY / ADR / Catalog / package.json)
-  const roadmap = extractRoadmapTimelineProjection(rootDir, decisions)
+  // 2. Composite extractors (zero direct disk I/O or redundant parsing)
+  const roadmap = extractRoadmapTimelineProjection(docSources, decisions)
   const homeMap = extractSystemMapHomeProjection({
-    rootDir,
+    docSources,
     architecture,
     ontology,
     glossaries,

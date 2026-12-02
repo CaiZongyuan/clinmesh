@@ -39,6 +39,7 @@ import {
   type DemoApiRuntime,
 } from './demo-api-runtime.ts'
 import { createSandboxMemoryHistory } from './sandbox-history.ts'
+import { SANDBOX_ALLOWED_ROUTES, sanitizeSandboxRoute } from './sandbox-protocol.ts'
 
 async function fetchJson(runtime: DemoApiRuntime, path: string, init?: RequestInit): Promise<unknown> {
   const res = await runtime.handleFetch(path, init)
@@ -113,6 +114,13 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     expect(started.session.status).toBe('running')
 
     await new Promise(resolve => setTimeout(resolve, 40))
+    const seqs = events
+      .filter((ev): ev is Extract<AgentSessionSseEvent, { seq: number }> => 'seq' in ev)
+      .map(ev => ev.seq)
+    expect(seqs.length).toBeGreaterThanOrEqual(2)
+    for (let i = 1; i < seqs.length; i += 1) {
+      expect(seqs[i]).toBeGreaterThan(seqs[i - 1]!)
+    }
     const latestSnap = events[events.length - 1]
     expect(latestSnap?.type).toBe('snapshot')
     const approvalId = latestSnap?.type === 'snapshot' ? latestSnap.detail.pendingApprovals?.[0]?.approvalId : undefined
@@ -166,5 +174,71 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
 
     unsub()
     history.destroy()
+  })
+
+  it('paginates /api/artifacts/:id/versions with limit, cursor, offset, total, and nextCursor (#640)', async () => {
+    runtime = createDemoApiRuntime({ stepDelayMs: 5 })
+    // Trigger an artifact update turn so SANDBOX_BRIEF_ARTIFACT_ID has 2 versions (v2 + v1)
+    await fetchJson(
+      runtime,
+      `/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ content: '请更新 GRACE 评分简报' }),
+      },
+    )
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    const full = listArtifactVersionsResponseSchema.parse(
+      await fetchJson(runtime, `/api/artifacts/${SANDBOX_BRIEF_ARTIFACT_ID}/versions`),
+    )
+    expect(full.total).toBe(2)
+    expect(full.versions).toHaveLength(2)
+    expect(full.nextCursor).toBeNull()
+
+    const page1 = listArtifactVersionsResponseSchema.parse(
+      await fetchJson(runtime, `/api/artifacts/${SANDBOX_BRIEF_ARTIFACT_ID}/versions?limit=1`),
+    )
+    expect(page1.versions).toHaveLength(1)
+    expect(page1.versions[0]?.revision).toBe(2)
+    expect(page1.total).toBe(2)
+    expect(page1.nextCursor).toBe('rev:2')
+
+    const page2 = listArtifactVersionsResponseSchema.parse(
+      await fetchJson(runtime, `/api/artifacts/${SANDBOX_BRIEF_ARTIFACT_ID}/versions?limit=1&cursor=${page1.nextCursor}`),
+    )
+    expect(page2.versions).toHaveLength(1)
+    expect(page2.versions[0]?.revision).toBe(1)
+    expect(page2.total).toBe(2)
+    expect(page2.nextCursor).toBeNull()
+  })
+
+  it('strictly enforces SANDBOX_ALLOWED_ROUTES whitelist in sanitizeSandboxRoute and rejects traversal/illegal routes (#640)', () => {
+    for (const allowed of SANDBOX_ALLOWED_ROUTES) {
+      expect(sanitizeSandboxRoute(allowed)).toBe(allowed)
+      expect(sanitizeSandboxRoute(`${allowed}/`)).toBe(allowed)
+      expect(sanitizeSandboxRoute(`  ${allowed}///  `)).toBe(allowed)
+    }
+
+    const rejected = [
+      null,
+      undefined,
+      '',
+      '   ',
+      '/',
+      '/admin',
+      '/settings/secret',
+      '//evil.example/chat',
+      '/chat/../admin',
+      '/settings/%2e%2e/admin',
+      '/chat?foo=bar',
+      '/chat#hash',
+      '/chat\\evil',
+      'javascript:alert(1)',
+      'https://example.com/chat',
+    ]
+    for (const bad of rejected) {
+      expect(sanitizeSandboxRoute(bad), `Expected fallback to /chat for ${String(bad)}`).toBe('/chat')
+    }
   })
 })

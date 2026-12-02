@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AssistantComposer } from '../assistant/assistant-composer.tsx'
-import { ConsultationPage } from '../outpatient/consultation-page.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { ConsultationPage } from '../outpatient/consultation-page.tsx'
+import { AssistantDictationBanner } from './assistant-voice-dictate-button.tsx'
 import { downsampleToPcm16 } from './audio-capture-engine.ts'
+import { ConsultationVoiceBar } from './consultation-voice-bar.tsx'
 import { splitIntoSpeechChunks } from './voice-api.ts'
 import { VoiceSettingsCard } from './voice-settings-card.tsx'
 import { DEFAULT_VOICE_SETTINGS, readVoiceSettings, writeVoiceSettings } from './voice-settings-storage.ts'
@@ -468,6 +478,186 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     } finally {
       portalListbox.remove()
       unmount()
+    }
+  })
+
+  it('ignores global Space and M voice shortcuts on checkboxes, switches, radios, and whenever a dialog is open', () => {
+    const messages = getWorkspaceMessages('zh-CN')
+    const { unmount } = renderWithQuery(
+      <ConsultationPage
+        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
+        caseId="case-voice-dialog-kbd"
+        consultation={buildConsultation([])}
+        locale="zh-CN"
+        messages={messages}
+        patientName="王女士"
+        readOnly={false}
+      />,
+    )
+
+    const host = document.createElement('div')
+    const customCheckbox = document.createElement('span')
+    customCheckbox.setAttribute('role', 'checkbox')
+    customCheckbox.tabIndex = 0
+    const customSwitch = document.createElement('span')
+    customSwitch.setAttribute('role', 'switch')
+    customSwitch.tabIndex = 0
+    const customRadio = document.createElement('span')
+    customRadio.setAttribute('role', 'radio')
+    customRadio.tabIndex = 0
+    host.append(customCheckbox, customSwitch, customRadio)
+    document.body.appendChild(host)
+
+    try {
+      for (const control of [customCheckbox, customSwitch, customRadio]) {
+        control.focus()
+        const spaceEvent = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
+        control.dispatchEvent(spaceEvent)
+        expect(spaceEvent.defaultPrevented).toBe(false)
+
+        const mEvent = new KeyboardEvent('keydown', { code: 'KeyM', key: 'm', bubbles: true, cancelable: true })
+        control.dispatchEvent(mEvent)
+        expect(mEvent.defaultPrevented).toBe(false)
+      }
+      expect(screen.queryByTestId('voice-privacy-paused-banner')).toBeNull()
+
+      // When a modal dialog is open, Space and M must not be intercepted even from dialog body or document.body
+      const modal = document.createElement('div')
+      modal.setAttribute('role', 'dialog')
+      modal.setAttribute('aria-modal', 'true')
+      modal.tabIndex = -1
+      document.body.appendChild(modal)
+      modal.focus()
+      try {
+        for (const target of [modal, document.body]) {
+          const spaceEvent = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
+          target.dispatchEvent(spaceEvent)
+          expect(spaceEvent.defaultPrevented).toBe(false)
+
+          const mEvent = new KeyboardEvent('keydown', { code: 'KeyM', key: 'm', bubbles: true, cancelable: true })
+          target.dispatchEvent(mEvent)
+          expect(mEvent.defaultPrevented).toBe(false)
+        }
+        expect(screen.queryByTestId('voice-privacy-paused-banner')).toBeNull()
+      } finally {
+        modal.remove()
+      }
+
+      // After modal closes, M shortcut on non-interactive body works normally
+      const resumeM = new KeyboardEvent('keydown', { code: 'KeyM', key: 'm', bubbles: true, cancelable: true })
+      act(() => {
+        document.body.dispatchEvent(resumeM)
+      })
+      expect(resumeM.defaultPrevented).toBe(true)
+      expect(screen.getByTestId('voice-privacy-paused-banner')).toBeTruthy()
+      // Unpause before checking Space push-to-talk blur cleanup
+      fireEvent.click(screen.getByTestId('voice-pause-btn'))
+      expect(screen.queryByTestId('voice-privacy-paused-banner')).toBeNull()
+
+      // Holding Space and losing window focus cancels the hold cleanly without getting stuck
+      const holdSpaceDown = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
+      act(() => {
+        document.body.dispatchEvent(holdSpaceDown)
+      })
+      expect(holdSpaceDown.defaultPrevented).toBe(true)
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+      })
+      const straySpaceUp = new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
+      act(() => {
+        document.body.dispatchEvent(straySpaceUp)
+      })
+      expect(straySpaceUp.defaultPrevented).toBe(false)
+    } finally {
+      host.remove()
+      unmount()
+    }
+  })
+
+  it('navigates voice settings error links via TanStack Router without full-page hard reload', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const rootRoute = createRootRoute({ component: Outlet })
+    const homeRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/',
+      component: () => (
+        <div>
+          <AssistantDictationBanner
+            error="浏览器语音服务网络不可达"
+            interimText=""
+            isListening={false}
+            level={0}
+            needsBailianConfig
+            onDismissError={vi.fn()}
+            onStop={vi.fn()}
+            zh
+          />
+          <ConsultationVoiceBar
+            caseId="case-spa-link"
+            disabled={false}
+            isSpeaking={false}
+            locale="zh-CN"
+            onFinalTranscript={vi.fn()}
+            onInterruptSpeech={vi.fn()}
+            onSpeechStart={vi.fn()}
+            speechError={null}
+            sttProvider="web-speech"
+            ttsProvider="web-speech"
+          />
+        </div>
+      ),
+    })
+    const settingsRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/settings/models',
+      component: () => <div data-testid="models-settings-arrived">模型设置页</div>,
+    })
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([homeRoute, settingsRoute]),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
+
+    try {
+      // 1. AssistantDictationBanner link uses SPA router navigation (defaultPrevented on click)
+      const assistantLink = await screen.findByTestId('assistant-voice-open-settings-link')
+      const click1 = new MouseEvent('click', { bubbles: true, cancelable: true })
+      act(() => {
+        assistantLink.dispatchEvent(click1)
+      })
+      expect(click1.defaultPrevented).toBe(true)
+      await waitFor(() => {
+        expect(screen.getByTestId('models-settings-arrived')).toBeTruthy()
+        expect(router.state.location.pathname).toBe('/settings/models')
+      })
+
+      // 2. ConsultationVoiceBar link also uses SPA router navigation when Bailian config error appears
+      await act(async () => {
+        await router.navigate({ to: '/' })
+      })
+      const continuousBtn = await screen.findByTestId('voice-continuous-btn')
+      fireEvent.click(continuousBtn)
+      act(() => {
+        MockSpeechRecognition.latest?.onerror?.({ error: 'network' })
+      })
+      const voiceBarLink = await screen.findByTestId('voice-open-settings-link')
+      const click2 = new MouseEvent('click', { bubbles: true, cancelable: true })
+      act(() => {
+        voiceBarLink.dispatchEvent(click2)
+      })
+      expect(click2.defaultPrevented).toBe(true)
+      await waitFor(() => {
+        expect(screen.getByTestId('models-settings-arrived')).toBeTruthy()
+        expect(router.state.location.pathname).toBe('/settings/models')
+      })
+    } finally {
+      unmount()
+      queryClient.clear()
     }
   })
 })

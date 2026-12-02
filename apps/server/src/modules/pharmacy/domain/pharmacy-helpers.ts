@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { formatShanghaiDateBucket } from '@clinmesh/core/as-of-cutoff'
 import { fhirResourceSchema, type FhirResource } from '@clinmesh/contracts/fhir'
 import type { ClinicalCatalog, PatientSummary } from '@clinmesh/contracts/his'
 import {
@@ -64,7 +65,7 @@ export function canonicalJsonHash(value: unknown): string {
 }
 
 export function businessDate(time: string): string {
-  return new Date(Date.parse(time) + 28800000).toISOString().slice(0, 10)
+  return formatShanghaiDateBucket(time)
 }
 
 const medicationScopeConfigSchema = z.object({

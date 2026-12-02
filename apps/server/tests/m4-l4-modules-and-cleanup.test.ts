@@ -72,6 +72,7 @@ function createStubAgentRuntimePort(): { port: AgentRuntimePort; closedCount: ()
     agentSessions: {
       providers: {
         serverDefaultStatus: { configured: false },
+        localProvidersEnabled: false,
         getCatalog: () => ({ providers: [] }),
         testConnection: async () => ({ ok: true }),
       },
@@ -85,6 +86,7 @@ function createStubAgentRuntimePort(): { port: AgentRuntimePort; closedCount: ()
       deleteClinicianMemory: async () => [],
       createClinicianSession: async () => { throw new Error('stub') },
       getClinicianSession: async () => { throw new Error('stub') },
+      assertClinicianSessionAccess: async () => undefined,
       getClinicianSessionContext: async () => { throw new Error('stub') },
       getClinicianModelCallDetail: async () => { throw new Error('stub') },
       getCompletedWidgetContent: async () => { throw new Error('stub') },

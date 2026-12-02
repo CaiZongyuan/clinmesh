@@ -130,6 +130,18 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.scenarioData.prepareAuthoredCasePack(context, input, idempotencyKey)
   }
 
+  readGoldenCasePack(context: ActorContext) {
+    return this.scenarioData.readGoldenCasePack(context)
+  }
+
+  prepareGoldenCasePack(
+    context: ActorContext,
+    input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
+    idempotencyKey: string,
+  ) {
+    return this.scenarioData.prepareGoldenCasePack(context, input, idempotencyKey)
+  }
+
   materializeCasePack(input: {
     readonly context: ActorContext
     readonly request: MaterializeCasePackRequest

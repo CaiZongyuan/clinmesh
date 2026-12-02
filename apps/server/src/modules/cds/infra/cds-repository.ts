@@ -4,9 +4,12 @@ import type {
   ClinicalQualityGate,
 } from '@clinmesh/contracts/clinical-quality'
 import {
+  bedsideQuestionnaireValueInputSchema,
   clinicalRiskAssessmentValuesSchema,
+  type BedsideQuestionnaireValueInput,
   type ClinicalRiskAssessmentValues,
 } from '@clinmesh/contracts/clinical-scores'
+import { isAtOrBeforeCutoff } from '@clinmesh/core/as-of-cutoff'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 
@@ -19,6 +22,13 @@ const riskAssessmentRowSchema = z.object({
   recorded_by: z.string().min(1),
   revision: z.number().int().positive(),
 })
+
+const bedsideAnswersRowSchema = z.object({
+  answers_json: z.string().min(1),
+  recorded_at: z.string().min(1),
+  recorded_by_actor_id: z.string().min(1),
+  revision: z.number().int().positive(),
+}).strict()
 
 const qualityOverrideRowSchema = z.object({
   actor_id: z.string().min(1),
@@ -42,6 +52,23 @@ export interface StoredRiskAssessmentRow {
   readonly recordedBy: string
   readonly revision: number
   readonly values: ClinicalRiskAssessmentValues
+}
+
+export interface StoredBedsideAnswersRow {
+  readonly answers: readonly BedsideQuestionnaireValueInput[]
+  readonly recordedAt: string
+  readonly recordedByActorId: string
+  readonly revision: number
+}
+
+export interface InsertBedsideAnswersRow {
+  readonly answers: readonly BedsideQuestionnaireValueInput[]
+  readonly patientId: string
+  readonly recordedAt: string
+  readonly recordedByActorId: string
+  readonly revision: number
+  readonly subjectId: string
+  readonly subjectKind: 'outpatient' | 'inpatient'
 }
 
 export interface InsertRiskAssessmentRow {
@@ -85,7 +112,8 @@ export interface StoredQualityOverrideRow {
 
 /**
  * Infrastructure repository owning direct SQL access exclusively for CDS tables:
- * `clinical_risk_assessment`, `clinical_quality_override`, and `inpatient_guideline_advice`.
+ * `clinical_risk_assessment`, `bedside_questionnaire_answers`, `clinical_quality_override`,
+ * and `inpatient_guideline_advice`.
  */
 export class CdsRepository {
   readonly #database: ClinMeshDatabase
@@ -97,16 +125,26 @@ export class CdsRepository {
   findLatestRiskAssessment(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
+    cutoffIso?: string,
   ): StoredRiskAssessmentRow | undefined {
-    const row = riskAssessmentRowSchema.optional().parse(
-      this.#database.driver.prepare(`
-        SELECT revision, assessment_json, observation_id, observation_version, provenance_id, recorded_at, recorded_by
-        FROM clinical_risk_assessment
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-        ORDER BY revision DESC
-        LIMIT 1
-      `).get(context.workspaceId, context.epoch, caseId),
-    )
+    const row = cutoffIso !== undefined
+      ? z.array(riskAssessmentRowSchema).parse(
+          this.#database.driver.prepare(`
+            SELECT revision, assessment_json, observation_id, observation_version, provenance_id, recorded_at, recorded_by
+            FROM clinical_risk_assessment
+            WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+            ORDER BY revision DESC
+          `).all(context.workspaceId, context.epoch, caseId),
+        ).find(item => isAtOrBeforeCutoff(item.recorded_at, cutoffIso))
+      : riskAssessmentRowSchema.optional().parse(
+          this.#database.driver.prepare(`
+            SELECT revision, assessment_json, observation_id, observation_version, provenance_id, recorded_at, recorded_by
+            FROM clinical_risk_assessment
+            WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+            ORDER BY revision DESC
+            LIMIT 1
+          `).get(context.workspaceId, context.epoch, caseId),
+        )
     if (row === undefined) return undefined
     return {
       observationId: row.observation_id,
@@ -139,6 +177,50 @@ export class CdsRepository {
       input.provenanceId,
       input.recordedAt,
       input.recordedBy,
+    )
+  }
+
+  findLatestBedsideAnswers(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    subjectKind: 'outpatient' | 'inpatient',
+    subjectId: string,
+  ): StoredBedsideAnswersRow | undefined {
+    const row = bedsideAnswersRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT answers_json, recorded_at, recorded_by_actor_id, revision
+        FROM bedside_questionnaire_answers
+        WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
+        ORDER BY revision DESC LIMIT 1
+      `).get(context.workspaceId, context.epoch, subjectKind, subjectId),
+    )
+    if (row === undefined) return undefined
+    return {
+      answers: z.array(bedsideQuestionnaireValueInputSchema).parse(JSON.parse(row.answers_json)),
+      recordedAt: row.recorded_at,
+      recordedByActorId: row.recorded_by_actor_id,
+      revision: row.revision,
+    }
+  }
+
+  insertBedsideAnswers(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: InsertBedsideAnswersRow,
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO bedside_questionnaire_answers (
+        workspace_id, epoch, subject_kind, subject_id, patient_id, revision,
+        answers_json, recorded_by_actor_id, recorded_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.subjectKind,
+      input.subjectId,
+      input.patientId,
+      input.revision,
+      JSON.stringify(input.answers),
+      input.recordedByActorId,
+      input.recordedAt,
     )
   }
 

@@ -38,6 +38,7 @@ import {
   type OpenArtifactStatusResponse,
   type OpenArtifactSummary,
 } from '@clinmesh/contracts/open-artifact'
+import { AgentOutputScorerError } from '@clinmesh/core/agent-output-scorer'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
@@ -54,6 +55,9 @@ import {
   WorkspaceContextError,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
+import { InpatientError } from '../../inpatient/ports.ts'
+import { WorkflowError } from '../../outpatient/ports.ts'
+import { AgentOutputScorerServiceError } from '../application/agent-output-scorer-service.ts'
 import {
   AgentSessionError,
   ArtifactServiceError,
@@ -75,6 +79,12 @@ const artifactListQuerySchema = z.object({
   cursor: z.string().trim().max(256).optional(),
 }).strict()
 
+const artifactVersionListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  cursor: z.string().trim().regex(/^(?:rev:[1-9]\d*|\d+)$/).max(24).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+}).strict()
+
 const openArtifactIdParamSchema = z.string().trim().min(1).max(160).regex(/^[A-Za-z0-9._-]+$/)
 
 function normalizeOptionalQueryParam(value: string | undefined): string | undefined {
@@ -89,16 +99,35 @@ function agentRuntimeErrorResponse(
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
     return invalidInputResponse(context, invalidInputMessage)
   }
+  if (error instanceof AgentOutputScorerError) {
+    const status = error.code === 'LIVE_MODEL_SCORING_PERMISSION_REQUIRED' ? 403 : 400
+    return context.json(apiErrorBody(context, error.code, error.message), status)
+  }
   if (
     error instanceof IdentityError
+    || error instanceof AgentOutputScorerServiceError
     || error instanceof AgentSessionError
     || error instanceof ArtifactServiceError
     || error instanceof OpenArtifactServiceError
     || error instanceof ConsultationDialogueError
     || error instanceof ModelUsagePolicyError
+    || error instanceof InpatientError
+    || error instanceof WorkflowError
     || error instanceof CommandReceiptNotFoundError
   ) {
-    return context.json(apiErrorBody(context, error.code, error.message), error.status)
+    return context.json(
+      apiErrorBody(
+        context,
+        error.code,
+        error.message,
+        error instanceof WorkflowError ? error.conflict : undefined,
+        error instanceof AgentOutputScorerServiceError || error instanceof WorkflowError || error instanceof InpatientError
+          ? error.reason
+          : undefined,
+        error instanceof WorkflowError || error instanceof InpatientError ? error.clinicalQuality : undefined,
+      ),
+      error.status,
+    )
   }
   if (
     error instanceof CommandConflictError
@@ -119,7 +148,27 @@ export interface AgentRuntimeRouterDeps {
 export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
   const router = new Hono()
   const { identity, agentRuntime } = deps
-  const { agentSessions, artifacts, openArtifact, modelUsage } = agentRuntime
+  const { agentSessions, artifacts, openArtifact, modelUsage, agentOutputScorer } = agentRuntime
+
+  if (agentOutputScorer !== undefined) {
+    router.post('/api/his/v1/evaluation/agent-output-score', async (context) => {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await identity.resolveRequestActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        const rawBody: unknown = await context.req.json()
+        return context.json(agentOutputScorer.evaluateHttp({
+          context: actor,
+          rawBody,
+        }))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
+  }
 
   async function resolveAgentActor(context: Context): Promise<AgentSessionActor> {
     const session = await identity.resolveSessionContext(context.req.raw.headers)
@@ -269,11 +318,10 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
   router.get('/api/agents/providers/catalog', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      const actor = await resolveAgentActor(context)
+      await resolveAgentActor(context)
       const refresh = context.req.query('refresh') === '1' || context.req.query('refresh') === 'true'
       return context.json(agentSessions.providers.getCatalog({
         force: refresh,
-        includeLocalProviders: actor.roleCode === 'administrator',
       }))
     } catch (error) {
       return agentRuntimeErrorResponse(context, error)
@@ -284,16 +332,19 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const actor = await resolveAgentActor(context)
+      await resolveAgentActor(context)
       const body = testLlmProviderRequestSchema.parse(await context.req.json())
-      if (body.mode === 'local' && actor.roleCode !== 'administrator') {
-        throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '仅管理员可测试或使用宿主机本地 CLI 服务商凭证。', 403)
+      if (body.mode === 'local' && !agentSessions.providers.localProvidersEnabled) {
+        throw new AgentSessionError(
+          'AGENT_SESSION_FORBIDDEN',
+          '当前服务实例未开启宿主机本地 CLI 服务商发现（需设置 CLINMESH_LOCAL_CLI_PROVIDERS=true）。',
+          403,
+        )
       }
       const result = await agentSessions.providers.testConnection(
         body,
         context.req.raw.headers,
         context.req.raw.signal,
-        { allowLocalProviders: actor.roleCode === 'administrator' },
       )
       return context.json(result)
     } catch (error) {
@@ -762,8 +813,8 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     const sessionId = context.req.param('sessionId')
     try {
       actor = await resolveAgentActor(context)
-      // Verify session access before opening the SSE response stream.
-      await agentSessions.getClinicianSession(actor, sessionId)
+      // Verify session access before opening the SSE response stream without double-projecting detail.
+      await agentSessions.assertClinicianSessionAccess(actor, sessionId)
     } catch (error) {
       return agentRuntimeErrorResponse(context, error)
     }
@@ -795,8 +846,8 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       }, 15_000)
 
       try {
-        await agentSessions.watchClinicianSession(actor, sessionId, controller.signal, (detail) => {
-          enqueueEvent({ type: 'snapshot', detail })
+        await agentSessions.watchClinicianSession(actor, sessionId, controller.signal, (event) => {
+          enqueueEvent(event)
         })
         await writeChain
       } finally {
@@ -811,7 +862,7 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     router.get('/api/artifacts', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
         const encounterRaw = context.req.query('encounterId')
         const caseRaw = context.req.query('caseId')
         const query = artifactListQuerySchema.parse({
@@ -823,7 +874,7 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
           cursor: normalizeOptionalQueryParam(context.req.query('cursor')),
         })
 
-        const result = artifacts.listArtifacts(session.actor, {
+        const result = artifacts.listArtifacts(actor, {
           ...(encounterRaw === undefined
             ? {}
             : { encounterId: query.encounterId === '__none__' || query.encounterId === '' ? null : query.encounterId }),
@@ -844,9 +895,9 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     router.get('/api/artifacts/:artifactId', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
         const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
-        return context.json(artifacts.getArtifactDetail(session.actor, artifactId))
+        return context.json(artifacts.getArtifactDetail(actor, artifactId))
       } catch (error) {
         return agentRuntimeErrorResponse(context, error, 'The artifact identifier is invalid')
       }
@@ -855,21 +906,30 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     router.get('/api/artifacts/:artifactId/versions', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
         const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
-        return context.json(artifacts.listArtifactVersions(session.actor, artifactId))
+        const query = artifactVersionListQuerySchema.parse({
+          limit: normalizeOptionalQueryParam(context.req.query('limit')),
+          cursor: normalizeOptionalQueryParam(context.req.query('cursor')),
+          offset: normalizeOptionalQueryParam(context.req.query('offset')),
+        })
+        return context.json(artifacts.listArtifactVersions(actor, artifactId, {
+          limit: query.limit,
+          cursor: query.cursor,
+          offset: query.offset,
+        }))
       } catch (error) {
-        return agentRuntimeErrorResponse(context, error, 'The artifact identifier is invalid')
+        return agentRuntimeErrorResponse(context, error, 'The artifact versions query is invalid')
       }
     })
 
     router.get('/api/artifacts/:artifactId/versions/:versionId', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
         const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
         const versionId = artifactVersionIdSchema.parse(context.req.param('versionId'))
-        return context.json(artifacts.getArtifactVersion(session.actor, artifactId, versionId))
+        return context.json(artifacts.getArtifactVersion(actor, artifactId, versionId))
       } catch (error) {
         return agentRuntimeErrorResponse(context, error, 'The artifact version identifier is invalid')
       }
@@ -879,15 +939,16 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       context.header('Cache-Control', 'no-store')
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
         const body = promoteWidgetToArtifactRequestSchema.parse(await context.req.json())
         const widget = await agentSessions.getCompletedWidgetForPromotion(
-          session.actor,
+          actor,
           body.sessionId,
           body.callId,
         )
         const mutation = artifacts.promoteWidgetToArtifact({
-          actor: session.actor,
+          actor,
+          roleCode: widget.roleCode,
           sessionId: widget.sessionId,
           callId: widget.callId,
           scope: widget.scope,
@@ -907,11 +968,11 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       context.header('Cache-Control', 'no-store')
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
         const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
         const versionId = artifactVersionIdSchema.parse(context.req.param('versionId'))
         const body = restoreArtifactVersionRequestSchema.parse(await context.req.json())
-        const mutation = artifacts.restoreArtifactVersion(session.actor, artifactId, versionId, body)
+        const mutation = artifacts.restoreArtifactVersion(actor, artifactId, versionId, body)
         return context.json(mutation, mutation.replayed ? 200 : 201)
       } catch (error) {
         return agentRuntimeErrorResponse(context, error, 'The artifact restore payload is invalid')
@@ -1105,6 +1166,8 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
           headers: {
             'content-type': thumb.contentType,
             'cache-control': 'private, max-age=60',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
           },
         })
       } catch (error) {

@@ -15,6 +15,7 @@ import {
   type ApiConflict,
   type LaboratoryRequestCatalogItemId,
 } from '@clinmesh/contracts/his'
+import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import { referenceConceptSnapshotSchema } from '@clinmesh/contracts/reference-data'
 import type { InvestigationResultContent } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
@@ -23,6 +24,7 @@ import {
   ExpectedVersionConflictError,
   provenanceAgents,
   type ActorContext,
+  type CommandEffect,
   type CommandExecutor,
   type CommandResponse,
   type CommandTransaction,
@@ -253,6 +255,20 @@ function observationCriticalFlag(resource: FhirResource): boolean | undefined {
 }
 
 export interface OutpatientLaboratoryHost {
+  enforceOrderIndication?(input: {
+    asOf: string
+    candidateCodes?: readonly string[] | undefined
+    catalogItemId?: string | undefined
+    caseId: string
+    clinicalOverride?: ClinicalOverrideInput | undefined
+    context: ActorContext
+    itemCode: string
+    operation: string
+    orderDisplay?: string | undefined
+    orderKind: 'imaging' | 'examination' | 'laboratory'
+    patientId: string
+    subjectReference: string
+  }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
   reportPublished(
     transaction: CommandTransaction,
     context: ActorContext,
@@ -464,14 +480,6 @@ export class OutpatientLaboratoryService {
         })
       : this.#billing.priceForLaboratory(laboratoryService)
     const now = this.#contextPort.virtualTime(input.context)
-    if (laboratoryService !== undefined) {
-      this.#assertAdultLaboratoryServiceApplicable(
-        input.context,
-        outpatientCase.patient_id,
-        laboratoryService,
-        now,
-      )
-    }
     if (laboratoryService === undefined) {
       this.#assertInvestigationGenerationSupported(
         input.context,
@@ -481,6 +489,12 @@ export class OutpatientLaboratoryService {
       )
     } else {
       this.#assertLaboratoryServiceGenerationSupported(input.context, outpatientCase.case_id)
+      this.#assertAdultLaboratoryServiceApplicable(
+        input.context,
+        outpatientCase.patient_id,
+        laboratoryService,
+        now,
+      )
     }
     if (!catalogConfig.allowedIndicationCodes.includes(input.indicationCode)) {
       throw createDiagnosticsWorkflowError(
@@ -655,6 +669,7 @@ export class OutpatientLaboratoryService {
   }
 
   issueLaboratoryRequest(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -668,6 +683,7 @@ export class OutpatientLaboratoryService {
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
       input: {
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
         encounterId: input.encounterId,
         expectedDraftVersion: input.expectedDraftVersion,
       },
@@ -681,6 +697,7 @@ export class OutpatientLaboratoryService {
   applyIssueLaboratoryRequest(
     transaction: CommandTransaction,
     input: {
+      clinicalOverride?: ClinicalOverrideInput | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -723,14 +740,6 @@ export class OutpatientLaboratoryService {
       ? undefined
       : laboratoryServiceSnapshotSchema.parse(JSON.parse(state.draft_service_snapshot_json))
     const now = this.#contextPort.virtualTime(input.context)
-    if (laboratoryService !== undefined) {
-      this.#assertAdultLaboratoryServiceApplicable(
-        input.context,
-        outpatientCase.patient_id,
-        laboratoryService,
-        now,
-      )
-    }
     const { catalog, config: catalogConfig } = this.#laboratorySelectionFromSnapshot(
       input.context,
       state.draft_catalog_item_id,
@@ -768,6 +777,12 @@ export class OutpatientLaboratoryService {
       )
     } else {
       this.#assertLaboratoryServiceGenerationSupported(input.context, outpatientCase.case_id)
+      this.#assertAdultLaboratoryServiceApplicable(
+        input.context,
+        outpatientCase.patient_id,
+        laboratoryService,
+        now,
+      )
     }
     if (!catalogConfig.allowedIndicationCodes.includes(state.draft_indication_code)) {
       throw createDiagnosticsWorkflowError(
@@ -784,6 +799,26 @@ export class OutpatientLaboratoryService {
         'The laboratory request is contraindicated',
       )
     }
+    const quality = this.#host.enforceOrderIndication?.({
+      asOf: now,
+      candidateCodes: [
+        referenceConcept.code,
+        catalog.code,
+        catalog.item_id,
+        state.draft_catalog_item_id,
+        ...(laboratoryService === undefined ? [] : [laboratoryService.localCode, laboratoryService.referenceConcept.code]),
+      ],
+      catalogItemId: state.draft_catalog_item_id,
+      caseId: outpatientCase.case_id,
+      clinicalOverride: input.clinicalOverride,
+      context: input.context,
+      itemCode: referenceConcept.code,
+      operation: 'laboratory-request.issue',
+      orderDisplay: catalog.name_zh,
+      orderKind: 'laboratory',
+      patientId: outpatientCase.patient_id,
+      subjectReference: `Encounter/${input.encounterId}`,
+    }) ?? { effects: [] }
     const requestId = uuidv7()
     const serviceRequestId = uuidv7()
     const taskId = uuidv7()
@@ -923,7 +958,9 @@ export class OutpatientLaboratoryService {
           versionId: resource.meta?.versionId ?? '1',
         })),
         ...(charge?.effects ?? []),
+        ...quality.effects,
       ],
+      ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
     }
   }
 

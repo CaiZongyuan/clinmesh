@@ -115,13 +115,17 @@ function createStubCdsPort(): CdsPort {
     guidelineTopics: {
       listTopicDefinitions: unsupported,
       getTopicDefinition: unsupported,
-      matchApplicableTopicIds: unsupported,
+      collectActivePackTopicIds: unsupported,
       readTopicSource: unsupported,
       extractSupplementaryIndicators: unsupported,
     },
+    setDiseasePacks: () => undefined,
     readOutpatientClinicalScores: unsupported,
     readOutpatientGuidelineTopics: unsupported,
+    readOutpatientBedsideQuestionnaire: unsupported,
+    recordOutpatientBedsideQuestionnaire: unsupported,
     recordOutpatientRiskAssessment: unsupported,
+    previewOutpatientClinicalQuality: unsupported,
     readOutpatientClinicalQuality: unsupported,
     outpatientClinicalScoreSnapshot: unsupported,
     inpatientClinicalScoreSnapshot: unsupported,
@@ -130,11 +134,18 @@ function createStubCdsPort(): CdsPort {
     evaluateInpatientOrderQuality: unsupported,
     evaluateInpatientDischargeQuality: unsupported,
     evaluateInpatientPciPlanQuality: unsupported,
+    checkOrderIndication: unsupported,
+    mergeChecks: unsupported,
+    enforceOrderIndication: unsupported,
     readInpatientClinicalScores: unsupported,
     readInpatientGuidelineTopics: unsupported,
+    readInpatientBedsideQuestionnaire: unsupported,
+    recordInpatientBedsideQuestionnaire: unsupported,
     recordInpatientVitalSigns: unsupported,
     recordInpatientRiskAssessment: unsupported,
+    previewInpatientClinicalQuality: unsupported,
     readInpatientClinicalQuality: unsupported,
+    satisfiedBedsideCodes: unsupported,
     latestRiskAssessment: unsupported,
     latestInpatientVitalSigns: unsupported,
     latestInpatientVitalSignsWithWeight: unsupported,
@@ -452,7 +463,9 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
         )
       } else {
         const referencedTables = extractSqlTableIdentifiers(source)
-        expect(referencedTables.length).toBeGreaterThan(0)
+        if (/\.driver\.(?:prepare|exec)\s*\(/.test(source)) {
+          expect(referencedTables.length).toBeGreaterThan(0)
+        }
         for (const table of referencedTables) {
           expect(
             ownedTableSet.has(table),

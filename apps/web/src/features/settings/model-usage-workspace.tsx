@@ -19,9 +19,10 @@ import { ModelUsagePricing } from './model-usage-pricing.tsx'
 import { ModelUsageCorrections } from './model-usage-corrections.tsx'
 import { ModelUsageRetention, retentionPeriod } from './model-usage-retention.tsx'
 import { modelUsageMessages } from './model-usage-i18n.ts'
+import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
-import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 
 type Messages = ReturnType<typeof modelUsageMessages>
 const initialFilters: ModelUsageFilter = { offset: 0, limit: 25 }
@@ -261,7 +262,7 @@ export function ModelUsageWorkspace({ locale, session }: { locale: WorkspaceLoca
       <TabsContent value="overview" className="flex min-w-0 flex-col gap-4">
         {overview.isPending ? <Loading messages={messages} /> : overview.isError
           ? <ReadError title={messages.loadError} messages={messages} retry={() => { void overview.refetch() }} />
-          : <><Summary data={overview.data} locale={locale} messages={messages} /><UsageCharts data={overview.data} locale={locale} messages={messages} /></>}
+          : <><Summary data={overview.data} locale={locale} messages={messages} /><SectionErrorBoundary locale={locale} resetKey={JSON.stringify(filters)} sectionLabel={locale === 'zh-CN' ? '模型用量图表' : 'Usage charts'} testId="model-usage-charts-error-boundary" variant="inline"><UsageCharts data={overview.data} locale={locale} messages={messages} /></SectionErrorBoundary></>}
         <Card className="min-w-0"><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle>{messages.recent}</CardTitle>
           <Button size="sm" variant="ghost" onClick={() => { setTab('requests'); setSelectedId(undefined) }}>{messages.allRequests}</Button></div></CardHeader>
           <CardContent>{requestContent}</CardContent></Card>

@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
 import {
   hisOperationCatalog,
   type HisOperationDefinition,
@@ -70,7 +68,7 @@ export interface ValidateClinMeshOntologyOptions {
   readonly bindings?: ClinMeshBindings | undefined
   readonly actionFixtures?: ActionFixturesDocument | undefined
   readonly operationCatalog?: readonly HisOperationDefinition[] | undefined
-  readonly repoRoot?: string | undefined
+  readonly fileExists?: ((relPath: string) => boolean) | undefined
   readonly parseErrors?: readonly OntologyParseError[] | undefined
   readonly bindingParseErrors?: readonly { readonly filePath: string; readonly message: string }[] | undefined
 }
@@ -255,7 +253,7 @@ export function validateClinMeshOntology(
     bindings,
     actionFixtures,
     operationCatalog = hisOperationCatalog,
-    repoRoot,
+    fileExists,
     parseErrors = [],
     bindingParseErrors = [],
   } = options
@@ -3018,9 +3016,8 @@ export function validateClinMeshOntology(
         messageEn: `Public binding "${ownerId}" must not reference private/internal path "${relPath}".`,
       })
     }
-    if (repoRoot !== undefined) {
-      const absPath = resolve(repoRoot, relPath)
-      if (!existsSync(absPath)) {
+    if (fileExists !== undefined) {
+      if (!fileExists(relPath)) {
         addDiagnostic({
           id: `BIND-MISSING-FILE-${scope}-${ownerId}-${relPath}`,
           tier: 'ERROR',

@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react'
-import { Link, useInRouterContext } from '@rspress/core/runtime'
 import type {
   ClinMeshBusinessObjectProjection,
   ClinMeshOntologyProjection,
@@ -20,6 +19,7 @@ import SparklesIcon from 'kubai-icons-react/line/icons/sparkles'
 import TableIcon from 'kubai-icons-react/line/icons/table'
 import WorkflowIcon from 'kubai-icons-react/line/icons/workflow'
 import ZapIcon from 'kubai-icons-react/line/icons/zap'
+import { PortalLink } from './portal/portal-link.tsx'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 type ModelTabKey = 'M3' | 'ME' | 'M4' | 'M5' | 'M7' | 'MU' | 'MM' | 'MI'
@@ -36,30 +36,6 @@ function getBindingStatusVariant(
   if (status === 'implemented') return 'success'
   if (status === 'planned' || status === 'needs-verification') return 'warning'
   return 'outline'
-}
-
-function PortalLink({
-  to,
-  className,
-  children,
-}: {
-  to: string
-  className?: string
-  children: React.ReactNode
-}): React.JSX.Element {
-  const inRouter = typeof useInRouterContext === 'function' ? useInRouterContext() : false
-  if (inRouter) {
-    return (
-      <Link className={className} to={to}>
-        {children}
-      </Link>
-    )
-  }
-  return (
-    <a className={className} href={to}>
-      {children}
-    </a>
-  )
 }
 
 function matchesFilter(needle: string, fields: readonly (string | undefined)[]): boolean {

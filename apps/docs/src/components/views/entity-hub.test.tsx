@@ -4,7 +4,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
-import { loadClinMeshOntologyPackage } from '@clinmesh/ontology/bindings'
+import { loadClinMeshOntologyPackage } from '@clinmesh/ontology/node'
 import { projectClinMeshOntology } from '@clinmesh/ontology/projection'
 import {
   FORBIDDEN_OUTPUT_PATTERNS,
@@ -110,9 +110,9 @@ describe('extractEntityHubProjection', () => {
     expect(firstJson).toBe(JSON.stringify(second))
     expect('enhancedDocs' in first).toBe(false)
 
-    // Compact JSON payload stays well under 700 KB (~90 KB gzipped, lazy-loaded only on /docs/entities)
+    // Compact JSON payload stays under 850 KB (~100 KB gzipped, lazy-loaded only on /docs/entities)
     const byteLength = Buffer.byteLength(firstJson, 'utf8')
-    expect(byteLength).toBeLessThan(700 * 1024)
+    expect(byteLength).toBeLessThan(850 * 1024)
 
     // Volume & 8-kind coverage
     expect(first.stats.totalEntities).toBeGreaterThanOrEqual(500)

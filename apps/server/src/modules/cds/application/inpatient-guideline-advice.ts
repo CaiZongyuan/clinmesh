@@ -4,6 +4,7 @@ import type { ActorContext, CommandExecutor, FhirRepository } from '../../../ker
 import type { CdsRepository } from '../infra/cds-repository.ts'
 import type {
   CdsClinicalDataPort,
+  CdsDiseasePackRuntimePort,
   CdsGuidelineCorpusPort,
   CdsInpatientDataPort,
 } from '../ports.ts'
@@ -13,6 +14,7 @@ import { buildSynchronousTopicBundle } from './guideline-topic-service.ts'
 export interface InpatientGuidelineAdviceOptions {
   readonly clinicalData: CdsClinicalDataPort
   readonly commands: CommandExecutor
+  readonly diseasePacks?: CdsDiseasePackRuntimePort | undefined
   readonly fhir: FhirRepository
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
   readonly inpatientData: CdsInpatientDataPort
@@ -24,6 +26,7 @@ export interface InpatientGuidelineAdviceOptions {
 export class InpatientGuidelineAdvice {
   readonly #clinicalData: CdsClinicalDataPort
   readonly #commands: CommandExecutor
+  #diseasePacks: CdsDiseasePackRuntimePort | undefined
   readonly #fhir: FhirRepository
   readonly #guidelines: CdsGuidelineCorpusPort | undefined
   readonly #inpatientData: CdsInpatientDataPort
@@ -33,11 +36,16 @@ export class InpatientGuidelineAdvice {
   constructor(options: InpatientGuidelineAdviceOptions) {
     this.#clinicalData = options.clinicalData
     this.#commands = options.commands
+    this.#diseasePacks = options.diseasePacks
     this.#fhir = options.fhir
     this.#guidelines = options.guidelines
     this.#inpatientData = options.inpatientData
     this.#repository = options.repository
     this.#scores = options.scores
+  }
+
+  setDiseasePacks(diseasePacks: CdsDiseasePackRuntimePort): void {
+    this.#diseasePacks = diseasePacks
   }
 
   get repository(): CdsRepository | undefined {
@@ -69,7 +77,13 @@ export class InpatientGuidelineAdvice {
         referenceIso,
         isArchivedCutoff,
       )
+      const activeRuntime = this.#diseasePacks?.activeRuntimeSummaryForSubject(
+        context,
+        { id: admissionId, kind: 'inpatient', patientId: binding.patientId },
+        referenceIso,
+      )
       const bundle = buildSynchronousTopicBundle({
+        activeRuntime,
         caseId: admissionId,
         clinicalData: this.#clinicalData,
         context,
@@ -83,6 +97,7 @@ export class InpatientGuidelineAdvice {
         patientId: binding.patientId,
         populationReferenceIso: referenceIso,
         referenceCutoffIso: referenceIso,
+        registry: this.#diseasePacks?.registry,
         scores,
         topicId,
       })

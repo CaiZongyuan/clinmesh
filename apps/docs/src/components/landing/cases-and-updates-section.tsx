@@ -1,9 +1,9 @@
-import { Link } from '@rspress/core/runtime'
 import ArrowRight from 'kubai-icons-react/line/icons/arrow-right'
 import ChevronLeft from 'kubai-icons-react/line/icons/chevron-left'
 import ChevronRight from 'kubai-icons-react/line/icons/chevron-right'
 import { useState } from 'react'
 import type { LandingRecentUpdate } from '../../../scripts/extractors/extract-landing-summary.ts'
+import { PortalLink } from '../portal/portal-link.tsx'
 
 interface CaseScenario {
   readonly id: 'pci' | 'pack' | 'voice' | 'redline'
@@ -249,10 +249,10 @@ export function CasesAndUpdatesSection({
                 </div>
               ))}
             </dl>
-            <Link className="cm-pillar-link" to={scenario.docTo}>
+            <PortalLink className="cm-pillar-link" to={scenario.docTo}>
               {scenario.docLabel}
               <ArrowRight aria-hidden="true" size={14} />
-            </Link>
+            </PortalLink>
           </div>
         </article>
 
@@ -287,22 +287,22 @@ export function CasesAndUpdatesSection({
             <h3>最新架构与能力动态</h3>
             <p>自动投影自仓库已落地架构决策（Implemented ADRs），不含未合入提案。</p>
           </div>
-          <Link className="cm-updates-all" to="/architecture/decisions/">
+          <PortalLink className="cm-updates-all" to="/architecture/decisions/">
             查看全部{totalDecisions !== undefined ? ` ${totalDecisions} 篇` : ''}架构决策
             <ArrowRight aria-hidden="true" size={14} />
-          </Link>
+          </PortalLink>
         </div>
 
         <div className="cm-updates-grid">
           {recentUpdates.map(item => (
-            <Link className="cm-update-card" key={item.id} to={item.route}>
+            <PortalLink className="cm-update-card" key={item.id} to={item.route}>
               <div className="cm-update-meta">
                 <time dateTime={item.date}>{item.date}</time>
                 <span>{item.categoryLabel}</span>
               </div>
               <h4>{item.title}</h4>
               <p>{item.summary}</p>
-            </Link>
+            </PortalLink>
           ))}
         </div>
       </div>

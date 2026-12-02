@@ -116,7 +116,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       syntheticWstValueSetSnapshot,
     )
     expect(baseline.hospital.id).toBe('hospital-synthetic-renhe')
-    expect(baseline.hospital.name).toBe('仁和临床仿真医院')
+    expect(baseline.hospital.name).toBe('ClinMesh 临床仿真医院')
     expect(baseline.catalog.departments.map(d => d.id)).toEqual([
       'department-general-medicine',
       'department-laboratory',

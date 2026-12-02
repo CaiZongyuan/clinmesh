@@ -10,8 +10,8 @@ import { z } from 'zod'
 import type { ActorContext, CommandEffect, CommandTransaction } from '../../../kernel/index.ts'
 import {
   laboratoryOutpatientPrice,
+  publishedLaboratoryOutpatientPrice,
   serviceOutpatientPrice,
-  syntheticOutpatientInvestigationPrice,
   type InvestigationCategory,
 } from '../domain/investigation-pricing.ts'
 import type { BillingRepository } from '../infra/billing-repository.ts'
@@ -75,13 +75,7 @@ export class OutpatientInvestigationBilling {
   }
 
   priceForPublishedLaboratory(item: { id: string; version: number; priceFen: number }) {
-    return item.priceFen <= 0
-      ? undefined
-      : {
-          ...syntheticOutpatientInvestigationPrice(item.id, item.priceFen, '项目'),
-          version: item.version,
-          source: 'published-synthetic-laboratory-price',
-        }
+    return publishedLaboratoryOutpatientPrice(item)
   }
 
   priceForService(category: 'imaging' | 'pathology' | 'examination', serviceId: string) {

@@ -3,6 +3,7 @@ import type {
   ClinicalQualityAlert,
   ClinicalQualityCheck,
   ClinicalQualityGate,
+  ClinicalQualityPendingIndication,
   ClinicalQualityReceipt,
   ClinicalQualityRedLine,
 } from '@clinmesh/contracts/clinical-quality'
@@ -24,6 +25,7 @@ import {
   type RenalFunctionFact,
 } from '@clinmesh/core/clinical-quality'
 import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
+import { evaluateOrderIndicationRules, type OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ActorContext, CommandEffect, CommandExecutor, FhirRepository } from '../../../kernel/index.ts'
@@ -33,6 +35,8 @@ import {
   ClinicalQualityError,
   ClinicalQualityReadError,
   type CdsClinicalDataPort,
+  type CdsDiseasePackRuntimePort,
+  type CdsFactLedgerPort,
   type CdsInpatientDataPort,
   type CdsMedicationCatalogPort,
   type CdsOutpatientDataPort,
@@ -56,6 +60,8 @@ interface Facts {
 export interface ClinicalQualityServiceOptions {
   readonly clinicalData: CdsClinicalDataPort
   readonly commands: CommandExecutor
+  readonly diseasePacks?: CdsDiseasePackRuntimePort | undefined
+  readonly factLedger?: CdsFactLedgerPort | undefined
   readonly fhir: FhirRepository
   readonly medicationCatalog: CdsMedicationCatalogPort
   readonly outpatientData: CdsOutpatientDataPort
@@ -67,6 +73,8 @@ export interface ClinicalQualityServiceOptions {
 export class ClinicalQualityService {
   readonly #clinicalData: CdsClinicalDataPort
   readonly #commands: CommandExecutor
+  #diseasePacks: CdsDiseasePackRuntimePort | undefined
+  readonly #factLedger: CdsFactLedgerPort | undefined
   readonly #fhir: FhirRepository
   readonly #medicationCatalog: CdsMedicationCatalogPort
   readonly #outpatientData: CdsOutpatientDataPort
@@ -76,11 +84,53 @@ export class ClinicalQualityService {
   constructor(options: ClinicalQualityServiceOptions) {
     this.#clinicalData = options.clinicalData
     this.#commands = options.commands
+    this.#diseasePacks = options.diseasePacks
+    this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#medicationCatalog = options.medicationCatalog
     this.#outpatientData = options.outpatientData
     this.#repository = options.repository
     this.#scores = options.scores
+  }
+
+  setDiseasePacks(diseasePacks: CdsDiseasePackRuntimePort): void {
+    this.#diseasePacks = diseasePacks
+  }
+
+  #withPackProvenance(
+    context: ActorContext,
+    subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
+    check: ClinicalQualityCheck,
+    asOf: string,
+  ): ClinicalQualityCheck {
+    if (this.#diseasePacks === undefined) return check
+    const activeRuntime = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf)
+    if (activeRuntime.sourcePacks.length === 0) return check
+    return {
+      ...check,
+      ...(activeRuntime.primaryPack === undefined
+        ? {}
+        : { packId: activeRuntime.primaryPack.packId, packVersion: activeRuntime.primaryPack.packVersion }),
+      sourcePacks: [...activeRuntime.sourcePacks],
+    }
+  }
+
+  #ineligibleObservationIds(
+    context: ActorContext,
+    subject: { kind: 'outpatient' | 'inpatient'; id: string; patientId: string },
+    asOf: string,
+  ): ReadonlySet<string> | undefined {
+    if (!this.#factLedger) return undefined
+    const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf, includeSuperseded: false })
+    return new Set(
+      ledger.facts
+        .filter(f => (
+          f.institutionScope === 'local'
+          && f.provenance.recordType === 'Observation'
+          && f.ineligibleReasons.some(reason => reason !== 'expired')
+        ))
+        .map(f => f.provenance.recordId),
+    )
   }
 
   medicationSafety(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, catalogItemId: string): MedicationSafetyRule | undefined {
@@ -131,12 +181,24 @@ export class ClinicalQualityService {
   }
 
   outpatientCompletion(context: ActorContext, input: { caseId: string; encounterId: string }): ClinicalQualityCheck {
+    const caseFacts = this.#factLedger
+      ? this.#outpatientData.readCaseSnapshotFacts(context, input.caseId)
+      : undefined
+    const asOf = this.#outpatientData.virtualTime(context)
+    const ineligibleObservationIds = caseFacts !== undefined
+      ? this.#ineligibleObservationIds(
+          context,
+          { kind: 'outpatient', id: input.caseId, patientId: caseFacts.patientId },
+          asOf,
+        )
+      : undefined
     const indicators = extractSupplementaryIndicators({
       caseId: input.caseId,
       clinicalData: this.#clinicalData,
       context,
       encounterId: input.encounterId,
       fhir: this.#fhir,
+      ineligibleObservationIds,
     })
     return this.#result(context, 'outpatient-completion', [], chestPainWorkupFindings({
       presentation: evidence('急性胸痛就诊依据', indicators.acsEligibility),
@@ -195,12 +257,18 @@ export class ClinicalQualityService {
     cutoff: string,
     issueEventId?: string,
   ): ClinicalQualityCheck {
+    const ineligibleObservationIds = this.#ineligibleObservationIds(
+      context,
+      { kind: 'inpatient', id: admissionId, patientId },
+      cutoff,
+    )
     const indicators = extractSupplementaryIndicators({
       caseId: admissionId,
       clinicalData: this.#clinicalData,
       context,
       encounterId: admissionId,
       fhir: this.#fhir,
+      ineligibleObservationIds,
       inpatient: { actor: context, data: inpatient },
       patientId,
     })
@@ -221,71 +289,257 @@ export class ClinicalQualityService {
     )
   }
 
-  readOutpatient(context: ActorContext, input: { encounterId: string; gate: 'outpatient-prescription' | 'outpatient-completion' }): ClinicalQualityCheck {
-    return this.#auditedRead(context, 'encounter.clinical-quality.read', input, () => {
-      this.#outpatientData.assertRole(context, ['outpatient-doctor'])
-      const outpatientCase = this.#outpatientData.caseByEncounter(context, input.encounterId)
-      this.#outpatientData.assertCaseResponsibility(context, outpatientCase.caseId)
-      if (input.gate === 'outpatient-completion') {
-        return this.outpatientCompletion(context, { caseId: outpatientCase.caseId, encounterId: input.encounterId })
+  previewOutpatient(
+    context: ActorContext,
+    input: { encounterId: string; gate: 'outpatient-prescription' | 'outpatient-completion' },
+  ): ClinicalQualityCheck {
+    this.#outpatientData.assertRole(context, ['outpatient-doctor'])
+    const outpatientCase = this.#outpatientData.caseByEncounter(context, input.encounterId)
+    this.#outpatientData.assertCaseResponsibility(context, outpatientCase.caseId)
+    const subject = { id: outpatientCase.caseId, kind: 'outpatient' as const, patientId: outpatientCase.patientId }
+    const asOf = this.#outpatientData.virtualTime(context)
+    if (input.gate === 'outpatient-completion') {
+      return this.#withPackProvenance(
+        context,
+        subject,
+        this.outpatientCompletion(context, { caseId: outpatientCase.caseId, encounterId: input.encounterId }),
+        asOf,
+      )
+    }
+    const items = this.#clinicalData.readOutpatientPrescriptionDraftItems(context, outpatientCase.caseId)
+    const medications: QualityMedicationCandidate[] = items.flatMap(item => {
+      const entry = this.#medicationCatalog.readMedication(context, item.catalogItemId, { medicationKindOnly: true })
+      if (entry === undefined) return []
+      const safety = this.medicationSafety(context, item.catalogItemId)
+      return [{
+        catalogItemId: item.catalogItemId,
+        code: entry.code,
+        display: entry.nameZh,
+        pharmacologyClasses: [...(safety?.pharmacologyClasses ?? [])],
+        doseLimits: safety?.doseLimits,
+        doseText: item.doseText,
+        frequencyCode: item.frequencyCode,
+      }]
+    })
+    const check = this.outpatientPrescription(context, {
+      caseId: outpatientCase.caseId,
+      patientId: outpatientCase.patientId,
+      diagnosisCodes: this.#outpatientData.confirmedDiagnosisCodes(context, outpatientCase.caseId),
+      medications,
+    })
+    return this.#withPackProvenance(context, subject, check, asOf)
+  }
+
+  /** 按当前已激活专病包的 `indicationRules` 对拟开立检查/检验/药品/术式做确定性适应症检查（不读 DRG）。 */
+  checkOrderIndication(input: {
+    readonly asOf: string
+    readonly candidateCodes?: readonly string[] | undefined
+    readonly catalogItemId?: string | undefined
+    readonly context: ActorContext
+    readonly gate: ClinicalQualityGate
+    readonly itemCode: string
+    readonly orderDisplay?: string | undefined
+    readonly orderKind: OrderIndicationOrderKind
+    readonly subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string }
+  }): ClinicalQualityCheck {
+    if (!this.#factLedger || !this.#diseasePacks) {
+      return this.#result(input.context, input.gate, [], [])
+    }
+    const ledger = this.#factLedger.buildInternalLedger(input.context, input.subject, {
+      asOf: input.asOf,
+      includeSuperseded: false,
+    })
+    const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(input.context, input.subject.patientId)
+    const runtimeSummary = this.#diseasePacks.activeRuntimeSummaryForSubject(
+      input.context,
+      input.subject,
+      input.asOf,
+      ledger,
+    )
+    const evaluatedPacks = runtimeSummary.entries.flatMap(entry => {
+      if (entry.activationStatus !== 'active' || entry.exited === true || entry.activationReason === 'pack-exited') {
+        return []
       }
-      const items = this.#clinicalData.readOutpatientPrescriptionDraftItems(context, outpatientCase.caseId)
-      const medications: QualityMedicationCandidate[] = items.flatMap(item => {
-        const entry = this.#medicationCatalog.readMedication(context, item.catalogItemId, { medicationKindOnly: true })
-        if (entry === undefined) return []
-        const safety = this.medicationSafety(context, item.catalogItemId)
-        return [{
-          catalogItemId: item.catalogItemId,
-          code: entry.code,
-          display: entry.nameZh,
-          pharmacologyClasses: [...(safety?.pharmacologyClasses ?? [])],
-          doseLimits: safety?.doseLimits,
-          doseText: item.doseText,
-          frequencyCode: item.frequencyCode,
+      const effective = runtimeSummary.activePacks.find(p => p.pack.manifest.id === entry.packId)
+      return effective === undefined ? [] : [{ effective, entry }]
+    })
+    const evalResult = evaluateOrderIndicationRules({
+      asOf: input.asOf,
+      ...(input.candidateCodes === undefined ? {} : { candidateCodes: input.candidateCodes }),
+      ...(input.catalogItemId === undefined ? {} : { catalogItemId: input.catalogItemId }),
+      encounterIdByRecordId: encounterMap,
+      itemCode: input.itemCode,
+      ledger,
+      ...(input.orderDisplay === undefined ? {} : { orderDisplay: input.orderDisplay }),
+      orderKind: input.orderKind,
+      packs: evaluatedPacks,
+    })
+    const check = this.#result(input.context, input.gate, [], evalResult.alerts)
+    if (evalResult.sourcePacks.length === 0) return check
+    const pendingIndications = evalResult.status === 'missing-inputs' && evalResult.missingMessageZh !== null
+      ? [{
+          ...(input.catalogItemId === undefined ? {} : { catalogItemId: input.catalogItemId }),
+          messageZh: evalResult.missingMessageZh,
+          missingInputs: evalResult.missingInputs,
+          orderDisplay: input.orderDisplay ?? input.itemCode,
         }]
-      })
-      return this.outpatientPrescription(context, {
-        caseId: outpatientCase.caseId,
-        patientId: outpatientCase.patientId,
-        diagnosisCodes: this.#outpatientData.confirmedDiagnosisCodes(context, outpatientCase.caseId),
-        medications,
-      })
+      : []
+    return {
+      ...check,
+      ...(pendingIndications.length === 0 ? {} : { pendingIndications }),
+      packId: evalResult.sourcePacks[0]!.packId,
+      packVersion: evalResult.sourcePacks[0]!.packVersion,
+      sourcePacks: evalResult.sourcePacks,
+    }
+  }
+
+  mergeChecks(base: ClinicalQualityCheck, extra: ClinicalQualityCheck): ClinicalQualityCheck {
+    const redLines = [...base.redLines, ...extra.redLines].slice(0, 16)
+    const alerts = [...base.alerts, ...extra.alerts].slice(0, 16)
+    const pendingIndications = [...(base.pendingIndications ?? []), ...(extra.pendingIndications ?? [])].slice(0, 16)
+    const sourcePacksMap = new Map<string, NonNullable<ClinicalQualityCheck['sourcePacks']>[number]>()
+    for (const sp of [...(base.sourcePacks ?? []), ...(extra.sourcePacks ?? [])]) {
+      sourcePacksMap.set(sp.packId, sp)
+    }
+    const sourcePacks = [...sourcePacksMap.values()]
+    const primaryPack = base.packId ?? extra.packId
+    const primaryVersion = base.packVersion ?? extra.packVersion
+    return {
+      ...base,
+      alerts,
+      ...(primaryPack === undefined ? {} : { packId: primaryPack }),
+      ...(primaryVersion === undefined ? {} : { packVersion: primaryVersion }),
+      ...(pendingIndications.length === 0 ? {} : { pendingIndications }),
+      redLines,
+      ...(sourcePacks.length === 0 ? {} : { sourcePacks }),
+      status: redLines.length > 0 ? 'blocked' : alerts.length > 0 ? 'alert' : 'pass',
+    }
+  }
+
+  enforceOrderIndication(
+    context: ActorContext,
+    input: {
+      readonly asOf: string
+      readonly candidateCodes?: readonly string[] | undefined
+      readonly catalogItemId?: string | undefined
+      readonly clinicalOverride?: ClinicalOverrideInput | undefined
+      readonly gate: ClinicalQualityGate
+      readonly itemCode: string
+      readonly operation: string
+      readonly orderDisplay?: string | undefined
+      readonly orderKind: OrderIndicationOrderKind
+      readonly subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string }
+      readonly subjectReference: string
+    },
+  ): {
+    effects: CommandEffect[]
+    pendingIndications?: ClinicalQualityPendingIndication[]
+    receipt?: ClinicalQualityReceipt
+  } {
+    const check = this.checkOrderIndication({
+      asOf: input.asOf,
+      ...(input.candidateCodes === undefined ? {} : { candidateCodes: input.candidateCodes }),
+      ...(input.catalogItemId === undefined ? {} : { catalogItemId: input.catalogItemId }),
+      context,
+      gate: input.gate,
+      itemCode: input.itemCode,
+      ...(input.orderDisplay === undefined ? {} : { orderDisplay: input.orderDisplay }),
+      orderKind: input.orderKind,
+      subject: input.subject,
+    })
+    return this.enforce(context, {
+      check,
+      operation: input.operation,
+      override: input.clinicalOverride,
+      patientId: input.subject.patientId,
+      subjectReference: input.subjectReference,
     })
   }
 
-  readInpatient(inpatient: CdsInpatientDataPort, context: ActorContext, input: {
-    admissionId: string
-    gate: 'inpatient-order' | 'inpatient-pci-plan' | 'inpatient-discharge'
-    catalogItemId?: string | undefined
-    doseText?: string | undefined
-    frequencyCode?: string | undefined
-  }): ClinicalQualityCheck {
-    return this.#auditedRead(context, 'inpatient.clinical-quality.read', input, () => {
-      inpatient.assertReadRole(context, ['inpatient-doctor'])
-      const admission = inpatient.readAdmissionBinding(context, input.admissionId)
-      if (input.gate === 'inpatient-pci-plan') return this.inpatientPciPlan(inpatient, context, admission.id)
-      if (input.gate === 'inpatient-discharge') {
-        const latestIssue = admission.status === 'admitted' ? undefined : inpatient.readLatestDischargeIssueEvent(context, admission.id)
-        return this.inpatientDischarge(inpatient, context, admission.id, admission.patientId, latestIssue?.virtualTime ?? inpatient.virtualTime(context), latestIssue?.id)
-      }
-      const item = input.catalogItemId === undefined
-        ? undefined
-        : this.#medicationCatalog.readMedication(context, input.catalogItemId, { activeOnly: true, medicationKindOnly: true })
-      if (item === undefined) throw new ClinicalQualityReadError('住院药品目录项不存在或未启用')
-      const safety = this.medicationSafety(context, input.catalogItemId!)
-      const medication: QualityMedicationCandidate = {
-        catalogItemId: input.catalogItemId!,
-        code: item.code,
-        display: item.nameZh,
-        pharmacologyClasses: [...(safety?.pharmacologyClasses ?? [])],
-        doseLimits: safety?.doseLimits,
-        doseText: this.inpatientSafetyDose(item.configJson, input.doseText),
-        frequencyCode: input.frequencyCode,
-      }
-      const active = inpatient.listActiveMedicationOrders(context, admission.id)
-        .map(order => ({ catalogItemId: order.catalogItemId, display: order.display, pharmacologyClasses: this.medicationClasses(context, order.catalogItemId) }))
-      return this.inpatientOrder(inpatient, context, admission.id, admission.patientId, medication, active)
+  readOutpatient(
+    context: ActorContext,
+    input: { encounterId: string; gate: 'outpatient-prescription' | 'outpatient-completion' },
+  ): ClinicalQualityCheck {
+    return this.#auditedRead(context, 'encounter.clinical-quality.read', input, () => this.previewOutpatient(context, input))
+  }
+
+  previewInpatient(
+    inpatient: CdsInpatientDataPort,
+    context: ActorContext,
+    input: {
+      admissionId: string
+      gate: 'inpatient-order' | 'inpatient-pci-plan' | 'inpatient-discharge'
+      catalogItemId?: string | undefined
+      doseText?: string | undefined
+      frequencyCode?: string | undefined
+    },
+  ): ClinicalQualityCheck {
+    inpatient.assertReadRole(context, ['inpatient-doctor'])
+    const admission = inpatient.readAdmissionBinding(context, input.admissionId)
+    const subject = { id: admission.id, kind: 'inpatient' as const, patientId: admission.patientId }
+    const asOf = inpatient.virtualTime(context)
+    if (input.gate === 'inpatient-pci-plan') {
+      return this.#withPackProvenance(context, subject, this.inpatientPciPlan(inpatient, context, admission.id), asOf)
+    }
+    if (input.gate === 'inpatient-discharge') {
+      const latestIssue = admission.status === 'admitted' ? undefined : inpatient.readLatestDischargeIssueEvent(context, admission.id)
+      const dischargeTime = latestIssue?.virtualTime ?? asOf
+      return this.#withPackProvenance(
+        context,
+        subject,
+        this.inpatientDischarge(inpatient, context, admission.id, admission.patientId, dischargeTime, latestIssue?.id),
+        dischargeTime,
+      )
+    }
+    const active = inpatient.listActiveMedicationOrders(context, admission.id)
+      .map(order => ({
+        catalogItemId: order.catalogItemId,
+        display: order.display,
+        pharmacologyClasses: this.medicationClasses(context, order.catalogItemId),
+      }))
+    if (input.catalogItemId === undefined) {
+      return this.#withPackProvenance(context, subject, this.#check(context, 'inpatient-order', {
+        allergyCodes: this.#outpatientData.patientAllergyCodes(context, admission.patientId),
+        diagnosisCodes: inpatient.listDiagnosisCodes(context, admission.id),
+        medications: active,
+        renal: () => renalFact(this.#scores.inpatientSnapshot(inpatient, context, admission.id)),
+      }), asOf)
+    }
+    const item = this.#medicationCatalog.readMedication(context, input.catalogItemId, {
+      activeOnly: true,
+      medicationKindOnly: true,
     })
+    if (item === undefined) throw new ClinicalQualityReadError('住院药品目录项不存在或未启用')
+    const safety = this.medicationSafety(context, input.catalogItemId)
+    const medication: QualityMedicationCandidate = {
+      catalogItemId: input.catalogItemId,
+      code: item.code,
+      display: item.nameZh,
+      pharmacologyClasses: [...(safety?.pharmacologyClasses ?? [])],
+      doseLimits: safety?.doseLimits,
+      doseText: this.inpatientSafetyDose(item.configJson, input.doseText),
+      frequencyCode: input.frequencyCode,
+    }
+    return this.#withPackProvenance(
+      context,
+      subject,
+      this.inpatientOrder(inpatient, context, admission.id, admission.patientId, medication, active),
+      asOf,
+    )
+  }
+
+  readInpatient(
+    inpatient: CdsInpatientDataPort,
+    context: ActorContext,
+    input: {
+      admissionId: string
+      gate: 'inpatient-order' | 'inpatient-pci-plan' | 'inpatient-discharge'
+      catalogItemId?: string | undefined
+      doseText?: string | undefined
+      frequencyCode?: string | undefined
+    },
+  ): ClinicalQualityCheck {
+    return this.#auditedRead(context, 'inpatient.clinical-quality.read', input, () => this.previewInpatient(inpatient, context, input))
   }
 
   /** 在调用方的 Command 事务内执行：红线或未覆盖警示时整笔回滚，越权放行时写入正式留痕并返回回执片段。 */
@@ -295,12 +549,17 @@ export class ClinicalQualityService {
     override?: ClinicalOverrideInput | undefined
     patientId: string
     subjectReference: string
-  }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt } {
+  }): {
+    effects: CommandEffect[]
+    pendingIndications?: ClinicalQualityPendingIndication[]
+    receipt?: ClinicalQualityReceipt
+  } {
     const { check } = input
+    const pending = check.pendingIndications === undefined ? {} : { pendingIndications: check.pendingIndications }
     if (check.redLines.length > 0) {
       throw new ClinicalQualityError('CLINICAL_QUALITY_RED_LINE', `命中药事安全红线，不可越权提交：${check.redLines.map(item => `${item.code} ${item.message}`).join('；')}`, check)
     }
-    if (check.alerts.length === 0) return { effects: [] }
+    if (check.alerts.length === 0) return { effects: [], ...pending }
     if (!clinicalOverrideCovers(input.override, check.alerts)) {
       throw new ClinicalQualityError(
         'CLINICAL_QUALITY_ALERT',
@@ -326,6 +585,7 @@ export class ClinicalQualityService {
     })
     return {
       effects: [{ kind: 'created', reference: `ClinicalQualityOverride/${overrideId}`, versionId: '1' }],
+      ...pending,
       receipt: { alerts: check.alerts, gate: check.gate, override: { note: override.note, reasonCode: override.reasonCode }, overrideId, recordedAt },
     }
   }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { WIDGET_RUNTIME_VERSION } from '@clinmesh/contracts/artifacts'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -17,7 +17,14 @@ import {
   MAX_ACTIVE_INLINE_WIDGET_FRAMES,
   resetInlineWidgetFramePoolForTest,
 } from './widget-frame-pool.ts'
-import { WIDGET_RUNTIME_EXPECTED_VERSION } from '../../shell/widget-runtime-protocol.ts'
+import {
+  WIDGET_RUNTIME_EXPECTED_VERSION,
+  isSafeWidgetThemeVarValue,
+} from '../../shell/widget-runtime-protocol.ts'
+import {
+  sanitizeWidgetContainerTree,
+  sanitizeWidgetCssText,
+} from './widget-markup-sanitize.ts'
 import { DevReflectionsSettingsPage } from '../settings/dev-reflections-settings-page.tsx'
 import { OpenArtifactSettingsPage } from '../settings/open-artifact-settings-page.tsx'
 import { PersonalAgentSpace } from '../../shell/spaces/personal-agent-space.tsx'
@@ -86,7 +93,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(activeCheck.size).toBe(3)
   })
 
-  it('builds 100% offline single-file HTML stripping external CDN tags and preserving CSP + disclaimer + sources', () => {
+  it('builds 100% offline single-file HTML stripping external CDN tags and preserving CSP + sandbox srcdoc + disclaimer + sources', () => {
     const html = buildOfflineStandaloneHtml({
       title: 'WBC 检验趋势对比',
       artifactId: 'art_0123456789ab',
@@ -96,6 +103,9 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     })
     expect(html).toContain('Content-Security-Policy')
     expect(html).toContain("connect-src 'none'")
+    expect(html).toContain("frame-src 'none'")
+    expect(html).toContain("child-src 'none'")
+    expect(html).toContain('sandbox="allow-scripts"')
     expect(html).toContain('合成演示数据，非正式临床医嘱')
     expect(html).toContain('血常规 WBC')
     expect(html).not.toContain('cdn.evil.test')
@@ -177,6 +187,32 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (url.pathname === '/api/artifacts/art_0123456789ab/versions') {
+        const cursor = url.searchParams.get('cursor')
+        if (cursor === 'rev:2') {
+          return new Response(JSON.stringify({
+            artifactId: 'art_0123456789ab',
+            versions: [
+              {
+                versionId: 'artv_00000000oldest00',
+                artifactId: 'art_0123456789ab',
+                revision: 1,
+                parentVersionId: null,
+                restoredFromVersionId: null,
+                title: '肺炎诊治复盘报告',
+                language: 'markdown',
+                runtimeVersion: WIDGET_RUNTIME_VERSION,
+                sources: [],
+                contentHash: '000012345678',
+                contentBytes: 32,
+                actorId: 'actor-doctor-1',
+                sourceSessionId: 'asess-1',
+                createdAt: '2026-11-29T07:00:00Z',
+              },
+            ],
+            total: 3,
+            nextCursor: null,
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
         return new Response(JSON.stringify({
           artifactId: 'art_0123456789ab',
           versions: [
@@ -213,6 +249,8 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
               createdAt: '2026-11-29T08:00:00Z',
             },
           ],
+          total: 2,
+          nextCursor: null,
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (url.pathname === '/api/artifacts/art_0123456789ab/versions/artv_00000001aaaaaaaa') {
@@ -841,5 +879,303 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     }
     expect(mergeNewerSessionDetail(sseSnapshot, delayedHttp)).toBe(sseSnapshot)
     expect(mergeNewerSessionDetail(delayedHttp, sseSnapshot)).toBe(sseSnapshot)
+  })
+
+  it('isolates offline HTML exports inside a sandboxed srcdoc iframe under outer frame-src none CSP while preserving @ui-sdk/web and defense-in-depth lockdown', async () => {
+    const uiSdkMod = await import('virtual:clinmesh-ui-sdk-web-raw')
+    expect(typeof uiSdkMod.default).toBe('string')
+    expect(uiSdkMod.default.length).toBeGreaterThan(10_000)
+
+    const hostileHtml = `
+      <style>
+        .x { background: -webkit-image-set(url("https://attacker.example/a.png") 1x); -moz-binding: url("https://attacker.example/xbl.xml"); }
+        .y { background: u\\72l("https://attacker.example/escaped.png"); behavior: url(https://attacker.example/htc); }
+        .z { behavior/\\*x*/: url("https://attacker.example/bypass.htc"); -moz-binding\\2f *x*\\2f : url("https://attacker.example/bypass.xml"); }
+      </style>
+      <div onclick="alert(1)" style="background: -webkit-image-set(url(https://attacker.example/inline.png)); -moz-binding: url(x); behavior/\\*x*/: url(https://attacker.example/inline.htc)">
+        <ui-tabs value="a"><ui-tab-panel value="a">临床指标 "quote" &amp; &lt;/iframe&gt;</ui-tab-panel></ui-tabs>
+        <img src="https://attacker.example/track.png" srcset="https://attacker.example/p.png 1x, https://attacker.example/p2.png 2x" onerror="alert(2)" />
+        <picture><source srcset="https://attacker.example/pic.webp 1x" /><img src="data:image/png;base64,iVBORw0KGgo=" /></picture>
+        <audio id="ok-audio" src="data:audio/wav;base64,UklGRg=="></audio>
+        <audio id="bad-audio" src="https://attacker.example/track.mp3"></audio>
+        <video id="ok-video" poster="data:image/png;base64,iVBORw0KGgo="><source id="ok-video-src" src="data:video/mp4;base64,AAAA" /><source id="bad-video-src" src="data:text/html;base64,PHNjcmlwdD4=" /></video>
+        <video id="bad-poster-video" poster="data:image/svg+xml;base64,PHN2Zz4=" src="data:image/png;base64,iVBORw0KGgo="></video>
+        <a id="ext" href="https://attacker.example/phish" target="_blank">外链</a>
+        <iframe src="https://attacker.example/frame"></iframe>
+        <svg><rect fill="u\\72l(https://attacker.example/svg.png)" /></svg>
+      </div>
+      <script src="https://attacker.example/evil.js"></script>
+      <script>window.__userWidgetRan = "ok";</script>
+    `
+    const exported = buildOfflineStandaloneHtml({
+      title: '离线安全验证',
+      html: hostileHtml,
+      uiSdkWebCode: uiSdkMod.default,
+    })
+
+    const outerDoc = new DOMParser().parseFromString(exported, 'text/html')
+    const outerCsp = outerDoc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? ''
+    expect(outerCsp).toContain("default-src 'none'")
+    expect(outerCsp).toContain("connect-src 'none'")
+    expect(outerCsp).toContain("frame-src 'none'")
+    expect(outerCsp).toContain("child-src 'none'")
+    expect(outerCsp).toContain("form-action 'none'")
+    expect(outerCsp).toContain("base-uri 'none'")
+
+    // Outer document must NEVER run model inline scripts directly — only the static resize listener
+    const outerScripts = Array.from(outerDoc.querySelectorAll('script')).map(s => s.textContent ?? '')
+    expect(outerScripts).toHaveLength(1)
+    expect(outerScripts[0]).toContain('installOfflineFrameResizeListener')
+    expect(outerScripts[0]).not.toContain('__userWidgetRan')
+
+    // Model markup and inline scripts live strictly inside <iframe id="cm-export-frame" sandbox="allow-scripts" srcdoc="...">
+    const exportFrame = outerDoc.querySelector('iframe#cm-export-frame')
+    expect(exportFrame).not.toBeNull()
+    expect(exportFrame?.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(exportFrame?.getAttribute('referrerpolicy')).toBe('no-referrer')
+
+    const srcdoc = exportFrame?.getAttribute('srcdoc') ?? ''
+    expect(srcdoc.length).toBeGreaterThan(10_000)
+    expect(exported).not.toContain('attacker.example')
+    expect(srcdoc).not.toContain('attacker.example')
+
+    const innerDoc = new DOMParser().parseFromString(srcdoc, 'text/html')
+    const innerCsp = innerDoc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? ''
+    expect(innerCsp).toContain("frame-src 'none'")
+    expect(innerCsp).toContain("connect-src 'none'")
+
+    const innerBody = innerDoc.querySelector('#cm-exp-root')?.innerHTML ?? ''
+    expect(innerBody).not.toContain('onclick')
+    expect(innerBody).not.toContain('onerror')
+    expect(innerBody).not.toContain('<iframe')
+    expect(innerBody).not.toContain('target="_blank"')
+    expect(innerBody).not.toContain('-webkit-image-set(')
+    expect(innerBody).not.toContain('-moz-binding:')
+    expect(innerBody).not.toContain('behavior:')
+    expect(innerBody).not.toContain('srcset=')
+    expect(innerBody).toContain('data:image/png;base64,iVBORw0KGgo=')
+    expect(innerBody).toContain('<ui-tabs')
+    expect(innerBody).toContain('临床指标 "quote"')
+    expect(innerDoc.querySelector('#ok-audio')?.getAttribute('src')).toBe('data:audio/wav;base64,UklGRg==')
+    expect(innerDoc.querySelector('#bad-audio')?.hasAttribute('src')).toBe(false)
+    expect(innerDoc.querySelector('#ok-video')?.getAttribute('poster')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(innerDoc.querySelector('#ok-video-src')?.getAttribute('src')).toBe('data:video/mp4;base64,AAAA')
+    expect(innerDoc.querySelector('#bad-video-src')?.hasAttribute('src')).toBe(false)
+    expect(innerDoc.querySelector('#bad-poster-video')?.hasAttribute('poster')).toBe(false)
+    expect(innerDoc.querySelector('#bad-poster-video')?.hasAttribute('src')).toBe(false)
+
+    expect(srcdoc).toContain('lockSandboxEnvironment')
+    expect(srcdoc).toContain('installOfflineHeightReporter')
+    expect(srcdoc).toContain('window.__userWidgetRan = "ok";')
+    expect(srcdoc.indexOf('lockSandboxEnvironment')).toBeLessThan(srcdoc.indexOf('window.__userWidgetRan = "ok";'))
+  })
+
+  it('rejects dangerous widget theme variables and sanitizes live runtime CSS/SVG attributes', () => {
+    for (const bad of [
+      '#fff; }</style><script>alert(1)</script>',
+      '-webkit-image-set("a.png" 1x)',
+      '-moz-binding: url(x)',
+      'behavior: url(x)',
+      'red /* comment */',
+      'red\n--evil: 1',
+      'u\\72l(https://evil.example)',
+    ]) {
+      expect(isSafeWidgetThemeVarValue(bad), bad).toBe(false)
+    }
+    expect(isSafeWidgetThemeVarValue('#0f766e')).toBe(true)
+    expect(isSafeWidgetThemeVarValue('ui-sans-serif, system-ui, "PingFang SC", sans-serif')).toBe(true)
+
+    const css = sanitizeWidgetCssText(
+      '.a { background: -webkit-image-set(url(https://evil.example/a.png)); -moz-binding: url(x); behavior: url(y); behavior/\\*x*/: url(https://evil.example/z.htc); -moz-binding\\2f *x*\\2f : url(https://evil.example/z.xml); background-image: u/**/\\72l(https://evil.example/b.png); } @namespace svg url(https://evil.example); </style><script>x</script>',
+      { allowRasterData: true },
+    )
+    expect(css).not.toContain('evil.example')
+    expect(css).not.toContain('-webkit-image-set(')
+    expect(css).not.toContain('-moz-binding:')
+    expect(css).not.toContain('behavior:')
+    expect(css).not.toContain('@namespace')
+    expect(css).not.toContain('</style>')
+
+    const container = document.createElement('div')
+    container.innerHTML = `
+      <div style="background: -webkit-image-set(url(https://evil.example/s.png)); -moz-binding\\2f *x*\\2f : url(x); behavior/\\*x*/: url(y)"></div>
+      <svg><rect filter="u\\72l(https://evil.example/f.svg)" fill="url(#safe_grad)"></rect><image href="data:image/svg+xml;base64,PHN2Zz4=" /></svg>
+      <img id="bad-srcset" src="https://evil.example/img.png" srcset="https://evil.example/p.png 1x" />
+      <source id="bad-source" srcset="https://evil.example/s.png 1x, https://evil.example/s2.png 2x" />
+      <img id="good-srcset" srcset="data:image/png;base64,iVBORw0KGgo= 1x" />
+      <audio id="live-audio" src="data:audio/webm;codecs=opus;base64,AAAA"><source id="live-audio-src" src="data:audio/mpeg;base64,BBBB" /></audio>
+      <video id="live-video" poster="data:image/webp;base64,CCCC" src="data:video/webm;base64,DDDD"><source id="live-video-src" src="data:video/mp4;base64,EEEE" /></video>
+      <a href="https://evil.example/link" target="_blank">Link</a>
+    `
+    sanitizeWidgetContainerTree(container, { mode: 'live-runtime' })
+    expect(container.innerHTML).not.toContain('evil.example')
+    expect(container.innerHTML).not.toContain('image/svg+xml')
+    expect(container.innerHTML).not.toContain('-moz-binding:')
+    expect(container.innerHTML).not.toContain('behavior:')
+    expect(container.querySelector('#bad-srcset')?.hasAttribute('srcset')).toBe(false)
+    expect(container.querySelector('#bad-source')?.hasAttribute('srcset')).toBe(false)
+    expect(container.querySelector('#good-srcset')?.getAttribute('srcset')).toBe('data:image/png;base64,iVBORw0KGgo= 1x')
+    expect(container.querySelector('#live-audio')?.getAttribute('src')).toBe('data:audio/webm;codecs=opus;base64,AAAA')
+    expect(container.querySelector('#live-audio-src')?.getAttribute('src')).toBe('data:audio/mpeg;base64,BBBB')
+    expect(container.querySelector('#live-video')?.getAttribute('poster')).toBe('data:image/webp;base64,CCCC')
+    expect(container.querySelector('#live-video')?.getAttribute('src')).toBe('data:video/webm;base64,DDDD')
+    expect(container.querySelector('#live-video-src')?.getAttribute('src')).toBe('data:video/mp4;base64,EEEE')
+    expect(container.innerHTML).toContain('url(#safe_grad)')
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('#')
+    expect(container.querySelector('a')?.hasAttribute('target')).toBe(false)
+  })
+
+  it('loads additional artifact versions via cursor pagination when nextCursor is returned (#640)', async () => {
+    const requestedCursors: Array<string | null> = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(rawUrl, 'http://localhost')
+
+      if (url.pathname === '/api/artifacts/art_0123456789ab') {
+        return new Response(JSON.stringify({
+          artifact: {
+            artifactId: 'art_0123456789ab',
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            roleCode: 'outpatient-doctor',
+            actorId: 'actor-doctor-1',
+            encounterId: null,
+            caseId: null,
+            patientId: null,
+            originatingSessionId: 'asess-1',
+            originatingCallId: 'call-1',
+            kind: 'markdown',
+            title: '分页历史测试产物',
+            currentVersionId: 'artv_00000003cccccccc',
+            currentRevision: 3,
+            runtimeVersion: WIDGET_RUNTIME_VERSION,
+            archivedAt: null,
+            createdAt: '2026-11-29T08:00:00Z',
+            updatedAt: '2026-11-29T10:00:00Z',
+          },
+          latestVersion: {
+            versionId: 'artv_00000003cccccccc',
+            artifactId: 'art_0123456789ab',
+            revision: 3,
+            parentVersionId: 'artv_00000002bbbbbbbb',
+            restoredFromVersionId: null,
+            title: '分页历史测试产物',
+            language: 'markdown',
+            runtimeVersion: WIDGET_RUNTIME_VERSION,
+            sources: [],
+            contentHash: 'ccc123',
+            contentBytes: 64,
+            actorId: 'actor-doctor-1',
+            sourceSessionId: 'asess-1',
+            createdAt: '2026-11-29T10:00:00Z',
+            content: '## 第三版正文',
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/artifacts/art_0123456789ab/versions') {
+        const cursor = url.searchParams.get('cursor')
+        requestedCursors.push(cursor)
+        if (cursor === 'rev:2') {
+          return new Response(JSON.stringify({
+            artifactId: 'art_0123456789ab',
+            versions: [
+              {
+                versionId: 'artv_00000001aaaaaaaa',
+                artifactId: 'art_0123456789ab',
+                revision: 1,
+                parentVersionId: null,
+                restoredFromVersionId: null,
+                title: '分页历史测试产物',
+                language: 'markdown',
+                runtimeVersion: WIDGET_RUNTIME_VERSION,
+                sources: [],
+                contentHash: 'aaa123',
+                contentBytes: 40,
+                actorId: 'actor-doctor-1',
+                sourceSessionId: 'asess-1',
+                createdAt: '2026-11-29T08:00:00Z',
+              },
+            ],
+            total: 3,
+            nextCursor: null,
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          artifactId: 'art_0123456789ab',
+          versions: [
+            {
+              versionId: 'artv_00000003cccccccc',
+              artifactId: 'art_0123456789ab',
+              revision: 3,
+              parentVersionId: 'artv_00000002bbbbbbbb',
+              restoredFromVersionId: null,
+              title: '分页历史测试产物',
+              language: 'markdown',
+              runtimeVersion: WIDGET_RUNTIME_VERSION,
+              sources: [],
+              contentHash: 'ccc123',
+              contentBytes: 64,
+              actorId: 'actor-doctor-1',
+              sourceSessionId: 'asess-1',
+              createdAt: '2026-11-29T10:00:00Z',
+            },
+            {
+              versionId: 'artv_00000002bbbbbbbb',
+              artifactId: 'art_0123456789ab',
+              revision: 2,
+              parentVersionId: 'artv_00000001aaaaaaaa',
+              restoredFromVersionId: null,
+              title: '分页历史测试产物',
+              language: 'markdown',
+              runtimeVersion: WIDGET_RUNTIME_VERSION,
+              sources: [],
+              contentHash: 'bbb123',
+              contentBytes: 50,
+              actorId: 'actor-doctor-1',
+              sourceSessionId: 'asess-1',
+              createdAt: '2026-11-29T09:00:00Z',
+            },
+          ],
+          total: 3,
+          nextCursor: 'rev:2',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ArtifactPanel
+          artifactId="art_0123456789ab"
+          initialVersionId={null}
+          layout="overlay"
+          onClose={vi.fn()}
+          zh
+        />
+      </QueryClientProvider>,
+    )
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByText('分页历史测试产物')).toBeTruthy()
+      })
+      fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+      const loadMoreBtn = await screen.findByTestId('artifact-versions-load-more')
+      expect(loadMoreBtn.textContent).toContain('2/3')
+      fireEvent.click(loadMoreBtn)
+
+      await waitFor(() => {
+        expect(screen.getByText('v1')).toBeTruthy()
+        expect(screen.queryByTestId('artifact-versions-load-more')).toBeNull()
+      })
+      expect(requestedCursors).toEqual([null, 'rev:2'])
+    } finally {
+      unmount()
+      queryClient.clear()
+      fetchSpy.mockRestore()
+    }
   })
 })

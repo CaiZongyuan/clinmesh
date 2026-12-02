@@ -25,9 +25,12 @@ import {
   listClinicianMemories,
   updateClinicianMemory,
 } from './agent-sessions-api.ts'
+import { agentQueryKeys } from './agent-query-keys.ts'
 import {
+  setReasoningDisplayPreference,
   updateAssistantUxPreferences,
   useAssistantUxPreferences,
+  useEffectiveReasoningDisplay,
   type AssistantReasoningDisplay,
   type AssistantSoundCueMode,
 } from './assistant-ux-storage.ts'
@@ -58,6 +61,8 @@ const INSTRUCTION_PRESETS = [
 
 export interface AssistantPreferencesMenuProps {
   sessionId: string | null
+  workspaceId?: string | null | undefined
+  roleCode?: string | null | undefined
   customInstructions: string | null | undefined
   autoCompact: boolean
   presentationEnabled?: boolean | undefined
@@ -78,6 +83,8 @@ export interface AssistantPreferencesMenuProps {
  */
 export function AssistantPreferencesMenu({
   sessionId,
+  workspaceId,
+  roleCode,
   customInstructions,
   autoCompact,
   presentationEnabled,
@@ -89,6 +96,7 @@ export function AssistantPreferencesMenu({
 }: AssistantPreferencesMenuProps): React.JSX.Element {
   const queryClient = useQueryClient()
   const ux = useAssistantUxPreferences()
+  const effectiveReasoningDisplay = useEffectiveReasoningDisplay()
   const [internalOpen, setInternalOpen] = useState(false)
   const open = openOverride ?? internalOpen
   const setOpen = (next: boolean) => {
@@ -103,8 +111,9 @@ export function AssistantPreferencesMenu({
     setInstructionsDraft(customInstructions ?? '')
   }, [customInstructions, sessionId])
 
+  const memoryQueryKey = agentQueryKeys.clinicianMemories({ workspaceId, roleCode })
   const memoryQuery = useQuery({
-    queryKey: ['clinician-memory'],
+    queryKey: memoryQueryKey,
     queryFn: ({ signal }) => listClinicianMemories(signal),
     enabled: open,
     retry: false,
@@ -114,7 +123,7 @@ export function AssistantPreferencesMenu({
     mutationFn: (content: string) => createClinicianMemory({ content, status: 'approved' }),
     onSuccess: (data) => {
       setNewMemoryDraft('')
-      queryClient.setQueryData(['clinician-memory'], data)
+      queryClient.setQueryData(memoryQueryKey, data)
     },
   })
 
@@ -122,14 +131,14 @@ export function AssistantPreferencesMenu({
     mutationFn: ({ id, status }: { id: string; status: 'approved' | 'discarded' }) =>
       updateClinicianMemory(id, { status }),
     onSuccess: (data) => {
-      queryClient.setQueryData(['clinician-memory'], data)
+      queryClient.setQueryData(memoryQueryKey, data)
     },
   })
 
   const deleteMemMutation = useMutation({
     mutationFn: (id: string) => deleteClinicianMemory(id),
     onSuccess: (data) => {
-      queryClient.setQueryData(['clinician-memory'], data)
+      queryClient.setQueryData(memoryQueryKey, data)
     },
   })
 
@@ -225,11 +234,11 @@ export function AssistantPreferencesMenu({
                 aria-label={zh ? '思考过程展示模式' : 'Reasoning display mode'}
                 onValueChange={values => {
                   const next = (values as AssistantReasoningDisplay[])[0]
-                  if (next) updateAssistantUxPreferences({ reasoningDisplay: next })
+                  if (next) setReasoningDisplayPreference(next)
                 }}
                 size="sm"
                 spacing={0}
-                value={[ux.reasoningDisplay]}
+                value={[effectiveReasoningDisplay]}
                 variant="outline"
               >
                 <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>

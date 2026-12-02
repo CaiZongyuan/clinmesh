@@ -4,8 +4,12 @@ export {
   CdsDomainError,
   ClinicalQualityError,
   ClinicalQualityReadError,
+  type CdsActiveRuntimeSummary,
   type CdsClinicalDataPort,
+  type CdsDiseasePackRegistryPort,
+  type CdsDiseasePackRuntimePort,
   type CdsDomainErrorStatus,
+  type CdsFactLedgerPort,
   type CdsGuidelineCorpusPort,
   type CdsGuidelineTopicPort,
   type CdsInpatientAdmissionBinding,
@@ -51,16 +55,16 @@ export {
   type GuidelineSourceStatus,
 } from './domain/guideline-corpus-policy.ts'
 export {
+  UnknownGuidelineTopicError,
   clampNullableText,
   clampStringList,
   clampTopicMissingList,
+  collectActivePackGuidelineTopicIdsFromEntries,
+  collectPackTopicEntriesFromEffectivePacks,
   collectPciSelectionMissingItems,
   computeGuidelineTopicFingerprint,
-  evaluateTopicPatientIndicators,
-  getGuidelineTopicDefinition,
-  legacyPciStentTopicFingerprintIfUnchanged,
-  listGuidelineTopicDefinitions,
-  matchApplicableGuidelineTopicIds,
+  computeLegacyPciStentTopicFingerprint,
+  evaluateTopicPatientIndicatorsForDefinition,
   normalizeGuidelineFragmentText,
   sanitizeIndicator,
   scrubNegatedGuidelineTopicCorpus,
@@ -68,6 +72,7 @@ export {
   toGuidelineTopicSummary,
   type GuidelineTopicDefinition,
   type GuidelineTopicReferenceSpec,
+  type RegisteredGuidelineTopicEntry,
   type SupplementaryClinicalIndicators,
 } from './domain/guideline-topic-rules.ts'
 export {
@@ -76,19 +81,29 @@ export {
   buildVitalObservationComponents,
   businessDate,
   completedAgeYears,
+  mergeQuestionnaireAnswersIntoLegacyFields,
   resolvePatientGuidelinePopulation,
 } from './domain/clinical-score-helpers.ts'
 export {
   CdsRepository,
+  type InsertBedsideAnswersRow,
   type InsertQualityOverrideRow,
   type InsertRiskAssessmentRow,
+  type StoredBedsideAnswersRow,
   type StoredQualityOverrideRow,
   type StoredRiskAssessmentRow,
 } from './infra/cds-repository.ts'
 export {
   buildGuidelineTopicRead,
   buildSynchronousTopicBundle,
+  collectActivePackGuidelineTopicIds,
+  evaluateTopicPatientIndicators,
   extractSupplementaryIndicators,
+  getGuidelineTopicDefinition,
+  getGuidelineTopicEntry,
+  legacyPciStentTopicFingerprintIfUnchanged,
+  listGuidelineTopicDefinitions,
+  listRegisteredGuidelineTopicEntries,
   readGuidelineTopicSource,
 } from './application/guideline-topic-service.ts'
 export {

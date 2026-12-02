@@ -54,6 +54,10 @@ _Avoid_: Visible Source History, Local FHIR record, Case Truth, imported Encount
 某项 **Golden Case** 绑定用于驱动仿真解析与复盘核对的客观临床依据集合（可按诊疗阶段分层）。它供仿真器使用并仅在受控管理员核对入口只读查看，绝不通过普通 HIS、FHIR、外部病史或智能体接口返回。
 _Avoid_: Clinical Record, answer key endpoint, External History
 
+**Golden Case**:
+用于验证专病包临床一致性和异常陷阱防线的版本冻结合成病例集合，全部预期检验检查结果预先写入 **Case Truth** 并在开单后按阶段精确显现；未预置项目不兜底生成正常参考值或调用模型。
+_Avoid_: Ad-hoc demo seed, mutable test patient, model-guessed fallback
+
 **Patient Persona**:
 扮演患者所依据的版本固定档案，包含性格、表达方式、健康素养、症状体验、主诉、开场陈述和自知病史。它描述患者知道的自身情况，不直接命名尚未获知的本次疾病。
 _Avoid_: Case Truth, diagnosis note, chat transcript
@@ -91,3 +95,15 @@ _Avoid_: Asset link in clinical DTO, study reference
 **Evaluation Subject**:
 在受控评测运行中接受临床能力评估的受测智能体。它运行在独立的 **Epoch** 中，严格受限于与人类医生相同的 **Reveal Policy**，与 **Virtual Patient** 对接完成完整诊疗闭环。
 _Avoid_: Clinician Assistant, test runner, simulator
+
+**Agent Output Scorer**:
+对照患者 **Clinical Fact Ledger** 与专病任务评分量表对 Agent 临床文书或建议输出执行正分覆盖与漏报扣分双轨核算、单独列出捏造临床事实并按字符差异统计医生逐字段增删改幅度的评测能力；未跑分输出默认显式标为未评测，真实模型评测须具备当次运行的明确授权许可。
+_Avoid_: Undifferentiated single composite score, unverified external history counted as ground truth, unauthorized live-model benchmark run
+
+**Activation Gate**:
+专病包启用前经由真实 HTTP 或 CLI 入口执行的纯机器离线考卷门禁（含六类病种考题与七类公共陷阱题），不及格或导致已有包回退时阻止启用，与主观 **Agent Output Scorer** 解耦。
+_Avoid_: LLM judge, runtime live exam
+
+**Standardized Exam Report**:
+每次运行包考卷门禁时由平台确定性生成的结构化审计报告，汇总黄金基准零差异校验、独立加包对平台与合同的零改动审计、已有包回退检查、不挑来源系统结论及按五层归类的失败明细。
+_Avoid_: Prose summary, subjective score blend

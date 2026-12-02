@@ -1,4 +1,3 @@
-import { Link } from '@rspress/core/runtime'
 import ArrowRight from 'kubai-icons-react/line/icons/arrow-right'
 import ShieldCheck from 'kubai-icons-react/line/icons/shield-check'
 import { useId, useState } from 'react'
@@ -6,6 +5,7 @@ import type {
   LandingBenchmarkArmSummary,
   LandingBenchmarkOverview,
 } from '../../../scripts/extractors/extract-landing-summary.ts'
+import { PortalLink } from '../portal/portal-link.tsx'
 import { handleRovingTabKeyDown } from './landing-fixtures.ts'
 
 type TrackId = 'backend' | 'frontend'
@@ -181,10 +181,10 @@ export function BenchmarkComparisonSection({
             )
           })}
         </div>
-        <Link className="cm-bench-waterfall-link" to="/agent/traces">
+        <PortalLink className="cm-bench-waterfall-link" to="/agent/traces">
           查看完整评测瀑布流
           <ArrowRight aria-hidden="true" size={14} />
-        </Link>
+        </PortalLink>
       </div>
 
       <div
@@ -261,7 +261,7 @@ export function BenchmarkComparisonSection({
         </div>
 
         <p className="cm-bench-footnote">
-          {activeTrack.footnote} 脱敏明细与逐轮 Tool Call 瀑布流均可在 <Link to="/agent/traces">/agent/traces</Link> 复查。
+          {activeTrack.footnote} 脱敏明细与逐轮 Tool Call 瀑布流均可在 <PortalLink to="/agent/traces">/agent/traces</PortalLink> 复查。
         </p>
       </div>
     </section>

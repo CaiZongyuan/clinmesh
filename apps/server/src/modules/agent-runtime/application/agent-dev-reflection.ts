@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type {
+  AgentDevReflection,
   AgentDevReflectionCategory,
   AgentDevReflectionSettings,
   AgentDevReflectionTelemetry,
@@ -17,21 +18,34 @@ import {
   DEFAULT_ALLOW_MODEL_SELF_REFLECTION,
   DEFAULT_CONSECUTIVE_ERROR_THRESHOLD,
   DEFAULT_COOLDOWN_MINUTES,
+  DEFAULT_MAX_INDEX_BYTES,
+  DEFAULT_MAX_INDEX_LINES,
+  DEFAULT_MAX_REFLECTION_FILE_BYTES,
+  DEFAULT_MAX_REFLECTION_FILES,
   DEFAULT_MAX_TURN_APPROVALS,
   DEFAULT_MAX_TURN_DURATION_SEC,
   DEFAULT_MAX_TURN_TOOL_CALLS,
   DEFAULT_MIN_TOOL_CALLS_FOR_SLOW_TRIGGER,
+  DEV_REFLECTION_DISABLED_DIR_LABEL,
+  DEV_REFLECTION_PUBLIC_DIR_LABEL,
   clampDevReflectionInt as clampInt,
   devReflectToolInputSchema,
   extractErrorCodeFromText,
   formatDevReflectionMarkdown,
+  normalizeDevReflectionFlag as normalizeFlag,
+  redactAffectedTools,
+  redactDevReflection,
   redactSensitiveDevText,
+  redactTelemetry,
   type DevReflectionConfig,
+  type DevReflectionDiskWriteOptions,
+  type DevReflectionDiskWritePolicyOptions,
   type StoredDevReflection,
   type StoredDevReflectionConfigDoc,
   type StoredDevReflectionsDoc,
 } from '../domain/agent-dev-reflection-rules.ts'
 import {
+  isDevReflectionDiskWriteAllowed,
   persistDevReflectionToDisk,
   resolveDevReflectionDir,
 } from '../infra/dev-reflection-fs.ts'
@@ -42,16 +56,24 @@ export {
   DEFAULT_ALLOW_MODEL_SELF_REFLECTION,
   DEFAULT_CONSECUTIVE_ERROR_THRESHOLD,
   DEFAULT_COOLDOWN_MINUTES,
+  DEFAULT_MAX_INDEX_BYTES,
+  DEFAULT_MAX_INDEX_LINES,
+  DEFAULT_MAX_REFLECTION_FILE_BYTES,
+  DEFAULT_MAX_REFLECTION_FILES,
   DEFAULT_MAX_TURN_APPROVALS,
   DEFAULT_MAX_TURN_DURATION_SEC,
   DEFAULT_MAX_TURN_TOOL_CALLS,
   DEFAULT_MIN_TOOL_CALLS_FOR_SLOW_TRIGGER,
   extractErrorCodeFromText,
   formatDevReflectionMarkdown,
+  isDevReflectionDiskWriteAllowed,
   persistDevReflectionToDisk,
+  redactDevReflection,
   redactSensitiveDevText,
   resolveDevReflectionDir,
   type DevReflectionConfig,
+  type DevReflectionDiskWriteOptions,
+  type DevReflectionDiskWritePolicyOptions,
   type StoredDevReflection,
   type StoredDevReflectionConfigDoc,
   type StoredDevReflectionsDoc,
@@ -72,10 +94,10 @@ interface TurnFrictionState {
 
 export function isDevReflectionEnabled(override?: boolean): boolean {
   if (override !== undefined) return override
-  const envFlag = process.env.CLINMESH_DEV_REFLECTION?.trim()
+  const envFlag = normalizeFlag(process.env.CLINMESH_DEV_REFLECTION)
   if (envFlag === '0' || envFlag === 'false') return false
   if (envFlag === '1' || envFlag === 'true') return true
-  return process.env.NODE_ENV !== 'production'
+  return normalizeFlag(process.env.NODE_ENV) !== 'production'
 }
 
 export function buildDefaultDevReflectionSettings(config: DevReflectionConfig = {}): AgentDevReflectionSettings {
@@ -103,6 +125,12 @@ export interface DevReflectionRuntime {
   readonly tools: readonly ToolRegistration[]
   isEnabled: () => boolean
   isModelSelfReflectionActive: () => boolean
+  canPersistToDisk: () => boolean
+  getPublicOutputDirLabel: () => string
+  persistToDisk: (
+    reflection: AgentDevReflection,
+    meta: { roleCode: string; sessionId: string },
+  ) => Promise<string | null>
   getSettings: () => AgentDevReflectionSettings
   getDefaultSettings: () => AgentDevReflectionSettings
   updateSettings: (patch: UpdateAgentDevReflectionSettingsRequest) => AgentDevReflectionSettings
@@ -127,6 +155,32 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
 
   const stateByConversation = new Map<number, TurnFrictionState>()
   const lastWatchdogAtByConversation = new Map<number, number>()
+
+  const canPersistToDisk = (): boolean =>
+    currentSettings.enabled
+    && isDevReflectionDiskWriteAllowed({
+      enabledOverride: config.enabled,
+      outputDir,
+    })
+
+  const getPublicOutputDirLabel = (): string =>
+    canPersistToDisk() ? DEV_REFLECTION_PUBLIC_DIR_LABEL : DEV_REFLECTION_DISABLED_DIR_LABEL
+
+  const persistToDisk = async (
+    reflection: AgentDevReflection,
+    meta: { roleCode: string; sessionId: string },
+  ): Promise<string | null> => {
+    if (!canPersistToDisk()) {
+      return null
+    }
+    return persistDevReflectionToDisk(outputDir, reflection, meta, {
+      enabledOverride: config.enabled,
+      maxFiles: config.maxFiles,
+      maxFileBytes: config.maxFileBytes,
+      maxIndexBytes: config.maxIndexBytes,
+      maxIndexLines: config.maxIndexLines,
+    })
+  }
 
   const getOrCreateState = (conversationId: number): TurnFrictionState => {
     let st = stateByConversation.get(conversationId)
@@ -167,13 +221,13 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
         topCode = code
       }
     }
-    return {
+    return redactTelemetry({
       turnToolCalls: st.toolCalls,
       turnErrors: st.errors,
       turnApprovals: st.approvals,
       turnDurationMs: Math.max(0, Date.now() - st.startedAtMs),
       topErrorCode: topCode,
-    }
+    })
   }
 
   const startTurn = (conversationId: number): void => {
@@ -207,11 +261,12 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
       return null
     }
 
+    const safeToolName = redactSensitiveDevText(toolName).trim() || 'unknown_tool'
     st.errors += 1
-    st.affectedTools.add(toolName)
+    st.affectedTools.add(safeToolName)
     const code = extractErrorCodeFromText(errorText ?? '')
     st.errorCodeCounts.set(code, (st.errorCodeCounts.get(code) ?? 0) + 1)
-    const key = `${toolName}:${code}`
+    const key = `${safeToolName}:${code}`
     if (st.lastErrorKey === key) {
       st.consecutiveErrorCount += 1
     } else {
@@ -224,7 +279,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
       : '，系统将自动在开发反思面板记录本次遥测供开发者排查。'
 
     if (st.consecutiveErrorCount >= currentSettings.consecutiveErrorThreshold) {
-      return `[DEV-WATCHDOG] 工具 ${toolName} 已连续 ${st.consecutiveErrorCount} 次触发 ${code}。请立即停止重复试探循环，向用户简要说明卡点${reflectInstruction}`
+      return `[DEV-WATCHDOG] 工具 ${safeToolName} 已连续 ${st.consecutiveErrorCount} 次触发 ${code}。请立即停止重复试探循环，向用户简要说明卡点${reflectInstruction}`
     }
     if (st.toolCalls >= currentSettings.maxTurnToolCalls && st.errors >= 3) {
       return `[DEV-WATCHDOG] 本轮工具调用已达 ${st.toolCalls} 次（失败 ${st.errors} 次）。建议先收束回复${reflectInstruction}`
@@ -236,7 +291,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     if (!currentSettings.enabled) return
     const st = getOrCreateState(conversationId)
     st.approvals += 1
-    st.affectedTools.add(operationId)
+    st.affectedTools.add(redactSensitiveDevText(operationId).trim() || 'unknown_operation')
   }
 
   const buildFallbackWatchdogReflection = (conversationId: number): StoredDevReflection | null => {
@@ -268,7 +323,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
 
     st.watchdogEmittedThisTurn = true
     lastWatchdogAtByConversation.set(conversationId, now)
-    const affectedTools = [...st.affectedTools].slice(0, 12)
+    const affectedTools = redactAffectedTools([...st.affectedTools]).slice(0, 12)
 
     let category: AgentDevReflectionCategory = 'slow-loop'
     let title = '本轮工具执行偏慢或调用链过长'
@@ -303,10 +358,10 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
       reflectionId: `refl-${randomUUID().slice(0, 12)}`,
       source: 'watchdog',
       category,
-      title,
-      symptom,
-      rootCause,
-      suggestedFix,
+      title: redactSensitiveDevText(title).trim().slice(0, 160) || '[REDACTED]',
+      symptom: redactSensitiveDevText(symptom).trim().slice(0, 1_000) || '[REDACTED]',
+      rootCause: redactSensitiveDevText(rootCause).trim().slice(0, 1_200) || '[REDACTED]',
+      suggestedFix: redactSensitiveDevText(suggestedFix).trim().slice(0, 1_200) || '[REDACTED]',
       affectedTools,
       telemetry,
       status: 'pending',
@@ -374,21 +429,19 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
       const st = getOrCreateState(api.conversationId)
       st.agentReflectedThisTurn = true
       const telemetry = getTelemetry(api.conversationId)
-      const affected = [
-        ...new Set([
-          ...(input.affectedTools ?? []),
-          ...st.affectedTools,
-        ]),
-      ].slice(0, 12)
+      const affected = redactAffectedTools([
+        ...(input.affectedTools ?? []),
+        ...st.affectedTools,
+      ]).slice(0, 12)
 
       const record: StoredDevReflection = {
         reflectionId: `refl-${randomUUID().slice(0, 12)}`,
         source: 'agent-tool',
         category: input.category,
-        title: redactSensitiveDevText(input.title).slice(0, 140),
-        symptom: redactSensitiveDevText(input.symptom).slice(0, 900),
-        rootCause: redactSensitiveDevText(input.rootCause).slice(0, 1_100),
-        suggestedFix: redactSensitiveDevText(input.suggestedFix).slice(0, 1_100),
+        title: redactSensitiveDevText(input.title).trim().slice(0, 140) || '[REDACTED]',
+        symptom: redactSensitiveDevText(input.symptom).trim().slice(0, 900) || '[REDACTED]',
+        rootCause: redactSensitiveDevText(input.rootCause).trim().slice(0, 1_100) || '[REDACTED]',
+        suggestedFix: redactSensitiveDevText(input.suggestedFix).trim().slice(0, 1_100) || '[REDACTED]',
         affectedTools: affected,
         telemetry,
         status: 'pending',
@@ -461,6 +514,9 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     tools,
     isEnabled: () => currentSettings.enabled,
     isModelSelfReflectionActive: () => currentSettings.enabled && currentSettings.allowModelSelfReflection,
+    canPersistToDisk,
+    getPublicOutputDirLabel,
+    persistToDisk,
     getSettings: () => ({ ...currentSettings }),
     getDefaultSettings: () => ({ ...defaultSettings }),
     updateSettings,

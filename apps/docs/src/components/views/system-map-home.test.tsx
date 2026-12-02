@@ -4,10 +4,11 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
-import { loadClinMeshOntologyPackage } from '@clinmesh/ontology/bindings'
+import { loadClinMeshOntologyPackage } from '@clinmesh/ontology/node'
 import { projectClinMeshOntology } from '@clinmesh/ontology/projection'
 import { FORBIDDEN_OUTPUT_PATTERNS, isForbiddenPublicSource } from '../../../public-manifest.ts'
 import { extractArchitectureProjection } from '../../../scripts/extractors/extract-architecture.ts'
+import { extractDocSources } from '../../../scripts/extractors/extract-doc-sources.ts'
 import { extractGlossariesProjection } from '../../../scripts/extractors/extract-glossaries.ts'
 import { extractSystemMapHomeProjection } from '../../../scripts/extractors/extract-home.ts'
 import type { PortalBuildMeta } from '../source-link.tsx'
@@ -48,6 +49,7 @@ const TEST_META: PortalBuildMeta = {
   branchHint: 'main',
 }
 
+const docSources = extractDocSources(REPO_ROOT)
 const architectureProjection = extractArchitectureProjection(REPO_ROOT)
 const loadedOntology = loadClinMeshOntologyPackage(resolve(REPO_ROOT, 'docs/ontology/outpatient'))
 const outpatientProjection = projectClinMeshOntology(
@@ -69,7 +71,7 @@ const riskCounts = hisOperationCatalog.reduce(
 )
 
 const extractorInput = {
-  rootDir: REPO_ROOT,
+  docSources,
   architecture: architectureProjection,
   ontology: outpatientProjection,
   glossaries: glossaryProjection,
@@ -275,5 +277,16 @@ describe('SystemMapHome', () => {
     expect(within(navTree).getByRole('link', { name: /演进路线图/ }).getAttribute('href')).toBe(
       '/docs/roadmap',
     )
+
+    // 4-role developer reading paths render inside SystemMapHome via PortalLink
+    const roleSection = screen.getByRole('region', { name: '按角色快速开始' })
+    expect(within(roleSection).getByText('新加入开发者')).toBeTruthy()
+    expect(within(roleSection).getByText('产品与临床协作人员')).toBeTruthy()
+    expect(within(roleSection).getByText('前端开发者')).toBeTruthy()
+    expect(within(roleSection).getByText('后端与 Agent 维护者')).toBeTruthy()
+    expect(within(roleSection).getByRole('link', { name: '产品与架构概览' }).getAttribute('href')).toBe('/docs/overview')
+    expect(within(roleSection).getByRole('link', { name: '现场普通门诊工作流' }).getAttribute('href')).toBe('/workflows/')
+    expect(within(roleSection).getByRole('link', { name: '临床 UI 设计合同' }).getAttribute('href')).toBe('/ui/design')
+    expect(within(roleSection).getByRole('link', { name: 'Agent 接入与工程规范' }).getAttribute('href')).toBe('/agent/')
   })
 })

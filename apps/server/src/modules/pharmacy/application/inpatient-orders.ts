@@ -21,6 +21,7 @@ import {
 } from '@clinmesh/contracts/inpatient-clinical'
 import type { InpatientSurgeryAutoStopOrderPreview } from '@clinmesh/contracts/inpatient-surgery'
 import { medicationRouteSchema, type MedicationRoute } from '@clinmesh/contracts/medication-safety'
+import { SHANGHAI_OFFSET_MS } from '@clinmesh/core/as-of-cutoff'
 import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
 import {
   medicationCombinationConflict,
@@ -82,12 +83,15 @@ export type InpatientOrdersBillingPort = Pick<
 
 export type InpatientOrdersCdsPort = Pick<
   CdsPort,
+  | 'checkOrderIndication'
   | 'enforceClinicalQuality'
+  | 'enforceOrderIndication'
   | 'evaluateInpatientOrderQuality'
   | 'inpatientSafetyDose'
   | 'latestInpatientVitalSigns'
   | 'latestRiskAssessment'
   | 'medicationClasses'
+  | 'mergeChecks'
 >
 
 export interface InpatientOrdersOptions {
@@ -590,13 +594,25 @@ export class InpatientOrders {
             )
           }
         }
+        const medicationCheck = this.#cds.evaluateInpatientOrderQuality(context, {
+          admissionId: admission.id,
+          patientId: admission.patientId,
+          medication: candidate,
+          active: activeQuality,
+        })
+        const indicationCheck = this.#cds.checkOrderIndication({
+          asOf: this.#context.virtualTime(context),
+          candidateCodes: [item.id, catalogRow.code],
+          catalogItemId: item.id,
+          context,
+          gate: 'inpatient-order',
+          itemCode: catalogRow.code,
+          orderDisplay: item.display,
+          orderKind: 'medication',
+          subject: { id: admission.id, kind: 'inpatient', patientId: admission.patientId },
+        })
         quality = this.#cds.enforceClinicalQuality(context, {
-          check: this.#cds.evaluateInpatientOrderQuality(context, {
-            admissionId: admission.id,
-            patientId: admission.patientId,
-            medication: candidate,
-            active: activeQuality,
-          }),
+          check: this.#cds.mergeChecks(medicationCheck, indicationCheck),
           operation: 'inpatient.order.issue',
           override: input.clinicalOverride,
           patientId: admission.patientId,
@@ -621,14 +637,36 @@ export class InpatientOrders {
         if (item === undefined || item.version !== selection.serviceVersion) {
           throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院服务目录或版本无效')
         }
-        const serviceConfigJson = this.#catalog.findHospitalServiceConfigJson(
+        const serviceRow = this.#catalog.findHospitalServiceCodeAndConfig(
           context.workspaceId,
           context.epoch,
           item.id,
         )
-        if (serviceConfigJson === undefined) {
+        if (serviceRow === undefined) {
           throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院服务目录或版本无效')
         }
+        const parsedCategory = z.object({ category: z.object({ code: z.string() }).optional() }).safeParse(
+          JSON.parse(serviceRow.config_json) as unknown,
+        )
+        const categoryCode = parsedCategory.success ? parsedCategory.data.category?.code : undefined
+        const orderKind = ({
+          EXAMINATION: 'examination',
+          IMAGING: 'imaging',
+          LABORATORY: 'laboratory',
+        } as const)[categoryCode as 'EXAMINATION' | 'IMAGING' | 'LABORATORY'] ?? 'procedure'
+        quality = this.#cds.enforceOrderIndication(context, {
+          asOf: this.#context.virtualTime(context),
+          candidateCodes: [serviceRow.code, item.id],
+          catalogItemId: item.id,
+          clinicalOverride: input.clinicalOverride,
+          gate: 'inpatient-order',
+          itemCode: serviceRow.code,
+          operation: 'inpatient.order.issue',
+          orderDisplay: item.display,
+          orderKind,
+          subject: { id: admission.id, kind: 'inpatient', patientId: admission.patientId },
+          subjectReference: `Encounter/${admission.id}`,
+        })
         itemId = item.id
         display = item.display
         catalogVersion = item.version
@@ -638,7 +676,7 @@ export class InpatientOrders {
         coverageJson = freezeCatalogCoverageJson(
           `synthetic-inpatient-service:${item.id}`,
           `item-v${item.version}`,
-          readConfigInsuranceCoverage(serviceConfigJson),
+          readConfigInsuranceCoverage(serviceRow.config_json),
         )
       }
       const id = uuidv7()
@@ -946,11 +984,11 @@ export class InpatientOrders {
     if (order.duration !== 'long' || order.frequency_code === 'PRN' || order.state !== 'verified' || order.verified_at === null) {
       return
     }
-    const first = Math.floor((Date.parse(from) + 28800000) / 86400000)
-    const last = Math.floor((Date.parse(through) + 28800000) / 86400000)
+    const first = Math.floor((Date.parse(from) + SHANGHAI_OFFSET_MS) / 86400000)
+    const last = Math.floor((Date.parse(through) + SHANGHAI_OFFSET_MS) / 86400000)
     for (let day = first; day <= last; day += 1) {
       for (const hour of medicationScheduledHours(order.frequency_code)) {
-        const time = day * 86400000 + hour * 3600000 - 28800000
+        const time = day * 86400000 + hour * 3600000 - SHANGHAI_OFFSET_MS
         if (time >= Date.parse(order.verified_at)) {
           this.createExecution(context, order, new Date(time).toISOString(), undefined, effects)
         }

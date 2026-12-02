@@ -485,6 +485,7 @@ export interface OutpatientPort {
     input: { page: number; pageSize: number; query?: string },
   ): z.infer<typeof serviceCatalogSearchSchema>
   orderHospitalService(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedVersions: Record<string, string>

@@ -1,4 +1,6 @@
 import type { ClinicalOverrideInput, ClinicalQualityCheck, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import type { EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
+import type { PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import type { DoctorRecommendationMedicationCatalogItem } from './domain/pharmacy-helpers.ts'
 import type {
   ApiConflict,
@@ -380,6 +382,28 @@ export interface PharmacyInpatientContextPort {
   ): void
 }
 
+// ── Disease-pack structural ports (no L3 case-simulation imports) ───────────
+
+export interface PharmacyDiseasePackRegistryPort {
+  listEffective(): readonly EffectiveDiseasePack[]
+}
+
+export interface PharmacyActiveRuntimeSummary {
+  readonly allowedPackOrderSetIds: readonly string[]
+  readonly hasStageScopeRestriction: boolean
+  readonly primaryPack: PackSourceSummary | undefined
+  readonly sourcePacks: readonly PackSourceSummary[]
+}
+
+export interface PharmacyDiseasePackRuntimePort {
+  readonly registry: PharmacyDiseasePackRegistryPort
+  activeRuntimeSummaryForSubject(
+    context: ActorContext,
+    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    asOf: string,
+  ): PharmacyActiveRuntimeSummary
+}
+
 // ── Public PharmacyPort ─────────────────────────────────────────────────────
 
 export type { DoctorRecommendationMedicationCatalogItem }
@@ -387,6 +411,7 @@ export type { DoctorRecommendationMedicationCatalogItem }
 export interface PharmacyPort {
   attachEventBus(eventBus: DomainEventBus): void
   detachEventBus(): void
+  setDiseasePacks?(diseasePacks: PharmacyDiseasePackRuntimePort): void
 
   // Outpatient prescriptions & pharmacy queue
   outpatientMedicationCatalogSlice(

@@ -818,7 +818,7 @@ describe('Remote config, Hospital Configuration Pack, and Environment Bundle sch
       version: '1.0.0',
       hospital: {
         id: 'renhe-general',
-        name: '仁和综合医院',
+        name: 'ClinMesh 临床仿真医院',
         country: 'CN',
         locale: 'zh-CN',
         timezone: 'Asia/Shanghai',

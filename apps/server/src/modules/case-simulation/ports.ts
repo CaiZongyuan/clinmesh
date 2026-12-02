@@ -47,12 +47,14 @@ import {
   createPortToken,
   defineDomainEvent,
   type ActorContext,
+  type CommandExecutor,
   type CommandResponse,
   type CommandTransaction,
   type DomainEventBus,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
 } from '../../kernel/index.ts'
+import type { CdsInpatientDataPort } from '../cds/ports.ts'
 import type {
   ExaminationResult,
   ImagingResult,
@@ -215,6 +217,59 @@ export interface CaseSimulationAiPort {
   readonly contextStatus?: (context: ActorContext) => string
 }
 
+export interface DsapInpatientOrderFact {
+  readonly id: string
+  readonly kind: string
+  readonly catalogItemId: string
+  readonly display: string
+  readonly signedAt: string
+  readonly state: string
+  readonly stoppedAt?: string | null | undefined
+}
+
+/**
+ * Structural host interface for inpatient access inside L3 DSAP services so
+ * `modules/case-simulation/` never imports the composition-root `InpatientService` facade.
+ */
+export interface DsapInpatientHost {
+  readonly commands: CommandExecutor
+  readonly cdsInpatientPort?: CdsInpatientDataPort | undefined
+  readonly orders: {
+    assertAdmitted(context: ActorContext, admissionId: string): unknown
+    facts(context: ActorContext, admissionId: string): {
+      readonly orders: readonly DsapInpatientOrderFact[]
+    }
+  }
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  assertReadRole(context: ActorContext, roles: readonly string[]): void
+  assertNotArchived(context: ActorContext, admissionId: string): void
+  admissionBinding(context: ActorContext, admissionId: string): {
+    readonly id: string
+    readonly patientId: string
+    readonly status: string
+    readonly versionId?: string | undefined
+  }
+  readAdmissionBinding(context: ActorContext, admissionId: string): {
+    readonly id: string
+    readonly patientId: string
+    readonly status: string
+    readonly versionId?: string | undefined
+  }
+  virtualTime(context: ActorContext): string
+}
+
+/**
+ * Structural outpatient context contract satisfied by L2 `OutpatientWorkflowContext`
+ * and lightweight ephemeral DSAP exam harnesses.
+ */
+export interface DsapOutpatientContext {
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  requireDoctorCase(context: ActorContext, caseId: string): void
+  assertCaseResponsibility(context: ActorContext, caseId: string): void
+  patientAllergyCodes(context: ActorContext, patientId: string): Set<string>
+  virtualTime(context: ActorContext): string
+}
+
 // ── Public CaseSimulationPort ───────────────────────────────────────────────
 
 export interface CaseSimulationPort {
@@ -254,6 +309,12 @@ export interface CaseSimulationPort {
   ): CommandResponse<z.infer<typeof pciCaseSourceSchema>>
   readAuthoredCasePack(context: ActorContext): z.infer<typeof authoredCasePackSummarySchema>
   prepareAuthoredCasePack(
+    context: ActorContext,
+    input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
+    idempotencyKey: string,
+  ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
+  readGoldenCasePack(context: ActorContext): z.infer<typeof authoredCasePackSummarySchema>
+  prepareGoldenCasePack(
     context: ActorContext,
     input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,

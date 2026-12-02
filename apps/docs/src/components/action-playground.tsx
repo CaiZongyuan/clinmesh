@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Link, useInRouterContext, useSearchParams } from '@rspress/core/runtime'
+import { useInRouterContext, useSearchParams } from '@rspress/core/runtime'
 import type {
   ClinMeshBusinessObjectProjection,
   ClinMeshOntologyProjection,
@@ -24,6 +24,7 @@ import ShieldAlertIcon from 'kubai-icons-react/line/icons/shield-alert'
 import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check'
 import UserCheckIcon from 'kubai-icons-react/line/icons/user-check'
 import XCircleIcon from 'kubai-icons-react/line/icons/circle-x'
+import { PortalLink } from './portal/portal-link.tsx'
 import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 
 type ScenarioFilter = 'all' | ClinMeshProjectedActionFixture['scenarioKind']
@@ -64,30 +65,6 @@ function getRiskBadgeVariant(risk: 'read' | 'write' | 'high-risk-write'): 'info'
   if (risk === 'read') return 'info'
   if (risk === 'write') return 'warning'
   return 'destructive'
-}
-
-function PortalLink({
-  to,
-  className,
-  children,
-}: {
-  to: string
-  className?: string
-  children: React.ReactNode
-}): React.JSX.Element {
-  const inRouter = typeof useInRouterContext === 'function' ? useInRouterContext() : false
-  if (inRouter) {
-    return (
-      <Link className={className} to={to}>
-        {children}
-      </Link>
-    )
-  }
-  return (
-    <a className={className} href={to}>
-      {children}
-    </a>
-  )
 }
 
 function formatInputValue(value: unknown): string {

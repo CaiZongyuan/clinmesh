@@ -1,9 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import type { ClinMeshOntologyProjection } from '@clinmesh/ontology/projection'
 import {
   INTERACTIVE_PORTAL_PAGES,
-  PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
   routeToUrlPath,
   type DocsNavSection,
@@ -14,6 +11,7 @@ import type {
   ArchitectureLayeredProjection,
   ArchitectureModuleNode,
 } from './extract-architecture.ts'
+import type { DocSourcesProjection } from './extract-doc-sources.ts'
 import type { GlossaryProjection } from './extract-glossaries.ts'
 
 export interface HomePrincipleItem {
@@ -170,7 +168,7 @@ export interface SystemMapHomeProjection {
 }
 
 export interface ExtractSystemMapHomeInput {
-  readonly rootDir: string
+  readonly docSources: DocSourcesProjection
   readonly architecture: ArchitectureLayeredProjection
   readonly ontology: ClinMeshOntologyProjection
   readonly glossaries: GlossaryProjection
@@ -246,13 +244,6 @@ const MODULE_OBJECTS: Readonly<Record<string, readonly string[]>> = {
 
 const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
-function readPublicFile(rootDir: string, repoPath: string): string {
-  const clean = repoPath.replace(/^\.\//, '')
-  if (isForbiddenPublicSource(clean)) return ''
-  const full = resolve(rootDir, clean)
-  return existsSync(full) ? readFileSync(full, 'utf8').replace(/\r\n/g, '\n') : ''
-}
-
 function stripMarkdown(text: string): string {
   return text.replace(LINK_RE, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim()
 }
@@ -296,18 +287,13 @@ function extractProductPrinciples(md: string): HomePrincipleItem[] {
   return principles
 }
 
-function estimateReadingMinutes(md: string): number {
-  const plain = md.replace(/```[\s\S]*?```/g, '').replace(LINK_RE, '$1')
-  return Math.max(2, Math.round(plain.length / 450))
-}
-
-function sanitizePublicPaths(rootDir: string, paths: readonly string[]): string[] {
+function sanitizePublicPaths(docSources: DocSourcesProjection, paths: readonly string[]): string[] {
   const seen = new Set<string>()
   const out: string[] = []
   for (const raw of paths) {
     const clean = raw.replaceAll('\\', '/').replace(/^\.\//, '')
     if (clean === '' || seen.has(clean) || isForbiddenPublicSource(clean)) continue
-    if (!existsSync(resolve(rootDir, clean))) continue
+    if (!docSources.pathExists(clean)) continue
     seen.add(clean)
     out.push(clean)
   }
@@ -315,7 +301,7 @@ function sanitizePublicPaths(rootDir: string, paths: readonly string[]): string[
 }
 
 function buildServerPillars(
-  rootDir: string,
+  docSources: DocSourcesProjection,
   architecture: ArchitectureLayeredProjection,
   validObjectIds: ReadonlySet<string>,
   validRuleIds: ReadonlySet<string>,
@@ -335,7 +321,7 @@ function buildServerPillars(
       summary: '实时重验 Better Auth 会话、Workspace/Epoch 活动上下文与短期单岗位 Agent Capability Grant，禁止跨岗位越权与模拟私有事实泄漏。',
       docRoute: '/architecture/security-and-reliability',
       extraDocRoutes: ['/agent/integration', '/agent/capabilities', PORTAL_ROUTES.agentOverview],
-      sourcePaths: sanitizePublicPaths(rootDir, ['apps/server/src/modules/identity/application/identity-service.ts']),
+      sourcePaths: sanitizePublicPaths(docSources, ['apps/server/src/modules/identity/application/identity-service.ts']),
       relatedObjectIds: filterObjs(['AGG-ENCOUNTER', 'AGG-REGISTRATION']),
       relatedRuleIds: filterRules(['RULE-DOCTOR-RESPONSIBILITY-BINDING', 'RULE-CONSULT-LEAK-EXIT-GUARD']),
     },
@@ -347,7 +333,7 @@ function buildServerPillars(
       summary: '所有入口共享的写入总闸：单次短事务内原子提交业务事实、expected version 校验、幂等回执、audit_log、Action Trace 与 outbox。',
       docRoute: PORTAL_ROUTES.commandMechanism,
       extraDocRoutes: ['/architecture/storage', '/architecture/fhir-and-commands', '/architecture/security-and-reliability'],
-      sourcePaths: sanitizePublicPaths(rootDir, ['apps/server/src/kernel/command-executor.ts']),
+      sourcePaths: sanitizePublicPaths(docSources, ['apps/server/src/kernel/command-executor.ts']),
       relatedObjectIds: filterObjs(['AGG-PAYMENT-TRANSACTION', 'AGG-CLINICAL-DOCUMENT', 'AGG-ENCOUNTER']),
       relatedRuleIds: filterRules(['RULE-PAY-UNKNOWN-RECOVER-ONLY', 'RULE-REG-CONCURRENT-MUTEX']),
     },
@@ -359,7 +345,7 @@ function buildServerPillars(
       summary: '聚合门诊（挂号/分诊/问诊/病历/诊断/医技/处方/收退费）与住院（入科/床位/医嘱/手术 PCI/出区/病案/DRG）的全部业务状态机与门禁。',
       docRoute: '/architecture/clinical-workflows',
       extraDocRoutes: ['/architecture/outpatient-workflows', '/architecture/inpatient-workflows', '/architecture/orders-and-pharmacy', PORTAL_ROUTES.workflows],
-      sourcePaths: sanitizePublicPaths(rootDir, ['apps/server/src/modules/outpatient/application/outpatient-service.ts', 'apps/server/src/modules/inpatient/application/inpatient-service.ts']),
+      sourcePaths: sanitizePublicPaths(docSources, ['apps/server/src/modules/outpatient/application/outpatient-service.ts', 'apps/server/src/modules/inpatient/application/inpatient-service.ts']),
       relatedObjectIds: filterObjs(['AGG-ENCOUNTER', 'AGG-CLINICAL-DOCUMENT', 'AGG-DIAGNOSIS', 'AGG-INVESTIGATION-REQUEST', 'AGG-PRESCRIPTION', 'AGG-CHARGE-ITEM']),
       relatedRuleIds: filterRules(['RULE-DOC-SIGNED-ORDER-GATE', 'RULE-DIAG-CONFIRMED-ORDER-GATE', 'RULE-COMPLETION-SEVEN-GATES', 'RULE-RX-SINGLE-SOURCE-AND-SAFETY']),
     },
@@ -371,7 +357,7 @@ function buildServerPillars(
       summary: '对外提供严格声明能力的只读 FHIR R5 read/vread/history/白名单 Search；事务外由持久 OutboxDispatcher 驱动 LIS、放射、病理与支付模拟器回写。',
       docRoute: '/architecture/fhir-and-commands',
       extraDocRoutes: ['/architecture/examinations-and-reports', '/architecture/storage', PORTAL_ROUTES.operations],
-      sourcePaths: sanitizePublicPaths(rootDir, ['apps/server/src/kernel/outbox-dispatcher.ts', 'apps/server/src/modules/billing/application/outpatient-investigation-billing.ts']),
+      sourcePaths: sanitizePublicPaths(docSources, ['apps/server/src/kernel/outbox-dispatcher.ts', 'apps/server/src/modules/billing/application/outpatient-investigation-billing.ts']),
       relatedObjectIds: filterObjs(['AGG-DIAGNOSTIC-REPORT', 'AGG-INVESTIGATION-REQUEST', 'AGG-DISPENSE']),
       relatedRuleIds: filterRules(['RULE-INV-PREPAID-RELEASE-GATE', 'RULE-PHARMACY-DISPENSE-ELIGIBILITY']),
     },
@@ -380,32 +366,29 @@ function buildServerPillars(
 
 /**
  * Deterministically builds the compact (< 60 KB) projection for the 1A System Map & Docs Entry view.
- * Zero duplicate parsing: reuses pre-extracted architecture, ontology, and glossary projections,
- * lightly reading `docs/PRODUCT.md` and public allowlist manifest metadata only.
+ * Zero direct disk I/O: reuses pre-extracted `docSources`, architecture, ontology, and glossary projections.
  */
 export function extractSystemMapHomeProjection(input: ExtractSystemMapHomeInput): SystemMapHomeProjection {
-  const { rootDir, architecture, ontology, glossaries, totalOperations, byRisk } = input
+  const { docSources, architecture, ontology, glossaries, totalOperations, byRisk } = input
 
-  // 1. Build public doc route lookup & full portal navTree from public-manifest.ts
-  const docRouteBySource = new Map<string, string>()
+  // 1. Build public doc route lookup & full portal navTree from pre-extracted docSources
+  const docRouteBySource = docSources.publicRouteBySource
   const navBuckets = new Map<DocsNavSection, { readonly order: number; readonly item: HomeNavTreeItem }[]>()
   for (const section of NAV_SECTION_ORDER) navBuckets.set(section, [])
 
   let publicDocCount = 0
-  for (const page of PUBLIC_DOC_PAGES) {
+  for (const page of docSources.publicDocs) {
     if (isForbiddenPublicSource(page.source)) continue
-    const url = routeToUrlPath(page.route)
-    docRouteBySource.set(page.source, url)
     publicDocCount += 1
     navBuckets.get(page.nav)?.push({
       order: page.order,
       item: {
-        url,
+        url: page.url,
         title: page.title,
         group: page.group,
         kind: 'doc',
         ...(page.status === 'planned' ? { status: 'planned' } : {}),
-        readingMinutes: estimateReadingMinutes(readPublicFile(rootDir, page.source)),
+        readingMinutes: page.readingMinutes,
       },
     })
   }
@@ -431,8 +414,8 @@ export function extractSystemMapHomeProjection(input: ExtractSystemMapHomeInput)
     return { nav, label: NAV_SECTION_LABELS[nav], count: items.length, items }
   })
 
-  // 2. Lightly parse `docs/PRODUCT.md` for orientation ("是什么 / 不是什么") & 5 principles
-  const productMd = readPublicFile(rootDir, 'docs/PRODUCT.md')
+  // 2. Parse pre-read `docs/PRODUCT.md` for orientation ("是什么 / 不是什么") & 5 principles
+  const productMd = docSources.productMarkdown
   const productWhat = paragraphAfterHeading(productMd, 'ClinMesh 是什么', 0)
   const productNotWhat = paragraphAfterHeading(productMd, 'ClinMesh 是什么', 1).replace(/；明确不做的范围见.*$/, '。')
   const principles = extractProductPrinciples(productMd)
@@ -448,7 +431,7 @@ export function extractSystemMapHomeProjection(input: ExtractSystemMapHomeInput)
       fhirOwnership: obj.fhirOwnership,
       actionCount: obj.actions.length,
       ruleCount: obj.rules.length,
-      sourcePaths: sanitizePublicPaths(rootDir, obj.sourceRefs.map(ref => ref.path)).slice(0, 2),
+      sourcePaths: sanitizePublicPaths(docSources, obj.sourceRefs.map(ref => ref.path)).slice(0, 2),
     }))
   const objectById = new Map(objects.map(obj => [obj.id, obj]))
   const validObjectIds = new Set(objects.map(obj => obj.id))
@@ -463,7 +446,7 @@ export function extractSystemMapHomeProjection(input: ExtractSystemMapHomeInput)
         violationMessage: truncateText(rule.violationMessage ?? rule.description ?? '', 140),
         errorCodes: [...rule.errorCodes].sort(compareStrings),
         ...(docRoute !== undefined ? { docRoute } : {}),
-        sourcePaths: sanitizePublicPaths(rootDir, rule.sourceRefs.map(ref => ref.path)).slice(0, 2),
+        sourcePaths: sanitizePublicPaths(docSources, rule.sourceRefs.map(ref => ref.path)).slice(0, 2),
       }
     })
   const validRuleIds = new Set(rules.map(rule => rule.id))
@@ -504,12 +487,12 @@ export function extractSystemMapHomeProjection(input: ExtractSystemMapHomeInput)
         ...(mod.operationCount !== undefined ? { operationCount: mod.operationCount } : {}),
         relatedObjectIds,
         relatedRuleIds,
-        sourcePaths: sanitizePublicPaths(rootDir, candidateSources),
+        sourcePaths: sanitizePublicPaths(docSources, candidateSources),
         ...(mod.status === 'implemented' ? { entityHubId: `mod:${mod.id}` } : {}),
       }
     })
 
-  const serverPillars = buildServerPillars(rootDir, architecture, validObjectIds, validRuleIds)
+  const serverPillars = buildServerPillars(docSources, architecture, validObjectIds, validRuleIds)
   const edges: HomeSystemEdge[] = [...architecture.edges]
     .map(edge => ({ from: edge.from, to: edge.to, label: edge.label, kind: edge.kind, status: edge.status }))
     .sort((a, b) => compareStrings(a.from, b.from) || compareStrings(a.to, b.to) || compareStrings(a.kind, b.kind) || compareStrings(a.label, b.label))

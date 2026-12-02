@@ -1,5 +1,11 @@
 import { BUILT_IN_THEMES, findBuiltInTheme } from './built-in-themes.ts'
-import { collectThemeOptionAttributes, compileAppearanceOverrides } from './theme-css.ts'
+import { validateThemeAssets, validateThemeManifest } from './theme-contrast.ts'
+import {
+  collectThemeOptionAttributes,
+  compileAppearanceOverrides,
+  safeCssColorOrValue,
+  sanitizeThemeCss,
+} from './theme-css.ts'
 import type {
   AppearancePreferences,
   AppRailMode,
@@ -14,6 +20,8 @@ import type {
   ResolvedMotionMode,
   Theme,
   ThemeOptionValue,
+  ThemeOptionValues,
+  ThemeSwatchPalette,
   UiFont,
 } from './types.ts'
 import {
@@ -70,6 +78,129 @@ export function fontSizePxToScale(px: FontSize): number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
+
+function isSafeObjectKey(key: string): boolean {
+  return (
+    key.length > 0
+    && key.length <= 64
+    && key !== '__proto__'
+    && key !== 'constructor'
+    && key !== 'prototype'
+  )
+}
+
+function sanitizeThemeOptionValue(value: unknown): ThemeOptionValue | undefined {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value === 'string') return value.length <= 512 ? value : undefined
+  if (isRecord(value)) {
+    const keys = Object.keys(value)
+    if (keys.length === 0) return undefined
+    const color: { light?: string; dark?: string } = {}
+    for (const key of keys) {
+      if (key !== 'light' && key !== 'dark') return undefined
+      const channel = value[key]
+      if (typeof channel !== 'string' || channel.length > 160) return undefined
+      color[key] = channel
+    }
+    return color
+  }
+  return undefined
+}
+
+export function sanitizePersistedThemeOptions(
+  raw: unknown,
+): Readonly<Record<string, ThemeOptionValues>> {
+  if (!isRecord(raw)) return {}
+  const out: Record<string, ThemeOptionValues> = {}
+  for (const [themeId, rawThemeOpts] of Object.entries(raw)) {
+    if (!isSafeObjectKey(themeId) || !isRecord(rawThemeOpts)) continue
+    const cleanThemeOpts: Record<string, ThemeOptionValue> = {}
+    let count = 0
+    for (const [optId, rawOptVal] of Object.entries(rawThemeOpts)) {
+      if (!isSafeObjectKey(optId)) continue
+      const validVal = sanitizeThemeOptionValue(rawOptVal)
+      if (validVal !== undefined) {
+        cleanThemeOpts[optId] = validVal
+        count += 1
+      }
+    }
+    if (count > 0) {
+      out[themeId] = cleanThemeOpts
+    }
+  }
+  return out
+}
+
+function validateSwatchPalette(raw: unknown): ThemeSwatchPalette | null {
+  if (!isRecord(raw)) return null
+  const pick = (key: string): string | null => {
+    const val = raw[key]
+    return typeof val === 'string' ? safeCssColorOrValue(val) : null
+  }
+  const shell = pick('shell')
+  const canvas = pick('canvas')
+  const surface = pick('surface')
+  const border = pick('border')
+  const selected = pick('selected')
+  const fg = pick('fg')
+  const muted = pick('muted')
+  const brand = pick('brand')
+  const warn = pick('warn')
+  const info = pick('info')
+  const ok = pick('ok')
+  if (
+    shell === null || canvas === null || surface === null || border === null
+    || selected === null || fg === null || muted === null || brand === null
+    || warn === null || info === null || ok === null
+  ) {
+    return null
+  }
+  return { shell, canvas, surface, border, selected, fg, muted, brand, warn, info, ok }
+}
+
+export function validatePersistedTheme(raw: unknown): Theme | null {
+  if (!isRecord(raw)) return null
+  const manifestResult = validateThemeManifest(raw)
+  if (!manifestResult.ok) return null
+  if (typeof raw.css !== 'string') return null
+  const assetResult = validateThemeAssets(raw.assets)
+  if (!assetResult.ok) return null
+  const sanitizedCss = sanitizeThemeCss(raw.css, {}, { allowValidatedDataUrls: true })
+  if (!sanitizedCss.ok) return null
+
+  let swatch: Theme['swatch'] | undefined
+  if (raw.swatch !== undefined) {
+    if (!isRecord(raw.swatch)) return null
+    const light = validateSwatchPalette(raw.swatch.light)
+    const dark = validateSwatchPalette(raw.swatch.dark)
+    if (light === null || dark === null) return null
+    swatch = { light, dark }
+  }
+
+  return {
+    ...manifestResult.manifest,
+    css: sanitizedCss.css,
+    ...(Object.keys(assetResult.assets).length > 0 ? { assets: assetResult.assets } : {}),
+    ...(swatch !== undefined ? { swatch } : {}),
+  }
+}
+
+export function sanitizePersistedThemes(raw: unknown): Theme[] {
+  if (!Array.isArray(raw)) return []
+  const themes: Theme[] = []
+  const seenIds = new Set<string>()
+  for (const item of raw) {
+    if (themes.length >= MAX_INSTALLED_THEMES) break
+    const valid = validatePersistedTheme(item)
+    if (valid === null || seenIds.has(valid.id)) continue
+    seenIds.add(valid.id)
+    themes.push(valid)
+  }
+  return themes
 }
 
 function isColorMode(v: unknown): v is ColorMode {
@@ -156,10 +287,8 @@ export function readAppearancePreferences(): AppearancePreferences {
         return {
           version: 2,
           colorMode: isColorMode(parsed.colorMode) ? parsed.colorMode : 'system',
-          theme: typeof parsed.theme === 'string' && parsed.theme.length > 0 ? parsed.theme : DEFAULT_THEME_ID,
-          themeOptions: isRecord(parsed.themeOptions)
-            ? (parsed.themeOptions as AppearancePreferences['themeOptions'])
-            : {},
+          theme: typeof parsed.theme === 'string' && THEME_ID_RE.test(parsed.theme) ? parsed.theme : DEFAULT_THEME_ID,
+          themeOptions: sanitizePersistedThemeOptions(parsed.themeOptions),
           uiFont: isUiFont(parsed.uiFont) ? parsed.uiFont : 'system',
           uiCjkFont: isCjkFont(parsed.uiCjkFont) ? parsed.uiCjkFont : 'sans',
           fontSize: isFontSize(parsed.fontSize) ? parsed.fontSize : DEFAULT_FONT_SIZE,
@@ -251,7 +380,7 @@ export async function listInstalledThemes(): Promise<Theme[]> {
       try {
         const tx = db.transaction(INSTALLED_THEMES_STORE_NAME, 'readonly')
         const req = tx.objectStore(INSTALLED_THEMES_STORE_NAME).getAll()
-        req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as Theme[]) : [])
+        req.onsuccess = () => resolve(sanitizePersistedThemes(req.result))
         req.onerror = () => resolve([])
       } catch {
         resolve([])
@@ -261,7 +390,7 @@ export async function listInstalledThemes(): Promise<Theme[]> {
   try {
     const raw = localStorage.getItem(INSTALLED_THEMES_FALLBACK_KEY)
     const parsed: unknown = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? (parsed as Theme[]) : []
+    return sanitizePersistedThemes(parsed)
   } catch {
     return []
   }
@@ -310,13 +439,18 @@ export async function removeInstalledTheme(id: string): Promise<Theme[]> {
 const THEME_STYLE_ID = 'clinmesh-theme-css'
 const OVERRIDE_STYLE_ID = 'clinmesh-appearance-overrides'
 
+function isStyleElement(node: Element | null): node is HTMLStyleElement {
+  return node !== null && node.tagName.toUpperCase() === 'STYLE'
+}
+
 function ensureStyleElement(id: string): HTMLStyleElement {
-  let el = document.getElementById(id) as HTMLStyleElement | null
-  if (el === null) {
-    el = document.createElement('style')
-    el.id = id
-    document.head.appendChild(el)
+  const existing = document.getElementById(id)
+  if (isStyleElement(existing)) {
+    return existing
   }
+  const el = document.createElement('style')
+  el.id = id
+  document.head.appendChild(el)
   return el
 }
 
@@ -419,7 +553,8 @@ export function applyAppearanceToDom(options: {
     }
   }
 
-  ensureStyleElement(THEME_STYLE_ID).textContent = theme.css
+  const sanitizedThemeCss = sanitizeThemeCss(theme.css, {}, { allowValidatedDataUrls: true })
+  ensureStyleElement(THEME_STYLE_ID).textContent = sanitizedThemeCss.ok ? sanitizedThemeCss.css : ''
   ensureStyleElement(OVERRIDE_STYLE_ID).textContent = compileAppearanceOverrides(theme, {
     ...prefs,
     reduceMotion: resolvedMotion === 'reduced',

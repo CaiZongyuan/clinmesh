@@ -33,6 +33,7 @@ import {
 import { BillingError } from '../../billing/ports.ts'
 import { ClinicalQualityError } from '../../cds/ports.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+import { UnknownOrderSetTemplateError } from '../domain/order-set-template-registry.ts'
 import { PharmacyError, type PharmacyPort } from '../ports.ts'
 
 export interface PharmacyRouterDeps {
@@ -92,7 +93,7 @@ function pharmacyErrorResponse(
       error.status,
     )
   }
-  if (error instanceof IdentityError) {
+  if (error instanceof IdentityError || error instanceof UnknownOrderSetTemplateError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof BillingError) {

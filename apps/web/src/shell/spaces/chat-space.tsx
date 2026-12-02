@@ -1,8 +1,4 @@
-import type {
-  AgentSessionDetail,
-  AgentSessionMessage,
-  ClinicalEntityMention,
-} from '@clinmesh/contracts/agent-sessions'
+import type { AgentSessionMessage } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -46,71 +42,40 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  compactAgentSession,
-  createAgentSession,
-  deleteAgentSession,
-  exportAgentSession,
-  forkAgentSession,
-  getAgentSession,
-  getLlmProviderCatalog,
-  listAgentSessions,
-  listClinicalEntities,
-  mergeNewerSessionDetail,
-  recallQueuedAgentInput,
-  renameAgentSession,
-  resetAgentSession,
-  resolveAgentApproval,
-  resolveAgentDevReflection,
-  retryLatestAgentMessage,
-  searchAgentSessions,
-  sendAgentMessage,
-  stopAgentSession,
-  subscribeAgentSessionEvents,
-  updateAgentSession,
-} from '../../features/assistant/index.ts'
-import { ApiClientError } from '../api-client.ts'
-import { AssistantCapabilitiesMenu } from '../../features/assistant/index.ts'
-import { AssistantComposer, type ComposerSendMode } from '../../features/assistant/index.ts'
-import { AssistantPreferencesMenu } from '../../features/assistant/index.ts'
-import { AssistantSideChat } from '../../features/assistant/index.ts'
-import { playAssistantSoundCue } from '../../features/assistant/index.ts'
-import {
-  useActiveTurnId,
-  useCompositorSmoothFollow,
-  useDocumentSleepAttribute,
-} from '../../features/assistant/index.ts'
-import {
+  agentQueryKeys,
+  ArtifactCard,
+  ArtifactPanel,
+  AssistantCapabilitiesMenu,
+  AssistantComposer,
+  AssistantPreferencesMenu,
+  AssistantSideChat,
   AssistantTurnNav,
   AssistantTurnView,
   ClinicianApprovalCard,
+  ContextInspectorOverlay,
   DevReflectionCard,
-  extractMessagePlainText,
-  groupConversationMessages,
-  PendingUiBridgeBanner,
-  resolveBranchEditPoint,
-  RetryCountdownBanner,
-} from '../../features/assistant/index.ts'
-import { useAssistantUxPreferences } from '../../features/assistant/index.ts'
-import { ArtifactCard } from '../../features/assistant/index.ts'
-import { ArtifactPanel } from '../../features/assistant/index.ts'
-import { ContextInspectorOverlay } from '../../features/assistant/index.ts'
-import { GenerativeWidgetCard } from '../../features/assistant/index.ts'
-import {
   dismissOpenArtifactWake,
+  GenerativeWidgetCard,
   getOpenArtifactStatus,
+  OpenArtifactCard,
+  OpenArtifactFrame,
   openOpenArtifact,
+  PendingUiBridgeBanner,
+  RetryCountdownBanner,
+  searchAgentSessions,
   subscribeOpenArtifactEvents,
+  updateAgentSession,
+  useClinicianChatController,
+  type OpenArtifactCardTarget,
 } from '../../features/assistant/index.ts'
-import { OpenArtifactCard, type OpenArtifactCardTarget } from '../../features/assistant/index.ts'
-import { OpenArtifactFrame } from '../../features/assistant/index.ts'
 import { useLlmSettings } from '../llm-settings-storage.ts'
+import { SectionErrorBoundary } from '../runtime-error-boundary.tsx'
 import {
   WorkspaceHeaderActions,
   WorkspaceHeaderLead,
   WorkspaceHeaderPatient,
 } from '../workspace-card-layout.tsx'
-import { getWorkspaceErrorMessage } from '../workspace-error.ts'
-import { getWorkspaceMessages, type WorkspaceLocale } from '../workspace-i18n.ts'
+import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore, type ChatHandoffScope } from './chat-handoff.ts'
 import {
   ChatSessionList,
@@ -194,13 +159,6 @@ export function collectSessionArtifacts(
   return Array.from(ordered.values()).reverse()
 }
 
-interface PendingBranchEdit {
-  sourceSessionId: string
-  sourceMessageId: string
-  forkAtEntryId: number | null
-  turnIndex: number
-}
-
 export function ChatSpace({
   locale,
   session,
@@ -211,27 +169,16 @@ export function ChatSpace({
   onNavigate: (path: string) => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const messages = getWorkspaceMessages(locale)
   const queryClient = useQueryClient()
   const consumeHandoff = useChatHandoffStore(s => s.consumeHandoff)
   const llmSettings = useLlmSettings()
-  const assistantUx = useAssistantUxPreferences()
 
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
-  const [creatingFresh, setCreatingFresh] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [sidebarPeeking, setSidebarPeeking] = useState(false)
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false)
-  const [filter, setFilter] = useState<ThreadFilter>('general')
+  const [filter, setFilter] = useState<ThreadFilter>('all')
   const [searchText, setSearchText] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [draft, setDraft] = useState('')
-  const [quotedText, setQuotedText] = useState<string | null>(null)
-  const [selectedPassage, setSelectedPassage] = useState<string | null>(null)
-  const [pendingBranchEdit, setPendingBranchEdit] = useState<PendingBranchEdit | null>(null)
-  const [draftCustomInstructions, setDraftCustomInstructions] = useState<string | null>(null)
-  const [draftAutoCompact, setDraftAutoCompact] = useState(true)
-  const [draftPresentationEnabled, setDraftPresentationEnabled] = useState(true)
   const [draftScope, setDraftScope] = useState<ChatHandoffScope | null>(null)
   const [activeArtifact, setActiveArtifact] = useState<{
     artifactId: string
@@ -260,24 +207,165 @@ export function ChatSpace({
   const [sideChatNonce, setSideChatNonce] = useState(0)
   const [sideChatInitialQ, setSideChatInitialQ] = useState<string | undefined>(undefined)
   const [sideChatQuote, setSideChatQuote] = useState<string | null>(null)
-  const [attachedEntities, setAttachedEntities] = useState<readonly ClinicalEntityMention[]>([])
-  const [liveDetail, setLiveDetail] = useState<AgentSessionDetail | null>(null)
-  const [statusNotice, setStatusNotice] = useState<string | null>(null)
-  const [recentSentUserId, setRecentSentUserId] = useState<string | null>(null)
 
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const chatRootRef = useRef<HTMLDivElement | null>(null)
-  const scrollerViewportRef = useRef<HTMLDivElement | null>(null)
-  const scrollerContentRef = useRef<HTMLDivElement | null>(null)
-  const prevRunningRef = useRef(false)
-  const prevApprovalIdsRef = useRef<Set<string>>(new Set())
-  const prevUserCountRef = useRef(0)
-  const lastAutoOpenedArtifactCallIdRef = useRef<string | null>(null)
   const pendingHandoffSessionIdRef = useRef<string | null>(null)
 
-  const focusComposer = useCallback(() => {
-    window.requestAnimationFrame(() => textareaRef.current?.focus())
-  }, [])
+  const newSessionScope = useMemo(
+    () => ({
+      encounterId: draftScope?.encounterId ?? null,
+      caseId: draftScope?.caseId ?? null,
+      patientId: draftScope?.patientId ?? null,
+    }),
+    [draftScope?.caseId, draftScope?.encounterId, draftScope?.patientId],
+  )
+
+  const controller = useClinicianChatController({
+    locale,
+    session,
+    listEncounterId: undefined,
+    open: true,
+    defaultPresentationEnabled: true,
+    clinicalEntitiesMode: 'session-bound',
+    newSessionScope,
+    autoSelectMode: 'manual',
+    pollBackgroundRunningSessions: true,
+    focusedArtifact,
+    anchorContainerRef: chatRootRef,
+    onSendSuccess: () => {
+      setDraftScope(null)
+    },
+    onReadyArtifactBlock: (blk) => {
+      const target = {
+        artifactId: blk.artifactId,
+        versionId: blk.versionId,
+        title: blk.title,
+      }
+      setActiveArtifact(target)
+      setFocusedArtifact(target)
+      setLastOpenedArtifact({
+        kind: 'builtin',
+        key: `builtin:${blk.artifactId}`,
+        artifactId: blk.artifactId,
+        versionId: blk.versionId,
+        revision: blk.revision,
+        artifactType: blk.artifactType,
+        title: blk.title,
+      })
+    },
+    onStartNewDraft: () => {
+      setFilter('general')
+      setContextOpen(false)
+      setActiveArtifact(null)
+      setActiveOpenArtifact(null)
+      setLastOpenedArtifact(null)
+      setArtifactPickerOpen(false)
+      setFocusedArtifact(null)
+      setDraftScope(null)
+      setSidebarPeeking(false)
+      setMobileThreadsOpen(false)
+    },
+    onSessionSelected: () => {
+      setActiveArtifact(null)
+      setActiveOpenArtifact(null)
+      setLastOpenedArtifact(null)
+      setArtifactPickerOpen(false)
+      setFocusedArtifact(null)
+      setSidebarPeeking(false)
+      setMobileThreadsOpen(false)
+    },
+    onSessionDeleted: (_deletedId, wasSelected) => {
+      if (!wasSelected) return
+      setContextOpen(false)
+      setActiveArtifact(null)
+      setActiveOpenArtifact(null)
+      setLastOpenedArtifact(null)
+      setArtifactPickerOpen(false)
+      setFocusedArtifact(null)
+    },
+  })
+
+  const {
+    actorScope,
+    assistantUx,
+    sessions,
+    activeDetail,
+    clinicalEntities,
+    catalogQuery,
+    catalogFetching,
+    refreshCatalog,
+    selectedSessionId,
+    setSelectedSessionId,
+    composingNewSession,
+    setComposingNewSession,
+    setDraftCustomInstructions,
+    setDraftPresentationEnabled,
+    pendingBranchEdit,
+    setPendingBranchEdit,
+    composerText,
+    setComposerText,
+    quotedText,
+    setQuotedText,
+    attachedEntities,
+    setAttachedEntities,
+    selectedPassage,
+    setSelectedPassage,
+    actionError,
+    setActionError,
+    displayedError,
+    showSettingsLink,
+    statusNotice,
+    setStatusNotice,
+    flashNotice,
+    reportError,
+    groupedMessages,
+    latestAssistantId,
+    userTurns,
+    pendingApprovals,
+    pendingUiRequests,
+    devReflections,
+    queuedInputs,
+    retryState,
+    isRunning,
+    autoCompactEnabled,
+    effectiveCustomInstructions,
+    effectivePresentationEnabled,
+    scrollerViewportRef,
+    scrollerContentRef,
+    composerTextareaRef,
+    focusComposer,
+    activeTurnId,
+    firstProseAnchored,
+    recentSentUserId,
+    jumpToTurnAnchor,
+    invalidateSessionLists,
+    syncSessionSummary,
+    applySessionDetailSnapshot,
+    startNewDraftSession,
+    selectExistingSession,
+    handleSend,
+    handleEditAndBranch,
+    handleCancelBranchEdit,
+    handleSubmitInlineEdit,
+    requestCompact,
+    requestReset,
+    handleToggleAutoCompact,
+    handleTogglePresentation,
+    handleSaveSessionSettings,
+    handleExportSession,
+    sendMutation,
+    recallQueueMutation,
+    stopMutation,
+    retryMutation,
+    resolveApprovalMutation,
+    resolveDevReflectionMutation,
+    updateSettingsMutation,
+    compactMutation,
+    resetMutation,
+    renameMutation,
+    forkMutation,
+    deleteMutation,
+  } = controller
 
   // Debounce server-backed full-text session search
   useEffect(() => {
@@ -290,29 +378,10 @@ export function ChatSpace({
     return () => window.clearTimeout(timer)
   }, [searchText])
 
-  // Include roleCode in query key to match backend role-scoped session filtering
-  const sessionsQueryKey = useMemo(
-    () => ['chat-space-sessions', session.actor.workspaceId, session.actor.epoch, session.actor.roleCode] as const,
-    [session.actor.epoch, session.actor.roleCode, session.actor.workspaceId],
-  )
-
-  const sessionsQuery = useQuery({
-    queryKey: sessionsQueryKey,
-    queryFn: ({ signal }) => listAgentSessions(undefined, signal),
-    refetchInterval: query => (
-      query.state.data?.sessions.some(item => item.status === 'running') ? 3_500 : false
-    ),
-  })
-
   const searchQuery = useQuery({
-    queryKey: ['chat-space-search', session.actor.workspaceId, session.actor.epoch, session.actor.roleCode, debouncedSearch],
+    queryKey: agentQueryKeys.sessionSearch(actorScope, undefined, debouncedSearch),
     queryFn: ({ signal }) => searchAgentSessions(debouncedSearch, undefined, signal),
     enabled: debouncedSearch.length > 0,
-  })
-
-  const catalogQuery = useQuery({
-    queryKey: ['llm-provider-catalog'],
-    queryFn: ({ signal }) => getLlmProviderCatalog({ signal }),
   })
 
   const openArtifactStatusQuery = useQuery({
@@ -347,13 +416,13 @@ export function ChatSpace({
         })
         return
       }
-      setStatusNotice(
+      flashNotice(
         error instanceof Error
           ? error.message
           : (zh ? '无法打开协作画布编辑器，请检查本地编辑服务状态。' : 'Unable to open Canvas editor. Please check the local editing service.'),
       )
     }
-  }, [openArtifactStatusQuery.data?.embedOrigins, zh])
+  }, [flashNotice, openArtifactStatusQuery.data?.embedOrigins, zh])
 
   // Apply any cross-space handoff draft, scope, instructions, or focused artifact
   useEffect(() => {
@@ -361,7 +430,7 @@ export function ChatSpace({
     if (handoff.sessionId) {
       pendingHandoffSessionIdRef.current = handoff.sessionId
       setSelectedSessionId(handoff.sessionId)
-      setCreatingFresh(false)
+      setComposingNewSession(false)
       if (handoff.focusedArtifact) {
         setActiveOpenArtifact(null)
         setActiveArtifact(handoff.focusedArtifact)
@@ -377,17 +446,15 @@ export function ChatSpace({
         })
       }
       if (handoff.draft) {
-        setDraft(handoff.draft)
-        window.setTimeout(() => textareaRef.current?.focus(), 60)
+        setComposerText(handoff.draft)
+        window.setTimeout(() => composerTextareaRef.current?.focus(), 60)
       }
       if (handoff.presentationEnabled !== null) {
         void updateAgentSession(handoff.sessionId, {
           presentationEnabled: handoff.presentationEnabled,
         }).then(({ session: updated }) => {
-          setLiveDetail(prev => (prev && prev.session.sessionId === updated.sessionId
-            ? { ...prev, session: updated }
-            : prev))
-          void queryClient.invalidateQueries({ queryKey: ['chat-space-detail', updated.sessionId] })
+          syncSessionSummary(updated)
+          invalidateSessionLists()
         }).catch(() => undefined)
       }
     } else if (
@@ -397,9 +464,9 @@ export function ChatSpace({
       || handoff.customInstructions
       || handoff.scope
     ) {
-      setCreatingFresh(true)
+      setComposingNewSession(true)
       setSelectedSessionId(null)
-      if (handoff.draft) setDraft(handoff.draft)
+      if (handoff.draft) setComposerText(handoff.draft)
       if (handoff.presentationEnabled !== null) setDraftPresentationEnabled(handoff.presentationEnabled)
       if (handoff.customInstructions !== null) setDraftCustomInstructions(handoff.customInstructions)
       if (handoff.scope !== null) setDraftScope(handoff.scope)
@@ -417,35 +484,39 @@ export function ChatSpace({
           artifactType: handoff.openArtifactTarget.artifactType,
         })
       }
-      window.setTimeout(() => textareaRef.current?.focus(), 60)
+      window.setTimeout(() => composerTextareaRef.current?.focus(), 60)
     }
-  }, [consumeHandoff, handleOpenOpenArtifact, queryClient])
-
-  const allSessions = useMemo(() => {
-    const raw = sessionsQuery.data?.sessions ?? []
-    if (liveDetail === null) return raw
-    return raw.map(item => (
-      item.sessionId === liveDetail.session.sessionId
-        ? { ...item, status: liveDetail.session.status, title: liveDetail.session.title, updatedAt: liveDetail.session.updatedAt }
-        : item
-    ))
-  }, [liveDetail, sessionsQuery.data?.sessions])
+  }, [
+    composerTextareaRef,
+    consumeHandoff,
+    handleOpenOpenArtifact,
+    invalidateSessionLists,
+    setComposerText,
+    setComposingNewSession,
+    setDraftCustomInstructions,
+    setDraftPresentationEnabled,
+    setSelectedSessionId,
+    syncSessionSummary,
+  ])
 
   const tabStats = useMemo<Readonly<Record<ChatThreadFilter, ChatTabStats>>>(() => {
     const stats: Record<ChatThreadFilter, ChatTabStats> = {
+      all: { count: 0, runningCount: 0 },
       general: { count: 0, runningCount: 0 },
       outpatient: { count: 0, runningCount: 0 },
       inpatient: { count: 0, runningCount: 0 },
     }
-    for (const item of allSessions) {
+    for (const item of sessions) {
       const setting = resolveSessionCareSetting(item)
+      stats.all.count += 1
       stats[setting].count += 1
       if (item.status === 'running') {
+        stats.all.runningCount += 1
         stats[setting].runningCount += 1
       }
     }
     return stats
-  }, [allSessions])
+  }, [sessions])
 
   const availableRoleCodes = useMemo(
     () => session.availableRoles.map(role => role.code),
@@ -465,7 +536,7 @@ export function ChatSpace({
   // Keep filter valid if the active role switches and hides a previously selected tab
   useEffect(() => {
     if (!visibleTabs.includes(filter)) {
-      setFilter('general')
+      setFilter('all')
     }
   }, [filter, visibleTabs])
 
@@ -474,15 +545,17 @@ export function ChatSpace({
     const searching = q.length > 0
 
     if (debouncedSearch.length > 0 && searchQuery.data !== undefined) {
-      return searchQuery.data.matches.map(match => ({
-        session: match.session,
-        snippet: match.snippet,
-      }))
+      return searchQuery.data.matches
+        .filter(match => filter === 'all' || resolveSessionCareSetting(match.session) === filter)
+        .map(match => ({
+          session: match.session,
+          snippet: match.snippet,
+        }))
     }
 
-    return allSessions
+    return sessions
       .filter(item => {
-        if (!searching && resolveSessionCareSetting(item) !== filter) return false
+        if (filter !== 'all' && resolveSessionCareSetting(item) !== filter) return false
         if (searching) {
           const titleHit = item.title.toLowerCase().includes(q)
           const patientHit = (item.patientName ?? '').toLowerCase().includes(q)
@@ -491,26 +564,15 @@ export function ChatSpace({
         return true
       })
       .map(item => ({ session: item, snippet: null as string | null }))
-  }, [allSessions, debouncedSearch, filter, searchQuery.data, searchText])
+  }, [debouncedSearch, filter, searchQuery.data, searchText, sessions])
 
   // Auto-select latest session unless user explicitly started a fresh conversation
   useEffect(() => {
-    if (creatingFresh) return
+    if (composingNewSession) return
     if (selectedSessionId !== null) return
     const first = sessionRows[0]?.session
     if (first) setSelectedSessionId(first.sessionId)
-  }, [creatingFresh, selectedSessionId, sessionRows])
-
-  const detailQuery = useQuery({
-    queryKey: ['chat-space-detail', selectedSessionId],
-    queryFn: ({ signal }) => getAgentSession(selectedSessionId!, signal),
-    enabled: selectedSessionId !== null,
-  })
-
-  const activeDetail =
-    liveDetail !== null && liveDetail.session.sessionId === selectedSessionId
-      ? liveDetail
-      : (detailQuery.data ?? null)
+  }, [composingNewSession, selectedSessionId, sessionRows, setSelectedSessionId])
 
   // If the user arrived via handoff into a specific clinical session, switch to its care-setting tab once loaded
   useEffect(() => {
@@ -519,425 +581,6 @@ export function ChatSpace({
     pendingHandoffSessionIdRef.current = null
     setFilter(resolveSessionCareSetting(activeDetail.session))
   }, [activeDetail])
-
-  // Clinical entity mentions when viewing a case-linked session
-  const clinicalEntitiesQuery = useQuery({
-    queryKey: ['chat-space-entities', selectedSessionId, activeDetail?.session.scope.encounterId ?? null],
-    queryFn: ({ signal }) => listClinicalEntities(selectedSessionId!, signal),
-    enabled: selectedSessionId !== null && Boolean(activeDetail?.session.scope.encounterId),
-    retry: false,
-  })
-
-  // Live SSE updates for active session
-  useEffect(() => {
-    if (selectedSessionId === null) {
-      setLiveDetail(null)
-      return
-    }
-    const unsub = subscribeAgentSessionEvents(selectedSessionId, {
-      onSnapshot: snapshot => {
-        setLiveDetail(snapshot)
-        queryClient.setQueryData(['chat-space-detail', snapshot.session.sessionId], snapshot)
-        if (snapshot.session.status !== 'running') {
-          void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
-        }
-      },
-    })
-    return unsub
-  }, [queryClient, selectedSessionId, sessionsQueryKey])
-
-  const composeOutgoingContent = useCallback((rawText: string): string => {
-    const sections: string[] = []
-    if (quotedText !== null && quotedText.trim().length > 0) {
-      sections.push(`> ${quotedText.trim().replaceAll('\n', '\n> ')}`)
-    }
-    if (attachedEntities.length > 0) {
-      const entityNotes = attachedEntities
-        .map(entity => `[临床引用: ${entity.label}]\n${entity.detailText}`)
-        .join('\n\n')
-      sections.push(entityNotes)
-    }
-    if (rawText.trim().length > 0) {
-      sections.push(rawText.trim())
-    }
-    return sections.join('\n\n')
-  }, [attachedEntities, quotedText])
-
-  const sendMutation = useMutation({
-    mutationFn: async ({
-      text,
-      mode,
-      branchOverride,
-    }: {
-      text: string
-      mode?: ComposerSendMode | undefined
-      branchOverride?: PendingBranchEdit | null | undefined
-    }) => {
-      const outgoing = branchOverride ? text.trim() : composeOutgoingContent(text)
-      let sid = selectedSessionId
-      const activeBranch = branchOverride ?? pendingBranchEdit
-
-      if (activeBranch !== null) {
-        if (activeBranch.forkAtEntryId !== null) {
-          const forked = await forkAgentSession(activeBranch.sourceSessionId, {
-            atEntryId: activeBranch.forkAtEntryId,
-          })
-          sid = forked.session.sessionId
-          setSelectedSessionId(sid)
-          setLiveDetail(forked)
-        } else {
-          const created = await createAgentSession({
-            title: text.slice(0, 48) || undefined,
-            encounterId: activeDetail?.session.scope.encounterId ?? draftScope?.encounterId ?? null,
-            caseId: activeDetail?.session.scope.caseId ?? draftScope?.caseId ?? null,
-            patientId: activeDetail?.session.scope.patientId ?? draftScope?.patientId ?? null,
-            customInstructions: activeDetail?.session.customInstructions ?? draftCustomInstructions,
-            autoCompact: activeDetail?.session.autoCompact ?? draftAutoCompact,
-            presentationEnabled: activeDetail?.session.presentationEnabled ?? draftPresentationEnabled,
-          })
-          sid = created.session.sessionId
-          setSelectedSessionId(sid)
-          setLiveDetail(created)
-        }
-        setPendingBranchEdit(null)
-      }
-
-      if (sid === null) {
-        const created = await createAgentSession({
-          title: text.slice(0, 48),
-          encounterId: draftScope?.encounterId ?? null,
-          caseId: draftScope?.caseId ?? null,
-          patientId: draftScope?.patientId ?? null,
-          customInstructions: draftCustomInstructions,
-          autoCompact: draftAutoCompact,
-          presentationEnabled: draftPresentationEnabled,
-        })
-        sid = created.session.sessionId
-        setSelectedSessionId(sid)
-        setCreatingFresh(false)
-        setDraftScope(null)
-        setLiveDetail(created)
-      }
-
-      return sendAgentMessage(sid, {
-        content: outgoing,
-        ...(mode ? { whenBusy: mode } : {}),
-        ...(focusedArtifact !== null ? { focusedArtifact } : {}),
-      })
-    },
-    onSuccess: detail => {
-      setDraft('')
-      setQuotedText(null)
-      setSelectedPassage(null)
-      setAttachedEntities([])
-      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
-      queryClient.setQueryData<AgentSessionDetail>(
-        ['chat-space-detail', detail.session.sessionId],
-        prev => mergeNewerSessionDetail(prev, detail),
-      )
-      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
-    },
-  })
-
-  const stopMutation = useMutation({
-    mutationFn: () => {
-      if (!selectedSessionId) throw new Error('No active session')
-      return stopAgentSession(selectedSessionId)
-    },
-    onSuccess: detail => {
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
-    },
-  })
-
-  const retryMutation = useMutation({
-    mutationFn: () => {
-      if (!selectedSessionId) throw new Error('No active session')
-      return retryLatestAgentMessage(selectedSessionId)
-    },
-    onSuccess: detail => {
-      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
-      queryClient.setQueryData<AgentSessionDetail>(
-        ['chat-space-detail', detail.session.sessionId],
-        prev => mergeNewerSessionDetail(prev, detail),
-      )
-    },
-  })
-
-  const recallQueueMutation = useMutation({
-    mutationFn: async (submissionId: number) => {
-      if (!selectedSessionId) throw new Error('No active session')
-      const queuedItem = activeDetail?.queuedInputs?.find(item => item.submissionId === submissionId)
-      const res = await recallQueuedAgentInput(selectedSessionId, submissionId)
-      return { ...res, recalledContent: queuedItem?.content ?? '' }
-    },
-    onSuccess: ({ recalled, recalledContent, detail }) => {
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
-      if (recalled && recalledContent.trim().length > 0) {
-        setDraft(prev => (prev.trim().length > 0 ? `${prev}\n${recalledContent}` : recalledContent))
-        focusComposer()
-      }
-    },
-  })
-
-  const forkMutation = useMutation({
-    mutationFn: ({ sourceSessionId, atEntryId }: { sourceSessionId: string; atEntryId?: number }) =>
-      forkAgentSession(sourceSessionId, atEntryId !== undefined ? { atEntryId } : {}),
-    onSuccess: detail => {
-      setCreatingFresh(false)
-      setSelectedSessionId(detail.session.sessionId)
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
-      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
-      setStatusNotice(zh ? `已创建分支会话「${detail.session.title}」` : `Forked "${detail.session.title}"`)
-    },
-  })
-
-  const updateSettingsMutation = useMutation({
-    mutationFn: (input: {
-      sessionId: string
-      customInstructions?: string | null
-      autoCompact?: boolean
-      presentationEnabled?: boolean
-    }) =>
-      updateAgentSession(input.sessionId, {
-        ...(input.customInstructions !== undefined ? { customInstructions: input.customInstructions } : {}),
-        ...(input.autoCompact !== undefined ? { autoCompact: input.autoCompact } : {}),
-        ...(input.presentationEnabled !== undefined ? { presentationEnabled: input.presentationEnabled } : {}),
-      }),
-    onSuccess: ({ session: updatedSession }) => {
-      setLiveDetail(prev => (prev && prev.session.sessionId === updatedSession.sessionId
-        ? { ...prev, session: updatedSession }
-        : prev))
-      void queryClient.invalidateQueries({ queryKey: ['chat-space-detail', updatedSession.sessionId] })
-      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
-      setStatusNotice(zh ? '已保存会话配置' : 'Session preferences saved')
-    },
-  })
-
-  const resolveApprovalMutation = useMutation({
-    mutationFn: ({ approvalId, approved }: { approvalId: string; approved: boolean }) => {
-      if (!selectedSessionId) throw new Error('No active session')
-      return resolveAgentApproval(selectedSessionId, approvalId, { approved })
-    },
-    onSuccess: detail => {
-      setLiveDetail(prev => mergeNewerSessionDetail(prev, detail))
-      queryClient.setQueryData<AgentSessionDetail>(
-        ['chat-space-detail', detail.session.sessionId],
-        prev => mergeNewerSessionDetail(prev, detail),
-      )
-    },
-  })
-
-  const resolveDevReflectionMutation = useMutation({
-    mutationFn: ({ reflectionId, action }: { reflectionId: string; action: 'save' | 'dismiss' }) => {
-      if (!selectedSessionId) throw new Error('No active session')
-      return resolveAgentDevReflection(selectedSessionId, reflectionId, { action })
-    },
-    onSuccess: ({ detail, savedPath }) => {
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
-      if (savedPath) {
-        setStatusNotice(zh ? `已保存开发反思至 ${savedPath}` : `Saved dev reflection to ${savedPath}`)
-      }
-    },
-  })
-
-  const compactMutation = useMutation({
-    mutationFn: () => {
-      if (!selectedSessionId) throw new Error('No active session')
-      return compactAgentSession(selectedSessionId)
-    },
-    onSuccess: detail => {
-      setLiveDetail(detail)
-      setStatusNotice(zh ? '已完成上下文压缩 (/compact)' : 'Context compacted')
-    },
-  })
-
-  const resetMutation = useMutation({
-    mutationFn: () => {
-      if (!selectedSessionId) throw new Error('No active session')
-      return resetAgentSession(selectedSessionId)
-    },
-    onSuccess: detail => {
-      setLiveDetail(detail)
-      setStatusNotice(zh ? '已重置当前上下文窗口 (/reset)' : 'Context window reset')
-    },
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: (sessionId: string) => deleteAgentSession(sessionId),
-    onSuccess: (_data, deletedId) => {
-      if (selectedSessionId === deletedId) {
-        setSelectedSessionId(null)
-        setLiveDetail(null)
-      }
-      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
-    },
-  })
-
-  const renameMutation = useMutation({
-    mutationFn: ({ sessionId, title }: { sessionId: string; title: string }) =>
-      renameAgentSession(sessionId, title),
-    onSuccess: ({ session: renamed }) => {
-      setLiveDetail(prev => (prev && prev.session.sessionId === renamed.sessionId
-        ? { ...prev, session: renamed }
-        : prev))
-      void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
-    },
-  })
-
-  const isRunning = activeDetail?.session.status === 'running'
-  const groupedMessages = useMemo(
-    () => groupConversationMessages(activeDetail?.messages ?? []),
-    [activeDetail?.messages],
-  )
-  const latestAssistantId = useMemo(() => {
-    for (let i = groupedMessages.length - 1; i >= 0; i -= 1) {
-      if (groupedMessages[i]?.role === 'assistant') return groupedMessages[i]!.id
-    }
-    return null
-  }, [groupedMessages])
-
-  const userTurns = useMemo(() => {
-    const list: Array<{ id: string; index: number; preview: string }> = []
-    let index = 0
-    for (const msg of groupedMessages) {
-      if (msg.role !== 'user') continue
-      index += 1
-      const plain = extractMessagePlainText(msg).replaceAll(/\s+/g, ' ').trim()
-      list.push({
-        id: msg.id,
-        index,
-        preview: plain.length > 64 ? `${plain.slice(0, 63)}…` : (plain || `#${index}`),
-      })
-    }
-    return list
-  }, [groupedMessages])
-
-  const pendingApprovals = activeDetail?.pendingApprovals ?? []
-  const pendingUiRequests = activeDetail?.pendingUiRequests ?? []
-  const devReflections = (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed')
-  const retryState = activeDetail?.retryState ?? null
-  const clinicalEntities = clinicalEntitiesQuery.data?.entities ?? []
-
-  useDocumentSleepAttribute()
-  const { activeTurnId, markActiveTurn } = useActiveTurnId(scrollerViewportRef, userTurns)
-
-  const { firstProseAnchored, claimJumpOwner } = useCompositorSmoothFollow({
-    viewportRef: scrollerViewportRef,
-    contentRef: scrollerContentRef,
-    streaming: isRunning,
-    enabled: assistantUx.smoothFollow,
-    anchorFirstProse: true,
-    turnKey: latestAssistantId,
-  })
-
-  useEffect(() => {
-    const wasRunning = prevRunningRef.current
-    prevRunningRef.current = isRunning
-    if (wasRunning && !isRunning) {
-      if (activeDetail?.session.status === 'error') {
-        playAssistantSoundCue('error', assistantUx.soundCueMode)
-      } else {
-        playAssistantSoundCue('complete', assistantUx.soundCueMode)
-      }
-    }
-  }, [activeDetail?.session.status, assistantUx.soundCueMode, isRunning])
-
-  useEffect(() => {
-    const prevIds = prevApprovalIdsRef.current
-    const currentIds = new Set(pendingApprovals.map(item => item.approvalId))
-    let hasNewApproval = false
-    for (const id of currentIds) {
-      if (!prevIds.has(id)) {
-        hasNewApproval = true
-        break
-      }
-    }
-    prevApprovalIdsRef.current = currentIds
-    if (hasNewApproval) {
-      playAssistantSoundCue('approval', assistantUx.soundCueMode)
-    }
-  }, [assistantUx.soundCueMode, pendingApprovals])
-
-  useEffect(() => {
-    const userMessages = groupedMessages.filter(m => m.role === 'user')
-    if (userMessages.length > prevUserCountRef.current && prevUserCountRef.current > 0) {
-      const latestUser = userMessages[userMessages.length - 1]
-      if (latestUser) setRecentSentUserId(latestUser.id)
-    }
-    prevUserCountRef.current = userMessages.length
-  }, [groupedMessages])
-
-  const jumpToTurnAnchor = useCallback((turnId: string) => {
-    claimJumpOwner()
-    markActiveTurn(turnId)
-    const target = chatRootRef.current?.querySelector<HTMLElement>(`[data-turn-anchor="${turnId}"]`)
-    if (!target) return
-    if (typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
-    target.classList.remove('cm-turn-landed')
-    void target.offsetWidth
-    target.classList.add('cm-turn-landed')
-    window.setTimeout(() => target.classList.remove('cm-turn-landed'), 1_500)
-  }, [claimJumpOwner, markActiveTurn])
-
-  const handleEditAndBranch = useCallback((message: AgentSessionMessage) => {
-    if (!selectedSessionId) return
-    const point = resolveBranchEditPoint(groupedMessages, message.id)
-    if (!point) return
-    setPendingBranchEdit({
-      sourceSessionId: selectedSessionId,
-      sourceMessageId: message.id,
-      forkAtEntryId: point.priorEntryId,
-      turnIndex: point.turnIndex,
-    })
-    setDraft(extractMessagePlainText(message))
-    focusComposer()
-  }, [focusComposer, groupedMessages, selectedSessionId])
-
-  const handleSubmitInlineEdit = useCallback((message: AgentSessionMessage, nextText: string) => {
-    if (!selectedSessionId || isRunning || sendMutation.isPending) return
-    const trimmed = nextText.trim()
-    if (trimmed.length === 0) return
-    const point = resolveBranchEditPoint(groupedMessages, message.id)
-    if (!point) return
-    sendMutation.mutate({
-      text: trimmed,
-      branchOverride: {
-        sourceSessionId: selectedSessionId,
-        sourceMessageId: message.id,
-        forkAtEntryId: point.priorEntryId,
-        turnIndex: point.turnIndex,
-      },
-    })
-  }, [groupedMessages, isRunning, selectedSessionId, sendMutation])
-
-  const handleSend = (mode?: ComposerSendMode) => {
-    const trimmed = draft.trim()
-    if (trimmed.length === 0 && attachedEntities.length === 0 && !quotedText) return
-    sendMutation.mutate({ text: trimmed, mode })
-  }
-
-  const handleExportSession = async (targetSessionId: string | null) => {
-    if (!targetSessionId) return
-    const result = await exportAgentSession(targetSessionId)
-    try {
-      await navigator.clipboard.writeText(result.markdown)
-      setStatusNotice(zh ? `已复制「${result.title}」Markdown 到剪贴板` : `Copied "${result.title}" markdown`)
-    } catch {
-      setStatusNotice(zh ? `已导出「${result.filename}」` : `Exported ${result.filename}`)
-    }
-  }
-
-  const handleExport = () => handleExportSession(selectedSessionId)
-
-  const autoCompactEnabled = activeDetail?.session.autoCompact ?? draftAutoCompact
-  const effectiveCustomInstructions = activeDetail?.session.customInstructions ?? draftCustomInstructions
-  const effectivePresentationEnabled = activeDetail?.session.presentationEnabled ?? draftPresentationEnabled
 
   const handleOpenArtifact = useCallback((target: { artifactId: string; versionId: string; title: string }) => {
     setActiveOpenArtifact(null)
@@ -1057,9 +700,9 @@ export function ChatSpace({
     mutationFn: ({ sessionId, wakeId }: { sessionId: string; wakeId: string }) =>
       dismissOpenArtifactWake(sessionId, wakeId),
     onSuccess: (detail) => {
-      setLiveDetail(detail)
-      queryClient.setQueryData(['chat-space-detail', detail.session.sessionId], detail)
+      applySessionDetailSnapshot(detail)
     },
+    onError: (error) => reportError(error),
   })
 
   // Subscribe to Open Artifact host.open & artifact-changed events only when studio is enabled
@@ -1087,88 +730,6 @@ export function ChatSpace({
     })
   }, [effectivePresentationEnabled, openArtifactEnabled, queryClient, selectedSessionId])
 
-  const handleTogglePresentation = useCallback((enabled: boolean) => {
-    if (selectedSessionId !== null) {
-      updateSettingsMutation.mutate({
-        sessionId: selectedSessionId,
-        presentationEnabled: enabled,
-      })
-    } else {
-      setDraftPresentationEnabled(enabled)
-    }
-  }, [selectedSessionId, updateSettingsMutation])
-
-  // Auto-open newly created/updated Artifact blocks in the split workspace panel
-  useEffect(() => {
-    if (!effectivePresentationEnabled) return
-    for (let i = groupedMessages.length - 1; i >= 0; i -= 1) {
-      const msg = groupedMessages[i]
-      if (!msg) continue
-      if (msg.role === 'user') break
-      if (msg.role !== 'assistant') continue
-      for (let j = msg.blocks.length - 1; j >= 0; j -= 1) {
-        const blk = msg.blocks[j]
-        if (blk && blk.type === 'artifact' && blk.status === 'ready') {
-          if (lastAutoOpenedArtifactCallIdRef.current !== blk.callId) {
-            lastAutoOpenedArtifactCallIdRef.current = blk.callId
-            const target = {
-              artifactId: blk.artifactId,
-              versionId: blk.versionId,
-              title: blk.title,
-            }
-            setActiveArtifact(target)
-            setFocusedArtifact(target)
-            setLastOpenedArtifact({
-              kind: 'builtin',
-              key: `builtin:${blk.artifactId}`,
-              artifactId: blk.artifactId,
-              versionId: blk.versionId,
-              revision: blk.revision,
-              artifactType: blk.artifactType,
-              title: blk.title,
-            })
-            void queryClient.invalidateQueries({ queryKey: ['artifact-detail', blk.artifactId] })
-            void queryClient.invalidateQueries({ queryKey: ['artifact-versions', blk.artifactId] })
-            void queryClient.invalidateQueries({ queryKey: ['artifacts'] })
-          }
-          return
-        }
-      }
-    }
-  }, [effectivePresentationEnabled, groupedMessages, queryClient])
-
-  const startFreshChat = useCallback(() => {
-    setCreatingFresh(true)
-    setFilter('general')
-    setSelectedSessionId(null)
-    setLiveDetail(null)
-    setContextOpen(false)
-    setPendingBranchEdit(null)
-    setActiveArtifact(null)
-    setActiveOpenArtifact(null)
-    setLastOpenedArtifact(null)
-    setArtifactPickerOpen(false)
-    setFocusedArtifact(null)
-    setDraftScope(null)
-    setDraftPresentationEnabled(true)
-    setSidebarPeeking(false)
-    setMobileThreadsOpen(false)
-    focusComposer()
-  }, [focusComposer])
-
-  const selectThread = useCallback((sessionId: string) => {
-    setCreatingFresh(false)
-    setPendingBranchEdit(null)
-    setActiveArtifact(null)
-    setActiveOpenArtifact(null)
-    setLastOpenedArtifact(null)
-    setArtifactPickerOpen(false)
-    setFocusedArtifact(null)
-    setSelectedSessionId(sessionId)
-    setSidebarPeeking(false)
-    setMobileThreadsOpen(false)
-  }, [])
-
   const isHeroStage = groupedMessages.length === 0
     && pendingApprovals.length === 0
     && pendingUiRequests.length === 0
@@ -1180,7 +741,7 @@ export function ChatSpace({
     <AssistantComposer
       attachedEntities={attachedEntities}
       catalog={catalogQuery.data}
-      catalogFetching={catalogQuery.isFetching}
+      catalogFetching={catalogFetching}
       clinicalEntities={clinicalEntities}
       contextInspectorOpen={contextOpen}
       focusedArtifact={focusedArtifact}
@@ -1197,15 +758,12 @@ export function ChatSpace({
       isRunning={isRunning}
       latestContextCall={activeDetail?.latestContextCall ?? null}
       onAttachEntity={entity => setAttachedEntities(curr => [...curr.filter(e => e.id !== entity.id), entity])}
-      onCancelBranchEdit={() => {
-        setPendingBranchEdit(null)
-        setDraft('')
-      }}
-      onChange={setDraft}
+      onCancelBranchEdit={handleCancelBranchEdit}
+      onChange={setComposerText}
       onClearFocusedArtifact={() => setFocusedArtifact(null)}
       onClearQuote={() => setQuotedText(null)}
-      onCompact={() => { if (selectedSessionId) compactMutation.mutate() }}
-      onExport={() => { void handleExport() }}
+      onCompact={requestCompact}
+      onExport={() => handleExportSession()}
       onOpenContextInspector={() => {
         setInspectCallId(null)
         setContextOpen(open => !open)
@@ -1218,22 +776,22 @@ export function ChatSpace({
         setSideChatOpen(true)
       }}
       onRecallQueuedInput={submissionId => recallQueueMutation.mutate(submissionId)}
-      onRefreshCatalog={() => { void catalogQuery.refetch() }}
+      onRefreshCatalog={refreshCatalog}
       onRemoveEntity={id => setAttachedEntities(curr => curr.filter(e => e.id !== id))}
-      onReset={() => { if (selectedSessionId) resetMutation.mutate() }}
+      onReset={requestReset}
       onSend={handleSend}
       onStop={() => { if (selectedSessionId) stopMutation.mutate() }}
       onTogglePresentation={handleTogglePresentation}
       pendingBranchEdit={pendingBranchEdit ? { turnIndex: pendingBranchEdit.turnIndex } : null}
       presentationEnabled={effectivePresentationEnabled}
       presentationToggleDisabled={updateSettingsMutation.isPending}
-      queuedInputs={activeDetail?.queuedInputs ?? []}
+      queuedInputs={queuedInputs}
       quotedText={quotedText}
       recallPending={recallQueueMutation.isPending}
       sendPending={sendMutation.isPending}
       stopPending={stopMutation.isPending}
-      textareaRef={textareaRef}
-      value={draft}
+      textareaRef={composerTextareaRef}
+      value={composerText}
       variant={composerVariant}
       zh={zh}
     />
@@ -1243,13 +801,13 @@ export function ChatSpace({
     <ChatSessionList
       deletePending={deleteMutation.isPending}
       filter={filter}
-      onCreateNew={startFreshChat}
+      onCreateNew={startNewDraftSession}
       onDeleteSession={sessionId => deleteMutation.mutate(sessionId)}
-      onExportSession={sessionId => { void handleExportSession(sessionId) }}
+      onExportSession={sessionId => handleExportSession(sessionId)}
       onFilterChange={setFilter}
       onRenameSession={(sessionId, title) => renameMutation.mutate({ sessionId, title })}
       onSearchTextChange={setSearchText}
-      onSelectSession={selectThread}
+      onSelectSession={selectExistingSession}
       ongoingIndicator={assistantUx.ongoingIndicator}
       renamePending={renameMutation.isPending}
       rows={sessionRows}
@@ -1349,28 +907,18 @@ export function ChatSpace({
       <WorkspaceHeaderActions>
         <div className="flex shrink-0 items-center gap-1.5">
           <div className="cm-header-aux-actions flex shrink-0 items-center gap-1">
-            <AssistantCapabilitiesMenu zh={zh} />
+            <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
             <AssistantPreferencesMenu
               autoCompact={autoCompactEnabled}
               customInstructions={effectiveCustomInstructions}
               onOpenOverrideChange={setPreferencesOpen}
-              onSaveSessionSettings={(input) => {
-                if (selectedSessionId !== null) {
-                  updateSettingsMutation.mutate({
-                    sessionId: selectedSessionId,
-                    ...input,
-                  })
-                } else {
-                  if (input.customInstructions !== undefined) setDraftCustomInstructions(input.customInstructions)
-                  if (input.autoCompact !== undefined) setDraftAutoCompact(input.autoCompact)
-                  if (input.presentationEnabled !== undefined) setDraftPresentationEnabled(input.presentationEnabled)
-                  setStatusNotice(zh ? '已保存新会话默认配置' : 'Saved defaults for next session')
-                }
-              }}
+              onSaveSessionSettings={handleSaveSessionSettings}
               openOverride={preferencesOpen}
               presentationEnabled={effectivePresentationEnabled}
+              roleCode={session.actor.roleCode}
               savePending={updateSettingsMutation.isPending}
               sessionId={selectedSessionId}
+              workspaceId={session.actor.workspaceId}
               zh={zh}
             />
             {selectedSessionId ? (
@@ -1589,20 +1137,29 @@ export function ChatSpace({
           </div>
         ) : null}
 
-        {sendMutation.isError ? (
+        {displayedError !== null ? (
           <div className="px-4 pt-3">
             <Alert variant="destructive">
               <CircleAlertIcon aria-hidden="true" />
-              <AlertTitle>{zh ? '发送失败' : 'Failed to send'}</AlertTitle>
+              <AlertTitle>
+                {showSettingsLink
+                  ? (zh ? '模型调用受阻' : 'Model Request Failed')
+                  : (zh ? '操作失败' : 'Request Failed')}
+              </AlertTitle>
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {sendMutation.error instanceof ApiClientError
-                    ? getWorkspaceErrorMessage(sendMutation.error, messages)
-                    : (sendMutation.error instanceof Error ? sendMutation.error.message : 'Error')}
-                </span>
-                <Button onClick={() => onNavigate('/settings/models')} size="xs" type="button" variant="outline">
-                  {zh ? '前往模型与服务商设置' : 'Open Models Settings'}
-                </Button>
+                <span>{displayedError.message}</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {showSettingsLink ? (
+                    <Button onClick={() => onNavigate('/settings/models')} size="xs" type="button" variant="outline">
+                      {zh ? '前往模型与服务商设置' : 'Open Models Settings'}
+                    </Button>
+                  ) : null}
+                  {actionError !== null ? (
+                    <Button onClick={() => setActionError(null)} size="xs" type="button" variant="ghost">
+                      {zh ? '关闭' : 'Dismiss'}
+                    </Button>
+                  ) : null}
+                </div>
               </AlertDescription>
             </Alert>
           </div>
@@ -1644,8 +1201,8 @@ export function ChatSpace({
                           <Button
                             key={sample}
                             onClick={() => {
-                              setDraft(sample)
-                              textareaRef.current?.focus()
+                              setComposerText(sample)
+                              focusComposer()
                             }}
                             size="xs"
                             type="button"
@@ -1701,7 +1258,7 @@ export function ChatSpace({
                                 <GenerativeWidgetCard
                                   block={block}
                                   onAskFix={(prompt) => {
-                                    setDraft(prompt)
+                                    setComposerText(prompt)
                                     focusComposer()
                                   }}
                                   onOpenArtifact={handleOpenArtifact}
@@ -1829,8 +1386,16 @@ export function ChatSpace({
                           disabled={sendMutation.isPending || dismissWakeMutation.isPending}
                           onClick={() => {
                             const targetSessionId = selectedSessionId
+                            const trimmed = wake.text.trim()
+                            if (trimmed.length === 0) return
                             sendMutation.mutate(
-                              { text: wake.text, ...(isRunning ? { mode: 'followUp' } : {}) },
+                              {
+                                content: trimmed,
+                                titleCandidate: trimmed,
+                                whenBusy: isRunning ? 'followUp' : 'reject',
+                                branchEdit: null,
+                                clearDraftOnSuccess: false,
+                              },
                               {
                                 onSuccess: () => {
                                   dismissWakeMutation.mutate({ sessionId: targetSessionId, wakeId: wake.wakeId })
@@ -1911,101 +1476,134 @@ export function ChatSpace({
         ) : null}
 
         {/* Context Inspector Overlay */}
-        <ContextInspectorOverlay
-          autoCompact={autoCompactEnabled}
-          compactPending={compactMutation.isPending}
-          initialSelectedCallId={inspectCallId}
-          latestContextCall={activeDetail?.latestContextCall ?? null}
-          onClose={() => setContextOpen(false)}
-          onCompact={() => compactMutation.mutate()}
-          onReset={() => resetMutation.mutate()}
-          onToggleAutoCompact={(enabled) => {
-            if (selectedSessionId !== null) {
-              updateSettingsMutation.mutate({ sessionId: selectedSessionId, autoCompact: enabled })
-            } else {
-              setDraftAutoCompact(enabled)
-            }
-          }}
-          open={contextOpen && selectedSessionId !== null}
-          resetPending={resetMutation.isPending}
-          sessionId={selectedSessionId}
-          sessionTitle={activeDetail?.session.title}
-          sidebarWidth={0}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="absolute right-4 bottom-4 z-40 my-0 w-80 max-w-[calc(100%-2rem)] shadow-lg"
+          locale={locale}
+          onDismiss={() => setContextOpen(false)}
+          resetKey={`${contextOpen}:${selectedSessionId ?? ''}:${inspectCallId ?? ''}`}
+          sectionLabel={zh ? '上下文检查器' : 'Context Inspector'}
+          variant="inline"
+        >
+          <ContextInspectorOverlay
+            autoCompact={autoCompactEnabled}
+            compactPending={compactMutation.isPending}
+            initialSelectedCallId={inspectCallId}
+            latestContextCall={activeDetail?.latestContextCall ?? null}
+            onClose={() => setContextOpen(false)}
+            onCompact={requestCompact}
+            onReset={requestReset}
+            onToggleAutoCompact={handleToggleAutoCompact}
+            open={contextOpen && selectedSessionId !== null}
+            resetPending={resetMutation.isPending}
+            sessionId={selectedSessionId}
+            sessionTitle={activeDetail?.session.title}
+            sidebarWidth={0}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
 
         {/* Side Chat Overlay */}
-        <AssistantSideChat
-          caseId={activeDetail?.session.scope.caseId ?? null}
-          encounterId={activeDetail?.session.scope.encounterId ?? null}
-          initialQuestion={sideChatInitialQ ?? null}
-          initialQuote={sideChatQuote}
-          onClose={() => setSideChatOpen(false)}
-          onInsertToMain={text => {
-            setDraft(curr => (curr.trim().length > 0 ? `${curr}\n${text}` : text))
-            setSideChatOpen(false)
-            focusComposer()
-          }}
-          open={sideChatOpen}
-          openNonce={sideChatNonce}
-          sessionId={selectedSessionId}
-          sidebarWidth={0}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="absolute right-4 bottom-4 z-40 my-0 w-80 max-w-[calc(100%-2rem)] shadow-lg"
+          locale={locale}
+          onDismiss={() => setSideChatOpen(false)}
+          resetKey={`${sideChatOpen}:${selectedSessionId ?? ''}:${sideChatNonce}`}
+          sectionLabel={zh ? '侧边追问面板' : 'Side chat'}
+          variant="inline"
+        >
+          <AssistantSideChat
+            caseId={activeDetail?.session.scope.caseId ?? null}
+            encounterId={activeDetail?.session.scope.encounterId ?? null}
+            initialQuestion={sideChatInitialQ ?? null}
+            initialQuote={sideChatQuote}
+            onClose={() => setSideChatOpen(false)}
+            onInsertToMain={text => {
+              setComposerText(curr => (curr.trim().length > 0 ? `${curr}\n${text}` : text))
+              setSideChatOpen(false)
+              focusComposer()
+            }}
+            open={sideChatOpen}
+            openNonce={sideChatNonce}
+            sessionId={selectedSessionId}
+            sidebarWidth={0}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
       </div>
 
       {/* Right Split-Screen Claude-Style Artifact Panel or Open Artifact Studio Frame */}
       {activeArtifact !== null ? (
-        <ArtifactPanel
-          artifactId={activeArtifact.artifactId}
-          initialVersionId={activeArtifact.versionId}
-          layout="split"
-          onClose={() => setActiveArtifact(null)}
-          onVersionSelected={(target) => {
-            setActiveArtifact(target)
-            setFocusedArtifact(target)
-            setLastOpenedArtifact(prev => (
-              prev?.kind === 'builtin' && prev.artifactId === target.artifactId
-                ? { ...prev, versionId: target.versionId, title: target.title }
-                : prev
-            ))
-          }}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="w-96 shrink-0 border-l bg-card"
+          locale={locale}
+          onDismiss={() => setActiveArtifact(null)}
+          resetKey={`${activeArtifact.artifactId}:${activeArtifact.versionId}`}
+          sectionLabel={zh ? '产物预览面板' : 'Artifact panel'}
+          testId="artifact-panel-error-boundary"
+          variant="panel"
+        >
+          <ArtifactPanel
+            artifactId={activeArtifact.artifactId}
+            initialVersionId={activeArtifact.versionId}
+            layout="split"
+            onClose={() => setActiveArtifact(null)}
+            onVersionSelected={(target) => {
+              setActiveArtifact(target)
+              setFocusedArtifact(target)
+              setLastOpenedArtifact(prev => (
+                prev?.kind === 'builtin' && prev.artifactId === target.artifactId
+                  ? { ...prev, versionId: target.versionId, title: target.title }
+                  : prev
+              ))
+            }}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
       ) : activeOpenArtifact !== null ? (
-        <OpenArtifactFrame
-          artifactId={activeOpenArtifact.artifactId}
-          artifactType={activeOpenArtifact.artifactType}
-          embedOrigins={activeOpenArtifact.embedOrigins}
-          onClose={() => setActiveOpenArtifact(null)}
-          onCommentSent={() => {
-            setStatusNotice(zh ? '已收到来自协作画布的页面批注，正在转交助手处理。' : 'Received comment from Canvas editor.')
-          }}
-          onNewSession={(prompt) => {
-            setCreatingFresh(true)
-            setSelectedSessionId(null)
-            setLiveDetail(null)
-            setDraft(prompt)
-            focusComposer()
-          }}
-          onOpenSession={(targetSessionId) => {
-            setSelectedSessionId(targetSessionId)
-            setCreatingFresh(false)
-          }}
-          onRefreshUrl={() => {
-            void handleOpenOpenArtifact({
-              artifactId: activeOpenArtifact.artifactId,
-              url: activeOpenArtifact.url,
-              viewUrl: activeOpenArtifact.viewUrl,
-              title: activeOpenArtifact.title,
-              artifactType: activeOpenArtifact.artifactType,
-            })
-          }}
-          title={activeOpenArtifact.title}
-          url={activeOpenArtifact.url}
-          viewUrl={activeOpenArtifact.viewUrl}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="w-96 shrink-0 border-l bg-card"
+          locale={locale}
+          onDismiss={() => setActiveOpenArtifact(null)}
+          resetKey={`${activeOpenArtifact.artifactId}:${activeOpenArtifact.viewUrl}`}
+          sectionLabel={zh ? '协作画布面板' : 'Canvas editor'}
+          testId="open-artifact-error-boundary"
+          variant="panel"
+        >
+          <OpenArtifactFrame
+            artifactId={activeOpenArtifact.artifactId}
+            artifactType={activeOpenArtifact.artifactType}
+            embedOrigins={activeOpenArtifact.embedOrigins}
+            onClose={() => setActiveOpenArtifact(null)}
+            onCommentSent={() => {
+              flashNotice(zh ? '已收到来自协作画布的页面批注，正在转交助手处理。' : 'Received comment from Canvas editor.')
+            }}
+            onNewSession={(prompt) => {
+              setComposingNewSession(true)
+              setSelectedSessionId(null)
+              setPendingBranchEdit(null)
+              setComposerText(prompt)
+              focusComposer()
+            }}
+            onOpenSession={(targetSessionId) => {
+              setSelectedSessionId(targetSessionId)
+              setComposingNewSession(false)
+              setPendingBranchEdit(null)
+            }}
+            onRefreshUrl={() => {
+              void handleOpenOpenArtifact({
+                artifactId: activeOpenArtifact.artifactId,
+                url: activeOpenArtifact.url,
+                viewUrl: activeOpenArtifact.viewUrl,
+                title: activeOpenArtifact.title,
+                artifactType: activeOpenArtifact.artifactType,
+              })
+            }}
+            title={activeOpenArtifact.title}
+            url={activeOpenArtifact.url}
+            viewUrl={activeOpenArtifact.viewUrl}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
       ) : null}
     </div>
   )

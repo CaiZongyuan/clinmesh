@@ -353,7 +353,7 @@ export const PACK_STATUS_HOVER_GUIDES = {
     titleEn: 'Why is "Verify SHA-256" disabled?',
     summaryZh: '该条目目前属于「目录已登记」元数据，尚未打包成含 `checksums.json` 的本地 `clinmesh.pack.v1` 便携包。',
     summaryEn: 'This entry is a Catalog manifest metadata record without a local `clinmesh.pack.v1` `checksums.json` bundle.',
-    howToUseZh: '「声明式配置」（如仁和医院包）和从远端拉取/本地导入的「已安装本地包」会自动解锁此校验按钮。',
+    howToUseZh: '「声明式配置」（如 ClinMesh 临床仿真医院包）和从远端拉取/本地导入的「已安装本地包」会自动解锁此校验按钮。',
     howToUseEn: 'Declarative packs and locally installed bundles pulled from remotes or imported via CLI automatically enable verification.',
   },
   applyAndNewEpochEnabled: {

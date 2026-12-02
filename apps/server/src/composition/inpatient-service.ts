@@ -1,4 +1,8 @@
-import type { InpatientRiskAssessmentInput, InpatientVitalSignsInput } from '@clinmesh/contracts/clinical-scores'
+import type {
+  InpatientBedsideQuestionnaireRecordInput,
+  InpatientRiskAssessmentInput,
+  InpatientVitalSignsInput,
+} from '@clinmesh/contracts/clinical-scores'
 import type { DrgRules } from '@clinmesh/contracts/drg'
 import type { inpatientRegistrationInputSchema } from '@clinmesh/contracts/inpatient'
 import type { z } from 'zod'
@@ -389,6 +393,8 @@ export class InpatientService {
         createInpatientModelExecutionOptions(options),
       ),
     }
+    this.guidelineAdvice.setDiseasePacks(workflow.diseasePacks)
+    workflow.promptCards.setInpatient(this)
   }
 
   attachRuntimePorts(ports: {
@@ -459,8 +465,80 @@ export class InpatientService {
     return this.workflow.clinicalScores.readInpatientClinicalScores(this.cdsInpatientPort, context, admissionId)
   }
 
+  readBedsideQuestionnaire(context: ActorContext, admissionId: string) {
+    return this.workflow.clinicalScores.readInpatientBedsideQuestionnaire(this.cdsInpatientPort, context, admissionId)
+  }
+
+  recordBedsideQuestionnaire(
+    context: ActorContext,
+    input: InpatientBedsideQuestionnaireRecordInput,
+    idempotencyKey: string,
+  ) {
+    return this.workflow.clinicalScores.recordInpatientBedsideQuestionnaire(
+      this.cdsInpatientPort,
+      context,
+      input,
+      idempotencyKey,
+    )
+  }
+
   readClinicalQuality(context: ActorContext, input: Parameters<WorkflowService['clinicalQuality']['readInpatient']>[2]) {
     return this.workflow.clinicalQuality.readInpatient(this.cdsInpatientPort, context, input)
+  }
+
+  readClinicalFactLedger(
+    context: ActorContext,
+    admissionId: string,
+    options?: Parameters<WorkflowService['clinicalFactLedger']['readInpatientLedger']>[3],
+  ) {
+    return this.workflow.clinicalFactLedger.readInpatientLedger(this, context, admissionId, options)
+  }
+
+  recordClinicalFactVerification(
+    context: ActorContext,
+    admissionId: string,
+    body: Parameters<WorkflowService['clinicalFactLedger']['recordInpatientVerification']>[1]['body'],
+    idempotencyKey: string,
+  ) {
+    return this.workflow.clinicalFactLedger.recordInpatientVerification(this, {
+      context,
+      admissionId,
+      body,
+      idempotencyKey,
+    })
+  }
+
+  readDiseasePacks(context: ActorContext, admissionId: string) {
+    return this.workflow.diseasePacks.readInpatientPacks(this, context, admissionId)
+  }
+
+  toggleDiseasePack(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    body: unknown,
+    idempotencyKey: string,
+  ) {
+    return this.workflow.diseasePacks.toggleInpatientPack(this, context, admissionId, packId, body, idempotencyKey)
+  }
+
+  readDiseasePackTaskReadiness(context: ActorContext, admissionId: string, packId: string, taskId: string) {
+    return this.workflow.diseasePacks.readInpatientTaskReadiness(this, context, admissionId, packId, taskId)
+  }
+
+  readDiseasePackTaskFacts(context: ActorContext, admissionId: string, packId: string, taskId: string) {
+    return this.workflow.diseasePacks.readInpatientTaskFacts(this, context, admissionId, packId, taskId)
+  }
+
+  authorizeDiseasePackTool(context: ActorContext, admissionId: string, packId: string, rawBody: unknown) {
+    return this.workflow.diseasePacks.authorizePackToolInvocation({
+      context,
+      inpatient: this,
+      packId,
+      rawBody,
+      subjectId: admissionId,
+      subjectKind: 'inpatient',
+    })
   }
 
   assertRole(context: ActorContext, roles: readonly string[]) {

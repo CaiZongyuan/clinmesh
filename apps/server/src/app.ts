@@ -3,7 +3,7 @@ import type { HealthResponse } from '@clinmesh/contracts/health'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import { apiErrorBody, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
+import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
 import { CommandConflictError, CommandReceiptNotFoundError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
 import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
 import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
@@ -82,21 +82,11 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   if (options.moduleHost !== undefined) {
     app.route('/', options.moduleHost.app)
     const booted = options.moduleHost.bootedModules
-    if (!booted.includes('drg-cn')) {
-      app.all('/api/his/v1/inpatient/admissions/:admissionId/drg/*', c => disabledModuleResponse(c, 'drg-cn'))
-    }
-    if (!booted.includes('voice')) {
-      app.all('/api/voice/*', c => disabledModuleResponse(c, 'voice'))
-    }
-    if (!booted.includes('fhir-interop')) {
-      app.all('/fhir/R5/*', c => disabledModuleResponse(c, 'fhir-interop'))
-    }
-    if (!booted.includes('lakehouse')) {
-      app.all('/api/data/v1/lakehouse/*', c => disabledModuleResponse(c, 'lakehouse'))
-    }
-    if (!booted.includes('agent-mirage')) {
-      app.all('/api/agent/mirage/*', c => disabledModuleResponse(c, 'agent-mirage'))
-    }
+    if (!booted.includes('drg-cn')) app.all('/api/his/v1/inpatient/admissions/:admissionId/drg/*', c => disabledModuleResponse(c, 'drg-cn'))
+    if (!booted.includes('voice')) app.all('/api/voice/*', c => disabledModuleResponse(c, 'voice'))
+    if (!booted.includes('fhir-interop')) app.all('/fhir/R5/*', c => disabledModuleResponse(c, 'fhir-interop'))
+    if (!booted.includes('lakehouse')) app.all('/api/data/v1/lakehouse/*', c => disabledModuleResponse(c, 'lakehouse'))
+    if (!booted.includes('agent-mirage')) app.all('/api/agent/mirage/*', c => disabledModuleResponse(c, 'agent-mirage'))
   } else {
     if (options.identity !== undefined) {
       app.route('/', createIdentityRouter({ identity: options.identity }))
@@ -139,14 +129,18 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   if (options.webRoot !== undefined) {
-    for (const prefix of ['/assets/*', '/widget-runtime/*'] as const) {
-      app.use(prefix, async (context, next) => {
-        await next()
-        if (context.req.method === 'GET' || context.req.method === 'HEAD') {
-          context.header('Access-Control-Allow-Origin', '*')
-        }
-      })
-    }
+    app.use('/assets/*', async (context, next) => {
+      await next()
+      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+        context.header('Access-Control-Allow-Origin', '*')
+      }
+    })
+    app.use('/widget-runtime/*', async (context, next) => {
+      await next()
+      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+        applyWidgetRuntimeSecurityHeaders(context)
+      }
+    })
     app.use('*', serveStatic({ root: options.webRoot, precompressed: true }))
     const serveEntryPoint = serveStatic({ root: options.webRoot, path: 'index.html' })
     app.get('*', async (context, next) => {

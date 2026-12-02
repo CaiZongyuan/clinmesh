@@ -189,29 +189,81 @@ function ThinkingTeleprompter({
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const userPausedRef = useRef(false)
-  const totalChars = blocks.reduce((acc, b) => acc + b.thinking.length, 0)
+  const programmaticScrollRef = useRef(false)
+  const programmaticTimerRef = useRef<number | null>(null)
+  const userGestureActiveRef = useRef(false)
+  const lastScrollTopRef = useRef(0)
 
   useEffect(() => {
     if (!streaming || typeof window === 'undefined') {
       userPausedRef.current = false
+      programmaticScrollRef.current = false
+      userGestureActiveRef.current = false
       return
     }
     const el = scrollRef.current
     if (!el) return
+    lastScrollTopRef.current = el.scrollTop
 
-    const onUserScrollIntent = () => {
+    const clearProgrammaticFlag = () => {
+      programmaticScrollRef.current = false
+      if (programmaticTimerRef.current !== null) {
+        window.clearTimeout(programmaticTimerRef.current)
+        programmaticTimerRef.current = null
+      }
+    }
+
+    const onWheel = (event: WheelEvent) => {
+      clearProgrammaticFlag()
+      if (event.deltaY < 0) {
+        userPausedRef.current = true
+        return
+      }
       const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
       userPausedRef.current = distFromBottom > 18
     }
 
-    el.addEventListener('wheel', onUserScrollIntent, { passive: true })
-    el.addEventListener('touchstart', onUserScrollIntent, { passive: true })
-    el.addEventListener('scroll', onUserScrollIntent, { passive: true })
+    const onGestureStart = () => {
+      clearProgrammaticFlag()
+      userGestureActiveRef.current = true
+    }
+
+    const onGestureEnd = () => {
+      userGestureActiveRef.current = false
+    }
+
+    const onScroll = () => {
+      const currentTop = el.scrollTop
+      const distFromBottom = el.scrollHeight - currentTop - el.clientHeight
+      const scrolledUp = currentTop < lastScrollTopRef.current - 1
+      lastScrollTopRef.current = currentTop
+      if (distFromBottom <= 18) {
+        userPausedRef.current = false
+        return
+      }
+      if (!programmaticScrollRef.current && (scrolledUp || userGestureActiveRef.current)) {
+        userPausedRef.current = true
+      }
+    }
+
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onGestureStart, { passive: true })
+    el.addEventListener('touchend', onGestureEnd, { passive: true })
+    el.addEventListener('pointerdown', onGestureStart, { passive: true })
+    el.addEventListener('pointerup', onGestureEnd, { passive: true })
+    el.addEventListener('scroll', onScroll, { passive: true })
 
     const timer = window.setInterval(() => {
       if (userPausedRef.current || (typeof document !== 'undefined' && document.hidden)) return
       const targetTop = Math.max(0, el.scrollHeight - el.clientHeight)
       if (targetTop <= el.scrollTop + 2) return
+      clearProgrammaticFlag()
+      userGestureActiveRef.current = false
+      programmaticScrollRef.current = true
+      programmaticTimerRef.current = window.setTimeout(() => {
+        programmaticScrollRef.current = false
+        programmaticTimerRef.current = null
+      }, 800)
       if (typeof el.scrollTo === 'function') {
         el.scrollTo({
           top: targetTop,
@@ -224,11 +276,16 @@ function ThinkingTeleprompter({
 
     return () => {
       window.clearInterval(timer)
-      el.removeEventListener('wheel', onUserScrollIntent)
-      el.removeEventListener('touchstart', onUserScrollIntent)
-      el.removeEventListener('scroll', onUserScrollIntent)
+      clearProgrammaticFlag()
+      userGestureActiveRef.current = false
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onGestureStart)
+      el.removeEventListener('touchend', onGestureEnd)
+      el.removeEventListener('pointerdown', onGestureStart)
+      el.removeEventListener('pointerup', onGestureEnd)
+      el.removeEventListener('scroll', onScroll)
     }
-  }, [streaming, totalChars])
+  }, [streaming])
 
   return (
     <div className="cm-work-process-row py-1.5">
@@ -515,30 +572,40 @@ export function WorkProcessBlock({
     : reasoningDisplay
 
   const [open, setOpen] = useState<boolean>(
-    streaming && (effectiveMode === 'continuous' || toolBlocks.length > 0),
+    streaming && (effectiveMode === 'continuous' || (effectiveMode !== 'collapsed' && toolBlocks.length > 0)),
   )
   const userToggledRef = useRef(false)
   const prevStreamingRef = useRef(streaming)
+  const prevEffectiveModeRef = useRef(effectiveMode)
+  const prevToolCountRef = useRef(toolBlocks.length)
 
   useEffect(() => {
     const wasStreaming = prevStreamingRef.current
+    const prevMode = prevEffectiveModeRef.current
+    const prevToolCount = prevToolCountRef.current
     prevStreamingRef.current = streaming
+    prevEffectiveModeRef.current = effectiveMode
+    prevToolCountRef.current = toolBlocks.length
 
+    if (streaming && prevMode !== effectiveMode) {
+      userToggledRef.current = false
+      setOpen(effectiveMode === 'continuous')
+      return
+    }
     if (!wasStreaming && streaming && !userToggledRef.current) {
-      if (effectiveMode === 'continuous' || toolBlocks.length > 0) {
+      if (effectiveMode === 'continuous' || (effectiveMode !== 'collapsed' && toolBlocks.length > 0)) {
         setOpen(true)
       }
+      return
+    }
+    if (streaming && !userToggledRef.current && effectiveMode !== 'collapsed' && toolBlocks.length > prevToolCount) {
+      setOpen(true)
+      return
     }
     if (wasStreaming && !streaming && !userToggledRef.current) {
       setOpen(false)
     }
   }, [effectiveMode, streaming, toolBlocks.length])
-
-  useEffect(() => {
-    if (streaming && !userToggledRef.current && toolBlocks.length > 0) {
-      setOpen(true)
-    }
-  }, [streaming, toolBlocks.length])
 
   const hasThinking = thinkingBlocks.length > 0
   const hasTools = toolBlocks.length > 0

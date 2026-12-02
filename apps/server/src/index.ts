@@ -47,12 +47,14 @@ const runtime = await createClinMeshRuntime({
   pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
   pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
   localProviders: { enabled: config.localCliProvidersEnabled },
+  llmAllowPrivateHosts: config.llmAllowPrivateHosts,
   migrationMode: 'verify',
   ...(config.referenceDatabasePath === undefined
     ? {}
     : { referenceDatabasePath: config.referenceDatabasePath }),
   trustedOrigins: config.trustedOrigins,
   ...(config.voice === undefined ? {} : { voice: config.voice }),
+  voiceLimits: config.voiceLimits,
   webRoot,
 })
 const server = startServer({

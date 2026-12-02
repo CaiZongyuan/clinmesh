@@ -1,9 +1,11 @@
 import type {
+  BedsideQuestionnaireValueInput,
   ClinicalRiskAssessmentFieldsInput,
   ClinicalRiskAssessmentValues,
   ClinicalScoreSourceReference,
 } from '@clinmesh/contracts/clinical-scores'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
+import { normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
 import { z } from 'zod'
 import type { GuidelinePatientPopulation } from './guideline-corpus-policy.ts'
 
@@ -117,6 +119,45 @@ export function mergeRiskValues(
     smokingStatus: patch.smokingStatus === undefined ? previous.smokingStatus : patch.smokingStatus,
     stSegmentDeviation: patch.stSegmentDeviation === undefined ? previous.stSegmentDeviation : patch.stSegmentDeviation,
   }
+}
+
+export function mergeQuestionnaireAnswersIntoLegacyFields(
+  baseFields: ClinicalRiskAssessmentFieldsInput,
+  answers: readonly BedsideQuestionnaireValueInput[] | undefined,
+): ClinicalRiskAssessmentFieldsInput {
+  if (answers === undefined || answers.length === 0) return baseFields
+  const next: ClinicalRiskAssessmentFieldsInput = { ...baseFields }
+  for (const ans of answers) {
+    const code = normalizeBedsideItemCode(ans.code)
+    if (code === 'killip-class' && next.killipClass === undefined) {
+      if (ans.textValue === 'I' || ans.textValue === 'II' || ans.textValue === 'III' || ans.textValue === 'IV' || ans.textValue === null) {
+        next.killipClass = ans.textValue
+      }
+    } else if (code === 'cardiac-arrest-on-admission' && next.cardiacArrestOnAdmission === undefined) {
+      if (ans.booleanValue !== undefined) next.cardiacArrestOnAdmission = ans.booleanValue
+    } else if (code === 'angina-episodes-24h' && next.anginaEpisodes24h === undefined) {
+      if (ans.numberValue === null || (typeof ans.numberValue === 'number' && Number.isInteger(ans.numberValue))) {
+        next.anginaEpisodes24h = ans.numberValue
+      }
+    } else if (code === 'st-segment-deviation' && next.stSegmentDeviation === undefined) {
+      if (ans.booleanValue !== undefined) next.stSegmentDeviation = ans.booleanValue
+    } else if (code === 'aspirin-used-last-7-days' && next.aspirinUsedLast7Days === undefined) {
+      if (ans.booleanValue !== undefined) next.aspirinUsedLast7Days = ans.booleanValue
+    } else if (code === 'smoking-status' && next.smokingStatus === undefined) {
+      if (ans.textValue === 'current' || ans.textValue === 'former' || ans.textValue === 'never' || ans.textValue === null) {
+        next.smokingStatus = ans.textValue
+      }
+    } else if (code === 'family-history-premature-cad' && next.familyHistoryPrematureCad === undefined) {
+      if (ans.booleanValue !== undefined) next.familyHistoryPrematureCad = ans.booleanValue
+    } else if (code === 'known-coronary-stenosis-ge-50' && next.knownCoronaryStenosisGe50 === undefined) {
+      if (ans.booleanValue !== undefined) next.knownCoronaryStenosisGe50 = ans.booleanValue
+    } else if (code === 'prior-bleeding-history' && next.priorBleedingHistory === undefined) {
+      if (ans.textValue === 'spontaneous' || ans.textValue === 'non-spontaneous' || ans.textValue === 'negative' || ans.textValue === null) {
+        next.priorBleedingHistory = ans.textValue
+      }
+    }
+  }
+  return next
 }
 
 export function buildVitalObservationComponents(vitals: {

@@ -111,7 +111,7 @@ describe('ClinMeshReadOnlyVFS and Mirage hide/read-only enforcement', () => {
           {
             assetId: 'cn-renhe-general',
             version: '2026-12-01.r1',
-            title: '仁和医院配置包',
+            title: 'ClinMesh 临床仿真医院配置包',
             secretAccessKey: 'SHOULD_BE_SCRUBBED',
           },
         ],

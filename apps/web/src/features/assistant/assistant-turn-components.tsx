@@ -39,7 +39,7 @@ import {
 } from './assistant-waiting-line.tsx'
 import { useAssistantUxPreferences } from './assistant-ux-storage.ts'
 import { formatTokenCount } from './context-composition-bar.tsx'
-import { formatToolDisplayName, resolveToolWaitingPhase } from './tool-display-labels.ts'
+import { resolveToolWaitingPhase } from './tool-display-labels.ts'
 
 export function extractMessagePlainText(message: AgentSessionMessage): string {
   return message.blocks
@@ -755,9 +755,10 @@ export function AssistantTurnView({
   }
 
   const plainMarkdown = extractMessagePlainText(message)
-  const hasVisibleBlocks = message.blocks.some(
-    b => b.type !== 'text' || b.text.length > 0,
-  )
+  const lastMeaningfulBlock = [...message.blocks]
+    .reverse()
+    .find(b => b.type !== 'text' || b.text.trim().length > 0)
+  const isStreamingProse = lastMeaningfulBlock?.type === 'text'
   const runningTool = [...message.blocks]
     .reverse()
     .find(
@@ -767,16 +768,32 @@ export function AssistantTurnView({
   const latestThinkingBlock = [...message.blocks]
     .reverse()
     .find((b): b is Extract<AgentContentBlock, { type: 'thinking' }> => b.type === 'thinking')
-  const showWaitingLine = message.streaming && !hasVisibleBlocks
-  const lastBlock = message.blocks[message.blocks.length - 1]
-  const waitingPhase: AssistantWaitingPhase = runningTool !== undefined
-    ? resolveToolWaitingPhase(runningTool.name)
-    : lastBlock?.type === 'thinking' || latestThinkingBlock !== undefined
-      ? 'thinking'
-      : 'connecting'
-  const waitingLabel = runningTool !== undefined
-    ? (zh ? `正在${formatToolDisplayName(runningTool.name, true)}…` : `${formatToolDisplayName(runningTool.name, false)}…`)
-    : undefined
+  const showWaitingLine = message.streaming && !isStreamingProse
+  // WorkProcessBlock already renders the concrete active tool display name in its trigger header,
+  // so AssistantWaitingLine owns the high-level live phase/status ticker without duplicating text.
+  const waitingState: { phase: AssistantWaitingPhase; label: string | undefined } = (() => {
+    if (runningTool !== undefined) {
+      return { phase: resolveToolWaitingPhase(runningTool.name), label: undefined }
+    }
+    switch (lastMeaningfulBlock?.type) {
+      case 'thinking':
+        return { phase: 'thinking', label: undefined }
+      case 'widget':
+      case 'artifact':
+      case 'open-artifact':
+        return {
+          phase: 'thinking',
+          label: zh ? '正在整理最终临床结论…' : 'Composing final clinical summary…',
+        }
+      case 'tool-call':
+        return {
+          phase: 'connecting',
+          label: zh ? '正在综合工具结果并组织回复…' : 'Synthesizing tool results…',
+        }
+      default:
+        return { phase: 'connecting', label: undefined }
+    }
+  })()
 
   const handleCopy = async () => {
     if (plainMarkdown.length === 0) return
@@ -836,10 +853,10 @@ export function AssistantTurnView({
       {showWaitingLine ? (
         <div data-cm-counter-pin="true">
           <AssistantWaitingLine
-            detailLabel={waitingLabel}
-            phase={waitingPhase}
+            detailLabel={waitingState.label}
+            phase={waitingState.phase}
             startedAtIso={message.createdAt}
-            thinkingText={latestThinkingBlock?.thinking}
+            thinkingText={showLiveThinking ? latestThinkingBlock?.thinking : undefined}
             zh={zh}
           />
         </div>

@@ -261,3 +261,41 @@ _Avoid_: Balance overwrite, stock status
 **Trace Code**:
 跟踪特定药品或耗材包装流转的唯一业务编码。
 _Avoid_: Lot number, product code
+
+## 专病能力平台
+
+**Clinical Fact Ledger**:
+只读、按需从本院 FHIR R5 正式记录、**Visible Source History** 与 **Clinical Risk Assessment** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。
+_Avoid_: Mutable shadow database, free-text case summary, Case Truth
+
+**Disease Pack**:
+不含可执行代码的纯数据专病配置包，按固定结构声明激活条件、诊疗阶段、任务级就绪字段要求、公认平台公式引用、工具白名单及禁止动作，在公共层与医院本地适配层叠加后以只收紧不放宽的规则驱动临床运行时。
+_Avoid_: Hardcoded TypeScript specialty module, executable plugin script, hospital-only local catalog
+
+**Recognition Pack**:
+与完整专病包共用同一数据格式但聚焦易漏诊疑难或罕见病线索提示的专病包类型，仅声明跨时间结构化触发条件、不适用人群与提示规范，不包含组套或治疗阶段。
+_Avoid_: Automated treatment pathway, full specialty management pack, diagnostic order engine
+
+**Concept Vocabulary**:
+分本院目录项、平台概念与国家/国际标准编码三层组织的受控临床概念词表，显式记录 SKOS 映射关系（`exact`、`close`、`broader`、`narrower`）与复核生命周期（`proposed`、`reviewed`、`approved`、`deprecated`）；仅复核通过且精确等价的映射允许驱动临床评分与安全红线。
+_Avoid_: Unverified fuzzy synonym table, hardcoded drug-name array, implicit code equivalence
+
+**Knowledge Claim**:
+绑定指南原文逐字引文、页码定位与结构化适用条件的原子专病知识主张，与面向临床导航的专题说明分层管理；须经九状态发布流转与执业医生身份签署方可进入正式发布快照，未签署知识仅能标为试用版并显式提示未经医生检查。
+_Avoid_: Unanchored free-text summary, unsigned authoritative clinical rule, mutable in-place claim overwrite
+
+**Offline Knowledge Pipeline**:
+在临床运行时之外借助受控模型流起草候选知识主张并执行原文锚点、逐字引文、概念映射与越界细节结构校验的离线知识治理流水线，配套提供指南跨版本差异仲裁队列与概念映射降级影响评估；临床在线运行时不开放任何直接写知识入口。
+_Avoid_: Online self-modifying knowledge base, unreviewed auto-overwrite on guideline update, runtime write-knowledge agent tool
+
+**Clinical Prompt Card**:
+平台在六个同步诊疗时机与异步报告更新时机统一呈现的非阻断或警示提示卡（含指南知识、缺项追问、排雷清单、退出总结、不适用边界、无指征黄牌、表型识别与质控映射），默认投递模式为“展示”并绑定依据事实版本。
+_Avoid_: Autonomous order execution, silent auto-override
+
+**Clinical Prompt Timing**:
+临床工作流中确定性触发统一提示卡求值的六个同步节点与异步报告更新时机（接诊开屏、组套草稿选择、医嘱/处方签署前、完诊、PCI 计划、出院及报告到达/修订），确保正确建议只在正确时机弹出。
+_Avoid_: Arbitrary background cron prompt, live model chat interrupt
+
+**Risk Tag**:
+挂靠在 **Clinical Prompt Card** 与多包并排展示上的结构化临床风险标记（含来源包、严重程度与触发条件），在多专病共存时保留各自来源标签并排提示。
+_Avoid_: Cross-pack winner arbitration, hidden alert suppression

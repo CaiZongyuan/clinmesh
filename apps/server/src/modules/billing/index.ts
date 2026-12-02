@@ -71,6 +71,7 @@ export {
 export {
   defaultSyntheticLaboratoryPriceFen,
   laboratoryOutpatientPrice,
+  publishedLaboratoryOutpatientPrice,
   serviceOutpatientPrice,
   syntheticOutpatientInvestigationPrice,
   type InvestigationCategory,

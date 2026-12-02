@@ -6,7 +6,7 @@ Status: implemented
 
 在引入独立数据底座之前，ClinMesh 的数据资产与仿真病例管理存在五类结构性瓶颈，制约外部临床数据接入、黄金病例建设与医院配置扩展：
 
-1. **多套资产割裂、锁文件散落**：Operational SQLite、Reference SQLite、Guideline SQLite、DRG 离线资料与规则、放射与病理素材清单以及硬编码在 TypeScript 中的仁和合成医院目录（含数千行心血管耗材配置）散落在仓库根目录与服务端源码中，缺少统一资产目录、统一契约与血缘追踪。
+1. **多套资产割裂、锁文件散落**：Operational SQLite、Reference SQLite、Guideline SQLite、DRG 离线资料与规则、放射与病理素材清单以及硬编码在 TypeScript 中的合成医院目录（含数千行心血管耗材配置）散落在仓库根目录与服务端源码中，缺少统一资产目录、统一契约与血缘追踪。
 2. **动态合成管线已退役但遗留路径未清理**：服务端早期已停用动态 Synthea 生成器并转向“导入去标识真实病例与开源数据集制作 **Golden Case**”，但运行期仍残留 `UnavailableScenarioGenerationProvider` 与 `scenario_generation_job` 轮询重入队列，且[数据架构与素材边界](../../../DATA.md)仍停留在旧的“全合成 + 两项像素窄例外”二元规则。
 3. **参考标准目录与本院配置强耦合**：医院启用药品、服务、耗材与政策硬编码在服务端业务代码中，难以与外部参考标准包（`cn-health` 及未来跨国参考包）解耦，也缺乏升级时对历史 `Epoch` 事实的冻结保护。
 4. **缺少大体积数据集与黄金病例的离仓存储与分发机制**：科研 Parquet 数据集、DuckLake 快照、多模态素材与完整 **Case Pack** 不能提交进 Git，此前缺少统一的本机、S3 兼容对象存储（R2 / RustFS / MinIO / S3）、Hugging Face Hub 与只读 HTTPS 分发能力。
@@ -34,7 +34,7 @@ Status: implemented
 
 ### 3. 医院配置包解耦与 `Epoch` 版本冻结不变量
 
-- 仁和合成医院的组织、科室/床位、药品/检验/检查/手术/耗材目录、药品说明书、价目与默认配置已抽离为声明式 **Hospital Configuration Pack**（`data/hospital-packs/cn-renhe-general/`），经 `hospital-catalog` 模块的 `HospitalPackService` 编译装配并通过 `ReferenceProviderPort` 对接外部参考标准包（兼容 `cn-health` 与未来多地域参考包）。
+- 临床仿真医院的组织、科室/床位、药品/检验/检查/手术/耗材目录、药品说明书、价目与默认配置已抽离为声明式 **Hospital Configuration Pack**（`data/hospital-packs/cn-renhe-general/`），经 `hospital-catalog` 模块的 `HospitalPackService` 编译装配并通过 `ReferenceProviderPort` 对接外部参考标准包（兼容 `cn-health` 与未来多地域参考包）。
 - **Epoch Version Freeze 不变量**：每个 `Epoch` 初始化时在独立作用域 `epoch:<workspaceId>:<epoch>` 不可变绑定当前激活的 **Hospital Configuration Pack** 与 **Reference Data Package** 版本；在工作区级别切换或升级配置包支持免重启热生效，但仅作用于**新创建的 `Epoch`**，绝不回溯改写历史或进行中 `Epoch` 的临床与费用快照。
 
 ### 4. 来源中性三阶段黄金病例、SQL on FHIR v2、离仓分发与外部配方协议

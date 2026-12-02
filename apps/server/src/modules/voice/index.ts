@@ -5,9 +5,12 @@ export {
   type ParaformerSession,
   type ParaformerSessionCallbacks,
   type ServerVoiceConfig,
+  type SttConnectionLease,
   type SynthesizedSpeechResult,
   type VoiceCredentialOverrides,
   type VoicePort,
+  type VoiceRateLimitConfig,
+  type VoiceRateLimiter,
 } from './ports.ts'
 export {
   buildVoiceConfigResponse,

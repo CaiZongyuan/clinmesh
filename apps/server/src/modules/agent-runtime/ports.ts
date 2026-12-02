@@ -23,6 +23,7 @@ import type {
   UpdateAgentDevReflectionSettingsRequest,
   UpdateClinicianMemoryRequest,
   AgentSessionDetail,
+  AgentSessionSseEvent,
   AgentSessionSummary,
   ClinicianMemoryItem,
 } from '@clinmesh/contracts/agent-sessions'
@@ -76,6 +77,46 @@ export type AgentSessionActor = ActorContext & {
    * (e.g. a doctor holding both `outpatient-doctor` and `inpatient-doctor`).
    */
   readonly accessibleRoleCodes?: readonly string[] | undefined
+}
+
+export interface EphemeralHisAuthContext {
+  readonly cookie?: string
+  readonly authorization?: string
+  readonly origin: string
+  readonly roleCode: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly actorId?: string | null
+  readonly caseId: string | null
+  readonly encounterId: string | null
+  readonly patientId?: string | null
+}
+
+export interface ResolvedPatientScope {
+  readonly patientId: string | null
+  readonly encounterId: string | null
+  readonly caseId: string | null
+}
+
+export interface AgentScopeResolverPort {
+  resolveAuthoritativeSessionScope(input: {
+    workspaceId: string
+    epoch: string
+    patientId: string | null
+    encounterId: string | null
+    caseId: string | null
+  }): ResolvedPatientScope
+  assertBoundPatientScopeForOperation(
+    auth: EphemeralHisAuthContext,
+    operationId: string | undefined,
+    rawArgs: unknown,
+  ): void
+}
+
+export interface OpenArtifactOwnerScope {
+  readonly actorId: string
+  readonly sessionId: string
+  readonly workspaceId?: string | undefined
 }
 
 export interface ArtifactSessionScope {
@@ -172,6 +213,7 @@ export interface ModelUsageRecorder {
 export type AgentSessionErrorCode =
   | 'AGENT_AUTH_CONTEXT_EXPIRED'
   | 'LLM_PROVIDER_UNCONFIGURED'
+  | 'LLM_SSRF_BLOCKED'
   | 'LLM_AUTH_FAILED'
   | 'LLM_RATE_LIMITED'
   | 'LLM_TIMEOUT'
@@ -351,7 +393,9 @@ export function modelTaskOutcomeUnknown(error: unknown): boolean {
   return false
 }
 
-export type ArtifactActorContext = Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>
+export type ArtifactActorContext = Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'> & {
+  readonly accessibleRoleCodes?: readonly string[] | undefined
+}
 
 /** Narrow port consumed by pure domain presentation tools (`createPresentationToolsBundle`). */
 export interface ArtifactToolPort {
@@ -405,14 +449,20 @@ export interface OpenArtifactToolPort {
   callTool(
     toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
     args: Record<string, unknown>,
-    sessionId: string,
+    owner: OpenArtifactOwnerScope,
   ): Promise<ToolCallResult>
-  listArtifactFiles(dirPath: string): Promise<Array<{ path: string; kind: 'file' | 'dir'; bytes: number }>>
-  readArtifactFile(filePath: string): Promise<{ path: string; content: string; bytes: number }>
+  listArtifactFiles(
+    dirPath: string,
+    owner?: OpenArtifactOwnerScope,
+  ): Promise<Array<{ path: string; kind: 'file' | 'dir'; bytes: number }>>
+  readArtifactFile(
+    filePath: string,
+    owner?: OpenArtifactOwnerScope,
+  ): Promise<{ path: string; content: string; bytes: number }>
   writeArtifactFile(
     filePath: string,
     content: string,
-    sessionId: string,
+    owner: OpenArtifactOwnerScope | string,
   ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }>
 }
 
@@ -499,6 +549,7 @@ export interface AgentLakehouseToolBridgePort {
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
+    readonly localProvidersEnabled: boolean
     getCatalog(options?: { force?: boolean; includeLocalProviders?: boolean }): unknown
     testConnection(
       body: unknown,
@@ -517,12 +568,14 @@ export interface AgentSessionsRouterPort {
   deleteClinicianMemory(actor: AgentSessionActor, memoryId: string): Promise<ClinicianMemoryItem[]>
   createClinicianSession(actor: AgentSessionActor, body: CreateAgentSessionRequest): Promise<AgentSessionDetail>
   getClinicianSession(actor: AgentSessionActor, sessionId: string): Promise<AgentSessionDetail>
+  assertClinicianSessionAccess(actor: AgentSessionActor, sessionId: string): Promise<void>
   getClinicianSessionContext(actor: AgentSessionActor, sessionId: string): Promise<SessionContextResponse>
   getClinicianModelCallDetail(actor: AgentSessionActor, sessionId: string, callId: string): Promise<ModelCallDetail>
   getCompletedWidgetContent(actor: AgentSessionActor, sessionId: string, callId: string): Promise<WidgetContentResponse>
   getCompletedWidgetForPromotion(actor: AgentSessionActor, sessionId: string, callId: string): Promise<{
     sessionId: string
     callId: string
+    roleCode: string
     scope: ArtifactSessionScope
     title: string
     html: string
@@ -547,7 +600,7 @@ export interface AgentSessionsRouterPort {
   resetDevReflectionSettings(actor: AgentSessionActor): Promise<AgentDevReflectionSettings>
   resolveDevReflection(actor: AgentSessionActor, sessionId: string, reflectionId: string, body: ResolveAgentDevReflectionRequest): Promise<ResolveAgentDevReflectionResponse>
   forkClinicianSession(actor: AgentSessionActor, sessionId: string, body: ForkAgentSessionRequest): Promise<AgentSessionDetail>
-  watchClinicianSession(actor: AgentSessionActor, sessionId: string, signal: AbortSignal, onDetail: (detail: AgentSessionDetail) => void): Promise<void>
+  watchClinicianSession(actor: AgentSessionActor, sessionId: string, signal: AbortSignal, onEvent: (event: AgentSessionSseEvent) => void): Promise<void>
   canAccessClinicianSession(actor: AgentSessionActor, sessionId: string): Promise<boolean>
   updateOpenArtifactConfig(actor: AgentSessionActor, patch: UpdateOpenArtifactConfigRequest): Promise<OpenArtifactStatusResponse>
   resetOpenArtifactConfig(actor: AgentSessionActor): Promise<OpenArtifactStatusResponse>
@@ -570,9 +623,19 @@ export interface ArtifactsRouterPort extends ArtifactToolPort {
     limit?: number | undefined
     cursor?: string | undefined
   }): ListArtifactsResponse
-  listArtifactVersions(actor: ArtifactActorContext, artifactId: string, sessionScope?: ArtifactSessionScope): ListArtifactVersionsResponse
+  listArtifactVersions(
+    actor: ArtifactActorContext,
+    artifactId: string,
+    options?: {
+      sessionScope?: ArtifactSessionScope | undefined
+      limit?: number | undefined
+      cursor?: string | undefined
+      offset?: number | undefined
+    },
+  ): ListArtifactVersionsResponse
   promoteWidgetToArtifact(input: {
     actor: ArtifactActorContext
+    roleCode?: string | undefined
     sessionId: string
     callId: string
     scope: ArtifactSessionScope
@@ -648,12 +711,20 @@ export interface ConsultationDialoguePort {
   close(): Promise<void>
 }
 
+export interface AgentOutputScorerRouterPort {
+  evaluateHttp(input: {
+    context: ActorContext
+    rawBody: unknown
+  }): unknown
+}
+
 export interface AgentRuntimePort {
   readonly agentSessions: AgentSessionsRouterPort
   readonly artifacts?: ArtifactsRouterPort | undefined
   readonly openArtifact?: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
+  readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
   attachOperationClient(client: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void

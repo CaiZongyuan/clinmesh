@@ -145,13 +145,17 @@ export interface BenchmarkRunReceipt {
   toolErrorCount: number
   avgTtftMs: number | null
   firstTurnTtftMs: number | null
-  finalAnswerPreview: string
-  finalAnswerFull: string
+  finalAnswerChars?: number
+  finalAnswerPreview?: string
+  finalAnswerFull?: string
   skillReceipt?: SkillReceipt
   frontendMetrics?: {
     snapshotControlsCount: number
     sidebarControlsExposed: number
     snapshotChars: number
+    humanEditPreserved?: boolean
+    humanEditBeforeChars?: number
+    humanEditAfterChars?: number
     humanEditedBeforeValue?: string
     humanEditedAfterValue?: string
     humanEditedAfterUndoValue?: string

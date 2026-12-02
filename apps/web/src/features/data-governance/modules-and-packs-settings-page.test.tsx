@@ -162,7 +162,7 @@ const SAMPLE_ASSETS: CatalogAssetRecord[] = [
       version: '2026-12-01.r1',
       category: 'hospital',
       packKind: 'hospital-config-pack',
-      title: '仁和临床仿真医院配置包',
+      title: 'ClinMesh 临床仿真医院配置包',
       classification: 'synthetic',
       origin: 'authored-synthetic',
       source: { publisher: 'ClinMesh', sourceId: 'cn-renhe-general' },

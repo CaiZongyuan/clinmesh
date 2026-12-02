@@ -32,6 +32,7 @@ import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { ScenarioGenerationJobRepository } from '../infra/scenario-generation-job-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
+import { compiledDsapExtraGoldenCasePack } from '../domain/dsap-golden-case-pack.ts'
 import { AuthoredCasePackService } from './authored-case-pack-service.ts'
 import {
   CasePackMaterializerService,
@@ -121,6 +122,28 @@ export class ScenarioDataService {
 
   prepareAuthoredCasePack(...args: Parameters<AuthoredCasePackService['prepare']>) {
     return new AuthoredCasePackService(this.#commands, this.#profiles, this.#cases, this.#personas).prepare(...args)
+  }
+
+  readGoldenCasePack(...args: Parameters<AuthoredCasePackService['read']>) {
+    return new AuthoredCasePackService(
+      this.#commands,
+      this.#profiles,
+      this.#cases,
+      this.#personas,
+      compiledDsapExtraGoldenCasePack,
+      { prepareOperation: 'synthetic-case.golden-pack.prepare', readAuditOperation: 'admin.golden-case-pack.read' },
+    ).read(...args)
+  }
+
+  prepareGoldenCasePack(...args: Parameters<AuthoredCasePackService['prepare']>) {
+    return new AuthoredCasePackService(
+      this.#commands,
+      this.#profiles,
+      this.#cases,
+      this.#personas,
+      compiledDsapExtraGoldenCasePack,
+      { prepareOperation: 'synthetic-case.golden-pack.prepare', readAuditOperation: 'admin.golden-case-pack.read' },
+    ).prepare(...args)
   }
 
   materializeCasePack(input: {

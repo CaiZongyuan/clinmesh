@@ -27,22 +27,15 @@ import type {
   AgentUiBridgeRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
-import type { InProcessHisDispatcher, OperationClient } from '../ports.ts'
+import type {
+  AgentScopeResolverPort,
+  EphemeralHisAuthContext,
+  InProcessHisDispatcher,
+  OperationClient,
+} from '../ports.ts'
 import { z } from 'zod'
 
-export type { InProcessHisDispatcher, OperationClient }
-
-export interface EphemeralHisAuthContext {
-  readonly cookie?: string
-  readonly authorization?: string
-  readonly origin: string
-  readonly roleCode: string
-  readonly workspaceId: string
-  readonly epoch: string
-  readonly caseId: string | null
-  readonly encounterId: string | null
-  readonly patientId?: string | null
-}
+export type { EphemeralHisAuthContext, InProcessHisDispatcher, OperationClient }
 
 export type StoredApprovalDetailItem = {
   label: string
@@ -225,6 +218,71 @@ function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
   }
   if (!cleaned.properties) cleaned.properties = {}
   return cleaned
+}
+
+const OPTIMISTIC_LOCK_VERSION_KEYS: ReadonlySet<string> = new Set([
+  'activeBriefRevision',
+  'catalogVersion',
+  'chargeVersion',
+  'compositionVersion',
+  'consultationVersion',
+  'diagnosticReportVersion',
+  'encounterVersion',
+  'expectedBalanceVersion',
+  'expectedBasisFingerprint',
+  'expectedCaseRevision',
+  'expectedChargeVersion',
+  'expectedConsultationVersion',
+  'expectedDiagnosisRevision',
+  'expectedDraftRevision',
+  'expectedDraftVersion',
+  'expectedDrgFingerprint',
+  'expectedExecutionVersion',
+  'expectedFingerprint',
+  'expectedOrderVersion',
+  'expectedPaymentVersion',
+  'expectedPrescriptionVersion',
+  'expectedRefundVersion',
+  'expectedRequestVersion',
+  'expectedReservationFingerprint',
+  'expectedReservationVersion',
+  'expectedRevision',
+  'expectedSourceVersion',
+  'expectedSourcesHash',
+  'expectedTodoVersion',
+  'expectedTransferVersion',
+  'expectedVersion',
+  'expectedVersions',
+  'fingerprint',
+  'medicationRequestVersion',
+  'otherEncounterVersion',
+  'patientVersion',
+  'prescriptionVersion',
+  'reportRevision',
+  'serviceRequestVersion',
+  'serviceVersion',
+  'taskVersion',
+  'version',
+  'versionId',
+])
+
+export function stripDynamicVersionFields(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => stripDynamicVersionFields(item))
+  }
+  const result: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === undefined || OPTIMISTIC_LOCK_VERSION_KEYS.has(key)) continue
+    result[key] = stripDynamicVersionFields(entry)
+  }
+  return result
+}
+
+export function canonicalIdempotencyInputHash(value: unknown): string {
+  return sha256Short(canonicalJson(stripDynamicVersionFields(value)))
 }
 
 function sha256Short(text: string): string {
@@ -668,6 +726,15 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.payment.recover': '恢复住院结算后待确认补收',
   'inpatient.financial.insurance.cancel': '冲销住院结算后医保待遇',
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇',
+  // 专病底座、跨源患者并档与临床事实核实
+  'admin.disease-packs.activate': '启用专病包进入线上临床运行时',
+  'identity-quarantine.confirm-merge': '确认合并或拒认隔离区跨源患者身份',
+  'doctor.case.clinical-fact-verification.record': '核实或驳回门诊临床事实总账条目',
+  'inpatient.clinical-fact-verification.record': '核实或驳回住院临床事实总账条目',
+  'doctor.case.disease-packs.toggle': '手动切换门诊病例专病包启停状态',
+  'inpatient.disease-packs.toggle': '手动切换住院患者专病包启停状态',
+  'doctor.case.clinical-prompts.dismiss': '带理由忽略门诊临床提示卡或排雷项',
+  'inpatient.clinical-prompts.dismiss': '带理由忽略住院临床提示卡或排雷项',
 }
 
 export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
@@ -761,6 +828,14 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.payment.recover': '查询住院结算后待确认补收原尝试并落库结果。',
   'inpatient.financial.insurance.cancel': '在住院结算后财务更正下追加原医保待遇精确冲销补偿。',
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇并按差额衔接后续收退。',
+  'admin.disease-packs.activate': '校对回归门槛与 7 类公共陷阱全部通过后正式启用目标专病包。',
+  'identity-quarantine.confirm-merge': '核对身份信息与出生日期后确认并档或拒认为不同患者。',
+  'doctor.case.clinical-fact-verification.record': '由门诊接诊医生正式核实或驳回可疑、冲突或外院临床事实条目。',
+  'inpatient.clinical-fact-verification.record': '由住院管床医生正式核实或驳回可疑、冲突或外院临床事实条目。',
+  'doctor.case.disease-packs.toggle': '受审计手动开启、关闭或恢复当前门诊病例的专病包激活状态。',
+  'inpatient.disease-packs.toggle': '受审计手动开启、关闭或恢复当前住院患者的专病包激活状态。',
+  'doctor.case.clinical-prompts.dismiss': '按受控原因编码与理由忽略门诊临床提示卡或单条排雷清单项。',
+  'inpatient.clinical-prompts.dismiss': '按受控原因编码与理由忽略住院临床提示卡或单条排雷清单项。',
 }
 
 export function formatApprovalTitle(op: HisOperationDefinition): string {
@@ -851,6 +926,7 @@ export interface HisToolsBundleOptions {
   readonly getAuthContext: (conversationId: number) => EphemeralHisAuthContext | undefined
   readonly onMutationCommitted: (conversationId: number, operationId: string) => Promise<void>
   readonly devReflection?: DevReflectionRuntime
+  readonly scopeResolver?: AgentScopeResolverPort | undefined
 }
 
 export interface ExecuteHisOperationOptions {
@@ -885,36 +961,66 @@ function formatHttpError(status: number, bodyText: string): string {
   return JSON.stringify({ status, error: { code: `HTTP_${status}`, message: bodyText.slice(0, 600) } })
 }
 
-function assertBoundPatientScope(auth: EphemeralHisAuthContext, rawArgs: unknown): void {
-  if (rawArgs === null || rawArgs === undefined || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
-    return
-  }
-  const boundAdmissionId = auth.encounterId ?? auth.caseId
-  const boundPatientId = auth.patientId ?? null
+function trimScopeId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function assertBoundPatientScopeInMemoryFallback(
+  auth: EphemeralHisAuthContext,
+  rawArgs: unknown,
+): void {
+  const boundPatientId = trimScopeId(auth.patientId ?? null)
+  const boundEncounterId = trimScopeId(auth.encounterId)
+  const boundCaseId = trimScopeId(auth.caseId)
+  if (boundPatientId === null && boundEncounterId === null && boundCaseId === null) return
+
   const inspectRecord = (record: Record<string, unknown>, depth: number): void => {
     if (depth > 3) return
-    const checkId = (field: string, expected: string | null) => {
-      if (expected === null) return
-      const value = record[field]
-      if (typeof value === 'string') {
-        const trimmed = value.trim()
-        if (trimmed.length > 0 && trimmed !== expected) {
-          throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域（${field}=${expected}），禁止跨患者读取或修改 ${field}=${trimmed}。`)
-        }
+    const otherAdm = trimScopeId(record.otherAdmissionId)
+    if (otherAdm !== null) {
+      throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定单一患者作用域，禁止操作跨患者字段 otherAdmissionId=${otherAdm}。`)
+    }
+    const reqPatientId = trimScopeId(record.patientId)
+    if (reqPatientId !== null && (boundPatientId === null || reqPatientId !== boundPatientId)) {
+      throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域（patientId=${boundPatientId ?? 'unknown'}），禁止跨患者读取或修改 patientId=${reqPatientId}。`)
+    }
+    for (const caseField of ['caseId', 'outpatientCaseId'] as const) {
+      const value = trimScopeId(record[caseField])
+      if (value !== null && boundCaseId !== null && value !== boundCaseId) {
+        throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域（${caseField}=${boundCaseId}），禁止跨患者读取或修改 ${caseField}=${value}。`)
       }
     }
-    checkId('caseId', auth.caseId)
-    checkId('outpatientCaseId', auth.caseId)
-    checkId('encounterId', auth.encounterId)
-    checkId('admissionId', boundAdmissionId)
-    checkId('patientId', boundPatientId)
-
-    const nestedInput = record.input
-    if (nestedInput !== null && nestedInput !== undefined && typeof nestedInput === 'object' && !Array.isArray(nestedInput)) {
-      inspectRecord(nestedInput as Record<string, unknown>, depth + 1)
+    for (const encField of ['encounterId', 'admissionId'] as const) {
+      const value = trimScopeId(record[encField])
+      const expectedEnc = boundEncounterId ?? boundCaseId
+      if (value !== null && expectedEnc !== null && value !== expectedEnc) {
+        throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域（${encField}=${expectedEnc}），禁止跨患者读取或修改 ${encField}=${value}。`)
+      }
+    }
+    const nested = record.input
+    if (nested !== null && nested !== undefined && typeof nested === 'object' && !Array.isArray(nested)) {
+      inspectRecord(nested as Record<string, unknown>, depth + 1)
     }
   }
-  inspectRecord(rawArgs as Record<string, unknown>, 0)
+
+  if (rawArgs !== null && rawArgs !== undefined && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    inspectRecord(rawArgs as Record<string, unknown>, 0)
+  }
+}
+
+function assertBoundPatientScope(
+  scopeResolver: AgentScopeResolverPort | undefined,
+  auth: EphemeralHisAuthContext,
+  operationId: string | undefined,
+  rawArgs: unknown,
+): void {
+  if (scopeResolver !== undefined) {
+    scopeResolver.assertBoundPatientScopeForOperation(auth, operationId, rawArgs)
+    return
+  }
+  assertBoundPatientScopeInMemoryFallback(auth, rawArgs)
 }
 
 export function createProductionHisToolsBundle(
@@ -937,7 +1043,7 @@ export function createProductionHisToolsBundle(
     const op = getHisOperation(operationId)
     const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
     try {
-      assertBoundPatientScope(auth, input)
+      assertBoundPatientScope(options.scopeResolver, auth, operationId, input)
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error)
       const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
@@ -964,7 +1070,7 @@ export function createProductionHisToolsBundle(
             operationId: op.id,
             conversationId,
             ...(callScope === undefined ? {} : { callId: callScope }),
-            canonicalInputHash: sha256Short(canonicalJson(input)),
+            canonicalInputHash: canonicalIdempotencyInputHash(input),
           })
       headers.set('idempotency-key', idempotencyKey)
     }
@@ -1303,7 +1409,7 @@ export function createProductionHisToolsBundle(
         const auth = options.getAuthContext(api.conversationId)
         if (auth !== undefined) {
           try {
-            assertBoundPatientScope(auth, rawArgs)
+            assertBoundPatientScope(options.scopeResolver, auth, op.id, rawArgs)
           } catch (error) {
             const errText = error instanceof Error ? error.message : String(error)
             const watchdogHint = options.devReflection?.recordToolOutcome(api.conversationId, op.id, false, errText)
@@ -1404,7 +1510,7 @@ export function createProductionHisToolsBundle(
                 taskId: api.taskId,
                 ...(approvalId ? { approvalId } : {}),
                 callId: api.callId,
-                canonicalInputHash: sha256Short(canonicalJson(rawArgs ?? {})),
+                canonicalInputHash: canonicalIdempotencyInputHash(rawArgs ?? {}),
               })
             : undefined
           const raw = await executeHisOperation(
@@ -1664,7 +1770,7 @@ export function createProductionHisToolsBundle(
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
         try {
-          assertBoundPatientScope(auth, args)
+          assertBoundPatientScope(options.scopeResolver, auth, undefined, args)
         } catch (error) {
           return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
         }
@@ -1710,7 +1816,7 @@ export function createProductionHisToolsBundle(
                   taskId: api.taskId,
                   callId: api.callId,
                   stepKey: 'retry-pending-reply',
-                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, consultationVersion })),
+                  canonicalInputHash: canonicalIdempotencyInputHash({ encounterId }),
                 }),
               },
             )
@@ -1734,7 +1840,7 @@ export function createProductionHisToolsBundle(
                   taskId: api.taskId,
                   callId: api.callId,
                   stepKey: 'ask-after-retry',
-                  canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
+                  canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
                 }),
               },
             ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
@@ -1769,7 +1875,7 @@ export function createProductionHisToolsBundle(
                 taskId: api.taskId,
                 callId: api.callId,
                 stepKey: 'ask',
-                canonicalInputHash: sha256Short(canonicalJson({ encounterId, message })),
+                canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
               }),
             },
           ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
@@ -1981,7 +2087,7 @@ export function createProductionHisToolsBundle(
             const auth = options.getAuthContext(api.conversationId)
             if (auth === undefined) return authExpiredToolResult()
             try {
-              assertBoundPatientScope(auth, input)
+              assertBoundPatientScope(options.scopeResolver, auth, undefined, input)
             } catch (error) {
               return {
                 isError: true,
@@ -2134,7 +2240,7 @@ export function createProductionHisToolsBundle(
           const auth = options.getAuthContext(api.conversationId)
           if (auth === undefined) return authExpiredToolResult()
           try {
-            assertBoundPatientScope(auth, input)
+            assertBoundPatientScope(options.scopeResolver, auth, undefined, input)
           } catch (error) {
             return {
               isError: true,

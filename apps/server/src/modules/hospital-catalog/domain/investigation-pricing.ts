@@ -144,6 +144,20 @@ export function syntheticOutpatientInvestigationPrice(
   }
 }
 
+export function publishedLaboratoryOutpatientPrice(item: {
+  id: string
+  priceFen: number
+  version: number
+}): OutpatientInvestigationPrice | undefined {
+  return item.priceFen <= 0
+    ? undefined
+    : {
+        ...syntheticOutpatientInvestigationPrice(item.id, item.priceFen, '项目'),
+        source: 'published-synthetic-laboratory-price',
+        version: item.version,
+      }
+}
+
 /** 编码身份经过明确配置才有合成价格；目录零值始终不是免费。 */
 export function laboratoryOutpatientPrice(
   service: Pick<LaboratoryServiceSnapshot, 'id' | 'outpatientBilling' | 'priceFen' | 'version'> & {
@@ -152,11 +166,11 @@ export function laboratoryOutpatientPrice(
 ): OutpatientInvestigationPrice | undefined {
   if (service.outpatientBilling !== undefined) return service.outpatientBilling
   if (service.priceFen > 0) {
-    return {
-      ...syntheticOutpatientInvestigationPrice(service.id, service.priceFen, '项目'),
-      source: 'published-synthetic-laboratory-price',
+    return publishedLaboratoryOutpatientPrice({
+      id: service.id,
+      priceFen: service.priceFen,
       version: service.version,
-    }
+    })
   }
   const priceFen = defaultSyntheticLaboratoryPriceFen(service.referenceConcept)
   return priceFen === undefined ? undefined : syntheticOutpatientInvestigationPrice(service.id, priceFen, '项目')

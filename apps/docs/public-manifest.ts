@@ -439,6 +439,33 @@ export const FORBIDDEN_PUBLIC_PREFIXES: readonly string[] = [
   '.prototypes/',
 ]
 
+/**
+ * 除 `FORBIDDEN_PUBLIC_PREFIXES` 之外，在 Rspress `search_index` 与静态产物目录中
+ * 同样禁止直出或索引的私有基准源路径（公开门户仅消费经脱敏器投影后的 `/agent/traces`）。
+ */
+export const FORBIDDEN_SEARCH_INDEX_EXTRA_PREFIXES: readonly string[] = [
+  'docs/benchmarks/',
+  'benchmarks/',
+]
+
+export const FORBIDDEN_DIST_DIRS: readonly string[] = [
+  'memory',
+  'research',
+  'postmortem',
+  'benchmarks',
+  'decisions/proposed',
+  'decisions/rejected',
+  'data',
+  'imaging-assets',
+  'pathology-assets',
+  'references',
+  '.data',
+  '.agents',
+  '.claude',
+  '.prototypes',
+  'prototype',
+]
+
 export const FORBIDDEN_OUTPUT_PATTERNS: readonly { readonly label: string; readonly pattern: RegExp }[] = [
   { label: 'OpenAI / API Secret Key', pattern: /\bsk-[A-Za-z0-9]{20,}\b/ },
   { label: 'GitHub PAT', pattern: /\bghp_[A-Za-z0-9]{20,}\b/ },
@@ -446,7 +473,8 @@ export const FORBIDDEN_OUTPUT_PATTERNS: readonly { readonly label: string; reado
   { label: 'Auth Secret Env Assignment', pattern: /CLINMESH_AUTH_SECRET\s*=\s*[^\s"'`]{8,}/ },
   { label: 'Internal Memory Path Leak', pattern: /docs\/memory\/dsh-integration\.md/ },
   { label: 'Simulation Truth Key Leak', pattern: /"(?:caseTruth|hiddenFact|hiddenFacts)"\s*:/ },
-  { label: 'Unsanitized Benchmark Raw Answer Leak', pattern: /"(?:finalAnswerFull|finalAnswerPreview|humanEditedBeforeValue|humanEditedAfterValue)"\s*:/ },
+  { label: 'Unsanitized Benchmark Raw Answer Leak', pattern: /"(?:finalAnswerFull|finalAnswerPreview|humanEditedBeforeValue|humanEditedAfterValue|humanEditedAfterUndoValue)"\s*:/ },
+  { label: 'Unsanitized Benchmark Human Edit Literal Leak', pattern: /手改主诉：近一周起身头晕发黑（医生手录切勿覆写）/ },
 ]
 
 export function isForbiddenPublicSource(repoRelativePath: string): boolean {

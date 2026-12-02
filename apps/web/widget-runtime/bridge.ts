@@ -4,6 +4,7 @@ import {
   WIDGET_RUNTIME_EXPECTED_VERSION,
   WIDGET_SANDBOX_CSP_POLICY,
   clampWidgetHeight,
+  isSafeWidgetThemeVarValue,
   type HostToWidgetMessage,
   type WidgetThemeSnapshot,
   type WidgetToHostMessage,
@@ -109,8 +110,8 @@ export function applyWidgetTheme(theme: WidgetThemeSnapshot): void {
   root.dataset.motion = theme.reducedMotion ? 'reduced' : 'full'
   for (const key of ALLOWED_WIDGET_THEME_VARS) {
     const value = theme.vars[key]
-    if (typeof value === 'string' && value.length > 0 && value.length <= 240 && !/url\s*\(|expression\s*\(|@import/i.test(value)) {
-      root.style.setProperty(key, value)
+    if (typeof value === 'string' && isSafeWidgetThemeVarValue(value)) {
+      root.style.setProperty(key, value.trim())
     }
   }
 }

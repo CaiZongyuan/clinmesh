@@ -1,4 +1,5 @@
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
+import type { PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import { laboratoryServiceSnapshotSchema } from '@clinmesh/contracts/his'
 import type {
   OrderSetDraft,
@@ -7,7 +8,6 @@ import type {
   OrderSetPatientFacts,
   OrderSetReason,
   OrderSetScope,
-  OrderSetTemplate,
   OrderSetTemplateId,
   OrderSetTemplateList,
   OrderSetTemplateOption,
@@ -34,7 +34,12 @@ import {
   resolveCatalogMedicationRoutes,
   type HospitalCatalogRepository,
 } from '../../hospital-catalog/index.ts'
-import { orderSetTemplate, orderSetTemplates } from '../domain/order-set-template-registry.ts'
+import {
+  getOrderSetTemplateEntry,
+  listOrderSetTemplates,
+  listRegisteredOrderSetEntries,
+  type RegisteredOrderSetTemplateEntry,
+} from '../infra/order-set-template-loader.ts'
 import {
   allergyIntoleranceResourceSchema,
   canonicalJsonHash,
@@ -46,6 +51,7 @@ import {
 } from '../domain/pharmacy-helpers.ts'
 import type {
   PharmacyContextPort,
+  PharmacyDiseasePackRuntimePort,
   PharmacyInpatientContextPort,
   PharmacyInpatientSurgeryContext,
   PharmacyOutpatientContextPort,
@@ -84,6 +90,7 @@ export interface OrderSetDraftServiceOptions {
   readonly commands: CommandExecutor
   readonly contextPort: PharmacyContextPort
   readonly diagnostics: OrderSetDiagnosticsPort
+  readonly diseasePacks?: PharmacyDiseasePackRuntimePort | undefined
   readonly fhir: FhirRepository
   readonly inpatient?: OrderSetInpatientDependencies | undefined
   readonly outpatientContext: PharmacyOutpatientContextPort
@@ -96,6 +103,7 @@ export class OrderSetDraftService {
   readonly #commands: CommandExecutor
   readonly #context: PharmacyContextPort
   #diagnostics: OrderSetDiagnosticsPort
+  #diseasePacks: PharmacyDiseasePackRuntimePort | undefined
   readonly #fhir: FhirRepository
   #inpatient: OrderSetInpatientDependencies | undefined
   readonly #outpatient: PharmacyOutpatientContextPort
@@ -106,18 +114,25 @@ export class OrderSetDraftService {
     this.#commands = options.commands
     this.#context = options.contextPort
     this.#diagnostics = options.diagnostics
+    this.#diseasePacks = options.diseasePacks
     this.#fhir = options.fhir
     this.#inpatient = options.inpatient
     this.#outpatient = options.outpatientContext
   }
 
+  setDiseasePacks(diseasePacks: PharmacyDiseasePackRuntimePort): void {
+    this.#diseasePacks = diseasePacks
+  }
+
   attachDependencies(options: {
     readonly cds?: OrderSetCdsPort | undefined
     readonly diagnostics?: OrderSetDiagnosticsPort | undefined
+    readonly diseasePacks?: PharmacyDiseasePackRuntimePort | undefined
     readonly inpatient?: OrderSetInpatientDependencies | undefined
   }): void {
     if (options.cds !== undefined) this.#cds = options.cds
     if (options.diagnostics !== undefined) this.#diagnostics = options.diagnostics
+    if (options.diseasePacks !== undefined) this.#diseasePacks = options.diseasePacks
     if (options.inpatient !== undefined) this.#inpatient = options.inpatient
   }
 
@@ -127,9 +142,10 @@ export class OrderSetDraftService {
       if (!['administrator', 'outpatient-doctor', 'inpatient-doctor'].includes(context.roleCode)) {
         throw createPharmacyWorkflowError(this.#context, 'ROLE_NOT_ALLOWED', '当前岗位无权读取专病组套模板定义')
       }
+      const all = listOrderSetTemplates(this.#diseasePacks?.registry)
       const items = scope === undefined
-        ? [...orderSetTemplates]
-        : orderSetTemplates.filter(template => template.scopes.includes(scope))
+        ? [...all]
+        : all.filter(template => template.scopes.includes(scope))
       this.#commands.auditRead(context, 'catalog.order-set-templates.list', auditInput, 'success')
       return { items }
     } catch (error) {
@@ -147,7 +163,17 @@ export class OrderSetDraftService {
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
       this.#outpatient.assertCaseResponsibility(context, caseId)
-      const templates = this.#templates(
+      const row = this.#outpatient.readCaseById(context, caseId)
+      if (row === undefined) {
+        throw createPharmacyWorkflowError(this.#context, 'WORKFLOW_CONFLICT', '未找到门诊病例')
+      }
+      const evaluatedAt = this.#context.virtualTime(context)
+      const activeRuntime = this.#diseasePacks?.activeRuntimeSummaryForSubject(
+        context,
+        { id: caseId, kind: 'outpatient', patientId: row.patient_id },
+        evaluatedAt,
+      )
+      const entries = this.#templates(
         'outpatient',
         templateId,
         reason => createPharmacyWorkflowError(
@@ -157,11 +183,8 @@ export class OrderSetDraftService {
           undefined,
           'ORDER_SET_SCOPE_NOT_APPLICABLE',
         ),
+        activeRuntime,
       )
-      const row = this.#outpatient.readCaseById(context, caseId)
-      if (row === undefined) {
-        throw createPharmacyWorkflowError(this.#context, 'WORKFLOW_CONFLICT', '未找到门诊病例')
-      }
       const scores = this.#cds.outpatientClinicalScoreSnapshot(context, caseId)
       const vitals = scores.vitalSigns
       const facts = this.#facts(
@@ -172,7 +195,7 @@ export class OrderSetDraftService {
         vitals?.weightKg === undefined ? undefined : { ...vitals, weightKg: vitals.weightKg },
       )
       const bundle = this.#bundle(
-        templates,
+        entries,
         'outpatient',
         facts,
         this.#outpatientCatalog(context),
@@ -182,7 +205,11 @@ export class OrderSetDraftService {
           encounterVersion: scores.encounterVersion,
           scope: 'outpatient',
         },
-        this.#context.virtualTime(context),
+        evaluatedAt,
+        undefined,
+        undefined,
+        activeRuntime,
+        templateId !== undefined,
       )
       this.#commands.auditRead(context, 'doctor.case.order-set-drafts.read', auditInput, 'success')
       return bundle
@@ -233,7 +260,13 @@ export class OrderSetDraftService {
           )
         }
       }
-      const templates = this.#inpatientTemplates(templateId, surgeryContext)
+      const evaluatedAt = this.#context.virtualTime(context)
+      const activeRuntime = this.#diseasePacks?.activeRuntimeSummaryForSubject(
+        context,
+        { id: admissionId, kind: 'inpatient', patientId: binding.patientId },
+        evaluatedAt,
+      )
+      const entries = this.#inpatientTemplates(templateId, surgeryContext, activeRuntime)
       const scores = this.#cds.inpatientClinicalScoreSnapshot(context, admissionId)
       const weighted = this.#cds.latestInpatientVitalSignsWithWeight(context, admissionId)
       const facts = this.#facts(
@@ -263,14 +296,16 @@ export class OrderSetDraftService {
             }),
       }
       const bundle = this.#bundle(
-        templates,
+        entries,
         'inpatient',
         facts,
         this.#inpatientCatalog(inpatient, context),
         target,
-        this.#context.virtualTime(context),
+        evaluatedAt,
         this.#hydrationCautions(inpatient, context, admissionId, scores),
         deduplication,
+        activeRuntime,
+        templateId !== undefined,
       )
       inpatient.commands.auditRead(context, 'inpatient.order-set-drafts.read', auditInput, 'success')
       return bundle
@@ -367,50 +402,66 @@ export class OrderSetDraftService {
   #inpatientTemplates(
     templateId: OrderSetTemplateId | undefined,
     surgeryContext: { readonly procedureCode: string; readonly procedureDisplay: string } | undefined,
-  ): OrderSetTemplate[] {
+    activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+  ): RegisteredOrderSetTemplateEntry[] {
     if (templateId === undefined) {
-      return orderSetTemplates.filter(template =>
-        template.scopes.includes('inpatient')
+      const allowedPackIds = activeRuntime?.hasStageScopeRestriction === true
+        ? new Set(activeRuntime.allowedPackOrderSetIds)
+        : undefined
+      return listRegisteredOrderSetEntries(this.#diseasePacks?.registry).filter(entry =>
+        entry.template.scopes.includes('inpatient')
+        && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
         && (surgeryContext === undefined
-          ? template.applicableProcedureCodes === undefined
-          : template.applicableProcedureCodes?.includes(surgeryContext.procedureCode) === true),
+          ? entry.template.applicableProcedureCodes === undefined
+          : entry.template.applicableProcedureCodes?.includes(surgeryContext.procedureCode) === true),
       )
     }
-    const [template] = this.#templates(
+    const [entry] = this.#templates(
       'inpatient',
       templateId,
       reason => createPharmacyInpatientError(this.#context, 'ORDER_SET_SCOPE_NOT_APPLICABLE', reason),
+      activeRuntime,
     )
-    if (template!.applicableProcedureCodes !== undefined) {
+    const template = entry!.template
+    if (template.applicableProcedureCodes !== undefined) {
       if (surgeryContext === undefined) {
         throw createPharmacyInpatientError(
           this.#context,
           'ORDER_SET_SCOPE_NOT_APPLICABLE',
-          `术后组套 ${template!.titleZh} 须绑定适用术式的已完成手术`,
+          `术后组套 ${template.titleZh} 须绑定适用术式的已完成手术`,
         )
       }
-      if (!template!.applicableProcedureCodes.includes(surgeryContext.procedureCode)) {
+      if (!template.applicableProcedureCodes.includes(surgeryContext.procedureCode)) {
         throw createPharmacyInpatientError(
           this.#context,
           'ORDER_SET_SCOPE_NOT_APPLICABLE',
-          `术后组套 ${template!.titleZh} 不适用于已完成术式 ${surgeryContext.procedureDisplay}（${surgeryContext.procedureCode}）`,
+          `术后组套 ${template.titleZh} 不适用于已完成术式 ${surgeryContext.procedureDisplay}（${surgeryContext.procedureCode}）`,
         )
       }
     }
-    return [template!]
+    return [entry!]
   }
 
   #templates(
     scope: OrderSetScope,
     templateId: OrderSetTemplateId | undefined,
     conflict: (reason: string) => Error,
-  ): OrderSetTemplate[] {
-    if (templateId === undefined) return orderSetTemplates.filter(template => template.scopes.includes(scope))
-    const template = orderSetTemplate(templateId)
-    if (!template.scopes.includes(scope)) {
-      throw conflict(`组套 ${template.titleZh} 不适用于${scope === 'outpatient' ? '门诊' : '住院'}`)
+    activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+  ): RegisteredOrderSetTemplateEntry[] {
+    if (templateId === undefined) {
+      const allowedPackIds = activeRuntime?.hasStageScopeRestriction === true
+        ? new Set(activeRuntime.allowedPackOrderSetIds)
+        : undefined
+      return listRegisteredOrderSetEntries(this.#diseasePacks?.registry).filter(entry => (
+        entry.template.scopes.includes(scope)
+        && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
+      ))
     }
-    return [template]
+    const entry = getOrderSetTemplateEntry(templateId, this.#diseasePacks?.registry)
+    if (!entry.template.scopes.includes(scope)) {
+      throw conflict(`组套 ${entry.template.titleZh} 不适用于${scope === 'outpatient' ? '门诊' : '住院'}`)
+    }
+    return [entry]
   }
 
   #facts(
@@ -518,7 +569,7 @@ export class OrderSetDraftService {
   }
 
   #bundle(
-    templates: OrderSetTemplate[],
+    entries: readonly RegisteredOrderSetTemplateEntry[],
     scope: OrderSetScope,
     facts: OrderSetPatientFacts,
     catalog: OrderSetCatalogResolver,
@@ -526,6 +577,11 @@ export class OrderSetDraftService {
     evaluatedAt: string,
     hydrationCautions: readonly OrderSetReason[] = [],
     deduplication?: OrderSetActiveDeduplicationContext,
+    activeRuntime?: {
+      readonly primaryPack?: PackSourceSummary | undefined
+      readonly sourcePacks: readonly PackSourceSummary[]
+    },
+    explicitTemplateRequested = false,
   ): OrderSetDraftBundle {
     const vitals = facts.vitalSigns.status === 'present' ? facts.vitalSigns : undefined
     const screening: OrderSetScreeningFacts = {
@@ -538,7 +594,8 @@ export class OrderSetDraftService {
         ? { reference: facts.weight.reference, value: facts.weight.weightKg }
         : null,
     }
-    const drafts = templates.map((template): OrderSetDraft => {
+    const drafts = entries.map((entry): OrderSetDraft => {
+      const template = entry.template
       const applyDedupe = deduplication !== undefined
         && (deduplication.alwaysApply || template.applicableProcedureCodes !== undefined)
       const items = template.items
@@ -569,10 +626,41 @@ export class OrderSetDraftService {
           template: { fingerprint: template.fingerprint, id: template.id, version: template.version },
         }),
         items,
+        ...(entry.ownerPack === undefined
+          ? {}
+          : {
+              packId: entry.ownerPack.packId,
+              packVersion: entry.ownerPack.packVersion,
+            }),
         template: templateSummary,
       }
     })
-    return { drafts, evaluatedAt, patientFacts: facts, target }
+    const derivedSourcePacks = new Map<string, PackSourceSummary>()
+    for (const sp of activeRuntime?.sourcePacks ?? []) {
+      derivedSourcePacks.set(sp.packId, sp)
+    }
+    if (derivedSourcePacks.size === 0 && explicitTemplateRequested) {
+      for (const entry of entries) {
+        if (entry.ownerPack !== undefined) {
+          derivedSourcePacks.set(entry.ownerPack.packId, entry.ownerPack)
+        }
+      }
+    }
+    const sourcePacks = [...derivedSourcePacks.values()]
+    const primaryPack = activeRuntime?.primaryPack ?? sourcePacks[0]
+    return {
+      drafts,
+      evaluatedAt,
+      ...(primaryPack === undefined
+        ? {}
+        : {
+            packId: primaryPack.packId,
+            packVersion: primaryPack.packVersion,
+          }),
+      patientFacts: facts,
+      ...(sourcePacks.length === 0 ? {} : { sourcePacks }),
+      target,
+    }
   }
 
   #outpatientCatalog(context: ActorContext): OrderSetCatalogResolver {

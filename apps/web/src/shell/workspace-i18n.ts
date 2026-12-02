@@ -1,3 +1,5 @@
+import type { RoleCode } from '@clinmesh/contracts/his'
+
 const zhCN = {
   doctorSupplementSaveUnconfirmed: '暂未确认本条补充已加入病历，请核对后重新补充。',
   appName: '科灵脉智',
@@ -2043,6 +2045,19 @@ const enUS = {
 const workspaceCatalogs: Record<WorkspaceLocale, WorkspaceMessages> = {
   'zh-CN': zhCN,
   'en-US': enUS,
+}
+
+export const ROLE_MESSAGE_KEYS: Record<RoleCode, WorkspaceMessageKey> = {
+  administrator: 'role_administrator',
+  cashier: 'role_cashier',
+  'outpatient-doctor': 'role_outpatientDoctor',
+  'inpatient-doctor': 'role_inpatientDoctor',
+  'ward-nurse': 'role_wardNurse',
+  'medical-records': 'role_medicalRecords',
+  'medical-insurance': 'role_medicalInsurance',
+  pharmacist: 'role_pharmacist',
+  registrar: 'role_registrar',
+  'triage-nurse': 'role_triageNurse',
 }
 
 export function getWorkspaceMessages(locale: WorkspaceLocale): WorkspaceMessages {

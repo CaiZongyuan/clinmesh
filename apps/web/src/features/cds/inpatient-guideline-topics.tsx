@@ -1,6 +1,5 @@
 import {
   guidelineTopicBundleSchema,
-  guidelineTopicIds,
   type GuidelineTopicId,
   type GuidelineTopicRead,
 } from '@clinmesh/contracts/guideline-topics'
@@ -16,17 +15,6 @@ import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
-
-export const guidelineTopicOptionLabels: Record<GuidelineTopicId, readonly [string, string]> = {
-  'contrast-kidney-hydration': ['对比剂肾损伤预防与围术期水化', 'Contrast kidney protection & hydration'],
-  'coronary-revascularization-indication': ['冠脉血运重建指征与 FFR 功能学评估', 'Coronary revascularization & FFR'],
-  'cad-dapt-and-secondary-prevention': ['双联抗血小板与冠心病二级预防', 'DAPT & secondary prevention'],
-  'acute-chest-pain-acs': ['急性胸痛与 ACS 危险分层', 'Acute chest pain & ACS risk'],
-  'pci-stent': ['冠脉介入支架选型与腔内影像', 'PCI stent category & imaging'],
-  't2dm-renal-medication': ['2 型糖尿病合并慢性肾脏病用药', 'T2DM & CKD medication'],
-}
-
-const orderedPickerTopics = Object.keys(guidelineTopicOptionLabels) as GuidelineTopicId[]
 
 function ErrAlert({ title, desc }: { title: string; desc: string }) {
   return (
@@ -46,7 +34,7 @@ export function InpatientGuidelineTopicsPanel({
   session,
   locale,
   active = true,
-  initialTopicId = 'contrast-kidney-hydration',
+  initialTopicId,
 }: {
   admission: InpatientAdmission
   session: SessionContext
@@ -56,19 +44,21 @@ export function InpatientGuidelineTopicsPanel({
 }): React.JSX.Element | null {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const pickerId = useId()
-  const [selectedTopic, setSelectedTopic] = useState<GuidelineTopicId>(initialTopicId)
+  const [selectedTopic, setSelectedTopic] = useState<GuidelineTopicId | undefined>(initialTopicId)
   const basePath = `/api/his/v1/inpatient/admissions/${admission.id}`
   const baseKey = [...inpatientScopeKey(session), admission.id]
   const topicReadQuery = useQuery({
-    queryKey: [...baseKey, 'guideline-topics', selectedTopic],
-    queryFn: ({ signal }) => apiGet(`${basePath}/guideline-topics?topicId=${encodeURIComponent(selectedTopic)}`, guidelineTopicBundleSchema, signal),
+    queryKey: [...baseKey, 'guideline-topics'],
+    queryFn: ({ signal }) => apiGet(`${basePath}/guideline-topics`, guidelineTopicBundleSchema, signal),
     enabled: active,
     retry: false,
   })
   if (!active) return null
-  const topicRead = topicReadQuery.error === null
-    ? topicReadQuery.data?.items.find(item => item.topic.id === selectedTopic)
-    : undefined
+  const items = topicReadQuery.error === null ? (topicReadQuery.data?.items ?? []) : []
+  const activeTopicId = items.some(item => item.topic.id === selectedTopic)
+    ? selectedTopic
+    : items[0]?.topic.id
+  const topicRead = items.find(item => item.topic.id === activeTopicId)
 
   return (
     <section aria-label={t('指南参考意见', 'Guideline reference topics')} className="flex min-w-0 flex-col gap-3">
@@ -91,14 +81,15 @@ export function InpatientGuidelineTopicsPanel({
           <WorkspaceSelect
             id={`${pickerId}-topic-select`}
             ariaLabel={t('指南专题', 'Guideline topic')}
-            value={selectedTopic}
-            items={orderedPickerTopics.map(topicId => ({
-              value: topicId,
-              label: guidelineTopicOptionLabels[topicId][locale === 'zh-CN' ? 0 : 1],
+            placeholder={t('请选择指南专题', 'Select guideline topic')}
+            value={activeTopicId ?? null}
+            items={items.map(item => ({
+              value: item.topic.id,
+              label: locale === 'zh-CN' ? item.topic.titleZh : item.topic.titleEn,
             }))}
             onValueChange={value => {
-              if (value && (guidelineTopicIds as readonly string[]).includes(value)) {
-                setSelectedTopic(value as GuidelineTopicId)
+              if (value) {
+                setSelectedTopic(value)
               }
             }}
           />

@@ -24,6 +24,7 @@ const VOICE_MODULE_METADATA = {
 function bindVoicePort(voice: VoicePort): VoicePort {
   if (voice.attachSttWebSocket !== undefined) return voice
   return {
+    limiter: voice.limiter,
     getConfig: overrides => voice.getConfig(overrides),
     synthesize: (request, overrides, signal) => voice.synthesize(request, overrides, signal),
     openSttSession: input => voice.openSttSession(input),

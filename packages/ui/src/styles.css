@@ -413,12 +413,6 @@
   --clinmesh-font-scale: 1.25;
 }
 
-[data-clinmesh-app="web"],
-[data-clinmesh-app="web"] *,
-[data-clinmesh-app="web"] :lang(zh) {
-  letter-spacing: 0;
-}
-
 :root[data-clinmesh-app="web"] body,
 .clinmesh-web-root[data-clinmesh-app="web"] {
   font-size: calc(0.875rem * var(--clinmesh-font-scale));
@@ -440,6 +434,10 @@
 }
 
 @layer base {
+  [data-clinmesh-app="web"] :lang(zh) {
+    letter-spacing: 0;
+  }
+
   [data-ui-sdk-announcer]:empty {
     display: none;
   }

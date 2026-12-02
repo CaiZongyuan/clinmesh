@@ -31,6 +31,22 @@ import {
 
 export { ArtifactServiceError, type ArtifactServiceErrorCode, type ArtifactSessionScope }
 
+export type ArtifactActor = Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'> & {
+  /**
+   * Authenticated clinician role grants visible together (e.g. a dual-role doctor holding
+   * both `outpatient-doctor` and `inpatient-doctor`).
+   */
+  readonly accessibleRoleCodes?: readonly string[] | undefined
+}
+
+function resolveAllowedRoleCodes(actor: ArtifactActor): readonly string[] {
+  const allowed = actor.accessibleRoleCodes
+  if (allowed !== undefined && allowed.length > 0) {
+    return allowed.includes(actor.roleCode) ? allowed : [actor.roleCode, ...allowed]
+  }
+  return [actor.roleCode]
+}
+
 function normalizeTitle(rawTitle: string): string {
   const trimmed = rawTitle.trim()
   if (trimmed.length === 0) {
@@ -92,17 +108,18 @@ export class ArtifactService {
   }
 
   assertCanAccessArtifact(
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>,
+    actor: ArtifactActor,
     artifact: ArtifactRow,
     sessionScope?: ArtifactSessionScope,
   ): void {
     if (artifact.archived_at !== null) {
       throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
     }
+    const allowedRoleCodes = resolveAllowedRoleCodes(actor)
     if (
       artifact.workspace_id !== actor.workspaceId
       || artifact.epoch !== actor.epoch
-      || artifact.role_code !== actor.roleCode
+      || !allowedRoleCodes.includes(artifact.role_code)
     ) {
       throw new ArtifactServiceError('ARTIFACT_FORBIDDEN', '无权访问其他工作区、纪元或角色的产物。', 403)
     }
@@ -141,7 +158,7 @@ export class ArtifactService {
   }
 
   listArtifacts(
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>,
+    actor: ArtifactActor,
     query: {
       encounterId?: string | null | undefined
       caseId?: string | null | undefined
@@ -158,7 +175,7 @@ export class ArtifactService {
     const { rows, total } = this.#repository.listScopedArtifacts({
       workspaceId: actor.workspaceId,
       epoch: actor.epoch,
-      roleCode: actor.roleCode,
+      roleCodes: resolveAllowedRoleCodes(actor),
       actorId: actor.actorId,
       encounterId: query.encounterId,
       caseId: query.caseId,
@@ -177,7 +194,7 @@ export class ArtifactService {
   }
 
   getArtifactDetail(
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>,
+    actor: ArtifactActor,
     artifactId: string,
     sessionScope?: ArtifactSessionScope,
   ): GetArtifactDetailResponse {
@@ -197,24 +214,51 @@ export class ArtifactService {
   }
 
   listArtifactVersions(
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>,
+    actor: ArtifactActor,
     artifactId: string,
-    sessionScope?: ArtifactSessionScope,
+    options: {
+      sessionScope?: ArtifactSessionScope | undefined
+      limit?: number | undefined
+      cursor?: string | undefined
+      offset?: number | undefined
+    } = {},
   ): ListArtifactVersionsResponse {
     const artifact = this.#repository.getArtifactById(artifactId)
     if (artifact === undefined) {
       throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
     }
-    this.assertCanAccessArtifact(actor, artifact, sessionScope)
-    const versions = this.#repository.listVersions(artifact.id, 100, 0)
+    this.assertCanAccessArtifact(actor, artifact, options.sessionScope)
+    const limit = Math.min(100, Math.max(1, options.limit ?? 50))
+    let beforeRevision: number | undefined
+    let offset = 0
+    if (options.cursor !== undefined) {
+      const revMatch = /^rev:([1-9]\d*)$/.exec(options.cursor)
+      if (revMatch?.[1] !== undefined) {
+        beforeRevision = Number(revMatch[1])
+      } else {
+        const rawOffset = Number(options.cursor)
+        if (Number.isInteger(rawOffset) && rawOffset >= 0) {
+          offset = rawOffset
+        }
+      }
+    } else if (options.offset !== undefined && Number.isInteger(options.offset) && options.offset >= 0) {
+      offset = options.offset
+    }
+    const { rows, total, hasMore } = this.#repository.listVersions(artifact.id, limit, {
+      beforeRevision,
+      offset,
+    })
+    const lastRow = rows[rows.length - 1]
     return {
       artifactId: artifact.id,
-      versions: versions.map(mapVersionSummaryRow),
+      versions: rows.map(mapVersionSummaryRow),
+      total,
+      nextCursor: hasMore && lastRow !== undefined ? `rev:${lastRow.revision}` : null,
     }
   }
 
   getArtifactVersion(
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>,
+    actor: ArtifactActor,
     artifactId: string,
     versionId: string,
     sessionScope?: ArtifactSessionScope,
@@ -295,7 +339,7 @@ export class ArtifactService {
   }
 
   updateArtifact(input: {
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>
+    actor: ArtifactActor
     sessionScope?: ArtifactSessionScope | undefined
     sourceSessionId: string | null
     artifactId: string
@@ -368,7 +412,7 @@ export class ArtifactService {
   }
 
   restoreArtifactVersion(
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>,
+    actor: ArtifactActor,
     artifactId: string,
     targetVersionId: string,
     input: RestoreArtifactVersionRequest,
@@ -432,7 +476,8 @@ export class ArtifactService {
   }
 
   promoteWidgetToArtifact(input: {
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>
+    actor: ArtifactActor
+    roleCode?: string | undefined
     sessionId: string
     callId: string
     scope: ArtifactSessionScope
@@ -444,9 +489,13 @@ export class ArtifactService {
   }): ArtifactMutationResponse {
     const idempotencyScope = `promote-widget:${input.actor.workspaceId}:${input.actor.epoch}`
     const idempotencyKey = input.idempotencyKey?.trim() || `${input.sessionId}:${input.callId}`
+    const persistedRoleCode = input.roleCode ?? input.actor.roleCode
 
     return this.createArtifact({
-      actor: input.actor,
+      actor: {
+        ...input.actor,
+        roleCode: persistedRoleCode,
+      },
       scope: input.scope,
       originatingSessionId: input.sessionId,
       originatingCallId: input.callId,

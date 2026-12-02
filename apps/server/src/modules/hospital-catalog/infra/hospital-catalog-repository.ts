@@ -949,6 +949,19 @@ export class HospitalCatalogRepository {
     )?.config_json
   }
 
+  findHospitalServiceCodeAndConfig(
+    workspaceId: string,
+    epoch: string,
+    serviceId: string,
+  ): { code: string; config_json: string } | undefined {
+    return z.object({ code: z.string(), config_json: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT code, config_json FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ? AND service_id = ?
+      `).get(workspaceId, epoch, serviceId),
+    )
+  }
+
   findActiveExaminationServiceIdByExamCode(
     workspaceId: string,
     epoch: string,

@@ -127,7 +127,7 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
     })
     if (plan.mode === 'frontend') return [['-r', '--filter', '@clinmesh/ui',
-      '--filter', '@clinmesh/web', 'test', ...shardArgs]]
+      '--filter', '@clinmesh/web', '--filter', '@clinmesh/docs', 'test', ...shardArgs]]
     return [['test:packages', '--', ...shardArgs], ['test:scripts', ...shardArgs]]
   }
   if (plan.mode === 'tests') return [

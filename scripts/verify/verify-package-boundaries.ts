@@ -1,4 +1,5 @@
 import { existsSync, globSync, readFileSync } from 'node:fs'
+import { builtinModules } from 'node:module'
 import { posix, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
@@ -10,6 +11,19 @@ import {
   type TableOwnershipEntry,
   type TablePrefixOwnershipEntry,
 } from '../../apps/server/src/kernel/table-ownership.ts'
+import { findHardcodedPackIdViolations } from './verify-no-hardcoded-pack-ids.ts'
+
+const BARE_NODE_BUILTINS = new Set(
+  builtinModules
+    .map(name => name.replace(/^node:/, ''))
+    .filter(name => name.length > 0 && !name.startsWith('_')),
+)
+
+function isNodeBuiltinSpecifier(specifier: string): boolean {
+  if (specifier.startsWith('node:')) return true
+  const rootSegment = specifier.split('/')[0] ?? specifier
+  return BARE_NODE_BUILTINS.has(rootSegment)
+}
 
 export type ServerModuleLayer = 1 | 2 | 3 | 4
 
@@ -1557,6 +1571,25 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     const signals = extractSourceSignals(relPath, content, { collectStrings })
 
     // 2. Shared workspace packages rules (aligned with packages/AGENTS.md)
+    const isPlatformAgnosticCoreSrc = (
+      relPath.startsWith('packages/contracts/src/')
+      || relPath.startsWith('packages/core/src/')
+      || relPath.startsWith('packages/ontology/src/')
+      || isLegacyServerDomain
+    )
+      && relPath !== 'packages/ontology/src/node.ts'
+      && !isTestFile(relPath)
+
+    if (isPlatformAgnosticCoreSrc) {
+      for (const imp of signals.imports) {
+        if (isNodeBuiltinSpecifier(imp.specifier)) {
+          errors.push(
+            `${relPath}:${imp.line}: platform-agnostic core src/** must not import node:* modules (use explicit @clinmesh/ontology/node subpath for Node I/O) ("${imp.specifier}")`,
+          )
+        }
+      }
+    }
+
     if (isContracts) {
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
@@ -1992,6 +2025,11 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     if (hasShell && hasFeature) {
       errors.push(`apps/web/src/shell: cyclic dependency between shell and features: ${cycle.join(' -> ')}`)
     }
+  }
+
+  // 9. Enforce zero hardcoded disease pack or pack-owned topic/order-set IDs in production sources.
+  for (const violation of findHardcodedPackIdViolations(rootDir)) {
+    errors.push(`${violation.path}:${violation.line}: forbidden hardcoded disease pack or topic ID '${violation.packId}'`)
   }
 
   return { errors, checkedFiles }

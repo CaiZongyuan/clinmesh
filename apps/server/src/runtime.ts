@@ -1,10 +1,12 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
 import { createApp } from './app.ts'
+import { createAgentScopeResolver } from './composition/agent-scope-resolver.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
   createDrgInpatientContextAdapter,
@@ -41,6 +43,7 @@ import {
 import { WorkspaceRepository } from './infrastructure/sqlite/workspace-repository.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
+import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
   CommandExecutor,
   ModuleHost,
@@ -103,6 +106,7 @@ import {
   syntheticNhsaMedicationProductSnapshot,
   syntheticWstValueSetSnapshot,
   type CaseSimulationAiPort,
+  type CaseSimulationDsapRouterPort,
   type ScenarioGenerationProvider,
 } from './modules/case-simulation/index.ts'
 import {
@@ -150,6 +154,7 @@ export interface CreateClinMeshRuntimeOptions {
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
   openArtifact?: OpenArtifactServiceOptions
+  llmAllowPrivateHosts?: readonly string[]
   activeReferenceReleaseId?: string
   ai?: {
     apiKey: string
@@ -186,6 +191,13 @@ export interface CreateClinMeshRuntimeOptions {
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
   optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage', OptionalModuleLoaderFn>>
+  diseasePackDirs?: readonly string[]
+  diseasePacks?: readonly unknown[]
+  diseasePackVerifyFingerprint?: boolean
+  hospitalOverlays?: readonly unknown[]
+  includeBuiltinDraftDiseasePacks?: boolean
+  registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
+  skipStartupExamVerification?: boolean
   /** DRG 规则数据包目录（含 manifest.json）；缺省时住院 DRG 预分组返回未配置错误。 */
   drgRulesDirectory?: string
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
@@ -217,6 +229,7 @@ export interface CreateClinMeshRuntimeOptions {
   syntheaProvider?: ScenarioGenerationProvider
   trustedOrigins: string[]
   voice?: ServerVoiceConfig
+  voiceLimits?: Partial<VoiceRateLimitConfig>
   voiceConnectUpstream?: ConnectVoiceUpstream
   webRoot?: string
 }
@@ -231,6 +244,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   })
   let referenceDatabase: ReferenceDatabase | undefined
   let guidelineCorpus: GuidelineCorpus | undefined
+  let providerRegistry: ClinMeshProviderRegistry | undefined
+  let openArtifact: OpenArtifactService | undefined
   let agentSessions: AgentSessionService | undefined
   let dataGovernance: DataGovernanceService | undefined
   let inpatientRef: InpatientService | undefined
@@ -475,11 +490,19 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       workspaces: workspaceRepo,
     })
     const workflow: WorkflowService = new WorkflowService(database, fhir, commands, {
+      createBaselineRuntime: createClinMeshRuntime,
       readInpatientInsuranceSource: (context, target) => {
         if (target.kind !== 'inpatient') throw new Error('Expected an inpatient insurance source')
         return inpatientInsurance.read(context, { kind: 'inpatient', id: target.id })
       },
       assertInpatientInsuranceChangeAllowed: (context, source) => inpatientInsurance.assertFirstSettlementWritable(context, source.target.id),
+      ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
+      ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
+      ...(options.diseasePackVerifyFingerprint === undefined ? {} : { diseasePackVerifyFingerprint: options.diseasePackVerifyFingerprint }),
+      ...(options.hospitalOverlays === undefined ? {} : { hospitalOverlays: options.hospitalOverlays }),
+      ...(options.includeBuiltinDraftDiseasePacks === undefined ? {} : { includeBuiltinDraftDiseasePacks: options.includeBuiltinDraftDiseasePacks }),
+      ...(options.registeredClinicianReviewers === undefined ? {} : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
+      ...(options.skipStartupExamVerification === undefined ? {} : { skipStartupExamVerification: options.skipStartupExamVerification }),
       ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
       investigation,
       ...clockOptions,
@@ -519,6 +542,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
       inpatientData: inpatient.cdsInpatientPort,
     })
+    cds.setDiseasePacks(workflow.diseasePacks)
     const inpatientInsurance = new InpatientInsuranceSource(inpatient)
 
     let initialReferenceReleaseId = options.activeReferenceReleaseId
@@ -667,7 +691,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       scenarioData,
     })
 
-    const providerRegistry = new ClinMeshProviderRegistry({
+    providerRegistry = new ClinMeshProviderRegistry({
       ...(options.ai === undefined
         ? {}
         : {
@@ -684,20 +708,23 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
       ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
       ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+      ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
     })
     const artifacts = new ArtifactService(new ArtifactRepository(database))
-    const openArtifact = new OpenArtifactService({
+    openArtifact = new OpenArtifactService({
       trustedOrigins: options.trustedOrigins,
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
       ...options.openArtifact,
     })
     const visibleCaseReader = createVisibleCaseReader((actor, caseId) => workflow.outpatientService.doctorCaseDetail(actor, caseId))
+    const scopeResolver = createAgentScopeResolver(database)
     agentSessions = await AgentSessionService.open({
       database,
       providers: providerRegistry,
       artifacts,
       openArtifact,
       visibleCaseReader,
+      scopeResolver,
       ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
     })
@@ -716,6 +743,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     })
     const agentRuntime = new AgentRuntimeService({
       agentSessions,
+      agentOutputScorer: workflow.agentOutputScorer,
       artifacts,
       openArtifact,
       modelUsage,
@@ -835,6 +863,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         const { VoiceService, createVoiceModule } = await import('./modules/voice/index.ts')
         const voiceService = new VoiceService({
           config: options.voice,
+          limits: options.voiceLimits,
           connectUpstream: options.voiceConnectUpstream,
           now: options.now,
         })
@@ -1116,6 +1145,97 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       orderSets: workflow.orderSets,
       outpatientPrescriptions: workflow.outpatientPrescriptions,
     })
+    pharmacy.setDiseasePacks(workflow.diseasePacks)
+    const dsapRouterPort: CaseSimulationDsapRouterPort = {
+      readOutpatientClinicalFactLedger: (context, caseId, filter) => (
+        workflow.clinicalFactLedger.readOutpatientLedger(context, caseId, filter)
+      ),
+      recordOutpatientClinicalFactVerification: input => (
+        workflow.clinicalFactLedger.recordOutpatientVerification(input)
+      ),
+      readInpatientClinicalFactLedger: (context, admissionId, filter) => (
+        inpatient.readClinicalFactLedger(context, admissionId, filter)
+      ),
+      recordInpatientClinicalFactVerification: (context, admissionId, body, idempotencyKey) => (
+        inpatient.recordClinicalFactVerification(context, admissionId, body, idempotencyKey)
+      ),
+      ingestLocalBatch: input => workflow.localIngestion.ingestBatch(input),
+      listIdentityQuarantine: (context, query) => workflow.localIngestion.listQuarantineCandidates(context, query),
+      confirmIdentityQuarantineMerge: input => workflow.localIngestion.confirmMerge(input),
+      listDiseasePackCatalog: context => workflow.diseasePacks.listCatalog(context),
+      runDiseasePackExamSuite: (administrator, input) => workflow.diseasePackExam.runExamSuite(administrator, input),
+      activateDiseasePackWithGate: (administrator, input, idempotencyKey) => (
+        workflow.diseasePackExam.activatePackWithGate(administrator, input, idempotencyKey)
+      ),
+      readOutpatientDiseasePacks: (context, caseId) => workflow.diseasePacks.readOutpatientPacks(context, caseId),
+      toggleOutpatientDiseasePack: (context, caseId, packId, body, idempotencyKey) => (
+        workflow.diseasePacks.toggleOutpatientPack(context, caseId, packId, body, idempotencyKey)
+      ),
+      readOutpatientDiseasePackTaskReadiness: (context, caseId, packId, taskId) => (
+        workflow.diseasePacks.readOutpatientTaskReadiness(context, caseId, packId, taskId)
+      ),
+      readOutpatientDiseasePackTaskFacts: (context, caseId, packId, taskId) => (
+        workflow.diseasePacks.readOutpatientTaskFacts(context, caseId, packId, taskId)
+      ),
+      authorizeOutpatientDiseasePackTool: ({ context, caseId, packId, rawBody }) => (
+        workflow.diseasePacks.authorizePackToolInvocation({
+          context,
+          packId,
+          rawBody,
+          subjectId: caseId,
+          subjectKind: 'outpatient',
+        })
+      ),
+      readOutpatientDiseasePackKnowledge: (context, caseId, packId, query) => (
+        workflow.knowledgeSemantics.readOutpatientKnowledge(context, caseId, packId, query)
+      ),
+      readInpatientDiseasePacks: (context, admissionId) => inpatient.readDiseasePacks(context, admissionId),
+      toggleInpatientDiseasePack: (context, admissionId, packId, body, idempotencyKey) => (
+        inpatient.toggleDiseasePack(context, admissionId, packId, body, idempotencyKey)
+      ),
+      readInpatientDiseasePackTaskReadiness: (context, admissionId, packId, taskId) => (
+        inpatient.readDiseasePackTaskReadiness(context, admissionId, packId, taskId)
+      ),
+      readInpatientDiseasePackTaskFacts: (context, admissionId, packId, taskId) => (
+        inpatient.readDiseasePackTaskFacts(context, admissionId, packId, taskId)
+      ),
+      authorizeInpatientDiseasePackTool: ({ context, admissionId, packId, rawBody }) => (
+        inpatient.authorizeDiseasePackTool(context, admissionId, packId, rawBody)
+      ),
+      readInpatientDiseasePackKnowledge: (context, admissionId, packId, query) => (
+        workflow.knowledgeSemantics.readInpatientKnowledge(inpatient, context, admissionId, packId, query)
+      ),
+      readOutpatientClinicalPrompts: (context, caseId, query) => (
+        workflow.promptCards.readOutpatientPrompts(context, caseId, query)
+      ),
+      dismissOutpatientClinicalPrompt: (context, input, idempotencyKey) => (
+        workflow.promptCards.dismissOutpatientPrompt(context, input, idempotencyKey)
+      ),
+      readInpatientClinicalPrompts: (context, admissionId, query) => (
+        workflow.promptCards.readInpatientPrompts(inpatient, context, admissionId, query)
+      ),
+      dismissInpatientClinicalPrompt: (context, input, idempotencyKey) => (
+        workflow.promptCards.dismissInpatientPrompt(inpatient, context, input, idempotencyKey)
+      ),
+      readConceptVocabularyCatalog: (context, query) => (
+        workflow.knowledgeSemantics.readConceptVocabularyCatalog(context, query)
+      ),
+      runKnowledgeClaimDraftPipeline: (context, rawBody) => (
+        workflow.knowledgePipeline.runDraftPipeline(context, rawBody)
+      ),
+      buildGuidelineDiffReport: (context, rawBody) => (
+        workflow.knowledgePipeline.buildGuidelineDiffReport(context, rawBody)
+      ),
+      adjudicateGuidelineConflict: (context, rawBody) => (
+        workflow.knowledgePipeline.adjudicateGuidelineConflict(context, rawBody)
+      ),
+      buildConceptMappingImpactReport: (context, rawBody) => (
+        workflow.knowledgePipeline.buildConceptMappingImpactReport(context, rawBody)
+      ),
+      searchGuidelinesWithSynonyms: (context, rawBody) => (
+        workflow.knowledgePipeline.searchGuidelinesWithSynonyms(context, rawBody)
+      ),
+    }
     workflow.attachRuntimePorts({
       billing,
       cds,
@@ -1169,6 +1289,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           aiTimeoutMs,
           caseSimulation,
           diagnosticsRepo,
+          dsap: dsapRouterPort,
           generationAbortSignal: generationAbort.signal,
           processLisOrder: input => workflow.processLisOrder(input),
           workspaceRepo,
@@ -1437,6 +1558,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       dataGovernance,
       database,
       diagnostics,
+      diseasePacks: workflow.diseasePacks,
       drgCn,
       dispatchPending,
       dispatchPatientPersonaJobs,
@@ -1523,7 +1645,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         }
       })
       await runAsyncCleanup(async () => {
-        await agentSessions?.close()
+        if (agentSessions !== undefined) {
+          await agentSessions.close()
+        } else {
+          openArtifact?.close()
+          await providerRegistry?.close()
+        }
       })
     } finally {
       runCleanup(() => {

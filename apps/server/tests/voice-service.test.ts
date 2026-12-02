@@ -11,11 +11,13 @@ import {
   voiceSttServerMessageSchema,
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
+import { readServerConfig } from '../src/config.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { startServer } from '../src/server.ts'
 import {
   DEFAULT_DASHSCOPE_WS_URL,
   resolveBailianCredentials,
+  VoiceServiceError,
   type ConnectVoiceUpstream,
   type ResolvedBailianCredentials,
   type VoiceUpstreamSocket,
@@ -25,6 +27,11 @@ import {
   repairFinishedWav,
   synthesizeSambertWav,
 } from '../src/infrastructure/voice/sambert-tts-client.ts'
+import {
+  DEFAULT_VOICE_RATE_LIMIT_CONFIG,
+  VoiceRateLimiter,
+  type VoiceRateLimitConfig,
+} from '../src/infrastructure/voice/voice-rate-limiter.ts'
 
 interface FakeUpstreamController {
   socket: VoiceUpstreamSocket
@@ -301,6 +308,105 @@ describe('Sambert TTS & Paraformer STT upstream clients', () => {
     expect(fakeHold.sentText.some(item => item.includes('"action":"finish-task"'))).toBe(true)
     fakeHold.emitText({ header: { event: 'task-finished' } })
     expect(holdFinals).toEqual(['最近有没有胸痛，活动后气促？'])
+  })
+
+  it('safely ignores malformed JSON and schema-invalid Bailian WS frames in Paraformer and Sambert clients (#641)', async () => {
+    // 1. Paraformer: malformed text frames must never crash or fire bogus callbacks, and subsequent valid frames still work
+    const fakeParaformer = createFakeUpstream()
+    const readyEvents: number[] = []
+    const interims: string[] = []
+    const finals: string[] = []
+    const empties: number[] = []
+    const errors: Array<{ code: string; message: string }> = []
+
+    const session = await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fakeParaformer.socket,
+      mode: 'continuous',
+      callbacks: {
+        onReady: () => { readyEvents.push(1) },
+        onInterim: (text) => { interims.push(text) },
+        onFinal: (text) => { finals.push(text) },
+        onEmpty: () => { empties.push(1) },
+        onError: (code, message) => { errors.push({ code, message }) },
+      },
+    })
+
+    const malformedParaformerFrames: readonly unknown[] = [
+      '{not-valid-json',
+      'null',
+      '123',
+      '"plain-string"',
+      '[]',
+      {},
+      { header: null },
+      { header: 'task-started' },
+      { header: { event: '' } },
+      { header: { event: 123 } },
+      { header: { event: 'task-failed', error_code: 500, error_message: ['bad'] } },
+      { header: { event: 'result-generated' }, payload: 'corrupt-payload' },
+      { header: { event: 'result-generated' }, payload: { output: 'corrupt-output' } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: 'corrupt-sentence' } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 42, sentence_end: true } } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 'bad', sentence_end: 'true' } } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 'bad', heartbeat: 'yes' } } } },
+    ]
+    for (const frame of malformedParaformerFrames) {
+      expect(() => fakeParaformer.emitText(frame)).not.toThrow()
+    }
+    expect(readyEvents).toEqual([])
+    expect(interims).toEqual([])
+    expect(finals).toEqual([])
+    expect(empties).toEqual([])
+    expect(errors).toEqual([])
+    expect(fakeParaformer.closed).toBe(false)
+
+    // Valid frames after malformed noise still process normally
+    fakeParaformer.emitText({ header: { event: 'task-started', task_id: 't1' }, payload: {} })
+    fakeParaformer.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: '血常规复查', sentence_end: true } } },
+    })
+    expect(readyEvents).toEqual([1])
+    expect(finals).toEqual(['血常规复查'])
+    session.cancel()
+
+    // 2. Sambert: malformed control frames must be ignored without rejecting or resolving prematurely
+    const fakeSambert = createFakeUpstream()
+    const rawWav = makeSentinelWav(320)
+    const wavPromise = synthesizeSambertWav({
+      credentials,
+      connectUpstream: async () => fakeSambert.socket,
+      text: '请明天空腹复查肝功能。',
+      voice: 'sambert-zhiyue-v1',
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const malformedSambertFrames: readonly unknown[] = [
+      '{broken-json',
+      'null',
+      '[]',
+      '42',
+      {},
+      { header: null },
+      { header: { event: 123 } },
+      { header: { event: '' } },
+      { header: { event: 'task-failed', error_code: 500 } },
+      { header: { event: 'task-failed', error_message: { bad: true } } },
+      { header: { event: 'task-finished' }, payload: 'non-object-payload' },
+    ]
+    for (const frame of malformedSambertFrames) {
+      expect(() => fakeSambert.emitText(frame)).not.toThrow()
+    }
+    expect(fakeSambert.closed).toBe(false)
+
+    // Subsequent valid audio + task-finished resolves cleanly
+    fakeSambert.emitText({ header: { event: 'task-started' }, payload: {} })
+    fakeSambert.emitBinary(rawWav)
+    fakeSambert.emitText({ header: { event: 'task-finished' }, payload: { usage: { characters: 11 } } })
+    const repaired = await wavPromise
+    const view = new DataView(repaired.buffer, repaired.byteOffset, repaired.byteLength)
+    expect(view.getUint32(40, true)).toBe(320)
   })
 })
 
@@ -601,5 +707,669 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+})
+
+describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
+  async function createRuntimeWithLimits(options?: {
+    bailianToken?: string
+    connectUpstream?: ConnectVoiceUpstream
+    voiceLimits?: Partial<VoiceRateLimitConfig>
+    now?: () => Date
+  }) {
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-voice-limit-test-'))
+    tempDirectories.push(dir)
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-characters-minimum-0001',
+      cursorSecret: 'test-cursor-secret-32-characters-minimum-01',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: 'ClinMesh-test-password-2026!',
+      localProviders: { enabled: false },
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      ...(options?.bailianToken ? { voice: { bailianToken: options.bailianToken } } : {}),
+      ...(options?.voiceLimits ? { voiceLimits: options.voiceLimits } : {}),
+      ...(options?.connectUpstream ? { voiceConnectUpstream: options.connectUpstream } : {}),
+      ...(options?.now ? { now: options.now } : {}),
+    })
+    activeRuntimes.push(runtime)
+    return runtime
+  }
+
+  async function signInAs(
+    runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+    email: string,
+  ): Promise<string> {
+    const res = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        email,
+        password: 'ClinMesh-test-password-2026!',
+      }),
+    })
+    expect(res.status).toBe(200)
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    expect(cookie.length).toBeGreaterThan(0)
+    return cookie
+  }
+
+  type WsUpgradeOutcome =
+    | { ok: true; ws: WebSocket }
+    | { ok: false; status: number; retryAfter: string | undefined; body: unknown }
+
+  function connectWsOrReject(
+    wsUrl: string,
+    cookie: string,
+  ): Promise<WsUpgradeOutcome> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, {
+        headers: {
+          Cookie: cookie,
+          Origin: 'http://localhost',
+        },
+      })
+      let settled = false
+      ws.once('open', () => {
+        if (settled) return
+        settled = true
+        resolve({ ok: true, ws })
+      })
+      ws.once('unexpected-response', (_req, res) => {
+        if (settled) return
+        settled = true
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+        res.once('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8')
+          let body: unknown = text
+          try { body = JSON.parse(text) } catch { /* leave as text */ }
+          const rawRetry = res.headers['retry-after']
+          const retryAfter = Array.isArray(rawRetry) ? rawRetry[0] : rawRetry
+          resolve({
+            ok: false,
+            status: res.statusCode ?? 0,
+            retryAfter,
+            body,
+          })
+        })
+      })
+      ws.once('error', (error) => {
+        if (settled) return
+        settled = true
+        reject(error)
+      })
+    })
+  }
+
+  async function waitForCondition(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for condition after ${timeoutMs}ms`)
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  it('mounts voiceLimits unconditionally on ServerConfig even in BYOK-only deployments without server DashScope tokens', () => {
+    const baseEnv = {
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+    }
+    const defaultConfig = readServerConfig(baseEnv, '/clinmesh-voice-config-isolated')
+    expect(defaultConfig.voice).toBeUndefined()
+    expect(defaultConfig.voiceLimits).toEqual(DEFAULT_VOICE_RATE_LIMIT_CONFIG)
+
+    const overriddenConfig = readServerConfig({
+      ...baseEnv,
+      CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: '3',
+      CLINMESH_VOICE_STT_MAX_CONCURRENT_GLOBAL: '24',
+      CLINMESH_VOICE_STT_IDLE_TIMEOUT_MS: '45000',
+      CLINMESH_VOICE_STT_MAX_CONTROL_PER_MIN: '40',
+      CLINMESH_VOICE_STT_CONTROL_BURST: '12',
+      CLINMESH_VOICE_STT_MAX_AUDIO_BYTES_PER_SEC: '128000',
+      CLINMESH_VOICE_STT_AUDIO_BURST_BYTES: '300000',
+      CLINMESH_VOICE_STT_MAX_AUDIO_FRAMES_PER_SEC: '90',
+      CLINMESH_VOICE_STT_AUDIO_BURST_FRAMES: '140',
+      CLINMESH_VOICE_TTS_MAX_CONCURRENT_PER_USER: '4',
+      CLINMESH_VOICE_TTS_MAX_CONCURRENT_GLOBAL: '20',
+      CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER: '50',
+      CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL: '200',
+    }, '/clinmesh-voice-config-isolated')
+    expect(overriddenConfig.voice).toBeUndefined()
+    expect(overriddenConfig.voiceLimits).toEqual({
+      sttMaxConcurrentPerUser: 3,
+      sttMaxConcurrentGlobal: 24,
+      sttIdleTimeoutMs: 45_000,
+      sttMaxControlPerMin: 40,
+      sttControlBurst: 12,
+      sttMaxAudioBytesPerSec: 128_000,
+      sttAudioBurstBytes: 300_000,
+      sttMaxAudioFramesPerSec: 90,
+      sttAudioBurstFrames: 140,
+      ttsMaxConcurrentPerUser: 4,
+      ttsMaxConcurrentGlobal: 20,
+      ttsMaxRequestsPerMinPerUser: 50,
+      ttsMaxRequestsPerMinGlobal: 200,
+    })
+
+    expect(() => readServerConfig({
+      ...baseEnv,
+      CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: '0',
+    })).toThrow()
+    expect(() => readServerConfig({
+      ...baseEnv,
+      CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER: '-5',
+    })).toThrow()
+  })
+
+  it('allows sustained 16kHz PCM16 streams (AudioWorklet + 48kHz/96kHz ScriptProcessorNode) with zero false positives and rejects floods deterministically', () => {
+    let nowMs = 1_000_000
+    const limiter = new VoiceRateLimiter({ now: () => nowMs })
+
+    // 1. AudioWorklet cadence: 1600 samples = 3200 bytes every 100ms (10 fps, 32 KB/s) for 60s
+    const workletAttempt = limiter.acquireSttConnection('actor-worklet')
+    expect(workletAttempt.allowed).toBe(true)
+    if (!workletAttempt.allowed) return
+    for (let i = 0; i < 600; i += 1) {
+      expect(workletAttempt.lease.consumeAudio(3_200)).toEqual({ allowed: true })
+      nowMs += 100
+    }
+    workletAttempt.lease.release()
+    // Double release is strictly idempotent and never drops below 0
+    workletAttempt.lease.release()
+    expect(limiter.activeSttGlobal).toBe(0)
+    expect(limiter.activeSttForUser('actor-worklet')).toBe(0)
+
+    // 2. ScriptProcessorNode @ 48kHz (bufferSize=2048 -> ~23.4375 fps, ~1366 bytes/frame, ~32 KB/s) for 60s
+    const sp48Attempt = limiter.acquireSttConnection('actor-sp48')
+    expect(sp48Attempt.allowed).toBe(true)
+    if (!sp48Attempt.allowed) return
+    const sp48IntervalMs = (2048 / 48_000) * 1_000
+    for (let i = 0; i < 1_400; i += 1) {
+      expect(sp48Attempt.lease.consumeAudio(1_366)).toEqual({ allowed: true })
+      nowMs += sp48IntervalMs
+    }
+    sp48Attempt.lease.release()
+
+    // 3. ScriptProcessorNode @ 96kHz (bufferSize=2048 -> ~46.875 fps, ~682 bytes/frame, ~32 KB/s) for 60s
+    const sp96Attempt = limiter.acquireSttConnection('actor-sp96')
+    expect(sp96Attempt.allowed).toBe(true)
+    if (!sp96Attempt.allowed) return
+    const sp96IntervalMs = (2048 / 96_000) * 1_000
+    for (let i = 0; i < 2_800; i += 1) {
+      expect(sp96Attempt.lease.consumeAudio(682)).toEqual({ allowed: true })
+      nowMs += sp96IntervalMs
+    }
+    sp96Attempt.lease.release()
+
+    // 4. Bandwidth flood (sending 64 KB bursts at t=0 quickly exceeds 256 KB burst)
+    const bwFloodAttempt = limiter.acquireSttConnection('actor-bw-flood')
+    expect(bwFloodAttempt.allowed).toBe(true)
+    if (!bwFloodAttempt.allowed) return
+    for (let i = 0; i < 4; i += 1) {
+      expect(bwFloodAttempt.lease.consumeAudio(64_000)).toEqual({ allowed: true })
+    }
+    const bwDenied = bwFloodAttempt.lease.consumeAudio(64_000)
+    expect(bwDenied.allowed).toBe(false)
+    if (!bwDenied.allowed) {
+      expect(bwDenied.reason).toBe('rate-limit')
+      expect(bwDenied.retryAfterSec).toBeGreaterThanOrEqual(1)
+    }
+    bwFloodAttempt.lease.release()
+
+    // 5. Frame-rate flood (sending tiny 8-byte frames at t=0 exceeds 120-frame burst)
+    const fpsFloodAttempt = limiter.acquireSttConnection('actor-fps-flood')
+    expect(fpsFloodAttempt.allowed).toBe(true)
+    if (!fpsFloodAttempt.allowed) return
+    for (let i = 0; i < 120; i += 1) {
+      expect(fpsFloodAttempt.lease.consumeAudio(8)).toEqual({ allowed: true })
+    }
+    const fpsDenied = fpsFloodAttempt.lease.consumeAudio(8)
+    expect(fpsDenied.allowed).toBe(false)
+    if (!fpsDenied.allowed) {
+      expect(fpsDenied.reason).toBe('rate-limit')
+      expect(fpsDenied.retryAfterSec).toBeGreaterThanOrEqual(1)
+    }
+    fpsFloodAttempt.lease.release()
+    expect(limiter.activeSttGlobal).toBe(0)
+  })
+
+  it('enforces /api/voice/stt per-user & global concurrency (429 + Retry-After) in BYOK-only mode and releases slots on abrupt drop', async () => {
+    // BYOK-only runtime: NO server bailianToken configured
+    const runtime = await createRuntimeWithLimits({
+      voiceLimits: {
+        sttMaxConcurrentPerUser: 2,
+        sttMaxConcurrentGlobal: 3,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+    const opened: WebSocket[] = []
+
+    try {
+      // Doctor opens 2 concurrent STT sockets (reaches per-user limit of 2)
+      const c1 = await connectWsOrReject(wsUrl, doctorCookie)
+      const c2 = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(c1.ok).toBe(true)
+      expect(c2.ok).toBe(true)
+      if (c1.ok) opened.push(c1.ws)
+      if (c2.ok) opened.push(c2.ws)
+      expect(runtime.voice!.limiter!.activeSttGlobal).toBe(2)
+
+      // 3rd connection for same doctor is rejected with HTTP 429 + Retry-After + JSON error envelope
+      const c3 = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(c3.ok).toBe(false)
+      if (!c3.ok) {
+        expect(c3.status).toBe(429)
+        expect(c3.retryAfter).toBe('1')
+        expect(c3.body).toMatchObject({
+          error: {
+            code: 'VOICE_CONCURRENCY_LIMIT',
+            message: expect.any(String),
+          },
+        })
+      }
+
+      // Different user (admin) can still connect (global count becomes 3 / 3)
+      const adminConn = await connectWsOrReject(wsUrl, adminCookie)
+      expect(adminConn.ok).toBe(true)
+      if (adminConn.ok) opened.push(adminConn.ws)
+      expect(runtime.voice!.limiter!.activeSttGlobal).toBe(3)
+
+      // 3rd user (registrar) hits global concurrency limit (3 / 3) -> 429 + Retry-After
+      const registrarConn = await connectWsOrReject(wsUrl, registrarCookie)
+      expect(registrarConn.ok).toBe(false)
+      if (!registrarConn.ok) {
+        expect(registrarConn.status).toBe(429)
+        expect(registrarConn.retryAfter).toBe('1')
+        expect(registrarConn.body).toMatchObject({
+          error: {
+            code: 'VOICE_CONCURRENCY_LIMIT',
+            message: expect.any(String),
+          },
+        })
+      }
+
+      // Abruptly terminate all sockets (simulates TCP drop without clean WS close)
+      for (const ws of opened.splice(0)) {
+        ws.terminate()
+      }
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+      expect(runtime.voice!.limiter!.activeSttGlobal).toBe(0)
+      expect(runtime.voice!.limiter!.activeSttForUser('actor-outpatient-doctor')).toBe(0)
+
+      // Subsequent connection from doctor succeeds cleanly after slot release
+      const recovered = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(recovered.ok).toBe(true)
+      if (recovered.ok) {
+        recovered.ws.close()
+      }
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+    } finally {
+      for (const ws of opened) {
+        try { ws.terminate() } catch { /* ignore */ }
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('closes silent /api/voice/stt connections on idle timeout and frees their concurrency slot', async () => {
+    const runtime = await createRuntimeWithLimits({
+      voiceLimits: {
+        sttMaxConcurrentPerUser: 1,
+        sttIdleTimeoutMs: 120,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+
+    try {
+      const conn = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(conn.ok).toBe(true)
+      if (!conn.ok) return
+
+      const result = await new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        conn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        conn.ws.once('close', (code) => {
+          resolve({ messages, closeCode: code })
+        })
+      })
+
+      expect(result.messages).toEqual([
+        {
+          type: 'error',
+          code: 'VOICE_IDLE_TIMEOUT',
+          message: expect.stringMatching(/inactivity/i),
+        },
+      ])
+      expect(result.closeCode).toBe(4008)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+
+      // Slot is freed so the same user can immediately reconnect
+      const next = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(next.ok).toBe(true)
+      if (next.ok) next.ws.close()
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('rejects and closes /api/voice/stt connections on JSON control floods (aborting in-flight handshakes) and binary audio floods', async () => {
+    const observedSignals: AbortSignal[] = []
+    const slowConnectUpstream: ConnectVoiceUpstream = async (_creds, signal) => {
+      if (signal !== undefined) observedSignals.push(signal)
+      return await new Promise<VoiceUpstreamSocket>((_resolve, reject) => {
+        const onAbort = () => {
+          reject(new VoiceServiceError('VOICE_SESSION_ABORTED', 'Voice request was cancelled'))
+        }
+        if (signal?.aborted) {
+          onAbort()
+          return
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+
+    const runtime = await createRuntimeWithLimits({
+      connectUpstream: slowConnectUpstream,
+      voiceLimits: {
+        sttControlBurst: 3,
+        sttMaxControlPerMin: 6,
+        sttAudioBurstBytes: 8_192,
+        sttMaxAudioBytesPerSec: 4_096,
+        sttAudioBurstFrames: 4,
+        sttMaxAudioFramesPerSec: 4,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+
+    try {
+      // 1. Control frame flood (`start` spam) -> rejected on 4th frame, closed with 1008, and previous in-flight handshakes aborted
+      const controlConn = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(controlConn.ok).toBe(true)
+      if (!controlConn.ok) return
+      const controlClose = new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        controlConn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        controlConn.ws.once('close', (code) => resolve({ messages, closeCode: code }))
+      })
+      for (let i = 0; i < 4; i += 1) {
+        controlConn.ws.send(JSON.stringify({
+          type: 'start',
+          mode: 'hold',
+          sampleRate: 16_000,
+          apiKey: 'sk-byok-control-flood-test',
+        }))
+      }
+      const controlResult = await controlClose
+      expect(controlResult.closeCode).toBe(1008)
+      expect(controlResult.messages.some(m => m.type === 'error' && m.code === 'VOICE_RATE_LIMITED')).toBe(true)
+      expect(observedSignals.length).toBe(3)
+      expect(observedSignals.every(s => s.aborted)).toBe(true)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+
+      // 2. Binary audio bandwidth flood (3 x 4096 bytes > 8192 burst) -> closed with 1008
+      const bwConn = await connectWsOrReject(wsUrl, adminCookie)
+      expect(bwConn.ok).toBe(true)
+      if (!bwConn.ok) return
+      const bwClose = new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        bwConn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        bwConn.ws.once('close', (code) => resolve({ messages, closeCode: code }))
+      })
+      const chunk4k = new Uint8Array(4_096)
+      bwConn.ws.send(chunk4k, { binary: true })
+      bwConn.ws.send(chunk4k, { binary: true })
+      bwConn.ws.send(chunk4k, { binary: true })
+      const bwResult = await bwClose
+      expect(bwResult.closeCode).toBe(1008)
+      expect(bwResult.messages).toContainEqual({
+        type: 'error',
+        code: 'VOICE_RATE_LIMITED',
+        message: expect.stringMatching(/bandwidth/i),
+      })
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+
+      // 3. Binary audio frame-rate flood (5 x 16 bytes > 4-frame burst) -> closed with 1008
+      const fpsConn = await connectWsOrReject(wsUrl, registrarCookie)
+      expect(fpsConn.ok).toBe(true)
+      if (!fpsConn.ok) return
+      const fpsClose = new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        fpsConn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        fpsConn.ws.once('close', (code) => resolve({ messages, closeCode: code }))
+      })
+      const tinyChunk = new Uint8Array(16)
+      for (let i = 0; i < 5; i += 1) {
+        fpsConn.ws.send(tinyChunk, { binary: true })
+      }
+      const fpsResult = await fpsClose
+      expect(fpsResult.closeCode).toBe(1008)
+      expect(fpsResult.messages).toContainEqual({
+        type: 'error',
+        code: 'VOICE_RATE_LIMITED',
+        message: expect.stringMatching(/frame rate/i),
+      })
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('enforces POST /api/voice/tts per-user & global concurrency (429 + Retry-After + error envelope) in BYOK-only mode and releases slots on error', async () => {
+    const rawWav = makeSentinelWav(256)
+    const pendingResolvers: Array<(fail?: boolean) => void> = []
+    const connectUpstream: ConnectVoiceUpstream = async () => {
+      const fakeTts = createFakeUpstream()
+      fakeTts.onClientText((payload) => {
+        if (payload.includes('"action":"run-task"')) {
+          pendingResolvers.push((fail = false) => {
+            if (fail) {
+              fakeTts.emitText({
+                header: { event: 'task-failed', error_code: 'UPSTREAM_ERR', error_message: 'Synthetic upstream failure' },
+              })
+              return
+            }
+            fakeTts.emitText({ header: { event: 'task-started' } })
+            fakeTts.emitBinary(rawWav)
+            fakeTts.emitText({ header: { event: 'task-finished' } })
+          })
+        }
+      })
+      return fakeTts.socket
+    }
+
+    // BYOK-only runtime (no server bailianToken)
+    const runtime = await createRuntimeWithLimits({
+      connectUpstream,
+      voiceLimits: {
+        ttsMaxConcurrentPerUser: 2,
+        ttsMaxConcurrentGlobal: 3,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const callTts = (cookie: string, text: string) => runtime.app.request('/api/voice/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-byok-tts-limit-test',
+      },
+      body: JSON.stringify({ text }),
+    })
+
+    // 2 concurrent requests for the same doctor are allowed (fast interrupt() + speak())
+    const req1 = callTts(doctorCookie, '第一句合成')
+    await waitForCondition(() => pendingResolvers.length === 1)
+    const req2 = callTts(doctorCookie, '第二句合成')
+    await waitForCondition(() => pendingResolvers.length === 2)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(2)
+
+    // 3rd concurrent request from same doctor gets 429 + Retry-After + standard error envelope
+    const req3 = await callTts(doctorCookie, '第三句超限')
+    expect(req3.status).toBe(429)
+    expect(req3.headers.get('retry-after')).toBe('1')
+    const req3Json = await req3.json() as { error: { code: string; correlationId: string; message: string } }
+    expect(req3Json.error.code).toBe('VOICE_CONCURRENCY_LIMIT')
+    expect(req3Json.error.correlationId.length).toBeGreaterThan(0)
+    expect(req3Json.error.message.length).toBeGreaterThan(0)
+
+    // Admin takes the 3rd global slot (global = 3 / 3)
+    const adminReq = callTts(adminCookie, '管理员合成')
+    await waitForCondition(() => pendingResolvers.length === 3)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(3)
+
+    // Registrar hits global concurrency cap (3 / 3) -> 429 + Retry-After
+    const registrarRes = await callTts(registrarCookie, '挂号员超限')
+    expect(registrarRes.status).toBe(429)
+    expect(registrarRes.headers.get('retry-after')).toBe('1')
+    const registrarJson = await registrarRes.json() as { error: { code: string; correlationId: string } }
+    expect(registrarJson.error.code).toBe('VOICE_CONCURRENCY_LIMIT')
+    expect(registrarJson.error.correlationId.length).toBeGreaterThan(0)
+
+    // Complete 1st with error, 2nd & 3rd with success -> ALL slots released cleanly
+    pendingResolvers[0]!(true)
+    pendingResolvers[1]!(false)
+    pendingResolvers[2]!(false)
+
+    const [res1, res2, resAdmin] = await Promise.all([req1, req2, adminReq])
+    expect(res1.status).toBe(502)
+    expect(res2.status).toBe(200)
+    expect(resAdmin.status).toBe(200)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(0)
+    expect(runtime.voice!.limiter!.activeTtsForUser('actor-outpatient-doctor')).toBe(0)
+
+    // Subsequent TTS request succeeds immediately (no leaked concurrency slot from failed req1)
+    const recoveredReq = callTts(doctorCookie, '恢复后合成')
+    await waitForCondition(() => pendingResolvers.length === 4)
+    pendingResolvers[3]!(false)
+    const recoveredRes = await recoveredReq
+    expect(recoveredRes.status).toBe(200)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(0)
+  })
+
+  it('enforces POST /api/voice/tts per-user & global rate limits with Retry-After and deterministic clock recovery', async () => {
+    let nowMs = Date.now()
+    const rawWav = makeSentinelWav(128)
+    const connectUpstream: ConnectVoiceUpstream = async () => {
+      const fakeTts = createFakeUpstream()
+      fakeTts.onClientText((payload) => {
+        if (payload.includes('"action":"run-task"')) {
+          fakeTts.emitText({ header: { event: 'task-started' } })
+          fakeTts.emitBinary(rawWav)
+          fakeTts.emitText({ header: { event: 'task-finished' } })
+        }
+      })
+      return fakeTts.socket
+    }
+
+    const runtime = await createRuntimeWithLimits({
+      connectUpstream,
+      now: () => new Date(nowMs),
+      voiceLimits: {
+        ttsMaxConcurrentPerUser: 2,
+        ttsMaxConcurrentGlobal: 16,
+        ttsMaxRequestsPerMinPerUser: 2,
+        ttsMaxRequestsPerMinGlobal: 3,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const callTts = (cookie: string, text: string) => runtime.app.request('/api/voice/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-byok-tts-rate-test',
+      },
+      body: JSON.stringify({ text }),
+    })
+
+    // Doctor consumes 2 per-user tokens (and 2 of 3 global tokens)
+    expect((await callTts(doctorCookie, '第一条')).status).toBe(200)
+    expect((await callTts(doctorCookie, '第二条')).status).toBe(200)
+
+    // Doctor's 3rd request hits per-user rate limit (2/min -> 30s per token)
+    const doctorLimited = await callTts(doctorCookie, '第三条')
+    expect(doctorLimited.status).toBe(429)
+    expect(doctorLimited.headers.get('retry-after')).toBe('30')
+    const doctorJson = await doctorLimited.json() as { error: { code: string; correlationId: string; message: string } }
+    expect(doctorJson.error.code).toBe('VOICE_RATE_LIMITED')
+    expect(doctorJson.error.correlationId.length).toBeGreaterThan(0)
+
+    // Admin still has per-user quota and takes the 3rd global token
+    expect((await callTts(adminCookie, '管理员一条')).status).toBe(200)
+
+    // Registrar hits global rate limit (3/min -> 20s per token)
+    const globalLimited = await callTts(registrarCookie, '挂号员一条')
+    expect(globalLimited.status).toBe(429)
+    expect(globalLimited.headers.get('retry-after')).toBe('20')
+    const globalJson = await globalLimited.json() as { error: { code: string; correlationId: string } }
+    expect(globalJson.error.code).toBe('VOICE_RATE_LIMITED')
+    expect(globalJson.error.correlationId.length).toBeGreaterThan(0)
+
+    // Advance deterministic clock by 30s -> both doctor (30s refill) and global (1.5 tokens refilled) recover
+    nowMs += 30_000
+    expect((await callTts(doctorCookie, '恢复后医生一条')).status).toBe(200)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(0)
   })
 })

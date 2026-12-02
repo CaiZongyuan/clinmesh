@@ -575,9 +575,26 @@ export class InpatientSurgeryService {
       if (assistant && assistant.id === surgeon.id) {
         throw new InpatientError('INPATIENT_SURGERY_PRACTITIONER_CONFLICT', '主刀医师与第一助手不能为同一人', 400)
       }
-      const quality = pciSelectionProcedureCodes.includes(item.coding.code)
+      const indicationCheck = this.#unit.cds.checkOrderIndication({
+        asOf: now,
+        candidateCodes: [item.coding.code, item.id],
+        catalogItemId: item.id,
+        context,
+        gate: 'inpatient-pci-plan',
+        itemCode: item.coding.code,
+        orderDisplay: item.coding.display,
+        orderKind: 'procedure',
+        subject: { id: admission.id, kind: 'inpatient', patientId: admission.patientId },
+      })
+      const pciCheck = pciSelectionProcedureCodes.includes(item.coding.code)
+        ? this.#unit.cds.evaluateInpatientPciPlanQuality(context, { admissionId: admission.id })
+        : undefined
+      const combinedCheck = pciCheck === undefined
+        ? indicationCheck
+        : this.#unit.cds.mergeChecks(pciCheck, indicationCheck)
+      const quality = combinedCheck.redLines.length > 0 || combinedCheck.alerts.length > 0 || pciSelectionProcedureCodes.includes(item.coding.code)
         ? this.#unit.cds.enforceClinicalQuality(context, {
-            check: this.#unit.cds.evaluateInpatientPciPlanQuality(context, { admissionId: admission.id }),
+            check: combinedCheck,
             operation: 'inpatient.surgery.request',
             override: input.clinicalOverride,
             patientId: admission.patientId,

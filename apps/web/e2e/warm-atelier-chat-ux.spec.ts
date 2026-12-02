@@ -74,11 +74,24 @@ test('Warm Atelier skin framework, /chat single header & sidebar peek, edge tick
     const sidebar = page.getByTestId('chat-session-sidebar')
     await expect(sidebar).toBeVisible()
     await expect(page.getByTestId('chat-care-filter')).toBeVisible()
-    // Outpatient-only doctor defaults to General tab, sees Outpatient tab, and hides Inpatient tab
-    await expect(page.getByTestId('chat-care-tab-general')).toHaveAttribute('aria-pressed', 'true')
+    // Outpatient-only doctor defaults to All tab, sees General + Outpatient tabs, and hides Inpatient tab
+    await expect(page.getByTestId('chat-care-tab-all')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('chat-care-tab-general')).toBeVisible()
     await expect(page.getByTestId('chat-care-tab-outpatient')).toBeVisible()
     await expect(page.getByTestId('chat-care-tab-inpatient')).toHaveCount(0)
     await expect(sidebar.locator('[data-testid="chat-session-row"]').getByText('通用')).toHaveCount(0)
+
+    // Verify Tailwind v4 tracking-* utility is NOT overridden by unlayered * { letter-spacing: 0 }
+    const trackingPx = await page.evaluate(() => {
+      const probe = document.createElement('span')
+      probe.className = 'tracking-widest'
+      probe.textContent = 'DRG'
+      document.querySelector('.clinmesh-web-root')?.appendChild(probe)
+      const val = getComputedStyle(probe).letterSpacing
+      probe.remove()
+      return Number.parseFloat(val) || 0
+    })
+    expect(trackingPx).toBeGreaterThan(0)
     await page.getByTestId('chat-sidebar-toggle').click()
     await expect(sidebar).toHaveCount(0)
     await page.locator('.cm-chat-sidebar-peek-hotspot').hover()

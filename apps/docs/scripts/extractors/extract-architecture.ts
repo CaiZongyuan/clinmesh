@@ -1,4 +1,5 @@
 import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
+import { builtinModules } from 'node:module'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { fhirCapabilityRegistry } from '@clinmesh/contracts/fhir'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
@@ -94,7 +95,19 @@ const EMPTY_STATS = { sourceFiles: 0, testFiles: 0, totalLines: 0, exportCount: 
 const PLATFORM_IMPORT_RE =
   /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)['"](?:@hono\/[^'"]+|hono(?:\/[^'"]+)?|react(?:-dom|-native)?(?:\/[^'"]+)?|@libsql\/client|better-sqlite3|bun:sqlite|drizzle-orm\/(?:better-sqlite3|bun-sqlite|libsql|sqlite-core)|node:sqlite|sqlite3?|node:process|process)['"]/
 const ENV_ACCESS_RE = /\b(?:(?:Bun|Deno|process)\.env|import\.meta\.env)\b/
+const BARE_NODE_BUILTINS = [
+  ...new Set(
+    builtinModules
+      .map(name => name.replace(/^node:/, ''))
+      .filter(name => name.length > 0 && !name.startsWith('_'))
+      .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+  ),
+]
+const NODE_BUILTIN_IMPORT_RE = new RegExp(
+  `(?:\\bfrom\\s+|\\bimport\\s*(?:\\(\\s*)?)['"](?:node:[^'"]+|(?:${BARE_NODE_BUILTINS.join('|')}))['"]`,
+)
 const PLATFORM_OR_ENV_RE = new RegExp(`(?:${PLATFORM_IMPORT_RE.source}|${ENV_ACCESS_RE.source})`)
+const CORE_NODE_BUILTIN_EXEMPTIONS = new Set(['packages/ontology/src/node.ts'])
 
 const toPosix = (p: string): string => p.split(sep).join('/')
 const isCodeFile = (name: string): boolean => /\.(ts|tsx|mts|css|sql)$/.test(name) && !name.endsWith('.d.ts')
@@ -164,22 +177,40 @@ function computeBoundaryRules(
 ): ArchitectureBoundaryRule[] {
   const defaultSource = 'packages/AGENTS.md + verify-package-boundaries.ts'
   const defaultPaths = ['packages/AGENTS.md', 'scripts/verify/verify-package-boundaries.ts']
+  const isCoreNodeBuiltinExempt = (rel: string): boolean =>
+    CORE_NODE_BUILTIN_EXEMPTIONS.has(rel) || isTestFile(rel)
+
   const scanScope = (spec: {
     id: string; title: string; shortRule: string; scopeLabel: string; description: string
     governedModules: readonly string[]; forbidden: RegExp; glob?: string; ruleSource?: string
     sourcePaths?: readonly string[]; pkgDep?: { pkgId: string; allowed: readonly string[] }
+    extraChecks?: readonly { readonly glob: string; readonly forbidden: RegExp; readonly exclude?: (rel: string) => boolean }[]
   }): ArchitectureBoundaryRule => {
     const matched = sortStr(
       globSync(spec.glob ?? spec.scopeLabel, { cwd: rootDir }).map(toPosix).filter(p => !p.includes('/node_modules/') && !p.includes('/dist/')),
     )
-    const violations = matched.filter(rel => spec.forbidden.test(readFileSync(resolve(rootDir, rel), 'utf8')))
+    const violationSet = new Set(
+      matched.filter(rel => spec.forbidden.test(readFileSync(resolve(rootDir, rel), 'utf8'))),
+    )
+    for (const extra of spec.extraChecks ?? []) {
+      const extraMatched = sortStr(
+        globSync(extra.glob, { cwd: rootDir })
+          .map(toPosix)
+          .filter(p => !p.includes('/node_modules/') && !p.includes('/dist/') && !(extra.exclude?.(p) ?? false)),
+      )
+      for (const rel of extraMatched) {
+        if (extra.forbidden.test(readFileSync(resolve(rootDir, rel), 'utf8'))) {
+          violationSet.add(rel)
+        }
+      }
+    }
     if (spec.pkgDep !== undefined) {
       const allowed = new Set(spec.pkgDep.allowed)
       for (const dep of wsDeps.get(spec.pkgDep.pkgId) ?? []) {
-        if (!allowed.has(dep)) violations.push(`package.json disallowed workspace dep: ${dep}`)
+        if (!allowed.has(dep)) violationSet.add(`package.json disallowed workspace dep: ${dep}`)
       }
     }
-    const sorted = sortStr(violations)
+    const sorted = sortStr([...violationSet])
     return {
       id: spec.id,
       title: spec.title,
@@ -227,10 +258,16 @@ function computeBoundaryRules(
     }),
     scanScope({
       id: 'rule-ontology-direction', title: 'ontology 自包含且仅依赖 contracts',
-      shortRule: 'ontology → contracts（零 React / Hono / SQLite）', scopeLabel: 'packages/ontology/**/*.{ts,tsx}',
-      forbidden: PLATFORM_OR_ENV_RE, pkgDep: { pkgId: 'packages/ontology', allowed: ['packages/contracts'] },
+      shortRule: 'ontology → contracts（核心 src 零 React / Hono / SQLite / node:*）', scopeLabel: 'packages/ontology/**/*.{ts,tsx}',
+      forbidden: PLATFORM_OR_ENV_RE,
+      extraChecks: [{
+        glob: 'packages/ontology/src/**/*.{ts,tsx}',
+        forbidden: NODE_BUILTIN_IMPORT_RE,
+        exclude: isCoreNodeBuiltinExempt,
+      }],
+      pkgDep: { pkgId: 'packages/ontology', allowed: ['packages/contracts'] },
       governedModules: ['packages/ontology', 'packages/contracts'],
-      description: '11 模型业务本体解析器与双层校验器独立于服务端数据库与前端框架，支持 CI 离线门禁与文档门户静态投影。',
+      description: '11 模型业务本体解析器与双层校验器独立于服务端数据库、前端框架与 Node 内置模块（仅显式 @clinmesh/ontology/node 子路径承担文件 I/O），支持 CI 离线门禁与文档门户静态投影。',
     }),
     scanScope({
       id: 'rule-ui-isolated', title: 'ui 原语层零医院业务依赖',
@@ -241,12 +278,18 @@ function computeBoundaryRules(
     }),
     scanScope({
       id: 'rule-runtime-isolation', title: '共享包与领域层零框架/驱动泄漏',
-      shortRule: 'domain / shared ⊥ {Hono, React, SQLite, env}', ruleSource: 'scripts/verify/verify-package-boundaries.ts',
+      shortRule: 'domain / shared ⊥ {Hono, React, SQLite, env, core node:*}', ruleSource: 'scripts/verify/verify-package-boundaries.ts',
       scopeLabel: '{server/modules/*/domain, contracts, core, ontology}',
       glob: '{apps/server/src/modules/*/domain,packages/contracts,packages/core,packages/ontology}/**/*.{ts,tsx}',
-      forbidden: PLATFORM_OR_ENV_RE, governedModules: ['packages/contracts', 'packages/core', 'packages/ontology', 'apps/server'],
+      forbidden: PLATFORM_OR_ENV_RE,
+      extraChecks: [{
+        glob: '{apps/server/src/domain,packages/contracts/src,packages/core/src,packages/ontology/src}/**/*.{ts,tsx}',
+        forbidden: NODE_BUILTIN_IMPORT_RE,
+        exclude: isCoreNodeBuiltinExempt,
+      }],
+      governedModules: ['packages/contracts', 'packages/core', 'packages/ontology', 'apps/server'],
       sourcePaths: ['scripts/verify/verify-package-boundaries.ts', 'docs/architecture/system.md'],
-      description: '禁止 Hono、React、SQLite 驱动与 process.env 渗入共享包或服务端各模块纯领域代码，确保运行时适配器边界清晰。',
+      description: '禁止 Hono、React、SQLite 驱动与 process.env 渗入共享包或服务端各模块纯领域代码，并禁止无平台核心 src/** 直接导入 node:*（测试与 packages/ontology/src/node.ts 显式豁免），确保运行时适配器边界清晰。',
     }),
     {
       id: 'rule-workspace-dag', title: 'Monorepo 工作区严格有向无环（DAG）',

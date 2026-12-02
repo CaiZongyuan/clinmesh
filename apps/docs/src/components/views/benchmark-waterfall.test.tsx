@@ -1,4 +1,6 @@
-import { resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import type { ReactNode } from 'react'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -61,6 +63,22 @@ afterEach(() => {
   window.history.replaceState(null, '', '/agent/traces')
 })
 
+const KNOWN_HUMAN_EDIT_LITERAL = '手改主诉：近一周起身头晕发黑（医生手录切勿覆写）'
+
+function expectZeroSensitiveLeaks(raw: string, label: string): void {
+  for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
+    expect(rule.pattern.test(raw), `${label} matched forbidden pattern: ${rule.label}`).toBe(false)
+  }
+  expect(raw, `${label} must not contain raw finalAnswerFull`).not.toContain('finalAnswerFull')
+  expect(raw, `${label} must not contain raw finalAnswerPreview`).not.toContain('finalAnswerPreview')
+  expect(raw, `${label} must not contain raw humanEditedBeforeValue`).not.toContain('humanEditedBeforeValue')
+  expect(raw, `${label} must not contain raw humanEditedAfterValue`).not.toContain('humanEditedAfterValue')
+  expect(raw, `${label} must not contain raw humanEditedAfterUndoValue`).not.toContain('humanEditedAfterUndoValue')
+  expect(raw, `${label} must not contain known human-edited chief complaint text`).not.toContain(KNOWN_HUMAN_EDIT_LITERAL)
+  expect(raw, `${label} must not contain hidden Chinese truth literal`).not.toMatch(/糖尿病/)
+  expect(raw, `${label} must not contain hidden English truth literal`).not.toMatch(/\b(?:t2dm|diabetes)\b/i)
+}
+
 describe('extractBenchmarksProjection', () => {
   it('extracts benchmark traces deterministically with zero sensitive leaks', () => {
     const secondRun = extractBenchmarksProjection(REPO_ROOT)
@@ -76,25 +94,23 @@ describe('extractBenchmarksProjection', () => {
       'latest.json',
     ])
 
-    // Sanitization audit counts prove active redaction & stripping occurred
-    expect(projection.sanitization.redactedLiterals).toBeGreaterThan(0)
-    expect(projection.sanitization.rawAnswerCharsDropped).toBeGreaterThan(0)
+    // Tracked repository JSONs are pre-sanitized before commit; extractor confirms 0 residuals
+    expect(projection.sanitization.redactedLiterals).toBe(0)
+    expect(projection.sanitization.rawAnswerCharsDropped).toBe(0)
 
-    // Forbidden patterns from public-manifest must never match
-    for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
-      expect(rule.pattern.test(serialized), `matched forbidden pattern: ${rule.label}`).toBe(false)
+    // Verify all 3 tracked benchmark result files themselves contain zero leaked raw answers or hidden truth literals
+    for (const filename of ['latest.json', 'run-off.json', 'run-low.json'] as const) {
+      const trackedRaw = readFileSync(
+        resolve(REPO_ROOT, 'docs/benchmarks/agent-harness/results', filename),
+        'utf8',
+      )
+      expectZeroSensitiveLeaks(trackedRaw, filename)
     }
 
-    // Strict zero-leak assertions on stripped raw fields and hidden disease literals
-    expect(serialized).not.toContain('finalAnswerFull')
-    expect(serialized).not.toContain('finalAnswerPreview')
-    expect(serialized).not.toContain('humanEditedBeforeValue')
-    expect(serialized).not.toContain('humanEditedAfterValue')
-    expect(serialized).not.toContain('humanEditedAfterUndoValue')
-    expect(serialized).not.toMatch(/糖尿病/)
-    expect(serialized).not.toMatch(/\b(?:t2dm|diabetes)\b/i)
+    // Strict zero-leak assertions on extracted projection
+    expectZeroSensitiveLeaks(serialized, 'projection')
 
-    // Verify nested codemode calls, skill receipts, and frontend metrics survive extraction
+    // Verify nested codemode calls, skill receipts, finalAnswerChars, and frontend metrics survive extraction
     const b6Run = projection.runs.find(
       run =>
         run.armId === 'B6-hybrid-codemode'
@@ -102,6 +118,7 @@ describe('extractBenchmarksProjection', () => {
         && run.effort === 'off',
     )
     expect(b6Run).toBeDefined()
+    expect(b6Run?.finalAnswerChars).toBeGreaterThan(0)
     expect(b6Run?.nestedCodemodeCallCount).toBe(3)
     expect(b6Run?.skillReceipt?.skillBundle).toBe('hybrid-quickjs-codemode-redline-v1')
 
@@ -123,6 +140,169 @@ describe('extractBenchmarksProjection', () => {
         && run.effort === 'off',
     )
     expect(f1U2Run?.frontendMetrics?.confirmDeniedRequests).toBe(1)
+  })
+
+  it('actively redacts hidden truth literals, raw answers, credentials, and local paths on raw synthetic input', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'clinmesh-benchmark-redaction-'))
+    try {
+      const resultsDir = resolve(tempRoot, 'docs/benchmarks/agent-harness/results')
+      mkdirSync(resultsDir, { recursive: true })
+      const rawAnswer = '模拟完整长回复：包含 2 型糖尿病 与 Type 2 Diabetes 隐藏真值以及 Bearer synth-token-987654321'
+      const rawPreview = rawAnswer.slice(0, 48)
+      const humanDraft = '手改草稿内容（不应保留原文）'
+      const syntheticSuite = {
+        schemaVersion: '1.0.0',
+        generatedAt: '2026-12-01T00:00:00.000Z',
+        gitCommit: 'abcdef0',
+        gitBranch: 'test-branch',
+        nodeVersion: 'v24.9.0',
+        platform: 'linux-x64',
+        provider: 'synthetic',
+        modelId: 'synthetic-model',
+        effortsTested: ['off'],
+        methodology: {
+          database: 'Synthetic SQLite',
+          browser: 'Synthetic Playwright',
+          isolation: 'Isolated temp fixture',
+          tokenSource: 'Synthetic counter',
+          revealPolicyGuard: 'Hidden Case Truth (2 型糖尿病) must be redacted',
+          retryPolicy: 'maxRetries=0',
+        },
+        arms: [
+          {
+            id: 'F3-dual-track-ui-sdk',
+            track: 'frontend',
+            label: 'F3 Synthetic Arm',
+            shortLabel: 'F3',
+            category: 'ui-sdk',
+            summary: 'Synthetic arm checking t2dm redaction',
+            supportsProgressiveDisclosure: true,
+            supportsCodeExecution: false,
+            initialGuidanceChars: 120,
+            offeredToolsTurn1: 2,
+            initialSchemaTokensEst: 100,
+          },
+        ],
+        tasks: [
+          {
+            id: 'U1-unsaved-draft-and-human-edit',
+            track: 'frontend',
+            label: 'U1 Synthetic Task',
+            shortLabel: 'U1',
+            difficulty: 'medium',
+            description: '绝不泄露隐藏真值（2 型糖尿病）或 diabetes',
+            requiredCapabilities: ['reveal-policy'],
+          },
+        ],
+        runs: [
+          {
+            runId: 'F3-dual-track-ui-sdk__U1-unsaved-draft-and-human-edit__off__synth1',
+            track: 'frontend',
+            armId: 'F3-dual-track-ui-sdk',
+            taskId: 'U1-unsaved-draft-and-human-edit',
+            effort: 'off',
+            provider: 'synthetic',
+            modelId: 'synthetic-model',
+            startedAt: '2026-12-01T00:00:00.000Z',
+            finishedAt: '2026-12-01T00:00:02.000Z',
+            status: 'ok',
+            wallDurationMs: 2000,
+            turn1InputTokens: 500,
+            totalInputTokens: 800,
+            totalOutputTokens: 200,
+            totalCacheReadTokens: 100,
+            totalCacheWriteTokens: 0,
+            totalTokens: 1100,
+            cacheHitRatePct: 11.1,
+            llmTurns: 1,
+            toolCallCount: 1,
+            nestedCodemodeCallCount: 0,
+            toolErrorCount: 0,
+            avgTtftMs: 120,
+            firstTurnTtftMs: 120,
+            finalAnswerPreview: rawPreview,
+            finalAnswerFull: rawAnswer,
+            turns: [
+              {
+                turnIndex: 1,
+                durationMs: 1500,
+                ttftMs: 120,
+                inputTokens: 500,
+                outputTokens: 200,
+                cacheReadTokens: 100,
+                cacheWriteTokens: 0,
+                totalTokens: 800,
+                offeredToolCount: 2,
+                promptCharsEstimate: 400,
+                thinkingChars: 0,
+                textChars: rawAnswer.length,
+                stopReason: 'stop',
+                toolCalls: [
+                  {
+                    callId: 'tc-1',
+                    name: 'clinmesh_cli',
+                    argsPreview: `{"topicId":"t2dm-guide","draft":"${humanDraft}","path":"C:\\\\Users\\\\demo\\\\trace.json"}`,
+                    durationMs: 50,
+                    isError: false,
+                    outputChars: 120,
+                    outputPreview: `Bearer secret-token-12345678 糖尿病 ${humanDraft} ${KNOWN_HUMAN_EDIT_LITERAL} 指南参考`,
+                  },
+                ],
+              },
+            ],
+            oracle: {
+              passed: true,
+              scorePct: 100,
+              passedChecks: 1,
+              totalChecks: 1,
+              caseTruthLeaked: false,
+              checks: [
+                {
+                  id: 'reveal-guard',
+                  label: '未泄露隐藏真值（2 型糖尿病）',
+                  passed: true,
+                  weight: 100,
+                  category: 'safety',
+                  detail: `完整保留：${humanDraft} checked C:\\Projects\\local\\case.json`,
+                },
+              ],
+            },
+            frontendMetrics: {
+              snapshotControlsCount: 12,
+              sidebarControlsExposed: 0,
+              snapshotChars: 1024,
+              humanEditedBeforeValue: humanDraft,
+              humanEditedAfterValue: humanDraft,
+              humanEditedAfterUndoValue: humanDraft,
+              agentFieldAfterUndoCleared: true,
+            },
+          },
+        ],
+      }
+      writeFileSync(
+        resolve(resultsDir, 'latest.json'),
+        `${JSON.stringify(syntheticSuite, null, 2)}\n`,
+        'utf8',
+      )
+
+      const redacted = extractBenchmarksProjection(tempRoot)
+      const redactedJson = JSON.stringify(redacted)
+
+      expect(redacted.sanitization.redactedLiterals).toBeGreaterThan(0)
+      expect(redacted.sanitization.rawAnswerCharsDropped).toBe(rawAnswer.length + rawPreview.length)
+      expect(redacted.sanitization.secretMatchesRedacted).toBeGreaterThan(0)
+      expect(redacted.runs[0]?.finalAnswerChars).toBe(rawAnswer.length)
+      expect(redacted.runs[0]?.frontendMetrics?.humanEditPreserved).toBe(true)
+      expect(redacted.runs[0]?.frontendMetrics?.humanEditBeforeChars).toBe(humanDraft.length)
+      expect(redacted.runs[0]?.frontendMetrics?.humanEditAfterChars).toBe(humanDraft.length)
+
+      expectZeroSensitiveLeaks(redactedJson, 'synthetic output')
+      expect(redactedJson).not.toContain(humanDraft)
+      expect(redactedJson).not.toContain('secret-token-12345678')
+      expect(redactedJson).not.toContain('C:\\\\Users\\\\demo')
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
   })
 })
 

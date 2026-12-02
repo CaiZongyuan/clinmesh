@@ -14,6 +14,10 @@ import {
   registerSimulationOutboxHandlers,
   SIMULATION_OUTBOX_HANDLER_KINDS,
 } from './application/simulation-outbox-handlers.ts'
+import {
+  createCaseSimulationDsapRouter,
+  type CaseSimulationDsapRouterPort,
+} from './http/dsap-routes.ts'
 import { createCaseSimulationRouter } from './http/routes.ts'
 import {
   CASE_SIMULATION_DOMAIN_EVENTS,
@@ -30,6 +34,7 @@ export interface CreateCaseSimulationModuleOptions {
   readonly aiTimeoutMs?: number | undefined
   readonly caseSimulation: CaseSimulationPort
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
+  readonly dsap?: CaseSimulationDsapRouterPort | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
   readonly processLisOrder?: Parameters<typeof registerSimulationOutboxHandlers>[1]['processLisOrder']
   readonly workspaceRepo?: WorkspaceRepository | undefined
@@ -102,6 +107,12 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
         identity,
         caseSimulation: options.caseSimulation,
       }))
+      if (options.dsap !== undefined) {
+        context.mountRoutes('/', createCaseSimulationDsapRouter({
+          identity,
+          dsap: options.dsap,
+        }))
+      }
 
       const diagnosticsRepo = options.diagnosticsRepo
         ?? (context.unitOfWork === undefined ? undefined : new DiagnosticsRepository(context.unitOfWork.database))

@@ -773,6 +773,11 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
     const line = commandLines(referenceSkill).find(line => line.startsWith(`clinmesh reference ${kind} search `))!
     expect(inspectExample(program, line).operation?.id).toBe(operation.id)
   }
+  const versionlessInpatientCommands = new Set([
+    'inpatient.clinical-fact-verification.record',
+    'inpatient.disease-packs.toggle',
+    'inpatient.clinical-prompts.dismiss',
+  ])
   for (const operation of listHisOperations().filter(operation => operation.id.startsWith('inpatient.'))) {
     const prefix = `clinmesh ${operation.cliPath.join(' ')}`
     const line = examples.find(line => line === prefix || line.startsWith(`${prefix} `))!
@@ -781,7 +786,9 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
     expect(operation.handlerOwner).toBe('InpatientService')
       expect(operation.skill).toBe('clinmesh-inpatient')
       if (operation.mode === 'command') expect(operation.requirements).toEqual({
-        expectedVersions: !operation.id.startsWith('inpatient.financial.insurance.'), idempotency: 'required',
+        expectedVersions: !operation.id.startsWith('inpatient.financial.insurance.')
+          && !versionlessInpatientCommands.has(operation.id),
+        idempotency: 'required',
       })
   }
   expect(skill).toContain('criticalMinimum')
@@ -1203,12 +1210,16 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
   for (const [skill, path, id] of [
     [doctorSkill, 'catalog order-set-templates list', 'catalog.order-set-templates.list'],
     [doctorSkill, 'doctor case clinical-scores get', 'doctor.case.clinical-scores.read'],
+    [doctorSkill, 'doctor case clinical-fact-ledger get', 'doctor.case.clinical-fact-ledger.read'],
+    [doctorSkill, 'doctor case clinical-fact-verification record', 'doctor.case.clinical-fact-verification.record'],
     [doctorSkill, 'doctor case guideline-topics get', 'doctor.case.guideline-topics.read'],
     [doctorSkill, 'doctor case order-set-drafts get', 'doctor.case.order-set-drafts.read'],
     [doctorSkill, 'encounter risk-assessment record', 'encounter.risk-assessment.record'],
     [inpatientSkill, 'inpatient record-vital-signs', 'inpatient.vital-signs.record'],
     [inpatientSkill, 'inpatient record-risk-assessment', 'inpatient.risk-assessment.record'],
     [inpatientSkill, 'inpatient clinical-scores', 'inpatient.clinical-scores.read'],
+    [inpatientSkill, 'inpatient clinical-fact-ledger', 'inpatient.clinical-fact-ledger.read'],
+    [inpatientSkill, 'inpatient clinical-fact-verification record', 'inpatient.clinical-fact-verification.record'],
     [inpatientSkill, 'inpatient guideline-topics', 'inpatient.guideline-topics.read'],
     [inpatientSkill, 'inpatient order-set-drafts', 'inpatient.order-set-drafts.read'],
   ] as const) {
@@ -1252,6 +1263,108 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
     expect(skill).toContain('packageInsert')
     expect(skill).toContain('合成教学参考，非真实上市产品法定说明书')
   }
+})
+
+it('认人隔离区 CLI 与 Skill 保留管理员/登记员边界及审计合同', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const registrationSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-registration/SKILL.md'), 'utf8')
+  const administratorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  const listLine = commandLines(registrationSkill).find(item => item.startsWith('clinmesh identity-quarantine list'))
+  expect(listLine).toBeDefined()
+  expect(inspectExample(program, listLine!).operation).toMatchObject({
+    id: 'identity-quarantine.list',
+    mode: 'query',
+    roles: ['administrator', 'registrar'],
+    skill: 'clinmesh-registration',
+  })
+
+  const confirmLine = commandLines(registrationSkill).find(item => item.startsWith('clinmesh identity-quarantine confirm-merge '))
+  expect(confirmLine).toBeDefined()
+  const confirmOp = inspectExample(program, confirmLine!).operation!
+  expect(confirmOp.id).toBe('identity-quarantine.confirm-merge')
+  expect(confirmOp.roles).toEqual(['administrator', 'registrar'])
+  expect(confirmOp.requirements).toEqual({ expectedVersions: false, idempotency: 'required' })
+
+  const mergeJson = registrationSkill
+    .slice(registrationSkill.indexOf('identity-quarantine confirm-merge'))
+    .match(/```json\n([^]*?)\n```/)
+  expect(mergeJson).toBeDefined()
+  expect(confirmOp.input.parse(JSON.parse(mergeJson![1]!))).toMatchObject({
+    candidateId: 'cand-1',
+    decision: 'confirm-merge',
+    targetPatientId: 'patient-1',
+  })
+  expect(administratorSkill).toContain('../clinmesh-registration/SKILL.md')
+})
+
+it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples aligned with contracts', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const doctorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const inpatientSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+
+  for (const [skill, path, id] of [
+    [doctorSkill, 'catalog concept-vocabulary get', 'catalog.concept-vocabulary.read'],
+    [doctorSkill, 'doctor case disease-packs knowledge', 'doctor.case.disease-pack-knowledge.read'],
+    [inpatientSkill, 'inpatient disease-packs knowledge', 'inpatient.disease-pack-knowledge.read'],
+  ] as const) {
+    const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${path} `))
+    expect(line, path).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(id)
+  }
+
+  for (const skill of [doctorSkill, inpatientSkill]) {
+    expect(skill).toContain('KNOWLEDGE_SNAPSHOT_NOT_FOUND')
+    expect(skill).toContain('试用版')
+    expect(skill).toContain('未经医生检查，仅用于仿真')
+    expect(skill).toContain('--recheck-latest')
+    expect(skill).toContain('--include-retired')
+  }
+})
+
+it('keeps readiness annotations, pending indications, and indication basis aligned between catalog summaries and skills', async () => {
+  const doctorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const inpatientSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+  const administratorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  expect(getHisOperation('doctor.case.disease-pack-tools.authorize').summary).toContain('readinessAnnotations')
+  expect(getHisOperation('inpatient.disease-pack-tools.authorize').summary).toContain('readinessAnnotations')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('pendingIndications')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('pendingIndications')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('indicationBasis')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('ruleId')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('noteZh')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('latestResult')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('blockedAuditCount')
+  expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('skippableItemCodes')
+  expect(getHisOperation('doctor.case.clinical-prompts.dismiss').summary).toContain('expectedAuditId')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('indicationBasis')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('ruleId')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('noteZh')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('latestResult')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('blockedAuditCount')
+  expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('skippableItemCodes')
+  expect(getHisOperation('inpatient.clinical-prompts.dismiss').summary).toContain('expectedAuditId')
+  expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('basis')
+  expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('ruleId')
+  expect(getHisOperation('inpatient.clinical-quality.read').summary).toContain('basis')
+  expect(getHisOperation('inpatient.clinical-quality.read').summary).toContain('ruleId')
+
+  for (const skill of [doctorSkill, inpatientSkill]) {
+    expect(skill).toContain('readinessAnnotations')
+    expect(skill).toContain('pendingIndications')
+    expect(skill).toContain('indicationBasis')
+    expect(skill).toContain('ruleId')
+    expect(skill).toContain('noteZh')
+    expect(skill).toContain('latestResult')
+    expect(skill).toContain('blockedAuditCount')
+    expect(skill).toContain('skippableItemCodes')
+    expect(skill).toContain('expectedAuditId')
+  }
+
+  expect(administratorSkill).toContain('activePacksRegressionPassed')
+  expect(administratorSkill).not.toContain('coronaryRegressionPassed')
+  expect(administratorSkill).not.toMatch(/\bAC\d+\b/)
 })
 
 it('keeps high-risk-write confirmation guidance in runtime Skills aligned with hisOperationCatalog and free of ghost IDs', async () => {

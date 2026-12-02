@@ -13,6 +13,7 @@ import {
   extractDecisionsProjection,
   type DecisionsProjection,
 } from '../../../scripts/extractors/extract-decisions.ts'
+import { extractDocSources } from '../../../scripts/extractors/extract-doc-sources.ts'
 import {
   CURRENT_MAINLINE_ERA_ID,
   extractRoadmapTimelineProjection,
@@ -49,8 +50,9 @@ const TEST_META: PortalBuildMeta = {
   branchHint: 'main',
 }
 
+const docSources = extractDocSources(REPO_ROOT)
 const decisionsProjection = extractDecisionsProjection(REPO_ROOT)
-const roadmapProjection = extractRoadmapTimelineProjection(REPO_ROOT, decisionsProjection)
+const roadmapProjection = extractRoadmapTimelineProjection(docSources, decisionsProjection)
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -70,7 +72,7 @@ afterEach(() => {
 
 describe('extractRoadmapTimelineProjection', () => {
   it('produces deterministic output, reuses DecisionsProjection without proposed/ leakage, and strictly separates implemented vs planned', () => {
-    const secondRun = extractRoadmapTimelineProjection(REPO_ROOT, decisionsProjection)
+    const secondRun = extractRoadmapTimelineProjection(docSources, decisionsProjection)
     const json1 = JSON.stringify(roadmapProjection)
     const json2 = JSON.stringify(secondRun)
 
@@ -272,7 +274,7 @@ describe('extractRoadmapTimelineProjection', () => {
         },
       }
 
-      const result = extractRoadmapTimelineProjection(tmpRoot, syntheticDecisions)
+      const result = extractRoadmapTimelineProjection(extractDocSources(tmpRoot), syntheticDecisions)
       const serialized = JSON.stringify(result)
 
       expect(result.milestones).toHaveLength(1)

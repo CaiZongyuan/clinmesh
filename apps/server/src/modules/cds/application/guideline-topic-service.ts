@@ -1,46 +1,126 @@
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import {
   guidelineTopicBundleSchema,
-  guidelineTopicIds,
   guidelineTopicReadSchema,
   type GuidelineTopicBundle,
   type GuidelineTopicId,
+  type GuidelineTopicPatientIndicator,
   type GuidelineTopicRead,
+  type PackSourceSummary,
 } from '@clinmesh/contracts/guideline-topics'
 import { pciSelectionProcedureCodes } from '@clinmesh/contracts/inpatient-pci-selection'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
+import {
+  isWithinOptionalCutoff,
+  parseIsoTimestampMs,
+  resolveCutoffTimestampMs,
+} from '@clinmesh/core/as-of-cutoff'
 import { z } from 'zod'
 import type { ActorContext, FhirRepository, RepositoryContext } from '../../../kernel/index.ts'
+import { getDefaultDiseasePackRegistryReader } from '../../hospital-catalog/index.ts'
 import { resolvePatientGuidelinePopulation } from '../domain/clinical-score-helpers.ts'
 import type { GuidelinePatientPopulation } from '../domain/guideline-corpus-policy.ts'
 import {
+  UnknownGuidelineTopicError,
   clampNullableText,
   clampStringList,
+  collectActivePackGuidelineTopicIdsFromEntries,
+  collectPackTopicEntriesFromEffectivePacks,
   collectPciSelectionMissingItems,
-  evaluateTopicPatientIndicators,
-  getGuidelineTopicDefinition,
+  computeLegacyPciStentTopicFingerprint,
+  evaluateTopicPatientIndicatorsForDefinition,
   normalizeGuidelineFragmentText,
   sanitizeIndicator,
   scrubNegatedGuidelineTopicCorpus,
   summarizeCoronaryAngiographyVessels,
   toGuidelineTopicSummary,
+  type GuidelineTopicDefinition,
+  type RegisteredGuidelineTopicEntry,
   type SupplementaryClinicalIndicators,
 } from '../domain/guideline-topic-rules.ts'
 import type {
   CdsClinicalDataPort,
+  CdsDiseasePackRegistryPort,
   CdsGuidelineCorpusPort,
   CdsInpatientDataPort,
   GuidelineTopicSourceReadResult,
 } from '../ports.ts'
 
-export type { GuidelineTopicSourceReadResult }
+export type { GuidelineTopicSourceReadResult, RegisteredGuidelineTopicEntry }
+export { UnknownGuidelineTopicError }
+
+export function listRegisteredGuidelineTopicEntries(
+  registry?: CdsDiseasePackRegistryPort,
+): readonly RegisteredGuidelineTopicEntry[] {
+  const effectiveRegistry = registry ?? getDefaultDiseasePackRegistryReader()
+  return collectPackTopicEntriesFromEffectivePacks(effectiveRegistry.listEffective())
+}
+
+export function getGuidelineTopicEntry(
+  topicId: GuidelineTopicId,
+  registry?: CdsDiseasePackRegistryPort,
+): RegisteredGuidelineTopicEntry {
+  const match = listRegisteredGuidelineTopicEntries(registry).find(entry => entry.definition.id === topicId)
+  if (match === undefined) throw new UnknownGuidelineTopicError(topicId)
+  return match
+}
+
+export function listGuidelineTopicDefinitions(
+  registry?: CdsDiseasePackRegistryPort,
+): readonly GuidelineTopicDefinition[] {
+  return listRegisteredGuidelineTopicEntries(registry).map(entry => entry.definition)
+}
+
+export function getGuidelineTopicDefinition(
+  topicId: GuidelineTopicId,
+  registry?: CdsDiseasePackRegistryPort,
+): GuidelineTopicDefinition {
+  return getGuidelineTopicEntry(topicId, registry).definition
+}
+
+let cachedLegacyPciStentFingerprint: string | null | undefined
+
+export function legacyPciStentTopicFingerprintIfUnchanged(definition: GuidelineTopicDefinition): string | null {
+  if (cachedLegacyPciStentFingerprint === undefined) {
+    cachedLegacyPciStentFingerprint =
+      listRegisteredGuidelineTopicEntries().find(entry => entry.definition.conclusionKinds.includes('stent-category'))?.definition.fingerprint
+      ?? null
+  }
+  return computeLegacyPciStentTopicFingerprint(definition, cachedLegacyPciStentFingerprint)
+}
+
+export function collectActivePackGuidelineTopicIds(
+  activeRuntime: {
+    readonly allowedPackTopicIds: readonly string[]
+    readonly entries?: ReadonlyArray<{ readonly activationStatus: string; readonly currentStageId: string | null; readonly packId: string }>
+  } | undefined,
+  registry?: CdsDiseasePackRegistryPort,
+): GuidelineTopicId[] {
+  return collectActivePackGuidelineTopicIdsFromEntries(
+    activeRuntime,
+    listRegisteredGuidelineTopicEntries(registry),
+  )
+}
+
+export function evaluateTopicPatientIndicators(
+  topicId: GuidelineTopicId,
+  scores: ClinicalScoreBundle,
+  supplementary: SupplementaryClinicalIndicators,
+  registry?: CdsDiseasePackRegistryPort,
+): { indicators: GuidelineTopicPatientIndicator[]; missingPatientInputs: string[] } {
+  const definition = getGuidelineTopicDefinition(topicId, registry)
+  return evaluateTopicPatientIndicatorsForDefinition(definition, scores, supplementary)
+}
 
 export function readGuidelineTopicSource(
   topicId: GuidelineTopicId,
   corpus?: CdsGuidelineCorpusPort,
-  options?: { population?: GuidelinePatientPopulation },
+  options?: {
+    readonly population?: GuidelinePatientPopulation | undefined
+    readonly registry?: CdsDiseasePackRegistryPort | undefined
+  },
 ): GuidelineTopicSourceReadResult {
-  const definition = getGuidelineTopicDefinition(topicId)
+  const definition = getGuidelineTopicDefinition(topicId, options?.registry)
   const topic = {
     id: definition.id,
     limitations: [...definition.limitations],
@@ -69,7 +149,7 @@ export function readGuidelineTopicSource(
   try {
     read = corpus.readReferences(
       definition.references.map(({ page, sha256, sourceId, version }) => ({ page, sha256, sourceId, version })),
-      options,
+      options?.population === undefined ? undefined : { population: options.population },
     )
   } catch {
     const msg = '指南原文读取失败，请核查指南库后显式重新评估。'
@@ -120,15 +200,21 @@ export function readGuidelineTopicSource(
 export function buildGuidelineTopicRead(options: {
   corpus?: CdsGuidelineCorpusPort | undefined
   population: GuidelinePatientPopulation
+  registry?: CdsDiseasePackRegistryPort | undefined
   scores: ClinicalScoreBundle
   supplementary: SupplementaryClinicalIndicators
   topicId: GuidelineTopicId
 }): GuidelineTopicRead {
-  const sourceRead = readGuidelineTopicSource(options.topicId, options.corpus, { population: options.population })
+  const entry = getGuidelineTopicEntry(options.topicId, options.registry)
+  const sourceRead = readGuidelineTopicSource(options.topicId, options.corpus, {
+    population: options.population,
+    registry: options.registry,
+  })
   const { indicators, missingPatientInputs } = evaluateTopicPatientIndicators(
     options.topicId,
     options.scores,
     options.supplementary,
+    options.registry,
   )
   return guidelineTopicReadSchema.parse({
     degradedReason: clampNullableText(sourceRead.degradedReason, 4000),
@@ -137,6 +223,12 @@ export function buildGuidelineTopicRead(options: {
     missingPatientInputs: clampStringList(missingPatientInputs, 24, 4000, '项待补齐临床资料'),
     missingSources: clampStringList(sourceRead.missing, 24, 4000, '项缺失或受限指南来源'),
     navigation: sourceRead.definition.navigation.trim().slice(0, 4000),
+    ...(entry.ownerPack === undefined
+      ? {}
+      : {
+          packId: entry.ownerPack.packId,
+          packVersion: entry.ownerPack.packVersion,
+        }),
     patientIndicators: indicators.slice(0, 24).map(sanitizeIndicator),
     population: options.population,
     status: sourceRead.sourceStatus === 'available' ? 'available' : 'unavailable',
@@ -150,18 +242,25 @@ export function extractSupplementaryIndicators(options: {
   context: RepositoryContext
   encounterId?: string | undefined
   fhir: FhirRepository
+  ineligibleObservationIds?: ReadonlySet<string> | undefined
   inpatient?: { actor: ActorContext; data: CdsInpatientDataPort } | undefined
   isArchivedCutoff?: boolean | undefined
   patientId?: string | undefined
   referenceCutoffIso?: string | undefined
 }): SupplementaryClinicalIndicators {
-  const { caseId, clinicalData, context, encounterId, fhir, inpatient, isArchivedCutoff, patientId, referenceCutoffIso } = options
-  const cutoffMs =
-    referenceCutoffIso === undefined
-      ? Number.NaN
-      : /^\d{4}-\d{2}-\d{2}$/.test(referenceCutoffIso)
-        ? Date.parse(`${referenceCutoffIso}T23:59:59.999+08:00`)
-        : Date.parse(referenceCutoffIso)
+  const {
+    caseId,
+    clinicalData,
+    context,
+    encounterId,
+    fhir,
+    ineligibleObservationIds,
+    inpatient,
+    isArchivedCutoff,
+    patientId,
+    referenceCutoffIso,
+  } = options
+  const cutoff = resolveCutoffTimestampMs(referenceCutoffIso)
   const encounterTimeCache = new Map<string, number | undefined>()
   const resolveExternalEncounterStartMs = (encRef: string | undefined): number | undefined => {
     const encId = encRef?.startsWith('Encounter/') ? encRef.slice('Encounter/'.length) : undefined
@@ -283,6 +382,7 @@ export function extractSupplementaryIndicators(options: {
         valueQuantity: z.object({ code: z.string().optional(), unit: z.string().optional(), value: z.number().finite().optional() }).loose().optional(),
       }).loose().safeParse(fhir.read(context, 'Observation', obsId))
       if (!obs.success || !['final', 'amended', 'corrected'].includes(obs.data.status ?? '')) continue
+      if (ineligibleObservationIds?.has(obs.data.id)) continue
       const codes = new Set((obs.data.code?.coding ?? []).map(c => c.code ?? ''))
       const text = [obs.data.code?.text, ...(obs.data.code?.coding ?? []).map(c => c.display)].filter(Boolean).join(' ')
       const rawUnit = (obs.data.valueQuantity?.unit ?? obs.data.valueQuantity?.code)?.trim() ?? ''
@@ -326,10 +426,10 @@ export function extractSupplementaryIndicators(options: {
             ?? obs.data.effectiveInstant
             ?? obs.data.effectivePeriod?.start
             ?? resolveSpecimenCollectedIso(obs.data.specimen?.reference)
-          const parsedSamplingMs = samplingRawTs ? Date.parse(samplingRawTs) : Number.NaN
-          const samplingTimestampMs = Number.isFinite(parsedSamplingMs) ? parsedSamplingMs : undefined
+          const parsedSamplingMs = parseIsoTimestampMs(samplingRawTs)
+          const samplingTimestampMs = parsedSamplingMs ?? undefined
           const fallbackReportTs = report.data.issued ?? row.reportTime ?? undefined
-          const parsedSortMs = (samplingRawTs ?? fallbackReportTs) ? Date.parse((samplingRawTs ?? fallbackReportTs)!) : Number.NaN
+          const parsedSortMs = parseIsoTimestampMs(samplingRawTs ?? fallbackReportTs)
           const timeLabel =
             samplingRawTs && samplingRawTs.length >= 16
               ? samplingRawTs.slice(5, 16).replace('T', ' ')
@@ -341,7 +441,7 @@ export function extractSupplementaryIndicators(options: {
             itemText: `${timeLabel} ${valLabel}(${elevated ? '升高' : '正常'}#v${ver})`,
             obsId: obs.data.id,
             samplingTimestampMs,
-            sortTimestampMs: Number.isFinite(parsedSortMs) ? parsedSortMs : undefined,
+            sortTimestampMs: parsedSortMs ?? undefined,
             versionId: ver,
           })
         }
@@ -665,11 +765,11 @@ export function extractSupplementaryIndicators(options: {
         if (parsed.data.verificationStatus?.coding?.[0]?.code !== 'confirmed') continue
         const isCurrentEncCondition =
           effectiveEncounterId !== undefined && parsed.data.encounter?.reference === `Encounter/${effectiveEncounterId}`
-        if (!isCurrentEncCondition && Number.isFinite(cutoffMs)) {
+        if (!isCurrentEncCondition && cutoff.hasCutoff) {
           const condTsMs =
             parseResourceTimestampMs(parsed.data.recordedDate ?? parsed.data.onsetDateTime ?? parsed.data.onsetPeriod?.start)
             ?? resolveExternalEncounterStartMs(parsed.data.encounter?.reference)
-          if (condTsMs === undefined ? isArchivedCutoff === true : condTsMs > cutoffMs) continue
+          if (!isWithinOptionalCutoff(condTsMs, cutoff, isArchivedCutoff === true)) continue
         }
         const clinCode = parsed.data.clinicalStatus?.coding?.[0]?.code
         const codes = (parsed.data.code?.coding ?? []).map(c => c.code?.trim() ?? '').filter(Boolean)
@@ -727,7 +827,7 @@ export function extractSupplementaryIndicators(options: {
           if (!parsed.success || parsed.data.status !== 'completed') continue
           const isCurrentEncProc =
             effectiveEncounterId !== undefined && parsed.data.encounter?.reference === `Encounter/${effectiveEncounterId}`
-          if (!isCurrentEncProc && Number.isFinite(cutoffMs)) {
+          if (!isCurrentEncProc && cutoff.hasCutoff) {
             const procTsMs =
               parseResourceTimestampMs(
                 parsed.data.occurrenceDateTime
@@ -737,7 +837,7 @@ export function extractSupplementaryIndicators(options: {
                 ?? parsed.data.performedPeriod?.start,
               )
               ?? resolveExternalEncounterStartMs(parsed.data.encounter?.reference)
-            if (procTsMs === undefined ? isArchivedCutoff === true : procTsMs > cutoffMs) continue
+            if (!isWithinOptionalCutoff(procTsMs, cutoff, isArchivedCutoff === true)) continue
           }
           const codes = (parsed.data.code?.coding ?? []).map(c => c.code ?? '')
           const display = [parsed.data.code?.text, ...(parsed.data.code?.coding ?? []).map(c => c.display)].filter(Boolean).join(' ')
@@ -774,6 +874,12 @@ export function extractSupplementaryIndicators(options: {
 }
 
 export function buildSynchronousTopicBundle(options: {
+  activeRuntime?: {
+    readonly allowedPackTopicIds: readonly string[]
+    readonly hasStageScopeRestriction: boolean
+    readonly primaryPack?: PackSourceSummary | undefined
+    readonly sourcePacks: readonly PackSourceSummary[]
+  } | undefined
   caseId: string
   clinicalData: CdsClinicalDataPort
   context: RepositoryContext
@@ -787,6 +893,7 @@ export function buildSynchronousTopicBundle(options: {
   patientId?: string | undefined
   populationReferenceIso: string
   referenceCutoffIso?: string | undefined
+  registry?: CdsDiseasePackRegistryPort | undefined
   scores: ClinicalScoreBundle
   topicId?: GuidelineTopicId | undefined
 }): GuidelineTopicBundle {
@@ -802,16 +909,49 @@ export function buildSynchronousTopicBundle(options: {
     patientId: options.patientId,
     referenceCutoffIso: options.referenceCutoffIso ?? options.populationReferenceIso,
   })
-  const targetTopicIds = options.topicId === undefined ? guidelineTopicIds : [options.topicId]
+  const entries = listRegisteredGuidelineTopicEntries(options.registry)
+  const allowedPackTopics = options.activeRuntime?.hasStageScopeRestriction === true
+    ? new Set(options.activeRuntime.allowedPackTopicIds)
+    : undefined
+  const targetTopicIds = options.topicId !== undefined
+    ? [options.topicId]
+    : entries
+        .filter(entry => entry.ownerPack === undefined || allowedPackTopics === undefined || allowedPackTopics.has(entry.definition.id))
+        .map(entry => entry.definition.id)
+  const items = targetTopicIds.map(topicId => buildGuidelineTopicRead({
+    corpus: options.corpus,
+    population,
+    registry: options.registry,
+    scores: options.scores,
+    supplementary,
+    topicId,
+  }))
+  const derivedSourcePacks = new Map<string, PackSourceSummary>()
+  for (const sp of options.activeRuntime?.sourcePacks ?? []) {
+    derivedSourcePacks.set(sp.packId, sp)
+  }
+  if (derivedSourcePacks.size === 0 && options.topicId !== undefined) {
+    const requestedOwner = getGuidelineTopicEntry(options.topicId, options.registry).ownerPack
+    if (requestedOwner !== undefined) {
+      derivedSourcePacks.set(requestedOwner.packId, requestedOwner)
+    }
+  } else if (derivedSourcePacks.size === 0 && options.topicId === undefined) {
+    for (const entry of entries) {
+      if (entry.ownerPack !== undefined) derivedSourcePacks.set(entry.ownerPack.packId, entry.ownerPack)
+    }
+  }
+  const sourcePacks = [...derivedSourcePacks.values()]
+  const primaryPack = options.activeRuntime?.primaryPack ?? sourcePacks[0]
   return guidelineTopicBundleSchema.parse({
     encounterId: options.encounterId,
     evaluatedAt: options.evaluatedAt,
-    items: targetTopicIds.map(topicId => buildGuidelineTopicRead({
-      corpus: options.corpus,
-      population,
-      scores: options.scores,
-      supplementary,
-      topicId,
-    })),
+    items,
+    ...(primaryPack === undefined
+      ? {}
+      : {
+          packId: primaryPack.packId,
+          packVersion: primaryPack.packVersion,
+        }),
+    ...(sourcePacks.length === 0 ? {} : { sourcePacks }),
   })
 }

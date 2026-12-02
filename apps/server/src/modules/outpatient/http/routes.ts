@@ -177,6 +177,7 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
       identity.assertTrustedMutation(context.req.raw.headers)
       const request = orderHospitalServiceRequestSchema.parse(await context.req.json())
       return context.json(outpatient.orderHospitalService({
+        ...(request.input.clinicalOverride === undefined ? {} : { clinicalOverride: request.input.clinicalOverride }),
         context: await actor(context),
         encounterId: context.req.param('encounterId'),
         expectedVersions: request.expectedVersions,

@@ -11,6 +11,7 @@ import {
   type ActorContext,
   type CommandEffect,
 } from '../../../kernel/index.ts'
+import { ClinicalQualityError } from '../../cds/ports.ts'
 import {
   canonicalJsonHash,
   resolveDoctorDiagnosisReference,
@@ -40,6 +41,7 @@ export interface DoctorRecommendationsServiceOptions {
 function isBatchItemWorkflowFailure(
   error: unknown,
 ): error is { readonly code: string; readonly message: string; readonly reason?: string } {
+  if (error instanceof ClinicalQualityError) return false
   if (error instanceof WorkflowError) {
     return error.code !== 'ROLE_NOT_ALLOWED'
   }
@@ -306,11 +308,28 @@ export class DoctorRecommendationsService {
           )
         }
         this.#context.assertOutpatientOrderPrerequisites(context, caseId)
+        const mergeClinicalQuality = (next: ClinicalQualityReceipt | undefined) => {
+          if (next === undefined) return
+          if (clinicalQuality === undefined) {
+            clinicalQuality = next
+            return
+          }
+          const seen = new Set<string>()
+          const alerts: ClinicalQualityReceipt['alerts'] = []
+          for (const alert of [...clinicalQuality.alerts, ...next.alerts]) {
+            const key = `${alert.code}|${alert.catalogItemId ?? ''}|${alert.ruleId ?? ''}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            alerts.push(alert)
+          }
+          clinicalQuality = { ...next, alerts }
+        }
         let resolvedDraft = currentDraft === undefined
         for (const [selectionIndex, selection] of selections.entries()) {
           const previousVersion = draftVersion
           const previousEffects = effects.length
           const previousRecords = recordIds.length
+          const previousQuality = clinicalQuality
           try {
             this.#context.externalContext.runWithSavepoint('doctor_preparation_item', () => {
               validateService(selection)
@@ -334,10 +353,12 @@ export class DoctorRecommendationsService {
                 const issued = this.#context.diagnostics.applyIssueLaboratoryRequest(transaction, {
                   ...base,
                   expectedDraftVersion: saved.data.draftVersion,
+                  clinicalOverride: request.input.clinicalOverride,
                 })
                 draftVersion = issued.data.draftVersion
                 recordIds.push(issued.data.request.id)
                 effects.push(...issued.effects)
+                mergeClinicalQuality(issued.clinicalQuality)
               } else if (selection.kind === 'imaging') {
                 const saved = this.#context.diagnostics.applySaveImagingDraft(transaction, {
                   ...base,
@@ -348,11 +369,13 @@ export class DoctorRecommendationsService {
                 const issued = this.#context.diagnostics.applyIssueImagingRequest(transaction, {
                   ...base,
                   expectedDraftVersion: saved.data.draftVersion,
+                  clinicalOverride: request.input.clinicalOverride,
                   readyExamCodes: new Set(offerings.imaging?.items.filter(item => item.available).map(item => item.service.examCode)),
                 })
                 draftVersion = issued.data.draftVersion
                 recordIds.push(issued.data.request.id)
                 effects.push(...issued.effects)
+                mergeClinicalQuality(issued.clinicalQuality)
               } else if (selection.kind === 'pathology') {
                 const sourceProcedures = new Map(
                   offerings.pathology?.items.map(item => [item.service.examCode, item.sourceProcedures]),
@@ -368,12 +391,14 @@ export class DoctorRecommendationsService {
                 const issued = this.#context.diagnostics.applyIssuePathologyRequest(transaction, {
                   ...base,
                   expectedDraftVersion: saved.data.draftVersion,
+                  clinicalOverride: request.input.clinicalOverride,
                   readyExamCodes: new Set(offerings.pathology?.items.filter(item => item.available).map(item => item.service.examCode)),
                   sourceProcedures,
                 })
                 draftVersion = issued.data.draftVersion
                 recordIds.push(issued.data.request.id)
                 effects.push(...issued.effects)
+                mergeClinicalQuality(issued.clinicalQuality)
               }
             })
             resolvedDraft = true
@@ -382,6 +407,7 @@ export class DoctorRecommendationsService {
             draftVersion = previousVersion
             effects.length = previousEffects
             recordIds.length = previousRecords
+            clinicalQuality = previousQuality
             if (!isBatchItemWorkflowFailure(error)) throw error
             results.push({
               selectionIndex,

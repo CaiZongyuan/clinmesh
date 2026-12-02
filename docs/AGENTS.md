@@ -33,7 +33,7 @@
 | `docs/decisions/` | 长期有效的架构、流程与测试取舍；生命周期与写法见 [Agent Notes](decisions/README.md) | 全部 `implemented` 条目经受控提取投影至 ADR 时间线（精选条目同步全文页）；`proposed` / `rejected` 严禁公开 |
 | `docs/memory/` | [工程记忆](memory/memory.md)拥有稳定协作偏好并按场景索引紧凑排障线索，不作为产品合同权威 | **内部资料，严禁公开** |
 | `docs/research/`、`docs/postmortem/` | [研究索引](research/README.md)保存独有外部标准与数据核验（结论已吸收或未采用的外部拆解直接删除，由 Git 历史保留）；`postmortem/` 记录故障复盘 | **内部资料，严禁公开** |
-| `docs/benchmarks/` | Agent 评测基线快照与汇总报告 | 仅 `SANITIZED_PUBLIC_DATA_SOURCES` 登记的脱敏轨迹经强制剥离长回复与隐藏病例真值后投影至 `/agent/traces`，由 `verify-docs-dist` 守门 |
+| `docs/benchmarks/` | Agent 评测基线快照与汇总报告 | 仅 `SANITIZED_PUBLIC_DATA_SOURCES` 登记的脱敏轨迹经强制剥离长回复、手改表单原文与隐藏病例真值后投影至 `/agent/traces`，由 `verify-docs-dist` 守门 |
 | `apps/docs/`、`apps/docs/public-manifest.ts` | Rspress 交互式文档门户配置、12 类 Projection View、公开投影白名单（`Public Manifest`）与单遍提取／扫描脚本；维护细则见 [`apps/docs/AGENTS.md`](../apps/docs/AGENTS.md) | 门户构建工程本身 |
 | `data/` | 仓内受控数据治理目录：`data/manifests/`（参考目录、指南、DRG 锁文件与映射）、`data/hospital-packs/`（声明式医院配置包）、`data/imaging/` 与 `data/pathology/`（公开去标识素材清单，不含像素）、`data/recipes/`（外部摄取配方）与 `data/view-definitions/`（SQL on FHIR v2 视图定义） | **严禁公开投影**（`FORBIDDEN_PUBLIC_PREFIXES` 含 `data/`；由 `verify-docs` 一并守卫 Markdown 链接） |
 | `apps/cli/skills/`、`apps/server/config/drg/` | 产品运行时 `clinmesh-*` CLI Skills 与本机 DRG 审核配置／署名文档 | 随代码运行，由 `verify-docs` 一并守卫链接 |

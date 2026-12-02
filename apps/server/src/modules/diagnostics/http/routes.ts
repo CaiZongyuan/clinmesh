@@ -60,6 +60,7 @@ export interface DiagnosticsRouterDeps {
 type HttpErrorStatus = 400 | 403 | 404 | 409 | 503
 
 interface CodedHttpError extends Error {
+  readonly check?: unknown
   readonly clinicalQuality?: unknown
   readonly code: string
   readonly conflict?: unknown
@@ -107,7 +108,7 @@ function diagnosticsErrorResponse(
         error.message,
         error.conflict,
         error.reason,
-        error.clinicalQuality,
+        error.clinicalQuality ?? error.check,
       ),
       error.status,
     )
@@ -223,6 +224,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issueLaboratoryRequestRequestSchema.parse(await context.req.json())
       return context.json(diagnostics.issueLaboratoryRequest({
+        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
         context: await actor(context),
         encounterId: context.req.param('encounterId'),
         expectedDraftVersion: body.input.expectedDraftVersion,
@@ -409,6 +411,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issueExaminationRequestRequestSchema.parse(await context.req.json())
       return context.json(diagnostics.issueExaminationRequest({
+        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
         context: await actor(context),
         encounterId: context.req.param('encounterId'),
         expectedDraftVersion: body.input.expectedDraftVersion,
@@ -550,6 +553,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issueImagingRequestRequestSchema.parse(await context.req.json())
       return context.json(await diagnostics.issueImagingRequest({
+        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
         context: await actor(context),
         encounterId: context.req.param('encounterId'),
         expectedDraftVersion: body.input.expectedDraftVersion,
@@ -739,6 +743,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issuePathologyRequestRequestSchema.parse(await context.req.json())
       return context.json(await diagnostics.issuePathologyRequest({
+        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
         context: await actor(context),
         encounterId: context.req.param('encounterId'),
         expectedDraftVersion: body.input.expectedDraftVersion,

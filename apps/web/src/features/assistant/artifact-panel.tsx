@@ -3,7 +3,7 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -205,9 +205,14 @@ export function ArtifactPanel({
     queryFn: ({ signal }) => getArtifactDetail(artifactId, signal),
   })
 
-  const versionsQuery = useQuery({
+  const versionsQuery = useInfiniteQuery({
     queryKey: ['artifact-versions', artifactId],
-    queryFn: ({ signal }) => listArtifactVersions(artifactId, signal),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => listArtifactVersions(artifactId, {
+      ...(pageParam === undefined ? {} : { cursor: pageParam }),
+      signal,
+    }),
+    getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
     enabled: historyOpen || detailQuery.isSuccess,
   })
 
@@ -251,7 +256,11 @@ export function ArtifactPanel({
     ? detailQuery.data?.latestVersion ?? null
     : specificVersionQuery.data?.version ?? detailQuery.data?.latestVersion ?? null
 
-  const versions = versionsQuery.data?.versions ?? []
+  const versions = useMemo(
+    () => versionsQuery.data?.pages.flatMap(page => page.versions) ?? [],
+    [versionsQuery.data],
+  )
+  const totalVersions = versionsQuery.data?.pages[0]?.total ?? versions.length
   const revisionById = useMemo(
     () => new Map(versions.map(v => [v.versionId, v.revision])),
     [versions],
@@ -613,6 +622,21 @@ export function ArtifactPanel({
                       </div>
                     </div>
                   ))}
+                  {versionsQuery.hasNextPage ? (
+                    <Button
+                      className="w-full text-[11px]"
+                      data-testid="artifact-versions-load-more"
+                      disabled={versionsQuery.isFetchingNextPage}
+                      onClick={() => void versionsQuery.fetchNextPage()}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      {versionsQuery.isFetchingNextPage
+                        ? (zh ? '加载中…' : 'Loading…')
+                        : (zh ? `加载更多版本（已显示 ${versions.length}/${totalVersions}）` : `Load more (${versions.length}/${totalVersions})`)}
+                    </Button>
+                  ) : null}
                 </div>
               )}
             </div>

@@ -586,7 +586,7 @@ export function createCdsInpatientDataAdapter(inpatient: InpatientService): CdsI
     },
     readAdmissionDetail(context, admissionId) {
       const admission = inpatient.detail(context, admissionId).admission
-      return { id: admission.id, patientId: admission.patientId, status: admission.status }
+      return { id: admission.id, patientId: admission.patientId, status: admission.status, versionId: admission.versionId }
     },
     readAdmissionTiming(context, admissionId) {
       const row = z.object({

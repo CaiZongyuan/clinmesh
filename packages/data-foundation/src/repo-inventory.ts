@@ -709,7 +709,7 @@ export function discoverWorkspaceAssets(
       version: renheVersion,
       category: 'hospital',
       packKind: 'hospital-config-pack',
-      title: '仁和合成综合医院配置包 (Renhe Synthetic General Hospital)',
+      title: 'ClinMesh 临床仿真医院配置包 (ClinMesh Synthetic General Hospital)',
       description: 'Hospital configuration pack defining organizations, departments, wards/beds, medication/lab/exam/surgery/material catalogs, synthetic fee schedules, and policy defaults.',
       classification: 'synthetic',
       origin: 'authored-synthetic',

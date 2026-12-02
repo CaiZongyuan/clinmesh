@@ -3,7 +3,12 @@ import type {
   OrderSetTemplateId,
 } from '@clinmesh/contracts/order-set-templates'
 import type { ActorContext, CommandEffect, CommandTransaction, DomainEventBus, RepositoryContext } from '../../../kernel/index.ts'
-import type { MedicationRuleSelection, PharmacyCatalogRow, PharmacyPort } from '../ports.ts'
+import type {
+  MedicationRuleSelection,
+  PharmacyCatalogRow,
+  PharmacyDiseasePackRuntimePort,
+  PharmacyPort,
+} from '../ports.ts'
 import type { InpatientOrders } from './inpatient-orders.ts'
 import type { OrderSetDraftService } from './order-set-draft-service.ts'
 import type { OutpatientPrescriptionService } from './outpatient-prescription-service.ts'
@@ -40,6 +45,10 @@ export class PharmacyService implements PharmacyPort {
 
   detachEventBus(): void {
     this.#events.detach()
+  }
+
+  setDiseasePacks(diseasePacks: PharmacyDiseasePackRuntimePort): void {
+    this.#orderSets.setDiseasePacks(diseasePacks)
   }
 
   // ── Outpatient prescriptions & pharmacy queue ─────────────────────────────

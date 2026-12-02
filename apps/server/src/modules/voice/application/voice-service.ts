@@ -18,16 +18,24 @@ import {
   type ParaformerSessionCallbacks,
 } from '../../../infrastructure/voice/paraformer-realtime-client.ts'
 import { synthesizeSambertWav } from '../../../infrastructure/voice/sambert-tts-client.ts'
+import {
+  VoiceRateLimiter,
+  type VoiceRateLimitConfig,
+} from '../../../infrastructure/voice/voice-rate-limiter.ts'
 import { buildVoiceConfigResponse, resolveVoiceSynthesisPlan } from '../domain/voice-policy.ts'
 import type { SynthesizedSpeechResult, VoicePort } from '../ports.ts'
 
+export { VoiceServiceError } from '../../../infrastructure/voice/bailian-voice-config.ts'
+
 export interface VoiceServiceOptions {
   config?: ServerVoiceConfig | undefined
+  limits?: Partial<VoiceRateLimitConfig> | undefined
   connectUpstream?: ConnectVoiceUpstream | undefined
   now?: (() => Date) | undefined
 }
 
 export class VoiceService implements VoicePort {
+  readonly limiter: VoiceRateLimiter
   readonly #config: ServerVoiceConfig | undefined
   readonly #connectUpstream: ConnectVoiceUpstream
   readonly #now: () => Date
@@ -36,6 +44,10 @@ export class VoiceService implements VoicePort {
     this.#config = options.config
     this.#connectUpstream = options.connectUpstream ?? connectDashScopeWebSocket
     this.#now = options.now ?? (() => new Date())
+    this.limiter = new VoiceRateLimiter({
+      config: options.limits,
+      now: () => this.#now().getTime(),
+    })
   }
 
   getConfig(overrides?: VoiceCredentialOverrides): VoiceConfigResponse {
@@ -87,6 +99,7 @@ export class VoiceService implements VoicePort {
     languageHints?: readonly ('zh' | 'en')[] | undefined
     overrides?: VoiceCredentialOverrides | undefined
     callbacks: ParaformerSessionCallbacks
+    signal?: AbortSignal | undefined
   }): Promise<ParaformerSession> {
     const credentials = resolveBailianCredentials(this.#config, input.overrides)
     if (credentials === null) {
@@ -98,7 +111,7 @@ export class VoiceService implements VoicePort {
     }
     return await createParaformerSession({
       credentials,
-      connectUpstream: this.#connectUpstream,
+      connectUpstream: (creds, upstreamSignal) => this.#connectUpstream(creds, upstreamSignal ?? input.signal),
       mode: input.mode,
       languageHints: input.languageHints,
       callbacks: input.callbacks,

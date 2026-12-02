@@ -31,8 +31,10 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import {
+  agentQueryKeys,
   getLlmProviderCatalog,
   getLlmProviderStatus,
+  setShowLiveThinkingPreference,
   testLlmProvider,
 } from '../assistant/index.ts'
 import {
@@ -78,12 +80,12 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
   const [savedNotice, setSavedNotice] = useState(false)
 
   const serverStatus = useQuery({
-    queryKey: ['llm-provider-status'],
+    queryKey: agentQueryKeys.llmProviderStatus(),
     queryFn: ({ signal }) => getLlmProviderStatus(signal),
   })
 
   const providerCatalog = useQuery({
-    queryKey: ['llm-provider-catalog'],
+    queryKey: agentQueryKeys.llmProviderCatalog(),
     queryFn: ({ signal }) => getLlmProviderCatalog({ signal }),
     staleTime: 30_000,
     retry: false,
@@ -92,7 +94,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
   const refreshCatalog = useMutation({
     mutationFn: () => getLlmProviderCatalog({ refresh: true }),
     onSuccess: (fresh) => {
-      queryClient.setQueryData(['llm-provider-catalog'], fresh)
+      queryClient.setQueryData(agentQueryKeys.llmProviderCatalog(), fresh)
     },
   })
 
@@ -711,9 +713,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                   aria-label={zh ? '生成时默认展开实时思考' : 'Expand live thinking while streaming'}
                   checked={settings.showLiveThinking}
                   id="llm-show-live-thinking-switch"
-                  onCheckedChange={(checked) => {
-                    updateLlmSettings(current => ({ ...current, showLiveThinking: checked }))
-                  }}
+                  onCheckedChange={setShowLiveThinkingPreference}
                 />
               </div>
             </FieldSet>

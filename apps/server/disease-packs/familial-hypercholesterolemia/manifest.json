@@ -1,0 +1,15 @@
+{
+  "dependencies": [],
+  "fingerprint": "a712f510fe4a20c8c76bd0fa7033e71910113438f23e260bd75921d2bdca16d7",
+  "id": "familial-hypercholesterolemia",
+  "packType": "recognition",
+  "specialty": "cardiology",
+  "status": "active",
+  "supportedTasks": [
+    "early-phenotype-recognition",
+    "fh-workup-referral"
+  ],
+  "titleEn": "Familial Hypercholesterolemia Recognition Pack",
+  "titleZh": "家族性高胆固醇血症（FH）识别专病包",
+  "version": "2026-11-26.r1"
+}

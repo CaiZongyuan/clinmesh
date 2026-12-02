@@ -1,5 +1,11 @@
 import { contrastRatio, parseColor } from '@ui-sdk/core/color'
-import { sanitizeThemeCss } from './theme-css.ts'
+import {
+  isAllowedThemeOptionUnit,
+  isLockedClinicalVariableId,
+  safeCssColorOrValue,
+  sanitizeThemeCss,
+  validateThemeAssetDataUrl,
+} from './theme-css.ts'
 import type {
   BuiltInTheme,
   ContrastCheck,
@@ -15,6 +21,7 @@ import type {
 } from './types.ts'
 import {
   THEME_API_VERSION,
+  THEME_MAX_ASSETS,
   THEME_MAX_CHOICES,
   THEME_MAX_OPTIONS,
 } from './types.ts'
@@ -167,6 +174,12 @@ function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] 
     if (typeof id !== 'string' || !OPTION_ID_RE.test(id)) {
       return { ok: false, error: `Invalid theme option id "${String(id)}".` }
     }
+    if (isLockedClinicalVariableId(id)) {
+      return {
+        ok: false,
+        error: `Clinical safety guardrail: theme option "${id}" cannot override locked clinical variable "--${id}".`,
+      }
+    }
     if (seen.has(id)) return { ok: false, error: `Duplicate theme option id "${id}".` }
     seen.add(id)
     if (!isLocalizedText(label)) {
@@ -208,6 +221,9 @@ function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] 
         if (typeof rawChoice.value !== 'string' || rawChoice.value.trim().length === 0) {
           return { ok: false, error: `Theme option "${id}" contains a choice with an invalid value.` }
         }
+        if (type === 'variable-select' && safeCssColorOrValue(rawChoice.value) === null) {
+          return { ok: false, error: `Theme option "${id}" choice "${rawChoice.value}" contains an unsafe CSS value.` }
+        }
         if (seenValues.has(rawChoice.value)) {
           return { ok: false, error: `Theme option "${id}" contains duplicate choice value "${rawChoice.value}".` }
         }
@@ -215,7 +231,10 @@ function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] 
         if (!isLocalizedText(rawChoice.label)) {
           return { ok: false, error: `Theme option "${id}" choice "${rawChoice.value}" is missing a valid label.` }
         }
-        if (rawChoice.swatch !== undefined && typeof rawChoice.swatch !== 'string') {
+        if (
+          rawChoice.swatch !== undefined
+          && (typeof rawChoice.swatch !== 'string' || safeCssColorOrValue(rawChoice.swatch) === null)
+        ) {
           return { ok: false, error: `Theme option "${id}" choice "${rawChoice.value}" has an invalid swatch.` }
         }
         validatedChoices.push({
@@ -240,10 +259,14 @@ function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] 
       continue
     }
     if (type === 'color') {
-      if (!isThemedColor(item.default)) {
-        return { ok: false, error: `Color option "${id}" must specify light and dark default colors.` }
+      if (
+        !isThemedColor(item.default)
+        || safeCssColorOrValue(item.default.light) === null
+        || safeCssColorOrValue(item.default.dark) === null
+      ) {
+        return { ok: false, error: `Color option "${id}" must specify valid, safe light and dark default colors.` }
       }
-      options.push({ ...base, type: 'color', default: { light: item.default.light, dark: item.default.dark } })
+      options.push({ ...base, type: 'color', default: { light: item.default.light.trim(), dark: item.default.dark.trim() } })
       continue
     }
     if (type === 'number' || type === 'slider') {
@@ -268,8 +291,8 @@ function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] 
       if (item.step !== undefined && (typeof item.step !== 'number' || !Number.isFinite(item.step) || item.step <= 0)) {
         return { ok: false, error: `Numeric option "${id}" step must be a positive number.` }
       }
-      if (item.unit !== undefined && typeof item.unit !== 'string') {
-        return { ok: false, error: `Numeric option "${id}" unit must be a string.` }
+      if (item.unit !== undefined && !isAllowedThemeOptionUnit(item.unit)) {
+        return { ok: false, error: `Numeric option "${id}" unit "${String(item.unit)}" is not in the allowed CSS unit allowlist.` }
       }
       options.push({
         ...base,
@@ -283,8 +306,8 @@ function validateThemeOptions(raw: unknown): { ok: true; options: ThemeOption[] 
       continue
     }
     if (type === 'text' || type === 'font') {
-      if (typeof item.default !== 'string') {
-        return { ok: false, error: `Text option "${id}" must specify a string default.` }
+      if (typeof item.default !== 'string' || (item.default.length > 0 && safeCssColorOrValue(item.default) === null)) {
+        return { ok: false, error: `Text option "${id}" must specify a valid, safe string default.` }
       }
       options.push({ ...base, type, default: item.default })
       continue
@@ -344,16 +367,49 @@ function extractSimpleCssVars(css: string): { light: Record<string, string>; dar
   return { light, dark }
 }
 
+export function validateThemeAssets(
+  rawAssets: unknown,
+): { ok: true; assets: Record<string, string> } | { ok: false; error: string } {
+  const assets: Record<string, string> = {}
+  if (rawAssets === undefined) {
+    return { ok: true, assets }
+  }
+  if (!isRecord(rawAssets)) {
+    return { ok: false, error: 'Theme assets must be a JSON object mapping paths to data URLs.' }
+  }
+  const entries = Object.entries(rawAssets)
+  if (entries.length > THEME_MAX_ASSETS) {
+    return { ok: false, error: `Theme assets exceed the maximum count of ${THEME_MAX_ASSETS}.` }
+  }
+  for (const [key, val] of entries) {
+    const trimmedKey = key.trim()
+    if (
+      trimmedKey.length === 0
+      || trimmedKey.length > 256
+      || trimmedKey === '__proto__'
+      || trimmedKey === 'constructor'
+      || trimmedKey === 'prototype'
+      || trimmedKey.includes('..')
+      || trimmedKey.includes('\0')
+    ) {
+      return { ok: false, error: `Invalid theme asset key "${key}".` }
+    }
+    const checked = validateThemeAssetDataUrl(val)
+    if (!checked.ok) {
+      return { ok: false, error: `Invalid theme asset "${key}": ${checked.error}` }
+    }
+    assets[trimmedKey] = checked.url
+  }
+  return { ok: true, assets }
+}
+
 export function parseThemePackage(input: ThemePackageInput): ThemePackageResult {
   const manifestResult = validateThemeManifest(input.manifest)
   if (!manifestResult.ok) return { ok: false, errors: manifestResult.errors }
   if (typeof input.css !== 'string') return { ok: false, errors: ['theme.css must be a string.'] }
-  const assets: Record<string, string> = {}
-  if (isRecord(input.assets)) {
-    for (const [key, val] of Object.entries(input.assets)) {
-      if (typeof val === 'string' && val.startsWith('data:')) assets[key] = val
-    }
-  }
+  const assetResult = validateThemeAssets(input.assets)
+  if (!assetResult.ok) return { ok: false, errors: [assetResult.error] }
+  const assets = assetResult.assets
   const sanitized = sanitizeThemeCss(input.css, assets)
   if (!sanitized.ok) {
     return {

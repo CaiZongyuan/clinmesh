@@ -21,7 +21,7 @@ import {
 import { useMemo, useRef, useState } from 'react'
 import type { AssistantOngoingIndicator } from '../../features/assistant/index.ts'
 
-export type ChatThreadFilter = 'general' | 'outpatient' | 'inpatient'
+export type ChatThreadFilter = 'all' | 'general' | 'outpatient' | 'inpatient'
 
 export interface ChatSessionRowItem {
   session: AgentSessionSummary
@@ -60,8 +60,9 @@ export function resolveSessionCareSetting(session: AgentSessionSummary): AgentSe
 
 /**
  * Computes which care-setting tabs should appear in `/chat` for the current authenticated user.
- * Always starts with `'general'` (default); appends `'outpatient'` and/or `'inpatient'` strictly
- * according to the user's clinical role grants (plus any existing clinical sessions).
+ * When any clinical setting (`outpatient` or `inpatient`) is available, leads with `'all'` (default)
+ * followed by `'general'` and the permitted clinical tabs; otherwise collapses to `['all']` so the
+ * tab bar stays hidden for single-scope roles.
  */
 export function resolveVisibleChatTabs(input: {
   actorRoleCode: string
@@ -69,7 +70,6 @@ export function resolveVisibleChatTabs(input: {
   hasOutpatientSessions: boolean
   hasInpatientSessions: boolean
 }): readonly ChatThreadFilter[] {
-  const tabs: ChatThreadFilter[] = ['general']
   const isDoctor = input.actorRoleCode === 'outpatient-doctor' || input.actorRoleCode === 'inpatient-doctor'
   const effectiveRoles = isDoctor
     ? [
@@ -83,6 +83,11 @@ export function resolveVisibleChatTabs(input: {
   const canSeeInpatient = input.hasInpatientSessions
     || effectiveRoles.some(code => INPATIENT_ROLE_CODES.has(code))
 
+  if (!canSeeOutpatient && !canSeeInpatient) {
+    return ['all']
+  }
+
+  const tabs: ChatThreadFilter[] = ['all', 'general']
   if (canSeeOutpatient) tabs.push('outpatient')
   if (canSeeInpatient) tabs.push('inpatient')
   return tabs
@@ -109,6 +114,7 @@ const DATE_GROUP_LABELS: Readonly<Record<DateGroupKey, { zh: string; en: string 
 }
 
 const TAB_LABELS: Readonly<Record<ChatThreadFilter, { zh: string; en: string }>> = {
+  all: { zh: '全部', en: 'All' },
   general: { zh: '通用', en: 'General' },
   outpatient: { zh: '门诊', en: 'Outpatient' },
   inpatient: { zh: '住院', en: 'Inpatient' },
@@ -290,7 +296,7 @@ export function ChatSessionList({
                   />
                 ) : null}
                 <span>{zh ? TAB_LABELS[tab].zh : TAB_LABELS[tab].en}</span>
-                {tab !== 'general' && stats.count > 0 ? (
+                {tab !== 'all' && tab !== 'general' && stats.count > 0 ? (
                   <span className="text-[0.6875rem] text-muted-foreground tabular-nums">{stats.count}</span>
                 ) : null}
               </ToggleGroupItem>
@@ -302,11 +308,15 @@ export function ChatSessionList({
       <div className="cm-assistant-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pt-0.5 pr-0.5">
         {sections.length === 0 ? (
           <div className="px-2.5 py-6 text-center text-xs text-muted-foreground">
-            {filter === 'outpatient'
-              ? (zh ? '暂无门诊病例对话' : 'No outpatient case chats yet')
-              : filter === 'inpatient'
-                ? (zh ? '暂无住院病例对话' : 'No inpatient case chats yet')
-                : (zh ? '暂无通用对话，发消息即可创建。' : 'No general chats yet. Send a message to start.')}
+            {searchText.trim().length > 0
+              ? (zh ? '未找到匹配的对话' : 'No matching chats')
+              : filter === 'outpatient'
+                ? (zh ? '暂无门诊病例对话' : 'No outpatient case chats yet')
+                : filter === 'inpatient'
+                  ? (zh ? '暂无住院病例对话' : 'No inpatient case chats yet')
+                  : filter === 'general'
+                    ? (zh ? '暂无通用对话，发消息即可创建。' : 'No general chats yet. Send a message to start.')
+                    : (zh ? '暂无历史对话，发消息即可创建。' : 'No chats yet. Send a message to start.')}
           </div>
         ) : (
           sections.map(section => (

@@ -4,7 +4,7 @@
   "version": "2026-12-01.r1",
   "hospital": {
     "id": "hospital-synthetic-renhe",
-    "name": "仁和临床仿真医院",
+    "name": "ClinMesh 临床仿真医院",
     "country": "CN",
     "locale": "zh-CN",
     "timezone": "Asia/Shanghai",
@@ -493,7 +493,7 @@
       }
     ],
     "standardMedications": {
-      "defaultManufacturer": "仁和仿真制药厂",
+      "defaultManufacturer": "ClinMesh 仿真制药厂",
       "defaultRestriction": "固定合成药事规则，仅用于仿真。",
       "defaultPackageTemplate": "10{unit}/盒",
       "idPrefixes": ["medication-pci-", "medication-"],
@@ -734,6 +734,19 @@
         "reportTemplate": "眼底检查结果：{value}。",
         "requestCatalogItemIds": [],
         "tatMinutes": 60
+      },
+      {
+        "itemId": "hospital-service-coronary-cta",
+        "localCode": "CT-CORONARY-CTA",
+        "name": "冠状动脉 CTA",
+        "nationalServiceCode": "CM-NHC-SERVICE-CORONARY-CTA",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-general-medicine",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 },
+        "priceFen": 68000,
+        "reportTemplate": "冠状动脉 CTA 检查结果：{value}。",
+        "requestCatalogItemIds": [],
+        "tatMinutes": 120
       },
       {
         "itemId": "hospital-service-diabetes-education",

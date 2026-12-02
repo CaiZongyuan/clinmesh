@@ -153,8 +153,7 @@ describe('Slice B: Presentation Gating, Widgets, Artifacts CRUD/CAS/Restore, Iso
       headers: mockHeaders(doctorCookie),
       body: JSON.stringify({
         encounterId: started.encounterId,
-        caseId: started.caseId,
-        patientId: 'patient-demo-1',
+        caseId: started.outpatientCaseId,
       }),
     })
     expect(drawerCreateRes.status).toBe(201)
@@ -511,8 +510,7 @@ describe('Slice B: Presentation Gating, Widgets, Artifacts CRUD/CAS/Restore, Iso
       headers: mockHeaders(doctorCookie),
       body: JSON.stringify({
         encounterId: started.encounterId,
-        caseId: started.caseId,
-        patientId: 'patient-demo-1',
+        caseId: started.outpatientCaseId,
         presentationEnabled: true,
       }),
     })

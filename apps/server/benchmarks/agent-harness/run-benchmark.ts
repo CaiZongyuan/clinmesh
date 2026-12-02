@@ -141,9 +141,11 @@ async function main(): Promise<void> {
     .split(',')
     .map(s => s.trim())
     .filter(Boolean) as FrontendTaskId[]
+  // Default raw benchmark results to gitignored `.data/` so unredacted answers
+  // and hidden case truth literals never pollute tracked `docs/benchmarks/`.
   const outPath = resolve(
     REPO_ROOT,
-    parseArg('out', 'benchmarks/agent-harness/results/latest.json'),
+    parseArg('out', '.data/benchmarks/agent-harness/results/latest.json'),
   )
   const stopOnProviderError = parseArg('stop-on-error', 'true') !== 'false'
   const resumeMode = process.argv.includes('--resume') || parseArg('resume', 'false') === 'true'

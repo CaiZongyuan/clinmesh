@@ -192,7 +192,7 @@ ClinMesh 默认由主 Agent 与开发者协作推进开发：先把需求说清�
 | `packages/ontology` | 自包含业务本体解析、跨模型引用校验与图谱查询内核 |
 | `packages/data-foundation` | 独立数据底座：`clinmesh.asset.v1`/`contract.v1`/`pack.v1`、Data Catalog SQLite、`BlobStorePort`、Local/S3/R2/HF/HTTPS 离仓分发、Pack 生命周期、SQL on FHIR v2、可选 DuckLake 湖仓与外部 Recipe Runner 协议 |
 | `packages/agent-mirage` | 可选 Mirage 只读 VFS 探索（6 挂载点 + `Case Truth` 硬隐藏）与虚拟 `clinmesh` CLI（写入经 `OperationClient` 路由回 `CommandExecutor`） |
-| `data/` | 仓内单一受控数据治理目录：`manifests/`、`hospital-packs/`（仁和配置包）、`imaging/`、`pathology/`、`recipes/`、`view-definitions/`（不含原始患者数据或像素） |
+| `data/` | 仓内单一受控数据治理目录：`manifests/`、`hospital-packs/`（ClinMesh 临床仿真医院配置包）、`imaging/`、`pathology/`、`recipes/`、`view-definitions/`（不含原始患者数据或像素） |
 | `docs/` | 顶层固定 8 份全大写核心文档，以及 `guides/`、`architecture/`、`engineering/`、`ontology/`、`glossaries/`、`decisions/`、`memory/`、`research/`、`postmortem/`、`benchmarks/` |
 | `scripts/` | 归类为 `ci/`、`dev/`、`verify/` 的 CI 编排、受管重启开发运行器与 AST 边界／UI／文档／本体校验脚本 |
 

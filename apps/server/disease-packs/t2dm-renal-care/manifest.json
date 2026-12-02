@@ -1,0 +1,14 @@
+{
+  "dependencies": [],
+  "fingerprint": "af9eea19b4b55d9d1074223551b62e01845588305c51ede3d3e2b923257321d7",
+  "id": "t2dm-renal-care",
+  "packType": "full",
+  "specialty": "endocrinology",
+  "status": "active",
+  "supportedTasks": [
+    "t2dm-renal-medication"
+  ],
+  "titleEn": "Type 2 Diabetes Renal Function Medication Care",
+  "titleZh": "2 型糖尿病肾功能用药专病包",
+  "version": "2026-11-26.r1"
+}

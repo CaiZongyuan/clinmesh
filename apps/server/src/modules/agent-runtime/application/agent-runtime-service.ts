@@ -1,6 +1,7 @@
 import type {
   AgentLakehouseToolBridgePort,
   AgentMirageToolBridgePort,
+  AgentOutputScorerRouterPort,
   AgentRuntimePort,
   AgentSessionsRouterPort,
   ArtifactsRouterPort,
@@ -16,6 +17,7 @@ export interface AgentRuntimeServiceOptions {
   readonly openArtifact?: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
+  readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
 }
 
 export class AgentRuntimeService implements AgentRuntimePort {
@@ -24,6 +26,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
   readonly openArtifact?: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
+  readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
 
   constructor(options: AgentRuntimeServiceOptions) {
     this.agentSessions = options.agentSessions
@@ -31,6 +34,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
     this.openArtifact = options.openArtifact
     this.modelUsage = options.modelUsage
     this.consultationDialogue = options.consultationDialogue
+    this.agentOutputScorer = options.agentOutputScorer
   }
 
   attachOperationClient(client: OperationClient): void {

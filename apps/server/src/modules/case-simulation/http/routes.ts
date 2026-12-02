@@ -199,6 +199,28 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     }
   })
 
+  router.get('/api/sim/v1/synthetic-cases/golden-pack', async (context) => {
+    try {
+      const actor = await resolveActor(context)
+      context.header('cache-control', 'private, no-store')
+      return context.json(caseSimulation.readGoldenCasePack(actor))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/sim/v1/synthetic-cases/golden-pack/prepare', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = authoredCasePackPrepareRequestSchema.parse(await context.req.json())
+      const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
+      return context.json(caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
   router.post('/api/sim/v1/case-packs/materialize', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)

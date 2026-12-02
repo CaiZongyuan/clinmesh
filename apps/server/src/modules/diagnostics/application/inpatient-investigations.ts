@@ -1,3 +1,4 @@
+import type { ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { ImagingExamCode } from '@clinmesh/contracts/imaging'
 import {
   inpatientInvestigationAcknowledgeInputSchema,
@@ -250,6 +251,8 @@ export class InpatientInvestigations {
         : [{ reference: { reference: `Procedure/${input.surgeryExecutionId}` } }]
       let requestId: string
       let effects: CommandEffect[]
+      let clinicalQuality: ClinicalQualityReceipt | undefined
+      const overrideOption = input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }
       if (input.selection.kind === 'examination') {
         const draft = this.#examination.state(context, input.admissionId)
         const saved = this.#examination.applySaveDraft(transaction, {
@@ -262,6 +265,7 @@ export class InpatientInvestigations {
           serviceId: input.selection.serviceId,
         })
         const issued = this.#examination.applyIssue(transaction, {
+          ...overrideOption,
           context,
           encounterId: input.admissionId,
           expectedDraftVersion: saved.data.draftVersion,
@@ -272,6 +276,7 @@ export class InpatientInvestigations {
         }, pendingEvents)
         requestId = issued.data.request.id
         effects = issued.effects
+        clinicalQuality = issued.clinicalQuality
       } else if (input.selection.kind === 'imaging') {
         const draft = this.#imaging.state(context, input.admissionId)
         const saved = this.#imaging.applySaveDraft(transaction, {
@@ -284,6 +289,7 @@ export class InpatientInvestigations {
           serviceId: input.selection.serviceId,
         })
         const issued = this.#imaging.applyIssue(transaction, {
+          ...overrideOption,
           context,
           encounterId: input.admissionId,
           expectedDraftVersion: saved.data.draftVersion,
@@ -294,6 +300,7 @@ export class InpatientInvestigations {
         }, pendingEvents)
         requestId = issued.data.request.id
         effects = issued.effects
+        clinicalQuality = issued.clinicalQuality
       } else {
         const currentVersion = this.#repository.findLaboratoryDraftVersion(context, input.admissionId)
         const saved = this.#laboratory.applySaveLaboratoryRequestDraft(transaction, {
@@ -306,6 +313,7 @@ export class InpatientInvestigations {
           indicationCode: input.selection.indicationCode,
         })
         const issued = this.#laboratory.applyIssueLaboratoryRequest(transaction, {
+          ...overrideOption,
           context,
           encounterId: input.admissionId,
           expectedDraftVersion: saved.data.draftVersion,
@@ -315,6 +323,7 @@ export class InpatientInvestigations {
         }, pendingEvents)
         requestId = issued.data.request.id
         effects = issued.effects
+        clinicalQuality = issued.clinicalQuality
       }
       const stored = this.#catalog.findHospitalServiceConfig(context.workspaceId, context.epoch, available.id)
       if (stored === undefined) {
@@ -366,7 +375,11 @@ export class InpatientInvestigations {
           surgeryExecutionId: input.surgeryExecutionId,
         })
       }
-      return { data: this.read(context, input.admissionId), effects }
+      return {
+        data: this.read(context, input.admissionId),
+        effects,
+        ...(clinicalQuality === undefined ? {} : { clinicalQuality }),
+      }
     })
     this.#events.flush(pendingEvents)
     return response

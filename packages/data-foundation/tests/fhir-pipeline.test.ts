@@ -860,7 +860,7 @@ describe('FHIR Clinical Ingest Medallion Pipeline (Bronze -> Silver DuckLake -> 
     // Add shared Organization referenced by both, plus distinct Practitioner/PractitionerRole per patient
     const sharedOrg = {
       fullUrl: 'urn:uuid:org-shared-hosp',
-      resource: { resourceType: 'Organization', id: 'org-shared-hosp', name: '仁和合成综合医院' },
+      resource: { resourceType: 'Organization', id: 'org-shared-hosp', name: 'ClinMesh 临床仿真医院' },
     }
     const p1Practitioner = {
       fullUrl: 'urn:uuid:prac-only-p1',

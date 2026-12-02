@@ -5,6 +5,7 @@ import {
   type DoctorCaseHistoryDetailInput,
   type DoctorCaseHistoryInput,
 } from '@clinmesh/contracts/agent'
+import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import {
   clinicalCatalogSchema,
   commandResponseSchema,
@@ -27,6 +28,7 @@ import {
   scenarioHospitalServiceCatalogItemSchema,
   type PatientPersonaRevisionContent,
 } from '@clinmesh/contracts/scenario'
+import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type {
@@ -148,6 +150,7 @@ export class OutpatientConsultationService {
   }
 
   orderHospitalService(input: {
+    clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedVersions: Record<string, string>
@@ -159,7 +162,11 @@ export class OutpatientConsultationService {
       dataSchema: orderHospitalServiceResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
-      input: { encounterId: input.encounterId, serviceId: input.serviceId },
+      input: {
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+        encounterId: input.encounterId,
+        serviceId: input.serviceId,
+      },
       operation: 'hospital-service.order',
     }, transaction => {
       this.#context.assertRole(input.context, ['outpatient-doctor'])
@@ -176,10 +183,28 @@ export class OutpatientConsultationService {
       if (!config.availableScopes.includes('outpatient')) {
         throw new WorkflowError('CATALOG_CONFLICT', 'The Hospital Service is unavailable for outpatient care')
       }
+      const now = this.#context.virtualTime(input.context)
+      const orderKind: OrderIndicationOrderKind = ({
+        EXAMINATION: 'examination',
+        IMAGING: 'imaging',
+        LABORATORY: 'laboratory',
+      } as const)[config.category.code as 'EXAMINATION' | 'IMAGING' | 'LABORATORY'] ?? 'procedure'
+      const quality = this.#context.cds.enforceOrderIndication(input.context, {
+        asOf: now,
+        candidateCodes: [service.code, config.nationalService.code, service.service_id],
+        catalogItemId: service.service_id,
+        clinicalOverride: input.clinicalOverride,
+        gate: 'outpatient-prescription',
+        itemCode: service.code,
+        operation: 'hospital-service.order',
+        orderDisplay: service.name_zh,
+        orderKind,
+        subject: { id: outpatientCase.case_id, kind: 'outpatient', patientId: outpatientCase.patient_id },
+        subjectReference: `Encounter/${input.encounterId}`,
+      })
       const serviceRequestId = uuidv7()
       const taskId = `task-hospital-service-${serviceRequestId}`
       const chargeItemId = `charge-hospital-service-${serviceRequestId}`
-      const now = this.#context.virtualTime(input.context)
       const serviceRequest = transaction.fhir.create(input.context, {
         resourceType: 'ServiceRequest',
         id: serviceRequestId,
@@ -253,11 +278,15 @@ export class OutpatientConsultationService {
           taskVersion: task.meta?.versionId ?? '1',
           totalFen: config.chargeDefinition.priceFen,
         },
-        effects: [serviceRequest, task, chargeItem].map(resource => ({
-          kind: 'created' as const,
-          reference: `${resource.resourceType}/${resource.id}`,
-          versionId: resource.meta?.versionId ?? '1',
-        })),
+        effects: [
+          ...[serviceRequest, task, chargeItem].map(resource => ({
+            kind: 'created' as const,
+            reference: `${resource.resourceType}/${resource.id}`,
+            versionId: resource.meta?.versionId ?? '1',
+          })),
+          ...quality.effects,
+        ],
+        ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })
   }

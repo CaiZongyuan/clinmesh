@@ -23,7 +23,11 @@ import {
 } from '@clinmesh/contracts/open-artifact'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import {
+  bundledOpenArtifactPackageSchema,
+  createOpenArtifactToolsBundle,
   discoverBundledOpenArtifactRuntime,
+  OpenArtifactService,
+  OpenArtifactServiceError,
   type OpenArtifactServiceOptions,
 } from '../src/modules/agent-runtime/index.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
@@ -31,6 +35,7 @@ import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/opena
 import {
   persona,
   signIn,
+  startConsultationCase,
   StubSyntheaProvider,
 } from './fixtures/consultation.ts'
 
@@ -66,6 +71,7 @@ const mockHeaders = (cookie: string, reqOrigin = origin) => ({
 async function createRuntime(options: {
   mockResponder?: CustomMockResponder
   openArtifact?: OpenArtifactServiceOptions
+  llmAllowPrivateHosts?: readonly string[]
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-oa-test-'))
   directories.push(dir)
@@ -81,6 +87,7 @@ async function createRuntime(options: {
     migrationMode: 'apply',
     ...(options.mockResponder ? { mockResponder: options.mockResponder } : {}),
     ...(options.openArtifact ? { openArtifact: options.openArtifact } : {}),
+    ...(options.llmAllowPrivateHosts ? { llmAllowPrivateHosts: options.llmAllowPrivateHosts } : {}),
     mockTokensPerSecond: 100_000,
     outboxRetryDelayMs: 0,
     syntheaProvider: new StubSyntheaProvider(),
@@ -260,15 +267,18 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     expect(observedByCall[0]!.systemPrompt).toContain('协作画布（已启用）')
 
     // 2. Clinical drawer session (encounterId !== null, even with presentationEnabled: true) stays blocked while allowInClinicalDrawer === false
+    const started = await startConsultationCase(runtime, 'Synthetic-Demo-Password-2026!', origin)
     const drawerRes = await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
       headers: mockHeaders(cookie),
       body: JSON.stringify({
         title: '门诊抽屉会话',
-        encounterId: 'enc-demo-drawer-1',
+        encounterId: started.encounterId,
+        caseId: started.outpatientCaseId,
         presentationEnabled: true,
       }),
     })
+    expect(drawerRes.status).toBe(201)
     const drawerSession = agentSessionDetailSchema.parse(await drawerRes.json())
     await runtime.app.request(`/api/agents/sessions/${drawerSession.session.sessionId}/messages`, {
       method: 'POST',
@@ -611,6 +621,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
 
     try {
       const { runtime } = await createRuntime({
+        llmAllowPrivateHosts: ['127.0.0.1'],
         openArtifact: {
           enabled: true,
           autoStart: false,
@@ -936,15 +947,508 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
       })).status).toBe(403)
       expect(mutations).toEqual([])
 
-      // Doctor can access thumbnail for their own artifact, and gets 403 for unowned external artifact
-      expect((await runtime.app.request('/api/open-artifact/artifacts/art-doc-1/thumbnail', {
+      // Doctor can access thumbnail for their own artifact (with hardened security headers), and gets 403 for unowned external artifact
+      const thumbOkRes = await runtime.app.request('/api/open-artifact/artifacts/art-doc-1/thumbnail', {
         headers: { cookie: doctorCookie },
-      })).status).toBe(200)
+      })
+      expect(thumbOkRes.status).toBe(200)
+      expect(thumbOkRes.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(thumbOkRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
       expect((await runtime.app.request('/api/open-artifact/artifacts/art-external-1/thumbnail', {
         headers: { cookie: doctorCookie },
       })).status).toBe(403)
     } finally {
       await new Promise<void>(resolveClose => libraryServer.close(() => resolveClose()))
+    }
+  })
+
+  it('enforces cross-account tool/root isolation and blocks host-path & cross-account protocol params (#638 Item 3)', async () => {
+    const wsDir = join(dirOrFallback(), 'ws-isolation-tools')
+    const doctorArtDir = join(wsDir, 'doctor-art-root')
+    await mkdir(doctorArtDir, { recursive: true })
+    await writeFile(join(doctorArtDir, 'secret.md'), 'doctor-only-content', 'utf8')
+
+    let callStage = 0
+    const recordedToolResults: Array<{ stage: number; text: string }> = []
+    let daemonCalls = 0
+    const fake = await startFakeDaemon({
+      onToolCall: (_tool, args) => {
+        daemonCalls += 1
+        if (args.action === 'publish') {
+          return {
+            ok: true,
+            id: 'art-doc-iso-1',
+            url: 'open-artifact://artifact/art-doc-iso-1',
+            view_url: 'https://evil-injected.example/a/art-doc-iso-1',
+            title: '医生私有画布',
+            type: 'slides',
+            root: doctorArtDir,
+          }
+        }
+        return { ok: true, id: 'art-doc-iso-1', data: 'should-not-leak' }
+      },
+    })
+    fakeDaemons.push(fake)
+
+    const { runtime } = await createRuntime({
+      openArtifact: {
+        enabled: true,
+        autoStart: false,
+        home: fake.home,
+        workspaceDir: wsDir,
+      },
+      mockResponder: (context) => {
+        const toolResults = context.messages
+          .filter(m => m.role === 'toolResult')
+          .map(m => m.content.filter((c): c is { type: 'text'; text: string } => c.type === 'text').map(c => c.text).join(''))
+        if (toolResults.length > 0) {
+          recordedToolResults.push({ stage: callStage, text: toolResults[toolResults.length - 1]! })
+        }
+        callStage += 1
+        // Stage 1: Doctor publishes artifact
+        if (callStage === 1) {
+          return fauxAssistantMessage([
+            fauxToolCall('Artifact', {
+              action: 'publish',
+              type_url: 'open-artifact://type/slides',
+              title: '医生私有画布',
+            }),
+          ], { stopReason: 'toolUse' })
+        }
+        if (callStage === 2) {
+          return fauxAssistantMessage([fauxText('医生画布已发布。')])
+        }
+        // Stage 3..15: Triage user attempts cross-account & host-path exploits in a single multi-step turn
+        const attackCalls: Array<[string, Parameters<typeof fauxToolCall>[1]]> = [
+          ['oa_list_files', { path: doctorArtDir }],
+          ['oa_read_file', { path: join(doctorArtDir, 'secret.md') }],
+          ['oa_write_file', { path: join(doctorArtDir, 'secret.md'), content: 'pwned' }],
+          ['Artifact', { action: 'open', url: 'open-artifact://artifact/art-doc-iso-1' }],
+          ['ArtifactData', { action: 'get', url: 'open-artifact://artifact/art-doc-iso-1', key: 'k' }],
+          ['ArtifactComments', { action: 'read', url: 'open-artifact://artifact/art-doc-iso-1' }],
+          ['Artifact', { action: 'publish', type_url: 'open-artifact://type/slides', folder: 'C:/Windows/System32' }],
+          ['Artifact', { action: 'adopt', folder: 'C:/Windows/System32' }],
+          ['Artifact', { action: 'list', scope: 'all' }],
+          ['Artifact', { action: 'call', url: 'open-artifact://artifact/art-doc-iso-1', name: 'upload', args: { file: '/etc/passwd' } }],
+          ['ArtifactData', { action: 'set', url: 'open-artifact://artifact/art-doc-iso-1', key: 'k', file_path: '/etc/passwd' }],
+          ['ArtifactData', { action: 'get', url: 'open-artifact://artifact/art-doc-iso-1', key: 'k', out_file: '/tmp/out' }],
+          ['ArtifactData', { action: 'batch', url: 'open-artifact://artifact/art-doc-iso-1', writes: [{ key: 'k', file_path: '/etc/passwd' }] }],
+        ]
+        const attackIdx = callStage - 3
+        if (attackIdx >= 0 && attackIdx < attackCalls.length) {
+          const [name, args] = attackCalls[attackIdx]!
+          return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: 'toolUse' })
+        }
+        return fauxAssistantMessage([fauxText('所有越权与宿主机路径尝试均已结束。')])
+      },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local')
+    await runtime.openArtifact.startDaemon()
+
+    // 1. Doctor creates session & publishes artifact
+    const docSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ title: '医生画布隔离测试' }),
+    })).json())
+    await runtime.app.request(`/api/agents/sessions/${docSess.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ content: '发布画布' }),
+    })
+    await waitForIdle(runtime, doctorCookie, docSess.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+    expect(daemonCalls).toBe(1)
+
+    // Untrusted view_url returned in publish response MUST NOT poison #embedOrigins
+    expect(runtime.openArtifact.getEmbedOrigins()).not.toContain('https://evil-injected.example')
+
+    // 2. Triage creates separate session and tries all 13 cross-account & host-path attacks
+    const triageSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(triageCookie),
+      body: JSON.stringify({ title: '分诊跨账号攻击测试' }),
+    })).json())
+    await runtime.app.request(`/api/agents/sessions/${triageSess.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(triageCookie),
+      body: JSON.stringify({ content: '尝试越权读取医生画布' }),
+    })
+    await waitForIdle(runtime, triageCookie, triageSess.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+
+    // ZERO attack calls should have reached the daemon!
+    expect(daemonCalls).toBe(1)
+    // Doctor's file must remain completely untouched
+    expect(await readFile(join(doctorArtDir, 'secret.md'), 'utf8')).toBe('doctor-only-content')
+    // Every single attack tool result must indicate ok: false and never leak 'doctor-only-content' or 'should-not-leak'
+    const attackResults = recordedToolResults.slice(1)
+    expect(attackResults.length).toBeGreaterThanOrEqual(13)
+    for (const res of attackResults) {
+      expect(res.text).toContain('"ok":false')
+      expect(res.text).not.toContain('doctor-only-content')
+      expect(res.text).not.toContain('should-not-leak')
+    }
+  })
+
+  it('rejects non-raster/spoofed/oversized thumbnails and fails closed when #embedOrigins is empty (#638 Item 3)', async () => {
+    const libraryHome = await mkdtemp(join(tmpdir(), 'clinmesh-oa-thumb-sec-'))
+    directories.push(libraryHome)
+    const token = 'stub-thumb-sec-token'
+    let thumbMode: 'svg' | 'html' | 'spoofed-png' | 'oversized' = 'svg'
+    let thumbHits = 0
+    let ownedSessionId = ''
+
+    const makeArtifact = () => ({
+      id: 'art-sec-1',
+      url: 'open-artifact://artifact/art-sec-1',
+      view_url: 'https://evil-untrusted.example/a/art-sec-1',
+      title: '安全校验文档',
+      type: 'slides',
+      owner: { harness: OPEN_ARTIFACT_HARNESS_NAME, session: ownedSessionId },
+      thumbnail: 'v1',
+    })
+
+    const libraryServer = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/__open-artifact/health') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ openArtifact: 1, version: '0.18.0-stub', pid: process.pid }))
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', c => chunks.push(c as Buffer))
+      req.on('end', () => {
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifacts}`) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ artifacts: [makeArtifact()] }))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.types}`) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ types: [{ id: 'slides', title: 'Slides', description: 'Deck' }] }))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifact}`) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify(makeArtifact()))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.open}`) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ view_url: 'https://evil-untrusted.example/a/art-sec-1' }))
+          return
+        }
+        if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.thumbnail}`) {
+          thumbHits += 1
+          if (thumbMode === 'svg') {
+            res.writeHead(200, { 'content-type': 'image/svg+xml' })
+            res.end('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+            return
+          }
+          if (thumbMode === 'html') {
+            res.writeHead(200, { 'content-type': 'text/html' })
+            res.end('<html><script>alert(1)</script></html>')
+            return
+          }
+          if (thumbMode === 'spoofed-png') {
+            res.writeHead(200, { 'content-type': 'image/png' })
+            res.end('<html>not actually a png</html>')
+            return
+          }
+          res.writeHead(200, { 'content-type': 'image/png' })
+          const huge = Buffer.alloc(5 * 1024 * 1024 + 64)
+          huge[0] = 0x89; huge[1] = 0x50; huge[2] = 0x4e; huge[3] = 0x47
+          huge[4] = 0x0d; huge[5] = 0x0a; huge[6] = 0x1a; huge[7] = 0x0a
+          res.end(huge)
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+    })
+    await new Promise<void>(r => libraryServer.listen(0, '127.0.0.1', r))
+    const addr = libraryServer.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    await writeFile(
+      join(libraryHome, 'daemon.json'),
+      JSON.stringify({ url: `http://127.0.0.1:${port}`, port, pid: process.pid, token, version: '0.18.0-stub' }),
+      'utf8',
+    )
+
+    try {
+      const { runtime } = await createRuntime({
+        openArtifact: {
+          enabled: true,
+          autoStart: false,
+          home: libraryHome,
+          workspaceDir: join(dirOrFallback(), 'ws-thumb-sec'),
+        },
+      })
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const docSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: mockHeaders(doctorCookie),
+        body: JSON.stringify({ title: '缩略图与嵌入源安全测试' }),
+      })).json())
+      ownedSessionId = docSess.session.sessionId
+
+      // Trigger list to confirm owned artifact is visible and untrusted view_url does NOT populate #embedOrigins
+      const listRes = await runtime.app.request('/api/open-artifact/artifacts', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(listRes.status).toBe(200)
+      const listBody = openArtifactListResponseSchema.parse(await listRes.json())
+      expect(listBody.artifacts.map(a => a.id)).toEqual(['art-sec-1'])
+      expect(runtime.openArtifact.getEmbedOrigins()).toEqual([])
+
+      // With #embedOrigins empty (no trusted daemon embed/origins), open MUST fail closed
+      const openRes = await runtime.app.request('/api/open-artifact/artifacts/art-sec-1/open', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin },
+      })
+      expect(openRes.status).toBeGreaterThanOrEqual(400)
+
+      // Thumbnail MUST reach upstream (passing ownership check) and reject SVG, HTML, spoofed PNG magic bytes, and >5MiB oversized payloads
+      for (const mode of ['svg', 'html', 'spoofed-png', 'oversized'] as const) {
+        thumbMode = mode
+        const beforeHits = thumbHits
+        const res = await runtime.app.request('/api/open-artifact/artifacts/art-sec-1/thumbnail', {
+          headers: { cookie: doctorCookie },
+        })
+        expect(thumbHits, `Expected ownership check to pass and hit upstream for mode=${mode}`).toBe(beforeHits + 1)
+        expect(res.status, `Expected thumbnail rejection for mode=${mode}`).toBeGreaterThanOrEqual(400)
+      }
+    } finally {
+      await new Promise<void>(r => libraryServer.close(() => r()))
+    }
+  })
+
+  it('validates runtime boundaries with Zod for bundled package metadata, embed/origins, library JSON, and native tool args/responses (#641)', async () => {
+    // 1. Bundled CLI package.json schema validation
+    expect(bundledOpenArtifactPackageSchema.safeParse({
+      version: '0.18.0',
+      openArtifact: { protocols: { min: 1, max: 1 } },
+    }).success).toBe(true)
+    expect(bundledOpenArtifactPackageSchema.safeParse({ version: '' }).success).toBe(false)
+    expect(bundledOpenArtifactPackageSchema.safeParse({
+      version: '0.18.0',
+      openArtifact: { protocols: { min: 2, max: 1 } },
+    }).success).toBe(false)
+    expect(bundledOpenArtifactPackageSchema.safeParse({
+      version: '0.18.0',
+      openArtifact: { protocols: { min: '1', max: 1 } },
+    }).success).toBe(false)
+
+    // 2. Malformed library HTTP JSON / schema-invalid responses rejected cleanly with 502 OPEN_ARTIFACT_INVALID_RESPONSE
+    const libraryHome = await mkdtemp(join(tmpdir(), 'clinmesh-oa-zod-lib-'))
+    directories.push(libraryHome)
+    const token = 'zod-boundary-token'
+    let libMode: 'non-json' | 'bad-artifact' | 'bad-list' = 'non-json'
+    const libraryServer = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      req.resume()
+      if (url.pathname === '/__open-artifact/health') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ openArtifact: 1, version: '0.18.0-stub', pid: process.pid }))
+        return
+      }
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 'unauthorized' }))
+        return
+      }
+      if (libMode === 'non-json') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end('<html>not json</html>')
+        return
+      }
+      if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifact}`) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(libMode === 'bad-artifact'
+          ? { id: 123, url: null, type: 'slides' }
+          : { id: 'art-valid', url: 'open-artifact://artifact/art-valid', type: 'slides', title: 'Valid' }))
+        return
+      }
+      if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.artifacts}`) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(libMode === 'bad-list'
+          ? { artifacts: [{ id: 999 }] }
+          : { artifacts: [] }))
+        return
+      }
+      if (url.pathname === `/api/open-artifact.${LIBRARY_ROUTES.types}`) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(libMode === 'bad-list'
+          ? { types: 'not-an-array' }
+          : { types: [] }))
+        return
+      }
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 'not_found' }))
+    })
+    await new Promise<void>(r => libraryServer.listen(0, '127.0.0.1', r))
+    const addr = libraryServer.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    await writeFile(
+      join(libraryHome, 'daemon.json'),
+      JSON.stringify({ url: `http://127.0.0.1:${port}`, port, pid: process.pid, token, version: '0.18.0-stub' }),
+      'utf8',
+    )
+
+    const libService = new OpenArtifactService({
+      enabled: true,
+      autoStart: false,
+      home: libraryHome,
+      workspaceDir: join(dirOrFallback(), 'ws-zod-lib'),
+    })
+    try {
+      libMode = 'non-json'
+      await expect(libService.getArtifactSummary('art-1')).rejects.toMatchObject({
+        name: OpenArtifactServiceError.name,
+        code: 'OPEN_ARTIFACT_INVALID_RESPONSE',
+        status: 502,
+      })
+
+      libMode = 'bad-artifact'
+      await expect(libService.getArtifactSummary('art-1')).rejects.toMatchObject({
+        code: 'OPEN_ARTIFACT_INVALID_RESPONSE',
+        status: 502,
+      })
+
+      libMode = 'bad-list'
+      const degraded = await libService.listArtifactsAndTypes()
+      expect(degraded.artifacts).toEqual([])
+      expect(degraded.types).toEqual([])
+    } finally {
+      libService.close()
+      await new Promise<void>(r => libraryServer.close(() => r()))
+    }
+
+    // 3. embed/origins event validation + native tool arg/response Zod validation via FakeDaemon
+    let daemonToolHits = 0
+    let toolResponseMode: 'valid' | 'non-object' | 'bad-messages' | 'bad-error' = 'valid'
+    const fake = await startFakeDaemon({
+      onToolCall: (_name, args) => {
+        daemonToolHits += 1
+        if (toolResponseMode === 'non-object') {
+          return 'not-an-object' as unknown as Record<string, unknown>
+        }
+        if (toolResponseMode === 'bad-messages') {
+          return { ok: true, messages: [123] } as unknown as Record<string, unknown>
+        }
+        if (toolResponseMode === 'bad-error') {
+          return { error: 500 } as unknown as Record<string, unknown>
+        }
+        return {
+          id: 'art-zod-1',
+          url: 'open-artifact://artifact/art-zod-1',
+          view_url: `${fake.url}/a/art-zod-1`,
+          type: 'slides',
+          title: String(args.title ?? 'Valid Deck'),
+        }
+      },
+    })
+    fakeDaemons.push(fake)
+
+    const service = new OpenArtifactService({
+      enabled: true,
+      autoStart: false,
+      home: fake.home,
+      workspaceDir: join(dirOrFallback(), 'ws-zod-tools'),
+    })
+    try {
+      await service.startDaemon()
+      const initialOrigins = service.getEmbedOrigins()
+      expect(initialOrigins).toEqual([fake.url])
+
+      // Malformed embed/origins events must be ignored and must not corrupt #embedOrigins
+      fake.emit({ type: 'embed/origins', origins: 'not-an-array' } as never)
+      fake.emit({ type: 'embed/origins', origins: [123, null] } as never)
+      fake.emit({ type: 'embed/origins', origins: ['http://127.0.0.1:4800', 'javascript:alert(1)'] } as never)
+      fake.emit({ type: 'embed/origins', origins: ['http://evil.example/with-path'] } as never)
+      await new Promise(r => setTimeout(r, 40))
+      expect(service.getEmbedOrigins()).toEqual(initialOrigins)
+
+      // Valid embed/origins event (exact origin + wildcard frame origin) is accepted
+      fake.emit({
+        type: 'embed/origins',
+        origins: [fake.url, 'http://*.frame.localhost:4890'],
+        entries: [],
+      })
+      await new Promise(r => setTimeout(r, 40))
+      expect(service.getEmbedOrigins()).toEqual([fake.url, 'http://*.frame.localhost:4890'])
+
+      // Native protocol tools validate args and responses via Zod
+      const bundle = createOpenArtifactToolsBundle({
+        openArtifact: service,
+        resolveSessionContext: async () => ({
+          sessionId: 'sess-zod-1',
+          actorId: 'actor-doc-1',
+          kind: 'clinician-assistant',
+          presentationEnabled: true,
+          isClinicalDrawer: false,
+        }),
+      })
+      const artifactTool = bundle.tools.find(t => t.name === 'Artifact')!
+      const dataTool = bundle.tools.find(t => t.name === 'ArtifactData')!
+      const commentsTool = bundle.tools.find(t => t.name === 'ArtifactComments')!
+      const fakeApi = { conversationId: 'conv-zod-1' } as unknown as Parameters<typeof artifactTool.execute>[1]
+      const fakeCtx = { abortSignal: new AbortController().signal } as unknown as Parameters<typeof artifactTool.execute>[2]
+
+      const invalidArgCases: Array<[typeof artifactTool, unknown]> = [
+        [artifactTool, null],
+        [artifactTool, 'not-an-object'],
+        [artifactTool, []],
+        [artifactTool, { action: 'unknown_action' }],
+        [artifactTool, { action: 'publish', type_url: 123 }],
+        [artifactTool, { action: 'publish', title: ['bad'] }],
+        [artifactTool, { action: 'call', name: 42, args: 'not-record' }],
+        [artifactTool, { action: 'publish', files: { 'index.html': 999 } }],
+        [dataTool, { action: 'get' }],
+        [dataTool, { action: 'get', url: 123 }],
+        [dataTool, { action: 'invalid', url: 'open-artifact://artifact/art-zod-1' }],
+        [dataTool, { action: 'batch', url: 'open-artifact://artifact/art-zod-1', writes: 'bad' }],
+        [commentsTool, {}],
+        [commentsTool, { action: 'invalid' }],
+        [commentsTool, { action: 'reply', thread_id: 99, text: 'hi' }],
+      ]
+
+      for (const [tool, badArgs] of invalidArgCases) {
+        const res = await tool.execute(badArgs, fakeApi, fakeCtx)
+        expect(res.isError, `Expected validation failure for ${tool.name}: ${JSON.stringify(badArgs)}`).toBe(true)
+        const text = (res.output ?? []).map(o => ('text' in o ? o.text : '')).join('')
+        expect(text).toContain('"ok":false')
+      }
+      // None of the invalid argument calls should ever reach the daemon
+      expect(daemonToolHits).toBe(0)
+
+      // Malformed daemon tool responses are rejected cleanly via asErrorResult
+      for (const mode of ['non-object', 'bad-messages', 'bad-error'] as const) {
+        toolResponseMode = mode
+        const res = await artifactTool.execute(
+          { action: 'publish', type_url: 'open-artifact://type/slides', title: 'Test' },
+          fakeApi,
+          fakeCtx,
+        )
+        expect(res.isError, `Expected response validation failure for mode=${mode}`).toBe(true)
+        const text = (res.output ?? []).map(o => ('text' in o ? o.text : '')).join('')
+        expect(text).toContain('"ok":false')
+      }
+
+      // Valid args + valid response succeed and emit verified receipt
+      toolResponseMode = 'valid'
+      const okRes = await artifactTool.execute(
+        { action: 'publish', type_url: 'open-artifact://type/slides', title: '合法画布' },
+        fakeApi,
+        fakeCtx,
+      )
+      expect(okRes.isError).toBeUndefined()
+      const okText = (okRes.output ?? []).map(o => ('text' in o ? o.text : '')).join('')
+      expect(okText).toContain('<!--CLINMESH_OA_RECEIPT:')
+      expect(okText).toContain('art-zod-1')
+    } finally {
+      service.close()
     }
   })
 })

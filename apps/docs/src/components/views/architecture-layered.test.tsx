@@ -1,5 +1,7 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import type { ReactNode } from 'react'
-import { resolve } from 'node:path'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -94,6 +96,64 @@ describe('extractArchitectureProjection', () => {
     // No forbidden local paths or secret leaks in output JSON
     for (const pattern of FORBIDDEN_OUTPUT_PATTERNS) {
       expect(pattern.pattern.test(serialized), `Forbidden pattern leaked: ${pattern.label}`).toBe(false)
+    }
+  })
+
+  it('rejects node:* imports in platform-agnostic core src/** while exempting packages/ontology/src/node.ts and tests', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'clinmesh-arch-boundary-'))
+    try {
+      mkdirSync(join(tmpRoot, 'packages/ontology/src'), { recursive: true })
+      mkdirSync(join(tmpRoot, 'packages/ontology/tests'), { recursive: true })
+      mkdirSync(join(tmpRoot, 'packages/core/src'), { recursive: true })
+      writeFileSync(
+        join(tmpRoot, 'packages/ontology/package.json'),
+        JSON.stringify({ name: '@clinmesh/ontology', dependencies: {} }),
+        'utf8',
+      )
+      writeFileSync(
+        join(tmpRoot, 'packages/core/package.json'),
+        JSON.stringify({ name: '@clinmesh/core', dependencies: {} }),
+        'utf8',
+      )
+      writeFileSync(
+        join(tmpRoot, 'packages/ontology/src/node.ts'),
+        "import { existsSync } from 'node:fs'\nexport const ok = existsSync\n",
+        'utf8',
+      )
+      writeFileSync(
+        join(tmpRoot, 'packages/ontology/src/ok.test.ts'),
+        "import { resolve } from 'node:path'\nexport const p = resolve('.')\n",
+        'utf8',
+      )
+      writeFileSync(
+        join(tmpRoot, 'packages/ontology/tests/helper.ts'),
+        "import { readFileSync } from 'node:fs'\nexport const r = readFileSync\n",
+        'utf8',
+      )
+      writeFileSync(
+        join(tmpRoot, 'packages/ontology/src/bad.ts'),
+        "import { readFileSync } from 'node:fs'\nexport const leak = readFileSync\n",
+        'utf8',
+      )
+      writeFileSync(
+        join(tmpRoot, 'packages/core/src/bad-core.ts'),
+        "import { resolve } from 'node:path'\nexport const leak = resolve\n",
+        'utf8',
+      )
+
+      const projection = extractArchitectureProjection(tmpRoot)
+      const ontologyRule = projection.boundaryRules.find(r => r.id === 'rule-ontology-direction')
+      const runtimeRule = projection.boundaryRules.find(r => r.id === 'rule-runtime-isolation')
+
+      expect(ontologyRule?.passed).toBe(false)
+      expect(ontologyRule?.violations).toEqual(['packages/ontology/src/bad.ts'])
+      expect(runtimeRule?.passed).toBe(false)
+      expect(runtimeRule?.violations).toEqual([
+        'packages/core/src/bad-core.ts',
+        'packages/ontology/src/bad.ts',
+      ])
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true })
     }
   })
 })

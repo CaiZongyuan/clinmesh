@@ -2,13 +2,20 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { afterEach, describe, expect, it } from 'vitest'
+import { WAKE_SOURCE_KIND } from '@open-artifact/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fauxAssistantMessage,
   fauxText,
   fauxThinking,
   type AssistantMessage,
 } from '@earendil-works/pi-ai'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import {
+  AssistantEntry,
+  UserEntry,
+  type ConversationId,
+} from '@earendil-works/pi-durable'
 import {
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
@@ -26,10 +33,17 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { AgentSessionService } from '../src/modules/agent-runtime/index.ts'
-import { ArtifactService } from '../src/modules/agent-runtime/index.ts'
+import {
+  AgentDoc,
+  AgentSessionService,
+  ArtifactRepository,
+  ArtifactService,
+  ClinMeshDevReflectionsDoc,
+  ClinMeshPendingApprovalsDoc,
+  ClinMeshUiBridgeDoc,
+  SESSION_HISTORY_WINDOW_LIMIT,
+} from '../src/modules/agent-runtime/index.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
-import { ArtifactRepository } from '../src/infrastructure/sqlite/artifact-repository.ts'
 import {
   classifyLlmError,
   ClinMeshProviderRegistry,
@@ -47,10 +61,20 @@ import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../sr
 
 const origin = 'http://localhost'
 const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
+const providerRegistries: ClinMeshProviderRegistry[] = []
 const directories: string[] = []
+
+function createTrackedProviderRegistry(
+  options?: ConstructorParameters<typeof ClinMeshProviderRegistry>[0],
+): ClinMeshProviderRegistry {
+  const registry = new ClinMeshProviderRegistry(options)
+  providerRegistries.push(registry)
+  return registry
+}
 
 afterEach(async () => {
   await Promise.all(runtimes.splice(0).map(runtime => runtime.close()))
+  await Promise.all(providerRegistries.splice(0).map(registry => registry.close()))
   await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
 })
 
@@ -66,6 +90,7 @@ async function createTestRuntime(options: {
   mockTokensPerSecond?: number
   withPersonaProvider?: boolean
   localProviders?: { enabled: boolean; homeDir?: string; env?: NodeJS.ProcessEnv }
+  llmAllowPrivateHosts?: readonly string[]
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-pi-durable-'))
   directories.push(dir)
@@ -87,6 +112,7 @@ async function createTestRuntime(options: {
     ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
     ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
     ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+    ...(options.llmAllowPrivateHosts === undefined ? {} : { llmAllowPrivateHosts: options.llmAllowPrivateHosts }),
   })
   runtimes.push(runtime)
   return { runtime, dbPath }
@@ -204,7 +230,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
   })
 
   it('never persists BYOK API keys into SQLite or leaks them into error responses', async () => {
-    const { runtime, dbPath } = await createTestRuntime()
+    const { runtime, dbPath } = await createTestRuntime({ llmAllowPrivateHosts: ['127.0.0.1'] })
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const sentinelKey = 'sk-clinmesh-byok-sentinel-never-persist-987654321'
 
@@ -685,9 +711,13 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         }
 
         if ((req.url ?? '').includes('/chat/completions')) {
+          const serializedBody = JSON.stringify(body)
+          const replyText = serializedBody.includes('扮演患者本人')
+            ? JSON.stringify({ reply: '昨天晚上开始觉得胃里有点发胀隐痛，今天早上还稍微反酸。' })
+            : 'OK'
           res.writeHead(200, { 'content-type': 'text/event-stream' })
-          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: null }] })}\n\n`)
-          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } })}\n\n`)
+          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: { role: 'assistant', content: replyText }, finish_reason: null }] })}\n\n`)
+          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 } })}\n\n`)
           res.write('data: [DONE]\n\n')
           res.end()
           return
@@ -770,55 +800,61 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         'requires_openai_auth = false',
       ].join('\n'))
 
+      // 0. When CLINMESH_LOCAL_CLI_PROVIDERS is disabled (default), ALL roles (doctor & admin) fail closed
+      const { runtime: disabledRuntime } = await createTestRuntime({
+        localProviders: { enabled: false, homeDir: fakeHome, env: {} },
+      })
+      for (const email of ['doctor@demo.clinmesh.local', 'admin@demo.clinmesh.local']) {
+        const cookie = await signIn(disabledRuntime, email)
+        const catRes = await disabledRuntime.app.request('/api/agents/providers/catalog', {
+          headers: { cookie },
+        })
+        expect(catRes.status).toBe(200)
+        const cat = llmProviderCatalogResponseSchema.parse(await catRes.json())
+        expect(cat.discoveryEnabled).toBe(false)
+        expect(cat.localProviders).toEqual([])
+
+        const probeRes = await disabledRuntime.app.request('/api/agents/providers/test', {
+          method: 'POST',
+          headers: { cookie, origin, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'local',
+            localProviderId: 'pi:local-gateway',
+            modelId: 'deepseek-r1',
+          }),
+        })
+        expect(probeRes.status).toBe(403)
+
+        const sess = agentSessionDetailSchema.parse(await (await disabledRuntime.app.request('/api/agents/sessions', {
+          method: 'POST',
+          headers: { cookie, origin, 'content-type': 'application/json' },
+          body: JSON.stringify({ title: '默认关闭本地 CLI 校验' }),
+        })).json())
+        const sendRes = await disabledRuntime.app.request(`/api/agents/sessions/${sess.session.sessionId}/messages`, {
+          method: 'POST',
+          headers: {
+            cookie,
+            origin,
+            'content-type': 'application/json',
+            [LLM_RUNTIME_HEADERS.mode]: 'local',
+            [LLM_RUNTIME_HEADERS.localProvider]: 'claude:local',
+            [LLM_RUNTIME_HEADERS.modelId]: 'claude-sonnet-4-6',
+          },
+          body: JSON.stringify({ content: '默认关闭时不可调用宿主机凭证' }),
+        })
+        expect(sendRes.status).toBe(503)
+      }
+      expect(capturedRequests).toHaveLength(0)
+
+      // 1. When CLINMESH_LOCAL_CLI_PROVIDERS is enabled, authenticated clinician (doctor) discovers pi/claude/codex and NEVER leaks secrets
       const { runtime } = await createTestRuntime({
+        withPersonaProvider: true,
         localProviders: { enabled: true, homeDir: fakeHome, env: {} },
       })
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
-      const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
 
-      // 0. Non-administrator clinicians cannot discover, probe, or invoke host local CLI credentials
-      const doctorCatalogRes = await runtime.app.request('/api/agents/providers/catalog', {
-        headers: { cookie: doctorCookie },
-      })
-      expect(doctorCatalogRes.status).toBe(200)
-      const doctorCatalog = llmProviderCatalogResponseSchema.parse(await doctorCatalogRes.json())
-      expect(doctorCatalog.discoveryEnabled).toBe(false)
-      expect(doctorCatalog.localProviders).toEqual([])
-
-      const doctorProbeRes = await runtime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'local',
-          localProviderId: 'pi:local-gateway',
-          modelId: 'deepseek-r1',
-        }),
-      })
-      expect(doctorProbeRes.status).toBe(403)
-
-      const doctorSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
-        method: 'POST',
-        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ title: '非管理员禁止本地CLI' }),
-      })).json())
-      const doctorSendRes = await runtime.app.request(`/api/agents/sessions/${doctorSess.session.sessionId}/messages`, {
-        method: 'POST',
-        headers: {
-          cookie: doctorCookie,
-          origin,
-          'content-type': 'application/json',
-          [LLM_RUNTIME_HEADERS.mode]: 'local',
-          [LLM_RUNTIME_HEADERS.localProvider]: 'claude:local',
-          [LLM_RUNTIME_HEADERS.modelId]: 'claude-sonnet-4-6',
-        },
-        body: JSON.stringify({ content: '尝试盗用宿主机本地凭证' }),
-      })
-      expect(doctorSendRes.status).toBe(503)
-      expect(capturedRequests).toHaveLength(0)
-
-      // 1. Administrator catalog discovers pi, claude, codex and NEVER leaks secrets
       const catalogRes = await runtime.app.request('/api/agents/providers/catalog', {
-        headers: { cookie: adminCookie },
+        headers: { cookie: doctorCookie },
       })
       expect(catalogRes.status).toBe(200)
       const catalogText = await catalogRes.text()
@@ -842,10 +878,10 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(codexProvider.models[0]?.id).toBe('gpt-5.4')
       expect(codexProvider.models[0]?.supportedThinkingLevels).toEqual(['off', 'low', 'high', 'xhigh'])
 
-      // 2. Administrator tests local pi provider live connection via POST /api/agents/providers/test
+      // 2. Doctor tests local pi provider live connection via POST /api/agents/providers/test
       const piProbeRes = await runtime.app.request('/api/agents/providers/test', {
         method: 'POST',
-        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({
           mode: 'local',
           localProviderId: 'pi:local-gateway',
@@ -857,10 +893,10 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(piProbe.ok).toBe(true)
       expect(capturedRequests[0]?.authHeader).toBe(`Bearer ${piSecret}`)
 
-      // 3. Execute live Clinician Assistant turns as administrator against local Claude provider: adaptive vs budget thinking modes
+      // 3. Execute live Clinician Assistant turns as doctor against local Claude provider: adaptive vs budget thinking modes
       const createRes = await runtime.app.request('/api/agents/sessions', {
         method: 'POST',
-        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({ title: '本地 Claude 思考模式测试' }),
       })
       const created = agentSessionDetailSchema.parse(await createRes.json())
@@ -869,7 +905,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const sendAdaptive = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
         method: 'POST',
         headers: {
-          cookie: adminCookie,
+          cookie: doctorCookie,
           origin,
           'content-type': 'application/json',
           [LLM_RUNTIME_HEADERS.mode]: 'local',
@@ -881,7 +917,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '测试自适应思考模式' }),
       })
       expect(sendAdaptive.status).toBe(202)
-      await waitForSessionIdle(runtime, adminCookie, sessionId, 5_000)
+      await waitForSessionIdle(runtime, doctorCookie, sessionId, 5_000)
 
       const adaptiveReq = capturedRequests.find(r => r.path.includes('/messages'))!
       expect(adaptiveReq.authHeader).toBe(`Bearer ${claudeSecret}`)
@@ -892,7 +928,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const sendBudget = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
         method: 'POST',
         headers: {
-          cookie: adminCookie,
+          cookie: doctorCookie,
           origin,
           'content-type': 'application/json',
           [LLM_RUNTIME_HEADERS.mode]: 'local',
@@ -904,7 +940,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '切换为固定预算思考模式' }),
       })
       expect(sendBudget.status).toBe(202)
-      await waitForSessionIdle(runtime, adminCookie, sessionId, 5_000)
+      await waitForSessionIdle(runtime, doctorCookie, sessionId, 5_000)
 
       const anthropicRequests = capturedRequests.filter(r => r.path.includes('/messages'))
       expect(anthropicRequests).toHaveLength(2)
@@ -914,10 +950,48 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
 
       // Context snapshot should reflect the discovered 1M context window for claude-sonnet-4-6!
       const ctxRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/context`, {
-        headers: { cookie: adminCookie },
+        headers: { cookie: doctorCookie },
       })
       const ctx = sessionContextResponseSchema.parse(await ctxRes.json())
       expect(ctx.latestCall?.contextWindow).toBe(1_000_000)
+
+      // 4. Outpatient Patient Agent consultation as doctor uses explicit local CLI provider without deadlocking or falling back
+      const caseData = await startConsultationCase(runtime)
+      const caseDetail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/doctor/cases/${caseData.outpatientCaseId}`,
+        { headers: { cookie: doctorCookie } },
+      )).json())
+      const askRes = await runtime.app.request(
+        `/api/his/v1/encounters/${caseData.encounterId}/actions/ask-consultation-question`,
+        {
+          method: 'POST',
+          headers: {
+            cookie: doctorCookie,
+            origin,
+            'content-type': 'application/json',
+            'idempotency-key': `patient-local-cli-${randomUUID()}`,
+            [LLM_RUNTIME_HEADERS.mode]: 'local',
+            [LLM_RUNTIME_HEADERS.localProvider]: 'pi:local-gateway',
+            [LLM_RUNTIME_HEADERS.modelId]: 'deepseek-r1',
+          },
+          body: JSON.stringify({
+            expectedVersions: {
+              [`Encounter/${caseDetail.encounter.id}`]: caseDetail.encounter.versionId,
+              [`Task/${caseData.doctorTaskId}`]: '1',
+            },
+            input: {
+              expectedConsultationVersion: caseDetail.consultation!.version,
+              message: '您具体从什么时候开始不舒服的？',
+            },
+          }),
+        },
+      )
+      expect(askRes.status).toBe(200)
+      const askBody = sendConsultationMessageResponseSchema.parse(await askRes.json())
+      expect(askBody.data.patientTurn.source).toBe('patient-agent')
+      expect(askBody.data.patientTurn.messageText).toContain('胃里有点发胀隐痛')
+      const patientLocalReq = capturedRequests.filter(r => r.path.includes('/chat/completions')).at(-1)
+      expect(patientLocalReq?.authHeader).toBe(`Bearer ${piSecret}`)
 
       // Zero local CLI secrets ever persisted in SQLite
       assertZeroSecretInDatabase(runtime, piSecret)
@@ -1268,7 +1342,20 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
   })
 
   it('aggregates outpatient and inpatient clinician sessions for a dual-role doctor while isolating single-role accounts', async () => {
-    const { runtime } = await createTestRuntime()
+    const { runtime } = await createTestRuntime({ withPersonaProvider: true })
+    const startedCase = await startConsultationCase(runtime)
+    const wardRow = runtime.database.driver.prepare(`
+      SELECT ward_id, organization_id
+      FROM inpatient_ward
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1'
+      LIMIT 1
+    `).get() as { ward_id: string; organization_id: string }
+    runtime.database.driver.prepare(`
+      INSERT INTO inpatient_admission (
+        workspace_id, epoch, admission_id, patient_id, inpatient_number,
+        admission_route, ward_id, organization_id, status, registered_at
+      ) VALUES ('workspace-demo', 'epoch-1', 'adm-dual-2', 'pat-dual-2', 'IP-DUAL-002', 'direct', ?, ?, 'admitted', '2026-08-25T08:00:00.000Z')
+    `).run(wardRow.ward_id, wardRow.organization_id)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
     const singleDoctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
 
@@ -1305,9 +1392,8 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({
           title: '胸痛门诊鉴别',
-          encounterId: 'enc-dual-1',
-          caseId: 'case-dual-1',
-          patientId: 'pat-dual-1',
+          encounterId: startedCase.encounterId,
+          caseId: startedCase.outpatientCaseId,
           patientName: '张琴',
         }),
       })).json(),
@@ -1473,7 +1559,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const attackerBaseUrl = 'https://attacker.example.invalid/v1'
     const serverSecret = 'sk-server-default-secret-999'
 
-    const registry = new ClinMeshProviderRegistry({
+    const registry = createTrackedProviderRegistry({
       serverDefault: {
         provider: 'openai-compatible',
         baseUrl: trustedBaseUrl,
@@ -1719,7 +1805,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const turnOneSecret = 'ephemeral-byok-alpha-778899'
     const turnTwoSecret = 'ephemeral-byok-beta-445566'
 
-    const registry = new ClinMeshProviderRegistry({
+    const registry = createTrackedProviderRegistry({
       serverDefault: {
         provider: 'openai-compatible',
         baseUrl: 'https://trusted-provider.example.invalid/v1',
@@ -1765,7 +1851,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
   })
 
   it('applies a queued follow-up turn model, provider, thinking level, and credentials when it promotes to active', async () => {
-    const registry = new ClinMeshProviderRegistry()
+    const registry = createTrackedProviderRegistry()
     const seenDispatches: Array<{ url: string; auth: string; xApiKey: string; model: string }> = []
     const originalFetch = globalThis.fetch
     globalThis.fetch = (async (input, init) => {
@@ -2001,7 +2087,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
 
   it('returns structured AGENT_AUTH_CONTEXT_EXPIRED when EphemeralTurnBinding expires or is lost, recovers on re-bind, and cleans memory maps on delete/close', async () => {
     // 1. Unit check on EphemeralTurnBinding TTL expiration + structured recoverable error + re-bind recovery
-    const registry = new ClinMeshProviderRegistry({ ephemeralBindingTtlMs: 25 })
+    const registry = createTrackedProviderRegistry({ ephemeralBindingTtlMs: 25 })
     const model = registry.models.getModel(INTERNAL_PROVIDER_IDS.openaiCompatible, 'gpt-4.1-mini')!
     const sessionKey = 'prov-session-expired-1'
     registry.bindTurn(sessionKey, {
@@ -2128,6 +2214,1038 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     } finally {
       await ttlSessions.close()
       ttlDb.close()
+    }
+  })
+
+  it('blocks private/loopback/metadata/non-HTTPS BYOK baseUrls and HTTP 302 redirects to internal hosts (#638 Item 5)', async () => {
+    const { runtime } = await createTestRuntime()
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'BYOK SSRF 防护验证' }),
+    })).json())
+
+    const forbiddenUrls = [
+      'http://127.0.0.1:8080/v1',
+      'https://127.0.0.1/v1',
+      'http://169.254.169.254/latest/meta-data/',
+      'https://169.254.169.254/v1',
+      'https://10.0.0.1/v1',
+      'https://192.168.1.1/v1',
+      'https://[::1]/v1',
+      'https://[::ffff:127.0.0.1]/v1',
+      'http://api.openai.com/v1',
+    ]
+
+    for (const badUrl of forbiddenUrls) {
+      const probeRes = await runtime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-test-ssrf-probe',
+        },
+        body: JSON.stringify({
+          mode: 'live',
+          provider: 'openai-compatible',
+          baseUrl: badUrl,
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(probeRes.status).toBe(200)
+      const probeBody = testLlmProviderResponseSchema.parse(await probeRes.json())
+      expect(probeBody.ok, `Expected SSRF block on testConnection for ${badUrl}`).toBe(false)
+      expect(probeBody.errorCode, `Expected LLM_SSRF_BLOCKED for ${badUrl}`).toBe('LLM_SSRF_BLOCKED')
+
+      const sendRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'live',
+          [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+          [LLM_RUNTIME_HEADERS.baseUrl]: badUrl,
+          [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-test-ssrf-send',
+        },
+        body: JSON.stringify({ content: '测试内网探测拦截' }),
+      })
+      expect(sendRes.status, `Expected HTTP 400 SSRF block on send for ${badUrl}`).toBe(400)
+      const sendErr = await sendRes.json() as { error: { code: string } }
+      expect(sendErr.error.code).toBe('LLM_SSRF_BLOCKED')
+
+      const sideRes = await runtime.app.request('/api/agents/side-question', {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'live',
+          [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+          [LLM_RUNTIME_HEADERS.baseUrl]: badUrl,
+          [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-test-ssrf-side',
+        },
+        body: JSON.stringify({ question: '测试侧边追问 SSRF' }),
+      })
+      expect(sideRes.status, `Expected HTTP 400 SSRF block on side-chat for ${badUrl}`).toBe(400)
+      const sideErr = await sideRes.json() as { error: { code: string } }
+      expect(sideErr.error.code).toBe('LLM_SSRF_BLOCKED')
+    }
+
+    // Real HTTP 302 redirect test: port-pinned allowed redirector -> unallowed loopback victim MUST be blocked
+    const { createServer } = await import('node:http')
+    let victimHits = 0
+    const victimServer = createServer((_req, res) => {
+      victimHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ secret: 'internal-victim-data' }))
+    })
+    await new Promise<void>(r => victimServer.listen(0, '127.0.0.1', () => r()))
+    const victimAddr = victimServer.address()
+    const victimPort = typeof victimAddr === 'object' && victimAddr !== null ? victimAddr.port : 0
+
+    const redirectorServer = createServer((_req, res) => {
+      res.writeHead(302, { location: `http://127.0.0.1:${victimPort}/v1/chat/completions` })
+      res.end()
+    })
+    await new Promise<void>(r => redirectorServer.listen(0, '127.0.0.1', () => r()))
+    const redirAddr = redirectorServer.address()
+    const redirPort = typeof redirAddr === 'object' && redirAddr !== null ? redirAddr.port : 0
+
+    try {
+      const { runtime: redirectRuntime } = await createTestRuntime({
+        llmAllowPrivateHosts: [`127.0.0.1:${redirPort}`],
+      })
+      const redirDoctorCookie = await signIn(redirectRuntime, 'doctor@demo.clinmesh.local')
+      const probeRedirectRes = await redirectRuntime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          cookie: redirDoctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-redirect-test',
+        },
+        body: JSON.stringify({
+          mode: 'live',
+          provider: 'openai-compatible',
+          baseUrl: `http://127.0.0.1:${redirPort}/v1`,
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(probeRedirectRes.status).toBe(200)
+      const probeRedirectBody = testLlmProviderResponseSchema.parse(await probeRedirectRes.json())
+      expect(probeRedirectBody.ok).toBe(false)
+      expect(probeRedirectBody.errorCode).toBe('LLM_SSRF_BLOCKED')
+      expect(victimHits).toBe(0)
+    } finally {
+      redirectorServer.closeAllConnections()
+      victimServer.closeAllConnections()
+      await new Promise<void>(r => redirectorServer.close(() => r()))
+      await new Promise<void>(r => victimServer.close(() => r()))
+    }
+  })
+
+  it('allows port-pinned hostname allowlist entries (localhost:<port>) through guardedLookup while blocking other ports (#638 review fix #1)', async () => {
+    const { createServer } = await import('node:http')
+    let allowedPortHits = 0
+    const allowedPortServer = createServer((_req, res) => {
+      allowedPortHits += 1
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' })
+      res.write(`data: ${JSON.stringify({
+        id: 'chatcmpl-port-pinned',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: 'gpt-4.1-mini',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: null }],
+      })}\n\n`)
+      res.write(`data: ${JSON.stringify({
+        id: 'chatcmpl-port-pinned',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: 'gpt-4.1-mini',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      })}\n\n`)
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>(r => allowedPortServer.listen(0, () => r()))
+    const allowedAddr = allowedPortServer.address()
+    const allowedPort = typeof allowedAddr === 'object' && allowedAddr !== null ? allowedAddr.port : 0
+
+    let blockedPortHits = 0
+    const blockedPortServer = createServer((_req, res) => {
+      blockedPortHits += 1
+      res.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
+      res.end(JSON.stringify({ ok: false }))
+    })
+    await new Promise<void>(r => blockedPortServer.listen(0, () => r()))
+    const blockedAddr = blockedPortServer.address()
+    const blockedPort = typeof blockedAddr === 'object' && blockedAddr !== null ? blockedAddr.port : 0
+
+    try {
+      const { runtime: hostPortRuntime } = await createTestRuntime({
+        llmAllowPrivateHosts: [`localhost:${allowedPort}`],
+      })
+      const hpDoctorCookie = await signIn(hostPortRuntime, 'doctor@demo.clinmesh.local')
+
+      const okRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          cookie: hpDoctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-port-pinned',
+        },
+        body: JSON.stringify({
+          mode: 'live',
+          provider: 'openai-compatible',
+          baseUrl: `http://localhost:${allowedPort}/v1`,
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(okRes.status).toBe(200)
+      const okBody = testLlmProviderResponseSchema.parse(await okRes.json())
+      expect(okBody.ok).toBe(true)
+      expect(allowedPortHits).toBe(1)
+
+      const denyOtherPortRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          cookie: hpDoctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-other-port',
+        },
+        body: JSON.stringify({
+          mode: 'live',
+          provider: 'openai-compatible',
+          baseUrl: `http://localhost:${blockedPort}/v1`,
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(denyOtherPortRes.status).toBe(200)
+      const denyOtherPortBody = testLlmProviderResponseSchema.parse(await denyOtherPortRes.json())
+      expect(denyOtherPortBody.ok).toBe(false)
+      expect(denyOtherPortBody.errorCode).toBe('LLM_SSRF_BLOCKED')
+      expect(blockedPortHits).toBe(0)
+    } finally {
+      allowedPortServer.closeAllConnections()
+      blockedPortServer.closeAllConnections()
+      await new Promise<void>(r => allowedPortServer.close(() => r()))
+      await new Promise<void>(r => blockedPortServer.close(() => r()))
+    }
+  })
+
+  it('selects ephemeral BYOK bindings per submissionId on steering/followUp and wipes bindings on stopClinicianSession (#638 Item 5)', async () => {
+    // 1. Per-submissionId selection in ClinMeshProviderRegistry
+    const registry = createTrackedProviderRegistry()
+    const cfg1 = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.openai.com/v1',
+      [LLM_RUNTIME_HEADERS.modelId]: 'model-turn-1',
+      [LLM_RUNTIME_HEADERS.apiKey]: 'sk-key-turn-1',
+    }))!
+    const cfg2 = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.openai.com/v1',
+      [LLM_RUNTIME_HEADERS.modelId]: 'model-turn-2',
+      [LLM_RUNTIME_HEADERS.apiKey]: 'sk-key-turn-2',
+    }))!
+    const provSess = 'prov-sub-binding-test'
+    const tok1 = registry.bindTurn(provSess, cfg1)
+    registry.associateSubmission(provSess, tok1, 101)
+    const tok2 = registry.bindTurn(provSess, cfg2)
+    registry.associateSubmission(provSess, tok2, 102)
+
+    // Before selectBindingForSubmissions runs, #activeBinding MUST NOT pick a submission-tagged entry
+    expect(registry.peekActiveTurnConfig(provSess)).toBeUndefined()
+
+    // When both submission 101 and steering submission 102 are active in run.inputs, steering (102) wins
+    expect(registry.selectBindingForSubmissions(provSess, [101, 102])?.modelId).toBe('model-turn-2')
+    expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-2')
+
+    // When only submission 101 is active, submission 101 gets its own binding
+    expect(registry.selectBindingForSubmissions(provSess, [101])?.modelId).toBe('model-turn-1')
+    expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-1')
+
+    // Releasing submission 101 must NOT silently fall back to submission 102's binding when selecting for [101] (#638 review fix #4)
+    registry.releaseTurn(provSess, tok1)
+    expect(registry.selectBindingForSubmissions(provSess, [101])).toBeUndefined()
+    expect(registry.peekActiveTurnConfig(provSess)).toBeUndefined()
+
+    // Actually dispatching streamSimple after an unmatched submission MUST fail closed and NEVER send submission 102's BYOK key
+    const model = registry.models.getModel(INTERNAL_PROVIDER_IDS.openaiCompatible, 'model-turn-1')!
+    const missStream = registry.models.streamSimple(
+      model,
+      {
+        systemPrompt: 'test',
+        messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }],
+      },
+      { sessionId: provSess },
+    )
+    const missResult = await missStream.result()
+    expect(missResult.stopReason).toBe('error')
+    expect(missResult.errorMessage).toContain('AGENT_AUTH_CONTEXT_EXPIRED')
+    expect(missResult.errorMessage).not.toContain('sk-key-turn-2')
+
+    // Submission 102 still keeps its own binding until released
+    expect(registry.selectBindingForSubmissions(provSess, [102])?.modelId).toBe('model-turn-2')
+    expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-2')
+    registry.releaseTurn(provSess, tok2)
+
+    // 2. stopClinicianSession wipes activeHisAuthCount and ephemeral provider bindings immediately
+    let releaseSlowTurn!: () => void
+    const slowTurnGate = new Promise<void>(resolve => { releaseSlowTurn = resolve })
+    const { runtime } = await createTestRuntime({
+      mockResponder: async (_ctx, options) => {
+        await new Promise<void>((resolve) => {
+          const onAbort = () => resolve()
+          if (options?.signal?.aborted) {
+            resolve()
+            return
+          }
+          options?.signal?.addEventListener('abort', onAbort, { once: true })
+          void slowTurnGate.then(() => {
+            options?.signal?.removeEventListener('abort', onAbort)
+            resolve()
+          })
+        })
+        return fauxAssistantMessage([fauxText('delayed')])
+      },
+    })
+    try {
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '停止会话清理测试' }),
+      })).json())
+
+      const sendRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+          [LLM_RUNTIME_HEADERS.provider]: 'mock',
+          [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+        },
+        body: JSON.stringify({ content: '运行一个需要中止的回合' }),
+      })
+      expect(sendRes.status).toBe(202)
+      expect(runtime.agentSessions.activeHisAuthCount).toBe(1)
+
+      const stopRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/stop`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin },
+      })
+      expect(stopRes.status).toBe(200)
+      expect(runtime.agentSessions.activeHisAuthCount).toBe(0)
+
+      // Verify the provider session has ZERO residual ephemeral bindings
+      const providerRevs = runtime.database.driver.prepare(`
+        SELECT r.content
+        FROM pi_documents d
+        JOIN pi_document_revisions r ON r.document_id = d.id
+        WHERE d.owner_id = ?
+      `).all(created.session.conversationId) as Array<{ content: string }>
+      let checkedProviderSessions = 0
+      for (const row of providerRevs) {
+        const parsed = JSON.parse(row.content) as Record<string, unknown>
+        const inner = (typeof parsed.value === 'object' && parsed.value !== null ? parsed.value : parsed) as { sessionId?: unknown }
+        if (typeof inner.sessionId === 'string' && !inner.sessionId.startsWith('asess-')) {
+          checkedProviderSessions += 1
+          expect(runtime.agentSessions.providers.hasEphemeralBinding(inner.sessionId)).toBe(false)
+        }
+      }
+      expect(checkedProviderSessions).toBeGreaterThanOrEqual(1)
+    } finally {
+      releaseSlowTurn()
+    }
+  })
+
+  it('fails closed on all 7 meta.actorId === null legacy clinician session paths (#638 Item 5)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-legacy-null-actor-'))
+    directories.push(dir)
+    const dbPath = join(dir, 'clinmesh.sqlite')
+
+    let legacySessionId = ''
+    let legacyConversationId = 0
+    const legacyTitle = '遗留空归属会话-LegacyNullActor'
+    {
+      const { runtime } = await createTestRuntime({ databasePath: dbPath })
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: legacyTitle }),
+      })).json())
+      legacySessionId = created.session.sessionId
+      legacyConversationId = created.session.conversationId
+
+      // Close runtime cleanly before mutating persisted pi_document_revisions to simulate a legacy null-actorId record
+      await runtime.close()
+      runtimes.pop()
+
+      const rawDb = openClinMeshDatabase({ databasePath: dbPath, busyTimeoutMs: 5_000 })
+      try {
+        const metaRows = rawDb.driver.prepare(`
+          SELECT d.id AS doc_id, d.kind AS doc_kind, d.key_value AS doc_key, d.record AS doc_record, r.seq, r.kind AS rev_kind, r.version, r.content
+          FROM pi_documents d
+          JOIN pi_document_revisions r ON r.document_id = d.id
+          WHERE d.kind LIKE '%clinmesh.session_meta%' AND d.owner_id = ?
+          ORDER BY r.seq ASC
+        `).all(legacyConversationId) as Array<{
+          doc_id: number
+          doc_kind: string
+          doc_key: string
+          doc_record: string
+          seq: number
+          rev_kind: string
+          version: number
+          content: string
+        }>
+        expect(metaRows.length).toBeGreaterThanOrEqual(1)
+
+        let updatedMeta = false
+        for (const row of metaRows) {
+          const parsed = JSON.parse(row.content) as Record<string, unknown>
+          if ('actorId' in parsed) {
+            parsed.actorId = null
+            rawDb.driver.prepare(
+              `UPDATE pi_document_revisions SET content = ? WHERE document_id = ? AND seq = ?`,
+            ).run(JSON.stringify(parsed), row.doc_id, row.seq)
+            updatedMeta = true
+          } else if (typeof parsed.value === 'object' && parsed.value !== null && 'actorId' in (parsed.value as Record<string, unknown>)) {
+            ;(parsed.value as Record<string, unknown>).actorId = null
+            rawDb.driver.prepare(
+              `UPDATE pi_document_revisions SET content = ? WHERE document_id = ? AND seq = ?`,
+            ).run(JSON.stringify(parsed), row.doc_id, row.seq)
+            updatedMeta = true
+          }
+        }
+        expect(updatedMeta).toBe(true)
+
+        // Seed a dev-reflection document on the same conversation so listDevReflections also exercises the null-actorId filter
+        const templateMetaRow = metaRows[0]!
+        const maxIdRow = rawDb.driver.prepare(`SELECT COALESCE(MAX(id), 0) AS max_id FROM pi_documents`).get() as { max_id: number }
+        const newDocId = maxIdRow.max_id + 100
+        const encodedReflKind = templateMetaRow.doc_kind.replace('clinmesh.session_meta', 'clinmesh.dev_reflections')
+        const templateDocRec = JSON.parse(templateMetaRow.doc_record) as Record<string, unknown>
+        const reflDocRec = {
+          ...templateDocRec,
+          id: newDocId,
+          kind: 'clinmesh.dev_reflections',
+        }
+        const reflValue = {
+          items: [{
+            reflectionId: 'refl-legacy-null-1',
+            status: 'pending',
+            title: 'Legacy Null Actor Reflection',
+            summary: 'Should not be exposed to any actor',
+            trigger: 'consecutive-errors',
+            errorCount: 3,
+            savedPath: null,
+            createdAt: '2026-08-25T08:00:00.000Z',
+          }],
+        }
+        const templateContent = JSON.parse(templateMetaRow.content) as Record<string, unknown>
+        const reflContent = 'value' in templateContent
+          ? { ...templateContent, value: reflValue }
+          : reflValue
+        rawDb.driver.prepare(`
+          INSERT INTO pi_documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
+          VALUES (?, ?, 0, ?, 'conversation', ?, 1, NULL, ?)
+        `).run(newDocId, encodedReflKind, templateMetaRow.doc_key, legacyConversationId, JSON.stringify(reflDocRec))
+        rawDb.driver.prepare(`
+          INSERT INTO pi_document_revisions (document_id, seq, kind, version, content)
+          VALUES (?, 1, 'base', 1, ?)
+        `).run(newDocId, JSON.stringify(reflContent))
+      } finally {
+        rawDb.close()
+      }
+    }
+
+    // Reopen fresh runtime against the mutated SQLite DB and verify all 7 fail-closed paths
+    const { runtime: reopened } = await createTestRuntime({ databasePath: dbPath })
+    const doctorCookie = await signIn(reopened, 'doctor@demo.clinmesh.local')
+
+    // 1. listClinicianSessions omits legacy null-actorId session
+    const listRes = await reopened.app.request('/api/agents/sessions', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(listRes.status).toBe(200)
+    const listed = listAgentSessionsResponseSchema.parse(await listRes.json())
+    expect(listed.sessions.some(s => s.sessionId === legacySessionId)).toBe(false)
+
+    // 2. searchClinicianSessions omits legacy null-actorId session
+    const searchRes = await reopened.app.request(
+      `/api/agents/sessions/search?q=${encodeURIComponent('LegacyNullActor')}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(searchRes.status).toBe(200)
+    const searched = searchAgentSessionsResponseSchema.parse(await searchRes.json())
+    expect(searched.matches.some(m => m.session.sessionId === legacySessionId)).toBe(false)
+
+    // 3. listDevReflections omits reflections from legacy null-actorId session
+    const reflRes = await reopened.app.request('/api/agents/dev-reflections', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(reflRes.status).toBe(200)
+    const reflBody = await reflRes.json() as { items: Array<{ sessionId: string }> }
+    expect(reflBody.items.some(i => i.sessionId === legacySessionId)).toBe(false)
+
+    // 4. #resolveOwnedClinicianSession (GET) rejects with 403
+    const getRes = await reopened.app.request(`/api/agents/sessions/${legacySessionId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(getRes.status).toBe(403)
+
+    // 5. updateClinicianSession (PATCH) rejects with 403 and NEVER adopts actorId
+    const patchRes = await reopened.app.request(`/api/agents/sessions/${legacySessionId}`, {
+      method: 'PATCH',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '企图接管空归属会话' }),
+    })
+    expect(patchRes.status).toBe(403)
+
+    // 6. sendClinicianMessage (POST /messages) rejects with 403 and NEVER adopts actorId
+    const sendRes = await reopened.app.request(`/api/agents/sessions/${legacySessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      },
+      body: JSON.stringify({ content: '企图发送消息接管会话' }),
+    })
+    expect(sendRes.status).toBe(403)
+
+    // 7. handleOpenArtifactWake fails closed ('failed') instead of falling back to 'open-artifact-wake'
+    const wakeAnswer = await reopened.agentSessions.handleOpenArtifactWake({
+      session: legacySessionId,
+      workspace: dir,
+      artifact: 'open-artifact://artifact/art-legacy-null',
+      artifactId: 'art-legacy-null',
+      text: 'owner wake attempt on null-actor session',
+      source: {
+        kind: WAKE_SOURCE_KIND,
+        artifactId: 'art-legacy-null',
+        url: 'open-artifact://artifact/art-legacy-null',
+        title: 'Legacy Doc',
+        root: dir,
+        viewUrl: 'http://127.0.0.1/a/art-legacy-null',
+        threads: [],
+        requests: [],
+        summary: 'owner wake',
+        reason: 'comment',
+        from: { kind: 'owner' },
+      },
+    })
+    expect(wakeAnswer).toBe('failed')
+  })
+
+  it('rejects /compact with 409 AGENT_SESSION_BUSY when busy or concurrent and restores full extensions, thinkingLevel, instructions, and compaction policy afterward (#640)', async () => {
+    const turnGate: { release: () => void } = { release: () => {} }
+    const compactGate: { release: () => void } = { release: () => {} }
+    let turnStarted: (() => void) | null = null
+    let compactStarted: (() => void) | null = null
+    const turnStartedPromise = new Promise<void>(resolve => { turnStarted = resolve })
+    const compactStartedPromise = new Promise<void>(resolve => { compactStarted = resolve })
+    let mode: 'blocking-turn' | 'blocking-compact' | 'normal' = 'blocking-turn'
+
+    const { runtime } = await createTestRuntime({
+      withPersonaProvider: true,
+      mockResponder: async () => {
+        if (mode === 'blocking-turn') {
+          turnStarted?.()
+          await new Promise<void>(resolve => { turnGate.release = resolve })
+          return fauxAssistantMessage([fauxText('第一轮回复已完成，包含完整的临床分析内容。')])
+        }
+        if (mode === 'blocking-compact') {
+          compactStarted?.()
+          await new Promise<void>(resolve => { compactGate.release = resolve })
+          return fauxAssistantMessage([fauxText('压缩摘要：保留关键临床主诉与检验信息。')])
+        }
+        return fauxAssistantMessage([fauxText('正常回复。')])
+      },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Compact 还原测试会话', presentationEnabled: true }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    const headers = {
+      cookie: doctorCookie,
+      origin,
+      'content-type': 'application/json',
+      [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      [LLM_RUNTIME_HEADERS.provider]: 'mock',
+      [LLM_RUNTIME_HEADERS.modelId]: 'clinmesh-mock',
+      [LLM_RUNTIME_HEADERS.reasoningEffort]: 'medium',
+    }
+    const snapCtx = BACKGROUND_CONTEXT
+
+    // Snapshot baseline configured extensions before /compact
+    const baselineAgent = await runtime.agentSessions.harness.snapshot(AgentDoc, convId, snapCtx)
+    expect(baselineAgent).toBeDefined()
+    expect(Array.isArray(baselineAgent?.extensions)).toBe(true)
+    const baselineExtensionCount = Array.isArray(baselineAgent?.extensions) ? baselineAgent.extensions.length : 0
+    expect(baselineExtensionCount).toBeGreaterThan(2)
+
+    // 1. Start an in-flight turn -> /compact MUST reject with 409 AGENT_SESSION_BUSY
+    const sendPromise = runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ content: '帮我分析当前病例' }),
+    })
+    await turnStartedPromise
+    const busyCompactRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/compact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ instructions: '测试忙态拒绝' }),
+    })
+    expect(busyCompactRes.status).toBe(409)
+    const busyBody = (await busyCompactRes.json()) as { error: { code: string } }
+    expect(busyBody.error.code).toBe('AGENT_SESSION_BUSY')
+
+    // Release first turn and wait for idle
+    turnGate.release()
+    await sendPromise
+    await waitForSessionIdle(runtime, doctorCookie, sessionId)
+
+    const beforeCompactAgent = await runtime.agentSessions.harness.snapshot(AgentDoc, convId, snapCtx)
+    expect(beforeCompactAgent?.thinkingLevel).toBe('medium')
+    const beforeCompactExtensions = Array.isArray(beforeCompactAgent?.extensions) ? beforeCompactAgent.extensions : []
+    expect(beforeCompactExtensions.length).toBeGreaterThan(2)
+
+    // 2. Concurrent /compact requests: second request MUST hit single-session mutex and return 409 AGENT_SESSION_BUSY
+    mode = 'blocking-compact'
+    const compact1Promise = runtime.app.request(`/api/agents/sessions/${sessionId}/compact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ instructions: '第一次压缩' }),
+    })
+    await compactStartedPromise
+    const compact2Res = await runtime.app.request(`/api/agents/sessions/${sessionId}/compact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ instructions: '并发第二次压缩' }),
+    })
+    expect(compact2Res.status).toBe(409)
+    const compact2Body = (await compact2Res.json()) as { error: { code: string } }
+    expect(compact2Body.error.code).toBe('AGENT_SESSION_BUSY')
+
+    compactGate.release()
+    const compact1Res = await compact1Promise
+    expect(compact1Res.status).toBe(200)
+
+    // 3. After /compact completes, AgentDoc MUST have restored full extensions, tools, thinkingLevel, instructions, and compaction policy
+    const afterCompactAgent = await runtime.agentSessions.harness.snapshot(AgentDoc, convId, snapCtx)
+    expect(afterCompactAgent).toBeDefined()
+    const afterCompactExtensions = Array.isArray(afterCompactAgent?.extensions) ? afterCompactAgent.extensions : []
+    expect(afterCompactExtensions.length).toBe(beforeCompactExtensions.length)
+    expect(afterCompactAgent!.thinkingLevel).toBe('medium')
+    expect(afterCompactAgent!.compaction?.enabled).toBe(true)
+    expect(afterCompactAgent!.compaction?.keepRecentTokens).not.toBe(0)
+    expect(afterCompactAgent!.instructions).toContain('show_widget')
+  })
+
+  it('streams compact live-delta frames with monotonic seq on long 22-turn history and avoids double projection on SSE connect (#627)', async () => {
+    const { runtime } = await createTestRuntime({
+      mockTokensPerSecond: 30,
+      mockResponder: () => fauxAssistantMessage([
+        fauxText(
+          '当前评估结论：患者胸痛评分偏高，建议继续连续心电监护、复查高敏肌钙蛋白并评估抗血小板方案。'
+          + '同步核对既往用药依从性、肾功能及出血风险后制定分层处置计划。',
+        ),
+      ]),
+    })
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '长会话增量 SSE 验证' }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    // Seed 22 historical turns (44 entries) with substantial assistant payloads (~1.5 KiB each -> >33 KiB total)
+    const largeHistoricalText = '历史临床评估与检验随访摘要：'.repeat(40)
+    const baseTs = Date.now() - 60_000
+    await runtime.agentSessions.harness.commit(async (tx) => {
+      for (let i = 0; i < 22; i += 1) {
+        await tx.appendEntry(UserEntry, convId, {
+          model: [{ role: 'user', content: [{ type: 'text', text: `历史提问 #${i + 1}` }], timestamp: baseTs + i * 20 }],
+        })
+        const histAssistant = fauxAssistantMessage([
+          fauxText(`历史回答 #${i + 1}：${largeHistoricalText}`),
+        ])
+        histAssistant.timestamp = baseTs + i * 20 + 10
+        await tx.appendEntry(AssistantEntry, convId, { model: [histAssistant] })
+      }
+    }, BACKGROUND_CONTEXT)
+
+    // Spy on connect route: must call assertClinicianSessionAccess (1x) and NEVER getClinicianSession (0x)
+    const getSpy = vi.spyOn(runtime.agentSessions, 'getClinicianSession')
+    const accessSpy = vi.spyOn(runtime.agentSessions, 'assertClinicianSessionAccess')
+
+    const sseAbort = new AbortController()
+    const sseRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/events`, {
+      headers: { cookie: doctorCookie },
+      signal: sseAbort.signal,
+    })
+    expect(sseRes.status).toBe(200)
+    expect(accessSpy).toHaveBeenCalledTimes(1)
+    expect(getSpy).toHaveBeenCalledTimes(0)
+
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const rawFrames: Array<{ type: string; seq?: number; bytes: number; event: ReturnType<typeof agentSessionSseEventSchema.parse> }> = []
+
+    const readNextFrame = async () => {
+      while (true) {
+        const sepIdx = buffer.indexOf('\n\n')
+        if (sepIdx !== -1) {
+          const frame = buffer.slice(0, sepIdx)
+          buffer = buffer.slice(sepIdx + 2)
+          const dataLine = frame.split('\n').find(line => line.startsWith('data:'))
+          if (!dataLine) continue
+          const jsonText = dataLine.slice(5).trim()
+          const parsed = agentSessionSseEventSchema.parse(JSON.parse(jsonText))
+          const rec = {
+            type: parsed.type,
+            ...('seq' in parsed ? { seq: parsed.seq } : {}),
+            bytes: Buffer.byteLength(jsonText, 'utf8'),
+            event: parsed,
+          }
+          rawFrames.push(rec)
+          return rec
+        }
+        const { value, done } = await reader.read()
+        if (done) return null
+        buffer += decoder.decode(value, { stream: true })
+      }
+    }
+
+    // 1. Initial connect frame must be authoritative snapshot with seq === 1 and all 44 seeded messages
+    const first = await readNextFrame()
+    expect(first?.type).toBe('snapshot')
+    expect(first?.seq).toBe(1)
+    expect(first?.event.type === 'snapshot' ? first.event.detail.messages.length : 0).toBe(44)
+    const initialSnapshotBytes = first!.bytes
+
+    // 2. Send a new message to trigger 40ms streaming ticks
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      },
+      body: JSON.stringify({ content: '请给出最新一轮床旁风险评估' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    // Drain SSE frames until authoritative idle snapshot arrives
+    let completed = false
+    while (!completed) {
+      const next = await readNextFrame()
+      if (next === null) break
+      if (
+        next.event.type === 'snapshot'
+        && next.event.detail.session.status === 'idle'
+        && next.event.detail.messages.length >= 46
+      ) {
+        completed = true
+        sseAbort.abort()
+      }
+    }
+    reader.releaseLock()
+
+    const seqs = rawFrames.map(f => f.seq).filter((s): s is number => s !== undefined)
+    expect(seqs.length).toBeGreaterThanOrEqual(3)
+    for (let i = 0; i < seqs.length; i += 1) {
+      expect(seqs[i]).toBe(i + 1)
+    }
+
+    const liveDeltas = rawFrames.filter(f => f.type === 'live-delta')
+    expect(liveDeltas.length).toBeGreaterThanOrEqual(1)
+    for (const delta of liveDeltas) {
+      // Incremental frame must be dramatically smaller than full 22-turn snapshot
+      expect(delta.bytes).toBeLessThan(Math.floor(initialSnapshotBytes * 0.25))
+    }
+  })
+
+  it('aligns GET and SSE watch to the latest 500 transcript entries without oldest-500 inversion (#627)', async () => {
+    const { runtime } = await createTestRuntime({})
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '超 500 条窗口口径统一测试' }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    const totalEntries = SESSION_HISTORY_WINDOW_LIMIT + 24
+    const baseTs = Date.now() - 120_000
+    await runtime.agentSessions.harness.commit(async (tx) => {
+      for (let i = 1; i <= totalEntries; i += 1) {
+        await tx.appendEntry(UserEntry, convId, {
+          model: [{ role: 'user', content: [{ type: 'text', text: `entry-marker-${i}` }], timestamp: baseTs + i * 10 }],
+        })
+      }
+    }, BACKGROUND_CONTEXT)
+
+    const getRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(getRes.status).toBe(200)
+    const getDetail = agentSessionDetailSchema.parse(await getRes.json())
+    expect(getDetail.messages).toHaveLength(SESSION_HISTORY_WINDOW_LIMIT)
+    const firstGetText = getDetail.messages[0]?.blocks[0]
+    const lastGetText = getDetail.messages.at(-1)?.blocks[0]
+    expect(firstGetText?.type === 'text' ? firstGetText.text : '').toBe('entry-marker-25')
+    expect(lastGetText?.type === 'text' ? lastGetText.text : '').toBe(`entry-marker-${totalEntries}`)
+
+    // Connect SSE and verify initial snapshot matches GET latest-500 window identically
+    const sseAbort = new AbortController()
+    const sseRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/events`, {
+      headers: { cookie: doctorCookie },
+      signal: sseAbort.signal,
+    })
+    expect(sseRes.status).toBe(200)
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let initialSnapshotDetail: ReturnType<typeof agentSessionDetailSchema.parse> | null = null
+    while (initialSnapshotDetail === null) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const sepIdx = buffer.indexOf('\n\n')
+      if (sepIdx !== -1) {
+        const frame = buffer.slice(0, sepIdx)
+        const dataLine = frame.split('\n').find(line => line.startsWith('data:'))
+        if (dataLine) {
+          const parsed = agentSessionSseEventSchema.parse(JSON.parse(dataLine.slice(5).trim()))
+          if (parsed.type === 'snapshot') {
+            initialSnapshotDetail = parsed.detail
+            sseAbort.abort()
+          }
+        }
+      }
+    }
+    reader.releaseLock()
+
+    expect(initialSnapshotDetail).not.toBeNull()
+    expect(initialSnapshotDetail!.messages).toHaveLength(SESSION_HISTORY_WINDOW_LIMIT)
+    expect(initialSnapshotDetail!.messages[0]?.id).toBe(getDetail.messages[0]?.id)
+    expect(initialSnapshotDetail!.messages.at(-1)?.id).toBe(getDetail.messages.at(-1)?.id)
+  })
+
+  it('pushes lazy-created custom ClinMesh*Doc updates as status-patch via harness.observeCommits() (#627)', async () => {
+    const { runtime } = await createTestRuntime({})
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '懒创建自定义 Doc 推送测试' }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const convId = created.session.conversationId as ConversationId
+
+    // Confirm custom docs do NOT exist in SQLite before SSE connect
+    expect(await runtime.agentSessions.harness.snapshot(ClinMeshPendingApprovalsDoc, convId, BACKGROUND_CONTEXT)).toBeUndefined()
+    expect(await runtime.agentSessions.harness.snapshot(ClinMeshUiBridgeDoc, convId, BACKGROUND_CONTEXT)).toBeUndefined()
+
+    const sseAbort = new AbortController()
+    const sseRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/events`, {
+      headers: { cookie: doctorCookie },
+      signal: sseAbort.signal,
+    })
+    expect(sseRes.status).toBe(200)
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+
+    const readEvent = async () => {
+      while (true) {
+        const sepIdx = buffer.indexOf('\n\n')
+        if (sepIdx !== -1) {
+          const frame = buffer.slice(0, sepIdx)
+          buffer = buffer.slice(sepIdx + 2)
+          const dataLine = frame.split('\n').find(line => line.startsWith('data:'))
+          if (!dataLine) continue
+          return agentSessionSseEventSchema.parse(JSON.parse(dataLine.slice(5).trim()))
+        }
+        const { value, done } = await reader.read()
+        if (done) return null
+        buffer += decoder.decode(value, { stream: true })
+      }
+    }
+
+    const initial = await readEvent()
+    expect(initial?.type).toBe('snapshot')
+    if (initial?.type === 'snapshot') {
+      expect(initial.seq).toBe(1)
+      expect(initial.detail.pendingApprovals).toEqual([])
+      expect(initial.detail.pendingUiRequests).toEqual([])
+    }
+
+    // Lazily create BOTH ClinMeshPendingApprovalsDoc and ClinMeshUiBridgeDoc in one commit while SSE is open
+    const nowIso = new Date().toISOString()
+    const expiresIso = new Date(Date.now() + 60_000).toISOString()
+    await runtime.agentSessions.harness.commit(async (tx) => {
+      const approvals = await tx.doc(ClinMeshPendingApprovalsDoc, convId)
+      approvals.mutationVersion = 4
+      approvals.items = [{
+        approvalId: 'appr-lazy-1',
+        taskId: 77,
+        callId: 'call-lazy-1',
+        operationId: 'doctor.prescription.create',
+        toolName: 'doctor_create_prescription',
+        title: '开立处方',
+        summary: '阿司匹林 100mg qd',
+        risk: 'high-risk-write',
+        details: [],
+        argumentsPreview: '{}',
+        createdAt: nowIso,
+        expiresAt: expiresIso,
+      }]
+      const bridge = await tx.doc(ClinMeshUiBridgeDoc, convId)
+      bridge.requests = [{
+        requestId: 'uibridge-lazy-1',
+        taskId: 78,
+        callId: 'call-bridge-1',
+        action: 'navigate',
+        payloadJson: '{"tab":"orders"}',
+        createdAt: nowIso,
+        expiresAt: expiresIso,
+      }]
+    }, BACKGROUND_CONTEXT)
+
+    const patchEvent = await readEvent()
+    sseAbort.abort()
+    reader.releaseLock()
+
+    expect(patchEvent?.type).toBe('status-patch')
+    if (patchEvent?.type === 'status-patch') {
+      expect(patchEvent.seq).toBe(2)
+      expect(patchEvent.mutationVersion).toBe(4)
+      expect(patchEvent.pendingApprovals).toHaveLength(1)
+      expect(patchEvent.pendingApprovals?.[0]?.approvalId).toBe('appr-lazy-1')
+      expect(patchEvent.pendingUiRequests).toHaveLength(1)
+      expect(patchEvent.pendingUiRequests?.[0]?.requestId).toBe('uibridge-lazy-1')
+    }
+  })
+
+  it('enforces production no-disk-write save semantics, logical outputDir label, and deleteClinicianSession cleanup via HTTP (#627)', async () => {
+    const prevNodeEnv = process.env.NODE_ENV
+    const prevFlag = process.env.CLINMESH_DEV_REFLECTION
+    const prodDir = await mkdtemp(join(tmpdir(), 'clinmesh-prod-refl-'))
+    directories.push(prodDir)
+    process.env.NODE_ENV = 'production'
+    delete process.env.CLINMESH_DEV_REFLECTION
+
+    try {
+      const { runtime } = await createTestRuntime({})
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '生产反思边界验证' }),
+      })).json())
+      const sessionId = created.session.sessionId
+      const convId = created.session.conversationId as ConversationId
+
+      // Seed a pending reflection record in SQLite
+      await runtime.agentSessions.harness.commit(async (tx) => {
+        const doc = await tx.doc(ClinMeshDevReflectionsDoc, convId)
+        doc.items = [{
+          reflectionId: 'refl-prod-1',
+          source: 'watchdog',
+          category: 'tool-error',
+          title: '工具超时摩擦',
+          symptom: '连续调用返回错误',
+          rootCause: '参数缺失',
+          suggestedFix: '补充默认值',
+          affectedTools: ['doctor_read_labs'],
+          telemetry: {
+            turnToolCalls: 4,
+            turnErrors: 4,
+            turnApprovals: 0,
+            turnDurationMs: 2_500,
+            topErrorCode: 'TOOL_ERROR',
+          },
+          status: 'pending',
+          savedPath: null,
+          createdAt: '2026-12-01T10:00:00.000Z',
+        }]
+      }, BACKGROUND_CONTEXT)
+
+      // 1. GET /api/agents/dev-reflections hides host absolute path and returns logical label 'disabled'
+      const listRes = await runtime.app.request('/api/agents/dev-reflections', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(listRes.status).toBe(200)
+      const listBody = (await listRes.json()) as { outputDir: string; items: Array<{ reflectionId: string }> }
+      expect(listBody.outputDir).toBe('disabled')
+      expect(listBody.outputDir).not.toContain(prodDir)
+      expect(listBody.items.some(item => item.reflectionId === 'refl-prod-1')).toBe(true)
+
+      // 2. POST resolve { action: 'save' } in production marks 'saved' in SQLite with savedPath: null (200, NOT 403)
+      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-prod-1`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'save' }),
+      })
+      expect(saveRes.status).toBe(200)
+      const saveBody = (await saveRes.json()) as {
+        savedPath: string | null
+        reflection: { status: string; savedPath: string | null }
+      }
+      expect(saveBody.savedPath).toBeNull()
+      expect(saveBody.reflection.status).toBe('saved')
+      expect(saveBody.reflection.savedPath).toBeNull()
+
+      // 3. DELETE session cleans up without error
+      const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: { cookie: doctorCookie, origin },
+      })
+      expect(delRes.status).toBe(200)
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV
+      } else {
+        process.env.NODE_ENV = prevNodeEnv
+      }
+      if (prevFlag === undefined) {
+        delete process.env.CLINMESH_DEV_REFLECTION
+      } else {
+        process.env.CLINMESH_DEV_REFLECTION = prevFlag
+      }
     }
   })
 })

@@ -7,6 +7,20 @@ import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/con
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
+import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
+import {
+  DEFAULT_VOICE_RATE_LIMIT_CONFIG,
+  type VoiceRateLimitConfig,
+} from './infrastructure/voice/voice-rate-limiter.ts'
+
+function boundedPositiveIntEnv(defaultValue: number, min: number, max: number) {
+  return z.string()
+    .trim()
+    .regex(/^\d+$/)
+    .default(String(defaultValue))
+    .transform(Number)
+    .pipe(z.number().int().min(min).max(max))
+}
 
 export const guidelineNonCommercialUseSchema = z.enum(['true', 'false']).default('false').transform(value => value === 'true')
 export const guidelineDeploymentPolicySchema = z.enum(['default', 'internal-testing']).default('default')
@@ -51,6 +65,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -62,6 +77,71 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_TRUSTED_ORIGINS: z.string().trim().min(1).optional(),
   CLINMESH_WEB_ROOT: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_ENV_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxConcurrentPerUser,
+    1,
+    1_000,
+  ),
+  CLINMESH_VOICE_STT_MAX_CONCURRENT_GLOBAL: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxConcurrentGlobal,
+    1,
+    10_000,
+  ),
+  CLINMESH_VOICE_STT_IDLE_TIMEOUT_MS: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttIdleTimeoutMs,
+    100,
+    10 * 60 * 1_000,
+  ),
+  CLINMESH_VOICE_STT_MAX_CONTROL_PER_MIN: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxControlPerMin,
+    1,
+    6_000,
+  ),
+  CLINMESH_VOICE_STT_CONTROL_BURST: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttControlBurst,
+    1,
+    1_000,
+  ),
+  CLINMESH_VOICE_STT_MAX_AUDIO_BYTES_PER_SEC: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxAudioBytesPerSec,
+    1_024,
+    10 * 1_024 * 1_024,
+  ),
+  CLINMESH_VOICE_STT_AUDIO_BURST_BYTES: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttAudioBurstBytes,
+    1_024,
+    20 * 1_024 * 1_024,
+  ),
+  CLINMESH_VOICE_STT_MAX_AUDIO_FRAMES_PER_SEC: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxAudioFramesPerSec,
+    1,
+    10_000,
+  ),
+  CLINMESH_VOICE_STT_AUDIO_BURST_FRAMES: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttAudioBurstFrames,
+    1,
+    20_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_CONCURRENT_PER_USER: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxConcurrentPerUser,
+    1,
+    1_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_CONCURRENT_GLOBAL: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxConcurrentGlobal,
+    1,
+    10_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxRequestsPerMinPerUser,
+    1,
+    6_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxRequestsPerMinGlobal,
+    1,
+    60_000,
+  ),
   BAILIAN_TOKEN: z.string().trim().min(1).optional(),
   'BAILIAN-TOKEN': z.string().trim().min(1).optional(),
   DASHSCOPE_API_KEY: z.string().trim().min(1).optional(),
@@ -118,6 +198,7 @@ export interface ServerConfig {
   pathologyAssetDirectory: string
   pathologyCatalogDirectory: string
   localCliProvidersEnabled: boolean
+  llmAllowPrivateHosts: string[]
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
@@ -128,6 +209,7 @@ export interface ServerConfig {
     bailianWsUrl?: string
     defaultVoice?: SambertVoiceId
   }
+  voiceLimits: VoiceRateLimitConfig
   webRoot?: string
 }
 
@@ -287,6 +369,7 @@ export function readServerConfig(
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
+    llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined
       ? {}
@@ -303,6 +386,21 @@ export function readServerConfig(
           },
         }
       : {}),
+    voiceLimits: {
+      sttMaxConcurrentPerUser: parsed.CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER,
+      sttMaxConcurrentGlobal: parsed.CLINMESH_VOICE_STT_MAX_CONCURRENT_GLOBAL,
+      sttIdleTimeoutMs: parsed.CLINMESH_VOICE_STT_IDLE_TIMEOUT_MS,
+      sttMaxControlPerMin: parsed.CLINMESH_VOICE_STT_MAX_CONTROL_PER_MIN,
+      sttControlBurst: parsed.CLINMESH_VOICE_STT_CONTROL_BURST,
+      sttMaxAudioBytesPerSec: parsed.CLINMESH_VOICE_STT_MAX_AUDIO_BYTES_PER_SEC,
+      sttAudioBurstBytes: parsed.CLINMESH_VOICE_STT_AUDIO_BURST_BYTES,
+      sttMaxAudioFramesPerSec: parsed.CLINMESH_VOICE_STT_MAX_AUDIO_FRAMES_PER_SEC,
+      sttAudioBurstFrames: parsed.CLINMESH_VOICE_STT_AUDIO_BURST_FRAMES,
+      ttsMaxConcurrentPerUser: parsed.CLINMESH_VOICE_TTS_MAX_CONCURRENT_PER_USER,
+      ttsMaxConcurrentGlobal: parsed.CLINMESH_VOICE_TTS_MAX_CONCURRENT_GLOBAL,
+      ttsMaxRequestsPerMinPerUser: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER,
+      ttsMaxRequestsPerMinGlobal: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL,
+    },
     ...(parsed.CLINMESH_WEB_ROOT === undefined ? {} : { webRoot: parsed.CLINMESH_WEB_ROOT }),
   }
 }

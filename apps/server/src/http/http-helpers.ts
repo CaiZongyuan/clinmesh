@@ -45,3 +45,27 @@ export function invalidInputResponse(context: Context, message = 'The request is
 export function requestIdempotencyKey(context: Context): string {
   return z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
 }
+
+export const WIDGET_RUNTIME_CSP = [
+  'sandbox allow-scripts',
+  "default-src 'none'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  'img-src data: blob:',
+  'font-src data:',
+  'media-src data: blob:',
+  "connect-src 'none'",
+  "worker-src 'none'",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'self'",
+].join('; ')
+
+export function applyWidgetRuntimeSecurityHeaders(context: Context): void {
+  context.header('Access-Control-Allow-Origin', '*')
+  context.header('Content-Security-Policy', WIDGET_RUNTIME_CSP)
+  context.header('X-Content-Type-Options', 'nosniff')
+  context.header('Referrer-Policy', 'no-referrer')
+}

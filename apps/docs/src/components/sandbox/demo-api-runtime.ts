@@ -1273,7 +1273,7 @@ function buildTurnPlan(userText: string): TurnPlan {
 export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiRuntime {
   const stepDelayMs = options.stepDelayMs ?? 380
   let state = createInitialState()
-  const subscribers = new Map<string, Set<(event: AgentSessionSseEvent) => void>>()
+  const subscribers = new Map<string, Set<(detail: AgentSessionDetail) => void>>()
   const activeTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>()
 
   const clearSessionTimers = (sessionId: string): void => {
@@ -1301,12 +1301,8 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
     if (!detail) return
     const listeners = subscribers.get(sessionId)
     if (!listeners || listeners.size === 0) return
-    const event: AgentSessionSseEvent = {
-      type: 'snapshot',
-      detail: cloneDetail(detail),
-    }
-    for (const listener of listeners) {
-      listener(event)
+    for (const emitToSubscriber of listeners) {
+      emitToSubscriber(cloneDetail(detail))
     }
   }
 
@@ -2007,9 +2003,34 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       const artId = decodeURIComponent(artVersionsMatch[1])
       const stored = state.artifacts.get(artId)
       if (!stored) return errorResponse(404, 'ARTIFACT_NOT_FOUND', `Artifact ${artId} not found`)
+      const allVersions = [...stored.versions]
+        .sort((a, b) => b.revision - a.revision)
+        .map(({ content: _content, ...summary }) => summary)
+      const limitParam = parsedUrl.searchParams.get('limit')
+      const cursorParam = parsedUrl.searchParams.get('cursor')
+      const offsetParam = parsedUrl.searchParams.get('offset')
+      const parsedLimit = limitParam !== null ? Number(limitParam) : 50
+      const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(100, parsedLimit) : 50
+      const revMatch = cursorParam !== null ? /^rev:([1-9]\d*)$/.exec(cursorParam.trim()) : null
+      let page: typeof allVersions
+      let hasMore = false
+      if (revMatch?.[1] !== undefined) {
+        const beforeRevision = Number(revMatch[1])
+        const older = allVersions.filter(v => v.revision < beforeRevision)
+        page = older.slice(0, limit)
+        hasMore = older.length > limit
+      } else {
+        const rawOffset = cursorParam !== null ? Number(cursorParam) : (offsetParam !== null ? Number(offsetParam) : 0)
+        const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
+        page = allVersions.slice(offset, offset + limit)
+        hasMore = offset + page.length < allVersions.length
+      }
+      const lastItem = page[page.length - 1]
       return jsonResponse({
         artifactId: artId,
-        versions: stored.versions.map(({ content: _content, ...summary }) => summary),
+        versions: page,
+        total: allVersions.length,
+        nextCursor: hasMore && lastItem !== undefined ? `rev:${lastItem.revision}` : null,
       })
     }
     const artDetailMatch = /^\/api\/artifacts\/([^/]+)$/.exec(pathname)
@@ -2116,17 +2137,22 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       set = new Set()
       subscribers.set(sessionId, set)
     }
-    set.add(listener)
+    let seq = 0
+    const emitToSubscriber = (detail: AgentSessionDetail): void => {
+      seq += 1
+      listener({ type: 'snapshot', seq, detail })
+    }
+    set.add(emitToSubscriber)
     const detail = state.sessions.get(sessionId)
     if (detail) {
       queueMicrotask(() => {
-        if (set?.has(listener)) {
-          listener({ type: 'snapshot', detail: cloneDetail(detail) })
+        if (set?.has(emitToSubscriber)) {
+          emitToSubscriber(cloneDetail(detail))
         }
       })
     }
     return () => {
-      set?.delete(listener)
+      set?.delete(emitToSubscriber)
     }
   }
 
@@ -2210,7 +2236,10 @@ export function installBrowserDemoRuntime(options?: DemoRuntimeOptions): Browser
             data: JSON.stringify(event),
           })
           this.dispatchEvent(msg)
-          if (event.type === 'snapshot' && this.onmessage) {
+          if (
+            (event.type === 'snapshot' || event.type === 'live-delta' || event.type === 'status-patch')
+            && this.onmessage
+          ) {
             this.onmessage.call(this as unknown as EventSource, msg)
           }
         })

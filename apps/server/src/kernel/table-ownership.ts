@@ -184,6 +184,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   refund_transaction: { owner: 'billing' },
 
   // L2: cds (clinical scoring, risk assessment, clinical quality gates, guidelines)
+  bedside_questionnaire_answers: { owner: 'cds' },
   clinical_quality_override: { owner: 'cds' },
   clinical_risk_assessment: { owner: 'cds' },
   inpatient_guideline_advice: { owner: 'cds' },
@@ -246,10 +247,21 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_transfer: { owner: 'inpatient' },
   inpatient_vital_signs: { owner: 'inpatient' },
 
-  // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)
+  // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots, DSAP packs/ledgers/prompts)
+  clinical_fact_verification: { owner: 'case-simulation' },
+  clinical_prompt_card_dismissal: { owner: 'case-simulation' },
+  clinical_prompt_card_snapshot: { owner: 'case-simulation' },
+  clinical_prompt_safety_block_audit: { owner: 'case-simulation' },
+  disease_pack_activation_override: { owner: 'case-simulation' },
+  disease_pack_exit_state: { owner: 'case-simulation' },
+  disease_pack_registry_activation: { owner: 'case-simulation' },
+  disease_pack_stage_audit: { owner: 'case-simulation' },
   imaging_case_binding: { owner: 'case-simulation' },
   imaging_case_preparation: { owner: 'case-simulation' },
   investigation_result_snapshot: { owner: 'case-simulation' },
+  local_ingestion_batch: { owner: 'case-simulation' },
+  local_ingestion_quarantine: { owner: 'case-simulation' },
+  local_ingestion_record: { owner: 'case-simulation' },
   pathology_case_binding: { owner: 'case-simulation' },
   pathology_case_preparation: { owner: 'case-simulation' },
   patient_persona_job: { owner: 'case-simulation' },

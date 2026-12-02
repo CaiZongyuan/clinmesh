@@ -17,15 +17,23 @@ import type {
   ParaformerSession,
   ParaformerSessionCallbacks,
 } from '../../infrastructure/voice/paraformer-realtime-client.ts'
+import {
+  VoiceRateLimiter,
+  type SttConnectionLease,
+  type VoiceRateLimitConfig,
+} from '../../infrastructure/voice/voice-rate-limiter.ts'
 import type { IdentityPort } from '../identity/ports.ts'
 
 export {
+  VoiceRateLimiter,
   VoiceServiceError,
   type ConnectVoiceUpstream,
   type ParaformerSession,
   type ParaformerSessionCallbacks,
   type ServerVoiceConfig,
+  type SttConnectionLease,
   type VoiceCredentialOverrides,
+  type VoiceRateLimitConfig,
 }
 
 export interface SynthesizedSpeechResult {
@@ -35,6 +43,7 @@ export interface SynthesizedSpeechResult {
 }
 
 export interface VoicePort {
+  readonly limiter?: VoiceRateLimiter | undefined
   getConfig(overrides?: VoiceCredentialOverrides): VoiceConfigResponse
   synthesize(
     request: VoiceSynthesizeRequest,
@@ -46,6 +55,7 @@ export interface VoicePort {
     languageHints?: readonly ('zh' | 'en')[] | undefined
     overrides?: VoiceCredentialOverrides | undefined
     callbacks: ParaformerSessionCallbacks
+    signal?: AbortSignal | undefined
   }): Promise<ParaformerSession>
   attachSttWebSocket?(server: HttpServer, identity: IdentityPort): WebSocketServer
 }
