@@ -21,7 +21,7 @@ ClinMesh 已内置面向临床只读展示的轻量 Generative UI（`show_widget
 3. **双向评论唤醒（Wake）与嵌入安全**：
    - [`agent-session-service.ts`](../../../../apps/server/src/modules/agent-runtime/application/agent-session-service.ts) 实现 `handleOpenArtifactWake` 回调：仅 `source.from.kind === 'owner'` 的页面评论／请求直接转化为拥有该产物的 `pi-durable` 会话用户轮次（运行中 `steer` 返回 `delivered`、空闲且有可用模型路由时自动续聊返回 `resumed`、无服务端可用模型密钥时写入 `ClinMeshOpenArtifactPendingWakesDoc` 并返回 `drafted` 供 `/chat` 一键发送或忽略）；外部协作来源统一加注只读隔离前缀，绝不视为医生本人授权指令。
    - [`open-artifact-routes.ts`](../../../../apps/server/src/modules/agent-runtime/http/routes.ts) 代理 daemon Library API（`/api/open-artifact/*`）与 SSE 事件流（`/api/open-artifact/events`），daemon bearer token 仅留存服务端、永不下发浏览器；通过 `embedOrigins()` 与 `embed/origins` 事件维护动态源白名单（支持精确起源及 `http://*.frame.localhost:<port>` 通配模式）。
-   - 前端 [`open-artifact-frame.tsx`](../../../../apps/web/src/app/assistant/open-artifact-frame.tsx) 使用 `@open-artifact/harness-kit/embed` 的 `embedArtifact` 在 `/chat` 右侧分屏面板嵌入官方 Shell 页面，挂载前强制校验目标源属于 `embedOrigins` 白名单、实时同步亮／暗色主题并监听未保存离开警告与 `onNewSession` / `onOpenSession`。
+   - 前端 [`open-artifact-frame.tsx`](../../../../apps/web/src/features/assistant/open-artifact-frame.tsx) 使用 `@open-artifact/harness-kit/embed` 的 `embedArtifact` 在 `/chat` 右侧分屏面板嵌入官方 Shell 页面，挂载前强制校验目标源属于 `embedOrigins` 白名单、实时同步亮／暗色主题并监听未保存离开警告与 `onNewSession` / `onOpenSession`。
 4. **多入口闭环**：
    - `/chat` 支持对话卡片 `OpenArtifactCard`、`/open-artifact <type>` 快捷启动、`host.open` 自动分屏展开（与内置 `ArtifactPanel` 互斥共享右侧分屏）及待发批注横幅；临床抽屉侧栏展示轻卡片并提供一键跳入 `/chat` 编辑。
    - `/agents` 新增「Open Artifact 工作室」页签，提供守护进程启停控制、9 大类型一键新建卡片与本机产物库（缩略图代理、置顶、删除、跳回 `/chat` 继续编辑）。

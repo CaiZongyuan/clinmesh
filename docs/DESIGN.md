@@ -17,8 +17,8 @@ ClinMesh Web 工作台采用面向临床工作的界面语言：安静、高密�
 | --- | --- |
 | 主题、语义色、字体、字号、圆角 Token 与 6 套内置主题引擎 | [`packages/ui/src/styles.css`](../packages/ui/src/styles.css) 与 [`packages/ui/src/appearance/`](../packages/ui/src/appearance/) |
 | 基于 `@ui-sdk/react` 的基础与复杂交互原语 | [`packages/ui/src/components/`](../packages/ui/src/components/) |
-| 多空间壳层、工作区布局、临床助手与语音交互 | [`apps/web/src/app/`](../apps/web/src/app/) |
-| 真实组件目录与预备组件工作坊 | [`apps/web/src/app/component-catalog.tsx`](../apps/web/src/app/component-catalog.tsx) 与 [`component-catalog-sink.tsx`](../apps/web/src/app/component-catalog-sink.tsx) |
+| 多空间壳层、工作区布局、临床助手与语音交互 | [`apps/web/src/shell/`](../apps/web/src/shell/) 与 [`apps/web/src/features/`](../apps/web/src/features/) |
+| 真实组件目录与预备组件工作坊 | [`apps/web/src/features/settings/component-catalog.tsx`](../apps/web/src/features/settings/component-catalog.tsx) 与 [`component-catalog-sink.tsx`](../apps/web/src/features/settings/component-catalog-sink.tsx) |
 | 前端包依赖方向 | [前端架构](architecture/frontend-architecture.md) |
 
 `packages/ui` 不包含 Patient、Encounter 或 Medication 等业务概念。业务页通过公开组件入口和语义 token 组合界面，不复制 primitive 样式；样式一致性由 `pnpm lint:ui-consistency` 守卫。

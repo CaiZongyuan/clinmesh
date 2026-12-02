@@ -359,7 +359,7 @@ export function extractDesignSystemProjection(rootDir: string): DesignSystemWork
   return {
     extractedFrom: [
       'apps/web/package.json',
-      'apps/web/src/app/doctor/*.tsx',
+      'apps/web/src/features/outpatient/*.tsx',
       'docs/DESIGN.md',
       'packages/ui/src/components/*.tsx',
     ],

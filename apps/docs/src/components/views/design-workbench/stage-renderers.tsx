@@ -109,7 +109,7 @@ export function WorkbenchStagePreview({
                 <CardTitle className="text-sm">1. PatientBanner（门诊患者状态与体征横幅）</CardTitle>
                 <CardDescription className="text-xs">展示患者身份、分诊分级、过敏警示、主诉与生命体征。</CardDescription>
               </div>
-              <SourceLink label="patient-summary.tsx" meta={meta} path="apps/web/src/app/doctor/patient-summary.tsx" />
+              <SourceLink label="patient-summary.tsx" meta={meta} path="apps/web/src/features/outpatient/patient-summary.tsx" />
             </div>
           </CardHeader>
           <CardContent className="space-y-2.5">
@@ -143,7 +143,7 @@ export function WorkbenchStagePreview({
                 <PortalLink className="text-xs font-medium text-info underline" to={PORTAL_ROUTES.workflows}>
                   查看对应门诊流程
                 </PortalLink>
-                <SourceLink label="outpatient-order-gate.tsx" meta={meta} path="apps/web/src/app/doctor/outpatient-order-gate.tsx" />
+                <SourceLink label="outpatient-order-gate.tsx" meta={meta} path="apps/web/src/features/outpatient/outpatient-order-gate.tsx" />
               </div>
             </div>
           </CardHeader>
@@ -173,7 +173,7 @@ export function WorkbenchStagePreview({
                 <PortalLink className="text-xs font-medium text-info underline" to={PORTAL_ROUTES.ontology}>
                   查看 Encounter 生命周期
                 </PortalLink>
-                <SourceLink label="completion-checklist.tsx" meta={meta} path="apps/web/src/app/doctor/completion-checklist.tsx" />
+                <SourceLink label="completion-checklist.tsx" meta={meta} path="apps/web/src/features/outpatient/completion-checklist.tsx" />
               </div>
             </div>
           </CardHeader>

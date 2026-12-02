@@ -32,6 +32,20 @@ export const SERVER_MODULE_LAYER_MAP: Readonly<Record<string, ServerModuleLayer>
   'agent-mirage': 4,
 } as const
 
+export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
+  'outpatient',
+  'inpatient',
+  'diagnostics',
+  'pharmacy',
+  'billing-drg',
+  'cds',
+  'simulation',
+  'assistant',
+  'voice',
+  'settings',
+  'data-governance',
+])
+
 export interface ExtractedImport {
   readonly specifier: string
   readonly isTypeOnly: boolean
@@ -1399,8 +1413,17 @@ function parseServerModulePath(relPath: string): { moduleId: string; rest: strin
   return { moduleId, rest }
 }
 
+function parseWebFeaturePath(relPath: string): { featureId: string; rest: string } | undefined {
+  const match = /^apps\/web\/src\/features\/([^/]+)\/(.+)$/.exec(relPath)
+  if (match === null) return undefined
+  const featureId = match[1]
+  const rest = match[2]
+  if (featureId === undefined || rest === undefined) return undefined
+  return { featureId, rest }
+}
+
 function isTestFile(relPath: string): boolean {
-  return /\.(?:test|spec)\.[cm]?tsx?$/.test(relPath)
+  return /\.(?:test|spec|test-fixture|test-support|browser\.fixture)\.[cm]?tsx?$/.test(relPath)
 }
 
 export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationResult {
@@ -1414,6 +1437,14 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     )
   }
 
+  // Retired flat apps/web/src/app/ directory must not exist (catches empty dirs and non-TS files).
+  const retiredWebAppDir = resolve(rootDir, 'apps/web/src/app')
+  if (existsSync(retiredWebAppDir)) {
+    errors.push(
+      'apps/web/src/app: flat apps/web/src/app/ directory is retired (M6b) and must not exist; move app shell primitives to apps/web/src/shell/ and domain modules to apps/web/src/features/<id>/',
+    )
+  }
+
   const allFiles = listWorkspaceFiles(rootDir, [
     'packages/contracts/**/*.{ts,tsx}',
     'packages/core/**/*.{ts,tsx}',
@@ -1422,6 +1453,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     'packages/data-foundation/**/*.{ts,tsx}',
     'packages/agent-mirage/**/*.{ts,tsx}',
     'apps/server/src/**/*.{ts,tsx}',
+    'apps/web/src/**/*.{ts,tsx}',
   ])
   const knownFiles = new Set(allFiles)
 
@@ -1467,10 +1499,12 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     }
   }
 
-  // Graphs for cycle detection across modules, inside modules, and inside kernel.
+  // Graphs for cycle detection across modules, inside modules, inside kernel, and across web features.
   const moduleGraph = new Map<string, Set<string>>()
   const internalModuleGraphs = new Map<string, Map<string, Set<string>>>()
   const kernelFileGraph = new Map<string, Set<string>>()
+  const webFeatureGraph = new Map<string, Set<string>>()
+  const webShellFeatureGraph = new Map<string, Set<string>>()
 
   let checkedFiles = 0
 
@@ -1488,6 +1522,9 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     const isOtherServerSource = relPath.startsWith('apps/server/src/')
       && !isServerKernel
       && serverModule === undefined
+    const isWebSource = relPath.startsWith('apps/web/src/')
+    const isWebShell = relPath.startsWith('apps/web/src/shell/')
+    const webFeature = parseWebFeaturePath(relPath)
 
     if (
       !isContracts
@@ -1500,6 +1537,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
       && !isServerKernel
       && serverModule === undefined
       && !isOtherServerSource
+      && !isWebSource
     ) {
       continue
     }
@@ -1832,9 +1870,68 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
         }
       }
     }
+
+    // 7. Web frontend feature-module boundary rules (M6b)
+    if (relPath.startsWith('apps/web/src/app/')) {
+      errors.push(
+        `${relPath}: flat apps/web/src/app/ directory is retired (M6b); move shell primitives to apps/web/src/shell/ and domain modules to apps/web/src/features/<id>/`,
+      )
+    }
+
+    if (webFeature !== undefined) {
+      const { featureId: featA } = webFeature
+      if (!WEB_FEATURE_IDS.has(featA)) {
+        errors.push(
+          `${relPath}: unknown web feature "${featA}" is not registered in WEB_FEATURE_IDS`,
+        )
+      }
+
+      if (!isTestFile(relPath)) {
+        const featureNode = `feature:${featA}`
+        for (const imp of signals.imports) {
+          const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+          if (resolved === undefined) continue
+          const targetFeature = parseWebFeaturePath(resolved)
+          if (targetFeature !== undefined) {
+            if (targetFeature.featureId === featA) continue
+            const featB = targetFeature.featureId
+            const restB = targetFeature.rest
+            addEdge(webFeatureGraph, featA, featB)
+            addEdge(webShellFeatureGraph, featureNode, `feature:${featB}`)
+            if (restB !== 'index.ts' && restB !== 'types.ts') {
+              errors.push(
+                `${relPath}:${imp.line}: cross-feature deep import from "${featA}" into "${featB}/${restB}" is forbidden (only "index.ts" or "types.ts" may be imported)`,
+              )
+            }
+          } else if (resolved.startsWith('apps/web/src/shell/')) {
+            addEdge(webShellFeatureGraph, featureNode, resolved)
+          }
+        }
+      }
+    }
+
+    if (isWebShell && !isTestFile(relPath)) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === undefined) continue
+        const targetFeature = parseWebFeaturePath(resolved)
+        if (targetFeature !== undefined) {
+          const featB = targetFeature.featureId
+          const restB = targetFeature.rest
+          addEdge(webShellFeatureGraph, relPath, `feature:${featB}`)
+          if (restB !== 'index.ts' && restB !== 'types.ts') {
+            errors.push(
+              `${relPath}:${imp.line}: deep import from shell into feature "${featB}/${restB}" is forbidden (only "index.ts" or "types.ts" may be imported)`,
+            )
+          }
+        } else if (resolved.startsWith('apps/web/src/shell/') && resolved !== relPath) {
+          addEdge(webShellFeatureGraph, relPath, resolved)
+        }
+      }
+    }
   }
 
-  // 7. Cycle detection across modules, inside each module, and inside kernel.
+  // 8. Cycle detection across modules, inside each module, inside kernel, and across web features/shell.
   for (const cycle of findCyclesInGraph(moduleGraph)) {
     errors.push(`apps/server/src/modules: cyclic dependency across server modules: ${cycle.join(' -> ')}`)
   }
@@ -1845,6 +1942,16 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
   }
   for (const cycle of findCyclesInGraph(kernelFileGraph)) {
     errors.push(`apps/server/src/kernel: cyclic file dependency inside kernel: ${cycle.join(' -> ')}`)
+  }
+  for (const cycle of findCyclesInGraph(webFeatureGraph)) {
+    errors.push(`apps/web/src/features: cyclic dependency across web features: ${cycle.join(' -> ')}`)
+  }
+  for (const cycle of findCyclesInGraph(webShellFeatureGraph)) {
+    const hasShell = cycle.some(node => node.startsWith('apps/web/src/shell/'))
+    const hasFeature = cycle.some(node => node.startsWith('feature:'))
+    if (hasShell && hasFeature) {
+      errors.push(`apps/web/src/shell: cyclic dependency between shell and features: ${cycle.join(' -> ')}`)
+    }
   }
 
   return { errors, checkedFiles }

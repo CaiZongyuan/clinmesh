@@ -141,7 +141,7 @@ describe('ArchitectureLayeredView', () => {
     await user.click(within(l1Group).getByRole('button', { name: /apps\/web/ }))
     const webDetail = screen.getByRole('region', { name: '架构节点详情：apps/web' })
     expect(within(webDetail).getByText(/依赖上游（6）/)).toBeTruthy()
-    expect(within(webDetail).getByText('apps/web/src/app/doctor')).toBeTruthy()
+    expect(within(webDetail).getByText('apps/web/src/features/outpatient')).toBeTruthy()
 
     await user.click(within(webDetail).getByRole('button', { name: '跳转到上游依赖 packages/ui' }))
     expect(screen.getByRole('region', { name: '架构节点详情：packages/ui' })).toBeTruthy()

@@ -130,8 +130,8 @@ function scanModuleSources(rootDir: string, modId: string) {
       const rel = toPosix(relative(rootDir, full))
       const parts = rel.slice(`${modId}/`.length).split('/')
       const bucketPath = parts[0] === 'src'
-        ? (modId === 'apps/web' && parts[1] === 'app' && parts.length >= 4
-            ? `${modId}/src/app/${parts[2]}`
+        ? (modId === 'apps/web' && parts[1] === 'features' && parts.length >= 4
+            ? `${modId}/src/features/${parts[2]}`
             : parts.length >= 3 ? `${modId}/src/${parts[1]}` : `${modId}/src`)
         : `${modId}/${parts[0] ?? ''}`
       const bucket = buckets.get(bucketPath) ?? { sourceFiles: 0, testFiles: 0, totalLines: 0 }

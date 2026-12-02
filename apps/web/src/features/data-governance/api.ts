@@ -1,4 +1,4 @@
-import { apiGet, apiMutation } from '../../app/api-client.ts'
+import { apiGet, apiMutation } from '../../shell/api-client.ts'
 import {
   assemblyProfileUpdateResultSchema,
   assemblyProfileViewSchema,

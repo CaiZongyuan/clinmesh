@@ -42,7 +42,7 @@
 
 ## Agent Presence 视觉反馈时序
 
-当临床助手执行工作区感知、导航、预填或发起审批时，`apps/web/src/app/agent-presence-overlay.tsx` 与 `agent-presence-store.ts` 依据七类活动事件渲染非阻塞的 **Agent Presence** 特效层（可在“设置 → 外观”随时开启或关闭，系统减少动效偏好下自动减弱动画）：
+当临床助手执行工作区感知、导航、预填或发起审批时，`apps/web/src/shell/agent-presence-overlay.tsx` 与 `agent-presence-store.ts` 依据七类活动事件渲染非阻塞的 **Agent Presence** 特效层（可在“设置 → 外观”随时开启或关闭，系统减少动效偏好下自动减弱动画）：
 
 - **感知与计算（`scan` / `region-glow`）**：在工作区边缘绘制流光边框与温和扫描线，直观提示助手正在读取可见病例或执行预检，不锁死或抢夺人工输入框焦点。
 - **导航与表单起草（`cursor-click` / `cursor-fill`）**：使用独立虚拟光标与元素高亮定位目标页签或字段，草稿写入完毕后自动退出特效，不人为延迟真实业务操作。

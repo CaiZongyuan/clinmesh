@@ -242,7 +242,7 @@ export function ComponentPreviewGallery({
                     <CardTitle className="text-base">1. PatientBanner（门诊患者状态与体征横幅）</CardTitle>
                     <CardDescription>展示患者身份、分诊分级、生命体征与当前工作病历主诉投影。</CardDescription>
                   </div>
-                  <SourceLink meta={meta} path="apps/web/src/app/doctor/patient-summary.tsx" />
+                  <SourceLink meta={meta} path="apps/web/src/features/outpatient/patient-summary.tsx" />
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -269,7 +269,7 @@ export function ComponentPreviewGallery({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Link className="text-xs font-medium text-info underline" to="/workflows/">查看对应门诊流程</Link>
-                    <SourceLink meta={meta} path="apps/web/src/app/doctor/outpatient-order-gate.tsx" />
+                    <SourceLink meta={meta} path="apps/web/src/features/outpatient/outpatient-order-gate.tsx" />
                   </div>
                 </div>
               </CardHeader>
@@ -322,7 +322,7 @@ export function ComponentPreviewGallery({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Link className="text-xs font-medium text-info underline" to="/ontology/">查看 Encounter 生命周期</Link>
-                    <SourceLink meta={meta} path="apps/web/src/app/doctor/completion-checklist.tsx" />
+                    <SourceLink meta={meta} path="apps/web/src/features/outpatient/completion-checklist.tsx" />
                   </div>
                 </div>
               </CardHeader>

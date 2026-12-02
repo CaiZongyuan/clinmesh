@@ -610,10 +610,10 @@ rules:
     sourceRefs:
       - path: apps/server/src/modules/pharmacy/application/outpatient-prescription-service.ts
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
-      - path: apps/web/src/app/doctor/outpatient-order-gate.tsx
+      - path: apps/web/src/features/outpatient/outpatient-order-gate.tsx
     testRefs:
       - apps/server/tests/outpatient-signing-order-gate-http.test.ts
-      - apps/web/src/app/doctor/outpatient-order-gate.test.tsx
+      - apps/web/src/features/outpatient/outpatient-order-gate.test.tsx
 
   - ontologyId: RULE-DIAG-CONFIRMED-ORDER-GATE
     errorCodes:
@@ -625,7 +625,7 @@ rules:
       anchor: "专科动态病史策略与不可变文书签署修订"
     sourceRefs:
       - path: apps/server/src/modules/pharmacy/application/outpatient-prescription-service.ts
-      - path: apps/web/src/app/doctor/outpatient-order-gate.tsx
+      - path: apps/web/src/features/outpatient/outpatient-order-gate.tsx
     testRefs:
       - apps/server/tests/outpatient-signing-order-gate-http.test.ts
 
@@ -668,10 +668,10 @@ rules:
       anchor: "主接诊责任与七项完诊门禁"
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
-      - path: apps/web/src/app/doctor/completion-checklist.tsx
+      - path: apps/web/src/features/outpatient/completion-checklist.tsx
     testRefs:
       - apps/server/tests/outpatient-workflow-http.test.ts
-      - apps/web/src/app/doctor/completion-checklist.test.tsx
+      - apps/web/src/features/outpatient/completion-checklist.test.tsx
 
   - ontologyId: RULE-RX-SINGLE-SOURCE-AND-SAFETY
     errorCodes:
@@ -951,7 +951,7 @@ screens:
     status: implemented
     visibility: public
     sourceRefs:
-      - path: apps/web/src/app/registrar-workspace.tsx
+      - path: apps/web/src/features/outpatient/registrar-workspace.tsx
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
 
@@ -961,7 +961,7 @@ screens:
     status: implemented
     visibility: public
     sourceRefs:
-      - path: apps/web/src/app/triage-workspace.tsx
+      - path: apps/web/src/features/outpatient/triage-workspace.tsx
     testRefs:
       - apps/server/tests/outpatient-workflow-http.test.ts
 
@@ -970,27 +970,27 @@ screens:
     uiComponents:
       - packageExport: "@clinmesh/web/outpatient-patient-summary"
         componentName: PatientBanner
-        sourcePath: apps/web/src/app/doctor/patient-summary.tsx
+        sourcePath: apps/web/src/features/outpatient/patient-summary.tsx
       - packageExport: "@clinmesh/web/outpatient-order-gate"
         componentName: OutpatientOrderGateGuidance
-        sourcePath: apps/web/src/app/doctor/outpatient-order-gate.tsx
+        sourcePath: apps/web/src/features/outpatient/outpatient-order-gate.tsx
       - packageExport: "@clinmesh/web/outpatient-completion-checklist"
         componentName: EncounterCompletionChecklist
-        sourcePath: apps/web/src/app/doctor/completion-checklist.tsx
+        sourcePath: apps/web/src/features/outpatient/completion-checklist.tsx
     status: implemented
     visibility: public
     docRef:
       path: docs/architecture/outpatient-workflows.md
       anchor: "专科动态病史策略与不可变文书签署修订"
     sourceRefs:
-      - path: apps/web/src/app/doctor-workspace.tsx
-      - path: apps/web/src/app/doctor/patient-summary.tsx
-      - path: apps/web/src/app/doctor/outpatient-order-gate.tsx
-      - path: apps/web/src/app/doctor/completion-checklist.tsx
+      - path: apps/web/src/features/outpatient/doctor-workspace.tsx
+      - path: apps/web/src/features/outpatient/patient-summary.tsx
+      - path: apps/web/src/features/outpatient/outpatient-order-gate.tsx
+      - path: apps/web/src/features/outpatient/completion-checklist.tsx
     testRefs:
-      - apps/web/src/app/doctor/patient-summary.test.tsx
-      - apps/web/src/app/doctor/outpatient-order-gate.test.tsx
-      - apps/web/src/app/doctor/completion-checklist.test.tsx
+      - apps/web/src/features/outpatient/patient-summary.test.tsx
+      - apps/web/src/features/outpatient/outpatient-order-gate.test.tsx
+      - apps/web/src/features/outpatient/completion-checklist.test.tsx
 
   - ontologyId: SCR-BILLING-WORKBENCH
     route: /billing
@@ -998,9 +998,9 @@ screens:
     status: implemented
     visibility: public
     sourceRefs:
-      - path: apps/web/src/app/billing-workspace.tsx
+      - path: apps/web/src/features/billing-drg/billing-workspace.tsx
     testRefs:
-      - apps/web/src/app/billing-workspace.test.tsx
+      - apps/web/src/features/billing-drg/billing-workspace.test.tsx
 
   - ontologyId: SCR-PHARMACY-WORKBENCH
     route: /pharmacy
@@ -1008,6 +1008,6 @@ screens:
     status: implemented
     visibility: public
     sourceRefs:
-      - path: apps/web/src/app/pharmacy-workspace.tsx
+      - path: apps/web/src/features/pharmacy/pharmacy-workspace.tsx
     testRefs:
-      - apps/web/src/app/pharmacy-workspace.test.tsx
+      - apps/web/src/features/pharmacy/pharmacy-workspace.test.tsx

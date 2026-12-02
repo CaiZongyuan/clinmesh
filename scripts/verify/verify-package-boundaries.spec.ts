@@ -522,4 +522,74 @@ export const proseAllowed = 'Update user set to active'
     expect(result.errors.filter(e => e.includes('"outpatient_case"'))).toHaveLength(1)
     expect(result.errors.some(e => e.includes('"user"'))).toBe(false)
   })
+
+  it('enforces M6b web feature boundaries: rejects deep cross-feature & shell imports, allows barrel imports, rejects cycles, and rejects resurrected apps/web/src/app/', () => {
+    // (a) deep cross-feature import & deep shell import fail
+    const deepFixture = createFixture({
+      'apps/web/src/features/pharmacy/internal.ts': 'export const secret = 1\n',
+      'apps/web/src/features/pharmacy/index.ts': 'export { secret } from "./internal.ts"\n',
+      'apps/web/src/features/outpatient/a.ts': `
+import { secret } from '../pharmacy/internal.ts'
+export const x = secret
+`,
+      'apps/web/src/shell/web-app.tsx': `
+import { secret } from '../features/pharmacy/internal.ts'
+export const y = secret
+`,
+    })
+    const deepResult = verifyPackageBoundaries(deepFixture)
+    expect(deepResult.errors.some(e => e.startsWith('apps/web/src/features/outpatient/a.ts') && e.includes('cross-feature deep import') && e.includes('pharmacy/internal.ts'))).toBe(true)
+    expect(deepResult.errors.some(e => e.startsWith('apps/web/src/shell/web-app.tsx') && e.includes('deep import from shell') && e.includes('pharmacy/internal.ts'))).toBe(true)
+
+    // (b) barrel import (and types.ts import + shell leaf import) passes cleanly
+    const validFixture = createFixture({
+      'apps/web/src/shell/workspace-i18n.ts': 'export const msg = "ok"\n',
+      'apps/web/src/features/pharmacy/types.ts': 'export interface RxItem { readonly id: string }\n',
+      'apps/web/src/features/pharmacy/internal.ts': 'export const rxApi = 1\n',
+      'apps/web/src/features/pharmacy/index.ts': 'export { rxApi } from "./internal.ts"\n',
+      'apps/web/src/features/outpatient/a.ts': `
+import { msg } from '../../shell/workspace-i18n.ts'
+import { rxApi } from '../pharmacy/index.ts'
+import type { RxItem } from '../pharmacy/types.ts'
+export const ok: { msg: string; rxApi: number; item?: RxItem } = { msg, rxApi }
+`,
+      'apps/web/src/shell/web-app.tsx': `
+import { ok } from '../features/outpatient/index.ts'
+export const app = ok
+`,
+      'apps/web/src/features/outpatient/index.ts': 'export { ok } from "./a.ts"\n',
+    })
+    const validResult = verifyPackageBoundaries(validFixture)
+    expect(validResult.errors).toEqual([])
+
+    // (c) cyclic feature imports fail
+    const cycleFixture = createFixture({
+      'apps/web/src/features/outpatient/x.ts': `
+import { bVal } from '../pharmacy/index.ts'
+export const aVal = bVal
+`,
+      'apps/web/src/features/outpatient/index.ts': 'export { aVal } from "./x.ts"\n',
+      'apps/web/src/features/pharmacy/y.ts': `
+import { aVal } from '../outpatient/index.ts'
+export const bVal = aVal
+`,
+      'apps/web/src/features/pharmacy/index.ts': 'export { bVal } from "./y.ts"\n',
+    })
+    const cycleResult = verifyPackageBoundaries(cycleFixture)
+    expect(cycleResult.errors.some(e => e.includes('apps/web/src/features: cyclic dependency across web features'))).toBe(true)
+
+    // (d) resurrected apps/web/src/app/ directory (empty or populated) fails
+    const emptyAppDirFixture = createFixture({
+      'apps/web/src/shell/workspace-i18n.ts': 'export const ok = 1\n',
+    })
+    mkdirSync(join(emptyAppDirFixture, 'apps/web/src/app'), { recursive: true })
+    const emptyAppResult = verifyPackageBoundaries(emptyAppDirFixture)
+    expect(emptyAppResult.errors.some(e => e.includes('apps/web/src/app') && e.includes('retired'))).toBe(true)
+
+    const populatedAppDirFixture = createFixture({
+      'apps/web/src/app/legacy.ts': 'export const legacy = 1\n',
+    })
+    const populatedAppResult = verifyPackageBoundaries(populatedAppDirFixture)
+    expect(populatedAppResult.errors.some(e => e.includes('apps/web/src/app') && e.includes('retired'))).toBe(true)
+  })
 })

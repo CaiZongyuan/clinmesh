@@ -7,7 +7,7 @@ import {
   type HostToWidgetMessage,
   type WidgetThemeSnapshot,
   type WidgetToHostMessage,
-} from '../src/app/assistant/widget-runtime-protocol.ts'
+} from '../src/shell/widget-runtime-protocol.ts'
 
 const nativeApply = Reflect.apply
 const nativePortPostMessage = MessagePort.prototype.postMessage

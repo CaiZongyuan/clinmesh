@@ -58,14 +58,14 @@ import {
   Trash2Icon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { ApiClientError } from '../../app/api-client.ts'
+import { ApiClientError } from '../../shell/api-client.ts'
 import {
   SettingsCard,
   SettingsScopeBadge,
   SettingsSection,
-} from '../../app/settings-layout.tsx'
-import type { WorkspaceLocale } from '../../app/workspace-i18n.ts'
-import { WorkspaceSelect } from '../../app/workspace-select.tsx'
+} from '../../shell/settings-layout.tsx'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import {
   dataGovernanceQueryKeys,
   deleteArtifactRemote,

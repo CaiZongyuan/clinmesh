@@ -41,13 +41,13 @@ import {
   getCurrentScenario,
   resetScenario,
   sessionQueryKey,
-} from '../../app/api-client.ts'
+} from '../../shell/api-client.ts'
 import {
   SettingsCard,
   SettingsScopeBadge,
   SettingsSection,
-} from '../../app/settings-layout.tsx'
-import type { WorkspaceLocale } from '../../app/workspace-i18n.ts'
+} from '../../shell/settings-layout.tsx'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   checkServerHealth,
   dataGovernanceQueryKeys,

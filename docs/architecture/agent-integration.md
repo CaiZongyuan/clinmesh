@@ -27,7 +27,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 浏览器与服务端 `pi-durable` 任务之间通过同源 SSE（`GET /api/agents/sessions/:sessionId/events`）加受 CSRF 保护的 POST 端点协同，不维护额外的 UI 专用长连接 WebSocket 状态机：
 
 1. **瞬时 UI 交互挂起（`Volatile Interaction`）**：当助手调用前端协同工具（`ui_read_workspace`、`ui_navigate_workspace`、`ui_stage_form_draft`、`ui_act_workspace`、`ui_undo_agent_edits`）时，服务端在会话状态中写入带唯一 `requestId` 与有效期的 `AgentUiBridgeRequest`（支持 `scopedSnapshot`、`navigate`、`query`、`stage`、`act`、`undoAgent` 六类动作），将当前工具调用挂起并推送 SSE `snapshot` 事件。
-2. **浏览器本地执行与回传**：`apps/web/src/app/ui-agent-bridge.ts` 经 `@ui-sdk/react` 在当前工作台执行作用域内读取、页签切换、表单草稿暂存（`Staged Draft`）或仅撤销助手编辑（保留医生手改），再经 `POST /api/agents/sessions/:sessionId/ui-bridge/:requestId` 回传结构化结果唤醒挂起任务。
+2. **浏览器本地执行与回传**：`apps/web/src/shell/ui-agent-bridge.ts` 经 `@ui-sdk/react` 在当前工作台执行作用域内读取、页签切换、表单草稿暂存（`Staged Draft`）或仅撤销助手编辑（保留医生手改），再经 `POST /api/agents/sessions/:sessionId/ui-bridge/:requestId` 回传结构化结果唤醒挂起任务。
 3. **跨上下文安全失效**：切换患者、岗位、页面刷新、点击停止或超出有效期均导致未决 UI 桥接请求失效，绝不自动重放过期界面动作；助手侧栏与私密字段分别标有 `data-agent-hidden` 与 `data-agent-secret`，从源头隔离自操作与密钥回显。
 
 <a id="73-tool-目录与风险"></a>

@@ -10,7 +10,7 @@ const entry = fileURLToPath(new URL('./ci.ts', import.meta.url))
 const directories: string[] = []
 const serverTest = 'apps/server/tests/example.test.ts'
 const secondServerTest = 'apps/server/tests/second.test.ts'
-const browserTest = 'apps/web/src/app/example.browser.test.ts'
+const browserTest = 'apps/web/src/shell/example.browser.test.ts'
 const e2eTest = 'apps/web/e2e/example.spec.ts'
 
 afterEach(async () => {
