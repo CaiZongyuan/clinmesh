@@ -755,7 +755,7 @@ sequenceDiagram
 
 | 本文讨论的能力 | ClinMesh 对应实现（详细合同见链接） |
 | --- | --- |
-| Agent 只出草稿、窄工具受控、防真值泄漏 | Web、DSH 与 CLI 共用同一后端内核，正式写入经共享 Command 与人工审阅，见[人工审阅语义](../architecture/agent-integration.md#人工审阅语义)与[同源专病临床内核决策](../decisions/implemented/architecture/2026-11-19-shared-specialist-clinical-kernel-and-pixel-deferral.md) |
+| Agent 只出草稿、窄工具受控、防真值泄漏 | Web、DSH 与 CLI 共用同一后端内核，正式写入经共享 Command 与人工审阅，见[高危审批门禁语义](../architecture/agent-integration.md#高危审批门禁语义)与[同源专病临床内核决策](../decisions/implemented/architecture/2026-11-19-shared-specialist-clinical-kernel-and-pixel-deferral.md) |
 | 确定性评分、缺数不猜（4.5、5.2） | 零模型 `Clinical Score` 纯函数，缺项返回缺项清单，见[确定性临床算子决策](../decisions/implemented/architecture/2026-11-17-deterministic-clinical-risk-scores.md) |
 | 专题速查页、原件指纹与页码、撤回隔离（5.3） | 门诊与住院共用的 `Guideline Topic` 注册表，见[共享指南专题注册表](../architecture/clinical-decision-support.md#共享指南专题注册表) |
 | 按患者禁忌预筛的草稿套餐（5.4 第 4 项） | 版本与内容指纹绑定的 `Order Set Template`，见[专病医嘱组套决策](../decisions/implemented/architecture/2026-11-18-cardiology-order-set-templates.md) |
