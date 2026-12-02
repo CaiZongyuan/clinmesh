@@ -713,9 +713,13 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         }
 
         if ((req.url ?? '').includes('/chat/completions')) {
+          const serializedBody = JSON.stringify(body)
+          const replyText = serializedBody.includes('扮演患者本人')
+            ? JSON.stringify({ reply: '昨天晚上开始觉得胃里有点发胀隐痛，今天早上还稍微反酸。' })
+            : 'OK'
           res.writeHead(200, { 'content-type': 'text/event-stream' })
-          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: null }] })}\n\n`)
-          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } })}\n\n`)
+          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: { role: 'assistant', content: replyText }, finish_reason: null }] })}\n\n`)
+          res.write(`data: ${JSON.stringify({ id: 'chatcmpl_1', object: 'chat.completion.chunk', created: 1, model: String(body.model ?? 'deepseek-r1'), choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 } })}\n\n`)
           res.write('data: [DONE]\n\n')
           res.end()
           return
@@ -798,55 +802,61 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         'requires_openai_auth = false',
       ].join('\n'))
 
+      // 0. When CLINMESH_LOCAL_CLI_PROVIDERS is disabled (default), ALL roles (doctor & admin) fail closed
+      const { runtime: disabledRuntime } = await createTestRuntime({
+        localProviders: { enabled: false, homeDir: fakeHome, env: {} },
+      })
+      for (const email of ['doctor@demo.clinmesh.local', 'admin@demo.clinmesh.local']) {
+        const cookie = await signIn(disabledRuntime, email)
+        const catRes = await disabledRuntime.app.request('/api/agents/providers/catalog', {
+          headers: { cookie },
+        })
+        expect(catRes.status).toBe(200)
+        const cat = llmProviderCatalogResponseSchema.parse(await catRes.json())
+        expect(cat.discoveryEnabled).toBe(false)
+        expect(cat.localProviders).toEqual([])
+
+        const probeRes = await disabledRuntime.app.request('/api/agents/providers/test', {
+          method: 'POST',
+          headers: { cookie, origin, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'local',
+            localProviderId: 'pi:local-gateway',
+            modelId: 'deepseek-r1',
+          }),
+        })
+        expect(probeRes.status).toBe(403)
+
+        const sess = agentSessionDetailSchema.parse(await (await disabledRuntime.app.request('/api/agents/sessions', {
+          method: 'POST',
+          headers: { cookie, origin, 'content-type': 'application/json' },
+          body: JSON.stringify({ title: '默认关闭本地 CLI 校验' }),
+        })).json())
+        const sendRes = await disabledRuntime.app.request(`/api/agents/sessions/${sess.session.sessionId}/messages`, {
+          method: 'POST',
+          headers: {
+            cookie,
+            origin,
+            'content-type': 'application/json',
+            [LLM_RUNTIME_HEADERS.mode]: 'local',
+            [LLM_RUNTIME_HEADERS.localProvider]: 'claude:local',
+            [LLM_RUNTIME_HEADERS.modelId]: 'claude-sonnet-4-6',
+          },
+          body: JSON.stringify({ content: '默认关闭时不可调用宿主机凭证' }),
+        })
+        expect(sendRes.status).toBe(503)
+      }
+      expect(capturedRequests).toHaveLength(0)
+
+      // 1. When CLINMESH_LOCAL_CLI_PROVIDERS is enabled, authenticated clinician (doctor) discovers pi/claude/codex and NEVER leaks secrets
       const { runtime } = await createTestRuntime({
+        withPersonaProvider: true,
         localProviders: { enabled: true, homeDir: fakeHome, env: {} },
       })
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
-      const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
 
-      // 0. Non-administrator clinicians cannot discover, probe, or invoke host local CLI credentials
-      const doctorCatalogRes = await runtime.app.request('/api/agents/providers/catalog', {
-        headers: { cookie: doctorCookie },
-      })
-      expect(doctorCatalogRes.status).toBe(200)
-      const doctorCatalog = llmProviderCatalogResponseSchema.parse(await doctorCatalogRes.json())
-      expect(doctorCatalog.discoveryEnabled).toBe(false)
-      expect(doctorCatalog.localProviders).toEqual([])
-
-      const doctorProbeRes = await runtime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'local',
-          localProviderId: 'pi:local-gateway',
-          modelId: 'deepseek-r1',
-        }),
-      })
-      expect(doctorProbeRes.status).toBe(403)
-
-      const doctorSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
-        method: 'POST',
-        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ title: '非管理员禁止本地CLI' }),
-      })).json())
-      const doctorSendRes = await runtime.app.request(`/api/agents/sessions/${doctorSess.session.sessionId}/messages`, {
-        method: 'POST',
-        headers: {
-          cookie: doctorCookie,
-          origin,
-          'content-type': 'application/json',
-          [LLM_RUNTIME_HEADERS.mode]: 'local',
-          [LLM_RUNTIME_HEADERS.localProvider]: 'claude:local',
-          [LLM_RUNTIME_HEADERS.modelId]: 'claude-sonnet-4-6',
-        },
-        body: JSON.stringify({ content: '尝试盗用宿主机本地凭证' }),
-      })
-      expect(doctorSendRes.status).toBe(503)
-      expect(capturedRequests).toHaveLength(0)
-
-      // 1. Administrator catalog discovers pi, claude, codex and NEVER leaks secrets
       const catalogRes = await runtime.app.request('/api/agents/providers/catalog', {
-        headers: { cookie: adminCookie },
+        headers: { cookie: doctorCookie },
       })
       expect(catalogRes.status).toBe(200)
       const catalogText = await catalogRes.text()
@@ -870,10 +880,10 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(codexProvider.models[0]?.id).toBe('gpt-5.4')
       expect(codexProvider.models[0]?.supportedThinkingLevels).toEqual(['off', 'low', 'high', 'xhigh'])
 
-      // 2. Administrator tests local pi provider live connection via POST /api/agents/providers/test
+      // 2. Doctor tests local pi provider live connection via POST /api/agents/providers/test
       const piProbeRes = await runtime.app.request('/api/agents/providers/test', {
         method: 'POST',
-        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({
           mode: 'local',
           localProviderId: 'pi:local-gateway',
@@ -885,10 +895,10 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(piProbe.ok).toBe(true)
       expect(capturedRequests[0]?.authHeader).toBe(`Bearer ${piSecret}`)
 
-      // 3. Execute live Clinician Assistant turns as administrator against local Claude provider: adaptive vs budget thinking modes
+      // 3. Execute live Clinician Assistant turns as doctor against local Claude provider: adaptive vs budget thinking modes
       const createRes = await runtime.app.request('/api/agents/sessions', {
         method: 'POST',
-        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({ title: '本地 Claude 思考模式测试' }),
       })
       const created = agentSessionDetailSchema.parse(await createRes.json())
@@ -897,7 +907,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const sendAdaptive = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
         method: 'POST',
         headers: {
-          cookie: adminCookie,
+          cookie: doctorCookie,
           origin,
           'content-type': 'application/json',
           [LLM_RUNTIME_HEADERS.mode]: 'local',
@@ -909,7 +919,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '测试自适应思考模式' }),
       })
       expect(sendAdaptive.status).toBe(202)
-      await waitForSessionIdle(runtime, adminCookie, sessionId, 5_000)
+      await waitForSessionIdle(runtime, doctorCookie, sessionId, 5_000)
 
       const adaptiveReq = capturedRequests.find(r => r.path.includes('/messages'))!
       expect(adaptiveReq.authHeader).toBe(`Bearer ${claudeSecret}`)
@@ -920,7 +930,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const sendBudget = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
         method: 'POST',
         headers: {
-          cookie: adminCookie,
+          cookie: doctorCookie,
           origin,
           'content-type': 'application/json',
           [LLM_RUNTIME_HEADERS.mode]: 'local',
@@ -932,7 +942,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '切换为固定预算思考模式' }),
       })
       expect(sendBudget.status).toBe(202)
-      await waitForSessionIdle(runtime, adminCookie, sessionId, 5_000)
+      await waitForSessionIdle(runtime, doctorCookie, sessionId, 5_000)
 
       const anthropicRequests = capturedRequests.filter(r => r.path.includes('/messages'))
       expect(anthropicRequests).toHaveLength(2)
@@ -942,10 +952,48 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
 
       // Context snapshot should reflect the discovered 1M context window for claude-sonnet-4-6!
       const ctxRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/context`, {
-        headers: { cookie: adminCookie },
+        headers: { cookie: doctorCookie },
       })
       const ctx = sessionContextResponseSchema.parse(await ctxRes.json())
       expect(ctx.latestCall?.contextWindow).toBe(1_000_000)
+
+      // 4. Outpatient Patient Agent consultation as doctor uses explicit local CLI provider without deadlocking or falling back
+      const caseData = await startConsultationCase(runtime)
+      const caseDetail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/doctor/cases/${caseData.outpatientCaseId}`,
+        { headers: { cookie: doctorCookie } },
+      )).json())
+      const askRes = await runtime.app.request(
+        `/api/his/v1/encounters/${caseData.encounterId}/actions/ask-consultation-question`,
+        {
+          method: 'POST',
+          headers: {
+            cookie: doctorCookie,
+            origin,
+            'content-type': 'application/json',
+            'idempotency-key': `patient-local-cli-${randomUUID()}`,
+            [LLM_RUNTIME_HEADERS.mode]: 'local',
+            [LLM_RUNTIME_HEADERS.localProvider]: 'pi:local-gateway',
+            [LLM_RUNTIME_HEADERS.modelId]: 'deepseek-r1',
+          },
+          body: JSON.stringify({
+            expectedVersions: {
+              [`Encounter/${caseDetail.encounter.id}`]: caseDetail.encounter.versionId,
+              [`Task/${caseData.doctorTaskId}`]: '1',
+            },
+            input: {
+              expectedConsultationVersion: caseDetail.consultation!.version,
+              message: '您具体从什么时候开始不舒服的？',
+            },
+          }),
+        },
+      )
+      expect(askRes.status).toBe(200)
+      const askBody = sendConsultationMessageResponseSchema.parse(await askRes.json())
+      expect(askBody.data.patientTurn.source).toBe('patient-agent')
+      expect(askBody.data.patientTurn.messageText).toContain('胃里有点发胀隐痛')
+      const patientLocalReq = capturedRequests.filter(r => r.path.includes('/chat/completions')).at(-1)
+      expect(patientLocalReq?.authHeader).toBe(`Bearer ${piSecret}`)
 
       // Zero local CLI secrets ever persisted in SQLite
       assertZeroSecretInDatabase(runtime, piSecret)

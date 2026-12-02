@@ -1739,9 +1739,7 @@ export class AgentSessionService {
   ): Promise<{ providerSessionId: string; bindingToken: string } | null> {
     const providerSessionId = await this.#ensureProviderSessionId(conversation)
     if (this.#providers.hasEphemeralBinding(providerSessionId)) return null
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
-      allowLocalProviders: actor.roleCode === 'administrator',
-    })
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
     if (resolved === null) return null
     this.#assertSafeByokConfig(resolved)
 
@@ -2182,9 +2180,7 @@ export class AgentSessionService {
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
     }
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
-      allowLocalProviders: actor.roleCode === 'administrator',
-    })
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2358,9 +2354,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
-      allowLocalProviders: actor.roleCode === 'administrator',
-    })
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2478,9 +2472,7 @@ export class AgentSessionService {
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
-      allowLocalProviders: actor.roleCode === 'administrator',
-    })
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2556,9 +2548,7 @@ export class AgentSessionService {
     headers: Headers,
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
-      allowLocalProviders: actor.roleCode === 'administrator',
-    })
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -3315,9 +3305,7 @@ export class AgentSessionService {
         throw new AgentSessionError('AGENT_SESSION_RETRY_UNAVAILABLE', '当前会话没有可重试的用户消息。', 409)
       }
 
-      const resolved = this.#providers.resolveTurnConfig('assistant', headers, {
-        allowLocalProviders: actor.roleCode === 'administrator',
-      })
+      const resolved = this.#providers.resolveTurnConfig('assistant', headers)
       if (resolved === null) {
         throw new AgentSessionError(
           'LLM_PROVIDER_UNCONFIGURED',

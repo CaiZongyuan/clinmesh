@@ -455,6 +455,7 @@ export class ConsultationDialogueService {
     const hasExplicitHeaderOverride = parsedHeaders.mode === 'mock'
       || parsedHeaders.provider === 'mock'
       || parsedHeaders.apiKey !== undefined
+      || (parsedHeaders.mode === 'local' && parsedHeaders.localProviderId !== undefined)
     const hasLegacyInjectedProvider = !hasExplicitHeaderOverride
       && this.#provider !== undefined
       && this.#model !== undefined
@@ -463,10 +464,7 @@ export class ConsultationDialogueService {
       : (this.#agentSessions?.providers.resolveTurnConfig(
           'patient',
           llmHeaders,
-          {
-            allowLocalProviders: input.context.roleCode === 'administrator',
-            ...(this.#model === undefined ? {} : { defaultModelOverride: this.#model }),
-          },
+          this.#model === undefined ? {} : { defaultModelOverride: this.#model },
         ) ?? null)
 
     if (!hasLegacyInjectedProvider && directTurnConfig === null) {
