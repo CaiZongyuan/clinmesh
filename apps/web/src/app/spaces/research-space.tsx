@@ -1,4 +1,5 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
+import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
@@ -7,10 +8,11 @@ import { Input } from '@clinmesh/ui/components/input'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import { TruncatedTooltip } from '@clinmesh/ui/components/truncated-tooltip'
 import { useQuery } from '@tanstack/react-query'
-import { DownloadIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { getCurrentScenario, getSyntheticPatientProfiles, searchPatients } from '../api-client.ts'
-import type { WorkspaceLocale } from '../workspace-i18n.ts'
+import { getWorkspaceErrorMessage } from '../workspace-error.ts'
+import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
 
 type GenderFilter = 'all' | 'male' | 'female'
@@ -31,6 +33,8 @@ const PATIENT_SEARCH_ROLES = new Set([
   'cashier',
   'pharmacist',
 ])
+
+const SEARCH_DEBOUNCE_MS = 250
 
 function calculateAge(birthDate: string | null | undefined, referenceIso: string | undefined): number | null {
   if (!birthDate) return null
@@ -56,10 +60,22 @@ export function ResearchSpace({
   onNavigate: (path: string) => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const messages = getWorkspaceMessages(locale)
   const setChatHandoff = useChatHandoffStore(s => s.setHandoff)
   const [searchText, setSearchText] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [genderFilter, setGenderFilter] = useState<GenderFilter>('all')
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+
+  useEffect(() => {
+    const trimmed = searchText.trim()
+    if (trimmed.length === 0) {
+      setDebouncedSearch('')
+      return
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(trimmed), SEARCH_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [searchText])
 
   const scenarioQuery = useQuery({
     queryKey: ['research-scenario', session.actor.workspaceId, session.actor.epoch],
@@ -68,13 +84,15 @@ export function ResearchSpace({
 
   const canSearchPatients = PATIENT_SEARCH_ROLES.has(session.actor.roleCode)
   const isAdmin = session.actor.roleCode === 'administrator'
+  const canLoadCohort = canSearchPatients || isAdmin
+  const roleLabel = messages[ROLE_MESSAGE_KEYS[session.actor.roleCode]]
 
   const patientsQuery = useQuery({
-    queryKey: ['research-patients', session.actor.workspaceId, session.actor.epoch, session.actor.roleCode, searchText.trim()],
-    enabled: canSearchPatients || isAdmin,
+    queryKey: ['research-patients', session.actor.workspaceId, session.actor.epoch, session.actor.roleCode, debouncedSearch],
+    enabled: canLoadCohort,
     queryFn: async ({ signal }) => {
       if (isAdmin) {
-        const res = await getSyntheticPatientProfiles(signal, 1, searchText.trim() || undefined)
+        const res = await getSyntheticPatientProfiles(signal, 1, debouncedSearch || undefined)
         return {
           total: res.total,
           items: res.items.map(item => ({
@@ -86,7 +104,7 @@ export function ResearchSpace({
           })),
         }
       }
-      return searchPatients(searchText.trim(), signal, 1)
+      return searchPatients(debouncedSearch, signal, 1)
     },
   })
 
@@ -143,6 +161,7 @@ export function ResearchSpace({
   }
 
   const sendRowsToChat = (rowsToAnalyze: readonly CohortRow[]) => {
+    if (rowsToAnalyze.length === 0) return
     const ages = rowsToAnalyze.map(r => r.age).filter((a): a is number => a !== null)
     const meanAge = ages.length > 0 ? (ages.reduce((s, v) => s + v, 0) / ages.length).toFixed(1) : '—'
     const males = rowsToAnalyze.filter(r => r.gender === 'male').length
@@ -209,6 +228,36 @@ export function ResearchSpace({
       {/* Main Research Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <div className="mx-auto flex max-w-5xl flex-col gap-5 pb-12">
+          {!canLoadCohort ? (
+            <Alert data-testid="research-role-unsupported-alert">
+              <InfoIcon aria-hidden="true" />
+              <AlertTitle>
+                {zh
+                  ? `当前岗位（${roleLabel}）暂不支持跨病例患者队列检索`
+                  : `Cohort patient search is unavailable for ${roleLabel}`}
+              </AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>
+                  {zh
+                    ? '当前工作区的患者队列检索接口仅向门诊医生、挂号、分诊、收费、药房与管理员岗位开放，住院及病案/医保岗位下系统未发起患者查询。如需筛选合成患者队列，请在顶部切换至门诊医生或管理员岗位。'
+                    : 'Workspace cohort search is currently enabled for outpatient, registration, triage, billing, pharmacy, and administrator roles, so no patient query was sent. Switch to an outpatient doctor or administrator role to filter synthetic cohorts.'}
+                </span>
+                <Button onClick={() => onNavigate('/chat')} size="xs" type="button" variant="outline">
+                  <SparklesIcon aria-hidden="true" className="size-3.5" />
+                  <span>{zh ? '前往全屏聊天' : 'Open Chat'}</span>
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : patientsQuery.isError ? (
+            <Alert data-testid="research-query-error-alert" variant="destructive">
+              <CircleAlertIcon aria-hidden="true" />
+              <AlertTitle>{zh ? '患者队列加载失败' : 'Failed to load cohort'}</AlertTitle>
+              <AlertDescription className="text-xs">
+                {getWorkspaceErrorMessage(patientsQuery.error, messages)}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {/* KPI Row */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Card>
@@ -217,7 +266,9 @@ export function ResearchSpace({
                 <CardTitle className="text-2xl tabular-nums">{stats.total}</CardTitle>
               </CardHeader>
               <CardContent className="text-[11px] text-muted-foreground">
-                {zh ? `工作区总匹配 ${patientsQuery.data?.total ?? 0} 例合成患者` : `${patientsQuery.data?.total ?? 0} synthetic patients matched`}
+                {!canLoadCohort
+                  ? (zh ? '当前岗位未开放队列检索' : 'Cohort search unavailable for this role')
+                  : (zh ? `工作区总匹配 ${patientsQuery.data?.total ?? 0} 例合成患者` : `${patientsQuery.data?.total ?? 0} synthetic patients matched`)}
               </CardContent>
             </Card>
             <Card>
@@ -272,9 +323,13 @@ export function ResearchSpace({
                 columns={columns}
                 columnsHeading={zh ? '显示列开关' : 'Visible columns'}
                 displayLabel={zh ? '显示' : 'Display'}
-                emptyState={zh ? '当前筛选条件下暂无匹配合成患者。' : 'No matching synthetic patients.'}
+                emptyState={!canLoadCohort
+                  ? (zh
+                    ? `当前岗位（${roleLabel}）无患者队列检索权限，系统未发起查询；请切换至门诊医生或管理员岗位查看合成队列。`
+                    : `Cohort patient search is not enabled for ${roleLabel}. Switch to an outpatient doctor or administrator role to query patients.`)
+                  : (zh ? '当前筛选条件下暂无匹配合成患者。' : 'No matching synthetic patients.')}
                 getRowId={row => row.id}
-                loading={patientsQuery.isLoading}
+                loading={canLoadCohort && patientsQuery.isLoading}
                 loadingText={zh ? '正在加载工作区合成患者队列…' : 'Loading cohort…'}
                 onSelectedIdsChange={setSelectedIds}
                 pageSize={10}
@@ -313,6 +368,7 @@ export function ResearchSpace({
                       <Input
                         aria-label={zh ? '筛选合成患者队列' : 'Filter synthetic patient cohort'}
                         className="h-8 pl-8 text-xs"
+                        disabled={!canLoadCohort}
                         onChange={event => setSearchText(event.currentTarget.value)}
                         placeholder={zh ? '按姓名或编号筛选队列…' : 'Filter by name or ID…'}
                         value={searchText}
@@ -320,6 +376,7 @@ export function ResearchSpace({
                     </div>
                     <SegmentedControl
                       aria-label={zh ? '按性别筛选' : 'Filter by gender'}
+                      disabled={!canLoadCohort}
                       onValueChange={val => {
                         if (val === 'all' || val === 'male' || val === 'female') {
                           setGenderFilter(val)
@@ -335,7 +392,13 @@ export function ResearchSpace({
                 )}
                 toolbarTrailing={(
                   <>
-                    <Button onClick={() => void patientsQuery.refetch()} size="sm" type="button" variant="ghost">
+                    <Button
+                      disabled={!canLoadCohort || patientsQuery.isFetching}
+                      onClick={() => void patientsQuery.refetch()}
+                      size="sm"
+                      type="button"
+                      variant="ghost"
+                    >
                       <RefreshCwIcon aria-hidden="true" className="size-3.5" />
                       <span>{zh ? '刷新' : 'Refresh'}</span>
                     </Button>
@@ -343,7 +406,13 @@ export function ResearchSpace({
                       <DownloadIcon aria-hidden="true" className="size-3.5" />
                       <span>{zh ? '导出 CSV' : 'Export CSV'}</span>
                     </Button>
-                    <Button onClick={() => sendRowsToChat(cohortRows)} size="sm" type="button">
+                    <Button
+                      data-testid="research-analyze-in-chat-btn"
+                      disabled={cohortRows.length === 0}
+                      onClick={() => sendRowsToChat(cohortRows)}
+                      size="sm"
+                      type="button"
+                    >
                       <SparklesIcon aria-hidden="true" className="size-3.5" />
                       <span>{zh ? '送入聊天页分析' : 'Analyze in Chat'}</span>
                     </Button>

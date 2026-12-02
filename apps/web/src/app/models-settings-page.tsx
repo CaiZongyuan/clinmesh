@@ -36,6 +36,7 @@ import {
   testLlmProvider,
 } from './agent-sessions-api.ts'
 import { agentQueryKeys } from './assistant/agent-query-keys.ts'
+import { setShowLiveThinkingPreference } from './assistant/assistant-ux-storage.ts'
 import {
   DEFAULT_PROVIDER_BASE_URLS,
   DEFAULT_PROVIDER_MODELS,
@@ -712,9 +713,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                   aria-label={zh ? '生成时默认展开实时思考' : 'Expand live thinking while streaming'}
                   checked={settings.showLiveThinking}
                   id="llm-show-live-thinking-switch"
-                  onCheckedChange={(checked) => {
-                    updateLlmSettings(current => ({ ...current, showLiveThinking: checked }))
-                  }}
+                  onCheckedChange={setShowLiveThinkingPreference}
                 />
               </div>
             </FieldSet>

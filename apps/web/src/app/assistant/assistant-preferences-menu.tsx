@@ -27,8 +27,10 @@ import {
 } from '../agent-sessions-api.ts'
 import { agentQueryKeys } from './agent-query-keys.ts'
 import {
+  setReasoningDisplayPreference,
   updateAssistantUxPreferences,
   useAssistantUxPreferences,
+  useEffectiveReasoningDisplay,
   type AssistantReasoningDisplay,
   type AssistantSoundCueMode,
 } from './assistant-ux-storage.ts'
@@ -94,6 +96,7 @@ export function AssistantPreferencesMenu({
 }: AssistantPreferencesMenuProps): React.JSX.Element {
   const queryClient = useQueryClient()
   const ux = useAssistantUxPreferences()
+  const effectiveReasoningDisplay = useEffectiveReasoningDisplay()
   const [internalOpen, setInternalOpen] = useState(false)
   const open = openOverride ?? internalOpen
   const setOpen = (next: boolean) => {
@@ -231,11 +234,11 @@ export function AssistantPreferencesMenu({
                 aria-label={zh ? '思考过程展示模式' : 'Reasoning display mode'}
                 onValueChange={values => {
                   const next = (values as AssistantReasoningDisplay[])[0]
-                  if (next) updateAssistantUxPreferences({ reasoningDisplay: next })
+                  if (next) setReasoningDisplayPreference(next)
                 }}
                 size="sm"
                 spacing={0}
-                value={[ux.reasoningDisplay]}
+                value={[effectiveReasoningDisplay]}
                 variant="outline"
               >
                 <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>

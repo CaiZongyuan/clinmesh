@@ -73,6 +73,7 @@ import { OpenArtifactFrame } from '../assistant/open-artifact-frame.tsx'
 import { useClinicianChatController } from '../assistant/use-clinician-chat-controller.ts'
 import '../assistant/assistant-panel.css'
 import { useLlmSettings } from '../llm-settings-storage.ts'
+import { SectionErrorBoundary } from '../runtime-error-boundary.tsx'
 import {
   WorkspaceHeaderActions,
   WorkspaceHeaderLead,
@@ -1479,96 +1480,134 @@ export function ChatSpace({
         ) : null}
 
         {/* Context Inspector Overlay */}
-        <ContextInspectorOverlay
-          autoCompact={autoCompactEnabled}
-          compactPending={compactMutation.isPending}
-          initialSelectedCallId={inspectCallId}
-          latestContextCall={activeDetail?.latestContextCall ?? null}
-          onClose={() => setContextOpen(false)}
-          onCompact={requestCompact}
-          onReset={requestReset}
-          onToggleAutoCompact={handleToggleAutoCompact}
-          open={contextOpen && selectedSessionId !== null}
-          resetPending={resetMutation.isPending}
-          sessionId={selectedSessionId}
-          sessionTitle={activeDetail?.session.title}
-          sidebarWidth={0}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="absolute right-4 bottom-4 z-40 my-0 w-80 max-w-[calc(100%-2rem)] shadow-lg"
+          locale={locale}
+          onDismiss={() => setContextOpen(false)}
+          resetKey={`${contextOpen}:${selectedSessionId ?? ''}:${inspectCallId ?? ''}`}
+          sectionLabel={zh ? '上下文检查器' : 'Context Inspector'}
+          variant="inline"
+        >
+          <ContextInspectorOverlay
+            autoCompact={autoCompactEnabled}
+            compactPending={compactMutation.isPending}
+            initialSelectedCallId={inspectCallId}
+            latestContextCall={activeDetail?.latestContextCall ?? null}
+            onClose={() => setContextOpen(false)}
+            onCompact={requestCompact}
+            onReset={requestReset}
+            onToggleAutoCompact={handleToggleAutoCompact}
+            open={contextOpen && selectedSessionId !== null}
+            resetPending={resetMutation.isPending}
+            sessionId={selectedSessionId}
+            sessionTitle={activeDetail?.session.title}
+            sidebarWidth={0}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
 
         {/* Side Chat Overlay */}
-        <AssistantSideChat
-          caseId={activeDetail?.session.scope.caseId ?? null}
-          encounterId={activeDetail?.session.scope.encounterId ?? null}
-          initialQuestion={sideChatInitialQ ?? null}
-          initialQuote={sideChatQuote}
-          onClose={() => setSideChatOpen(false)}
-          onInsertToMain={text => {
-            setComposerText(curr => (curr.trim().length > 0 ? `${curr}\n${text}` : text))
-            setSideChatOpen(false)
-            focusComposer()
-          }}
-          open={sideChatOpen}
-          openNonce={sideChatNonce}
-          sessionId={selectedSessionId}
-          sidebarWidth={0}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="absolute right-4 bottom-4 z-40 my-0 w-80 max-w-[calc(100%-2rem)] shadow-lg"
+          locale={locale}
+          onDismiss={() => setSideChatOpen(false)}
+          resetKey={`${sideChatOpen}:${selectedSessionId ?? ''}:${sideChatNonce}`}
+          sectionLabel={zh ? '侧边追问面板' : 'Side chat'}
+          variant="inline"
+        >
+          <AssistantSideChat
+            caseId={activeDetail?.session.scope.caseId ?? null}
+            encounterId={activeDetail?.session.scope.encounterId ?? null}
+            initialQuestion={sideChatInitialQ ?? null}
+            initialQuote={sideChatQuote}
+            onClose={() => setSideChatOpen(false)}
+            onInsertToMain={text => {
+              setComposerText(curr => (curr.trim().length > 0 ? `${curr}\n${text}` : text))
+              setSideChatOpen(false)
+              focusComposer()
+            }}
+            open={sideChatOpen}
+            openNonce={sideChatNonce}
+            sessionId={selectedSessionId}
+            sidebarWidth={0}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
       </div>
 
       {/* Right Split-Screen Claude-Style Artifact Panel or Open Artifact Studio Frame */}
       {activeArtifact !== null ? (
-        <ArtifactPanel
-          artifactId={activeArtifact.artifactId}
-          initialVersionId={activeArtifact.versionId}
-          layout="split"
-          onClose={() => setActiveArtifact(null)}
-          onVersionSelected={(target) => {
-            setActiveArtifact(target)
-            setFocusedArtifact(target)
-            setLastOpenedArtifact(prev => (
-              prev?.kind === 'builtin' && prev.artifactId === target.artifactId
-                ? { ...prev, versionId: target.versionId, title: target.title }
-                : prev
-            ))
-          }}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="w-96 shrink-0 border-l bg-card"
+          locale={locale}
+          onDismiss={() => setActiveArtifact(null)}
+          resetKey={`${activeArtifact.artifactId}:${activeArtifact.versionId}`}
+          sectionLabel={zh ? '产物预览面板' : 'Artifact panel'}
+          testId="artifact-panel-error-boundary"
+          variant="panel"
+        >
+          <ArtifactPanel
+            artifactId={activeArtifact.artifactId}
+            initialVersionId={activeArtifact.versionId}
+            layout="split"
+            onClose={() => setActiveArtifact(null)}
+            onVersionSelected={(target) => {
+              setActiveArtifact(target)
+              setFocusedArtifact(target)
+              setLastOpenedArtifact(prev => (
+                prev?.kind === 'builtin' && prev.artifactId === target.artifactId
+                  ? { ...prev, versionId: target.versionId, title: target.title }
+                  : prev
+              ))
+            }}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
       ) : activeOpenArtifact !== null ? (
-        <OpenArtifactFrame
-          artifactId={activeOpenArtifact.artifactId}
-          artifactType={activeOpenArtifact.artifactType}
-          embedOrigins={activeOpenArtifact.embedOrigins}
-          onClose={() => setActiveOpenArtifact(null)}
-          onCommentSent={() => {
-            flashNotice(zh ? '已收到来自协作画布的页面批注，正在转交助手处理。' : 'Received comment from Canvas editor.')
-          }}
-          onNewSession={(prompt) => {
-            setComposingNewSession(true)
-            setSelectedSessionId(null)
-            setPendingBranchEdit(null)
-            setComposerText(prompt)
-            focusComposer()
-          }}
-          onOpenSession={(targetSessionId) => {
-            setSelectedSessionId(targetSessionId)
-            setComposingNewSession(false)
-            setPendingBranchEdit(null)
-          }}
-          onRefreshUrl={() => {
-            void handleOpenOpenArtifact({
-              artifactId: activeOpenArtifact.artifactId,
-              url: activeOpenArtifact.url,
-              viewUrl: activeOpenArtifact.viewUrl,
-              title: activeOpenArtifact.title,
-              artifactType: activeOpenArtifact.artifactType,
-            })
-          }}
-          title={activeOpenArtifact.title}
-          url={activeOpenArtifact.url}
-          viewUrl={activeOpenArtifact.viewUrl}
-          zh={zh}
-        />
+        <SectionErrorBoundary
+          className="w-96 shrink-0 border-l bg-card"
+          locale={locale}
+          onDismiss={() => setActiveOpenArtifact(null)}
+          resetKey={`${activeOpenArtifact.artifactId}:${activeOpenArtifact.viewUrl}`}
+          sectionLabel={zh ? '协作画布面板' : 'Canvas editor'}
+          testId="open-artifact-error-boundary"
+          variant="panel"
+        >
+          <OpenArtifactFrame
+            artifactId={activeOpenArtifact.artifactId}
+            artifactType={activeOpenArtifact.artifactType}
+            embedOrigins={activeOpenArtifact.embedOrigins}
+            onClose={() => setActiveOpenArtifact(null)}
+            onCommentSent={() => {
+              flashNotice(zh ? '已收到来自协作画布的页面批注，正在转交助手处理。' : 'Received comment from Canvas editor.')
+            }}
+            onNewSession={(prompt) => {
+              setComposingNewSession(true)
+              setSelectedSessionId(null)
+              setPendingBranchEdit(null)
+              setComposerText(prompt)
+              focusComposer()
+            }}
+            onOpenSession={(targetSessionId) => {
+              setSelectedSessionId(targetSessionId)
+              setComposingNewSession(false)
+              setPendingBranchEdit(null)
+            }}
+            onRefreshUrl={() => {
+              void handleOpenOpenArtifact({
+                artifactId: activeOpenArtifact.artifactId,
+                url: activeOpenArtifact.url,
+                viewUrl: activeOpenArtifact.viewUrl,
+                title: activeOpenArtifact.title,
+                artifactType: activeOpenArtifact.artifactType,
+              })
+            }}
+            title={activeOpenArtifact.title}
+            url={activeOpenArtifact.url}
+            viewUrl={activeOpenArtifact.viewUrl}
+            zh={zh}
+          />
+        </SectionErrorBoundary>
       ) : null}
     </div>
   )

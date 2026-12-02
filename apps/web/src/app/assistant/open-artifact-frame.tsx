@@ -79,12 +79,18 @@ export function OpenArtifactFrame({
 
   useEffect(() => {
     setResolvedTitle(title)
+  }, [title])
+
+  useEffect(() => {
     setResolvedType(artifactType)
+  }, [artifactType])
+
+  useEffect(() => {
     setConfirmUnsavedClose(false)
     setFrameError(null)
     setShellReady(false)
     setSavedState(null)
-  }, [artifactId, artifactType, title, viewUrl])
+  }, [artifactId, viewUrl])
 
   const requestClose = useCallback(() => {
     if (savedState?.leaveLosesWork && !confirmUnsavedClose) {
@@ -93,6 +99,23 @@ export function OpenArtifactFrame({
     }
     onClose()
   }, [confirmUnsavedClose, onClose, savedState?.leaveLosesWork])
+
+  // Keep latest callbacks in a ref so state changes (such as unsaved close confirmation)
+  // and unmemoized parent handlers never tear down and reload the embedded canvas iframe.
+  const callbacksRef = useRef({
+    onCommentSent,
+    onNewSession,
+    onOpenSession,
+    requestClose,
+  })
+  callbacksRef.current = {
+    onCommentSent,
+    onNewSession,
+    onOpenSession,
+    requestClose,
+  }
+  const agentNameRef = useRef(zh ? 'ClinMesh 助手' : 'ClinMesh Assistant')
+  agentNameRef.current = zh ? 'ClinMesh 助手' : 'ClinMesh Assistant'
 
   // Mount @open-artifact/harness-kit/embed handshake only when viewUrl is verified in embedOrigins
   useEffect(() => {
@@ -103,7 +126,7 @@ export function OpenArtifactFrame({
     const view = embedArtifact(iframe, {
       url: viewUrl,
       harness: OPEN_ARTIFACT_HARNESS_NAME,
-      agentName: zh ? 'ClinMesh 助手' : 'ClinMesh Assistant',
+      agentName: agentNameRef.current,
       toolbar: true,
       switcher: true,
       theme: { scheme: readHostColorScheme() },
@@ -119,16 +142,16 @@ export function OpenArtifactFrame({
         }
       },
       onNewSession: ({ prompt }) => {
-        if (prompt && onNewSession) onNewSession(prompt)
+        if (prompt) callbacksRef.current.onNewSession?.(prompt)
       },
       onOpenSession: ({ session }) => {
-        if (session && onOpenSession) onOpenSession(session)
+        if (session) callbacksRef.current.onOpenSession?.(session)
       },
       onCommentSent: ({ text }) => {
-        if (text && onCommentSent) onCommentSent(text)
+        if (text) callbacksRef.current.onCommentSent?.(text)
       },
       onClose: () => {
-        requestClose()
+        callbacksRef.current.requestClose()
       },
       onError: (err) => {
         setFrameError(err instanceof Error ? err.message : String(err))
@@ -150,7 +173,7 @@ export function OpenArtifactFrame({
       view.destroy()
       embeddedRef.current = null
     }
-  }, [onCommentSent, onNewSession, onOpenSession, requestClose, trusted, viewUrl, zh])
+  }, [trusted, viewUrl])
 
   return (
     <aside

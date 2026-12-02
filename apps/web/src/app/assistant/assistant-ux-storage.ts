@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
+import { updateLlmSettings, useLlmSettings } from '../llm-settings-storage.ts'
 
 const STORAGE_KEY = 'clinmesh.assistant.ux:v1'
 
@@ -103,6 +104,46 @@ export function resetAssistantUxPreferences(): AssistantUxPreferences {
   return updateAssistantUxPreferences(DEFAULT_ASSISTANT_UX_PREFERENCES)
 }
 
+/**
+ * Resolves the effective streaming reasoning display mode by combining the
+ * UX display preference with the master `showLiveThinking` toggle.
+ */
+export function resolveEffectiveReasoningDisplay(
+  reasoningDisplay: AssistantReasoningDisplay,
+  showLiveThinking: boolean,
+): AssistantReasoningDisplay {
+  return showLiveThinking ? reasoningDisplay : 'collapsed'
+}
+
+/**
+ * Atomically updates both `assistantUx.reasoningDisplay` and `llmSettings.showLiveThinking`
+ * so switching reasoning display from any menu or settings page always takes effect.
+ */
+export function setReasoningDisplayPreference(mode: AssistantReasoningDisplay): void {
+  updateAssistantUxPreferences({ reasoningDisplay: mode })
+  updateLlmSettings(current => ({
+    ...current,
+    showLiveThinking: mode !== 'collapsed',
+  }))
+}
+
+/**
+ * Atomically updates `llmSettings.showLiveThinking` and keeps `assistantUx.reasoningDisplay`
+ * in sync so toggling live thinking never drifts from the 3-way reasoning display selector.
+ */
+export function setShowLiveThinkingPreference(enabled: boolean): void {
+  updateLlmSettings(current => ({
+    ...current,
+    showLiveThinking: enabled,
+  }))
+  const currentMode = readAssistantUxPreferences().reasoningDisplay
+  updateAssistantUxPreferences({
+    reasoningDisplay: enabled
+      ? (currentMode === 'collapsed' ? 'stepped' : currentMode)
+      : 'collapsed',
+  })
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   if (typeof window !== 'undefined') {
@@ -129,4 +170,10 @@ export function useAssistantUxPreferences(): AssistantUxPreferences {
     readAssistantUxPreferences,
     () => DEFAULT_ASSISTANT_UX_PREFERENCES,
   )
+}
+
+export function useEffectiveReasoningDisplay(): AssistantReasoningDisplay {
+  const ux = useAssistantUxPreferences()
+  const llm = useLlmSettings()
+  return resolveEffectiveReasoningDisplay(ux.reasoningDisplay, llm.showLiveThinking)
 }
