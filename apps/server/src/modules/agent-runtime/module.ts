@@ -3,6 +3,7 @@ import {
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import { CASE_SIMULATION_PORT } from '../case-simulation/ports.ts'
+import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { INPATIENT_PORT } from '../inpatient/ports.ts'
 import { OUTPATIENT_PORT } from '../outpatient/ports.ts'
@@ -20,10 +21,10 @@ const AGENT_RUNTIME_MODULE_METADATA = {
   id: 'agent-runtime',
   layer: 4,
   tier: 'domain',
-  dependsOn: ['identity', 'outpatient', 'inpatient', 'case-simulation'],
+  dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation'],
   ownedTables: AGENT_RUNTIME_OWNED_TABLES,
   providesPorts: [AGENT_RUNTIME_PORT],
-  consumesPorts: [IDENTITY_PORT, OUTPATIENT_PORT, INPATIENT_PORT, CASE_SIMULATION_PORT],
+  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, OUTPATIENT_PORT, INPATIENT_PORT, CASE_SIMULATION_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 export function createAgentRuntimeModule(options: CreateAgentRuntimeModuleOptions): ModuleDefinition {
@@ -36,6 +37,7 @@ export function createAgentRuntimeModule(options: CreateAgentRuntimeModuleOption
       })
 
       const identity = context.ports.resolve(IDENTITY_PORT)
+      context.ports.resolve(HOSPITAL_CATALOG_PORT)
       context.ports.resolve(OUTPATIENT_PORT)
       context.ports.resolve(INPATIENT_PORT)
       context.ports.resolve(CASE_SIMULATION_PORT)
@@ -73,6 +75,7 @@ export const agentRuntimeModule: ModuleDefinition = {
       throw new Error('agentRuntimeModule requires createAgentRuntimeModule({ agentRuntime }) to supply an AgentRuntimePort implementation')
     }
     const identity = context.ports.resolve(IDENTITY_PORT)
+    context.ports.resolve(HOSPITAL_CATALOG_PORT)
     context.ports.resolve(OUTPATIENT_PORT)
     context.ports.resolve(INPATIENT_PORT)
     context.ports.resolve(CASE_SIMULATION_PORT)

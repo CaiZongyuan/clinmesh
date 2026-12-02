@@ -221,6 +221,10 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.patientPersona.processNext(signal)
   }
 
+  listActivePersonaJobIds(workspaceId: string): readonly string[] {
+    return this.patientPersona.listActiveJobIds(workspaceId)
+  }
+
   listReadyForRegistration(input: {
     context: ActorContext
     page: number

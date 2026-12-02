@@ -250,12 +250,27 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       }
     }
 
+    // 5b. agent-runtime model-task-recovery and model-usage-service must not bypass module boundaries via direct SQLite repos
+    const modelTaskRecoverySource = readFileSync(
+      resolve(agentRuntimeDir, 'application/model-task-recovery.ts'),
+      'utf8',
+    )
+    expect(modelTaskRecoverySource).not.toContain('infrastructure/sqlite/')
+    expect(modelTaskRecoverySource).not.toContain('LaboratoryServicePublicationRepository')
+    expect(modelTaskRecoverySource).not.toContain('PatientPersonaRepository')
+    const modelUsageServiceSource = readFileSync(
+      resolve(agentRuntimeDir, 'application/model-usage-service.ts'),
+      'utf8',
+    )
+    expect(modelUsageServiceSource).not.toContain('InpatientAdmissionRepository')
+    expect(modelUsageServiceSource).not.toContain('OutpatientCaseRepository')
+
     // 7. CANONICAL_MODULE_CATALOG reflects implementedInModuleHost: true for agent-runtime, voice, fhir-interop
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'agent-runtime')).toMatchObject({
       id: 'agent-runtime',
       layer: 4,
       tier: 'domain',
-      dependsOn: ['identity', 'outpatient', 'inpatient', 'case-simulation'],
+      dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation'],
       implementedInModuleHost: true,
     })
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'voice')).toMatchObject({
@@ -617,5 +632,20 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     })
     expect(putRejected.status).toBe(405)
     expect(operationOutcomeSchema.parse(await putRejected.json()).issue[0]?.code).toBe('not-supported')
+
+    // 7. Model usage reconcile/reprice authenticate BEFORE param/JSON parsing (invalid UUID + malformed JSON -> 401)
+    for (const operation of ['reconcile', 'reprice'] as const) {
+      const unauthRes = await runtime.app.request(`/api/model-usage/requests/not-a-uuid/${operation}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer invalid',
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+          'idempotency-key': `unauth-model-usage-${randomUUID()}`,
+        },
+        body: '{malformed-json',
+      })
+      expect(unauthRes.status, `/api/model-usage/requests/not-a-uuid/${operation} should return 401`).toBe(401)
+    }
   })
 })

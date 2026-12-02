@@ -351,7 +351,7 @@ export class OutpatientWorkflowContext {
     kind: 'department' | 'laboratory' | 'medication' | 'visit-type',
   ): OutpatientCatalogItemRow {
     const row = this.catalog.findActiveOutpatientItem(context, itemId, kind)
-    if (row === undefined) throw new WorkflowError('CATALOG_CONFLICT', `Catalog item ${itemId} is unavailable`)
+    if (row === undefined) throw new WorkflowError('CATALOG_CONFLICT', 'The catalog item is unavailable')
     return row
   }
 
@@ -393,8 +393,6 @@ export class OutpatientWorkflowContext {
         const condition = confirmedDiagnosisConditionSchema.parse(resource)
         const coding = condition.code.coding[0]!
         const note = condition.note?.[0]?.text
-        const referenceConcept = this.catalog.diagnosisReferenceById(context, row.catalog_item_id)
-          ?? this.catalog.diagnosisReferenceByCode(context, coding.system, coding.code)
         return {
           catalogItemId: row.catalog_item_id,
           code: coding.code,
@@ -402,16 +400,6 @@ export class OutpatientWorkflowContext {
           conditionVersion: resource.meta?.versionId ?? '1',
           display: coding.display,
           ...(note === undefined ? {} : { note }),
-          ...(referenceConcept === undefined ? {} : {
-            referenceConcept: {
-              id: referenceConcept.id,
-              code: referenceConcept.code,
-              display: referenceConcept.display,
-              system: referenceConcept.system,
-              version: referenceConcept.version,
-              sourceLocator: referenceConcept.sourceLocator,
-            },
-          }),
           role: row.role,
           system: coding.system,
         }

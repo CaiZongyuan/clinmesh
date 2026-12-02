@@ -765,15 +765,37 @@ const SQL_SIGNAL_KEYWORDS = new Set([
 
 const SQL_SIGNAL_PUNCT = new Set(['*', ',', '.', '(', ')', '=', '?', ':', '$', ';'])
 
-function recordTable(found: Set<string>, cteNames: ReadonlySet<string>, name: string): void {
+export type SqlTableOperationKind = 'read' | 'write' | 'ddl'
+
+export interface SqlTableOperation {
+  readonly table: string
+  readonly kind: SqlTableOperationKind
+}
+
+const COMPOSITION_FORBIDDEN_TRUTH_TABLES = new Set([
+  'scenario_hidden_fact',
+  'synthetic_case_truth',
+])
+
+function recordTableOp(
+  found: Map<string, Set<SqlTableOperationKind>>,
+  cteNames: ReadonlySet<string>,
+  name: string,
+  kind: SqlTableOperationKind,
+): void {
   if (name === '__expr__' || name.startsWith('sqlite_') || cteNames.has(name)) return
-  found.add(name)
+  const existing = found.get(name)
+  if (existing !== undefined) {
+    existing.add(kind)
+  } else {
+    found.set(name, new Set([kind]))
+  }
 }
 
 function scanFromClauseTables(
   tokens: readonly SqlToken[],
   fromIndex: number,
-  found: Set<string>,
+  found: Map<string, Set<SqlTableOperationKind>>,
   cteNames: ReadonlySet<string>,
 ): void {
   let idx = fromIndex + 1
@@ -821,7 +843,7 @@ function scanFromClauseTables(
       if (tokens[table.nextIndex]?.raw === '(') {
         idx = findMatchingParen(tokens, table.nextIndex) + 1
       } else {
-        recordTable(found, cteNames, table.name)
+        recordTableOp(found, cteNames, table.name, 'read')
         idx = table.nextIndex
       }
       // Skip optional table alias (`AS alias` or `alias`)
@@ -928,16 +950,16 @@ function hasValidUpdateSetClause(tokens: readonly SqlToken[], setIndex: number):
 }
 
 /**
- * Extracts SQL table names referenced in SQL queries (DML, DDL, CTEs, subqueries,
- * comma-joins, aliased UPDATEs, PRAGMA table_info) while avoiding false positives
- * on ordinary English prose strings.
+ * Extracts SQL table operations (`read` / `write` / `ddl`) referenced in SQL queries
+ * (DML, DDL, CTEs, subqueries, comma-joins, aliased UPDATEs, PRAGMA table_info)
+ * while avoiding false positives on ordinary English prose strings.
  */
-export function extractSqlTableReferences(rawText: string): string[] {
+export function extractSqlTableOperations(rawText: string): SqlTableOperation[] {
   const tokens = tokenizeSql(rawText)
   if (tokens.length < 2) return []
 
   const cteNames = new Set<string>()
-  const found = new Set<string>()
+  const found = new Map<string, Set<SqlTableOperationKind>>()
   const statementStartIndices = new Set<number>([0])
 
   // Pass 1: identify statement boundaries (after `;`, `(`, set operators, CTE lists).
@@ -1020,7 +1042,7 @@ export function extractSqlTableReferences(rawText: string): string[] {
       }
       // Optional column list (...)
       if (tokens[after]?.raw === '(') {
-        recordTable(found, cteNames, table.name)
+        recordTableOp(found, cteNames, table.name, 'write')
         const closeCol = findMatchingParen(tokens, after)
         const follow = tokens[closeCol + 1]
         if (follow?.upper === 'SELECT' || follow?.upper === 'WITH') {
@@ -1035,7 +1057,7 @@ export function extractSqlTableReferences(rawText: string): string[] {
         || follow?.upper === 'WITH'
         || (follow?.upper === 'DEFAULT' && tokens[after + 1]?.upper === 'VALUES')
       ) {
-        recordTable(found, cteNames, table.name)
+        recordTableOp(found, cteNames, table.name, 'write')
         if (follow.upper === 'SELECT' || follow.upper === 'WITH') {
           statementStartIndices.add(after)
         }
@@ -1066,7 +1088,7 @@ export function extractSqlTableReferences(rawText: string): string[] {
         after += 1
       }
       if (tokens[after]?.upper === 'SET' && hasValidUpdateSetClause(tokens, after)) {
-        recordTable(found, cteNames, table.name)
+        recordTableOp(found, cteNames, table.name, 'write')
         // Also support SQLite `UPDATE ... SET ... FROM other_tbl`
         let depth = 0
         for (let scan = after + 1; scan < tokens.length; scan += 1) {
@@ -1126,7 +1148,7 @@ export function extractSqlTableReferences(rawText: string): string[] {
         if (isMixedTitleCaseWord(tok) && tokens[i + 1]!.raw === 'from' && nextTok === undefined) {
           continue
         }
-        recordTable(found, cteNames, table.name)
+        recordTableOp(found, cteNames, table.name, 'write')
       }
       continue
     }
@@ -1156,7 +1178,7 @@ export function extractSqlTableReferences(rawText: string): string[] {
         if (table !== undefined) {
           const follow = tokens[table.nextIndex]
           if (follow?.raw === '(' || follow?.upper === 'AS' || follow?.upper === 'USING') {
-            recordTable(found, cteNames, table.name)
+            recordTableOp(found, cteNames, table.name, 'ddl')
             if (follow.upper === 'AS' && (tokens[table.nextIndex + 1]?.upper === 'SELECT' || tokens[table.nextIndex + 1]?.upper === 'WITH')) {
               statementStartIndices.add(table.nextIndex + 1)
             }
@@ -1175,7 +1197,7 @@ export function extractSqlTableReferences(rawText: string): string[] {
         if (indexIdent !== undefined && tokens[indexIdent.nextIndex]?.upper === 'ON') {
           const table = readQualifiedTableName(tokens, indexIdent.nextIndex + 1)
           if (table !== undefined && tokens[table.nextIndex]?.raw === '(') {
-            recordTable(found, cteNames, table.name)
+            recordTableOp(found, cteNames, table.name, 'ddl')
           }
         }
       }
@@ -1188,10 +1210,10 @@ export function extractSqlTableReferences(rawText: string): string[] {
       if (table !== undefined) {
         const action = tokens[table.nextIndex]?.upper
         if (action === 'ADD' || action === 'RENAME' || action === 'DROP') {
-          recordTable(found, cteNames, table.name)
+          recordTableOp(found, cteNames, table.name, 'ddl')
           if (action === 'RENAME' && tokens[table.nextIndex + 1]?.upper === 'TO') {
             const renamed = readQualifiedTableName(tokens, table.nextIndex + 2)
-            if (renamed !== undefined) recordTable(found, cteNames, renamed.name)
+            if (renamed !== undefined) recordTableOp(found, cteNames, renamed.name, 'ddl')
           }
         }
       }
@@ -1208,7 +1230,7 @@ export function extractSqlTableReferences(rawText: string): string[] {
       if (table !== undefined) {
         const nextTok = tokens[table.nextIndex]
         if (nextTok === undefined || nextTok.raw === ';' || nextTok.raw === ')') {
-          recordTable(found, cteNames, table.name)
+          recordTableOp(found, cteNames, table.name, 'ddl')
         }
       }
       continue
@@ -1222,12 +1244,27 @@ export function extractSqlTableReferences(rawText: string): string[] {
     ) {
       const arg = tokens[i + 3]
       if (arg !== undefined && (arg.kind === 'word' || arg.kind === 'quoted' || arg.kind === 'string')) {
-        recordTable(found, cteNames, arg.lower)
+        recordTableOp(found, cteNames, arg.lower, 'read')
       }
     }
   }
 
-  return [...found].toSorted()
+  const operations: SqlTableOperation[] = []
+  for (const table of [...found.keys()].toSorted()) {
+    for (const kind of [...found.get(table)!].toSorted()) {
+      operations.push({ table, kind })
+    }
+  }
+  return operations
+}
+
+/**
+ * Extracts SQL table names referenced in SQL queries (DML, DDL, CTEs, subqueries,
+ * comma-joins, aliased UPDATEs, PRAGMA table_info) while avoiding false positives
+ * on ordinary English prose strings.
+ */
+export function extractSqlTableReferences(rawText: string): string[] {
+  return [...new Set(extractSqlTableOperations(rawText).map(op => op.table))].toSorted()
 }
 
 function findCyclesInGraph(graph: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
@@ -1369,6 +1406,14 @@ function isTestFile(relPath: string): boolean {
 export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationResult {
   const errors: string[] = []
 
+  // Retired flat apps/server/src/application/ directory must not exist (catches empty dirs and non-TS files).
+  const retiredApplicationDir = resolve(rootDir, 'apps/server/src/application')
+  if (existsSync(retiredApplicationDir)) {
+    errors.push(
+      'apps/server/src/application: flat apps/server/src/application/ directory is retired (M4b) and must not exist; move kernel primitives to apps/server/src/kernel/, module logic to apps/server/src/modules/<id>/, or cross-module wiring to apps/server/src/composition/',
+    )
+  }
+
   const allFiles = listWorkspaceFiles(rootDir, [
     'packages/contracts/**/*.{ts,tsx}',
     'packages/core/**/*.{ts,tsx}',
@@ -1438,6 +1483,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     const isAgentMirage = relPath.startsWith('packages/agent-mirage/')
     const isLegacyServerDomain = relPath.startsWith('apps/server/src/domain/')
     const isServerKernel = relPath.startsWith('apps/server/src/kernel/')
+    const isServerComposition = relPath.startsWith('apps/server/src/composition/')
     const serverModule = parseServerModulePath(relPath)
     const isOtherServerSource = relPath.startsWith('apps/server/src/')
       && !isServerKernel
@@ -1461,7 +1507,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     checkedFiles += 1
     const absPath = resolve(rootDir, relPath)
     const content = readFileSync(absPath, 'utf8')
-    const collectStrings = serverModule !== undefined && !isTestFile(relPath)
+    const collectStrings = (serverModule !== undefined || isServerComposition) && !isTestFile(relPath)
     const signals = extractSourceSignals(relPath, content, { collectStrings })
 
     // 2. Shared workspace packages rules (aligned with packages/AGENTS.md)
@@ -1664,6 +1710,32 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           errors.push(
             `${relPath}:${imp.line}: deep import into module "${targetModule.moduleId}/${targetModule.rest}" from non-module server file is forbidden (only "index.ts" or "ports.ts" may be imported)`,
           )
+        }
+      }
+    }
+
+    if (isServerComposition && !isTestFile(relPath)) {
+      const reportedForFile = new Set<string>()
+      for (const literal of signals.stringLiterals) {
+        for (const op of extractSqlTableOperations(literal.text)) {
+          if (op.kind === 'write' || op.kind === 'ddl') {
+            const dedupKey = `composition-dml:${op.kind}:${op.table}:${literal.line}`
+            if (!reportedForFile.has(dedupKey)) {
+              reportedForFile.add(dedupKey)
+              errors.push(
+                `${relPath}:${literal.line}: SQL ${op.kind === 'ddl' ? 'DDL' : 'DML mutation'} on table "${op.table}" is forbidden in apps/server/src/composition/ (delegate writes to the owning module's infra/ repository or port)`,
+              )
+            }
+          }
+          if (COMPOSITION_FORBIDDEN_TRUTH_TABLES.has(op.table)) {
+            const dedupKey = `composition-truth:${op.table}:${literal.line}`
+            if (!reportedForFile.has(dedupKey)) {
+              reportedForFile.add(dedupKey)
+              errors.push(
+                `${relPath}:${literal.line}: direct SQL access to Case Truth / hidden-fact table "${op.table}" is forbidden in apps/server/src/composition/ (delegate to case-simulation)`,
+              )
+            }
+          }
         }
       }
     }

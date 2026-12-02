@@ -101,6 +101,7 @@ export interface SimulationOutboxHandlerDeps {
   readonly diagnostics: DiagnosticsPort
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
+  readonly processLisOrder?: DiagnosticsPort['processLisOrder'] | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
 
@@ -396,7 +397,8 @@ export function registerSimulationOutboxHandlers(
       schema: lisPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        deps.diagnostics.processLisOrder({
+        const handleLisOrder = deps.processLisOrder ?? (input => deps.diagnostics.processLisOrder(input))
+        handleLisOrder({
           context: lisActorContext(event),
           eventId: event.eventId,
           payload: event.payload,

@@ -135,6 +135,13 @@ export class OutpatientService implements OutpatientPort {
     return this.registration.startSyntheticCase(input)
   }
 
+  applyMaterializeSyntheticOutpatientVisit(
+    transaction: CommandTransaction,
+    input: Parameters<OutpatientRegistrationService['applyMaterializeSyntheticOutpatientVisit']>[1],
+  ) {
+    return this.registration.applyMaterializeSyntheticOutpatientVisit(transaction, input)
+  }
+
   applyStartSyntheticCase<Data>(
     transaction: CommandTransaction,
     input: Parameters<OutpatientRegistrationService['applyStartSyntheticCase']>[1],

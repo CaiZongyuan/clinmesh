@@ -165,8 +165,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
   router.post('/api/sim/v1/synthetic-cases/pci/prepare', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = pciCaseSourcePrepareRequestSchema.parse(await context.req.json())
       const actor = await resolveActor(context)
+      const body = pciCaseSourcePrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       return context.json(caseSimulation.preparePciCaseSource(actor, body.input, idempotencyKey))
     } catch (error) {
@@ -187,8 +187,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
   router.post('/api/sim/v1/synthetic-cases/authored-pack/prepare', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = authoredCasePackPrepareRequestSchema.parse(await context.req.json())
       const actor = await resolveActor(context)
+      const body = authoredCasePackPrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       return context.json(caseSimulation.prepareAuthoredCasePack(actor, body.input, idempotencyKey))
     } catch (error) {
@@ -309,8 +309,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = prepareImagingCasesRequestSchema.parse(await context.req.json())
       const session = await identity.resolveSessionContext(context.req.raw.headers)
+      const body = prepareImagingCasesRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(
         context.req.header('idempotency-key'),
       )
@@ -349,8 +349,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = preparePathologyCasesRequestSchema.parse(await context.req.json())
       const session = await identity.resolveSessionContext(context.req.raw.headers)
+      const body = preparePathologyCasesRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(
         context.req.header('idempotency-key'),
       )
@@ -402,8 +402,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
   router.post('/api/sim/v1/synthetic-cases/:caseId/patient-persona-revisions', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = createPatientPersonaRevisionFromEditRequestSchema.parse(await context.req.json())
       const session = await identity.resolveSessionContext(context.req.raw.headers)
+      const body = createPatientPersonaRevisionFromEditRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(
         context.req.header('idempotency-key'),
       )
@@ -422,8 +422,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
   router.put('/api/sim/v1/synthetic-cases/:caseId/patient-persona-revisions/active', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = selectPatientPersonaRevisionRequestSchema.parse(await context.req.json())
       const session = await identity.resolveSessionContext(context.req.raw.headers)
+      const body = selectPatientPersonaRevisionRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(
         context.req.header('idempotency-key'),
       )
@@ -443,8 +443,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
 
   router.get('/api/his/v1/registration/synthetic-cases', async (context) => {
     try {
-      const query = syntheticCaseRegistrationListInputSchema.parse(context.req.query())
       const actor = await resolveActor(context)
+      const query = syntheticCaseRegistrationListInputSchema.parse(context.req.query())
       return context.json(caseSimulation.listReadyForRegistration({
         context: actor,
         page: query.page,
@@ -459,8 +459,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
   router.post('/api/his/v1/synthetic-cases/:caseId/actions/start-outpatient-visit', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const request = startSyntheticCaseRequestSchema.parse(await context.req.json())
       const actor = await resolveActor(context)
+      const request = startSyntheticCaseRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(
         context.req.header('idempotency-key'),
       )
@@ -478,8 +478,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
   router.post('/api/his/v1/synthetic-cases/:caseId/actions/start-inpatient-visit', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const request = startSyntheticInpatientCaseRequestSchema.parse(await context.req.json())
       const actor = await resolveActor(context)
+      const request = startSyntheticInpatientCaseRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       return context.json(caseSimulation.startInpatientVisit({
         caseId: context.req.param('caseId'),

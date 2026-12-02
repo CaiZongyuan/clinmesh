@@ -277,4 +277,30 @@ export class OutboxRepository {
       throw error
     }
   }
+
+  requeueTerminalEvent(
+    workspaceId: string,
+    epoch: string,
+    eventId: string,
+    nextAttemptAt: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outbox_event SET status = 'queued', next_attempt_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND event_id = ? AND status IN ('completed', 'failed')
+    `).run(nextAttemptAt, workspaceId, epoch, eventId)
+  }
+
+  requeueTerminalEventByDedupKey(
+    workspaceId: string,
+    epoch: string,
+    kind: string,
+    dedupKey: string,
+    nextAttemptAt: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outbox_event SET status = 'queued', next_attempt_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND kind = ? AND dedup_key = ?
+        AND status IN ('completed', 'failed')
+    `).run(nextAttemptAt, workspaceId, epoch, kind, dedupKey)
+  }
 }

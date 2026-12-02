@@ -17,6 +17,7 @@ import {
 import {
   ImagingResultUnavailableError,
   PathologyResultUnavailableError,
+  ScenarioRepository,
   type ImagingResultResolver,
   type InvestigationService,
   type PathologyPreparationService,
@@ -110,6 +111,7 @@ const legacyCompletedCaseLabRowSchema = z.object({
 
 export function createDiagnosticsContextAdapter(database: ClinMeshDatabase): DiagnosticsContextPort {
   const syntheticCases = new SyntheticCaseRepository(database)
+  const scenarioRepo = new ScenarioRepository(database)
 
   const readInpatientAdmissionOwner = (
     context: { workspaceId: string; epoch: string },
@@ -215,13 +217,7 @@ export function createDiagnosticsContextAdapter(database: ClinMeshDatabase): Dia
     },
 
     readScenarioHiddenFact(context, factCode) {
-      const row = z.object({ value_json: z.string() }).optional().parse(
-        database.driver.prepare(`
-          SELECT value_json FROM scenario_hidden_fact
-          WHERE workspace_id = ? AND epoch = ? AND fact_code = ?
-        `).get(context.workspaceId, context.epoch, factCode),
-      )
-      return row?.value_json
+      return scenarioRepo.findHiddenFactValueJson(context, factCode)
     },
 
     readSyntheticCaseTruthForSimulator(workspaceId, sourceCaseId) {
@@ -298,12 +294,7 @@ export function createDiagnosticsOutpatientHostAdapter(
       return row?.version
     },
     markOutpatientCaseAwaitingLabPayment(context, caseId, serviceRequestId, now) {
-      database.driver.prepare(`
-        UPDATE outpatient_case
-        SET status = 'awaiting-lab-payment', service_request_id = ?,
-          version = version + 1, updated_at = ?
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'first-visit'
-      `).run(serviceRequestId, now, context.workspaceId, context.epoch, caseId)
+      outpatientContext.cases.markCaseAwaitingLabPayment(context, caseId, serviceRequestId, now)
     },
     readOutpatientCaseForLegacyLis(context, caseId) {
       return legacyLisCaseRowSchema.optional().parse(
@@ -316,12 +307,7 @@ export function createDiagnosticsOutpatientHostAdapter(
       )
     },
     markOutpatientCaseAwaitingRevisit(context, caseId, diagnosticReportId, revisitTaskId, now) {
-      database.driver.prepare(`
-        UPDATE outpatient_case
-        SET status = 'awaiting-revisit', diagnostic_report_id = ?, doctor_task_id = ?,
-          version = version + 1, updated_at = ?
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'awaiting-lis'
-      `).run(diagnosticReportId, revisitTaskId, now, context.workspaceId, context.epoch, caseId)
+      outpatientContext.cases.markCaseAwaitingRevisit(context, caseId, diagnosticReportId, revisitTaskId, now)
     },
     readLegacyCompletedCaseLaboratoryRefs(context, caseId) {
       return legacyCompletedCaseLabRowSchema.optional().parse(

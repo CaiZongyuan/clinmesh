@@ -6,10 +6,7 @@ import {
   type ImagingCoverage,
   type ImagingPreparationReason,
 } from '@clinmesh/contracts/imaging'
-import type {
-  ScenarioGenerationTarget,
-  SyntheaKeepCriteria,
-} from '@clinmesh/contracts/scenario'
+import type { ScenarioGenerationTarget } from '@clinmesh/contracts/scenario'
 import type { z } from 'zod'
 import {
   ImagingCatalogInvalidError,
@@ -20,6 +17,7 @@ import {
   imagingReportContentSha256,
 } from '../../../infrastructure/imaging-assets/imaging-report-check.ts'
 import type { ActorContext, CommandExecutor } from '../../../kernel/index.ts'
+import type { CaseSourceKeepCriteria } from '../domain/case-source-types.ts'
 import { ImagingPreparationError } from '../domain/errors.ts'
 import {
   imagingExamCodes,
@@ -229,7 +227,7 @@ export class ImagingPreparationService {
     }
   }
 
-  async generationKeep(target: ScenarioGenerationTarget): Promise<SyntheaKeepCriteria | undefined> {
+  async generationKeep(target: ScenarioGenerationTarget): Promise<CaseSourceKeepCriteria | undefined> {
     const catalog = await this.#matchingCatalog()
     const profile = catalog === undefined
       ? undefined

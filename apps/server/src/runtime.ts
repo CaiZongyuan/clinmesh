@@ -45,6 +45,7 @@ import {
   CommandExecutor,
   ModuleHost,
   OptionalModuleLoader,
+  OutboxRepository,
   SqliteUnitOfWork,
   type ClinMeshModuleId,
   type OutboxHandlerInput,
@@ -67,6 +68,8 @@ import {
   modelTaskOutcomeUnknown,
   modelUsageControlFailure,
   type DevReflectionConfig,
+  type ModelTaskWaitingReadPort,
+  type ModelUsageScopeReadPort,
   type OpenArtifactServiceOptions,
 } from './modules/agent-runtime/index.ts'
 import {
@@ -129,8 +132,8 @@ import {
   type CompiledHospitalPack,
 } from './modules/hospital-catalog/index.ts'
 import { createIdentityModule, IdentityService } from './modules/identity/index.ts'
-import { createInpatientModule } from './modules/inpatient/index.ts'
-import { createOutpatientModule } from './modules/outpatient/index.ts'
+import { createInpatientModule, InpatientAdmissionRepository } from './modules/inpatient/index.ts'
+import { createOutpatientModule, OutpatientCaseRepository } from './modules/outpatient/index.ts'
 import {
   PharmacyService,
   createPharmacyModule,
@@ -378,7 +381,28 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       syntheticCases,
     })
     const laboratoryServicePublications = new LaboratoryServicePublicationRepository(database)
-    const modelUsage = new ModelUsageService(database, commands, options.modelUsageControl, options.modelPricing)
+    const outpatientCasesForUsage = new OutpatientCaseRepository(database)
+    const inpatientAdmissionsForUsage = new InpatientAdmissionRepository(database)
+    const modelUsageScopeReader: ModelUsageScopeReadPort = {
+      findActiveAdmissionScope(workspaceId, epoch, admissionId) {
+        const workspace = workspaceRepo.getWorkspaceState(workspaceId)
+        if (workspace === undefined || workspace.activeEpoch !== epoch) return undefined
+        return inpatientAdmissionsForUsage.findAdmissionScope({ workspaceId, epoch }, admissionId)
+      },
+      listResponsibleOutpatientCaseIds(context, practitionerRoleId) {
+        return outpatientCasesForUsage.listResponsibleCaseIds(context, practitionerRoleId)
+      },
+      listVisibleInpatientAdmissionIds(context, scope) {
+        return inpatientAdmissionsForUsage.listAdmissionIdsForScope(context, scope)
+      },
+    }
+    const modelUsage = new ModelUsageService(
+      database,
+      commands,
+      options.modelUsageControl,
+      options.modelPricing,
+      modelUsageScopeReader,
+    )
     const unaccountedChatCompletions: JsonChatCompletionsProvider | undefined = options.chatCompletionsProvider
       ?? (options.ai === undefined
         ? undefined
@@ -700,7 +724,20 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       password: options.demoPassword,
       workspaceId: 'workspace-demo',
     })
-    modelUsage.setWaitingCount(workspaceId => modelControlWaitingCount(database, workspaceId))
+    const outboxRepo = new OutboxRepository(database)
+    const modelTaskWaitingReader: ModelTaskWaitingReadPort = {
+      getActiveEpoch: workspaceId => workspaceRepo.getWorkspaceState(workspaceId)?.activeEpoch ?? undefined,
+      listActivePersonaJobIds: workspaceId => caseSimulation.listActivePersonaJobIds(workspaceId),
+      listActivePublicationJobIds: (workspaceId, epoch) => (
+        laboratoryServicePublisher.listActivePublicationJobIds(workspaceId, epoch)
+      ),
+      listFailedOrClaimedOutboxEventIds: (workspaceId, epoch) => (
+        outboxRepo.listFailedOrClaimedEventIds(workspaceId, epoch)
+      ),
+    }
+    modelUsage.setWaitingCount(workspaceId => (
+      modelControlWaitingCount(database, workspaceId, modelTaskWaitingReader)
+    ))
 
     const aiTimeoutMs = options.ai?.timeoutMs ?? 60_000
     const recommendationTimeoutMs = 2 * aiTimeoutMs
@@ -891,6 +928,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           caseSimulation,
           diagnosticsRepo,
           generationAbortSignal: generationAbort.signal,
+          processLisOrder: input => workflow.processLisOrder(input),
           workspaceRepo,
         }),
         createAgentRuntimeModule({
@@ -1050,13 +1088,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         generationAbort.abort()
         unsubscribeModelRecovery?.()
         unsubscribeModelRecovery = undefined
-        inpatient.attachDrgCn(undefined)
-        drgCn?.close()
-        drgCn = undefined
-        billing.close()
         closePromise = (async () => {
           try {
-            await Promise.all([
+            await Promise.allSettled([
               consultationDialogue.close(),
               ...dispatchCycles.values(),
               laboratoryServicePublicationCycle,
@@ -1067,34 +1101,44 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
               await agentSessions?.close()
             } finally {
               try {
-                if (moduleHost !== undefined) {
-                  const host = moduleHost
-                  moduleHost = undefined
-                  await host.shutdown()
-                }
+                inpatient.attachDrgCn(undefined)
+                drgCn?.close()
+                drgCn = undefined
               } finally {
                 try {
-                  dataGovernance?.close()
+                  billing.close()
                 } finally {
-                  dataGovernance = undefined
                   try {
-                    referenceDatabase?.close()
+                    if (moduleHost !== undefined) {
+                      const host = moduleHost
+                      moduleHost = undefined
+                      await host.shutdown()
+                    }
                   } finally {
-                    referenceDatabase = undefined
                     try {
-                      guidelineCorpus?.close()
+                      dataGovernance?.close()
                     } finally {
-                      guidelineCorpus = undefined
+                      dataGovernance = undefined
                       try {
-                        database.close()
+                        referenceDatabase?.close()
                       } finally {
-                        if (ephemeralDataDir !== undefined) {
-                          const dir = ephemeralDataDir
-                          ephemeralDataDir = undefined
+                        referenceDatabase = undefined
+                        try {
+                          guidelineCorpus?.close()
+                        } finally {
+                          guidelineCorpus = undefined
                           try {
-                            rmSync(dir, { recursive: true, force: true })
-                          } catch {
-                            // Best-effort temp cleanup on Windows.
+                            database.close()
+                          } finally {
+                            if (ephemeralDataDir !== undefined) {
+                              const dir = ephemeralDataDir
+                              ephemeralDataDir = undefined
+                              try {
+                                rmSync(dir, { recursive: true, force: true })
+                              } catch {
+                                // Best-effort temp cleanup on Windows.
+                              }
+                            }
                           }
                         }
                       }

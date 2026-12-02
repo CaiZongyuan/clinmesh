@@ -31,6 +31,7 @@ export interface CreateCaseSimulationModuleOptions {
   readonly caseSimulation: CaseSimulationPort
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
+  readonly processLisOrder?: Parameters<typeof registerSimulationOutboxHandlers>[1]['processLisOrder']
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
 
@@ -115,6 +116,7 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
         diagnostics,
         diagnosticsRepo,
         generationAbortSignal: options.generationAbortSignal,
+        processLisOrder: options.processLisOrder,
         workspaceRepo,
       })
 

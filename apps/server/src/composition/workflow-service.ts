@@ -619,6 +619,13 @@ export class WorkflowService {
     return this.outpatientService.startSyntheticCase(input)
   }
 
+  applyMaterializeSyntheticOutpatientVisit(
+    transaction: CommandTransaction,
+    input: Parameters<OutpatientService['applyMaterializeSyntheticOutpatientVisit']>[1],
+  ) {
+    return this.outpatientService.applyMaterializeSyntheticOutpatientVisit(transaction, input)
+  }
+
   applyStartSyntheticCase<Data>(
     transaction: CommandTransaction,
     input: Parameters<OutpatientService['applyStartSyntheticCase']>[1],

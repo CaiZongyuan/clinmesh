@@ -479,4 +479,47 @@ export const TABLE_OWNERSHIP_MANIFEST = {
     expect(extractSqlTableReferences('Insert into user profile')).toEqual([])
     expect(extractSqlTableReferences('Cannot delete from user settings')).toEqual([])
   })
+
+  it('rejects retired apps/server/src/application/ even when empty or containing only non-TS files', () => {
+    const emptyDirFixture = createFixture({
+      'apps/server/src/kernel/unit.ts': 'export const ok = 1\n',
+    })
+    mkdirSync(join(emptyDirFixture, 'apps/server/src/application'), { recursive: true })
+    const emptyResult = verifyPackageBoundaries(emptyDirFixture)
+    expect(emptyResult.errors.some(e => e.includes('apps/server/src/application') && e.includes('retired'))).toBe(true)
+
+    const nonTsFixture = createFixture({
+      'apps/server/src/application/README.md': '# legacy\n',
+    })
+    const nonTsResult = verifyPackageBoundaries(nonTsFixture)
+    expect(nonTsResult.errors.some(e => e.includes('apps/server/src/application') && e.includes('retired'))).toBe(true)
+  })
+
+  it('forbids SQL DML/DDL mutations and Case Truth / hidden-fact access in apps/server/src/composition/**', () => {
+    const fixture = createFixture({
+      'apps/server/src/composition/bad-adapter.ts': `
+export const sqlUpdate = 'UPDATE outpatient_case SET status = ? WHERE case_id = ?'
+export const sqlInsert = 'INSERT INTO prescription (id) VALUES (?)'
+export const sqlDelete = 'DELETE FROM charge_record WHERE id = ?'
+export const sqlReplace = 'REPLACE INTO outbox_event (event_id) VALUES (?)'
+export const sqlDdl = 'CREATE TABLE temp_leak (id TEXT PRIMARY KEY)'
+export const sqlHiddenFact = 'SELECT value_json FROM scenario_hidden_fact WHERE fact_code = ?'
+export const sqlCaseTruth = 'SELECT payload_json FROM synthetic_case_truth WHERE case_id = ?'
+export const sqlAllowedRead = 'SELECT case_id FROM outpatient_case WHERE case_id = ?'
+export const proseAllowed = 'Update user set to active'
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"outpatient_case"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"prescription"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"charge_record"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"outbox_event"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DDL') && e.includes('"temp_leak"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('"scenario_hidden_fact"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('"synthetic_case_truth"'))).toBe(true)
+    // Read-only SELECT on ordinary operational tables and prose strings are allowed in composition/
+    expect(result.errors.filter(e => e.includes('"outpatient_case"'))).toHaveLength(1)
+    expect(result.errors.some(e => e.includes('"user"'))).toBe(false)
+  })
 })

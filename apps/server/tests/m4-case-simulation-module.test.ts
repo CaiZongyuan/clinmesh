@@ -1422,4 +1422,96 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     expect(pathReported.status).toBe('reported')
     expect(pathReported.report?.studyId).toBeDefined()
   }, 60_000)
+
+  it('emits SYNTHETIC_CASE_STARTED_EVENT exactly once on idempotent start-outpatient-visit replay (even after case retirement)', async () => {
+    const { runtime, login, mutate } = await createRuntime()
+    const admin = await login('admin')
+    const registrar = await login('registrar')
+
+    const startedEvents: SyntheticCaseStartedPayload[] = []
+    const unsubscribeStarted = runtime.moduleHost.events.subscribe(SYNTHETIC_CASE_STARTED_EVENT, (envelope) => {
+      startedEvents.push(envelope.payload)
+    })
+    cleanups.push(async () => {
+      unsubscribeStarted()
+    })
+
+    const current = scenarioStateSchema.parse(
+      await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
+        headers: { cookie: admin },
+      })).json(),
+    )
+    const packPrepareRes = await mutate(admin, '/api/sim/v1/synthetic-cases/authored-pack/prepare', {
+      input: { expectedEpoch: current.epoch },
+    })
+    expect(packPrepareRes.status, await packPrepareRes.clone().text()).toBe(200)
+    const preparedPack = authoredCasePackPrepareResponseSchema.parse(await packPrepareRes.json())
+    const targetCase = preparedPack.data.cases[0]!.case!
+
+    const regCatalog = registrationCatalogSchema.parse(
+      await (await runtime.app.request('/api/his/v1/catalogs/registration', {
+        headers: { cookie: registrar },
+      })).json(),
+    )
+    const idempotencyKey = randomUUID()
+    const startPayload = {
+      activeBriefRevision: targetCase.activeBriefRevision!,
+      departmentId: regCatalog.departments[0]!.id,
+      expectedCaseRevision: targetCase.revision,
+      locationId: regCatalog.locations[0]!.id,
+      visitDate: regCatalog.virtualDate,
+      visitTypeId: regCatalog.visitTypes[0]!.id,
+    }
+    const startPath = `/api/his/v1/synthetic-cases/${targetCase.caseId}/actions/start-outpatient-visit`
+
+    const firstRes = await mutate(registrar, startPath, startPayload, 'POST', idempotencyKey)
+    expect(firstRes.status, await firstRes.clone().text()).toBe(200)
+    const firstBody = await firstRes.json()
+    expect(startSyntheticCaseResultSchema.parse(firstBody.data).syntheticCaseId).toBe(targetCase.caseId)
+    expect(startedEvents).toHaveLength(1)
+
+    // Replay with the exact same Idempotency-Key must return the stored receipt and NEVER re-emit
+    const secondRes = await mutate(registrar, startPath, startPayload, 'POST', idempotencyKey)
+    expect(secondRes.status, await secondRes.clone().text()).toBe(200)
+    expect(await secondRes.json()).toEqual(firstBody)
+    expect(startedEvents).toHaveLength(1)
+
+    // Even after retiring/deleting the synthetic case row, idempotent replay must still return the stored receipt
+    runtime.database.driver.prepare(`
+      UPDATE synthetic_case_instance SET status = 'retired', revision = revision + 1
+      WHERE workspace_id = 'workspace-demo' AND case_id = ?
+    `).run(targetCase.caseId)
+    const thirdRes = await mutate(registrar, startPath, startPayload, 'POST', idempotencyKey)
+    expect(thirdRes.status, await thirdRes.clone().text()).toBe(200)
+    expect(await thirdRes.json()).toEqual(firstBody)
+    expect(startedEvents).toHaveLength(1)
+  })
+
+  it('authenticates the actor BEFORE JSON body parsing on mutating case-simulation routes (malformed JSON + invalid bearer returns 401)', async () => {
+    const { runtime } = await createRuntime()
+    const routes: Array<{ method: 'POST' | 'PUT'; path: string }> = [
+      { method: 'POST', path: '/api/sim/v1/synthetic-cases/pci/prepare' },
+      { method: 'POST', path: '/api/sim/v1/synthetic-cases/authored-pack/prepare' },
+      { method: 'POST', path: '/api/sim/v1/admin/imaging-preparations' },
+      { method: 'POST', path: '/api/sim/v1/admin/pathology-preparations' },
+      { method: 'POST', path: '/api/sim/v1/synthetic-cases/nonexistent-case/patient-persona-revisions' },
+      { method: 'PUT', path: '/api/sim/v1/synthetic-cases/nonexistent-case/patient-persona-revisions/active' },
+      { method: 'POST', path: '/api/his/v1/synthetic-cases/nonexistent-case/actions/start-outpatient-visit' },
+      { method: 'POST', path: '/api/his/v1/synthetic-cases/nonexistent-case/actions/start-inpatient-visit' },
+    ]
+
+    for (const route of routes) {
+      const response = await runtime.app.request(route.path, {
+        method: route.method,
+        headers: {
+          authorization: 'Bearer invalid',
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+          'idempotency-key': `unauth-malformed-${randomUUID()}`,
+        },
+        body: '{malformed-json',
+      })
+      expect(response.status, `${route.method} ${route.path} should return 401 before JSON parse`).toBe(401)
+    }
+  })
 })

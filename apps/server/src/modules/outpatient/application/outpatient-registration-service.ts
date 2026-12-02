@@ -279,8 +279,7 @@ export class OutpatientRegistrationService {
     visitDate: string
     visitTypeId: string
   }) {
-    let createdPayload: OutpatientRegistrationCreatedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       context: input.context,
       contextRequirement: 'current',
       dataSchema: startSyntheticCaseResultSchema,
@@ -297,37 +296,54 @@ export class OutpatientRegistrationService {
         visitTypeId: input.visitTypeId,
       },
       operation: 'synthetic-case.start-outpatient-visit',
-    }, transaction => this.applyStartSyntheticCase(transaction, input, () => {
-      const materialized = this.#materializeSyntheticCaseVisit({
-        brief: input.brief,
-        caseId: input.syntheticCase.caseId,
-        caseRevision: input.expectedCaseRevision,
-        context: input.context,
-        departmentId: input.departmentId,
-        locationId: input.locationId,
-        profile: input.profile,
-        transaction,
-        visitDate: input.visitDate,
-        visitTypeId: input.visitTypeId,
-      })
-      createdPayload = materialized.eventPayload
-      return {
-        data: {
-          encounterId: materialized.data.encounterId,
-          outpatientCaseId: materialized.data.outpatientCaseId,
-          patientId: materialized.data.patientId,
-          queueTaskId: materialized.data.queueTaskId,
-          registrationId: materialized.data.registrationId,
-          status: 'awaiting-triage' as const,
-          syntheticCaseId: input.syntheticCase.caseId,
-        },
-        effects: materialized.effects,
-      }
-    }))
-    if (createdPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, createdPayload, input.context)
+    }, transaction => this.applyStartSyntheticCase(
+      transaction,
+      input,
+      () => this.applyMaterializeSyntheticOutpatientVisit(transaction, input),
+    ))
+  }
+
+  applyMaterializeSyntheticOutpatientVisit(
+    transaction: CommandTransaction,
+    input: {
+      brief: PatientPersonaRevision
+      context: ActorContext
+      departmentId: string
+      expectedCaseRevision: number
+      locationId: string
+      profile: SyntheticPatientProfile
+      syntheticCase: SyntheticCaseInstance
+      visitDate: string
+      visitTypeId: string
+    },
+  ) {
+    const materialized = this.#materializeSyntheticCaseVisit({
+      brief: input.brief,
+      caseId: input.syntheticCase.caseId,
+      caseRevision: input.expectedCaseRevision,
+      context: input.context,
+      departmentId: input.departmentId,
+      locationId: input.locationId,
+      profile: input.profile,
+      transaction,
+      visitDate: input.visitDate,
+      visitTypeId: input.visitTypeId,
+    })
+    transaction.onCommit(() => {
+      this.#context.events.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, materialized.eventPayload, input.context)
+    })
+    return {
+      data: {
+        encounterId: materialized.data.encounterId,
+        outpatientCaseId: materialized.data.outpatientCaseId,
+        patientId: materialized.data.patientId,
+        queueTaskId: materialized.data.queueTaskId,
+        registrationId: materialized.data.registrationId,
+        status: 'awaiting-triage' as const,
+        syntheticCaseId: input.syntheticCase.caseId,
+      },
+      effects: materialized.effects,
     }
-    return response
   }
 
   applyStartSyntheticCase<Data>(

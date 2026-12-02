@@ -257,11 +257,7 @@ export function createOutpatientExternalContextAdapter(
     },
 
     markScenarioRunCompleted(context, now) {
-      const updated = database.driver.prepare(`
-        UPDATE scenario_run SET status='completed',completed_at=?
-        WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND status='active'
-      `).run(now, context.workspaceId, context.epoch, context.scenarioRunId)
-      return updated.changes > 0
+      return workspaces.markScenarioRunCompleted(context, now)
     },
 
     hasActiveInpatientAdmission,
@@ -626,59 +622,15 @@ export function createOutpatientExternalContextAdapter(
     },
 
     markSyntheticCaseStarted(input) {
-      const updated = database.driver.prepare(`
-        UPDATE synthetic_case_instance
-        SET status = 'started', revision = revision + 1, updated_at = ?
-        WHERE workspace_id = ? AND case_id = ? AND revision = ?
-          AND status = 'brief-ready' AND active_brief_revision = ?
-      `).run(
-        input.now,
-        input.workspaceId,
-        input.caseId,
-        input.expectedCaseRevision,
-        input.briefRevision,
-      )
-      return updated.changes === 1
+      return syntheticCases.markStarted(input)
     },
 
     insertSyntheticPatientMaterialization(context, input) {
-      database.driver.prepare(`
-        INSERT INTO synthetic_patient_materialization (
-          workspace_id, epoch, profile_id, patient_id, profile_revision, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
-      `).run(
-        context.workspaceId,
-        context.epoch,
-        input.profileId,
-        input.patientId,
-        input.profileRevision,
-        input.createdAt,
-      )
+      syntheticCases.insertPatientMaterialization(context, input)
     },
 
     insertSyntheticCaseMaterialization(context, input) {
-      database.driver.prepare(`
-        INSERT INTO synthetic_case_materialization (
-          workspace_id, epoch, case_id, case_revision, profile_id,
-          profile_revision, brief_revision, patient_id, outpatient_case_id,
-          registration_id, encounter_id, queue_task_id, started_by_actor_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        context.workspaceId,
-        context.epoch,
-        input.caseId,
-        input.caseRevision,
-        input.profileId,
-        input.profileRevision,
-        input.briefRevision,
-        input.patientId,
-        input.outpatientCaseId,
-        input.registrationId,
-        input.encounterId,
-        input.queueTaskId,
-        context.actorId,
-        input.createdAt,
-      )
+      syntheticCases.insertOutpatientCaseMaterialization(context, input)
     },
   }
 }

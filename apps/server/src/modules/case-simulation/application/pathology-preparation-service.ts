@@ -8,10 +8,7 @@ import {
   type PathologyPreparationReason,
   type PathologySourceProcedure,
 } from '@clinmesh/contracts/pathology'
-import type {
-  ScenarioGenerationTarget,
-  SyntheaKeepCriteria,
-} from '@clinmesh/contracts/scenario'
+import type { ScenarioGenerationTarget } from '@clinmesh/contracts/scenario'
 import type { z } from 'zod'
 import { ImagingCatalogInvalidError } from '../../../infrastructure/imaging-assets/imaging-pack-library.ts'
 import type { PathologyAssetLibrary } from '../../../infrastructure/imaging-assets/pathology-asset-library.ts'
@@ -25,6 +22,7 @@ import {
   pathologyReportContentSha256,
 } from '../../../infrastructure/imaging-assets/pathology-report-check.ts'
 import type { ActorContext, CommandExecutor } from '../../../kernel/index.ts'
+import type { CaseSourceKeepCriteria } from '../domain/case-source-types.ts'
 import { PathologyPreparationError } from '../domain/errors.ts'
 import type { SourceResource } from '../domain/imaging-preparation.ts'
 import {
@@ -272,7 +270,7 @@ export class PathologyPreparationService {
     }
   }
 
-  async generationKeep(target: ScenarioGenerationTarget): Promise<SyntheaKeepCriteria | undefined> {
+  async generationKeep(target: ScenarioGenerationTarget): Promise<CaseSourceKeepCriteria | undefined> {
     const catalog = await this.#matchingCatalog()
     const found = catalog === undefined
       ? undefined

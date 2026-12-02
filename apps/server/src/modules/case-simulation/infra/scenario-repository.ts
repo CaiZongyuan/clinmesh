@@ -196,4 +196,32 @@ export class ScenarioRepository {
       WHERE workspace_id = ? AND status = 'queued'
     `).run(now, now, now, workspaceId)
   }
+
+  findHiddenFactValueJson(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    factCode: string,
+  ): string | undefined {
+    const row = z.object({ value_json: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT value_json FROM scenario_hidden_fact
+        WHERE workspace_id = ? AND epoch = ? AND fact_code = ?
+      `).get(context.workspaceId, context.epoch, factCode),
+    )
+    return row?.value_json
+  }
+
+  advanceVirtualTimeClock(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    targetIso: string,
+    changed: boolean,
+  ): number {
+    return z.object({ clock_revision: z.number().int().positive() }).parse(
+      this.#database.driver.prepare(`
+        UPDATE scenario_epoch_state
+        SET virtual_time = ?, clock_revision = clock_revision + ?
+        WHERE workspace_id = ? AND epoch = ?
+        RETURNING clock_revision
+      `).get(targetIso, changed ? 1 : 0, context.workspaceId, context.epoch),
+    ).clock_revision
+  }
 }

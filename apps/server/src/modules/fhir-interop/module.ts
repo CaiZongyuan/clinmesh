@@ -38,9 +38,9 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions)
 
       const fhirPort = toFhirInteropPort(options.fhir)
       context.ports.register(FHIR_INTEROP_PORT, fhirPort, { providerModuleId: 'fhir-interop' })
-      options.onAttach?.(fhirPort)
 
       context.mountRoutes('/', createFhirInteropRouter({ fhir: fhirPort }))
+      options.onAttach?.(fhirPort)
 
       return {
         healthCheck: () => ({

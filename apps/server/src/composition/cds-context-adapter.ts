@@ -16,6 +16,7 @@ import {
   getDefaultCompiledHospitalPack,
   getStandardMedicationSafety,
 } from '../modules/hospital-catalog/index.ts'
+import { InpatientAdmissionRepository } from '../modules/inpatient/index.ts'
 import {
   triageRecordContentSchema,
   WorkflowError,
@@ -563,6 +564,7 @@ export function createCdsOutpatientDataAdapter(
 }
 
 export function createCdsInpatientDataAdapter(inpatient: InpatientService): CdsInpatientDataPort {
+  const admissionRepo = new InpatientAdmissionRepository(inpatient.database)
   return {
     commands: inpatient.commands,
     assertRole(context, roles) {
@@ -614,23 +616,16 @@ export function createCdsInpatientDataAdapter(inpatient: InpatientService): CdsI
       return readInpatientVitalSignsRow(inpatient.database, context, admissionId, direction, requiredField)
     },
     insertVitalSigns(context, input: CdsInpatientVitalSignsInsertInput) {
-      inpatient.database.driver.prepare(`
-        INSERT INTO inpatient_vital_signs (
-          workspace_id, epoch, admission_id, revision, vital_json,
-          observation_id, observation_version, provenance_id, recorded_at, recorded_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        context.workspaceId,
-        context.epoch,
-        input.admissionId,
-        input.revision,
-        JSON.stringify(input.values),
-        input.observationId,
-        input.observationVersion,
-        input.provenanceId,
-        input.recordedAt,
-        input.recordedBy,
-      )
+      admissionRepo.insertVitalSigns(context, {
+        admissionId: input.admissionId,
+        revision: input.revision,
+        vitalJson: JSON.stringify(input.values),
+        observationId: input.observationId,
+        observationVersion: input.observationVersion,
+        provenanceId: input.provenanceId,
+        recordedAt: input.recordedAt,
+        recordedBy: input.recordedBy,
+      })
     },
     readFullClinical(context, admissionId) {
       return inpatient.orders.read(context, admissionId)

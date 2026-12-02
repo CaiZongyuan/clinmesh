@@ -26,6 +26,7 @@ import type {
   PharmacyQueueCaseRow,
 } from '../modules/pharmacy/index.ts'
 import type { ActorContext, CommandEffect } from '../kernel/index.ts'
+import { InpatientAdmissionRepository } from '../modules/inpatient/index.ts'
 import { WorkflowError, type OutpatientWorkflowContext } from '../modules/outpatient/index.ts'
 import { createStandaloneBillingInpatientContextAdapter } from './billing-context-adapter.ts'
 import { assertOutpatientOrderPrerequisites } from './diagnostics-context-adapter.ts'
@@ -177,19 +178,16 @@ export function createPharmacyOutpatientContextAdapter(
     },
 
     bindCasePrescriptionIfUnset(context, caseId, prescriptionId, updatedAt): boolean {
-      const result = database.driver.prepare(`
-        UPDATE outpatient_case
-        SET prescription_id = ?, version = version + 1, updated_at = ?
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND prescription_id IS NULL
-      `).run(prescriptionId, updatedAt, context.workspaceId, context.epoch, caseId)
-      return result.changes === 1
+      return outpatientContext.cases.bindPrescriptionIfUnset(context, caseId, prescriptionId, updatedAt)
     },
 
     markCaseCompletedIfAwaitingDispense(context, caseId, updatedAt): void {
-      database.driver.prepare(`
-        UPDATE outpatient_case SET status = 'completed', version = version + 1, updated_at = ?
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'awaiting-dispense'
-      `).run(updatedAt, context.workspaceId, context.epoch, caseId)
+      outpatientContext.cases.updateCaseStatus(context, {
+        caseId,
+        status: 'completed',
+        updatedAt,
+        expectedStatus: 'awaiting-dispense',
+      })
     },
 
     confirmedDiagnoses(context, caseId) {
@@ -241,6 +239,7 @@ function mapInpatientAdmissionBinding(
 export function createPharmacyInpatientContextAdapter(
   inpatient: InpatientService,
 ): PharmacyInpatientContextPort {
+  const admissionRepo = new InpatientAdmissionRepository(inpatient.database)
   return {
     assertRole(context, roles) {
       inpatient.assertRole(context, [...roles])
@@ -380,33 +379,13 @@ export function createPharmacyInpatientContextAdapter(
     },
 
     recordDiagnosisConfirmation(context, input) {
-      inpatient.database.driver.prepare(
-        'INSERT INTO inpatient_diagnosis_confirmation VALUES(?,?,?,?,?,?)',
-      ).run(
-        context.workspaceId,
-        context.epoch,
-        input.admissionId,
-        input.revision,
-        context.actorId,
-        input.recordedAt,
-      )
-      const insertEntry = inpatient.database.driver.prepare(
-        'INSERT INTO inpatient_diagnosis_entry VALUES(?,?,?,?,?,?,?,?,?,?)',
-      )
-      for (const entry of input.entries) {
-        insertEntry.run(
-          context.workspaceId,
-          context.epoch,
-          input.admissionId,
-          input.revision,
-          entry.conditionId,
-          entry.role,
-          entry.codingJson,
-          entry.note,
-          entry.admissionCondition,
-          entry.ordinal,
-        )
-      }
+      admissionRepo.insertDiagnosisConfirmation(context, {
+        admissionId: input.admissionId,
+        revision: input.revision,
+        recordedAt: input.recordedAt,
+        actorId: context.actorId,
+        entries: input.entries,
+      })
     },
   }
 }

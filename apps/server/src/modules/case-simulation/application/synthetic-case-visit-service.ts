@@ -5,6 +5,7 @@ import {
 import {
   isLegacyPatientPersonaContent,
   startSyntheticCaseRequestSchema,
+  startSyntheticCaseResultSchema,
   syntheticPatientProfileSchema,
 } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
@@ -84,26 +85,56 @@ export class SyntheticCaseVisitService {
     idempotencyKey: string
     request: z.infer<typeof startSyntheticCaseRequestSchema>
   }) {
-    if (!['administrator', 'registrar'].includes(input.context.roleCode)) {
-      throw new SyntheticCaseVisitError(
-        'ROLE_NOT_ALLOWED',
-        'Only an administrator or registrar can start a Synthetic Case',
-      )
-    }
-    const { brief, profile, syntheticCase } = this.#assets(input)
-    const response = this.#outpatient.startSyntheticCase({
-      brief,
+    let committed = false
+    const response = this.#commands.execute({
       context: input.context,
-      departmentId: input.request.departmentId,
-      expectedCaseRevision: input.request.expectedCaseRevision,
+      contextRequirement: 'current',
+      dataSchema: startSyntheticCaseResultSchema,
+      expectedVersions: {},
       idempotencyKey: input.idempotencyKey,
-      locationId: input.request.locationId,
-      profile,
-      syntheticCase,
-      visitDate: input.request.visitDate,
-      visitTypeId: input.request.visitTypeId,
+      idempotencyScope: 'workspace',
+      input: {
+        activeBriefRevision: input.request.activeBriefRevision,
+        departmentId: input.request.departmentId,
+        expectedCaseRevision: input.request.expectedCaseRevision,
+        locationId: input.request.locationId,
+        syntheticCaseId: input.caseId,
+        visitDate: input.request.visitDate,
+        visitTypeId: input.request.visitTypeId,
+      },
+      operation: 'synthetic-case.start-outpatient-visit',
+      authorize: () => {
+        if (!['administrator', 'registrar'].includes(input.context.roleCode)) {
+          throw new SyntheticCaseVisitError(
+            'ROLE_NOT_ALLOWED',
+            'Only an administrator or registrar can start a Synthetic Case',
+          )
+        }
+      },
+    }, (transaction) => {
+      const { brief, profile, syntheticCase } = this.#assets(input)
+      transaction.onCommit(() => {
+        committed = true
+      })
+      return this.#outpatient.applyStartSyntheticCase(transaction, {
+        brief,
+        context: input.context,
+        expectedCaseRevision: input.request.expectedCaseRevision,
+        profile,
+        syntheticCase,
+      }, () => this.#outpatient.applyMaterializeSyntheticOutpatientVisit(transaction, {
+        brief,
+        context: input.context,
+        departmentId: input.request.departmentId,
+        expectedCaseRevision: input.request.expectedCaseRevision,
+        locationId: input.request.locationId,
+        profile,
+        syntheticCase,
+        visitDate: input.request.visitDate,
+        visitTypeId: input.request.visitTypeId,
+      }))
     })
-    if (this.#eventBus !== undefined) {
+    if (committed && this.#eventBus !== undefined) {
       void this.#eventBus.emit(SYNTHETIC_CASE_STARTED_EVENT, {
         workspaceId: input.context.workspaceId,
         epoch: input.context.epoch,
@@ -141,7 +172,9 @@ export class SyntheticCaseVisitService {
       },
     }, (transaction) => {
       const { brief, profile, syntheticCase } = this.#assets(input)
-      emitted = true
+      transaction.onCommit(() => {
+        emitted = true
+      })
       return this.#outpatient.applyStartSyntheticCase(transaction, {
         brief,
         profile,

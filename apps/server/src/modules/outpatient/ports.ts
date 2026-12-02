@@ -554,6 +554,31 @@ export interface OutpatientPort {
     status: 'awaiting-triage'
     syntheticCaseId: string
   }>
+  applyMaterializeSyntheticOutpatientVisit(
+    transaction: CommandTransaction,
+    input: {
+      brief: PatientPersonaRevision
+      context: ActorContext
+      departmentId: string
+      expectedCaseRevision: number
+      locationId: string
+      profile: SyntheticPatientProfile
+      syntheticCase: SyntheticCaseInstance
+      visitDate: string
+      visitTypeId: string
+    },
+  ): {
+    data: {
+      encounterId: string
+      outpatientCaseId: string
+      patientId: string
+      queueTaskId: string
+      registrationId: string
+      status: 'awaiting-triage'
+      syntheticCaseId: string
+    }
+    effects: CommandEffect[]
+  }
   applyStartSyntheticCase<Data>(
     transaction: CommandTransaction,
     input: {

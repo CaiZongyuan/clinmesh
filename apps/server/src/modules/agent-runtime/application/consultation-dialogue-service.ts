@@ -165,7 +165,7 @@ export class ConsultationDialogueService {
       new OutpatientConsultationRepository(input.database),
       {
         hasPendingModelReplyWait: (scope, attemptId) => this.#waits.hasPending(scope.workspaceId, scope.epoch, attemptId),
-        runImmediateTransaction: work => input.database.driver.transaction(work)(),
+        runImmediateTransaction: work => input.database.driver.transaction(work).immediate(),
       },
     )
   }

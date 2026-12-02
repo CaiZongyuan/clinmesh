@@ -6,7 +6,6 @@ import {
   type JsonChatCompletionInput,
   type JsonChatCompletionsProvider,
 } from '../../../infrastructure/ai/openai-chat-completions.ts'
-import { LaboratoryServicePublicationRepository } from '../../../infrastructure/sqlite/laboratory-service-publication-repository.ts'
 import {
   OutboxRepository,
   WorkspaceRepository,
@@ -15,7 +14,6 @@ import {
   type OutboxHandlerInput,
   type OutboxHandlerResult,
 } from '../../../kernel/index.ts'
-import { PatientPersonaRepository, SyntheticCaseRepository } from '../../case-simulation/index.ts'
 import { ModelTaskRepository } from '../infra/model-task-repository.ts'
 import {
   ModelTaskOutcomeUnknownError,
@@ -46,22 +44,19 @@ function invalidOutputCode(error: unknown): string | undefined {
   return undefined
 }
 
-function createDefaultWaitingReader(database: ClinMeshDatabase): ModelTaskWaitingReadPort {
+function createKernelOnlyWaitingReader(database: ClinMeshDatabase): ModelTaskWaitingReadPort {
   const workspaces = new WorkspaceRepository(database)
   const outbox = new OutboxRepository(database)
-  const syntheticCases = new SyntheticCaseRepository(database)
-  const personas = new PatientPersonaRepository(database, syntheticCases)
-  const publications = new LaboratoryServicePublicationRepository(database)
   return {
     getActiveEpoch(workspaceId: string): string | undefined {
       const state = workspaces.getWorkspaceState(workspaceId)
       return state?.activeEpoch ?? undefined
     },
-    listActivePersonaJobIds(workspaceId: string): readonly string[] {
-      return personas.listActiveJobIds(workspaceId)
+    listActivePersonaJobIds(): readonly string[] {
+      return []
     },
-    listActivePublicationJobIds(workspaceId: string, epoch: string): readonly string[] {
-      return publications.listActiveJobIds(workspaceId, epoch)
+    listActivePublicationJobIds(): readonly string[] {
+      return []
     },
     listFailedOrClaimedOutboxEventIds(workspaceId: string, epoch: string): readonly string[] {
       return outbox.listFailedOrClaimedEventIds(workspaceId, epoch)
@@ -74,7 +69,7 @@ export function modelControlWaitingCount(
   workspaceId: string,
   reader?: ModelTaskWaitingReadPort,
 ): number {
-  const waitingReader = reader ?? createDefaultWaitingReader(database)
+  const waitingReader = reader ?? createKernelOnlyWaitingReader(database)
   const activeEpoch = waitingReader.getActiveEpoch(workspaceId)
   if (activeEpoch === undefined) return 0
 

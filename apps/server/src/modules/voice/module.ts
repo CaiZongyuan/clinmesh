@@ -42,12 +42,12 @@ export function createVoiceModule(options: CreateVoiceModuleOptions): ModuleDefi
 
       const boundVoice = bindVoicePort(options.voice)
       context.ports.register(VOICE_PORT, boundVoice, { providerModuleId: 'voice' })
-      options.onAttach?.(boundVoice)
 
       context.mountRoutes('/', createVoiceRouter({
         identity,
         voice: boundVoice,
       }))
+      options.onAttach?.(boundVoice)
 
       return {
         healthCheck: () => {

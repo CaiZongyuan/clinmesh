@@ -18,6 +18,7 @@ import {
   pciSelectionAlternatives,
   pciSelectionEvidence,
   pciSelectionEvidencePackage,
+  ScenarioRepository,
 } from '../modules/case-simulation/index.ts'
 import type {
   CdsInpatientDataPort,
@@ -130,6 +131,7 @@ export function createInpatientExternalContextAdapter(
   fhir: FhirRepository,
 ): InpatientExternalContextPort {
   const workspaces = new WorkspaceRepository(database)
+  const scenarioRepo = new ScenarioRepository(database)
   return {
     assertWorkspaceActive(context) {
       workspaces.assertActive(context, context.scenarioRunId)
@@ -148,14 +150,7 @@ export function createInpatientExternalContextAdapter(
     },
 
     advanceVirtualTimeClock(context, targetIso, changed) {
-      return z.object({ clock_revision: z.number().int().positive() }).parse(
-        database.driver.prepare(`
-          UPDATE scenario_epoch_state
-          SET virtual_time = ?, clock_revision = clock_revision + ?
-          WHERE workspace_id = ? AND epoch = ?
-          RETURNING clock_revision
-        `).get(targetIso, changed ? 1 : 0, context.workspaceId, context.epoch),
-      ).clock_revision
+      return scenarioRepo.advanceVirtualTimeClock(context, targetIso, changed)
     },
 
     findSyntheticCaseMaterializationIds(context, patientId, sourceEncounterId) {

@@ -59,6 +59,7 @@ export {
 export {
   ScenarioGenerationProviderError,
   sourceArtifactHash,
+  type CaseSourceKeepCriteria,
   type ScenarioGenerationProvider,
   type SourcePatientArtifact,
   type SourcePatientCorpus,

@@ -492,6 +492,91 @@ export class SyntheticCaseRepository {
     )
   }
 
+  markStarted(input: {
+    readonly workspaceId: string
+    readonly caseId: string
+    readonly expectedCaseRevision: number
+    readonly briefRevision: number
+    readonly now: string
+  }): boolean {
+    const updated = this.#database.driver.prepare(`
+      UPDATE synthetic_case_instance
+      SET status = 'started', revision = revision + 1, updated_at = ?
+      WHERE workspace_id = ? AND case_id = ? AND revision = ?
+        AND status = 'brief-ready' AND active_brief_revision = ?
+    `).run(
+      input.now,
+      input.workspaceId,
+      input.caseId,
+      input.expectedCaseRevision,
+      input.briefRevision,
+    )
+    return updated.changes === 1
+  }
+
+  insertPatientMaterialization(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    input: {
+      readonly profileId: string
+      readonly patientId: string
+      readonly profileRevision: number
+      readonly createdAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO synthetic_patient_materialization (
+        workspace_id, epoch, profile_id, patient_id, profile_revision, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.profileId,
+      input.patientId,
+      input.profileRevision,
+      input.createdAt,
+    )
+  }
+
+  insertOutpatientCaseMaterialization(
+    context: { readonly workspaceId: string; readonly epoch: string; readonly actorId: string },
+    input: {
+      readonly caseId: string
+      readonly caseRevision: number
+      readonly profileId: string
+      readonly profileRevision: number
+      readonly briefRevision: number
+      readonly patientId: string
+      readonly outpatientCaseId: string
+      readonly registrationId: string
+      readonly encounterId: string
+      readonly queueTaskId: string
+      readonly createdAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO synthetic_case_materialization (
+        workspace_id, epoch, case_id, case_revision, profile_id,
+        profile_revision, brief_revision, patient_id, outpatient_case_id,
+        registration_id, encounter_id, queue_task_id, started_by_actor_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.caseRevision,
+      input.profileId,
+      input.profileRevision,
+      input.briefRevision,
+      input.patientId,
+      input.outpatientCaseId,
+      input.registrationId,
+      input.encounterId,
+      input.queueTaskId,
+      context.actorId,
+      input.createdAt,
+    )
+  }
+
   getByProfileRevision(
     workspaceId: string,
     profileId: string,

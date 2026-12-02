@@ -360,4 +360,15 @@ export class WorkspaceRepository {
       resources,
     }
   }
+
+  markScenarioRunCompleted(
+    context: { readonly workspaceId: string; readonly epoch: string; readonly scenarioRunId: string },
+    completedAt: string,
+  ): boolean {
+    const updated = this.#database.driver.prepare(`
+      UPDATE scenario_run SET status = 'completed', completed_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ? AND status = 'active'
+    `).run(completedAt, context.workspaceId, context.epoch, context.scenarioRunId)
+    return updated.changes > 0
+  }
 }

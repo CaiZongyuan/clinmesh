@@ -2,10 +2,18 @@ import type {
   ScenarioGenerationRequest,
   ScenarioProviderCapabilities,
   SyntheaCnLocalizationProvenance,
-  SyntheaKeepCriteria,
   SyntheaTranslationWarning,
 } from '@clinmesh/contracts/scenario'
 import { canonicalJsonHash } from './canonical-json.ts'
+
+export interface CaseSourceKeepCriteria {
+  activeAny: string[]
+  activeNone: string[]
+  observations?: Array<{
+    code: string
+    valueAny: string[]
+  }> | undefined
+}
 
 export interface SourcePatientArtifact {
   format: 'fhir-r4-bundle'
@@ -34,7 +42,7 @@ export interface ScenarioGenerationProvider {
   generate(
     request: ScenarioGenerationRequest,
     signal?: AbortSignal,
-    keep?: SyntheaKeepCriteria,
+    keep?: CaseSourceKeepCriteria,
   ): Promise<SourcePatientCorpus>
 }
 

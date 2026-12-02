@@ -10,7 +10,6 @@ import {
   type ScenarioGenerationJob,
   type ScenarioGenerationRequest,
   type ScenarioGenerationTarget,
-  type SyntheaKeepCriteria,
   type SyntheticPatientIdentity,
 } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
@@ -18,6 +17,7 @@ import type { ActorContext, CommandExecutor } from '../../../kernel/index.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
 import {
   ScenarioGenerationProviderError,
+  type CaseSourceKeepCriteria,
   type ScenarioGenerationProvider,
   type SourcePatientCorpus,
 } from '../domain/case-source-types.ts'
@@ -43,7 +43,7 @@ const RETIRED_SYNTHEA_MESSAGE =
 /** 定向生成依赖的影像/病理适配规则，由病例准备服务实现（仅在测试注入自定义 Provider 时使用）。 */
 export interface ScenarioGenerationTargets {
   generationHistoryYears(target: ScenarioGenerationTarget): Promise<number | undefined>
-  generationKeep(target: ScenarioGenerationTarget): Promise<SyntheaKeepCriteria | undefined>
+  generationKeep(target: ScenarioGenerationTarget): Promise<CaseSourceKeepCriteria | undefined>
   generationTargetMet(target: ScenarioGenerationTarget, candidate: {
     birthDate: string
     gender: string
@@ -496,7 +496,7 @@ export class ScenarioDataService {
     provider: ScenarioGenerationProvider,
     target: ScenarioGenerationTarget,
     timeRange: ScenarioGenerationRequest['timeRange'],
-  ): Promise<SyntheaKeepCriteria> {
+  ): Promise<CaseSourceKeepCriteria> {
     if (!(await provider.capabilities()).targetedGeneration) {
       throw new ScenarioGenerationProviderError(
         'PROVIDER_TARGET_UNSUPPORTED',
@@ -521,7 +521,7 @@ export class ScenarioDataService {
     provider: ScenarioGenerationProvider,
     request: ScenarioGenerationRequest,
     signal?: AbortSignal,
-    keep?: SyntheaKeepCriteria,
+    keep?: CaseSourceKeepCriteria,
   ): Promise<{
     casesByPatientId: Map<string, CompiledSyntheaIndexCase>
     corpus: SourcePatientCorpus

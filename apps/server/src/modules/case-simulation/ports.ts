@@ -311,6 +311,7 @@ export interface CaseSimulationPort {
     idempotencyKey: string
   }): CommandResponse<PatientPersonaRevision>
   processNextPersonaJob(signal?: AbortSignal): Promise<PatientPersonaJob | undefined>
+  listActivePersonaJobIds(workspaceId: string): readonly string[]
 
   // Synthetic Case Registration & Visit Materialization
   listReadyForRegistration(input: {

@@ -698,6 +698,13 @@ export class PharmacyRepository {
     return result.changes === 1
   }
 
+  markPrescriptionPaid(context: ScopeContext, prescriptionId: string): void {
+    this.#database.driver.prepare(`
+      UPDATE prescription SET status = 'paid', version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+    `).run(context.workspaceId, context.epoch, prescriptionId)
+  }
+
   insertOutpatientDispense(
     context: ScopeContext,
     input: {

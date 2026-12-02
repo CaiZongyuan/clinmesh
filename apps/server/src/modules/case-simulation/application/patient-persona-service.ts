@@ -204,6 +204,10 @@ export class PatientPersonaService {
     return job
   }
 
+  listActiveJobIds(workspaceId: string): readonly string[] {
+    return this.#briefs.listActiveJobIds(workspaceId)
+  }
+
   listRevisions(context: ActorContext, caseId: string) {
     this.#assertAdministrator(context)
     const revisions = this.#briefs.listRevisions(context.workspaceId, caseId)

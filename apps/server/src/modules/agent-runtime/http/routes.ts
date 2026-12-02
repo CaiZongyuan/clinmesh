@@ -173,13 +173,13 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       router.post(`/api/model-usage/requests/:attemptId/${operation}`, async (context) => {
         try {
           identity.assertTrustedMutation(context.req.raw.headers)
-          const id = z.uuid().parse(context.req.param('attemptId'))
-          const body: unknown = await context.req.json()
           const administrator = await identity.resolveAdministratorActor(
             context.req.raw.headers,
             context.req.raw.method,
             context.req.path,
           )
+          const id = z.uuid().parse(context.req.param('attemptId'))
+          const body: unknown = await context.req.json()
           return context.json(operation === 'reconcile'
             ? modelUsage.reconcile(administrator, id, modelUsageReconcileSchema.parse(body), requestIdempotencyKey(context), true)
             : modelUsage.reprice(administrator, id, modelUsageRepriceSchema.parse(body), requestIdempotencyKey(context), true))

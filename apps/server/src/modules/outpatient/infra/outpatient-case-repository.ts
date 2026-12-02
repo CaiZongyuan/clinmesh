@@ -766,4 +766,47 @@ export class OutpatientCaseRepository {
       `).all(context.workspaceId, context.epoch, practitionerRoleId),
     ).map(row => row.case_id)
   }
+
+  markCaseAwaitingLabPayment(
+    context: RepositoryContext,
+    caseId: string,
+    serviceRequestId: string,
+    updatedAt: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outpatient_case
+      SET status = 'awaiting-lab-payment', service_request_id = ?,
+        version = version + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'first-visit'
+    `).run(serviceRequestId, updatedAt, context.workspaceId, context.epoch, caseId)
+  }
+
+  markCaseAwaitingRevisit(
+    context: RepositoryContext,
+    caseId: string,
+    diagnosticReportId: string,
+    doctorTaskId: string,
+    updatedAt: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outpatient_case
+      SET status = 'awaiting-revisit', diagnostic_report_id = ?, doctor_task_id = ?,
+        version = version + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'awaiting-lis'
+    `).run(diagnosticReportId, doctorTaskId, updatedAt, context.workspaceId, context.epoch, caseId)
+  }
+
+  bindPrescriptionIfUnset(
+    context: RepositoryContext,
+    caseId: string,
+    prescriptionId: string,
+    updatedAt: string,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE outpatient_case
+      SET prescription_id = ?, version = version + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND prescription_id IS NULL
+    `).run(prescriptionId, updatedAt, context.workspaceId, context.epoch, caseId)
+    return result.changes === 1
+  }
 }

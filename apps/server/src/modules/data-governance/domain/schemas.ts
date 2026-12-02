@@ -146,7 +146,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     id: 'agent-runtime',
     layer: 4,
     tier: 'domain',
-    dependsOn: ['identity', 'outpatient', 'inpatient', 'case-simulation'],
+    dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation'],
     implementedInModuleHost: true,
     summary: 'pi-durable assistant runtime, OperationClient tool projections, OpenArtifact, and patient dialogue agents',
   },

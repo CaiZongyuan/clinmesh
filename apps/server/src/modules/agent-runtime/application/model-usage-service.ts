@@ -30,14 +30,11 @@ import {
 } from '@clinmesh/contracts/model-usage'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import {
-  WorkspaceRepository,
-  type ActorContext,
-  type ClinMeshDatabase,
-  type CommandExecutor,
+import type {
+  ActorContext,
+  ClinMeshDatabase,
+  CommandExecutor,
 } from '../../../kernel/index.ts'
-import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
-import { OutpatientCaseRepository } from '../../outpatient/index.ts'
 import {
   freezeModelPrice,
   priceModelReservation,
@@ -59,23 +56,10 @@ function preservesKnownNumbers(previous: object, next: object): boolean {
   return Object.entries(previous).every(([key, value]) => typeof value !== 'number' || counters.get(key) === value)
 }
 
-function createDefaultScopeReader(database: ClinMeshDatabase): ModelUsageScopeReadPort {
-  const workspaces = new WorkspaceRepository(database)
-  const outpatientCases = new OutpatientCaseRepository(database)
-  const inpatientAdmissions = new InpatientAdmissionRepository(database)
-  return {
-    findActiveAdmissionScope(workspaceId: string, epoch: string, admissionId: string) {
-      const workspace = workspaces.getWorkspaceState(workspaceId)
-      if (workspace === undefined || workspace.activeEpoch !== epoch) return undefined
-      return inpatientAdmissions.findAdmissionScope({ workspaceId, epoch }, admissionId)
-    },
-    listResponsibleOutpatientCaseIds(context, practitionerRoleId) {
-      return outpatientCases.listResponsibleCaseIds(context, practitionerRoleId)
-    },
-    listVisibleInpatientAdmissionIds(context, scope) {
-      return inpatientAdmissions.listAdmissionIdsForScope(context, scope)
-    },
-  }
+const emptyScopeReader: ModelUsageScopeReadPort = {
+  findActiveAdmissionScope: () => undefined,
+  listResponsibleOutpatientCaseIds: () => [],
+  listVisibleInpatientAdmissionIds: () => [],
 }
 
 /** One writer owns attempts, task admission and settlement. Queries never expose clinical content. */
@@ -99,7 +83,7 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
     this.#pricing = modelPricingConfigSchema.parse(pricing)
     this.#control = new ModelUsageControl(database, commands, deployment)
     this.#retention = new ModelUsageRetention(database, commands)
-    this.#scopeReader = scopeReader ?? createDefaultScopeReader(database)
+    this.#scopeReader = scopeReader ?? emptyScopeReader
     this.#recoverPendingAttempts()
     this.compactUsage()
   }

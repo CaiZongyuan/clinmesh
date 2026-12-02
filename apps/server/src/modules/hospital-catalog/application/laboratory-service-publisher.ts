@@ -355,6 +355,10 @@ export class LaboratoryServicePublisher {
     this.#referenceData = input.referenceData
   }
 
+  listActivePublicationJobIds(workspaceId: string, epoch: string): readonly string[] {
+    return this.#publications.listActiveJobIds(workspaceId, epoch)
+  }
+
   ensureInpatientPrices(): void {
     const activeWorkspaces = this.#workspaces.listActiveWorkspaces()
     const updates: Array<{

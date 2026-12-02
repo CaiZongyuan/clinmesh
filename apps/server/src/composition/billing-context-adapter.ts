@@ -7,6 +7,7 @@ import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import {
   CommandTransaction,
+  OutboxRepository,
   type ActorContext,
   type OutboxHandlerInput,
 } from '../kernel/index.ts'
@@ -36,6 +37,8 @@ import type {
   DrgRuntimeContextPort,
 } from '../modules/drg-cn/ports.ts'
 import { readInpatientBirthWeight } from '../modules/inpatient/index.ts'
+import { OutpatientCaseRepository } from '../modules/outpatient/index.ts'
+import { PharmacyRepository } from '../modules/pharmacy/index.ts'
 import { assertInpatientRecordWritable } from './inpatient-context-adapter.ts'
 import { InpatientError, type InpatientService } from './inpatient-service.ts'
 
@@ -105,6 +108,8 @@ export function createBillingContextAdapter(database: ClinMeshDatabase): Billing
 }
 
 export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase): BillingOutpatientContextPort {
+  const outpatientCases = new OutpatientCaseRepository(database)
+  const pharmacyRepo = new PharmacyRepository(database)
   const caseBindingRowSchema = z.object({
     case_id: z.string(),
     patient_id: z.string(),
@@ -263,15 +268,13 @@ export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase
       }))
     },
     markCaseAwaitingPaymentFollowUp(context, input) {
-      database.driver.prepare(`
-        UPDATE outpatient_case SET status = ?, version = version + 1, updated_at = ?
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-      `).run(input.status, input.updatedAt, context.workspaceId, context.epoch, input.caseId)
+      outpatientCases.updateCaseStatus(context, {
+        caseId: input.caseId,
+        status: input.status,
+        updatedAt: input.updatedAt,
+      })
       if (input.status === 'awaiting-dispense' && input.prescriptionId !== null) {
-        database.driver.prepare(`
-          UPDATE prescription SET status = 'paid', version = version + 1
-          WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
-        `).run(context.workspaceId, context.epoch, input.prescriptionId)
+        pharmacyRepo.markPrescriptionPaid(context, input.prescriptionId)
       }
     },
   }
@@ -648,6 +651,7 @@ export function createDrgRuntimeContextAdapter(
   database: ClinMeshDatabase,
   fhir: FhirRepository,
 ): DrgRuntimeContextPort {
+  const outboxRepo = new OutboxRepository(database)
   return {
     transaction<T>(work: () => T): T {
       return database.driver.transaction(work)()
@@ -673,10 +677,12 @@ export function createDrgRuntimeContextAdapter(
         ).get(input.context.workspaceId, input.context.epoch, input.kind, input.dedupKey),
       )
       if (existing !== undefined) {
-        database.driver.prepare(
-          `UPDATE outbox_event SET status='queued',next_attempt_at=?
-            WHERE workspace_id=? AND epoch=? AND event_id=? AND status IN ('completed','failed')`,
-        ).run(new Date().toISOString(), input.context.workspaceId, input.context.epoch, existing.event_id)
+        outboxRepo.requeueTerminalEvent(
+          input.context.workspaceId,
+          input.context.epoch,
+          existing.event_id,
+          new Date().toISOString(),
+        )
         return
       }
       new CommandTransaction(database, fhir, input.context, () => new Date()).enqueue({
@@ -686,10 +692,13 @@ export function createDrgRuntimeContextAdapter(
       })
     },
     requeueOutboxIfTerminal(input) {
-      database.driver.prepare(
-        `UPDATE outbox_event SET status='queued',next_attempt_at=?
-          WHERE workspace_id=? AND epoch=? AND kind=? AND dedup_key=? AND status IN ('completed','failed')`,
-      ).run(new Date().toISOString(), input.workspaceId, input.epoch, input.kind, input.dedupKey)
+      outboxRepo.requeueTerminalEventByDedupKey(
+        input.workspaceId,
+        input.epoch,
+        input.kind,
+        input.dedupKey,
+        new Date().toISOString(),
+      )
     },
   }
 }

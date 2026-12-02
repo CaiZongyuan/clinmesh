@@ -653,6 +653,38 @@ export class InpatientAdmissionRepository {
     ).count
   }
 
+  insertVitalSigns(
+    context: Scope,
+    input: {
+      readonly admissionId: string
+      readonly revision: number
+      readonly vitalJson: string
+      readonly observationId: string
+      readonly observationVersion: string
+      readonly provenanceId: string
+      readonly recordedAt: string
+      readonly recordedBy: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_vital_signs (
+        workspace_id, epoch, admission_id, revision, vital_json,
+        observation_id, observation_version, provenance_id, recorded_at, recorded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.admissionId,
+      input.revision,
+      input.vitalJson,
+      input.observationId,
+      input.observationVersion,
+      input.provenanceId,
+      input.recordedAt,
+      input.recordedBy,
+    )
+  }
+
   findAdmissionSourceCaseId(context: Scope, admissionId: string): string | undefined {
     const row = z.object({ source_case_id: z.string().min(1).nullable() }).optional().parse(
       this.#database.driver.prepare(`
