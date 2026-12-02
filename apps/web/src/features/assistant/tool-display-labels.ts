@@ -70,6 +70,13 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
     phase: 'visualizing',
   },
 
+  // Optional exploration modules (Mirage VFS & DuckLake Lakehouse)
+  mirage_status: { zh: '查看 Mirage 挂载状态', en: 'Inspect Mirage VFS status' },
+  mirage_exec: { zh: '执行 Mirage 只读探索', en: 'Run Mirage read-only shell' },
+  lakehouse_status: { zh: '查看 DuckLake 湖仓状态', en: 'Inspect DuckLake status' },
+  lakehouse_list_tables: { zh: '列出 DuckLake 宽表与快照', en: 'List DuckLake tables & snapshots' },
+  lakehouse_query_table: { zh: '查询 DuckLake 分析宽表', en: 'Query DuckLake table' },
+
   // Interactive Canvas rich editor tools
   Artifact: {
     zh: '操作协作画布',
@@ -203,7 +210,7 @@ export function summarizeToolArguments(
       return mods.length > 0 ? mods.join(', ') : null
     }
 
-    for (const key of ['title', 'query', 'section', 'playbook', 'question', 'artifactId', 'caseId', 'encounterId']) {
+    for (const key of ['command', 'tableName', 'title', 'query', 'section', 'playbook', 'question', 'artifactId', 'caseId', 'encounterId']) {
       const val = obj[key]
       if (typeof val === 'string' && val.trim().length > 0) {
         const text = val.trim()

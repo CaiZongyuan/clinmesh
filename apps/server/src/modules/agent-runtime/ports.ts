@@ -416,6 +416,86 @@ export interface OpenArtifactToolPort {
   ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }>
 }
 
+export interface AgentMirageToolBridgePort {
+  getStatus(): {
+    readonly enabled: true
+    readonly mounts: readonly string[]
+    readonly hidePatterns: readonly string[]
+    readonly virtualCli: 'clinmesh'
+    readonly lakehouseAttached: boolean
+    readonly operationClientAttached: boolean
+  }
+  exec(input: {
+    readonly actor: ActorContext
+    readonly headers: Headers
+    readonly request: {
+      readonly command: string
+      readonly encounterId?: string | undefined
+      readonly caseId?: string | undefined
+    }
+  }): Promise<{
+    readonly stdout: string
+    readonly stderr: string
+    readonly exitCode: number
+    readonly decision: {
+      readonly kind: 'deny' | 'pending' | 'failed'
+      readonly reason: string
+      readonly policy: string
+      readonly askId: string | null
+    } | null
+  }>
+}
+
+export interface AgentLakehouseToolBridgePort {
+  getStatus(): Promise<{
+    readonly engineMode: string
+    readonly duckdbVersion: string
+    readonly tableCount: number
+    readonly snapshotCount: number
+  }>
+  listTables(): readonly {
+    readonly tableName: string
+    readonly description?: string | undefined
+    readonly currentVersion: number
+    readonly latestRowCount: number
+    readonly columns: readonly {
+      readonly name: string
+      readonly type: string
+      readonly nullable: boolean
+    }[]
+  }[]
+  listSnapshots(tableName: string): readonly {
+    readonly tableName: string
+    readonly snapshotVersion: number
+    readonly rowCount: number
+    readonly parquetSha256: string
+    readonly parquetByteLength: number
+    readonly engineMode: string
+    readonly createdAt: string
+  }[]
+  queryTable(
+    tableName: string,
+    query?: {
+      readonly snapshotVersion?: number | undefined
+      readonly columns?: readonly string[] | undefined
+      readonly whereSql?: string | undefined
+      readonly limit?: number | undefined
+      readonly offset?: number | undefined
+    },
+  ): Promise<{
+    readonly tableName: string
+    readonly snapshotVersion: number
+    readonly engineMode: string
+    readonly columns: readonly {
+      readonly name: string
+      readonly type: string
+      readonly nullable: boolean
+    }[]
+    readonly rows: readonly Record<string, unknown>[]
+    readonly rowCount: number
+  }>
+}
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -476,6 +556,8 @@ export interface AgentSessionsRouterPort {
   restartOpenArtifactDaemon(actor: AgentSessionActor): Promise<OpenArtifactStatusResponse>
   dismissPendingOpenArtifactWake(actor: AgentSessionActor, sessionId: string, wakeId: string): Promise<AgentSessionDetail>
   attachHttpDispatcher(dispatcher: OperationClient): void
+  attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
+  attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
   close(): Promise<void>
 }
 
@@ -573,6 +655,8 @@ export interface AgentRuntimePort {
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   attachOperationClient(client: OperationClient): void
+  attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
+  attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
   close(): Promise<void>
 }
 

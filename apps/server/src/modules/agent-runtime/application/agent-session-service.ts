@@ -160,12 +160,19 @@ import {
 import {
   AgentSessionError,
   ArtifactServiceError,
+  type AgentLakehouseToolBridgePort,
+  type AgentMirageToolBridgePort,
   type AgentSessionActor,
   type AgentSessionErrorCode,
   type ArtifactSessionScope,
   type InProcessHisDispatcher,
   type VisibleCaseReader,
 } from '../ports.ts'
+import {
+  buildOptionalExplorationGuidance,
+  createOptionalExplorationToolsBundle,
+  type OptionalExplorationToolsBundle,
+} from './optional-exploration-tools.ts'
 
 export { AgentSessionError, type AgentSessionActor, type AgentSessionErrorCode }
 
@@ -347,6 +354,7 @@ function clinicianAssistantSystemPrompt(
   devReflectionEnabled = false,
   presentationGuidance?: string,
   focusedArtifact?: VerifiedFocusedArtifactPrompt,
+  optionalExplorationGuidance?: string,
 ): string {
   const scopeLines = [
     CLINICAL_CONTEXT_MARKER,
@@ -377,6 +385,7 @@ function clinicianAssistantSystemPrompt(
       '8. **开发模式自检反思（严格克制）**：仅在遭遇同一工具连续多次失败、收到 `[DEV-WATCHDOG]` 熔断提示或严重接口契约阻断时调用 `dev_reflect_friction` 生成结构化开发反思卡片；偶发单次错误或长文本／可视化生成耗时切勿调用。',
     ] : []),
     ...(presentationGuidance ? ['', presentationGuidance] : []),
+    ...(optionalExplorationGuidance ? ['', optionalExplorationGuidance] : []),
     '回答保持清晰、结构化，汇报实际写入的草稿/ID/待确认项。',
     ...(approvedMemories.length > 0 ? [
       '',
@@ -993,11 +1002,15 @@ export class AgentSessionService {
   readonly #hisBundle: ProductionHisToolsBundle
   readonly #presentationBundle: PresentationToolsBundle
   readonly #openArtifactBundle: OpenArtifactToolsBundle
+  readonly #optionalExplorationBundle: OptionalExplorationToolsBundle
   readonly #devReflection: DevReflectionRuntime
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
+  readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
+  readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
+  readonly #activeActorContextByConversation: Map<number, ActorContext>
   readonly #lastTurnModelBySession = new Map<string, LastTurnModelMetadata>()
   readonly #queuedBindingBySubmission = new Map<number, { providerSessionId: string; bindingToken: string }>()
   readonly #visibleCaseReader: VisibleCaseReader | undefined
@@ -1019,11 +1032,15 @@ export class AgentSessionService {
     hisBundle: ProductionHisToolsBundle,
     presentationBundle: PresentationToolsBundle,
     openArtifactBundle: OpenArtifactToolsBundle,
+    optionalExplorationBundle: OptionalExplorationToolsBundle,
     devReflection: DevReflectionRuntime,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
+    mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
+    lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
+    activeActorContextByConversation: Map<number, ActorContext>,
     visibleCaseReader: VisibleCaseReader | undefined,
   ) {
     this.#harness = harness
@@ -1039,11 +1056,15 @@ export class AgentSessionService {
     this.#hisBundle = hisBundle
     this.#presentationBundle = presentationBundle
     this.#openArtifactBundle = openArtifactBundle
+    this.#optionalExplorationBundle = optionalExplorationBundle
     this.#devReflection = devReflection
     this.#httpDispatcherRef = httpDispatcherRef
+    this.#mirageBridgeRef = mirageBridgeRef
+    this.#lakehouseBridgeRef = lakehouseBridgeRef
     this.#hisAuthByConversation = hisAuthByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
+    this.#activeActorContextByConversation = activeActorContextByConversation
     this.#visibleCaseReader = visibleCaseReader
   }
 
@@ -1057,10 +1078,45 @@ export class AgentSessionService {
       const openArtifact = options.openArtifact ?? new OpenArtifactService({ onReport: options.onReport })
 
       const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
+      const mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined } = {}
+      const lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined } = {}
       const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
       const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
       const activeActorByConversation = new Map<number, string>()
+      const activeActorContextByConversation = new Map<number, ActorContext>()
       const devReflection = createDevReflectionRuntime(options.devReflection)
+
+      const optionalExplorationBundle = createOptionalExplorationToolsBundle({
+        mirageBridgeRef,
+        lakehouseBridgeRef,
+        readSessionMeta: async (api, context) => {
+          const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
+          if (meta === undefined || meta.deleted) return undefined
+          return {
+            kind: meta.kind,
+            roleCode: meta.roleCode,
+            workspaceId: meta.workspaceId,
+            epoch: meta.epoch,
+            encounterId: meta.encounterId,
+            caseId: meta.caseId,
+          }
+        },
+        resolveTrustedMirageBinding: (conversationId) => {
+          const actor = activeActorContextByConversation.get(conversationId)
+          if (actor === undefined) return undefined
+          const authEntry = hisAuthByConversation.get(conversationId)
+          if (authEntry === undefined) return undefined
+          if (Date.now() - authEntry.boundAt > hisAuthTtlMs) {
+            hisAuthByConversation.delete(conversationId)
+            return undefined
+          }
+          return {
+            actor,
+            cookie: authEntry.context.cookie,
+            origin: authEntry.context.origin,
+          }
+        },
+      })
 
       const presentationBundle = createPresentationToolsBundle({
         artifacts,
@@ -1406,7 +1462,13 @@ export class AgentSessionService {
       devReflection.extension,
       ...hisBundle.domainExtensions,
     ]
-    for (const ext of [...baseAssistantExtensions, presentationBundle.extension, openArtifactBundle.extension]) {
+    for (const ext of [
+      ...baseAssistantExtensions,
+      presentationBundle.extension,
+      openArtifactBundle.extension,
+      optionalExplorationBundle.mirageExtension,
+      optionalExplorationBundle.lakehouseExtension,
+    ]) {
       registry.install(ext)
     }
 
@@ -1466,11 +1528,15 @@ export class AgentSessionService {
         hisBundle,
         presentationBundle,
         openArtifactBundle,
+        optionalExplorationBundle,
         devReflection,
         httpDispatcherRef,
+        mirageBridgeRef,
+        lakehouseBridgeRef,
         hisAuthByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
+        activeActorContextByConversation,
         options.visibleCaseReader,
       )
       openArtifact.setWakeHandler(params => service.handleOpenArtifactWake(params))
@@ -1484,6 +1550,14 @@ export class AgentSessionService {
 
   attachHttpDispatcher(dispatcher: InProcessHisDispatcher): void {
     this.#httpDispatcherRef.current = dispatcher
+  }
+
+  attachMirageBridge(bridge: AgentMirageToolBridgePort | undefined): void {
+    this.#mirageBridgeRef.current = bridge
+  }
+
+  attachLakehouseBridge(bridge: AgentLakehouseToolBridgePort | undefined): void {
+    this.#lakehouseBridgeRef.current = bridge
   }
 
   #clinicianAgentConfig(
@@ -1504,6 +1578,8 @@ export class AgentSessionService {
       isClinicalDrawer: meta.encounterId !== null,
     })
     const modelReflectionActive = this.#devReflection.isModelSelfReflectionActive()
+    const mirageActive = this.#mirageBridgeRef.current !== undefined
+    const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
     const allowedTools: ToolRegistration[] = [
       ...this.#baseAssistantTools,
       ...this.#toolSearchTools,
@@ -1513,12 +1589,16 @@ export class AgentSessionService {
       ...(modelReflectionActive ? this.#devReflection.tools : []),
       ...(presentationActive ? this.#presentationBundle.tools : []),
       ...(openArtifactActive ? this.#openArtifactBundle.tools : []),
+      ...(mirageActive ? this.#optionalExplorationBundle.mirageTools : []),
+      ...(lakehouseActive ? this.#optionalExplorationBundle.lakehouseTools : []),
       ...roleHisTools,
     ]
     const extensions: readonly Extension[] = [
       ...this.#baseAssistantExtensions,
       ...(presentationActive ? [this.#presentationBundle.extension] : []),
       ...(openArtifactActive ? [this.#openArtifactBundle.extension] : []),
+      ...(mirageActive ? [this.#optionalExplorationBundle.mirageExtension] : []),
+      ...(lakehouseActive ? [this.#optionalExplorationBundle.lakehouseExtension] : []),
     ]
     const combinedPresentationGuidance = presentationActive
       ? [
@@ -1526,6 +1606,11 @@ export class AgentSessionService {
           ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
         ].join('\n\n')
       : undefined
+    const optionalExplorationGuidance = buildOptionalExplorationGuidance({
+      roleCode: meta.roleCode,
+      mirageActive,
+      lakehouseActive,
+    })
     return {
       extensions,
       tools: allowedTools,
@@ -1535,6 +1620,7 @@ export class AgentSessionService {
         modelReflectionActive,
         combinedPresentationGuidance,
         presentationActive ? focusedArtifact : undefined,
+        optionalExplorationGuidance,
       ),
       compaction: { enabled: meta.autoCompact ?? true },
     }
@@ -1654,6 +1740,7 @@ export class AgentSessionService {
     const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
     const activeSubmissionId = liveBefore?.run?.inputs?.[0]
     this.#activeActorByConversation.set(conversation.id, actor.actorId)
+    this.#activeActorContextByConversation.set(conversation.id, actor)
     this.#bindEphemeralHisAuth(conversation.id, meta, headers)
     const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, actor, headers)
 
@@ -1710,6 +1797,7 @@ export class AgentSessionService {
     this.#activeWatchers.clear()
     this.#hisAuthByConversation.clear()
     this.#activeActorByConversation.clear()
+    this.#activeActorContextByConversation.clear()
     this.#lastTurnModelBySession.clear()
     this.#queuedBindingBySubmission.clear()
     this.#providers.close()
@@ -1908,6 +1996,7 @@ export class AgentSessionService {
     const providerDoc = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
     this.#hisAuthByConversation.delete(conversation.id)
     this.#activeActorByConversation.delete(conversation.id)
+    this.#activeActorContextByConversation.delete(conversation.id)
     if (providerDoc?.sessionId !== undefined) {
       this.#providers.clearSession(providerDoc.sessionId)
       for (const [subId, entry] of this.#queuedBindingBySubmission) {
@@ -2047,6 +2136,7 @@ export class AgentSessionService {
     const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
     const approvedMemories = await this.#approvedMemoriesFor(actor)
     this.#activeActorByConversation.set(conversation.id, actor.actorId)
+    this.#activeActorContextByConversation.set(conversation.id, actor)
     this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
     this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
     if (!isBusy) {
@@ -3073,6 +3163,7 @@ export class AgentSessionService {
     const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
     const approvedMemories = await this.#approvedMemoriesFor(actor)
     this.#activeActorByConversation.set(conversation.id, actor.actorId)
+    this.#activeActorContextByConversation.set(conversation.id, actor)
     this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
     this.#bindEphemeralHisAuth(conversation.id, meta, headers)
     this.#devReflection.startTurn(conversation.id)

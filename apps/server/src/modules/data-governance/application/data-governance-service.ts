@@ -323,7 +323,7 @@ export class DataGovernanceService implements DataGovernancePort {
 
   syncCatalog() {
     const result = this.#adapter.syncWorkspaceCatalog()
-    // Ensure default workspace has an active hospital pack entry in catalog if none recorded yet.
+    // Ensure default workspace has active pack bindings for bundled baseline layers if none recorded yet.
     const activeHospital = this.#adapter.catalog.listActivePacks({
       scope: DEFAULT_WORKSPACE_SCOPE,
       packKind: 'hospital-config-pack',
@@ -339,6 +339,44 @@ export class DataGovernanceService implements DataGovernancePort {
         notes: 'Initial workspace hospital configuration pack binding',
       })
     }
+
+    const defaultLayerSeeds = [
+      {
+        packKind: 'reference-package',
+        preferredAssetId: 'clinmesh-cn-health',
+        notes: 'Initial workspace reference data package binding',
+      },
+      {
+        packKind: 'knowledge-package',
+        preferredAssetId: 'clinmesh-guidelines',
+        notes: 'Initial workspace clinical knowledge package binding',
+      },
+      {
+        packKind: 'case-pack',
+        preferredAssetId: 'clinmesh-authored-cases',
+        notes: 'Initial workspace authored case pack binding',
+      },
+    ] as const
+
+    for (const seed of defaultLayerSeeds) {
+      const existing = this.#adapter.catalog.listActivePacks({
+        scope: DEFAULT_WORKSPACE_SCOPE,
+        packKind: seed.packKind,
+      })
+      if (existing.length > 0) continue
+      const candidates = this.#adapter.catalog.listAssets({ packKind: seed.packKind })
+      const chosen = candidates.find(item => item.assetId === seed.preferredAssetId) ?? candidates[0]
+      if (chosen === undefined) continue
+      this.#adapter.catalog.activatePack({
+        scope: DEFAULT_WORKSPACE_SCOPE,
+        packKind: seed.packKind,
+        packId: chosen.assetId,
+        version: chosen.version,
+        activatedBy: 'system-boot',
+        notes: seed.notes,
+      })
+    }
+
     return result
   }
 

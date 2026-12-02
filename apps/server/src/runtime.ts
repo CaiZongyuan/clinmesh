@@ -878,11 +878,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           lakehouse: lakehouseService,
           onAttach: (port) => {
             lakehouse = port
+            agentRuntime.attachLakehouseBridge(port)
           },
           onDetach: () => {
             if (lakehouse === lakehouseService) {
               lakehouse = undefined
             }
+            agentRuntime.attachLakehouseBridge(undefined)
           },
         })
       }],
@@ -1058,11 +1060,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           agentMirage: mirageService,
           onAttach: (port) => {
             agentMirage = port
+            agentRuntime.attachMirageBridge(port)
           },
           onDetach: () => {
             if (agentMirage === mirageService) {
               agentMirage = undefined
             }
+            agentRuntime.attachMirageBridge(undefined)
           },
         })
       }],
@@ -1193,11 +1197,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     if (!moduleHost.bootedModules.includes('lakehouse') && lakehouse !== undefined) {
       const staleLakehouse = lakehouse
       lakehouse = undefined
+      agentRuntime.attachLakehouseBridge(undefined)
       staleLakehouse.close()
     }
     if (!moduleHost.bootedModules.includes('agent-mirage') && agentMirage !== undefined) {
       const staleMirage = agentMirage
       agentMirage = undefined
+      agentRuntime.attachMirageBridge(undefined)
       staleMirage.close()
     }
     dataGovernance.syncActiveBootState({

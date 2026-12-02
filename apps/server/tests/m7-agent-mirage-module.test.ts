@@ -2,7 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  agentSessionDetailSchema,
+  LLM_RUNTIME_HEADERS,
+} from '@clinmesh/contracts/agent-sessions'
 import { isDuckDbLoaded } from '@clinmesh/data-foundation/lakehouse'
+import {
+  fauxAssistantMessage,
+  fauxText,
+  fauxToolCall,
+  getCurrentSystemPrompt,
+  getCurrentTools,
+} from '@earendil-works/pi-ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AuditQuery } from '../src/kernel/index.ts'
 import { AGENT_MIRAGE_PORT } from '../src/modules/agent-mirage/ports.ts'
@@ -996,4 +1007,313 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       await runtime.close()
     }
   })
+
+  it('wires optional Mirage & DuckLake exploration tools into built-in pi-durable Assistant (admin full access, clinician RBAC-isolated, disabled hidden) and binds default workspace packs', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m7-assistant-bridge-'))
+    directories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+
+    async function waitForAssistantIdle(
+      runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+      cookie: string,
+      sessionId: string,
+      timeoutMs = 10_000,
+    ) {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const res = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+          headers: { cookie },
+        })
+        expect(res.status).toBe(200)
+        const detail = agentSessionDetailSchema.parse(await res.json())
+        if (detail.session.status === 'idle' && detail.messages.some(m => m.role === 'assistant')) {
+          return detail
+        }
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      throw new Error(`Timed out waiting for assistant session ${sessionId} to reach idle`)
+    }
+
+    // 1. Enabled boot: both `lakehouse` and `agent-mirage` ON
+    const seenAdminToolNames: string[] = []
+    let seenAdminSystemPrompt = ''
+    let adminStep = 0
+    const adminToolOutputs: string[] = []
+
+    const seenDoctorToolNames: string[] = []
+    let seenDoctorSystemPrompt = ''
+    let doctorStep = 0
+    const doctorToolOutputs: string[] = []
+    let currentRoleTag: 'admin' | 'doctor' = 'admin'
+
+    const enabledRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'enabled', 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage'],
+      mockTokensPerSecond: 10_000,
+      mockResponder: (context) => {
+        const lastToolResult = context.messages.findLast(m => m.role === 'toolResult')
+        const lastToolText = lastToolResult?.role === 'toolResult'
+          ? lastToolResult.content
+              .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+              .map(p => p.text)
+              .join('\n')
+          : ''
+
+        if (currentRoleTag === 'admin') {
+          if (adminStep === 0) {
+            seenAdminToolNames.push(...getCurrentTools(context.messages).map(t => t.name))
+            seenAdminSystemPrompt = getCurrentSystemPrompt(context.messages)
+          } else {
+            adminToolOutputs.push(lastToolText)
+          }
+          adminStep += 1
+          if (adminStep === 1) {
+            return fauxAssistantMessage([fauxToolCall('mirage_status', {})], { stopReason: 'toolUse' })
+          }
+          if (adminStep === 2) {
+            return fauxAssistantMessage([
+              fauxToolCall('mirage_exec', { command: 'ls /data/lakehouse' }),
+            ], { stopReason: 'toolUse' })
+          }
+          if (adminStep === 3) {
+            return fauxAssistantMessage([fauxToolCall('lakehouse_status', {})], { stopReason: 'toolUse' })
+          }
+          if (adminStep === 4) {
+            return fauxAssistantMessage([fauxToolCall('lakehouse_list_tables', {})], { stopReason: 'toolUse' })
+          }
+          if (adminStep === 5) {
+            return fauxAssistantMessage([
+              fauxToolCall('lakehouse_query_table', { tableName: 'clinical_observations', limit: 10 }),
+            ], { stopReason: 'toolUse' })
+          }
+          return fauxAssistantMessage([fauxText('已完成 Mirage 与 DuckLake 湖仓核查。')])
+        }
+
+        if (doctorStep === 0) {
+          seenDoctorToolNames.push(...getCurrentTools(context.messages).map(t => t.name))
+          seenDoctorSystemPrompt = getCurrentSystemPrompt(context.messages)
+        } else {
+          doctorToolOutputs.push(lastToolText)
+        }
+        doctorStep += 1
+        if (doctorStep === 1) {
+          return fauxAssistantMessage([fauxToolCall('mirage_status', {})], { stopReason: 'toolUse' })
+        }
+        if (doctorStep === 2) {
+          return fauxAssistantMessage([
+            fauxToolCall('mirage_exec', { command: 'cat /data/lakehouse/status.json' }),
+          ], { stopReason: 'toolUse' })
+        }
+        if (doctorStep === 3) {
+          return fauxAssistantMessage([
+            fauxToolCall('mirage_exec', { command: 'cat /data/reference/status.json' }),
+          ], { stopReason: 'toolUse' })
+        }
+        return fauxAssistantMessage([fauxText('已完成医生只读探索核查。')])
+      },
+    })
+
+    try {
+      const adminCookie = await signIn(enabledRuntime, password, 'admin@demo.clinmesh.local')
+      const doctorCookie = await signIn(enabledRuntime, password, 'doctor@demo.clinmesh.local')
+
+      // Verify default workspace pack bindings include hospital-config, reference, knowledge & case-pack
+      const packsResp = await enabledRuntime.app.request('/api/data/v1/packs?scope=workspace:workspace-demo', {
+        headers: { cookie: adminCookie },
+      })
+      expect(packsResp.status).toBe(200)
+      const packsBody = await packsResp.json() as {
+        active: Array<{ scope: string; packKind: string; packId: string }>
+      }
+      const wsActiveKinds = new Map(
+        packsBody.active
+          .filter(rec => rec.scope === 'workspace:workspace-demo')
+          .map(rec => [rec.packKind, rec.packId]),
+      )
+      expect(wsActiveKinds.get('hospital-config-pack')).toBe('cn-renhe-general')
+      expect(wsActiveKinds.get('reference-package')).toBe('clinmesh-cn-health')
+      expect(wsActiveKinds.get('knowledge-package')).toBe('clinmesh-guidelines')
+      expect(wsActiveKinds.get('case-pack')).toBe('clinmesh-authored-cases')
+
+      // Ingest FHIR bundle into DuckLake so tables have live rows + hidden index diagnosis
+      const pipelineResp = await enabledRuntime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+        method: 'POST',
+        headers: {
+          cookie: adminCookie,
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          bundle: buildMinimalDeidentifiedBundle('assistant-bridge-patient'),
+          datasetId: 'assistant-bridge-fhir-demo',
+          version: '1.0.0',
+          origin: 'open-dataset',
+          classification: 'public-deidentified',
+          source: { publisher: 'PhysioNet Demo', sourceId: 'assistant-bridge-demo' },
+          license: { id: 'CC0-1.0', redistribution: true },
+          deidentification: {
+            attestedBy: 'Data Steward',
+            attestedAt: '2026-12-01T00:00:00Z',
+            method: 'Safe Harbor',
+            noDirectIdentifiers: true,
+          },
+          packId: 'assistant-bridge-case-pack',
+          packVersion: '1.0.0',
+          caseId: 'case-assistant-bridge-001',
+        }),
+      })
+      expect(pipelineResp.status).toBe(201)
+
+      // 1a. Administrator session gets all 5 optional tools and executes them end-to-end
+      currentRoleTag = 'admin'
+      const adminCreate = await enabledRuntime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+        body: JSON.stringify({}),
+      })
+      expect(adminCreate.status).toBe(201)
+      const adminSessionId = agentSessionDetailSchema.parse(await adminCreate.json()).session.sessionId
+
+      const adminSend = await enabledRuntime.app.request(`/api/agents/sessions/${adminSessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        },
+        body: JSON.stringify({ content: '帮我用 Mirage 和 DuckLake 查看当前湖仓宽表数据' }),
+      })
+      expect(adminSend.status).toBe(202)
+      await waitForAssistantIdle(enabledRuntime, adminCookie, adminSessionId)
+
+      expect(seenAdminToolNames).toEqual(expect.arrayContaining([
+        'mirage_status',
+        'mirage_exec',
+        'lakehouse_status',
+        'lakehouse_list_tables',
+        'lakehouse_query_table',
+      ]))
+      expect(seenAdminSystemPrompt).toContain('Mirage 只读虚拟文件系统探索')
+      expect(seenAdminSystemPrompt).toContain('DuckLake 科研湖仓分析')
+
+      expect(JSON.parse(adminToolOutputs[0]!)).toMatchObject({
+        enabled: true,
+        roleCode: 'administrator',
+        lakehouseAttached: true,
+      })
+      expect(JSON.parse(adminToolOutputs[1]!)).toMatchObject({ exitCode: 0 })
+      expect((JSON.parse(adminToolOutputs[1]!) as { stdout: string }).stdout).toContain('tables')
+      expect(JSON.parse(adminToolOutputs[2]!)).toMatchObject({ tableCount: expect.any(Number) })
+      expect(adminToolOutputs[3]).toContain('clinical_observations')
+      expect(adminToolOutputs[4]).toContain('8480-6')
+      expect(adminToolOutputs[4]).toContain('146')
+
+      // 1b. Doctor session gets Mirage tools ONLY (zero Lakehouse tools) and remains isolated from admin mounts
+      currentRoleTag = 'doctor'
+      const doctorCreate = await enabledRuntime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
+        body: JSON.stringify({}),
+      })
+      expect(doctorCreate.status).toBe(201)
+      const doctorSessionId = agentSessionDetailSchema.parse(await doctorCreate.json()).session.sessionId
+
+      const doctorSend = await enabledRuntime.app.request(`/api/agents/sessions/${doctorSessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        },
+        body: JSON.stringify({ content: '用 Mirage 查看可用只读目录与参考摘要' }),
+      })
+      expect(doctorSend.status).toBe(202)
+      await waitForAssistantIdle(enabledRuntime, doctorCookie, doctorSessionId)
+
+      expect(seenDoctorToolNames).toEqual(expect.arrayContaining(['mirage_status', 'mirage_exec']))
+      expect(seenDoctorToolNames).not.toContain('lakehouse_status')
+      expect(seenDoctorToolNames).not.toContain('lakehouse_list_tables')
+      expect(seenDoctorToolNames).not.toContain('lakehouse_query_table')
+      expect(seenDoctorSystemPrompt).toContain('Mirage 只读虚拟文件系统探索')
+      expect(seenDoctorSystemPrompt).not.toContain('DuckLake 科研湖仓分析')
+
+      expect(JSON.parse(doctorToolOutputs[0]!)).toMatchObject({
+        enabled: true,
+        roleCode: 'outpatient-doctor',
+        restrictedMounts: expect.arrayContaining(['/data/lakehouse', '/data/catalog']),
+      })
+      const doctorLakehouseExec = JSON.parse(doctorToolOutputs[1]!) as { exitCode: number; stdout: string }
+      expect(doctorLakehouseExec.exitCode).toBe(0)
+      expect(JSON.parse(doctorLakehouseExec.stdout)).toMatchObject({ restricted: true })
+      expect(doctorLakehouseExec.stdout).not.toContain('隐蔽真值')
+
+      const doctorRefExec = JSON.parse(doctorToolOutputs[2]!) as { exitCode: number; stdout: string }
+      expect(doctorRefExec.exitCode).toBe(0)
+      expect(doctorRefExec.stdout).toContain('cn-renhe-general')
+    } finally {
+      await enabledRuntime.close()
+    }
+
+    // 2. Disabled boot (default): ZERO Mirage or DuckLake tools exposed to built-in Assistant
+    const disabledToolNames: string[] = []
+    let disabledSystemPrompt = ''
+    const disabledRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'disabled', 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      mockTokensPerSecond: 10_000,
+      mockResponder: (context) => {
+        disabledToolNames.push(...getCurrentTools(context.messages).map(t => t.name))
+        disabledSystemPrompt = getCurrentSystemPrompt(context.messages)
+        return fauxAssistantMessage([fauxText('默认轻量模式就绪。')])
+      },
+    })
+    try {
+      expect(disabledRuntime.moduleHost.bootedModules).not.toContain('agent-mirage')
+      expect(disabledRuntime.moduleHost.bootedModules).not.toContain('lakehouse')
+      const adminCookie = await signIn(disabledRuntime, password, 'admin@demo.clinmesh.local')
+      const createResp = await disabledRuntime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+        body: JSON.stringify({}),
+      })
+      expect(createResp.status).toBe(201)
+      const sessionId = agentSessionDetailSchema.parse(await createResp.json()).session.sessionId
+
+      const sendResp = await disabledRuntime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        },
+        body: JSON.stringify({ content: '检查默认模式工具集' }),
+      })
+      expect(sendResp.status).toBe(202)
+      await waitForAssistantIdle(disabledRuntime, adminCookie, sessionId)
+
+      expect(disabledToolNames).not.toContain('mirage_status')
+      expect(disabledToolNames).not.toContain('mirage_exec')
+      expect(disabledToolNames).not.toContain('lakehouse_status')
+      expect(disabledToolNames).not.toContain('lakehouse_list_tables')
+      expect(disabledToolNames).not.toContain('lakehouse_query_table')
+      expect(disabledSystemPrompt).not.toContain('Mirage 只读虚拟文件系统探索')
+      expect(disabledSystemPrompt).not.toContain('DuckLake 科研湖仓分析')
+    } finally {
+      await disabledRuntime.close()
+    }
+  }, 30_000)
 })

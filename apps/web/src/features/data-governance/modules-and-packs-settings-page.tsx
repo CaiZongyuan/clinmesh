@@ -1309,11 +1309,18 @@ export function ModulesAndPacksSettingsPage({
         >
           <Alert data-testid="epoch-immutability-callout">
             <ShieldCheckIcon aria-hidden="true" className="text-info" />
-            <AlertTitle>{zh ? 'Epoch 版本冻结不变量' : 'Epoch Version Freeze Invariant'}</AlertTitle>
-            <AlertDescription>
-              {zh
-                ? `当前运行中 Epoch（${activeEpoch}）已永久冻结其医院配置与参考数据版本，任何切换操作都不会篡改历史 Epoch 数据。点击“应用并开启新 Epoch”会将版本写入 ${workspaceScope} 并立即热重置出新 Epoch。`
-                : `Active Epoch (${activeEpoch}) is permanently frozen and immutable. "Apply & Start New Epoch" binds the selected pack at ${workspaceScope} and starts a fresh Epoch hot without restarting the server.`}
+            <AlertTitle>{zh ? 'Epoch 版本冻结与状态说明' : 'Epoch Version Freeze & Status Guide'}</AlertTitle>
+            <AlertDescription className="space-y-1.5">
+              <p>
+                {zh
+                  ? `当前运行中 Epoch（${activeEpoch}）已永久冻结其医院配置与参考数据版本，任何切换操作都不会篡改历史 Epoch 数据。点击“应用并开启新 Epoch”会将版本写入 ${workspaceScope} 并立即热重置出新 Epoch。`
+                  : `Active Epoch (${activeEpoch}) is permanently frozen and immutable. "Apply & Start New Epoch" binds the selected pack at ${workspaceScope} and starts a fresh Epoch hot without restarting the server.`}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {zh
+                  ? '状态说明：“工作区活跃”表示下次新 Epoch 的目标版本，“工作区未绑定”表示该分类按需使用、尚未为工作区指定目标包；“已安装本地包”与“声明式配置”带完整文件清单并支持 SHA-256 校验，“目录已登记”为系统从仓内锁文件同步至 Data Catalog 的清单元数据（尚非 clinmesh.pack.v1 便携包，因此不启用包体校验）。'
+                  : 'Legend: "Workspace" marks the target version for the next Epoch; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" include full file manifests for SHA-256 verification, while "Catalog manifest" entries are repository lock metadata registered in Data Catalog (not a packaged clinmesh.pack.v1 bundle).'}
+              </p>
             </AlertDescription>
           </Alert>
 
@@ -1361,7 +1368,14 @@ export function ModulesAndPacksSettingsPage({
                           </Badge>
                         ))
                       ) : (
-                        <Badge variant="outline">
+                        <Badge
+                          title={
+                            zh
+                              ? '该分类尚未在当前工作区绑定目标包版本；可按需点击下方条目的“应用并开启新 Epoch”完成绑定。'
+                              : 'No target pack version is pinned at workspace scope yet; click "Apply & New Epoch" on any entry to bind on demand.'
+                          }
+                          variant="outline"
+                        >
                           {zh ? '工作区未绑定' : 'Unbound'}
                         </Badge>
                       )}
@@ -1406,11 +1420,26 @@ export function ModulesAndPacksSettingsPage({
                                   <Badge variant="success">{zh ? '当前活跃' : 'Active'}</Badge>
                                 ) : null}
                                 {entry.installed ? (
-                                  <Badge variant="info">{zh ? '已安装本地包' : 'Installed bundle'}</Badge>
+                                  <Badge
+                                    title={zh ? '已完整安装至本地 .data/packs/ 的 clinmesh.pack.v1 便携包，支持 SHA-256 校验。' : 'Installed clinmesh.pack.v1 bundle under .data/packs/ with SHA-256 verification.'}
+                                    variant="info"
+                                  >
+                                    {zh ? '已安装本地包' : 'Installed bundle'}
+                                  </Badge>
                                 ) : entry.declarative ? (
-                                  <Badge variant="secondary">{zh ? '声明式配置' : 'Declarative'}</Badge>
+                                  <Badge
+                                    title={zh ? '仓内声明式配置包目录，包含完整文件清单并支持 SHA-256 校验。' : 'Declarative repository pack directory with file manifest verification.'}
+                                    variant="secondary"
+                                  >
+                                    {zh ? '声明式配置' : 'Declarative'}
+                                  </Badge>
                                 ) : (
-                                  <Badge variant="outline">{zh ? '目录已登记' : 'Catalog manifest'}</Badge>
+                                  <Badge
+                                    title={zh ? '仅在 Data Catalog 登记了仓内锁文件/资产元数据，尚未打包为 clinmesh.pack.v1 本地便携包。' : 'Registered in Data Catalog from repository metadata; not yet packaged as a local clinmesh.pack.v1 bundle.'}
+                                    variant="outline"
+                                  >
+                                    {zh ? '目录已登记' : 'Catalog manifest'}
+                                  </Badge>
                                 )}
                                 {entry.classification ? (
                                   <Badge className="font-mono text-[10px]" variant="outline">
@@ -1450,6 +1479,13 @@ export function ModulesAndPacksSettingsPage({
                                 disabled={!entry.canVerify || isVerifyingThis}
                                 onClick={() => verifyPackMutation.mutate(entry)}
                                 size="xs"
+                                title={
+                                  !entry.canVerify
+                                    ? (zh
+                                        ? '“目录已登记”条目仅为资产清单元数据，未打包为 clinmesh.pack.v1 本地便携包，无需包体 SHA-256 校验。'
+                                        : 'Catalog manifest entries track metadata only and do not have a local clinmesh.pack.v1 checksums.json bundle to verify.')
+                                    : undefined
+                                }
                                 type="button"
                                 variant="outline"
                               >
