@@ -795,4 +795,272 @@ describe('useClinicianChatController (#626)', () => {
     expect(deletedIds).toEqual([])
     expect(result.current.composerText).toBe('离线未确认草稿')
   })
+
+  const createControllerFixture = () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const opts: UseClinicianChatControllerOptions = {
+      locale: 'zh-CN',
+      session: SESSION_CONTEXT,
+      listEncounterId: 'enc-1',
+      open: true,
+      defaultPresentationEnabled: false,
+      clinicalEntitiesMode: 'session-bound',
+      newSessionScope: { encounterId: 'enc-1', caseId: 'case-1', patientId: 'pat-1' },
+      autoSelectMode: 'manual',
+      focusedArtifact: null,
+      anchorContainerRef: createRef<HTMLDivElement>(),
+    }
+    return renderHook(() => useClinicianChatController(opts), {
+      wrapper: createWrapper(queryClient),
+    })
+  }
+
+  it('reconciles full-window forked turns via lastMessageId/updatedAt without deleting (#655)', async () => {
+    const deletedIds: string[] = []
+    const getReconcileHits: string[] = []
+
+    const makeWindowMessages = (startEntryId: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const entryId = startEntryId + idx
+        return {
+          id: `entry-${entryId}`,
+          entryId,
+          role: idx % 2 === 0 ? 'user' as const : 'assistant' as const,
+          createdAt: '2026-12-02T01:00:00.000Z',
+          blocks: [{ type: 'text' as const, text: `历史消息 #${entryId}` }],
+          stopReason: idx % 2 === 1 ? 'stop' : null,
+          errorMessage: null,
+          streaming: false,
+        }
+      })
+
+    const sourceMessages = makeWindowMessages(1, 500)
+    const forkedInitialMessages = makeWindowMessages(1, 500)
+    const forkedCompletedMessages = makeWindowMessages(2, 500)
+    const sourceDetail = makeDetail(
+      { sessionId: 'asess-src-500', messageCount: 500, updatedAt: '2026-12-02T01:00:00.000Z' },
+      { messages: sourceMessages },
+    )
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return new Response(JSON.stringify({ sessions: [sourceDetail.session] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-src-500' && method === 'GET') {
+        return new Response(JSON.stringify(sourceDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-src-500/fork' && method === 'POST') {
+        return new Response(JSON.stringify(makeDetail(
+          {
+            sessionId: 'asess-fork-500',
+            forkedFromSessionId: 'asess-src-500',
+            messageCount: 500,
+            status: 'idle',
+            updatedAt: '2026-12-02T01:00:00.000Z',
+          },
+          { messages: forkedInitialMessages },
+        )), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-fork-500/messages' && method === 'POST') {
+        throw new TypeError('Failed to fetch')
+      }
+      if (url.pathname === '/api/agents/sessions/asess-fork-500' && method === 'GET') {
+        getReconcileHits.push('asess-fork-500')
+        return new Response(JSON.stringify(makeDetail(
+          {
+            sessionId: 'asess-fork-500',
+            forkedFromSessionId: 'asess-src-500',
+            messageCount: 500,
+            status: 'idle',
+            updatedAt: '2026-12-02T01:00:05.000Z',
+          },
+          { messages: forkedCompletedMessages },
+        )), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-fork-500' && method === 'DELETE') {
+        deletedIds.push('asess-fork-500')
+        return new Response(JSON.stringify({ deleted: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const { result } = createControllerFixture()
+    act(() => {
+      result.current.selectExistingSession('asess-src-500')
+    })
+    await waitFor(() => {
+      expect(result.current.activeDetail?.messages).toHaveLength(500)
+    })
+    act(() => {
+      result.current.handleEditAndBranch(sourceMessages[498]!)
+    })
+    act(() => {
+      result.current.setComposerText('满500窗口分叉后的修改消息')
+    })
+    act(() => {
+      result.current.handleSend()
+    })
+    await waitFor(() => {
+      expect(result.current.selectedSessionId).toBe('asess-fork-500')
+      expect(result.current.activeDetail?.messages.at(-1)?.id).toBe('entry-501')
+    })
+    expect(deletedIds).toEqual([])
+    expect(getReconcileHits).toContain('asess-fork-500')
+  })
+
+  it('reconciles unstructured proxy 503 responses before deciding to keep or delete fresh sessions (#655)', async () => {
+    const deletedIds: string[] = []
+    const getReconcileHits: string[] = []
+    let createSeq = 0
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return new Response(JSON.stringify({ sessions: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions' && method === 'POST') {
+        createSeq += 1
+        return new Response(JSON.stringify(makeDetail(
+          { sessionId: `asess-proxy-503-${createSeq}`, messageCount: 0, updatedAt: '2026-12-02T02:00:00.000Z' },
+          { messages: [] },
+        )), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      if (/^\/api\/agents\/sessions\/asess-proxy-503-\d+\/messages$/.test(url.pathname) && method === 'POST') {
+        return new Response('<html>503 Service Temporarily Unavailable</html>', {
+          status: 503,
+          headers: { 'content-type': 'text/html' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-proxy-503-1' && method === 'GET') {
+        getReconcileHits.push('asess-proxy-503-1')
+        return new Response(JSON.stringify(makeDetail(
+          { sessionId: 'asess-proxy-503-1', status: 'running', messageCount: 1, updatedAt: '2026-12-02T02:00:02.000Z' },
+          {
+            messages: [{
+              id: 'entry-503-1',
+              entryId: 1,
+              role: 'user',
+              createdAt: '2026-12-02T02:00:02.000Z',
+              blocks: [{ type: 'text', text: '网关503但已入队的消息' }],
+              stopReason: null,
+              errorMessage: null,
+              streaming: false,
+            }],
+          },
+        )), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-proxy-503-2' && method === 'GET') {
+        getReconcileHits.push('asess-proxy-503-2')
+        return new Response(JSON.stringify(makeDetail(
+          { sessionId: 'asess-proxy-503-2', status: 'idle', messageCount: 0, updatedAt: '2026-12-02T02:00:00.000Z' },
+          { messages: [] },
+        )), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (/^\/api\/agents\/sessions\/asess-proxy-503-\d+$/.test(url.pathname) && method === 'DELETE') {
+        deletedIds.push(url.pathname.split('/').pop() ?? '')
+        return new Response(JSON.stringify({ deleted: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const { result } = createControllerFixture()
+
+    // Accepted turn behind unstructured proxy 503 -> reconcile & keep
+    act(() => {
+      result.current.setComposerText('网关503但已入队的消息')
+    })
+    act(() => {
+      result.current.handleSend()
+    })
+    await waitFor(() => {
+      expect(result.current.selectedSessionId).toBe('asess-proxy-503-1')
+      expect(result.current.activeDetail?.session.status).toBe('running')
+    })
+    expect(deletedIds).toEqual([])
+    expect(getReconcileHits).toContain('asess-proxy-503-1')
+
+    // Untouched empty session behind unstructured proxy 503 -> reconcile & clean up
+    act(() => {
+      result.current.startNewDraftSession()
+      result.current.setComposerText('网关503且确实未落库')
+    })
+    act(() => {
+      result.current.handleSend()
+    })
+    await waitFor(() => {
+      expect(deletedIds).toContain('asess-proxy-503-2')
+    })
+    expect(getReconcileHits).toContain('asess-proxy-503-2')
+  })
+
+  it('immediately deletes fresh empty sessions on confirmed pre-submission 503 without GET reconciliation (#655)', async () => {
+    const deletedIds: string[] = []
+    const getReconcileHits: string[] = []
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return new Response(JSON.stringify({ sessions: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions' && method === 'POST') {
+        return new Response(JSON.stringify(makeDetail(
+          { sessionId: 'asess-unconfigured-503', messageCount: 0, updatedAt: '2026-12-02T02:00:00.000Z' },
+          { messages: [] },
+        )), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-unconfigured-503/messages' && method === 'POST') {
+        return new Response(JSON.stringify({
+          error: { code: 'LLM_PROVIDER_UNCONFIGURED', message: '未配置模型 API Key' },
+        }), { status: 503, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-unconfigured-503' && method === 'GET') {
+        getReconcileHits.push('asess-unconfigured-503')
+        return new Response('{}', { status: 404 })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-unconfigured-503' && method === 'DELETE') {
+        deletedIds.push('asess-unconfigured-503')
+        return new Response(JSON.stringify({ deleted: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const { result } = createControllerFixture()
+    act(() => {
+      result.current.setComposerText('未配置模型Key直接拒绝')
+    })
+    act(() => {
+      result.current.handleSend()
+    })
+    await waitFor(() => {
+      expect(deletedIds).toEqual(['asess-unconfigured-503'])
+    })
+    expect(getReconcileHits).toEqual([])
+  })
 })
