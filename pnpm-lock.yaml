@@ -537,6 +537,10 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 4.1.11(@types/node@26.2.0)(jsdom@30.0.1(@noble/hashes@2.3.0))(vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.50.0)(tsx@4.23.12)(yaml@2.8.1))
+    optionalDependencies:
+      '@duckdb/node-api':
+        specifier: 1.4.5-r.1
+        version: 1.4.5-r.1
 
   packages/ontology:
     dependencies:
@@ -989,6 +993,42 @@ packages:
 
   '@drizzle-team/brocli@0.10.2':
     resolution: {integrity: sha512-z33Il7l5dKjUgGULTqBsQBQwckHh5AbIuxhdsIxDDiZAzBOrZO6q9ogcWC65kU382AfynTfgNumVcNIjuIua6w==}
+
+  '@duckdb/node-api@1.4.5-r.1':
+    resolution: {integrity: sha512-lXPfeJclmhTGhBBnfVXy4siuGNpa8QaUIQGAWlDirC92Dq5fELdITI/LihiFDh5Gz7aM8AN9stCGIH891uv1oQ==}
+
+  '@duckdb/node-bindings-darwin-arm64@1.4.5-r.1':
+    resolution: {integrity: sha512-daWqehxIQX5Fnlbkp+yTX2A7rrlXWzfMYNLqil+kZXI7zKG7D/EmT+gWcgSL8N9Jo0fR9RBo8CtzUlR/AaRL5Q==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@duckdb/node-bindings-darwin-x64@1.4.5-r.1':
+    resolution: {integrity: sha512-iTtnNyVXF8zbdlxOe+Rgjcbbv+4WCkWYGfK3ejCwhaqBc8DH07fWPP5ZGtSbUDs/LDOvV/4k3IGD9hXaNTBmPw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@duckdb/node-bindings-linux-arm64@1.4.5-r.1':
+    resolution: {integrity: sha512-hDGBZDU5fum/4VDa/PFXUReZKb6ijOx63n10CZUKyY7tnZUV3K3/VpGdCpFyv+jwGuB2M27HpTwMtFYulRmGPQ==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@duckdb/node-bindings-linux-x64@1.4.5-r.1':
+    resolution: {integrity: sha512-/0lEDmIx3crdopnz9snXnJGm1tvf6pqowX/LvycMnKYMAfpeXiQDLjAqgCJ4+95O4Y6An+Fgy6e4m7WW7ZYxVg==}
+    cpu: [x64]
+    os: [linux]
+
+  '@duckdb/node-bindings-win32-arm64@1.4.5-r.1':
+    resolution: {integrity: sha512-j+2s9yYlQW1lkGydObiZCPfmW6GzvqgYF42IPY0b9laENFvGz6tD5dwfZ8E41L5vwFSaK1AhjOZ6NFcCMQEPtg==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@duckdb/node-bindings-win32-x64@1.4.5-r.1':
+    resolution: {integrity: sha512-4a1FmopqCbJgtUwDswEAzozCbSOR+waiJyAl4K9LHfACV897e72w/XZQT9kHEw36GJE03uWJIyqHlcV+WA+tXA==}
+    cpu: [x64]
+    os: [win32]
+
+  '@duckdb/node-bindings@1.4.5-r.1':
+    resolution: {integrity: sha512-yIXjn8PcB/twK5qzlGyAYflWS7SOc+Pw2GSDzXOszL2uDWthozMj44c3kCWFVLx8P1lfjXw7N9Fjca+uBQpn6Q==}
 
   '@earendil-works/chord@1.7.0':
     resolution: {integrity: sha512-/zBlRrJkNbw0dJ4OrUzk08PC48mzOIFZQKTUE1qxQUWoPlf/xms95lEigzC30MllS+k5qqih7Clg0cTzYgPs1w==}
@@ -5391,6 +5431,39 @@ snapshots:
       '@dicebear/core': 9.4.2
 
   '@drizzle-team/brocli@0.10.2': {}
+
+  '@duckdb/node-api@1.4.5-r.1':
+    dependencies:
+      '@duckdb/node-bindings': 1.4.5-r.1
+    optional: true
+
+  '@duckdb/node-bindings-darwin-arm64@1.4.5-r.1':
+    optional: true
+
+  '@duckdb/node-bindings-darwin-x64@1.4.5-r.1':
+    optional: true
+
+  '@duckdb/node-bindings-linux-arm64@1.4.5-r.1':
+    optional: true
+
+  '@duckdb/node-bindings-linux-x64@1.4.5-r.1':
+    optional: true
+
+  '@duckdb/node-bindings-win32-arm64@1.4.5-r.1':
+    optional: true
+
+  '@duckdb/node-bindings-win32-x64@1.4.5-r.1':
+    optional: true
+
+  '@duckdb/node-bindings@1.4.5-r.1':
+    optionalDependencies:
+      '@duckdb/node-bindings-darwin-arm64': 1.4.5-r.1
+      '@duckdb/node-bindings-darwin-x64': 1.4.5-r.1
+      '@duckdb/node-bindings-linux-arm64': 1.4.5-r.1
+      '@duckdb/node-bindings-linux-x64': 1.4.5-r.1
+      '@duckdb/node-bindings-win32-arm64': 1.4.5-r.1
+      '@duckdb/node-bindings-win32-x64': 1.4.5-r.1
+    optional: true
 
   '@earendil-works/chord@1.7.0(esbuild@0.25.12)(react@19.3.1)(ws@8.23.0)':
     dependencies:

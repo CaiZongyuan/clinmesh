@@ -1,4 +1,4 @@
-import type { ArtifactRemoteConfig } from '@clinmesh/contracts/data-foundation'
+import type { ArtifactRemoteConfig, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
 import type {
   CatalogAssetRecord,
   CatalogContractRecord,
@@ -8,12 +8,14 @@ import type {
   LineageGraph,
 } from '@clinmesh/data-foundation/catalog'
 import type {
+  DataPackManager,
   DiscoveredPackRecord,
   InstalledPackRecord,
   PackVerificationReport,
 } from '@clinmesh/data-foundation/packs'
 import type { SyncWorkspaceDataCatalogResult } from '@clinmesh/data-foundation/repo-inventory'
 import type { RedactedRemoteCredential } from '@clinmesh/data-foundation/secrets'
+import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
 import {
   createPortToken,
   type AssemblyChangeDiff,
@@ -28,6 +30,8 @@ import {
   type CanonicalModuleDescriptor,
   type CatalogAssetsQuery,
   type PackActivateRequest,
+  type PackExportRequest,
+  type PackImportRequest,
   type PackListQuery,
   type PackRollbackRequest,
   type PackSwitchRequest,
@@ -129,14 +133,40 @@ export type SupervisedRestartHandler = (input: {
   readonly profile: RuntimeAssemblyProfile
 }) => Promise<void> | void
 
+export interface PackExportResult {
+  readonly packId: string
+  readonly version: string
+  readonly packKind: PackKind
+  readonly outputDir: string
+  readonly manifestSha256: string
+  readonly verifiedFileCount: number
+}
+
+export interface VerifiedInstalledPackView {
+  readonly packId: string
+  readonly version: string
+  readonly packKind: PackKind
+  readonly installDir: string
+  readonly bundleDir: string
+  readonly payloadDir: string
+  readonly manifest: ClinMeshPackManifest
+}
+
 export interface DataGovernancePort {
   readonly catalog: DataCatalogStore
+  readonly blobStore: BlobStorePort
+  readonly packManager: DataPackManager
+  readonly dataDir: string
+  readonly runtimeDataDir: string
   syncCatalog(): SyncWorkspaceDataCatalogResult
   listAssets(filter?: CatalogAssetsQuery): CatalogAssetRecord[]
   inspectAsset(assetId: string, version?: string): AssetInspectionView
   getAssetSchema(assetId: string, version?: string): AssetSchemaView
   listPacks(filter?: PackListQuery): Promise<PackListView>
   verifyPack(input: PackVerifyRequest): Promise<PackVerificationReport>
+  exportPack(input: PackExportRequest): Promise<PackExportResult>
+  importPack(input: PackImportRequest): Promise<InstalledPackRecord>
+  resolveVerifiedInstalledPack(packId: string, version: string): Promise<VerifiedInstalledPackView>
   activatePack(actorId: string, input: PackActivateRequest): Promise<{
     readonly activation: CatalogPackActivationRecord
     readonly effectiveFor: 'next-epoch'

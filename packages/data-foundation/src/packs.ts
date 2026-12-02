@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
-import { dirname, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   clinMeshAssetManifestSchema,
   clinMeshPackManifestSchema,
@@ -26,6 +26,7 @@ import {
 import type { RemoteCredentialStore } from './secrets.ts'
 import {
   assertSafeStorageKey,
+  atomicWriteFile,
   computeFileSha256AndSize,
   contentAddressedBlobKey,
   renameWithRetry,
@@ -158,6 +159,109 @@ export interface DataPackManagerOptions {
   readonly packsRootDir?: string
   readonly fetchImpl?: typeof fetch
   readonly adapterFactory?: (remote: ArtifactRemoteConfig) => Promise<ArtifactDistributionPort> | ArtifactDistributionPort
+}
+
+function canonicalizePathForContainment(targetPath: string): string {
+  const absolutePath = resolve(targetPath)
+  const tailSegments: string[] = []
+  let cursor = absolutePath
+  while (!existsSync(cursor)) {
+    try {
+      if (lstatSync(cursor).isSymbolicLink()) {
+        throw new Error(`INVALID_PATH: path "${targetPath}" contains a dangling symlink`)
+      }
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error
+      }
+    }
+    const parent = dirname(cursor)
+    if (parent === cursor) return absolutePath
+    tailSegments.unshift(basename(cursor))
+    cursor = parent
+  }
+  const realBase = realpathSync(cursor)
+  return tailSegments.length === 0 ? realBase : join(realBase, ...tailSegments)
+}
+
+function isRelativeWithin(rel: string): boolean {
+  return rel.length > 0 && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel)
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  const normA = process.platform === 'win32' ? a.toLowerCase() : a
+  const normB = process.platform === 'win32' ? b.toLowerCase() : b
+  if (normA === normB) return true
+  if (isRelativeWithin(relative(normA, normB))) return true
+  if (isRelativeWithin(relative(normB, normA))) return true
+  return false
+}
+
+function resolveVerifiedRegularBundleFile(bundleDir: string, relPosix: string): string {
+  const safeKey = assertSafeStorageKey(relPosix)
+  const absRoot = resolve(bundleDir)
+  const realRoot = realpathSync(absRoot)
+  const segments = safeKey.split('/')
+
+  let cursor = absRoot
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    cursor = resolve(cursor, segments[idx]!)
+    const isFinal = idx === segments.length - 1
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(cursor)
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new Error(`PACK_TAMPER_DETECTED: required bundle file "${safeKey}" is missing`)
+      }
+      throw error
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `PACK_SYMLINK_FORBIDDEN: bundle path "${safeKey}" contains forbidden symlink at "${segments.slice(0, idx + 1).join('/')}"`,
+      )
+    }
+    if (!isFinal && !stat.isDirectory()) {
+      throw new Error(`PATH_TRAVERSAL_BLOCKED: bundle path "${safeKey}" has non-directory parent segment`)
+    }
+    if (isFinal && !stat.isFile()) {
+      throw new Error(`PACK_TAMPER_DETECTED: bundle entry "${safeKey}" must be a regular file`)
+    }
+  }
+
+  const realTarget = realpathSync(cursor)
+  const relReal = relative(realRoot, realTarget)
+  if (relReal.length === 0 || relReal.startsWith('..') || isAbsolute(relReal)) {
+    throw new Error(`PATH_TRAVERSAL_BLOCKED: bundle file "${safeKey}" escapes bundle directory "${realRoot}"`)
+  }
+  return realTarget
+}
+
+async function copyVerifiedBundleFiles(
+  sourceBundleDir: string,
+  manifest: ClinMeshPackManifest,
+  destBundleDir: string,
+): Promise<void> {
+  const absDestRoot = resolve(destBundleDir)
+  await mkdir(absDestRoot, { recursive: true })
+
+  const relPaths: string[] = [
+    'manifest.json',
+    'checksums.json',
+    ...manifest.payloadFiles.map(entry => `payload/${assertSafeStorageKey(entry.path)}`),
+  ]
+
+  for (const relPath of relPaths) {
+    const srcPath = resolveVerifiedRegularBundleFile(sourceBundleDir, relPath)
+    const destPath = resolve(absDestRoot, ...relPath.split('/'))
+    const relDest = relative(absDestRoot, destPath)
+    if (relDest.length === 0 || relDest.startsWith('..') || isAbsolute(relDest)) {
+      throw new Error(`PATH_TRAVERSAL_BLOCKED: destination path "${relPath}" escapes "${absDestRoot}"`)
+    }
+    const buf = await readFile(srcPath)
+    const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+    await atomicWriteFile(destPath, bytes)
+  }
 }
 
 async function scanPayloadDirForExtrasAndSymlinks(
@@ -431,6 +535,148 @@ export class DataPackManager {
       if (!swappedIntoPlace) {
         await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
       }
+    }
+  }
+
+  async installFromBundleDir(sourceBundleDir: string): Promise<InstalledPackRecord> {
+    const absSourceBundleDir = resolve(sourceBundleDir)
+    // Reject symlinks on manifest.json and checksums.json before parsing/verifying.
+    resolveVerifiedRegularBundleFile(absSourceBundleDir, 'manifest.json')
+    resolveVerifiedRegularBundleFile(absSourceBundleDir, 'checksums.json')
+
+    const verifiedSource = await verifyBundleDirectory(absSourceBundleDir)
+    const manifest = verifiedSource.manifest
+    const dirs = this.#packInstallDirs(manifest.packId, manifest.version)
+    const stagingDir = resolve(
+      this.packsRootDir,
+      '.staging',
+      `${dirs.safePackId}-${dirs.safeVersion}-${randomUUID()}`,
+    )
+    const stagingBundleDir = resolve(stagingDir, 'bundle')
+    const stagingPayloadDir = resolve(stagingDir, 'payload')
+    await mkdir(stagingDir, { recursive: true })
+
+    let backupDir: string | undefined
+    let swappedIntoPlace = false
+
+    try {
+      // Manifest-only copy: copies ONLY verified manifest.json, checksums.json, and manifest.payloadFiles.
+      await copyVerifiedBundleFiles(verifiedSource.bundleDir, manifest, stagingBundleDir)
+      await unpackAndVerifyBundle(stagingBundleDir, stagingPayloadDir)
+      await verifyBundleDirectory(stagingBundleDir)
+
+      await mkdir(dirname(dirs.installDir), { recursive: true })
+      if (existsSync(dirs.installDir)) {
+        backupDir = resolve(
+          this.packsRootDir,
+          '.backup',
+          `${dirs.safePackId}-${dirs.safeVersion}-${randomUUID()}`,
+        )
+        await mkdir(dirname(backupDir), { recursive: true })
+        await renameWithRetry(dirs.installDir, backupDir)
+      }
+
+      await renameWithRetry(stagingDir, dirs.installDir)
+      swappedIntoPlace = true
+
+      await verifyBundleDirectory(dirs.bundleDir)
+
+      const updatedManifest: ClinMeshAssetManifest = clinMeshAssetManifestSchema.parse({
+        ...manifest.assetManifest,
+        storage: {
+          ...manifest.assetManifest.storage,
+          uri: `pack://${manifest.packId}@${manifest.version}`,
+        },
+      })
+      this.catalog.registerAsset(updatedManifest)
+
+      if (backupDir !== undefined) {
+        await rm(backupDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+
+      return {
+        packId: manifest.packId,
+        version: manifest.version,
+        packKind: manifest.packKind,
+        installDir: dirs.installDir,
+        bundleDir: dirs.bundleDir,
+        payloadDir: dirs.payloadDir,
+        manifest,
+        registered: true,
+      }
+    } catch (error: unknown) {
+      if (swappedIntoPlace) {
+        await rm(dirs.installDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+      if (backupDir !== undefined && existsSync(backupDir)) {
+        await renameWithRetry(backupDir, dirs.installDir).catch(() => undefined)
+      }
+      throw error
+    } finally {
+      if (!swappedIntoPlace) {
+        await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    }
+  }
+
+  async exportInstalledPackToDir(
+    packId: string,
+    version: string,
+    outputDirInput: string,
+  ): Promise<{
+    readonly packId: string
+    readonly version: string
+    readonly packKind: PackKind
+    readonly outputDir: string
+    readonly manifestSha256: string
+    readonly verifiedFileCount: number
+  }> {
+    if (outputDirInput.includes('\0')) {
+      throw new Error('INVALID_PATH: export outputDir contains illegal NUL characters')
+    }
+    const dirs = this.#packInstallDirs(packId, version)
+    const outputDir = resolve(outputDirInput)
+    if (dirname(outputDir) === outputDir) {
+      throw new Error('INVALID_PATH: export outputDir must not be a filesystem root')
+    }
+    const canonOutputDir = canonicalizePathForContainment(outputDir)
+    if (existsSync(canonOutputDir) && !lstatSync(canonOutputDir).isDirectory()) {
+      throw new Error(
+        `INVALID_PATH: export outputDir "${outputDir}" must not overwrite an existing regular file`,
+      )
+    }
+    const protectedDirs = [
+      this.packsRootDir,
+      dirs.installDir,
+      dirs.bundleDir,
+      dirs.payloadDir,
+    ].map(dir => canonicalizePathForContainment(dir))
+    for (const protectedDir of protectedDirs) {
+      if (pathsOverlap(canonOutputDir, protectedDir)) {
+        throw new Error(
+          `INVALID_PATH: export outputDir "${outputDir}" must not overlap packsRootDir or installed pack directories`,
+        )
+      }
+    }
+
+    const verification = await this.verifyInstalledPack(packId, version)
+    if (!verification.valid) {
+      throw new Error(
+        `PACK_TAMPER_DETECTED: cannot export pack ${packId}@${version}: ${verification.errors.join('; ')}`,
+      )
+    }
+    const verifiedSource = await verifyBundleDirectory(dirs.bundleDir)
+    await mkdir(dirname(outputDir), { recursive: true })
+    await rm(outputDir, { recursive: true, force: true })
+    await copyVerifiedBundleFiles(dirs.bundleDir, verifiedSource.manifest, outputDir)
+    const verified = await verifyBundleDirectory(outputDir)
+    return {
+      packId: verified.manifest.packId,
+      version: verified.manifest.version,
+      packKind: verified.manifest.packKind,
+      outputDir,
+      manifestSha256: verified.manifestSha256,
+      verifiedFileCount: verified.verifiedFileCount,
     }
   }
 

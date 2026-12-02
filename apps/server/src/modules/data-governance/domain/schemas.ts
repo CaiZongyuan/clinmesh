@@ -171,8 +171,8 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 4,
     tier: 'optional',
     dependsOn: ['data-governance'],
-    implementedInModuleHost: false,
-    summary: 'Optional analytical lakehouse sync and research cohort export module',
+    implementedInModuleHost: true,
+    summary: 'Optional analytical lakehouse sync (DuckDB/DuckLake Parquet + SQL on FHIR) and research cohort export module',
   },
   {
     id: 'agent-mirage',
@@ -240,6 +240,16 @@ export const packRollbackRequestSchema = z.object({
   packId: safeSingleSegmentIdSchema,
   targetVersion: safeSingleSegmentIdSchema.optional(),
   notes: z.string().trim().min(1).max(1_000).optional(),
+}).strict()
+
+export const packExportRequestSchema = z.object({
+  packId: safeSingleSegmentIdSchema,
+  version: safeSingleSegmentIdSchema,
+  outputDir: localDirectoryPathSchema,
+}).strict()
+
+export const packImportRequestSchema = z.object({
+  bundleDir: localDirectoryPathSchema,
 }).strict()
 
 export const remoteCredentialInputSchema = z.discriminatedUnion('kind', [
@@ -318,6 +328,8 @@ export type PackVerifyRequest = z.infer<typeof packVerifyRequestSchema>
 export type PackActivateRequest = z.infer<typeof packActivateRequestSchema>
 export type PackSwitchRequest = z.infer<typeof packSwitchRequestSchema>
 export type PackRollbackRequest = z.infer<typeof packRollbackRequestSchema>
+export type PackExportRequest = z.infer<typeof packExportRequestSchema>
+export type PackImportRequest = z.infer<typeof packImportRequestSchema>
 export type RemoteCredentialInput = z.infer<typeof remoteCredentialInputSchema>
 export type RemoteUpsertRequest = z.infer<typeof remoteUpsertRequestSchema>
 export type RemotePushRequest = z.infer<typeof remotePushRequestSchema>

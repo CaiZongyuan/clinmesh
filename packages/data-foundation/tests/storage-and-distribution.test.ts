@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1791,5 +1791,49 @@ describe('HuggingFace, S3, HTTPS remote adapters & DataPackManager E2E lifecycle
       mgr.rollbackPack({ scope: 'ws-rb', packKind: 'hospital-config-pack', packId: 'hospital-a' }),
     ).rejects.toThrow(/PACK_ROLLBACK_REJECTED/)
     expect(catalog.getActivePack('ws-rb', 'hospital-config-pack', 'hospital-a')?.version).toBe('2.0.0')
+  })
+
+  it('installFromBundleDir performs manifest-only copy excluding extra unmanifested root files and exportInstalledPackToDir guards against overlapping directories', async () => {
+    const workDir = makeTempDir('clinmesh-pack-manifest-only-')
+    const srcDir = join(workDir, 'src')
+    const bundleDir = join(workDir, 'source-bundle')
+    await mkdir(srcDir, { recursive: true })
+    await writeFile(join(srcDir, 'case.json'), JSON.stringify({ id: 'case-1' }), 'utf8')
+
+    await packDirectoryToBundle({
+      sourceDir: srcDir,
+      outputDir: bundleDir,
+      packId: 'manifest-only-pack',
+      version: '1.0.0',
+      packKind: 'case-pack',
+      assetManifest: makeAssetManifest({ id: 'manifest-only-pack', version: '1.0.0' }),
+    })
+
+    // Plant an extra unmanifested file at the root of sourceBundleDir
+    await writeFile(join(bundleDir, 'extra-unmanifested.txt'), 'must-never-be-copied', 'utf8')
+
+    const catalog = openDataCatalogStore({ databasePath: join(workDir, 'catalog.sqlite') })
+    openStores.push(catalog)
+    const packsRootDir = join(workDir, 'packs')
+    const mgr = new DataPackManager({
+      catalog,
+      blobStore: new LocalFsBlobStore(join(workDir, 'blobs')),
+      credentialStore: new RemoteCredentialStore({ filePath: join(workDir, 'creds.json'), env: {} }),
+      packsRootDir,
+    })
+
+    const installed = await mgr.installFromBundleDir(bundleDir)
+    expect(existsSync(join(installed.bundleDir, 'manifest.json'))).toBe(true)
+    expect(existsSync(join(installed.bundleDir, 'checksums.json'))).toBe(true)
+    expect(existsSync(join(installed.bundleDir, 'payload', 'case.json'))).toBe(true)
+    expect(existsSync(join(installed.bundleDir, 'extra-unmanifested.txt'))).toBe(false)
+
+    // exportInstalledPackToDir MUST reject packsRootDir, installDir, and bundleDir BEFORE calling rm()
+    for (const badTarget of [packsRootDir, installed.installDir, installed.bundleDir, join(installed.bundleDir, 'sub')]) {
+      await expect(
+        mgr.exportInstalledPackToDir('manifest-only-pack', '1.0.0', badTarget),
+      ).rejects.toThrow(/INVALID_PATH/)
+    }
+    expect((await mgr.verifyInstalledPack('manifest-only-pack', '1.0.0')).valid).toBe(true)
   })
 })

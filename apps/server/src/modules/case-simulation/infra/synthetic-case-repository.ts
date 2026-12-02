@@ -229,10 +229,13 @@ export class SyntheticCaseRepository {
     const profile = syntheticPatientProfileSchema.parse(input.profile)
     const compiled = compiledCaseSchema.parse(input.compiled)
     const bundleResult = bundleSchema.safeParse(profile.source.raw)
-    if (profile.source.format !== 'fhir-r4-bundle' || !bundleResult.success) {
+    if (
+      (profile.source.format !== 'fhir-r4-bundle' && profile.source.format !== 'fhir-r5-bundle')
+      || !bundleResult.success
+    ) {
       throw new SyntheticCaseRepositoryError(
         'CASE_SOURCE_INVALID',
-        'A Synthetic Case requires an immutable Synthea R4 source Bundle',
+        'A Synthetic Case requires an immutable FHIR R4/R5 source Bundle',
       )
     }
     const entryByReference = new Map(bundleResult.data.entry.map(entry => (

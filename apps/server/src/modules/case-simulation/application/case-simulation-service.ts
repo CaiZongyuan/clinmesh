@@ -14,6 +14,7 @@ import type { z } from 'zod'
 import type { ActorContext, CommandTransaction, DomainEventBus } from '../../../kernel/index.ts'
 import type { InpatientPort } from '../../inpatient/ports.ts'
 import type { CaseSimulationPort } from '../ports.ts'
+import type { MaterializeCasePackRequest } from './case-pack-materializer-service.ts'
 import type { ExaminationResultResolver } from './examination-result-resolver.ts'
 import type { ImagingPreparationService } from './imaging-preparation-service.ts'
 import type { ImagingResultResolver } from './imaging-result-resolver.ts'
@@ -127,6 +128,14 @@ export class CaseSimulationService implements CaseSimulationPort {
     idempotencyKey: string,
   ) {
     return this.scenarioData.prepareAuthoredCasePack(context, input, idempotencyKey)
+  }
+
+  materializeCasePack(input: {
+    readonly context: ActorContext
+    readonly request: MaterializeCasePackRequest
+    readonly idempotencyKey: string
+  }) {
+    return this.scenarioData.materializeCasePack(input)
   }
 
   listSyntheticPatients(

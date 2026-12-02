@@ -58,6 +58,12 @@ import type {
   ImagingResult,
   PathologyResult,
 } from '../diagnostics/ports.ts'
+import type {
+  InstalledCasePackResolver,
+  MaterializeCasePackRequest,
+  MaterializedCasePackResult,
+  ResolvedInstalledCasePack,
+} from './application/case-pack-materializer-service.ts'
 import {
   AuthoredCasePackCompileError,
   AuthoredCasePackError,
@@ -112,6 +118,10 @@ export {
   type ScenarioDataErrorCode,
   type ScenarioErrorCode,
   type SyntheticCaseVisitErrorCode,
+  type InstalledCasePackResolver,
+  type MaterializeCasePackRequest,
+  type MaterializedCasePackResult,
+  type ResolvedInstalledCasePack,
 }
 
 export interface ScenarioState {
@@ -248,6 +258,11 @@ export interface CaseSimulationPort {
     input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
+  materializeCasePack(input: {
+    readonly context: ActorContext
+    readonly request: MaterializeCasePackRequest
+    readonly idempotencyKey: string
+  }): Promise<CommandResponse<MaterializedCasePackResult>>
   listSyntheticPatients(
     context: ActorContext,
     input: { page: number; pageSize: number; search?: string },

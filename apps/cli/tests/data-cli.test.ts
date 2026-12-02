@@ -280,6 +280,25 @@ describe('clinmesh data CLI command family', () => {
             registered: true,
           })
         }
+        if (parsedUrl.pathname === '/api/data/v1/packs/export') {
+          return Response.json({
+            packId: 'clinmesh-case-cardio-01',
+            version: '1.0.0',
+            packKind: 'case-pack',
+            outputDir: '.data/exports/clinmesh-case-cardio-01',
+            manifestSha256: 'a'.repeat(64),
+            verifiedFileCount: 4,
+          })
+        }
+        if (parsedUrl.pathname === '/api/data/v1/packs/import') {
+          return Response.json({
+            packId: 'clinmesh-case-cardio-01',
+            version: '1.0.0',
+            packKind: 'case-pack',
+            installDir: '/tmp/packs/clinmesh-case-cardio-01/1.0.0',
+            registered: true,
+          }, { status: 201 })
+        }
         return Response.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, { status: 404 })
       })
 
@@ -305,6 +324,10 @@ describe('clinmesh data CLI command family', () => {
         .toMatchObject({ remoteId: 'local-dev', packId: 'cn-renhe-general' })
       expect((await run(['data', 'pack', 'pull', '--profile', 'admin', '--remote-id', 'local-dev', '--pack-id', 'cn-renhe-general', '--version', '1.0.0'])).data)
         .toMatchObject({ packId: 'cn-renhe-general', registered: true })
+      expect((await run(['data', 'pack', 'export', '--profile', 'admin', '--pack-id', 'clinmesh-case-cardio-01', '--version', '1.0.0', '--output-dir', '.data/exports/clinmesh-case-cardio-01'])).data)
+        .toMatchObject({ packId: 'clinmesh-case-cardio-01', packKind: 'case-pack', verifiedFileCount: 4 })
+      expect((await run(['data', 'pack', 'import', '--profile', 'admin', '--bundle-dir', '.data/exports/clinmesh-case-cardio-01'])).data)
+        .toMatchObject({ packId: 'clinmesh-case-cardio-01', packKind: 'case-pack', registered: true })
       expect((await run(['data', 'remote', 'list', '--profile', 'admin'])).data)
         .toMatchObject({ total: 1 })
       expect((await run(['data', 'remote', 'discover', 'local-dev', '--profile', 'admin'])).data)
@@ -318,6 +341,8 @@ describe('clinmesh data CLI command family', () => {
         'POST /api/data/v1/packs/rollback',
         'POST /api/data/v1/remotes/local-dev/push',
         'POST /api/data/v1/remotes/local-dev/pull',
+        'POST /api/data/v1/packs/export',
+        'POST /api/data/v1/packs/import',
         'GET /api/data/v1/remotes',
         'GET /api/data/v1/remotes/local-dev/packs',
       ])

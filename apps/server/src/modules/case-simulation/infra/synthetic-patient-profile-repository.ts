@@ -326,6 +326,21 @@ export class SyntheticPatientProfileRepository {
   }
 
   #map(row: z.infer<typeof rowSchema>): SyntheticPatientProfile {
+    const rawSource = JSON.parse(row.raw_source_json) as unknown
+    const isR5Bundle =
+      typeof rawSource === 'object'
+      && rawSource !== null
+      && Array.isArray((rawSource as { entry?: unknown }).entry)
+      && (rawSource as { entry: unknown[] }).entry.some((entry) => {
+        if (typeof entry !== 'object' || entry === null) return false
+        const res = (entry as { resource?: unknown }).resource
+        return (
+          typeof res === 'object'
+          && res !== null
+          && (res as { resourceType?: unknown }).resourceType === 'Encounter'
+          && (res as { actualPeriod?: unknown }).actualPeriod !== undefined
+        )
+      })
     return syntheticPatientProfileSchema.parse({
       createdAt: row.created_at,
       demographics: JSON.parse(row.demographics_json),
@@ -335,7 +350,7 @@ export class SyntheticPatientProfileRepository {
       source: {
         batchId: row.batch_id,
         batchName: row.batch_name,
-        format: 'fhir-r4-bundle',
+        format: isR5Bundle ? 'fhir-r5-bundle' : 'fhir-r4-bundle',
         ...(row.provider_id === 'synthea'
           ? { generation: JSON.parse(row.generation_json) }
           : { authoring: JSON.parse(row.authoring_json ?? 'null') }),
@@ -348,7 +363,7 @@ export class SyntheticPatientProfileRepository {
           : { translationWarning: JSON.parse(row.localization_warning_json) }),
         patientId: row.source_patient_id,
         providerId: row.provider_id,
-        raw: JSON.parse(row.raw_source_json),
+        raw: rawSource,
       },
       updatedAt: row.updated_at,
       workspaceId: row.workspace_id,

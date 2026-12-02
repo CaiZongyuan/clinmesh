@@ -1,3 +1,4 @@
+import { dirname } from 'node:path'
 import {
   safeSingleSegmentIdSchema,
   type PackKind,
@@ -22,6 +23,8 @@ import {
   type AssemblyProfileUpdateRequest,
   type CatalogAssetsQuery,
   type PackActivateRequest,
+  type PackExportRequest,
+  type PackImportRequest,
   type PackListQuery,
   type PackRollbackRequest,
   type PackSwitchRequest,
@@ -98,6 +101,8 @@ function mapKnownAdapterError(error: unknown): DataGovernanceError | undefined {
       const prefix = message.slice(0, colonIndex)
       if (
         prefix === 'INVALID_PATH'
+        || prefix === 'PACK_SYMLINK_FORBIDDEN'
+        || prefix === 'PATH_TRAVERSAL_BLOCKED'
         || prefix === 'HOSPITAL_PACK_UNSAFE_SUBFILE'
         || prefix === 'MISSING_REMOTE_CREDENTIALS'
         || prefix === 'INVALID_REMOTE_CREDENTIAL'
@@ -271,6 +276,22 @@ export class DataGovernanceService implements DataGovernancePort {
     return this.#adapter.catalog
   }
 
+  get blobStore() {
+    return this.#adapter.blobStore
+  }
+
+  get packManager() {
+    return this.#adapter.packManager
+  }
+
+  get dataDir() {
+    return this.#adapter.dataDir
+  }
+
+  get runtimeDataDir() {
+    return this.#adapter.runtimeDataDir
+  }
+
   syncCatalog() {
     const result = this.#adapter.syncWorkspaceCatalog()
     // Ensure default workspace has an active hospital pack entry in catalog if none recorded yet.
@@ -420,6 +441,114 @@ export class DataGovernanceService implements DataGovernancePort {
       verifiedPayloadFiles: 0,
       verifiedMediaBlobs: 0,
       errors: [`Pack ${input.packId}@${input.version} is neither installed nor registered as a declarative hospital pack`],
+    }
+  }
+
+  async exportPack(input: PackExportRequest) {
+    try {
+      // Fail-closed writable export target check immediately before pack lookup or filesystem writes.
+      this.#adapter.assertWritableExportDir(input.outputDir)
+
+      const installedBundle = this.#adapter.resolveInstalledBundleDir(input.packId, input.version)
+      if (installedBundle !== undefined) {
+        const containedOutputDir = this.#adapter.assertWritableExportDir(input.outputDir, [
+          installedBundle,
+          dirname(installedBundle),
+        ])
+        return await this.#adapter.packManager.exportInstalledPackToDir(
+          input.packId,
+          input.version,
+          containedOutputDir,
+        )
+      }
+
+      const assetRecord = this.#adapter.catalog.getAsset(input.packId, input.version)
+      if (assetRecord !== undefined && assetRecord.manifest.packKind === 'hospital-config-pack') {
+        const sourceDir = this.#adapter.resolveHospitalPackSourceDir(
+          input.packId,
+          input.version,
+          assetRecord.manifest.storage.uri,
+        )
+        if (sourceDir !== undefined) {
+          const containedOutputDir = this.#adapter.assertWritableExportDir(input.outputDir, [sourceDir])
+          const exported = await this.#adapter.exportSourceDirAsBundle({
+            sourceDir,
+            outputDir: containedOutputDir,
+            packId: input.packId,
+            version: input.version,
+            assetManifest: assetRecord.manifest,
+          })
+          return {
+            packId: exported.manifest.packId,
+            version: exported.manifest.version,
+            packKind: exported.manifest.packKind,
+            outputDir: exported.bundleDir,
+            manifestSha256: exported.manifestSha256,
+            verifiedFileCount: exported.manifest.payloadFiles.length,
+          }
+        }
+      }
+
+      throw new DataGovernanceError(
+        'PACK_NOT_FOUND',
+        `Pack ${input.packId}@${input.version} was not found locally for exporting`,
+        404,
+      )
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async importPack(input: PackImportRequest) {
+    try {
+      const containedBundleDir = this.#adapter.assertContainedPath(input.bundleDir, 'bundleDir')
+      const installed = await this.#adapter.packManager.installFromBundleDir(containedBundleDir)
+      if (installed.packKind === 'hospital-config-pack') {
+        this.#hospitalCatalog.getCompiledPack(installed.packId, installed.version)
+      }
+      return installed
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async resolveVerifiedInstalledPack(packId: string, version: string) {
+    try {
+      const report = await this.#adapter.packManager.inspectPack(packId, version)
+      if (report === undefined || !report.installed || report.manifest === undefined || report.installDir === undefined) {
+        throw new DataGovernanceError(
+          'PACK_NOT_FOUND',
+          `Installed pack ${packId}@${version} was not found locally`,
+          404,
+        )
+      }
+      if (report.verification === undefined || !report.verification.valid) {
+        throw new DataGovernanceError(
+          'PACK_TAMPER_DETECTED',
+          `Installed pack ${packId}@${version} failed integrity verification: ${report.verification?.errors.join('; ') ?? 'unknown error'}`,
+          409,
+        )
+      }
+      const bundleDir = this.#adapter.resolveInstalledBundleDir(packId, version)
+      const payloadDir = this.#adapter.resolveInstalledPayloadDir(packId, version)
+      if (bundleDir === undefined || payloadDir === undefined) {
+        throw new DataGovernanceError(
+          'PACK_NOT_FOUND',
+          `Installed pack directories missing for ${packId}@${version}`,
+          404,
+        )
+      }
+      return {
+        packId: report.manifest.packId,
+        version: report.manifest.version,
+        packKind: report.manifest.packKind,
+        installDir: report.installDir,
+        bundleDir,
+        payloadDir,
+        manifest: report.manifest,
+      }
+    } catch (error) {
+      rethrowMappedAdapterError(error)
     }
   }
 

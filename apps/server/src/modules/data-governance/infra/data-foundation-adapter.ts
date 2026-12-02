@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -64,6 +64,15 @@ function canonicalizePath(targetPath: string): string {
   const tailSegments: string[] = []
   let cursor = absolutePath
   while (!existsSync(cursor)) {
+    try {
+      if (lstatSync(cursor).isSymbolicLink()) {
+        throw new Error(`INVALID_PATH: path "${targetPath}" contains a dangling symlink`)
+      }
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error
+      }
+    }
     const parent = dirname(cursor)
     if (parent === cursor) return absolutePath
     tailSegments.unshift(basename(cursor))
@@ -71,6 +80,30 @@ function canonicalizePath(targetPath: string): string {
   }
   const realBase = realpathSync(cursor)
   return tailSegments.length === 0 ? realBase : join(realBase, ...tailSegments)
+}
+
+function normalizeForComparison(pathValue: string): string {
+  return process.platform === 'win32' ? pathValue.toLowerCase() : pathValue
+}
+
+function isRelativeWithin(rel: string): boolean {
+  return rel.length > 0 && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel)
+}
+
+function isStrictDescendant(parentDir: string, candidatePath: string): boolean {
+  const normParent = normalizeForComparison(parentDir)
+  const normCandidate = normalizeForComparison(candidatePath)
+  if (normParent === normCandidate) return false
+  return isRelativeWithin(relative(normParent, normCandidate))
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  const normA = normalizeForComparison(a)
+  const normB = normalizeForComparison(b)
+  if (normA === normB) return true
+  if (isRelativeWithin(relative(normA, normB))) return true
+  if (isRelativeWithin(relative(normB, normA))) return true
+  return false
 }
 
 export class DataFoundationAdapter {
@@ -82,6 +115,9 @@ export class DataFoundationAdapter {
   readonly credentialStore: RemoteCredentialStore
   readonly packManager: DataPackManager
   readonly assemblyStore: RuntimeAssemblyStore
+  readonly #catalogDatabasePath: string
+  readonly #remoteCredentialsPath: string
+  readonly #runtimeAssemblyPath: string
   readonly #fetchImpl: typeof fetch | undefined
 
   constructor(options: DataFoundationAdapterOptions = {}) {
@@ -98,6 +134,9 @@ export class DataFoundationAdapter {
       ?? join(this.runtimeDataDir, 'remote-credentials.json')
     const runtimeAssemblyPath = options.runtimeAssemblyPath
       ?? join(this.runtimeDataDir, 'runtime-assembly.json')
+    this.#catalogDatabasePath = catalogDatabasePath
+    this.#remoteCredentialsPath = remoteCredentialsPath
+    this.#runtimeAssemblyPath = runtimeAssemblyPath
 
     this.catalog = new DataCatalogStore({ databasePath: catalogDatabasePath })
     try {
@@ -198,11 +237,11 @@ export class DataFoundationAdapter {
   }
 
   /**
-   * Ensures a caller-supplied directory path (`packDir` or `bundleDir`) stays
+   * Ensures a caller-supplied directory path (`packDir`, `bundleDir`, or `outputDir`) stays
    * strictly within allowed workspace `data/` or runtime `.data/` base roots,
    * defending against path traversal and symlink escapes.
    */
-  assertContainedPath(candidatePath: string, label: 'packDir' | 'bundleDir'): string {
+  assertContainedPath(candidatePath: string, label: 'packDir' | 'bundleDir' | 'outputDir'): string {
     if (candidatePath.includes('\0')) {
       throw new Error(`INVALID_PATH: ${label} contains illegal NUL characters`)
     }
@@ -215,9 +254,8 @@ export class DataFoundationAdapter {
       .map(root => canonicalizePath(root))
 
     const isInsideAllowed = allowedRoots.some((root) => {
-      if (normalizedCandidate === root) return true
-      const rel = relative(root, normalizedCandidate)
-      return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)
+      if (normalizeForComparison(normalizedCandidate) === normalizeForComparison(root)) return true
+      return isStrictDescendant(root, normalizedCandidate)
     })
 
     if (!isInsideAllowed) {
@@ -225,6 +263,82 @@ export class DataFoundationAdapter {
         `INVALID_PATH: ${label} must resolve within the allowed workspace data or runtime data directory`,
       )
     }
+    return normalizedCandidate
+  }
+
+  /**
+   * Ensures a caller-supplied writable export directory (`outputDir`) resolves
+   * strictly to a non-root descendant of runtime `.data/` (NEVER equal to
+   * `runtimeDataDir`, NEVER inside Zone 1 `data/`), and NEVER overlaps any
+   * protected runtime store (`packs`, `blobs`, `lake`), runtime state/DB file, or source directory.
+   */
+  assertWritableExportDir(candidatePath: string, sourceDirs: readonly string[] = []): string {
+    if (candidatePath.includes('\0')) {
+      throw new Error('INVALID_PATH: outputDir contains illegal NUL characters')
+    }
+    const trimmed = candidatePath.trim()
+    if (trimmed.length === 0) {
+      throw new Error('INVALID_PATH: outputDir must not be blank')
+    }
+    if (!isAbsolute(trimmed)) {
+      const normalizedRel = trimmed.replaceAll('\\', '/').replace(/^\.\//, '')
+      if (normalizedRel === 'data' || normalizedRel.startsWith('data/')) {
+        throw new Error(
+          'INVALID_PATH: outputDir must target a dedicated subdirectory under runtime .data/ and must never target Zone 1 data/',
+        )
+      }
+    }
+
+    const resolvedCandidate = isAbsolute(trimmed)
+      ? resolve(trimmed)
+      : resolve(this.runtimeDataDir, trimmed)
+    if (dirname(resolvedCandidate) === resolvedCandidate) {
+      throw new Error('INVALID_PATH: outputDir must not be a filesystem root')
+    }
+
+    const normalizedCandidate = canonicalizePath(resolvedCandidate)
+    const canonicalRuntimeRoot = canonicalizePath(this.runtimeDataDir)
+    if (!isStrictDescendant(canonicalRuntimeRoot, normalizedCandidate)) {
+      throw new Error(
+        'INVALID_PATH: outputDir must resolve to a dedicated subdirectory strictly inside runtime .data/ (never .data/ itself or Zone 1 data/)',
+      )
+    }
+
+    const lowerBase = basename(normalizedCandidate).toLowerCase()
+    if (
+      lowerBase.endsWith('.sqlite')
+      || lowerBase.endsWith('.sqlite-wal')
+      || lowerBase.endsWith('.sqlite-shm')
+    ) {
+      throw new Error(
+        'INVALID_PATH: outputDir must not target a SQLite database file',
+      )
+    }
+    if (existsSync(normalizedCandidate) && !lstatSync(normalizedCandidate).isDirectory()) {
+      throw new Error(
+        'INVALID_PATH: outputDir must not overwrite an existing regular file',
+      )
+    }
+
+    const protectedPaths = [
+      this.dataDir,
+      this.packManager.packsRootDir,
+      this.blobStore.rootDir,
+      resolve(this.runtimeDataDir, 'lake'),
+      this.#remoteCredentialsPath,
+      this.#runtimeAssemblyPath,
+      ...(this.#catalogDatabasePath === ':memory:' ? [] : [this.#catalogDatabasePath]),
+      ...sourceDirs,
+    ].map(pathEntry => canonicalizePath(pathEntry))
+
+    for (const protectedPath of protectedPaths) {
+      if (pathsOverlap(normalizedCandidate, protectedPath)) {
+        throw new Error(
+          'INVALID_PATH: outputDir must not overlap Zone 1 data/, protected runtime stores or state files (packs, blobs, lake, catalog, credentials, assembly), or pack source directories',
+        )
+      }
+    }
+
     return normalizedCandidate
   }
 
@@ -264,6 +378,27 @@ export class DataFoundationAdapter {
     } finally {
       await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
     }
+  }
+
+  async exportSourceDirAsBundle(input: {
+    readonly sourceDir: string
+    readonly outputDir: string
+    readonly packId: string
+    readonly version: string
+    readonly assetManifest: ClinMeshAssetManifest
+  }) {
+    const safeOutputDir = this.assertWritableExportDir(input.outputDir, [input.sourceDir])
+    await rm(safeOutputDir, { recursive: true, force: true })
+    await mkdir(safeOutputDir, { recursive: true })
+    return packDirectoryToBundle({
+      sourceDir: input.sourceDir,
+      outputDir: safeOutputDir,
+      packId: input.packId,
+      version: input.version,
+      packKind: input.assetManifest.packKind,
+      assetManifest: input.assetManifest,
+      mediaBlobStore: this.blobStore,
+    })
   }
 
   close(): void {

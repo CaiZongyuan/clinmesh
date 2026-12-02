@@ -91,6 +91,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     if (!booted.includes('fhir-interop')) {
       app.all('/fhir/R5/*', c => disabledModuleResponse(c, 'fhir-interop'))
     }
+    if (!booted.includes('lakehouse')) {
+      app.all('/api/data/v1/lakehouse/*', c => disabledModuleResponse(c, 'lakehouse'))
+    }
   } else {
     if (options.identity !== undefined) {
       app.route('/', createIdentityRouter({ identity: options.identity }))

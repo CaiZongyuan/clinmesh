@@ -1,0 +1,71 @@
+{
+  "resourceType": "ViewDefinition",
+  "id": "clinmesh-clinical-conditions-v1",
+  "version": "1.0.0",
+  "name": "clinical_conditions",
+  "title": "Clinical Conditions (SQL on FHIR v2)",
+  "status": "active",
+  "description": "Projects FHIR R4/R5 Condition resources with coding system, code, display, and encounter linkage.",
+  "resource": "Condition",
+  "fhirVersion": ["4.0.1", "5.0.0"],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "condition_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR Condition resource key"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey('Patient')",
+          "type": "id",
+          "description": "Referenced Patient key"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey('Encounter')",
+          "type": "id",
+          "description": "Referenced Encounter key"
+        },
+        {
+          "name": "clinical_status",
+          "path": "clinicalStatus.coding.first().code",
+          "type": "code",
+          "description": "Condition clinical status code"
+        },
+        {
+          "name": "code_system",
+          "path": "code.coding.first().system",
+          "type": "uri",
+          "description": "Primary diagnosis coding system"
+        },
+        {
+          "name": "code",
+          "path": "code.coding.first().code",
+          "type": "code",
+          "description": "Primary diagnosis code"
+        },
+        {
+          "name": "display",
+          "path": "coalesce(code.text, code.coding.first().display)",
+          "type": "string",
+          "description": "Primary diagnosis display label"
+        },
+        {
+          "name": "recorded_date",
+          "path": "coalesce(recordedDate, onsetDateTime)",
+          "type": "dateTime",
+          "description": "Recorded or onset timestamp"
+        },
+        {
+          "name": "source_namespace",
+          "path": "meta.source",
+          "type": "uri",
+          "description": "Isolated external Case Source namespace"
+        }
+      ]
+    }
+  ]
+}

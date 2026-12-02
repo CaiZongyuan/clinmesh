@@ -33,6 +33,11 @@ import type { ScenarioGenerationJobRepository } from '../infra/scenario-generati
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 import { AuthoredCasePackService } from './authored-case-pack-service.ts'
+import {
+  CasePackMaterializerService,
+  type InstalledCasePackResolver,
+  type MaterializeCasePackRequest,
+} from './case-pack-materializer-service.ts'
 import { PciCaseSource } from './pci-case-source-service.ts'
 
 export { ScenarioDataError }
@@ -78,6 +83,7 @@ export class ScenarioDataService {
   readonly #profiles: SyntheticPatientProfileRepository
   readonly #personas: PatientPersonaRepository
   readonly #provider: ScenarioGenerationProvider | undefined
+  readonly #resolveInstalledPack: InstalledCasePackResolver | undefined
   readonly #targets: ScenarioGenerationTargets | undefined
 
   constructor(input: {
@@ -92,6 +98,7 @@ export class ScenarioDataService {
      * and Authored Case Packs instead.
      */
     provider?: ScenarioGenerationProvider | undefined
+    resolveInstalledPack?: InstalledCasePackResolver | undefined
     targets?: ScenarioGenerationTargets | undefined
   }) {
     this.#cases = input.cases
@@ -100,6 +107,7 @@ export class ScenarioDataService {
     this.#profiles = input.profiles
     this.#personas = input.personas
     this.#provider = input.provider
+    this.#resolveInstalledPack = input.resolveInstalledPack
     this.#targets = input.targets
   }
 
@@ -113,6 +121,26 @@ export class ScenarioDataService {
 
   prepareAuthoredCasePack(...args: Parameters<AuthoredCasePackService['prepare']>) {
     return new AuthoredCasePackService(this.#commands, this.#profiles, this.#cases, this.#personas).prepare(...args)
+  }
+
+  materializeCasePack(input: {
+    readonly context: ActorContext
+    readonly request: MaterializeCasePackRequest
+    readonly idempotencyKey: string
+  }) {
+    return new CasePackMaterializerService({
+      commands: this.#commands,
+      profiles: this.#profiles,
+      cases: this.#cases,
+      personas: this.#personas,
+      resolveInstalledPack: this.#resolveInstalledPack,
+    }).materialize({
+      context: input.context,
+      packId: input.request.packId,
+      version: input.request.version,
+      expectedEpoch: input.request.expectedEpoch,
+      idempotencyKey: input.idempotencyKey,
+    })
   }
 
   async capabilities(context: ActorContext) {

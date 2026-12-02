@@ -1,0 +1,65 @@
+{
+  "resourceType": "ViewDefinition",
+  "id": "clinmesh-clinical-encounters-v1",
+  "version": "1.0.0",
+  "name": "clinical_encounters",
+  "title": "Clinical Encounters (SQL on FHIR v2)",
+  "status": "active",
+  "description": "Projects FHIR R4 (period/reasonCode) and R5 (actualPeriod/reason) Encounter resources into a unified encounters table.",
+  "resource": "Encounter",
+  "fhirVersion": ["4.0.1", "5.0.0"],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "encounter_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR Encounter resource key"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey('Patient')",
+          "type": "id",
+          "description": "Referenced Patient key"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code",
+          "description": "Encounter lifecycle status"
+        },
+        {
+          "name": "class_code",
+          "path": "coalesce(class.coding.first().code, class.code)",
+          "type": "code",
+          "description": "Encounter class code (AMB, IMP, EMER, etc.)"
+        },
+        {
+          "name": "period_start",
+          "path": "coalesce(actualPeriod.start, period.start)",
+          "type": "dateTime",
+          "description": "Encounter start timestamp"
+        },
+        {
+          "name": "period_end",
+          "path": "coalesce(actualPeriod.end, period.end)",
+          "type": "dateTime",
+          "description": "Encounter end timestamp"
+        },
+        {
+          "name": "reason_text",
+          "path": "coalesce(reason.value.concept.text.first(), reason.value.concept.coding.display.first(), reasonCode.text.first(), reasonCode.coding.display.first(), type.text.first())",
+          "type": "string",
+          "description": "Primary encounter reason or type display"
+        },
+        {
+          "name": "source_namespace",
+          "path": "meta.source",
+          "type": "uri",
+          "description": "Isolated external Case Source namespace"
+        }
+      ]
+    }
+  ]
+}

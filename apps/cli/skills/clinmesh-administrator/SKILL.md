@@ -61,8 +61,10 @@ clinmesh data pack switch --profile <name> --pack-kind hospital-config-pack --pa
 clinmesh data pack rollback --profile <name> --pack-kind hospital-config-pack --pack-id <id>
 clinmesh data pack push --profile <name> --remote-id <remote-id> --pack-id <id> --version <version>
 clinmesh data pack pull --profile <name> --remote-id <remote-id> --pack-id <id> --version <version>
+clinmesh data pack export --profile <name> --pack-id <id> --version <version> --output-dir <dir>
+clinmesh data pack import --profile <name> --bundle-dir <dir>
 clinmesh data remote list --profile <name>
 clinmesh data remote discover <remote-id> --profile <name>
 ```
 
-数据包激活、切换与回滚严格遵循 **Epoch 版本冻结（Epoch Version Freeze）**：工作空间级切换仅记录为下次新 `Epoch` 生效（`effectiveFor: "next-epoch"`），绝不改写已激活或历史 `Epoch` 的快照与绑定；直接修改 `epoch:*` 作用域会返回 `EPOCH_BINDING_IMMUTABLE`。`pack push` 强制执行两区隐私隔离：含 `controlled-deidentified` 分类（或 `origin: deidentified-real` / `redistribution: false`）的病例包仅允许推送到 `private` 远程仓，推送到 `public` 远程仓会被拒绝并返回 `REMOTE_VISIBILITY_VIOLATION`。本地 `--pack-dir` 与 `--bundle-dir` 仅允许位于工作空间 `data/` 或运行时 `.data/` 根目录下，越界路径返回 `INVALID_PATH`。
+数据包激活、切换与回滚严格遵循 **Epoch 版本冻结（Epoch Version Freeze）**：工作空间级切换仅记录为下次新 `Epoch` 生效（`effectiveFor: "next-epoch"`），绝不改写已激活或历史 `Epoch` 的快照与绑定；直接修改 `epoch:*` 作用域会返回 `EPOCH_BINDING_IMMUTABLE`。`pack push` 强制执行两区隐私隔离：含 `controlled-deidentified` 分类（或 `origin: deidentified-real` / `redistribution: false`）的病例包仅允许推送到 `private` 远程仓，推送到 `public` 远程仓会被拒绝并返回 `REMOTE_VISIBILITY_VIOLATION`。`pack export` 与 `pack import` 仅操作已校验的 `clinmesh.pack.v1` 内容寻址包（含 `manifest.json`、`checksums.json` 与去标识声明校验）；只读 `--pack-dir` 与 `--bundle-dir` 仅允许位于工作空间 `data/` 或运行时 `.data/` 根目录下，而 `pack export` 的 `--output-dir` 必须指向运行时 `.data/` 下的专用导出子目录（禁止指向 Zone 1 `data/`、`.data/` 根目录或 `packs/`、`blobs/`、`lake/` 等受保护存储目录），越界或重叠路径返回 `INVALID_PATH`。

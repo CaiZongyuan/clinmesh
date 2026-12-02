@@ -223,6 +223,15 @@ export {
 export { PciCaseSource } from './application/pci-case-source-service.ts'
 export { AuthoredCasePackService } from './application/authored-case-pack-service.ts'
 export {
+  CasePackMaterializerService,
+  materializeCasePackRequestSchema,
+  materializedCasePackResultSchema,
+  type InstalledCasePackResolver,
+  type MaterializeCasePackRequest,
+  type MaterializedCasePackResult,
+  type ResolvedInstalledCasePack,
+} from './application/case-pack-materializer-service.ts'
+export {
   ScenarioDataService,
   type ScenarioGenerationTargets,
 } from './application/scenario-data-service.ts'

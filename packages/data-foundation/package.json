@@ -10,7 +10,11 @@
     "./distribution": "./src/distribution.ts",
     "./packs": "./src/packs.ts",
     "./repo-inventory": "./src/repo-inventory.ts",
-    "./secrets": "./src/secrets.ts"
+    "./secrets": "./src/secrets.ts",
+    "./lakehouse": "./src/lakehouse/index.ts",
+    "./sql-on-fhir": "./src/sql-on-fhir.ts",
+    "./fhir-pipeline": "./src/fhir-pipeline/index.ts",
+    "./recipe-runner": "./src/recipe-runner.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -28,5 +32,8 @@
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "optionalDependencies": {
+    "@duckdb/node-api": "1.4.5-r.1"
   }
 }

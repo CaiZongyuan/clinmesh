@@ -123,6 +123,7 @@ import {
 } from './modules/diagnostics/index.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
 import type { FhirInteropPort } from './modules/fhir-interop/ports.ts'
+import type { LakehousePort } from './modules/lakehouse/ports.ts'
 import {
   createHospitalCatalogModule,
   HospitalPackService,
@@ -232,6 +233,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let drgCn: DrgCnService | undefined
   let voice: VoicePort | undefined
   let fhirInterop: FhirInteropPort | undefined
+  let lakehouse: LakehousePort | undefined
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
   let generationAbortRef: AbortController | undefined
@@ -352,6 +354,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const drgCnEnabled = activeEnabledModules.includes('drg-cn')
     const voiceEnabled = activeEnabledModules.includes('voice')
     const fhirInteropEnabled = activeEnabledModules.includes('fhir-interop')
+    const lakehouseEnabled = activeEnabledModules.includes('lakehouse')
     const enabledModuleHostModules: ClinMeshModuleId[] = [
       'identity',
       'hospital-catalog',
@@ -367,6 +370,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'agent-runtime',
       ...(voiceEnabled ? (['voice'] as const) : []),
       ...(fhirInteropEnabled ? (['fhir-interop'] as const) : []),
+      ...(lakehouseEnabled ? (['lakehouse'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
 
@@ -603,6 +607,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       jobs: generationJobs,
       ...(options.syntheaProvider === undefined ? {} : { provider: options.syntheaProvider }),
       profiles: syntheticPatientProfiles,
+      resolveInstalledPack: (packId, version) => dataGovernance!.resolveVerifiedInstalledPack(packId, version),
       targets: {
         generationHistoryYears: async target => target.kind === 'pathology-profile'
           ? await pathologyPreparation.generationHistoryYears(target)
@@ -847,6 +852,24 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           },
         })
       }],
+      ['lakehouse', async () => {
+        const { LakehouseService, createLakehouseModule } = await import('./modules/lakehouse/index.ts')
+        const lakehouseService = new LakehouseService({
+          dataGovernance: dataGovernance!,
+        })
+        lakehouse = lakehouseService
+        return createLakehouseModule({
+          lakehouse: lakehouseService,
+          onAttach: (port) => {
+            lakehouse = port
+          },
+          onDetach: () => {
+            if (lakehouse === lakehouseService) {
+              lakehouse = undefined
+            }
+          },
+        })
+      }],
     ])
     const imagingReader = new ImagingStudyReader({
       library: imagingLibrary,
@@ -949,6 +972,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       } finally {
         staleDrgCn.close()
       }
+    }
+    if (!moduleHost.bootedModules.includes('lakehouse') && lakehouse !== undefined) {
+      const staleLakehouse = lakehouse
+      lakehouse = undefined
+      staleLakehouse.close()
     }
     dataGovernance.setBootedModuleHostModules(moduleHost.bootedModules)
 
@@ -1116,27 +1144,32 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
                     }
                   } finally {
                     try {
-                      dataGovernance?.close()
+                      lakehouse?.close()
                     } finally {
-                      dataGovernance = undefined
+                      lakehouse = undefined
                       try {
-                        referenceDatabase?.close()
+                        dataGovernance?.close()
                       } finally {
-                        referenceDatabase = undefined
+                        dataGovernance = undefined
                         try {
-                          guidelineCorpus?.close()
+                          referenceDatabase?.close()
                         } finally {
-                          guidelineCorpus = undefined
+                          referenceDatabase = undefined
                           try {
-                            database.close()
+                            guidelineCorpus?.close()
                           } finally {
-                            if (ephemeralDataDir !== undefined) {
-                              const dir = ephemeralDataDir
-                              ephemeralDataDir = undefined
-                              try {
-                                rmSync(dir, { recursive: true, force: true })
-                              } catch {
-                                // Best-effort temp cleanup on Windows.
+                            guidelineCorpus = undefined
+                            try {
+                              database.close()
+                            } finally {
+                              if (ephemeralDataDir !== undefined) {
+                                const dir = ephemeralDataDir
+                                ephemeralDataDir = undefined
+                                try {
+                                  rmSync(dir, { recursive: true, force: true })
+                                } catch {
+                                  // Best-effort temp cleanup on Windows.
+                                }
                               }
                             }
                           }
@@ -1172,6 +1205,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       caseVisits,
       investigation,
       laboratoryServicePublisher,
+      lakehouse,
       moduleHost,
       outpatient,
       patientPersona,
@@ -1245,6 +1279,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         await agentSessions?.close()
       })
     } finally {
+      runCleanup(() => {
+        lakehouse?.close()
+        lakehouse = undefined
+      })
       runCleanup(() => {
         dataGovernance?.close()
         dataGovernance = undefined

@@ -24,9 +24,11 @@ import {
   FhirRepositoryError,
   WorkspaceContextError,
 } from '../../../kernel/index.ts'
+import { DataGovernanceError } from '../../data-governance/ports.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import { InpatientError } from '../../inpatient/ports.ts'
 import { WorkflowError } from '../../outpatient/ports.ts'
+import { materializeCasePackRequestSchema } from '../application/case-pack-materializer-service.ts'
 import {
   AuthoredCasePackError,
   ImagingPreparationError,
@@ -54,6 +56,7 @@ function caseSimulationErrorResponse(
   }
   if (
     error instanceof IdentityError
+    || error instanceof DataGovernanceError
     || error instanceof ScenarioError
     || error instanceof ScenarioDataError
     || error instanceof AuthoredCasePackError
@@ -193,6 +196,29 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       return context.json(caseSimulation.prepareAuthoredCasePack(actor, body.input, idempotencyKey))
     } catch (error) {
       return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/sim/v1/case-packs/materialize', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      if (actor.roleCode !== 'administrator') {
+        throw new AuthoredCasePackError(
+          'ROLE_NOT_ALLOWED',
+          '只有管理员可以从已拉取的 Case Pack 物化病例',
+          403,
+        )
+      }
+      const body = materializeCasePackRequestSchema.parse(await context.req.json())
+      const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
+      return context.json(await caseSimulation.materializeCasePack({
+        context: actor,
+        request: body,
+        idempotencyKey,
+      }))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error, 'The Case Pack materialization request is invalid')
     }
   })
 

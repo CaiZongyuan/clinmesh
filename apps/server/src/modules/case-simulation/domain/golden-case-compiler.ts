@@ -72,6 +72,7 @@ const sharedResourceTypes = new Set([
   'Organization',
   'Patient',
   'Practitioner',
+  'PractitionerRole',
 ])
 const excludedResourceTypes = new Set(['Claim', 'ExplanationOfBenefit'])
 

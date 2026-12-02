@@ -16,7 +16,7 @@ export interface CaseSourceKeepCriteria {
 }
 
 export interface SourcePatientArtifact {
-  format: 'fhir-r4-bundle'
+  format: 'fhir-r4-bundle' | 'fhir-r5-bundle'
   hash: string
   localization?: SyntheaCnLocalizationProvenance
   translationWarning?: SyntheaTranslationWarning

@@ -151,6 +151,23 @@ const remotePullResponseSchema = z.object({
   registered: z.boolean(),
 }).passthrough()
 
+const packExportResponseSchema = z.object({
+  packId: z.string(),
+  version: z.string(),
+  packKind: packKindSchema,
+  outputDir: z.string(),
+  manifestSha256: z.string(),
+  verifiedFileCount: z.number().int().nonnegative(),
+}).passthrough()
+
+const packImportResponseSchema = z.object({
+  packId: z.string(),
+  version: z.string(),
+  packKind: packKindSchema,
+  installDir: z.string(),
+  registered: z.boolean(),
+}).passthrough()
+
 function actionCommand(args: unknown[], name: string): Command {
   const command = args.at(-1)
   if (!(command instanceof Command)) throw new Error(`Missing ${name} command context`)
@@ -511,6 +528,58 @@ export function registerDataCommands(program: Command, bridge: DataCommandBridge
           ...(opts.downloadMedia === true ? { downloadMedia: true } : {}),
         },
         remotePullResponseSchema,
+      )
+      bridge.writeSuccess(result)
+    })
+
+  packCmd
+    .command('export')
+    .description('Export a verified local pack into a portable clinmesh.pack.v1 bundle directory')
+    .requiredOption('--profile <name>', 'Human administrator profile')
+    .requiredOption('--pack-id <id>', 'Pack ID to export')
+    .requiredOption('--version <version>', 'Pack version to export')
+    .requiredOption('--output-dir <dir>', 'Target dedicated subdirectory under runtime .data/ (never Zone 1 data/, .data/ root, or protected stores like packs/blobs/lake)')
+    .action(async (...args: unknown[]) => {
+      const invoked = actionCommand(args, 'data pack export')
+      const opts = z.object({
+        profile: z.string().min(1),
+        packId: safeSingleSegmentIdSchema,
+        version: safeSingleSegmentIdSchema,
+        outputDir: z.string().trim().min(1),
+      }).parse(invoked.opts())
+      const result = await bridge.humanMutation(
+        opts.profile,
+        'data.pack.export',
+        '/api/data/v1/packs/export',
+        {
+          packId: opts.packId,
+          version: opts.version,
+          outputDir: opts.outputDir,
+        },
+        packExportResponseSchema,
+      )
+      bridge.writeSuccess(result)
+    })
+
+  packCmd
+    .command('import')
+    .description('Verify and atomically install a portable clinmesh.pack.v1 bundle directory into the local catalog')
+    .requiredOption('--profile <name>', 'Human administrator profile')
+    .requiredOption('--bundle-dir <dir>', 'Source local bundle directory (must stay within data/ or .data/)')
+    .action(async (...args: unknown[]) => {
+      const invoked = actionCommand(args, 'data pack import')
+      const opts = z.object({
+        profile: z.string().min(1),
+        bundleDir: z.string().trim().min(1),
+      }).parse(invoked.opts())
+      const result = await bridge.humanMutation(
+        opts.profile,
+        'data.pack.import',
+        '/api/data/v1/packs/import',
+        {
+          bundleDir: opts.bundleDir,
+        },
+        packImportResponseSchema,
       )
       bridge.writeSuccess(result)
     })

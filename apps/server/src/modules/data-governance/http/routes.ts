@@ -11,6 +11,8 @@ import {
   assetInspectQuerySchema,
   catalogAssetsQuerySchema,
   packActivateRequestSchema,
+  packExportRequestSchema,
+  packImportRequestSchema,
   packListQuerySchema,
   packRollbackRequestSchema,
   packSwitchRequestSchema,
@@ -181,6 +183,28 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
       return context.json(await dataGovernance.rollbackPack(actor.actorId, body))
     } catch (error) {
       return dataGovernanceErrorResponse(context, error, 'The pack rollback request is invalid')
+    }
+  })
+
+  router.post('/api/data/v1/packs/export', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      await requireAdministrator(identity, context)
+      const body = packExportRequestSchema.parse(await context.req.json())
+      return context.json(await dataGovernance.exportPack(body))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The pack export request is invalid')
+    }
+  })
+
+  router.post('/api/data/v1/packs/import', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      await requireAdministrator(identity, context)
+      const body = packImportRequestSchema.parse(await context.req.json())
+      return context.json(await dataGovernance.importPack(body), 201)
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The pack import request is invalid')
     }
   })
 

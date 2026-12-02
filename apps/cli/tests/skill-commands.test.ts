@@ -948,6 +948,8 @@ describe('ClinMesh CLI Agent Skills', () => {
       'data pack rollback',
       'data pack push',
       'data pack pull',
+      'data pack export',
+      'data pack import',
       'data remote list',
       'data remote discover',
     ]
