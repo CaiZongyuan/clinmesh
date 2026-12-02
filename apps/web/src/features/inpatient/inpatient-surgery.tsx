@@ -47,7 +47,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { cn } from '@clinmesh/ui/lib/utils'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import { isSamePlannedProcedure } from '@clinmesh/core/inpatient-surgery-notes'
 import { ApiClientError, apiGet } from '../../shell/api-client.ts'
@@ -1249,7 +1249,32 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
   const [startNote, setStartNote] = useState(''), [startNoteOpen, setStartNoteOpen] = useState(false)
   const [actualId, setActualId] = useState<string | null>(null)
   const batchTrigger = useRef<HTMLButtonElement | null>(null), startTrigger = useRef<HTMLButtonElement | null>(null), consentTrigger = useRef<HTMLElement | null>(null)
+  const previousPanel = useRef<'consent' | 'cancel' | 'start' | 'batch' | null>(null)
   useLayoutEffect(() => { if (!focused) setPanel(current => current === 'consent' || current === 'start' || current === 'batch' ? null : current) }, [focused])
+  useEffect(() => {
+    const prev = previousPanel.current
+    previousPanel.current = panel
+    if (!focused || panel !== null) return
+    const targetRef = prev === 'batch' ? batchTrigger : prev === 'start' ? startTrigger : prev === 'consent' ? consentTrigger : null
+    if (targetRef === null) return
+    let cancelled = false
+    const restoreIfDropped = () => {
+      if (cancelled) return
+      const target = targetRef.current
+      if (!target || !target.isConnected) return
+      const activeEl = document.activeElement
+      if (activeEl === null || activeEl === document.body || !activeEl.isConnected) {
+        target.focus()
+      }
+    }
+    restoreIfDropped()
+    queueMicrotask(restoreIfDropped)
+    const frame = requestAnimationFrame(restoreIfDropped)
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [panel, focused])
   const adHocConverted = row.status === 'standby-pci' && row.adHocPci?.status === 'converted'
   const effectiveProcedure = adHocConverted && row.adHocPci ? row.adHocPci.procedure : row.plannedProcedure
   const stage = adHocConverted ? 'ad-hoc-pci' as const : 'primary' as const

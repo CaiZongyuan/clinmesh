@@ -114,6 +114,15 @@ export async function runDevelopmentProcesses(plan: DevelopmentProcessPlan): Pro
     let closed = 0
     let exitCode = 0
     let stopping = false
+    const retiredProcessGroups = new Set<number>()
+
+    const signalProcessGroup = (pid: number, signal: NodeJS.Signals): void => {
+      try {
+        process.kill(-pid, signal)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+    }
 
     const stop = (signal: NodeJS.Signals, code: number): void => {
       if (stopping) return
@@ -124,11 +133,13 @@ export async function runDevelopmentProcesses(plan: DevelopmentProcessPlan): Pro
           if (child.exitCode === null && child.signalCode === null) child.kill(signal)
           continue
         }
-        try {
-          process.kill(-child.pid, signal)
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+        signalProcessGroup(child.pid, signal)
+      }
+      if (useProcessGroups) {
+        for (const pid of retiredProcessGroups) {
+          signalProcessGroup(pid, signal)
         }
+        retiredProcessGroups.clear()
       }
     }
 
@@ -152,6 +163,10 @@ export async function runDevelopmentProcesses(plan: DevelopmentProcessPlan): Pro
           && restartOnExitCodes !== undefined
           && restartOnExitCodes.includes(code)
         ) {
+          if (useProcessGroups && child.pid !== undefined) {
+            signalProcessGroup(child.pid, 'SIGTERM')
+            retiredProcessGroups.add(child.pid)
+          }
           console.info(`${name} exited with supervised restart code ${code}; respawning…`)
           slot.child = spawnChildProcess(configuration)
           attachLifecycle(slot)
