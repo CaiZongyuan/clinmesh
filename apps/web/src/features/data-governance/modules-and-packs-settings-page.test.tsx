@@ -567,4 +567,84 @@ describe('ModulesAndPacksSettingsPage', () => {
       expect(calls).toContain('POST /api/data/v1/packs/rollback')
     })
   })
+
+  it('displays structured hover guides with concrete examples for modules, pack classes, unbound status, and apply actions', async () => {
+    const assetsWithCatalogDataset: CatalogAssetRecord[] = [
+      ...SAMPLE_ASSETS,
+      {
+        assetId: 'clinmesh-imaging-lidc',
+        version: '2026-10-01',
+        registeredAt: '2026-12-02T00:00:00.000Z',
+        manifest: {
+          schemaVersion: 'clinmesh.asset.v1',
+          id: 'clinmesh-imaging-lidc',
+          version: '2026-10-01',
+          category: 'multimodal',
+          packKind: 'dataset-package',
+          title: 'LIDC-IDRI 放射影像清单',
+          classification: 'public-deidentified',
+          origin: 'open-dataset',
+          source: { publisher: 'TCIA', sourceId: 'lidc-idri' },
+          license: { id: 'CC-BY-3.0', redistribution: true },
+          deidentification: {
+            attestedBy: 'TCIA De-identification Pipeline',
+            attestedAt: '2026-10-01T00:00:00.000Z',
+            method: 'DICOM Basic Application Level Confidentiality Profile',
+            noDirectIdentifiers: true,
+          },
+          storage: { format: 'clinmesh.manifest.v1', uri: 'data/imaging/manifest.json' },
+          createdAt: '2026-10-01T00:00:00.000Z',
+        },
+      },
+    ]
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/profile') return Response.json(buildAssemblyProfile())
+      if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
+      if (url.pathname === '/api/data/v1/catalog/assets') {
+        return Response.json({ items: assetsWithCatalogDataset, total: assetsWithCatalogDataset.length })
+      }
+      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    // 1. Hover over module title (lakehouse) -> displays DuckLake tables & admin usage guide
+    const lakehouseHelp = await screen.findByTestId('module-help-lakehouse')
+    await user.hover(lakehouseHelp)
+    expect(await screen.findByText('DuckLake 科研湖仓分析（L4 Optional · 默认关闭）')).toBeTruthy()
+    expect(screen.getByText(/patient_demographics \/ clinical_encounters/)).toBeTruthy()
+    await user.unhover(lakehouseHelp)
+
+    // 2. Hover over pack class heading (case-pack) -> displays Golden Case explanation & payload example
+    const casePackHelp = screen.getByTestId('pack-kind-help-case-pack')
+    await user.hover(casePackHelp)
+    expect(await screen.findByText('临床病例包（Golden Case）是什么？')).toBeTruthy()
+    expect(screen.getByText(/payload\/case-pack\.json/)).toBeTruthy()
+    await user.unhover(casePackHelp)
+
+    // 3. Hover over "工作区未绑定" badge -> explains unbound state & how to bind
+    const unboundHelp = screen.getByTestId('pack-unbound-help-dataset-package')
+    await user.hover(unboundHelp)
+    expect(await screen.findByText('「工作区未绑定」是什么意思？')).toBeTruthy()
+    expect(screen.getByText(/对于「科研数据包」和「环境组合包」/)).toBeTruthy()
+    await user.unhover(unboundHelp)
+
+    // 4. Hover over enabled "应用并开启新 Epoch" button -> explains 2-step hot apply & Epoch impact
+    const enabledApplyHelp = screen.getByTestId('pack-apply-help-cn-renhe-general-2026-12-01.r1')
+    await user.hover(enabledApplyHelp)
+    expect(await screen.findByText('「应用并开启新 Epoch」会做什么？')).toBeTruthy()
+    expect(screen.getByText(/1\. 无需重启服务端，秒级生效/)).toBeTruthy()
+    await user.unhover(enabledApplyHelp)
+
+    // 5. Hover over disabled "应用并开启新 Epoch" wrapper on catalog-only entry -> explains why disabled & how to install
+    const disabledApplyHelp = screen.getByTestId('pack-apply-help-clinmesh-imaging-lidc-2026-10-01')
+    await user.hover(disabledApplyHelp)
+    expect(await screen.findByText('为何「应用并开启新 Epoch」当前不可点？')).toBeTruthy()
+    expect(screen.getByText(/clinmesh data pack import/)).toBeTruthy()
+    await user.unhover(disabledApplyHelp)
+  })
 })

@@ -12,6 +12,7 @@ import {
 } from '@clinmesh/ui/components/alert-dialog'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@clinmesh/ui/components/hover-card'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Spinner } from '@clinmesh/ui/components/spinner'
 import { Switch } from '@clinmesh/ui/components/switch'
@@ -26,6 +27,7 @@ import {
   DatabaseIcon,
   GitBranchIcon,
   HistoryIcon,
+  InfoIcon,
   LockIcon,
   PackageCheckIcon,
   PlayIcon,
@@ -61,6 +63,12 @@ import {
   updateAssemblyProfile,
   verifyDataPack,
 } from './api.ts'
+import {
+  MODULE_HOVER_GUIDES,
+  PACK_KIND_HOVER_GUIDES,
+  PACK_STATUS_HOVER_GUIDES,
+  type StructuredHoverGuide,
+} from './pack-and-module-guides.ts'
 import type {
   AssemblyModuleStatus,
   CatalogPackActivationRecord,
@@ -223,6 +231,69 @@ function createIdempotencyKey(prefix: string): string {
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
   return `${prefix}-${randomPart}`
+}
+
+interface GuideHoverCardProps {
+  readonly guide: StructuredHoverGuide
+  readonly zh: boolean
+  readonly children: React.ReactNode
+  readonly triggerLabel?: string
+  readonly testId?: string
+  readonly side?: 'top' | 'bottom' | 'left' | 'right'
+  readonly align?: 'start' | 'center' | 'end'
+  readonly focusableChild?: boolean
+}
+
+function GuideHoverCard({
+  guide,
+  zh,
+  children,
+  triggerLabel,
+  testId,
+  side = 'top',
+  align = 'start',
+  focusableChild = false,
+}: GuideHoverCardProps): React.JSX.Element {
+  const title = zh ? guide.titleZh : guide.titleEn
+  const summary = zh ? guide.summaryZh : guide.summaryEn
+  const exampleLabel = zh ? guide.exampleLabelZh : guide.exampleLabelEn
+  const exampleCode = zh ? guide.exampleCodeZh : guide.exampleCodeEn
+  const howToUse = zh ? guide.howToUseZh : guide.howToUseEn
+
+  return (
+    <HoverCard closeDelay={120} delay={150}>
+      <HoverCardTrigger
+        className="inline-flex cursor-help items-center font-normal text-inherit no-underline hover:no-underline"
+        render={<span className="inline-flex items-center" tabIndex={focusableChild ? undefined : 0} />}
+        {...(triggerLabel === undefined ? {} : { 'aria-label': triggerLabel })}
+        {...(testId === undefined ? {} : { 'data-testid': testId })}
+      >
+        {children}
+      </HoverCardTrigger>
+      <HoverCardContent
+        align={align}
+        className="w-80 space-y-2 p-3 text-left text-xs"
+        side={side}
+      >
+        <div className="font-semibold leading-snug text-foreground">{title}</div>
+        <p className="leading-relaxed text-muted-foreground">{summary}</p>
+        {exampleCode ? (
+          <div className="rounded-md border border-border/70 bg-muted/50 px-2.5 py-1.5">
+            {exampleLabel ? (
+              <div className="text-[10px] font-medium text-muted-foreground">{exampleLabel}</div>
+            ) : null}
+            <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-foreground">
+              {exampleCode}
+            </pre>
+          </div>
+        ) : null}
+        <div className="border-t border-border/60 pt-1.5 text-[11px] leading-relaxed text-foreground/90">
+          <span className="font-medium text-info">{zh ? '怎么用：' : 'How to use: '}</span>
+          <span>{howToUse}</span>
+        </div>
+      </HoverCardContent>
+    </HoverCard>
+  )
 }
 
 export interface ModulesAndPacksSettingsPageProps {
@@ -1092,8 +1163,8 @@ export function ModulesAndPacksSettingsPage({
           )}
           description={
             zh
-              ? '点击任意模块依赖标签可高亮对应上下游依赖关系；未保存更改仅暂存在当前页面，点击“保存配置”写入 .data/runtime-assembly.json。'
-              : 'Click any dependency chip to highlight its upstream/downstream relationships. Changes persist to .data/runtime-assembly.json upon saving.'
+              ? '鼠标悬停在任意模块名称上可查看通俗说明、典型示例与启停方式；点击依赖标签可高亮上下游依赖，点击“保存配置”写入 .data/runtime-assembly.json。'
+              : 'Hover over any module title for plain explanations, examples, and usage tips. Click dependency chips to highlight upstream/downstream relationships.'
           }
           title={(
             <div className="flex flex-wrap items-center gap-2">
@@ -1171,9 +1242,18 @@ export function ModulesAndPacksSettingsPage({
                           >
                             <div className="min-w-0 flex-1 space-y-1.5">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-sm font-medium text-foreground">
-                                  {zh ? label.zh : label.en}
-                                </span>
+                                <GuideHoverCard
+                                  guide={MODULE_HOVER_GUIDES[mod.id]}
+                                  side="top"
+                                  testId={`module-help-${mod.id}`}
+                                  triggerLabel={zh ? `查看模块 ${label.zh} 的说明与示例` : `View guide and examples for ${label.en}`}
+                                  zh={zh}
+                                >
+                                  <span className="inline-flex items-center gap-1 border-b border-dotted border-muted-foreground/45 text-sm font-medium text-foreground">
+                                    <span>{zh ? label.zh : label.en}</span>
+                                    <InfoIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                                  </span>
+                                </GuideHoverCard>
                                 <Badge className="font-mono text-[11px]" variant="outline">
                                   {mod.id}
                                 </Badge>
@@ -1290,8 +1370,8 @@ export function ModulesAndPacksSettingsPage({
         <SettingsSection
           description={
             zh
-              ? '六类声明式数据包彼此独立版本化；切换版本只修改工作区绑定并热开启新 Epoch，无需重启服务端。'
-              : 'All 6 layered pack classes are independently versioned. Switching binds workspace scope and hot-starts a new Epoch without server restart.'
+              ? '六类声明式数据包彼此独立版本化；鼠标悬停在任意数据包分类、状态徽章或操作按钮上，均可查看详细解释、数据示例与使用方式。'
+              : 'All 6 layered pack classes are independently versioned. Hover over any pack category, status badge, or action button for examples and usage instructions.'
           }
           title={(
             <div className="flex flex-wrap items-center gap-2">
@@ -1318,8 +1398,8 @@ export function ModulesAndPacksSettingsPage({
               </p>
               <p className="text-[11px] text-muted-foreground">
                 {zh
-                  ? '状态说明：“工作区活跃”表示下次新 Epoch 的目标版本，“工作区未绑定”表示该分类按需使用、尚未为工作区指定目标包；“已安装本地包”与“声明式配置”带完整文件清单并支持 SHA-256 校验，“目录已登记”为系统从仓内锁文件同步至 Data Catalog 的清单元数据（尚非 clinmesh.pack.v1 便携包，因此不启用包体校验）。'
-                  : 'Legend: "Workspace" marks the target version for the next Epoch; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" include full file manifests for SHA-256 verification, while "Catalog manifest" entries are repository lock metadata registered in Data Catalog (not a packaged clinmesh.pack.v1 bundle).'}
+                  ? '状态速览：“工作区活跃”表示下次新 Epoch 的目标版本，“工作区未绑定”表示按需选配且尚未绑定；“已安装本地包”与“声明式配置”支持 SHA-256 校验与热切，“目录已登记”为系统从仓内锁文件登记的内置元数据（尚非本地 clinmesh.pack.v1 便携包）。悬停在任意标题、状态徽章或按钮上可查看数据示例与详细用法。'
+                  : 'Legend: "Workspace" marks the target version for the next Epoch; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" support SHA-256 verification and hot switching, while "Catalog manifest" entries are built-in metadata records. Hover over any heading, badge, or button for examples and usage.'}
               </p>
             </AlertDescription>
           </Alert>
@@ -1353,9 +1433,23 @@ export function ModulesAndPacksSettingsPage({
                 <div className="space-y-1.5" data-testid={`pack-group-${meta.kind}`} key={meta.kind}>
                   <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                     <div className="min-w-0">
-                      <h4 className="text-xs font-semibold text-foreground">
-                        {zh ? meta.titleZh : meta.titleEn}
-                      </h4>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <GuideHoverCard
+                          guide={PACK_KIND_HOVER_GUIDES[meta.kind]}
+                          side="bottom"
+                          testId={`pack-kind-help-${meta.kind}`}
+                          triggerLabel={zh ? `查看${meta.titleZh}的通俗讲解与数据示例` : `View explanation and examples for ${meta.titleEn}`}
+                          zh={zh}
+                        >
+                          <h4 className="inline-flex items-center gap-1.5 border-b border-dotted border-muted-foreground/45 text-xs font-semibold text-foreground">
+                            <span>{zh ? meta.titleZh : meta.titleEn}</span>
+                            <span className="inline-flex items-center gap-0.5 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                              <InfoIcon aria-hidden="true" className="size-3" />
+                              <span>{zh ? '示例与用法' : 'Guide'}</span>
+                            </span>
+                          </h4>
+                        </GuideHoverCard>
+                      </div>
                       <p className="text-[11px] text-muted-foreground">
                         {zh ? meta.descriptionZh : meta.descriptionEn}
                       </p>
@@ -1363,27 +1457,48 @@ export function ModulesAndPacksSettingsPage({
                     <div className="flex flex-wrap items-center gap-1.5">
                       {workspaceActive.length > 0 ? (
                         workspaceActive.map(rec => (
-                          <Badge className="font-mono text-[11px]" key={`ws-${rec.activationId}`} variant="success">
-                            {zh ? '工作区活跃：' : 'Workspace:'} {rec.packId}@{rec.version}
-                          </Badge>
+                          <GuideHoverCard
+                            align="end"
+                            guide={PACK_STATUS_HOVER_GUIDES.workspaceActive}
+                            key={`ws-${rec.activationId}`}
+                            side="top"
+                            triggerLabel={zh ? `查看工作区活跃状态说明` : 'View workspace active status guide'}
+                            zh={zh}
+                          >
+                            <Badge className="font-mono text-[11px]" variant="success">
+                              {zh ? '工作区活跃：' : 'Workspace:'} {rec.packId}@{rec.version}
+                            </Badge>
+                          </GuideHoverCard>
                         ))
                       ) : (
-                        <Badge
-                          title={
-                            zh
-                              ? '该分类尚未在当前工作区绑定目标包版本；可按需点击下方条目的“应用并开启新 Epoch”完成绑定。'
-                              : 'No target pack version is pinned at workspace scope yet; click "Apply & New Epoch" on any entry to bind on demand.'
-                          }
-                          variant="outline"
+                        <GuideHoverCard
+                          align="end"
+                          guide={PACK_STATUS_HOVER_GUIDES.workspaceUnbound}
+                          side="top"
+                          testId={`pack-unbound-help-${meta.kind}`}
+                          triggerLabel={zh ? `查看工作区未绑定说明` : 'View unbound workspace status guide'}
+                          zh={zh}
                         >
-                          {zh ? '工作区未绑定' : 'Unbound'}
-                        </Badge>
+                          <Badge variant="outline">
+                            <InfoIcon aria-hidden="true" className="size-3 text-muted-foreground" />
+                            <span>{zh ? '工作区未绑定' : 'Unbound'}</span>
+                          </Badge>
+                        </GuideHoverCard>
                       )}
                       {epochFrozen.map(rec => (
-                        <Badge className="font-mono text-[11px]" key={`ep-${rec.activationId}`} variant="secondary">
-                          <LockIcon aria-hidden="true" className="size-3" />
-                          {activeEpoch}: {rec.packId}@{rec.version}
-                        </Badge>
+                        <GuideHoverCard
+                          align="end"
+                          guide={PACK_STATUS_HOVER_GUIDES.epochFrozen}
+                          key={`ep-${rec.activationId}`}
+                          side="top"
+                          triggerLabel={zh ? '查看 Epoch 冻结版本说明' : 'View Epoch frozen status guide'}
+                          zh={zh}
+                        >
+                          <Badge className="font-mono text-[11px]" variant="secondary">
+                            <LockIcon aria-hidden="true" className="size-3" />
+                            {activeEpoch}: {rec.packId}@{rec.version}
+                          </Badge>
+                        </GuideHoverCard>
                       ))}
                     </div>
                   </div>
@@ -1420,26 +1535,38 @@ export function ModulesAndPacksSettingsPage({
                                   <Badge variant="success">{zh ? '当前活跃' : 'Active'}</Badge>
                                 ) : null}
                                 {entry.installed ? (
-                                  <Badge
-                                    title={zh ? '已完整安装至本地 .data/packs/ 的 clinmesh.pack.v1 便携包，支持 SHA-256 校验。' : 'Installed clinmesh.pack.v1 bundle under .data/packs/ with SHA-256 verification.'}
-                                    variant="info"
+                                  <GuideHoverCard
+                                    guide={PACK_STATUS_HOVER_GUIDES.sourceInstalled}
+                                    side="top"
+                                    triggerLabel={zh ? '查看已安装本地包说明' : 'View installed bundle guide'}
+                                    zh={zh}
                                   >
-                                    {zh ? '已安装本地包' : 'Installed bundle'}
-                                  </Badge>
+                                    <Badge variant="info">
+                                      {zh ? '已安装本地包' : 'Installed bundle'}
+                                    </Badge>
+                                  </GuideHoverCard>
                                 ) : entry.declarative ? (
-                                  <Badge
-                                    title={zh ? '仓内声明式配置包目录，包含完整文件清单并支持 SHA-256 校验。' : 'Declarative repository pack directory with file manifest verification.'}
-                                    variant="secondary"
+                                  <GuideHoverCard
+                                    guide={PACK_STATUS_HOVER_GUIDES.sourceDeclarative}
+                                    side="top"
+                                    triggerLabel={zh ? '查看声明式配置说明' : 'View declarative pack guide'}
+                                    zh={zh}
                                   >
-                                    {zh ? '声明式配置' : 'Declarative'}
-                                  </Badge>
+                                    <Badge variant="secondary">
+                                      {zh ? '声明式配置' : 'Declarative'}
+                                    </Badge>
+                                  </GuideHoverCard>
                                 ) : (
-                                  <Badge
-                                    title={zh ? '仅在 Data Catalog 登记了仓内锁文件/资产元数据，尚未打包为 clinmesh.pack.v1 本地便携包。' : 'Registered in Data Catalog from repository metadata; not yet packaged as a local clinmesh.pack.v1 bundle.'}
-                                    variant="outline"
+                                  <GuideHoverCard
+                                    guide={PACK_STATUS_HOVER_GUIDES.sourceCatalog}
+                                    side="top"
+                                    triggerLabel={zh ? '查看目录已登记说明' : 'View catalog manifest guide'}
+                                    zh={zh}
                                   >
-                                    {zh ? '目录已登记' : 'Catalog manifest'}
-                                  </Badge>
+                                    <Badge variant="outline">
+                                      {zh ? '目录已登记' : 'Catalog manifest'}
+                                    </Badge>
+                                  </GuideHoverCard>
                                 )}
                                 {entry.classification ? (
                                   <Badge className="font-mono text-[10px]" variant="outline">
@@ -1474,62 +1601,88 @@ export function ModulesAndPacksSettingsPage({
                             </div>
 
                             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                              <Button
-                                aria-label={zh ? `校验 ${entry.packId}@${entry.version}` : `Verify ${entry.packId}@${entry.version}`}
-                                disabled={!entry.canVerify || isVerifyingThis}
-                                onClick={() => verifyPackMutation.mutate(entry)}
-                                size="xs"
-                                title={
-                                  !entry.canVerify
-                                    ? (zh
-                                        ? '“目录已登记”条目仅为资产清单元数据，未打包为 clinmesh.pack.v1 本地便携包，无需包体 SHA-256 校验。'
-                                        : 'Catalog manifest entries track metadata only and do not have a local clinmesh.pack.v1 checksums.json bundle to verify.')
-                                    : undefined
-                                }
-                                type="button"
-                                variant="outline"
+                              <GuideHoverCard
+                                align="end"
+                                focusableChild
+                                guide={entry.canVerify
+                                  ? PACK_STATUS_HOVER_GUIDES.verifyActionEnabled
+                                  : PACK_STATUS_HOVER_GUIDES.verifyActionDisabled}
+                                side="top"
+                                testId={`pack-verify-help-${entry.packId}-${entry.version}`}
+                                triggerLabel={zh ? `查看校验 ${entry.packId}@${entry.version} 说明` : `View verify guide for ${entry.packId}@${entry.version}`}
+                                zh={zh}
                               >
-                                <ShieldCheckIcon aria-hidden="true" className="size-3" />
-                                <span>
-                                  {isVerifyingThis
-                                    ? (zh ? '校验中…' : 'Verifying…')
-                                    : (zh ? '校验 SHA-256' : 'Verify SHA-256')}
-                                </span>
-                              </Button>
-
-                              {activeWorkspaceRec?.previousVersion ? (
                                 <Button
-                                  aria-label={zh ? `回滚 ${entry.packId} 至上一版本` : `Rollback ${entry.packId} to previous version`}
-                                  data-agent-confirm={zh
-                                    ? `确认回滚 ${entry.packId} 至上一版本 ${activeWorkspaceRec.previousVersion}`
-                                    : `Confirm rollback of ${entry.packId} to ${activeWorkspaceRec.previousVersion}`}
-                                  disabled={rollbackPackMutation.isPending}
-                                  onClick={() => setPendingRollbackPack(activeWorkspaceRec)}
+                                  aria-label={zh ? `校验 ${entry.packId}@${entry.version}` : `Verify ${entry.packId}@${entry.version}`}
+                                  disabled={!entry.canVerify || isVerifyingThis}
+                                  onClick={() => verifyPackMutation.mutate(entry)}
                                   size="xs"
                                   type="button"
                                   variant="outline"
                                 >
-                                  <HistoryIcon aria-hidden="true" className="size-3" />
-                                  <span>{zh ? `回滚至 ${activeWorkspaceRec.previousVersion}` : `Rollback (${activeWorkspaceRec.previousVersion})`}</span>
+                                  <ShieldCheckIcon aria-hidden="true" className="size-3" />
+                                  <span>
+                                    {isVerifyingThis
+                                      ? (zh ? '校验中…' : 'Verifying…')
+                                      : (zh ? '校验 SHA-256' : 'Verify SHA-256')}
+                                  </span>
                                 </Button>
+                              </GuideHoverCard>
+
+                              {activeWorkspaceRec?.previousVersion ? (
+                                <GuideHoverCard
+                                  align="end"
+                                  focusableChild
+                                  guide={PACK_STATUS_HOVER_GUIDES.rollbackPack}
+                                  side="top"
+                                  triggerLabel={zh ? `查看回滚 ${entry.packId} 说明` : `View rollback guide for ${entry.packId}`}
+                                  zh={zh}
+                                >
+                                  <Button
+                                    aria-label={zh ? `回滚 ${entry.packId} 至上一版本` : `Rollback ${entry.packId} to previous version`}
+                                    data-agent-confirm={zh
+                                      ? `确认回滚 ${entry.packId} 至上一版本 ${activeWorkspaceRec.previousVersion}`
+                                      : `Confirm rollback of ${entry.packId} to ${activeWorkspaceRec.previousVersion}`}
+                                    disabled={rollbackPackMutation.isPending}
+                                    onClick={() => setPendingRollbackPack(activeWorkspaceRec)}
+                                    size="xs"
+                                    type="button"
+                                    variant="outline"
+                                  >
+                                    <HistoryIcon aria-hidden="true" className="size-3" />
+                                    <span>{zh ? `回滚至 ${activeWorkspaceRec.previousVersion}` : `Rollback (${activeWorkspaceRec.previousVersion})`}</span>
+                                  </Button>
+                                </GuideHoverCard>
                               ) : null}
 
-                              <Button
-                                aria-label={zh
-                                  ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
-                                  : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
-                                data-agent-confirm={zh
-                                  ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
-                                  : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
-                                disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
-                                onClick={() => setPendingApplyPack(entry)}
-                                size="xs"
-                                type="button"
-                                variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                              <GuideHoverCard
+                                align="end"
+                                focusableChild
+                                guide={entry.canSwitch
+                                  ? PACK_STATUS_HOVER_GUIDES.applyAndNewEpochEnabled
+                                  : PACK_STATUS_HOVER_GUIDES.applyAndNewEpochDisabled}
+                                side="top"
+                                testId={`pack-apply-help-${entry.packId}-${entry.version}`}
+                                triggerLabel={zh ? `查看应用 ${entry.packId}@${entry.version} 并开启新 Epoch 说明` : `View apply and new Epoch guide for ${entry.packId}@${entry.version}`}
+                                zh={zh}
                               >
-                                <PlayIcon aria-hidden="true" className="size-3" />
-                                <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
-                              </Button>
+                                <Button
+                                  aria-label={zh
+                                    ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
+                                    : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
+                                  data-agent-confirm={zh
+                                    ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
+                                    : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
+                                  disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
+                                  onClick={() => setPendingApplyPack(entry)}
+                                  size="xs"
+                                  type="button"
+                                  variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                                >
+                                  <PlayIcon aria-hidden="true" className="size-3" />
+                                  <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
+                                </Button>
+                              </GuideHoverCard>
                             </div>
                           </div>
                         )

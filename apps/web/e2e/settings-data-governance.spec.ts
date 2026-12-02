@@ -101,6 +101,20 @@ test('M6a: Settings Modules & Data Packs (topology guard, save + restart banner,
     await safeRestartBtn.click()
     await expect(page.getByTestId('manual-restart-instructions')).toContainText('pnpm dev:server')
 
+    // Data Packs: verify real hover guide cards open cleanly with data examples & status explanations
+    const hospitalPackHelp = page.getByTestId('pack-kind-help-hospital-config-pack')
+    await hospitalPackHelp.scrollIntoViewIfNeeded()
+    await hospitalPackHelp.hover()
+    await expect(page.getByText('医院配置包是什么？')).toBeVisible()
+    await expect(page.getByText(/data\/hospital-packs\/cn-renhe-general\/pack\.json/)).toBeVisible()
+    await page.mouse.move(0, 0)
+
+    const unboundEnvHelp = page.getByTestId('pack-unbound-help-environment-bundle')
+    await unboundEnvHelp.scrollIntoViewIfNeeded()
+    await unboundEnvHelp.hover()
+    await expect(page.getByText('「工作区未绑定」是什么意思？')).toBeVisible()
+    await page.mouse.move(0, 0)
+
     // Data Packs: verify SHA-256 on cn-renhe-general@2026-12-01.r1
     const hospitalPackRow = page.getByTestId('pack-entry-cn-renhe-general-2026-12-01.r1')
     await hospitalPackRow.scrollIntoViewIfNeeded()

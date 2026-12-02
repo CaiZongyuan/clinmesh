@@ -23,6 +23,22 @@
 | 公开去标识放射影像素材 | Zone 1 仅存 [影像素材清单](../data/imaging/README.md)（`public-deidentified` + 发布方去标识声明），DICOM 源件与规范帧块留在本机 Zone 2 `.data/imaging-assets/`，不入 Git、SQLite、日志或模型输入 | `pnpm imaging:sync`、`pnpm imaging:verify`、`pnpm imaging:repair` | [影像检查使用指南](guides/imaging.md)、[仿真、病例与素材](architecture/simulation.md#107-影像素材与病例影像准备) |
 | 公开去标识病理数字切片素材 | Zone 1 仅存 [病理切片素材清单](../data/pathology/README.md)（`public-deidentified` + 发布方去标识声明），TCGA-BRCA 金字塔切片（最高 20×）留在本机 Zone 2 `.data/pathology-assets/`，独立安装与修复 | `pnpm pathology:sync`、`pnpm pathology:verify`、`pnpm pathology:repair` | [病理切片会诊使用指南](guides/pathology.md)、[仿真、病例与素材](architecture/simulation.md#107-影像素材与病例影像准备) |
 
+## 六类分层数据包与状态说明
+
+在设置页 **模块与数据包（`/settings/modules`）** 与 `clinmesh data pack` 中，ClinMesh 将所有版本化数据资产分为六类彼此独立的分层数据包，并按 `Epoch` 冻结历史版本：
+
+| 数据包类型（`packKind`） | 通俗定位 | 典型内容与当前仓内示例 | 何时使用 / 切换 |
+| --- | --- | --- | --- |
+| 医院配置包（`hospital-config-pack`） | 定义“这是一所什么样的医院” | 声明式科室、病区床位、本院药品与检查价目、耗材目录与院内支付政策，如 `cn-renhe-general`（`data/hospital-packs/cn-renhe-general/pack.json`） | 更换模拟医院、调整本院目录或价目表后，应用并开启新 `Epoch` |
+| 参考标准包（`reference-package`） | 国家/国际医学“大字典” | 全量离线 ICD-10 诊断编码、全国医保药品、检验项目码与 CHS-DRG 3.0 离线规则，如 `clinmesh-cn-health`、`clinmesh-drg-offline`、`clinmesh-drg-rules` | 升级国家术语/编码目录版本，或切换不同地区的参考标准字典 |
+| 临床知识包（`knowledge-package`） | 医生与临床助手查阅的“参考书” | 来源核验且版本锁定的临床指南全文、专病路径与 FTS5 检索索引，如 `clinmesh-guidelines`（58 份锁定来源） | 更新指南版本或导入专科知识库，与医院配置及患者病例独立升级 |
+| 临床病例包（`case-pack`） | 供演练与评测使用的“标准病例考卷” | 含不可变外部既往史、患者虚拟人设、媒体哈希引用及仅管理员可读的隔离真值包，如 `clinmesh-authored-cases`（含 PCI 及心肾黄金病例） | 从 DuckLake 编译新黄金病例，或经远端仓库拉取评测集后投入演练 |
+| 科研数据包（`dataset-package`） | 用于科研分析与造病例的“成批临床队列” | Bronze / Silver / Gold 科研宽表 Parquet、开源 FHIR 数据集或公开影像/病理素材清单，如 `clinmesh-imaging-lidc`、`clinmesh-pathology-tcga-brca` | 按需选配（默认无需工作区绑定）；大体积包托管于 S3/R2 或 Hugging Face 私有仓按需拉取 |
+| 环境组合包（`environment-bundle`） | 锁定整套环境的“组合配方单” | 只声明式引用医院配置、参考、知识、病例与科研数据包的具体版本号，不重复复制大文件 | 团队协作、论文评测或跨机器一键复现同一套模拟医院与病例基线 |
+
+- **工作区活跃 vs. 工作区未绑定 vs. Epoch 冻结**：`工作区活跃` 表示当前工作区为下一个新 `Epoch` 选定的目标版本；`工作区未绑定` 表示该按需分层（如科研数据包或环境组合包）尚未指定默认目标，属正常状态；带锁标志的 `epoch-N` 表示运行中纪元创建时已永久锁死的版本，历史病历与费用账单绝不会被后续切换篡改。
+- **已安装本地包 / 声明式配置 / 目录已登记**：`已安装本地包`（本机 `.data/packs/` 下的 `clinmesh.pack.v1` 便携包）与 `声明式配置`（仓内 `data/hospital-packs/`）携带完整文件与校验清单，支持 **校验 SHA-256** 与 **应用并开启新 Epoch** 热生效（免重启服务）；`目录已登记` 是系统从仓内锁文件同步到 `.data/clinmesh-catalog.sqlite` 的内置资产元数据，尚未打包为独立便携包，安装或拉取为本地便携包后即可解锁校验与热切换。
+
 ## 事务一致性、隔离与脱敏边界
 
 - **单事务强一致与可恢复写意图**：所有业务写操作走共享 `CommandExecutor` 短 `BEGIN IMMEDIATE` 事务，将业务事实、FHIR current/history/Search 索引、幂等回执、`AuditEvent`、`Action Trace` 与 `outbox` 原子提交；外部模拟与模型调用留在事务外，结果未知统一凭原幂等键查回执，详细规则见[存储与事务](architecture/storage.md#96-sqlite-事务)与[安全与可靠性](architecture/security-and-reliability.md)。
