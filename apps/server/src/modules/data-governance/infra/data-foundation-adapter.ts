@@ -4,7 +4,12 @@ import { mkdir, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import type { ArtifactRemoteConfig, ClinMeshAssetManifest } from '@clinmesh/contracts/data-foundation'
+import {
+  clinMeshPackManifestSchema,
+  type ArtifactRemoteConfig,
+  type ClinMeshAssetManifest,
+  type ClinMeshPackManifest,
+} from '@clinmesh/contracts/data-foundation'
 import { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import {
   RemoteVisibilityViolationError,
@@ -179,6 +184,20 @@ export class DataFoundationAdapter {
   resolveInstalledBundleDir(packId: string, version: string): string | undefined {
     const candidate = resolve(this.packManager.packsRootDir, packId, version, 'bundle')
     return existsSync(join(candidate, 'manifest.json')) ? candidate : undefined
+  }
+
+  readInstalledPackManifest(packId: string, version: string): ClinMeshPackManifest | undefined {
+    const bundleDir = this.resolveInstalledBundleDir(packId, version)
+    if (bundleDir === undefined) return undefined
+    try {
+      const raw = JSON.parse(readFileSync(join(bundleDir, 'manifest.json'), 'utf8')) as unknown
+      const parsed = clinMeshPackManifestSchema.safeParse(raw)
+      if (!parsed.success) return undefined
+      if (parsed.data.packId !== packId || parsed.data.version !== version) return undefined
+      return parsed.data
+    } catch {
+      return undefined
+    }
   }
 
   resolveWorkspaceHospitalPackDir(packId: string): string | undefined {

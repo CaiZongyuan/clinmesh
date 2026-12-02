@@ -1135,7 +1135,11 @@ export class DataGovernanceService implements DataGovernancePort {
 
     const nextActivatedPacks = input.activatedPacks ?? currentDesired.activatedPacks
 
-    // Validate & collect pack updates to synchronize into DataCatalogStore before writing profile.
+    // Validate & collect pack updates and removals to synchronize into DataCatalogStore before writing profile.
+    const plannedCatalogDeactivations: Array<{
+      readonly packKind: PackKind
+      readonly packId?: string
+    }> = []
     const plannedCatalogSwitches: Array<{
       readonly packKind: PackKind
       readonly packId: string
@@ -1153,27 +1157,23 @@ export class DataGovernanceService implements DataGovernancePort {
       for (const [slot, packKind] of scalarMappings) {
         const nextRef = nextActivatedPacks[slot]
         const prevRef = currentDesired.activatedPacks[slot]
+        const currentActives = this.#adapter.catalog
+          .listActivePacks({ scope: DEFAULT_WORKSPACE_SCOPE, packKind })
+          .toSorted((left, right) => right.activationId - left.activationId)
+
         if (nextRef !== undefined) {
           const parsed = parsePackReference(nextRef, slot)
-          const currentActive = this.#adapter.catalog
-            .listActivePacks({ scope: DEFAULT_WORKSPACE_SCOPE, packKind })
-            .toSorted((left, right) => right.activationId - left.activationId)[0]
+          this.#assertAssemblyPackReferenceValid(packKind, parsed.packId, parsed.version)
+
+          const currentActive = currentActives[0]
           const catalogMatches = currentActive !== undefined
             && currentActive.packId === parsed.packId
             && currentActive.version === parsed.version
           if (nextRef !== prevRef || !catalogMatches) {
-            if (packKind === 'hospital-config-pack') {
-              const compiled = this.#hospitalCatalog.getCompiledPack(parsed.packId, parsed.version)
-              if (compiled === undefined) {
-                throw new DataGovernanceError(
-                  'HOSPITAL_PACK_NOT_FOUND',
-                  `Hospital configuration pack ${parsed.packId}@${parsed.version} is not installed or registered`,
-                  404,
-                )
-              }
-            }
             plannedCatalogSwitches.push({ packKind, ...parsed })
           }
+        } else if (currentActives.length > 0) {
+          plannedCatalogDeactivations.push({ packKind })
         }
       }
 
@@ -1185,8 +1185,20 @@ export class DataGovernanceService implements DataGovernancePort {
       for (const [slot, packKind] of arrayMappings) {
         const nextList = nextActivatedPacks[slot] ?? []
         const prevSet = new Set(currentDesired.activatedPacks[slot] ?? [])
+        const nextPackIds = new Set<string>()
+
         for (const ref of nextList) {
           const parsed = parsePackReference(ref, slot)
+          if (nextPackIds.has(parsed.packId)) {
+            throw new DataGovernanceError(
+              'INVALID_PACK_REFERENCE',
+              `Duplicate packId "${parsed.packId}" in assembly slot "${slot}"`,
+              400,
+            )
+          }
+          nextPackIds.add(parsed.packId)
+          this.#assertAssemblyPackReferenceValid(packKind, parsed.packId, parsed.version)
+
           const existingActive = this.#adapter.catalog.getActivePack(
             DEFAULT_WORKSPACE_SCOPE,
             packKind,
@@ -1197,7 +1209,26 @@ export class DataGovernanceService implements DataGovernancePort {
             plannedCatalogSwitches.push({ packKind, ...parsed })
           }
         }
+
+        const currentActives = this.#adapter.catalog.listActivePacks({
+          scope: DEFAULT_WORKSPACE_SCOPE,
+          packKind,
+        })
+        for (const active of currentActives) {
+          if (!nextPackIds.has(active.packId)) {
+            plannedCatalogDeactivations.push({ packKind, packId: active.packId })
+          }
+        }
       }
+    }
+
+    // Reconcile removed/cleared packs before applying new activations so catalog never retains stale active rows.
+    for (const target of plannedCatalogDeactivations) {
+      this.#adapter.catalog.deactivatePack({
+        scope: DEFAULT_WORKSPACE_SCOPE,
+        packKind: target.packKind,
+        ...(target.packId === undefined ? {} : { packId: target.packId }),
+      })
     }
 
     // Apply synchronized catalog pack switches so hot-applicable changes take effect on the next Epoch.
@@ -1260,6 +1291,54 @@ export class DataGovernanceService implements DataGovernancePort {
       accepted: true,
       mode: 'supervised',
     }
+  }
+
+  #assertAssemblyPackReferenceValid(
+    packKind: PackKind,
+    packId: string,
+    version: string,
+  ): void {
+    const installedManifest = this.#adapter.readInstalledPackManifest(packId, version)
+    if (installedManifest !== undefined) {
+      if (installedManifest.packKind !== packKind) {
+        throw new DataGovernanceError(
+          'PACK_KIND_MISMATCH',
+          `Installed pack ${packId}@${version} has packKind "${installedManifest.packKind}", expected "${packKind}"`,
+          400,
+        )
+      }
+      return
+    }
+
+    if (packKind === 'hospital-config-pack') {
+      const compiled = this.#hospitalCatalog.getCompiledPack(packId, version)
+      if (compiled === undefined) {
+        throw new DataGovernanceError(
+          'HOSPITAL_PACK_NOT_FOUND',
+          `Hospital configuration pack ${packId}@${version} is not installed or registered`,
+          404,
+        )
+      }
+      return
+    }
+
+    const catalogAsset = this.#adapter.catalog.getAsset(packId, version)
+    if (catalogAsset !== undefined) {
+      if (catalogAsset.manifest.packKind !== packKind) {
+        throw new DataGovernanceError(
+          'PACK_KIND_MISMATCH',
+          `Catalog asset ${packId}@${version} has packKind "${catalogAsset.manifest.packKind}", expected "${packKind}"`,
+          400,
+        )
+      }
+      return
+    }
+
+    throw new DataGovernanceError(
+      'PACK_NOT_FOUND',
+      `Pack ${packKind} ${packId}@${version} is not installed or registered in Data Catalog`,
+      404,
+    )
   }
 
   #syncAssemblyActivatedPack(

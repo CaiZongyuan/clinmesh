@@ -984,6 +984,46 @@ export class DataCatalogStore {
     return tx.immediate()
   }
 
+  deactivatePack(input: {
+    readonly scope: string
+    readonly packKind: PackKind
+    readonly packId?: string
+  }): CatalogPackActivationRecord[] {
+    const tx = this.#db.transaction((): CatalogPackActivationRecord[] => {
+      const activeRows = input.packId !== undefined
+        ? (this.#db
+            .prepare(
+              `SELECT activation_id, scope, pack_kind, pack_id, version, status,
+                      previous_version, activated_by, activated_at, notes
+               FROM catalog_pack_activation
+               WHERE scope = ? AND pack_kind = ? AND pack_id = ? AND status = 'active'
+               ORDER BY activation_id ASC`,
+            )
+            .all(input.scope, input.packKind, input.packId) as ActivationRow[])
+        : (this.#db
+            .prepare(
+              `SELECT activation_id, scope, pack_kind, pack_id, version, status,
+                      previous_version, activated_by, activated_at, notes
+               FROM catalog_pack_activation
+               WHERE scope = ? AND pack_kind = ? AND status = 'active'
+               ORDER BY activation_id ASC`,
+            )
+            .all(input.scope, input.packKind) as ActivationRow[])
+
+      const deactivated: CatalogPackActivationRecord[] = []
+      const updateStmt = this.#db.prepare(
+        'UPDATE catalog_pack_activation SET status = ? WHERE activation_id = ?',
+      )
+      for (const active of activeRows) {
+        updateStmt.run('superseded', active.activation_id)
+        deactivated.push(mapActivationRow({ ...active, status: 'superseded' }))
+      }
+      return deactivated
+    })
+
+    return tx.immediate()
+  }
+
   #planRollback(input: {
     readonly scope: string
     readonly packKind: PackKind

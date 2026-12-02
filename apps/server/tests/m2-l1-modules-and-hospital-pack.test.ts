@@ -730,6 +730,135 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     expect(onSupervisedRestart).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects nonexistent or kind-mismatched non-hospital packs and deactivates removed packs in catalog on assembly profile update', async () => {
+    const { runtime, password } = await createTestRuntime('clinmesh-m2-assembly-pack-reconcile-')
+    const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
+    const initial = runtime.dataGovernance.getAssemblyProfile()
+
+    // Register valid synthetic reference, case, and dataset assets in catalog.
+    runtime.dataGovernance.catalog.registerAsset({
+      schemaVersion: 'clinmesh.asset.v1',
+      id: 'ref-pack-alpha',
+      version: '1.0.0',
+      category: 'reference',
+      packKind: 'reference-package',
+      title: 'Test Reference Pack Alpha',
+      classification: 'synthetic',
+      origin: 'authored-synthetic',
+      source: { publisher: 'ClinMesh Test', sourceId: 'ref-pack-alpha' },
+      license: { id: 'MIT', redistribution: true },
+      storage: { format: 'clinmesh.reference.v1', uri: 'data/manifests/reference-data.lock.json' },
+      createdAt: '2026-12-01T00:00:00.000Z',
+    })
+    runtime.dataGovernance.catalog.registerAsset({
+      schemaVersion: 'clinmesh.asset.v1',
+      id: 'case-pack-alpha',
+      version: '1.0.0',
+      category: 'simulation',
+      packKind: 'case-pack',
+      title: 'Test Case Pack Alpha',
+      classification: 'synthetic',
+      origin: 'authored-synthetic',
+      source: { publisher: 'ClinMesh Test', sourceId: 'case-pack-alpha' },
+      license: { id: 'MIT', redistribution: true },
+      storage: { format: 'clinmesh.case-pack.v1', uri: 'pack://case-pack-alpha@1.0.0' },
+      createdAt: '2026-12-01T00:00:00.000Z',
+    })
+    runtime.dataGovernance.catalog.registerAsset({
+      schemaVersion: 'clinmesh.asset.v1',
+      id: 'case-pack-beta',
+      version: '1.0.0',
+      category: 'simulation',
+      packKind: 'case-pack',
+      title: 'Test Case Pack Beta',
+      classification: 'synthetic',
+      origin: 'authored-synthetic',
+      source: { publisher: 'ClinMesh Test', sourceId: 'case-pack-beta' },
+      license: { id: 'MIT', redistribution: true },
+      storage: { format: 'clinmesh.case-pack.v1', uri: 'pack://case-pack-beta@1.0.0' },
+      createdAt: '2026-12-01T00:00:00.000Z',
+    })
+
+    // 1. Nonexistent non-hospital pack reference is rejected with 404 PACK_NOT_FOUND without mutating catalog
+    const missingRefResp = await runtime.app.request('/api/assembly/v1/profile', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        enabledModules: initial.activeModules,
+        activatedPacks: {
+          hospitalConfig: 'cn-renhe-general@2026-12-01.r1',
+          reference: 'missing-ref@1.0.0',
+        },
+      }),
+    })
+    expect(missingRefResp.status).toBe(404)
+    expect(await missingRefResp.json()).toMatchObject({ error: { code: 'PACK_NOT_FOUND' } })
+    expect(
+      runtime.dataGovernance.catalog.listActivePacks({ scope: 'workspace:workspace-demo', packKind: 'reference-package' })
+        .some(rec => rec.packId === 'missing-ref'),
+    ).toBe(false)
+
+    // 2. Kind-mismatched pack reference (case-pack placed in reference slot) is rejected with 400 PACK_KIND_MISMATCH
+    const mismatchResp = await runtime.app.request('/api/assembly/v1/profile', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        enabledModules: initial.activeModules,
+        activatedPacks: {
+          hospitalConfig: 'cn-renhe-general@2026-12-01.r1',
+          reference: 'case-pack-alpha@1.0.0',
+        },
+      }),
+    })
+    expect(mismatchResp.status).toBe(400)
+    expect(await mismatchResp.json()).toMatchObject({ error: { code: 'PACK_KIND_MISMATCH' } })
+
+    // 3. Activate valid reference + two case packs via assembly profile update
+    const activateResp = await runtime.app.request('/api/assembly/v1/profile', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        enabledModules: initial.activeModules,
+        activatedPacks: {
+          hospitalConfig: 'cn-renhe-general@2026-12-01.r1',
+          reference: 'ref-pack-alpha@1.0.0',
+          casePacks: ['case-pack-alpha@1.0.0', 'case-pack-beta@1.0.0'],
+        },
+      }),
+    })
+    expect(activateResp.status).toBe(200)
+    expect(
+      runtime.dataGovernance.catalog.listActivePacks({ scope: 'workspace:workspace-demo', packKind: 'reference-package' })
+        .map(rec => `${rec.packId}@${rec.version}`),
+    ).toEqual(['ref-pack-alpha@1.0.0'])
+    expect(
+      runtime.dataGovernance.catalog.listActivePacks({ scope: 'workspace:workspace-demo', packKind: 'case-pack' })
+        .map(rec => `${rec.packId}@${rec.version}`)
+        .toSorted(),
+    ).toEqual(['case-pack-alpha@1.0.0', 'case-pack-beta@1.0.0'])
+
+    // 4. Clear `reference` and remove `case-pack-beta` -> catalog rows must be deactivated (superseded)
+    const deactivateResp = await runtime.app.request('/api/assembly/v1/profile', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        enabledModules: initial.activeModules,
+        activatedPacks: {
+          hospitalConfig: 'cn-renhe-general@2026-12-01.r1',
+          casePacks: ['case-pack-alpha@1.0.0'],
+        },
+      }),
+    })
+    expect(deactivateResp.status).toBe(200)
+    expect(
+      runtime.dataGovernance.catalog.listActivePacks({ scope: 'workspace:workspace-demo', packKind: 'reference-package' }),
+    ).toEqual([])
+    expect(
+      runtime.dataGovernance.catalog.listActivePacks({ scope: 'workspace:workspace-demo', packKind: 'case-pack' })
+        .map(rec => `${rec.packId}@${rec.version}`),
+    ).toEqual(['case-pack-alpha@1.0.0'])
+  })
+
   it('persists switched v2 workspace pack across server restart while keeping Epoch 1 frozen on v1', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m2-restart-persist-'))
     temporaryDirectories.push(directory)
