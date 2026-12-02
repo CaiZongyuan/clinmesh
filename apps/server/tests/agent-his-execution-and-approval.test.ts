@@ -1081,6 +1081,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
   })
 
   it('parks administrator disease pack activation behind approval: reject keeps the draft, approve activates and records the activation', async () => {
+    expect(hisOperationCatalog.find(op => op.id === 'admin.disease-packs.exam.run')?.risk).toBe('read')
     const packId = 'familial-hypercholesterolemia'
     const toolName = hisOpToToolName('admin.disease-packs.activate')
     let step = 0

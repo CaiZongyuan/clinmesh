@@ -16,14 +16,10 @@ const lockedGuidelineSourcesSchema = z.object({
   sources: z.array(z.object({ source: z.object({ id: z.string(), sha256: z.string() }) })),
 })
 
-/** Guideline sources a pack may cite: the locked release plus registered local originals, keyed by id to file sha256. */
+/** Guideline sources a pack may cite: the locked release shipped with every deployment, keyed by id to file sha256. */
 export function readLockedGuidelineSources(referenceDataDir: string): Map<string, Set<string>> {
-  const known = new Map<string, Set<string>>()
-  for (const file of ['guideline-release-manifest.json', 'local-guideline-sources.json']) {
-    const { sources } = lockedGuidelineSourcesSchema.parse(JSON.parse(readFileSync(join(referenceDataDir, file), 'utf8')))
-    for (const { source } of sources) known.set(source.id, (known.get(source.id) ?? new Set()).add(source.sha256))
-  }
-  return known
+  const { sources } = lockedGuidelineSourcesSchema.parse(JSON.parse(readFileSync(join(referenceDataDir, 'guideline-release-manifest.json'), 'utf8')))
+  return new Map(sources.map(({ source }) => [source.id, new Set([source.sha256])]))
 }
 
 function collectGuidelineReferences(value: unknown, found: Map<string, { sha256: string; sourceId: string }>) {
@@ -58,7 +54,7 @@ export function inspectDiseasePackDirectory(
   collectGuidelineReferences(pack, references)
   for (const { sha256, sourceId } of references.values()) {
     if (options.knownGuidelineSources.get(sourceId)?.has(sha256) !== true) {
-      problems.push(`指南引用 ${sourceId}（sha256 ${sha256}）不在锁定指南库或已登记的本地原件中，或文件指纹不一致`)
+      problems.push(`指南引用 ${sourceId}（sha256 ${sha256}）不在锁定指南库中，或文件指纹不一致`)
     }
   }
   return { packId: pack.manifest.id, problems }

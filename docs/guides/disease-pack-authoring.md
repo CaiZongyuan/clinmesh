@@ -21,11 +21,11 @@
 
 ### 2. 查证据
 
-1. 在 `apps/server/reference-data/guideline-release-manifest.json` 中按标题找指南来源，记下 `source.id` 与 `source.sha256`；已登记的本地原件在 `local-guideline-sources.json`。
+1. 在锁定指南库清单 `apps/server/reference-data/guideline-release-manifest.json` 中按标题找指南来源，记下 `source.id` 与 `source.sha256`。
 2. 运行 `pnpm guidelines:prepare`，原件落在 `.data/guidelines/<发布包 sha256>/originals/<来源 sha256>.pdf`，逐页阅读相关章节。
 3. 为每条拟写规则摘录证据：原文逐字片段、PDF 物理页码、`sourceId`、`sha256`。
 
-锁定库中没有所需指南时停下：新增官方来源或本地原件是对指南库的独立变更（见[免费指南全文同步](deployment.md#免费指南全文同步)），学会指南与付费期刊原件由人提供。
+锁定库中没有所需指南时，先补来源再写包，补来源是对指南库的独立 Issue 与 PR：官方网站的免费指南登记到 `apps/server/reference-data/guideline-sources.json` 并用 `pnpm guidelines:sync` 下载核验；学会指南与付费期刊原件由人提供，按 `<sha256>.pdf` 放入原件目录并登记到 `local-guideline-sources.json`，用 `pnpm guidelines:local-sync` 核验（见[免费指南全文同步](deployment.md#免费指南全文同步)）。两类来源都要由维护者打进锁定发布包、出现在 `guideline-release-manifest.json` 后，包才能引用，因为医院部署只携带锁定发布包。
 
 完成标准：每条拟写规则（触发、不适用人群、排查或建议检查、阈值）都有逐字原文片段与页码。
 
@@ -76,4 +76,4 @@ git diff --stat origin/main...HEAD
 
 ## 医院内网启用（人工确认）
 
-新版本部署后新包为 `draft`，不产生提示。管理员在内置临床助手中请求跑专病包考卷，再请求启用该包：助手调用 `admin.disease-packs.activate` 时弹出审批卡，人工批准后平台重跑考卷门禁，通过才启用并写入审计。关闭包与跑考卷不需审批。命令行等价操作见 `apps/cli/skills/clinmesh-administrator/SKILL.md` 的“专病包回归考卷与上线激活门禁”。
+新版本部署后新包为 `draft`，不产生提示。管理员在内置临床助手中请求跑专病包考卷，再请求启用该包：助手调用 `admin.disease-packs.activate` 时弹出审批卡，人工批准后平台重跑考卷门禁，通过才启用并写入审计。跑考卷为只读操作，不需审批。命令行等价操作见 `apps/cli/skills/clinmesh-administrator/SKILL.md` 的“专病包回归考卷与上线激活门禁”。
