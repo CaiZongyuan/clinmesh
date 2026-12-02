@@ -53,6 +53,7 @@ import { OpenArtifactCard } from './assistant/open-artifact-card.tsx'
 import { useClinicianChatController } from './assistant/use-clinician-chat-controller.ts'
 import './assistant/assistant-panel.css'
 import { useLlmSettings } from './llm-settings-storage.ts'
+import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { useChatHandoffStore } from './spaces/chat-handoff.ts'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
@@ -866,40 +867,60 @@ export function ClinicianAssistantSidebar({
 
   return (
     <>
-      <ContextInspectorOverlay
-        autoCompact={autoCompactEnabled}
-        compactPending={compactMutation.isPending}
-        initialSelectedCallId={inspectCallId}
-        latestContextCall={activeDetail?.latestContextCall ?? null}
-        onClose={() => setContextOpen(false)}
-        onCompact={requestCompact}
-        onReset={requestReset}
-        onToggleAutoCompact={handleToggleAutoCompact}
-        open={contextOpen}
-        resetPending={resetMutation.isPending}
-        sessionId={selectedSessionId}
-        sessionTitle={activeDetail?.session.title}
-        sidebarWidth={effectiveWidth}
-        zh={zh}
-      />
+      <SectionErrorBoundary
+        agentHidden
+        className="fixed right-4 bottom-4 z-50 my-0 w-80 max-w-[calc(100vw-2rem)] shadow-lg"
+        locale={locale}
+        onDismiss={() => setContextOpen(false)}
+        resetKey={`${contextOpen}:${selectedSessionId ?? ''}:${inspectCallId ?? ''}`}
+        sectionLabel={zh ? '上下文检查器' : 'Context Inspector'}
+        variant="inline"
+      >
+        <ContextInspectorOverlay
+          autoCompact={autoCompactEnabled}
+          compactPending={compactMutation.isPending}
+          initialSelectedCallId={inspectCallId}
+          latestContextCall={activeDetail?.latestContextCall ?? null}
+          onClose={() => setContextOpen(false)}
+          onCompact={requestCompact}
+          onReset={requestReset}
+          onToggleAutoCompact={handleToggleAutoCompact}
+          open={contextOpen}
+          resetPending={resetMutation.isPending}
+          sessionId={selectedSessionId}
+          sessionTitle={activeDetail?.session.title}
+          sidebarWidth={effectiveWidth}
+          zh={zh}
+        />
+      </SectionErrorBoundary>
 
-      <AssistantSideChat
-        caseId={activeEncounter.caseId}
-        encounterId={activeEncounter.encounterId}
-        initialQuestion={sideChatQuestion}
-        initialQuote={sideChatQuote}
-        onClose={() => setSideChatOpen(false)}
-        onInsertToMain={(text) => {
-          setComposerText(prev => (prev.trim().length > 0 ? `${prev.trim()}\n\n${text}` : text))
-          setSideChatOpen(false)
-          focusComposer()
-        }}
-        open={sideChatOpen}
-        openNonce={sideChatNonce}
-        sessionId={selectedSessionId}
-        sidebarWidth={effectiveWidth}
-        zh={zh}
-      />
+      <SectionErrorBoundary
+        agentHidden
+        className="fixed right-4 bottom-4 z-50 my-0 w-80 max-w-[calc(100vw-2rem)] shadow-lg"
+        locale={locale}
+        onDismiss={() => setSideChatOpen(false)}
+        resetKey={`${sideChatOpen}:${selectedSessionId ?? ''}:${sideChatNonce}`}
+        sectionLabel={zh ? '侧边追问面板' : 'Side chat'}
+        variant="inline"
+      >
+        <AssistantSideChat
+          caseId={activeEncounter.caseId}
+          encounterId={activeEncounter.encounterId}
+          initialQuestion={sideChatQuestion}
+          initialQuote={sideChatQuote}
+          onClose={() => setSideChatOpen(false)}
+          onInsertToMain={(text) => {
+            setComposerText(prev => (prev.trim().length > 0 ? `${prev.trim()}\n\n${text}` : text))
+            setSideChatOpen(false)
+            focusComposer()
+          }}
+          open={sideChatOpen}
+          openNonce={sideChatNonce}
+          sessionId={selectedSessionId}
+          sidebarWidth={effectiveWidth}
+          zh={zh}
+        />
+      </SectionErrorBoundary>
 
       <aside
         aria-label={zh ? '临床助手侧栏' : 'Clinician Assistant sidebar'}
@@ -1457,18 +1478,29 @@ export function ClinicianAssistantSidebar({
         </div>
 
         {activeArtifact !== null ? (
-          <ArtifactPanel
-            artifactId={activeArtifact.artifactId}
-            initialVersionId={activeArtifact.versionId}
-            layout="overlay"
-            onClose={() => setActiveArtifact(null)}
-            onOpenInFullChat={handleOpenInFullChat}
-            onVersionSelected={(target) => {
-              setActiveArtifact(target)
-              setFocusedArtifact(target)
-            }}
-            zh={zh}
-          />
+          <SectionErrorBoundary
+            agentHidden
+            className="fixed right-4 bottom-4 z-50 my-0 w-80 max-w-[calc(100vw-2rem)] shadow-lg"
+            locale={locale}
+            onDismiss={() => setActiveArtifact(null)}
+            resetKey={`${activeArtifact.artifactId}:${activeArtifact.versionId}`}
+            sectionLabel={zh ? '产物预览面板' : 'Artifact panel'}
+            testId="sidebar-artifact-panel-error-boundary"
+            variant="inline"
+          >
+            <ArtifactPanel
+              artifactId={activeArtifact.artifactId}
+              initialVersionId={activeArtifact.versionId}
+              layout="overlay"
+              onClose={() => setActiveArtifact(null)}
+              onOpenInFullChat={handleOpenInFullChat}
+              onVersionSelected={(target) => {
+                setActiveArtifact(target)
+                setFocusedArtifact(target)
+              }}
+              zh={zh}
+            />
+          </SectionErrorBoundary>
         ) : null}
       </aside>
     </>

@@ -22,8 +22,9 @@ import { updateLlmSettings, useLlmSettings } from '../llm-settings-storage.ts'
 import { AssistantEffortSlider } from './assistant-effort-slider.tsx'
 import { resolveActiveModelSummary } from './assistant-model-picker.tsx'
 import {
-  updateAssistantUxPreferences,
-  useAssistantUxPreferences,
+  setReasoningDisplayPreference,
+  setShowLiveThinkingPreference,
+  useEffectiveReasoningDisplay,
   type AssistantReasoningDisplay,
 } from './assistant-ux-storage.ts'
 
@@ -108,7 +109,7 @@ export function AssistantThinkingPicker({
   zh,
 }: AssistantThinkingPickerProps): React.JSX.Element {
   const settings = useLlmSettings()
-  const ux = useAssistantUxPreferences()
+  const effectiveReasoningDisplay = useEffectiveReasoningDisplay()
   const [open, setOpen] = useState(false)
 
   const active = resolveActiveModelSummary(settings, catalog)
@@ -315,16 +316,11 @@ export function AssistantThinkingPicker({
               aria-label={zh ? '思考过程呈现模式' : 'Reasoning display mode'}
               onValueChange={values => {
                 const next = (values as AssistantReasoningDisplay[])[0]
-                if (!next) return
-                updateAssistantUxPreferences({ reasoningDisplay: next })
-                updateLlmSettings(current => ({
-                  ...current,
-                  showLiveThinking: next !== 'collapsed',
-                }))
+                if (next) setReasoningDisplayPreference(next)
               }}
               size="sm"
               spacing={0}
-              value={[ux.reasoningDisplay]}
+              value={[effectiveReasoningDisplay]}
               variant="outline"
             >
               <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>
@@ -343,17 +339,7 @@ export function AssistantThinkingPicker({
               aria-label={zh ? '生成时显示实时思考' : 'Show live thinking while streaming'}
               checked={settings.showLiveThinking}
               data-testid="assistant-show-live-thinking-switch"
-              onCheckedChange={(checked) => {
-                updateLlmSettings(current => ({
-                  ...current,
-                  showLiveThinking: checked,
-                }))
-                updateAssistantUxPreferences({
-                  reasoningDisplay: checked
-                    ? (ux.reasoningDisplay === 'collapsed' ? 'stepped' : ux.reasoningDisplay)
-                    : 'collapsed',
-                })
-              }}
+              onCheckedChange={setShowLiveThinkingPreference}
             />
           </div>
         </div>

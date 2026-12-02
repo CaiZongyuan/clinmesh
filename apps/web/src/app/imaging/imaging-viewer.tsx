@@ -1,6 +1,7 @@
 import type { ImagingSeriesView, ImagingStudyView } from '@clinmesh/contracts/imaging'
 import { Button } from '@clinmesh/ui/components/button'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { SectionErrorBoundary } from '../runtime-error-boundary.tsx'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { imagingEngines, type ImagingEngine } from './imaging-engines.ts'
 
@@ -95,13 +96,25 @@ export function ImagingViewer({ locale, onFrameShown, source }: {
           {fullscreen ? (zh ? '退出全屏' : 'Exit full screen') : (zh ? '全屏' : 'Full screen')}
         </Button>
       </div>
-      <Engine
-        key={seriesIndex}
-        loadBlock={loadSeriesBlock}
+      <SectionErrorBoundary
+        className="min-h-0 flex-1"
+        description={zh
+          ? '影像渲染引擎出现异常，仍可继续阅读检查报告并切换其他序列或重试加载。'
+          : 'The image engine ran into an error. The report remains readable; try another series or retry.'}
         locale={locale}
-        onFrameShown={handleFrameShown}
-        series={series}
-      />
+        resetKey={`${study.studyId}:${seriesIndex}`}
+        sectionLabel={zh ? '影像阅片引擎' : 'Image viewer engine'}
+        testId="imaging-engine-error-boundary"
+        variant="panel"
+      >
+        <Engine
+          key={seriesIndex}
+          loadBlock={loadSeriesBlock}
+          locale={locale}
+          onFrameShown={handleFrameShown}
+          series={series}
+        />
+      </SectionErrorBoundary>
     </section>
   )
 }

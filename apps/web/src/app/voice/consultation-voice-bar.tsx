@@ -16,24 +16,61 @@ import {
   MicOffIcon,
   PauseCircleIcon,
   RadioIcon,
-  SettingsIcon,
   SquareIcon,
   Volume2Icon,
   VolumeXIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useVoiceCapture } from './use-voice-capture.ts'
+import { VoiceSettingsLinkButton } from './voice-settings-link.tsx'
 import { updateVoiceSettings, useVoiceSettings } from './voice-settings-storage.ts'
 
 const SLIDE_CANCEL_THRESHOLD_PX = 48
 const DEFAULT_MIC_VALUE = '__default__'
 
-function isEditableElement(target: EventTarget | null): boolean {
+const INTERACTIVE_SHORTCUT_BLOCKER_SELECTOR = [
+  'input',
+  'textarea',
+  'select',
+  'button',
+  'a',
+  'summary',
+  '[contenteditable=""]',
+  '[contenteditable="true"]',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="tab"]',
+  '[role="combobox"]',
+  '[role="listbox"]',
+  '[role="option"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="radio"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
+  '[role="textbox"]',
+  '[role="searchbox"]',
+  '[role="treeitem"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  'dialog',
+].join(', ')
+
+function isShortcutBlockedTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
-  const tag = target.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
-  if (target.closest('[role="combobox"], [role="listbox"], [role="option"]')) return true
-  return target.isContentEditable
+  if (target.isContentEditable) return true
+  return target.closest(INTERACTIVE_SHORTCUT_BLOCKER_SELECTOR) !== null
+}
+
+function hasActiveModalOverlay(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.querySelector(
+    'dialog[open], [role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]), [role="alertdialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]), [aria-modal="true"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  ) !== null
 }
 
 export interface ConsultationVoiceBarProps {
@@ -87,8 +124,10 @@ export function ConsultationVoiceBar({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (disabledRef.current || event.metaKey || event.ctrlKey || event.altKey) return
-      if (isEditableElement(event.target)) return
+      if (disabledRef.current || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.isComposing || event.keyCode === 229) return
+      if (hasActiveModalOverlay()) return
+      if (isShortcutBlockedTarget(event.target)) return
 
       if ((event.key === 'm' || event.key === 'M') && !event.repeat) {
         event.preventDefault()
@@ -97,11 +136,6 @@ export function ConsultationVoiceBar({
       }
 
       if (event.code === 'Space' && !event.repeat && !spaceHeldRef.current) {
-        // Only bind global Space push-to-talk when focus is not on another button/link.
-        const target = event.target
-        if (target instanceof HTMLElement && target.closest('button, a, [role="button"], [role="tab"], [role="combobox"]')) {
-          return
-        }
         event.preventDefault()
         spaceHeldRef.current = true
         void captureRef.current.beginHold()
@@ -116,11 +150,19 @@ export function ConsultationVoiceBar({
       }
     }
 
+    const onWindowBlur = () => {
+      if (!spaceHeldRef.current) return
+      spaceHeldRef.current = false
+      captureRef.current.cancelHold()
+    }
+
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onWindowBlur)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onWindowBlur)
     }
   }, [])
 
@@ -465,15 +507,11 @@ export function ConsultationVoiceBar({
           <AlertDescription className="space-y-2 text-xs">
             <p>{capture.error ?? speechError}</p>
             {capture.needsBailianConfig ? (
-              <Button
-                data-testid="voice-open-settings-link"
-                render={<a href="/settings/models" />}
-                size="xs"
-                variant="outline"
-              >
-                <SettingsIcon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
-                {zh ? '前往配置百炼语音' : 'Configure Bailian Voice'}
-              </Button>
+              <VoiceSettingsLinkButton
+                iconClassName="size-3.5"
+                label={zh ? '前往配置百炼语音' : 'Configure Bailian Voice'}
+                testId="voice-open-settings-link"
+              />
             ) : null}
           </AlertDescription>
         </Alert>

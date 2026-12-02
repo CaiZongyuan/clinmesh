@@ -1,8 +1,9 @@
 import { Button } from '@clinmesh/ui/components/button'
-import { MicIcon, MicOffIcon, SettingsIcon, XIcon } from 'lucide-react'
+import { MicIcon, MicOffIcon, XIcon } from 'lucide-react'
 import { useEffect } from 'react'
 import { useVoiceCapture } from './use-voice-capture.ts'
 import { useVoiceConfig } from './use-voice-config.ts'
+import { VoiceSettingsLinkButton } from './voice-settings-link.tsx'
 import { useVoiceSettings } from './voice-settings-storage.ts'
 
 export interface UseAssistantDictationOptions {
@@ -91,15 +92,11 @@ export function AssistantDictationBanner({
         </div>
         {needsBailianConfig ? (
           <div>
-            <Button
-              data-testid="assistant-voice-open-settings-link"
-              render={<a href="/settings/models" />}
-              size="xs"
-              variant="outline"
-            >
-              <SettingsIcon aria-hidden="true" className="size-3" data-icon="inline-start" />
-              {zh ? '前往配置百炼语音' : 'Configure Bailian Voice'}
-            </Button>
+            <VoiceSettingsLinkButton
+              iconClassName="size-3"
+              label={zh ? '前往配置百炼语音' : 'Configure Bailian Voice'}
+              testId="assistant-voice-open-settings-link"
+            />
           </div>
         ) : null}
       </div>

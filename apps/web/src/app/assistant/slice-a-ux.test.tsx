@@ -35,8 +35,18 @@ import {
   PendingUiBridgeBanner,
 } from './assistant-turn-components.tsx'
 import {
+  DEFAULT_LLM_SETTINGS,
+  readLlmSettings,
+  useLlmSettings,
+  writeLlmSettings,
+} from '../llm-settings-storage.ts'
+import { AssistantPreferencesMenu } from './assistant-preferences-menu.tsx'
+import {
   resetAssistantUxPreferences,
+  setReasoningDisplayPreference,
+  setShowLiveThinkingPreference,
   updateAssistantUxPreferences,
+  useAssistantUxPreferences,
   readAssistantUxPreferences,
 } from './assistant-ux-storage.ts'
 import {
@@ -57,7 +67,9 @@ import {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   resetAssistantUxPreferences()
+  writeLlmSettings(DEFAULT_LLM_SETTINGS)
 })
 
 describe('Slice A Assistant UX & Motion Foundation', () => {
@@ -1109,6 +1121,179 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       await act(async () => {
         queryClient.clear()
       })
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('keeps ThinkingTeleprompter auto-scrolling to bottom during rapid token deltas and pauses on user upward wheel', () => {
+    vi.useFakeTimers()
+    const startedAtIso = new Date().toISOString()
+
+    const { rerender } = render(
+      <WorkProcessBlock
+        defaultOpenWhenStreaming
+        reasoningDisplay="continuous"
+        startedAtIso={startedAtIso}
+        streaming
+        thinkingBlocks={[{ type: 'thinking', thinking: '第 1 步思考' }]}
+        toolBlocks={[]}
+        zh
+      />,
+    )
+
+    const teleprompter = screen.getByTestId('assistant-thinking-teleprompter')
+    let currentScrollTop = 0
+    let currentScrollHeight = 420
+    Object.defineProperty(teleprompter, 'clientHeight', { configurable: true, get: () => 120 })
+    Object.defineProperty(teleprompter, 'scrollHeight', { configurable: true, get: () => currentScrollHeight })
+    Object.defineProperty(teleprompter, 'scrollTop', {
+      configurable: true,
+      get: () => currentScrollTop,
+      set: (value: number) => { currentScrollTop = value },
+    })
+    const scrollToSpy = vi.fn((options?: ScrollToOptions) => {
+      if (typeof options?.top === 'number') {
+        // Simulate intermediate smooth-scroll frame followed by arrival at bottom
+        currentScrollTop = Math.floor(options.top / 2)
+        fireEvent.scroll(teleprompter)
+        currentScrollTop = options.top
+      }
+    })
+    Object.defineProperty(teleprompter, 'scrollTo', { configurable: true, value: scrollToSpy })
+
+    // Append deltas every 200ms (faster than 840ms interval) -> interval must NOT be reset to 0
+    for (let i = 2; i <= 6; i += 1) {
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      currentScrollHeight += 40
+      rerender(
+        <WorkProcessBlock
+          defaultOpenWhenStreaming
+          reasoningDisplay="continuous"
+          startedAtIso={startedAtIso}
+          streaming
+          thinkingBlocks={[{ type: 'thinking', thinking: `第 ${i} 步思考`.repeat(i) }]}
+          toolBlocks={[]}
+          zh
+        />,
+      )
+    }
+
+    expect(scrollToSpy).toHaveBeenCalledTimes(1)
+    expect(currentScrollTop).toBeGreaterThan(200)
+
+    // Subsequent tick keeps advancing after smooth-scroll intermediate events did not falsely pause
+    currentScrollHeight += 200
+    act(() => {
+      vi.advanceTimersByTime(840)
+    })
+    expect(scrollToSpy).toHaveBeenCalledTimes(2)
+    expect(currentScrollTop).toBe(currentScrollHeight - 120)
+
+    // User upward wheel scroll pauses further automatic scrolling
+    currentScrollTop = 40
+    fireEvent.wheel(teleprompter, { deltaY: -60 })
+    currentScrollHeight += 180
+    act(() => {
+      vi.advanceTimersByTime(840)
+    })
+    expect(scrollToSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('syncs AssistantPreferencesMenu reasoning display with showLiveThinking and updates streaming WorkProcessBlock live', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    // Start in collapsed / showLiveThinking=false state (reproducing the stuck switch bug)
+    setReasoningDisplayPreference('collapsed')
+    expect(readAssistantUxPreferences().reasoningDisplay).toBe('collapsed')
+    expect(readLlmSettings().showLiveThinking).toBe(false)
+
+    function LiveThinkingSyncHarness() {
+      const ux = useAssistantUxPreferences()
+      const llm = useLlmSettings()
+      return (
+        <div>
+          <AssistantPreferencesMenu
+            autoCompact
+            customInstructions={null}
+            onSaveSessionSettings={vi.fn()}
+            openOverride
+            savePending={false}
+            sessionId="asess-pref-sync"
+            zh
+          />
+          <WorkProcessBlock
+            defaultOpenWhenStreaming={llm.showLiveThinking}
+            reasoningDisplay={ux.reasoningDisplay}
+            startedAtIso={new Date().toISOString()}
+            streaming
+            thinkingBlocks={[{ type: 'thinking', thinking: '第一行思路\n第二行思路' }]}
+            toolBlocks={[
+              {
+                type: 'tool-call',
+                callId: 'call-sync-1',
+                name: 'macro_clinical_briefing',
+                argumentsJson: '{}',
+                status: 'running',
+              },
+            ]}
+            zh
+          />
+        </div>
+      )
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <LiveThinkingSyncHarness />
+      </QueryClientProvider>,
+    )
+
+    try {
+      const toggle = screen.getByTestId('assistant-work-process-toggle')
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      expect(screen.queryByTestId('assistant-thinking-stepped-window')).toBeNull()
+
+      // Switch from "折叠" -> "展开" in preferences menu: both switches sync and streaming block expands immediately
+      fireEvent.click(screen.getByRole('button', { name: '展开' }))
+      expect(readAssistantUxPreferences().reasoningDisplay).toBe('continuous')
+      expect(readLlmSettings().showLiveThinking).toBe(true)
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(screen.getByTestId('assistant-thinking-teleprompter')).toBeTruthy()
+
+      // Switch to "两行步进": collapses full panel into stepped preview while keeping showLiveThinking=true
+      fireEvent.click(screen.getByRole('button', { name: '两行步进' }))
+      expect(readAssistantUxPreferences().reasoningDisplay).toBe('stepped')
+      expect(readLlmSettings().showLiveThinking).toBe(true)
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      expect(screen.getByTestId('assistant-thinking-stepped-window')).toBeTruthy()
+
+      // Switch back to "折叠": disables showLiveThinking and hides stepped window
+      fireEvent.click(screen.getByRole('button', { name: '折叠' }))
+      expect(readAssistantUxPreferences().reasoningDisplay).toBe('collapsed')
+      expect(readLlmSettings().showLiveThinking).toBe(false)
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      expect(screen.queryByTestId('assistant-thinking-stepped-window')).toBeNull()
+
+      // Toggling showLiveThinking back on via settings helper restores stepped mode
+      act(() => {
+        setShowLiveThinkingPreference(true)
+      })
+      expect(readLlmSettings().showLiveThinking).toBe(true)
+      expect(readAssistantUxPreferences().reasoningDisplay).toBe('stepped')
+    } finally {
+      unmount()
+      queryClient.clear()
       fetchSpy.mockRestore()
     }
   })

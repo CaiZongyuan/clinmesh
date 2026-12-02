@@ -1,6 +1,7 @@
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import { useMemo, useRef } from 'react'
 import { MarkdownRenderer } from '../markdown-renderer.tsx'
+import { SectionErrorBoundary } from '../runtime-error-boundary.tsx'
 import { useStreamingTextReveal } from './assistant-stream-motion.ts'
 import type { AssistantReasoningDisplay } from './assistant-ux-storage.ts'
 import { WorkProcessBlock } from './work-process-block.tsx'
@@ -142,23 +143,32 @@ export function AgentContentRenderer({
 
   const firstTextSegmentIndex = segments.findIndex(seg => seg.kind === 'text')
 
+  const locale = zh ? 'zh-CN' : 'en-US'
+
   return (
     <>
       {segments.map((segment, index) => {
         const isLastSegment = index === lastSegmentIndex
         if (segment.kind === 'process') {
           return (
-            <WorkProcessBlock
-              defaultOpenWhenStreaming={showLiveThinking}
-              durationMs={isLastSegment ? durationMs : null}
+            <SectionErrorBoundary
               key={segment.key}
-              reasoningDisplay={reasoningDisplay}
-              startedAtIso={startedAtIso}
-              streaming={streaming && isLastSegment}
-              thinkingBlocks={segment.thinkingBlocks}
-              toolBlocks={segment.toolBlocks}
-              zh={zh}
-            />
+              locale={locale}
+              resetKey={segment.key}
+              sectionLabel={zh ? '思考与工具过程' : 'Reasoning & tools'}
+              variant="inline"
+            >
+              <WorkProcessBlock
+                defaultOpenWhenStreaming={showLiveThinking}
+                durationMs={isLastSegment ? durationMs : null}
+                reasoningDisplay={reasoningDisplay}
+                startedAtIso={startedAtIso}
+                streaming={streaming && isLastSegment}
+                thinkingBlocks={segment.thinkingBlocks}
+                toolBlocks={segment.toolBlocks}
+                zh={zh}
+              />
+            </SectionErrorBoundary>
           )
         }
         if (segment.kind === 'text') {
@@ -177,7 +187,15 @@ export function AgentContentRenderer({
         if (renderExtensionBlock !== undefined) {
           return (
             <div className="min-w-0" key={segment.key}>
-              {renderExtensionBlock(segment.block)}
+              <SectionErrorBoundary
+                locale={locale}
+                resetKey={segment.key}
+                sectionLabel={zh ? '交互视图组件' : 'Interactive block'}
+                testId="assistant-extension-error-boundary"
+                variant="inline"
+              >
+                {renderExtensionBlock(segment.block)}
+              </SectionErrorBoundary>
             </div>
           )
         }
