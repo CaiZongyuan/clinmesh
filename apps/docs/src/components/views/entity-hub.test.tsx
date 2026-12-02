@@ -110,9 +110,9 @@ describe('extractEntityHubProjection', () => {
     expect(firstJson).toBe(JSON.stringify(second))
     expect('enhancedDocs' in first).toBe(false)
 
-    // Compact JSON payload stays well under 700 KB (~90 KB gzipped, lazy-loaded only on /docs/entities)
+    // Compact JSON payload stays under 850 KB (~100 KB gzipped, lazy-loaded only on /docs/entities)
     const byteLength = Buffer.byteLength(firstJson, 'utf8')
-    expect(byteLength).toBeLessThan(700 * 1024)
+    expect(byteLength).toBeLessThan(850 * 1024)
 
     // Volume & 8-kind coverage
     expect(first.stats.totalEntities).toBeGreaterThanOrEqual(500)

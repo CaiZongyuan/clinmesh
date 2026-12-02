@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 import { expect, test } from '@playwright/test'
 
 const docsDir = fileURLToPath(new URL('..', import.meta.url))
@@ -255,7 +256,7 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   // 8b. Agent Operations Faceted Tree Reference (/agent/operations) — 6B
   await page.goto(`${baseUrl}agent/operations`, { waitUntil: 'networkidle' })
   await expect(page.getByRole('heading', { name: /HIS Operation 分面树与契约参考/ })).toBeVisible()
-  await expect(page.getByText('225').first()).toBeVisible()
+  await expect(page.getByText(String(hisOperationCatalog.length)).first()).toBeVisible()
 
   // 8c. Sanitized Benchmark Waterfall Trace Analyzer (/agent/traces) — 11A
   await page.goto(`${baseUrl}agent/traces`, { waitUntil: 'networkidle' })
