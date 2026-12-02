@@ -1,11 +1,8 @@
-import { inpatientDrgAgentConfirmInputSchema } from '@clinmesh/contracts/inpatient-drg-agent'
 import { inpatientRiskAssessmentInputSchema, inpatientVitalSignsInputSchema } from '@clinmesh/contracts/clinical-scores'
 import { inpatientDrgExplainInputSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
-import { inpatientGuidelineAdviceRequestInputSchema } from '@clinmesh/contracts/inpatient-guideline-advice'
 import { inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateConfirmInputSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { inpatientDrgReviewTodoActionInputSchema, inpatientDrgReviewHandoffInputSchema } from '@clinmesh/contracts/inpatient-drg-review'
 import { inpatientPciSelectionConfirmInputSchema, inpatientPciSelectionSaveInputSchema } from '@clinmesh/contracts/inpatient-pci-selection'
-import { inpatientDrgFollowupStartInputSchema, inpatientDrgFollowupStopInputSchema } from '@clinmesh/contracts/inpatient-drg-followup'
 import { insuranceTargetSchema } from '@clinmesh/contracts/insurance'
 import { chargeAdjustmentInputSchema, refundPreviewInputSchema, refundConfirmInputSchema, refundRecoverInputSchema } from '@clinmesh/contracts/refunds'
 import { inpatientFinancialInsuranceCancelInputSchema, inpatientFinancialInsurancePreviewInputSchema, inpatientFinancialInsuranceConfirmInputSchema } from '@clinmesh/contracts/inpatient-finance'
@@ -16,7 +13,7 @@ import { inpatientFinancialAdjustmentInputSchema, inpatientFinancialRefundPrevie
 import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpatientDepartInputSchema, inpatientSettleInputSchema,
   inpatientPaymentInputSchema, inpatientPaymentConfirmInputSchema, inpatientPaymentRecoverInputSchema,
   inpatientRefundInputSchema, inpatientRefundConfirmInputSchema, inpatientRefundRecoverInputSchema } from '@clinmesh/contracts/inpatient-discharge'
-import { inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, inpatientSurgeryConfirmConsentInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema } from '@clinmesh/contracts/inpatient-surgery'
+import { inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, inpatientSurgeryConfirmConsentInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema,inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { inpatientDiagnosisConfirmInputSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientChargeReverseInputSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -32,6 +29,7 @@ import { useEffect, useRef, useState } from 'react'
 import { IssueDraftUnreadable, type IssueDraftOutcome } from './inpatient-issue-draft-settlement.ts'
 import { settleIssuedOrder } from './inpatient-order-drafts.ts'
 import { settleIssuedInvestigation } from './inpatient-investigation-drafts.ts'
+import { settlePostopAttempt } from './inpatient-postop-drafts.ts'
 import { consumeSurgeryDraft, SurgeryDraftUnreadable } from './inpatient-surgery-draft.ts'
 import { ReservationDraftUnreadable, settleReservationAttempt } from './inpatient-reservation-batch.ts'
 import { settleCorrectionAttempt } from './inpatient-correction-batch.ts'
@@ -55,8 +53,6 @@ const commandSchema = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('payment.multi-charge.confirm'), caseId: z.string().min(1), patientId: z.string().min(1), encounterId: z.string().min(1), input: multiChargePaymentConfirmOperationInputSchema }).strict(),
   z.object({ operation: z.literal('payment.multi-charge.recover'), caseId: z.string().min(1), patientId: z.string().min(1), encounterId: z.string().min(1), input: multiChargePaymentRecoverOperationInputSchema }).strict(),
   cmd('inpatient.drg.record-checks.explain', inpatientDrgExplainInputSchema),
-  cmd('inpatient.guideline-advice.request', inpatientGuidelineAdviceRequestInputSchema),
-  cmd('inpatient.drg.agent.confirm', inpatientDrgAgentConfirmInputSchema),
   cmd('inpatient.material-estimate.request', inpatientMaterialEstimateRequestInputSchema),
   cmd('inpatient.material-estimate.cancel', inpatientMaterialEstimateRequestInputSchema),
   cmd('inpatient.material-estimate.save', inpatientMaterialEstimateSaveInputSchema),
@@ -65,8 +61,6 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.drg.review.handoff', inpatientDrgReviewHandoffInputSchema),
   cmd('inpatient.pci-selection.confirm', inpatientPciSelectionConfirmInputSchema),
   cmd('inpatient.pci-selection.save', inpatientPciSelectionSaveInputSchema),
-  cmd('inpatient.drg.followup.start', inpatientDrgFollowupStartInputSchema),
-  cmd('inpatient.drg.followup.stop', inpatientDrgFollowupStopInputSchema),
   cmd('inpatient.pci-data.prepare', inpatientPciDataPrepareRequestSchema.shape.input),
   cmd('admin.pci-case.prepare', pciCaseSourcePrepareRequestSchema.shape.input),
   cmd('admin.authored-case-pack.prepare', authoredCasePackPrepareRequestSchema.shape.input),
@@ -128,10 +122,13 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.surgery.cancel', inpatientSurgeryActionInputSchema),
   cmd('inpatient.surgery.start', inpatientSurgeryStartInputSchema),
   cmd('inpatient.surgery.record-material', inpatientSurgeryRecordMaterialInputSchema),
+  cmd('inpatient.surgery.record-medication', inpatientSurgeryRecordMedicationInputSchema),
   cmd('inpatient.surgery.supplement-material', inpatientSurgerySupplementMaterialInputSchema),
   cmd('inpatient.surgery.correct-material', inpatientSurgeryCorrectMaterialInputSchema),
   cmd('inpatient.surgery.complete', inpatientSurgeryCompleteInputSchema),
   cmd('inpatient.surgery.execute', inpatientSurgeryExecuteInputSchema),
+  cmd('inpatient.surgery.convert-to-pci', inpatientSurgeryConvertToPciInputSchema),
+  cmd('inpatient.surgery.finalize-standby', inpatientSurgeryFinalizeStandbyInputSchema),
   cmd('inpatient.investigation.issue', inpatientInvestigationIssueInputSchema),
   cmd('inpatient.investigation.send', inpatientInvestigationActionInputSchema),
   cmd('inpatient.investigation.cancel', inpatientInvestigationActionInputSchema),
@@ -271,8 +268,14 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
       const settleIssue = (outcome: IssueDraftOutcome) => {
         try {
           const command = intent.command
-          if (command.operation === 'inpatient.order.issue') settleIssuedOrder(command.input, intent.idempotencyKey, session, outcome)
-          if (command.operation === 'inpatient.investigation.issue') settleIssuedInvestigation(command.input, intent.idempotencyKey, session, outcome)
+          if (command.operation === 'inpatient.order.issue') {
+            settleIssuedOrder(command.input, intent.idempotencyKey, session, outcome)
+            settlePostopAttempt('inpatient.order.issue', command.input, intent.idempotencyKey, session, outcome)
+          }
+          if (command.operation === 'inpatient.investigation.issue') {
+            settleIssuedInvestigation(command.input, intent.idempotencyKey, session, outcome)
+            settlePostopAttempt('inpatient.investigation.issue', command.input, intent.idempotencyKey, session, outcome)
+          }
         } catch (error) {
           if (error instanceof IssueDraftUnreadable) throw new OriginalContinuationUnreadable(intent.idempotencyKey)
           throw storageError()

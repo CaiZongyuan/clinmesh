@@ -98,6 +98,13 @@ export class InpatientPciData {
       const priceFen = previousPrice.success ? previousPrice.data.chargeDefinition?.priceFen ?? definition.priceFen : definition.priceFen
       const billing = { id: `inpatient-charge-${serviceId}`, version: 1, display: definition.nameZh, priceFen, currency: 'CNY', trigger: 'execution-completed',
         source: previousPrice.success && previousPrice.data.chargeDefinition !== undefined ? 'published-hospital-price' : `synthetic-pci-${pciDataPackage.version}`, availableScopes: ['inpatient'], effectiveOn: '2026-10-25' }
+      const oldLab = old.laboratoryService !== null && typeof old.laboratoryService === 'object' && !Array.isArray(old.laboratoryService)
+        ? old.laboratoryService as Record<string, unknown>
+        : undefined
+      const nextLab = oldLab === undefined ? definition
+        : oldLab.specimenContainer === undefined && definition.specimenContainer !== undefined
+          ? { ...oldLab, specimenContainer: definition.specimenContainer }
+          : old.laboratoryService
       const config = { ...old,
         ...(old.billingUnit === undefined || old.billingUnit === null ? { billingUnit: { code: 'ITEM', display: '项目', system: 'urn:clinmesh:wst:billing-unit',
           valueSet: 'urn:clinmesh:wst:value-set:billing-unit', version: `synthetic-pci-${pciDataPackage.version}` } } : {}),
@@ -112,7 +119,7 @@ export class InpatientPciData {
         ...(old.requestCatalogItemIds === undefined ? { requestCatalogItemIds: [definition.referenceConcept.id] } : {}),
         ...(old.tatMinutes === undefined ? { tatMinutes: definition.tatMinutes } : {}),
         ...(old.availableScopes === undefined ? { availableScopes: ['outpatient', 'inpatient'] } : {}),
-        ...(old.laboratoryService === undefined ? { laboratoryService: definition } : {}),
+        laboratoryService: nextLab,
         ...(old.inpatientInvestigationBilling === undefined || old.inpatientInvestigationBilling === null ? { inpatientInvestigationBilling: billing } : {}),
         ...(old.insuranceCoverage === undefined ? { insuranceCoverage: CLASS_A_COVERAGE } : {}),
         ...(old.pciDataSupplement === undefined ? { pciDataSupplement: { synthetic: true, packageId: pciDataPackage.id, version: pciDataPackage.version, referenceRanges: 'synthetic-hospital' } } : {}),
@@ -146,6 +153,9 @@ export class InpatientPciData {
         ...(safety ? { safety } : {}),
         ...(packageInsert ? { packageInsert } : {}),
         ...(routes ? routes : {}),
+        ...(definition.id === 'medication-pci-iohexol' || definition.id === 'medication-pci-heparin'
+          ? { surgicalBaseStock: true }
+          : {}),
         product: productSnapshot, availableScopes: ['outpatient', 'inpatient'], unit: supplement.unit,
         dose: supplement.suggestedDoseText, frequency: supplement.frequencyCodes[0], route: supplement.route,
         inpatientDoses: [{ doseText: supplement.suggestedDoseText, quantity: supplement.suggestedQuantity }],
@@ -178,11 +188,11 @@ export class InpatientPciData {
         if (inserted.changes !== 1) throw new InpatientError('INPATIENT_PCI_CATALOG_AMBIGUOUS', 'PCI 药品院内 ID 已被其他产品占用')
         effects.push({ kind: 'created', reference: `HospitalMedication/${itemId}`, versionId: '1' })
       } else if (JSON.stringify(config) !== JSON.stringify(old)) {
-        const { packageInsert: _nextInsert, ...configWithoutInsert } = config
-        const { packageInsert: oldInsert, ...oldWithoutInsert } = old
-        const onlyPackageInsertBackfilled = (oldInsert === undefined || oldInsert === null)
-          && JSON.stringify(configWithoutInsert) === JSON.stringify(oldWithoutInsert)
-        if (onlyPackageInsertBackfilled) {
+        const { packageInsert: _nextInsert, surgicalBaseStock: _nextBaseStock, ...configWithoutBackfill } = config
+        const { packageInsert: oldInsert, surgicalBaseStock: oldBaseStock, ...oldWithoutBackfill } = old
+        const onlyBackfilled = ((oldInsert === undefined || oldInsert === null) || (oldBaseStock === undefined || oldBaseStock === null))
+          && JSON.stringify(configWithoutBackfill) === JSON.stringify(oldWithoutBackfill)
+        if (onlyBackfilled) {
           database.prepare('UPDATE outpatient_catalog SET config_json=? WHERE workspace_id=? AND epoch=? AND item_id=? AND version=?')
             .run(JSON.stringify(config), context.workspaceId, context.epoch, itemId, current.version)
         } else {

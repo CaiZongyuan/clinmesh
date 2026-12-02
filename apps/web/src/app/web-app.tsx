@@ -1,20 +1,3 @@
-import {
-  type AppSection,
-  isSettingsSection,
-  roleSections,
-  settingsRoutes,
-  WorkspaceShell,
-  workspaceRoutes,
-} from './workspace-shell.tsx'
-import {
-  createRootRoute,
-  createRoute,
-  createRouter,
-  Outlet,
-  RouterProvider,
-  type RouterHistory,
-  useNavigate,
-} from '@tanstack/react-router'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import {
@@ -27,6 +10,7 @@ import {
 } from '@clinmesh/ui/components/card'
 import { Field, FieldGroup, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
+import { PortalContainerProvider } from '@clinmesh/ui/components/portal-context'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Toaster } from '@clinmesh/ui/components/toast'
 import {
@@ -36,73 +20,60 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { CircleAlertIcon, LogInIcon } from 'lucide-react'
-import type { SessionContext } from '@clinmesh/contracts/his'
-import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  applyResolvedWebTheme,
-  readWebPreferences,
-  writeWebPreferences,
-  type ResolvedWebTheme,
-} from './preferences.ts'
-import { useWebPreferences, WebPreferencesProvider } from './preferences-context.tsx'
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+  type RouterHistory,
+  useNavigate,
+} from '@tanstack/react-router'
+import { CircleAlertIcon, LogInIcon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
+import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import {
   ApiClientError,
+  configureApiBasePath,
   getSession,
+  onAuthenticationFailure,
   selectRole,
   sessionQueryKey,
   signIn,
   signOut,
-  configureApiBasePath,
-  onAuthenticationFailure,
 } from './api-client.ts'
-import { getWorkspaceMessages } from './workspace-i18n.ts'
-import { RoleWorkspace } from './role-workspaces.tsx'
-import { useWorkspaceMode, workspaceModeScope } from './workspace-mode.tsx'
-import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
+import { AppearanceProvider } from './appearance-context.tsx'
 import { ComponentCatalog } from './component-catalog.tsx'
-import { SurfaceDisplayFallback } from './surface-display-control.tsx'
-import { SettingsWorkspace } from './settings-workspace.tsx'
-import { PortalContainerProvider } from '@clinmesh/ui/components/portal-context'
-import {
-  useWebRuntime,
-  WebRuntimeProvider,
-  type WebRuntimeOptions,
-} from './web-runtime.tsx'
-import { AgentPageRegistryProvider } from './agent-page-context.tsx'
-import { useSurfaceAgentPublisher } from './surface-agent-publisher.ts'
-import { AgentReviewProvider } from './agent-review.tsx'
-import { AgentActionFeedbackProvider } from './agent-action-feedback.tsx'
-import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
-import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
+import { WebPreferencesProvider, useWebPreferences } from './preferences-context.tsx'
+import { readWebPreferences, writeWebPreferences } from './preferences.ts'
+import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
-
-const DARK_MODE_QUERY = '(prefers-color-scheme: dark)'
-
-function SurfaceAgentBinding({
-  activeSection,
-  navigate,
-  session,
-}: {
-  activeSection: Exclude<AppSection, 'modelUsage'>
-  navigate: ReturnType<typeof useNavigate>
-  session: SessionContext
-}): null {
-  const mode = useWorkspaceMode(workspaceModeScope(session))
-  useSurfaceAgentPublisher({
-    activeSection: session.actor.roleCode === 'cashier' && activeSection === 'billing' && mode === 'inpatient' ? 'inpatient' : activeSection,
-    navigate,
-    session,
-  })
-  return null
-}
+import { SettingsWorkspace } from './settings-workspace.tsx'
+import { ChatSpace } from './spaces/chat-space.tsx'
+import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
+import { ResearchSpace } from './spaces/research-space.tsx'
+import { WebRuntimeProvider, type WebRuntimeOptions } from './web-runtime.tsx'
+import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
+import { getWorkspaceMessages } from './workspace-i18n.ts'
+import {
+  type AppSection,
+  isPlatformSpaceSection,
+  isSettingsSection,
+  platformSpaceRoutes,
+  roleSections,
+  settingsRoutes,
+  WorkspaceShell,
+  workspaceRoutes,
+} from './workspace-shell.tsx'
 
 function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.JSX.Element {
   const { preferences, setPreferences } = useWebPreferences()
   const messages = getWorkspaceMessages(preferences.locale)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const runtime = useWebRuntime()
+  const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
+
   const session = useQuery({
     queryFn: ({ signal }) => getSession(signal),
     queryKey: sessionQueryKey,
@@ -131,32 +102,30 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     },
   })
   const roleCode = session.data?.actor.roleCode
-  const retiredGeneralSettings = runtime.mode === 'surface' && activeSection === 'settingsGeneral'
 
   useEffect(() => {
     if (roleCode === undefined) return
-    if (isSettingsSection(activeSection) && !retiredGeneralSettings) return
+    if (isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)) return
     const roleSection = roleSections[roleCode]
-    if (
-      activeSection === roleSection
-    ) return
+    if (activeSection === roleSection) return
     const roleRoute = workspaceRoutes.find(route => route.key === roleSection)
     void navigate({ replace: true, to: roleRoute?.path ?? '/' })
-  }, [activeSection, navigate, roleCode, retiredGeneralSettings])
+  }, [activeSection, navigate, roleCode])
 
   useEffect(() => {
-    const root = runtime.mode === 'surface'
-      ? runtime.appearanceRoot.current
-      : document.documentElement
-    if (root !== null) root.lang = preferences.locale
-  }, [preferences.locale, runtime.appearanceRoot, runtime.mode])
+    document.documentElement.lang = preferences.locale
+  }, [preferences.locale])
+
+  const handleJump = useCallback((path: string, anchor?: string) => {
+    setHighlightAnchor(anchor ?? null)
+    void navigate({ to: path })
+  }, [navigate])
 
   if (session.isPending) {
     return (
       <main aria-label={messages.loading} className="mx-auto flex min-h-svh w-full max-w-lg flex-col justify-center gap-3 p-6">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-24 w-full" />
-        <SurfaceDisplayFallback locale={preferences.locale} />
       </main>
     )
   }
@@ -173,13 +142,13 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
           <AlertTitle>{getWorkspaceErrorTitle(session.error, messages, messages.serviceError)}</AlertTitle>
           <AlertDescription>{getWorkspaceErrorMessage(session.error, messages)}</AlertDescription>
         </Alert>
-        <SurfaceDisplayFallback locale={preferences.locale} />
       </main>
     )
   }
 
   const roleSection = roleSections[session.data.actor.roleCode]
-  const effectiveSection = isSettingsSection(activeSection) && !retiredGeneralSettings
+  const clinicalHomePath = workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
+  const effectiveSection: AppSection = isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)
     ? activeSection
     : activeSection === roleSection
       ? activeSection
@@ -189,6 +158,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     <WorkspaceShell
       activeSection={effectiveSection}
       locale={preferences.locale}
+      onJumpToSettingsAnchor={handleJump}
       onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
       onRoleChange={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
       onSignOut={() => signOutRequest.mutate()}
@@ -198,11 +168,6 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       signOutPending={signOutRequest.isPending}
       theme={preferences.theme}
     >
-      {effectiveSection === 'modelUsage' ? null : <SurfaceAgentBinding
-        activeSection={effectiveSection}
-        navigate={navigate}
-        session={session.data}
-      />}
       {roleChange.isError ? (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
@@ -220,13 +185,33 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       {isSettingsSection(effectiveSection) ? (
         <SettingsWorkspace
           activeSection={effectiveSection}
-          session={session.data}
           fontSize={preferences.fontSize}
+          highlightAnchor={highlightAnchor}
           locale={preferences.locale}
           onFontSizeChange={fontSize => setPreferences(current => ({ ...current, fontSize }))}
           onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
           onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}
+          session={session.data}
           theme={preferences.theme}
+        />
+      ) : effectiveSection === 'chatSpace' ? (
+        <ChatSpace
+          locale={preferences.locale}
+          onNavigate={path => handleJump(path)}
+          session={session.data}
+        />
+      ) : effectiveSection === 'agentsSpace' ? (
+        <PersonalAgentSpace
+          clinicalHomePath={clinicalHomePath}
+          locale={preferences.locale}
+          onNavigate={path => handleJump(path)}
+          session={session.data}
+        />
+      ) : effectiveSection === 'researchSpace' ? (
+        <ResearchSpace
+          locale={preferences.locale}
+          onNavigate={path => handleJump(path)}
+          session={session.data}
         />
       ) : (
         <RoleWorkspace
@@ -295,6 +280,7 @@ function SignInScreen({ locale }: { locale: 'en-US' | 'zh-CN' }): React.JSX.Elem
                 <FieldLabel htmlFor="clinmesh-password">{messages.passwordLabel}</FieldLabel>
                 <Input
                   autoComplete="current-password"
+                  data-agent-secret=""
                   id="clinmesh-password"
                   onChange={event => setPassword(event.currentTarget.value)}
                   required
@@ -313,7 +299,6 @@ function SignInScreen({ locale }: { locale: 'en-US' | 'zh-CN' }): React.JSX.Elem
           </form>
         </CardContent>
         <CardFooter>
-          <SurfaceDisplayFallback locale={locale} />
           <Button className="ml-auto" disabled={mutation.isPending} form="clinmesh-sign-in" type="submit">
             <LogInIcon data-icon="inline-start" />
             {mutation.isPending ? messages.signingIn : messages.signIn}
@@ -335,11 +320,23 @@ const routes = workspaceRoutes.map(({ key, path }) => createRoute({
   path,
 }))
 
+const platformSpaceRouteTree = platformSpaceRoutes.map(({ key, path }) => createRoute({
+  component: () => <WorkspacePage activeSection={key} />,
+  getParentRoute: () => rootRoute,
+  path,
+}))
+
 const settingsRouteTree = settingsRoutes.map(({ key, path }) => createRoute({
   component: () => <WorkspacePage activeSection={key} />,
   getParentRoute: () => rootRoute,
   path,
 }))
+
+const legacyCanvasSettingsRoute = createRoute({
+  component: () => <WorkspacePage activeSection="openArtifactStudio" />,
+  getParentRoute: () => rootRoute,
+  path: '/settings/developer/open-artifact',
+})
 
 const componentCatalogRoute = createRoute({
   component: ComponentCatalog,
@@ -349,7 +346,9 @@ const componentCatalogRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   ...routes,
+  ...platformSpaceRouteTree,
   ...settingsRouteTree,
+  legacyCanvasSettingsRoute,
   componentCatalogRoute,
 ])
 
@@ -403,117 +402,60 @@ function WebApplication({
   }))
   useEffect(() => apiConfiguration.release, [apiConfiguration])
   const runtime = useMemo(() => ({
-    ...(runtimeOptions.surfaceDoctorInput === undefined ? {} : { surfaceDoctorInput: runtimeOptions.surfaceDoctorInput }),
-    ...(runtimeOptions.surfaceNavigation === undefined ? {} : { surfaceNavigation: runtimeOptions.surfaceNavigation }),
-    ...(runtimeOptions.surfaceDisplay === undefined ? {} : { surfaceDisplay: runtimeOptions.surfaceDisplay }),
     appearanceRoot: applicationRoot,
-    mode: runtimeOptions.mode ?? 'standalone',
-    ...(runtimeOptions.onExit === undefined ? {} : { onExit: runtimeOptions.onExit }),
-    ...(runtimeOptions.surfaceActive === undefined ? {} : { surfaceActive: runtimeOptions.surfaceActive }),
-    ...(runtimeOptions.surfaceAgent === undefined ? {} : { surfaceAgent: runtimeOptions.surfaceAgent }),
-    ...(runtimeOptions.surfaceAgentStatus === undefined
-      ? {}
-      : { surfaceAgentStatus: runtimeOptions.surfaceAgentStatus }),
-    ...(runtimeOptions.surfaceColorScheme === undefined
-      ? {}
-      : { surfaceColorScheme: runtimeOptions.surfaceColorScheme }),
-    ...(runtimeOptions.surfaceSessionId === undefined
-      ? {}
-      : { surfaceSessionId: runtimeOptions.surfaceSessionId }),
-  }), [
-    runtimeOptions.mode,
-    runtimeOptions.surfaceDoctorInput,
-    runtimeOptions.surfaceNavigation,
-    runtimeOptions.surfaceDisplay,
-    runtimeOptions.onExit,
-    runtimeOptions.surfaceActive,
-    runtimeOptions.surfaceAgent,
-    runtimeOptions.surfaceAgentStatus,
-    runtimeOptions.surfaceColorScheme,
-    runtimeOptions.surfaceSessionId,
-  ])
-  const locale = runtime.mode === 'surface'
-    ? runtimeOptions.surfaceLocale ?? 'zh-CN'
-    : preferences.locale
-  const fontSize = runtime.mode === 'surface'
-    ? runtimeOptions.surfaceFontSize ?? preferences.fontSize
-    : preferences.fontSize
+    mode: 'standalone' as const,
+  }), [])
   const preferencesContext = useMemo(() => ({
-    preferences: { ...preferences, locale, fontSize },
+    preferences,
     setPreferences,
-  }), [preferences, locale, fontSize])
+  }), [preferences])
   useEffect(() => writeWebPreferences(preferences), [preferences])
 
-  useEffect(() => {
-    const root = runtime.mode === 'surface'
-      ? runtime.appearanceRoot.current
-      : document.documentElement
-    if (root === null) return
-    // Standalone keeps the shell-level class on <html> for the no-flash boot script, but the
-    // application root re-declares every theme token, so it must carry the theme itself or its
-    // light declarations shadow the dark tokens for the whole subtree.
-    const applyTheme = (theme: ResolvedWebTheme): void => {
-      applyResolvedWebTheme(theme, root)
-      if (runtime.mode === 'standalone') {
-        const appRoot = applicationRoot.current
-        if (appRoot !== null) applyResolvedWebTheme(theme, appRoot)
-      }
-    }
-    if (runtime.mode === 'surface' && runtime.surfaceColorScheme !== undefined) {
-      applyTheme(runtime.surfaceColorScheme)
-      return
-    }
-    if (runtime.mode === 'standalone' && preferences.theme !== 'system') {
-      applyTheme(preferences.theme)
-      return
-    }
-
-    const mediaQuery = window.matchMedia(DARK_MODE_QUERY)
-    const applySystemTheme = (): void => applyTheme(
-      mediaQuery.matches ? 'dark' : 'light',
-    )
-
-    applySystemTheme()
-    mediaQuery.addEventListener('change', applySystemTheme)
-
-    return () => mediaQuery.removeEventListener('change', applySystemTheme)
-  }, [applicationRoot, preferences.theme, runtime.appearanceRoot, runtime.mode, runtime.surfaceColorScheme])
+  const syncLegacyFromAppearance = useCallback((patch: {
+    theme?: 'system' | 'light' | 'dark'
+    fontSize?: 'standard' | 'larger' | 'large'
+  }) => {
+    setPreferences(current => {
+      const nextTheme = patch.theme ?? current.theme
+      const nextFontSize = patch.fontSize ?? current.fontSize
+      if (nextTheme === current.theme && nextFontSize === current.fontSize) return current
+      return { ...current, theme: nextTheme, fontSize: nextFontSize }
+    })
+  }, [])
 
   return (
     <WebPreferencesProvider value={preferencesContext}>
       <WebRuntimeProvider value={runtime}>
-        <PortalContainerProvider container={portalRoot}>
-          <div
-            className={runtime.mode === 'surface'
-              ? 'clinmesh-web-root h-full min-h-0 overflow-hidden'
-              : 'clinmesh-web-root'}
-            data-clinmesh-app="web"
-            data-font-size={fontSize}
-            lang={locale}
-            ref={applicationRoot}
-          >
-            <div data-clinmesh-portal-root="" ref={portalRoot} />
-            <QueryClientProvider client={queryClient}>
-              <AgentPageRegistryProvider>
-                <AgentActionFeedbackProvider>
-                  <AgentReviewProvider locale={locale}>
-                    <Toaster>
-                      <RouterProvider router={router} />
-                    </Toaster>
-                  </AgentReviewProvider>
-                </AgentActionFeedbackProvider>
-              </AgentPageRegistryProvider>
-            </QueryClientProvider>
-          </div>
-        </PortalContainerProvider>
+        <AppearanceProvider
+          appRootRef={applicationRoot}
+          legacyFontSize={preferences.fontSize}
+          legacyTheme={preferences.theme}
+          onSyncLegacyPreferences={syncLegacyFromAppearance}
+        >
+          <PortalContainerProvider container={portalRoot}>
+            <div
+              className="clinmesh-web-root"
+              data-clinmesh-app="web"
+              data-font-size={preferences.fontSize}
+              lang={preferences.locale}
+              ref={applicationRoot}
+            >
+              <div data-clinmesh-portal-root="" ref={portalRoot} />
+              <QueryClientProvider client={queryClient}>
+                <Toaster>
+                  <RouterProvider router={router} />
+                </Toaster>
+              </QueryClientProvider>
+            </div>
+          </PortalContainerProvider>
+        </AppearanceProvider>
       </WebRuntimeProvider>
     </WebPreferencesProvider>
   )
 }
 
 export function WebApp(props: WebAppProps = {}): React.JSX.Element {
-  const locale = props.runtime?.mode === 'surface' ? props.runtime.surfaceLocale ?? 'zh-CN' : undefined
-  return <RuntimeErrorBoundary locale={locale} surfaceDisplay={props.runtime?.surfaceDisplay}><WebApplication {...props} /></RuntimeErrorBoundary>
+  return <RuntimeErrorBoundary><WebApplication {...props} /></RuntimeErrorBoundary>
 }
 
 export type { WebRuntimeOptions } from './web-runtime.tsx'

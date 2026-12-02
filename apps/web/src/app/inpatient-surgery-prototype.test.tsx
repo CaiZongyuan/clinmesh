@@ -19,7 +19,7 @@ const session: SessionContext = { actor: { actorId: 'doctor', workspaceId: 'work
 const admission = inpatientAdmissionSchema.parse({ id: 'admission-1', patientId: 'patient-1', patientName: '合成患者', inpatientNumber: 'ZY-001', admissionRoute: 'direct', wardId: 'ward-1', organizationId: 'org-1', status: 'admitted', financialStatus: 'open', recordStatus: 'open', registeredAt: time, depositFen: 0, chargesFen: 0, versionId: '1' })
 const procedure = { id: 'procedure-1', version: 1, coding: { system: 'urn:clinmesh:classification:icd-9-cm-3-clinical', version: '3.0', code: '51.2300', display: '腹腔镜下胆囊切除术', category: '手术', releaseId: 'clinmesh-surgery-subset-2026-10-20', sourceUrl: 'https://example.com/synthetic', sourceSha256: 'a'.repeat(64), sourceLocator: 'synthetic' }, chargeDefinition: { id: 'procedure-price', priceFen: 10000, unit: '次', synthetic: true, trigger: 'execution' } }
 const material = { id: 'material-1', version: 1, display: '合成钛夹', chargeDefinition: { id: 'material-price', priceFen: 2000, unit: '枚', synthetic: true, trigger: 'execution' } }
-const plan = inpatientSurgeryRequestSchema.parse({ id: 'request-1', admissionId: admission.id, version: 3, status: 'requested', plannedProcedure: procedure, plannedFor: time, reason: '合成胆囊手术计划', requestedAt: time, requestedBy: 'doctor', organizationId: 'org-1', consentConfirmation: { actorId: 'doctor', practitionerRoleId: 'role-doctor', recordedAt: time, note: '已核实同意书' } })
+const plan = inpatientSurgeryRequestSchema.parse({ id: 'request-1', admissionId: admission.id, version: 3, status: 'requested', plannedProcedure: procedure, plannedFor: time, preopOrderPolicy: 'continue-active', reason: '合成胆囊手术计划', requestedAt: time, requestedBy: 'doctor', organizationId: 'org-1', consentConfirmation: { actorId: 'doctor', practitionerRoleId: 'role-doctor', recordedAt: time, note: '已核实同意书' } })
 const catalogLocations = [
   { id: 'location-operating-center', name: '中心手术室', nameEn: 'Operating Center' },
   { id: 'location-catheterization-lab', name: '导管室', nameEn: 'Catheterization Lab' },
@@ -956,7 +956,7 @@ it('开始手术使用模态弹窗，取消归还焦点且发送期间阻止Esca
   const trigger = await screen.findByRole('button', { name: '开始手术' })
   await user.click(trigger)
   let dialog = screen.getByRole('dialog', { name: '开始手术' })
-  expect(screen.queryByRole('button', { name: '申请手术' })).toBeNull()
+  await waitFor(() => expect(screen.queryByRole('button', { name: '申请手术' })).toBeNull())
   await user.keyboard('{Escape}')
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '开始手术' })).toBeNull())
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '开始手术' })))

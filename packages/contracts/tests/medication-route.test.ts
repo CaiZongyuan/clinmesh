@@ -25,7 +25,6 @@ import {
   doctorRecommendationSuggestionSchema,
 } from '@clinmesh/contracts/doctor-recommendations'
 import { doctorInpatientHistoryRecordSchema } from '../src/doctor-history.ts'
-import { parseAgentToolInput } from '../src/agent-tool-input.ts'
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
 
 describe('MedicationRoute contracts and operation catalog versions', () => {
@@ -148,13 +147,6 @@ describe('MedicationRoute contracts and operation catalog versions', () => {
       pageSize: 20,
       total: 1,
     }).success).toBe(true)
-
-    expect(parseAgentToolInput('outpatient.prescription.draft.set', { items: [draftItem] })).toEqual({ items: [draftItem] })
-    expect(parseAgentToolInput('outpatient.revisit.draft.set', {
-      diagnosis: { code: 'I20.0', display: '不稳定型心绞痛' },
-      document: { assessment: '心绞痛复诊', plan: '继续二级预防' },
-      medications: [{ catalogItemId: 'medication-nitroglycerin', doseText: '0.5 mg', frequencyCode: 'PRN', quantity: 10, routeCode: 'SL' }],
-    }).medications[0]?.routeCode).toBe('SL')
   })
 
   it('enforces medication routeCode on inpatient medication orders while forbidding routeCode on service orders', () => {
@@ -355,10 +347,10 @@ describe('MedicationRoute contracts and operation catalog versions', () => {
   it('bumps all affected HIS operation versions', () => {
     expect(getHisOperation('reference.medications.search').version).toBe(4)
     expect(getHisOperation('catalog.clinical.read').version).toBe(4)
-    expect(getHisOperation('catalog.order-set-templates.list').version).toBe(2)
+    expect(getHisOperation('catalog.order-set-templates.list').version).toBe(3)
     expect(getHisOperation('doctor.case.history.read').version).toBe(3)
-    expect(getHisOperation('doctor.completed-cases.get').version).toBe(7)
-    expect(getHisOperation('doctor.case.get').version).toBe(22)
+    expect(getHisOperation('doctor.completed-cases.get').version).toBe(8)
+    expect(getHisOperation('doctor.case.get').version).toBe(23)
     expect(getHisOperation('doctor.case.order-set-drafts.read').version).toBe(2)
     expect(getHisOperation('encounter.prescription.draft.set').version).toBe(4)
     expect(getHisOperation('encounter.prescription.issue').version).toBe(7)
@@ -369,7 +361,7 @@ describe('MedicationRoute contracts and operation catalog versions', () => {
     expect(getHisOperation('inpatient.clinical.read').version).toBe(6)
     expect(getHisOperation('inpatient.vital-signs.record').version).toBe(3)
     expect(getHisOperation('inpatient.risk-assessment.record').version).toBe(3)
-    expect(getHisOperation('inpatient.order-set-drafts.read').version).toBe(2)
+    expect(getHisOperation('inpatient.order-set-drafts.read').version).toBe(3)
     expect(getHisOperation('inpatient.diagnosis.confirm').version).toBe(5)
     expect(getHisOperation('inpatient.order.issue').version).toBe(10)
     expect(getHisOperation('inpatient.order.verify').version).toBe(5)

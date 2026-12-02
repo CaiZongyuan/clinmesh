@@ -1,17 +1,172 @@
+@layer ui-sdk;
+
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
+
+/* ── SIL OFL 1.1 Open-Source Variable Font Subsets (lazy-loaded via unicode-range) ── */
+@font-face {
+  font-family: "ClinMesh Sans";
+  src: url("./fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+000D, U+0020-007E, U+00A0-017F, U+2010-2026, U+20AC, U+2122;
+}
+
+@font-face {
+  font-family: "ClinMesh Serif";
+  src: url("./fonts/NotoSerifVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0-017F, U+2010-2026, U+20AC, U+2122;
+}
+
+@font-face {
+  font-family: "ClinMesh Symbols";
+  src: url("./fonts/JetBrainsMonoVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+00A7, U+2190-21FF, U+2200-22FF;
+}
+
+@font-face {
+  font-family: "ClinMesh Mono";
+  src: url("./fonts/JetBrainsMonoVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-checked {
+  &:where([data-state="checked"]),
+  &:where([data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"]),
+  &:where([data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-selected {
+  &:where([data-selected]:not([data-selected="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-disabled {
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-invalid {
+  &:where([data-invalid]:not([data-invalid="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-active {
+  &:where([data-state="active"]),
+  &:where([data-active]:not([data-active="false"])),
+  &:where([data-slot="tabs-tab"][data-selected]) {
+    @slot;
+  }
+}
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
+
+@utility no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@property --scroll-fade-b {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scroll-fade-mask {
+  syntax: "*";
+  inherits: false;
+}
+
+@theme inline {
+  @keyframes scroll-fade-reveal-b {
+    from {
+      --scroll-fade-b: var(--_scroll-fade-size-b, var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10))));
+    }
+    to {
+      --scroll-fade-b: 0px;
+    }
+  }
+}
+
+@utility scroll-fade-b {
+  --_scroll-fade-size-b: var(
+    --scroll-fade-b-size,
+    var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10)))
+  );
+  --scroll-fade-mask: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - var(--scroll-fade-b, 0px)),
+    transparent 100%
+  );
+  -webkit-mask-image: var(--scroll-fade-mask);
+  mask-image: var(--scroll-fade-mask);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+
+  @supports (animation-timeline: scroll()) {
+    animation: scroll-fade-reveal-b 1ms ease-in-out;
+    animation-timeline: scroll(self y);
+    animation-range: calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%;
+    animation-fill-mode: both;
+  }
+
+  @supports not (animation-timeline: scroll()) {
+    --scroll-fade-b: var(--_scroll-fade-size-b);
+  }
+}
+
 @source "../../../apps/web/src/**/*.{ts,tsx}";
-@source "../../../apps/desktop/src/**/*.{ts,tsx}";
-@source "../../views/src/**/*.{ts,tsx}";
 @source "../**/*.{ts,tsx}";
 
 @theme inline {
   --font-sans: var(--font-ui);
   --font-mono: var(--font-code);
   --color-background: var(--background);
+  --color-app-shell: var(--app-shell);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
@@ -58,24 +213,25 @@
 
 :root {
   color-scheme: light;
-  --font-ui: var(--dsw-font-family, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
-  --font-code: var(--ds-font-family-code, "SFMono-Regular", Consolas, "Liberation Mono", monospace);
+  --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-code: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --clinmesh-font-scale: 1;
   --text-2xs: 0.625rem;
   --text-control-sm: 0.875rem;
   --text-data: 0.8125rem;
-  --background: var(--dsw-alias-bg-module-platform, #f5f6f7);
-  --foreground: var(--dsw-alias-label-primary, #0f1115);
-  --card: var(--dsw-alias-bg-layer-1, #ffffff);
-  --card-foreground: var(--dsw-alias-label-primary, #0f1115);
+  --background: #f5f6f7;
+  --app-shell: #eceff3;
+  --foreground: #0f1115;
+  --card: #ffffff;
+  --card-foreground: #0f1115;
   --popover: #ffffff;
-  --popover-foreground: var(--dsw-alias-label-primary, #0f1115);
-  --primary: var(--dsw-alias-button-primary-fill, #0f1115);
-  --primary-foreground: var(--dsw-alias-bg-layer-1, #ffffff);
-  --secondary: var(--dsw-specific-sidebar-nav-item-active, #ebeef2);
-  --secondary-foreground: var(--dsw-alias-label-primary, #0f1115);
-  --muted: var(--dsw-alias-bg-module-platform, #f5f6f7);
-  --muted-foreground: var(--dsw-alias-label-secondary, #61666b);
+  --popover-foreground: #0f1115;
+  --primary: #0f1115;
+  --primary-foreground: #ffffff;
+  --secondary: #ebeef2;
+  --secondary-foreground: #0f1115;
+  --muted: #f5f6f7;
+  --muted-foreground: #61666b;
   --accent: #e9f0fc;
   --accent-foreground: #175fb8;
   --destructive: #b4232c;
@@ -86,7 +242,35 @@
   --warning-foreground: #ffffff;
   --info: #1764c0;
   --info-foreground: #ffffff;
-  --border: var(--dsw-alias-border-l2, #dce0e5);
+  --brand: var(--info);
+  --brand-foreground: var(--info-foreground);
+  --surface-shadow: none;
+  --surface-1: var(--card);
+  --surface-2: var(--muted);
+  --surface-3: var(--secondary);
+  --table-head-bg: var(--muted);
+  --hairline: 1px;
+  --border-strong: var(--input);
+  --divider: color-mix(in oklab, var(--border) 68%, transparent);
+  --hover-wash: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --inline-code-bg: var(--muted);
+  --inline-code-fg: var(--foreground);
+  --code-block-bg: color-mix(in oklab, var(--muted) 60%, var(--card));
+  --chat-bubble: var(--secondary);
+  --chat-bubble-foreground: var(--secondary-foreground);
+  --composer-bg: var(--background);
+  --composer-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent);
+  --composer-focus-border: var(--ring);
+  --composer-focus-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
+  --focus-ring-neutral: var(--ring);
+  --md-link: var(--info);
+  --md-link-underline: color-mix(in oklab, var(--info) 55%, transparent);
+  --logo-ink: var(--foreground);
+  --font-prose: var(--font-ui);
+  --font-display: var(--font-ui);
+  --cm-loop-play-state: running;
+  --content-leading: 1.625;
+  --border: #dce0e5;
   --input: #7e8793;
   --ring: var(--info);
   --chart-1: var(--info);
@@ -95,7 +279,7 @@
   --chart-4: var(--destructive);
   --chart-5: var(--muted-foreground);
   --radius: 0.5rem;
-  --sidebar: var(--dsw-specific-sidebar-fill, #f9fafb);
+  --sidebar: #f9fafb;
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
@@ -103,23 +287,77 @@
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
+  --specimen-cap-purple: #7c3aed;
+  --specimen-cap-yellow: #ca8a04;
+  --specimen-cap-blue: #0284c7;
+  --specimen-cap-black: #18181b;
+  --specimen-cap-amber: #d97706;
+  --specimen-cap-neutral: var(--muted-foreground);
   --clinmesh-glow: 0 0 0 1.5px color-mix(in srgb, var(--info) 35%, transparent), 0 0 16px color-mix(in srgb, var(--info) 16%, transparent);
+  --ui-background: var(--background);
+  --ui-foreground: var(--foreground);
+  --ui-muted: var(--muted);
+  --ui-muted-foreground: var(--muted-foreground);
+  --ui-border: var(--border);
+  --ui-input: var(--input);
+  --ui-primary: var(--primary);
+  --ui-primary-foreground: var(--primary-foreground);
+  --ui-destructive: var(--destructive);
+  --ui-ring: var(--ring);
+  --ui-ring-border: var(--ring);
+  --ui-radius: var(--radius);
+  --ui-font-sans: var(--font-ui);
+  --ui-font-mono: var(--font-code);
+  /* 集中式语义动效令牌（全站与助手组件统一消费，减弱模式下自动折叠至 0.01ms） */
+  --cm-duration-instant: 80ms;
+  --cm-duration-feedback: 120ms;
+  --cm-duration-reveal: 130ms;
+  --cm-duration-stream-fade: 240ms;
+  --cm-duration-surface: 160ms;
+  --cm-duration-exit: 120ms;
+  --cm-duration-roll: 160ms;
+  --cm-duration-move: 200ms;
+  --cm-duration-slide: 240ms;
+  --cm-duration-enter: 300ms;
+  --cm-duration-flight: 380ms;
+  --cm-duration-step: 440ms;
+  --cm-duration-reduced: 0.01ms;
+  --cm-period-sweep: 1500ms;
+  --cm-period-breathe: 1400ms;
+  --cm-period-spin: 850ms;
+  --cm-period-dot-wave: 1200ms;
+  --cm-period-landed: 1400ms;
+  --cm-ease-standard: ease;
+  --cm-ease-out: ease-out;
+  --cm-ease-in-out: ease-in-out;
+  --cm-ease-glide: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --cm-ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  --cm-ease-enter: cubic-bezier(0.34, 1.24, 0.64, 1);
+  --cm-ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
+  --cm-ease-roll: cubic-bezier(0.4, 0, 0.2, 1);
+  --cm-ease-harmonic: cubic-bezier(0.37, 0, 0.63, 1);
+  --cm-distance-nudge: 4px;
+  --cm-distance-travel: 8px;
+  --cm-distance-rise: 12px;
+  --cm-blur-soft: 2px;
+  --cm-scale-surface: 0.98;
 }
 
 .dark {
   color-scheme: dark;
-  --background: var(--dsw-alias-bg-base, #151517);
-  --foreground: var(--dsw-alias-label-primary, #f9fafb);
-  --card: var(--dsw-alias-bg-layer-1, #232324);
-  --card-foreground: var(--dsw-alias-label-primary, #f9fafb);
+  --background: #151517;
+  --app-shell: #101012;
+  --foreground: #f9fafb;
+  --card: #232324;
+  --card-foreground: #f9fafb;
   --popover: #353638;
-  --popover-foreground: var(--dsw-alias-label-primary, #f9fafb);
-  --primary: var(--dsw-alias-button-primary-fill, #f9fafb);
-  --primary-foreground: var(--dsw-alias-bg-base, #151517);
-  --secondary: var(--dsw-specific-sidebar-nav-item-active, #43454a);
+  --popover-foreground: #f9fafb;
+  --primary: #f9fafb;
+  --primary-foreground: #151517;
+  --secondary: #43454a;
   --secondary-foreground: var(--foreground);
-  --muted: var(--dsw-alias-bg-module-platform, #2c2c2e);
-  --muted-foreground: var(--dsw-alias-label-secondary, #cfd3d6);
+  --muted: #2c2c2e;
+  --muted-foreground: #cfd3d6;
   --accent: #24344c;
   --accent-foreground: #a7caff;
   --destructive: #ff9b9b;
@@ -130,9 +368,26 @@
   --warning-foreground: #151517;
   --info: #8dbbff;
   --info-foreground: #151517;
-  --border: var(--dsw-alias-border-l2, #ffffff1f);
+  --border: #ffffff1f;
   --input: #848b96;
-  --sidebar: var(--dsw-specific-sidebar-fill, #1b1b1c);
+  --sidebar: #1b1b1c;
+  --specimen-cap-purple: #c084fc;
+  --specimen-cap-yellow: #facc15;
+  --specimen-cap-blue: #38bdf8;
+  --specimen-cap-black: #e4e4e7;
+  --specimen-cap-amber: #fb923c;
+  --specimen-cap-neutral: var(--muted-foreground);
+  --ui-background: var(--background);
+  --ui-foreground: var(--foreground);
+  --ui-muted: var(--muted);
+  --ui-muted-foreground: var(--muted-foreground);
+  --ui-border: var(--border);
+  --ui-input: var(--input);
+  --ui-primary: var(--primary);
+  --ui-primary-foreground: var(--primary-foreground);
+  --ui-destructive: var(--destructive);
+  --ui-ring: var(--ring);
+  --ui-ring-border: var(--ring);
 }
 
 [data-clinmesh-app="web"] {
@@ -158,11 +413,6 @@
   --clinmesh-font-scale: 1.25;
 }
 
-[data-clinmesh-app="web"],
-[data-clinmesh-app="web"] * {
-  letter-spacing: 0;
-}
-
 :root[data-clinmesh-app="web"] body,
 .clinmesh-web-root[data-clinmesh-app="web"] {
   font-size: calc(0.875rem * var(--clinmesh-font-scale));
@@ -184,8 +434,39 @@
 }
 
 @layer base {
+  [data-clinmesh-app="web"] :lang(zh) {
+    letter-spacing: 0;
+  }
+
+  [data-ui-sdk-announcer]:empty {
+    display: none;
+  }
+
+  /* Cancel descendant control focus/hover transitions when an overlay closes so @ui-sdk unmounts immediately instead of waiting on child transitions. */
+  :where(
+    [data-slot="dialog-content"],
+    [data-slot="dialog-backdrop"],
+    [data-slot="alert-dialog-content"],
+    [data-slot="alert-dialog-backdrop"],
+    [data-slot="menu-content"],
+    [data-slot="popover-content"],
+    [data-slot="select-content"],
+    [data-slot="tooltip-content"]
+  ):is([data-ending-style], [data-closed]),
+  :where(
+    [data-slot="dialog-content"],
+    [data-slot="alert-dialog-content"],
+    [data-slot="menu-content"],
+    [data-slot="popover-content"],
+    [data-slot="select-content"],
+    [data-slot="tooltip-content"]
+  ):is([data-ending-style], [data-closed]) * {
+    transition: none !important;
+    animation: none !important;
+  }
+
   /* 未声明布局的弹窗正文默认留白；现有 p/px/py utility 覆盖对应方向，不叠加。 */
-  :where([data-slot="dialog-content"] > :not([data-slot="dialog-header"], [data-slot="dialog-footer"], [data-slot="dialog-close"])) {
+  :where([data-slot="dialog-content"]:not([data-sheet]) > :not([data-slot="dialog-header"], [data-slot="dialog-footer"], [data-slot="dialog-close"])) {
     padding: 1rem;
   }
 
@@ -222,6 +503,114 @@
 /* 环绕柔光反馈：AI 参与面（分析中的推荐等）的动态提示，仅作辅助反馈，不替代 ring 焦点。 */
 .clinmesh-glow {
   box-shadow: var(--clinmesh-glow);
+}
+
+/* 消费主题语义阴影令牌：仅作用于临时覆盖层（Menu/Popover/Dialog/Select），普通卡片坚持纯边界无常驻阴影。 */
+:where(
+  [data-slot="popover-content"],
+  [data-slot="menu-content"],
+  [data-slot="dialog-content"],
+  [data-slot="select-content"]
+) {
+  box-shadow: var(--surface-shadow, 0 8px 24px color-mix(in oklab, var(--foreground) 12%, transparent));
+}
+
+/* 后台标签页休眠：暂停全部循环动画以降低空转功耗。 */
+:root[data-cm-asleep="true"] {
+  --cm-loop-play-state: paused;
+}
+
+:root[data-cm-asleep="true"] *,
+:root[data-cm-asleep="true"] *::before,
+:root[data-cm-asleep="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Windows 高对比度模式兜底：确保卡片/按钮边界在 box-shadow 移除时仍可见。 */
+@media (forced-colors: active) {
+  :where([data-slot="card"], [data-cm="app-shell-card"], [data-composer-card]) {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* 检验真空采血管管帽语义标识色点（医疗安全护栏锁定：任何主题不可覆写物理管帽色）。 */
+.clinmesh-specimen-cap {
+  display: inline-block;
+  width: 0.625rem;
+  height: 0.625rem;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background-color: var(--specimen-cap-neutral);
+}
+.clinmesh-specimen-cap[data-cap="purple"] { background-color: #7c3aed !important; }
+.clinmesh-specimen-cap[data-cap="yellow"] { background-color: #ca8a04 !important; }
+.clinmesh-specimen-cap[data-cap="blue"] { background-color: #0284c7 !important; }
+.clinmesh-specimen-cap[data-cap="black"] { background-color: #18181b !important; box-shadow: 0 0 0 1px var(--border) !important; }
+.clinmesh-specimen-cap[data-cap="amber"] { background-color: #d97706 !important; }
+.dark .clinmesh-specimen-cap[data-cap="purple"] { background-color: #c084fc !important; }
+.dark .clinmesh-specimen-cap[data-cap="yellow"] { background-color: #facc15 !important; }
+.dark .clinmesh-specimen-cap[data-cap="blue"] { background-color: #38bdf8 !important; }
+.dark .clinmesh-specimen-cap[data-cap="black"] { background-color: #e4e4e7 !important; }
+.dark .clinmesh-specimen-cap[data-cap="amber"] { background-color: #fb923c !important; }
+
+/* 医疗安全护栏：任何自定义主题不可隐藏或禁用人工确认提交按钮。 */
+[data-agent-confirm] {
+  visibility: visible !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+/* 信息密度档位与临床阅读排版 */
+:root[data-density="compact"] [data-slot="table"] :is(th, td),
+.clinmesh-web-root[data-density="compact"] [data-slot="table"] :is(th, td) {
+  padding-top: 0.3125rem;
+  padding-bottom: 0.3125rem;
+}
+:root[data-density="comfortable"] [data-slot="table"] :is(th, td),
+.clinmesh-web-root[data-density="comfortable"] [data-slot="table"] :is(th, td) {
+  padding-top: 0.6875rem;
+  padding-bottom: 0.6875rem;
+}
+[data-cm="clinical-prose"] {
+  line-height: var(--content-leading, 1.625);
+}
+
+/* 减弱动效模式：覆盖所有语义动效时长与过渡，保留功能状态可见性 */
+:root[data-motion="reduced"],
+.clinmesh-web-root[data-motion="reduced"] {
+  --cm-duration-instant: var(--cm-duration-reduced);
+  --cm-duration-feedback: var(--cm-duration-reduced);
+  --cm-duration-reveal: var(--cm-duration-reduced);
+  --cm-duration-stream-fade: var(--cm-duration-reduced);
+  --cm-duration-surface: var(--cm-duration-reduced);
+  --cm-duration-exit: var(--cm-duration-reduced);
+  --cm-duration-roll: var(--cm-duration-reduced);
+  --cm-duration-move: var(--cm-duration-reduced);
+  --cm-duration-slide: var(--cm-duration-reduced);
+  --cm-duration-enter: var(--cm-duration-reduced);
+  --cm-duration-flight: var(--cm-duration-reduced);
+  --cm-duration-step: var(--cm-duration-reduced);
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after,
+.clinmesh-web-root[data-motion="reduced"] *,
+.clinmesh-web-root[data-motion="reduced"] *::before,
+.clinmesh-web-root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@keyframes clinmesh-nav-progress-sweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
+
+.clinmesh-nav-progress-sweep {
+  animation: clinmesh-nav-progress-sweep 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Compatibility styles for the pre-prototype application shell. */

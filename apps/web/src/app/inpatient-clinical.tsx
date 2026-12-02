@@ -3,6 +3,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { InpatientItemRow } from './inpatient-layout.tsx'
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { InpatientOrderComposer } from './inpatient-order-composer.tsx'
+import { InpatientPostopComposer } from './inpatient-postop-composer.tsx'
 import { orderDraftKey } from './inpatient-order-drafts.ts'
 import { InpatientChargeList } from './inpatient-charges.tsx'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -21,15 +22,13 @@ import { InpatientDiagnosisEditor } from './inpatient-diagnosis-editor.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from './workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from './workspace-error.ts'
 import type { useInpatientWriteIntent } from './inpatient-write-intent.ts'
-import { AgentReviewAnchor } from './agent-review.tsx'
-import { inpatientOrderAnchor } from './inpatient-agent-tools.tsx'
 import { InpatientPrimaryAction } from './inpatient-workspace-actions.tsx'
 import { WorkspaceActionBar } from './workspace-card-layout.tsx'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { inpatientAdmissionConditionLabel, inpatientFrequencyLabel } from './inpatient-labels.ts'
 import { formatShanghaiMinute } from './workspace-format.ts'
 import { buildInpatientClinicalScoreRevision, InpatientVitalsAndScoresDisclosure } from './clinical-scores-panel.tsx'
-import { InpatientGuidelineAdvicePanel } from './inpatient-guideline-advice.tsx'
+import { InpatientGuidelineTopicsPanel } from './inpatient-guideline-topics.tsx'
 import { InpatientVerification } from './inpatient-verification.tsx'
 import { InpatientStopOrders } from './inpatient-stop-orders.tsx'
 import { InpatientExecutionBatch } from './inpatient-execution-batch.tsx'
@@ -37,7 +36,7 @@ import { InpatientExecutionBatch } from './inpatient-execution-batch.tsx'
 type Write = ReturnType<typeof useInpatientWriteIntent>
 
 const inlineQualityOps = new Set([
-  'inpatient.order.issue', 'inpatient.surgery.request', 'inpatient.pci-selection.confirm',
+  'inpatient.order.issue', 'inpatient.surgery.request', 'inpatient.surgery.convert-to-pci', 'inpatient.pci-selection.confirm',
   'inpatient.discharge.issue', 'inpatient.record.submit',
 ])
 
@@ -55,6 +54,7 @@ export function InpatientClinical({ admission, investigations, session, locale, 
   const scope = ['inpatient',session.actor.workspaceId,session.actor.epoch,session.actor.practitionerRoleId]
   const messages = getWorkspaceMessages(locale)
   const [composing, setComposing] = useState(false)
+  const [postopComposing, setPostopComposing] = useState(false)
   const [editingDiagnosis, setEditingDiagnosis] = useState(false)
   const [guidelineOpen, setGuidelineOpen] = useState(false)
   const [scoresOpen, setScoresOpen] = useState(false)
@@ -117,11 +117,9 @@ export function InpatientClinical({ admission, investigations, session, locale, 
             <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('关闭', 'Close')}</DialogClose></DialogFooter>
           </DialogContent>
         </Dialog> : null}
-      </>}>
-      <AgentReviewAnchor id={inpatientOrderAnchor(admission.id, order.id)} />
-    </InpatientItemRow>}} /> : null}
+      </>} />}} /> : null}
     {data ? <InpatientVitalsAndScoresDisclosure key={`vitals:${admission.id}`} active={active} admissionId={admission.id} archived={admission.recordStatus === 'archived'} canEdit={(doctor || nurse) && !write.blocked && admission.recordStatus !== 'archived' && (admission.status === 'admitted' || admission.status === 'discharge-pending')} clinicalRevision={buildInpatientClinicalScoreRevision({ chargesCount: data.charges.length, diagnosisRevision: data.diagnosis.revision, executions: data.executions, investigations: effectiveInvestigations, orders: data.orders, surgeries: surgery.data })} encounterVersion={data.encounterVersion} latestVitalSigns={data.latestVitalSigns} locale={locale} onScoresOpenChange={setScoresOpen} riskAssessment={data.riskAssessment} scope={scope} write={write} /> : null}
-    {data && !nurse ? <details className="clinmesh-inpatient-disclosure" onToggle={event => { const open = event.currentTarget.open; setGuidelineOpen(open) }}><summary>{t('循证指南专题与参考意见', 'Clinical guideline topics & advice')}</summary><div className="pt-2"><InpatientGuidelineAdvicePanel key={`topic-advice:${admission.id}`} admission={admission} session={session} locale={locale} write={write} canReassess={doctor && !write.blocked && admission.status === 'admitted' && admission.recordStatus !== 'archived'} enableTopicPicker active={active && guidelineOpen} /></div></details> : null}
+    {data && !nurse ? <details className="clinmesh-inpatient-disclosure" onToggle={event => { const open = event.currentTarget.open; setGuidelineOpen(open) }}><summary>{t('循证指南专题与参考意见', 'Clinical guideline topics & advice')}</summary><div className="pt-2"><InpatientGuidelineTopicsPanel key={`topic-advice:${admission.id}`} admission={admission} session={session} locale={locale} active={active && guidelineOpen} /></div></details> : null}
     {!doctor && data && data.executions.length > 0 ? <details open className="clinmesh-inpatient-disclosure"><summary>{t('执行记录', 'Execution records')} <span className="tabular-nums">{data.executions.length}</span></summary><div>
     {data?.executions.map(execution=>{
       const order=data.orders.find(order=>order.id===execution.orderId)!
@@ -137,9 +135,28 @@ export function InpatientClinical({ admission, investigations, session, locale, 
     }} />)}</section> : null}
     {doctor ? <section aria-label={t('开立医嘱', 'Issue order')}>
       <InpatientPrimaryAction stage="orders" priority={-10}><WorkspaceActionBar summary={t('在弹窗中连续添加并核对医嘱；开立后交病区护士校对。', 'Add and review orders in the composer; ward nurse verification follows.')}
-        action={<Button disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setComposing(true)}>{t('开立医嘱', 'Issue order')}</Button>} /></InpatientPrimaryAction>
+        action={<div className="flex flex-wrap items-center gap-2">
+          {(surgery.data?.executions.length ?? 0) > 0 ? (
+            <Button variant="outline" disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setPostopComposing(true)}>
+              {t('开立术后医嘱', 'Issue postoperative orders')}
+            </Button>
+          ) : null}
+          <Button disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setComposing(true)}>{t('开立医嘱', 'Issue order')}</Button>
+        </div>} /></InpatientPrimaryAction>
       {data ? <InpatientOrderComposer key={orderDraftKey(session, admission)} open={composing && active} onOpenChange={setComposing} active={active} session={session} admission={admission} encounterVersion={data.encounterVersion} diagnosed={diagnosed}
         medications={catalog.data?.medications ?? []} services={catalog.data?.services ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} write={write} loading={catalog.isPending} catalogError={catalog.error} onReload={() => void catalog.refetch()} /> : null}
+      {data && (surgery.data?.executions.length ?? 0) > 0 ? (
+        <InpatientPostopComposer
+          open={postopComposing && active}
+          onOpenChange={setPostopComposing}
+          active={active}
+          session={session}
+          admission={admission}
+          surgeries={surgery.data?.executions ?? []}
+          locale={locale}
+          write={write}
+        />
+      ) : null}
     </section> : null}
   </section>
 }

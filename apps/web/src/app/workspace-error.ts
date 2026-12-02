@@ -124,6 +124,19 @@ function prescriptionIssueReasonMessage(
   messages: WorkspaceMessages,
 ): string | null {
   if (reason === undefined) return null
+  const inpatientMedicationReasonMap: Record<string, keyof WorkspaceMessages> = {
+    MEDICATION_ALLERGY_CONFLICT: 'prescriptionIssueReason_allergyConflict',
+    MEDICATION_DIAGNOSIS_UNCONFIRMED: 'prescriptionIssueReason_diagnosisUnconfirmed',
+    MEDICATION_DIAGNOSIS_NOT_ALLOWED: 'prescriptionIssueReason_diagnosisNotAllowed',
+    MEDICATION_COMBINATION_NOT_ALLOWED: 'prescriptionIssueReason_combinationNotAllowed',
+    MEDICATION_DOSAGE_NOT_ALLOWED: 'prescriptionIssueReason_dosageNotAllowed',
+    MEDICATION_ROUTE_NOT_ALLOWED: 'prescriptionIssueReason_routeNotAllowed',
+  }
+  const mappedKey = inpatientMedicationReasonMap[reason]
+  if (mappedKey !== undefined) {
+    const mappedText = messages[mappedKey]
+    if (typeof mappedText === 'string') return mappedText
+  }
   const parsed = prescriptionConflictReasonSchema.safeParse(reason)
   if (!parsed.success) return null
   const text = messages[PRESCRIPTION_REASON_MESSAGE_KEYS[parsed.data]]
@@ -247,9 +260,11 @@ export function getWorkspaceErrorMessage(
   if (error.code === 'NETWORK_ERROR') return messages.networkErrorDescription
   if (error.code === 'REQUEST_TIMEOUT') return messages.requestTimeoutDescription
   if (error.code === 'UNEXPECTED_RESPONSE') return messages.unexpectedResponseDescription
-  if (error.code === 'AI_AUTH_FAILED') return messages.aiAuthenticationFailedDescription
-  if (error.code === 'AI_REQUEST_FAILED') return messages.aiRequestFailedDescription
-  if (error.code === 'AI_TIMEOUT') return messages.aiTimeoutDescription
+  if (error.code === 'LLM_PROVIDER_UNCONFIGURED') return messages.llmProviderUnconfiguredDescription
+  if (error.code === 'LLM_AUTH_FAILED' || error.code === 'AI_AUTH_FAILED') return messages.aiAuthenticationFailedDescription
+  if (error.code === 'LLM_RATE_LIMITED') return messages.llmRateLimitedDescription
+  if (error.code === 'LLM_REQUEST_FAILED' || error.code === 'AI_REQUEST_FAILED') return messages.aiRequestFailedDescription
+  if (error.code === 'LLM_TIMEOUT' || error.code === 'AI_TIMEOUT') return messages.aiTimeoutDescription
   if (error.code === 'AI_RESPONSE_INVALID') return messages.aiResponseInvalidDescription
   if (error.code === 'AI_REQUEST_TOO_LARGE' || error.code === 'AI_RESPONSE_TOO_LARGE') {
     return messages.aiSizeLimitDescription

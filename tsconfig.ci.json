@@ -1,5 +1,9 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "types": ["node"] },
-  "include": ["scripts/ci.ts", "scripts/ci.spec.ts", "scripts/ci-cli.spec.ts"]
+  "include": [
+    "scripts/ci/*.ts",
+    "scripts/verify/*.ts",
+    "apps/docs/scripts/*.ts"
+  ]
 }

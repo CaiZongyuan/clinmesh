@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-确立由主 Agent 按任务复杂度统筹开发拓扑、窄验证证据与简体中文可追溯交付的协作机制，详细操作约定见[Agent 工程开发](../../../agent-development.md)、[文档规则](../../../AGENTS.md)与[Issue 规则](../../../agents/issue-tracker.md)：
+确立由主 Agent 按任务复杂度统筹开发拓扑、窄验证证据与简体中文可追溯交付的协作机制，详细操作约定见[Agent 工程开发](../../../engineering/agent-development.md)、[文档规则](../../../AGENTS.md)与[Issue 规则](../../../engineering/agents/issue-tracker.md)：
 
 1. **主 Agent 自动统筹与按耦合度选择直做或 worktree 并行**：主 Agent 直接承接用户自然语言目标，负责需求澄清、范围界定与交付收口：单个或紧密依赖任务在当前工作分支直接完成；包含多个可独立验收切片的复杂需求围绕同一父规格（见[恢复 GitHub Issue 为正式需求规格](2026-11-11-github-issue-canonical-specs.md)）在仓库外隔离 git worktree 并行实施后统一集成。上游通用 Matt skills 保持原文与显式调用设置不变（本机开发 skills 与共享仓库资料的隔离见[共享工程资料与本机配置分离](2026-10-19-repository-sync-boundaries.md)），通用 ADR 产物统一映射为本目录的 Agent Note；代码简化使用 `reduce-complexity` 并严格保留共享 Command、FHIR R5、权限、幂等与持久化契约。
 2. **完整快照双轴审查与最小覆盖验证纪律**：行为变更坚持测试先行，合入或交付前的双轴代码审查必须覆盖完整待交付快照（含已提交变更、暂存区与未跟踪新增文件），复盘仅形成有证据支撑的改进候选而不未经确认自动改规则。迭代期优先运行能捕获当前回归的最小检查，仅在触及跨包契约、构建配置、文档投影或发布路径时升级运行全量 `pnpm check`；报告中只陈述实际执行过的命令、耗时与真实结果，复用仍有效的成功证据，严禁未经当次明确许可触发压测或真实外部模型调用。

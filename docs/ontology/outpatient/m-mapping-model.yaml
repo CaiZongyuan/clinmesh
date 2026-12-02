@@ -1,0 +1,574 @@
+# MM FHIR 与领域存储归属模型 (FHIR & Domain Storage Ownership) - m-mapping-model.yaml
+model_type: MAPPING
+version: "1.0"
+domain: clinmesh-outpatient-walkin
+
+mappings:
+  - id: MAP-PATIENT
+    objectRef: AGG-PATIENT
+    objectRole: AGGREGATE_ROOT
+    objectName: Patient
+    mappingNote: 权威归属为 FHIR R5 Resource Store（resource_type = Patient），由 Workspace/Epoch 隔离，院内患者号写入 Patient.identifier。
+    tableMappings:
+      - tableName: fhir_resource
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,resource_type,resource_id
+        tableNote: 统一 FHIR R5 current store（Patient 权威资源与 fhir_sp_string 检索索引同事务提交）。
+        foreignKeys: []
+        columnMappings:
+          - attributeRef: id
+            column: resource_id
+            columnType: FHIR_LOGICAL_ID
+            isPrimaryKey: true
+          - attributeRef: patientIdentifier
+            column: content_json.identifier
+            columnType: FHIR_JSON
+            mappingNote: 归属 Patient.identifier（非数据库主键）。
+          - attributeRef: fullName
+            column: content_json.name
+            columnType: FHIR_JSON
+          - attributeRef: gender
+            column: content_json.gender
+            columnType: FHIR_JSON
+          - attributeRef: birthDate
+            column: content_json.birthDate
+            columnType: FHIR_JSON
+
+  - id: MAP-REGISTRATION
+    objectRef: AGG-REGISTRATION
+    objectRole: AGGREGATE_ROOT
+    objectName: Registration
+    mappingNote: 权威归属为领域表 registration，耐用门诊号由跨 Epoch 单调发号器 registration_number_counter 与 registration_number_authority 在同事务提交。
+    tableMappings:
+      - tableName: registration
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 现场普通门诊挂号受理主表。
+        foreignKeys: []
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: registrationNumber
+            column: registration_number
+            columnType: TEXT
+            unique: true
+          - attributeRef: patientId
+            column: patient_id
+            columnType: UUID_TEXT
+            isForeignKey: true
+            fkTargetTable: fhir_resource
+            fkTargetColumn: resource_id
+          - attributeRef: encounterId
+            column: encounter_id
+            columnType: UUID_TEXT
+            isForeignKey: true
+            fkTargetTable: fhir_resource
+            fkTargetColumn: resource_id
+          - attributeRef: visitDate
+            column: visit_date
+            columnType: ISO_DATE
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+
+  - id: MAP-ENCOUNTER
+    objectRef: AGG-ENCOUNTER
+    objectRole: AGGREGATE_ROOT
+    objectName: Encounter
+    mappingNote: 权威归属由 FHIR R5 Encounter 与领域协调表 outpatient_case / outpatient_case_responsibility 联合承担，禁止双向覆盖。
+    tableMappings:
+      - tableName: outpatient_case
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 门诊病例聚合索引与流程阶段协调表（关联 FHIR Encounter）。
+        foreignKeys:
+          - fkName: fk_case_patient
+            localColumn: patient_id
+            targetTable: fhir_resource
+            targetColumn: resource_id
+            associationRef: ASSOC-ENCOUNTER-PATIENT
+        columnMappings:
+          - attributeRef: id
+            column: encounter_id
+            columnType: FHIR_LOGICAL_ID
+            isPrimaryKey: true
+          - attributeRef: outpatientCaseId
+            column: id
+            columnType: UUID_TEXT
+            unique: true
+          - attributeRef: registrationNumber
+            column: registration_number
+            columnType: TEXT
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+          - attributeRef: workflowStage
+            column: workflow_stage
+            columnType: TEXT
+      - tableName: outpatient_case_responsibility
+        tableRole: EXT
+        primaryKey: workspace_id,epoch,case_id
+        tableNote: 持久化单一主接诊责任医生分配表（首次接诊后防抢占接管）。
+        foreignKeys:
+          - fkName: fk_resp_case
+            localColumn: case_id
+            targetTable: outpatient_case
+            targetColumn: id
+        columnMappings:
+          - attributeRef: responsiblePractitionerRoleId
+            column: practitioner_role_id
+            columnType: TEXT
+
+  - id: MAP-QUEUE-TASK
+    objectRef: AGG-QUEUE-TASK
+    objectRole: AGGREGATE_ROOT
+    objectName: QueueTask
+    mappingNote: 权威归属为 FHIR R5 Task（focus 指向 Encounter 或 ServiceRequest），供分诊与医生工作台分页查询。
+    tableMappings:
+      - tableName: fhir_resource
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,resource_type,resource_id
+        tableNote: FHIR R5 Task 资源存储（resource_type = Task）。
+        foreignKeys: []
+        columnMappings:
+          - attributeRef: id
+            column: resource_id
+            columnType: FHIR_LOGICAL_ID
+            isPrimaryKey: true
+          - attributeRef: focusResourceRef
+            column: content_json.focus.reference
+            columnType: FHIR_JSON
+          - attributeRef: status
+            column: content_json.status
+            columnType: FHIR_JSON
+
+  - id: MAP-TRIAGE
+    objectRef: AGG-TRIAGE
+    objectRole: AGGREGATE_ROOT
+    objectName: TriageRecord
+    mappingNote: 分诊评估落库 triage_record，同时原子创建结构化体征 FHIR Observation 与 Provenance。
+    tableMappings:
+      - tableName: triage_record
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 门诊分诊记录主表。
+        foreignKeys:
+          - fkName: fk_triage_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-TRIAGE-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: acuityCode
+            column: acuity_code
+            columnType: TEXT
+          - attributeRef: chiefComplaint
+            column: chief_complaint
+            columnType: TEXT
+          - attributeRef: recordedAt
+            column: recorded_at
+            columnType: ISO_DATETIME
+
+  - id: MAP-CONSULTATION
+    objectRef: AGG-CONSULTATION
+    objectRole: AGGREGATE_ROOT
+    objectName: Consultation
+    mappingNote: 病例级对话领域聚合（consultation）与 append-only 轮次表（consultation_record），不混入 FHIR 临床正式病历。
+    tableMappings:
+      - tableName: consultation
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 受控自由问诊聚合主表。
+        foreignKeys:
+          - fkName: fk_consult_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-CONSULT-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: personaRevisionId
+            column: persona_revision_id
+            columnType: TEXT
+          - attributeRef: consultationVersion
+            column: version
+            columnType: INTEGER
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+      - tableName: consultation_record
+        tableRole: DETAIL
+        primaryKey: workspace_id,epoch,consultation_id,turn_index
+        tableNote: Append-only 医患对话原文轮次表。
+        foreignKeys:
+          - fkName: fk_consult_record_master
+            localColumn: consultation_id
+            targetTable: consultation
+            targetColumn: id
+        columnMappings:
+          - attributeRef: ConsultationRecord.turnIndex
+            column: turn_index
+            columnType: INTEGER
+            isPrimaryKey: true
+          - attributeRef: ConsultationRecord.speaker
+            column: speaker
+            columnType: TEXT
+          - attributeRef: ConsultationRecord.content
+            column: content
+            columnType: TEXT
+
+  - id: MAP-CLINICAL-DOCUMENT
+    objectRef: AGG-CLINICAL-DOCUMENT
+    objectRole: AGGREGATE_ROOT
+    objectName: ClinicalDocument
+    mappingNote: 未签草稿归属 clinical_document_draft；正式签署与线性修订归属 signed_clinical_document 及不可变 FHIR Composition / document Bundle / Provenance。
+    tableMappings:
+      - tableName: signed_clinical_document
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 线性不可变已签署病历修订父链索引表（正文由 FHIR Store Composition 权威保存）。
+        foreignKeys:
+          - fkName: fk_doc_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-DOC-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: latestCompositionId
+            column: composition_id
+            columnType: FHIR_LOGICAL_ID
+          - attributeRef: revisionNumber
+            column: revision_number
+            columnType: INTEGER
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+      - tableName: clinical_document_draft
+        tableRole: EXT
+        primaryKey: workspace_id,epoch,encounter_id
+        tableNote: 十二字段病历 CAS 草稿表（支持签后修订草稿）。
+        foreignKeys:
+          - fkName: fk_doc_draft_case
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+        columnMappings:
+          - attributeRef: draftVersion
+            column: draft_version
+            columnType: INTEGER
+          - attributeRef: chiefComplaint
+            column: content_json.chiefComplaint
+            columnType: JSON_TEXT
+
+  - id: MAP-DIAGNOSIS
+    objectRef: AGG-DIAGNOSIS
+    objectRole: AGGREGATE_ROOT
+    objectName: DiagnosisConfirmation
+    mappingNote: 诊断草稿归属 diagnosis_state，正式线性确认链归属 diagnosis_confirmation 并原子发布 FHIR Condition。
+    tableMappings:
+      - tableName: diagnosis_confirmation
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 门诊诊断正式确认修订主表。
+        foreignKeys:
+          - fkName: fk_diag_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-DIAG-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: confirmationRevision
+            column: revision_number
+            columnType: INTEGER
+          - attributeRef: primaryDiagnosisCode
+            column: primary_code
+            columnType: TEXT
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+
+  - id: MAP-INVESTIGATION-REQUEST
+    objectRef: AGG-INVESTIGATION-REQUEST
+    objectRole: AGGREGATE_ROOT
+    objectName: InvestigationRequest
+    mappingNote: 共享四类医技生命周期主表 laboratory_request 配合 prepaid-v1 计费放行快照表 outpatient_investigation_billing 及 FHIR ServiceRequest。
+    tableMappings:
+      - tableName: laboratory_request
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 四类医技共享申请生命周期主表（以开放类型列区分模态）。
+        foreignKeys:
+          - fkName: fk_inv_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-INV-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: modality
+            column: kind
+            columnType: TEXT
+          - attributeRef: hospitalServiceId
+            column: service_id
+            columnType: TEXT
+          - attributeRef: serviceVersion
+            column: service_version
+            columnType: INTEGER
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+      - tableName: outpatient_investigation_billing
+        tableRole: EXT
+        primaryKey: workspace_id,epoch,request_id
+        tableNote: 门诊独立检查 prepaid-v1 预付费策略、冻结价目快照与首次放行快照表。
+        foreignKeys:
+          - fkName: fk_inv_billing_request
+            localColumn: request_id
+            targetTable: laboratory_request
+            targetColumn: id
+        columnMappings:
+          - attributeRef: paymentPolicy
+            column: payment_policy
+            columnType: TEXT
+          - attributeRef: billingStatus
+            column: billing_status
+            columnType: TEXT
+
+  - id: MAP-DIAGNOSTIC-REPORT
+    objectRef: AGG-DIAGNOSTIC-REPORT
+    objectRole: AGGREGATE_ROOT
+    objectName: DiagnosticReport
+    mappingNote: 报告正文与结果归属不可变 FHIR DiagnosticReport / Observation / Specimen；线性替代链与医生已阅归属 laboratory_report_revision 与 laboratory_report_acknowledgement。
+    tableMappings:
+      - tableName: laboratory_report_revision
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 诊断报告线性替代修订索引表。
+        foreignKeys:
+          - fkName: fk_report_inv
+            localColumn: request_id
+            targetTable: laboratory_request
+            targetColumn: id
+            associationRef: ASSOC-REPORT-INV
+        columnMappings:
+          - attributeRef: id
+            column: diagnostic_report_id
+            columnType: FHIR_LOGICAL_ID
+            isPrimaryKey: true
+          - attributeRef: reportRevisionNumber
+            column: revision_number
+            columnType: INTEGER
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+      - tableName: laboratory_report_acknowledgement
+        tableRole: DETAIL
+        primaryKey: workspace_id,epoch,id
+        tableNote: 绑定具体 DiagnosticReport 版本的医生已阅事实表（不改写原报告版本）。
+        foreignKeys:
+          - fkName: fk_ack_report
+            localColumn: diagnostic_report_id
+            targetTable: laboratory_report_revision
+            targetColumn: diagnostic_report_id
+        columnMappings:
+          - attributeRef: acknowledgedByPractitionerRoleId
+            column: practitioner_role_id
+            columnType: TEXT
+
+  - id: MAP-PRESCRIPTION
+    objectRef: AGG-PRESCRIPTION
+    objectRole: AGGREGATE_ROOT
+    objectName: Prescription
+    mappingNote: 处方聚合归属 prescription / prescription_item / prescription_authorship / prescription_withdrawal 及互斥表 no_medication_conclusion，同时原子生成 FHIR MedicationRequest。
+    tableMappings:
+      - tableName: prescription
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 门诊单源处方主表（区分 hospital-pharmacy 与 national-reference）。
+        foreignKeys:
+          - fkName: fk_rx_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-RX-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: prescriptionNumber
+            column: prescription_number
+            columnType: TEXT
+            unique: true
+          - attributeRef: catalogSource
+            column: catalog_source
+            columnType: TEXT
+          - attributeRef: totalAmountFen
+            column: total_amount_fen
+            columnType: INTEGER
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+      - tableName: prescription_item
+        tableRole: DETAIL
+        primaryKey: workspace_id,epoch,prescription_id,line_index
+        tableNote: 处方药品明细表（冻结 routeCode、剂量与品规医保覆盖属性）。
+        foreignKeys:
+          - fkName: fk_rx_item_master
+            localColumn: prescription_id
+            targetTable: prescription
+            targetColumn: id
+        columnMappings:
+          - attributeRef: PrescriptionItem.lineIndex
+            column: line_index
+            columnType: INTEGER
+            isPrimaryKey: true
+          - attributeRef: PrescriptionItem.medicationId
+            column: medication_id
+            columnType: TEXT
+          - attributeRef: PrescriptionItem.routeCode
+            column: route_code
+            columnType: TEXT
+
+  - id: MAP-CHARGE-ITEM
+    objectRef: AGG-CHARGE-ITEM
+    objectRole: AGGREGATE_ROOT
+    objectName: ChargeItem
+    mappingNote: 门诊费用应收账项归属 charge_record 并投影 FHIR ChargeItem，冲减由关联表 financial_charge_adjustment 留痕。
+    tableMappings:
+      - tableName: charge_record
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 门诊可计费应收账项主表（整数分计量）。
+        foreignKeys:
+          - fkName: fk_charge_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-CHARGE-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: category
+            column: category
+            columnType: TEXT
+          - attributeRef: grossAmountFen
+            column: gross_amount_fen
+            columnType: INTEGER
+          - attributeRef: netReceivableFen
+            column: net_receivable_fen
+            columnType: INTEGER
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+
+  - id: MAP-PAYMENT-TRANSACTION
+    objectRef: AGG-PAYMENT-TRANSACTION
+    objectRole: AGGREGATE_ROOT
+    objectName: PaymentTransaction
+    mappingNote: 院内共享收款（collection_transaction / collection_tender / collection_resolution / outpatient_payment_allocation）与原路退款（refund_transaction）领域聚合，不伪装为 FHIR PaymentNotice。
+    tableMappings:
+      - tableName: collection_transaction
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 共享原款收款交易主表（唯一追加 collection_resolution 表达终态收敛）。
+        foreignKeys:
+          - fkName: fk_pay_encounter
+            localColumn: encounter_id
+            targetTable: outpatient_case
+            targetColumn: encounter_id
+            associationRef: ASSOC-PAY-ENCOUNTER
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: collectionKind
+            column: collection_kind
+            columnType: TEXT
+          - attributeRef: amountFen
+            column: amount_fen
+            columnType: INTEGER
+          - attributeRef: paymentVersion
+            column: version
+            columnType: INTEGER
+          - attributeRef: resolutionStatus
+            column: resolution_status
+            columnType: TEXT
+      - tableName: outpatient_payment_allocation
+        tableRole: DETAIL
+        primaryKey: workspace_id,epoch,payment_id,charge_id
+        tableNote: 门诊单项与合并原款逐费用分配表（合计精确等于原款金额）。
+        foreignKeys:
+          - fkName: fk_alloc_payment
+            localColumn: payment_id
+            targetTable: collection_transaction
+            targetColumn: id
+        columnMappings:
+          - attributeRef: PaymentAllocation.chargeItemId
+            column: charge_id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: PaymentAllocation.allocatedFen
+            column: allocated_fen
+            columnType: INTEGER
+
+  - id: MAP-DISPENSE
+    objectRef: AGG-DISPENSE
+    objectRole: AGGREGATE_ROOT
+    objectName: Dispense
+    mappingNote: 发药与库存账本归属 dispense、inventory_lot 与 append-only inventory_movement，同时原子投影 FHIR MedicationDispense 与只读 InventoryItem。
+    tableMappings:
+      - tableName: dispense
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,id
+        tableNote: 门诊药房调剂发药主表。
+        foreignKeys:
+          - fkName: fk_dispense_rx
+            localColumn: prescription_id
+            targetTable: prescription
+            targetColumn: id
+            associationRef: ASSOC-DISPENSE-RX
+        columnMappings:
+          - attributeRef: id
+            column: id
+            columnType: UUID_TEXT
+            isPrimaryKey: true
+          - attributeRef: status
+            column: status
+            columnType: TEXT
+      - tableName: inventory_movement
+        tableRole: LOG
+        primaryKey: workspace_id,epoch,id
+        tableNote: Append-only 库存扣减流水日志（发药同事务提交，严禁覆盖历史）。
+        foreignKeys:
+          - fkName: fk_inv_move_dispense
+            localColumn: dispense_id
+            targetTable: dispense
+            targetColumn: id
+        columnMappings:
+          - attributeRef: dispensedByPractitionerRoleId
+            column: actor_practitioner_role_id
+            columnType: TEXT

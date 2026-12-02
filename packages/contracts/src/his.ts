@@ -466,6 +466,46 @@ const laboratoryServiceResultDefinitionSchema = z.object({
   }
 })
 
+export const laboratorySpecimenContainerCodeSchema = z.enum([
+  'edta-k2-purple',
+  'sst-yellow',
+  'citrate-blue',
+  'esr-black',
+  'sterile-urine',
+  'mixed-specimen',
+  'custom-specimen',
+])
+
+export const laboratorySpecimenCapColorSchema = z.enum([
+  'purple',
+  'yellow',
+  'blue',
+  'black',
+  'amber',
+  'neutral',
+])
+
+export const laboratorySpecimenContainerSchema = z.object({
+  capColor: laboratorySpecimenCapColorSchema,
+  code: laboratorySpecimenContainerCodeSchema,
+  collectionRequirementEn: z.string().min(1).max(240),
+  collectionRequirementZh: z.string().min(1).max(240),
+  containerNameEn: z.string().min(1).max(120),
+  containerNameZh: z.string().min(1).max(120),
+  mergeable: z.boolean(),
+  specimenCategoryEn: z.string().min(1).max(120),
+  specimenCategoryZh: z.string().min(1).max(120),
+}).strict()
+
+export const inpatientLaboratoryCategorySchema = z.enum([
+  'hematology-coagulation',
+  'biochemistry',
+  'cardiac-metabolic',
+  'urinalysis-infection',
+  'endocrine-tumor',
+  'preop-routine',
+])
+
 export const laboratoryServiceSnapshotSchema = z.object({
   insuranceCoverage: optCoverage,
   outpatientBilling: outpatientInvestigationPriceSchema.optional(),
@@ -499,6 +539,7 @@ export const laboratoryServiceSnapshotSchema = z.object({
     system: z.string().url().optional(),
     version: z.string().min(1).max(128).optional(),
   }).strict(),
+  specimenContainer: laboratorySpecimenContainerSchema.optional(),
   sourceDataset: z.object({
     datasetId: z.literal('laboratory-cn'),
     releaseId: z.string().min(1).max(256),
@@ -1087,6 +1128,7 @@ export const consultationReplyErrorCodeSchema = z.enum([
   'AI_AUTH_FAILED', 'AI_REQUEST_FAILED', 'AI_REQUEST_TOO_LARGE', 'AI_RESPONSE_INVALID',
   'AI_RESPONSE_TOO_LARGE', 'AI_TIMEOUT', 'CONSULTATION_REPLY_UNAVAILABLE', 'CONSULTATION_REPLY_UNKNOWN',
   'CONSULTATION_CASE_NOT_FOUND', 'CONSULTATION_PERSONA_OUTDATED',
+  'LLM_PROVIDER_UNCONFIGURED',
   'MODEL_CONTROL_BLOCKED',
 ])
 
@@ -1745,6 +1787,7 @@ export const laboratoryRequestSchema = z.object({
   serviceRequestId: z.string().min(1),
   serviceRequestVersion: z.string().regex(/^\d+$/),
   status: laboratoryRequestStatusSchema,
+  surgeryExecutionId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/).optional(),
   taskId: z.string().min(1),
   taskVersion: z.string().regex(/^\d+$/),
   version: z.number().int().positive(),
@@ -1943,6 +1986,7 @@ export const imagingRequestSchema = z.object({
   serviceRequestId: z.string().min(1),
   serviceRequestVersion: z.string().regex(/^\d+$/),
   status: laboratoryRequestStatusSchema,
+  surgeryExecutionId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/).optional(),
   taskId: z.string().min(1),
   taskVersion: z.string().regex(/^\d+$/),
   version: z.number().int().positive(),
@@ -2660,6 +2704,10 @@ export type LaboratoryRequest = z.infer<typeof laboratoryRequestSchema>
 export type InvestigationGenerationCapability = z.infer<typeof investigationGenerationCapabilitySchema>
 export type LaboratoryServicePublicationJob = z.infer<typeof laboratoryServicePublicationJobSchema>
 export type LaboratoryServiceSnapshot = z.infer<typeof laboratoryServiceSnapshotSchema>
+export type LaboratorySpecimenContainer = z.infer<typeof laboratorySpecimenContainerSchema>
+export type LaboratorySpecimenContainerCode = z.infer<typeof laboratorySpecimenContainerCodeSchema>
+export type LaboratorySpecimenCapColor = z.infer<typeof laboratorySpecimenCapColorSchema>
+export type InpatientLaboratoryCategory = z.infer<typeof inpatientLaboratoryCategorySchema>
 export type LaboratoryReport = z.infer<typeof laboratoryReportSchema>
 export type BillingQueueItem = z.infer<typeof billingQueueSchema>['items'][number]
 export type PharmacyQueueItem = z.infer<typeof pharmacyQueueSchema>['items'][number]

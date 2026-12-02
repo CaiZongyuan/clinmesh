@@ -1,0 +1,358 @@
+# M5 岗位与授权模型 (Practitioner Role & Authorization Policy) - m5-actor-model.yaml
+model_type: ACTOR
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+actors:
+  - id: ACT-HUMAN-REGISTRAR
+    name: 门诊挂号员
+    actorType: HUMAN
+    roles:
+      - ROLE-REGISTRAR
+    description: 负责从待挂号病例列表选择病例与挂号目录项并完成现场挂号受理。
+  - id: ACT-HUMAN-TRIAGE-NURSE
+    name: 门诊分诊护士
+    actorType: HUMAN
+    roles:
+      - ROLE-TRIAGE-NURSE
+    description: 负责采集生命体征与急危重分级并将就诊任务交接至医生候诊队列。
+  - id: ACT-HUMAN-OUTPATIENT-DOCTOR
+    name: 门诊接诊医生
+    actorType: HUMAN
+    roles:
+      - ROLE-OUTPATIENT-DOCTOR
+    description: 负责绑定单病例主接诊责任并完成问诊、12字段病历签署、诊断确认、医技申请、处方开具与完诊。
+  - id: ACT-HUMAN-CASHIER
+    name: 门诊收费员
+    actorType: HUMAN
+    roles:
+      - ROLE-CASHIER
+    description: 负责门诊单项分次收款、多费用合并收款、未知支付原回执恢复及逐分配原路退款。
+  - id: ACT-HUMAN-PHARMACIST
+    name: 门诊药师
+    actorType: HUMAN
+    roles:
+      - ROLE-PHARMACIST
+    description: 负责审方及按版本化库存批次调剂发药。
+  - id: ACT-HUMAN-ADMINISTRATOR
+    name: 系统管理员
+    actorType: HUMAN
+    roles:
+      - ROLE-ADMINISTRATOR
+      - ROLE-REGISTRAR
+    description: 负责场景准备、发号异常恢复以及经受信入口触发受控报告修订更正。
+  - id: ACT-SYS-LIS
+    name: LIS 受控系统执行者
+    actorType: SYSTEM
+    roles:
+      - ROLE-LIS-SYSTEM
+    description: 由持久 outbox 调度的检验受控系统执行者（lis-system），负责预付费放行后的检验受理与报告发布。
+  - id: ACT-EXT-PAYMENT-CHANNEL
+    name: 外部模拟支付通道
+    actorType: EXTERNAL_ENTITY
+    roles: []
+    description: 受控模拟支付渠道适配端点，支持返回成功、拒付或未知（unknown）结果及按原交易查询确定终态。
+    externalContract:
+      protocol: REST
+      format: JSON
+      authType: WORKSPACE_INTERNAL_SIGNED
+      timeoutMs: 5000
+      retryPolicy: NO_AUTO_RETRY_RECOVER_VIA_RECEIPT
+
+roles:
+  - id: ROLE-REGISTRAR
+    name: 门诊挂号员岗位
+    code: registrar
+    inheritsFrom: []
+    permissions:
+      - PERM-REG-READ-CASES
+      - PERM-REG-START-VISIT
+    dataScope: DEPARTMENT
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && scenario_run.status == "active"
+    description: 对应 ClinMesh roleCode=registrar，仅可读取本 Workspace/Epoch 就绪病例安全人口学投影与执行现场挂号。
+  - id: ROLE-TRIAGE-NURSE
+    name: 门诊分诊护士岗位
+    code: triage-nurse
+    inheritsFrom: []
+    permissions:
+      - PERM-TRIAGE-QUEUE
+      - PERM-TRIAGE-RECORD
+    dataScope: DEPARTMENT
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && encounter.workflowStage == "awaiting-triage"
+    description: 对应 ClinMesh roleCode=triage-nurse，仅处理本 Workspace/Epoch 待分诊队列与体征录入。
+  - id: ROLE-OUTPATIENT-DOCTOR
+    name: 门诊医生岗位
+    code: outpatient-doctor
+    inheritsFrom: []
+    permissions:
+      - PERM-DOCTOR-QUEUE
+      - PERM-DOCTOR-CONSULT
+      - PERM-DOCTOR-CLINICAL-DOC
+      - PERM-DOCTOR-DIAGNOSIS
+      - PERM-DOCTOR-INVESTIGATION
+      - PERM-DOCTOR-PRESCRIPTION
+      - PERM-DOCTOR-COMPLETE
+    dataScope: SELF
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && (responsibility == null || responsibility.practitionerRoleId == actor.practitionerRoleId)
+    description: 对应 ClinMesh roleCode=outpatient-doctor，强制执行单病例主接诊医生持久责任绑定（outpatient_case_responsibility）与 Encounter 状态门禁。
+  - id: ROLE-CASHIER
+    name: 门诊收费员岗位
+    code: cashier
+    inheritsFrom: []
+    permissions:
+      - PERM-CASHIER-BILLING
+    dataScope: DEPARTMENT
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && (scenario_run.status == "active" || is_unknown_refund_recovery)
+    description: 对应 ClinMesh roleCode=cashier，仅读取账项标签、净额与支付历史，不读取临床诊断或病历详情。
+  - id: ROLE-PHARMACIST
+    name: 门诊药师岗位
+    code: pharmacist
+    inheritsFrom: []
+    permissions:
+      - PERM-PHARMACIST-DISPENSE
+    dataScope: DEPARTMENT
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && encounter.status == "completed" && prescription.status == "paid"
+    description: 对应 ClinMesh roleCode=pharmacist，仅受理已完诊、未撤回且费用结清的本院药房处方。
+  - id: ROLE-ADMINISTRATOR
+    name: 系统管理员岗位
+    code: administrator
+    inheritsFrom: []
+    permissions:
+      - PERM-REG-START-VISIT
+      - PERM-ADMIN-REPORT-CORRECT
+    dataScope: ALL
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor.hasRole("administrator")
+    description: 对应 ClinMesh roleCode=administrator，可经受信入口以受控系统上下文执行报告更正并完整留痕原操作者身份。
+  - id: ROLE-LIS-SYSTEM
+    name: LIS 受控系统执行岗位
+    code: lis-system
+    inheritsFrom: []
+    permissions:
+      - PERM-SYS-LIS-EXECUTE
+      - PERM-SYS-WORKFLOW-KERNEL
+    dataScope: ALL
+    abacCondition: outbox_lease_valid == true && epoch == workspace.activeEpoch
+    description: 内部受控系统执行角色（lis-system），禁止任何普通人类或客户端请求体伪造声明。
+
+permissions:
+  - id: PERM-REG-READ-CASES
+    name: 查询待挂号合成病例列表
+    code: outpatient.registration.list-ready-cases
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-READY-CASES
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-REGISTRATION
+    allowedBehaviors:
+      - BEH-QRY-READY-CASES
+    abacCondition: workspace_epoch_match && exclude_case_truth
+    uiControlledElements:
+      - tblReadyCases
+  - id: PERM-REG-START-VISIT
+    name: 发起合成病例现场门诊挂号
+    code: outpatient.registration.start-synthetic-case
+    targetType: BEHAVIOR
+    targetRef: BEH-REG-START-SYNTHETIC-CASE
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-REGISTRATION
+    allowedBehaviors:
+      - BEH-REG-START-SYNTHETIC-CASE
+    abacCondition: workspace_epoch_match && case_status == "brief-ready"
+    uiControlledElements:
+      - btnStartSyntheticCase
+  - id: PERM-TRIAGE-QUEUE
+    name: 查询门诊分诊工作队列
+    code: outpatient.triage.list-queue
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-TRIAGE-QUEUE
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-TRIAGE
+    allowedBehaviors:
+      - BEH-QRY-TRIAGE-QUEUE
+    abacCondition: workspace_epoch_match
+    uiControlledElements:
+      - tblTriageQueue
+  - id: PERM-TRIAGE-RECORD
+    name: 录入分诊体征与分级
+    code: outpatient.triage.record
+    targetType: BEHAVIOR
+    targetRef: BEH-TRIAGE-RECORD
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-TRIAGE
+    allowedBehaviors:
+      - BEH-TRIAGE-RECORD
+    abacCondition: workspace_epoch_match && encounter_stage == "awaiting-triage"
+    uiControlledElements:
+      - btnSubmitTriage
+  - id: PERM-DOCTOR-QUEUE
+    name: 查询医生候诊与已完诊病例
+    code: outpatient.doctor.list-cases
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-DOCTOR-QUEUE
+    dataScope: SELF
+    targetAggregate: AGG-ENCOUNTER
+    allowedBehaviors:
+      - BEH-QRY-DOCTOR-QUEUE
+      - BEH-QRY-COMPLETED-CASES
+    abacCondition: workspace_epoch_match && own_or_unassigned_doctor_queue
+    uiControlledElements:
+      - tblDoctorQueue
+  - id: PERM-DOCTOR-CONSULT
+    name: 发送受控门诊问诊提问
+    code: outpatient.consultation.ask
+    targetType: BEHAVIOR
+    targetRef: BEH-CONSULT-ASK
+    dataScope: SELF
+    targetAggregate: AGG-CONSULTATION
+    allowedBehaviors:
+      - BEH-CONSULT-ASK
+    abacCondition: workspace_epoch_match && responsible_doctor_match && encounter_in_progress
+    uiControlledElements:
+      - btnAskConsultation
+  - id: PERM-DOCTOR-CLINICAL-DOC
+    name: 编辑预览签署与修订结构化病历
+    code: outpatient.clinical-document.manage
+    targetType: BEHAVIOR
+    targetRef: BEH-DOC-SIGN
+    dataScope: SELF
+    targetAggregate: AGG-CLINICAL-DOCUMENT
+    allowedBehaviors:
+      - BEH-DOC-DRAFT-SET
+      - BEH-DOC-SIGN-PREVIEW
+      - BEH-DOC-SIGN
+      - BEH-DOC-REVISE
+    abacCondition: workspace_epoch_match && responsible_doctor_match
+    uiControlledElements:
+      - btnSaveClinicalDocDraft
+      - btnPreviewClinicalDocSign
+      - btnSignClinicalDoc
+      - btnReviseClinicalDoc
+  - id: PERM-DOCTOR-DIAGNOSIS
+    name: 确认门诊主次诊断
+    code: outpatient.diagnosis.confirm
+    targetType: BEHAVIOR
+    targetRef: BEH-DIAG-CONFIRM
+    dataScope: SELF
+    targetAggregate: AGG-DIAGNOSIS
+    allowedBehaviors:
+      - BEH-DIAG-CONFIRM
+    abacCondition: workspace_epoch_match && responsible_doctor_match && encounter_in_progress
+    uiControlledElements:
+      - btnConfirmDiagnosis
+  - id: PERM-DOCTOR-INVESTIGATION
+    name: 开立取消检验申请与确认报告已阅
+    code: outpatient.investigation.manage
+    targetType: BEHAVIOR
+    targetRef: BEH-LAB-ISSUE
+    dataScope: SELF
+    targetAggregate: AGG-INVESTIGATION-REQUEST
+    allowedBehaviors:
+      - BEH-LAB-ISSUE
+      - BEH-LAB-CANCEL
+      - BEH-LAB-REPORT-ACK
+    abacCondition: workspace_epoch_match && responsible_doctor_match
+    uiControlledElements:
+      - btnIssueLabRequest
+      - btnCancelLabRequest
+      - btnAckLabReport
+  - id: PERM-DOCTOR-PRESCRIPTION
+    name: 开立撤回处方与确认无需用药
+    code: outpatient.prescription.manage
+    targetType: BEHAVIOR
+    targetRef: BEH-RX-ISSUE
+    dataScope: SELF
+    targetAggregate: AGG-PRESCRIPTION
+    allowedBehaviors:
+      - BEH-RX-ISSUE
+      - BEH-RX-CONFIRM-NONE
+      - BEH-RX-WITHDRAW
+    abacCondition: workspace_epoch_match && responsible_doctor_match
+    uiControlledElements:
+      - btnIssuePrescription
+      - btnConfirmNoMedication
+      - btnWithdrawPrescription
+  - id: PERM-DOCTOR-COMPLETE
+    name: 预览完诊门禁与确认门诊完诊
+    code: outpatient.encounter.complete
+    targetType: BEHAVIOR
+    targetRef: BEH-ENCOUNTER-COMPLETE
+    dataScope: SELF
+    targetAggregate: AGG-ENCOUNTER
+    allowedBehaviors:
+      - BEH-QRY-COMPLETION-PREVIEW
+      - BEH-ENCOUNTER-COMPLETE
+    abacCondition: workspace_epoch_match && responsible_doctor_match && encounter_in_progress
+    uiControlledElements:
+      - btnCompleteEncounter
+  - id: PERM-CASHIER-BILLING
+    name: 门诊收费恢复与原路退款办理
+    code: outpatient.billing.collect-and-refund
+    targetType: BEHAVIOR
+    targetRef: BEH-PAY-CONFIRM
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-PAYMENT-TRANSACTION
+    allowedBehaviors:
+      - BEH-QRY-BILLING-QUEUE
+      - BEH-PAY-PREVIEW
+      - BEH-PAY-CONFIRM
+      - BEH-PAY-RECOVER
+      - BEH-PAY-MULTI-CONFIRM
+      - BEH-REFUND-CONFIRM
+    abacCondition: workspace_epoch_match && active_run_or_unknown_refund_recovery
+    uiControlledElements:
+      - tblBillingQueue
+      - btnPreviewPayment
+      - btnConfirmPayment
+      - btnRecoverPayment
+      - btnConfirmMultiPayment
+      - btnConfirmRefund
+  - id: PERM-PHARMACIST-DISPENSE
+    name: 门诊处方审核与发药
+    code: outpatient.pharmacy.review-and-dispense
+    targetType: BEHAVIOR
+    targetRef: BEH-RX-DISPENSE
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-DISPENSE
+    allowedBehaviors:
+      - BEH-QRY-PHARMACY-QUEUE
+      - BEH-RX-REVIEW
+      - BEH-RX-DISPENSE
+    abacCondition: workspace_epoch_match && encounter_completed && prescription_paid_not_withdrawn
+    uiControlledElements:
+      - tblPharmacyQueue
+      - btnReviewPrescription
+      - btnDispensePrescription
+  - id: PERM-ADMIN-REPORT-CORRECT
+    name: 管理员受控更正检验报告
+    code: outpatient.report.admin-correct
+    targetType: BEHAVIOR
+    targetRef: BEH-LAB-REPORT-CORRECT
+    dataScope: ALL
+    targetAggregate: AGG-DIAGNOSTIC-REPORT
+    allowedBehaviors:
+      - BEH-LAB-REPORT-CORRECT
+    abacCondition: workspace_epoch_match && actor_role == "administrator"
+    uiControlledElements:
+      - btnCorrectLabReport
+  - id: PERM-SYS-LIS-EXECUTE
+    name: LIS 受控系统受理与签发报告
+    code: system.lis.accept-and-publish
+    targetType: BEHAVIOR
+    targetRef: BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+    dataScope: ALL
+    targetAggregate: AGG-DIAGNOSTIC-REPORT
+    allowedBehaviors:
+      - BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+    abacCondition: outbox_lease_valid == true
+    uiControlledElements: []
+  - id: PERM-SYS-WORKFLOW-KERNEL
+    name: 共享工作流内核原子物化与收敛检查
+    code: system.workflow.kernel
+    targetType: BEHAVIOR
+    targetRef: BEH-SYS-MATERIALIZE-VISIT-ARTIFACTS
+    dataScope: ALL
+    targetAggregate: AGG-ENCOUNTER
+    allowedBehaviors:
+      - BEH-SYS-MATERIALIZE-VISIT-ARTIFACTS
+      - BEH-SYS-EVALUATE-SCENARIO-CONVERGENCE
+    abacCondition: in_command_transaction_or_valid_outbox
+    uiControlledElements: []

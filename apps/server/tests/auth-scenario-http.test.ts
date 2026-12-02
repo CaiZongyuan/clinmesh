@@ -4,9 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
-  scenarioProviderCapabilitiesListSchema,
-} from '@clinmesh/contracts/scenario'
-import {
   apiErrorSchema,
   createPatientResponseSchema,
   patientSearchSchema,
@@ -229,7 +226,7 @@ describe('trusted session and Scenario HTTP contract', () => {
       }],
       page: 1,
       pageSize: 1,
-      total: 3,
+      total: 4,
     })
     const secondResponse = await runtime.app.request(
       `/api/his/v1/catalogs/services?query=${encodeURIComponent('血')}&page=2&pageSize=1`,
@@ -238,7 +235,7 @@ describe('trusted session and Scenario HTTP contract', () => {
     expect(serviceCatalogSearchSchema.parse(await secondResponse.json())).toMatchObject({
       items: [{ id: 'hospital-service-hba1c' }],
       page: 2,
-      total: 3,
+      total: 4,
     })
     expect((await runtime.app.request(
       '/api/his/v1/catalogs/services?page=1&pageSize=101',
@@ -613,33 +610,6 @@ describe('trusted session and Scenario HTTP contract', () => {
     })
   })
 
-  it('reports optional Scenario Provider capabilities only to an administrator', async () => {
-    const { password, runtime } = await createTestRuntime('clinmesh-scenario-provider-http-')
-    const adminCookie = await signInSyntheticAccount(runtime, password, 'admin@demo.clinmesh.local')
-    const capabilitiesResponse = await runtime.app.request('/api/sim/v1/scenario-providers', {
-      headers: { cookie: adminCookie },
-    })
-
-    expect(capabilitiesResponse.status).toBe(200)
-    expect(scenarioProviderCapabilitiesListSchema.parse(await capabilitiesResponse.json())).toEqual({
-      items: [{
-        available: false,
-        maxPopulation: 10,
-        modules: [],
-        providerId: 'synthea',
-        providerName: 'Synthea',
-        targetedGeneration: false,
-        unavailableReason: '未配置 Synthea Provider',
-      }],
-    })
-
-    const registrarCookie = await signInSyntheticAccount(runtime, password, 'registrar@demo.clinmesh.local')
-    const forbiddenResponse = await runtime.app.request('/api/sim/v1/scenario-providers', {
-      headers: { cookie: registrarCookie },
-    })
-    expect(forbiddenResponse.status).toBe(403)
-  })
-
   it('lets only an administrator reset to one deterministic new Epoch per idempotency key', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-reset-http-'))
     temporaryDirectories.push(directory)
@@ -868,7 +838,7 @@ describe('trusted session and Scenario HTTP contract', () => {
       ['Location', 19],
       ['Practitioner', 12],
       ['PractitionerRole', 10],
-      ['Medication', 22],
+      ['Medication', 23],
     ] as const) {
       const response = await runtime.app.request(
         `/fhir/R5/${resourceType}?_count=20&_total=accurate`,

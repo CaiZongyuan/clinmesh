@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-在[共享支付、住院与 DRG 边界](../architecture/2026-10-21-payment-inpatient-drg-boundaries.md)及[完整有序条件分组程序](../architecture/2026-10-25-drg-condition-program.md)之上，建立双轨同码直通、在院／归档互斥双态、全依赖指纹绑定与确定性医保办核定链路，详细合同见[住院与手术流程](../../../architecture/inpatient-workflows.md)、[DRG 条件分组](../../../architecture/drg-grouping.md)及[部署指南](../../../deployment.md)，核验记录见[DRG 条件核验研究](../../../research/2026-10-25-drg-condition-verification.md)：
+在[共享支付、住院与 DRG 边界](../architecture/2026-10-21-payment-inpatient-drg-boundaries.md)及[完整有序条件分组程序](../architecture/2026-10-25-drg-condition-program.md)之上，建立双轨同码直通、在院／归档互斥双态、全依赖指纹绑定与确定性医保办核定链路，详细合同见[住院与手术流程](../../../architecture/inpatient-workflows.md)、[DRG 条件分组](../../../architecture/drg-grouping.md)及[部署指南](../../../guides/deployment.md)，核验记录见[DRG 条件核验研究](../../../research/2026-10-25-drg-condition-verification.md)：
 
 1. **临床版与医保版双轨同码直通**：病案首页提交与审核强制核验完整临床版编码来源；`groupDrgCase` 对同码条目直接入组，未同码条目如实返回无法入组（四态结果 `grouped | ungroupable | ambiguous | invalid-input` 附逐步路径说明与 `codingNote` 口径声明），绝不做按名称模糊映射。
 2. **在院实时事实评估 vs 归档不可变冻结及预估基线**：未归档病例实时读取当前正式诊断、已完成手术与执行计费事实（首页未提交时以修订 `0` 表达，多待实施计划支持显式指定假想主操作推演，实际主操作仍须医生显式确认）；病案归档事务内同步计算并将分组结果、医院侧支付预估及参数版本一并冻结写入 `inpatient_record_archive.drg_result_json`（规则包未启用时冻结结果为 `null`，绝不因 DRG 未启用阻塞法定病案归档）。前端按归档状态严格互斥展示在院推演或冻结结果，旧归档缺预估基线时明确标为不可对账而不按新参数回填。

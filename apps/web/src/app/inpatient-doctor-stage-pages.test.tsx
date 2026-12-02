@@ -122,11 +122,11 @@ it('在院已有实际操作时可保存主操作供预分组使用，来源冲�
   await waitFor(() => expect(writes).toHaveLength(1))
   const discard = await within(inStaySection).findByRole('button', { name: '放弃原主操作选择，重新审阅来源' })
   expect(save.hasAttribute('disabled')).toBe(true)
-  expect(pciRadio).toHaveProperty('checked', true)
+  expect(pciRadio.getAttribute('aria-checked')).toBe('true')
   expect(within(screen.getByRole('region', { name: '当前操作' })).queryByRole('button', { name: '放弃原主操作选择，重新审阅来源' })).toBeNull()
   await user.click(discard)
-  expect(pciRadio).toHaveProperty('checked', false)
-  expect(within(inStaySection).getByRole('radio', { name: '88.5500 合成冠脉造影' })).toHaveProperty('checked', false)
+  expect(pciRadio.getAttribute('aria-checked')).toBe('false')
+  expect(within(inStaySection).getByRole('radio', { name: '88.5500 合成冠脉造影' }).getAttribute('aria-checked')).toBe('false')
   await user.click(pciRadio)
   await waitFor(() => expect(save).toHaveProperty('disabled', false))
   await user.click(save)
@@ -148,7 +148,7 @@ it('在院已有实际操作时可保存主操作供预分组使用，来源冲�
   const firstSubmit = await screen.findByRole('button', { name: '提交病案首页' })
   expect(firstSubmit.hasAttribute('disabled')).toBe(false)
   expect(screen.queryByText('提交后来源有变化')).toBeNull()
-  expect(screen.getByRole('radio', { name: '36.0700 合成支架置入' })).toHaveProperty('checked', true)
+  expect(screen.getByRole('radio', { name: '36.0700 合成支架置入' }).getAttribute('aria-checked')).toBe('true')
   expect(screen.getByText('在院已保存主操作依据')).toBeDefined()
 })
 
@@ -217,8 +217,8 @@ it('真实长病案号显示摘要、可查看全文并复制原始号码', asyn
 it('已知未收口手术按原出院门禁提示先处理，填写说明后也不发送必然失败的命令', async () => {
   const procedure = { id: 'procedure-1', version: 1, coding: { system: 'urn:clinmesh:classification:icd-9-cm-3-clinical', version: '3.0', code: '51.2300', display: '合成胆囊切除术', category: '手术', releaseId: 'clinmesh-surgery-subset-2026-10-20', sourceUrl: 'https://example.test/procedures', sourceSha256: 'a'.repeat(64), sourceLocator: 'synthetic' }, chargeDefinition: { id: 'procedure-price', priceFen: 10000, unit: '次', synthetic: true, trigger: 'execution' as const } }
   const surgery = inpatientSurgerySchema.parse({ admissionId: admission.id, encounterVersion: '2', virtualTime: admission.registeredAt, executions: [], requests: [
-    { id: 'request-1', admissionId: admission.id, version: 1, status: 'requested', plannedFor: admission.registeredAt, requestedAt: admission.registeredAt, requestedBy: 'doctor', organizationId: admission.organizationId, reason: '合成未实施手术', plannedProcedure: procedure },
-    { id: 'request-2', admissionId: admission.id, version: 1, status: 'ready', plannedFor: admission.registeredAt, requestedAt: admission.registeredAt, requestedBy: 'doctor', organizationId: admission.organizationId, reason: '合成第二台待实施手术', plannedProcedure: { ...procedure, id: 'procedure-2', coding: { ...procedure.coding, code: '00.6600', display: '合成冠脉造影' } } },
+    { id: 'request-1', admissionId: admission.id, version: 1, status: 'requested', plannedFor: admission.registeredAt, preopOrderPolicy: 'continue-active', requestedAt: admission.registeredAt, requestedBy: 'doctor', organizationId: admission.organizationId, reason: '合成未实施手术', plannedProcedure: procedure },
+    { id: 'request-2', admissionId: admission.id, version: 1, status: 'ready', plannedFor: admission.registeredAt, preopOrderPolicy: 'continue-active', requestedAt: admission.registeredAt, requestedBy: 'doctor', organizationId: admission.organizationId, reason: '合成第二台待实施手术', plannedProcedure: { ...procedure, id: 'procedure-2', coding: { ...procedure.coding, code: '00.6600', display: '合成冠脉造影' } } },
   ] })
   const writes: string[] = [], open = vi.fn()
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {

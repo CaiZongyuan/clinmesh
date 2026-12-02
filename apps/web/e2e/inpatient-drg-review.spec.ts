@@ -1,5 +1,4 @@
 import { openInpatientDrgTools, openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
-import { runDrgFollowupJourney } from './inpatient-drg-followup.journey.ts'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientDrgSimulationSchema, inpatientDrgSimulationInputSchema, inpatientMaterialReservationListSchema, type InpatientDrgSimulationInput } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { inpatientDrgPayerReviewPreviewSchema, inpatientDrgPayerReviewListSchema } from '@clinmesh/contracts/inpatient-drg-payer'
@@ -34,7 +33,7 @@ test('多手术计划仅按医生选择推演主操作，正式事实与首页�
     const result = inpatientSurgeryResponseSchema.parse(await (await s.api.post(`${s.path}/surgeries/request`, {
       encounterVersion: clinical.encounterVersion, procedureId: procedure.id, catalogVersion: procedure.version,
       surgeryType: 'elective', locationId: 'location-catheterization-lab',
-      surgeonPractitionerId: 'practitioner-inpatient-doctor', anesthesiaMethod: 'local-infiltration',
+      surgeonPractitionerId: 'practitioner-inpatient-doctor', anesthesiaMethod: 'local-infiltration', preopOrderPolicy: 'continue-active',
       plannedFor: '2026-08-24T15:00:00+08:00', reason,
     })).json()).data
     return result.requests.find(item => item.reason === reason)!
@@ -164,7 +163,7 @@ test('实际手术显式引用治疗预留并替换，正式费用与预留不�
   const clinical = inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json())
   const requested = inpatientSurgeryResponseSchema.parse(await (await s.api.post(`${s.path}/surgeries/request`, { encounterVersion: clinical.encounterVersion,
     procedureId: procedure.id, catalogVersion: procedure.version, surgeryType: 'elective', locationId: 'location-catheterization-lab',
-    surgeonPractitionerId: 'practitioner-inpatient-doctor', anesthesiaMethod: 'local-infiltration',
+    surgeonPractitionerId: 'practitioner-inpatient-doctor', anesthesiaMethod: 'local-infiltration', preopOrderPolicy: 'continue-active',
     plannedFor: '2026-08-24T15:00:00+08:00', reason: '合成预留替换验证' })).json()).data.requests[0]!
   expect((await s.api.post(`${s.path}/drg/reservations`, { encounterVersion: clinical.encounterVersion, materialId: material.id, catalogVersion: material.version,
     quantity: 2, requestId: requested.id, reason: '合成明确替换预留' })).status()).toBe(200)
@@ -274,14 +273,4 @@ test('医保办独立复核入口展示服务端预览，取消不写入，响�
   await expect(sourceDetails).toContainText(recorded.frozenRulesVersion)
   await expect(sourceDetails).toContainText(`归档首页修订 ${recorded.recordRevision}`)
   expect(clinicalReads).toEqual([])
-})
-
-test('住院跟进离开页面仍更新正式费用，返回保留任务且可以停止', async ({ page, browserApp }) => {
-  const s = await createDrgBrowserPatient(page, browserApp, '合成后台规则跟进患者')
-  await runDrgFollowupJourney(page, s, async () => {
-    await page.goto(`${browserApp.origin}/inpatient`)
-    await page.getByRole('button', { name: `查看${s.name}`, exact: true }).click()
-    await selectInpatientStage(page, "DRG 预分组")
-    await openInpatientDrgTools(page)
-  })
 })

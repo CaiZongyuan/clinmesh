@@ -1,6 +1,6 @@
 # FHIR 与 Command 合同
 
-本文拥有 FHIR R5 能力、资源映射、术语、Search、版本与 HIS Command 接口合同。系统总入口见[系统架构](../architecture.md)，业务验证要求见[测试策略](../testing.md)。
+本文拥有 FHIR R5 能力、资源映射、术语、Search、版本与 HIS Command 接口合同。系统总入口见[系统架构](../ARCHITECTURE.md)，业务验证要求见[测试策略](../TESTING.md)。
 
 ## FHIR R5 策略
 
@@ -66,7 +66,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 
 ### 中国术语与参考数据策略
 
-独立 Reference SQLite 通过 `reference-data.lock.json` 和 `pnpm reference:sync` 获取、验证并导入版本固定的疾病（ICD-10）、药品与 `laboratory-cn` 来源：项目锁固定 `cn-health` 版本、Registry URL、Ed25519 信任根、Dataset Release 与 Manifest hash；`cn-health dataset materialize` 仅在显式同步时访问 Registry，运行中的 Server 只读 Reference SQLite（使用索引与 FTS 分页查询，不复制进 operational SQLite）。离线 DRG 资料（`drg-offline.lock.json` 与 `drg-distribution.lock.json`）独立保存在 `reference_offline_inventory`，固定 `offline-review`、`validationScope=integrity-only`、`runtimeEnabled=false`，仅向管理员分页只读开放并写入共享审计链；精简储存与启用流程见[DRG 离线资料储存合同](../drg-reference-storage.md)、[部署指南](../deployment.md#离线-drg-资料核对)及[DRG 条件程序决策](../decisions/implemented/architecture/2026-10-25-drg-condition-program.md)。
+独立 Reference SQLite 通过 `reference-data.lock.json` 和 `pnpm reference:sync` 获取、验证并导入版本固定的疾病（ICD-10）、药品与 `laboratory-cn` 来源：项目锁固定 `cn-health` 版本、Registry URL、Ed25519 信任根、Dataset Release 与 Manifest hash；`cn-health dataset materialize` 仅在显式同步时访问 Registry，运行中的 Server 只读 Reference SQLite（使用索引与 FTS 分页查询，不复制进 operational SQLite）。离线 DRG 资料（`drg-offline.lock.json` 与 `drg-distribution.lock.json`）独立保存在 `reference_offline_inventory`，固定 `offline-review`、`validationScope=integrity-only`、`runtimeEnabled=false`，仅向管理员分页只读开放并写入共享审计链；精简储存与启用流程见[DRG 离线资料储存合同](drg-reference-storage.md)、[部署指南](../guides/deployment.md#离线-drg-资料核对)及[DRG 条件程序决策](../decisions/implemented/architecture/2026-10-25-drg-condition-program.md)。
 
 `laboratory-cn` Schema v2 在同一不可变 Release 中保存 WS/T 886—2026 原子项目（84）、成人参考规则（96）、组合 panel（15）与有序成员边（88）；可选 `loinc-zh-cn` Schema v2 保存 LOINC 主表、单位、标本与 panel 边（Class Type 1 入 laboratory，其余入 `other`）。Server 启动时通过内部 Command 将当前 Release 全部 active `laboratory-cn` 单项和组合自动启用为 doctor-orderable Hospital Service，确定性冻结 UCUM 单位、precision、成人规则、TAT 180 分钟与生成策略（无需 Catalog Enrichment，普通组合取共同标本、混合组合保留各成员标本，跨 Release 保持稳定服务 ID；默认不含 LOINC 时停用旧 LOINC 服务但保留已签发申请快照，管理员 CLI 仍可按上限 50 根显式发布 LOINC 服务）。
 
@@ -111,10 +111,9 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 | `/api/his/v1/*` | 非 FHIR 领域查询与显式业务 Command |
 | `/api/sim/v1/*` | 合成患者生成、专病病例包与 PCI 准备、Persona 管理、虚拟时钟推进与管理员 reset/replay |
 | `/api/auth/*` | Web 登录、注销、会话和岗位上下文切换 |
-| `/api/agent/v1/page-contexts` | 从白名单 claim、DSH Session 和 client revision 签发短期受信 Page Context |
-| `/api/agent/v1/tool-calls`、`/review`、`/result` | 用 DSH execution proof 授权一次 Tool call，线性化人类 proposal 审阅决定，并串联 Command、Audit 与 Trace |
-| `/api/agent/v1/doctor-queries`、`/doctor-tasks/permit` | 复验医生任务与当前 Context 执行授权只读查询，并为右侧原生会话提交的医生原文签发短期输入许可 |
-| `/api/agent/v1/clients*`、`/api/agent/v1/grants*` | 管理员管理 Agent Client/Grant，以及任务 Agent 读取受信 context |
+| `/api/agents/*` | 内置 `pi-durable` 双智能体会话、SSE 快照流、黑名单默认放行能力清单、审批门禁、UI 桥接回传、Context Inspector、Provider 探测与临床记忆 |
+| `/api/voice/*` | 阿里云百炼 Paraformer 实时 STT（`WS /api/voice/stt`）、Sambert TTS（`POST /api/voice/tts`）与语音配置查询 |
+| `/api/agent/v1/clients*`、`/api/agent/v1/grants*`、`/api/agent/v1/context` | 管理员管理 Agent Client/Grant，以及任务 Agent CLI 读取受信 context |
 
 当前路由表不发布通用 `/api/tools/v1`、`/mcp`、SMART discovery、Agent OAuth 或自定义 FHIR `$operation`；未来若为单一 FHIR 资源定义 `OperationDefinition`，必须仅限 `POST`、明确 `system/type/instance` 层级与 `Parameters` 输入输出并立即转换为强类型 Command，跨多账户、多费用、医保与收款的结算继续保留在 HIS Command API。
 
@@ -166,5 +165,5 @@ CommandExecutor 以 `(workspace_id, epoch, actor_id, operation, idempotency_key)
 
 - **文书签署与门诊单项／合并支付**：结构化病历预览（绑定 Actor context、草稿版本与 Encounter 版本）和门诊支付预览（绑定岗位、ChargeItem 版本、金额与组合方式）按服务端事实计算摘要并返回真实时间五分钟有效的签名 `commitToken`，不改写权威状态；提交时重验 token、Actor context、Workspace/Epoch、有效期及 `expectedVersions`，客户端不得回传或篡改预览 effects。药房发药直接凭 Prescription `expectedVersion` 与库存批次条件写提交。
 - **患者医保待遇**：`insurance.get/preview/confirm/cancel` 仅向收费员开放，通过受信路径 `kind/id` 绑定门诊或住院目标；预览冻结原费用、目录指纹及患者年度与账户版本，确认凭 `previewId/commitToken` 重读依赖，撤销凭原 `settlementId` 和领域 `expectedBalanceVersion` 追加逆向事件，详细规则见[收费、结算与医保](billing-and-insurance.md)。
-- **门诊账单分页与未知收款恢复**：`billing.case.get`（及仅绑定当前就诊的 Surface `billing.case.read`）向收费员返回单次门诊净应收与按时间及 payment ID 倒序分页的原支付历史（`page`/`pageSize` 默认 `1`/`20`、上限 `100`，合并原款以 `kind: "multi-charge"` 携带完整 `allocations` 仍占单条记录）。`payment.recover` 与 `payment.multi-charge.recover` 要求原应收或全部原分配的 ChargeItem `expectedVersions`、幂等键与 `input.expectedPaymentVersion`（未决支付版本为 `1`，追加确定结果后为 `2`，不接受任意金额或 outcome 输入），见[收费、结算与医保](billing-and-insurance.md)。
+- **门诊账单分页与未知收款恢复**：`billing.case.get` 向收费员返回单次门诊净应收与按时间及 payment ID 倒序分页的原支付历史（`page`/`pageSize` 默认 `1`/`20`、上限 `100`，合并原款以 `kind: "multi-charge"` 携带完整 `allocations` 仍占单条记录）。`payment.recover` 与 `payment.multi-charge.recover` 要求原应收或全部原分配的 ChargeItem `expectedVersions`、幂等键与 `input.expectedPaymentVersion`（未决支付版本为 `1`，追加确定结果后为 `2`，不接受任意金额或 outcome 输入），见[收费、结算与医保](billing-and-insurance.md)。
 - **住院结算与病案首页**：住院结算采用逐项账目指纹预览而非五分钟 `commitToken`，提交校验原预览指纹、Encounter 版本与预期金额；病案首页 `inpatient.record.read/submit/review/archive` 显式携带实际主操作选择并绑定 `expectedRevision` 与 `expectedSourcesHash`（`INPATIENT_RECORD_STALE` 须重审来源重提，归档后新写返回 `INPATIENT_RECORD_ARCHIVED` 且优先无写重放旧回执），门禁见[住院与手术流程](inpatient-workflows.md)。

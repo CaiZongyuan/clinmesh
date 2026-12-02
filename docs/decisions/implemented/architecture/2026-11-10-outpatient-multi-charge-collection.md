@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-在[共享支付与住院边界](2026-10-21-payment-inpatient-drg-boundaries.md)基础上，解耦 `PaymentCollection` 交易事实与门诊费用分配，提供多费用合并原款与逐分配退款窄操作，当前合同见[收费、结算与医保](../../../architecture/billing-and-insurance.md)、[存储与事务](../../../architecture/storage.md)及[部署指南](../../../deployment.md)：
+在[共享支付与住院边界](2026-10-21-payment-inpatient-drg-boundaries.md)基础上，解耦 `PaymentCollection` 交易事实与门诊费用分配，提供多费用合并原款与逐分配退款窄操作，当前合同见[收费、结算与医保](../../../architecture/billing-and-insurance.md)、[存储与事务](../../../architecture/storage.md)及[部署指南](../../../guides/deployment.md)：
 
 1. **`PaymentCollection` 交易事实与门诊费用分配分离**：`PaymentCollection` 仅在调用方既有 Command 事务内维护原始收款尝试、冻结渠道查询计划、付款方式与追加确定结果，交易身份通过就诊上下文锁定患者与 Encounter；门诊业务 owner 负责应收校验、复合外键费用分配及收费成功后的检查受理／处方待发药放行，共享 `RefundLedger` 负责原款可退余额、未知预占与原方式逆序消耗。
 2. **多费用合并原款与三重约束逐分配退款**：专用 `payment.multi-charge.{preview,confirm,recover}` 通过独立 `multi_charge_payment_preview`（默认 5 分钟有效，零资金副作用且禁止旧单项确认混用）冻结同次就诊多笔账项的剩余应收与组合支付方式；确认在同一事务重验全部依赖、创建唯一原款（`kind: 'multi-charge'`）与完整不可变 `allocations` 并逐项触发临床放行，整笔交易共享单一 outcome，恢复只查原 `paymentId`。`refund.allocation.preview` 显式指定原 `paymentId` 内的目标 `chargeId`，同时核验“整笔原款剩余可退、该原分配剩余可退、该账项跨原款冲减依据剩余可退”三重上限（同原款存在未知退款时新退款须先查明原尝试，旧单项退款接口拒绝从合并原款猜测唯一费用）。客户端未发勾选私稿、已发资金意图隔离与原回执恢复遵循[临床连续办理私稿与逐项原回执恢复](2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。

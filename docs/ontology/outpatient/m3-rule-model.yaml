@@ -1,0 +1,249 @@
+# M3 业务规则模型 (Business Rule) - m3-rule-model.yaml
+model_type: RULE
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+rules:
+  - id: RULE-REG-CONCURRENT-MUTEX
+    name: 同病例并发挂号互斥与发号原子性
+    alias: 挂号并发互斥规则
+    ruleType: VALIDATION
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 多名挂号员以不同幂等键并发提交同一 Synthetic Case 时，仅一个匹配 expectedCaseRevision 的条件更新成功，失败方收到 409 WORKFLOW_CONFLICT 并须刷新待挂号列表。
+    referencedObjects:
+      - AGG-REGISTRATION
+      - AGG-ENCOUNTER
+    expression: case.status == "brief-ready" && case.revision == expectedCaseRevision && registrationNumberAuthority.status == "active"
+    violationMessage: 病例版本已过期或已被其他挂号员受理（WORKFLOW_CONFLICT），请刷新待挂号病例列表；发号异常须管理员恢复。
+    reusedBy:
+      - BEH-REG-START-SYNTHETIC-CASE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-REG-START-VISIT
+
+  - id: RULE-DOC-SIGNED-ORDER-GATE
+    name: 现代门诊首版病历已签署开单前置门禁
+    alias: 首版病历签署前置门禁
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 现代 Consultation 门诊病例在正式开立四类医技申请、签发处方或确认无需用药结论前，必须已完成首版结构化病历电子签名；否则优先返回 409 CLINICAL_DOCUMENT_UNSIGNED。
+    referencedObjects:
+      - AGG-CLINICAL-DOCUMENT
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-PRESCRIPTION
+    expression: consultation == null || clinicalDocument.revisionNumber >= 1
+    violationMessage: 正式签发医嘱或确认用药结论前，请先完成首版结构化病历正式电子签名（CLINICAL_DOCUMENT_UNSIGNED）。
+    reusedBy:
+      - BEH-LAB-ISSUE
+      - BEH-RX-ISSUE
+      - BEH-RX-CONFIRM-NONE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-ISSUE-LAB
+      - EV-DOC-ISSUE-RX
+      - EV-DOC-CONFIRM-NO-MED
+
+  - id: RULE-DIAG-CONFIRMED-ORDER-GATE
+    name: 现代门诊主诊断已确认开单前置门禁
+    alias: 主诊断确认前置门禁
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 在已签署首版病历后，现代 Consultation 门诊病例正式开立医技申请、签发处方或确认无需用药结论前，必须存在有效的已确认主诊断；否则返回 409 DIAGNOSIS_UNCONFIRMED。
+    referencedObjects:
+      - AGG-DIAGNOSIS
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-PRESCRIPTION
+    expression: consultation == null || (diagnosis.status == "confirmed" && diagnosis.primaryDiagnosisCode != null)
+    violationMessage: 正式签发医嘱或确认用药结论前，请先确认至少一条有效主诊断（DIAGNOSIS_UNCONFIRMED）。
+    reusedBy:
+      - BEH-LAB-ISSUE
+      - BEH-RX-ISSUE
+      - BEH-RX-CONFIRM-NONE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-ISSUE-LAB
+      - EV-DOC-ISSUE-RX
+      - EV-DOC-CONFIRM-NO-MED
+
+  - id: RULE-DOCTOR-RESPONSIBILITY-BINDING
+    name: 普通门诊单主接诊医生持久责任绑定
+    alias: 主接诊医生责任绑定规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 每个普通门诊 Encounter 同时仅允许绑定一名主接诊责任医生（outpatient_case_responsibility），非责任医生发起接管、临床写入、完诊或完诊后纠错均返回权限冲突。
+    referencedObjects:
+      - AGG-ENCOUNTER
+      - AGG-CLINICAL-DOCUMENT
+      - AGG-PRESCRIPTION
+    expression: encounter.responsiblePractitionerRoleId == null || encounter.responsiblePractitionerRoleId == actor.practitionerRoleId
+    violationMessage: 当前病例已绑定其他主接诊医生，禁止非责任医生越权写入或接管。
+    reusedBy:
+      - BEH-CONSULT-ASK
+      - BEH-DOC-SIGN
+      - BEH-DIAG-CONFIRM
+      - BEH-LAB-ISSUE
+      - BEH-RX-ISSUE
+      - BEH-ENCOUNTER-COMPLETE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+
+  - id: RULE-DOC-DYNAMIC-HISTORY-V2
+    name: 专科动态病史策略 outpatient-history-v2
+    alias: 动态专科病史要求规则
+    ruleType: DECISION_TABLE
+    scope: CROSS_OBJECT
+    version: "2.0"
+    description: 按挂号就诊日计算年龄：满 12 周岁女性在 GYN/OB/OBGYN/REPRO/BREAST 专科且经医生确认临床初诊时，menstrualHistory 与 obstetricHistory 在签署预览、提交与修订时必填（否则返回 WORKFLOW_CONFLICT / CLINICAL_HISTORY_REQUIRED）；严禁自动推定阴性病史。
+    referencedObjects:
+      - AGG-PATIENT
+      - AGG-ENCOUNTER
+      - AGG-CLINICAL-DOCUMENT
+    expression: "!(patient.gender == 'female' && ageYearsAtVisit >= 12 && departmentCode in ['GYN','OB','OBGYN','REPRO','BREAST'] && encounter.visitKind == 'initial') || (nonBlank(menstrualHistory) && nonBlank(obstetricHistory))"
+    violationMessage: 适用专科确认临床初诊的满 12 周岁女性患者须如实填写月经史与孕产史（CLINICAL_HISTORY_REQUIRED）。
+    reusedBy:
+      - BEH-DOC-SIGN-PREVIEW
+      - BEH-DOC-SIGN
+      - BEH-DOC-REVISE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-SIGN-CLINICAL-DOC
+
+  - id: RULE-COMPLETION-SEVEN-GATES
+    name: 门诊七项完诊门禁与急性胸痛事中质控
+    alias: 七项完诊门禁规则
+    ruleType: VALIDATION
+    scope: CROSS_OBJECT
+    version: "2.0"
+    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算七项稳定完诊条件（主诊断已确认、首版病历已签署、必要报告已阅、用药结论已记录、无未处理草稿含签后未提交修订差异、处置完整、随访完整）并校验急性胸痛 ECG/肌钙蛋白临床质控。
+    referencedObjects:
+      - AGG-ENCOUNTER
+      - AGG-CLINICAL-DOCUMENT
+      - AGG-DIAGNOSIS
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-DIAGNOSTIC-REPORT
+      - AGG-PRESCRIPTION
+    expression: primaryDiagnosisConfirmed && clinicalDocumentSigned && requiredReportsAcknowledged && medicationConclusionRecorded && noPendingDrafts && dispositionComplete && followUpComplete
+    violationMessage: 存在未满足的门诊七项完诊门禁条件（ENCOUNTER_COMPLETION_BLOCKED）或未处理临床质控警示（CLINICAL_QUALITY_ALERT）。
+    reusedBy:
+      - BEH-ENCOUNTER-COMPLETE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-COMPLETE-ENCOUNTER
+
+  - id: RULE-RX-SINGLE-SOURCE-AND-SAFETY
+    name: 门诊处方单一目录来源与声明式药事安全规则
+    alias: 处方分轨与药事安全规则
+    ruleType: RISK_CONTROL
+    scope: CROSS_OBJECT
+    version: "4.0"
+    description: 强制单张处方只能来自本院药房或国家参考目录之一（混选返回 PRESCRIPTION_MIXED_CATALOG_SOURCES），校验受控给药途径 routeCode（PRESCRIPTION_ROUTE_NOT_ALLOWED）、过敏/联合禁忌/适应证/极量及肾功能红线。
+    referencedObjects:
+      - AGG-PRESCRIPTION
+      - AGG-DIAGNOSIS
+      - AGG-PATIENT
+    expression: singleCatalogSource(items) && allRoutesAllowed(items) && noMedicationSafetyViolation(items, diagnosis, allergies)
+    violationMessage: 处方违反单一目录来源约束、受控给药途径或共享声明式药事安全红线。
+    reusedBy:
+      - BEH-RX-ISSUE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+
+  - id: RULE-INV-PREPAID-RELEASE-GATE
+    name: 门诊独立检查 prepaid-v1 预付费确定性放行门禁
+    alias: 医技预付费放行规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 仅当原费用净实收加有效医保覆盖足额覆盖净应收且不存在任何未知收退款时，方允许冻结首次放行快照将申请推进至 accepted 并排入 LIS 执行。
+    referencedObjects:
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-CHARGE-ITEM
+      - AGG-PAYMENT-TRANSACTION
+    expression: charge.paidNetFen + charge.insuranceCoveredFen >= charge.netReceivableFen && unknownFundsCount == 0 && investigation.status == "issued"
+    violationMessage: 门诊预付费检查尚存在未缴余额或未知资金尝试，暂不可放行至医技受理。
+    reusedBy:
+      - BEH-PAY-CONFIRM
+      - BEH-PAY-RECOVER
+      - BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+
+  - id: RULE-PAY-UNKNOWN-RECOVER-ONLY
+    name: 未知支付结果阻断重收与原键查回执恢复规则
+    alias: 未知支付原回执恢复规则
+    ruleType: RISK_CONTROL
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 任一关联收款或退款处于 unknown 未决态时，严格阻断该费用的新收款预览、确认、医保变更及检查取消；必须携带原交易版本与原费用版本调用 payment.recover 查询冻结渠道终态，绝不重收。
+    referencedObjects:
+      - AGG-PAYMENT-TRANSACTION
+      - AGG-CHARGE-ITEM
+    expression: hasUnknownPayment(chargeItemId) == false || action == "payment.recover"
+    violationMessage: 该费用存在未决未知（unknown）支付尝试，请先查询原交易回执并调用 payment.recover 收敛终态，严禁重复收款。
+    reusedBy:
+      - BEH-PAY-PREVIEW
+      - BEH-PAY-CONFIRM
+      - BEH-PAY-RECOVER
+      - BEH-LAB-CANCEL
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-BILL-CONFIRM-PAYMENT
+
+  - id: RULE-CONSULT-LEAK-EXIT-GUARD
+    name: 受控自由问诊隐藏诊断出口泄漏检查与待答互斥规则
+    alias: 问诊出口防泄漏与互斥规则
+    ruleType: RISK_CONTROL
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 患者回答模型输入严格隔离仿真私有真值，仅消费固定档案与可见病史；出口检查拦截尚未获知的隐藏诊断术语并重试或降级为安全患者应答；同一时刻仅允许一条待答医生轮次。
+    referencedObjects:
+      - AGG-CONSULTATION
+      - AGG-ENCOUNTER
+    expression: consultation.replyAttemptStatus != "executing" && exitLeakCheckPassed == true
+    violationMessage: 存在未收束的医生提问待答轮次，或回复未通过隐藏诊断出口检查。
+    reusedBy:
+      - BEH-CONSULT-ASK
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+
+  - id: RULE-PHARMACY-DISPENSE-ELIGIBILITY
+    name: 本院药房审方发药资格与库存非负规则
+    alias: 药房发药资格规则
+    ruleType: VALIDATION
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 门诊药房仅受理 Encounter 已完诊、未撤回、费用已全额结清的本院药房处方，调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
+    referencedObjects:
+      - AGG-DISPENSE
+      - AGG-PRESCRIPTION
+      - AGG-ENCOUNTER
+    expression: encounter.status == "completed" && prescription.catalogSource == "hospital-pharmacy" && prescription.status == "reviewed" && lot.quantityOnHand >= requestedQuantity
+    violationMessage: 处方尚未满足已完诊、已缴费、已审方、未撤回或批次库存充足条件，禁止发药。
+    reusedBy:
+      - BEH-RX-REVIEW
+      - BEH-RX-DISPENSE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-PHARM-DISPENSE-RX

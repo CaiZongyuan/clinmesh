@@ -5,7 +5,7 @@ test('收费建议布局保留一行四状态、并排筛选和紧凑的收款�
   const server = await startBillingBrowserServer(webRoot)
   try {
     await signInCashier(page, server)
-    for (const width of [1101, 826]) {
+    for (const width of [1101, 900]) {
       await page.setViewportSize({ width, height: 900 })
       const queue = page.locator('.clinmesh-card-queue')
       const title = await queue.getByRole('heading', { name: '收费队列', exact: true }).boundingBox()

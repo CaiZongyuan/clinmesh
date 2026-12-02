@@ -2,13 +2,11 @@ import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import type { Page, TestInfo } from '@playwright/test'
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
-import { inpatientDrgAgentSchema } from '@clinmesh/contracts/inpatient-drg-agent'
 import { inpatientDrgReviewSchema } from '@clinmesh/contracts/inpatient-drg-review'
-import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
-import { modelUsageListSchema } from '@clinmesh/contracts/model-usage'
+import { inpatientDrgSimulationSchema, inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { expect, openPciAiPatient, type PciAiBrowserApp } from './inpatient-pci-ai.fixture.ts'
 import { preparePciAiReview, requestPciAiSurgery } from './inpatient-pci-ai.journey.ts'
-import { selectInpatientStage, chooseFollowMenu, expectFollowing } from './inpatient-ui.ts'
+import { selectInpatientStage } from './inpatient-ui.ts'
 import { waitForLayout } from './layout-stability.ts'
 
 const money = (fen: number) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(fen / 100)
@@ -157,21 +155,16 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
   const { stay, planned, panel, stepOne, errors, catalog } = await preparePciAiReview(page, app), f = app.fixture
   const capture = await captureFactory(page, info, app.origin, process.env.CLINMESH_SURGERY_FLOW_CAPTURE === '1')
   try {
-    await chooseFollowMenu(page, '开启助手自动跟进')
-    await page.getByRole('dialog', { name: '开启助手自动跟进', exact: true }).getByRole('button', { name: '开启', exact: true }).click()
-    await expectFollowing(page, true)
     await page.getByRole('button', { name: '申请手术', exact: true }).click()
     const request = page.getByRole('dialog', { name: '申请手术', exact: true })
-    await expect(request.getByLabel('手术申请理由', { exact: true })).toHaveValue(/已确认冠状动脉/)
-    await expect(request.getByText('助手', { exact: true })).toBeVisible()
+    await expect(request.getByLabel('手术申请理由', { exact: true })).toBeVisible()
     await capture.capture('request')
     await request.getByRole('button', { name: '取消', exact: true }).click()
-    expect(app.calls.filter(call => call.kind === 'request-reason')).toHaveLength(1)
 
     await stepOne.getByRole('button', { name: '修改', exact: true }).click()
     await capture.capture('selection', '确认选型参数')
     await actions(page).getByRole('button', { name: '确认选型参数', exact: true }).click()
-    await expect(panel).toContainText('指南参考')
+    await expect(panel).toContainText('已按当前合成适用范围和独立数量依据准备')
     await capture.capture('materials', '确认手术耗材')
     const positions = await page.getByRole('region', { name: '住院手术', exact: true }).getByRole('region').evaluateAll(elements => elements.filter(item => ['选型参数', '手术耗材', '术前准备'].includes(item.getAttribute('aria-label') ?? '')).map(item => ({ label: item.getAttribute('aria-label'), y: item.getBoundingClientRect().top })))
     expect(positions.map(item => item.label)).toEqual(['选型参数', '手术耗材', '术前准备'])
@@ -207,20 +200,14 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     await expect(live.getByRole('button', { name: '登记这笔', exact: true })).toBeDisabled()
     await live.getByRole('button', { name: '分支保护', exact: true }).click()
     await live.getByRole('button', { name: '登记这笔', exact: true }).click()
-    await expect(live.getByText('本笔超出已确认计划，登记依据为分支保护，其余计划用量仍按已确认清单核对。', { exact: false })).toBeVisible()
-    expect(app.calls.filter(call => call.kind === 'intraoperative')).toEqual([
-      { kind: 'intraoperative', phase: 'intraoperative', feature: 'inpatient_drg_recommendation' },
-      { kind: 'intraoperative', phase: 'intraoperative', feature: 'inpatient_drg_verification' },
-    ])
-    const agent = await f.read('inpatient-doctor', `${stay.path}/drg/agent`, inpatientDrgAgentSchema)
-    const review = agent.intraoperativeReviews.find(item => item.requestId === planned.id)!
-    const usage = await f.read('inpatient-doctor', `/api/model-usage/requests?caseId=${stay.admissionId}&taskId=${review.taskId}`, modelUsageListSchema)
-    expect(usage.items.map(item => item.context.stage).sort()).toEqual(['intraoperative-generation', 'intraoperative-verification'])
+    await expect(live.getByRole('row', { name: /冠脉导丝.*× 2根/ })).toBeVisible()
+    await expect(wire).toContainText('多 1')
     const saved = (await f.read('inpatient-doctor', `${stay.path}/surgeries`, inpatientSurgerySchema)).inProgress.find(item => item.requestId === planned.id)!
     expect(saved.materialHistory).toEqual([expect.objectContaining({ quantity: 1, note: expect.stringContaining('按计划') }), expect.objectContaining({ quantity: 1, note: '分支保护', reservationId: null })])
     const reservations = await f.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
     expect(reservations.reservations.find(item => item.requestId === planned.id && item.materialId === 'hospital-material-pci-guidewire')).toMatchObject({ consumedQuantity: 1, remainingQuantity: 0 })
-    await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toContainText(`已用 ${money(agent.costs!.components.formalChargesFen)}`)
+    const simulation = inpatientDrgSimulationSchema.parse(await (await f.request('inpatient-doctor', `${stay.path}/drg/simulation`, {})).json())
+    await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toContainText(`已用 ${money(simulation.formal.chargesFen)}`)
     for (const id of ['hospital-material-pci-guiding-catheter', 'hospital-material-pci-balloon', 'hospital-material-pci-stent']) {
       const material = catalog.materials.find(item => item.id === id)
       if (!material || !('chargeDefinition' in material)) throw new Error(`Missing synthetic material ${id}`)

@@ -258,9 +258,9 @@ describe('development database preparation', () => {
     })
     expect((await loadDrgRules(expectedOutputDir)).rulesId).toBe('clinmesh-chs-drg-30-2026-10-25.conditions-v2')
 
-    // Now write deployment/drg/pci-demo-review.json matching manifestSha256 and referenceReleaseId -> validates association
+    // Now write apps/server/config/drg/pci-demo-review.json matching manifestSha256 and referenceReleaseId -> validates association
     const manifestSha256 = digest(await readFile(join(expectedOutputDir, 'manifest.json'), 'utf8'))
-    const reviewDirectory = join(directory, 'deployment/drg')
+    const reviewDirectory = join(directory, 'apps/server/config/drg')
     await mkdir(reviewDirectory, { recursive: true })
     const noticeText = '# 分组规则来源与版权声明\n\n© 2023 OpenDRG.cn\n'
     await writeFile(join(reviewDirectory, 'NOTICE.md'), noticeText)

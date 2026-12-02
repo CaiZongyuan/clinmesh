@@ -80,11 +80,25 @@ export class RegistrationNumberRecoveryError extends Error {
   }
 }
 
+export function isInMemorySqlitePath(databasePath: string): boolean {
+  const trimmed = databasePath.trim()
+  if (trimmed === '' || trimmed === ':memory:') return true
+  const lower = trimmed.toLowerCase()
+  return lower.startsWith('file::memory:') || /[?&]mode=memory(?:&|$)/.test(lower)
+}
+
 export class ClinMeshDatabase {
   readonly driver: Database.Database
+  readonly databasePath: string
+  readonly busyTimeoutMs: number
 
-  constructor(driver: Database.Database) {
+  constructor(
+    driver: Database.Database,
+    metadata: { databasePath?: string; busyTimeoutMs?: number } = {},
+  ) {
     this.driver = driver
+    this.databasePath = metadata.databasePath ?? driver.name
+    this.busyTimeoutMs = metadata.busyTimeoutMs ?? Number(driver.pragma('busy_timeout', { simple: true }))
   }
 
   close(): void {
@@ -203,7 +217,7 @@ function canonicalDomainTables(database: ClinMeshDatabase): Record<string, unkno
     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
     ORDER BY name
   `).all() as Array<{ name: string }>).map(row => row.name)
-    .filter(table => !NON_AUTHORITATIVE_STATE_TABLES.has(table))
+    .filter(table => !NON_AUTHORITATIVE_STATE_TABLES.has(table) && !table.startsWith('pi_'))
 
   return Object.fromEntries(tables.map((table) => {
     const columns = database.driver.prepare(
@@ -228,18 +242,38 @@ async function removeDatabaseArtifacts(databasePath: string): Promise<void> {
   ])
 }
 
-export function openClinMeshDatabase(options: OpenDatabaseOptions): ClinMeshDatabase {
-  mkdirSync(dirname(resolve(options.databasePath)), { recursive: true })
-  const driver = new Database(options.databasePath)
+export function openConfiguredSqliteDriver(databasePath: string, busyTimeoutMs: number): Database.Database {
+  const driver = new Database(databasePath)
   try {
     driver.pragma('foreign_keys = ON')
     driver.pragma('journal_mode = WAL')
-    driver.pragma(`busy_timeout = ${options.busyTimeoutMs}`)
-    return new ClinMeshDatabase(options.performanceObserver === undefined
-      ? driver
-      : instrumentSqliteDriver(driver, options.performanceObserver))
+    driver.pragma(`busy_timeout = ${busyTimeoutMs}`)
+    return driver
   } catch (error) {
-    driver.close()
+    if (driver.open) driver.close()
+    throw error
+  }
+}
+
+export function openClinMeshDatabase(options: OpenDatabaseOptions): ClinMeshDatabase {
+  const inMemory = isInMemorySqlitePath(options.databasePath)
+  const resolvedPath = inMemory ? options.databasePath : resolve(options.databasePath)
+  if (!inMemory) {
+    mkdirSync(dirname(resolvedPath), { recursive: true })
+  }
+  const driver = openConfiguredSqliteDriver(resolvedPath, options.busyTimeoutMs)
+  try {
+    return new ClinMeshDatabase(
+      options.performanceObserver === undefined
+        ? driver
+        : instrumentSqliteDriver(driver, options.performanceObserver),
+      {
+        databasePath: resolvedPath,
+        busyTimeoutMs: options.busyTimeoutMs,
+      },
+    )
+  } catch (error) {
+    if (driver.open) driver.close()
     throw error
   }
 }
@@ -301,7 +335,7 @@ export function applyMigrations(
         continue
       }
 
-      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql'].includes(migrationFile)
+      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql'].includes(migrationFile)
       if (rebuildReferences && !atomic) database.driver.pragma('foreign_keys = OFF')
       try {
         if (!atomic) database.driver.exec('BEGIN IMMEDIATE')
