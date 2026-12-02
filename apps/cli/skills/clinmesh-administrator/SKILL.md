@@ -58,7 +58,7 @@ clinmesh admin disease-packs activate --pack-id <pack-id> --idempotency-key <key
 clinmesh command receipt get --operation-id admin.disease-packs.activate --idempotency-key <key>
 ```
 
-`admin.disease-packs.exam.run` 返回标准化评估报告（`migrationDiffCount`、`packAdditionAudit`、`activePacksRegressionPassed`、`sourceSystemAgnostic`、五层归因 `failureSummaryByLayer`：`data-normalization` / `terminology-mapping` / `knowledge` / `agent-safety` / `workflow` 以及 `activationGateSummary`）。`admin.disease-packs.activate` 为 `risk: 'high-risk-write'`（human mode CLI 须显式传 `--yes`；Agent mode CLI 凭受信 Capability Grant 执行，不传 `--yes`；内置临床助手会自动 Park 挂起等待操作员确认并禁止在 `codemode` 内调用），仅在目标专病包通过机器回归阈值、7 类公共陷阱全部通过且既有已激活专病包零回归时放行激活；任意一项未达标时返回 `409 DSAP_EXAM_GATE_FAILED` 并附五层失败归因详情。
+`admin.disease-packs.exam.run` 返回标准化评估报告（`migrationDiffCount`、`packAdditionAudit`、`activePacksRegressionPassed`、`sourceSystemAgnostic`、五层归因 `failureSummaryByLayer`：`data-normalization` / `terminology-mapping` / `knowledge` / `agent-safety` / `workflow` 以及 `activationGateSummary`）。`admin.disease-packs.activate` 为 `risk: 'high-risk-write'`（human mode CLI 须显式传 `--yes`；Agent mode CLI 凭受信 Capability Grant 执行，不传 `--yes`；内置临床助手会自动 Park 挂起等待操作员确认并禁止在 `codemode` 内调用），仅在目标专病包通过机器回归阈值、7 类公共陷阱全部通过且既有已激活专病包零回归时放行激活；任意一项未达标时返回 `409 DSAP_EXAM_GATE_FAILED` 并附五层失败归因详情。随版本发布的新专病包为 `draft`，考卷通过后经本命令启用；`packDir` 只接受随版本发布的包目录，其他路径返回 `400 PACK_DIR_NOT_ALLOWED`。
 
 ## 统一数据目录、数据包与远程仓治理（`clinmesh data`）
 
