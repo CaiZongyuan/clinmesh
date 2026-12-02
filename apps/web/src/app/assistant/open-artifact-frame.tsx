@@ -72,6 +72,7 @@ export function OpenArtifactFrame({
   const [savedState, setSavedState] = useState<EmbedSavedState | null>(null)
   const [confirmUnsavedClose, setConfirmUnsavedClose] = useState(false)
   const [frameError, setFrameError] = useState<string | null>(null)
+  const [refreshNonce, setRefreshNonce] = useState(0)
 
   const trusted = isTrustedEmbedUrl(viewUrl, embedOrigins)
   const Icon = openArtifactTypeIcon(resolvedType)
@@ -91,6 +92,15 @@ export function OpenArtifactFrame({
     setShellReady(false)
     setSavedState(null)
   }, [artifactId, viewUrl])
+
+  const handleRefresh = useCallback(() => {
+    setFrameError(null)
+    setShellReady(false)
+    setSavedState(null)
+    setConfirmUnsavedClose(false)
+    setRefreshNonce(current => current + 1)
+    onRefreshUrl?.()
+  }, [onRefreshUrl])
 
   const requestClose = useCallback(() => {
     if (savedState?.leaveLosesWork && !confirmUnsavedClose) {
@@ -173,7 +183,7 @@ export function OpenArtifactFrame({
       view.destroy()
       embeddedRef.current = null
     }
-  }, [trusted, viewUrl])
+  }, [refreshNonce, trusted, viewUrl])
 
   return (
     <aside
@@ -253,7 +263,7 @@ export function OpenArtifactFrame({
             {onRefreshUrl ? (
               <Button
                 aria-label={zh ? '刷新编辑器连接' : 'Refresh editor view'}
-                onClick={onRefreshUrl}
+                onClick={handleRefresh}
                 size="icon-xs"
                 title={zh ? '刷新编辑器连接' : 'Refresh editor view'}
                 type="button"
@@ -332,7 +342,7 @@ export function OpenArtifactFrame({
                   <code className="break-all rounded bg-muted px-1.5 py-1 text-[11px]">{viewUrl}</code>
                   {onRefreshUrl ? (
                     <div>
-                      <Button onClick={onRefreshUrl} size="xs" type="button" variant="outline">
+                      <Button onClick={handleRefresh} size="xs" type="button" variant="outline">
                         {zh ? '重新获取编辑地址' : 'Retry loading editor'}
                       </Button>
                     </div>
@@ -344,6 +354,7 @@ export function OpenArtifactFrame({
             <iframe
               className="size-full border-0 bg-background"
               data-testid="open-artifact-iframe"
+              key={`${artifactId}:${refreshNonce}`}
               ref={iframeRef}
               referrerPolicy="no-referrer"
               title={resolvedTitle}

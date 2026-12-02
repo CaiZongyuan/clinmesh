@@ -173,6 +173,25 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
       vi.useRealTimers()
       await waitFor(() => {
         expect((screen.getByTestId('research-analyze-in-chat-btn') as HTMLButtonElement).disabled).toBe(false)
+        expect((screen.getByTestId('research-export-csv-btn') as HTMLButtonElement).disabled).toBe(false)
+      })
+
+      // Typing a different search immediately disables cohort actions during the 250ms debounce window
+      vi.useFakeTimers()
+      fireEvent.change(searchInput, { target: { value: '李四' } })
+      expect((screen.getByTestId('research-analyze-in-chat-btn') as HTMLButtonElement).disabled).toBe(true)
+      expect((screen.getByTestId('research-export-csv-btn') as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(screen.getByTestId('research-analyze-in-chat-btn'))
+      expect(onNavigate).not.toHaveBeenCalled()
+
+      // Restore previous query and verify actions re-enable cleanly after debounce settles
+      fireEvent.change(searchInput, { target: { value: '张三丰' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(280)
+      })
+      vi.useRealTimers()
+      await waitFor(() => {
+        expect((screen.getByTestId('research-analyze-in-chat-btn') as HTMLButtonElement).disabled).toBe(false)
       })
 
       fireEvent.click(screen.getByTestId('research-analyze-in-chat-btn'))

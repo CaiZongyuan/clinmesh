@@ -86,6 +86,7 @@ export function ResearchSpace({
   const isAdmin = session.actor.roleCode === 'administrator'
   const canLoadCohort = canSearchPatients || isAdmin
   const roleLabel = messages[ROLE_MESSAGE_KEYS[session.actor.roleCode]]
+  const normalizedSearch = searchText.trim()
 
   const patientsQuery = useQuery({
     queryKey: ['research-patients', session.actor.workspaceId, session.actor.epoch, session.actor.roleCode, debouncedSearch],
@@ -107,6 +108,14 @@ export function ResearchSpace({
       return searchPatients(debouncedSearch, signal, 1)
     },
   })
+
+  const searchPending = canLoadCohort && (normalizedSearch !== debouncedSearch || patientsQuery.isFetching)
+
+  useEffect(() => {
+    if (normalizedSearch !== debouncedSearch) {
+      setSelectedIds(prev => (prev.size === 0 ? prev : new Set()))
+    }
+  }, [debouncedSearch, normalizedSearch])
 
   const virtualNow = scenarioQuery.data?.virtualTime
 
@@ -138,7 +147,10 @@ export function ResearchSpace({
     }
   }, [cohortRows])
 
+  const cohortActionsDisabled = cohortRows.length === 0 || searchPending
+
   const exportRowsCsv = (rowsToExport: readonly CohortRow[]) => {
+    if (searchPending || rowsToExport.length === 0) return
     const header = ['PatientID', 'Identifier', 'Name', 'Gender', 'BirthDate', 'Age']
     const lines = [
       header.join(','),
@@ -161,7 +173,7 @@ export function ResearchSpace({
   }
 
   const sendRowsToChat = (rowsToAnalyze: readonly CohortRow[]) => {
-    if (rowsToAnalyze.length === 0) return
+    if (searchPending || rowsToAnalyze.length === 0) return
     const ages = rowsToAnalyze.map(r => r.age).filter((a): a is number => a !== null)
     const meanAge = ages.length > 0 ? (ages.reduce((s, v) => s + v, 0) / ages.length).toFixed(1) : '—'
     const males = rowsToAnalyze.filter(r => r.gender === 'male').length
@@ -329,13 +341,14 @@ export function ResearchSpace({
                     : `Cohort patient search is not enabled for ${roleLabel}. Switch to an outpatient doctor or administrator role to query patients.`)
                   : (zh ? '当前筛选条件下暂无匹配合成患者。' : 'No matching synthetic patients.')}
                 getRowId={row => row.id}
-                loading={canLoadCohort && patientsQuery.isLoading}
+                loading={canLoadCohort && (patientsQuery.isLoading || searchPending)}
                 loadingText={zh ? '正在加载工作区合成患者队列…' : 'Loading cohort…'}
                 onSelectedIdsChange={setSelectedIds}
                 pageSize={10}
                 renderBatchActions={(selectedRows, clear) => (
                   <>
                     <Button
+                      disabled={searchPending || selectedRows.length === 0}
                       onClick={() => exportRowsCsv(selectedRows)}
                       size="xs"
                       type="button"
@@ -345,6 +358,7 @@ export function ResearchSpace({
                       <span>{zh ? '导出所选 CSV' : 'Export selected'}</span>
                     </Button>
                     <Button
+                      disabled={searchPending || selectedRows.length === 0}
                       onClick={() => {
                         sendRowsToChat(selectedRows)
                         clear()
@@ -402,13 +416,20 @@ export function ResearchSpace({
                       <RefreshCwIcon aria-hidden="true" className="size-3.5" />
                       <span>{zh ? '刷新' : 'Refresh'}</span>
                     </Button>
-                    <Button disabled={cohortRows.length === 0} onClick={() => exportRowsCsv(cohortRows)} size="sm" type="button" variant="outline">
+                    <Button
+                      data-testid="research-export-csv-btn"
+                      disabled={cohortActionsDisabled}
+                      onClick={() => exportRowsCsv(cohortRows)}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
                       <DownloadIcon aria-hidden="true" className="size-3.5" />
                       <span>{zh ? '导出 CSV' : 'Export CSV'}</span>
                     </Button>
                     <Button
                       data-testid="research-analyze-in-chat-btn"
-                      disabled={cohortRows.length === 0}
+                      disabled={cohortActionsDisabled}
                       onClick={() => sendRowsToChat(cohortRows)}
                       size="sm"
                       type="button"

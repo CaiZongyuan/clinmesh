@@ -122,4 +122,36 @@ describe('OpenArtifactFrame unsaved-close lifecycle', () => {
     unmount()
     expect(destroySpies[0]).toHaveBeenCalledTimes(1)
   })
+
+  it('clears frameError and recreates the embedded canvas on manual refresh even when viewUrl is unchanged', () => {
+    const onRefreshUrl = vi.fn()
+    render(
+      <OpenArtifactFrame
+        artifactId="art-1"
+        artifactType="slides"
+        embedOrigins={['http://127.0.0.1:4890']}
+        onClose={vi.fn()}
+        onRefreshUrl={onRefreshUrl}
+        title="查房汇报 PPT"
+        url="open-artifact://artifact/art-1"
+        viewUrl="http://127.0.0.1:4890/a/art-1"
+        zh
+      />,
+    )
+
+    expect(embedArtifactMock).toHaveBeenCalledTimes(1)
+    const firstIframe = screen.getByTestId('open-artifact-iframe')
+
+    act(() => {
+      latestOptionsRef.current?.onError?.(new Error('Canvas shell disconnected'))
+    })
+    expect(screen.getByText('Canvas shell disconnected')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新编辑器连接' }))
+    expect(onRefreshUrl).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Canvas shell disconnected')).toBeNull()
+    expect(destroySpies[0]).toHaveBeenCalledTimes(1)
+    expect(embedArtifactMock).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('open-artifact-iframe')).not.toBe(firstIframe)
+  })
 })
