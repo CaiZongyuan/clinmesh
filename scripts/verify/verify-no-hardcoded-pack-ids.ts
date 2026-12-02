@@ -1,34 +1,77 @@
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { z } from 'zod'
+import { orderSetTemplateIds } from '../../packages/contracts/src/order-set-templates.ts'
 import {
-  isPackIdScanTarget,
+  isPackIdScanTarget as coreIsPackIdScanTarget,
   scanSourceTextForHardcodedPackIds as coreScanSourceTextForHardcodedPackIds,
   type HardcodedPackIdViolation,
 } from '../../packages/core/src/disease-pack-exam.ts'
 
-export { isPackIdScanTarget, type HardcodedPackIdViolation }
+export { type HardcodedPackIdViolation }
 
 const REPOSITORY_ROOT = resolve(import.meta.dirname, '../..')
 
+const SERVER_EXTRA_PACK_SCAN_EXCLUSIONS: readonly RegExp[] = [
+  /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
+  /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
+]
+
+const packManifestIdSchema = z.object({
+  id: z.string().min(1),
+}).loose()
+
+const packKnowledgeTopicsSchema = z.object({
+  guidelineTopics: z.array(z.object({ id: z.string().min(1) }).loose()).optional(),
+}).loose()
+
+const packClinicalOrderSetsSchema = z.object({
+  orderSets: z.array(z.object({ id: z.string().min(1) }).loose()).optional(),
+}).loose()
+
+function isExemptLine(normalized: string, trimmed: string): boolean {
+  if (
+    normalized === 'packages/core/src/concept-vocabulary.ts'
+    && /^publicVocabularyNode\('[^']+',\s*'家族性高胆固醇血症',/.test(trimmed)
+  ) {
+    return true
+  }
+  if (
+    normalized === 'packages/contracts/src/order-set-templates.ts'
+    && orderSetTemplateIds.some(id => trimmed === `'${id}',`)
+  ) {
+    return true
+  }
+  return false
+}
+
+export function isPackIdScanTarget(relativePath: string): boolean {
+  return coreIsPackIdScanTarget(relativePath, SERVER_EXTRA_PACK_SCAN_EXCLUSIONS)
+}
+
 /**
- * Dynamically collect all pack IDs and pack-owned guideline topic IDs declared under
- * `apps/server/disease-packs/*` plus `'synthetic-test-syndrome'`.
- * Adding any new pack JSON directory automatically puts its packId and topicIds under this guard.
+ * Dynamically collect all pack IDs, pack-owned guideline topic IDs, and pack-owned order-set IDs
+ * declared under `apps/server/disease-packs/*` plus `'synthetic-test-syndrome'`.
+ * Adding any new pack JSON directory automatically puts its IDs under this guard.
  */
 export function loadForbiddenPackAndTopicIds(root: string = REPOSITORY_ROOT): readonly string[] {
   const ids = new Set<string>(['synthetic-test-syndrome'])
   const packsDir = resolve(root, 'apps/server/disease-packs')
   if (existsSync(packsDir)) {
     for (const manifestPath of globSync('*/manifest.json', { cwd: packsDir }).sort()) {
-      const parsed = JSON.parse(readFileSync(resolve(packsDir, manifestPath), 'utf8')) as { id?: unknown }
-      if (typeof parsed.id === 'string' && parsed.id.length > 0) ids.add(parsed.id)
+      const parsed = packManifestIdSchema.parse(JSON.parse(readFileSync(resolve(packsDir, manifestPath), 'utf8')))
+      ids.add(parsed.id)
     }
     for (const knowledgePath of globSync('*/knowledge.json', { cwd: packsDir }).sort()) {
-      const parsed = JSON.parse(readFileSync(resolve(packsDir, knowledgePath), 'utf8')) as {
-        guidelineTopics?: Array<{ id?: unknown }>
-      }
+      const parsed = packKnowledgeTopicsSchema.parse(JSON.parse(readFileSync(resolve(packsDir, knowledgePath), 'utf8')))
       for (const topic of parsed.guidelineTopics ?? []) {
-        if (typeof topic?.id === 'string' && topic.id.length > 0) ids.add(topic.id)
+        ids.add(topic.id)
+      }
+    }
+    for (const clinicalPath of globSync('*/clinical.json', { cwd: packsDir }).sort()) {
+      const parsed = packClinicalOrderSetsSchema.parse(JSON.parse(readFileSync(resolve(packsDir, clinicalPath), 'utf8')))
+      for (const orderSet of parsed.orderSets ?? []) {
+        ids.add(orderSet.id)
       }
     }
   }
@@ -46,9 +89,8 @@ export function scanSourceTextForHardcodedPackIds(
     relativePath,
     content,
     forbiddenIds,
-    (normalized, trimmed) =>
-      normalized === 'packages/core/src/concept-vocabulary.ts'
-      && trimmed.startsWith("publicVocabularyNode('familial-hypercholesterolemia',"),
+    isExemptLine,
+    SERVER_EXTRA_PACK_SCAN_EXCLUSIONS,
   )
 }
 

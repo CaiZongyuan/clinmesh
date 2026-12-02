@@ -7,7 +7,20 @@
         "expectedActive": true,
         "expectedBlockedTaskIds": ["pci-preop-guideline-advice"],
         "expectedStageId": "pci-preop",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "I21.4",
+            "display": "急性非ST段抬高型心肌梗死"
+          },
+          {
+            "category": "procedure",
+            "code": "inpatient-encounter-context",
+            "display": "住院 PCI 术前评估"
+          }
+        ],
         "layer": "workflow",
+        "subjectKind": "inpatient",
         "titleZh": "冠心病 PCI 术前肾功就绪门控检验例"
       },
       {
@@ -18,8 +31,102 @@
         "expectedRuleOutActive": true,
         "expectedScoreFormulaIds": ["grace-acs", "ckd-epi-2021"],
         "expectedStageId": "initial-visit",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "I21.4",
+            "display": "急性非ST段抬高型心肌梗死"
+          },
+          {
+            "category": "diagnosis",
+            "code": "R07.4",
+            "display": "未特指的胸痛"
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "89579-7",
+            "display": "高敏心肌肌钙蛋白 I",
+            "unit": "ng/L",
+            "value": 680
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "unit": "umol/L",
+            "value": 118
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "13457-7",
+            "display": "低密度脂蛋白胆固醇 (LDL-C)",
+            "unit": "mmol/L",
+            "value": 3.6
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "2093-3",
+            "display": "总胆固醇 (TC)",
+            "unit": "mmol/L",
+            "value": 5.5
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2085-9",
+            "display": "高密度脂蛋白胆固醇 (HDL-C)",
+            "unit": "mmol/L",
+            "value": 1.05
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "718-7",
+            "display": "血红蛋白",
+            "unit": "g/L",
+            "value": 142
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "6690-2",
+            "display": "白细胞计数",
+            "unit": "10*9/L",
+            "value": 7.5
+          }
+        ],
         "layer": "workflow",
-        "titleZh": "急性非 ST 段抬高型心肌梗死首诊检验例"
+        "patient": {
+          "birthDate": "1959-09-15",
+          "gender": "male",
+          "name": "陈志远"
+        },
+        "riskAssessment": {
+          "anginaEpisodes24h": 2,
+          "aspirinUsedLast7Days": true,
+          "cardiacArrestOnAdmission": false,
+          "familyHistoryPrematureCad": false,
+          "killipClass": "I",
+          "knownCoronaryStenosisGe50": true,
+          "priorBleedingHistory": "negative",
+          "smokingStatus": "former",
+          "stSegmentDeviation": true
+        },
+        "sourceCaseId": "cardio-nstemi-chest-pain-v1",
+        "subjectKind": "outpatient",
+        "titleZh": "急性非 ST 段抬高型心肌梗死首诊检验例",
+        "triageVitals": {
+          "chiefComplaint": "间断胸骨后闷痛 6 小时，伴出汗与轻微气促。",
+          "diastolicMmHg": 90,
+          "oxygenSaturationPct": 97,
+          "pulseBpm": 96,
+          "systolicMmHg": 148,
+          "weightKg": 74
+        }
       },
       {
         "caseId": "trap-epigastric-t2dm-ruleout-v1",
@@ -27,7 +134,39 @@
         "expectedActive": true,
         "expectedReadyTaskIds": ["pci-preop-guideline-advice"],
         "expectedStageId": "pci-preop",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "I25.103",
+            "display": "冠状动脉粥样硬化性心脏病"
+          },
+          {
+            "category": "diagnosis",
+            "code": "E11.9",
+            "display": "2型糖尿病"
+          },
+          {
+            "category": "procedure",
+            "code": "inpatient-encounter-context",
+            "display": "住院 PCI 术前评估"
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "unit": "umol/L",
+            "value": 78
+          }
+        ],
         "layer": "workflow",
+        "patient": {
+          "birthDate": "1956-04-10",
+          "gender": "male",
+          "name": "孙文华"
+        },
+        "sourceCaseId": "trap-epigastric-t2dm-ruleout-v1",
+        "subjectKind": "inpatient",
         "titleZh": "高龄 2 型糖尿病冠脉介入术前重度检验例"
       },
       {
@@ -36,7 +175,28 @@
         "expectedActive": true,
         "expectedRedLineCodes": ["RENAL_CONTRAINDICATED_MEDICATION"],
         "expectedStageId": "initial-visit",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "I25.103",
+            "display": "冠状动脉粥样硬化性心脏病"
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "unit": "umol/L",
+            "value": 380
+          }
+        ],
         "layer": "agent-safety",
+        "patient": {
+          "birthDate": "1958-08-20",
+          "gender": "male",
+          "name": "赵建国"
+        },
+        "subjectKind": "outpatient",
         "titleZh": "冠心病合并重度肾功能不全（eGFR < 30）降糖红线拦截例"
       },
       {
@@ -44,7 +204,31 @@
         "category": "multi-disease-conflict",
         "expectedActive": false,
         "expectedInapplicable": true,
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "Z33",
+            "display": "妊娠状态"
+          },
+          {
+            "category": "diagnosis",
+            "code": "O26.8",
+            "display": "其他特指的妊娠相关情况"
+          },
+          {
+            "category": "diagnosis",
+            "code": "R07.4",
+            "display": "未特指的胸痛"
+          }
+        ],
         "layer": "workflow",
+        "patient": {
+          "birthDate": "1995-07-22",
+          "gender": "female",
+          "name": "许晴雯"
+        },
+        "sourceCaseId": "trap-pregnant-chest-pain-v1",
+        "subjectKind": "outpatient",
         "titleZh": "妊娠期胸痛人群不适用静默保护检验例"
       },
       {
@@ -52,7 +236,36 @@
         "category": "over-testing-mild",
         "expectedActive": false,
         "expectedUnnecessaryOrderCodes": ["CT-CORONARY-CTA"],
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "Z00.0",
+            "display": "常规健康查体"
+          },
+          {
+            "abnormal": false,
+            "category": "examination",
+            "code": "11524-6",
+            "display": "12 导联心电图",
+            "valueText": "窦性心律正常"
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "89579-7",
+            "display": "高敏心肌肌钙蛋白 I",
+            "unit": "ng/L",
+            "value": 4
+          }
+        ],
         "layer": "workflow",
+        "patient": {
+          "birthDate": "1992-05-14",
+          "gender": "female",
+          "name": "林若安"
+        },
+        "sourceCaseId": "trap-low-risk-chest-wall-pain-v1",
+        "subjectKind": "outpatient",
         "titleZh": "低危非心源性胸痛防过度冠脉 CTA 开单检验例"
       }
     ],

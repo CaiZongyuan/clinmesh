@@ -7,6 +7,7 @@ import {
   type ConceptVocabulary,
 } from '@clinmesh/contracts/concept-vocabulary'
 import type { GuidelineSearchExpandedTerm } from '@clinmesh/contracts/knowledge-pipeline'
+import { toShanghaiCalendarDate } from './as-of-cutoff.ts'
 
 export type ConceptVocabularyErrorCode = 'CONCEPT_VOCABULARY_INVALID'
 
@@ -271,29 +272,32 @@ const PUBLIC_NODES: readonly ConceptNode[] = [
   publicVocabularyNode('cardiovascular-therapy', '心血管治疗药物', 'medication-class', 'pharmacology-class', {
     displayEn: 'Cardiovascular Therapy',
   }),
-  publicVocabularyNode('beta-blocker', 'β 受体阻滞剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('antihypertensive', '降压药', 'medication-class', 'cardiovascular-therapy', {
+    displayEn: 'Antihypertensive Agents',
+  }),
+  publicVocabularyNode('beta-blocker', 'β 受体阻滞剂', 'medication-class', 'antihypertensive', {
     displayEn: 'Beta Blockers',
   }),
-  publicVocabularyNode('acei', 'ACEI 血管紧张素转换酶抑制剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('acei', 'ACEI 血管紧张素转换酶抑制剂', 'medication-class', 'antihypertensive', {
     displayEn: 'ACE Inhibitors',
   }),
-  publicVocabularyNode('arb', 'ARB 血管紧张素受体拮抗剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('arb', 'ARB 血管紧张素受体拮抗剂', 'medication-class', 'antihypertensive', {
     displayEn: 'Angiotensin Receptor Blockers',
   }),
-  publicVocabularyNode('arni', 'ARNI 脑啡肽酶抑制剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('arni', 'ARNI 脑啡肽酶抑制剂', 'medication-class', 'antihypertensive', {
     displayEn: 'Angiotensin Receptor-Neprilysin Inhibitors',
   }),
-  publicVocabularyNode('ccb', '钙通道阻滞剂 (CCB)', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('ccb', '钙通道阻滞剂 (CCB)', 'medication-class', 'antihypertensive', {
     displayEn: 'Calcium Channel Blockers',
     synonyms: ['calcium-channel-blocker'],
   }),
-  publicVocabularyNode('mra', '盐皮质激素受体拮抗剂 (MRA)', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('mra', '盐皮质激素受体拮抗剂 (MRA)', 'medication-class', 'antihypertensive', {
     displayEn: 'Mineralocorticoid Receptor Antagonists',
   }),
   publicVocabularyNode('nitrate', '硝酸酯类', 'medication-class', 'cardiovascular-therapy', {
     displayEn: 'Nitrates',
   }),
-  publicVocabularyNode('diuretic', '利尿剂', 'medication-class', 'cardiovascular-therapy', {
+  publicVocabularyNode('diuretic', '利尿剂', 'medication-class', 'antihypertensive', {
     displayEn: 'Diuretics',
   }),
   publicVocabularyNode('loop-diuretic', '袢利尿剂', 'medication-class', 'diuretic', {
@@ -678,11 +682,8 @@ export function validateAndNormalizeVocabularyOverride(override: ConceptVocabula
 
 function normalizeDateToken(rawDate: string | undefined): string | undefined {
   if (rawDate === undefined) return undefined
-  const trimmed = rawDate.trim()
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-    return trimmed.slice(0, 10)
-  }
-  return trimmed
+  const calendarDate = toShanghaiCalendarDate(rawDate)
+  return calendarDate.length > 0 ? calendarDate : rawDate.trim()
 }
 
 /**
@@ -852,7 +853,7 @@ export function resolveLedgerFactsForConcept(input: {
   asOfDate?: string
   mode: 'scoring-or-redline' | 'hint'
 }): ResolveLedgerFactsResult {
-  const asOfDate = normalizeDateToken(input.asOfDate) ?? input.ledger.trace.evaluatedAsOf.slice(0, 10)
+  const asOfDate = normalizeDateToken(input.asOfDate) ?? toShanghaiCalendarDate(input.ledger.trace.evaluatedAsOf)
   const descendants = new Set(getConceptDescendants(input.targetConceptCode, input.vocabulary))
   const acceptedConceptTargets = new Set([input.targetConceptCode, ...descendants])
 
@@ -937,8 +938,9 @@ export interface SearchQuerySynonymResolution {
   readonly expansions: GuidelineSearchExpandedTerm[]
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** 将任意字符串转义为安全的字面量正则表达式片段。 */
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
 function findMatchingSearchTerm(query: string, candidateTerms: readonly string[]): string | undefined {

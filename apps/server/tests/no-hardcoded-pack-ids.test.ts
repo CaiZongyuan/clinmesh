@@ -35,6 +35,26 @@ describe('DSAP static hardcoded disease pack ID guardrail', () => {
 
     expect(
       scanSourceTextForHardcodedPackIds(
+        'apps/server/src/application/example-service.ts',
+        "const tpl = 'cad-admission-baseline'",
+      ),
+    ).toEqual([
+      {
+        line: 1,
+        packId: 'cad-admission-baseline',
+        path: 'apps/server/src/application/example-service.ts',
+      },
+    ])
+
+    expect(
+      scanSourceTextForHardcodedPackIds(
+        'packages/contracts/src/order-set-templates.ts',
+        "  'cad-admission-baseline',",
+      ),
+    ).toEqual([])
+
+    expect(
+      scanSourceTextForHardcodedPackIds(
         'apps/server/tests/example.test.ts',
         "const id = 'coronary-cad'",
       ),

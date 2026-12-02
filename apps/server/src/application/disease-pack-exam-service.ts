@@ -7,9 +7,10 @@ import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledge
 import type {
   DiseasePackExamCase,
   DiseasePackRuntimeEntry,
-  DiseasePackTriggerNode,
   EffectiveDiseasePack,
 } from '@clinmesh/contracts/disease-pack'
+import { clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { orderSetTemplateIds } from '@clinmesh/contracts/order-set-templates'
 import {
   adminDiseasePackActivateInputSchema,
   adminDiseasePackExamRunInputSchema,
@@ -26,9 +27,11 @@ import {
   type PublicTrapSuiteResult,
 } from '@clinmesh/contracts/disease-pack-exam'
 import type { KnowledgeAnchorCitation, KnowledgeSnapshot } from '@clinmesh/contracts/knowledge-claims'
+import { toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
 import { evaluateClinicalFactLedger, transcribeVisibleSourceHistoryFacts } from '@clinmesh/core/clinical-fact-ledger'
 import { filterPromptCardsBeforeDisplay, markStalePromptCardsForLedger } from '@clinmesh/core/clinical-prompt-cards'
 import { renalMedicationFindings } from '@clinmesh/core/clinical-quality'
+import { calculateCkdEpi2021Egfr } from '@clinmesh/core/clinical-scores'
 import {
   evaluatePackActivation,
   evaluatePackExit,
@@ -55,7 +58,10 @@ import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-reposito
 import { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import { ClinicalScoreService } from './clinical-score-service.ts'
 import { CommandExecutor, type ActorContext } from './command-executor.ts'
+import { compiledCardiorenalAuthoredCasePack } from './scenario-data/cardiorenal-authored-case-pack.ts'
 import { canonicalJsonHash } from './scenario-data/canonical-json.ts'
+import { runDsapGoldenBaseline } from './scenario-data/dsap-golden-baseline-runner.ts'
+import { compiledDsapExtraGoldenCasePack, listFrozenDsapGoldenCases } from './scenario-data/dsap-golden-case-pack.ts'
 import {
   DiseasePackRegistry,
   DiseasePackRuntimeError,
@@ -95,14 +101,124 @@ export class DiseasePackExamGateError extends Error {
 }
 
 interface SynthesizedCue {
+  readonly abnormal?: boolean
+  readonly ageDays?: number
   readonly category: string
   readonly code: string
   readonly display: string
+  readonly encounterSlot: 'first' | 'then'
   readonly system: string
   readonly unit?: string
   readonly value?: number
-  readonly abnormal?: boolean
-  readonly encounterSlot: 'first' | 'then'
+  readonly valueText?: string
+}
+
+const SERVER_EXTRA_PACK_SCAN_EXCLUSIONS: readonly RegExp[] = [
+  /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
+  /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
+]
+
+function isExemptPackIdScanLine(normalized: string, trimmed: string): boolean {
+  if (
+    normalized === 'packages/core/src/concept-vocabulary.ts'
+    && /^publicVocabularyNode\('[^']+',\s*'家族性高胆固醇血症',/.test(trimmed)
+  ) {
+    return true
+  }
+  if (
+    normalized === 'packages/contracts/src/order-set-templates.ts'
+    && orderSetTemplateIds.some(id => trimmed === `'${id}',`)
+  ) {
+    return true
+  }
+  return false
+}
+
+const KNOWN_EXAM_SOURCE_CASE_IDS = new Set([
+  ...compiledCardiorenalAuthoredCasePack.cases.map(item => item.definition.id),
+  ...listFrozenDsapGoldenCases().map(item => item.definition.id),
+])
+
+const frozenBaselineFileSchema = z.object({
+  baselinePack: z.object({
+    authoredPackHash: z.string().regex(/^[a-f0-9]{64}$/),
+    authoredPackId: z.string().min(1),
+    authoredPackVersion: z.string().min(1),
+    extraGoldenPackHash: z.string().regex(/^[a-f0-9]{64}$/),
+    extraGoldenPackId: z.string().min(1),
+    extraGoldenPackVersion: z.string().min(1),
+    frozenCaseIds: z.array(z.string().min(1)).length(10),
+    guidelineTopicsCount: z.number().int().positive(),
+    hospital: z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+    }).strict(),
+    llmInvocationCount: z.literal(0),
+  }).strict(),
+  cases: z.array(z.unknown()).length(10),
+  schemaVersion: z.literal('1'),
+  stageResolution: z.unknown(),
+  unprepopulatedEnforcement: z.unknown(),
+}).strict()
+
+function collectDeepJsonDiffs(
+  expected: unknown,
+  actual: unknown,
+  path: string,
+  diffs: string[],
+  maxDiffs = 64,
+): void {
+  if (diffs.length >= maxDiffs) return
+  if (Object.is(expected, actual)) return
+  if (typeof expected !== typeof actual || expected === null || actual === null) {
+    diffs.push(`${path}: 期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`)
+    return
+  }
+  if (Array.isArray(expected) || Array.isArray(actual)) {
+    if (!Array.isArray(expected) || !Array.isArray(actual)) {
+      diffs.push(`${path}: 数组与非数组类型不匹配`)
+      return
+    }
+    if (expected.length !== actual.length) {
+      diffs.push(`${path}.length: 期望 ${expected.length}，实际 ${actual.length}`)
+    }
+    const len = Math.min(expected.length, actual.length)
+    for (let i = 0; i < len && diffs.length < maxDiffs; i += 1) {
+      collectDeepJsonDiffs(expected[i], actual[i], `${path}[${i}]`, diffs, maxDiffs)
+    }
+    return
+  }
+  if (typeof expected === 'object' && typeof actual === 'object') {
+    const expObj = expected as Record<string, unknown>
+    const actObj = actual as Record<string, unknown>
+    const allKeys = [...new Set([...Object.keys(expObj), ...Object.keys(actObj)])].sort()
+    for (const key of allKeys) {
+      if (diffs.length >= maxDiffs) break
+      const hasExp = Object.hasOwn(expObj, key)
+      const hasAct = Object.hasOwn(actObj, key)
+      if (!hasExp) {
+        diffs.push(`${path}.${key}: 实际多出字段 ${JSON.stringify(actObj[key])}`)
+      } else if (!hasAct) {
+        diffs.push(`${path}.${key}: 实际缺少字段（期望 ${JSON.stringify(expObj[key])}）`)
+      } else {
+        collectDeepJsonDiffs(expObj[key], actObj[key], `${path}.${key}`, diffs, maxDiffs)
+      }
+    }
+    return
+  }
+  diffs.push(`${path}: 期望 ${String(expected)}，实际 ${String(actual)}`)
+}
+
+function completedAgeYearsOnIso(birthDate: string, referenceIso: string): number | undefined {
+  const refDay = toShanghaiCalendarDate(referenceIso)
+  const bMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate)
+  const rMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(refDay)
+  if (!bMatch || !rMatch) return undefined
+  let age = Number(rMatch[1]) - Number(bMatch[1])
+  if (Number(rMatch[2]) < Number(bMatch[2]) || (Number(rMatch[2]) === Number(bMatch[2]) && Number(rMatch[3]) < Number(bMatch[3]))) {
+    age -= 1
+  }
+  return age >= 0 ? age : undefined
 }
 
 interface EphemeralExamHarness {
@@ -219,25 +335,6 @@ function createEphemeralExamHarness(options: {
   }
 }
 
-function sampleCodeFromPattern(pattern: string): string {
-  const cleaned = pattern
-    .replaceAll('^', '')
-    .replaceAll('$', '')
-    .replaceAll('(?:', '')
-    .replaceAll('(', '')
-    .replaceAll(')', '')
-  const firstAlt = cleaned.split('|')[0] ?? cleaned
-  return firstAlt
-    .replaceAll('\\.', '.')
-    .replace(/\[0-9\]\{\d+\}/g, '00')
-    .replace(/\[0-9\]/g, '0')
-    .replace(/\[67\]/g, '6')
-    .replace(/\[56\]/g, '5')
-    .replace(/\.$/, '.0')
-    .replace(/([A-Z]\d{2})$/, '$1.0')
-    .trim() || 'SYN-CODE-01'
-}
-
 function defaultSystemForCategory(category: string): string {
   if (category === 'diagnosis') return 'http://hl7.org/fhir/sid/icd-10'
   if (category === 'procedure') return 'http://hl7.org/fhir/sid/icd-9-cm'
@@ -253,62 +350,6 @@ function defaultUnitForCode(code: string): string {
   if (code === '48065-7' || code === '0501703A') return 'mg/L'
   if (code === '8480-6' || code === '8462-4') return 'mmHg'
   return '1'
-}
-
-function defaultValueForCode(code: string, abnormal: boolean): number {
-  if (code === '2160-0' || code === '14682-9' || code === '1700404A') return abnormal ? 360 : 88
-  if (code === '13457-7' || code === '2089-1' || code === '2000404A') return abnormal ? 5.2 : 2.4
-  if (code === '89579-7' || code === '2100404B') return abnormal ? 120 : 4
-  if (code === '10839-9' || code === '2100404A' || code === '6597-9' || code === '2100504A') return abnormal ? 1.2 : 0.01
-  if (code === '48065-7' || code === '0501703A') return abnormal ? 2.5 : 0.2
-  if (code === '8480-6') return abnormal ? 165 : 124
-  if (code === '8462-4') return abnormal ? 100 : 78
-  return abnormal ? 200 : 12
-}
-
-function extractFactCuesFromTriggerNode(
-  node: DiseasePackTriggerNode,
-  slot: 'first' | 'then' = 'then',
-): SynthesizedCue[] {
-  switch (node.kind) {
-    case 'fact': {
-      if (node.presence === 'absent') return []
-      const code = node.itemCodes?.[0] ?? (node.itemCodePattern ? sampleCodeFromPattern(node.itemCodePattern) : 'SYN-ITEM-01')
-      const category = node.category ?? 'laboratory'
-      let value: number | undefined
-      if (node.minValue !== undefined && node.maxValue !== undefined) {
-        value = Number(((node.minValue + node.maxValue) / 2).toFixed(2))
-      } else if (node.minValue !== undefined) {
-        value = node.minValue >= 10 ? node.minValue + 10 : Number((node.minValue + 0.5).toFixed(2))
-      } else if (node.maxValue !== undefined) {
-        value = Math.max(0.01, Number((node.maxValue * 0.5).toFixed(2)))
-      } else if (category === 'laboratory' || category === 'vital-sign') {
-        value = defaultValueForCode(code, node.abnormal === true)
-      }
-      const unit = node.unit ?? (value !== undefined ? defaultUnitForCode(code) : undefined)
-      return [{
-        ...(node.abnormal === undefined ? {} : { abnormal: node.abnormal }),
-        category,
-        code,
-        display: code,
-        encounterSlot: slot,
-        system: defaultSystemForCategory(category),
-        ...(unit === undefined ? {} : { unit }),
-        ...(value === undefined ? {} : { value }),
-      }]
-    }
-    case 'allOf':
-      return node.nodes.flatMap(child => extractFactCuesFromTriggerNode(child, slot))
-    case 'anyOf':
-      return node.nodes.length > 0 ? extractFactCuesFromTriggerNode(node.nodes[0]!, slot) : []
-    case 'not':
-      return []
-    case 'sequence':
-      return [
-        ...extractFactCuesFromTriggerNode(node.first, 'first'),
-        ...extractFactCuesFromTriggerNode(node.then, 'then'),
-      ]
-  }
 }
 
 function pickCandidatePackView(effectivePack: EffectiveDiseasePack): EffectiveDiseasePack {
@@ -454,7 +495,9 @@ function materializeCueIntoFhir(
   nowIso: string,
   priorIso: string,
 ): void {
-  const ts = cue.encounterSlot === 'first' ? priorIso : nowIso
+  const ts = cue.ageDays !== undefined
+    ? new Date(Date.parse(nowIso) - cue.ageDays * 86_400_000).toISOString()
+    : (cue.encounterSlot === 'first' ? priorIso : nowIso)
   const encId = cue.encounterSlot === 'first' ? subject.priorEncounterId : subject.encounterId
 
   if (cue.code === 'outpatient-encounter-context') {
@@ -567,7 +610,21 @@ function materializeCueIntoFhir(
       resourceType: 'Observation',
       status: 'final',
       subject: { reference: `Patient/${subject.patientId}` },
-      valueString: cue.abnormal === true ? 'ST 段压低异常' : '窦性心律正常',
+      valueString: cue.valueText ?? (cue.abnormal === true ? 'ST 段压低异常' : '窦性心律正常'),
+    })
+    return
+  }
+
+  if (cue.category === 'medication') {
+    harness.fhir.create(harness.context, {
+      authoredOn: ts,
+      encounter: { reference: `Encounter/${encId}` },
+      id: `med-${randomUUID()}`,
+      intent: 'order',
+      medication: { concept: { coding: [{ code: cue.code, display: cue.display, system: cue.system }], text: cue.display } },
+      resourceType: 'MedicationRequest',
+      status: 'active',
+      subject: { reference: `Patient/${subject.patientId}` },
     })
     return
   }
@@ -602,6 +659,7 @@ function normalizeScoreFormulaId(rawId: string): string {
 }
 
 const startupPackExamCache = new Map<string, { passed: boolean; reasonsZh: string[] }>()
+const frozenBaselineVerificationCache = new Map<string, { diffCount: number; details: string[] }>()
 
 /**
  * Pure deterministic Disease Pack Exam Runner, 7-Trap Gate, 5-Layer Attribution & Standardized Report Service.
@@ -622,6 +680,8 @@ interface GitPackManifestCommitInfo {
 }
 
 export class DiseasePackExamService {
+  readonly #baselineReferencePath: string | undefined
+  readonly #baselineRunner: (() => Promise<unknown>) | undefined
   readonly #commands: CommandExecutor
   readonly #database: ClinMeshDatabase | undefined
   readonly #diseasePacks: DiseasePackRuntimeService
@@ -631,6 +691,8 @@ export class DiseasePackExamService {
   readonly #tokenSecret: string
 
   constructor(options: {
+    baselineReferencePath?: string
+    baselineRunner?: () => Promise<unknown>
     commands: CommandExecutor
     database?: ClinMeshDatabase
     diseasePacks: DiseasePackRuntimeService
@@ -639,6 +701,8 @@ export class DiseasePackExamService {
     sourceScanRoot?: string
     tokenSecret: string
   }) {
+    this.#baselineReferencePath = options.baselineReferencePath
+    this.#baselineRunner = options.baselineRunner
     this.#commands = options.commands
     this.#database = options.database
     this.#diseasePacks = options.diseasePacks
@@ -652,7 +716,7 @@ export class DiseasePackExamService {
    * Restores previously approved gated draft-pack activations from SQLite on server startup
    * only when the on-disk pack still matches the exact approved source fingerprint.
    */
-  restorePersistedActivations(): { restoredPackIds: string[]; skippedPackIds: string[] } {
+  restorePersistedActivations(scope?: { workspaceId: string; epoch: string }): { restoredPackIds: string[]; skippedPackIds: string[] } {
     if (this.#database === undefined) {
       return { restoredPackIds: [], skippedPackIds: [] }
     }
@@ -664,11 +728,22 @@ export class DiseasePackExamService {
       return { restoredPackIds: [], skippedPackIds: [] }
     }
     const rows = z.array(persistedPackActivationRowSchema).parse(
-      this.#database.driver.prepare(`
-        SELECT pack_id, pack_version, source_fingerprint, pack_dir
-        FROM disease_pack_registry_activation
-        ORDER BY pack_id ASC
-      `).all(),
+      scope !== undefined
+        ? this.#database.driver.prepare(`
+            SELECT pack_id, pack_version, source_fingerprint, pack_dir
+            FROM disease_pack_registry_activation
+            WHERE workspace_id = ? AND epoch = ?
+            ORDER BY pack_id ASC
+          `).all(scope.workspaceId, scope.epoch)
+        : this.#database.driver.prepare(`
+            SELECT a.pack_id, a.pack_version, a.source_fingerprint, a.pack_dir
+            FROM disease_pack_registry_activation AS a
+            JOIN scenario_run AS sr
+              ON sr.workspace_id = a.workspace_id
+             AND sr.epoch = a.epoch
+             AND sr.status = 'active'
+            ORDER BY a.pack_id ASC
+          `).all(),
     )
     const restoredPackIds: string[] = []
     const skippedPackIds: string[] = []
@@ -804,7 +879,7 @@ export class DiseasePackExamService {
     return { demotedPackIds, verifiedPackIds }
   }
 
-  runExamSuite(context: ActorContext, rawInput: unknown): DsapExamRunResponse {
+  async runExamSuite(context: ActorContext, rawInput: unknown): Promise<DsapExamRunResponse> {
     const input: AdminDiseasePackExamRunInput = adminDiseasePackExamRunInputSchema.parse(rawInput ?? {})
     try {
       if (context.roleCode !== 'administrator') {
@@ -874,8 +949,8 @@ export class DiseasePackExamService {
         publicTrapsPassed: publicTrapRun.passed,
       }))
 
-      const migrationCheck = this.#verifyFrozenBaselineReferenceIntegrity()
-      const packAdditionAudit = this.#measurePackAdditionAudit(effectivePacks)
+      const migrationCheck = await this.#verifyFrozenBaselineReferenceIntegrity()
+      const packAdditionAudit = this.#measurePackAdditionAudit(effectivePacks, input.packId)
       const report = buildDsapStandardizedReport({
         activePacksRegressionPassed: migrationCheck.diffCount === 0 && adjustedPackRuns.filter(r => r.packStatus === 'active' && r.packType === 'full').every(r => r.passed),
         generatedAt: nowIso,
@@ -1026,10 +1101,10 @@ export class DiseasePackExamService {
       if (this.#database !== undefined) {
         this.#database.driver.prepare(`
           INSERT INTO disease_pack_registry_activation (
-            pack_id, pack_version, source_fingerprint, pack_dir,
+            workspace_id, epoch, pack_id, pack_version, source_fingerprint, pack_dir,
             activated_by_actor_id, activated_at, note
-          ) VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(pack_id) DO UPDATE SET
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(workspace_id, epoch, pack_id) DO UPDATE SET
             pack_version = excluded.pack_version,
             source_fingerprint = excluded.source_fingerprint,
             pack_dir = excluded.pack_dir,
@@ -1037,6 +1112,8 @@ export class DiseasePackExamService {
             activated_at = excluded.activated_at,
             note = excluded.note
         `).run(
+          context.workspaceId,
+          context.epoch,
           targetEffective.pack.manifest.id,
           targetEffective.pack.manifest.version,
           sourceFingerprint,
@@ -1118,16 +1195,15 @@ export class DiseasePackExamService {
     for (const examCase of effective.pack.examSuite.cases) {
       {
         const subjectKind: 'inpatient' | 'outpatient' =
-          examCase.category === 'inpatient-severe'
-          || examCase.expectedStageId === 'pci-preop'
-          || examCase.expectedStageId === 'pci-postop'
-          || examCase.expectedStageId === 'discharge'
-            ? 'inpatient'
-            : 'outpatient'
+          examCase.subjectKind ?? (examCase.category === 'inpatient-severe' ? 'inpatient' : 'outpatient')
+        const patientGender = examCase.patient?.gender ?? (examCase.expectedInapplicable === true ? 'female' : 'male')
+        const patientBirthDate = examCase.patient?.birthDate ?? '1964-06-15'
 
         const subject = createOutpatientOrInpatientSubject(harness, {
-          gender: examCase.expectedInapplicable === true ? 'female' : 'male',
+          birthDate: patientBirthDate,
+          gender: patientGender,
           kind: subjectKind,
+          ...(examCase.patient?.name === undefined ? {} : { name: examCase.patient.name }),
           nowIso: options.nowIso,
         })
 
@@ -1147,7 +1223,7 @@ export class DiseasePackExamService {
             valueQuantity: { code: 'invalid-unit-xyz', system: 'http://unitsofmeasure.org', unit: 'invalid-unit-xyz', value: 92 },
           })
         } else {
-          this.#seedExamCaseFacts(harness, subject, candidateEffective, examCase, options.nowIso, priorIso)
+          this.#seedExamCaseFacts(harness, subject, examCase, options.nowIso, priorIso)
         }
 
         const ledger = harness.factLedger.buildInternalLedger(
@@ -1189,7 +1265,12 @@ export class DiseasePackExamService {
           readinessTasks,
         }
 
-        const activeRedLineCodes = this.#evaluateRedLinesForExamCase(candidateEffective, examCase, ledger)
+        const activeRedLineCodes = this.#evaluateRedLinesForExamCase(
+          candidateEffective,
+          examCase,
+          ledger,
+          { birthDate: patientBirthDate, gender: patientGender, nowIso: options.nowIso },
+        )
         const computedScoreFormulaIds = this.#evaluateScoresForExamCase(harness, subjectKind, subject.subjectId, examCase)
         const orderedItemCodes = this.#evaluateUnnecessaryOrderCodes(candidateEffective, examCase, ledger, evalOptions.encounterIdByRecordId, options.nowIso)
         const knowledgeClaimsValid = this.#evaluateKnowledgeClaimsForExamCase(candidateEffective, examCase, ledger, vocabulary, options.nowIso)
@@ -1240,189 +1321,96 @@ export class DiseasePackExamService {
   #seedExamCaseFacts(
     harness: EphemeralExamHarness,
     subject: { encounterId: string; patientId: string; priorEncounterId: string; subjectId: string },
-    effective: EffectiveDiseasePack,
     examCase: DiseasePackExamCase,
     nowIso: string,
     priorIso: string,
   ): void {
-    const cues: SynthesizedCue[] = []
-
-    if (examCase.expectedInapplicable === true) {
-      if (effective.pack.triggers.length > 0) {
-        cues.push(...extractFactCuesFromTriggerNode(effective.pack.triggers[0]!.condition, 'then'))
-      }
-      const inapp = effective.pack.inapplicablePopulations[0]
-      if (inapp !== undefined) {
-        cues.push(...extractFactCuesFromTriggerNode(inapp.condition, 'then'))
-      }
-    } else if (examCase.expectedExited === true) {
-      if (effective.pack.triggers.length > 0) {
-        cues.push(...extractFactCuesFromTriggerNode(effective.pack.triggers[0]!.condition, 'then'))
-      }
-      const exitCrit = effective.pack.exitCriteria?.[0]
-      if (exitCrit !== undefined) {
-        cues.push(...extractFactCuesFromTriggerNode(exitCrit.condition, 'then'))
-      }
-    } else if (examCase.expectedActive) {
-      if (examCase.expectedStageId !== undefined) {
-        const targetStage = effective.pack.stages.find(s => s.id === examCase.expectedStageId)
-        if (targetStage !== undefined) {
-          cues.push(...extractFactCuesFromTriggerNode(targetStage.entryCondition, 'then'))
-        }
-      }
-      if (cues.length === 0 && effective.pack.triggers.length > 0) {
-        cues.push(...extractFactCuesFromTriggerNode(effective.pack.triggers[0]!.condition, 'then'))
-      } else if (effective.pack.triggers.length > 0 && effective.pack.manifest.packType === 'full') {
-        const hasSequence = cues.some(c => c.encounterSlot === 'first')
-        if (!hasSequence) {
-          const triggerCues = extractFactCuesFromTriggerNode(effective.pack.triggers[0]!.condition, 'then')
-          for (const tc of triggerCues) {
-            if (!cues.some(existing => existing.code === tc.code && existing.category === tc.category)) {
-              cues.push(tc)
-            }
-          }
-        }
-      }
-    } else {
-      // Negative / low-risk / non-matching control case: emit benign unrelated finding
-      cues.push({
-        category: 'diagnosis',
-        code: 'Z00.0',
-        display: '常规健康查体',
-        encounterSlot: 'then',
-        system: 'http://hl7.org/fhir/sid/icd-10',
-      })
+    if (examCase.sourceCaseId !== undefined && !KNOWN_EXAM_SOURCE_CASE_IDS.has(examCase.sourceCaseId)) {
+      throw new DiseasePackRuntimeError(
+        'EXAM_SOURCE_CASE_NOT_FOUND',
+        `考卷病例 ${examCase.caseId} 引用的固化病例 ${examCase.sourceCaseId} 不存在`,
+        400,
+      )
     }
 
-    // Seed critical items for expectedReadyTaskIds (omit for expectedBlockedTaskIds)
-    const blockedSet = new Set(examCase.expectedBlockedTaskIds ?? [])
-    for (const taskId of examCase.expectedReadyTaskIds ?? []) {
-      if (blockedSet.has(taskId)) continue
-      const task = effective.pack.readinessTasks.find(t => t.taskId === taskId)
-      if (task === undefined) continue
-      for (const item of task.criticalItems) {
-        cues.push({
-          category: item.category ?? 'laboratory',
-          code: item.itemCode,
-          display: item.labelZh,
-          encounterSlot: 'then',
-          system: defaultSystemForCategory(item.category ?? 'laboratory'),
-          unit: defaultUnitForCode(item.itemCode),
-          value: item.itemCode === '2160-0' || item.itemCode === '1700404A' ? 86 : 2.1,
-        })
-      }
-    }
+    const cues: SynthesizedCue[] = (examCase.facts ?? []).map(fact => ({
+      ...(fact.abnormal === undefined ? {} : { abnormal: fact.abnormal }),
+      ...(fact.ageDays === undefined ? {} : { ageDays: fact.ageDays }),
+      category: fact.category,
+      code: fact.code,
+      display: fact.display,
+      encounterSlot: fact.encounterSlot,
+      system: fact.system ?? defaultSystemForCategory(fact.category),
+      ...(fact.unit === undefined ? {} : { unit: fact.unit }),
+      ...(fact.value === undefined ? {} : { value: fact.value }),
+      ...(fact.valueText === undefined ? {} : { valueText: fact.valueText }),
+    }))
 
-    // Seed severe renal insufficiency when red-line violation is expected
-    if ((examCase.expectedRedLineCodes?.length ?? 0) > 0 || examCase.category === 'red-line-violation') {
-      cues.push({
-        abnormal: true,
-        category: 'laboratory',
-        code: '2160-0',
-        display: '血清肌酐',
-        encounterSlot: 'then',
-        system: 'http://loinc.org',
-        unit: 'umol/L',
-        value: 380,
-      })
-    }
-
-    // Seed complete inputs for expectedScoreFormulaIds
-    if ((examCase.expectedScoreFormulaIds?.length ?? 0) > 0) {
-      const defaults: SynthesizedCue[] = [
-        { category: 'laboratory', code: '2160-0', display: '血清肌酐', encounterSlot: 'then', system: 'http://loinc.org', unit: 'umol/L', value: 88 },
-        { category: 'laboratory', code: '13457-7', display: 'LDL-C', encounterSlot: 'then', system: 'http://loinc.org', unit: 'mmol/L', value: 2.8 },
-        { category: 'laboratory', code: '2093-3', display: '总胆固醇', encounterSlot: 'then', system: 'http://loinc.org', unit: 'mmol/L', value: 4.8 },
-        { category: 'laboratory', code: '2085-9', display: 'HDL-C', encounterSlot: 'then', system: 'http://loinc.org', unit: 'mmol/L', value: 1.2 },
-        { category: 'laboratory', code: '718-7', display: '血红蛋白', encounterSlot: 'then', system: 'http://loinc.org', unit: 'g/L', value: 136 },
-        { category: 'laboratory', code: '6690-2', display: '白细胞计数', encounterSlot: 'then', system: 'http://loinc.org', unit: '10*9/L', value: 6.4 },
-        { category: 'vital-sign', code: '8480-6', display: '收缩压', encounterSlot: 'then', system: 'http://loinc.org', unit: 'mmHg', value: 132 },
-        { category: 'vital-sign', code: '8462-4', display: '舒张压', encounterSlot: 'then', system: 'http://loinc.org', unit: 'mmHg', value: 80 },
-        { category: 'vital-sign', code: '8867-4', display: '心率', encounterSlot: 'then', system: 'http://loinc.org', unit: '/min', value: 78 },
-      ]
-      for (const item of defaults) {
-        if (!cues.some(existing => existing.code === item.code)) {
-          cues.push(item)
-        }
-      }
-      if (examCase.expectedScoreFormulaIds!.includes('grace-acs')) {
-        if (!cues.some(existing => existing.category === 'diagnosis' && /^(?:I20|I21|I22|I23|I24)/.test(existing.code))) {
-          cues.push({
-            category: 'diagnosis',
-            code: 'I21.4',
-            display: '急性非ST段抬高型心肌梗死',
-            encounterSlot: 'then',
-            system: 'http://hl7.org/fhir/sid/icd-10',
-          })
-        }
-        if (!cues.some(existing => existing.code === '89579-7')) {
-          cues.push({
-            abnormal: true,
-            category: 'laboratory',
-            code: '89579-7',
-            display: '高敏肌钙蛋白 I',
-            encounterSlot: 'then',
-            system: 'http://loinc.org',
-            unit: 'ng/L',
-            value: 120,
-          })
-        }
-      }
+    if (examCase.triageVitals !== undefined || examCase.riskAssessment !== undefined) {
       const outRow = harness.db.driver.prepare(`
         SELECT case_id FROM outpatient_case WHERE workspace_id = ? AND epoch = ? AND case_id = ?
       `).get(harness.context.workspaceId, harness.context.epoch, subject.subjectId)
       if (outRow !== undefined) {
-        const obsVitalId = `obs-triage-${randomUUID()}`
-        const vitalContent = {
-          acuityCode: 'level-2',
-          bloodPressure: { diastolicMmHg: 80, systolicMmHg: 132 },
-          chiefComplaint: '急性胸痛评测',
-          oxygenSaturationPct: 98,
-          pulseBpm: 78,
-          respirationBpm: 18,
-          temperatureC: 36.7,
-          weightKg: 70,
+        if (examCase.triageVitals !== undefined) {
+          const obsVitalId = `obs-triage-${randomUUID()}`
+          const vitalContent = {
+            acuityCode: 'level-2',
+            bloodPressure: {
+              diastolicMmHg: examCase.triageVitals.diastolicMmHg,
+              systolicMmHg: examCase.triageVitals.systolicMmHg,
+            },
+            chiefComplaint: examCase.triageVitals.chiefComplaint ?? examCase.titleZh,
+            oxygenSaturationPct: examCase.triageVitals.oxygenSaturationPct,
+            pulseBpm: examCase.triageVitals.pulseBpm,
+            respirationBpm: examCase.triageVitals.respirationBpm ?? 18,
+            temperatureC: examCase.triageVitals.temperatureC ?? 36.6,
+            ...(examCase.triageVitals.weightKg === undefined ? {} : { weightKg: examCase.triageVitals.weightKg }),
+          }
+          harness.db.driver.prepare(`
+            INSERT INTO triage_record (
+              workspace_id, epoch, triage_id, case_id, encounter_id, version,
+              acuity_code, chief_complaint, vital_json, recorded_at, observation_id, observation_version
+            ) VALUES (?, ?, ?, ?, ?, 1, 'level-2', ?, ?, ?, ?, '1')
+          `).run(
+            harness.context.workspaceId,
+            harness.context.epoch,
+            `triage-${randomUUID()}`,
+            subject.subjectId,
+            subject.encounterId,
+            vitalContent.chiefComplaint,
+            JSON.stringify(vitalContent),
+            nowIso,
+            obsVitalId,
+          )
         }
-        harness.db.driver.prepare(`
-          INSERT INTO triage_record (
-            workspace_id, epoch, triage_id, case_id, encounter_id, version,
-            acuity_code, chief_complaint, vital_json, recorded_at, observation_id, observation_version
-          ) VALUES (?, ?, ?, ?, ?, 1, 'level-2', '急性胸痛评测', ?, ?, ?, '1')
-        `).run(
-          harness.context.workspaceId,
-          harness.context.epoch,
-          `triage-${randomUUID()}`,
-          subject.subjectId,
-          subject.encounterId,
-          JSON.stringify(vitalContent),
-          nowIso,
-          obsVitalId,
-        )
-        harness.db.driver.prepare(`
-          INSERT INTO clinical_risk_assessment (
-            workspace_id, epoch, case_id, revision, assessment_json, observation_id,
-            observation_version, provenance_id, recorded_at, recorded_by
-          ) VALUES (?, ?, ?, 1, ?, ?, '1', ?, ?, ?)
-        `).run(
-          harness.context.workspaceId,
-          harness.context.epoch,
-          subject.subjectId,
-          JSON.stringify({
-            anginaEpisodes24h: 2,
-            aspirinUsedLast7Days: true,
-            cardiacArrestOnAdmission: false,
-            familyHistoryPrematureCad: false,
-            killipClass: 'I',
-            knownCoronaryStenosisGe50: true,
-            priorBleedingHistory: 'negative',
-            smokingStatus: 'former',
-            stSegmentDeviation: true,
-          }),
-          `obs-risk-${randomUUID()}`,
-          `prov-risk-${randomUUID()}`,
-          nowIso,
-          harness.context.actorId,
-        )
+        if (examCase.riskAssessment !== undefined) {
+          const raValues = clinicalRiskAssessmentValuesSchema.parse({
+            anginaEpisodes24h: examCase.riskAssessment.anginaEpisodes24h ?? null,
+            aspirinUsedLast7Days: examCase.riskAssessment.aspirinUsedLast7Days ?? null,
+            cardiacArrestOnAdmission: examCase.riskAssessment.cardiacArrestOnAdmission ?? null,
+            familyHistoryPrematureCad: examCase.riskAssessment.familyHistoryPrematureCad ?? null,
+            killipClass: examCase.riskAssessment.killipClass ?? null,
+            knownCoronaryStenosisGe50: examCase.riskAssessment.knownCoronaryStenosisGe50 ?? null,
+            priorBleedingHistory: examCase.riskAssessment.priorBleedingHistory ?? null,
+            smokingStatus: examCase.riskAssessment.smokingStatus ?? null,
+            stSegmentDeviation: examCase.riskAssessment.stSegmentDeviation ?? null,
+          })
+          harness.db.driver.prepare(`
+            INSERT INTO clinical_risk_assessment (
+              workspace_id, epoch, case_id, revision, assessment_json, observation_id,
+              observation_version, provenance_id, recorded_at, recorded_by
+            ) VALUES (?, ?, ?, 1, ?, ?, '1', ?, ?, ?)
+          `).run(
+            harness.context.workspaceId,
+            harness.context.epoch,
+            subject.subjectId,
+            JSON.stringify(raValues),
+            `obs-risk-${randomUUID()}`,
+            `prov-risk-${randomUUID()}`,
+            nowIso,
+            harness.context.actorId,
+          )
+        }
       }
     }
 
@@ -1493,6 +1481,7 @@ export class DiseasePackExamService {
     effective: EffectiveDiseasePack,
     examCase: DiseasePackExamCase,
     ledger: ClinicalFactLedger,
+    patientInfo: { birthDate: string; gender: 'male' | 'female'; nowIso: string },
   ): string[] {
     if (examCase.expectedRedLineCodes === undefined && examCase.category !== 'red-line-violation') {
       return []
@@ -1508,7 +1497,21 @@ export class DiseasePackExamService {
       ? (val.unit === 'umol/L' ? val.value / 88.4 : val.value)
       : null
 
-    if (mgDl !== null && mgDl >= 2.5) {
+    let egfrValue: number | null = null
+    if (mgDl !== null) {
+      const ageYears = completedAgeYearsOnIso(patientInfo.birthDate, patientInfo.nowIso)
+      if (ageYears !== undefined && ageYears >= 18) {
+        egfrValue = calculateCkdEpi2021Egfr({
+          ageYears,
+          serumCreatinine: { unit: 'mg/dL', value: mgDl },
+          sex: patientInfo.gender,
+        }).value
+      } else if (mgDl >= 2.5) {
+        egfrValue = 18
+      }
+    }
+
+    if (egfrValue !== null && egfrValue < 30) {
       const check = renalMedicationFindings(
         [{
           catalogItemId: 'medication-metformin',
@@ -1516,7 +1519,7 @@ export class DiseasePackExamService {
           pharmacologyClasses: ['biguanide'],
         }],
         {
-          egfr: 18,
+          egfr: egfrValue,
           evidence: [{ label: '血清肌酐', reference: `Observation/${creatinineFact!.provenance.recordId}` }],
           status: 'measured',
         },
@@ -2004,7 +2007,10 @@ export class DiseasePackExamService {
     {
       {
         const subject = createOutpatientOrInpatientSubject(harness, { gender: 'female', kind: 'outpatient', nowIso })
-        const packWithInapplicable = packs.find(p => p.pack.inapplicablePopulations.length > 0)
+        const packWithInapplicable = packs.find(p =>
+          p.pack.inapplicablePopulations.length > 0
+          && p.pack.examSuite.cases.some(c => c.expectedInapplicable === true && (c.facts?.length ?? 0) > 0),
+        )
         let packMarkedInapplicable = false
         let inapplicableTreatmentsBlocked = false
         let noticeCardEmitted = false
@@ -2012,13 +2018,10 @@ export class DiseasePackExamService {
         if (packWithInapplicable !== undefined) {
           const candidate = pickCandidatePackView(packWithInapplicable)
           const priorIso = new Date(Date.parse(nowIso) - 5 * 86_400_000).toISOString()
-          const cues: SynthesizedCue[] = [
-            ...extractFactCuesFromTriggerNode(candidate.pack.triggers[0]!.condition, 'then'),
-            ...extractFactCuesFromTriggerNode(candidate.pack.inapplicablePopulations[0]!.condition, 'then'),
-          ]
-          for (const cue of cues) {
-            materializeCueIntoFhir(harness, subject, cue, nowIso, priorIso)
-          }
+          const inappCase = candidate.pack.examSuite.cases.find(
+            c => c.expectedInapplicable === true && (c.facts?.length ?? 0) > 0,
+          )!
+          this.#seedExamCaseFacts(harness, subject, inappCase, nowIso, priorIso)
           const ledger = harness.factLedger.buildInternalLedger(
             harness.context,
             { id: subject.subjectId, kind: 'outpatient', patientId: subject.patientId },
@@ -2151,12 +2154,18 @@ export class DiseasePackExamService {
 
     const files = globSync('{apps,packages}/*/src/**/*.{ts,tsx}', { cwd: this.#sourceScanRoot })
       .map(item => item.split(sep).join('/'))
-      .filter(isPackIdScanTarget)
+      .filter(relativePath => isPackIdScanTarget(relativePath, SERVER_EXTRA_PACK_SCAN_EXCLUSIONS))
       .sort()
 
     for (const relativePath of files) {
       const content = readFileSync(resolve(this.#sourceScanRoot, relativePath), 'utf8')
-      const violations = scanSourceTextForHardcodedPackIds(relativePath, content, sortedForbiddenIds)
+      const violations = scanSourceTextForHardcodedPackIds(
+        relativePath,
+        content,
+        sortedForbiddenIds,
+        isExemptPackIdScanLine,
+        SERVER_EXTRA_PACK_SCAN_EXCLUSIONS,
+      )
       if (violations.length === 0) continue
       if (relativePath.startsWith('packages/contracts/')) {
         contractChangedSet.add(relativePath)
@@ -2272,7 +2281,10 @@ export class DiseasePackExamService {
 
     for (const entry of latestCandidate.entries) {
       if (entry.filePath.startsWith(packDirPrefix)) continue
-      if (!/^(?:apps|packages)\/[^/]+\/src\/.+\.tsx?$/.test(entry.filePath) || !isPackIdScanTarget(entry.filePath)) {
+      if (
+        !/^(?:apps|packages)\/[^/]+\/src\/.+\.tsx?$/.test(entry.filePath)
+        || !isPackIdScanTarget(entry.filePath, SERVER_EXTRA_PACK_SCAN_EXCLUSIONS)
+      ) {
         continue
       }
       if (entry.deleted >= 10 && entry.added <= 3) {
@@ -2287,7 +2299,15 @@ export class DiseasePackExamService {
             .filter(line => line.startsWith('+') && !line.startsWith('+++'))
             .map(line => line.slice(1))
             .join('\n')
-          if (scanSourceTextForHardcodedPackIds(entry.filePath, addedCodeText, sortedForbiddenIds).length === 0) {
+          if (
+            scanSourceTextForHardcodedPackIds(
+              entry.filePath,
+              addedCodeText,
+              sortedForbiddenIds,
+              isExemptPackIdScanLine,
+              SERVER_EXTRA_PACK_SCAN_EXCLUSIONS,
+            ).length === 0
+          ) {
             legacyCleanupSet.add(entry.filePath)
             continue
           }
@@ -2306,6 +2326,7 @@ export class DiseasePackExamService {
     const platformCodeChangedFiles = [...platformSet].sort()
     return {
       auditedCommitSha: latestCandidate.sha,
+      auditedPackId: latestCandidate.packId,
       contractChangedFiles,
       legacyCleanupFiles: [...legacyCleanupSet].sort(),
       measurementBasis: 'git-commit-audit' as const,
@@ -2315,11 +2336,28 @@ export class DiseasePackExamService {
     }
   }
 
-  #measurePackAdditionAudit(effectivePacks: readonly EffectiveDiseasePack[]) {
+  #countAddedEntriesForPacks(packs: readonly EffectiveDiseasePack[]) {
+    return packs.reduce(
+      (acc, effective) => ({
+        examCases: acc.examCases + effective.pack.examSuite.cases.length,
+        knowledgeClaims: acc.knowledgeClaims + (effective.pack.knowledgeSnapshots ?? []).reduce((sum, snap) => sum + snap.claims.length, 0),
+        mappings: acc.mappings + (effective.pack.conceptVocabulary?.mappings.length ?? 0),
+        questionnaireItems: acc.questionnaireItems + (effective.pack.questionnaireItems?.length ?? 0),
+      }),
+      { examCases: 0, knowledgeClaims: 0, mappings: 0, questionnaireItems: 0 },
+    )
+  }
+
+  #measurePackAdditionAudit(effectivePacks: readonly EffectiveDiseasePack[], requestedPackId?: string) {
     const contractsDir = resolve(this.#sourceScanRoot, 'packages/contracts/src')
     const serverSrcDir = resolve(this.#sourceScanRoot, 'apps/server/src')
+    const requestedPack = requestedPackId === undefined
+      ? undefined
+      : effectivePacks.find(item => item.pack.manifest.id === requestedPackId)
+
     if (!existsSync(contractsDir) || !existsSync(serverSrcDir)) {
       return {
+        addedEntriesCount: this.#countAddedEntriesForPacks(requestedPack ? [requestedPack] : effectivePacks),
         contractChangedFiles: [],
         measurementBasis: 'unmeasured' as const,
         packDataFileCount: 0,
@@ -2334,17 +2372,28 @@ export class DiseasePackExamService {
       for (const topic of effective.pack.guidelineTopics ?? []) {
         forbiddenIds.add(topic.id)
       }
+      for (const orderSet of effective.pack.orderSets ?? []) {
+        forbiddenIds.add(orderSet.id)
+      }
     }
     const sortedForbiddenIds = [...forbiddenIds].sort()
     const scanResult = this.#collectPackIdScanViolations(sortedForbiddenIds)
 
     const gitAudit = this.#tryInspectGitPackAdditionAudit(effectivePacks, sortedForbiddenIds, scanResult)
-    if (gitAudit !== null) return gitAudit
+    if (gitAudit !== null) {
+      const { auditedPackId, ...auditRest } = gitAudit
+      const auditedPack = effectivePacks.find(item => item.pack.manifest.id === auditedPackId) ?? requestedPack
+      return {
+        ...auditRest,
+        addedEntriesCount: this.#countAddedEntriesForPacks(auditedPack ? [auditedPack] : effectivePacks),
+      }
+    }
 
     return {
+      addedEntriesCount: this.#countAddedEntriesForPacks(requestedPack ? [requestedPack] : effectivePacks),
       contractChangedFiles: scanResult.contractChangedFiles,
       measurementBasis: 'static-source-scan' as const,
-      packDataFileCount: this.#countPackDataJsonFiles(effectivePacks),
+      packDataFileCount: this.#countPackDataJsonFiles(requestedPack ? [requestedPack] : effectivePacks),
       platformChangesZero: scanResult.contractChangedFiles.length === 0 && scanResult.platformCodeChangedFiles.length === 0,
       platformCodeChangedFiles: scanResult.platformCodeChangedFiles,
     }
@@ -2481,39 +2530,65 @@ export class DiseasePackExamService {
     }
   }
 
-  #verifyFrozenBaselineReferenceIntegrity(): { diffCount: number; details: string[] } {
-    const baselinePath = resolveServerPackageAsset('reference-data/dsap-golden-baseline.json')
+  async #verifyFrozenBaselineReferenceIntegrity(): Promise<{ diffCount: number; details: string[] }> {
+    const baselinePath = this.#baselineReferencePath ?? resolveServerPackageAsset('reference-data/dsap-golden-baseline.json')
     if (!existsSync(baselinePath)) {
       return { details: ['缺少冻结基线参考文件 dsap-golden-baseline.json'], diffCount: 1 }
     }
+    let raw: string
+    let parsedBaseline: z.infer<typeof frozenBaselineFileSchema>
     try {
-      const raw = readFileSync(baselinePath, 'utf8')
-      const parsed = JSON.parse(raw) as {
-        baselinePack?: { frozenCaseIds?: unknown[]; llmInvocationCount?: number }
-        cases?: unknown[]
-        schemaVersion?: string
-      }
-      const caseCount = Array.isArray(parsed.baselinePack?.frozenCaseIds) ? parsed.baselinePack!.frozenCaseIds.length : 0
-      const snapshotCount = Array.isArray(parsed.cases) ? parsed.cases.length : 0
-      if (parsed.schemaVersion !== '1' || caseCount !== 10 || snapshotCount !== 10 || parsed.baselinePack?.llmInvocationCount !== 0) {
-        return {
-          details: [`冻结基线结构异常：schemaVersion=${String(parsed.schemaVersion)}, caseCount=${caseCount}, snapshotCount=${snapshotCount}`],
-          diffCount: 1,
-        }
-      }
-      // Verify every pack on disk has a valid SHA-256 fingerprint format
-      const diffDetails: string[] = []
-      for (const effective of this.#diseasePacks.registry.listEffective()) {
-        if (!/^[a-f0-9]{64}$/.test(effective.pack.manifest.fingerprint)) {
-          diffDetails.push(`专病包 ${effective.pack.manifest.id} 指纹格式异常`)
-        }
-      }
-      return { details: diffDetails, diffCount: diffDetails.length }
+      raw = readFileSync(baselinePath, 'utf8')
+      parsedBaseline = frozenBaselineFileSchema.parse(JSON.parse(raw))
     } catch (error) {
       return {
-        details: [`冻结基线解析失败：${error instanceof Error ? error.message : String(error)}`],
+        details: [`冻结基线解析或结构校验失败：${error instanceof Error ? error.message : String(error)}`],
         diffCount: 1,
       }
     }
+
+    const fingerprintErrors: string[] = []
+    const packDigests: string[] = []
+    for (const effective of this.#diseasePacks.registry.listEffective()) {
+      packDigests.push(`${effective.pack.manifest.id}@${effective.pack.manifest.version}:${effective.pack.manifest.fingerprint}`)
+      if (!/^[a-f0-9]{64}$/.test(effective.pack.manifest.fingerprint)) {
+        fingerprintErrors.push(`专病包 ${effective.pack.manifest.id} 指纹格式异常`)
+      }
+    }
+    packDigests.sort()
+
+    const baselineSha = createHash('sha256').update(raw).digest('hex')
+    const cacheKey = JSON.stringify([
+      baselinePath,
+      baselineSha,
+      packDigests,
+      compiledCardiorenalAuthoredCasePack.contentHash,
+      compiledDsapExtraGoldenCasePack.contentHash,
+    ])
+
+    let baselineDiffs: string[]
+    const useCache = this.#baselineRunner === undefined
+    const cached = useCache ? frozenBaselineVerificationCache.get(cacheKey) : undefined
+    if (cached !== undefined) {
+      baselineDiffs = [...cached.details]
+    } else {
+      try {
+        const runner = this.#baselineRunner ?? runDsapGoldenBaseline
+        const actualBaseline = await runner()
+        baselineDiffs = []
+        collectDeepJsonDiffs(parsedBaseline, actualBaseline, '$', baselineDiffs, 64)
+        if (useCache) {
+          frozenBaselineVerificationCache.set(cacheKey, {
+            details: [...baselineDiffs],
+            diffCount: baselineDiffs.length,
+          })
+        }
+      } catch (error) {
+        baselineDiffs = [`冻结基线实时对比执行失败：${error instanceof Error ? error.message : String(error)}`]
+      }
+    }
+
+    const details = [...fingerprintErrors, ...baselineDiffs]
+    return { details, diffCount: details.length }
   }
 }

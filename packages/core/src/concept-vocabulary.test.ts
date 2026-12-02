@@ -99,6 +99,7 @@ describe('concept-vocabulary core engine', () => {
     ])
     expect(resolvePharmacologyClassesFromVocabulary(['calcium-channel-blocker'])).toEqual([
       'ccb',
+      'antihypertensive',
       'cardiovascular-therapy',
       'pharmacology-class',
     ])

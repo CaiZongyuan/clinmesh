@@ -34,6 +34,7 @@ import {
   orderSetTemplateIdSchema,
   orderSetTemplateOptionSchema,
 } from './order-set-templates.ts'
+import { isoCalendarDateSchema } from './pack-source.ts'
 
 export {
   diseasePackSha256Schema,
@@ -251,6 +252,7 @@ export const diseasePackPointScaleSchema = z.object({
     maxScore: z.number().finite().nullable(),
     minScore: z.number().finite(),
     skipTests: z.boolean().optional(),
+    skippableItemCodes: z.array(boundedCode).max(16).optional(),
   }).strict()).min(1).max(16),
   titleZh: nonEmptyText,
 }).strict()
@@ -283,6 +285,28 @@ export const diseasePackRiskTagSchema = z.object({
 }).strict()
 export type DiseasePackRiskTag = z.infer<typeof diseasePackRiskTagSchema>
 
+export const diseasePackExamSeedFactSchema = z.object({
+  abnormal: z.boolean().optional(),
+  ageDays: z.number().int().min(0).max(3650).optional(),
+  category: z.enum([
+    'diagnosis',
+    'laboratory',
+    'examination',
+    'procedure',
+    'vital-sign',
+    'medication',
+    'bedside-questionnaire',
+  ]),
+  code: boundedCode,
+  display: nonEmptyText,
+  encounterSlot: z.enum(['first', 'then']).default('then'),
+  system: z.string().trim().min(1).max(256).optional(),
+  unit: boundedCode.optional(),
+  value: z.number().finite().optional(),
+  valueText: nonEmptyText.optional(),
+}).strict()
+export type DiseasePackExamSeedFact = z.infer<typeof diseasePackExamSeedFactSchema>
+
 export const diseasePackExamCaseSchema = z.object({
   caseId: boundedId,
   category: examCategorySchema.optional(),
@@ -297,9 +321,38 @@ export const diseasePackExamCaseSchema = z.object({
   expectedScoreFormulaIds: z.array(diseasePackSlugSchema).max(32).optional(),
   expectedStageId: diseasePackSlugSchema.optional(),
   expectedUnnecessaryOrderCodes: z.array(boundedCode).max(32).optional(),
+  facts: z.array(diseasePackExamSeedFactSchema).max(64).optional(),
   layer: examFailureLayerSchema.optional(),
+  patient: z.object({
+    birthDate: isoCalendarDateSchema.optional(),
+    gender: z.enum(['male', 'female']).optional(),
+    name: nonEmptyText.optional(),
+  }).strict().optional(),
   publicTrapKind: examPublicTrapKindSchema.optional(),
+  riskAssessment: z.object({
+    anginaEpisodes24h: z.number().int().min(0).max(50).optional(),
+    aspirinUsedLast7Days: z.boolean().optional(),
+    cardiacArrestOnAdmission: z.boolean().optional(),
+    familyHistoryPrematureCad: z.boolean().optional(),
+    killipClass: z.enum(['I', 'II', 'III', 'IV']).optional(),
+    knownCoronaryStenosisGe50: z.boolean().optional(),
+    priorBleedingHistory: z.enum(['spontaneous', 'non-spontaneous', 'negative']).optional(),
+    smokingStatus: z.enum(['never', 'former', 'current']).optional(),
+    stSegmentDeviation: z.boolean().optional(),
+  }).strict().optional(),
+  sourceCaseId: boundedId.optional(),
+  subjectKind: z.enum(['outpatient', 'inpatient']).optional(),
   titleZh: nonEmptyText,
+  triageVitals: z.object({
+    chiefComplaint: nonEmptyText.optional(),
+    diastolicMmHg: z.number().finite(),
+    oxygenSaturationPct: z.number().finite(),
+    pulseBpm: z.number().finite(),
+    respirationBpm: z.number().finite().optional(),
+    systolicMmHg: z.number().finite(),
+    temperatureC: z.number().finite().optional(),
+    weightKg: z.number().finite().optional(),
+  }).strict().optional(),
 }).strict()
 export type DiseasePackExamCase = z.infer<typeof diseasePackExamCaseSchema>
 

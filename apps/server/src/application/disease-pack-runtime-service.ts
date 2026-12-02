@@ -1705,7 +1705,8 @@ export class DiseasePackRuntimeService {
     const map: Record<string, string> = {}
     for (const resourceType of ['Observation', 'DiagnosticReport', 'Condition', 'MedicationRequest', 'Procedure'] as const) {
       let cursor: string | undefined
-      for (let page = 0; page < 20; page++) {
+      const seenCursors = new Set<string>()
+      for (;;) {
         const params = new URLSearchParams({ _count: '100', patient: `Patient/${patientId}` })
         if (cursor) params.set('_cursor', cursor)
         const bundle = this.#fhir.search(context, resourceType, params)
@@ -1718,7 +1719,8 @@ export class DiseasePackRuntimeService {
           map[parsed.data.id] = encId
           map[`${parsed.data.resourceType}/${parsed.data.id}`] = encId
         }
-        if (!bundle.nextCursor || bundle.nextCursor === cursor) break
+        if (!bundle.nextCursor || bundle.nextCursor === cursor || seenCursors.has(bundle.nextCursor)) break
+        seenCursors.add(bundle.nextCursor)
         cursor = bundle.nextCursor
       }
     }

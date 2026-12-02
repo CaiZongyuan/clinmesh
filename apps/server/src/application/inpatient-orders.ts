@@ -5,6 +5,7 @@ import type { InpatientSurgeryAutoStopOrderPreview } from '@clinmesh/contracts/i
 import { z } from 'zod'
 import { v7 as uuidv7 } from 'uuid'
 import type { ActorContext } from './command-executor.ts'
+import { SHANGHAI_OFFSET_MS, formatShanghaiDateBucket } from '@clinmesh/core/as-of-cutoff'
 import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
 import { inpatientMedicationConfigSchema as medicationConfigSchema, inpatientMedicationMissingFields, resolveCatalogMedicationRoutes } from './inpatient-medication-config.ts'
 import { InpatientError, type InpatientService } from './inpatient-service.ts'
@@ -434,9 +435,9 @@ export class InpatientOrders {
   }
   expandOrder(context: ActorContext, order: OrderRow, from: string, through: string, effects: Effects) {
     if (order.duration !== 'long' || order.frequency_code === 'PRN' || order.state !== 'verified' || order.verified_at === null) return
-    const first = Math.floor((Date.parse(from) + 28800000) / 86400000), last = Math.floor((Date.parse(through) + 28800000) / 86400000)
+    const first = Math.floor((Date.parse(from) + SHANGHAI_OFFSET_MS) / 86400000), last = Math.floor((Date.parse(through) + SHANGHAI_OFFSET_MS) / 86400000)
     for (let day = first; day <= last; day += 1) for (const hour of medicationScheduledHours(order.frequency_code)) {
-      const time = day * 86400000 + hour * 3600000 - 28800000
+      const time = day * 86400000 + hour * 3600000 - SHANGHAI_OFFSET_MS
       if (time >= Date.parse(order.verified_at)) this.createExecution(context, order, new Date(time).toISOString(), undefined, effects)
     }
   }
@@ -645,4 +646,4 @@ const executionRowSchema = z.object({ execution_id: z.string(), order_id: z.stri
 type OrderRow = z.infer<typeof orderRowSchema>
 type ExecutionRow = z.infer<typeof executionRowSchema>
 type Effects = Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }>
-export function businessDate(time: string) { return new Date(Date.parse(time) + 28800000).toISOString().slice(0,10) }
+export function businessDate(time: string) { return formatShanghaiDateBucket(time) }

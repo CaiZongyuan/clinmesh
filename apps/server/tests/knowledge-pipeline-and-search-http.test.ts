@@ -512,7 +512,12 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
     const hsTnPack = buildSignedPack({
       conceptVocabulary: exactPackVocab,
       examSuite: {
-        cases: [{ caseId: 'hs-case-1', expectedActive: true, titleZh: '高敏肌钙蛋白触发例' }],
+        cases: [{
+          caseId: 'hs-case-1',
+          expectedActive: true,
+          facts: [{ category: 'laboratory', code: '89579-7', display: '高敏心肌肌钙蛋白 I', unit: 'ng/L', value: 120 }],
+          titleZh: '高敏肌钙蛋白触发例',
+        }],
         passThreshold: 0.8,
       },
       knowledgeSnapshots: [

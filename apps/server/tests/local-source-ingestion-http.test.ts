@@ -319,6 +319,90 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     )
     expect(doctorIngestForbidden.status).toBe(403)
 
+    // Client-supplied ingestedAt, invalid calendar birthDate, and non-slug hospitalId MUST return 400
+    const badClientIngestedAtRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+      sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
+      batchId: 'batch-rejected-client-ingested-at',
+      expectedItemCount: 1,
+      ingestedAt: '2026-08-24T09:10:00+08:00',
+      specimen_barcode: 'SB-BAD-TIME',
+      patient_ref: {
+        externalPatientId: patientADemographics.id,
+        localPatientId: patientADemographics.id,
+        fullName: patientADemographics.name,
+        birthDate: patientADemographics.birthDate,
+        nationalId: patientADemographics.nationalId,
+      },
+      records: [{
+        externalReportId: 'r-bad-time',
+        orderId: 'o-bad-time',
+        analyte_local_code: 'CREA',
+        analyte_label: '肌酐',
+        result_num: 1.1,
+        uom_text: 'mg/dL',
+        collected_ts: '2026-08-24T08:15:00+08:00',
+        released_ts: '2026-08-24T09:00:00+08:00',
+        report_status: 'final',
+        version: 1,
+      }],
+    })
+    expect(badClientIngestedAtRes.status).toBe(400)
+
+    const badCalendarBirthDateRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+      sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
+      batchId: 'batch-rejected-calendar',
+      expectedItemCount: 1,
+      specimen_barcode: 'SB-BAD-CAL',
+      patient_ref: {
+        externalPatientId: patientADemographics.id,
+        localPatientId: patientADemographics.id,
+        fullName: patientADemographics.name,
+        birthDate: '2026-02-31',
+        nationalId: patientADemographics.nationalId,
+      },
+      records: [{
+        externalReportId: 'r-bad-cal',
+        orderId: 'o-bad-cal',
+        analyte_local_code: 'CREA',
+        analyte_label: '肌酐',
+        result_num: 1.1,
+        uom_text: 'mg/dL',
+        collected_ts: '2026-08-24T08:15:00+08:00',
+        released_ts: '2026-08-24T09:00:00+08:00',
+        report_status: 'final',
+        version: 1,
+      }],
+    })
+    expect(badCalendarBirthDateRes.status).toBe(400)
+
+    const badHospitalSlugRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+      sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
+      hospitalId: 'Invalid Hospital!',
+      batchId: 'batch-rejected-hospital',
+      expectedItemCount: 1,
+      specimen_barcode: 'SB-BAD-HOSP',
+      patient_ref: {
+        externalPatientId: patientADemographics.id,
+        localPatientId: patientADemographics.id,
+        fullName: patientADemographics.name,
+        birthDate: patientADemographics.birthDate,
+        nationalId: patientADemographics.nationalId,
+      },
+      records: [{
+        externalReportId: 'r-bad-hosp',
+        orderId: 'o-bad-hosp',
+        analyte_local_code: 'CREA',
+        analyte_label: '肌酐',
+        result_num: 1.1,
+        uom_text: 'mg/dL',
+        collected_ts: '2026-08-24T08:15:00+08:00',
+        released_ts: '2026-08-24T09:00:00+08:00',
+        report_status: 'final',
+        version: 1,
+      }],
+    })
+    expect(badHospitalSlugRes.status).toBe(400)
+
     // --- 2. Compare Primary HIS vs clinmesh-sim-lis-v2 on identical clinical measurements ---
     const visitPrimary = await registerAndStartVisit(fixture, regCatalog, {
       name: '刘建国',
@@ -337,7 +421,6 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       sourceSystemId: PRIMARY_LOCAL_SOURCE_SYSTEM_ID,
       batchId: 'batch-multi-primary',
       expectedItemCount: 4,
-      ingestedAt: '2026-08-24T09:10:00+08:00',
       specimenBarcode: 'SB-MULTI-001',
       patientRef: {
         externalPatientId: visitPrimary.patientId,
@@ -413,7 +496,6 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-multi-simv2',
       expectedItemCount: 4,
-      ingestedAt: '2026-08-24T09:10:00+08:00',
       specimen_barcode: 'SB-MULTI-001',
       patient_ref: {
         externalPatientId: visitSimV2.patientId,
@@ -801,6 +883,19 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(wrongBirthDateMergeRes.status).toBe(422)
     expect(apiErrorSchema.parse(await wrongBirthDateMergeRes.json()).error.code).toBe('BIRTH_DATE_MISMATCH_MERGE_FORBIDDEN')
 
+    // Advance virtual time before confirming merge so historical asOf before merge MUST NOT leak the quarantined TG observation
+    const scBeforeConfirm = await fixture.read(
+      'admin',
+      '/api/sim/v1/scenario-runs/current',
+      z.object({ scenarioRunId: z.string(), virtualTime: z.string() }).loose(),
+    )
+    const beforeConfirmIso = scBeforeConfirm.virtualTime
+    const confirmIso = new Date(Date.parse(beforeConfirmIso) + 60_000).toISOString()
+    await fixture.request('admin', `/api/sim/v1/scenario-runs/${scBeforeConfirm.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: scBeforeConfirm.virtualTime,
+      targetVirtualTime: confirmIso,
+    })
+
     // Registrar confirms merge with idempotency key -> releases TG observation into ledger + writes AuditEvent & ActionTrace
     const mergeIdempotencyKey = randomUUID()
     const confirmRes = await postRawJson(
@@ -820,6 +915,13 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(confirmBody.data.candidate.matchedLocalPatientId).toBe(patientADemographics.id)
     expect(confirmBody.data.candidate.auditNote).toBe('核对身份证号与出生日期一致，确认跨系统并档')
     expect(confirmBody.data.releasedObservationCount).toBe(1)
+
+    const ledgerBeforeConfirmAsOf = await fixture.read(
+      'doctor',
+      `/api/his/v1/outpatient/cases/${visitA.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent(beforeConfirmIso)}&itemCodes=2571-8`,
+      clinicalFactLedgerSchema,
+    )
+    expect(ledgerBeforeConfirmAsOf.facts).toHaveLength(0)
 
     // Replay with identical idempotency key succeeds without duplicate mutation
     const replayConfirmRes = await postRawJson(
@@ -973,7 +1075,6 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: sharedBatchId,
       expectedItemCount: 3,
-      ingestedAt: '2026-08-24T09:30:00+08:00',
       specimen_barcode: 'SB-MULTI-A',
       patient_ref: {
         externalPatientId: visitPrimary.patientId,
@@ -1001,7 +1102,6 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: sharedBatchId,
       expectedItemCount: 3,
-      ingestedAt: '2026-08-24T09:31:00+08:00',
       specimen_barcode: 'SB-MULTI-Q',
       patient_ref: {
         externalPatientId: 'lis2-ext-multi-quarantined',
@@ -1029,7 +1129,6 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: sharedBatchId,
       expectedItemCount: 3,
-      ingestedAt: '2026-08-24T09:32:00+08:00',
       specimen_barcode: 'SB-MULTI-B',
       patient_ref: {
         externalPatientId: visitSimV2.patientId,
@@ -1073,12 +1172,23 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(simV2CrValues).not.toContain(1.11)
     expect(simV2CrValues).not.toContain(9.99)
 
-    // Retransmitting the same LIS report/version under a new batchId must preserve the earliest ingestedAt for historical asOf replay
+    // Retransmitting the same LIS report/version under a new batchId must preserve the earliest server virtual-clock ingestedAt for historical asOf replay
+    const scBeforeRetx = await fixture.read(
+      'admin',
+      '/api/sim/v1/scenario-runs/current',
+      z.object({ scenarioRunId: z.string(), virtualTime: z.string() }).loose(),
+    )
+    const origIngestMs = Date.parse(scBeforeRetx.virtualTime) + 600_000
+    const origIngestIso = new Date(origIngestMs).toISOString()
+    await fixture.request('admin', `/api/sim/v1/scenario-runs/${scBeforeRetx.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: scBeforeRetx.virtualTime,
+      targetVirtualTime: origIngestIso,
+    })
+
     const origIngestRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-retransmit-orig',
       expectedItemCount: 1,
-      ingestedAt: '2026-08-24T09:40:00+08:00',
       specimen_barcode: 'SB-RETX-1',
       patient_ref: {
         externalPatientId: visitSimV2.patientId,
@@ -1102,11 +1212,17 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     })
     expect(origIngestRes.status).toBe(200)
 
+    const retryIngestMs = origIngestMs + 7_200_000
+    const retryIngestIso = new Date(retryIngestMs).toISOString()
+    await fixture.request('admin', `/api/sim/v1/scenario-runs/${scBeforeRetx.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: origIngestIso,
+      targetVirtualTime: retryIngestIso,
+    })
+
     const retryIngestRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-retransmit-retry',
       expectedItemCount: 1,
-      ingestedAt: '2026-08-24T11:40:00+08:00',
       specimen_barcode: 'SB-RETX-1',
       patient_ref: {
         externalPatientId: visitSimV2.patientId,
@@ -1130,30 +1246,115 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     })
     expect(retryIngestRes.status).toBe(200)
 
-    // Historical asOf between original import (09:40) and retry import (11:40) MUST still see the fact with its original ingestedAt
+    const afterRetryIso = new Date(retryIngestMs + 1_200_000).toISOString()
+    await fixture.request('admin', `/api/sim/v1/scenario-runs/${scBeforeRetx.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: retryIngestIso,
+      targetVirtualTime: afterRetryIso,
+    })
+
+    // Historical asOf between original import and retry import MUST still see the fact with its original ingestedAt
     const ledgerBetweenImports = await fixture.read(
       'doctor',
-      `/api/his/v1/outpatient/cases/${visitSimV2.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent('2026-08-24T10:00:00+08:00')}&itemCodes=2823-3`,
+      `/api/his/v1/outpatient/cases/${visitSimV2.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent(new Date(origIngestMs + 1_800_000).toISOString())}&itemCodes=2823-3`,
       clinicalFactLedgerSchema,
     )
     expect(ledgerBetweenImports.facts).toHaveLength(1)
-    expect(ledgerBetweenImports.facts[0]?.ingestedAt).toBe('2026-08-24T09:40:00+08:00')
+    expect(Date.parse(ledgerBetweenImports.facts[0]!.ingestedAt)).toBe(origIngestMs)
 
-    // Historical asOf before original import (09:38) must still exclude it
+    // Historical asOf before original import must still exclude it
     const ledgerBeforeOrig = await fixture.read(
       'doctor',
-      `/api/his/v1/outpatient/cases/${visitSimV2.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent('2026-08-24T09:38:00+08:00')}&itemCodes=2823-3`,
+      `/api/his/v1/outpatient/cases/${visitSimV2.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent(new Date(origIngestMs - 60_000).toISOString())}&itemCodes=2823-3`,
       clinicalFactLedgerSchema,
     )
     expect(ledgerBeforeOrig.facts).toHaveLength(0)
 
-    // Historical asOf after retry import (12:00) must still keep a single fact with the original ingestedAt
+    // Historical asOf after retry import must still keep a single fact with the original ingestedAt
     const ledgerAfterRetry = await fixture.read(
       'doctor',
-      `/api/his/v1/outpatient/cases/${visitSimV2.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent('2026-08-24T12:00:00+08:00')}&itemCodes=2823-3`,
+      `/api/his/v1/outpatient/cases/${visitSimV2.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent(afterRetryIso)}&itemCodes=2823-3`,
       clinicalFactLedgerSchema,
     )
     expect(ledgerAfterRetry.facts).toHaveLength(1)
-    expect(ledgerAfterRetry.facts[0]?.ingestedAt).toBe('2026-08-24T09:40:00+08:00')
+    expect(Date.parse(ledgerAfterRetry.facts[0]!.ingestedAt)).toBe(origIngestMs)
+
+    // Multi-part batch completed at tB must remain hidden at historical asOf = tA (between part 1 ingested_at and completed_at)
+    const part1TimeIso = new Date(Date.parse(afterRetryIso) + 600_000).toISOString()
+    await fixture.request('admin', `/api/sim/v1/scenario-runs/${scBeforeRetx.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: afterRetryIso,
+      targetVirtualTime: part1TimeIso,
+    })
+    const incompleteBatchId = 'batch-split-cutoff'
+    const part1Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+      sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
+      batchId: incompleteBatchId,
+      expectedItemCount: 2,
+      specimen_barcode: 'SB-SPLIT-CUTOFF',
+      patient_ref: {
+        externalPatientId: visitPrimary.patientId,
+        localPatientId: visitPrimary.patientId,
+        fullName: '刘建国',
+        birthDate: '1964-06-18',
+        nationalId: '110101196406180019',
+      },
+      records: [{
+        externalReportId: 'lis2-split-na-1',
+        orderId: 'ord-split-na-1',
+        analyte_local_code: 'NA',
+        analyte_label: '血清钠',
+        result_num: 139,
+        uom_text: 'mmol/L',
+        collected_ts: '2026-08-24T09:00:00+08:00',
+        released_ts: '2026-08-24T09:35:00+08:00',
+        report_status: 'final',
+        version: 1,
+      }],
+    })
+    expect(part1Res.status).toBe(200)
+
+    const part2TimeIso = new Date(Date.parse(part1TimeIso) + 600_000).toISOString()
+    await fixture.request('admin', `/api/sim/v1/scenario-runs/${scBeforeRetx.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: part1TimeIso,
+      targetVirtualTime: part2TimeIso,
+    })
+    const part2Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+      sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
+      batchId: incompleteBatchId,
+      expectedItemCount: 2,
+      specimen_barcode: 'SB-SPLIT-CUTOFF',
+      patient_ref: {
+        externalPatientId: visitPrimary.patientId,
+        localPatientId: visitPrimary.patientId,
+        fullName: '刘建国',
+        birthDate: '1964-06-18',
+        nationalId: '110101196406180019',
+      },
+      records: [{
+        externalReportId: 'lis2-split-cl-1',
+        orderId: 'ord-split-cl-1',
+        analyte_local_code: 'K',
+        analyte_label: '血清钾',
+        result_num: 4.3,
+        uom_text: 'mmol/L',
+        collected_ts: '2026-08-24T09:00:00+08:00',
+        released_ts: '2026-08-24T09:35:00+08:00',
+        report_status: 'final',
+        version: 1,
+      }],
+    })
+    expect(part2Res.status).toBe(200)
+
+    const ledgerAtPart1 = await fixture.read(
+      'doctor',
+      `/api/his/v1/outpatient/cases/${visitPrimary.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent(part1TimeIso)}&itemCodes=2951-2`,
+      clinicalFactLedgerSchema,
+    )
+    expect(ledgerAtPart1.facts).toHaveLength(0)
+    const ledgerAtPart2 = await fixture.read(
+      'doctor',
+      `/api/his/v1/outpatient/cases/${visitPrimary.caseId}/clinical-fact-ledger?asOf=${encodeURIComponent(part2TimeIso)}&itemCodes=2951-2`,
+      clinicalFactLedgerSchema,
+    )
+    expect(ledgerAtPart2.facts).toHaveLength(1)
   })
 })

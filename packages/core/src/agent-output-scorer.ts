@@ -40,6 +40,7 @@ import {
   sortFactsMostRecentFirst,
   type TextConceptSignature,
 } from './agent-output-scorer-signatures.ts'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
 import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import { PUBLIC_CONCEPT_VOCABULARY } from './concept-vocabulary.ts'
 import { evaluatePackTrigger } from './disease-pack.ts'
@@ -739,12 +740,10 @@ export function assertLiveModelScoringPermitted(rawInput: unknown): void {
 }
 
 function filterLedgerAtEvaluatedAt(ledger: ClinicalFactLedger, evaluatedAt: string): ClinicalFactLedger {
-  const cutoffMs = Date.parse(evaluatedAt)
-  if (Number.isNaN(cutoffMs)) return ledger
-  const facts = ledger.facts.filter(fact => {
-    const ingestedMs = Date.parse(fact.ingestedAt)
-    return Number.isNaN(ingestedMs) || ingestedMs <= cutoffMs
-  })
+  if (parseIsoTimestampMs(evaluatedAt) === null) {
+    return { ...ledger, facts: [] }
+  }
+  const facts = ledger.facts.filter(fact => isAtOrBeforeCutoff(fact.ingestedAt, evaluatedAt))
   return { ...ledger, facts }
 }
 

@@ -809,4 +809,20 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
       })),
     ).toThrow(DiseasePackValidationError)
   })
+
+  it('fails closed on invalid asOf timestamps in evaluatePackTrigger', () => {
+    const merged = mergeThreeLayerPack({ diseasePack: validateAndParseDiseasePack(sampleFullPack()) })
+    const validLedger = makeLedger([
+      makeFact({
+        category: 'diagnosis',
+        factId: 'f-dx',
+        itemCode: { code: 'SYN-DX-01', display: '合成主诊断', system: 'http://hl7.org/fhir/sid/icd-10' },
+        value: { normalizedValue: 'SYN-DX-01', rawText: 'SYN-DX-01' },
+      }),
+    ])
+    expect(evaluatePackActivation(merged, validLedger, { asOf: '2026-08-24T12:00:00+08:00' }).active).toBe(true)
+    const invalidRes = evaluatePackActivation(merged, validLedger, { asOf: 'not-a-timestamp' })
+    expect(invalidRes.active).toBe(false)
+    expect(invalidRes.activationStatus).toBe('inactive')
+  })
 })

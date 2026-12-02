@@ -48,7 +48,7 @@ import { insertSyntheticEcgReport } from './fixtures/synthetic-ecg-report.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
-describe('Coronary Migration (S5): Data Pack, Hospital Separation, Bedside Questionnaire & Provenance', () => {
+describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionnaire & Provenance', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {

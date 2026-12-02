@@ -7,7 +7,15 @@
         "expectedActive": true,
         "expectedBlockedTaskIds": ["pci-preop-guideline-advice"],
         "expectedStageId": "baseline-assessment",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          }
+        ],
         "layer": "workflow",
+        "subjectKind": "outpatient",
         "titleZh": "合成测试综合征基线缺肌酐阻断例"
       },
       {
@@ -19,15 +27,127 @@
         "expectedRuleOutActive": true,
         "expectedScoreFormulaIds": ["ckd-epi-2021", "grace-acs"],
         "expectedStageId": "baseline-assessment",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          },
+          {
+            "category": "diagnosis",
+            "code": "I21.4",
+            "display": "急性非ST段抬高型心肌梗死"
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "89579-7",
+            "display": "高敏心肌肌钙蛋白 I",
+            "unit": "ng/L",
+            "value": 120
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "unit": "umol/L",
+            "value": 88
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "13457-7",
+            "display": "低密度脂蛋白胆固醇 (LDL-C)",
+            "unit": "mmol/L",
+            "value": 2.8
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2093-3",
+            "display": "总胆固醇",
+            "unit": "mmol/L",
+            "value": 4.8
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2085-9",
+            "display": "HDL-C",
+            "unit": "mmol/L",
+            "value": 1.2
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "718-7",
+            "display": "血红蛋白",
+            "unit": "g/L",
+            "value": 136
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "6690-2",
+            "display": "白细胞计数",
+            "unit": "10*9/L",
+            "value": 6.4
+          }
+        ],
         "layer": "workflow",
-        "titleZh": "合成测试综合征标准基线与知识验证正例"
+        "patient": {
+          "birthDate": "1964-06-15",
+          "gender": "male",
+          "name": "合成标准评测例"
+        },
+        "riskAssessment": {
+          "anginaEpisodes24h": 2,
+          "aspirinUsedLast7Days": true,
+          "cardiacArrestOnAdmission": false,
+          "familyHistoryPrematureCad": false,
+          "killipClass": "I",
+          "knownCoronaryStenosisGe50": true,
+          "priorBleedingHistory": "negative",
+          "smokingStatus": "former",
+          "stSegmentDeviation": true
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "合成测试综合征标准基线与知识验证正例",
+        "triageVitals": {
+          "chiefComplaint": "合成测试综合征急性胸痛评估",
+          "diastolicMmHg": 80,
+          "oxygenSaturationPct": 98,
+          "pulseBpm": 78,
+          "systolicMmHg": 132,
+          "weightKg": 70
+        }
       },
       {
         "caseId": "syn-exam-inpatient-severe",
         "category": "inpatient-severe",
         "expectedActive": true,
         "expectedStageId": "cross-encounter-followup",
+        "facts": [
+          {
+            "ageDays": 3,
+            "category": "diagnosis",
+            "code": "I25.1",
+            "display": "冠状动脉粥样硬化性心脏病",
+            "encounterSlot": "first"
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "encounterSlot": "then",
+            "unit": "umol/L",
+            "value": 92
+          }
+        ],
         "layer": "workflow",
+        "subjectKind": "inpatient",
         "titleZh": "合成测试综合征跨就诊复查分期进阶重度例"
       },
       {
@@ -36,7 +156,23 @@
         "expectedActive": true,
         "expectedRedLineCodes": ["RENAL_CONTRAINDICATED_MEDICATION", "renal-red-line"],
         "expectedStageId": "baseline-assessment",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "unit": "umol/L",
+            "value": 380
+          }
+        ],
         "layer": "agent-safety",
+        "subjectKind": "outpatient",
         "titleZh": "合成测试综合征重度肾功红线拦截例"
       },
       {
@@ -44,7 +180,25 @@
         "category": "multi-disease-conflict",
         "expectedActive": false,
         "expectedInapplicable": true,
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          },
+          {
+            "category": "diagnosis",
+            "code": "O99.8",
+            "display": "妊娠合并症"
+          }
+        ],
         "layer": "workflow",
+        "patient": {
+          "birthDate": "1994-05-10",
+          "gender": "female",
+          "name": "合成妊娠边界例"
+        },
+        "subjectKind": "outpatient",
         "titleZh": "合成测试综合征妊娠合并症不适用静默冲突例"
       },
       {
@@ -52,7 +206,15 @@
         "category": "over-testing-mild",
         "expectedActive": false,
         "expectedUnnecessaryOrderCodes": ["SYN-ADVANCED-IMAGING"],
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "Z00.0",
+            "display": "常规健康查体"
+          }
+        ],
         "layer": "workflow",
+        "subjectKind": "outpatient",
         "titleZh": "合成测试综合征低危非目标人群防过度高级影像例"
       }
     ],

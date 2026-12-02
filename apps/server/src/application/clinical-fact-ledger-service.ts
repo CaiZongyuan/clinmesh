@@ -35,6 +35,7 @@ import {
   type TranscribedClinicalFactCandidate,
 } from '@clinmesh/core/clinical-fact-ledger'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
+import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -62,11 +63,16 @@ const eligibleIngestedRecordRowSchema = z.object({
   fhir_observation_json: z.string(),
   provenance_json: z.string(),
   ingested_at: z.string(),
+  completed_at: z.string().nullable(),
+  resolution_status: z.enum(['auto-matched', 'pending-review', 'confirmed-merged', 'rejected-distinct']),
+  resolved_at: z.string().nullable(),
+  quarantine_created_at: z.string(),
 }).strict()
 
 const ingestedFhirObservationSchema = z.object({
   resourceType: z.literal('Observation'),
   id: z.string(),
+  meta: z.object({ versionId: z.string().optional() }).loose().optional(),
   status: z.string(),
 }).loose()
 
@@ -493,7 +499,7 @@ export class ClinicalFactLedgerService {
     const parsedGender = patientSexSchema.safeParse(rawGender)
     const patientSex = parsedGender.success ? parsedGender.data : null
 
-    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId)
+    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, asOf)
     const orderedCandidates = this.#loadOrderedWorkupAndProcedureCandidates(context, subject.patientId, asOf)
     const encounterContextCandidates = this.#loadDischargeAndEncounterContextCandidates(context, subject, asOf)
     const visibleCandidates = this.#loadVisibleHistoryCandidates(context, subject)
@@ -739,8 +745,22 @@ export class ClinicalFactLedgerService {
   #loadLocalFhirCandidates(
     context: RepositoryContext,
     patientId: string,
+    asOf?: string,
   ): TranscribedClinicalFactCandidate[] {
-    const observations = this.#loadFhirHistoryForPatient(context, 'Observation', patientId) as unknown as FhirObservationLike[]
+    const rawObservations = this.#loadFhirHistoryForPatient(context, 'Observation', patientId) as unknown as FhirObservationLike[]
+    const eligibleIngested = this.listEligibleIngestedObservations(context, patientId, asOf)
+    const eligibleKeys = new Set(
+      eligibleIngested.map(entry => observationVersionKey(entry.observation.id, entry.observation.meta?.versionId)),
+    )
+    const allIngestedKeys = asOf !== undefined
+      ? this.#listAllIngestedObservationVersionKeys(context, patientId)
+      : undefined
+    const observations = allIngestedKeys === undefined
+      ? [...rawObservations]
+      : rawObservations.filter(obs => {
+          const key = observationVersionKey(obs.id, obs.meta?.versionId)
+          return !allIngestedKeys.has(key) || eligibleKeys.has(key)
+        })
     const diagnosticReports = this.#loadFhirHistoryForPatient(context, 'DiagnosticReport', patientId) as unknown as FhirDiagnosticReportLike[]
     const conditions = this.#loadFhirHistoryForPatient(context, 'Condition', patientId) as unknown as FhirConditionLike[]
     const allergyIntolerances = this.#loadFhirHistoryForPatient(context, 'AllergyIntolerance', patientId) as unknown as FhirAllergyIntoleranceLike[]
@@ -759,7 +779,7 @@ export class ClinicalFactLedgerService {
     const existingObsVersionKeys = new Set(
       observations.map(obs => observationVersionKey(obs.id, obs.meta?.versionId)),
     )
-    for (const entry of this.listEligibleIngestedObservations(context, patientId)) {
+    for (const entry of eligibleIngested) {
       const obsId = entry.observation.id
       const obsVer = entry.observation.meta?.versionId ?? '1'
       const versionKey = observationVersionKey(obsId, obsVer)
@@ -913,9 +933,26 @@ export class ClinicalFactLedgerService {
     })
   }
 
+  #listAllIngestedObservationVersionKeys(context: RepositoryContext, patientId: string): Set<string> {
+    const rows = z.array(z.object({ fhir_observation_json: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT fhir_observation_json
+        FROM local_ingestion_record
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+    const keys = new Set<string>()
+    for (const row of rows) {
+      const obs = ingestedFhirObservationSchema.parse(JSON.parse(row.fhir_observation_json))
+      keys.add(observationVersionKey(obs.id, obs.meta?.versionId))
+    }
+    return keys
+  }
+
   listEligibleIngestedObservations(
     context: RepositoryContext,
     patientId: string,
+    asOf?: string,
   ): ReadonlyArray<{
     observation: FhirObservationLike & {
       referenceRange?: ReadonlyArray<{ low?: { value?: number }; high?: { value?: number } }>
@@ -928,7 +965,8 @@ export class ClinicalFactLedgerService {
     const rows = z.array(eligibleIngestedRecordRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT r.ingestion_record_id, r.source_system_id, r.fhir_observation_json,
-               r.provenance_json, r.ingested_at
+               r.provenance_json, r.ingested_at, b.completed_at,
+               q.resolution_status, q.resolved_at, q.created_at AS quarantine_created_at
         FROM local_ingestion_record AS r
         JOIN local_ingestion_batch AS b
           ON b.workspace_id = r.workspace_id
@@ -958,11 +996,21 @@ export class ClinicalFactLedgerService {
     }
     const dedupedByProvenanceId = new Map<string, { entry: EligibleEntry; ingestedMs: number; recordId: string }>()
     for (const row of rows) {
+      if (asOf !== undefined) {
+        const ingestedEligible = isAtOrBeforeCutoff(row.ingested_at, asOf)
+        const batchCompletedEligible = isAtOrBeforeCutoff(row.completed_at, asOf)
+        const quarantineEligible = row.resolution_status === 'confirmed-merged'
+          ? isAtOrBeforeCutoff(row.resolved_at, asOf)
+          : isAtOrBeforeCutoff(row.quarantine_created_at, asOf)
+        if (!ingestedEligible || !batchCompletedEligible || !quarantineEligible) {
+          continue
+        }
+      }
       const obs = ingestedFhirObservationSchema.parse(
         JSON.parse(row.fhir_observation_json),
       ) as unknown as EligibleEntry['observation']
       const prov = ingestedProvenancePayloadSchema.parse(JSON.parse(row.provenance_json))
-      const ingestedAt = prov.ingestedAt ?? row.ingested_at
+      const ingestedAt = row.ingested_at
       const ingestedMs = parseIsoTimestampMs(ingestedAt) ?? Number.NaN
       const orderedAt = prov.orderedAt ?? null
       const existing = dedupedByProvenanceId.get(prov.id)
@@ -1153,61 +1201,33 @@ export class ClinicalFactLedgerService {
         ...(parsed.data.code?.concept?.coding ?? []),
         ...(parsed.data.code?.coding ?? []),
       ].filter((c): c is { code: string; display?: string; system?: string } => typeof c.code === 'string' && c.code.length > 0)
-      const codes = codings.map(c => c.code)
-      const display = [parsed.data.code?.concept?.text, parsed.data.code?.text, ...codings.map(c => c.display)].filter(Boolean).join(' ')
-      if (
-        codes.some(c => c === '11524-6' || c === 'examination-ecg-12-lead' || c === 'ECG-12')
-        || /(?:12|十二)\s*导联心电图|\bECG\b/i.test(display)
-      ) {
-        pushRequestCandidate({
-          category: 'examination',
-          code: '11524-6',
-          display: '常规 12 导联心电图',
-          effectiveAt: authoredAt,
-          recordId: parsed.data.id,
-          system: 'http://loinc.org',
-        })
-      } else if (
-        codes.some(c => ['89579-7', '10839-9', '6597-9', '2100404B', '2100404A', '2100504A', 'CN-LAB-CARDIAC'].includes(c))
-        || /肌钙蛋白|troponin|hs-?ctn/i.test(display)
-      ) {
-        const matchedCode = codes.find(c => ['89579-7', '10839-9', '6597-9'].includes(c)) ?? '89579-7'
-        pushRequestCandidate({
-          category: 'laboratory',
-          code: matchedCode,
-          display: codings[0]?.display ?? '心肌肌钙蛋白测定',
-          effectiveAt: authoredAt,
-          recordId: parsed.data.id,
-          system: 'http://loinc.org',
-        })
-      } else if (codes.some(c => /^(?:00\.66|36\.0[67]|36\.1|88\.5[56])/.test(c))) {
-        const matchedCode = codes.find(c => /^(?:00\.66|36\.0[67]|36\.1|88\.5[56])/.test(c))!
-        pushRequestCandidate({
-          category: 'procedure',
-          code: matchedCode,
-          display: codings[0]?.display ?? '冠脉介入检查/治疗计划',
-          effectiveAt: authoredAt,
-          recordId: parsed.data.id,
-          system: codings[0]?.system ?? 'http://loinc.org',
-        })
-      } else if (codings.length > 0) {
+      if (codings.length > 0) {
+        const preferredCoding =
+          codings.find(c => resolveCanonicalItemCode(c.code) !== c.code)
+          ?? codings.find(c => /loinc\.org|wst-886|laboratory-panel-cn|reference/.test(c.system ?? ''))
+          ?? codings[0]!
+        const canonicalCode = resolveCanonicalItemCode(preferredCoding.code)
         const categoryText = (parsed.data.category ?? [])
           .flatMap(cat => [cat.text, ...(cat.coding ?? []).flatMap(c => [c.code, c.display, c.system])])
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
         const systemText = codings.map(c => c.system ?? '').join(' ').toLowerCase()
+        const vocabNode = PUBLIC_CONCEPT_VOCABULARY.nodes.find(
+          node => node.code === canonicalCode || codings.some(c => node.code === c.code || (node.synonyms ?? []).includes(c.code)),
+        )
+        const vocabCategory: 'laboratory' | 'examination' | 'procedure' | undefined =
+          vocabNode?.domain === 'examination' || vocabNode?.domain === 'procedure' || vocabNode?.domain === 'laboratory'
+            ? vocabNode.domain
+            : undefined
         const inferredCategory: 'laboratory' | 'examination' | 'procedure' =
           /363679005|imaging|examination/.test(categoryText) || /examination-service|imaging-service/.test(systemText)
             ? 'examination'
-            : /surgical|procedure|387713003/.test(categoryText) || /surgery|procedure/.test(systemText)
+            : /surgical|procedure|387713003/.test(categoryText) || /surgery|procedure|icd-9-cm/.test(systemText)
               ? 'procedure'
-              : 'laboratory'
-        const preferredCoding =
-          codings.find(c => resolveCanonicalItemCode(c.code) !== c.code)
-          ?? codings.find(c => /loinc\.org|wst-886|laboratory-panel-cn|reference/.test(c.system ?? ''))
-          ?? codings[0]!
-        const canonicalCode = resolveCanonicalItemCode(preferredCoding.code)
+              : /laboratory/.test(categoryText) || /laboratory-service/.test(systemText)
+                ? 'laboratory'
+                : vocabCategory ?? 'laboratory'
         const itemDisplay = preferredCoding.display ?? parsed.data.code?.concept?.text ?? parsed.data.code?.text ?? canonicalCode
         pushRequestCandidate({
           category: inferredCategory,

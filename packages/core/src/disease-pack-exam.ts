@@ -1,5 +1,6 @@
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { DiseasePackExamCase, DiseasePackRuntimeEntry, EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
+import { escapeRegExp } from './concept-vocabulary.ts'
 import {
   EXAM_FAILURE_LAYERS,
   EXAM_PUBLIC_TRAP_KINDS,
@@ -28,19 +29,19 @@ export const ALLOWED_NON_PRODUCTION_PACK_SCAN_PATHS: readonly RegExp[] = [
   /\.test\.tsx?$/,
   /\.spec\.tsx?$/,
   /\.browser\.test\.tsx?$/,
-  /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
-  /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
   /^packages\/core\/src\/phenotype-synthetic-kb\.ts$/,
 ]
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, ch => `\\${ch}`)
-}
-
 /** Return whether a repository-relative source path is covered by production hardcoded-pack-ID enforcement. */
-export function isPackIdScanTarget(relativePath: string): boolean {
+export function isPackIdScanTarget(
+  relativePath: string,
+  extraExcludedPaths?: readonly RegExp[],
+): boolean {
   const normalized = relativePath.replaceAll('\\', '/')
-  return !ALLOWED_NON_PRODUCTION_PACK_SCAN_PATHS.some(pattern => pattern.test(normalized))
+  if (ALLOWED_NON_PRODUCTION_PACK_SCAN_PATHS.some(pattern => pattern.test(normalized))) {
+    return false
+  }
+  return !(extraExcludedPaths?.some(pattern => pattern.test(normalized)) ?? false)
 }
 
 /** Scan source file text for forbidden hardcoded disease pack or pack-owned guideline topic identifiers. */
@@ -49,8 +50,9 @@ export function scanSourceTextForHardcodedPackIds(
   content: string,
   forbiddenIds: readonly string[],
   isExemptLine?: (normalizedPath: string, trimmedLine: string) => boolean,
+  extraExcludedPaths?: readonly RegExp[],
 ): HardcodedPackIdViolation[] {
-  if (!isPackIdScanTarget(relativePath) || forbiddenIds.length === 0) return []
+  if (!isPackIdScanTarget(relativePath, extraExcludedPaths) || forbiddenIds.length === 0) return []
   const normalized = relativePath.replaceAll('\\', '/')
   const pattern = new RegExp(
     `(?<![a-z0-9-])(?:${forbiddenIds.map(escapeRegExp).join('|')})(?![a-z0-9-])`,

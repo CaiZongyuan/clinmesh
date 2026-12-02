@@ -870,6 +870,7 @@ describe('ClinicalPromptCard core engine', () => {
               maxScore: 0,
               minScore: 0,
               skipTests: true,
+              skippableItemCodes: ['48065-7'],
             },
             {
               labelZh: '高风险',
@@ -1004,9 +1005,9 @@ describe('ClinicalPromptCard core engine', () => {
       timing: 'encounter-open',
     })
     const checklistInitial = builtInitial.cards.find(c => c.category === 'rule-out-checklist')
-    expect(checklistInitial?.detail).toContain('I21.4')
-    expect(checklistInitial?.detail).toContain('I26.9')
-    expect(checklistInitial?.detail).toContain('I71.0')
+    expect(checklistInitial?.detail).not.toContain('I21.4')
+    expect(checklistInitial?.detail).not.toContain('I26.9')
+    expect(checklistInitial?.detail).not.toContain('I71.0')
     expect(checklistInitial?.detail).toContain('12 导联心电图')
     expect(checklistInitial?.detail).toContain('连续 ≥ 2 次高敏心肌肌钙蛋白 I')
 
@@ -2002,5 +2003,63 @@ describe('ClinicalPromptCard core engine', () => {
     })
     const pregCard = pregBuilt.cards.find(c => c.category === 'rule-out-checklist')!
     expect(pregCard.ruleOutItems.find(i => i.id === 'd-dimer')?.noteZh).toBe('孕期 D-二聚体生理性升高，结果解读请结合孕周')
+    expect(pregCard.detail).not.toContain('I21.4')
+    expect(pregCard.detail).not.toContain('重点排查诊断编码')
+
+    // Point scale without skipTests/skippableItemCodes must NOT infer low-risk skip from Chinese text keywords
+    const textOnlyScalePack = validateAndParseDiseasePack({
+      ...ruleOutPack.pack,
+      pointScales: [
+        {
+          criteria: [
+            {
+              condition: { category: 'laboratory', itemCodes: ['2160-0'], kind: 'fact', minValue: 133, presence: 'present', requireEligible: true },
+              id: 'high-cr',
+              labelZh: '血肌酐 >= 133',
+              points: 2,
+            },
+          ],
+          guidelineCitation: { locator: '表 1', sourceTitle: '结构化测试共识', version: '2026.1' },
+          id: 'structured-skip-scale',
+          riskBands: [
+            { guidanceZh: '无需或免于检查文本字样但未声明 skipTests', labelZh: '低危对照组', maxScore: 0, minScore: 0 },
+            { labelZh: '高风险', maxScore: null, minScore: 1 },
+          ],
+          titleZh: '结构化免检对照组',
+        },
+        {
+          criteria: [
+            {
+              condition: { category: 'laboratory', itemCodes: ['2160-0'], kind: 'fact', minValue: 133, presence: 'present', requireEligible: true },
+              id: 'high-cr-2',
+              labelZh: '血肌酐 >= 133',
+              points: 2,
+            },
+          ],
+          guidelineCitation: { locator: '表 2', sourceTitle: '结构化测试共识', version: '2026.1' },
+          id: 'structured-codes-scale',
+          riskBands: [
+            { guidanceZh: '仅限特定项目免检', labelZh: '零分档', maxScore: 0, minScore: 0, skippableItemCodes: ['48065-7'] },
+          ],
+          titleZh: '结构化项目编码免检量表',
+        },
+      ],
+    })
+    const textOnlyEffective: EffectiveDiseasePack = { ...ruleOutPack, pack: textOnlyScalePack }
+    const scaleCardsBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T11:00:00+08:00',
+      evaluatedPacks: [{ effective: textOnlyEffective, entry: makeLocalEntry(textOnlyEffective), vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger: makeLedger([chestPainDx]),
+      subjectKind: 'outpatient',
+      timing: 'encounter-open',
+    })
+    const nonSkipCard = scaleCardsBuilt.cards.find(c => c.cardId.endsWith(':structured-skip-scale'))!
+    const structuredSkipCard = scaleCardsBuilt.cards.find(c => c.cardId.endsWith(':structured-codes-scale'))!
+    expect(nonSkipCard.indicator).toBe('warning')
+    expect(nonSkipCard.summary).not.toContain('低危可免检')
+    expect(nonSkipCard.skippableItemCodes).toBeUndefined()
+    expect(structuredSkipCard.indicator).toBe('info')
+    expect(structuredSkipCard.summary).toContain('低危可免检')
+    expect(structuredSkipCard.skippableItemCodes).toEqual(['48065-7'])
   })
 })

@@ -102,7 +102,7 @@ describe('local-source-ingestion contracts', () => {
   })
 
   it('validates sim-lis-v2 and primary HIS payloads strictly', () => {
-    const simPayload = ingestLocalSourceBatchRequestSchema.parse({
+    const simPayloadInput = {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-lis2-001',
       expectedItemCount: 2,
@@ -128,7 +128,8 @@ describe('local-source-ingestion contracts', () => {
           version: 1,
         },
       ],
-    })
+    }
+    const simPayload = ingestLocalSourceBatchRequestSchema.parse(simPayloadInput)
     expect(simPayload).toHaveProperty('specimen_barcode', 'SB-9001')
 
     const primaryPayload = ingestLocalSourceBatchRequestSchema.parse({
@@ -173,6 +174,35 @@ describe('local-source-ingestion contracts', () => {
         records: [],
       }),
     ).toThrow()
+
+    // Rejects client-supplied ingestedAt, invalid calendar dates (2026-02-31), and non-slug hospitalId
+    expect(() =>
+      ingestLocalSourceBatchRequestSchema.parse({
+        ...simPayloadInput,
+        ingestedAt: '2026-11-24T09:05:00+08:00',
+      }),
+    ).toThrow()
+    expect(() =>
+      ingestLocalSourceBatchRequestSchema.parse({
+        ...simPayloadInput,
+        hospitalId: 'Invalid Hospital Name!',
+      }),
+    ).toThrow()
+    expect(() =>
+      ingestLocalSourceBatchRequestSchema.parse({
+        ...simPayloadInput,
+        patient_ref: {
+          ...simPayloadInput.patient_ref,
+          birthDate: '2026-02-31',
+        },
+      }),
+    ).toThrow()
+    expect(
+      ingestLocalSourceBatchRequestSchema.parse({
+        ...simPayloadInput,
+        hospitalId: 'hospital-default',
+      }).hospitalId,
+    ).toBe('hospital-default')
   })
 
   it('validates PatientIdentityCandidate and quarantine schemas', () => {

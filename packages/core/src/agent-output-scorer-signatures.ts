@@ -2,7 +2,7 @@ import type { AgentScoringRubricItem } from '@clinmesh/contracts/agent-output-sc
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ConceptMapping, ConceptNode, ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
-import { evaluateConceptMappingEligibility, getConceptDescendants } from './concept-vocabulary.ts'
+import { escapeRegExp, evaluateConceptMappingEligibility, getConceptDescendants } from './concept-vocabulary.ts'
 
 export interface TextConceptSignature {
   readonly id: string
@@ -262,10 +262,6 @@ export function doesMeasurementMatchFact(
     }
   }
   return false
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
 function normalizeTermKey(term: string): string {

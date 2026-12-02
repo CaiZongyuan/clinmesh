@@ -929,7 +929,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(historicalPrompts.historicalReplay?.asOf).toBe(beforeLabIso)
-    expect(historicalPrompts.blockedRecords.filter(b => b.blockedReason === 'red-line-violation')).toEqual([])
+    expect('blockedRecords' in historicalPrompts).toBe(false)
+    expect(historicalPrompts.blockedAuditCount).toBe(0)
   })
 
   it('rejects knowledge claims and cited prompt cards when the guideline corpus is unavailable', async () => {
@@ -1111,12 +1112,33 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `${stay.path}/clinical-prompts?timing=order-draft-select&selectedTemplateId=cad-pci-secondary-prevention&asOf=${encodeURIComponent(beforeSignIso)}`,
       clinicalPromptBundleSchema,
     )
-    expect(httpBeforeSign.blockedRecords.filter(b => b.blockedReason === 'red-line-violation')).toEqual([])
+    expect('blockedRecords' in httpBeforeSign).toBe(false)
+    expect(httpBeforeSign.blockedAuditCount).toBe(0)
 
     // At current time (after clopidogrel signed): P2Y12 combination conflict blocks ticagrelor
     const afterSignFilter = evalTicagrelorAt()
     expect(afterSignFilter.visibleCards).toEqual([])
     expect(afterSignFilter.blockedRecords.some(b => b.blockedReason === 'red-line-violation')).toBe(true)
+
+    // Verify HTTP prompt bundle records the block audit cleanly WITHOUT leaking blocked card summaries or blockedRecords
+    const candidateRes = fixture.runtime.workflow.promptCards.filterCandidateCardsForSubject({
+      cards: [ticagrelorCard],
+      context: docActor,
+      recordAudit: true,
+      subject: { id: stay.admissionId, kind: 'inpatient', patientId: stay.patientId },
+      timing: 'order-draft-select',
+    })
+    expect(candidateRes.visibleCards).toEqual([])
+    expect(candidateRes.blockedRecords).toHaveLength(1)
+    const httpAfterBlocked = await fixture.read(
+      'inpatient-doctor',
+      `${stay.path}/clinical-prompts?timing=order-draft-select&selectedTemplateId=cad-pci-secondary-prevention`,
+      clinicalPromptBundleSchema,
+    )
+    expect('blockedRecords' in httpAfterBlocked).toBe(false)
+    expect(httpAfterBlocked.blockedAuditCount).toBeGreaterThanOrEqual(1)
+    expect(JSON.stringify(httpAfterBlocked)).not.toContain('换用或联用替格瑞洛')
+    expect(JSON.stringify(httpAfterBlocked)).not.toContain(ticagrelorCard.cardId)
 
     // Advance virtual time by 2 hours and stop clopidogrel at T2
     const scenario = await fixture.read(
@@ -1440,6 +1462,42 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const dismissedItem = dismissed.data.ruleOutItems.find(i => i.id === 'd-dimer')
     expect(dismissedItem?.dismissal?.note).toBe('临床已结合病程与低概率评估暂缓 D-二聚体排查')
     expect(dismissedItem?.dismissal?.reasonCode).toBe('clinical-judgement')
+    const firstDismissAuditId = dismissedItem!.dismissal!.auditId
+
+    // Repeating dismiss without matching expectedAuditId fails with 409 CLINICAL_PROMPT_ALREADY_DISMISSED
+    const conflictRepeatRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(ruleOutCard!.cardId)}/dismiss`,
+      {
+        note: '未传 expectedAuditId 尝试静默覆盖已忽略项',
+        packId: 'coronary-cad',
+        reasonCode: 'clinical-judgement',
+        ruleOutItemId: 'd-dimer',
+        timing: 'encounter-open',
+      },
+    )
+    expect(conflictRepeatRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await conflictRepeatRes.json()).error.code).toBe('CLINICAL_PROMPT_ALREADY_DISMISSED')
+
+    // Repeating dismiss WITH expectedAuditId succeeds and issues a new auditId
+    const overrideRepeatRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(ruleOutCard!.cardId)}/dismiss`,
+      {
+        expectedAuditId: firstDismissAuditId,
+        note: '携带当前 expectedAuditId 明确更新忽略理由',
+        packId: 'coronary-cad',
+        reasonCode: 'external-result-verified',
+        ruleOutItemId: 'd-dimer',
+        timing: 'encounter-open',
+      },
+    )
+    expect(overrideRepeatRes.status, await overrideRepeatRes.clone().text()).toBe(200)
+    const overriddenDismiss = clinicalPromptDismissResponseSchema.parse(await overrideRepeatRes.json())
+    const overriddenItem = overriddenDismiss.data.ruleOutItems.find(i => i.id === 'd-dimer')
+    expect(overriddenItem?.dismissal?.auditId).toBeTruthy()
+    expect(overriddenItem?.dismissal?.auditId).not.toBe(firstDismissAuditId)
+    expect(overriddenItem?.dismissal?.reasonCode).toBe('external-result-verified')
 
     // Default read keeps parent card active, hides dismissed rule-out item, and retains remaining items
     const afterDefault = await fixture.read(
@@ -1461,7 +1519,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     const cardAfterInclude = afterInclude.cards.find(c => c.cardId === ruleOutCard!.cardId)
     const restoredItem = cardAfterInclude?.ruleOutItems.find(i => i.id === 'd-dimer')
-    expect(restoredItem?.dismissal?.note).toBe('临床已结合病程与低概率评估暂缓 D-二聚体排查')
+    expect(restoredItem?.dismissal?.note).toBe('携带当前 expectedAuditId 明确更新忽略理由')
 
     const { epoch, workspaceId } = currentScope(fixture)
     const persistedRows = fixture.runtime.database.driver.prepare(`

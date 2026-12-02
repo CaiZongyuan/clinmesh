@@ -6,9 +6,10 @@ import type {
   DiseasePackRuntimeEntry,
   EffectiveDiseasePack,
 } from '@clinmesh/contracts/disease-pack'
+import { toShanghaiCalendarDate } from './as-of-cutoff.ts'
 import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import type { QualityEvidence } from './clinical-quality.ts'
-import { resolveEffectiveConceptVocabulary } from './concept-vocabulary.ts'
+import { evaluateConceptMappingEligibility, resolveEffectiveConceptVocabulary } from './concept-vocabulary.ts'
 import { evaluatePackTrigger, type TriggerEvaluationOptions } from './disease-pack.ts'
 
 export type PackSourceSummary = NonNullable<ClinicalQualityCheck['sourcePacks']>[number]
@@ -54,20 +55,6 @@ export interface OrderIndicationEvaluationResult {
   missingMessageZh: string | null
   sourcePacks: PackSourceSummary[]
   status: OrderIndicationStatus
-}
-
-const DEFAULT_REQUIRED_ITEM_LABELS: Readonly<Record<string, string>> = {
-  '10839-9': '心肌肌钙蛋白 I',
-  '11524-6': '12 导联心电图',
-  '2100404A': '心肌肌钙蛋白 I',
-  '2100404B': '高敏心肌肌钙蛋白 I (hs-cTnI)',
-  '2100504A': '心肌肌钙蛋白 T',
-  '2160-0': '血清肌酐',
-  '48065-7': 'D-二聚体',
-  '6597-9': '心肌肌钙蛋白 T',
-  '89579-7': '高敏心肌肌钙蛋白 I (hs-cTnI)',
-  'ECG-12': '12 导联心电图',
-  'examination-ecg-12-lead': '12 导联心电图',
 }
 
 interface NormalizedPackInput {
@@ -137,8 +124,8 @@ function collectApprovedAliases(
     addCodeAndCanonical(code)
   }
   for (const mapping of vocabulary.mappings) {
-    if (mapping.reviewStatus !== 'approved' || mapping.relation !== 'exact') continue
-    if (mapping.effectiveDate > asOfDate) continue
+    if (mapping.relation !== 'exact') continue
+    if (!evaluateConceptMappingEligibility(mapping, { asOfDate }).eligibleForScoreAndRedLine) continue
     if (expanded.has(mapping.sourceCode) || expanded.has(mapping.targetConceptCode)) {
       addCodeAndCanonical(mapping.sourceCode)
       addCodeAndCanonical(mapping.targetConceptCode)
@@ -153,11 +140,26 @@ function collectApprovedAliases(
   return expanded
 }
 
-function resolveRequiredItemLabel(rawEntry: string, vocabulary: ConceptVocabulary): string {
+function resolveRequiredItemLabel(
+  rawEntry: string,
+  vocabulary: ConceptVocabulary,
+  asOfDate: string,
+): string {
   const primary = rawEntry.split('|')[0]!.trim()
-  const node = vocabulary.nodes.find(n => n.code === primary || (n.synonyms ?? []).includes(primary))
-  if (node) return node.displayZh
-  return DEFAULT_REQUIRED_ITEM_LABELS[primary] ?? DEFAULT_REQUIRED_ITEM_LABELS[resolveCanonicalItemCode(primary)] ?? primary
+  const canonicalPrimary = resolveCanonicalItemCode(primary)
+  const findNodeByCode = (code: string) =>
+    vocabulary.nodes.find(n => n.code === code || (n.synonyms ?? []).includes(code))
+  const directNode = findNodeByCode(primary) ?? findNodeByCode(canonicalPrimary)
+  if (directNode) return directNode.displayZh
+
+  for (const mapping of vocabulary.mappings) {
+    if (mapping.relation !== 'exact') continue
+    if (!evaluateConceptMappingEligibility(mapping, { asOfDate }).eligibleForScoreAndRedLine) continue
+    if (mapping.sourceCode === primary || mapping.sourceCode === canonicalPrimary) {
+      return findNodeByCode(mapping.targetConceptCode)?.displayZh ?? mapping.sourceDisplay ?? primary
+    }
+  }
+  return primary
 }
 
 function findMatchingCompletedFacts(
@@ -203,7 +205,7 @@ export function evaluateOrderIndicationRules(
   input: EvaluateOrderIndicationInput,
 ): OrderIndicationEvaluationResult {
   const effectiveAsOf = input.asOf ?? input.ledger.trace.evaluatedAsOf
-  const asOfDate = effectiveAsOf.slice(0, 10)
+  const asOfDate = toShanghaiCalendarDate(effectiveAsOf)
   const itemCodesToMatch = [...new Set([input.itemCode, ...(input.candidateCodes ?? [])].filter(Boolean))]
 
   const matchedRuleIds: string[] = []
@@ -244,7 +246,7 @@ export function evaluateOrderIndicationRules(
         const matched = findMatchingCompletedFacts(reqEntry, input.ledger.facts, vocabulary, asOfDate)
         if (matched.length === 0) {
           ruleMissing = true
-          missingInputs.push(resolveRequiredItemLabel(reqEntry, vocabulary))
+          missingInputs.push(resolveRequiredItemLabel(reqEntry, vocabulary, asOfDate))
         } else {
           requiredFacts.push(...matched)
         }

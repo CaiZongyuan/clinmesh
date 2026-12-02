@@ -698,7 +698,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '按触发时机评估门诊统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡以及含 noteZh 与 latestResult 的排雷清单项）',
+    summary: '按触发时机评估门诊统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤（仅返回 blockedAuditCount 计数而不回传被拦截卡名）并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡、带 skippableItemCodes 的评分卡以及含 noteZh 与 latestResult 的排雷清单项）',
     version: 1,
   },
   {
@@ -708,7 +708,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '按受控原因编码与理由忽略门诊指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录',
+    summary: '按受控原因编码与理由忽略门诊指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录；重复忽略须传当前 expectedAuditId 以免 409 冲突',
     version: 1,
   },
   {
@@ -2707,7 +2707,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '按触发时机评估住院统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡以及含 noteZh 与 latestResult 的排雷清单项）',
+    summary: '按触发时机评估住院统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤（仅返回 blockedAuditCount 计数而不回传被拦截卡名）并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡、带 skippableItemCodes 的评分卡以及含 noteZh 与 latestResult 的排雷清单项）',
     version: 1,
   },
   {
@@ -2717,7 +2717,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
-    summary: '按受控原因编码与理由忽略住院指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录',
+    summary: '按受控原因编码与理由忽略住院指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录；重复忽略须传当前 expectedAuditId 以免 409 冲突',
     version: 1,
   },
   {

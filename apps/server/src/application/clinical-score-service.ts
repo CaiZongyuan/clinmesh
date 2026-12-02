@@ -26,9 +26,9 @@ import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts/guideline-topics'
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
-import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs, resolveCutoffTimestampMs, toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
 import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
-import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
+import { PUBLIC_CONCEPT_VOCABULARY, resolvePharmacologyClassesFromVocabulary } from '@clinmesh/core/concept-vocabulary'
 import {
   calculateCkdEpi2021Egfr,
   evaluateClinicalScores,
@@ -56,25 +56,8 @@ import { standardMedicationSafety } from './scenario-data/standard-medications.t
 import { WorkflowError } from './workflow-error.ts'
 
 const RISK_ASSESSMENT_SYSTEM = 'urn:clinmesh:clinical-risk-assessment'
-const ANTIHYPERTENSIVE_CLASSES = new Set([
-  'acei',
-  'arb',
-  'arni',
-  'beta-blocker',
-  'calcium-channel-blocker',
-  'loop-diuretic',
-  'mra',
-  'thiazide',
-])
 const ANTIHYPERTENSIVE_TEXT_PATTERN = /氨氯地平|硝苯地平|非洛地平|培哚普利|依那普利|贝那普利|雷米普利|缬沙坦|氯沙坦|厄贝沙坦|替米沙坦|奥美沙坦|沙库巴曲缬沙坦|美托洛尔|比索洛尔|卡维地洛|呋塞米|托拉塞米|螺内酯|氢氯噻嗪|吲达帕胺|amlodipine|nifedipine|perindopril|valsartan|losartan|irbesartan|telmisartan|metoprolol|bisoprolol|carvedilol|furosemide|spironolactone|hydrochlorothiazide|indapamide/i
 const PURE_ANTIHYPERTENSIVE_TEXT_PATTERN = /氨氯地平|硝苯地平|非洛地平|拉西地平|氢氯噻嗪|吲达帕胺|amlodipine|nifedipine|felodipine|lacidipine|hydrochlorothiazide|indapamide|chlorthalidone/i
-const LIPID_LOWERING_CLASSES = new Set([
-  'cholesterol-absorption-inhibitor',
-  'ezetimibe',
-  'fibrate',
-  'pcsk9-inhibitor',
-  'statin',
-])
 const LIPID_LOWERING_TEXT_PATTERN =
   /他汀|阿托伐他汀|瑞舒伐他汀|辛伐他汀|匹伐他汀|普伐他汀|氟伐他汀|洛伐他汀|依折麦布|海博麦布|依洛尤单抗|阿利西尤单抗|英克司兰|血脂康|非诺贝特|吉非罗齐|苯扎贝特|statin|atorvastatin|rosuvastatin|simvastatin|pravastatin|pitavastatin|fluvastatin|lovastatin|ezetimibe|evolocumab|alirocumab|inclisiran|fenofibrate|gemfibrozil|bezafibrate/i
 const LIPID_WASHOUT_MS = 28 * 86_400_000
@@ -2105,9 +2088,8 @@ export class ClinicalScoreService {
         if (['entered-in-error', 'cancelled', 'declined', 'preparation', 'unknown', ''].includes(status)) continue
         const handedIso = disp.data.whenHandedOver ?? disp.data.whenPrepared
         const handedMs = parseResourceTimestampMs(handedIso)
-        if (Number.isFinite(cutoffMs)) {
-          if (handedMs === undefined ? isArchivedCutoff : handedMs > cutoffMs) continue
-        }
+        if (!Number.isFinite(cutoffMs)) continue
+        if (handedMs === undefined ? isArchivedCutoff : handedMs > cutoffMs) continue
         hasEvidence = true
         if (handedMs !== undefined) {
           if (earliestEvidenceMs === undefined || handedMs < earliestEvidenceMs) {
@@ -2147,9 +2129,8 @@ export class ClinicalScoreService {
           ?? admin.data.effectiveDateTime
           ?? admin.data.recorded
         const adminStartMs = parseResourceTimestampMs(adminStartIso)
-        if (Number.isFinite(cutoffMs)) {
-          if (adminStartMs === undefined ? isArchivedCutoff : adminStartMs > cutoffMs) continue
-        }
+        if (!Number.isFinite(cutoffMs)) continue
+        if (adminStartMs === undefined ? isArchivedCutoff : adminStartMs > cutoffMs) continue
         hasEvidence = true
         hasOpenEndedEvidence = true
         if (adminStartMs !== undefined && (earliestEvidenceMs === undefined || adminStartMs < earliestEvidenceMs)) {
@@ -2161,8 +2142,8 @@ export class ClinicalScoreService {
     }
 
     const hasActiveSupplyAtCutoff =
-      !Number.isFinite(cutoffMs)
-      || supplyWindows.some(w => cutoffMs >= w.startMs && cutoffMs <= w.endMs)
+      Number.isFinite(cutoffMs)
+      && supplyWindows.some(w => cutoffMs >= w.startMs && cutoffMs <= w.endMs)
 
     return {
       earliestEvidenceMs,
@@ -2311,13 +2292,13 @@ export class ClinicalScoreService {
           }
 
     const birthDateStr = typeof patient.birthDate === 'string' ? patient.birthDate : undefined
-    const cutoffMs = parseIsoTimestampMs(options.now) ?? Number.NaN
+    const cutoffMs = resolveCutoffTimestampMs(options.now).cutoffMs
     const evaluatedLedger = this.#factLedger?.buildInternalLedger(
       context,
       { kind: options.inpatient ? 'inpatient' : 'outpatient', id: options.caseId, patientId: options.patientId },
       { asOf: options.now, includeSuperseded: false },
     )
-    const eligibleIngestedEntries = this.#factLedger?.listEligibleIngestedObservations(context, options.patientId) ?? []
+    const eligibleIngestedEntries = this.#factLedger?.listEligibleIngestedObservations(context, options.patientId, options.now) ?? []
     const eligibleIngestedByObsId = new Map(
       eligibleIngestedEntries.map(entry => [entry.observation.id, entry.observation]),
     )
@@ -2345,7 +2326,7 @@ export class ClinicalScoreService {
       verifiedExternalFacts,
       eligibleIngestedLocalFacts,
       eligibleIngestedByObsId,
-      ...(options.isArchivedCutoff && Number.isFinite(cutoffMs) ? { historicalCutoffMs: cutoffMs } : {}),
+      ...(options.isArchivedCutoff ? { historicalCutoffMs: cutoffMs } : {}),
     }
     const labs = this.#extractLaboratoryAnalytes(
       context,
@@ -3040,10 +3021,11 @@ export class ClinicalScoreService {
         )
         const tsMs = parseResourceTimestampMs(rawTs) ?? Number.NaN
         if (!Number.isFinite(tsMs)) continue
-        if (obs.data.encounter?.reference !== `Encounter/${encounterId}` && Number.isFinite(cutoffMs) && tsMs > cutoffMs) continue
+        if (obs.data.encounter?.reference !== `Encounter/${encounterId}` && (!Number.isFinite(cutoffMs) || tsMs > cutoffMs)) continue
+        const obsDay = rawTs ? toShanghaiCalendarDate(rawTs) : ''
         const obsAge =
-          rawTs && birthDateStr
-            ? (completedAgeYears(birthDateStr, rawTs.slice(0, 10)) ?? fallbackAgeYears)
+          obsDay && birthDateStr
+            ? (completedAgeYears(birthDateStr, obsDay) ?? fallbackAgeYears)
             : fallbackAgeYears
         if (obsAge < 18 || obsAge > 120) continue
         try {
@@ -3587,17 +3569,18 @@ export class ClinicalScoreService {
       let startDay: string | undefined
       try {
         const startIso = extractEncounterStartIso(this.#fhir.read(context, 'Encounter', encId))
-        if (startIso && /^\d{4}-\d{2}-\d{2}/.test(startIso)) startDay = startIso.slice(0, 10)
+        const calDay = toShanghaiCalendarDate(startIso)
+        if (calDay) startDay = calDay
       } catch { /* ignore unreadable external encounter */ }
       encounterStartDayCache.set(encId, startDay)
       return startDay
     }
     const recordCadEventDate = (rawIso: string | undefined, ref: ClinicalScoreSourceReference) => {
-      if (!rawIso || !patientBirthDate) {
+      const dateStr = toShanghaiCalendarDate(rawIso)
+      if (!dateStr || !patientBirthDate) {
         hasUndatedCadRecord = true
         return
       }
-      const dateStr = rawIso.slice(0, 10)
       const eventAge = completedAgeYears(patientBirthDate, dateStr)
       if (eventAge === undefined) {
         hasUndatedCadRecord = true
@@ -3617,7 +3600,8 @@ export class ClinicalScoreService {
         const verStatus = parsed.data.verificationStatus?.coding?.[0]?.code
         const clinStatus = parsed.data.clinicalStatus?.coding?.[0]?.code
         if (verStatus !== 'confirmed') continue
-        if (parsed.data.encounter?.reference !== `Encounter/${encounterId}` && Number.isFinite(cutoffMs)) {
+        if (parsed.data.encounter?.reference !== `Encounter/${encounterId}`) {
+          if (!Number.isFinite(cutoffMs)) continue
           const condTsMs =
             parseResourceTimestampMs(parsed.data.recordedDate ?? parsed.data.onsetDateTime ?? parsed.data.onsetPeriod?.start)
             ?? this.#resolveExternalEncounterStartMs(context, parsed.data.encounter?.reference, encounterTimeCache)
@@ -3688,11 +3672,10 @@ export class ClinicalScoreService {
         const isPriorMi = conditionEffectiveCodes.some(code => /^I25\.2/i.test(code))
         const isStroke = conditionEffectiveCodes.some(code => /^I63/i.test(code))
         const onsetRaw = parsed.data.onsetDateTime ?? parsed.data.onsetPeriod?.start
-        const onsetDay = onsetRaw && /^\d{4}-\d{2}-\d{2}/.test(onsetRaw) ? onsetRaw.slice(0, 10) : undefined
+        const onsetDay = toShanghaiCalendarDate(onsetRaw) || undefined
         const recordedDay =
-          parsed.data.recordedDate && /^\d{4}-\d{2}-\d{2}/.test(parsed.data.recordedDate)
-            ? parsed.data.recordedDate.slice(0, 10)
-            : resolveEncounterStartDay(parsed.data.encounter?.reference)
+          toShanghaiCalendarDate(parsed.data.recordedDate)
+          || resolveEncounterStartDay(parsed.data.encounter?.reference)
         const isActiveClinStatus = clinStatus !== 'inactive' && clinStatus !== 'resolved'
         if (isAcuteAcs || isPriorMi) {
           hasAnyCoronarySevereEvent = true
@@ -3754,7 +3737,8 @@ export class ClinicalScoreService {
       for (const raw of page.resources) {
         const parsed = procedureResourceSchema.safeParse(raw)
         if (!parsed.success || parsed.data.status !== 'completed') continue
-        if (parsed.data.encounter?.reference !== `Encounter/${encounterId}` && Number.isFinite(cutoffMs)) {
+        if (parsed.data.encounter?.reference !== `Encounter/${encounterId}`) {
+          if (!Number.isFinite(cutoffMs)) continue
           const procTsMs =
             parseResourceTimestampMs(parsed.data.performedDateTime ?? parsed.data.performedPeriod?.start)
             ?? this.#resolveExternalEncounterStartMs(context, parsed.data.encounter?.reference, encounterTimeCache)
@@ -3773,8 +3757,9 @@ export class ClinicalScoreService {
           }
           const procIso = parsed.data.performedDateTime ?? parsed.data.performedPeriod?.start
           const procPrematureCutoff = patientSex === 'female' ? 65 : 55
-          if (procIso && patientBirthDate) {
-            const procAge = completedAgeYears(patientBirthDate, procIso.slice(0, 10))
+          const procDay = toShanghaiCalendarDate(procIso)
+          if (procDay && patientBirthDate) {
+            const procAge = completedAgeYears(patientBirthDate, procDay)
             if (procAge !== undefined && procAge < procPrematureCutoff && (cadOnsetAgeYears === undefined || procAge < cadOnsetAgeYears.value)) {
               cadOnsetAgeYears = { source: ref, value: procAge }
             }
@@ -4003,7 +3988,9 @@ export class ClinicalScoreService {
     if (catalogItemId !== undefined) {
       const safety = standardMedicationSafety(catalogItemId)
       if (safety !== undefined) {
-        if (!safety.pharmacologyClasses.some(cls => ANTIHYPERTENSIVE_CLASSES.has(cls))) return false
+        if (!resolvePharmacologyClassesFromVocabulary(safety.pharmacologyClasses, PUBLIC_CONCEPT_VOCABULARY).includes('antihypertensive')) {
+          return false
+        }
         if (hasHypertensionIndication) return true
         return (
           safety.indicationPrefixes.length > 0
@@ -4023,7 +4010,11 @@ export class ClinicalScoreService {
             pharmacologyClasses: z.array(z.string()).optional(),
           }).loose().optional(),
         }).loose().safeParse(JSON.parse(row.config_json))
-        if (parsed.success && parsed.data.safety?.pharmacologyClasses?.some(cls => ANTIHYPERTENSIVE_CLASSES.has(cls))) {
+        if (
+          parsed.success
+          && parsed.data.safety?.pharmacologyClasses !== undefined
+          && resolvePharmacologyClassesFromVocabulary(parsed.data.safety.pharmacologyClasses, PUBLIC_CONCEPT_VOCABULARY).includes('antihypertensive')
+        ) {
           if (hasHypertensionIndication) return true
           const prefixes = parsed.data.safety.indicationPrefixes ?? []
           return prefixes.length > 0 && prefixes.every(prefix => /^I1[0-5]/i.test(prefix))
@@ -4539,7 +4530,7 @@ export class ClinicalScoreService {
     if (catalogItemId !== undefined) {
       const safety = standardMedicationSafety(catalogItemId)
       if (safety !== undefined) {
-        return safety.pharmacologyClasses.some(cls => LIPID_LOWERING_CLASSES.has(cls))
+        return resolvePharmacologyClassesFromVocabulary(safety.pharmacologyClasses, PUBLIC_CONCEPT_VOCABULARY).includes('lipid-lowering')
       }
       const row = z.object({ config_json: z.string() }).optional().parse(
         this.#database.driver.prepare(`
@@ -4554,7 +4545,7 @@ export class ClinicalScoreService {
           }).loose().optional(),
         }).loose().safeParse(JSON.parse(row.config_json))
         if (parsed.success && parsed.data.safety?.pharmacologyClasses !== undefined) {
-          return parsed.data.safety.pharmacologyClasses.some(cls => LIPID_LOWERING_CLASSES.has(cls))
+          return resolvePharmacologyClassesFromVocabulary(parsed.data.safety.pharmacologyClasses, PUBLIC_CONCEPT_VOCABULARY).includes('lipid-lowering')
         }
       }
     }

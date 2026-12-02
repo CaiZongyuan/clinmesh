@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
-import { validateAndParseDiseasePack } from '../src/disease-pack.ts'
+import { PUBLIC_CONCEPT_VOCABULARY } from '../src/concept-vocabulary.ts'
+import { DiseasePackValidationError, validateAndParseDiseasePack } from '../src/disease-pack.ts'
 import { evaluateOrderIndicationRules } from '../src/indication-rules.ts'
 
 const SHA_A = 'a'.repeat(64)
@@ -362,5 +363,68 @@ describe('evaluateOrderIndicationRules', () => {
     expect(withoutComments.toLowerCase()).not.toContain('headroom')
     expect(withoutComments.toLowerCase()).not.toContain('reimburse')
     expect(source).not.toContain('coronary-cad')
+    expect(source).not.toContain('DEFAULT_REQUIRED_ITEM_LABELS')
+  })
+
+  it('enforces non-empty reviewerId on concept mappings and resolves required item labels strictly from vocabulary', () => {
+    const blankReviewerMapping = {
+      effectiveDate: '2026-08-01',
+      id: 'blank-reviewer-mapping',
+      relation: 'exact' as const,
+      reviewStatus: 'approved' as const,
+      reviewerId: '   ',
+      sourceCode: 'LOCAL-UNREVIEWED-ECG',
+      sourceDisplay: '未具名映射心电图',
+      sourceSystem: 'urn:test:local',
+      targetConceptCode: '11524-6',
+      version: '1.0.0',
+    }
+
+    expect(() =>
+      makeIndicationPack({
+        conceptVocabulary: {
+          mappings: [blankReviewerMapping],
+          nodes: [],
+          version: '1.0.0',
+        },
+      }),
+    ).toThrow(DiseasePackValidationError)
+
+    // Pass pre-built vocabulary directly to bypass parseLayerOrThrow and verify runtime eligibility guard.
+    const validRulePack = makeIndicationPack({
+      indicationRules: [
+        {
+          condition: { category: 'diagnosis', itemCodes: ['R07.4'], kind: 'fact', presence: 'present', requireEligible: true },
+          id: 'custom-unmapped-rule',
+          itemCodePattern: '^CUSTOM-PROC-01$',
+          orderKind: 'imaging',
+          rationaleZh: '需先完成自定义与未审核编码核对',
+          requiredItemCodes: ['11524-6', 'UNMAPPED-REQ-999'],
+        },
+      ],
+    })
+
+    const ecgViaBlankReviewer = makeFact({
+      category: 'examination',
+      factId: 'fact:local:Observation:blank-rev-ecg:1',
+      itemCode: { code: 'LOCAL-UNREVIEWED-ECG', display: '本地心电图', system: 'urn:test:local' },
+      provenance: { recordId: 'blank-rev-ecg', recordType: 'Observation', recordVersion: '1', sourceSystemId: 'local' },
+      value: { normalizedValue: 'normal', rawText: '正常' },
+    })
+    const res = evaluateOrderIndicationRules({
+      itemCode: 'CUSTOM-PROC-01',
+      ledger: makeLedger([makeFact(), ecgViaBlankReviewer]),
+      orderDisplay: '自定义检查',
+      orderKind: 'imaging',
+      packs: [validRulePack],
+      vocabulary: {
+        mappings: [blankReviewerMapping],
+        nodes: PUBLIC_CONCEPT_VOCABULARY.nodes,
+        version: '1.0.0',
+      },
+    })
+    expect(res.status).toBe('missing-inputs')
+    expect(res.missingInputs).toContain('UNMAPPED-REQ-999')
+    expect(res.missingInputs).toContain('十二导联心电图')
   })
 })

@@ -241,6 +241,7 @@ export const clinicalPromptCardSchema = z.object({
   ruleId: boundedId.nullable().default(null),
   ruleOutItems: z.array(clinicalPromptRuleOutItemSchema).max(32).default([]),
   sideBySideGroupKey: boundedId.nullable().default(null),
+  skippableItemCodes: z.array(boundedId).max(16).optional(),
   source: clinicalPromptSourceSchema,
   stale: z.boolean().default(false),
   staleReason: nonEmptyText.nullable().default(null),
@@ -312,7 +313,6 @@ export type ClinicalPromptHistoricalReplay = z.infer<typeof clinicalPromptHistor
 
 export const clinicalPromptBundleSchema = z.object({
   blockedAuditCount: z.number().int().nonnegative(),
-  blockedRecords: z.array(clinicalPromptSafetyBlockSchema).max(64).default([]),
   cards: z.array(clinicalPromptCardSchema),
   evaluatedAt: dt,
   historicalReplay: clinicalPromptHistoricalReplaySchema.nullable(),
@@ -348,6 +348,7 @@ export const inpatientClinicalPromptReadInputSchema = clinicalPromptReadQuerySch
 export type InpatientClinicalPromptReadInput = z.infer<typeof inpatientClinicalPromptReadInputSchema>
 
 export const clinicalPromptDismissBodySchema = z.object({
+  expectedAuditId: nonEmptyId.optional(),
   note: z.string().trim().min(4).max(500),
   packId: diseasePackSlugSchema.optional(),
   reasonCode: clinicalOverrideReasonSchema,

@@ -16,7 +16,14 @@ import {
   type ClinicalFactVerificationStatus,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ClinicalRiskAssessmentValues } from '@clinmesh/contracts/clinical-scores'
-import { isAtOrBeforeCutoff, isBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
+import {
+  formatShanghaiDateBucket,
+  isAtOrBeforeCutoff,
+  isBeforeCutoff,
+  parseIsoTimestampMs,
+} from './as-of-cutoff.ts'
+
+export { formatShanghaiDateBucket }
 
 export const CLINICAL_FACT_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 const LOINC_SYSTEM = 'http://loinc.org'
@@ -24,7 +31,6 @@ const CLINMESH_CONCEPT_SYSTEM = 'urn:clinmesh:concept'
 const CLINMESH_RISK_SYSTEM = 'urn:clinmesh:clinical-risk-assessment'
 
 const DAY_MS = 86_400_000
-const SHANGHAI_OFFSET_MS = 8 * 3_600_000
 const NUMBER_EPSILON = 1e-6
 
 interface CanonicalConceptSpec {
@@ -2332,16 +2338,6 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       notAskedCount: evaluatedFacts.filter(f => f.presence === 'not-asked').length,
     },
   }
-}
-
-/** 按中国医院当地时间（Asia/Shanghai, UTC+8）格式化为 `YYYY-MM-DD`；无法解析时原样截断前 10 位或返回 `日期未知`。 */
-export function formatShanghaiDateBucket(isoTimestamp: string): string {
-  const ms = parseIsoTimestampMs(isoTimestamp)
-  if (ms === null) {
-    const trimmed = isoTimestamp.trim()
-    return trimmed.length >= 10 ? trimmed.slice(0, 10) : '日期未知'
-  }
-  return new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
 }
 
 /** 将命中的临床事实列表格式化为简洁可读中文摘要（最多 3 条，供触发依据与提示卡展示）。 */

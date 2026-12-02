@@ -553,9 +553,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(ruleOutAfterEcg?.detail).toContain('急性心肌梗死')
     expect(ruleOutAfterEcg?.detail).toContain('急性肺栓塞')
     expect(ruleOutAfterEcg?.detail).toContain('主动脉夹层')
-    expect(ruleOutAfterEcg?.detail).toContain('I21.4')
-    expect(ruleOutAfterEcg?.detail).toContain('I26.9')
-    expect(ruleOutAfterEcg?.detail).toContain('I71.0')
+    expect(ruleOutAfterEcg?.detail).not.toContain('I21.4')
+    expect(ruleOutAfterEcg?.detail).not.toContain('I26.9')
+    expect(ruleOutAfterEcg?.detail).not.toContain('I71.0')
     expect(ruleOutAfterEcg?.detail).toContain('肌钙蛋白')
     expect(ruleOutAfterEcg?.detail).toContain('D-二聚体')
     expect(ruleOutAfterEcg?.detail).not.toContain('12 导联心电图（11524-6）')
@@ -1065,7 +1065,15 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-s9-syn-'))
     const packAlpha = diseasePackSchema.parse({
       confusablePacks: [{ differentialHintZh: '需同步鉴别非心源性急性肺栓塞', packId: 'synthetic-diff-beta' }],
-      examSuite: { cases: [{ caseId: 'syn-1', expectedActive: true, titleZh: '合成测试' }], passThreshold: 0.8 },
+      examSuite: {
+        cases: [{
+          caseId: 'syn-1',
+          expectedActive: true,
+          facts: [{ category: 'diagnosis', code: 'K21.9', display: '胃食管反流病' }],
+          titleZh: '合成测试',
+        }],
+        passThreshold: 0.8,
+      },
       exitCriteria: [],
       formulaRefs: [],
       inapplicablePopulations: [],
@@ -1169,7 +1177,15 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
 
     const packBeta = diseasePackSchema.parse({
       confusablePacks: [{ differentialHintZh: '需先排除急性冠脉缺血事件', packId: 'synthetic-scale-alpha' }],
-      examSuite: { cases: [{ caseId: 'syn-2', expectedActive: true, titleZh: '合成测试' }], passThreshold: 0.8 },
+      examSuite: {
+        cases: [{
+          caseId: 'syn-2',
+          expectedActive: true,
+          facts: [{ category: 'diagnosis', code: 'I10', display: '高血压' }],
+          titleZh: '合成测试',
+        }],
+        passThreshold: 0.8,
+      },
       exitCriteria: [],
       formulaRefs: [],
       inapplicablePopulations: [],
@@ -1351,7 +1367,15 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-rec-override-'))
     const referenceDatabasePath = await buildDsapReferenceDb(directory)
     const packIndication = diseasePackSchema.parse({
-      examSuite: { cases: [{ caseId: 'rec-ov-1', expectedActive: true, titleZh: '合成测试' }], passThreshold: 0.8 },
+      examSuite: {
+        cases: [{
+          caseId: 'rec-ov-1',
+          expectedActive: true,
+          facts: [{ category: 'diagnosis', code: 'R07.3', display: '胸痛' }],
+          titleZh: '合成测试',
+        }],
+        passThreshold: 0.8,
+      },
       exitCriteria: [],
       formulaRefs: [],
       inapplicablePopulations: [],
@@ -1904,7 +1928,15 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     'blocks unindicated %s recommendation confirmation with 409 CLINICAL_QUALITY_ALERT and succeeds with clinicalOverride',
     async (kind) => {
       const packIndication = diseasePackSchema.parse({
-        examSuite: { cases: [{ caseId: 'rec-img-path-1', expectedActive: true, titleZh: '合成影像病理检验' }], passThreshold: 0.8 },
+        examSuite: {
+          cases: [{
+            caseId: 'rec-img-path-1',
+            expectedActive: true,
+            facts: [{ category: 'diagnosis', code: 'J10.1', display: '流感' }],
+            titleZh: '合成影像病理检验',
+          }],
+          passThreshold: 0.8,
+        },
         exitCriteria: [],
         formulaRefs: [],
         inapplicablePopulations: [],
@@ -2010,7 +2042,10 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         pathologyAssetDirectory,
         pathologyCatalogDirectory,
         patientPersonaModel: 'fake-brief-model',
-        syntheaProvider: new SequenceSyntheaProvider([breastCaseBundle({ name: '合成影像病理越权患者' })]),
+        syntheaProvider: new SequenceSyntheaProvider([
+          breastCaseBundle({ name: '合成影像病理越权患者' }),
+          breastCaseBundle({ name: '合成病理直开越权患者' }),
+        ]),
         trustedOrigins: ['http://localhost'],
       })
       cleanups.push(async () => {
@@ -2118,6 +2153,73 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         'SELECT operation FROM clinical_quality_override WHERE operation = ?',
       ).all(expectedOp)
       expect(overrideRows.length).toBeGreaterThanOrEqual(1)
+
+      if (kind === 'pathology') {
+        const directSourceCaseId = await generateCase(runtime, admin)
+        const directVisit = await startConsultation(runtime, admin, directSourceCaseId)
+        await satisfyOutpatientOrderPrerequisites(runtime, directVisit.doctor, directVisit.outpatientCaseId)
+        await dispatchAll(runtime)
+        const directClinical = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+          `/api/his/v1/doctor/cases/${directVisit.outpatientCaseId}`,
+          { headers: { cookie: directVisit.doctor } },
+        )).json())
+        const directVersions = { [`Encounter/${directClinical.encounter.id}`]: directClinical.encounter.versionId }
+        const saveDraftRes = await runtime.app.request(
+          `/api/his/v1/encounters/${directClinical.encounter.id}/pathology-request/draft`,
+          {
+            body: JSON.stringify({
+              expectedVersions: directVersions,
+              input: {
+                expectedDraftVersion: 0,
+                purpose: '外院病理切片复核验证 clinicalOverride 透传',
+                serviceId: 'pathology-breast-slide-consultation',
+                sourceProcedureReference: 'urn:uuid:procedure-0',
+              },
+            }),
+            headers: {
+              'content-type': 'application/json',
+              cookie: directVisit.doctor,
+              'idempotency-key': randomUUID(),
+              origin: 'http://localhost',
+            },
+            method: 'PUT',
+          },
+        )
+        expect(saveDraftRes.status, await saveDraftRes.clone().text()).toBe(200)
+
+        const directBlocked = await postJson(
+          runtime,
+          `/api/his/v1/encounters/${directClinical.encounter.id}/pathology-request/actions/issue`,
+          directVisit.doctor,
+          {
+            expectedVersions: directVersions,
+            input: { expectedDraftVersion: 1 },
+          },
+        )
+        expect(directBlocked.status).toBe(409)
+        const directBlockedBody = z.object({
+          error: z.object({ clinicalQuality: clinicalQualityCheckSchema, code: z.string() }),
+        }).parse(await directBlocked.json())
+        expect(directBlockedBody.error.code).toBe('CLINICAL_QUALITY_ALERT')
+
+        const directOverrideRes = await postJson(
+          runtime,
+          `/api/his/v1/encounters/${directClinical.encounter.id}/pathology-request/actions/issue`,
+          directVisit.doctor,
+          {
+            expectedVersions: directVersions,
+            input: {
+              clinicalOverride: {
+                acknowledgedAlerts: ['INVESTIGATION_WITHOUT_INDICATION'],
+                note: '临床直开病理申请确认需覆核切片',
+                reasonCode: clinicalOverrideReasonSchema.options[0]!,
+              },
+              expectedDraftVersion: 1,
+            },
+          },
+        )
+        expect(directOverrideRes.status, await directOverrideRes.clone().text()).toBe(200)
+      }
     },
     60_000,
   )

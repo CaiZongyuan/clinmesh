@@ -5,11 +5,13 @@ import {
   type ClinicalFact,
 } from './clinical-fact-ledger.ts'
 import { commandResponseSchema } from './his.ts'
+import { isoCalendarDateSchema, strictSlugSchema } from './pack-source.ts'
 
 const s = z.string()
-const nonEmpty = s.trim().min(1)
+const boundedId = s.trim().min(1).max(128)
+const boundedText = s.trim().min(1).max(1000)
 const dt = z.iso.datetime({ offset: true })
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected ISO YYYY-MM-DD date')
+const isoDate = isoCalendarDateSchema
 
 export const PRIMARY_LOCAL_SOURCE_SYSTEM_ID = 'clinmesh-his-fhir'
 export const SIM_LIS_V2_SOURCE_SYSTEM_ID = 'clinmesh-sim-lis-v2'
@@ -17,13 +19,10 @@ export const DEFAULT_LOCAL_INGESTION_HOSPITAL_ID = DEFAULT_CLINICAL_FACT_HOSPITA
 export const DEFAULT_LOCAL_INGESTION_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 export const DEFAULT_PATIENT_MATCH_CONFIDENCE_THRESHOLD = 0.9
 
-export const localSourceSystemIdSchema = z
-  .string()
-  .trim()
-  .regex(/^[a-z0-9][a-z0-9-]{1,63}$/, 'Expected lowercase alphanumeric/hyphen sourceSystemId slug')
+export const localSourceSystemIdSchema = strictSlugSchema
 export type LocalSourceSystemId = z.infer<typeof localSourceSystemIdSchema>
 
-export const localIngestionHospitalIdSchema = nonEmpty
+export const localIngestionHospitalIdSchema = strictSlugSchema
 export type LocalIngestionHospitalId = z.infer<typeof localIngestionHospitalIdSchema>
 
 export const localIngestionBatchStatusSchema = z.enum(['incomplete', 'complete'])
@@ -32,21 +31,21 @@ export type LocalIngestionBatchStatus = z.infer<typeof localIngestionBatchStatus
 export const localIngestionBatchContractSchema = z.object({
   sourceSystemId: localSourceSystemIdSchema,
   hospitalId: localIngestionHospitalIdSchema,
-  batchId: nonEmpty,
-  expectedItemCount: z.number().int().positive(),
-  receivedItemCount: z.number().int().nonnegative(),
+  batchId: boundedId,
+  expectedItemCount: z.number().int().positive().max(10_000),
+  receivedItemCount: z.number().int().nonnegative().max(10_000),
   batchStatus: localIngestionBatchStatusSchema,
   ingestedAt: dt,
 }).strict()
 export type LocalIngestionBatchContract = z.infer<typeof localIngestionBatchContractSchema>
 
 export const localIngestionPatientRefSchema = z.object({
-  externalPatientId: nonEmpty,
-  localPatientId: nonEmpty.nullable().optional(),
-  fullName: nonEmpty,
+  externalPatientId: boundedId,
+  localPatientId: boundedId.nullable().optional(),
+  fullName: boundedText,
   birthDate: isoDate,
-  nationalId: nonEmpty,
-  phone: nonEmpty.nullable().optional(),
+  nationalId: boundedId,
+  phone: boundedId.nullable().optional(),
 }).strict()
 export type LocalIngestionPatientRef = z.infer<typeof localIngestionPatientRefSchema>
 
@@ -59,66 +58,64 @@ export const localSourceReportStatusSchema = z.enum([
 export type LocalSourceReportStatus = z.infer<typeof localSourceReportStatusSchema>
 
 export const simLisV2RecordSchema = z.object({
-  externalReportId: nonEmpty,
-  orderId: nonEmpty,
-  analyte_local_code: nonEmpty,
-  analyte_label: nonEmpty,
+  externalReportId: boundedId,
+  orderId: boundedId,
+  analyte_local_code: boundedId,
+  analyte_label: boundedText,
   result_num: z.number().finite(),
-  uom_text: nonEmpty,
+  uom_text: boundedText,
   collected_ts: dt,
   released_ts: dt,
   ordered_ts: dt.nullable().optional(),
   report_status: localSourceReportStatusSchema,
   version: z.number().int().positive(),
-  specimen_type: nonEmpty.nullable().optional(),
-  method_text: nonEmpty.nullable().optional(),
+  specimen_type: boundedText.nullable().optional(),
+  method_text: boundedText.nullable().optional(),
   reference_low: z.number().finite().nullable().optional(),
   reference_high: z.number().finite().nullable().optional(),
-  interpretation_flag: nonEmpty.nullable().optional(),
+  interpretation_flag: boundedText.nullable().optional(),
 }).strict()
 export type SimLisV2Record = z.infer<typeof simLisV2RecordSchema>
 
 export const simLisV2BatchPayloadSchema = z.object({
   sourceSystemId: localSourceSystemIdSchema.optional(),
   hospitalId: localIngestionHospitalIdSchema.optional(),
-  batchId: nonEmpty,
-  expectedItemCount: z.number().int().positive(),
-  ingestedAt: dt.optional(),
-  specimen_barcode: nonEmpty,
+  batchId: boundedId,
+  expectedItemCount: z.number().int().positive().max(10_000),
+  specimen_barcode: boundedText,
   patient_ref: localIngestionPatientRefSchema,
-  records: z.array(simLisV2RecordSchema).min(1),
+  records: z.array(simLisV2RecordSchema).min(1).max(500),
 }).strict()
 export type SimLisV2BatchPayload = z.infer<typeof simLisV2BatchPayloadSchema>
 
 export const primaryHisLabRecordSchema = z.object({
-  externalReportId: nonEmpty,
-  orderId: nonEmpty.nullable().optional(),
-  loincCode: nonEmpty,
-  display: nonEmpty,
+  externalReportId: boundedId,
+  orderId: boundedId.nullable().optional(),
+  loincCode: boundedId,
+  display: boundedText,
   value: z.number().finite(),
-  unit: nonEmpty,
+  unit: boundedText,
   effectiveDateTime: dt,
   issued: dt,
   orderedAt: dt.nullable().optional(),
   status: localSourceReportStatusSchema,
   version: z.number().int().positive(),
-  specimenLabel: nonEmpty.nullable().optional(),
-  methodText: nonEmpty.nullable().optional(),
+  specimenLabel: boundedText.nullable().optional(),
+  methodText: boundedText.nullable().optional(),
   referenceLow: z.number().finite().nullable().optional(),
   referenceHigh: z.number().finite().nullable().optional(),
-  interpretationCode: nonEmpty.nullable().optional(),
+  interpretationCode: boundedText.nullable().optional(),
 }).strict()
 export type PrimaryHisLabRecord = z.infer<typeof primaryHisLabRecordSchema>
 
 export const primaryHisBatchPayloadSchema = z.object({
   sourceSystemId: z.literal(PRIMARY_LOCAL_SOURCE_SYSTEM_ID),
   hospitalId: localIngestionHospitalIdSchema.optional(),
-  batchId: nonEmpty,
-  expectedItemCount: z.number().int().positive(),
-  ingestedAt: dt.optional(),
-  specimenBarcode: nonEmpty.optional(),
+  batchId: boundedId,
+  expectedItemCount: z.number().int().positive().max(10_000),
+  specimenBarcode: boundedText.optional(),
   patientRef: localIngestionPatientRefSchema,
-  records: z.array(primaryHisLabRecordSchema).min(1),
+  records: z.array(primaryHisLabRecordSchema).min(1).max(500),
 }).strict()
 export type PrimaryHisBatchPayload = z.infer<typeof primaryHisBatchPayloadSchema>
 
@@ -144,20 +141,20 @@ export const patientIdentityResolutionStatusSchema = z.enum([
 export type PatientIdentityResolutionStatus = z.infer<typeof patientIdentityResolutionStatusSchema>
 
 export const patientIdentityCandidateSchema = z.object({
-  candidateId: nonEmpty,
+  candidateId: boundedId,
   sourceSystemId: localSourceSystemIdSchema,
-  externalPatientId: nonEmpty,
-  batchId: nonEmpty,
+  externalPatientId: boundedId,
+  batchId: boundedId,
   patientPayload: localIngestionPatientRefSchema,
-  matchedLocalPatientId: nonEmpty.nullable(),
+  matchedLocalPatientId: boundedId.nullable(),
   confidenceScore: z.number().min(0).max(1),
   confidenceThreshold: z.number().min(0).max(1),
   decision: patientIdentityMatchDecisionSchema,
-  mismatchReasons: z.array(nonEmpty),
+  mismatchReasons: z.array(boundedText).max(32),
   resolutionStatus: patientIdentityResolutionStatusSchema,
-  resolvedByActorId: nonEmpty.nullable(),
+  resolvedByActorId: boundedId.nullable(),
   resolvedAt: dt.nullable(),
-  auditNote: s.nullable(),
+  auditNote: s.max(1000).nullable(),
 }).strict()
 export type PatientIdentityCandidate = z.infer<typeof patientIdentityCandidateSchema>
 
@@ -177,12 +174,12 @@ export type IngestLocalSourceBatchResponse = z.infer<typeof ingestLocalSourceBat
 export const listIdentityQuarantineQuerySchema = z.object({
   resolutionStatus: patientIdentityResolutionStatusSchema.optional(),
   sourceSystemId: localSourceSystemIdSchema.optional(),
-  batchId: nonEmpty.optional(),
+  batchId: boundedId.optional(),
 }).strict()
 export type ListIdentityQuarantineQuery = z.infer<typeof listIdentityQuarantineQuerySchema>
 
 export const listIdentityQuarantineResponseSchema = z.object({
-  items: z.array(patientIdentityCandidateSchema),
+  items: z.array(patientIdentityCandidateSchema).max(500),
   totalCount: z.number().int().nonnegative(),
   pendingCount: z.number().int().nonnegative(),
 }).strict()
@@ -190,13 +187,13 @@ export type ListIdentityQuarantineResponse = z.infer<typeof listIdentityQuaranti
 
 export const confirmIdentityQuarantineMergeBodySchema = z.object({
   decision: z.enum(['confirm-merge', 'reject-distinct']),
-  targetPatientId: nonEmpty.nullable().optional(),
-  auditNote: nonEmpty,
+  targetPatientId: boundedId.nullable().optional(),
+  auditNote: boundedText,
 }).strict()
 export type ConfirmIdentityQuarantineMergeBody = z.infer<typeof confirmIdentityQuarantineMergeBodySchema>
 
 export const confirmIdentityQuarantineMergeInputSchema = confirmIdentityQuarantineMergeBodySchema.extend({
-  candidateId: nonEmpty,
+  candidateId: boundedId,
 }).strict()
 export type ConfirmIdentityQuarantineMergeInput = z.infer<typeof confirmIdentityQuarantineMergeInputSchema>
 
@@ -213,8 +210,8 @@ export type ConfirmIdentityQuarantineMergeResponse = z.infer<typeof confirmIdent
 
 export const sourceAgnosticismResultSchema = z.object({
   identicalNormalizedFacts: z.boolean(),
-  mismatches: z.array(nonEmpty),
-  sourceSystemsCompared: z.array(localSourceSystemIdSchema).min(2),
+  mismatches: z.array(boundedText).max(500),
+  sourceSystemsCompared: z.array(localSourceSystemIdSchema).min(2).max(16),
   comparedFactCount: z.number().int().nonnegative(),
 }).strict()
 export type SourceAgnosticismResult = z.infer<typeof sourceAgnosticismResultSchema>

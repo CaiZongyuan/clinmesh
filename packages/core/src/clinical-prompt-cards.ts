@@ -33,7 +33,7 @@ import {
   type KnowledgeVersionComparison,
 } from '@clinmesh/contracts/knowledge-claims'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
-import { isAtOrBeforeCutoff, parseIsoTimestampMs } from './as-of-cutoff.ts'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs, toShanghaiCalendarDate } from './as-of-cutoff.ts'
 import { formatClinicalFactSummaryZh, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import {
   classDuplicationFindings,
@@ -942,7 +942,7 @@ function evaluateRuleOutItems(
     ...ledger,
     facts: ledger.facts.filter(fact => fact.provenance.recordType !== 'ServiceRequest'),
   }
-  const asOfDate = (evalOptions.asOf ?? ledger.trace.evaluatedAsOf).slice(0, 10)
+  const asOfDate = toShanghaiCalendarDate(evalOptions.asOf ?? ledger.trace.evaluatedAsOf)
   const orderedCodes = new Set<string>()
   for (const fact of ledger.facts) {
     if (fact.provenance.recordType !== 'ServiceRequest' || fact.relation.supersededByFactId !== null) continue
@@ -1232,8 +1232,8 @@ function buildPointScaleCard(
   const matchedBand = scale.riskBands.find(item => (
     scaleResult.score >= item.minScore && (item.maxScore === null || scaleResult.score <= item.maxScore)
   ))
-  const isLowRiskSkip = matchedBand?.skipTests === true
-    || (matchedBand !== undefined && /低危|阴性|无需|免于|skip|low/i.test(`${matchedBand.labelZh} ${matchedBand.guidanceZh ?? ''}`))
+  const skippableItemCodes = matchedBand?.skippableItemCodes ?? []
+  const isLowRiskSkip = matchedBand?.skipTests === true || skippableItemCodes.length > 0
   const guidance = matchedBand?.guidanceZh
     ?? (isLowRiskSkip ? '当前为低危分层，可考虑免于进一步侵入性或非必要排查。' : '')
   const citationText = `${scale.guidelineCitation.sourceTitle}（${scale.guidelineCitation.version}，${scale.guidelineCitation.locator}）`
@@ -1257,6 +1257,7 @@ function buildPointScaleCard(
     packVersion,
     riskTags: activeRiskTags,
     sideBySideGroupKey: 'encounter-open:point-scale',
+    ...(skippableItemCodes.length > 0 ? { skippableItemCodes: [...skippableItemCodes] } : {}),
     source: { label: `${scale.titleZh} · ${citationText}` },
     suggestions: [],
     summary: `${scale.titleZh}：${scaleResult.score} 分（${scaleResult.bandLabelZh ?? '已评估'}）${isLowRiskSkip ? ' - 低危可免检' : ''}`,
@@ -1672,9 +1673,6 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
           const pending = ruleOutItems.filter(item => item.status !== 'resulted')
           const missingLabels = pending.map(item => item.labelZh)
           const missingCodes = pending.flatMap(item => item.itemCodes)
-          const codesText = ruleOut.targetConditionCodes.length > 0
-            ? `（重点排查诊断编码：${ruleOut.targetConditionCodes.join('、')}）`
-            : ''
           const missingText = missingLabels.length > 0
             ? `；尚缺排查项：${missingLabels.join('、')}`
             : (ruleOut.checkItems && ruleOut.checkItems.length > 0 ? '；必备排查项已齐备' : '')
@@ -1698,7 +1696,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             cardId: `encounter-open:rule-out:${packId}:${ruleOut.id}`,
             category: 'rule-out-checklist',
             deliveryMode: 'display',
-            detail: `${ruleOut.actionHintZh}${codesText}${missingText}`,
+            detail: `${ruleOut.actionHintZh}${missingText}`,
             indicator: 'warning',
             knowledgeSnapshotVersion: snapshotVersion,
             knowledgeStatus: packStatus,

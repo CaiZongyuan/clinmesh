@@ -17,7 +17,11 @@ import {
   type FollowUpLdlSummary,
   type HospitalOverlay,
 } from '@clinmesh/contracts/disease-pack'
-import { parseIsoTimestampMs } from './as-of-cutoff.ts'
+import {
+  formatShanghaiDateBucket,
+  parseIsoTimestampMs,
+  toShanghaiCalendarDate,
+} from './as-of-cutoff.ts'
 import {
   PUBLIC_VALIDITY_DAYS_BY_ITEM_CODE,
   getPublicValidityDays,
@@ -520,10 +524,7 @@ function resolveEncounterKey(fact: ClinicalFact, field: DiseasePackTimestampFiel
   const explicitByRecord = readOwnTextRecord(options?.encounterIdByRecordId, fact.provenance.recordId)
   if (explicitByRecord) return `enc:${explicitByRecord}`
   const tsIso = readFactTimestampIso(fact, field) ?? fact.ingestedAt
-  const ms = parseTimestampMs(tsIso)
-  const dayBucket = ms !== null
-    ? new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10)
-    : tsIso.slice(0, 10)
+  const dayBucket = formatShanghaiDateBucket(tsIso)
   return `${fact.provenance.sourceSystemId}::${dayBucket}`
 }
 
@@ -622,7 +623,8 @@ function matchesFactLeaf(
     if (typeof fact.abnormal !== 'boolean' || fact.abnormal !== node.abnormal) return false
   }
 
-  if (node.withinDays !== undefined && node.timestampField !== undefined && asOfMs !== null) {
+  if (node.withinDays !== undefined && node.timestampField !== undefined) {
+    if (asOfMs === null) return false
     const tsMs = parseTimestampMs(readFactTimestampIso(fact, node.timestampField))
     if (tsMs === null || tsMs > asOfMs || (asOfMs - tsMs) > node.withinDays * MS_PER_DAY) {
       return false
@@ -640,7 +642,14 @@ export function evaluatePackTrigger(
 ): TriggerEvaluationResult {
   const effectiveAsOf = options?.asOf ?? ledger.trace.evaluatedAsOf
   const asOfMs = parseTimestampMs(effectiveAsOf)
-  const asOfDate = effectiveAsOf.slice(0, 10)
+  if (asOfMs === null) {
+    return {
+      matched: false,
+      matchedFactIds: [],
+      missingReasons: ['invalid-as-of-timestamp'],
+    }
+  }
+  const asOfDate = toShanghaiCalendarDate(effectiveAsOf)
 
   if (node.kind === 'fact') {
     const matchedFacts = ledger.facts.filter(fact => matchesFactLeaf(node, fact, asOfMs, options?.vocabulary, asOfDate))
@@ -958,7 +967,8 @@ function factWithinAge(
   maxAgeDays: number | null,
   asOfMs: number | null,
 ): { valid: boolean; reason?: string } {
-  if (maxAgeDays === null || asOfMs === null) return { valid: true }
+  if (maxAgeDays === null) return { valid: true }
+  if (asOfMs === null) return { reason: 'invalid-as-of-timestamp', valid: false }
   const tsIso = fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt
   const tsMs = parseTimestampMs(tsIso)
   if (tsMs === null || tsMs > asOfMs || (asOfMs - tsMs) > maxAgeDays * MS_PER_DAY) {
@@ -1034,7 +1044,7 @@ export function evaluateTaskReadiness(
 
   const effectiveAsOf = options?.asOf ?? ledger.trace.evaluatedAsOf
   const asOfMs = parseTimestampMs(effectiveAsOf)
-  const asOfDate = effectiveAsOf.slice(0, 10)
+  const asOfDate = toShanghaiCalendarDate(effectiveAsOf)
   const matchedFactIds: string[] = []
   const missingCriticalItems: DiseasePackTaskReadinessResult['missingCriticalItems'] = []
   const missingSecondaryItems: DiseasePackTaskReadinessResult['missingSecondaryItems'] = []

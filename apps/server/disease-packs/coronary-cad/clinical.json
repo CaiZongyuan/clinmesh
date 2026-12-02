@@ -1287,7 +1287,7 @@
   ],
   "ruleOutChecklist": [
     {
-      "actionHintZh": "急性胸痛或 2 型糖尿病伴不典型上腹痛须重点排查三大高危致命病因：急性心肌梗死（I21.4）、急性肺栓塞（I26.9）、主动脉夹层（I71.0），并完成 12 导联心电图、至少 2 次动态高敏肌钙蛋白（hs-cTnI）及 D-二聚体排查",
+      "actionHintZh": "急性胸痛或 2 型糖尿病伴不典型上腹痛须重点排查三大高危致命病因：急性心肌梗死、急性肺栓塞、主动脉夹层，并完成 12 导联心电图、至少 2 次动态高敏肌钙蛋白（hs-cTnI）及 D-二聚体排查",
       "checkItems": [
         {
           "condition": {
@@ -1299,7 +1299,7 @@
             "requireEligible": true
           },
           "id": "ecg-12-lead",
-          "labelZh": "12 导联心电图（11524-6）",
+          "labelZh": "12 导联心电图",
           "minCount": 1,
           "purposeZh": "排查心梗",
           "requireNormal": true,
@@ -1345,7 +1345,7 @@
             }
           ],
           "id": "d-dimer",
-          "labelZh": "D-二聚体（48065-7）",
+          "labelZh": "D-二聚体",
           "minCount": 1,
           "purposeZh": "排查肺栓塞",
           "requireNormal": true,
@@ -1355,7 +1355,7 @@
       "id": "acute-chest-pain-differential",
       "requiredTestCodes": ["11524-6", "89579-7", "48065-7"],
       "targetConditionCodes": ["I21.4", "I26.9", "I71.0", "I20.0"],
-      "titleZh": "急性胸痛高危病因排查清单（急性心肌梗死 I21.4 / 急性肺栓塞 I26.9 / 主动脉夹层 I71.0）",
+      "titleZh": "急性胸痛高危病因排查清单（急性心肌梗死 / 急性肺栓塞 / 主动脉夹层）",
       "trigger": {
         "kind": "anyOf",
         "nodes": [

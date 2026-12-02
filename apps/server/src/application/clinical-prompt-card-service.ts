@@ -1869,7 +1869,6 @@ export class ClinicalPromptCardService {
 
     return clinicalPromptBundleSchema.parse({
       blockedAuditCount: Math.max(blockedRecords.length, persistedBlockCount),
-      blockedRecords,
       cards: finalizedGroups.cards,
       evaluatedAt: effectiveAsOf,
       historicalReplay,
@@ -2048,6 +2047,7 @@ export class ClinicalPromptCardService {
     subject: PromptSubject,
     input: {
       cardId: string
+      expectedAuditId?: string | undefined
       note: string
       packId?: string | undefined
       reasonCode: z.infer<typeof dismissalRowSchema.shape.reason_code>
@@ -2092,25 +2092,6 @@ export class ClinicalPromptCardService {
       }
     }
 
-    if (!targetCard && subject.kind === 'outpatient' && (input.cardId.startsWith('rec:') || input.cardId.startsWith('cons:'))) {
-      const recStateRows = z.array(z.object({ state_json: z.string() }).strict()).parse(
-        this.#database.driver.prepare(`
-          SELECT state_json FROM doctor_recommendation_state
-          WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-        `).all(context.workspaceId, context.epoch, subject.id),
-      )
-      const recPromptStateSchema = z.object({ promptCards: z.array(clinicalPromptCardSchema).optional() }).loose()
-      for (const recRow of recStateRows) {
-        const parsedRec = recPromptStateSchema.safeParse(JSON.parse(recRow.state_json) as unknown)
-        if (!parsedRec.success) continue
-        const found = parsedRec.data.promptCards?.find(c => c.cardId === input.cardId)
-        if (found !== undefined) {
-          targetCard = found
-          break
-        }
-      }
-    }
-
     if (!targetCard) {
       throw new ClinicalPromptCardError('CLINICAL_PROMPT_CARD_NOT_FOUND', `未找到临床提示卡 ${input.cardId}`, 404)
     }
@@ -2131,10 +2112,20 @@ export class ClinicalPromptCardService {
     const dismissalCardId = input.ruleOutItemId === undefined
       ? input.cardId
       : ruleOutItemDismissalKey(input.cardId, input.ruleOutItemId)
-    const existingDismissal = this.#database.driver.prepare(`
-      SELECT 1 FROM clinical_prompt_card_dismissal
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND card_id = ?
-    `).get(context.workspaceId, context.epoch, subject.kind, subject.id, dismissalCardId)
+    const existingDismissal = z.object({ audit_id: z.string().min(1) }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT audit_id FROM clinical_prompt_card_dismissal
+        WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND card_id = ?
+      `).get(context.workspaceId, context.epoch, subject.kind, subject.id, dismissalCardId),
+    )
+
+    if (existingDismissal !== undefined && input.expectedAuditId !== existingDismissal.audit_id) {
+      throw new ClinicalPromptCardError(
+        'CLINICAL_PROMPT_ALREADY_DISMISSED',
+        '该临床提示卡已忽略，如需覆盖请传入当前 expectedAuditId',
+        409,
+      )
+    }
 
     this.#database.driver.prepare(`
       INSERT INTO clinical_prompt_card_dismissal (

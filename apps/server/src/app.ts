@@ -2221,7 +2221,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
         const unwrapped = unwrapOfflineBody(rawBody)
         const parsed = adminDiseasePackExamRunInputSchema.parse(unwrapped)
-        return context.json(workflow.diseasePackExam.runExamSuite(administrator, parsed))
+        return context.json(await workflow.diseasePackExam.runExamSuite(administrator, parsed))
       } catch (error) {
         return apiErrorResponse(context, error)
       }
@@ -3746,6 +3746,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           const encounterId = context.req.param('encounterId')
           const offering = await preparation.offering(context_, { encounterId })
           return context.json(workflow.pathology.issue({
+            ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
             context: context_,
             encounterId,
             expectedDraftVersion: body.input.expectedDraftVersion,

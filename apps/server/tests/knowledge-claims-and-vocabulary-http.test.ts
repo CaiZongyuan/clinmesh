@@ -223,7 +223,12 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
         version: '1.0.0',
       },
       examSuite: {
-        cases: [{ caseId: 'hs-case-1', expectedActive: true, titleZh: '高敏肌钙蛋白触发例' }],
+        cases: [{
+          caseId: 'hs-case-1',
+          expectedActive: true,
+          facts: [{ category: 'laboratory', code: '89579-7', display: '高敏心肌肌钙蛋白 I', unit: 'ng/L', value: 120 }],
+          titleZh: '高敏肌钙蛋白触发例',
+        }],
         passThreshold: 0.8,
       },
       manifest: {
@@ -376,7 +381,12 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
   it('historical asOf replay + recheckLatest diff over inpatient & outpatient HTTP routes with zero Case Truth leakage', async () => {
     const brokenTopicAndClaimPack = buildSignedPack({
       examSuite: {
-        cases: [{ caseId: 'anchor-iso-case-1', expectedActive: true, titleZh: '锚点隔离校验例' }],
+        cases: [{
+          caseId: 'anchor-iso-case-1',
+          expectedActive: true,
+          facts: [{ category: 'diagnosis', code: 'I25.103', display: '冠状动脉粥样硬化性心脏病' }],
+          titleZh: '锚点隔离校验例',
+        }],
         passThreshold: 0.8,
       },
       knowledgeSnapshots: [

@@ -47,6 +47,9 @@ async function recomputeDirManifestFingerprint(packDir: string, mutate?: (rawPac
     if (dirFiles.has('stages.json') && rawPack.stages !== undefined) {
       await writeFile(join(packDir, 'stages.json'), `${JSON.stringify({ stages: rawPack.stages }, null, 2)}\n`)
     }
+    if (dirFiles.has('triggers.json') && rawPack.triggers !== undefined) {
+      await writeFile(join(packDir, 'triggers.json'), `${JSON.stringify({ triggers: rawPack.triggers, ...(rawPack.inapplicablePopulations === undefined ? {} : { inapplicablePopulations: rawPack.inapplicablePopulations }) }, null, 2)}\n`)
+    }
     if (dirFiles.has('exam-suite.json') && rawPack.examSuite !== undefined) {
       await writeFile(join(packDir, 'exam-suite.json'), `${JSON.stringify({ examSuite: rawPack.examSuite }, null, 2)}\n`)
     }
@@ -615,7 +618,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       sourceScanRoot: tempRoot,
       tokenSecret: 'test-secret',
     })
-    const dirtyRes = dirtyExamService.runExamSuite(
+    const dirtyRes = await dirtyExamService.runExamSuite(
       {
         actorId: 'actor-administrator',
         epoch: scopeRow.epoch,
@@ -636,5 +639,136 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
     expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
     expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(8 / 9, 4)
-  }, 30_000)
+
+    // Scoped addedEntriesCount: targeting a single pack counts ONLY that pack's entries, not all active packs
+    const singlePackAuditRes = await fixture.runtime.workflow.diseasePackExam.runExamSuite(
+      {
+        actorId: 'actor-administrator',
+        epoch: scopeRow.epoch,
+        locationId: 'dept-cardiology',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-administrator',
+        practitionerRoleId: 'practitioner-role-administrator',
+        roleCode: 'administrator',
+        scenarioRunId: scopeRow.scenario_run_id,
+        workspaceId: scopeRow.workspace_id,
+      },
+      { includePublicTraps: false, packId: 't2dm-renal-care' },
+    )
+    const t2dmPack = fixture.runtime.workflow.diseasePacks.registry.getEffective('t2dm-renal-care').pack
+    expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.examCases).toBe(t2dmPack.examSuite.cases.length)
+    expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.questionnaireItems).toBe(t2dmPack.questionnaireItems?.length ?? 0)
+  }, 60_000)
+
+  it('detects real frozen baseline drift with exact JSON path details and isolates activations by workspace and epoch', async () => {
+    const { fixture } = await setupFixture()
+    const scopeRow = fixture.runtime.database.driver.prepare(`
+      SELECT workspace_id, epoch, scenario_run_id FROM scenario_run WHERE status = 'active' ORDER BY started_at DESC LIMIT 1
+    `).get() as { epoch: string; scenario_run_id: string; workspace_id: string }
+
+    const adminActor = {
+      actorId: 'actor-administrator',
+      epoch: scopeRow.epoch,
+      locationId: 'dept-cardiology',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-administrator',
+      practitionerRoleId: 'practitioner-role-administrator',
+      roleCode: 'administrator' as const,
+      scenarioRunId: scopeRow.scenario_run_id,
+      workspaceId: scopeRow.workspace_id,
+    }
+
+    const baselinePath = resolve(import.meta.dirname, '../reference-data/dsap-golden-baseline.json')
+    const frozen = JSON.parse(await readFile(baselinePath, 'utf8')) as Record<string, unknown>
+
+    // Drifted baseline runner produces non-zero migrationDiffCount with exact JSON path diff details
+    const driftedExamService = new DiseasePackExamService({
+      baselineReferencePath: baselinePath,
+      baselineRunner: async () => ({
+        ...frozen,
+        baselinePack: {
+          ...(frozen.baselinePack as Record<string, unknown>),
+          hospital: {
+            ...((frozen.baselinePack as { hospital: Record<string, unknown> }).hospital),
+            name: '已漂移的医院名称',
+          },
+        },
+      }),
+      commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
+      database: fixture.runtime.database,
+      diseasePacks: fixture.runtime.workflow.diseasePacks,
+      tokenSecret: 'test-secret',
+    })
+    const driftedRes = await driftedExamService.runExamSuite(adminActor, { includePublicTraps: false, packId: 't2dm-renal-care' })
+    expect(driftedRes.passed).toBe(false)
+    expect(driftedRes.report.activePacksRegressionPassed).toBe(false)
+    expect(driftedRes.report.migrationDiffCount).toBeGreaterThan(0)
+    expect(driftedRes.report.migrationDiffDetails.some(d => d.includes('$.baselinePack.hospital.name'))).toBe(true)
+
+    // Non-circularity: corrupting a pack's trigger code WITHOUT modifying exam-suite.json fails the exam & blocks activation
+    const triggerFailDir = await mkdtemp(join(tmpdir(), 'clinmesh-trigger-corrupt-'))
+    cleanups.push(() => rm(triggerFailDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, triggerFailDir, { recursive: true })
+    await recomputeDirManifestFingerprint(triggerFailDir, (raw) => {
+      ;(raw.manifest as Record<string, unknown>).id = 'synthetic-trigger-broken'
+      ;(raw.manifest as Record<string, unknown>).status = 'draft'
+      if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
+        const vocab = raw.conceptVocabulary as { nodes?: Array<Record<string, unknown>> }
+        for (const node of vocab.nodes ?? []) {
+          if (node.packId !== undefined) node.packId = 'synthetic-trigger-broken'
+        }
+      }
+      if (Array.isArray(raw.knowledgeSnapshots)) {
+        for (const snap of raw.knowledgeSnapshots as Array<{ claims?: Array<Record<string, unknown>>; topics?: Array<Record<string, unknown>> }>) {
+          for (const claim of snap.claims ?? []) claim.packId = 'synthetic-trigger-broken'
+          for (const topic of snap.topics ?? []) topic.packId = 'synthetic-trigger-broken'
+        }
+      }
+      const triggers = raw.triggers as Array<{ condition: { itemCodes?: string[]; kind: string } }>
+      triggers[0]!.condition.itemCodes = ['UNREACHABLE-CODE-999']
+    })
+    const brokenTriggerRes = await postAdminJson(
+      fixture,
+      'admin',
+      '/api/his/v1/admin/disease-packs/synthetic-trigger-broken/activate',
+      { packDir: triggerFailDir },
+      randomUUID(),
+    )
+    expect(brokenTriggerRes.status).toBe(409)
+
+    // Workspace/epoch isolation for disease_pack_registry_activation
+    const draftDir = await mkdtemp(join(tmpdir(), 'clinmesh-epoch-iso-'))
+    cleanups.push(() => rm(draftDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, draftDir, { recursive: true })
+    await recomputeDirManifestFingerprint(draftDir, (raw) => {
+      ;(raw.manifest as Record<string, unknown>).id = 'synthetic-epoch-iso'
+      ;(raw.manifest as Record<string, unknown>).status = 'draft'
+      if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
+        const vocab = raw.conceptVocabulary as { nodes?: Array<Record<string, unknown>> }
+        for (const node of vocab.nodes ?? []) {
+          if (node.packId !== undefined) node.packId = 'synthetic-epoch-iso'
+        }
+      }
+      if (Array.isArray(raw.knowledgeSnapshots)) {
+        for (const snap of raw.knowledgeSnapshots as Array<{ claims?: Array<Record<string, unknown>>; topics?: Array<Record<string, unknown>> }>) {
+          for (const claim of snap.claims ?? []) claim.packId = 'synthetic-epoch-iso'
+          for (const topic of snap.topics ?? []) topic.packId = 'synthetic-epoch-iso'
+        }
+      }
+    })
+    const actIsoRes = await postAdminJson(
+      fixture,
+      'admin',
+      '/api/his/v1/admin/disease-packs/synthetic-epoch-iso/activate',
+      { packDir: draftDir },
+      randomUUID(),
+    )
+    expect(actIsoRes.status, await actIsoRes.clone().text()).toBe(200)
+    expect(
+      fixture.runtime.workflow.diseasePackExam.restorePersistedActivations({
+        epoch: 'other-epoch',
+        workspaceId: scopeRow.workspace_id,
+      }).restoredPackIds,
+    ).toEqual([])
+  }, 60_000)
 })

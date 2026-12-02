@@ -2,12 +2,13 @@ import { z } from 'zod'
 import { clinicalPromptCardSchema } from './clinical-prompt-cards.ts'
 import { guidelineTopicEvidenceSchema, guidelineTopicIdSchema } from './guideline-topics.ts'
 import { commandResponseSchema } from './his.ts'
+import { SLUG_PATTERN } from './pack-source.ts'
 
 const id = z.string().regex(/^[A-Za-z0-9.-]{1,64}$/)
 const fingerprint = z.string().regex(/^[a-f0-9]{64}$/)
 const text = z.string().trim().min(1).max(4000)
 
-export const inpatientGuidelineAdviceKindSchema = z.string().regex(/^[a-z0-9-]{1,64}$/)
+export const inpatientGuidelineAdviceKindSchema = z.string().regex(SLUG_PATTERN)
 export type InpatientGuidelineAdviceKind = z.infer<typeof inpatientGuidelineAdviceKindSchema>
 
 export const inpatientGuidelineAdviceConclusionSchema = z.object({

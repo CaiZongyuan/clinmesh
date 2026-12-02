@@ -255,7 +255,7 @@ export class LocalSourceIngestionService {
       const isSimLisV2 = 'patient_ref' in parsedBody
       const sourceSystemId = parsedBody.sourceSystemId ?? SIM_LIS_V2_SOURCE_SYSTEM_ID
       const hospitalId = parsedBody.hospitalId ?? DEFAULT_LOCAL_INGESTION_HOSPITAL_ID
-      const ingestedAt = parsedBody.ingestedAt ?? now
+      const ingestedAt = now
       const patientRef = isSimLisV2 ? parsedBody.patient_ref : parsedBody.patientRef
 
       const existingBatch = batchRowSchema.optional().parse(

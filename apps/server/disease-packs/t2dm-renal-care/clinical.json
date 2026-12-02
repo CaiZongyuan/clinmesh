@@ -101,7 +101,7 @@
             "requireEligible": true
           },
           "id": "serum-creatinine-baseline",
-          "labelZh": "血清肌酐 / eGFR 基线（2160-0）",
+          "labelZh": "血清肌酐 / eGFR 基线",
           "minCount": 1,
           "purposeZh": "核对肾功能基线以排除二甲双胍禁忌",
           "requireNormal": false,

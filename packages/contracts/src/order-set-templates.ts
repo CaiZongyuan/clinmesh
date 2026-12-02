@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { clinicalScoreMissingInputSchema, clinicalScoreSourceReferenceSchema } from './clinical-scores.ts'
-import { packSourceSummarySchema } from './pack-source.ts'
+import { SLUG_PATTERN, diseasePackSlugSchema, packSourceSummarySchema } from './pack-source.ts'
 import { preopOrderPolicySchema } from './inpatient-surgery.ts'
 import { outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 import { medicationFrequencySchema, medicationRouteSchema } from './medication-safety.ts'
@@ -24,7 +24,7 @@ export const postoperativeOrderSetTemplateIds = [
 /**
  * 专病包动态注册组套模板；合同层保留开放 slug，不枚举具体病种模板 ID。
  */
-export const orderSetTemplateIdSchema = z.string().regex(/^[a-z0-9-]{1,64}$/)
+export const orderSetTemplateIdSchema = diseasePackSlugSchema
 export type OrderSetTemplateId = z.infer<typeof orderSetTemplateIdSchema>
 
 export const orderSetScopeSchema = z.enum(['outpatient', 'inpatient'])
@@ -37,7 +37,7 @@ export type OrderSetItemKind = z.infer<typeof itemKind>
 const strict = <Shape extends z.ZodRawShape>(shape: Shape) => z.object(shape).strict()
 const text = (max: number) => z.string().trim().min(1).max(max)
 const id = z.string().min(1).max(512)
-const slug = z.string().regex(/^[a-z0-9-]{1,64}$/)
+const slug = z.string().regex(SLUG_PATTERN)
 const ref = z.string().min(1).max(160)
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/)
 const num = z.number().finite()

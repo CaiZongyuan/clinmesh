@@ -9,7 +9,7 @@ CREATE TABLE clinical_prompt_card_snapshot (
   pack_id TEXT,
   pack_version TEXT,
   knowledge_snapshot_version TEXT,
-  delivery_mode TEXT NOT NULL CHECK(delivery_mode IN ('display', 'silent')),
+  delivery_mode TEXT NOT NULL CHECK(delivery_mode IN ('display')),
   based_on_fact_versions_json TEXT NOT NULL CHECK(json_valid(based_on_fact_versions_json)),
   card_json TEXT NOT NULL CHECK(json_valid(card_json)),
   created_at TEXT NOT NULL,

@@ -13,6 +13,7 @@ import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { CoronaryVesselFinding } from '@clinmesh/contracts/inpatient-angiography'
 import type { InpatientGuidelineAdviceKind } from '@clinmesh/contracts/inpatient-guideline-advice'
 import { pciMeasurementSchema, pciSelectionProcedureCodes } from '@clinmesh/contracts/inpatient-pci-selection'
+import { isWithinOptionalCutoff, parseIsoTimestampMs, resolveCutoffTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -915,12 +916,7 @@ export function extractSupplementaryIndicators(options: {
   referenceCutoffIso?: string | undefined
 }): SupplementaryClinicalIndicators {
   const { caseId, context, database, encounterId, fhir, ineligibleObservationIds, inpatient, isArchivedCutoff, patientId, referenceCutoffIso } = options
-  const cutoffMs =
-    referenceCutoffIso === undefined
-      ? Number.NaN
-      : /^\d{4}-\d{2}-\d{2}$/.test(referenceCutoffIso)
-        ? Date.parse(`${referenceCutoffIso}T23:59:59.999+08:00`)
-        : Date.parse(referenceCutoffIso)
+  const cutoff = resolveCutoffTimestampMs(referenceCutoffIso)
   const encounterTimeCache = new Map<string, number | undefined>()
   const resolveExternalEncounterStartMs = (encRef: string | undefined): number | undefined => {
     const encId = encRef?.startsWith('Encounter/') ? encRef.slice('Encounter/'.length) : undefined
@@ -1126,10 +1122,10 @@ export function extractSupplementaryIndicators(options: {
             ?? obs.data.effectiveInstant
             ?? obs.data.effectivePeriod?.start
             ?? resolveSpecimenCollectedIso(obs.data.specimen?.reference)
-          const parsedSamplingMs = samplingRawTs ? Date.parse(samplingRawTs) : Number.NaN
-          const samplingTimestampMs = Number.isFinite(parsedSamplingMs) ? parsedSamplingMs : undefined
+          const parsedSamplingMs = parseIsoTimestampMs(samplingRawTs)
+          const samplingTimestampMs = parsedSamplingMs ?? undefined
           const fallbackReportTs = report.data.issued ?? row.report_time ?? undefined
-          const parsedSortMs = (samplingRawTs ?? fallbackReportTs) ? Date.parse((samplingRawTs ?? fallbackReportTs)!) : Number.NaN
+          const parsedSortMs = parseIsoTimestampMs(samplingRawTs ?? fallbackReportTs)
           const timeLabel =
             samplingRawTs && samplingRawTs.length >= 16
               ? samplingRawTs.slice(5, 16).replace('T', ' ')
@@ -1141,7 +1137,7 @@ export function extractSupplementaryIndicators(options: {
             itemText: `${timeLabel} ${valLabel}(${elevated ? '升高' : '正常'}#v${ver})`,
             obsId: obs.data.id,
             samplingTimestampMs,
-            sortTimestampMs: Number.isFinite(parsedSortMs) ? parsedSortMs : undefined,
+            sortTimestampMs: parsedSortMs ?? undefined,
             versionId: ver,
           })
         }
@@ -1481,11 +1477,11 @@ export function extractSupplementaryIndicators(options: {
         if (parsed.data.verificationStatus?.coding?.[0]?.code !== 'confirmed') continue
         const isCurrentEncCondition =
           effectiveEncounterId !== undefined && parsed.data.encounter?.reference === `Encounter/${effectiveEncounterId}`
-        if (!isCurrentEncCondition && Number.isFinite(cutoffMs)) {
+        if (!isCurrentEncCondition && cutoff.hasCutoff) {
           const condTsMs =
             parseResourceTimestampMs(parsed.data.recordedDate ?? parsed.data.onsetDateTime ?? parsed.data.onsetPeriod?.start)
             ?? resolveExternalEncounterStartMs(parsed.data.encounter?.reference)
-          if (condTsMs === undefined ? isArchivedCutoff === true : condTsMs > cutoffMs) continue
+          if (!isWithinOptionalCutoff(condTsMs, cutoff, isArchivedCutoff === true)) continue
         }
         const clinCode = parsed.data.clinicalStatus?.coding?.[0]?.code
         const codes = (parsed.data.code?.coding ?? []).map(c => c.code?.trim() ?? '').filter(Boolean)
@@ -1543,7 +1539,7 @@ export function extractSupplementaryIndicators(options: {
           if (!parsed.success || parsed.data.status !== 'completed') continue
           const isCurrentEncProc =
             effectiveEncounterId !== undefined && parsed.data.encounter?.reference === `Encounter/${effectiveEncounterId}`
-          if (!isCurrentEncProc && Number.isFinite(cutoffMs)) {
+          if (!isCurrentEncProc && cutoff.hasCutoff) {
             const procTsMs =
               parseResourceTimestampMs(
                 parsed.data.occurrenceDateTime
@@ -1553,7 +1549,7 @@ export function extractSupplementaryIndicators(options: {
                 ?? parsed.data.performedPeriod?.start,
               )
               ?? resolveExternalEncounterStartMs(parsed.data.encounter?.reference)
-            if (procTsMs === undefined ? isArchivedCutoff === true : procTsMs > cutoffMs) continue
+            if (!isWithinOptionalCutoff(procTsMs, cutoff, isArchivedCutoff === true)) continue
           }
           const codes = (parsed.data.code?.coding ?? []).map(c => c.code ?? '')
           const display = [parsed.data.code?.text, ...(parsed.data.code?.coding ?? []).map(c => c.display)].filter(Boolean).join(' ')
