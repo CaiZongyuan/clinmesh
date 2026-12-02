@@ -89,6 +89,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     if (options.withSyntheticPack) {
       prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
     }
+    prepared.options.diseasePackDirRoot = tmpdir()
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
     return { fixture, prepared }
@@ -540,6 +541,31 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(catalog.items.find(i => i.id === 'synthetic-tampered-active')?.status).toBe('draft')
   })
 
+  it('rejects packDir outside the shipped disease-packs directory for exam run and activation', async () => {
+    const outsideDir = await mkdtemp(join(tmpdir(), 'clinmesh-outside-pack-'))
+    cleanups.push(() => rm(outsideDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, outsideDir, { recursive: true })
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    const fixture = await createPciPaymentDrgFixture(prepared)
+    cleanups.push(() => fixture.runtime.close())
+
+    for (const packDir of [outsideDir, '../../src', 'no-such-pack']) {
+      const examRes = await postAdminJson(fixture, 'admin', '/api/his/v1/admin/disease-packs/exam/run', { packDir })
+      expect(examRes.status, packDir).toBe(400)
+      expect(apiErrorSchema.parse(await examRes.json()).error.code).toBe('PACK_DIR_NOT_ALLOWED')
+      const activateRes = await postAdminJson(
+        fixture,
+        'admin',
+        '/api/his/v1/admin/disease-packs/synthetic-test-syndrome/activate',
+        { packDir },
+        randomUUID(),
+      )
+      expect(activateRes.status, packDir).toBe(400)
+      expect(apiErrorSchema.parse(await activateRes.json()).error.code).toBe('PACK_DIR_NOT_ALLOWED')
+    }
+  })
+
   it('persists gated draft pack activation in SQLite across runtime restarts and fails closed if tampered', async () => {
     const draftDir = await mkdtemp(join(tmpdir(), 'clinmesh-persist-activate-'))
     cleanups.push(() => rm(draftDir, { recursive: true, force: true }))
@@ -564,6 +590,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const prepared = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     prepared.options.includeBuiltinDraftDiseasePacks = false
+    prepared.options.diseasePackDirRoot = tmpdir()
     prepared.options.registeredClinicianReviewers = [{
       licenseVerified: true,
       nameZh: '合成测试审核人',
