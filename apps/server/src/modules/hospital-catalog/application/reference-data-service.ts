@@ -19,8 +19,8 @@ import type { ActorContext } from '../../../kernel/index.ts'
 import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
-} from '../../../application/scenario-data/medical-service-snapshot.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../../../application/scenario-data/medication-product-snapshot.ts'
+} from '../domain/medical-service-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../domain/medication-product-snapshot.ts'
 import { ReferenceDataError, type ReferenceDataReader } from '../ports.ts'
 
 const BUILTIN_RELEASE_CONTENT_HASH = 'bc1e7ca7e11e31851acd651705ab627b45ff459c79dcca3aa1ebb32c81ae0b5e'

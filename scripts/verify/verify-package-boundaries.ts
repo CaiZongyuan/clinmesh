@@ -1646,7 +1646,14 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
       }
     }
 
-    // 5. Non-module server files (app.ts, runtime.ts, application/**, etc.): forbid deep module imports
+    // 5. Retired flat apps/server/src/application/ directory & non-module server files (app.ts, runtime.ts, composition/**, etc.):
+    // forbid ANY file in apps/server/src/application/ and forbid deep module imports from non-module server files.
+    if (relPath.startsWith('apps/server/src/application/')) {
+      errors.push(
+        `${relPath}: flat apps/server/src/application/ directory is retired (M4b); move kernel primitives to apps/server/src/kernel/, module logic to apps/server/src/modules/<id>/, or cross-module wiring to apps/server/src/composition/`,
+      )
+    }
+
     if (isOtherServerSource) {
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)

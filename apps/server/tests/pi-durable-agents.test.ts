@@ -26,8 +26,8 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { AgentSessionService } from '../src/application/agent-session-service.ts'
-import { ArtifactService } from '../src/application/artifact-service.ts'
+import { AgentSessionService } from '../src/modules/agent-runtime/index.ts'
+import { ArtifactService } from '../src/modules/agent-runtime/index.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
 import { ArtifactRepository } from '../src/infrastructure/sqlite/artifact-repository.ts'
 import {

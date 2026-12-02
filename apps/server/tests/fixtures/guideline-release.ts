@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { GuidelinePassage } from '../../src/application/guideline-corpus.ts'
+import type { GuidelinePassage } from '../../src/modules/cds/index.ts'
 import { createGuidelinePackage } from '../../src/guideline-package.ts'
 import { syntheticGuidelineDocument } from './guideline-corpus.ts'
 

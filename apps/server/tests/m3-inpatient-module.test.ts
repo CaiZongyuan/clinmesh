@@ -33,8 +33,8 @@ import {
 import { inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { afterEach, describe, expect, it } from 'vitest'
 import { verifyPackageBoundaries } from '../../../scripts/verify/verify-package-boundaries.ts'
-import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/application/scenario-data/medical-service-snapshot.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   DomainEventBus,
   ModuleGraphError,
@@ -248,8 +248,8 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       }
     }
 
-    // 5. Legacy shim application/inpatient-service.ts also has zero `new InpatientXxx(this)` cycles
-    const legacyFacade = readFileSync(resolve(SERVER_SRC_DIR, 'application/inpatient-service.ts'), 'utf8')
+    // 5. Composition façade composition/inpatient-service.ts also has zero `new InpatientXxx(this)` cycles
+    const legacyFacade = readFileSync(resolve(SERVER_SRC_DIR, 'composition/inpatient-service.ts'), 'utf8')
     expect(legacyFacade).not.toMatch(/new\s+Inpatient\w+\(\s*this\s*[,)]/)
 
     // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only /api/his/v1/command-receipts and disabled drg/* guard)
@@ -468,6 +468,9 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
+      'fhir-interop',
+      'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(INPATIENT_PORT)).toBe(runtime.inpatient)
     expect(runtime.inpatient.drgEnabled).toBe(true)
@@ -953,6 +956,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
     ])
     expect(runtime.drgCn).toBeUndefined()
     expect(runtime.inpatient.drgEnabled).toBe(false)

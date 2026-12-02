@@ -29,7 +29,7 @@ import {
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type {
   JsonChatCompletionInput,

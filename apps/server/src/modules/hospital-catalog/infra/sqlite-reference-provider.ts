@@ -9,10 +9,10 @@ import type {
 import type { ReferenceDataReleaseSummary } from '@clinmesh/contracts/reference-data'
 import {
   syntheticNhcMedicalServiceSnapshot,
-} from '../../../application/scenario-data/medical-service-snapshot.ts'
+} from '../domain/medical-service-snapshot.ts'
 import {
   syntheticNhsaMedicationProductSnapshot,
-} from '../../../application/scenario-data/medication-product-snapshot.ts'
+} from '../domain/medication-product-snapshot.ts'
 import type { ReferenceDataReader } from '../ports.ts'
 
 const BUILTIN_RELEASE_ID = 'clinmesh-hospital-reference-fixture-2026-08-28'

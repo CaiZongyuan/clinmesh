@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { CommandExecutor } from '../src/application/command-executor.ts'
-import { OutboxDispatcher } from '../src/application/outbox-dispatcher.ts'
-import { ModelTaskRecovery } from '../src/application/model-task-recovery.ts'
-import { ModelUsageControlError } from '../src/application/model-usage-control.ts'
+import { CommandExecutor } from '../src/kernel/index.ts'
+import { OutboxDispatcher } from '../src/kernel/index.ts'
+import { ModelTaskRecovery } from '../src/modules/agent-runtime/index.ts'
+import { ModelUsageControlError } from '../src/modules/agent-runtime/index.ts'
 import {
   applyMigrations,
   openClinMeshDatabase,

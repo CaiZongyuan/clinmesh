@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { z } from 'zod'
-import { CommandExecutor } from '../src/application/command-executor.ts'
-import { PaymentCollection } from '../src/application/payment-collection.ts'
-import { PaymentLedger } from '../src/application/payment-ledger.ts'
+import { CommandExecutor } from '../src/kernel/index.ts'
+import { BillingRepository, PaymentCollection, PaymentLedger } from '../src/modules/billing/index.ts'
+import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
@@ -42,7 +42,12 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
         VALUES (?,?,?,'case','account',?,'laboratory',?,'合成检验','Synthetic laboratory',1,?,?,'billable',1,?)`)
         .run(context.workspaceId, context.epoch, id, id, `ServiceRequest/${id}`, amount, amount, now)
     }
-    const collection = new PaymentCollection(database)
+    const billingRepo = new BillingRepository(database)
+    const collection = new PaymentCollection({
+      repository: billingRepo,
+      contextPort: createBillingContextAdapter(database),
+      simulator: createBillingSimulatorAdapter(database),
+    })
     const commands = new CommandExecutor(database, new FhirRepository(database))
     const config = { context, operation: 'payment.confirm', input: { previewId: 'original-preview', commitToken: 'synthetic-original-token' },
       expectedVersions: {}, idempotencyKey: 'synthetic-original-key', dataSchema: z.object({ paymentId: z.string() }) }
@@ -94,13 +99,13 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
     expect(database.driver.prepare('SELECT * FROM outpatient_payment_allocation ORDER BY payment_id').all())
       .toEqual(allocations.map(allocation => ({ ...allocation, position: 0 })))
     expect(commands.execute(config, () => { throw new Error('原回执禁止重执行') })).toEqual(original)
-    expect(new PaymentLedger(database).attempts(context, 'case').items.find(item => item.paymentId === zero.paymentId))
+    expect(new PaymentLedger(billingRepo).attempts(context, 'case').items.find(item => item.paymentId === zero.paymentId))
       .toMatchObject({ amountFen: 0, chargeItemId: 'zero', tenders: [{ method: 'cash', amountFen: 0 }] })
 
     database.driver.transaction(() => {
       const multi = collection.create(context, { owner: { kind: 'outpatient', id: 'case' }, purpose: 'outpatient-charge', previewId: 'multi-preview',
         amountFen: 100, tenders: [{ method: 'cash', amountFen: 100 }], simulatorRule: 'success', createdAt: now })
-      const ledger = new PaymentLedger(database)
+      const ledger = new PaymentLedger(billingRepo)
       ledger.allocate(context, multi.paymentId, 'case', 'charge', 40, 0)
       ledger.allocate(context, multi.paymentId, 'case', 'second', 60, 1)
       expect(() => ledger.allocate(context, multi.paymentId, 'case', 'charge', 1, 2)).toThrow()

@@ -147,7 +147,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 4,
     tier: 'domain',
     dependsOn: ['identity', 'outpatient', 'inpatient', 'case-simulation'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'pi-durable assistant runtime, OperationClient tool projections, OpenArtifact, and patient dialogue agents',
   },
   {
@@ -155,7 +155,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 4,
     tier: 'optional',
     dependsOn: ['identity', 'agent-runtime'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'Optional realtime speech STT/TTS proxy and Web Speech degradation module',
   },
   {
@@ -163,7 +163,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 4,
     tier: 'optional',
     dependsOn: ['identity', 'hospital-catalog'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'Optional FHIR R5 5.0.0 HTTP interoperability façade',
   },
   {

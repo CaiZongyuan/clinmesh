@@ -683,7 +683,7 @@ export function discoverWorkspaceAssets(
 
   // 7. Hospital Configuration & Curated Case Pack descriptors (cn-renhe-general, clinmesh-authored-cases)
   const declarativeHospitalPackPath = join(dataDir, 'hospital-packs', 'cn-renhe-general', 'pack.json')
-  const legacyHospitalBaselinePath = join(repoRoot, 'apps/server/src/application/scenario-data/hospital-baseline.ts')
+  const hospitalPackAccessorPath = join(repoRoot, 'apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts')
   const hasDeclarativeHospitalPack = existsSync(declarativeHospitalPackPath)
   const hospitalDescriptor = hasDeclarativeHospitalPack
     ? readJsonWithSchema(declarativeHospitalPackPath, hospitalPackDescriptorSchema)
@@ -696,8 +696,8 @@ export function discoverWorkspaceAssets(
   const renheVersion = hospitalDescriptor?.version ?? '1.0.0-baseline'
   const renheSourcePath = hasDeclarativeHospitalPack
     ? declarativeHospitalPackPath
-    : existsSync(legacyHospitalBaselinePath)
-      ? legacyHospitalBaselinePath
+    : existsSync(hospitalPackAccessorPath)
+      ? hospitalPackAccessorPath
       : undefined
 
   pushEntry({
@@ -726,7 +726,7 @@ export function discoverWorkspaceAssets(
         format: hasDeclarativeHospitalPack ? 'clinmesh.hospital-pack.v1' : 'typescript-baseline',
         uri: hasDeclarativeHospitalPack
           ? 'data/hospital-packs/cn-renhe-general'
-          : 'apps/server/src/application/scenario-data/hospital-baseline.ts',
+          : 'apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts',
         ...(renheSourcePath !== undefined ? { sha256: sha256NormalizedFile(renheSourcePath) } : {}),
       },
       ...(referenceReleaseVersion !== undefined
@@ -741,8 +741,8 @@ export function discoverWorkspaceAssets(
   })
 
   const authoredCaseRelPaths = [
-    'apps/server/src/application/scenario-data/cardiorenal-authored-case-pack.ts',
-    'apps/server/src/application/scenario-data/pci-case-source.ts',
+    'apps/server/src/modules/case-simulation/domain/cardiorenal-authored-case-pack.ts',
+    'apps/server/src/modules/case-simulation/domain/pci-case-source.ts',
   ] as const
   const existingAuthoredCaseRelPaths = authoredCaseRelPaths.filter(relPath => existsSync(join(repoRoot, relPath)))
   const authoredCasesPrimaryPath = existingAuthoredCaseRelPaths[0] !== undefined
@@ -779,7 +779,7 @@ export function discoverWorkspaceAssets(
       },
       storage: {
         format: 'clinmesh.case-pack.v1',
-        uri: 'apps/server/src/application/scenario-data/cardiorenal-authored-case-pack.ts',
+        uri: 'apps/server/src/modules/case-simulation/domain/cardiorenal-authored-case-pack.ts',
         ...(existingAuthoredCaseRelPaths.length > 0
           ? { sha256: sha256NormalizedFiles(repoRoot, existingAuthoredCaseRelPaths) }
           : {}),

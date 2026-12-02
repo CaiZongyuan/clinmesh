@@ -246,7 +246,7 @@ describe('CommandMechanismView', () => {
     const execAnchor = projection.sourceAnchors.find(anchor => anchor.id === 'cmd-execute')
     expect(execAnchor).toBeDefined()
     const execLink = screen.getByRole('link', {
-      name: `apps/server/src/application/command-executor.ts#L${execAnchor?.lineNumber}`,
+      name: `apps/server/src/kernel/command-executor.ts#L${execAnchor?.lineNumber}`,
     })
     expect(execLink.getAttribute('href')).toContain(TEST_META.repositoryRef)
   })

@@ -99,7 +99,7 @@ import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
-} from '../src/application/billing-context-adapter.ts'
+} from '../src/composition/billing-context-adapter.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
@@ -633,6 +633,9 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
+      'fhir-interop',
+      'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(PHARMACY_PORT)).toBe(runtime.pharmacy)
 

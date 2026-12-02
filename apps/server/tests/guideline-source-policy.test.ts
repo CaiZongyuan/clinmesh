@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { guidelineCorpusStatistics, isGuidelineSourceUsable, type GuidelineSourceStatus } from '../src/application/guideline-corpus.ts'
+import { guidelineCorpusStatistics, isGuidelineSourceUsable, type GuidelineSourceStatus } from '../src/modules/cds/index.ts'
 import { syntheticGuidelineDocument } from './fixtures/guideline-corpus.ts'
 
 it.each(['withdrawn', 'superseded'] as const)('副本标记为%s不反向停用原指南或其他副本', status => {

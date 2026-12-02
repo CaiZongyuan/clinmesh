@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { runLocalGuidelineSync } from '../src/guideline-local-sync.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
-import type { GuidelineSourceDefinition } from '../src/application/guideline-corpus.ts'
+import type { GuidelineSourceDefinition } from '../src/modules/cds/index.ts'
 import { syntheticGuidelinePdf } from './fixtures/synthetic-guideline-pdf.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []

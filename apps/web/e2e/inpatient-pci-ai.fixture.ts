@@ -15,7 +15,7 @@ import { inpatientCostsSchema } from '@clinmesh/contracts/inpatient-drg-simulati
 import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture, parsePciResponse, type PciPaymentDrgFixture } from '../../server/tests/fixtures/pci-payment-drg.ts'
 import { OpenAIChatCompletionsClient } from '../../server/src/infrastructure/ai/openai-chat-completions.ts'
 import { GuidelineCorpus } from '../../server/src/infrastructure/sqlite/guideline-corpus.ts'
-import type { GuidelineDocument } from '../../server/src/application/guideline-corpus.ts'
+import type { GuidelineDocument } from '../../server/src/modules/cds/index.ts'
 import { expect, test as base } from './fixtures.ts'
 
 // 2021 原件的字面摘录；保留提取换行与断词。来源、哈希和物理页固定在下方测试包装中。

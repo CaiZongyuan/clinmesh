@@ -756,4 +756,14 @@ export class OutpatientCaseRepository {
     )
     return new Set(rows.map(row => row.case_id))
   }
+
+  listResponsibleCaseIds(context: RepositoryContext, practitionerRoleId: string): string[] {
+    return z.array(z.object({ case_id: z.string().min(1) })).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id
+        FROM outpatient_case_responsibility
+        WHERE workspace_id = ? AND epoch = ? AND practitioner_role_id = ?
+      `).all(context.workspaceId, context.epoch, practitionerRoleId),
+    ).map(row => row.case_id)
+  }
 }

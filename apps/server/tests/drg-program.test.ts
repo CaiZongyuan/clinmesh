@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DrgGroupingInput } from '@clinmesh/contracts/drg'
 import { drgProgramSchema } from '@clinmesh/contracts/drg-program'
 import { compileDrgProgram } from '../src/infrastructure/reference-data/drg-program-compiler.ts'
-import { evaluateDrgProgram } from '../src/application/drg-program.ts'
+import { evaluateDrgProgram } from '../src/modules/drg-cn/index.ts'
 
 const input: DrgGroupingInput = {
   diagnoses: [{ code: 'D1', role: 'main' }], operations: [], gender: 'male', ageYears: 50,

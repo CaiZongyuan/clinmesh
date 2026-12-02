@@ -1,7 +1,7 @@
 import { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
-import { CommandExecutor } from '../application/command-executor.ts'
+import { CommandExecutor } from './command-executor.ts'
 
 export {
   ClinMeshDatabase,
@@ -40,18 +40,19 @@ export {
   ExpectedVersionConflictError,
   commandRequestHash,
   provenanceAgents,
+  readHisCommandReceipt,
   type ActorContext,
   type CommandEffect,
   type CommandHandlerResult,
   type CommandInvocation,
   type CommandResponse,
-} from '../application/command-executor.ts'
+} from './command-executor.ts'
 export {
   OutboxDispatcher,
   type OutboxHandler,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
-} from '../application/outbox-dispatcher.ts'
+} from './outbox-dispatcher.ts'
 
 export type SyncTransactionResult<T> = T extends PromiseLike<unknown> ? never : T
 

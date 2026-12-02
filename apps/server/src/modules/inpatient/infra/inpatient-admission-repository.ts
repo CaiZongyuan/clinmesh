@@ -678,4 +678,40 @@ export class InpatientAdmissionRepository {
     )
     return new Set(rows.map(row => row.source_case_id))
   }
+
+  findAdmissionScope(
+    context: Scope,
+    admissionId: string,
+  ): { readonly organizationId: string; readonly wardId: string } | undefined {
+    const row = z.object({ organization_id: z.string(), ward_id: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT organization_id, ward_id
+        FROM inpatient_admission
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+      `).get(context.workspaceId, context.epoch, admissionId),
+    )
+    return row === undefined ? undefined : { organizationId: row.organization_id, wardId: row.ward_id }
+  }
+
+  listAdmissionIdsForScope(
+    context: Scope,
+    scope?: { readonly organizationId: string; readonly wardId: string },
+  ): string[] {
+    if (scope !== undefined) {
+      return z.array(z.object({ admission_id: z.string() })).parse(
+        this.#database.driver.prepare(`
+          SELECT admission_id
+          FROM inpatient_admission
+          WHERE workspace_id = ? AND epoch = ? AND organization_id = ? AND ward_id = ?
+        `).all(context.workspaceId, context.epoch, scope.organizationId, scope.wardId),
+      ).map(row => row.admission_id)
+    }
+    return z.array(z.object({ admission_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT admission_id
+        FROM inpatient_admission
+        WHERE workspace_id = ? AND epoch = ?
+      `).all(context.workspaceId, context.epoch),
+    ).map(row => row.admission_id)
+  }
 }

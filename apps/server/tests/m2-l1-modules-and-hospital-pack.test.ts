@@ -6,15 +6,15 @@ import { hospitalConfigurationPackSchema } from '@clinmesh/contracts/data-founda
 import { packDirectoryToBundle } from '@clinmesh/data-foundation/distribution'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { createHospitalBaseline } from '../src/application/scenario-data/hospital-baseline.ts'
-import { cardiovascularMaterials } from '../src/application/scenario-data/cardiovascular-materials.ts'
-import { syntheticDrgPaymentParameters } from '../src/application/scenario-data/drg-payment-parameters.ts'
-import { syntheticPciDrgPaymentParameters } from '../src/application/scenario-data/pci-drg-payment-parameters.ts'
-import { syntheticAngiographyDrgPaymentParameters } from '../src/application/scenario-data/angiography-drg-payment-parameters.ts'
-import { syntheticInpatientSurgeryCatalog } from '../src/application/scenario-data/inpatient-surgery-catalog.ts'
-import { standardMedicationPackageInsert } from '../src/application/scenario-data/medication-package-inserts.ts'
-import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/application/scenario-data/medical-service-snapshot.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+import { createHospitalBaseline } from '../src/modules/hospital-catalog/index.ts'
+import { cardiovascularMaterials } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticDrgPaymentParameters } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticPciDrgPaymentParameters } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticAngiographyDrgPaymentParameters } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticInpatientSurgeryCatalog } from '../src/modules/hospital-catalog/index.ts'
+import { standardMedicationPackageInsert } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   defaultHospitalPackDir,
   loadHospitalPackFromDir,
@@ -129,7 +129,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-epoch-freeze-')
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
-    // Verify ModuleHost booted all L1 core modules + L2 domain/optional modules
+    // Verify ModuleHost booted all L1 core + L2/L3/L4 domain/optional modules
     expect(runtime.moduleHost.bootedModules).toEqual([
       'identity',
       'hospital-catalog',
@@ -142,6 +142,9 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
+      'fhir-interop',
+      'voice',
     ])
 
     // Epoch 1 was initialized under cn-renhe-general@2026-12-01.r1
@@ -577,6 +580,9 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
+      'fhir-interop',
+      'voice',
     ])
     expect(initial.availableModules).toHaveLength(16)
 
@@ -598,12 +604,12 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     expect(blockedBody.error.details.dependentChains.length).toBeGreaterThan(0)
     expect(blockedBody.error.details.dependentChains.some(chain => chain[0] === 'billing' && chain.includes('inpatient'))).toBe(true)
 
-    // 3. Toggle optional module `voice` ON -> requiresRestart: true, hotApplicableOnNewEpoch: false
+    // 3. Toggle optional module `lakehouse` ON -> requiresRestart: true, hotApplicableOnNewEpoch: false
     const toggleOptionalResp = await runtime.app.request('/api/assembly/v1/profile', {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
       body: JSON.stringify({
-        enabledModules: [...initial.activeModules, 'voice'],
+        enabledModules: [...initial.activeModules, 'lakehouse'],
       }),
     })
     expect(toggleOptionalResp.status).toBe(200)
@@ -611,7 +617,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       requiresRestart: true,
       hotApplicableOnNewEpoch: false,
       profile: {
-        enabledModules: expect.arrayContaining(['voice']),
+        enabledModules: expect.arrayContaining(['lakehouse']),
       },
     })
 

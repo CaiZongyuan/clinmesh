@@ -8,8 +8,8 @@ import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repo
 import { SyntheticPatientProfileRepository } from '../src/infrastructure/sqlite/synthetic-patient-profile-repository.ts'
 import { SyntheticCaseRepository } from '../src/infrastructure/sqlite/synthetic-case-repository.ts'
 import { InvestigationResultRepository } from '../src/infrastructure/sqlite/investigation-result-repository.ts'
-import { createSyntheticPatientProfiles } from '../src/application/scenario-data/synthetic-patient-profile.ts'
-import { compileSyntheaIndexCase } from '../src/application/scenario-data/synthea-index-case.ts'
+import { createSyntheticPatientProfiles } from '../src/modules/case-simulation/index.ts'
+import { compileSyntheaIndexCase } from '../src/modules/case-simulation/index.ts'
 import { StubSyntheaProvider } from './fixtures/consultation.ts'
 
 it('作者精确结果迁移保留非空旧快照及来源外键，并允许无模型的通用Case Truth来源', async () => {

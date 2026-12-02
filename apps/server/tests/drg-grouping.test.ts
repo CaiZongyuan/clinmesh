@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { drgGroupingResultSchema, type DrgGroupingInput } from '@clinmesh/contracts/drg'
 import { buildDrgRules } from '../src/infrastructure/reference-data/drg-rules-builder.ts'
 import { extractOfficialProgram } from '../src/infrastructure/reference-data/drg-opendrg-extract.ts'
-import { groupDrgCase } from '../src/application/drg-grouping.ts'
+import { groupDrgCase } from '../src/modules/drg-cn/index.ts'
 import { syntheticDrgSource } from './fixtures/drg-synthetic-program.ts'
 const rules = buildDrgRules({ rulesId: 'synthetic-v2', version: 'v2', program: extractOfficialProgram(syntheticDrgSource()), groups: [
   { level: 'MDC', code: 'MDCR', parentCode: null, name: '合成系统' },

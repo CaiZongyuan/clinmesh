@@ -321,7 +321,7 @@ describe('workspace 7-asset repo inventory & catalog sync', () => {
 
   it('includes both pci-case-source.ts and cardiorenal-authored-case-pack.ts in clinmesh-authored-cases digest', () => {
     const fakeRepo = makeTempDir('clinmesh-authored-digest-')
-    const scenarioDataDir = join(fakeRepo, 'apps/server/src/application/scenario-data')
+    const scenarioDataDir = join(fakeRepo, 'apps/server/src/modules/case-simulation/domain')
     mkdirSync(scenarioDataDir, { recursive: true })
     writeFileSync(join(scenarioDataDir, 'cardiorenal-authored-case-pack.ts'), 'export const pack = 1\n', 'utf8')
     writeFileSync(join(scenarioDataDir, 'pci-case-source.ts'), 'export const pci = 1\n', 'utf8')

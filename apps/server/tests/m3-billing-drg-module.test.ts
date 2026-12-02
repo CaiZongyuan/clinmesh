@@ -21,7 +21,7 @@ import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-
 import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import { insuranceStateSchema } from '@clinmesh/contracts/insurance'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentSessionService } from '../src/application/agent-session-service.ts'
+import { AgentSessionService } from '../src/modules/agent-runtime/index.ts'
 import {
   CommandExecutor,
   FhirRepository,
@@ -65,16 +65,16 @@ import {
 } from '../src/modules/identity/index.ts'
 import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
-} from '../src/application/scenario-data/medical-service-snapshot.ts'
+} from '../src/modules/hospital-catalog/index.ts'
 import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
-} from '../src/application/billing-context-adapter.ts'
+} from '../src/composition/billing-context-adapter.ts'
 import {
   StubSyntheaProvider,
   persona,
@@ -260,8 +260,8 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       }
     }
 
-    // 3. Genuine lazy optional loading: runtime.ts, app.ts, inpatient-service.ts have ZERO static runtime import of modules/drg-cn
-    for (const entry of ['runtime.ts', 'app.ts', 'application/inpatient-service.ts']) {
+    // 3. Genuine lazy optional loading: runtime.ts, app.ts, composition/inpatient-service.ts have ZERO static runtime import of modules/drg-cn
+    for (const entry of ['runtime.ts', 'app.ts', 'composition/inpatient-service.ts']) {
       const source = readFileSync(resolve(SERVER_SRC_DIR, entry), 'utf8')
       expect(source, `${entry} must not have static value import of modules/drg-cn`).not.toMatch(
         /^\s*import\s+(?!type\b)[^;\n]*from\s+['"][^'"]*modules\/drg-cn/m,
@@ -499,6 +499,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
     ])
     expect(runtime.moduleHost.ports.has(BILLING_PORT)).toBe(true)
     expect(runtime.moduleHost.ports.has(DRG_CN_PORT)).toBe(false)
@@ -543,6 +544,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
     ])
     expect(profile.availableModules.find(m => m.id === 'billing')?.implementedInModuleHost).toBe(true)
     expect(profile.availableModules.find(m => m.id === 'drg-cn')?.implementedInModuleHost).toBe(true)
@@ -902,6 +904,9 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
+      'fhir-interop',
+      'voice',
     ])
     expect(runtime1.moduleHost.ports.resolve(BILLING_PORT)).toBe(runtime1.billing)
     expect(runtime1.moduleHost.ports.resolve(DRG_CN_PORT)).toBe(runtime1.drgCn)
@@ -983,6 +988,9 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
+      'fhir-interop',
+      'voice',
     ])
     expect(runtime2.drgCn).toBeUndefined()
 

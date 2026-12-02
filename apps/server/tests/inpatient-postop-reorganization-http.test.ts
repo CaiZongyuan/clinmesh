@@ -40,7 +40,7 @@ import {
   orderSetTemplateListSchema,
 } from '@clinmesh/contracts/order-set-templates'
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'

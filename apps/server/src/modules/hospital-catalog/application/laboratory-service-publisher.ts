@@ -16,7 +16,12 @@ import {
   type ReferenceLaboratorySourceDataset,
 } from '@clinmesh/contracts/reference-data'
 import { z } from 'zod'
-import type { ClinMeshDatabase } from '../../../kernel/index.ts'
+import {
+  canonicalJsonHash,
+  type ActorContext,
+  type ClinMeshDatabase,
+  type CommandExecutor,
+} from '../../../kernel/index.ts'
 import {
   ChatCompletionsError,
   type JsonChatCompletionsProvider,
@@ -27,21 +32,20 @@ import {
   LaboratoryServicePublicationVersionError,
 } from '../../../infrastructure/sqlite/laboratory-service-publication-repository.ts'
 import { WorkspaceRepository } from '../../../infrastructure/sqlite/workspace-repository.ts'
-import { defaultSyntheticLaboratoryCoverage } from '../../../application/catalog-insurance-coverage.ts'
-import type { ActorContext, CommandExecutor } from '../../../application/command-executor.ts'
-import type { GenerationModelBinding } from '../../../application/generation-model-binding.ts'
-import { modelTaskOutcomeUnknown } from '../../../application/model-task-recovery.ts'
-import { modelUsageControlFailure } from '../../../application/model-usage-control.ts'
+import { defaultSyntheticLaboratoryCoverage } from '../domain/catalog-insurance-coverage.ts'
 import {
   defaultSyntheticLaboratoryPriceFen,
   laboratoryOutpatientPrice,
-} from '../../../application/outpatient-investigation-billing.ts'
-import { canonicalJsonHash } from '../../../application/scenario-data/canonical-json.ts'
+} from '../domain/investigation-pricing.ts'
 import { HospitalCatalogRepository } from '../infra/hospital-catalog-repository.ts'
 import { LaboratoryServicePublisherError } from '../ports.ts'
 import type { ReferenceDataService } from './reference-data-service.ts'
 
 export { LaboratoryServicePublisherError }
+
+export interface LaboratoryPublisherModelBindingPort {
+  bind(workspaceId: string, taskId: string, model: string, signal?: AbortSignal): Promise<string>
+}
 
 function inpatientLaboratoryBilling(
   snapshot: Pick<LaboratoryServiceSnapshot, 'id' | 'nameZh' | 'priceFen'> & {
@@ -313,7 +317,9 @@ export class LaboratoryServicePublisher {
   readonly #workspaces: WorkspaceRepository
   readonly #resolveVirtualTime: (context: ActorContext) => string
   readonly #model: string | undefined
-  readonly #models: GenerationModelBinding | undefined
+  readonly #models: LaboratoryPublisherModelBindingPort | undefined
+  readonly #isModelTaskOutcomeUnknown: (error: unknown) => boolean
+  readonly #modelUsageControlFailure: (error: unknown) => unknown
   readonly #provider: JsonChatCompletionsProvider | undefined
   readonly #publications: LaboratoryServicePublicationRepository
   readonly #referenceData: ReferenceDataService
@@ -324,8 +330,10 @@ export class LaboratoryServicePublisher {
     contextStatus?: (context: ActorContext) => string
     commands: CommandExecutor
     database: ClinMeshDatabase
+    isModelTaskOutcomeUnknown?: (error: unknown) => boolean
     model?: string
-    models?: GenerationModelBinding
+    models?: LaboratoryPublisherModelBindingPort
+    modelUsageControlFailure?: (error: unknown) => unknown
     provider?: JsonChatCompletionsProvider
     publications: LaboratoryServicePublicationRepository
     referenceData: ReferenceDataService
@@ -338,8 +346,10 @@ export class LaboratoryServicePublisher {
     this.#resolveVirtualTime = input.resolveVirtualTime ?? (() => new Date().toISOString())
     this.#contextStatus = input.contextStatus ?? (() => 'active')
     this.#commands = input.commands
+    this.#isModelTaskOutcomeUnknown = input.isModelTaskOutcomeUnknown ?? (() => false)
     this.#model = input.model
     this.#models = input.models
+    this.#modelUsageControlFailure = input.modelUsageControlFailure ?? (() => undefined)
     this.#provider = input.provider
     this.#publications = input.publications
     this.#referenceData = input.referenceData
@@ -896,10 +906,10 @@ export class LaboratoryServicePublisher {
         }
       }).data
     } catch (error) {
-      if (modelTaskOutcomeUnknown(error)) return this.#fail(claimed, {
+      if (this.#isModelTaskOutcomeUnknown(error)) return this.#fail(claimed, {
         code: 'MODEL_OUTCOME_UNKNOWN', message: 'The model request outcome is unknown; automatic processing has stopped',
       })
-      if (modelUsageControlFailure(error) !== undefined || signal?.aborted === true) {
+      if (this.#modelUsageControlFailure(error) !== undefined || signal?.aborted === true) {
         return this.#commands.execute({
           context: claimed.actorContext,
           contextRequirement: 'known',

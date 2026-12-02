@@ -399,6 +399,17 @@ export class PatientPersonaRepository {
     })()
   }
 
+  listActiveJobIds(workspaceId: string): string[] {
+    const rows = z.array(z.object({ job_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT job_id
+        FROM patient_persona_job
+        WHERE workspace_id = ? AND status IN ('queued', 'running')
+      `).all(workspaceId),
+    )
+    return rows.map(row => row.job_id)
+  }
+
   #publicJob(row: z.infer<typeof jobRowSchema>): PatientPersonaJob {
     return patientPersonaJobSchema.parse({
       caseId: row.case_id,

@@ -195,7 +195,7 @@ export const usesL4Index = agentApi
     expect(result.errors.some(e => e.includes('same-layer L4 import') && e.includes('ports.ts'))).toBe(true)
   })
 
-  it('rejects deep imports into modules/<X>/** from non-module server files (app.ts, runtime.ts, application/**)', () => {
+  it('rejects deep imports into modules/<X>/** from non-module server files (app.ts, runtime.ts, composition/**) and forbids files in retired application/**', () => {
     const fixture = createFixture({
       'apps/server/src/modules/billing/infra/repo.ts': 'export const secretRepo = 1\n',
       'apps/server/src/modules/billing/domain/rules.ts': 'export type SecretRule = string\n',
@@ -206,16 +206,20 @@ export const a = secretRepo
       'apps/server/src/runtime.ts': `
 export type R = import('./modules/billing/domain/rules.ts').SecretRule
 `,
-      'apps/server/src/application/legacy-service.ts': `
+      'apps/server/src/composition/legacy-adapter.ts': `
 import { secretRepo } from '../modules/billing/infra/repo.ts'
-export const l = secretRepo
+export const c = secretRepo
+`,
+      'apps/server/src/application/retired-service.ts': `
+export const retired = 1
 `,
     })
 
     const result = verifyPackageBoundaries(fixture)
     expect(result.errors.some(e => e.startsWith('apps/server/src/app.ts') && e.includes('billing/infra/repo.ts'))).toBe(true)
     expect(result.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('billing/domain/rules.ts'))).toBe(true)
-    expect(result.errors.some(e => e.startsWith('apps/server/src/application/legacy-service.ts') && e.includes('billing/infra/repo.ts'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('apps/server/src/composition/legacy-adapter.ts') && e.includes('billing/infra/repo.ts'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('apps/server/src/application/retired-service.ts') && e.includes('retired'))).toBe(true)
   })
 
   it('rejects kernel importing modules and upward layer imports', () => {

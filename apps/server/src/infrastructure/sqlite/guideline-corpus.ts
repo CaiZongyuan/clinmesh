@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { guidelineEvidenceSchema, type GuidelineEvidence } from '@clinmesh/contracts/doctor-recommendations'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
-import { guidelinePassagePolicyRevision, guidelineSourceLineage, isGuidelinePassageUsable, isGuidelineSourceUsable, localEvaluationSourcePrefix, matchesGuidelineLineagePopulation } from '../../application/guideline-corpus.ts'
+import { guidelinePassagePolicyRevision, guidelineSourceLineage, isGuidelinePassageUsable, isGuidelineSourceUsable, localEvaluationSourcePrefix, matchesGuidelineLineagePopulation } from '../../modules/cds/index.ts'
 import type {
   GuidelineDocument,
   GuidelineDeploymentPolicy,
@@ -12,7 +12,7 @@ import type {
   GuidelineSearchResult,
   GuidelineSourceDefinition,
   GuidelineSourceStatus,
-} from '../../application/guideline-corpus.ts'
+} from '../../modules/cds/index.ts'
 
 const identity = z.string().trim().min(1).max(256)
 const licenseSchema = z.object({

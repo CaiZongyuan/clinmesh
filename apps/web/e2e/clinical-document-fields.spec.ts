@@ -1,7 +1,7 @@
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
-import { sourceArtifactHash } from '../../server/src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { expect, test } from './fixtures.ts'

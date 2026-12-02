@@ -11,15 +11,15 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
-import { CommandExecutor, type ActorContext } from '../application/command-executor.ts'
+import { CommandExecutor, type ActorContext } from '../kernel/index.ts'
 import type {
   ScenarioGenerationProvider,
   SourcePatientCorpus,
-} from '../application/scenario-data/provider.ts'
+} from '../modules/case-simulation/index.ts'
 import type { ScenarioProviderCapabilities } from '@clinmesh/contracts/scenario'
-import { sourceArtifactHash } from '../application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../modules/case-simulation/index.ts'
 import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../infrastructure/ai/openai-chat-completions.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../application/scenario-data/medication-product-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../modules/hospital-catalog/index.ts'
 import {
   applyReferenceMigrations,
   importReferenceDataRelease,

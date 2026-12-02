@@ -56,8 +56,8 @@ import {
 import type {
   ScenarioGenerationProvider,
   SourcePatientCorpus,
-} from '../src/application/scenario-data/provider.ts'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+} from '../src/modules/case-simulation/index.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import type {
   JsonChatCompletionInput,
   JsonChatCompletionsProvider,

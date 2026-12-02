@@ -69,15 +69,15 @@ import {
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AuditQuery } from '../src/application/audit-query.ts'
+import { AuditQuery } from '../src/kernel/index.ts'
 import { WorkspaceContextError } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import type { SqlitePerformanceObserver } from '../src/infrastructure/sqlite/performance-observer.ts'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import type {
   ScenarioGenerationProvider,
   SourcePatientCorpus,
-} from '../src/application/scenario-data/provider.ts'
+} from '../src/modules/case-simulation/index.ts'
 import type {
   JsonChatCompletionInput,
   JsonChatCompletionsProvider,

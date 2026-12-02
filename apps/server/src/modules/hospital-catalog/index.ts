@@ -72,6 +72,61 @@ export {
   inpatientMedicationMissingFields,
   resolveCatalogMedicationRoutes,
 } from './domain/inpatient-catalog-config.ts'
+export {
+  buildFrozenCatalogCoverage,
+  CLASS_A_COVERAGE,
+  CLASS_B_10_COVERAGE,
+  CLASS_B_15_COVERAGE,
+  CLASS_B_20_COVERAGE,
+  CLASS_C_COVERAGE,
+  defaultSyntheticLaboratoryCoverage,
+  freezeCatalogCoverageJson,
+  frozenCatalogCoverageSchema,
+  parseCatalogInsuranceCoverage,
+  parseFrozenCoverageJson,
+  readConfigInsuranceCoverage,
+  UNMAPPED_COVERAGE_JSON,
+  type FrozenCatalogCoverage,
+} from './domain/catalog-insurance-coverage.ts'
+export {
+  defaultSyntheticLaboratoryPriceFen,
+  laboratoryOutpatientPrice,
+  serviceOutpatientPrice,
+  syntheticOutpatientInvestigationPrice,
+  type InvestigationCategory,
+} from './domain/investigation-pricing.ts'
+export {
+  syntheticNhcMedicalServiceSnapshot,
+  syntheticWstValueSetSnapshot,
+} from './domain/medical-service-snapshot.ts'
+export {
+  syntheticNhsaMedicationProductSnapshot,
+} from './domain/medication-product-snapshot.ts'
+export {
+  investigationLoincCoding,
+  isKnownLoincCoding,
+  isKnownObservationMappingCode,
+  isKnownUcumUnit,
+  referenceCodingPackageSchema,
+  resolveObservationMapping,
+  resolveUcumUnit,
+  syntheticInvestigationReferenceRange,
+  ucumUnit,
+} from './domain/reference-coding-package.ts'
+export {
+  cardiovascularMaterials,
+  createHospitalBaseline,
+  enableStandardMedicationRules,
+  standardMedicationCatalog,
+  standardMedicationDoseBasis,
+  standardMedicationPackageInsert,
+  standardMedicationRoutes,
+  standardMedicationSafety,
+  syntheticAngiographyDrgPaymentParameters,
+  syntheticDrgPaymentParameters,
+  syntheticInpatientSurgeryCatalog,
+  syntheticPciDrgPaymentParameters,
+} from './infra/default-hospital-pack-accessors.ts'
 export { HospitalCatalogRepository } from './infra/hospital-catalog-repository.ts'
 export { SqliteReferenceProvider } from './infra/sqlite-reference-provider.ts'
 export {
@@ -81,7 +136,10 @@ export {
   type HospitalPackServiceOptions,
 } from './application/hospital-pack-service.ts'
 export { ReferenceDataService } from './application/reference-data-service.ts'
-export { LaboratoryServicePublisher } from './application/laboratory-service-publisher.ts'
+export {
+  LaboratoryServicePublisher,
+  type LaboratoryPublisherModelBindingPort,
+} from './application/laboratory-service-publisher.ts'
 export {
   InpatientCatalogSearch,
   type InpatientCatalogSearchOwner,

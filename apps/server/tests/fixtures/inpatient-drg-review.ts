@@ -9,8 +9,8 @@ import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinme
 import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../../src/runtime.ts'
 import { prepareDrgRulesPackage } from '../../src/infrastructure/reference-data/drg-rules-prepare.ts'
 import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../../src/application/scenario-data/medication-product-snapshot.ts'
-import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../src/application/scenario-data/medical-service-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../../src/modules/hospital-catalog/index.ts'
+import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../src/modules/hospital-catalog/index.ts'
 import { syntheticDrgIdentity, syntheticDrgSource } from './drg-synthetic-program.ts'
 
 type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>

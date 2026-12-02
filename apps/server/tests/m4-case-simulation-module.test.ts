@@ -370,7 +370,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     const repoRoot = resolve(SERVER_SRC_DIR, '../../..')
     const boundaryResult = verifyPackageBoundaries(repoRoot)
     expect(boundaryResult.errors).toEqual([])
-    expect(boundaryResult.checkedFiles).toBeGreaterThan(600)
+    expect(boundaryResult.checkedFiles).toBeGreaterThan(500)
 
     // 2. Pure domain/: ZERO Hono, React, SQLite/Drizzle, node:fs, node:process, env access
     const domainFiles = globSync('**/*.ts', {

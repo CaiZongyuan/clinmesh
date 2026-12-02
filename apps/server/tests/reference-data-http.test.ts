@@ -24,11 +24,11 @@ import { z } from 'zod'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { openReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
-} from '../src/application/scenario-data/medical-service-snapshot.ts'
+} from '../src/modules/hospital-catalog/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
 describe('Reference Data HTTP contract', () => {

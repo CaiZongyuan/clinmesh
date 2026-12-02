@@ -3,7 +3,8 @@ import { afterEach, expect, it } from 'vitest'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { insurancePreviewResponseSchema, insuranceResponseSchema } from '@clinmesh/contracts/insurance'
-import { InpatientBilling } from '../src/application/inpatient-billing.ts'
+import { InpatientBilling, InpatientBillingRepository } from '../src/modules/billing/index.ts'
+import { createStandaloneBillingInpatientContextAdapter } from '../src/composition/billing-context-adapter.ts'
 import { inpatientInsuranceFixture } from './fixtures/insurance-inpatient.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -25,7 +26,11 @@ it('ECG与TTE执行费用纳入住院合成医保，并可撤销原待遇', asyn
     roleCode: actor.roleCode,
     scenarioRunId: actor.scenarioRunId,
   }
-  const billing = new InpatientBilling(s.runtime.database, s.runtime.fhir)
+  const billing = new InpatientBilling({
+    repository: new InpatientBillingRepository(s.runtime.database),
+    inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir),
+    fhir: s.runtime.fhir,
+  })
   // Clinical lifecycle tests own execution timing. This seam verifies the authoritative charge-to-coverage adapter.
   s.runtime.database.driver.transaction(() => {
     for (const amountFen of [3000, 18000])
@@ -92,7 +97,11 @@ it.each([
     }
     // This adapter matrix arranges authoritative synthetic charges through the real billing owner.
     // Clinical issue/execution matrices own when those charges are created; no imaging pixels are needed.
-    const billing = new InpatientBilling(s.runtime.database, s.runtime.fhir)
+    const billing = new InpatientBilling({
+    repository: new InpatientBillingRepository(s.runtime.database),
+    inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir),
+    fhir: s.runtime.fhir,
+  })
     s.runtime.database.driver.transaction(() => {
       for (const [kind, amountFen] of [
         ['medication', 10003],

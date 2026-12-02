@@ -1,4 +1,19 @@
 export {
+  AuditQuery,
+  type AuditEventView,
+} from './audit-query.ts'
+
+export {
+  canonicalJsonHash,
+} from './canonical-json.ts'
+
+export {
+  ageAt,
+  resolvePatientGuidelinePopulation,
+  type PatientGuidelinePopulation,
+} from './patient-age.ts'
+
+export {
   MODULE_OWNER_IDS,
   TABLE_OWNERSHIP_MANIFEST,
   TABLE_PREFIX_OWNERSHIP,
@@ -36,6 +51,7 @@ export {
   expectedSchemaVersion,
   openClinMeshDatabase,
   provenanceAgents,
+  readHisCommandReceipt,
   verifyMigrations,
   type ActorContext,
   type ClaimOptions,

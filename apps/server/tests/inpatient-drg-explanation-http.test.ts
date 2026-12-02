@@ -11,8 +11,8 @@ import { inpatientFullClinicalSchema, inpatientChargesSchema } from '@clinmesh/c
 import { modelUsageListSchema } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
-import { ModelUsageControlError } from '../src/application/model-usage-control.ts'
-import { canonicalJsonHash } from '../src/application/scenario-data/canonical-json.ts'
+import { ModelUsageControlError } from '../src/modules/agent-runtime/index.ts'
+import { canonicalJsonHash } from '../src/kernel/index.ts'
 import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture, parsePciResponse } from './fixtures/pci-payment-drg.ts'
 import { cancelAutomaticMaterialEstimate, pciAgentParameters } from './fixtures/inpatient-drg-agent.ts'
 

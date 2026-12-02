@@ -14,14 +14,14 @@
 
 ## 编码与适用性
 
-主诊断 `I25.103`（`nhc-icd10-clinical@2022.r4:diagnosis:12670`）及两项本院手术目录操作 `88.5500`（单导管冠脉造影，`3.0!A12309:E12309`）、`36.0700`（药物洗脱冠脉支架置入，`3.0!A3966:E3966`，见 [`inpatient-surgery-catalog.ts`](../../apps/server/src/application/scenario-data/inpatient-surgery-catalog.ts)）均精确命中 `program.json` 词表（Manifest 的 `adrgCodes` 含 20 个 `*QY` 歧义分支共 512 项，层级 ADRG 仍为 492 个）；本次不认定整套临床编码目录与医保目录全面等价，未知主次编码继续拒绝。
+主诊断 `I25.103`（`nhc-icd10-clinical@2022.r4:diagnosis:12670`）及两项本院手术目录操作 `88.5500`（单导管冠脉造影，`3.0!A12309:E12309`）、`36.0700`（药物洗脱冠脉支架置入，`3.0!A3966:E3966`，见 [`inpatient-surgery-catalog.ts`](../../apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts)）均精确命中 `program.json` 词表（Manifest 的 `adrgCodes` 含 20 个 `*QY` 歧义分支共 512 项，层级 ADRG 仍为 492 个）；本次不认定整套临床编码目录与医保目录全面等价，未知主次编码继续拒绝。
 
 ## 固定病例离线复核
 
-61 岁男性主诊断 `I25.103` 无操作入 `FR59` → 造影 `88.5500` 为主操作入 `FM59`（支付参数缺失保持 `null`） → 支架 `36.0700` 为主、`88.5500` 为次入 `FM39`（匹配合成支付参数 [`pci-drg-payment-parameters.ts`](../../apps/server/src/application/scenario-data/pci-drg-payment-parameters.ts)；若反以 `88.5500` 为主则仍落 `FM59`，两项均未标主操作返回 `invalid-input`）。无配置或未审核 `pending` 时服务启动或接口按守卫拒绝，归档后重启完整保留冻结 `FM39` 与原回执。
+61 岁男性主诊断 `I25.103` 无操作入 `FR59` → 造影 `88.5500` 为主操作入 `FM59`（支付参数缺失保持 `null`） → 支架 `36.0700` 为主、`88.5500` 为次入 `FM39`（匹配合成支付参数 [`pci-drg-payment-parameters.ts`](../../apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts)；若反以 `88.5500` 为主则仍落 `FM59`，两项均未标主操作返回 `invalid-input`）。无配置或未审核 `pending` 时服务启动或接口按守卫拒绝，归档后重启完整保留冻结 `FM39` 与原回执。
 
 ## PCI 耗材推荐的临床输入与证据边界
 
-结合 [CVIT 2021 血管内超声专家共识](https://link.springer.com/article/10.1007/s12928-021-00824-0) 与项目耗材模型（[`pci-data.ts`](../../apps/server/src/application/scenario-data/pci-data.ts)、[`cardiovascular-materials.ts`](../../apps/server/src/application/scenario-data/cardiovascular-materials.ts)、[`inpatient-surgery.ts`](../../packages/contracts/src/inpatient-surgery.ts)）核验：
+结合 [CVIT 2021 血管内超声专家共识](https://link.springer.com/article/10.1007/s12928-021-00824-0) 与项目耗材模型（[`pci-data.ts`](../../apps/server/src/modules/case-simulation/domain/pci-data.ts)、[`cardiovascular-materials.ts`](../../apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts)、[`inpatient-surgery.ts`](../../packages/contracts/src/inpatient-surgery.ts)）核验：
 - **测量语义不可混用**：病变直径、近远端参考血管管腔/外弹力膜（EEM）直径与病变长度具有严格方法学边界（如无电动回撤系统的手动回撤不可测长），不能把单一“直径”数字直接等同于器械规格，未知测量必须保持未知。
 - **合成方案不等于临床 IFU**：本院四项心血管耗材（`0.014` 导丝、`6F` 导引导管、`2.5×15 mm` 预扩球囊、`3.0×18 mm` 药物洗脱支架）及单枚支架底稿属于显式标记的**有界合成适配方案**，未接入真实器械注册说明书（IFU）与跨品牌组合兼容认证；因此耗材预计只比较医生已确认方向与有限合成兼容候选并展示价格口径，严禁从 DRG 支付参考额倒推耗材规格或数量。

@@ -31,7 +31,7 @@ import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
-} from '../src/application/billing-context-adapter.ts'
+} from '../src/composition/billing-context-adapter.ts'
 import {
   CommandExecutor,
   DomainEventBus,
@@ -212,8 +212,8 @@ describe('M3.5 Outpatient module', () => {
       expect(files, `Expected decomposed file modules/outpatient/${required}`).toContain(required)
     }
 
-    // Legacy workflow-service.ts is now a thin façade (< 1,000 lines, down from 4,746 lines!)
-    const legacyWorkflowSource = readFileSync(resolve(SERVER_SRC_DIR, 'application/workflow-service.ts'), 'utf8')
+    // Composition workflow-service.ts is now a thin façade (< 1,000 lines, down from 4,746 lines!)
+    const legacyWorkflowSource = readFileSync(resolve(SERVER_SRC_DIR, 'composition/workflow-service.ts'), 'utf8')
     expect(legacyWorkflowSource.split('\n').length).toBeLessThan(1_000)
     expect(legacyWorkflowSource).not.toMatch(/\.prepare\s*\(/)
 
@@ -535,6 +535,9 @@ describe('M3.5 Outpatient module', () => {
       'outpatient',
       'inpatient',
       'case-simulation',
+      'agent-runtime',
+      'fhir-interop',
+      'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(OUTPATIENT_PORT)).toBe(runtime.outpatient)
 

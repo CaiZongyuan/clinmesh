@@ -25,7 +25,7 @@ import { createClinMeshRuntime } from '../src/runtime.ts'
 import {
   discoverBundledOpenArtifactRuntime,
   type OpenArtifactServiceOptions,
-} from '../src/application/open-artifact-service.ts'
+} from '../src/modules/agent-runtime/index.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {

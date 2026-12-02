@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
-import { isGuidelinePassageUsable, isGuidelineSourceUsable, type GuidelineSourceStatus } from '../src/application/guideline-corpus.ts'
+import { isGuidelinePassageUsable, isGuidelineSourceUsable, type GuidelineSourceStatus } from '../src/modules/cds/index.ts'
 import type { GuidelineEvidence } from '@clinmesh/contracts/doctor-recommendations'
 
 const projectRoot = resolve(import.meta.dirname, '../../..')

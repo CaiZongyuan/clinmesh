@@ -10,14 +10,19 @@ import type { ConsultationReplyAttempt, OutpatientExternalContextPort } from '..
 
 export type { ConsultationReplyAttempt }
 
+export type ConsultationReplyAttemptsContext = Pick<
+  OutpatientExternalContextPort,
+  'hasPendingModelReplyWait' | 'runImmediateTransaction'
+>
+
 /** Intent identity is separate from the trusted doctor turn that owns the execution. */
 export class ConsultationReplyAttempts {
   readonly #consultations: OutpatientConsultationRepository
-  readonly #externalContext: OutpatientExternalContextPort
+  readonly #externalContext: ConsultationReplyAttemptsContext
 
   constructor(
     consultations: OutpatientConsultationRepository,
-    externalContext: OutpatientExternalContextPort,
+    externalContext: ConsultationReplyAttemptsContext,
   ) {
     this.#consultations = consultations
     this.#externalContext = externalContext

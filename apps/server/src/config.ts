@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
-import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 
 export const guidelineNonCommercialUseSchema = z.enum(['true', 'false']).default('false').transform(value => value === 'true')

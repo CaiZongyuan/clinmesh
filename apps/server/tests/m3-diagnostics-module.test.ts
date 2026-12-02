@@ -85,7 +85,7 @@ import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
-} from '../src/application/billing-context-adapter.ts'
+} from '../src/composition/billing-context-adapter.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
 import {
   acuteBronchitis,

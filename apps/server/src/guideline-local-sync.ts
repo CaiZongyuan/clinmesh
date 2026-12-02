@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import type { GuidelineSyncResult } from './guideline-sync.ts'
 import { defaultGuidelineDatabasePath, guidelineDeploymentPolicySchema, guidelineLocalEvaluationSchema, guidelineNonCommercialUseSchema, readServerEnvironment } from './config.ts'
-import { guidelineCorpusStatistics, localEvaluationSourcePrefix, type GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import { guidelineCorpusStatistics, localEvaluationSourcePrefix, type GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import { GuidelineCorpus, guidelineSourceDefinitionSchema } from './infrastructure/sqlite/guideline-corpus.ts'
 import { extractGuidelinePdf } from './infrastructure/guidelines/import-guideline-source.ts'
 

@@ -10,7 +10,7 @@ import type {
 import {
   investigationLoincCoding,
   resolveUcumUnit,
-} from '../../../application/scenario-data/reference-coding-package.ts'
+} from '../domain/reference-coding-package.ts'
 import {
   buildHospitalBaselineFromPack,
   type CompiledHospitalPack,

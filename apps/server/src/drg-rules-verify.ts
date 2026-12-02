@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { canonicalJsonHash } from './application/scenario-data/canonical-json.ts'
+import { canonicalJsonHash } from './kernel/index.ts'
 import { createDrgIndependentVerificationCases, createDrgProgramOracle, createDrgSourceVerificationCases,
   inspectDrgProgramSource, lockedOpenDrg30SourceSha256, verifyDrgProgramCases } from './infrastructure/reference-data/drg-program-verification.ts'
 
@@ -23,12 +23,12 @@ export async function runDrgRulesVerificationCli(args: string[]): Promise<{ exit
   const oracle = createDrgProgramOracle(source, lockedOpenDrg30SourceSha256)
   const tables = tablesSchema.parse(JSON.parse(tableBytes))
   const { compileDrgProgram } = await import('./infrastructure/reference-data/drg-program-compiler.ts')
-  const { evaluateDrgProgram } = await import('./application/drg-program.ts')
+  const { evaluateDrgProgram } = await import('./modules/drg-cn/index.ts')
   const compiled = compileDrgProgram(source)
   const loaded = values.rules === undefined ? null : await (await import('./infrastructure/reference-data/drg-rules-package.ts')).loadDrgRules(resolve(values.rules))
   const program = loaded?.program ?? compiled
   if (canonicalJsonHash(compiled) !== canonicalJsonHash(program)) throw new Error('Materialized DRG program differs from the complete source compilation')
-  const { groupDrgCase } = await import('./application/drg-grouping.ts')
+  const { groupDrgCase } = await import('./modules/drg-cn/index.ts')
   if (canonicalJsonHash(tables) !== canonicalJsonHash({ CC: program.complications.cc, MCC: program.complications.mcc,
     CCE: program.complications.cce, SS_VALID: program.validOperations })) throw new Error('OpenDRG parameter tables disagree with the locked source program')
   const programBytes = `${JSON.stringify(program)}\n`

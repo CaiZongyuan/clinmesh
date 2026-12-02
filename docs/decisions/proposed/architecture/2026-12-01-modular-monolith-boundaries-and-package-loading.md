@@ -6,7 +6,7 @@ Status: proposed
 
 当前 `main` 分支虽然在[系统范围与拓扑](../../../architecture/system.md#31-模块化单体)中声明采用模块化单体，但源码层面尚未形成可机械守卫的真实模块边界：
 
-1. **后端业务服务与路由高度平铺耦合**：`apps/server/src/domain/` 目录尚未建立，142 个服务端业务与场景文件（约 5.8 万行）全部平铺在 `apps/server/src/application/`，其中 [workflow-service.ts](../../../../apps/server/src/application/workflow-service.ts)（4,558 行）直连 26 个同级服务与 5 个 SQLite 模块，[inpatient-service.ts](../../../../apps/server/src/application/inpatient-service.ts) 与住院子文件间存在 24 对双向循环引用，[app.ts](../../../../apps/server/src/app.ts)（3,721 行）集中承载 275 条路由，[runtime.ts](../../../../apps/server/src/runtime.ts) 通过手工回调与内联 SQL 编排跨领域联动。
+1. **后端业务服务与路由高度平铺耦合**：`apps/server/src/domain/` 目录尚未建立，142 个服务端业务与场景文件（约 5.8 万行）全部平铺在 `apps/server/src/application/`，其中 [workflow-service.ts](../../../../apps/server/src/modules/outpatient/application/outpatient-service.ts)（4,558 行）直连 26 个同级服务与 5 个 SQLite 模块，[inpatient-service.ts](../../../../apps/server/src/composition/inpatient-service.ts) 与住院子文件间存在 24 对双向循环引用，[app.ts](../../../../apps/server/src/app.ts)（3,721 行）集中承载 275 条路由，[runtime.ts](../../../../apps/server/src/runtime.ts) 通过手工回调与内联 SQL 编排跨领域联动。
 2. **机械边界门禁对服务端内部失效**：[verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 仅校验跨 workspace 包方向，其 `apps/server/src/domain` 规则当前命中 0 文件，对 `apps/server` 内部跨模块深层导入、跨表直查或业务层依赖 Hono/SQLite 零守卫。
 3. **前端功能页面与后端域错位**：`apps/web/src/app/` 存在 186 个平铺文件（含 102 个平铺的 `inpatient-*.tsx/ts`），缺少与后端垂域对齐的功能模块边界与设置页装配入口。
 4. **缺少统一的模块与数据包引入装配机制**：随着引入统一数据底座、医院配置包、科研湖仓与可选 Mirage 探索适配层，系统需要清晰区分“代码功能模块装配”与“声明式数据包加载”，并支持在设置界面安全启用、切换与受控重启，防止误配可选模块导致实例无法启动。

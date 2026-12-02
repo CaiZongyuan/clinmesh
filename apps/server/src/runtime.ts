@@ -5,29 +5,16 @@ import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
 import { createApp } from './app.ts'
-import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
-import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
-import { AgentSessionService } from './application/agent-session-service.ts'
-import { ArtifactService } from './application/artifact-service.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
   createDrgInpatientContextAdapter,
   createDrgModelExecutionOptions,
   createDrgRuntimeContextAdapter,
-} from './application/billing-context-adapter.ts'
-import { CommandExecutor } from './application/command-executor.ts'
-import { ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
-import { createDiagnosticsExternalResolversAdapter } from './application/diagnostics-context-adapter.ts'
-import { GenerationModelBinding } from './application/generation-model-binding.ts'
-import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
-import { InpatientInsuranceSource } from './application/inpatient-insurance-source.ts'
-import { InpatientService } from './application/inpatient-service.ts'
-import { ModelTaskRecovery, modelControlWaitingCount, modelTaskOutcomeUnknown } from './application/model-task-recovery.ts'
-import { modelUsageControlFailure } from './application/model-usage-control.ts'
-import { ModelUsageService } from './application/model-usage-service.ts'
-import { OpenArtifactService, type OpenArtifactServiceOptions } from './application/open-artifact-service.ts'
-import { VoiceService } from './application/voice-service.ts'
-import { WorkflowService } from './application/workflow-service.ts'
+} from './composition/billing-context-adapter.ts'
+import { createDiagnosticsExternalResolversAdapter } from './composition/diagnostics-context-adapter.ts'
+import { InpatientInsuranceSource } from './composition/inpatient-insurance-source.ts'
+import { InpatientService } from './composition/inpatient-service.ts'
+import { WorkflowService } from './composition/workflow-service.ts'
 import { ClinMeshProviderRegistry, type CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
 import {
@@ -37,7 +24,6 @@ import {
 import { ImagingAssetLibrary } from './infrastructure/imaging-assets/imaging-asset-library.ts'
 import { PathologyAssetLibrary } from './infrastructure/imaging-assets/pathology-asset-library.ts'
 import { loadDrgRules, loadReviewedDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
-import { ArtifactRepository } from './infrastructure/sqlite/artifact-repository.ts'
 import {
   applyMigrations,
   openClinMeshDatabase,
@@ -56,6 +42,7 @@ import { WorkspaceRepository } from './infrastructure/sqlite/workspace-repositor
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import {
+  CommandExecutor,
   ModuleHost,
   OptionalModuleLoader,
   SqliteUnitOfWork,
@@ -63,6 +50,25 @@ import {
   type OutboxHandlerInput,
   type OutboxHandlerResult,
 } from './kernel/index.ts'
+import {
+  AgentRuntimeService,
+  AgentSessionService,
+  ArtifactRepository,
+  ArtifactService,
+  ConsultationDialogueService,
+  GenerationModelBinding,
+  ModelTaskRecovery,
+  ModelUsageService,
+  OpenArtifactService,
+  createAgentRuntimeModule,
+  createOperationClient,
+  createVisibleCaseReader,
+  modelControlWaitingCount,
+  modelTaskOutcomeUnknown,
+  modelUsageControlFailure,
+  type DevReflectionConfig,
+  type OpenArtifactServiceOptions,
+} from './modules/agent-runtime/index.ts'
 import {
   createBillingModule,
   type BillingService,
@@ -97,6 +103,7 @@ import {
 import {
   CdsService,
   createCdsModule,
+  type GuidelineDeploymentPolicy,
 } from './modules/cds/index.ts'
 import {
   createDataGovernanceModule,
@@ -112,6 +119,7 @@ import {
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
+import type { FhirInteropPort } from './modules/fhir-interop/ports.ts'
 import {
   createHospitalCatalogModule,
   HospitalPackService,
@@ -127,6 +135,7 @@ import {
   PharmacyService,
   createPharmacyModule,
 } from './modules/pharmacy/index.ts'
+import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
 export interface CreateClinMeshRuntimeOptions {
@@ -218,6 +227,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let inpatientRef: InpatientService | undefined
   let billingRef: BillingService | undefined
   let drgCn: DrgCnService | undefined
+  let voice: VoicePort | undefined
+  let fhirInterop: FhirInteropPort | undefined
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
   let generationAbortRef: AbortController | undefined
@@ -297,7 +308,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
     const initialEnabledModules: ClinMeshModuleId[] = options.enabledModules === undefined
-      ? [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn']
+      ? [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop']
       : [...options.enabledModules]
     dataGovernance = new DataGovernanceService({
       bootedModuleHostModules: [
@@ -311,6 +322,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         'outpatient',
         'inpatient',
         'case-simulation',
+        'agent-runtime',
       ],
       initialEnabledModules,
       hospitalCatalog,
@@ -333,9 +345,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
       ...clockOptions,
     })
-    const drgCnEnabled = options.enabledModules !== undefined
-      ? options.enabledModules.includes('drg-cn')
-      : dataGovernance.getBootProfile().enabledModules.includes('drg-cn')
+    const activeEnabledModules = options.enabledModules ?? dataGovernance.getBootProfile().enabledModules
+    const drgCnEnabled = activeEnabledModules.includes('drg-cn')
+    const voiceEnabled = activeEnabledModules.includes('voice')
+    const fhirInteropEnabled = activeEnabledModules.includes('fhir-interop')
     const enabledModuleHostModules: ClinMeshModuleId[] = [
       'identity',
       'hospital-catalog',
@@ -348,6 +361,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'inpatient',
       ...(drgCnEnabled ? (['drg-cn'] as const) : []),
       'case-simulation',
+      'agent-runtime',
+      ...(voiceEnabled ? (['voice'] as const) : []),
+      ...(fhirInteropEnabled ? (['fhir-interop'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
 
@@ -491,6 +507,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const laboratoryServicePublisher = new LaboratoryServicePublisher({
       canResume: (workspaceId, taskId) => modelTasks.claimable(workspaceId, taskId),
       contextStatus: context => identity.modelTaskContextStatus(context, ['admin.laboratory-services.publish']),
+      isModelTaskOutcomeUnknown: modelTaskOutcomeUnknown,
+      modelUsageControlFailure,
       models,
       commands,
       database,
@@ -635,7 +653,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       providers: providerRegistry,
       artifacts,
       openArtifact,
-      visibleCaseReader: createVisibleCaseReader((actor, caseId) => workflow.doctorCaseDetail(actor, caseId)),
+      visibleCaseReader: createVisibleCaseReader((actor, caseId) => workflow.outpatientService.doctorCaseDetail(actor, caseId)),
       ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
     })
@@ -650,7 +668,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       agentSessions,
       ...(consultationModel === undefined ? {} : { model: consultationModel }),
       ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
-      workflow,
+      workflow: workflow.outpatientService,
+    })
+    const agentRuntime = new AgentRuntimeService({
+      agentSessions,
+      artifacts,
+      openArtifact,
+      modelUsage,
+      consultationDialogue,
     })
 
     scenario.ensureInitialEpoch({
@@ -713,11 +738,6 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       return drgCn.processAgentEvent(event, createDrgModelExecutionOptions(modelOptions))
     }
 
-    const voice = new VoiceService({
-      config: options.voice,
-      connectUpstream: options.voiceConnectUpstream,
-      now: options.now,
-    })
     const unitOfWork = new SqliteUnitOfWork({
       database,
       fhir,
@@ -750,6 +770,43 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
             if (drgCn === createdDrgCn) {
               drgCn = undefined
             }
+          },
+        })
+      }],
+      ['voice', async () => {
+        const { VoiceService, createVoiceModule } = await import('./modules/voice/index.ts')
+        const voiceService = new VoiceService({
+          config: options.voice,
+          connectUpstream: options.voiceConnectUpstream,
+          now: options.now,
+        })
+        return createVoiceModule({
+          voice: voiceService,
+          onAttach: (port) => {
+            voice = port
+          },
+          onDetach: () => {
+            voice = undefined
+          },
+        })
+      }],
+      ['fhir-interop', async () => {
+        const { FhirInteropService, createFhirInteropModule } = await import('./modules/fhir-interop/index.ts')
+        const fhirService = new FhirInteropService({
+          repository: fhir,
+          resolveContext: request => identity.resolveRequestActor(
+            request.headers,
+            request.method,
+            new URL(request.url).pathname,
+          ),
+        })
+        return createFhirInteropModule({
+          fhir: fhirService,
+          onAttach: (port) => {
+            fhirInterop = port
+          },
+          onDetach: () => {
+            fhirInterop = undefined
           },
         })
       }],
@@ -836,6 +893,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           generationAbortSignal: generationAbort.signal,
           workspaceRepo,
         }),
+        createAgentRuntimeModule({
+          agentRuntime,
+          closeOnShutdown: false,
+        }),
       ],
       optionalLoader,
       enabledModules: enabledModuleHostModules,
@@ -917,39 +978,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     }
 
     const app = createApp({
-      billing,
-      caseSimulation,
-      cds,
-      dataGovernance,
-      diagnostics,
-      inpatientPort: inpatient.moduleService,
-      outpatient,
-      pharmacy,
-      moduleHost,
-      modelUsage,
-      inpatient,
-      fhir: {
-        repository: fhir,
-        resolveContext: request => identity.resolveRequestActor(
-          request.headers,
-          request.method,
-          new URL(request.url).pathname,
-        ),
-      },
+      commands,
       identity,
-      consultationDialogue,
-      agentSessions,
-      artifacts,
-      openArtifact,
+      moduleHost,
       voice,
-      laboratoryServicePublisher,
-      referenceData,
-      workflow,
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
-    agentSessions.attachHttpDispatcher({
-      dispatch: request => Promise.resolve(app.fetch(request)),
-    })
+    agentRuntime.attachOperationClient(createOperationClient(request => Promise.resolve(app.fetch(request))))
     unsubscribeModelRecovery = modelUsage.subscribe(() => {
       modelTasks.wake()
       void dispatchPending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
@@ -992,6 +1027,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     }, 60 * 60 * 1000)
     modelUsageRetentionTimer.unref()
     return {
+      agentRuntime,
       agentSessions,
       artifacts,
       openArtifact,
@@ -1084,6 +1120,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       dispatcher,
       doctorRecommendations,
       fhir,
+      fhirInterop,
       hospitalCatalog,
       identity,
       imagingResults,
