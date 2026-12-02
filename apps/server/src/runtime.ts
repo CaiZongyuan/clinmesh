@@ -48,8 +48,10 @@ import {
   OutboxRepository,
   SqliteUnitOfWork,
   type ClinMeshModuleId,
+  type OptionalModuleLoaderFn,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
+  type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
 import {
   AgentRuntimeService,
@@ -181,6 +183,8 @@ export interface CreateClinMeshRuntimeOptions {
   databasePath: string
   /** 显式覆盖本运行时启用的模块集合（用于控制如 `drg-cn` 等可选模块开关）。 */
   enabledModules?: readonly ClinMeshModuleId[]
+  /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
+  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse', OptionalModuleLoaderFn>>
   /** DRG 规则数据包目录（含 manifest.json）；缺省时住院 DRG 预分组返回未配置错误。 */
   drgRulesDirectory?: string
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
@@ -312,23 +316,24 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolve(options.databasePath)))
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
+    const defaultSeedModules: ClinMeshModuleId[] = [
+      ...DEFAULT_ENABLED_MODULE_IDS,
+      'drg-cn',
+      'voice',
+      'fhir-interop',
+    ]
     const initialEnabledModules: ClinMeshModuleId[] = options.enabledModules === undefined
-      ? [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop']
-      : [...options.enabledModules]
+      ? defaultSeedModules
+      : [
+          ...DEFAULT_ENABLED_MODULE_IDS,
+          ...options.enabledModules.filter(
+            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' => (
+              id === 'drg-cn' || id === 'voice' || id === 'fhir-interop' || id === 'lakehouse'
+            ),
+          ),
+        ]
     dataGovernance = new DataGovernanceService({
-      bootedModuleHostModules: [
-        'identity',
-        'hospital-catalog',
-        'data-governance',
-        'billing',
-        'cds',
-        'diagnostics',
-        'pharmacy',
-        'outpatient',
-        'inpatient',
-        'case-simulation',
-        'agent-runtime',
-      ],
+      bootedModuleHostModules: [...DEFAULT_ENABLED_MODULE_IDS],
       initialEnabledModules,
       hospitalCatalog,
       runtimeDataDir: resolvedRuntimeDataDir,
@@ -350,7 +355,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
       ...clockOptions,
     })
-    const activeEnabledModules = options.enabledModules ?? dataGovernance.getBootProfile().enabledModules
+    const persistedBootProfile = dataGovernance.getBootProfile()
+    const activeEnabledModules = options.enabledModules ?? persistedBootProfile.enabledModules
     const drgCnEnabled = activeEnabledModules.includes('drg-cn')
     const voiceEnabled = activeEnabledModules.includes('voice')
     const fhirInteropEnabled = activeEnabledModules.includes('fhir-interop')
@@ -805,6 +811,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         return createDrgCnModule({
           drgCn: createdDrgCn,
           onAttach: () => {
+            drgCn = createdDrgCn
             inpatient.attachDrgCn(createdDrgCn)
           },
           onDetach: () => {
@@ -871,6 +878,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         })
       }],
     ])
+    if (options.optionalModuleLoaders !== undefined) {
+      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse'] as const) {
+        const override = options.optionalModuleLoaders[moduleId]
+        if (override !== undefined) {
+          optionalLoader.register(moduleId, override)
+        }
+      }
+    }
     const imagingReader = new ImagingStudyReader({
       library: imagingLibrary,
       studyAccess: (context, studyId) => workflow.imaging.studyAccess(context, studyId),
@@ -923,6 +938,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       outpatient,
     })
     workflow.attachInpatientPort(inpatient.moduleService)
+    const bootProfileForHost: RuntimeAssemblyProfile = options.enabledModules === undefined
+      ? persistedBootProfile
+      : {
+          ...persistedBootProfile,
+          enabledModules: enabledModuleHostModules,
+        }
+    const persistBootToAssemblyStore = options.enabledModules === undefined
+      || options.dataGovernance?.runtimeAssemblyPath !== undefined
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -936,7 +959,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
           closeOnShutdown: false,
         }),
-        createBillingModule({ billing }),
+        createBillingModule({
+          billing,
+          closeOnShutdown: false,
+        }),
         createCdsModule({ cds }),
         createDiagnosticsModule({ diagnostics }),
         createPharmacyModule({ pharmacy }),
@@ -960,6 +986,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         }),
       ],
       optionalLoader,
+      ...(persistBootToAssemblyStore ? { assemblyStore: dataGovernance.assemblyStore } : {}),
+      profile: bootProfileForHost,
       enabledModules: enabledModuleHostModules,
       unitOfWork,
       ...clockOptions,
@@ -978,8 +1006,18 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       lakehouse = undefined
       staleLakehouse.close()
     }
-    dataGovernance.setBootedModuleHostModules(moduleHost.bootedModules)
-    dataGovernance.setBootSafeModeState(moduleHost.safeMode, moduleHost.lastBootRollback)
+    dataGovernance.syncActiveBootState({
+      activeProfile: moduleHost.activeProfile,
+      bootedModules: moduleHost.bootedModules,
+      safeMode: moduleHost.safeMode,
+      ...(moduleHost.lastBootRollback === undefined
+        ? {}
+        : {
+            lastBootRollback: moduleHost.lastBootRollback,
+            safeModeReason: moduleHost.lastBootRollback.reason,
+            failedModules: [moduleHost.lastBootRollback.failedModuleId],
+          }),
+    })
 
     const dispatcher = moduleHost.outbox.createDispatcher(database, {
       leaseDurationMs: recommendationTimeoutMs + 5_000,

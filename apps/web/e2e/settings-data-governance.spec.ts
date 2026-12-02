@@ -65,29 +65,35 @@ test('M6a: Settings Modules & Data Packs (topology guard, save + restart banner,
     await expect(page.getByRole('heading', { level: 1, name: '模块与数据包' })).toBeVisible()
     await expect(page.getByTestId('module-switch-identity')).toBeVisible()
 
-    // Core module `identity` is locked ON
+    // Core module `identity` is locked ON with "核心必选" badge
     await expect(page.getByTestId('module-switch-identity')).toHaveAttribute('aria-checked', 'true')
     await expect(page.getByTestId('module-switch-identity')).toBeDisabled()
+    await expect(page.getByTestId('module-lock-badge-identity')).toContainText('核心必选')
 
-    // Attempting to disable `billing` while `inpatient`/`outpatient` are enabled is blocked with dependency chain
-    await page.getByTestId('module-switch-billing').click()
-    const blockAlert = page.getByTestId('module-dependency-block-alert')
-    await expect(blockAlert).toBeVisible()
-    await expect(blockAlert).toContainText('billing')
-    await expect(blockAlert).toContainText('inpatient')
+    // Required domain module `billing` is locked ON with "标准运行域" badge while topology chips stay interactive
     await expect(page.getByTestId('module-switch-billing')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('module-switch-billing')).toBeDisabled()
+    await expect(page.getByTestId('module-lock-badge-billing')).toContainText('标准运行域')
+    const billingRow = page.getByTestId('module-row-billing')
+    await billingRow.getByRole('button', { name: '高亮下游模块 inpatient' }).click()
+    await expect(page.getByRole('button', { name: '清除拓扑高亮：inpatient' })).toBeVisible()
 
-    // Enable optional module `lakehouse`, save to .data/runtime-assembly.json, and verify Restart Required banner
+    // Toggle optional modules (`lakehouse` ON and `drg-cn` OFF), save to .data/runtime-assembly.json, and verify Restart Required banner
     const lakehouseSwitch = page.getByTestId('module-switch-lakehouse')
+    const drgSwitch = page.getByTestId('module-switch-drg-cn')
     await expect(lakehouseSwitch).toHaveAttribute('aria-checked', 'false')
+    await expect(drgSwitch).toHaveAttribute('aria-checked', 'true')
     await lakehouseSwitch.click()
+    await drgSwitch.click()
     await expect(lakehouseSwitch).toHaveAttribute('aria-checked', 'true')
+    await expect(drgSwitch).toHaveAttribute('aria-checked', 'false')
 
     await page.getByTestId('save-assembly-profile-btn').click()
     const restartBanner = page.getByTestId('pending-restart-banner')
     await expect(restartBanner).toBeVisible()
     await expect(restartBanner).toContainText('已保存，待重启生效')
     await expect(restartBanner).toContainText('+lakehouse')
+    await expect(restartBanner).toContainText('-drg-cn')
 
     // Click Safe Restart -> manual mode shows `pnpm dev:server`
     const safeRestartBtn = page.getByTestId('safe-restart-server-btn')

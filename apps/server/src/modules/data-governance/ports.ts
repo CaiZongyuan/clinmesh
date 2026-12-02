@@ -147,6 +147,15 @@ export type SupervisedRestartHandler = (input: {
   readonly profile: RuntimeAssemblyProfile
 }) => Promise<void> | void
 
+export interface ActiveBootStateSyncInput {
+  readonly activeProfile: RuntimeAssemblyProfile
+  readonly bootedModules: readonly ClinMeshModuleId[]
+  readonly safeMode: boolean
+  readonly lastBootRollback?: BootRollbackRecord
+  readonly safeModeReason?: string
+  readonly failedModules?: readonly ClinMeshModuleId[]
+}
+
 export interface PackExportResult {
   readonly packId: string
   readonly version: string

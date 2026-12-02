@@ -72,6 +72,7 @@ import type {
 import {
   evaluateModuleToggleOff,
   evaluateModuleToggleOn,
+  isModuleToggleLocked,
   resolveAssemblyModules,
   validateAssemblySelection,
   type ClientToggleOffValidation,
@@ -105,22 +106,22 @@ const TIER_META: readonly {
 }[] = [
   {
     tier: 'core',
-    titleZh: '核心基础层（Core · 锁定开启）',
-    titleEn: 'Core Foundation (Locked On)',
-    descriptionZh: '支撑身份认证、医院配置包与数据治理目录的必需内核模块，不可停用。',
+    titleZh: '核心基础层（Core · 核心必选）',
+    titleEn: 'Core Foundation (Core Locked)',
+    descriptionZh: '支撑身份认证、医院配置包与数据治理目录的必需内核模块，锁定开启不可停用。',
     descriptionEn: 'Mandatory L1 kernel modules for authentication, hospital pack resolution, and data governance. Locked ON.',
   },
   {
     tier: 'domain',
-    titleZh: '业务领域层（Domain）',
-    titleEn: 'Clinical & Domain Modules',
-    descriptionZh: '覆盖门急诊、住院、计费、药房、检验检查、病例仿真与临床助手的核心业务模块。',
-    descriptionEn: 'Core clinical, billing, diagnostics, pharmacy, simulation, and agent runtime modules.',
+    titleZh: '业务领域层（Domain · 标准运行域）',
+    titleEn: 'Clinical & Domain Modules (Required Domain)',
+    descriptionZh: '服务端运行时默认必需加载的临床与业务领域模块（锁定开启）；点击依赖标签可交互检查完整依赖拓扑。',
+    descriptionEn: 'Standard clinical and domain modules unconditionally booted by the server runtime (locked ON). Click dependency chips to inspect the full dependency DAG.',
   },
   {
     tier: 'optional',
-    titleZh: '可选扩展层（Optional）',
-    titleEn: 'Optional Extensions',
+    titleZh: '可选扩展层（Optional · 按需启停）',
+    titleEn: 'Optional Extensions (Toggleable)',
     descriptionZh: '按需启停的重型扩展能力（DRG-CN、语音、FHIR R5、DuckLake 湖仓与 Mirage）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
     descriptionEn: 'On-demand extension modules (DRG-CN, Voice, FHIR R5, Lakehouse, Mirage); persisted in .data/runtime-assembly.json and activated on restart.',
   },
@@ -383,7 +384,11 @@ export function ModulesAndPacksSettingsPage({
     mutationFn: (enabledModules: readonly ClinMeshModuleId[]) => (
       updateAssemblyProfile({ enabledModules })
     ),
+    onMutate: () => {
+      setRestartState(current => (current.phase === 'restarting' ? current : { phase: 'idle' }))
+    },
     onSuccess: async (result) => {
+      setRestartState({ phase: 'idle' })
       setToggleBlock(null)
       setAutoEnableNote(null)
       setSaveNotice(
@@ -577,6 +582,9 @@ export function ModulesAndPacksSettingsPage({
 
   const handleToggleModule = (mod: AssemblyModuleStatus, nextChecked: boolean) => {
     setSaveNotice(null)
+    if (isModuleToggleLocked(mod)) {
+      return
+    }
     if (!nextChecked) {
       const check = evaluateModuleToggleOff(modules, effectiveDraft, mod.id)
       if (!check.canDisable) {
@@ -1139,6 +1147,8 @@ export function ModulesAndPacksSettingsPage({
                       {tierModules.map(mod => {
                         const checked = effectiveDraftSet.has(mod.id)
                         const isCore = mod.tier === 'core'
+                        const isRequiredDomain = mod.tier === 'domain'
+                        const isLocked = isModuleToggleLocked(mod)
                         const label = MODULE_LABELS[mod.id]
                         const pendingChange = activeBootSet.has(mod.id) !== checked
                         const isHighlighted = focusedModule !== null && (
@@ -1171,20 +1181,26 @@ export function ModulesAndPacksSettingsPage({
                                   L{mod.layer}
                                 </Badge>
                                 {isCore ? (
-                                  <Badge variant="info">
+                                  <Badge data-testid={`module-lock-badge-${mod.id}`} variant="info">
                                     <LockIcon aria-hidden="true" className="size-3" />
-                                    {zh ? '核心锁定' : 'Core locked'}
+                                    {zh ? '核心必选' : 'Core Locked'}
+                                  </Badge>
+                                ) : isRequiredDomain ? (
+                                  <Badge data-testid={`module-lock-badge-${mod.id}`} variant="secondary">
+                                    <LockIcon aria-hidden="true" className="size-3" />
+                                    {zh ? '标准运行域' : 'Required Domain'}
+                                  </Badge>
+                                ) : !mod.implementedInModuleHost ? (
+                                  <Badge data-testid={`module-lock-badge-${mod.id}`} variant="secondary">
+                                    <LockIcon aria-hidden="true" className="size-3" />
+                                    {zh ? '暂未接入运行时' : 'Not yet wired'}
                                   </Badge>
                                 ) : null}
                                 {mod.booted ? (
                                   <Badge variant="success">
                                     {zh ? '已加载' : 'Booted'}
                                   </Badge>
-                                ) : !mod.implementedInModuleHost ? (
-                                  <Badge variant="secondary">
-                                    {zh ? '预览适配' : 'Adapter preview'}
-                                  </Badge>
-                                ) : (
+                                ) : !mod.implementedInModuleHost ? null : (
                                   <Badge variant="outline">
                                     {zh ? '未加载' : 'Not loaded'}
                                   </Badge>
@@ -1255,7 +1271,7 @@ export function ModulesAndPacksSettingsPage({
                                 aria-label={zh ? `启用模块 ${mod.id}` : `Enable module ${mod.id}`}
                                 checked={checked}
                                 data-testid={`module-switch-${mod.id}`}
-                                disabled={isCore || saveProfileMutation.isPending || isRestartBusy}
+                                disabled={isLocked || saveProfileMutation.isPending || isRestartBusy}
                                 onCheckedChange={(next) => handleToggleModule(mod, next)}
                               />
                             </div>

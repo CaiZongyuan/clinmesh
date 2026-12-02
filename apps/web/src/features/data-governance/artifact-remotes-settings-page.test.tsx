@@ -467,4 +467,134 @@ describe('ArtifactRemotesSettingsPage', () => {
     const snapshot = agent.snapshot()
     expect(JSON.stringify(snapshot)).not.toContain(hfTokenSecret)
   })
+
+  it('surfaces page-level destructive alert on failed remote delete and test connection, and clears stale discovered packs when switching browse remote', async () => {
+    const remotes: RedactedRemoteView[] = [
+      {
+        remote: {
+          id: 'local-alpha',
+          label: 'Local Alpha',
+          kind: 'local',
+          visibility: 'private',
+          rootDir: '.data/remotes/alpha',
+        },
+        hasCredentials: false,
+      },
+      {
+        remote: {
+          id: 'local-beta',
+          label: 'Local Beta',
+          kind: 'local',
+          visibility: 'private',
+          rootDir: '.data/remotes/beta',
+        },
+        hasCredentials: false,
+      },
+    ]
+
+    const alphaDiscovered: DiscoveredPackRecord[] = [
+      {
+        remoteId: 'local-alpha',
+        remoteLabel: 'Local Alpha',
+        remoteKind: 'local',
+        remoteVisibility: 'private',
+        packId: 'cn-renhe-general',
+        version: '2026-12-01.r1',
+        packKind: 'hospital-config-pack',
+        manifestSha256: 'd'.repeat(64),
+        installed: false,
+      },
+    ]
+
+    let testAttempt = 0
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/data/v1/remotes' && (!init?.method || init.method === 'GET')) {
+        return Response.json({ items: remotes, total: remotes.length })
+      }
+      if (url.pathname === '/api/data/v1/packs') return Response.json(EMPTY_PACKS)
+      if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: [SYNTHETIC_ASSET], total: 1 })
+      if (url.pathname === '/api/data/v1/remotes/local-alpha/packs') {
+        return Response.json({ items: alphaDiscovered, total: alphaDiscovered.length })
+      }
+      if (url.pathname === '/api/data/v1/remotes/local-alpha/test' && init?.method === 'POST') {
+        testAttempt += 1
+        if (testAttempt === 1) {
+          return Response.json({
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: 'Remote probe timed out on gateway',
+            },
+          }, { status: 500 })
+        }
+        if (testAttempt === 2) {
+          throw new TypeError('Network unreachable while testing remote')
+        }
+        return Response.json({
+          ok: true,
+          remoteId: 'local-alpha',
+          kind: 'local',
+          visibility: 'private',
+          packCount: 1,
+          latencyMs: 9,
+        })
+      }
+      if (url.pathname === '/api/data/v1/remotes/local-beta' && init?.method === 'DELETE') {
+        return Response.json({
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'Credential store locked during delete',
+          },
+        }, { status: 500 })
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup({ delay: null })
+    renderRemotesPage()
+
+    await screen.findByTestId('remote-row-local-alpha')
+
+    // 1a. Failed POST /api/data/v1/remotes/:id/test (HTTP 500) surfaces accessible page-level destructive alert
+    await user.click(screen.getByTestId('test-remote-local-alpha'))
+    const testErrorAlert = await screen.findByTestId('remote-action-error-alert')
+    expect(testErrorAlert.getAttribute('role')).toBe('alert')
+    expect(testErrorAlert.textContent).toContain('Remote probe timed out on gateway')
+
+    // 1b. Failed POST /api/data/v1/remotes/:id/test (network error) also surfaces page-level destructive alert
+    await user.click(screen.getByTestId('test-remote-local-alpha'))
+    await waitFor(() => {
+      expect(screen.getByTestId('remote-action-error-alert').textContent).toContain(
+        'ClinMesh could not be reached',
+      )
+    })
+
+    // 2. Failed DELETE /api/data/v1/remotes/:id surfaces accessible page-level destructive alert
+    await user.click(screen.getByTestId('delete-remote-local-beta'))
+    const deleteDialog = await screen.findByRole('alertdialog')
+    await user.click(within(deleteDialog).getByRole('button', { name: '确认删除' }))
+    const deleteErrorAlert = await screen.findByTestId('remote-action-error-alert')
+    expect(deleteErrorAlert.getAttribute('role')).toBe('alert')
+    expect(deleteErrorAlert.textContent).toContain('Credential store locked during delete')
+
+    // 3. Subsequent successful test clears the page-level error alert
+    await user.click(screen.getByTestId('test-remote-local-alpha'))
+    await screen.findByTestId('remote-test-result-local-alpha')
+    await waitFor(() => {
+      expect(screen.queryByTestId('remote-action-error-alert')).toBeNull()
+    })
+
+    // 4. Discover packs on local-alpha, then switch Browse Remote select to local-beta -> stale pack list clears immediately
+    await user.click(screen.getByTestId('discover-remote-versions-btn'))
+    await screen.findByTestId('discovered-pack-cn-renhe-general-2026-12-01.r1')
+
+    await user.click(screen.getByRole('combobox', { name: '选择要浏览的远端仓库' }))
+    await user.click(await screen.findByRole('option', { name: 'Local Beta (local-beta)' }))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('discovered-packs-list')).toBeNull()
+      expect(screen.queryByTestId('discovered-pack-cn-renhe-general-2026-12-01.r1')).toBeNull()
+    })
+  })
 })

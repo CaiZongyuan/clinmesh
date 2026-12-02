@@ -10,6 +10,7 @@ import { BILLING_PORT, type BillingPort } from './ports.ts'
 
 export interface CreateBillingModuleOptions {
   readonly billing: BillingPort
+  readonly closeOnShutdown?: boolean
 }
 
 const BILLING_OWNED_TABLES = getTablesByOwner('billing').filter(
@@ -49,7 +50,9 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           },
         }),
         shutdown: () => {
-          options.billing.close()
+          if (options.closeOnShutdown !== false) {
+            options.billing.close()
+          }
         },
       }
     },

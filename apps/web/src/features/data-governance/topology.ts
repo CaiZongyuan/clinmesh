@@ -24,8 +24,19 @@ export interface ClientToggleOnValidation {
 
 export interface AssemblySelectionViolation {
   readonly moduleId: ClinMeshModuleId
-  readonly kind: 'core-disabled' | 'missing-dependency'
+  readonly kind: 'core-disabled' | 'required-domain-disabled' | 'unimplemented-module-enabled' | 'missing-dependency'
   readonly missingDependencies?: readonly ClinMeshModuleId[]
+}
+
+/**
+ * Returns whether a module toggle is locked under the single truthful runtime toggle contract.
+ * Core L1 modules and runtime-required domain modules are locked ON; preview modules that are
+ * not yet wired into `ModuleHost` are locked OFF; only implemented `optional` modules can toggle.
+ */
+export function isModuleToggleLocked(
+  module: Pick<AssemblyModuleStatus, 'tier' | 'implementedInModuleHost'>,
+): boolean {
+  return module.tier !== 'optional' || !module.implementedInModuleHost
 }
 
 export interface RemotePushGuardResult {
@@ -195,6 +206,14 @@ export function validateAssemblySelection(
   for (const mod of modules) {
     if (mod.tier === 'core' && !enabledSet.has(mod.id)) {
       violations.push({ moduleId: mod.id, kind: 'core-disabled' })
+      continue
+    }
+    if (mod.tier === 'domain' && !enabledSet.has(mod.id)) {
+      violations.push({ moduleId: mod.id, kind: 'required-domain-disabled' })
+      continue
+    }
+    if (!mod.implementedInModuleHost && enabledSet.has(mod.id)) {
+      violations.push({ moduleId: mod.id, kind: 'unimplemented-module-enabled' })
       continue
     }
     if (!enabledSet.has(mod.id)) continue

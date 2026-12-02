@@ -750,6 +750,11 @@ export class ModuleHost {
           }
         } catch (error) {
           await shutdownStartedReverse(started)
+          for (const startedEntry of started) {
+            if (startedEntry.definition.tier === 'optional') {
+              resolvedCache.delete(startedEntry.definition.id)
+            }
+          }
           ports.clear()
           events.clear()
           outbox.clear()

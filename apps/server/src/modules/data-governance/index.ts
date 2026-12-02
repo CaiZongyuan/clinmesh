@@ -1,6 +1,7 @@
 export {
   DATA_GOVERNANCE_PORT,
   DataGovernanceError,
+  type ActiveBootStateSyncInput,
   type AssemblyModuleStatusView,
   type AssemblyProfileUpdateResult,
   type AssemblyProfileView,

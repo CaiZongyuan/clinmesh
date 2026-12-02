@@ -230,7 +230,7 @@ describe('ModulesAndPacksSettingsPage', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('locks core modules, blocks unsafe dependency disable with chain visualization, saves profile & shows Restart Required banner with manual restart command', async () => {
+  it('locks core and required domain modules, keeps topology chips interactive, saves optional toggles & clears manual restart banner on revert', async () => {
     let serverProfile = buildAssemblyProfile()
     const putPayloads: unknown[] = []
 
@@ -271,35 +271,51 @@ describe('ModulesAndPacksSettingsPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    // Core modules are locked ON
+    // Core modules are locked ON with "核心必选" badge
     const identitySwitch = await screen.findByTestId('module-switch-identity')
     expect(identitySwitch.getAttribute('aria-checked')).toBe('true')
     expect(identitySwitch.hasAttribute('disabled') || identitySwitch.getAttribute('aria-disabled') === 'true').toBe(true)
+    expect(screen.getByTestId('module-lock-badge-identity').textContent).toContain('核心必选')
 
-    // Attempting to toggle OFF `billing` while `inpatient`/`outpatient` are enabled is blocked immediately with chain alert
+    // Required domain modules (`billing`) are locked ON with "标准运行域" badge while topology chips stay interactive
     const billingSwitch = screen.getByTestId('module-switch-billing')
-    await user.click(billingSwitch)
-    const blockAlert = await screen.findByTestId('module-dependency-block-alert')
-    expect(blockAlert.textContent).toContain('billing')
-    expect(blockAlert.textContent).toContain('inpatient')
     expect(billingSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(billingSwitch.hasAttribute('disabled') || billingSwitch.getAttribute('aria-disabled') === 'true').toBe(true)
+    expect(screen.getByTestId('module-lock-badge-billing').textContent).toContain('标准运行域')
+
+    // Unimplemented preview optional modules (`agent-mirage`) are locked OFF until wired into ModuleHost
+    const mirageSwitch = screen.getByTestId('module-switch-agent-mirage')
+    expect(mirageSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(mirageSwitch.hasAttribute('disabled') || mirageSwitch.getAttribute('aria-disabled') === 'true').toBe(true)
+    expect(screen.getByTestId('module-lock-badge-agent-mirage').textContent).toContain('暂未接入运行时')
+
+    const billingRow = screen.getByTestId('module-row-billing')
+    const inpatientChip = within(billingRow).getByRole('button', { name: '高亮下游模块 inpatient' })
+    await user.click(inpatientChip)
+    expect(await screen.findByRole('button', { name: '清除拓扑高亮：inpatient' })).toBeTruthy()
     expect(putPayloads).toHaveLength(0)
 
-    // Toggle optional `lakehouse` ON and save profile
+    // Toggle optional `lakehouse` ON and `drg-cn` OFF, then save profile
     const lakehouseSwitch = screen.getByTestId('module-switch-lakehouse')
+    const drgSwitch = screen.getByTestId('module-switch-drg-cn')
     expect(lakehouseSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(drgSwitch.getAttribute('aria-checked')).toBe('true')
     await user.click(lakehouseSwitch)
+    await user.click(drgSwitch)
     expect(lakehouseSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(drgSwitch.getAttribute('aria-checked')).toBe('false')
 
     await user.click(screen.getByTestId('save-assembly-profile-btn'))
 
     await waitFor(() => expect(putPayloads).toHaveLength(1))
     expect((putPayloads[0] as { enabledModules: string[] }).enabledModules).toContain('lakehouse')
+    expect((putPayloads[0] as { enabledModules: string[] }).enabledModules).not.toContain('drg-cn')
 
     // Pending restart banner displays diff and safe restart button carries data-agent-confirm
     const restartBanner = await screen.findByTestId('pending-restart-banner')
     expect(restartBanner.textContent).toContain('已保存，待重启生效')
     expect(restartBanner.textContent).toContain('+lakehouse')
+    expect(restartBanner.textContent).toContain('-drg-cn')
 
     const restartBtn = screen.getByTestId('safe-restart-server-btn')
     expect(restartBtn.hasAttribute('data-agent-confirm')).toBe(true)
@@ -307,19 +323,68 @@ describe('ModulesAndPacksSettingsPage', () => {
 
     const manualBox = await screen.findByTestId('manual-restart-instructions')
     expect(manualBox.textContent).toContain('pnpm dev:server')
+
+    // Transition (b): revert both optional toggles back to booted state and save -> pending/manual restart banner disappears completely
+    await user.click(lakehouseSwitch)
+    await user.click(drgSwitch)
+    await user.click(screen.getByTestId('save-assembly-profile-btn'))
+
+    await waitFor(() => expect(putPayloads).toHaveLength(2))
+    await waitFor(() => {
+      expect(screen.queryByTestId('pending-restart-banner')).toBeNull()
+    })
   })
 
-  it('renders Safe-Mode Rollback diagnostics banner and runs supervised safe restart health polling flow', async () => {
+  it('blocks disabling an optional module when another enabled optional module depends on it', async () => {
+    const modulesWithOptionalChain: AssemblyProfileView['availableModules'] = CANONICAL_MODULES.map(entry => (
+      entry.id === 'agent-mirage'
+        ? { ...entry, implementedInModuleHost: true, dependsOn: ['data-governance', 'agent-runtime', 'lakehouse'] }
+        : entry
+    ))
+    const activeWithChain: AssemblyProfileView['activeModules'] = [
+      ...DEFAULT_ACTIVE_MODULES,
+      'lakehouse',
+      'agent-mirage',
+    ]
+    const profileWithChain: AssemblyProfileView = {
+      ...buildAssemblyProfile({ activeModules: activeWithChain }),
+      availableModules: modulesWithOptionalChain,
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/profile') return Response.json(profileWithChain)
+      if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
+      if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
+      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    const lakehouseSwitch = await screen.findByTestId('module-switch-lakehouse')
+    expect(lakehouseSwitch.getAttribute('aria-checked')).toBe('true')
+    await user.click(lakehouseSwitch)
+
+    const blockAlert = await screen.findByTestId('module-dependency-block-alert')
+    expect(blockAlert.textContent).toContain('lakehouse')
+    expect(blockAlert.textContent).toContain('agent-mirage')
+    expect(lakehouseSwitch.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('renders Safe-Mode Rollback diagnostics banner, runs supervised safe restart health polling, and resets restart banner back to warning on subsequent save', async () => {
     let healthChecks = 0
     let restarted = false
+    let desiredModules: AssemblyProfileView['activeModules'] = [...DEFAULT_ACTIVE_MODULES, 'lakehouse']
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
-      if (url.pathname === '/api/assembly/v1/profile') {
+      if (url.pathname === '/api/assembly/v1/profile' && (!init?.method || init.method === 'GET')) {
         return Response.json(buildAssemblyProfile({
           desiredProfile: {
             schemaVersion: 1,
-            enabledModules: restarted ? [...DEFAULT_ACTIVE_MODULES, 'lakehouse'] : [...DEFAULT_ACTIVE_MODULES, 'lakehouse'],
+            enabledModules: desiredModules,
             activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
             updatedAt: '2026-12-02T02:00:00.000Z',
           },
@@ -337,6 +402,29 @@ describe('ModulesAndPacksSettingsPage', () => {
             : undefined,
           supervisedRestartAvailable: true,
         }))
+      }
+      if (url.pathname === '/api/assembly/v1/profile' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { enabledModules: AssemblyProfileView['activeModules'] }
+        desiredModules = body.enabledModules
+        const activeNow: AssemblyProfileView['activeModules'] = restarted
+          ? [...DEFAULT_ACTIVE_MODULES, 'lakehouse']
+          : DEFAULT_ACTIVE_MODULES
+        const nextView = buildAssemblyProfile({
+          activeModules: activeNow,
+          desiredProfile: {
+            schemaVersion: 1,
+            enabledModules: desiredModules,
+            activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
+            updatedAt: '2026-12-02T02:05:00.000Z',
+          },
+          supervisedRestartAvailable: true,
+        })
+        return Response.json({
+          requiresRestart: nextView.diff.requiresRestart,
+          hotApplicableOnNewEpoch: false,
+          diff: nextView.diff,
+          profile: nextView.desiredProfile,
+        })
       }
       if (url.pathname === '/api/assembly/v1/restart' && init?.method === 'POST') {
         return Response.json({ accepted: true, mode: 'supervised' })
@@ -370,6 +458,18 @@ describe('ModulesAndPacksSettingsPage', () => {
       expect(screen.getByText('服务已安全重启并恢复就绪')).toBeTruthy()
     })
     expect(healthChecks).toBeGreaterThanOrEqual(2)
+
+    // Transition (a): save a second optional module change (`voice` OFF) -> banner transitions back to warning "已保存，待重启生效"
+    const voiceSwitch = screen.getByTestId('module-switch-voice')
+    await user.click(voiceSwitch)
+    await user.click(screen.getByTestId('save-assembly-profile-btn'))
+
+    const nextBanner = await screen.findByTestId('pending-restart-banner')
+    await waitFor(() => {
+      expect(nextBanner.textContent).toContain('已保存，待重启生效')
+      expect(nextBanner.textContent).toContain('-voice')
+    })
+    expect(nextBanner.textContent).not.toContain('服务已安全重启并恢复就绪')
   })
 
   it('verifies Data Packs SHA-256, rolls back active pack, and switches + hot-starts a new Epoch without restarting server', async () => {

@@ -240,6 +240,7 @@ export function ArtifactRemotesSettingsPage({
   const [pendingDelete, setPendingDelete] = useState<RedactedRemoteView | null>(null)
   const [testResults, setTestResults] = useState<Record<string, RemoteTestResult>>({})
   const [remoteNotice, setRemoteNotice] = useState<string | null>(null)
+  const [remoteError, setRemoteError] = useState<string | null>(null)
 
   const [selectedPushPackKey, setSelectedPushPackKey] = useState<string | null>(null)
   const [selectedPushRemoteId, setSelectedPushRemoteId] = useState<string | null>(null)
@@ -269,10 +270,14 @@ export function ArtifactRemotesSettingsPage({
     enabled: isAdmin,
   })
 
+  const activeDiscoveryRemoteId = discoverTriggeredRemoteId !== null && discoverTriggeredRemoteId === selectedBrowseRemoteId
+    ? discoverTriggeredRemoteId
+    : null
+
   const discoveredPacksQuery = useQuery({
-    queryKey: dataGovernanceQueryKeys.remotePacks(discoverTriggeredRemoteId ?? '__none__'),
-    queryFn: ({ signal }) => discoverRemotePacks(discoverTriggeredRemoteId!, signal),
-    enabled: isAdmin && discoverTriggeredRemoteId !== null,
+    queryKey: dataGovernanceQueryKeys.remotePacks(activeDiscoveryRemoteId ?? '__none__'),
+    queryFn: ({ signal }) => discoverRemotePacks(activeDiscoveryRemoteId!, signal),
+    enabled: isAdmin && activeDiscoveryRemoteId !== null,
   })
 
   const remotes = useMemo(() => remotesQuery.data ?? [], [remotesQuery.data])
@@ -352,9 +357,13 @@ export function ArtifactRemotesSettingsPage({
 
   const upsertMutation = useMutation({
     mutationFn: upsertArtifactRemote,
+    onMutate: () => {
+      setRemoteError(null)
+    },
     onSuccess: async (saved) => {
       setForm(DEFAULT_FORM_STATE)
       setFormError(null)
+      setRemoteError(null)
       setDialogOpen(false)
       setRemoteNotice(
         zh
@@ -371,8 +380,13 @@ export function ArtifactRemotesSettingsPage({
 
   const deleteMutation = useMutation({
     mutationFn: (remoteId: string) => deleteArtifactRemote(remoteId),
+    onMutate: () => {
+      setRemoteError(null)
+      setRemoteNotice(null)
+    },
     onSuccess: async (res) => {
       setPendingDelete(null)
+      setRemoteError(null)
       if (selectedPushRemoteId === res.remoteId) setSelectedPushRemoteId(null)
       if (selectedBrowseRemoteId === res.remoteId) setSelectedBrowseRemoteId(null)
       if (discoverTriggeredRemoteId === res.remoteId) setDiscoverTriggeredRemoteId(null)
@@ -383,14 +397,22 @@ export function ArtifactRemotesSettingsPage({
     },
     onError: (error) => {
       setPendingDelete(null)
-      setFormError(formatError(error, zh).message)
+      setRemoteNotice(null)
+      setRemoteError(formatError(error, zh).message)
     },
   })
 
   const testMutation = useMutation({
     mutationFn: (remoteId: string) => testArtifactRemote(remoteId),
+    onMutate: () => {
+      setRemoteError(null)
+    },
     onSuccess: (result) => {
+      setRemoteError(null)
       setTestResults(current => ({ ...current, [result.remoteId]: result }))
+    },
+    onError: (error) => {
+      setRemoteError(formatError(error, zh).message)
     },
   })
 
@@ -631,6 +653,14 @@ export function ArtifactRemotesSettingsPage({
             <CheckCircle2Icon aria-hidden="true" className="text-success" />
             <AlertTitle>{zh ? '远端仓库已更新' : 'Remote updated'}</AlertTitle>
             <AlertDescription>{remoteNotice}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {remoteError ? (
+          <Alert data-testid="remote-action-error-alert" variant="destructive">
+            <CircleAlertIcon aria-hidden="true" />
+            <AlertTitle>{zh ? '远端仓库操作失败' : 'Remote action failed'}</AlertTitle>
+            <AlertDescription>{remoteError}</AlertDescription>
           </Alert>
         ) : null}
 
@@ -1025,6 +1055,7 @@ export function ArtifactRemotesSettingsPage({
                       }))}
                       onValueChange={(value) => {
                         setSelectedBrowseRemoteId(value)
+                        setDiscoverTriggeredRemoteId(null)
                         setPullNotice(null)
                         setPullError(null)
                       }}
@@ -1067,7 +1098,7 @@ export function ArtifactRemotesSettingsPage({
                 </Alert>
               ) : null}
 
-              {discoveredPacksQuery.isError ? (
+              {activeDiscoveryRemoteId !== null && discoveredPacksQuery.isError ? (
                 <Alert variant="destructive">
                   <CircleAlertIcon aria-hidden="true" />
                   <AlertTitle>{zh ? '无法读取远端版本清单' : 'Failed to discover remote versions'}</AlertTitle>
@@ -1075,7 +1106,7 @@ export function ArtifactRemotesSettingsPage({
                 </Alert>
               ) : null}
 
-              {discoverTriggeredRemoteId === null ? (
+              {activeDiscoveryRemoteId === null ? (
                 <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
                   {zh
                     ? '选择仓库后点击“发现远端版本”浏览可拉取的数据包。'

@@ -41,6 +41,7 @@ import {
   type DataFoundationAdapterOptions,
 } from '../infra/data-foundation-adapter.ts'
 import type {
+  ActiveBootStateSyncInput,
   AssemblyModuleStatusView,
   AssemblyProfileUpdateResult,
   AssemblyProfileView,
@@ -221,10 +222,12 @@ export class DataGovernanceService implements DataGovernancePort {
   readonly #hospitalCatalog: HospitalCatalogPort
   #bootedModuleHostModules: readonly ClinMeshModuleId[]
   #safeMode = false
+  #safeModeReason: string | undefined
+  #failedModules: readonly ClinMeshModuleId[] = []
   #bootRollback: BootRollbackRecord | undefined
   readonly #onSupervisedRestart: SupervisedRestartHandler | undefined
   readonly #now: () => Date
-  readonly #activeBootProfile: RuntimeAssemblyProfile
+  #activeBootProfile: RuntimeAssemblyProfile
 
   constructor(options: DataGovernanceServiceOptions) {
     this.#adapter = new DataFoundationAdapter(options)
@@ -272,6 +275,21 @@ export class DataGovernanceService implements DataGovernancePort {
     return this.#activeBootProfile
   }
 
+  get assemblyStore() {
+    return this.#adapter.assemblyStore
+  }
+
+  syncActiveBootState(state: ActiveBootStateSyncInput): void {
+    this.#activeBootProfile = state.activeProfile
+    this.#bootedModuleHostModules = [...state.bootedModules]
+    this.#safeMode = state.safeMode
+    this.#bootRollback = state.lastBootRollback
+    this.#safeModeReason = state.safeModeReason ?? state.lastBootRollback?.reason
+    this.#failedModules = state.failedModules !== undefined
+      ? [...state.failedModules]
+      : (state.lastBootRollback === undefined ? [] : [state.lastBootRollback.failedModuleId])
+  }
+
   setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
     this.#bootedModuleHostModules = [...modules]
   }
@@ -279,6 +297,8 @@ export class DataGovernanceService implements DataGovernancePort {
   setBootSafeModeState(safeMode: boolean, lastBootRollback?: BootRollbackRecord): void {
     this.#safeMode = safeMode
     this.#bootRollback = lastBootRollback
+    this.#safeModeReason = lastBootRollback?.reason
+    this.#failedModules = lastBootRollback === undefined ? [] : [lastBootRollback.failedModuleId]
   }
 
   get catalog() {
@@ -974,11 +994,13 @@ export class DataGovernanceService implements DataGovernancePort {
 
     const effectiveRollback = this.#bootRollback ?? desiredProfile.lastBootRollback
     const safeMode = this.#safeMode || effectiveRollback !== undefined
-    const failedModules: ClinMeshModuleId[] = effectiveRollback === undefined
-      ? []
-      : [effectiveRollback.failedModuleId]
+    const safeModeReason = this.#safeModeReason ?? effectiveRollback?.reason
+    const failedModules: ClinMeshModuleId[] = this.#failedModules.length > 0
+      ? [...this.#failedModules]
+      : (effectiveRollback === undefined ? [] : [effectiveRollback.failedModuleId])
+    const effectiveLastKnownGood = desiredProfile.lastKnownGood ?? this.#activeBootProfile.lastKnownGood
     const lastKnownGoodModules: readonly ClinMeshModuleId[] = [
-      ...(desiredProfile.lastKnownGood?.enabledModules ?? this.#activeBootProfile.lastKnownGood?.enabledModules ?? []),
+      ...(effectiveLastKnownGood?.enabledModules ?? []),
     ]
 
     return {
@@ -988,10 +1010,10 @@ export class DataGovernanceService implements DataGovernancePort {
       pendingRestart: diff.requiresRestart,
       restartRequired: diff.requiresRestart,
       diff,
-      ...(desiredProfile.lastKnownGood === undefined ? {} : { lastKnownGood: desiredProfile.lastKnownGood }),
+      ...(effectiveLastKnownGood === undefined ? {} : { lastKnownGood: effectiveLastKnownGood }),
       ...(effectiveRollback === undefined ? {} : { lastBootRollback: effectiveRollback }),
       safeMode,
-      ...(effectiveRollback === undefined ? {} : { safeModeReason: effectiveRollback.reason }),
+      ...(safeModeReason === undefined ? {} : { safeModeReason }),
       failedModules,
       lastKnownGoodModules,
       supervisedRestartAvailable: this.#onSupervisedRestart !== undefined,
@@ -1005,7 +1027,8 @@ export class DataGovernanceService implements DataGovernancePort {
     const nextEnabledModules = [...new Set(input.enabledModules)] as ClinMeshModuleId[]
     const nextEnabledSet = new Set<ClinMeshModuleId>(nextEnabledModules)
 
-    // Validate toggle-off safety for every module being disabled.
+    // Validate toggle-off safety for every module being disabled first so dependent-chain blocks
+    // (e.g. disabling `billing` while `inpatient`/`outpatient` are enabled) preserve exact dependentChains.
     const removedFromDesired = currentDesired.enabledModules.filter(id => !nextEnabledSet.has(id))
     for (const removedId of removedFromDesired) {
       const checkSet = [...new Set([...nextEnabledModules, removedId])]
@@ -1023,6 +1046,46 @@ export class DataGovernanceService implements DataGovernancePort {
           },
         )
       }
+    }
+
+    // Enforce the truthful runtime toggle contract: all L1 core and unconditionally-booted
+    // domain modules must remain enabled so persisted profiles never diverge from runtime boot.
+    const missingRequiredModules = CANONICAL_MODULE_CATALOG.filter(
+      entry => entry.tier !== 'optional' && !nextEnabledSet.has(entry.id),
+    )
+    if (missingRequiredModules.length > 0) {
+      const firstMissing = missingRequiredModules[0]!
+      const isCore = firstMissing.tier === 'core'
+      throw new DataGovernanceError(
+        isCore ? 'CORE_MODULE_REQUIRED' : 'RUNTIME_MODULE_REQUIRED',
+        isCore
+          ? `Core module "${firstMissing.id}" is mandatory and cannot be disabled`
+          : `Domain module "${firstMissing.id}" is required by the ClinMesh runtime and cannot be disabled`,
+        400,
+        {
+          targetId: firstMissing.id,
+          tier: firstMissing.tier,
+          missingRequiredModules: missingRequiredModules.map(entry => entry.id),
+        },
+      )
+    }
+
+    // Reject enabling preview modules that are not yet wired into ModuleHost so saved profiles
+    // are never silently reverted to OFF on restart.
+    const unimplementedEnabledModules = CANONICAL_MODULE_CATALOG.filter(
+      entry => !entry.implementedInModuleHost && nextEnabledSet.has(entry.id),
+    )
+    if (unimplementedEnabledModules.length > 0) {
+      const firstUnimplemented = unimplementedEnabledModules[0]!
+      throw new DataGovernanceError(
+        'MODULE_NOT_IMPLEMENTED',
+        `Module "${firstUnimplemented.id}" is not yet wired into ModuleHost and cannot be enabled`,
+        400,
+        {
+          targetId: firstUnimplemented.id,
+          unimplementedModules: unimplementedEnabledModules.map(entry => entry.id),
+        },
+      )
     }
 
     // Validate complete enabled topology DAG.

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { runtimeAssemblyProfileSchema } from '../src/kernel/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import {
   SUPERVISED_RESTART_EXIT_CODE,
@@ -155,36 +156,360 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
     ])
   })
 
-  it('surfaces Safe-Mode Rollback diagnostics in GET /api/assembly/v1/profile when boot rollback occurred', async () => {
+  it('runs real 3-boot createClinMeshRuntime Safe-Mode Rollback preserving all lastKnownGood domain modules, persisting rollback diagnostics, and clearing them on next clean boot', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m6a-safemode-'))
     directories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
+    const databasePath = join(directory, 'clinmesh.sqlite')
+    const assemblyPath = join(directory, 'runtime-assembly.json')
+
+    const baseOptions = {
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath,
+      demoPassword: password,
+      migrationMode: 'apply' as const,
+      trustedOrigins: ['http://localhost'],
+    }
+
+    const signInAdmin = async (runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>): Promise<string> => {
+      const resp = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
+      })
+      expect(resp.status).toBe(200)
+      return resp.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+    }
+
+    const expectedDomainModules = [
+      'billing',
+      'cds',
+      'diagnostics',
+      'pharmacy',
+      'outpatient',
+      'inpatient',
+      'case-simulation',
+      'agent-runtime',
+    ]
+
+    // ── Boot 1: Clean startup persists lastKnownGood to runtime-assembly.json ──
+    const runtime1 = await createClinMeshRuntime({
+      ...baseOptions,
+      now: () => new Date('2026-12-02T03:00:00.000Z'),
+    })
+    let boot1ActiveModules: string[] = []
+    try {
+      expect(runtime1.moduleHost.safeMode).toBe(false)
+      expect(runtime1.moduleHost.lastBootRollback).toBeUndefined()
+
+      const persistedBoot1 = runtimeAssemblyProfileSchema.parse(
+        JSON.parse(await readFile(assemblyPath, 'utf8')) as unknown,
+      )
+      expect(persistedBoot1.lastBootRollback).toBeUndefined()
+      expect(persistedBoot1.lastKnownGood?.verifiedAt).toBe('2026-12-02T03:00:00.000Z')
+      expect(persistedBoot1.lastKnownGood?.enabledModules).toEqual(expect.arrayContaining([
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        ...expectedDomainModules,
+        'drg-cn',
+        'voice',
+        'fhir-interop',
+      ]))
+
+      const adminCookie1 = await signInAdmin(runtime1)
+      const profile1Resp = await runtime1.app.request('/api/assembly/v1/profile', {
+        headers: { cookie: adminCookie1 },
+      })
+      expect(profile1Resp.status).toBe(200)
+      const profile1 = await profile1Resp.json() as {
+        activeModules: string[]
+        bootedModuleHostModules: string[]
+        safeMode: boolean
+        safeModeReason?: string
+        failedModules: string[]
+        lastKnownGoodModules: string[]
+        pendingRestart: boolean
+      }
+      boot1ActiveModules = profile1.activeModules
+      expect(profile1.safeMode).toBe(false)
+      expect(profile1.safeModeReason).toBeUndefined()
+      expect(profile1.failedModules).toEqual([])
+      expect(profile1.pendingRestart).toBe(false)
+      expect(profile1.lastKnownGoodModules).toEqual(expect.arrayContaining(expectedDomainModules))
+
+      // Request enabling optional module `lakehouse` for Boot 2
+      const putResp = await runtime1.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie1,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          enabledModules: [...boot1ActiveModules, 'lakehouse'],
+        }),
+      })
+      expect(putResp.status).toBe(200)
+      expect(await putResp.json()).toMatchObject({ requiresRestart: true })
+    } finally {
+      await runtime1.close()
+    }
+
+    // ── Boot 2: Optional `lakehouse` fails during boot -> rolls back preserving ALL lastKnownGood domain modules ──
+    const runtime2 = await createClinMeshRuntime({
+      ...baseOptions,
+      now: () => new Date('2026-12-02T03:05:00.000Z'),
+      optionalModuleLoaders: {
+        lakehouse: async () => ({
+          id: 'lakehouse',
+          layer: 4,
+          tier: 'optional',
+          dependsOn: ['data-governance'],
+          register() {
+            throw new Error('DuckDB native binding missing on host')
+          },
+        }),
+      },
+    })
+    try {
+      expect(runtime2.moduleHost.safeMode).toBe(true)
+      expect(runtime2.moduleHost.lastBootRollback?.failedModuleId).toBe('lakehouse')
+      expect(runtime2.moduleHost.bootedModules).not.toContain('lakehouse')
+      // All lastKnownGood domain + healthy optional modules MUST remain booted (NOT dropped to 3 core modules!)
+      expect(runtime2.moduleHost.bootedModules).toEqual(expect.arrayContaining([
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        ...expectedDomainModules,
+        'drg-cn',
+        'voice',
+        'fhir-interop',
+      ]))
+      expect(runtime2.lakehouse).toBeUndefined()
+      expect(runtime2.drgCn).toBeDefined()
+
+      // Verify rollback diagnostics persisted to runtime-assembly.json
+      const persistedBoot2 = runtimeAssemblyProfileSchema.parse(
+        JSON.parse(await readFile(assemblyPath, 'utf8')) as unknown,
+      )
+      expect(persistedBoot2.enabledModules).not.toContain('lakehouse')
+      expect(persistedBoot2.enabledModules).toEqual(expect.arrayContaining(expectedDomainModules))
+      expect(persistedBoot2.lastBootRollback).toMatchObject({
+        failedModuleId: 'lakehouse',
+        reason: 'DuckDB native binding missing on host',
+        rolledBackAt: '2026-12-02T03:05:00.000Z',
+      })
+      expect(persistedBoot2.lastKnownGood?.verifiedAt).toBe('2026-12-02T03:00:00.000Z')
+
+      // Verify GET /api/assembly/v1/profile reports synced active boot state & Safe-Mode diagnostics
+      const adminCookie2 = await signInAdmin(runtime2)
+      const profile2Resp = await runtime2.app.request('/api/assembly/v1/profile', {
+        headers: { cookie: adminCookie2 },
+      })
+      expect(profile2Resp.status).toBe(200)
+      const profile2 = await profile2Resp.json() as {
+        activeModules: string[]
+        bootedModuleHostModules: string[]
+        safeMode: boolean
+        safeModeReason?: string
+        failedModules: string[]
+        lastKnownGoodModules: string[]
+        lastBootRollback?: { failedModuleId: string; reason: string }
+        pendingRestart: boolean
+        supervisedRestartAvailable: boolean
+        modules: Array<{ id: string; booted: boolean; enabled: boolean }>
+      }
+      expect(profile2.safeMode).toBe(true)
+      expect(profile2.safeModeReason).toBe('DuckDB native binding missing on host')
+      expect(profile2.failedModules).toEqual(['lakehouse'])
+      expect(profile2.lastBootRollback?.failedModuleId).toBe('lakehouse')
+      expect(profile2.activeModules).not.toContain('lakehouse')
+      expect(profile2.activeModules).toEqual(expect.arrayContaining(expectedDomainModules))
+      expect(profile2.bootedModuleHostModules).toEqual(profile2.activeModules)
+      expect(profile2.lastKnownGoodModules).toEqual(expect.arrayContaining(expectedDomainModules))
+      expect(profile2.pendingRestart).toBe(false)
+      expect(profile2.supervisedRestartAvailable).toBe(false)
+      expect(profile2.modules.find(mod => mod.id === 'lakehouse')).toMatchObject({
+        id: 'lakehouse',
+        booted: false,
+        enabled: false,
+      })
+    } finally {
+      await runtime2.close()
+    }
+
+    // ── Boot 3: Clean startup clears lastBootRollback, sets safeMode: false, and updates lastKnownGood ──
+    const runtime3 = await createClinMeshRuntime({
+      ...baseOptions,
+      now: () => new Date('2026-12-02T03:10:00.000Z'),
+    })
+    try {
+      expect(runtime3.moduleHost.safeMode).toBe(false)
+      expect(runtime3.moduleHost.lastBootRollback).toBeUndefined()
+      expect(runtime3.moduleHost.bootedModules).toEqual(expect.arrayContaining(expectedDomainModules))
+
+      const persistedBoot3 = runtimeAssemblyProfileSchema.parse(
+        JSON.parse(await readFile(assemblyPath, 'utf8')) as unknown,
+      )
+      expect(persistedBoot3.lastBootRollback).toBeUndefined()
+      expect(persistedBoot3.lastKnownGood?.verifiedAt).toBe('2026-12-02T03:10:00.000Z')
+      expect(persistedBoot3.lastKnownGood?.enabledModules).toEqual(expect.arrayContaining(expectedDomainModules))
+
+      const adminCookie3 = await signInAdmin(runtime3)
+      const profile3Resp = await runtime3.app.request('/api/assembly/v1/profile', {
+        headers: { cookie: adminCookie3 },
+      })
+      expect(profile3Resp.status).toBe(200)
+      const profile3 = await profile3Resp.json() as {
+        safeMode: boolean
+        safeModeReason?: string
+        failedModules: string[]
+        lastBootRollback?: unknown
+        lastKnownGood?: { verifiedAt: string; enabledModules: string[] }
+        lastKnownGoodModules: string[]
+        pendingRestart: boolean
+      }
+      expect(profile3.safeMode).toBe(false)
+      expect(profile3.safeModeReason).toBeUndefined()
+      expect(profile3.failedModules).toEqual([])
+      expect(profile3.lastBootRollback).toBeUndefined()
+      expect(profile3.lastKnownGood?.verifiedAt).toBe('2026-12-02T03:10:00.000Z')
+      expect(profile3.lastKnownGoodModules).toEqual(expect.arrayContaining(expectedDomainModules))
+      expect(profile3.pendingRestart).toBe(false)
+    } finally {
+      await runtime3.close()
+    }
+  })
+
+  it('enforces the single truthful module toggle contract: rejects disabling required domain modules while preserving dependentChains and honoring optional module toggles', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m6a-toggle-contract-'))
+    directories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const databasePath = join(directory, 'clinmesh.sqlite')
+
     const runtime = await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
-      databasePath: join(directory, 'clinmesh.sqlite'),
+      databasePath,
       demoPassword: password,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
 
     try {
-      runtime.dataGovernance.setBootSafeModeState(true, {
-        failedModuleId: 'lakehouse',
-        reason: 'DuckDB native binding missing on host',
-        rolledBackAt: '2026-12-02T03:00:00.000Z',
-        attemptedModules: ['identity', 'hospital-catalog', 'data-governance', 'lakehouse'],
+      const signInResp = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
+      })
+      expect(signInResp.status).toBe(200)
+      const cookie = signInResp.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+
+      const profileResp = await runtime.app.request('/api/assembly/v1/profile', {
+        headers: { cookie },
+      })
+      expect(profileResp.status).toBe(200)
+      const profile = await profileResp.json() as { activeModules: string[] }
+
+      // 1. Disabling `billing` while dependents remain enabled returns 409 MODULE_TOGGLE_OFF_BLOCKED with dependentChains
+      const billingBlocked = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          enabledModules: profile.activeModules.filter(id => id !== 'billing'),
+        }),
+      })
+      expect(billingBlocked.status).toBe(409)
+      expect(await billingBlocked.json()).toMatchObject({
+        error: {
+          code: 'MODULE_TOGGLE_OFF_BLOCKED',
+          details: { targetId: 'billing', reason: 'depended-upon' },
+        },
       })
 
-      const profile = runtime.dataGovernance.getAssemblyProfile()
-      expect(profile.safeMode).toBe(true)
-      expect(profile.safeModeReason).toBe('DuckDB native binding missing on host')
-      expect(profile.failedModules).toEqual(['lakehouse'])
-      expect(profile.lastBootRollback?.failedModuleId).toBe('lakehouse')
-      expect(profile.supervisedRestartAvailable).toBe(false)
+      // 2. Disabling leaf domain module `agent-runtime` (even alongside its optional dependent `voice`) is rejected with 400 RUNTIME_MODULE_REQUIRED
+      const domainBlocked = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          enabledModules: profile.activeModules.filter(id => id !== 'voice' && id !== 'agent-runtime'),
+        }),
+      })
+      expect(domainBlocked.status).toBe(400)
+      expect(await domainBlocked.json()).toMatchObject({
+        error: {
+          code: 'RUNTIME_MODULE_REQUIRED',
+          details: {
+            targetId: 'agent-runtime',
+            tier: 'domain',
+            missingRequiredModules: ['agent-runtime'],
+          },
+        },
+      })
+
+      // 2b. Enabling an unimplemented preview optional module (`agent-mirage`) is rejected with 400 MODULE_NOT_IMPLEMENTED
+      const unimplementedBlocked = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          enabledModules: [...profile.activeModules, 'agent-mirage'],
+        }),
+      })
+      expect(unimplementedBlocked.status).toBe(400)
+      expect(await unimplementedBlocked.json()).toMatchObject({
+        error: {
+          code: 'MODULE_NOT_IMPLEMENTED',
+          details: {
+            targetId: 'agent-mirage',
+            unimplementedModules: ['agent-mirage'],
+          },
+        },
+      })
+
+      // 3. Disabling optional `voice` alone succeeds cleanly and leaves zero split-brain on restart
+      const optionalToggle = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          enabledModules: profile.activeModules.filter(id => id !== 'voice'),
+        }),
+      })
+      expect(optionalToggle.status).toBe(200)
+      expect(await optionalToggle.json()).toMatchObject({
+        requiresRestart: true,
+        diff: { removedModules: ['voice'] },
+      })
     } finally {
       await runtime.close()
+    }
+
+    // Verify restart honors the optional toggle cleanly
+    const runtimeAfter = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath,
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    try {
+      expect(runtimeAfter.moduleHost.bootedModules).not.toContain('voice')
+      expect(runtimeAfter.voice).toBeUndefined()
+      const afterProfile = runtimeAfter.dataGovernance.getAssemblyProfile()
+      expect(afterProfile.pendingRestart).toBe(false)
+      expect(afterProfile.modules.every(mod => (
+        mod.implementedInModuleHost ? mod.booted === mod.enabled : true
+      ))).toBe(true)
+    } finally {
+      await runtimeAfter.close()
     }
   })
 })

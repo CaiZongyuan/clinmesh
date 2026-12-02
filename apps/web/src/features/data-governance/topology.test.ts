@@ -4,6 +4,7 @@ import {
   evaluateModuleToggleOff,
   evaluateModuleToggleOn,
   evaluateRemotePushGuard,
+  isModuleToggleLocked,
   validateAssemblySelection,
 } from './topology.ts'
 
@@ -14,6 +15,7 @@ const MODULES: readonly AssemblyModuleStatus[] = [
   { id: 'outpatient', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog', 'billing'], requiredBy: ['inpatient'], implementedInModuleHost: true, summary: '', booted: true, enabled: true, pendingRestart: false },
   { id: 'inpatient', layer: 2, tier: 'domain', dependsOn: ['billing', 'outpatient'], requiredBy: [], implementedInModuleHost: true, summary: '', booted: true, enabled: true, pendingRestart: false },
   { id: 'lakehouse', layer: 4, tier: 'optional', dependsOn: ['identity'], requiredBy: [], implementedInModuleHost: true, summary: '', booted: false, enabled: false, pendingRestart: false },
+  { id: 'agent-mirage', layer: 4, tier: 'optional', dependsOn: ['identity'], requiredBy: [], implementedInModuleHost: false, summary: '', booted: false, enabled: false, pendingRestart: false },
 ]
 
 describe('data-governance client topology & Two-Zone visibility helpers', () => {
@@ -46,11 +48,19 @@ describe('data-governance client topology & Two-Zone visibility helpers', () => 
     expect(onCheck.missingDependencies).toEqual(['billing', 'outpatient'])
     expect(onCheck.transitiveDependencies).toEqual(['billing', 'outpatient'])
 
-    const violations = validateAssemblySelection(MODULES, ['identity', 'inpatient'])
+    const violations = validateAssemblySelection(MODULES, ['identity', 'inpatient', 'agent-mirage'])
     expect(violations).toEqual(expect.arrayContaining([
       { moduleId: 'hospital-catalog', kind: 'core-disabled' },
+      { moduleId: 'billing', kind: 'required-domain-disabled' },
+      { moduleId: 'outpatient', kind: 'required-domain-disabled' },
       { moduleId: 'inpatient', kind: 'missing-dependency', missingDependencies: ['billing', 'outpatient'] },
+      { moduleId: 'agent-mirage', kind: 'unimplemented-module-enabled' },
     ]))
+
+    expect(isModuleToggleLocked(MODULES[0]!)).toBe(true) // core
+    expect(isModuleToggleLocked(MODULES[2]!)).toBe(true) // domain
+    expect(isModuleToggleLocked(MODULES[5]!)).toBe(false) // implemented optional
+    expect(isModuleToggleLocked(MODULES[6]!)).toBe(true) // unimplemented optional preview
   })
 
   it('enforces Two-Zone visibility guard against public remotes and read-only https-release remotes', () => {
