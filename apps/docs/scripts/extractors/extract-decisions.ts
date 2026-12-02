@@ -166,6 +166,8 @@ const MODULE_CATALOG: Readonly<Record<string, ModuleCatalogEntry>> = {
   'packages/core': { label: '领域共享内核 (packages/core)', shortLabel: 'packages/core', group: 'code', repoPath: 'packages/core' },
   'packages/ui': { label: '临床 UI 组件库 (packages/ui)', shortLabel: 'packages/ui', group: 'code', repoPath: 'packages/ui' },
   'packages/ontology': { label: '业务本体引擎 (packages/ontology)', shortLabel: 'packages/ontology', group: 'code', repoPath: 'packages/ontology' },
+  'packages/data-foundation': { label: '统一数据底座 (packages/data-foundation)', shortLabel: 'packages/data-foundation', group: 'code', repoPath: 'packages/data-foundation' },
+  'packages/agent-mirage': { label: '可选 Mirage 探索适配 (packages/agent-mirage)', shortLabel: 'packages/agent-mirage', group: 'code', repoPath: 'packages/agent-mirage' },
   scripts: { label: '工程门禁与 CI (scripts)', shortLabel: 'scripts', group: 'code', repoPath: 'scripts' },
   // Historical workspace packages referenced by earlier ADRs
   'apps/dsh-web': { label: '历史 DSH 宿主 (apps/dsh-web)', shortLabel: 'apps/dsh-web', group: 'code' },

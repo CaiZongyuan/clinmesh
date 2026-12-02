@@ -269,7 +269,10 @@ export function extractEntityHubProjection(input: ExtractEntityHubInput): Entity
       return
     }
     const compactSummary = clip(entity.summary, 110)
-    const haystack = `${entity.id} ${entity.title} ${entity.subtitle ?? ''} ${compactSummary}`.toLowerCase()
+    const detailTokens = entity.detail !== undefined
+      ? Object.values(entity.detail).flatMap(val => (Array.isArray(val) ? val : typeof val === 'string' ? [val] : []))
+      : []
+    const haystack = `${entity.id} ${entity.title} ${entity.subtitle ?? ''} ${compactSummary} ${entity.badges.join(' ')} ${detailTokens.join(' ')}`.toLowerCase()
     const prunedKeywords = entity.keywords.filter(kw => !haystack.includes(kw.toLowerCase()))
     entityMap.set(entity.id, {
       ...entity,
@@ -679,7 +682,7 @@ export function extractEntityHubProjection(input: ExtractEntityHubInput): Entity
       ? '避免混淆'
       : edge.kind === 'bridge'
         ? '跨上下文桥接'
-        : '定义引用'
+        : undefined
     addRelation(`term:${edge.source}`, `term:${edge.target}`, 'term_references', label)
   }
 
@@ -837,23 +840,23 @@ export function extractEntityHubProjection(input: ExtractEntityHubInput): Entity
       addRelation(adrId, `adr:${ref.to}`, 'cites_adr', ref.section)
     }
     for (const modId of adr.modules) {
-      addRelation(adrId, `mod:${modId}`, 'affects_module', '涉及模块')
+      addRelation(adrId, `mod:${modId}`, 'affects_module')
     }
     for (const contractId of adr.contracts) {
       const repoPath = decisionContractRepoPathById.get(contractId)
       if (repoPath === undefined) continue
       const docId = pathToEntityId.get(repoPath)
       if (docId !== undefined) {
-        addRelation(adrId, docId, 'links_to_doc', '关联架构合同')
+        addRelation(adrId, docId, 'links_to_doc')
       }
     }
     for (const repoPath of adr.paths) {
       if (isForbiddenPublicSource(repoPath)) continue
       const linkedEntityId = pathToEntityId.get(repoPath)
       if (linkedEntityId !== undefined && linkedEntityId.startsWith('doc:')) {
-        addRelation(adrId, linkedEntityId, 'links_to_doc', '引用文档')
+        addRelation(adrId, linkedEntityId, 'links_to_doc')
       } else if (repoPath.startsWith('docs/ontology/outpatient')) {
-        addRelation(adrId, 'mod:docs/ontology/outpatient', 'affects_module', '涉及本体')
+        addRelation(adrId, 'mod:docs/ontology/outpatient', 'affects_module')
       }
     }
   }

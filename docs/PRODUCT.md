@@ -23,7 +23,7 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 
 | 业务线 | 主要岗位 | 当前能力与合同 owner |
 | --- | --- | --- |
-| 仿真病例 | 管理员 | 一键准备固定 PCI 病例与五例心肾专病 `Authored Case Pack`，查看可见来源历史、人工编辑并激活 `Patient Persona`，直接开始门诊或住院病例；新 Epoch 重置并重放同一病例修订，见[仿真、病例与素材](architecture/simulation.md) |
+| 仿真病例 | 管理员 | 准备固定 PCI 病例、五例心肾专病 `Authored Case Pack` 或外部导入的来源中性 `Golden Case` / `Case Pack`（`clinmesh.pack.v1`），在统一 Data Catalog 与声明式医院配置包（`Epoch` 版本冻结）下查看只读外部病历、编辑 `Patient Persona` 并启动门诊或住院 `Case Run`，见[仿真、病例与素材](architecture/simulation.md)与[数据架构与素材边界](DATA.md) |
 | 普通门诊 | 挂号员、分诊护士、门诊医生、收费员、药师 | 一个 Encounter 贯穿挂号、分诊、语音／文字问诊、12 字段结构化病历签署、诊断、医技检查与处方；收费后药房发药完成本次场景，见[门诊业务流程](architecture/outpatient-workflows.md)与[处方、医嘱与药事](architecture/orders-and-pharmacy.md) |
 | 检验检查 | 门诊医生、住院医生、病区护士、系统执行者 | 检验申请与按采血管合管送检、结构化报告；无像素心电／心超功能检查、胸片与胸部 CT 平扫阅片及乳腺切片病理会诊，见[检验、检查与报告](architecture/examinations-and-reports.md) |
 | 住院与手术 | 登记员、病区护士、住院医生、病案人员 | 住院证与直接入院、分床转科、长临／PRN 医嘱校对与给药、手术六要素与知情同意、同台造影转 PCI、台内基数用药与耗材核实、出院结算清床、病案首页审核归档，见[住院与手术流程](architecture/inpatient-workflows.md) |
@@ -38,32 +38,28 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 
 | 入口 | 谁在使用 | 正式业务动作由谁提交 |
 | --- | --- | --- |
-| Web 医院工作台（`apps/web`） | 人类岗位在多空间浏览器工作台中操作（含百炼语音问诊与外观主题引擎） | 登录的人类 |
-| 内置临床助手（`Clinician Assistant`） | 嵌入工作台右侧抽屉与全屏聊天，由服务端 `pi-durable` 驱动，经 `@ui-sdk/react` 原位导航、读屏、起草并调用授权只读／草稿工具 | 高风险正式临床与财务提交挂起，由登录人类一键确认后提交 |
-| `clinmesh` CLI（`apps/cli`） | 运维人员，或由外部 runner 注入单岗位短期授权的任务 Agent | CLI 调用者；Agent 只能执行其 Grant allowlist 中的 operation |
+| `apps/web`（Web 医院工作台） | 人类岗位在多空间浏览器工作台（`shell/` + 11 个 `features/*`，含百炼语音问诊、外观主题引擎与模块/数据包设置）中操作 | 登录的人类 |
+| 内置临床助手（`Clinician Assistant`） | 嵌入工作台右侧抽屉与全屏聊天，由服务端 `pi-durable` 驱动，经 `@ui-sdk/react` 原位导航、读屏、起草并调用授权工具；可选启用 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI | 高风险正式临床与财务提交挂起，由登录人类一键确认后提交 |
+| `clinmesh` CLI（`apps/cli`） | 运维人员（含 `clinmesh data` 目录/Pack/远端推送拉取），或由外部 runner 注入单岗位短期授权的任务 Agent | CLI 调用者；Agent 只能执行其 Grant allowlist 中的 operation |
 
 ## 整体架构
 
-ClinMesh 是运行在单个 Node.js 进程中的 TypeScript 模块化单体。Hono 同时提供 Web 静态资源、认证、业务 API、内置智能体会话 SSE、语音代理和 FHIR API；所有运行业务状态持久化在一个 file-backed SQLite 文件中。
+ClinMesh 是运行在单个 Node.js 进程中的双层 TypeScript 模块化单体（6 个共享 `packages/*` + 服务端薄 `kernel/` 与 L1–L4 共 16 个规范模块）。Hono 同时提供 Web 静态资源、认证、业务 API、数据治理与装配 API、内置智能体会话 SSE、可选语音代理、可选 FHIR R5、可选 DuckLake 湖仓与可选 Mirage 探索接口；运行期业务事实持久化在单个 file-backed Operational SQLite，并配套 Data Catalog SQLite、按需可选 DuckLake Parquet 湖仓与 Local/S3(R2) Blob Store。
 
 ```text
 Web 工作台 + 内置临床助手 ─┐
-                          ├── /api/his/v1 · /api/sim/v1 · /api/agents/* · /api/voice/* · /fhir/R5 ──┐
-clinmesh CLI ─────────────┘                                                                         │
-                                                                                                    v
-                                                                                  apps/server（Hono，单进程）
-                                                                                                    │
-                                                       身份解析（IdentityService → 受信 Actor context）
-                                                                                                    │
-                                                       Query／Command handler（共享状态机与业务规则）
-                                                                                                    │
-                                                       CommandExecutor：事务、幂等、expected version、
-                                                       审计、Action Trace、outbox 原子提交
-                                                                                                    │
-                                              ┌──────────────────────┬──────────────────────────────┤
-                                              v                      v                              v
-                                      FHIR Resource Store      HIS 领域表                 持久 outbox → LIS／支付模拟器
-                                              └──────── operational SQLite ────────┘
+                          ├── /api/his/v1 · /api/sim/v1 · /api/data/v1 · /api/assembly/v1 · /api/agents/* · /fhir/R5 ──┐
+clinmesh CLI ─────────────┘                                                                                            │
+                                                                                                                       v
+                                                                               apps/server（Hono，单进程 + ModuleHost 16 模块）
+                                                                                                                       │
+                                                                         薄 kernel：Identity / CommandExecutor / UnitOfWork /
+                                                                         FhirRepository / DomainEventBus / Outbox / Table Ownership
+                                                                                                                       │
+                                             ┌──────────────────────┬──────────────────────────────┬───────────────────┤
+                                             v                      v                              v                   v
+                                     FHIR Resource Store      HIS 领域表（一表一主）         持久 outbox        Data Catalog SQLite
+                                             └──────── Operational SQLite ────────┘     → 模拟器/异步联动      可选 DuckLake / BlobStore
 
         只读参考与素材边界：Reference SQLite（疾病/药品/检验） · Guideline SQLite（58 份指南） · 本地影像与病理素材目录
 ```
@@ -186,16 +182,19 @@ ClinMesh 默认由主 Agent 与开发者协作推进开发：先把需求说清�
 
 | 路径 | 职责 |
 | --- | --- |
-| `apps/server` | Hono 后端：HTTP／FHIR adapter、应用服务、Command、`pi-durable` 助手运行时、语音代理、SQLite 迁移、`config/drg/` 审核配置与 Web 静态资源入口 |
-| `apps/web` | Vite + React 19 多空间医院工作台（临床工作台、全屏聊天、个人智能体、临床科研、设置中心、临床助手与语音交互） |
-| `apps/cli` | `clinmesh` CLI、human profile、Agent task runtime 与 `skills/` 下的九个 `clinmesh-*` 运行时 Skills |
+| `apps/server` | Hono 模块化单体后端：薄 `src/kernel/`、L1–L4 共 16 个规范模块（`src/modules/*`）、`ModuleHost` 装配、100% SQLite 表所有权清单、SQLite 迁移、`config/drg/` 审核配置与 Web 静态资源入口 |
+| `apps/web` | Vite + React 19 多空间医院工作台：共享 `src/shell/` + 11 个按域对齐的 `src/features/*`（含临床助手、语音、设置中心 `modulesAndPacks`/`artifactRemotes` 与数据治理） |
+| `apps/cli` | `clinmesh` CLI（HIS / FHIR / `data` 目录与离仓分发）、human profile、Agent task runtime 与 `skills/` 下的九个 `clinmesh-*` 运行时 Skills |
 | `apps/docs` | Rspress 交互式文档门户、公开投影白名单（`public-manifest.ts`）与 `scripts/` 投影／产物校验脚本 |
-| `packages/contracts` | Zod schema、DTO、HIS Operation Catalog、Agent 能力清单、语音与 FHIR 辅助类型 |
+| `packages/contracts` | Zod schema、DTO、HIS Operation Catalog、数据治理契约、Agent 能力清单、语音与 FHIR 辅助类型 |
 | `packages/core` | 无平台依赖的领域纯函数、临床评分、组套预筛与客户端规则 |
 | `packages/ui` | 基于 `@ui-sdk/react` 与 Tailwind CSS 4 的交互原语、外观主题引擎与语义 token |
 | `packages/ontology` | 自包含业务本体解析、跨模型引用校验与图谱查询内核 |
+| `packages/data-foundation` | 独立数据底座：`clinmesh.asset.v1`/`contract.v1`/`pack.v1`、Data Catalog SQLite、`BlobStorePort`、Local/S3/R2/HF/HTTPS 离仓分发、Pack 生命周期、SQL on FHIR v2、可选 DuckLake 湖仓与外部 Recipe Runner 协议 |
+| `packages/agent-mirage` | 可选 Mirage 只读 VFS 探索（6 挂载点 + `Case Truth` 硬隐藏）与虚拟 `clinmesh` CLI（写入经 `OperationClient` 路由回 `CommandExecutor`） |
+| `data/` | 仓内单一受控数据治理目录：`manifests/`、`hospital-packs/`（仁和配置包）、`imaging/`、`pathology/`、`recipes/`、`view-definitions/`（不含原始患者数据或像素） |
 | `docs/` | 顶层固定 8 份全大写核心文档，以及 `guides/`、`architecture/`、`engineering/`、`ontology/`、`glossaries/`、`decisions/`、`memory/`、`research/`、`postmortem/`、`benchmarks/` |
-| `scripts/` | 归类为 `ci/`、`dev/`、`verify/` 的 CI 编排、本地开发与文档／本体／边界校验脚本 |
+| `scripts/` | 归类为 `ci/`、`dev/`、`verify/` 的 CI 编排、受管重启开发运行器与 AST 边界／UI／文档／本体校验脚本 |
 
 前端状态分工固定：TanStack Query 拥有服务端状态，Zustand 只保存客户端视图状态，详细包边界见[前端架构](architecture/frontend-architecture.md)。
 

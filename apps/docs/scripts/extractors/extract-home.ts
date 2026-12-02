@@ -199,9 +199,9 @@ const LAYER_RANK: Readonly<Record<ArchitectureModuleNode['layer'], number>> = {
 
 const BLOCK_ORDER_RANK: Readonly<Record<string, number>> = {
   'apps/web': 0, 'apps/cli': 1, 'apps/docs': 2,
-  'packages/contracts': 0, 'packages/core': 1, 'packages/ui': 2, 'packages/ontology': 3,
+  'packages/contracts': 0, 'packages/core': 1, 'packages/ui': 2, 'packages/ontology': 3, 'packages/data-foundation': 4, 'packages/agent-mirage': 5,
   'apps/server': 0,
-  'store/operational-sqlite': 0, 'store/reference-guideline-sqlite': 1, 'docs/ontology/outpatient': 2,
+  'store/operational-sqlite': 0, 'store/data-catalog-sqlite': 1, 'store/lakehouse-blob': 2, 'store/reference-guideline-sqlite': 3, 'docs/ontology/outpatient': 4,
   'planned/stateless-mcp': 0, 'planned/hospital-wide-ontology': 1,
 }
 
@@ -221,8 +221,12 @@ const MODULE_EXTRA_DOCS: Readonly<Record<string, readonly string[]>> = {
   'packages/core': ['/architecture/clinical-decision-support', '/architecture/drg-grouping', '/architecture/orders-and-pharmacy', PORTAL_ROUTES.architecture],
   'packages/ui': [PORTAL_ROUTES.designSystem, '/ui/design', '/architecture/frontend-architecture'],
   'packages/ontology': [PORTAL_ROUTES.ontology, PORTAL_ROUTES.ontologyModels, '/docs/business', PORTAL_ROUTES.glossary],
+  'packages/data-foundation': ['/docs/data', '/architecture/storage', '/architecture/simulation', '/architecture/decisions/data-foundation-and-golden-case-governance'],
+  'packages/agent-mirage': ['/agent/integration', '/docs/data', '/architecture/decisions/data-foundation-and-golden-case-governance'],
   'apps/server': [PORTAL_ROUTES.architecture, PORTAL_ROUTES.commandMechanism, '/architecture/system', '/architecture/storage', '/architecture/fhir-and-commands', '/architecture/outpatient-workflows'],
   'store/operational-sqlite': ['/architecture/storage', PORTAL_ROUTES.commandMechanism, '/architecture/system', '/architecture/simulation'],
+  'store/data-catalog-sqlite': ['/docs/data', '/architecture/storage', '/architecture/decisions/data-foundation-and-golden-case-governance'],
+  'store/lakehouse-blob': ['/docs/data', '/architecture/storage', '/architecture/decisions/data-foundation-and-golden-case-governance'],
   'store/reference-guideline-sqlite': ['/docs/data', '/architecture/drg-reference-storage', '/architecture/clinical-decision-support'],
   'docs/ontology/outpatient': [PORTAL_ROUTES.ontology, PORTAL_ROUTES.ontologyModels, PORTAL_ROUTES.workflows, '/docs/business', PORTAL_ROUTES.glossary],
   'planned/stateless-mcp': [PORTAL_ROUTES.roadmap, PORTAL_ROUTES.operations, '/agent/integration'],

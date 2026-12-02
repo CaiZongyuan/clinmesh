@@ -188,6 +188,8 @@ const KEY_MILESTONE_IDS = new Set<string>([
   '2026-11-28-app-shell-rail-and-appearance-system',
   '2026-11-29-agent-ux-motion-and-lightweight-genui-artifacts',
   '2026-11-29-interactive-docs-ontology-portal',
+  '2026-12-01-modular-monolith-boundaries-and-package-loading',
+  '2026-12-01-data-foundation-and-golden-case-governance',
 ])
 
 interface KnownHistoricalEraSpec {
@@ -238,7 +240,15 @@ const KNOWN_HISTORICAL_ERAS: readonly KnownHistoricalEraSpec[] = [
     rangeLabel: '2026-11 下旬',
     dateStart: '2026-11-21',
     dateEnd: '2026-11-30',
-    summary: '完成同台造影转 PCI 与合管送检、AppRail 多空间与 @ui-sdk/react 外观引擎、三上下文词表、门诊本体与 Rspress 门户一期。',
+    summary: '完成同台造影转 PCI 与合管送检、AppRail 多空间与 @ui-sdk/react 外观引擎、四上下文词表、门诊本体与 Rspress 门户一期。',
+  },
+  {
+    id: 'era-2026-12',
+    label: '模块化单体与统一数据底座',
+    rangeLabel: '2026-12',
+    dateStart: '2026-12-01',
+    dateEnd: '2026-12-31',
+    summary: '确立 6 共享包 + 薄内核 + 16 服务端模块与前端 11 功能模块 AST 边界，落地 @clinmesh/data-foundation、黄金病例体系、DuckLake/离仓分发与可选 Mirage VFS。',
   },
 ]
 

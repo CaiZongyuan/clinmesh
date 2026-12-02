@@ -4,7 +4,7 @@
 
 ## 目录铁律
 
-- **仓库根目录清爽化**：根目录只保留工作区清单、构建配置与极少数根入口文件（`README.md`、`AGENTS.md`、`GLOSSARY-MAP.md`）以及单一受控数据治理目录 `data/`（`data/{manifests,imaging,pathology}/`）；严禁向根目录新增杂项目录。运行期 DRG 审核配置归 `apps/server/config/drg/`，产品运行时 CLI Skills 归 `apps/cli/skills/`，业务本体归 `docs/ontology/`，PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归 `scripts/{ci,dev,verify}/`，门户投影与产物扫描脚本归 `apps/docs/scripts/`。
+- **仓库根目录清爽化**：根目录只保留工作区清单、构建配置与极少数根入口文件（`README.md`、`AGENTS.md`、`GLOSSARY-MAP.md`）以及单一受控数据治理目录 `data/`（`data/{manifests,hospital-packs,imaging,pathology,recipes,view-definitions}/`）；严禁向根目录新增杂项目录。运行期 DRG 审核配置归 `apps/server/config/drg/`，产品运行时 CLI Skills 归 `apps/cli/skills/`，业务本体归 `docs/ontology/`，PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归 `scripts/{ci,dev,verify}/`，门户投影与产物扫描脚本归 `apps/docs/scripts/`。
 - **`docs/` 顶层固定 8 份全大写核心文档**：`docs/` 顶层仅允许存在下表列出的 8 份全大写 `.md` 文件，严禁新增第 9 份散落 `.md`，`scripts/verify/verify-docs.ts` 自动门禁会直接阻断任何违规文件。原 `docs/index.md` 已退役，门户首页由 Rspress 落地页 `/` 与 [`docs/PRODUCT.md`](PRODUCT.md) 共同承担。
 - **单一事实源与唯一 owner**：当前行为由代码实现、业务本体（`docs/ontology/`）与唯一合同文档共同说明；正式活动需求归 GitHub Issue，长期取舍理由归 Agent Note，外部标准核验归研究记录，排障线索归工程记忆。修改事实时只改详细 owner，其余导航与索引仅写摘要并用相对链接指向 owner。
 
@@ -35,7 +35,7 @@
 | `docs/research/`、`docs/postmortem/` | [研究索引](research/README.md)保存独有外部标准与数据核验（结论已吸收或未采用的外部拆解直接删除，由 Git 历史保留）；`postmortem/` 记录故障复盘 | **内部资料，严禁公开** |
 | `docs/benchmarks/` | Agent 评测基线快照与汇总报告 | 仅 `SANITIZED_PUBLIC_DATA_SOURCES` 登记的脱敏轨迹经强制剥离长回复与隐藏病例真值后投影至 `/agent/traces`，由 `verify-docs-dist` 守门 |
 | `apps/docs/`、`apps/docs/public-manifest.ts` | Rspress 交互式文档门户配置、12 类 Projection View、公开投影白名单（`Public Manifest`）与单遍提取／扫描脚本；维护细则见 [`apps/docs/AGENTS.md`](../apps/docs/AGENTS.md) | 门户构建工程本身 |
-| `data/` | 仓内受控数据治理目录：`data/manifests/`（参考目录、指南、DRG 锁文件与映射）、`data/imaging/` 与 `data/pathology/`（公开去标识素材清单，不含像素） | **严禁公开投影**（`FORBIDDEN_PUBLIC_PREFIXES` 含 `data/`；由 `verify-docs` 一并守卫 Markdown 链接） |
+| `data/` | 仓内受控数据治理目录：`data/manifests/`（参考目录、指南、DRG 锁文件与映射）、`data/hospital-packs/`（声明式医院配置包）、`data/imaging/` 与 `data/pathology/`（公开去标识素材清单，不含像素）、`data/recipes/`（外部摄取配方）与 `data/view-definitions/`（SQL on FHIR v2 视图定义） | **严禁公开投影**（`FORBIDDEN_PUBLIC_PREFIXES` 含 `data/`；由 `verify-docs` 一并守卫 Markdown 链接） |
 | `apps/cli/skills/`、`apps/server/config/drg/` | 产品运行时 `clinmesh-*` CLI Skills 与本机 DRG 审核配置／署名文档 | 随代码运行，由 `verify-docs` 一并守卫链接 |
 
 ## 文档维护操作手册（改什么 → 改哪份 → 跑什么）

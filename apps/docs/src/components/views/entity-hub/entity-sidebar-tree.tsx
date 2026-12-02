@@ -85,7 +85,13 @@ export function EntitySidebarTree({
         && !entity.title.toLowerCase().includes(q)
         && !entity.id.toLowerCase().includes(q)
         && !(entity.subtitle?.toLowerCase().includes(q) ?? false)
+        && !entity.badges.some(badge => badge.toLowerCase().includes(q))
         && !entity.keywords.some(kw => kw.toLowerCase().includes(q))
+        && !(entity.detail !== undefined && Object.values(entity.detail).some(val => (
+          Array.isArray(val)
+            ? val.some(item => typeof item === 'string' && item.toLowerCase().includes(q))
+            : typeof val === 'string' && val.toLowerCase().includes(q)
+        )))
         && !entity.summary.toLowerCase().includes(q)
       ) {
         continue

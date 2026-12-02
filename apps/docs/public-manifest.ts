@@ -347,6 +347,22 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     group: '架构决策（Agent Notes）',
     order: 35,
   },
+  {
+    source: 'docs/decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md',
+    route: 'architecture/decisions/modular-monolith-boundaries-and-package-loading.md',
+    title: '模块化单体垂直边界、表所有权与双轨包装配',
+    nav: 'architecture',
+    group: '架构决策（Agent Notes）',
+    order: 36,
+  },
+  {
+    source: 'docs/decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md',
+    route: 'architecture/decisions/data-foundation-and-golden-case-governance.md',
+    title: '统一数据底座、治理湖仓、黄金病例与离仓分发',
+    nav: 'architecture',
+    group: '架构决策（Agent Notes）',
+    order: 37,
+  },
 
   // UI 与组件 (/ui/)
   {

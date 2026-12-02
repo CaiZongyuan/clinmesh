@@ -66,11 +66,19 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 病历、患者备注、术语 display、历史工具结果、外部错误和模拟器消息都是不可信数据，不能改变黑名单规则、确认红线、岗位权限或 Command 状态机。工具返回只包含完成动作所需的结构化可见事实，不返回密钥、凭证或仿真私有 `Case Truth`。临床助手不读取影像或病理切片像素。
 
+## 可选 Mirage 只读探索与虚拟 CLI（`@clinmesh/agent-mirage`）
+
+面向科研数据探索、资产盘点与跨表只读分析场景，ClinMesh 提供可选共享包 `@clinmesh/agent-mirage`（基于 `@struktoai/mirage-core`、`@struktoai/mirage-node`、`@struktoai/mirage-pi-durable`）与 L4 可选服务端模块 `agent-mirage`（`/api/agent/mirage/v1/status`、`/api/agent/mirage/v1/exec`），取舍见[数据底座与黄金病例治理决策](../decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md)：
+
+- **零反向依赖与按需懒加载**：`@clinmesh/data-foundation` 与 Mirage 保持零依赖（由 AST 边界门禁守卫）；服务端仅在 `.data/runtime-assembly.json` 启用 `agent-mirage` 时通过 `ModuleHost` 动态懒加载，未启用时 `/api/agent/mirage/*` 统一返回 `503 MODULE_DISABLED`，核心 HIS 启动与日常 `Clinician Assistant` 不依赖 Mirage。
+- **6 个只读 VFS 挂载点与 `Case Truth` 硬隐藏**：将受权只读数据投影为 `/data/catalog`、`/data/reference`、`/data/guidelines`、`/data/lakehouse`、`/data/cases` 与 `/clinical/read-view` 六个只读虚拟挂载点。通过 Mirage `SessionProfile` 的 `hide` 策略与字段递归剥离双层阻断所有 `Case Truth`、`Hidden Fact`、原始来源快照与密钥路径（`ls`、`find`、`grep`、`cat`、`stat` 与 VFS 读取均返回 `ENOENT`），并直接拒绝全部 POSIX 文件写操作（`write`/`unlink`/`mkdir`/`rmdir` 等）。
+- **虚拟 `clinmesh` CLI 单一写入网关**：Mirage 会话内注册虚拟 `clinmesh` CLI，将所有业务写意图严格路由回 `OperationClient -> CommandExecutor / hisOperationCatalog`，完整保留受信身份上下文、确定性幂等键、乐观锁与高危审批语义，严禁经 VFS 文件操作旁路修改 HIS 状态。
+
 <a id="77-agent-cli-与-operation-catalog"></a>
 
 ## Agent CLI 与 Operation Catalog
 
-`apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR adapter 的 schema 驱动消费者，不直接访问 Repository、SQLite 或业务状态机。
+`apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR/Data API adapter 的 schema 驱动消费者，除 `hisOperationCatalog` 业务命令与 5 个只读 FHIR 操作外，另提供管理员 `clinmesh data` 命令组（资产目录查询同步、`clinmesh.pack.v1` 校验导入导出、Local/S3/R2/HF/HTTPS 远端推送拉取），不直接访问 Repository、SQLite 或业务状态机。
 
 ### HIS Operation Catalog
 
