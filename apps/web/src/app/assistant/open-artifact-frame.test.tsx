@@ -154,4 +154,41 @@ describe('OpenArtifactFrame unsaved-close lifecycle', () => {
     expect(embedArtifactMock).toHaveBeenCalledTimes(2)
     expect(screen.getByTestId('open-artifact-iframe')).not.toBe(firstIframe)
   })
+
+  it('rebinds embedArtifact to the replacement iframe when artifactId changes with the same viewUrl', () => {
+    const { rerender } = render(
+      <OpenArtifactFrame
+        artifactId="art-1"
+        artifactType="slides"
+        embedOrigins={['http://127.0.0.1:4890']}
+        onClose={vi.fn()}
+        title="产物 1"
+        url="open-artifact://artifact/art-1"
+        viewUrl="http://127.0.0.1:4890/a/shared"
+        zh
+      />,
+    )
+
+    expect(embedArtifactMock).toHaveBeenCalledTimes(1)
+    const firstIframe = screen.getByTestId('open-artifact-iframe')
+
+    rerender(
+      <OpenArtifactFrame
+        artifactId="art-2"
+        artifactType="slides"
+        embedOrigins={['http://127.0.0.1:4890']}
+        onClose={vi.fn()}
+        title="产物 2"
+        url="open-artifact://artifact/art-2"
+        viewUrl="http://127.0.0.1:4890/a/shared"
+        zh
+      />,
+    )
+
+    const secondIframe = screen.getByTestId('open-artifact-iframe')
+    expect(secondIframe).not.toBe(firstIframe)
+    expect(destroySpies[0]).toHaveBeenCalledTimes(1)
+    expect(embedArtifactMock).toHaveBeenCalledTimes(2)
+    expect(embedArtifactMock.mock.calls[1]?.[0]).toBe(secondIframe)
+  })
 })

@@ -183,7 +183,7 @@ export function OpenArtifactFrame({
       view.destroy()
       embeddedRef.current = null
     }
-  }, [refreshNonce, trusted, viewUrl])
+  }, [artifactId, refreshNonce, trusted, viewUrl])
 
   return (
     <aside
