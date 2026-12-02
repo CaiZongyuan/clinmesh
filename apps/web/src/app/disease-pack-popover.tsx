@@ -1,6 +1,7 @@
 import type { DiseasePackMatchedCondition, DiseasePackRuntimeEntry, DiseasePackTaskReadinessResult } from '@clinmesh/contracts/disease-pack'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { RadioGroup, RadioGroupItem } from '@clinmesh/ui/components/radio-group'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { ChevronDownIcon, StethoscopeIcon } from 'lucide-react'
@@ -207,9 +208,11 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
       </div>}
       {!canWrite || candidates.length === 0 ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
         <legend className="text-muted-foreground">{t('手动启用（条件没命中、但你判断需要时）', 'Enable manually')}</legend>
-        {candidates.map(([entry]) => <label className="flex items-center gap-1.5" key={entry.packId}>
-          <input checked={addPick === entry.packId} name="disease-pack-add" onChange={() => setAddPick(entry.packId)} type="radio" />{entry.titleZh}
-        </label>)}
+        <RadioGroup className="flex flex-col gap-1.5" name="disease-pack-add" onValueChange={value => setAddPick(value)} value={addPick ?? ''}>
+          {candidates.map(([entry]) => <label className="flex items-center gap-1.5" key={entry.packId}>
+            <RadioGroupItem aria-label={entry.titleZh} value={entry.packId} />{entry.titleZh}
+          </label>)}
+        </RadioGroup>
         <Textarea aria-label={t('启用说明（选填）', 'Enable note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setAddNote(event.currentTarget.value)}
           placeholder={t('启用说明（选填，记入审计）', 'Enable note (optional, audited)')} value={addNote} />
         <div className="flex justify-end gap-1.5">
