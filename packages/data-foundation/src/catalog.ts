@@ -432,6 +432,11 @@ export class DataCatalogStore {
     return rows.map(row => row.migration_id)
   }
 
+  runInTransaction<T>(fn: () => T): T {
+    const tx = this.#db.transaction(fn)
+    return tx.immediate()
+  }
+
   // ── Assets ────────────────────────────────────────────────────────────────
 
   registerAsset(manifestInput: ClinMeshAssetManifest): CatalogAssetRecord {

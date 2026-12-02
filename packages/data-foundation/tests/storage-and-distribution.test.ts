@@ -1836,4 +1836,213 @@ describe('HuggingFace, S3, HTTPS remote adapters & DataPackManager E2E lifecycle
     }
     expect((await mgr.verifyInstalledPack('manifest-only-pack', '1.0.0')).valid).toBe(true)
   })
+
+  it('verifies existing remote S3/HF media before skipping upload and replaces corrupted cached local media across all pull adapters', async () => {
+    const workDir = makeTempDir('clinmesh-media-verify-')
+    const srcDir = join(workDir, 'src')
+    const bundleDir = join(workDir, 'bundle')
+    const publisherBlobs = new LocalFsBlobStore(join(workDir, 'pub-blobs'))
+    await mkdir(srcDir, { recursive: true })
+    await writeFile(join(srcDir, 'case.json'), JSON.stringify({ caseId: 'verify-media-1' }), 'utf8')
+
+    const validMedia = new TextEncoder().encode('VALID-DICOM-SERIES-BYTES-0123456789')
+    const validSha = computeSha256Hex(validMedia)
+    const mediaRelKey = `media/${contentAddressedBlobKey(validSha)}`
+    const localBlobKey = contentAddressedBlobKey(validSha)
+
+    await packDirectoryToBundle({
+      sourceDir: srcDir,
+      outputDir: bundleDir,
+      packId: 'media-verify-pack',
+      version: '1.0.0',
+      packKind: 'case-pack',
+      assetManifest: makeAssetManifest({ id: 'media-verify-pack', version: '1.0.0' }),
+      media: [{ mediaId: 'ct-verify', bytes: validMedia, modality: 'CT' }],
+      mediaBlobStore: publisherBlobs,
+    })
+
+    // 1. S3 pushPack rejects pre-existing remote media with mismatched SHA metadata, wrong byte length, or corrupted body without SHA headers
+    const badMetaS3Mock = createMockS3Fetch()
+    badMetaS3Mock.objects.set(mediaRelKey, {
+      bytes: new TextEncoder().encode('X'.repeat(validMedia.byteLength)),
+      contentType: 'application/octet-stream',
+      metaSha256: computeSha256Hex('X'.repeat(validMedia.byteLength)),
+      etag: '"bad-meta"',
+      lastModified: new Date().toUTCString(),
+    })
+    const makeS3Adapter = (fetchImpl: typeof fetch) =>
+      new S3RemoteAdapter({
+        remote: {
+          id: 's3-verify',
+          label: 'S3 Verify',
+          kind: 's3',
+          visibility: 'private',
+          endpoint: 'https://r2.test',
+          bucket: 'packs',
+          region: 'auto',
+        },
+        credentials: { kind: 's3', accessKeyId: 'AK', secretAccessKey: 'SK' },
+        fetchImpl,
+      })
+
+    await expect(
+      makeS3Adapter(badMetaS3Mock.fetchImpl).pushPack(bundleDir, { mediaBlobStore: publisherBlobs }),
+    ).rejects.toThrow(/MEDIA_SHA256_MISMATCH/)
+
+    // Wrong byteLength even if metadata were stale
+    const badLenS3Mock = createMockS3Fetch()
+    badLenS3Mock.objects.set(mediaRelKey, {
+      bytes: new TextEncoder().encode('SHORT'),
+      contentType: 'application/octet-stream',
+      metaSha256: validSha,
+      etag: '"short"',
+      lastModified: new Date().toUTCString(),
+    })
+    await expect(
+      makeS3Adapter(badLenS3Mock.fetchImpl).pushPack(bundleDir, { mediaBlobStore: publisherBlobs }),
+    ).rejects.toThrow(/MEDIA_SHA256_MISMATCH/)
+
+    // Missing SHA metadata on HEAD -> falls back to GET + hash: rejects corrupted body, accepts valid body
+    const makeHeaderlessS3Fetch = (storedBytes: Uint8Array) => {
+      const inner = createMockS3Fetch()
+      inner.objects.set(mediaRelKey, {
+        bytes: storedBytes,
+        contentType: 'application/octet-stream',
+        metaSha256: '',
+        etag: '"manual-upload"',
+        lastModified: new Date().toUTCString(),
+      })
+      const wrappedFetch: typeof fetch = async (input, init) => {
+        const resp = await inner.fetchImpl(input, init)
+        if ((init?.method ?? 'GET').toUpperCase() === 'HEAD' && resp.ok) {
+          const headers = new Headers(resp.headers)
+          headers.delete('x-amz-meta-sha256')
+          headers.delete('x-amz-checksum-sha256')
+          return new Response(null, { status: 200, headers })
+        }
+        return resp
+      }
+      return { wrappedFetch, inner }
+    }
+
+    const headerlessCorrupt = makeHeaderlessS3Fetch(new TextEncoder().encode('C'.repeat(validMedia.byteLength)))
+    await expect(
+      makeS3Adapter(headerlessCorrupt.wrappedFetch).pushPack(bundleDir, { mediaBlobStore: publisherBlobs }),
+    ).rejects.toThrow(/MEDIA_SHA256_MISMATCH/)
+
+    const headerlessValid = makeHeaderlessS3Fetch(validMedia)
+    await makeS3Adapter(headerlessValid.wrappedFetch).pushPack(bundleDir, { mediaBlobStore: publisherBlobs })
+    expect(
+      headerlessValid.inner.calls.filter(call => call.method === 'PUT' && call.url.includes(validSha)),
+    ).toHaveLength(0)
+
+    // 2. Hugging Face pushPack also rejects pre-existing corrupted remote media blob
+    const corruptHfMock = createMockHfHubFetch({ isPrivate: true })
+    corruptHfMock.files.set(mediaRelKey, new TextEncoder().encode('CORRUPTED-HF-MEDIA'))
+    const corruptHfAdapter = new HuggingFaceRemoteAdapter({
+      remote: {
+        id: 'hf-verify',
+        label: 'HF Verify',
+        kind: 'huggingface',
+        visibility: 'private',
+        repoId: 'clinmesh-org/verify-packs',
+        repoType: 'dataset',
+        branch: 'main',
+      },
+      credentials: { kind: 'huggingface', token: 'hf_test' },
+      fetchImpl: corruptHfMock.fetchImpl,
+    })
+    await expect(corruptHfAdapter.pushPack(bundleDir, { mediaBlobStore: publisherBlobs })).rejects.toThrow(
+      /MEDIA_SHA256_MISMATCH/,
+    )
+
+    // 3. All 4 pull adapters verify cached local media with verifySha256 and replace truncated/corrupted local copies
+    const seedCorruptedLocalStore = async (name: string) => {
+      const store = new LocalFsBlobStore(join(workDir, `corrupt-cache-${name}`))
+      await store.put(localBlobKey, new TextEncoder().encode('TRUNCATED'))
+      expect(await store.head(localBlobKey)).toBeDefined()
+      expect(await store.verifySha256(localBlobKey, validSha)).toBe(false)
+      return store
+    }
+
+    // 3a. LocalRemoteAdapter
+    const localRemote = new LocalRemoteAdapter({
+      id: 'local-heal',
+      label: 'Local Heal',
+      kind: 'local',
+      visibility: 'private',
+      rootDir: join(workDir, 'local-heal-remote'),
+    })
+    await localRemote.pushPack(bundleDir, { mediaBlobStore: publisherBlobs })
+    const localCache = await seedCorruptedLocalStore('local')
+    await localRemote.pullPack('media-verify-pack', '1.0.0', join(workDir, 'pull-local-heal'), {
+      mediaBlobStore: localCache,
+      downloadMedia: true,
+    })
+    expect(await localCache.verifySha256(localBlobKey, validSha)).toBe(true)
+    expect(await localCache.get(localBlobKey)).toEqual(validMedia)
+
+    // 3b. S3RemoteAdapter
+    const cleanS3Mock = createMockS3Fetch()
+    const cleanS3Adapter = makeS3Adapter(cleanS3Mock.fetchImpl)
+    await cleanS3Adapter.pushPack(bundleDir, { mediaBlobStore: publisherBlobs })
+    const s3Cache = await seedCorruptedLocalStore('s3')
+    await cleanS3Adapter.pullPack('media-verify-pack', '1.0.0', join(workDir, 'pull-s3-heal'), {
+      mediaBlobStore: s3Cache,
+      downloadMedia: true,
+    })
+    expect(await s3Cache.verifySha256(localBlobKey, validSha)).toBe(true)
+    expect(await s3Cache.get(localBlobKey)).toEqual(validMedia)
+
+    // 3c. HuggingFaceRemoteAdapter
+    const cleanHfMock = createMockHfHubFetch({ isPrivate: true })
+    const cleanHfAdapter = new HuggingFaceRemoteAdapter({
+      remote: {
+        id: 'hf-heal',
+        label: 'HF Heal',
+        kind: 'huggingface',
+        visibility: 'private',
+        repoId: 'clinmesh-org/heal-packs',
+        repoType: 'dataset',
+        branch: 'main',
+      },
+      credentials: { kind: 'huggingface', token: 'hf_test' },
+      fetchImpl: cleanHfMock.fetchImpl,
+    })
+    await cleanHfAdapter.pushPack(bundleDir, { mediaBlobStore: publisherBlobs })
+    const hfCache = await seedCorruptedLocalStore('hf')
+    await cleanHfAdapter.pullPack('media-verify-pack', '1.0.0', join(workDir, 'pull-hf-heal'), {
+      mediaBlobStore: hfCache,
+      downloadMedia: true,
+    })
+    expect(await hfCache.verifySha256(localBlobKey, validSha)).toBe(true)
+    expect(await hfCache.get(localBlobKey)).toEqual(validMedia)
+
+    // 3d. HttpsReleaseAdapter
+    const httpsHealAdapter = new HttpsReleaseAdapter({
+      remote: {
+        id: 'https-heal',
+        label: 'HTTPS Heal',
+        kind: 'https-release',
+        visibility: 'public',
+        baseUrl: 'https://releases.clinmesh.test/v1',
+      },
+      fetchImpl: async (input) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url)
+        const rel = url.pathname.replace(/^\/v1\//, '')
+        const obj = cleanS3Mock.objects.get(rel)
+        if (obj === undefined) return new Response('NotFound', { status: 404 })
+        const body = new Uint8Array(obj.bytes.byteLength)
+        body.set(obj.bytes)
+        return new Response(body, { status: 200 })
+      },
+    })
+    const httpsCache = await seedCorruptedLocalStore('https')
+    await httpsHealAdapter.pullPack('media-verify-pack', '1.0.0', join(workDir, 'pull-https-heal'), {
+      mediaBlobStore: httpsCache,
+      downloadMedia: true,
+    })
+    expect(await httpsCache.verifySha256(localBlobKey, validSha)).toBe(true)
+    expect(await httpsCache.get(localBlobKey)).toEqual(validMedia)
+  })
 })

@@ -312,6 +312,10 @@ export class RuntimeAssemblyStore {
     return existsSync(this.filePath)
   }
 
+  removeIfExists(): void {
+    rmSync(this.filePath, { force: true })
+  }
+
   read(): RuntimeAssemblyProfile | undefined {
     if (!existsSync(this.filePath)) return undefined
     const raw = readFileSync(this.filePath, 'utf8')

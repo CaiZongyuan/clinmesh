@@ -276,8 +276,8 @@ export async function packDirectoryToBundle(input: PackDirectoryInput): Promise<
     // Deduplicate raw media blobs into the content-addressed blob store instead of duplicating into pack payload.
     if (input.mediaBlobStore !== undefined && mediaBytes !== undefined && !storedMediaHashes.has(sha256)) {
       const blobKey = contentAddressedBlobKey(sha256)
-      const existing = await input.mediaBlobStore.head(blobKey)
-      if (existing === undefined) {
+      const alreadyValid = await input.mediaBlobStore.verifySha256(blobKey, sha256)
+      if (!alreadyValid) {
         await input.mediaBlobStore.put(blobKey, mediaBytes, { expectedSha256: sha256 })
       }
       storedMediaHashes.add(sha256)
@@ -531,6 +531,25 @@ async function readRequiredLocalMediaBlob(
   return bytes
 }
 
+async function ensureVerifiedLocalMediaBlobs(
+  mediaRefs: readonly PackMediaRef[],
+  mediaBlobStore: BlobStorePort,
+  fetchRemoteMediaBytes: (ref: PackMediaRef) => Promise<Uint8Array>,
+): Promise<void> {
+  const verifiedHashes = new Set<string>()
+  for (const ref of mediaRefs) {
+    const expectedSha = ref.sha256.toLowerCase()
+    if (verifiedHashes.has(expectedSha)) continue
+    const localBlobKey = contentAddressedBlobKey(expectedSha)
+    const alreadyValid = await mediaBlobStore.verifySha256(localBlobKey, expectedSha)
+    if (!alreadyValid) {
+      const mediaBytes = await fetchRemoteMediaBytes(ref)
+      await mediaBlobStore.put(localBlobKey, mediaBytes, { expectedSha256: expectedSha })
+    }
+    verifiedHashes.add(expectedSha)
+  }
+}
+
 function assertPulledPackIdentity(
   manifest: ClinMeshPackManifest,
   expectedPackId: string,
@@ -635,21 +654,18 @@ export class LocalRemoteAdapter implements ArtifactDistributionPort {
     const verifiedLocal = await verifyBundleDirectory(targetDir)
 
     if (options?.downloadMedia === true && options.mediaBlobStore !== undefined) {
-      for (const ref of verifiedLocal.manifest.mediaRefs) {
-        const blobKey = contentAddressedBlobKey(ref.sha256)
-        const exists = await options.mediaBlobStore.head(blobKey)
-        if (exists !== undefined) continue
-        const remoteMediaPath = resolveContainedPath(rootDir, mediaRemoteKey(ref.sha256))
-        if (!existsSync(remoteMediaPath)) {
-          throw new Error(`REMOTE_MEDIA_MISSING: media blob ${ref.sha256} (${ref.mediaId}) not found on local remote`)
-        }
-        const buf = await readFile(remoteMediaPath)
-        await options.mediaBlobStore.put(
-          blobKey,
-          new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-          { expectedSha256: ref.sha256 },
-        )
-      }
+      await ensureVerifiedLocalMediaBlobs(
+        verifiedLocal.manifest.mediaRefs,
+        options.mediaBlobStore,
+        async (ref) => {
+          const remoteMediaPath = resolveContainedPath(rootDir, mediaRemoteKey(ref.sha256))
+          if (!existsSync(remoteMediaPath)) {
+            throw new Error(`REMOTE_MEDIA_MISSING: media blob ${ref.sha256} (${ref.mediaId}) not found on local remote`)
+          }
+          const buf = await readFile(remoteMediaPath)
+          return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+        },
+      )
     }
 
     return verifiedLocal.manifest
@@ -729,7 +745,8 @@ export class S3RemoteAdapter implements ArtifactDistributionPort {
 
     const baseKey = packRemotePrefix(verified.manifest.packId, verified.manifest.version)
 
-    // Fail closed if any referenced media blob is missing both remotely and locally.
+    // Fail closed if any referenced media blob is missing both remotely and locally,
+    // and verify any pre-existing remote object before reusing it.
     const checkedHashes = new Set<string>()
     for (const ref of verified.manifest.mediaRefs) {
       if (checkedHashes.has(ref.sha256)) continue
@@ -741,6 +758,27 @@ export class S3RemoteAdapter implements ArtifactDistributionPort {
           contentType: 'application/octet-stream',
           expectedSha256: ref.sha256,
         })
+      } else {
+        const expectedSha = ref.sha256.toLowerCase()
+        if (existing.byteLength !== ref.byteLength) {
+          throw new Error(
+            `MEDIA_SHA256_MISMATCH: existing remote media blob "${ref.mediaId}" on S3 remote "${this.remote.id}" has unexpected byte length (${existing.byteLength} !== ${ref.byteLength})`,
+          )
+        }
+        if (existing.sha256 !== undefined) {
+          if (existing.sha256.toLowerCase() !== expectedSha) {
+            throw new Error(
+              `MEDIA_SHA256_MISMATCH: existing remote media blob "${ref.mediaId}" on S3 remote "${this.remote.id}" has mismatched digest metadata`,
+            )
+          }
+        } else {
+          const verifiedRemote = await this.#store.verifySha256(remoteKey, expectedSha)
+          if (!verifiedRemote) {
+            throw new Error(
+              `MEDIA_SHA256_MISMATCH: existing remote media blob "${ref.mediaId}" on S3 remote "${this.remote.id}" failed digest check`,
+            )
+          }
+        }
       }
       checkedHashes.add(ref.sha256)
     }
@@ -800,13 +838,11 @@ export class S3RemoteAdapter implements ArtifactDistributionPort {
     const verified = await verifyBundleDirectory(targetDir)
 
     if (options?.downloadMedia === true && options.mediaBlobStore !== undefined) {
-      for (const ref of verified.manifest.mediaRefs) {
-        const localBlobKey = contentAddressedBlobKey(ref.sha256)
-        const exists = await options.mediaBlobStore.head(localBlobKey)
-        if (exists !== undefined) continue
-        const mediaBytes = await this.#store.get(mediaRemoteKey(ref.sha256))
-        await options.mediaBlobStore.put(localBlobKey, mediaBytes, { expectedSha256: ref.sha256 })
-      }
+      await ensureVerifiedLocalMediaBlobs(
+        verified.manifest.mediaRefs,
+        options.mediaBlobStore,
+        ref => this.#store.get(mediaRemoteKey(ref.sha256)),
+      )
     }
 
     return verified.manifest
@@ -948,13 +984,42 @@ export class HuggingFaceRemoteAdapter implements ArtifactDistributionPort {
     return `${this.#endpoint}/${prefix}${this.remote.repoId}/resolve/${encodeURIComponent(this.remote.branch)}/${encodedPath}`
   }
 
-  async #remoteFileExists(repoRelPath: string): Promise<boolean> {
+  async #verifyExistingRemoteMedia(repoRelPath: string, ref: PackMediaRef): Promise<boolean> {
     const resp = await this.#fetchImpl(this.#resolveUrl(repoRelPath), {
       method: 'HEAD',
       headers: this.#authHeaders(),
     })
     await cancelBodyQuietly(resp)
-    return resp.ok
+    if (resp.status === 404) return false
+    if (!resp.ok) {
+      throw new Error(`HF_MEDIA_HEAD_FAILED: HEAD "${repoRelPath}" returned ${resp.status}`)
+    }
+    const expectedSha = ref.sha256.toLowerCase()
+    const rawSize = resp.headers.get('x-linked-size') ?? resp.headers.get('content-length')
+    if (rawSize !== null) {
+      const parsedSize = Number(rawSize)
+      if (Number.isFinite(parsedSize) && parsedSize !== ref.byteLength) {
+        throw new Error(
+          `MEDIA_SHA256_MISMATCH: existing remote media blob "${ref.mediaId}" on Hugging Face remote "${this.remote.id}" has unexpected byte length (${parsedSize} !== ${ref.byteLength})`,
+        )
+      }
+    }
+    const rawLinkedEtag = resp.headers.get('x-linked-etag')?.trim().replace(/^"+|"+$/g, '').toLowerCase()
+    if (rawLinkedEtag !== undefined && sha256HexSchema.safeParse(rawLinkedEtag).success) {
+      if (rawLinkedEtag !== expectedSha) {
+        throw new Error(
+          `MEDIA_SHA256_MISMATCH: existing remote media blob "${ref.mediaId}" on Hugging Face remote "${this.remote.id}" has mismatched digest metadata`,
+        )
+      }
+      return true
+    }
+    const remoteBytes = await this.#downloadFile(repoRelPath)
+    if (remoteBytes.byteLength !== ref.byteLength || computeSha256Hex(remoteBytes) !== expectedSha) {
+      throw new Error(
+        `MEDIA_SHA256_MISMATCH: existing remote media blob "${ref.mediaId}" on Hugging Face remote "${this.remote.id}" failed digest check`,
+      )
+    }
+    return true
   }
 
   async verifyRepoVisibility(): Promise<{ readonly private: boolean }> {
@@ -1012,12 +1077,13 @@ export class HuggingFaceRemoteAdapter implements ArtifactDistributionPort {
       })
     }
 
-    // Fail closed if any referenced media blob is missing both remotely and locally.
+    // Fail closed if any referenced media blob is missing both remotely and locally,
+    // and verify any pre-existing remote object before reusing it.
     const checkedMediaHashes = new Set<string>()
     for (const ref of verified.manifest.mediaRefs) {
       if (checkedMediaHashes.has(ref.sha256)) continue
       const remoteMediaPath = this.#repoPath(mediaRemoteKey(ref.sha256))
-      const alreadyRemote = await this.#remoteFileExists(remoteMediaPath)
+      const alreadyRemote = await this.#verifyExistingRemoteMedia(remoteMediaPath, ref)
       if (!alreadyRemote) {
         const bytes = await readRequiredLocalMediaBlob(ref, options?.mediaBlobStore, this.remote.id)
         filesToUpload.push({
@@ -1238,13 +1304,11 @@ export class HuggingFaceRemoteAdapter implements ArtifactDistributionPort {
     const verified = await verifyBundleDirectory(targetDir)
 
     if (options?.downloadMedia === true && options.mediaBlobStore !== undefined) {
-      for (const ref of verified.manifest.mediaRefs) {
-        const localBlobKey = contentAddressedBlobKey(ref.sha256)
-        const exists = await options.mediaBlobStore.head(localBlobKey)
-        if (exists !== undefined) continue
-        const mediaBytes = await this.#downloadFile(this.#repoPath(mediaRemoteKey(ref.sha256)))
-        await options.mediaBlobStore.put(localBlobKey, mediaBytes, { expectedSha256: ref.sha256 })
-      }
+      await ensureVerifiedLocalMediaBlobs(
+        verified.manifest.mediaRefs,
+        options.mediaBlobStore,
+        ref => this.#downloadFile(this.#repoPath(mediaRemoteKey(ref.sha256))),
+      )
     }
 
     return verified.manifest
@@ -1364,13 +1428,11 @@ export class HttpsReleaseAdapter implements ArtifactDistributionPort {
     const verified = await verifyBundleDirectory(targetDir)
 
     if (options?.downloadMedia === true && options.mediaBlobStore !== undefined) {
-      for (const ref of verified.manifest.mediaRefs) {
-        const localBlobKey = contentAddressedBlobKey(ref.sha256)
-        const exists = await options.mediaBlobStore.head(localBlobKey)
-        if (exists !== undefined) continue
-        const mediaBytes = await this.#fetchBytes(mediaRemoteKey(ref.sha256))
-        await options.mediaBlobStore.put(localBlobKey, mediaBytes, { expectedSha256: ref.sha256 })
-      }
+      await ensureVerifiedLocalMediaBlobs(
+        verified.manifest.mediaRefs,
+        options.mediaBlobStore,
+        ref => this.#fetchBytes(mediaRemoteKey(ref.sha256)),
+      )
     }
 
     return verified.manifest

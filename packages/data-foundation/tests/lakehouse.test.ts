@@ -350,4 +350,53 @@ describe('ClinicalLakehouseStore (embedded DuckDB Parquet + SQLite DuckLake cata
     expect(lake.listTables()).toEqual([])
     expect(existsSync(join(lakeDir, 'tables', 'deid_unattested'))).toBe(false)
   })
+
+  it('records Parquet/SQLite fallback mode on snapshot, query, and status when native DuckLake sync fails', async () => {
+    const root = makeTempDir('clinmesh-lakehouse-fallback-')
+    const lakeDir = join(root, 'lake')
+    const nativeProbe = async () => ({
+      engineMode: 'native-ducklake' as const,
+      duckdbVersion: 'v1.4.0',
+      nativeDuckLakeAvailable: true,
+    })
+
+    // v1 succeeds native sync, v2 fails native sync (e.g., schema evolution or attach error)
+    let syncAttempt = 0
+    const lake = openClinicalLakehouseStore({
+      lakeRootDir: lakeDir,
+      probeEngine: nativeProbe,
+      syncNativeDuckLake: async () => {
+        syncAttempt += 1
+        return syncAttempt === 1
+      },
+    })
+    openLakes.push(lake)
+
+    const snapV1 = await lake.writeSnapshot('clinical_labs', [
+      { lab_id: 'lab-1', analyte: 'WBC', result_value: 7.2 },
+    ])
+    expect(snapV1.engineMode).toBe('native-ducklake')
+    expect((await lake.status()).engineMode).toBe('native-ducklake')
+
+    const snapV2 = await lake.writeSnapshot('clinical_labs', [
+      { lab_id: 'lab-1', analyte: 'WBC', result_value: 9.8, flag: 'H' },
+    ])
+    expect(snapV2.engineMode).toBe('duckdb-parquet-sqlite-catalog')
+    expect(lake.getSnapshot('clinical_labs', 2)?.engineMode).toBe('duckdb-parquet-sqlite-catalog')
+    expect((await lake.status()).engineMode).toBe('duckdb-parquet-sqlite-catalog')
+    expect((await lake.queryTable('clinical_labs', { version: 2 })).engineMode).toBe(
+      'duckdb-parquet-sqlite-catalog',
+    )
+
+    // Reopening the catalog still reports fallback mode because latest persisted snapshot fell back
+    lake.close()
+    const reopened = openClinicalLakehouseStore({
+      lakeRootDir: lakeDir,
+      probeEngine: nativeProbe,
+    })
+    openLakes.push(reopened)
+    expect((await reopened.status()).engineMode).toBe('duckdb-parquet-sqlite-catalog')
+    expect(reopened.getSnapshot('clinical_labs', 1)?.engineMode).toBe('native-ducklake')
+    expect(reopened.getSnapshot('clinical_labs', 2)?.engineMode).toBe('duckdb-parquet-sqlite-catalog')
+  })
 })

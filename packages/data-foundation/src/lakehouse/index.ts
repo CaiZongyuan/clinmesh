@@ -158,6 +158,19 @@ export interface LakehouseStatus {
   readonly snapshotCount: number
 }
 
+export interface LakehouseEngineProbeResult {
+  readonly engineMode: LakehouseEngineMode
+  readonly duckdbVersion: string
+  readonly nativeDuckLakeAvailable: boolean
+}
+
+export interface NativeDuckLakeSyncInput {
+  readonly conn: DuckDbConnectionLike
+  readonly tableName: string
+  readonly stagedParquetPath: string
+  readonly isFirstSnapshot: boolean
+}
+
 export interface ClinicalLakehouseStoreOptions {
   readonly lakeRootDir?: string
   readonly catalogDatabasePath?: string
@@ -166,6 +179,8 @@ export interface ClinicalLakehouseStoreOptions {
   readonly preferNativeDuckLake?: boolean
   readonly allowExtensionInstall?: boolean
   readonly busyTimeoutMs?: number
+  readonly probeEngine?: () => Promise<LakehouseEngineProbeResult>
+  readonly syncNativeDuckLake?: (input: NativeDuckLakeSyncInput) => Promise<boolean>
 }
 
 const LAKEHOUSE_MIGRATIONS = [
@@ -850,15 +865,12 @@ export class ClinicalLakehouseStore {
   readonly #dataCatalog: DataCatalogStore | undefined
   readonly #preferNativeDuckLake: boolean
   readonly #allowExtensionInstall: boolean
+  readonly #probeEngineOverride: (() => Promise<LakehouseEngineProbeResult>) | undefined
+  readonly #syncNativeDuckLakeOverride: ((input: NativeDuckLakeSyncInput) => Promise<boolean>) | undefined
   readonly #db: Database.Database
   #closed = false
-  #engineProbeCache:
-    | {
-        readonly engineMode: LakehouseEngineMode
-        readonly duckdbVersion: string
-        readonly nativeDuckLakeAvailable: boolean
-      }
-    | undefined
+  #nativeSyncDegraded = false
+  #engineProbeCache: LakehouseEngineProbeResult | undefined
 
   constructor(options: ClinicalLakehouseStoreOptions = {}) {
     const busyTimeoutMs = options.busyTimeoutMs ?? 5_000
@@ -877,6 +889,8 @@ export class ClinicalLakehouseStore {
     this.#dataCatalog = options.dataCatalog
     this.#preferNativeDuckLake = options.preferNativeDuckLake ?? true
     this.#allowExtensionInstall = options.allowExtensionInstall ?? false
+    this.#probeEngineOverride = options.probeEngine
+    this.#syncNativeDuckLakeOverride = options.syncNativeDuckLake
 
     const db = new Database(this.catalogDatabasePath)
     try {
@@ -924,14 +938,15 @@ export class ClinicalLakehouseStore {
     }
   }
 
-  async #probeEngine(): Promise<{
-    readonly engineMode: LakehouseEngineMode
-    readonly duckdbVersion: string
-    readonly nativeDuckLakeAvailable: boolean
-  }> {
+  async #probeEngine(): Promise<LakehouseEngineProbeResult> {
     this.#assertOpen()
     if (this.#engineProbeCache !== undefined) {
       return this.#engineProbeCache
+    }
+    if (this.#probeEngineOverride !== undefined) {
+      const overridden = await this.#probeEngineOverride()
+      this.#engineProbeCache = overridden
+      return overridden
     }
     const probed = await withDuckDbConnection(async (conn) => {
       const versionReader = await conn.runAndReadAll('SELECT version() AS version')
@@ -978,6 +993,18 @@ export class ClinicalLakehouseStore {
     isFirstSnapshot: boolean,
   ): Promise<boolean> {
     if (!this.#engineProbeCache?.nativeDuckLakeAvailable) return false
+    if (this.#syncNativeDuckLakeOverride !== undefined) {
+      try {
+        return await this.#syncNativeDuckLakeOverride({
+          conn,
+          tableName,
+          stagedParquetPath,
+          isFirstSnapshot,
+        })
+      } catch {
+        return false
+      }
+    }
     const nativeCatalogPath = toDuckDbPath(join(this.lakeRootDir, 'native.ducklake.sqlite'))
     const nativeDataPath = toDuckDbPath(join(this.lakeRootDir, 'ducklake-data'))
     mkdirSync(join(this.lakeRootDir, 'ducklake-data'), { recursive: true })
@@ -996,6 +1023,11 @@ export class ClinicalLakehouseStore {
       await conn.run('DETACH clinmesh_lake')
       return true
     } catch {
+      try {
+        await conn.run('DETACH IF EXISTS clinmesh_lake')
+      } catch {
+        // Ignore cleanup failure when ATTACH never succeeded
+      }
       return false
     }
   }
@@ -1011,8 +1043,25 @@ export class ClinicalLakehouseStore {
       )
       .get() as { table_count: number; snapshot_count: number }
 
+    const hasFallbackLatestSnapshot = this.#db
+      .prepare(
+        `SELECT 1
+         FROM lakehouse_table AS t
+         JOIN lakehouse_snapshot AS s
+           ON s.table_name = t.table_name
+          AND s.snapshot_version = t.current_version
+         WHERE s.engine_mode != 'native-ducklake'
+         LIMIT 1`,
+      )
+      .get() !== undefined
+
+    const effectiveEngineMode: LakehouseEngineMode =
+      engine.nativeDuckLakeAvailable && !this.#nativeSyncDegraded && !hasFallbackLatestSnapshot
+        ? 'native-ducklake'
+        : 'duckdb-parquet-sqlite-catalog'
+
     return {
-      engineMode: engine.engineMode,
+      engineMode: effectiveEngineMode,
       duckdbVersion: engine.duckdbVersion,
       duckdbLoaded: isDuckDbLoaded(),
       nativeDuckLakeAvailable: engine.nativeDuckLakeAvailable,
@@ -1193,6 +1242,7 @@ export class ClinicalLakehouseStore {
     buildAssetManifest(contentAddressedBlobKey(placeholderSha), placeholderSha, 0)
 
     const engine = await this.#probeEngine()
+    let snapshotEngineMode: LakehouseEngineMode = engine.engineMode
     const stagingDir = join(this.lakeRootDir, '.staging', `${tableName}-${randomUUID()}`)
     await mkdir(stagingDir, { recursive: true })
     const stagedParquetPath = join(stagingDir, `${tableName}.parquet`)
@@ -1229,7 +1279,11 @@ export class ClinicalLakehouseStore {
         )
 
         if (engine.nativeDuckLakeAvailable) {
-          await this.#trySyncNativeDuckLake(conn, tableName, stagedParquetPath, isFirstSnapshot)
+          const synced = await this.#trySyncNativeDuckLake(conn, tableName, stagedParquetPath, isFirstSnapshot)
+          if (!synced) {
+            snapshotEngineMode = 'duckdb-parquet-sqlite-catalog'
+            this.#nativeSyncDegraded = true
+          }
         }
       })
 
@@ -1241,8 +1295,8 @@ export class ClinicalLakehouseStore {
       const byteLength = parquetBytes.byteLength
       const blobKey = contentAddressedBlobKey(sha256)
 
-      const existingBlob = await this.blobStore.head(blobKey)
-      if (existingBlob === undefined) {
+      const blobAlreadyValid = await this.blobStore.verifySha256(blobKey, sha256)
+      if (!blobAlreadyValid) {
         await this.blobStore.put(blobKey, parquetBytes, {
           contentType: 'application/vnd.apache.parquet',
           expectedSha256: sha256,
@@ -1306,7 +1360,7 @@ export class ClinicalLakehouseStore {
             sha256,
             byteLength,
             parquetRelativePath,
-            engine.engineMode,
+            snapshotEngineMode,
             options.recipeId ?? null,
             options.recipeVersion ?? null,
             options.sourceAssetId ?? null,
@@ -1352,7 +1406,7 @@ export class ClinicalLakehouseStore {
         parquetByteLength: byteLength,
         parquetRelativePath,
         parquetPath,
-        engineMode: engine.engineMode,
+        engineMode: snapshotEngineMode,
         ...(options.recipeId !== undefined ? { recipeId: options.recipeId } : {}),
         ...(options.recipeVersion !== undefined ? { recipeVersion: options.recipeVersion } : {}),
         ...(options.sourceAssetId !== undefined ? { sourceAssetId: options.sourceAssetId } : {}),
@@ -1449,7 +1503,6 @@ export class ClinicalLakehouseStore {
     const duckdbSql = `SELECT ${selectProjection} FROM __clinmesh_snapshot${whereClause}${orderByClause} LIMIT ${limit} OFFSET ${offset}`
     const timeTravelSql = `SELECT ${selectProjection} FROM ${tableName} AT (VERSION => ${snapshot.snapshotVersion})${whereClause}${orderByClause} LIMIT ${limit} OFFSET ${offset}`
 
-    const engine = await this.#probeEngine()
     const rawRows = await withDuckDbConnection(async (conn) => {
       // Materialize ONLY the single verified snapshot into a temporary DuckDB table,
       // then lock down external access & configuration before running the filtered SELECT.
@@ -1468,7 +1521,7 @@ export class ClinicalLakehouseStore {
       tableName,
       snapshotVersion: snapshot.snapshotVersion,
       timeTravelSql,
-      engineMode: engine.engineMode,
+      engineMode: snapshot.engineMode,
       columns: selectedColumns,
       rows,
       rowCount: rows.length,

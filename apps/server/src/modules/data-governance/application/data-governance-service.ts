@@ -1222,38 +1222,6 @@ export class DataGovernanceService implements DataGovernancePort {
       }
     }
 
-    // Reconcile removed/cleared packs before applying new activations so catalog never retains stale active rows.
-    for (const target of plannedCatalogDeactivations) {
-      this.#adapter.catalog.deactivatePack({
-        scope: DEFAULT_WORKSPACE_SCOPE,
-        packKind: target.packKind,
-        ...(target.packId === undefined ? {} : { packId: target.packId }),
-      })
-    }
-
-    // Apply synchronized catalog pack switches so hot-applicable changes take effect on the next Epoch.
-    for (const target of plannedCatalogSwitches) {
-      if (target.packKind === 'case-pack' || target.packKind === 'dataset-package') {
-        this.#adapter.catalog.activatePack({
-          scope: DEFAULT_WORKSPACE_SCOPE,
-          packKind: target.packKind,
-          packId: target.packId,
-          version: target.version,
-          activatedBy: actorId,
-          notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
-        })
-      } else {
-        this.#adapter.catalog.switchPack({
-          scope: DEFAULT_WORKSPACE_SCOPE,
-          packKind: target.packKind,
-          packId: target.packId,
-          version: target.version,
-          activatedBy: actorId,
-          notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
-        })
-      }
-    }
-
     const nextProfile: RuntimeAssemblyProfile = {
       schemaVersion: 1,
       enabledModules: nextEnabledModules,
@@ -1263,7 +1231,65 @@ export class DataGovernanceService implements DataGovernancePort {
       updatedAt: this.#now().toISOString(),
     }
 
-    const saved = this.#adapter.assemblyStore.write(nextProfile)
+    const hadExistingProfileFile = this.#adapter.assemblyStore.exists()
+    const previousPersistedProfile = hadExistingProfileFile ? this.#adapter.assemblyStore.read() : undefined
+    let wroteProfile = false
+    let saved: RuntimeAssemblyProfile
+
+    try {
+      saved = this.#adapter.catalog.runInTransaction(() => {
+        // Reconcile removed/cleared packs before applying new activations so catalog never retains stale active rows.
+        for (const target of plannedCatalogDeactivations) {
+          this.#adapter.catalog.deactivatePack({
+            scope: DEFAULT_WORKSPACE_SCOPE,
+            packKind: target.packKind,
+            ...(target.packId === undefined ? {} : { packId: target.packId }),
+          })
+        }
+
+        // Apply synchronized catalog pack switches so hot-applicable changes take effect on the next Epoch.
+        for (const target of plannedCatalogSwitches) {
+          if (target.packKind === 'case-pack' || target.packKind === 'dataset-package') {
+            this.#adapter.catalog.activatePack({
+              scope: DEFAULT_WORKSPACE_SCOPE,
+              packKind: target.packKind,
+              packId: target.packId,
+              version: target.version,
+              activatedBy: actorId,
+              notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
+            })
+          } else {
+            this.#adapter.catalog.switchPack({
+              scope: DEFAULT_WORKSPACE_SCOPE,
+              packKind: target.packKind,
+              packId: target.packId,
+              version: target.version,
+              activatedBy: actorId,
+              notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
+            })
+          }
+        }
+
+        const written = this.#adapter.assemblyStore.write(nextProfile)
+        wroteProfile = true
+        return written
+      })
+    } catch (error) {
+      // If assemblyStore.write() succeeded before SQLite COMMIT failed, compensate by restoring the prior profile file.
+      if (wroteProfile) {
+        try {
+          if (previousPersistedProfile !== undefined) {
+            this.#adapter.assemblyStore.write(previousPersistedProfile)
+          } else if (!hadExistingProfileFile) {
+            this.#adapter.assemblyStore.removeIfExists()
+          }
+        } catch {
+          // Best-effort compensation: preserve the original transaction/commit error.
+        }
+      }
+      throw error
+    }
+
     const diff = diffAssemblyChanges(this.#activeBootProfile, saved)
 
     return {

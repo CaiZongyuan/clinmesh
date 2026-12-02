@@ -857,6 +857,71 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       runtime.dataGovernance.catalog.listActivePacks({ scope: 'workspace:workspace-demo', packKind: 'case-pack' })
         .map(rec => `${rec.packId}@${rec.version}`),
     ).toEqual(['case-pack-alpha@1.0.0'])
+
+    // 5. Roll back ALL catalog deactivations & switches if runtime-assembly.json write fails (e.g., EACCES / lock error)
+    const activePacksBeforeFailedWrite = runtime.dataGovernance.catalog
+      .listActivePacks({ scope: 'workspace:workspace-demo' })
+      .map(rec => `${rec.packKind}:${rec.packId}@${rec.version}`)
+      .toSorted()
+    const profileBeforeFailedWrite = runtime.dataGovernance.getAssemblyProfile().desiredProfile
+
+    const writeSpy = vi.spyOn(runtime.dataGovernance.assemblyStore, 'write').mockImplementationOnce(() => {
+      const err = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      throw err
+    })
+    try {
+      expect(() =>
+        runtime.dataGovernance.updateAssemblyProfile('admin-test', {
+          enabledModules: [...initial.activeModules],
+          activatedPacks: {
+            hospitalConfig: 'cn-renhe-general@2026-12-01.r1',
+            reference: 'ref-pack-alpha@1.0.0',
+            casePacks: ['case-pack-beta@1.0.0'],
+          },
+        }),
+      ).toThrow(/EACCES/)
+    } finally {
+      writeSpy.mockRestore()
+    }
+
+    // Neither catalog active rows nor persisted profile diverged after write failure
+    expect(
+      runtime.dataGovernance.catalog
+        .listActivePacks({ scope: 'workspace:workspace-demo' })
+        .map(rec => `${rec.packKind}:${rec.packId}@${rec.version}`)
+        .toSorted(),
+    ).toEqual(activePacksBeforeFailedWrite)
+    expect(runtime.dataGovernance.getAssemblyProfile().desiredProfile.activatedPacks).toEqual(
+      profileBeforeFailedWrite.activatedPacks,
+    )
+
+    // 6. Roll back earlier deactivations if a subsequent catalog activation fails mid-update
+    const activateSpy = vi.spyOn(runtime.dataGovernance.catalog, 'activatePack').mockImplementationOnce(() => {
+      throw new Error('SIMULATED_CATALOG_ACTIVATION_FAILURE')
+    })
+    try {
+      expect(() =>
+        runtime.dataGovernance.updateAssemblyProfile('admin-test', {
+          enabledModules: [...initial.activeModules],
+          activatedPacks: {
+            hospitalConfig: 'cn-renhe-general@2026-12-01.r1',
+            casePacks: ['case-pack-beta@1.0.0'],
+          },
+        }),
+      ).toThrow(/SIMULATED_CATALOG_ACTIVATION_FAILURE/)
+    } finally {
+      activateSpy.mockRestore()
+    }
+
+    expect(
+      runtime.dataGovernance.catalog
+        .listActivePacks({ scope: 'workspace:workspace-demo' })
+        .map(rec => `${rec.packKind}:${rec.packId}@${rec.version}`)
+        .toSorted(),
+    ).toEqual(activePacksBeforeFailedWrite)
+    expect(runtime.dataGovernance.getAssemblyProfile().desiredProfile.activatedPacks).toEqual(
+      profileBeforeFailedWrite.activatedPacks,
+    )
   })
 
   it('persists switched v2 workspace pack across server restart while keeping Epoch 1 frozen on v1', async () => {
