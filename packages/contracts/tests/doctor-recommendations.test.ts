@@ -120,3 +120,71 @@ it('accepts a maximal execution recovery covering all five stages at their batch
     maxRequestsPerUnit: 3, maxExtraRequests: 4, canContinue: false, units,
   })).toMatchObject({ status: 'completed' })
 })
+
+it('accepts optional clinicalOverride for investigation preparation confirmations and rejects it for diagnosis confirmation', () => {
+  const clinicalOverride = {
+    acknowledgedAlerts: ['INVESTIGATION_WITHOUT_INDICATION' as const],
+    note: '临床结合病程判断仍需进一步检查排外',
+    reasonCode: 'clinical-judgement' as const,
+  }
+  const baseVersions = { 'Encounter/synthetic-encounter': '1' }
+  expect(confirmDoctorPreparationRequestSchema.safeParse({
+    expectedVersions: baseVersions,
+    input: {
+      clinicalOverride,
+      expectedDraftVersion: 0,
+      selections: [{
+        catalogItemId: 'lab-1',
+        indicationCode: 'acute-workup',
+        kind: 'laboratory',
+        reviewedService: { id: 'lab-1', outpatientBilling: null, version: 1 },
+        source: 'manual',
+      }],
+    },
+  }).success).toBe(true)
+
+  expect(confirmDoctorPreparationRequestSchema.safeParse({
+    expectedVersions: baseVersions,
+    input: {
+      clinicalOverride,
+      expectedDraftVersion: 0,
+      selections: [{
+        indication: '胸痛待查',
+        kind: 'imaging',
+        reviewedService: { id: 'imaging-chest-ct-plain', outpatientBilling: null, version: 1 },
+        serviceId: 'imaging-chest-ct-plain',
+        source: 'manual',
+      }],
+    },
+  }).success).toBe(true)
+
+  expect(confirmDoctorPreparationRequestSchema.safeParse({
+    expectedVersions: baseVersions,
+    input: {
+      clinicalOverride,
+      expectedDraftVersion: 0,
+      selections: [{
+        kind: 'pathology',
+        purpose: '会诊复核',
+        reviewedService: { id: 'path-1', outpatientBilling: null, version: 1 },
+        serviceId: 'path-1',
+        source: 'manual',
+        sourceProcedureReference: 'proc-1',
+      }],
+    },
+  }).success).toBe(true)
+
+  expect(confirmDoctorPreparationRequestSchema.safeParse({
+    expectedVersions: baseVersions,
+    input: {
+      clinicalOverride,
+      expectedDraftVersion: 0,
+      selections: [{
+        catalogItemId: 'dx-1',
+        kind: 'diagnosis',
+        role: 'primary',
+        source: 'manual',
+      }],
+    },
+  }).success).toBe(false)
+})

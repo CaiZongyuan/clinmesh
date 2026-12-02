@@ -72,6 +72,7 @@ import { GenerationModelBinding } from './application/generation-model-binding.t
 import { DoctorRecommendationsService } from './application/doctor-recommendations-service.ts'
 import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
 import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
 import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
 import { ImagingStudyReader } from './application/imaging-study-reader.ts'
@@ -157,6 +158,12 @@ export interface CreateClinMeshRuntimeOptions {
   autoDispatchIntervalMs?: number
   cursorSecret: string
   databasePath: string
+  diseasePackDirs?: readonly string[]
+  diseasePacks?: readonly unknown[]
+  diseasePackVerifyFingerprint?: boolean
+  hospitalOverlays?: readonly unknown[]
+  includeBuiltinDraftDiseasePacks?: boolean
+  registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
   /** DRG 规则数据包目录（含 manifest.json）；缺省时住院 DRG 预分组返回未配置错误。 */
   drgRulesDirectory?: string
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
@@ -294,6 +301,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         return inpatientInsurance.read(context, { kind: 'inpatient', id: target.id })
       },
       assertInpatientInsuranceChangeAllowed: (context, source) => inpatientInsurance.assertFirstSettlementWritable(context, source.target.id),
+      ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
+      ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
+      ...(options.diseasePackVerifyFingerprint === undefined ? {} : { diseasePackVerifyFingerprint: options.diseasePackVerifyFingerprint }),
+      ...(options.hospitalOverlays === undefined ? {} : { hospitalOverlays: options.hospitalOverlays }),
+      ...(options.includeBuiltinDraftDiseasePacks === undefined ? {} : { includeBuiltinDraftDiseasePacks: options.includeBuiltinDraftDiseasePacks }),
+      ...(options.registeredClinicianReviewers === undefined ? {} : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
       ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
       investigation,
       ...clockOptions,
@@ -903,6 +916,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         return closePromise
       },
       database,
+      diseasePacks: workflow.diseasePacks,
       dispatchPending,
       dispatchScenarioGenerationJobs,
       dispatchPatientPersonaJobs,

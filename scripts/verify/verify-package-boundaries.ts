@@ -2,6 +2,7 @@ import { globSync, readFileSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findHardcodedPackIdViolations } from './verify-no-hardcoded-pack-ids.ts'
 
 const defaultRoot = resolve(import.meta.dirname, '../..')
 
@@ -72,6 +73,9 @@ export function verifyPackageBoundaries(repoRoot = defaultRoot): string[] {
       const content = readFileSync(resolve(repoRoot, path), 'utf8')
       if (rule.forbidden.test(content)) errors.push(`${path}: ${rule.message}`)
     }
+  }
+  for (const violation of findHardcodedPackIdViolations(repoRoot)) {
+    errors.push(`${violation.path}:${violation.line}: forbidden hardcoded disease pack or topic ID '${violation.packId}'`)
   }
   return errors
 }

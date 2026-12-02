@@ -260,7 +260,6 @@ it('报告选型草稿保存丢回执后刷新恢复原参数，不重复保存'
     body: { input: { requestId: 'synthetic-plan', expectedDraftVersion: 1, parameters } } }])
   expect(restored.result.current.pending).toBeNull()
 })
-
 it('来源绑定入院丢回执后刷新只查询原回执，保留病例与Persona版本且不重复登记', async () => {
   const original = { operation: 'registration.synthetic-case.start-inpatient' as const,
     input: { caseId: 'synthetic/case', expectedEpoch: 'epoch-1', expectedCaseRevision: 3, activeBriefRevision: 2, wardId: 'ward-general' } }

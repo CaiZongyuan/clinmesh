@@ -165,6 +165,16 @@ describe('HIS operation catalog', () => {
         id: 'catalog.order-set-templates.list',
         roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
       },
+      {
+        cliPath: 'catalog disease-packs list',
+        id: 'catalog.disease-packs.list',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-vocabulary get',
+        id: 'catalog.concept-vocabulary.read',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
+      },
     ])
   })
 
@@ -801,13 +811,13 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 6,
+      'clinmesh-administrator': 8,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 66,
+      'clinmesh-doctor': 80,
       'clinmesh-fhir': 5,
-      'clinmesh-inpatient': 116,
+      'clinmesh-inpatient': 128,
       'clinmesh-pharmacy': 3,
-      'clinmesh-registration': 8,
+      'clinmesh-registration': 10,
       'clinmesh-shared': 1,
       'clinmesh-triage': 2,
     })
@@ -876,7 +886,8 @@ it('publishes shared deterministic guideline-topics queries', () => {
   expect(outpatientTopics.roles).toEqual(['outpatient-doctor'])
   expect(outpatientTopics.risk).toBe('read')
   expect(outpatientTopics.input.safeParse({ caseId: 'case-1', topicId: 'acute-chest-pain-acs' }).success).toBe(true)
-  expect(outpatientTopics.input.safeParse({ caseId: 'case-1', topicId: 'unknown-topic' }).success).toBe(false)
+  expect(outpatientTopics.input.safeParse({ caseId: 'case-1', topicId: 'synthetic-pack-topic' }).success).toBe(true)
+  expect(outpatientTopics.input.safeParse({ caseId: 'case-1', topicId: 'Invalid_Topic!' }).success).toBe(false)
 
   const inpatientTopics = getHisOperation('inpatient.guideline-topics.read')
   expect(inpatientTopics.roles).toEqual(['inpatient-doctor', 'ward-nurse', 'medical-records'])
@@ -1232,4 +1243,18 @@ it('publishes narrow read-only order set template and draft operations without r
   })
   expect(packPrepare.http.encodeBody?.({ expectedEpoch: 'epoch-1' })).toEqual({ input: { expectedEpoch: 'epoch-1' } })
   expect(packPrepare.input.safeParse({ expectedEpoch: 'epoch-1', rawBundle: {} }).success).toBe(false)
+})
+
+it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss operations with expectedVersions false', () => {
+  for (const operationId of [
+    'inpatient.clinical-fact-verification.record',
+    'inpatient.disease-packs.toggle',
+    'inpatient.clinical-prompts.dismiss',
+  ] as const) {
+    const operation = getHisOperation(operationId)
+    expect(operation.requirements).toEqual({
+      expectedVersions: false,
+      idempotency: 'required',
+    })
+  }
 })

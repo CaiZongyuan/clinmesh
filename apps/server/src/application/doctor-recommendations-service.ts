@@ -223,9 +223,25 @@ export class DoctorRecommendationsService {
           throw new WorkflowError('WORKFLOW_CONFLICT', 'An existing investigation draft needs explicit resolution before confirming prepared items')
         }
         assertOutpatientOrderPrerequisites(this.options.database, context, caseId)
+        const mergeClinicalQuality = (next: ClinicalQualityReceipt | undefined) => {
+          if (next === undefined) return
+          if (clinicalQuality === undefined) {
+            clinicalQuality = next
+            return
+          }
+          const seen = new Set<string>()
+          const alerts: ClinicalQualityReceipt['alerts'] = []
+          for (const alert of [...clinicalQuality.alerts, ...next.alerts]) {
+            const key = `${alert.code}|${alert.catalogItemId ?? ''}|${alert.ruleId ?? ''}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            alerts.push(alert)
+          }
+          clinicalQuality = { ...next, alerts }
+        }
         let resolvedDraft = currentDraft === undefined
         for (const [selectionIndex, selection] of selections.entries()) {
-          const previousVersion = draftVersion, previousEffects = effects.length, previousRecords = recordIds.length
+          const previousVersion = draftVersion, previousEffects = effects.length, previousRecords = recordIds.length, previousQuality = clinicalQuality
           this.options.database.driver.exec('SAVEPOINT doctor_preparation_item')
           try {
             validateService(selection)
@@ -241,21 +257,29 @@ export class DoctorRecommendationsService {
               const saved = this.options.workflow.applySaveLaboratoryRequestDraft(transaction, {
                 ...base, expectedDraftVersion: draftVersion, catalogItemId: selection.catalogItemId, indicationCode: selection.indicationCode,
               })
-              const issued = this.options.workflow.applyIssueLaboratoryRequest(transaction, { ...base, expectedDraftVersion: saved.data.draftVersion })
+              const issued = this.options.workflow.applyIssueLaboratoryRequest(transaction, {
+                ...base,
+                expectedDraftVersion: saved.data.draftVersion,
+                clinicalOverride: request.input.clinicalOverride,
+              })
               draftVersion = issued.data.draftVersion
               recordIds.push(issued.data.request.id)
               effects.push(...issued.effects)
+              mergeClinicalQuality(issued.clinicalQuality)
             } else if (selection.kind === 'imaging') {
               const saved = this.options.workflow.imaging.applySaveDraft(transaction, {
                 ...base, expectedDraftVersion: draftVersion, serviceId: selection.serviceId, indication: selection.indication,
               })
               const issued = this.options.workflow.imaging.applyIssue(transaction, {
-                ...base, expectedDraftVersion: saved.data.draftVersion,
+                ...base,
+                expectedDraftVersion: saved.data.draftVersion,
+                clinicalOverride: request.input.clinicalOverride,
                 readyExamCodes: new Set(offerings.imaging?.items.filter(item => item.available).map(item => item.service.examCode)),
               })
               draftVersion = issued.data.draftVersion
               recordIds.push(issued.data.request.id)
               effects.push(...issued.effects)
+              mergeClinicalQuality(issued.clinicalQuality)
             } else if (selection.kind === 'pathology') {
               const saved = this.options.workflow.pathology.applySaveDraft(transaction, {
                 ...base, expectedDraftVersion: draftVersion, serviceId: selection.serviceId,
@@ -263,13 +287,16 @@ export class DoctorRecommendationsService {
                 sourceProcedures: new Map(offerings.pathology?.items.map(item => [item.service.examCode, item.sourceProcedures])),
               })
               const issued = this.options.workflow.pathology.applyIssue(transaction, {
-                ...base, expectedDraftVersion: saved.data.draftVersion,
+                ...base,
+                expectedDraftVersion: saved.data.draftVersion,
+                clinicalOverride: request.input.clinicalOverride,
                 readyExamCodes: new Set(offerings.pathology?.items.filter(item => item.available).map(item => item.service.examCode)),
                 sourceProcedures: new Map(offerings.pathology?.items.map(item => [item.service.examCode, item.sourceProcedures])),
               })
               draftVersion = issued.data.draftVersion
               recordIds.push(issued.data.request.id)
               effects.push(...issued.effects)
+              mergeClinicalQuality(issued.clinicalQuality)
             }
             this.options.database.driver.exec('RELEASE doctor_preparation_item')
             resolvedDraft = true
@@ -277,7 +304,7 @@ export class DoctorRecommendationsService {
           } catch (error) {
             this.options.database.driver.exec('ROLLBACK TO doctor_preparation_item')
             this.options.database.driver.exec('RELEASE doctor_preparation_item')
-            draftVersion = previousVersion; effects.length = previousEffects; recordIds.length = previousRecords
+            draftVersion = previousVersion; effects.length = previousEffects; recordIds.length = previousRecords; clinicalQuality = previousQuality
             if (!(error instanceof WorkflowError) || error.code === 'ROLE_NOT_ALLOWED') throw error
             results.push({
               selectionIndex,

@@ -893,15 +893,46 @@ it.each(['pending', 'failed', 'missing-evidence'] as const)('keeps automatic con
 
 
 
+it('keeps the refresh button stable when a confirmed doctor-case query refetches in the background with unchanged data', async () => {
+  stubRequests(() => state({ items: [] }))
+  const mounted = mount(props({
+    encounter: { id: 'encounter-fever', versionId: '2' },
+    manualItems: [{
+      label: '发热，未特指',
+      value: { source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-fever', role: 'primary' },
+    }],
+  }), true)
+  const clinical = doctorCaseDetailSchema.parse({ registrationNumber: null, caseId: 'case-fever', allergies: [], encounter: { id: 'encounter-fever', versionId: '3', status: 'in-progress' },
+    patient: { id: 'synthetic-patient', identifier: 'SYNTHETIC', name: '合成患者', synthetic: true, versionId: '1' },
+    presentation: null, priorFacts: [], status: 'first-visit', taskId: 'task', taskVersion: '1', diagnosis: { draftVersion: 2,
+      confirmation: { id: 'formal-record-1', confirmedAt: '2026-10-18T12:00:00+08:00', provenanceId: 'provenance-1', entries: [{
+        catalogItemId: 'diagnosis-fever', role: 'primary', code: 'R50.9', conditionId: 'condition-1', conditionVersion: '1', display: '发热', system: 'http://hl7.org/fhir/sid/icd-10',
+      }] } } })
+  let pendingRefresh: Promise<typeof clinical> | undefined
+  let completeRefresh: ((value: typeof clinical) => void) | undefined
+  const observer = new QueryObserver(mounted.client, { queryKey: ['doctor-case', 'scope', 'case-fever'], queryFn: async () => pendingRefresh ?? clinical, retry: false })
+  const unsubscribe = observer.subscribe(() => {})
+  const user = userEvent.setup()
+  try {
+    await screen.findByText('发热，未特指')
+    await user.click(confirmButton())
+    await waitFor(() => expect(mounted.client.isMutating()).toBe(0))
+    await screen.findByText('已完成确认，记录已更新。')
+    expect(screen.queryByRole('button', { name: /^刷新记录$/ })).toBeNull()
 
-
-
-
-
-
-
-
-
-
-
-
+    pendingRefresh = new Promise<typeof clinical>(resolve => { completeRefresh = resolve })
+    await act(async () => {
+      void mounted.client.invalidateQueries({ queryKey: ['doctor-case', 'scope', 'case-fever'] })
+    })
+    expect(screen.queryByRole('button', { name: /^刷新记录$/ })).toBeNull()
+    expect(screen.getByRole('status').textContent).toContain('记录已更新。')
+    await act(async () => {
+      completeRefresh?.(clinical)
+      await pendingRefresh
+    })
+    expect(screen.queryByRole('button', { name: /^刷新记录$/ })).toBeNull()
+  } finally {
+    completeRefresh?.(clinical)
+    unsubscribe()
+  }
+})

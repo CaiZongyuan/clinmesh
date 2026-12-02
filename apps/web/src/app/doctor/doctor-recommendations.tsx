@@ -106,6 +106,7 @@ const removalSignature = (row: PreparedRow) => row.item === undefined ? clinical
 
 function caseContainsConfirmation(detail: DoctorCaseDetail, result: Awaited<ReturnType<typeof confirmDoctorPreparation>>) {
   if (result.recordIds.length === 0) return false
+  if (detail.encounter?.versionId === undefined) return false
   if (BigInt(detail.encounter.versionId) < BigInt(result.encounterVersion)) return false
   const kind = result.kind
   const version = kind === 'diagnosis' ? detail.diagnosis?.draftVersion : kind === 'prescription' ? detail.medicationConclusion?.draftVersion
@@ -263,7 +264,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   const recordVisible = (request: Submission, result: Awaited<ReturnType<typeof confirmDoctorPreparation>>) => client.getQueriesData<DoctorCaseDetail>({ predicate: query => query.queryKey[0] === 'doctor-case' && query.queryKey.includes(request.state.caseId) })
     .some(([key, clinical]) => {
       const query = client.getQueryState(key)
-      return clinical?.caseId === request.state.caseId && query?.status === 'success' && !query.isInvalidated && query.fetchStatus === 'idle' && caseContainsConfirmation(clinical, result)
+      return clinical?.caseId === request.state.caseId && query?.status === 'success' && caseContainsConfirmation(clinical, result)
     })
   const synchronize = async (result: Awaited<ReturnType<typeof confirmDoctorPreparation>>, request: Submission) => {
     await Promise.all([

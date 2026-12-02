@@ -19,6 +19,14 @@ export const outpatientInvestigationPriceSchema = z.object({
 }).strict()
 export type OutpatientInvestigationPrice = z.infer<typeof outpatientInvestigationPriceSchema>
 
+/** 用户确认检验/检查/影像/病理开立前审阅的服务版本与完整门诊价目；null 明确表示审阅时缺价。 */
+export const reviewedInvestigationServiceSchema = z.object({
+  id: z.string().min(1).max(512),
+  outpatientBilling: outpatientInvestigationPriceSchema.nullable(),
+  version: z.number().int().positive(),
+}).strict()
+export type ReviewedInvestigationService = z.infer<typeof reviewedInvestigationServiceSchema>
+
 /** 财务状态不替代 Clinical Request 的受理、执行和报告状态。 */
 export const outpatientInvestigationBillingSchema = z.object({
   chargeItemId: z.string().min(1),

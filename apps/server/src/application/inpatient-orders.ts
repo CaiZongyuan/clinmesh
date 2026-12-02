@@ -5,6 +5,7 @@ import type { InpatientSurgeryAutoStopOrderPreview } from '@clinmesh/contracts/i
 import { z } from 'zod'
 import { v7 as uuidv7 } from 'uuid'
 import type { ActorContext } from './command-executor.ts'
+import { SHANGHAI_OFFSET_MS, formatShanghaiDateBucket } from '@clinmesh/core/as-of-cutoff'
 import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
 import { inpatientMedicationConfigSchema as medicationConfigSchema, inpatientMedicationMissingFields, resolveCatalogMedicationRoutes } from './inpatient-medication-config.ts'
 import { InpatientError, type InpatientService } from './inpatient-service.ts'
@@ -213,8 +214,20 @@ export class InpatientOrders {
             throw new InpatientError('CATALOG_CONFLICT', '现有有效药品医嘱不允许此药品组合', 409, 'MEDICATION_COMBINATION_NOT_ALLOWED', redLineCheck())
           }
         }
+        const medicationCheck = this.owner.workflow.clinicalQuality.inpatientOrder(this.owner, context, admission.id, admission.patientId, candidate, activeQuality)
+        const indicationCheck = this.owner.workflow.clinicalQuality.checkOrderIndication({
+          asOf: this.owner.virtualTime(context),
+          candidateCodes: [item.id, catalogRow.code],
+          catalogItemId: item.id,
+          context,
+          gate: 'inpatient-order',
+          itemCode: catalogRow.code,
+          orderDisplay: item.display,
+          orderKind: 'medication',
+          subject: { id: admission.id, kind: 'inpatient', patientId: admission.patientId },
+        })
         quality = this.owner.workflow.clinicalQuality.enforce(context, {
-          check: this.owner.workflow.clinicalQuality.inpatientOrder(this.owner, context, admission.id, admission.patientId, candidate, activeQuality),
+          check: this.owner.workflow.clinicalQuality.mergeChecks(medicationCheck, indicationCheck),
           operation: 'inpatient.order.issue',
           override: input.clinicalOverride,
           patientId: admission.patientId,
@@ -237,8 +250,28 @@ export class InpatientOrders {
       } else {
         const item = catalog.services.find(item => item.id === selection.serviceId)
         if (item === undefined || item.version !== selection.serviceVersion) throw new InpatientError('CATALOG_CONFLICT', '住院服务目录或版本无效')
-        const serviceRow = z.object({ config_json: z.string() }).parse(this.owner.database.driver.prepare(
-          'SELECT config_json FROM hospital_service_catalog WHERE workspace_id=? AND epoch=? AND service_id=?').get(context.workspaceId, context.epoch, item.id))
+        const serviceRow = z.object({ code: z.string(), config_json: z.string() }).parse(this.owner.database.driver.prepare(
+          'SELECT code, config_json FROM hospital_service_catalog WHERE workspace_id=? AND epoch=? AND service_id=?').get(context.workspaceId, context.epoch, item.id))
+        const parsedCategory = z.object({ category: z.object({ code: z.string() }).optional() }).safeParse(JSON.parse(serviceRow.config_json) as unknown)
+        const categoryCode = parsedCategory.success ? parsedCategory.data.category?.code : undefined
+        const orderKind = ({
+          EXAMINATION: 'examination',
+          IMAGING: 'imaging',
+          LABORATORY: 'laboratory',
+        } as const)[categoryCode as 'EXAMINATION' | 'IMAGING' | 'LABORATORY'] ?? 'procedure'
+        quality = this.owner.workflow.clinicalQuality.enforceOrderIndication(context, {
+          asOf: this.owner.virtualTime(context),
+          candidateCodes: [serviceRow.code, item.id],
+          catalogItemId: item.id,
+          clinicalOverride: input.clinicalOverride,
+          gate: 'inpatient-order',
+          itemCode: serviceRow.code,
+          operation: 'inpatient.order.issue',
+          orderDisplay: item.display,
+          orderKind,
+          subject: { id: admission.id, kind: 'inpatient', patientId: admission.patientId },
+          subjectReference: `Encounter/${admission.id}`,
+        })
         itemId = item.id
         display = item.display
         catalogVersion = item.version
@@ -402,9 +435,9 @@ export class InpatientOrders {
   }
   expandOrder(context: ActorContext, order: OrderRow, from: string, through: string, effects: Effects) {
     if (order.duration !== 'long' || order.frequency_code === 'PRN' || order.state !== 'verified' || order.verified_at === null) return
-    const first = Math.floor((Date.parse(from) + 28800000) / 86400000), last = Math.floor((Date.parse(through) + 28800000) / 86400000)
+    const first = Math.floor((Date.parse(from) + SHANGHAI_OFFSET_MS) / 86400000), last = Math.floor((Date.parse(through) + SHANGHAI_OFFSET_MS) / 86400000)
     for (let day = first; day <= last; day += 1) for (const hour of medicationScheduledHours(order.frequency_code)) {
-      const time = day * 86400000 + hour * 3600000 - 28800000
+      const time = day * 86400000 + hour * 3600000 - SHANGHAI_OFFSET_MS
       if (time >= Date.parse(order.verified_at)) this.createExecution(context, order, new Date(time).toISOString(), undefined, effects)
     }
   }
@@ -613,4 +646,4 @@ const executionRowSchema = z.object({ execution_id: z.string(), order_id: z.stri
 type OrderRow = z.infer<typeof orderRowSchema>
 type ExecutionRow = z.infer<typeof executionRowSchema>
 type Effects = Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }>
-export function businessDate(time: string) { return new Date(Date.parse(time) + 28800000).toISOString().slice(0,10) }
+export function businessDate(time: string) { return formatShanghaiDateBucket(time) }

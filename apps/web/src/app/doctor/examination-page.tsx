@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { FilePlus2, Trash2 } from 'lucide-react'
 import { ExaminationReportText } from './examination-report-text.tsx'
+import { goldenCaseUnprepopulatedErrorMessage } from '../laboratory-generation-error.ts'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { DoctorCaseDetail, ExaminationRequest } from '@clinmesh/contracts/his'
 import { Alert, AlertTitle, AlertDescription } from '@clinmesh/ui/components/alert'
@@ -294,7 +295,13 @@ export function ExaminationPage({
               {selected.generationError ? (
                 <Alert variant="destructive">
                   <AlertTitle>{zh ? '未取得报告' : 'No report'}</AlertTitle>
-                  <AlertDescription>{selected.generationError.message}</AlertDescription>
+                  <AlertDescription>
+                    {goldenCaseUnprepopulatedErrorMessage(
+                      selected.generationError.code,
+                      zh ? 'zh-CN' : 'en-US',
+                      selected.generationError.message,
+                    ) ?? selected.generationError.message}
+                  </AlertDescription>
                 </Alert>
               ) : null}
               {selected.report ? <ExaminationReportText report={selected.report} locale={locale} /> : null}

@@ -733,6 +733,15 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.payment.recover': '恢复住院结算后待确认补收',
   'inpatient.financial.insurance.cancel': '冲销住院结算后医保待遇',
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇',
+  // 专病底座、跨源患者并档与临床事实核实
+  'admin.disease-packs.activate': '启用专病包进入线上临床运行时',
+  'identity-quarantine.confirm-merge': '确认合并或拒认隔离区跨源患者身份',
+  'doctor.case.clinical-fact-verification.record': '核实或驳回门诊临床事实总账条目',
+  'inpatient.clinical-fact-verification.record': '核实或驳回住院临床事实总账条目',
+  'doctor.case.disease-packs.toggle': '手动切换门诊病例专病包启停状态',
+  'inpatient.disease-packs.toggle': '手动切换住院患者专病包启停状态',
+  'doctor.case.clinical-prompts.dismiss': '带理由忽略门诊临床提示卡或排雷项',
+  'inpatient.clinical-prompts.dismiss': '带理由忽略住院临床提示卡或排雷项',
 }
 
 export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
@@ -826,6 +835,14 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.payment.recover': '查询住院结算后待确认补收原尝试并落库结果。',
   'inpatient.financial.insurance.cancel': '在住院结算后财务更正下追加原医保待遇精确冲销补偿。',
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇并按差额衔接后续收退。',
+  'admin.disease-packs.activate': '校对回归门槛与 7 类公共陷阱全部通过后正式启用目标专病包。',
+  'identity-quarantine.confirm-merge': '核对身份信息与出生日期后确认并档或拒认为不同患者。',
+  'doctor.case.clinical-fact-verification.record': '由门诊接诊医生正式核实或驳回可疑、冲突或外院临床事实条目。',
+  'inpatient.clinical-fact-verification.record': '由住院管床医生正式核实或驳回可疑、冲突或外院临床事实条目。',
+  'doctor.case.disease-packs.toggle': '受审计手动开启、关闭或恢复当前门诊病例的专病包激活状态。',
+  'inpatient.disease-packs.toggle': '受审计手动开启、关闭或恢复当前住院患者的专病包激活状态。',
+  'doctor.case.clinical-prompts.dismiss': '按受控原因编码与理由忽略门诊临床提示卡或单条排雷清单项。',
+  'inpatient.clinical-prompts.dismiss': '按受控原因编码与理由忽略住院临床提示卡或单条排雷清单项。',
 }
 
 export function formatApprovalTitle(op: HisOperationDefinition): string {

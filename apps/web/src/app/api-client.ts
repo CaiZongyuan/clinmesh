@@ -408,7 +408,6 @@ export function selectRole(practitionerRoleId: string): Promise<SessionContext> 
     { practitionerRoleId },
   )
 }
-
 export function getCurrentScenario(signal?: AbortSignal): Promise<ScenarioState> {
   return apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal)
 }

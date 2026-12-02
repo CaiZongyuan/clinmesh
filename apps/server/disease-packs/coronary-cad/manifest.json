@@ -1,0 +1,20 @@
+{
+  "dependencies": [],
+  "fingerprint": "d375a2b5dc5a5769ef4be6118ec72f9e597988c5a0520ddb63a945ceb130c51d",
+  "id": "coronary-cad",
+  "packType": "full",
+  "specialty": "cardiology",
+  "status": "active",
+  "supportedTasks": [
+    "acute-chest-pain-acs",
+    "coronary-revascularization-indication",
+    "pci-preop-guideline-advice",
+    "pci-stent",
+    "contrast-kidney-hydration",
+    "cad-dapt-and-secondary-prevention",
+    "followup-review"
+  ],
+  "titleEn": "Coronary Artery Disease & PCI Pathway",
+  "titleZh": "冠心病与冠脉介入专病包",
+  "version": "2026-11-26.r1"
+}
