@@ -979,6 +979,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       staleLakehouse.close()
     }
     dataGovernance.setBootedModuleHostModules(moduleHost.bootedModules)
+    dataGovernance.setBootSafeModeState(moduleHost.safeMode, moduleHost.lastBootRollback)
 
     const dispatcher = moduleHost.outbox.createDispatcher(database, {
       leaseDurationMs: recommendationTimeoutMs + 5_000,

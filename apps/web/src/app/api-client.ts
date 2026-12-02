@@ -200,6 +200,7 @@ export class ApiClientError extends Error {
   readonly code: string
   readonly conflict: ApiConflict | undefined
   readonly correlationId: string | undefined
+  readonly details: Record<string, unknown> | undefined
   /** 服务端机器可读的拒绝成因（如处方开具拦截的具体原因）；多数错误不携带。 */
   readonly reason: string | undefined
   readonly status: number
@@ -210,16 +211,21 @@ export class ApiClientError extends Error {
     message: string,
     conflict?: ApiConflict,
     correlationId?: string,
-    reasonOrDetails?: string | { reason?: string | undefined; clinicalQuality?: ClinicalQualityCheck | undefined },
+    reasonOrDetails?: string | {
+      reason?: string | undefined
+      clinicalQuality?: ClinicalQualityCheck | undefined
+      details?: Record<string, unknown> | undefined
+    },
   ) {
     super(message)
-    const details = typeof reasonOrDetails === 'string' ? { reason: reasonOrDetails } : reasonOrDetails
+    const extra = typeof reasonOrDetails === 'string' ? { reason: reasonOrDetails } : reasonOrDetails
     this.name = 'ApiClientError'
-    this.clinicalQuality = details?.clinicalQuality
+    this.clinicalQuality = extra?.clinicalQuality
     this.code = code
     this.conflict = conflict
     this.correlationId = correlationId
-    this.reason = details?.reason
+    this.details = extra?.details
+    this.reason = extra?.reason
     this.status = status
   }
 }
@@ -300,7 +306,13 @@ async function parseResponse<Schema extends z.ZodType>(
       parsed.success ? parsed.data.error.message : `Request failed with status ${response.status}`,
       parsed.success ? parsed.data.error.conflict : undefined,
       parsed.success ? parsed.data.error.correlationId ?? correlationId : correlationId,
-      parsed.success ? { reason: parsed.data.error.reason, clinicalQuality: parsed.data.error.clinicalQuality } : undefined,
+      parsed.success
+        ? {
+            reason: parsed.data.error.reason,
+            clinicalQuality: parsed.data.error.clinicalQuality,
+            details: parsed.data.error.details,
+          }
+        : undefined,
     )
   }
   const parsed = schema.safeParse(body)

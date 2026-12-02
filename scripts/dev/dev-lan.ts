@@ -6,7 +6,11 @@ import { isAbsolute, resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { referenceDatabaseIsReady } from '../../apps/server/src/reference-readiness.ts'
-import { runDevelopmentProcesses, type DevelopmentProcess } from './development-processes.ts'
+import {
+  SUPERVISED_RESTART_EXIT_CODE,
+  runDevelopmentProcesses,
+  type DevelopmentProcess,
+} from './development-processes.ts'
 
 export interface DataSourceReadinessDependencies {
   environment: Readonly<Record<string, string | undefined>>
@@ -103,9 +107,11 @@ export function createLanDevelopmentPlan(
         args: ['--filter', '@clinmesh/server', 'dev:prepared'],
         environment: {
           ...resolveServerEnvironmentPaths(resolve(import.meta.dirname, '../..'), environment),
+          CLINMESH_SUPERVISED_RESTART: '1',
           CLINMESH_TRUSTED_ORIGINS: origins.join(','),
         },
         name: 'Server',
+        restartOnExitCodes: [SUPERVISED_RESTART_EXIT_CODE],
       },
       {
         args: ['dev:web', '--', '--host', '0.0.0.0'],

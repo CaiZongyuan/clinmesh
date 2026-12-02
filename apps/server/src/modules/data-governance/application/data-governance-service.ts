@@ -10,6 +10,7 @@ import {
   validateAndSortModules,
   validateToggleOff,
   type ActivatedPacks,
+  type BootRollbackRecord,
   type ClinMeshModuleId,
   type ModuleDefinition,
   type RuntimeAssemblyProfile,
@@ -40,6 +41,7 @@ import {
   type DataFoundationAdapterOptions,
 } from '../infra/data-foundation-adapter.ts'
 import type {
+  AssemblyModuleStatusView,
   AssemblyProfileUpdateResult,
   AssemblyProfileView,
   AssemblyRestartResult,
@@ -218,6 +220,8 @@ export class DataGovernanceService implements DataGovernancePort {
   readonly #adapter: DataFoundationAdapter
   readonly #hospitalCatalog: HospitalCatalogPort
   #bootedModuleHostModules: readonly ClinMeshModuleId[]
+  #safeMode = false
+  #bootRollback: BootRollbackRecord | undefined
   readonly #onSupervisedRestart: SupervisedRestartHandler | undefined
   readonly #now: () => Date
   readonly #activeBootProfile: RuntimeAssemblyProfile
@@ -270,6 +274,11 @@ export class DataGovernanceService implements DataGovernancePort {
 
   setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
     this.#bootedModuleHostModules = [...modules]
+  }
+
+  setBootSafeModeState(safeMode: boolean, lastBootRollback?: BootRollbackRecord): void {
+    this.#safeMode = safeMode
+    this.#bootRollback = lastBootRollback
   }
 
   get catalog() {
@@ -942,14 +951,51 @@ export class DataGovernanceService implements DataGovernancePort {
   getAssemblyProfile(): AssemblyProfileView {
     const desiredProfile = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
     const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
+    const activeSet = new Set<ClinMeshModuleId>(this.#activeBootProfile.enabledModules)
+    const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
+    const desiredSet = new Set<ClinMeshModuleId>(desiredProfile.enabledModules)
+
+    const reverseMap = new Map<ClinMeshModuleId, ClinMeshModuleId[]>()
+    for (const entry of CANONICAL_MODULE_CATALOG) {
+      for (const dep of entry.dependsOn) {
+        const list = reverseMap.get(dep) ?? []
+        list.push(entry.id)
+        reverseMap.set(dep, list)
+      }
+    }
+
+    const modules: AssemblyModuleStatusView[] = CANONICAL_MODULE_CATALOG.map(entry => ({
+      ...entry,
+      requiredBy: [...(reverseMap.get(entry.id) ?? [])].toSorted(),
+      booted: bootedSet.has(entry.id),
+      enabled: desiredSet.has(entry.id),
+      pendingRestart: activeSet.has(entry.id) !== desiredSet.has(entry.id),
+    }))
+
+    const effectiveRollback = this.#bootRollback ?? desiredProfile.lastBootRollback
+    const safeMode = this.#safeMode || effectiveRollback !== undefined
+    const failedModules: ClinMeshModuleId[] = effectiveRollback === undefined
+      ? []
+      : [effectiveRollback.failedModuleId]
+    const lastKnownGoodModules: readonly ClinMeshModuleId[] = [
+      ...(desiredProfile.lastKnownGood?.enabledModules ?? this.#activeBootProfile.lastKnownGood?.enabledModules ?? []),
+    ]
+
     return {
       activeModules: [...this.#activeBootProfile.enabledModules],
       bootedModuleHostModules: [...this.#bootedModuleHostModules],
       desiredProfile,
       pendingRestart: diff.requiresRestart,
+      restartRequired: diff.requiresRestart,
       diff,
       ...(desiredProfile.lastKnownGood === undefined ? {} : { lastKnownGood: desiredProfile.lastKnownGood }),
-      ...(desiredProfile.lastBootRollback === undefined ? {} : { lastBootRollback: desiredProfile.lastBootRollback }),
+      ...(effectiveRollback === undefined ? {} : { lastBootRollback: effectiveRollback }),
+      safeMode,
+      ...(effectiveRollback === undefined ? {} : { safeModeReason: effectiveRollback.reason }),
+      failedModules,
+      lastKnownGoodModules,
+      supervisedRestartAvailable: this.#onSupervisedRestart !== undefined,
+      modules,
       availableModules: CANONICAL_MODULE_CATALOG,
     }
   }

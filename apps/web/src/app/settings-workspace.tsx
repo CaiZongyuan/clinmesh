@@ -1,4 +1,8 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  ArtifactRemotesSettingsPage,
+  ModulesAndPacksSettingsPage,
+} from '../features/data-governance/index.ts'
 import { AppearanceSettingsPage } from './appearance-settings-page.tsx'
 import { ComponentCatalog } from './component-catalog.tsx'
 import { DevReflectionsSettingsPage } from './dev-reflections-settings-page.tsx'
@@ -47,6 +51,14 @@ export function SettingsWorkspace({
         />
       </div>
     )
+  }
+
+  if (activeSection === 'modulesAndPacks') {
+    return <ModulesAndPacksSettingsPage locale={locale} session={session} />
+  }
+
+  if (activeSection === 'artifactRemotes') {
+    return <ArtifactRemotesSettingsPage locale={locale} session={session} />
   }
 
   if (activeSection === 'uiComponents') {

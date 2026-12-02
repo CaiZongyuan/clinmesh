@@ -99,14 +99,28 @@ export interface PackListView {
   }>
 }
 
+export interface AssemblyModuleStatusView extends CanonicalModuleDescriptor {
+  readonly requiredBy: readonly ClinMeshModuleId[]
+  readonly booted: boolean
+  readonly enabled: boolean
+  readonly pendingRestart: boolean
+}
+
 export interface AssemblyProfileView {
   readonly activeModules: readonly ClinMeshModuleId[]
   readonly bootedModuleHostModules: readonly ClinMeshModuleId[]
   readonly desiredProfile: RuntimeAssemblyProfile
   readonly pendingRestart: boolean
+  readonly restartRequired: boolean
   readonly diff: AssemblyChangeDiff
   readonly lastKnownGood?: LastKnownGoodSnapshot
   readonly lastBootRollback?: BootRollbackRecord
+  readonly safeMode: boolean
+  readonly safeModeReason?: string
+  readonly failedModules: readonly ClinMeshModuleId[]
+  readonly lastKnownGoodModules: readonly ClinMeshModuleId[]
+  readonly supervisedRestartAvailable: boolean
+  readonly modules: readonly AssemblyModuleStatusView[]
   readonly availableModules: readonly CanonicalModuleDescriptor[]
 }
 
