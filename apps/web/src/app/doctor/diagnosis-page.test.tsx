@@ -244,10 +244,13 @@ describe('diagnosis workspace', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
     await user.click(screen.getByRole('button', { name: '清空手动草稿' }))
     const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Synthetic storage unavailable') })
-    await user.click(screen.getByRole('button', { name: '确认丢弃' }))
-    expect(screen.getByRole('alertdialog')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toContain('清空失败')
-    storage.mockRestore()
+    try {
+      await user.click(screen.getByRole('button', { name: '确认丢弃' }))
+      const dialog = screen.getByRole('alertdialog')
+      expect(within(dialog).getByRole('alert').textContent).toContain('清空失败')
+    } finally {
+      storage.mockRestore()
+    }
     await user.click(screen.getByRole('button', { name: '确认丢弃' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
