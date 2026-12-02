@@ -1,0 +1,56 @@
+import { Button } from '@clinmesh/ui/components/button'
+import type { ReactNode } from 'react'
+import { PackSourceTag } from '../disease-pack-view.tsx'
+import { getWorkspaceErrorMessage } from '../workspace-error.ts'
+import { getWorkspaceMessages, type WorkspaceLocale } from '../workspace-i18n.ts'
+import type { PackPanelSupport } from './pack-panel-support.tsx'
+import { packDismissLabel, type PackSuggestionRow } from './pack-suggestion-model.ts'
+
+/** 不可勾选的专病包待开行：识别提示（待排诊断）、功能检查或目录里没有对应项目的排雷项。 */
+export function PackPendingRow({ children, locale, onDismiss, pack, row }: {
+  children?: ReactNode
+  locale: WorkspaceLocale
+  onDismiss?: (() => void) | undefined
+  pack: PackPanelSupport
+  row: PackSuggestionRow
+}) {
+  const zh = locale === 'zh-CN'
+  const dismissLabel = packDismissLabel(row) ?? (zh ? '移除' : 'Remove')
+  return <div aria-label={row.label} className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border bg-card px-2.5 py-2" role="group">
+    <div className="min-w-0 basis-[calc(100%-1.75rem)] flex-1">
+      <p className="break-words font-medium">{row.label}</p>
+      {row.subtitle ? <p className="break-words text-xs text-muted-foreground">{row.subtitle}</p> : null}
+      {row.blockedReasonZh ? <p className="break-words text-xs text-muted-foreground">{row.blockedReasonZh}</p> : null}
+      <PackExternalVerify codes={row.itemCodes} locale={locale} pack={pack} />
+    </div>
+    <PackSourceTag purposeZh={row.tipOnly ? zh ? '只提示' : 'Prompt only' : row.purposeZh} titleZh={pack.packTitle(row.packId) ?? (zh ? '专病包' : 'Disease pack')} />
+    {onDismiss ? <Button aria-label={`${dismissLabel}${zh ? '' : ' '}${row.label}`} onClick={onDismiss} size="sm" type="button" variant="ghost">{dismissLabel}</Button> : null}
+    {children}
+  </div>
+}
+
+/** 排雷项已开显示“已开”，已出结果显示结果文字，不再列为待开。 */
+export function PackSettledRows({ locale, pack, rows }: { locale: WorkspaceLocale; pack: PackPanelSupport; rows: readonly PackSuggestionRow[] }) {
+  const zh = locale === 'zh-CN'
+  return rows.length === 0 ? null : <section aria-label={zh ? '专病包排查已开具' : 'Disease pack screening issued'} className="flex min-w-0 flex-col gap-1 text-xs" role="region">
+    {rows.map(row => <p className="break-words text-muted-foreground" key={row.key}>{`${row.label} · ${row.settledText} · ${pack.packTitle(row.packId) ?? (zh ? '专病包' : 'Disease pack')}${row.purposeZh ? ` · ${row.purposeZh}` : ''}`}</p>)}
+  </section>
+}
+
+/** 外院待核实事实的“核实外院结果／诊断”链接；本页核实后改显已核实。 */
+export function PackExternalVerify({ codes, locale, pack }: { codes: readonly string[]; locale: WorkspaceLocale; pack: PackPanelSupport }) {
+  const { done, pending } = pack.externalFactsFor(codes)
+  if (pending.length === 0 && done.length === 0) return null
+  const zh = locale === 'zh-CN'
+  const subject = (fact: { recordType: string }) => fact.recordType === 'Condition' ? zh ? '外院诊断' : 'Outside diagnosis' : zh ? '外院结果' : 'Outside result'
+  return <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground" data-external-verify="">
+    {done.map(fact => <p key={fact.factId}>{zh ? `${subject(fact)}已核实` : `${subject(fact)} verified`}</p>)}
+    {pending.map(fact => <p className="flex flex-wrap items-center gap-x-1" key={fact.factId}>
+      <span>{zh ? `${fact.summary}，核实前不参与评分` : `${fact.summary}; not scored until verified`}</span>
+      <Button className="h-auto p-0 text-xs text-info" disabled={pack.verify.isPending} onClick={() => pack.verify.run(fact)} size="sm" type="button" variant="link">
+        {zh ? `核实${subject(fact)}` : `Verify ${subject(fact).toLowerCase()}`}
+      </Button>
+      {pack.verify.failedFactId === fact.factId && pack.verify.error !== null ? <span className="text-destructive" role="alert">{getWorkspaceErrorMessage(pack.verify.error, getWorkspaceMessages(locale))}</span> : null}
+    </p>)}
+  </div>
+}

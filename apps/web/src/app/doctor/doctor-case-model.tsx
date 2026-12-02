@@ -643,13 +643,14 @@ export function useDoctorCaseModel({
     onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
   })
   const issueRequest = useMutation({
-    mutationFn: ({ caseId }: { caseId: string }) => {
+    mutationFn: ({ caseId, clinicalOverride }: { caseId: string; clinicalOverride?: ClinicalOverrideInput | undefined }) => {
       const current = detail.data
       const requestState = current?.laboratoryRequests
       if (current?.caseId !== caseId || requestState?.draft === undefined) {
         throw new Error(messages.consultationUnavailable)
       }
       return issueLaboratoryRequest({
+        clinicalOverride,
         encounterId: current.encounter.id,
         encounterVersion: current.encounter.versionId,
         expectedDraftVersion: requestState.draftVersion,

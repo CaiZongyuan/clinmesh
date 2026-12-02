@@ -7,6 +7,8 @@ import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { CheckCircleIcon, ChevronDownIcon, CircleIcon, ListChecksIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { buildOutpatientClinicalScoreRevision } from '../clinical-scores-panel.tsx'
+import { DiseasePackPopover } from '../disease-pack-popover.tsx'
 import type { WorkspaceLocale, WorkspaceMessages } from '../workspace-i18n.ts'
 import { completionGoToLabel, encounterCompletionItemLabel, encounterCompletionTargetSectionLabel } from './completion-checklist.tsx'
 import type { DoctorPreparationJob, DraftPreferences } from './doctor-preparation-state.tsx'
@@ -31,8 +33,8 @@ export function readyRecommendationCount(
   return 0
 }
 
-/** 患者头部的事实标签：生命体征与可展开的完诊清单，点击跳到对应页签。 */
-export function DoctorAssistantSummary({ completion, detail, locale, messages, onNavigateToCompletionTarget }: {
+/** 患者头部的事实标签：生命体征、可展开的完诊清单与专病包，点击跳到对应页签。 */
+export function DoctorAssistantSummary({ completion, detail, locale, messages, onNavigateToCompletionTarget, scope }: {
   completion: SuggestionCompletionView
   detail: DoctorCaseDetail
   clinicalDocument?: ClinicalDocumentContent | undefined
@@ -72,6 +74,9 @@ export function DoctorAssistantSummary({ completion, detail, locale, messages, o
   const completionActive = detail.encounter.status === 'in-progress'
   const chip = 'h-6 gap-1 rounded-md px-2 text-xs font-normal'
   if (vitals === undefined && !completionActive) return <></>
+  // 报告、诊断、处方变化时换 key 重取，借用现有详情轮询，不新增轮询。
+  const packs = <DiseasePackPopover canWrite={completionActive} chipClassName={cn(chip, 'border-info/40 bg-background/80 text-info')} locale={locale}
+    revision={buildOutpatientClinicalScoreRevision(detail)} scope={scope} target={{ caseId: detail.caseId, kind: 'outpatient' }} />
   return (
     <div className="flex min-w-0 flex-col gap-1.5 px-4 pb-2">
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -135,6 +140,7 @@ export function DoctorAssistantSummary({ completion, detail, locale, messages, o
             </SectionState>
           </section> : null}
         </div> : null}
+        {packs}
       </div>
     </div>
   )

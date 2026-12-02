@@ -10,8 +10,11 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import { useId, useState } from 'react'
-import { getOrderSetDrafts } from './api-client.ts'
+import { getOrderSetDrafts, type DiseasePackTarget } from './api-client.ts'
+import { useClinicalPrompts, useDismissClinicalPrompt } from './disease-pack-queries.ts'
+import { PackDismissedLine, PackDismissForm, PackSourceTag } from './disease-pack-view.tsx'
 import { getWorkspaceErrorMessage } from './workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from './workspace-i18n.ts'
 import { WorkspaceSelect } from './workspace-select.tsx'
@@ -149,4 +152,44 @@ export function OrderSetSelectorBar({
       ) : null}
     </div>
   )
+}
+
+/** 套用组套后按所选组套读取 order-draft-select 提示卡；只取挂靠到药品行的 order-set-risk 卡，含已不采纳的以便留痕显示。 */
+export function useOrderSetRisks(target: OrderSetTarget, scope: unknown) {
+  const [templateId, setTemplateId] = useState<string>()
+  const packTarget: DiseasePackTarget = target.scope === 'outpatient'
+    ? { caseId: target.caseId, kind: 'outpatient' }
+    : { admissionId: target.admissionId, kind: 'inpatient' }
+  const prompts = useClinicalPrompts(
+    packTarget,
+    scope,
+    { includeDismissed: true, selectedTemplateId: templateId, timing: 'order-draft-select' },
+    { enabled: templateId !== undefined },
+  )
+  const dismiss = useDismissClinicalPrompt(packTarget, scope)
+  const cards = prompts.data?.cards.filter(card => card.category === 'order-set-risk') ?? []
+  return { cardsFor: (catalogItemId: string) => cards.filter(card => card.attachTargets?.catalogItemIds.includes(catalogItemId)), dismiss, setTemplateId }
+}
+export type OrderSetRisks = ReturnType<typeof useOrderSetRisks>
+
+function OrderSetRiskNote({ card, locale, risks }: { card: ClinicalPromptCard; locale: WorkspaceLocale; risks: OrderSetRisks }) {
+  const zh = locale === 'zh-CN'
+  const [open, setOpen] = useState(false)
+  const { dismiss } = risks
+  if (card.dismissal) {
+    return <PackDismissedLine data-order-set-risk="dismissed" label={card.summary} locale={locale} note={card.dismissal.note} />
+  }
+  return <div className="flex min-w-0 flex-col gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs" data-order-set-risk="">
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+      <PackSourceTag titleZh={card.source.label} />
+      <span className="min-w-0 flex-1 break-words">{card.detail}</span>
+      {open ? null : <Button onClick={() => setOpen(true)} size="sm" type="button" variant="ghost">{zh ? '不采纳' : 'Dismiss'}</Button>}
+    </div>
+    {open ? <PackDismissForm dismiss={dismiss} locale={locale} onCancel={() => setOpen(false)} target={{ cardId: card.cardId, packId: card.packId ?? null }} timing="order-draft-select" /> : null}
+  </div>
+}
+
+/** 挂在药品行下方；没有挂靠到该目录项的风险卡时不渲染。 */
+export function OrderSetRiskNotes({ catalogItemId, locale, risks }: { catalogItemId: string; locale: WorkspaceLocale; risks: OrderSetRisks }) {
+  return <>{risks.cardsFor(catalogItemId).map(card => <OrderSetRiskNote card={card} key={card.cardId} locale={locale} risks={risks} />)}</>
 }

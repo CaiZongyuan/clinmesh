@@ -26,7 +26,6 @@ import {
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
-import type { GuidelineDocument } from '../src/application/guideline-corpus.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import {
   createPciPaymentDrgFixture,
@@ -35,6 +34,7 @@ import {
   type PciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
+import { pciGuidelineDocuments } from './fixtures/dsap-browser.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
@@ -60,80 +60,6 @@ function readSafetyBlockAuditRows(
       ruleId: detail.ruleId,
     }
   })
-}
-
-const pciParagraphs = [
-  'In patients undergoing PCI, DES should be used in preference to BMS. Synthetic test passage; assess the clinical population.',
-  'IVUS can be useful, particularly in left main or complex coronary artery stenting. OCT is a reasonable alternative, except in ostial left main disease.',
-  'Evaluate both proximal and distal reference segments, with lumen, EEM, and plaque measurements. With manual pullback, length cannot be measured without a longitudinal acquisition.',
-]
-
-function pciGuidelineDocuments(): GuidelineDocument[] {
-  return [
-    {
-      hash: '9843131ad84f9a261ceb8857025e656a067496472edabfb6bd2b6297f2c5ff0e',
-      id: 'coronary-10-2021',
-      pages: [35, 36],
-      texts: pciParagraphs.slice(0, 2),
-      title: '2021 ACC/AHA/SCAI 血运重建指南',
-    },
-    {
-      hash: 'c2018438f6bfe9abf39cdfa813f6a6312de858bb6047ce18d9a01bff222ae9ad',
-      id: 'coronary-15-2021',
-      pages: [6],
-      texts: pciParagraphs.slice(2),
-      title: '合成CVIT测量共识测试原文',
-    },
-    {
-      hash: '02c7080308bc64e9c499f8ba01f70a572127aee069f256e19937c9749a55f9e9',
-      id: 'coronary-24-2021',
-      pages: [3],
-      texts: ['双联抗血小板治疗需评估出血风险，PRECISE-DAPT 评分≥25 分患者应考虑缩短 DAPT 疗程。'],
-      title: '冠心病双联抗血小板治疗中国专家共识（2021）',
-    },
-    {
-      hash: 'ed1502f49449419eb1d540e289e15715ea5f58b40a0dc71af281a08e69ed5139',
-      id: 'coronary-31-2019',
-      pages: [2],
-      texts: ['急性胸痛患者应在首诊 10 min 内行标准 12 导联心电图检查并同步完善心肌标志物。'],
-      title: '急性冠脉综合征急诊快速诊治指南（2019）',
-    },
-    {
-      hash: '332e74aa189a08a56053e38cc8deea8b07aeeb1903770a2b41248692cce77c0e',
-      id: 'coronary-20-2021',
-      pages: [4],
-      texts: ['对比剂剂量与 eGFR 的比值不能大于 3.7，必要时术前充分水化保护肾功能。'],
-      title: '经动脉心血管介入诊治中含碘对比剂相关不良反应防治的中国专家共识（2021）',
-    },
-    {
-      hash: '703136f8921a50cb40c5db7c9033da9c5a21fe3ae7d957d0e60f67492812367b',
-      id: 'coronary-32-2018',
-      pages: [7],
-      texts: ['稳定性冠心病二级预防推荐以 LDL-C 为首要干预靶点，并结合他汀与依折麦布达标管理。'],
-      title: '稳定性冠心病诊断与治疗指南（2018）',
-    },
-  ].map(item => ({
-    passages: item.pages.map((page, index) => ({
-      locator: `PDF 物理第 ${page} 页`,
-      text: item.texts[index]!,
-    })),
-    source: {
-      documentType: 'guideline',
-      format: 'pdf',
-      id: item.id,
-      license: { id: 'CC0', url: 'https://example.test/license', usage: 'open' },
-      population: 'adult',
-      publisher: '合成验收机构',
-      scope: '仅用于合成HTTP合同，非真实临床原件',
-      sha256: item.hash,
-      specialty: 'cardiology',
-      status: 'active',
-      title: item.title,
-      topics: [],
-      url: `https://example.test/${item.id}`,
-      version: item.id === 'coronary-31-2019' ? '2019' : item.id === 'coronary-32-2018' ? '2018' : '2021',
-    },
-  }))
 }
 
 describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Safety Filter', () => {

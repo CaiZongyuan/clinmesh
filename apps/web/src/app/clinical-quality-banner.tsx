@@ -13,7 +13,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { CircleAlertIcon } from 'lucide-react'
-import { useId, useState } from 'react'
+import { Fragment, useId, useState } from 'react'
 import { ApiClientError } from './api-client.ts'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 import { WorkspaceSelect } from './workspace-select.tsx'
@@ -39,17 +39,28 @@ export function extractClinicalQualityError(err: unknown) {
 }
 
 export function QualityFindingList({ items, destructive }: { items: readonly (ClinicalQualityAlert | ClinicalQualityRedLine)[]; destructive?: boolean }) {
-  return <ul className="flex min-w-0 flex-col gap-1">{items.map((it, i) => (
-    <li key={`${it.code}-${it.catalogItemId ?? i}`} className="flex flex-wrap items-baseline gap-1.5 text-sm">
-      <Badge variant={destructive ? 'destructive' : 'outline'}>{it.code}</Badge>
-      <span>{it.message}</span>
-      {it.evidence.length > 0 ? <span className="text-xs text-muted-foreground">（{it.evidence.map(e => `${e.label} ${e.reference}`).join('；')}）</span> : null}
+  return <ul className="flex min-w-0 flex-col gap-1">{items.map((it, i) => {
+    // 有“需要／已查到／判断”三段时只显示中文依据，不露出内部编码、规则 ID 与 FHIR 引用。
+    const basis = 'basis' in it ? it.basis : undefined
+    return <li key={`${it.code}-${it.catalogItemId ?? i}`} className="flex flex-wrap items-baseline gap-1.5 text-sm">
+      {basis ? <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+        {([['需要', basis.needZh], ['已查到', basis.foundZh], ['判断', basis.judgementZh]] as const).map(([label, text]) => <Fragment key={label}>
+          <dt className="font-medium text-muted-foreground">{label}</dt>
+          <dd className="min-w-0 break-words">{text}</dd>
+        </Fragment>)}
+      </dl> : <>
+        <Badge variant={destructive ? 'destructive' : 'outline'}>{it.code}</Badge>
+        <span>{it.message}</span>
+        {it.evidence.length > 0 ? <span className="text-xs text-muted-foreground">（{it.evidence.map(e => `${e.label} ${e.reference}`).join('；')}）</span> : null}
+      </>}
     </li>
-  ))}</ul>
+  })}</ul>
 }
 
-export function ClinicalOverrideFields({ disabled = false, id, locale, note, setNote, reason, setReason }: {
+export function ClinicalOverrideFields({ disabled = false, id, locale, note, setNote, reason, setReason, reasonLabel }: {
   disabled?: boolean | undefined
+  /** 原因栏标签；默认“受控越权原因”，不采纳提示卡等非越权场景自带。 */
+  reasonLabel?: string | undefined
   id: string
   locale: WorkspaceLocale
   note: string
@@ -60,7 +71,7 @@ export function ClinicalOverrideFields({ disabled = false, id, locale, note, set
   const zh = locale === 'zh-CN'
   return <div className="grid min-w-0 gap-2 sm:grid-cols-2">
     <Field>
-      <FieldLabel htmlFor={`${id}-r`}>{zh ? '受控越权原因' : 'Override reason'}</FieldLabel>
+      <FieldLabel htmlFor={`${id}-r`}>{reasonLabel ?? (zh ? '受控越权原因' : 'Override reason')}</FieldLabel>
       <WorkspaceSelect disabled={disabled} id={`${id}-r`} items={clinicalOverrideReasonSchema.options.map(v => ({ value: v, label: reasonCopy[v][zh ? 0 : 1] }))}
         onValueChange={setReason} placeholder={zh ? '请选择临床原因' : 'Choose clinical reason'} value={reason} wrapLabels />
     </Field>

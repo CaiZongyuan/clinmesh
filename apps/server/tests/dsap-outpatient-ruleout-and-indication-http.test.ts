@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -23,8 +23,6 @@ import {
   commandResponseSchema,
   createPatientResponseSchema,
   doctorCaseDetailSchema,
-  examinationRequestDraftResponseSchema,
-  issueExaminationRequestResponseSchema,
   issueLaboratoryRequestResponseSchema,
   laboratoryRequestDraftResponseSchema,
   orderHospitalServiceResponseSchema,
@@ -36,8 +34,6 @@ import {
 } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema } from '@clinmesh/contracts/inpatient-surgery'
-import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
-import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import {
@@ -49,17 +45,19 @@ import {
 } from './fixtures/imaging-scenario.ts'
 import { installSyntheticPathologySlides } from './fixtures/pathology-catalog.ts'
 import { breastCaseBundle } from './fixtures/pathology-scenario.ts'
-import {
-  satisfyOutpatientOrderPrerequisites,
-  signInitialOutpatientDocument,
-} from './fixtures/outpatient-order-gate.ts'
+import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
+import {
+  buildDsapReferenceDb,
+  confirmOutpatientDiagnoses,
+  dispatchAll,
+  orderAndCompleteExam as orderAndCompleteExamWith,
+  postJson,
+  startGoldenOutpatientVisit,
+} from './fixtures/dsap-browser.ts'
 
 type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
 
-const wstSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026'
-const panelSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/laboratory-panel-cn'
-const datasetReleaseId = 'laboratory-cn@2026-09-01.r1'
 const demoPassword = 'Synthetic-Demo-Password-2026!'
 const SHA_A = 'a'.repeat(64)
 
@@ -70,292 +68,16 @@ afterEach(async () => {
   }
 })
 
-async function buildDsapReferenceDb(directory: string) {
-  const referenceDatabasePath = join(directory, 'reference.sqlite')
-  const upperRule = (high: number, simulationLow: number) => ({
-    high,
-    notes: '合成成人参考上限',
-    referenceKind: 'upper-bound' as const,
-    sex: 'all' as const,
-    simulationHigh: high,
-    simulationLow,
-    sourceLocation: '表 1',
-    sourceStandard: 'WS/T 886-2026',
-    sourceType: 'project-curated' as const,
-    sourceVersion: '2026-09-01',
-  })
-  const rangeRule = (low: number, high: number) => ({
-    high,
-    low,
-    notes: '合成成人参考区间',
-    referenceKind: 'range' as const,
-    sex: 'all' as const,
-    simulationHigh: high,
-    simulationLow: low,
-    sourceLocation: '表 1',
-    sourceStandard: 'WS/T 886-2026',
-    sourceType: 'national-standard' as const,
-    sourceVersion: '2026',
-  })
-  const testItem = (
-    code: string,
-    display: string,
-    specimen: string,
-    unitCode: string,
-    precision: number,
-    rules: Array<ReturnType<typeof rangeRule> | ReturnType<typeof upperRule>>,
-  ) => ({
-    concept: {
-      code,
-      display,
-      domain: 'laboratory' as const,
-      id: `wst-886:2026:${code}`,
-      sourceLocator: `synthetic:laboratory-cn:test:${code}`,
-      status: 'active' as const,
-      system: wstSystem,
-      version: '2026',
-    },
-    definition: {
-      adultReferenceRules: rules,
-      alternateCodings: [],
-      analyte: display,
-      category: '临床检验',
-      conceptId: `wst-886:2026:${code}`,
-      datasetReleaseId,
-      healthyStrategy: 'uniform' as const,
-      kind: 'laboratory-cn-test' as const,
-      precision,
-      resultKind: 'quantity' as const,
-      scale: '定量',
-      sourceLocator: `synthetic:laboratory-cn:test:${code}`,
-      sourceVersion: '2026',
-      specimen,
-      unit: { code: unitCode, display: unitCode, system: 'http://unitsofmeasure.org' as const },
-    },
-  })
-  const panelItem = (code: string, display: string, specimen: string, members: string[]) => ({
-    concept: {
-      code,
-      display,
-      domain: 'laboratory' as const,
-      id: `laboratory-panel-cn:2026-09-01:${code}`,
-      sourceLocator: `synthetic:laboratory-cn:panel:${code}`,
-      status: 'active' as const,
-      system: panelSystem,
-      version: '2026-09-01',
-    },
-    definition: {
-      conceptId: `laboratory-panel-cn:2026-09-01:${code}`,
-      datasetReleaseId,
-      kind: 'laboratory-cn-panel' as const,
-      notes: display,
-      sourceLocation: '检验组合',
-      sourceLocator: `synthetic:laboratory-cn:panel:${code}`,
-      sourceType: 'project-authored' as const,
-      sourceVersion: '2026-09-01',
-      specimen,
-    },
-    members: members.map((memberCode, index) => ({
-      memberConceptId: `wst-886:2026:${memberCode}`,
-      memberOrder: index + 1,
-      panelConceptId: `laboratory-panel-cn:2026-09-01:${code}`,
-      relationship: 'contains' as const,
-      sourceLocator: `synthetic:laboratory-cn:panel:${code}:${index + 1}`,
-    })),
-  })
 
-  const tests = [
-    testItem('2100104A', '肌酸激酶同工酶测定', '血清、血浆', 'U/L', 1, [upperRule(24, 2)]),
-    testItem('2100304A', '肌红蛋白测定', '血清、血浆', 'ng/mL', 1, [upperRule(72, 10)]),
-    testItem('2100404A', '心肌肌钙蛋白I测定', '血清、血浆', 'ng/mL', 3, [upperRule(0.04, 0.002)]),
-    testItem('2100404B', '高敏心肌肌钙蛋白I测定', '血清、血浆', 'ng/L', 1, [upperRule(26, 4)]),
-    testItem('2100504A', '心肌肌钙蛋白T测定', '血清、血浆', 'ng/mL', 3, [upperRule(0.014, 0.003)]),
-    testItem('2100604A', '脑利钠肽测定', '血清、血浆', 'ng/L', 1, [upperRule(100, 5)]),
-    testItem('2100704A', '氨基末端脑利钠肽前体测定', '血清、血浆', 'ng/L', 0, [upperRule(125, 15)]),
-    testItem('1700404A', '血清肌酐测定', '血清、血浆', 'umol/L', 1, [rangeRule(59, 104)]),
-    testItem('0500103A', '凝血酶原时间测定', '血浆', 's', 1, [rangeRule(11, 14)]),
-    testItem('0500203A', '活化部分凝血活酶时间测定', '血浆', 's', 1, [rangeRule(25, 37)]),
-    testItem('0501703A', 'D-二聚体测定', '血浆', 'mg/L', 2, [upperRule(0.5, 0.05)]),
-  ]
-  const panels = [
-    panelItem('CN-LAB-CARDIAC', '心肌损伤标志物组合', '血清、血浆', ['2100104A', '2100304A', '2100404A', '2100504A', '2100604A', '2100704A']),
-    panelItem('CN-LAB-COAGULATION', '凝血筛查组合', '血浆', ['0500103A', '0500203A']),
-  ]
-  const diagnosisConcepts = [
-    { code: 'R07.3', display: '其他胸痛', row: 14001 },
-    { code: 'R10.1', display: '上腹痛', row: 14002 },
-    { code: 'E11.9', display: '2 型糖尿病', row: 14003 },
-    { code: 'Z33', display: '妊娠状态', row: 15010 },
-  ].map(({ code, display, row }) => ({
-    code,
-    display,
-    domain: 'diagnosis' as const,
-    id: `nhsa-diagnosis:nhc-icd10-clinical@2022.r4:${code}`,
-    sourceLocator: `cn-health:nhc-icd10-clinical@2022.r4:diagnosis:${row}`,
-    status: 'active' as const,
-    system: 'urn:clinmesh:reference:nhsa-diagnosis',
-    version: '2022',
-  }))
-
-  const artifactJson = `${JSON.stringify({
-    concepts: [...diagnosisConcepts, ...tests.map(item => item.concept), ...panels.map(item => item.concept)],
-    laboratoryDefinitions: [...tests.map(item => item.definition), ...panels.map(item => item.definition)],
-    laboratoryPanelMembers: panels.flatMap(item => item.members),
-    laboratorySpecimens: [],
-    laboratoryUnits: [],
-    schemaVersion: '1',
-  })}\n`
-  const manifestPath = join(directory, 'dsap-s9-release.json')
-  await writeFile(join(directory, 'dsap-s9-reference.json'), artifactJson)
-  await writeFile(manifestPath, `${JSON.stringify({
-    createdAt: '2026-09-02T00:00:00.000Z',
-    releaseId: 'dsap-s9-pack-reference-v1',
-    schemaVersion: '1',
-    sources: [{
-      acquisitionMethod: 'generated',
-      artifactPath: 'dsap-s9-reference.json',
-      checksum: createHash('sha256').update(artifactJson).digest('hex'),
-      licenseId: 'LicenseRef-Synthetic-Test',
-      retrievedAt: '2026-09-02T00:00:00.000Z',
-      sourceId: 'cn-health-laboratory-cn',
-      sourceUrl: 'https://example.test/laboratory-cn',
-      upstreamVersion: '2026-09-01',
-    }],
-  })}\n`)
-  await runReferenceDatabaseCli(['migrate', '--database', referenceDatabasePath])
-  await runReferenceDatabaseCli(['import', '--database', referenceDatabasePath, '--manifest', manifestPath])
-  return referenceDatabasePath
-}
-
-async function postJson(runtime: Runtime, path: string, cookie: string, body: unknown, method: 'POST' | 'PUT' = 'POST') {
-  return runtime.app.request(path, {
-    body: JSON.stringify(body),
-    headers: {
-      'content-type': 'application/json',
-      cookie,
-      'idempotency-key': randomUUID(),
-      origin: 'http://localhost',
-    },
-    method,
-  })
-}
-
-async function dispatchAll(runtime: Runtime) {
-  while ((await runtime.dispatcher.dispatchOnce()) !== undefined) {
-    // drain queued jobs
-  }
-}
-
-async function startGoldenOutpatientVisit(
-  runtime: Runtime,
-  cookies: { admin: string; doctor: string; triage: string },
-  preparedCases: z.infer<typeof authoredCasePackPrepareResponseSchema>['data']['cases'],
-  draftId: string,
-  chiefComplaint: string,
-  acuityCode: 'level-1' | 'level-2' | 'level-3' | 'level-4' = 'level-3',
-) {
-  const entry = preparedCases.find(item => item.draftId === draftId)!
-  expect(entry?.case?.status).toBe('brief-ready')
-  const syntheticCase = syntheticCaseInstanceSchema.parse(await (await runtime.app.request(
-    `/api/sim/v1/synthetic-cases/${entry.case!.caseId}`,
-    { headers: { cookie: cookies.admin } },
-  )).json())
-  const registration = registrationCatalogSchema.parse(await (await runtime.app.request(
-    '/api/his/v1/catalogs/registration',
-    { headers: { cookie: cookies.admin } },
-  )).json())
-  const started = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await postJson(
-    runtime,
-    `/api/his/v1/synthetic-cases/${syntheticCase.caseId}/actions/start-outpatient-visit`,
-    cookies.admin,
-    {
-      activeBriefRevision: syntheticCase.activeBriefRevision,
-      departmentId: registration.departments[0]!.id,
-      expectedCaseRevision: syntheticCase.revision,
-      locationId: registration.locations[0]!.id,
-      visitDate: registration.virtualDate,
-      visitTypeId: registration.visitTypes[0]!.id,
-    },
-  )).json()).data
-
-  const triage = triageResponseSchema.parse(await (await postJson(
-    runtime,
-    `/api/his/v1/encounters/${started.encounterId}/actions/record-triage`,
-    cookies.triage,
-    {
-      expectedVersions: { [`Encounter/${started.encounterId}`]: '1', [`Task/${started.queueTaskId}`]: '1' },
-      input: {
-        acuityCode,
-        bloodPressure: { diastolicMmHg: 76, systolicMmHg: 122 },
-        chiefComplaint,
-        oxygenSaturationPct: 98,
-        pulseBpm: 78,
-        respirationBpm: 16,
-        temperatureC: 36.6,
-      },
-    },
-  )).json()).data
-
-  const firstVisit = await postJson(
-    runtime,
-    `/api/his/v1/encounters/${started.encounterId}/actions/start-first-visit`,
-    cookies.doctor,
-    {
-      expectedVersions: { [`Encounter/${started.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1' },
-      input: {},
-    },
-  )
-  expect(firstVisit.status, await firstVisit.clone().text()).toBe(200)
-  return started
-}
-
-async function orderAndCompleteExam(
+const orderAndCompleteExam = (
   runtime: Runtime,
   doctorCookie: string,
   caseId: string,
   encounterId: string,
   serviceId: 'examination-ecg-12-lead' | 'examination-tte',
   indication: string,
-) {
-  const fetchDetail = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
-    `/api/his/v1/doctor/cases/${caseId}`,
-    { headers: { cookie: doctorCookie } },
-  )).json())
-  const before = await fetchDetail()
-  const saved = examinationRequestDraftResponseSchema.parse(await (await postJson(
-    runtime,
-    `/api/his/v1/encounters/${encounterId}/examination-request/draft`,
-    doctorCookie,
-    {
-      expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
-      input: {
-        expectedDraftVersion: before.examinationRequests?.draftVersion ?? 0,
-        indication,
-        serviceId,
-      },
-    },
-    'PUT',
-  )).json()).data
-  const afterDraft = await fetchDetail()
-  const issuedRes = await postJson(
-    runtime,
-    `/api/his/v1/encounters/${encounterId}/examination-request/actions/issue`,
-    doctorCookie,
-    {
-      expectedVersions: { [`Encounter/${encounterId}`]: afterDraft.encounter.versionId },
-      input: { expectedDraftVersion: saved.draftVersion },
-    },
-  )
-  expect(issuedRes.status, await issuedRes.clone().text()).toBe(200)
-  const issued = issueExaminationRequestResponseSchema.parse(await issuedRes.json()).data.request
-  await payOutpatientInvestigation(runtime, {
-    caseId,
-    category: 'examination',
-    chargeItemId: issued.billing!.chargeItemId,
-  })
-  await dispatchAll(runtime)
-  return (await fetchDetail()).examinationRequests!.requests.find(req => req.id === issued.id)!
-}
+) => orderAndCompleteExamWith(runtime, doctorCookie, caseId, encounterId, serviceId, indication,
+  input => payOutpatientInvestigation(runtime, input))
 
 async function orderAndCompleteLab(
   runtime: Runtime,
@@ -405,44 +127,6 @@ async function orderAndCompleteLab(
   return (await fetchDetail()).laboratoryRequests!.requests.find(req => req.id === issued.id)!
 }
 
-async function confirmOutpatientDiagnoses(
-  runtime: Runtime,
-  doctorCookie: string,
-  caseId: string,
-  encounterId: string,
-  entries: Array<{ catalogItemId: string; role: 'primary' | 'secondary' }>,
-) {
-  const signed = await signInitialOutpatientDocument(runtime, doctorCookie, caseId)
-  const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
-    `/api/his/v1/doctor/cases/${caseId}`,
-    { headers: { cookie: doctorCookie } },
-  )).json())
-  const draftRes = await postJson(
-    runtime,
-    `/api/his/v1/encounters/${encounterId}/diagnosis/draft`,
-    doctorCookie,
-    {
-      expectedVersions: { [`Encounter/${encounterId}`]: signed.encounterVersion },
-      input: {
-        entries,
-        expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
-      },
-    },
-    'PUT',
-  )
-  expect(draftRes.status, await draftRes.clone().text()).toBe(200)
-  const draft = z.object({ data: z.object({ draftVersion: z.number() }) }).parse(await draftRes.json()).data
-  const confirmRes = await postJson(
-    runtime,
-    `/api/his/v1/encounters/${encounterId}/diagnosis/actions/confirm`,
-    doctorCookie,
-    {
-      expectedVersions: { [`Encounter/${encounterId}`]: signed.encounterVersion },
-      input: { expectedDraftVersion: draft.draftVersion },
-    },
-  )
-  expect(confirmRes.status, await confirmRes.clone().text()).toBe(200)
-}
 
 describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapplicable Boundary & Indication Yellow Cards', () => {
   it('executes rule-out checklist, audited SQLite pack exit & re-enable, pregnancy inapplicable boundary, CTA yellow card, and inpatient CAG without LLM calls', async () => {
@@ -452,7 +136,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     let llmCallCount = 0
 
     const runtimeOptions = {
-      activeReferenceReleaseId: 'dsap-s9-pack-reference-v1',
+      activeReferenceReleaseId: 'dsap-pack-reference-v1',
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       chatCompletionsProvider: {
@@ -1432,7 +1116,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     })
 
     const runtime = await createClinMeshRuntime({
-      activeReferenceReleaseId: 'dsap-s9-pack-reference-v1',
+      activeReferenceReleaseId: 'dsap-pack-reference-v1',
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
@@ -1545,7 +1229,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-direct-order-'))
     const referenceDatabasePath = await buildDsapReferenceDb(directory)
     const runtime = await createClinMeshRuntime({
-      activeReferenceReleaseId: 'dsap-s9-pack-reference-v1',
+      activeReferenceReleaseId: 'dsap-pack-reference-v1',
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       chatCompletionsProvider: {
@@ -1766,7 +1450,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-hs-ruleout-'))
     const referenceDatabasePath = await buildDsapReferenceDb(directory)
     const runtime = await createClinMeshRuntime({
-      activeReferenceReleaseId: 'dsap-s9-pack-reference-v1',
+      activeReferenceReleaseId: 'dsap-pack-reference-v1',
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       chatCompletionsProvider: {

@@ -365,7 +365,8 @@ describe('diagnosis workspace', () => {
     const mounted = render(content(true)), user = userEvent.setup()
     for (const index of [0, 1, 0]) {
       const panel = within(screen.getByRole('region', { name: '待确认诊断' }))
-      await user.click(panel.getAllByRole('button', { name: '调整' })[index]!)
+      // 助手建议读完前后按钮名分别为“调整”和“核对”，两种时序下行为相同。
+      await user.click(panel.getAllByRole('button', { name: /^(调整|核对)$/ })[index]!)
       const form = within(screen.getByRole('dialog', { name: '调整项目' }))
       await user.click(form.getByRole('button', { name: '主诊断' }))
       await user.click(form.getByRole('button', { name: '保留本次调整' }))
