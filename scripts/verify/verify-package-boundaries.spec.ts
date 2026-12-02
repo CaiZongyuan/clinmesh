@@ -592,4 +592,52 @@ export const bVal = aVal
     const populatedAppResult = verifyPackageBoundaries(populatedAppDirFixture)
     expect(populatedAppResult.errors.some(e => e.includes('apps/web/src/app') && e.includes('retired'))).toBe(true)
   })
+
+  it('enforces M7a Mirage lazy-isolation boundaries across data-foundation and apps/server/src/**', () => {
+    const badFixture = createFixture({
+      'packages/data-foundation/src/leak-mirage.ts': `
+import { Workspace } from '@struktoai/mirage-node'
+import { createClinMeshMirageWorkspace } from '@clinmesh/agent-mirage/vfs'
+export const leaked = [Workspace, createClinMeshMirageWorkspace]
+`,
+      'apps/server/src/modules/agent-mirage/ports.ts': 'export interface AgentMiragePort { close(): void }\n',
+      'apps/server/src/modules/agent-mirage/index.ts': 'export const mirageSvc = 1\n',
+      'apps/server/src/runtime.ts': `
+import { mirageSvc } from './modules/agent-mirage/index.ts'
+import { Workspace } from '@struktoai/mirage-node'
+export const eager = [mirageSvc, Workspace]
+`,
+      'apps/server/src/modules/agent-runtime/application/leak.ts': `
+import { createClinMeshVirtualCli } from '@clinmesh/agent-mirage/cli'
+export const badCli = createClinMeshVirtualCli
+`,
+    })
+
+    const badResult = verifyPackageBoundaries(badFixture)
+    expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@clinmesh/agent-mirage/vfs'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('lazy dynamic import'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/leak.ts') && e.includes('@clinmesh/agent-mirage/cli'))).toBe(true)
+
+    const goodFixture = createFixture({
+      'apps/server/src/modules/agent-mirage/ports.ts': 'export interface AgentMiragePort { close(): void }\n',
+      'apps/server/src/modules/agent-mirage/application/service.ts': `
+import { createClinMeshMirageWorkspace } from '@clinmesh/agent-mirage/vfs'
+import { Workspace } from '@struktoai/mirage-node'
+export const ok = [createClinMeshMirageWorkspace, Workspace]
+`,
+      'apps/server/src/modules/agent-mirage/index.ts': 'export { ok } from "./application/service.ts"\n',
+      'apps/server/src/runtime.ts': `
+import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
+export type RuntimeMirage = AgentMiragePort
+export async function loadMirage() {
+  return import('./modules/agent-mirage/index.ts')
+}
+`,
+    })
+
+    const goodResult = verifyPackageBoundaries(goodFixture)
+    expect(goodResult.errors).toEqual([])
+  })
 })

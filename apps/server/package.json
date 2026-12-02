@@ -37,6 +37,7 @@
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "1.7.1",
+    "@clinmesh/agent-mirage": "workspace:*",
     "@clinmesh/contracts": "workspace:*",
     "@clinmesh/core": "workspace:*",
     "@clinmesh/data-foundation": "workspace:*",

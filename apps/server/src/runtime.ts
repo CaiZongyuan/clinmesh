@@ -123,6 +123,7 @@ import {
   PathologySlideReader,
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
+import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
 import type { FhirInteropPort } from './modules/fhir-interop/ports.ts'
 import type { LakehousePort } from './modules/lakehouse/ports.ts'
@@ -184,7 +185,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** 显式覆盖本运行时启用的模块集合（用于控制如 `drg-cn` 等可选模块开关）。 */
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
-  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse', OptionalModuleLoaderFn>>
+  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage', OptionalModuleLoaderFn>>
   /** DRG 规则数据包目录（含 manifest.json）；缺省时住院 DRG 预分组返回未配置错误。 */
   drgRulesDirectory?: string
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
@@ -238,6 +239,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let voice: VoicePort | undefined
   let fhirInterop: FhirInteropPort | undefined
   let lakehouse: LakehousePort | undefined
+  let agentMirage: AgentMiragePort | undefined
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
   let generationAbortRef: AbortController | undefined
@@ -327,8 +329,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       : [
           ...DEFAULT_ENABLED_MODULE_IDS,
           ...options.enabledModules.filter(
-            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' => (
-              id === 'drg-cn' || id === 'voice' || id === 'fhir-interop' || id === 'lakehouse'
+            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' => (
+              id === 'drg-cn'
+              || id === 'voice'
+              || id === 'fhir-interop'
+              || id === 'lakehouse'
+              || id === 'agent-mirage'
             ),
           ),
         ]
@@ -361,6 +367,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const voiceEnabled = activeEnabledModules.includes('voice')
     const fhirInteropEnabled = activeEnabledModules.includes('fhir-interop')
     const lakehouseEnabled = activeEnabledModules.includes('lakehouse')
+    const agentMirageEnabled = activeEnabledModules.includes('agent-mirage')
     const enabledModuleHostModules: ClinMeshModuleId[] = [
       'identity',
       'hospital-catalog',
@@ -377,6 +384,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(voiceEnabled ? (['voice'] as const) : []),
       ...(fhirInteropEnabled ? (['fhir-interop'] as const) : []),
       ...(lakehouseEnabled ? (['lakehouse'] as const) : []),
+      ...(agentMirageEnabled ? (['agent-mirage'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
 
@@ -683,12 +691,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
       ...options.openArtifact,
     })
+    const visibleCaseReader = createVisibleCaseReader((actor, caseId) => workflow.outpatientService.doctorCaseDetail(actor, caseId))
     agentSessions = await AgentSessionService.open({
       database,
       providers: providerRegistry,
       artifacts,
       openArtifact,
-      visibleCaseReader: createVisibleCaseReader((actor, caseId) => workflow.outpatientService.doctorCaseDetail(actor, caseId)),
+      visibleCaseReader,
       ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
     })
@@ -877,9 +886,152 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           },
         })
       }],
+      ['agent-mirage', async () => {
+        const { AgentMirageService, createAgentMirageModule } = await import('./modules/agent-mirage/index.ts')
+        const mirageService = new AgentMirageService({
+          dataGovernance: dataGovernance!,
+          visibleCaseReader,
+          authBaseUrl: options.authBaseUrl,
+          trustedOrigins: options.trustedOrigins,
+          readReferenceSummary: () => {
+            let current: ReturnType<typeof referenceData.current> | undefined
+            try {
+              current = referenceData.current()
+            } catch {
+              current = undefined
+            }
+            const activeHospitalPack = hospitalCatalog.getActivePack('workspace-demo')
+            return {
+              activeRelease: current === undefined ? null : {
+                releaseId: current.releaseId,
+                contentHash: current.contentHash,
+                schemaVersion: current.schemaVersion,
+                status: current.status,
+                createdAt: current.createdAt,
+                conceptCount: current.conceptCount,
+                medicationProductCount: current.medicationProductCount,
+                serviceCount: current.serviceCount,
+                valueSetEntryCount: current.valueSetEntryCount,
+                sourceCount: current.sourceCount,
+              },
+              hospitalPack: {
+                packId: activeHospitalPack.packId,
+                version: activeHospitalPack.version,
+                contentHash: activeHospitalPack.contentHash,
+              },
+              entries: [
+                ...syntheticNhsaMedicationProductSnapshot.slice(0, 100).map(item => ({
+                  id: item.id,
+                  domain: 'medication',
+                  code: item.code,
+                  name: item.genericName,
+                  summary: `${item.genericName} ${item.strength} (${item.dosageForm})`,
+                })),
+                ...syntheticNhcMedicalServiceSnapshot.slice(0, 100).map(item => ({
+                  id: item.id,
+                  domain: 'medical-service',
+                  code: item.code,
+                  name: item.display,
+                  summary: item.categoryCode,
+                })),
+              ],
+            }
+          },
+          readGuidelinesSummary: () => {
+            if (guidelineCorpus === undefined) return []
+            return guidelineCorpus.sources().map(entry => ({
+              id: entry.source.id,
+              title: entry.source.title,
+              publisher: entry.source.publisher,
+              version: entry.source.version,
+              status: entry.source.status,
+              passageCount: entry.passageCount,
+              terms: entry.source.topics.flatMap(topic => topic.terms),
+              summary: `${entry.source.title} (${entry.source.publisher}, v${entry.source.version}, ${entry.passageCount} passages)`,
+            }))
+          },
+          readCasesProjection: async (actor) => {
+            const packs = await dataGovernance!.listPacks({ packKind: 'case-pack' })
+            const caseItems: Array<{
+              readonly caseId: string
+              readonly title?: string
+              readonly packId?: string
+              readonly version?: string
+              readonly caseType?: string
+              readonly metadata?: Readonly<Record<string, unknown>>
+              readonly externalHistory?: readonly unknown[]
+              readonly patientPersonaSummary?: unknown
+            }> = []
+
+            try {
+              const ready = caseSimulation.listReadyForRegistration({
+                context: actor,
+                page: 1,
+                pageSize: 50,
+              })
+              for (const item of ready.items) {
+                caseItems.push({
+                  caseId: item.caseId,
+                  title: item.name,
+                  caseType: item.caseType,
+                  metadata: {
+                    caseId: item.caseId,
+                    name: item.name,
+                    mrn: item.mrn,
+                    gender: item.gender,
+                    birthDate: item.birthDate,
+                    caseType: item.caseType,
+                    caseRevision: item.caseRevision,
+                  },
+                  externalHistory: [],
+                  patientPersonaSummary: {
+                    activeBriefRevision: item.activeBriefRevision,
+                    caseType: item.caseType,
+                  },
+                })
+              }
+            } catch {
+              // Non-registrar/non-admin roles gracefully skip registration queue listing while still viewing visible case packs.
+            }
+
+            for (const pack of packs.installed) {
+              caseItems.push({
+                caseId: `pack-${pack.packId}-${pack.version}`,
+                packId: pack.packId,
+                version: pack.version,
+                title: pack.manifest.assetManifest.title,
+                metadata: {
+                  packId: pack.packId,
+                  version: pack.version,
+                  packKind: pack.packKind,
+                  title: pack.manifest.assetManifest.title,
+                  createdAt: pack.manifest.createdAt,
+                  registered: pack.registered,
+                },
+                externalHistory: [],
+                patientPersonaSummary: null,
+              })
+            }
+
+            return caseItems
+          },
+        })
+        agentMirage = mirageService
+        return createAgentMirageModule({
+          agentMirage: mirageService,
+          onAttach: (port) => {
+            agentMirage = port
+          },
+          onDetach: () => {
+            if (agentMirage === mirageService) {
+              agentMirage = undefined
+            }
+          },
+        })
+      }],
     ])
     if (options.optionalModuleLoaders !== undefined) {
-      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse'] as const) {
+      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse', 'agent-mirage'] as const) {
         const override = options.optionalModuleLoaders[moduleId]
         if (override !== undefined) {
           optionalLoader.register(moduleId, override)
@@ -1006,6 +1158,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       lakehouse = undefined
       staleLakehouse.close()
     }
+    if (!moduleHost.bootedModules.includes('agent-mirage') && agentMirage !== undefined) {
+      const staleMirage = agentMirage
+      agentMirage = undefined
+      staleMirage.close()
+    }
     dataGovernance.syncActiveBootState({
       activeProfile: moduleHost.activeProfile,
       bootedModules: moduleHost.bootedModules,
@@ -1089,7 +1246,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       voice,
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
-    agentRuntime.attachOperationClient(createOperationClient(request => Promise.resolve(app.fetch(request))))
+    const operationClient = createOperationClient(request => Promise.resolve(app.fetch(request)))
+    agentRuntime.attachOperationClient(operationClient)
+    agentMirage?.attachOperationClient(operationClient)
     unsubscribeModelRecovery = modelUsage.subscribe(() => {
       modelTasks.wake()
       void dispatchPending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
@@ -1132,6 +1291,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     }, 60 * 60 * 1000)
     modelUsageRetentionTimer.unref()
     return {
+      agentMirage,
       agentRuntime,
       agentSessions,
       artifacts,
@@ -1187,27 +1347,32 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
                     } finally {
                       lakehouse = undefined
                       try {
-                        dataGovernance?.close()
+                        agentMirage?.close()
                       } finally {
-                        dataGovernance = undefined
+                        agentMirage = undefined
                         try {
-                          referenceDatabase?.close()
+                          dataGovernance?.close()
                         } finally {
-                          referenceDatabase = undefined
+                          dataGovernance = undefined
                           try {
-                            guidelineCorpus?.close()
+                            referenceDatabase?.close()
                           } finally {
-                            guidelineCorpus = undefined
+                            referenceDatabase = undefined
                             try {
-                              database.close()
+                              guidelineCorpus?.close()
                             } finally {
-                              if (ephemeralDataDir !== undefined) {
-                                const dir = ephemeralDataDir
-                                ephemeralDataDir = undefined
-                                try {
-                                  rmSync(dir, { recursive: true, force: true })
-                                } catch {
-                                  // Best-effort temp cleanup on Windows.
+                              guidelineCorpus = undefined
+                              try {
+                                database.close()
+                              } finally {
+                                if (ephemeralDataDir !== undefined) {
+                                  const dir = ephemeralDataDir
+                                  ephemeralDataDir = undefined
+                                  try {
+                                    rmSync(dir, { recursive: true, force: true })
+                                  } catch {
+                                    // Best-effort temp cleanup on Windows.
+                                  }
                                 }
                               }
                             }
@@ -1321,6 +1486,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       runCleanup(() => {
         lakehouse?.close()
         lakehouse = undefined
+      })
+      runCleanup(() => {
+        agentMirage?.close()
+        agentMirage = undefined
       })
       runCleanup(() => {
         dataGovernance?.close()

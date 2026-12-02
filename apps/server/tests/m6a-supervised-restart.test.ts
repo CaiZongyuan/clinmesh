@@ -454,43 +454,38 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
         },
       })
 
-      // 2b. Enabling an unimplemented preview optional module (`agent-mirage`) is rejected with 400 MODULE_NOT_IMPLEMENTED
-      const unimplementedBlocked = await runtime.app.request('/api/assembly/v1/profile', {
+      // 2b. Enabling optional module `agent-mirage` succeeds (`implementedInModuleHost: true`), persists, and boots lazily on restart
+      const mirageToggleOn = await runtime.app.request('/api/assembly/v1/profile', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
         body: JSON.stringify({
           enabledModules: [...profile.activeModules, 'agent-mirage'],
         }),
       })
-      expect(unimplementedBlocked.status).toBe(400)
-      expect(await unimplementedBlocked.json()).toMatchObject({
-        error: {
-          code: 'MODULE_NOT_IMPLEMENTED',
-          details: {
-            targetId: 'agent-mirage',
-            unimplementedModules: ['agent-mirage'],
-          },
-        },
+      expect(mirageToggleOn.status).toBe(200)
+      expect(await mirageToggleOn.json()).toMatchObject({
+        requiresRestart: true,
+        diff: { addedModules: ['agent-mirage'] },
       })
 
-      // 3. Disabling optional `voice` alone succeeds cleanly and leaves zero split-brain on restart
+      // 3. Disabling optional `voice` while keeping `agent-mirage` enabled succeeds cleanly and leaves zero split-brain on restart
       const optionalToggle = await runtime.app.request('/api/assembly/v1/profile', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
         body: JSON.stringify({
-          enabledModules: profile.activeModules.filter(id => id !== 'voice'),
+          enabledModules: [...profile.activeModules.filter(id => id !== 'voice'), 'agent-mirage'],
         }),
       })
       expect(optionalToggle.status).toBe(200)
       expect(await optionalToggle.json()).toMatchObject({
         requiresRestart: true,
-        diff: { removedModules: ['voice'] },
+        diff: { addedModules: ['agent-mirage'], removedModules: ['voice'] },
       })
     } finally {
       await runtime.close()
     }
 
-    // Verify restart honors the optional toggle cleanly
+    // Verify restart honors both optional toggles cleanly (`voice` OFF, `agent-mirage` lazily booted ON)
     const runtimeAfter = await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
@@ -503,6 +498,8 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
     try {
       expect(runtimeAfter.moduleHost.bootedModules).not.toContain('voice')
       expect(runtimeAfter.voice).toBeUndefined()
+      expect(runtimeAfter.moduleHost.bootedModules).toContain('agent-mirage')
+      expect(runtimeAfter.agentMirage).toBeDefined()
       const afterProfile = runtimeAfter.dataGovernance.getAssemblyProfile()
       expect(afterProfile.pendingRestart).toBe(false)
       expect(afterProfile.modules.every(mod => (

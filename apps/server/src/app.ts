@@ -94,6 +94,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     if (!booted.includes('lakehouse')) {
       app.all('/api/data/v1/lakehouse/*', c => disabledModuleResponse(c, 'lakehouse'))
     }
+    if (!booted.includes('agent-mirage')) {
+      app.all('/api/agent/mirage/*', c => disabledModuleResponse(c, 'agent-mirage'))
+    }
   } else {
     if (options.identity !== undefined) {
       app.route('/', createIdentityRouter({ identity: options.identity }))

@@ -397,6 +397,10 @@ function isWorkspacePackageSpecifier(spec: string, packageName: string): boolean
   return spec === `@clinmesh/${packageName}` || spec.startsWith(`@clinmesh/${packageName}/`)
 }
 
+function isMirageSpecifier(spec: string): boolean {
+  return spec === '@struktoai/mirage' || spec.startsWith('@struktoai/mirage-')
+}
+
 function resolveRelativeTarget(
   importerRelPath: string,
   specifier: string,
@@ -1662,10 +1666,11 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           || isWorkspacePackageSpecifier(imp.specifier, 'ui')
           || isWorkspacePackageSpecifier(imp.specifier, 'server')
           || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isMirageSpecifier(imp.specifier)
           || resolved?.startsWith('apps/server/') === true
         ) {
           errors.push(
-            `${relPath}:${imp.line}: data-foundation may depend on contracts but must not import React, Hono, UI, agent-mirage, or server internals ("${imp.specifier}")`,
+            `${relPath}:${imp.line}: data-foundation may depend on contracts but must not import React, Hono, UI, agent-mirage, @struktoai/mirage-*, or server internals ("${imp.specifier}")`,
           )
         }
       }
@@ -1736,6 +1741,36 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
       errors.push(
         `${relPath}: flat apps/server/src/application/ directory is retired (M4b); move kernel primitives to apps/server/src/kernel/, module logic to apps/server/src/modules/<id>/, or cross-module wiring to apps/server/src/composition/`,
       )
+    }
+
+    // 5b. Lazy-isolation rule for optional Mirage integration inside apps/server/src/**:
+    // outside apps/server/src/modules/agent-mirage/**, forbid non-type imports of
+    // `@clinmesh/agent-mirage` or `@struktoai/mirage-*`, and forbid static non-type
+    // imports of `modules/agent-mirage/**` (only lazy dynamic import in runtime.ts allowed).
+    if (
+      relPath.startsWith('apps/server/src/')
+      && !relPath.startsWith('apps/server/src/modules/agent-mirage/')
+    ) {
+      for (const imp of signals.imports) {
+        if (imp.isTypeOnly) continue
+        if (
+          isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isMirageSpecifier(imp.specifier)
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: server code outside modules/agent-mirage/ must not import "${imp.specifier}" directly (keep Mirage isolated behind lazy OptionalModuleLoader in modules/agent-mirage/)`,
+          )
+          continue
+        }
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved?.startsWith('apps/server/src/modules/agent-mirage/') === true) {
+          if (!imp.isDynamic || relPath !== 'apps/server/src/runtime.ts') {
+            errors.push(
+              `${relPath}:${imp.line}: optional L4 module "agent-mirage" must only be loaded via lazy dynamic import('./modules/agent-mirage/index.ts') in runtime.ts (got "${imp.specifier}")`,
+            )
+          }
+        }
+      }
     }
 
     if (isOtherServerSource) {

@@ -179,7 +179,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     layer: 4,
     tier: 'optional',
     dependsOn: ['data-governance', 'agent-runtime'],
-    implementedInModuleHost: false,
+    implementedInModuleHost: true,
     summary: 'Optional Mirage VFS and virtual CLI projection adapter',
   },
 ] as const
