@@ -139,6 +139,7 @@ describe('table-ownership manifest', () => {
     }
 
     expect(getTablesByOwner('cds')).toEqual([
+      'bedside_questionnaire_answers',
       'clinical_quality_override',
       'clinical_risk_assessment',
       'inpatient_guideline_advice',
