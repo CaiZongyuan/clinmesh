@@ -1,6 +1,6 @@
 # 研究索引
 
-研究记录保存外部法规标准、公开数据集与版权边界的一手核验结果。它们记录核验时的外部证据范围，不代表当前产品合同或实施授权；现行产品合同见 [系统架构](../architecture.md)，正式需求见 [Issue 规则](../agents/issue-tracker.md)，设计取舍见 [Agent Notes](../decisions/README.md)。结论已吸收或未采用的外部系统拆解与过渡调研直接删除，由 Git 历史保留原文，不另存到本地只读 `references/`。
+研究记录保存外部法规标准、公开数据集与版权边界的一手核验结果。它们记录核验时的外部证据范围，不代表当前产品合同或实施授权；现行产品合同见 [系统架构](../ARCHITECTURE.md)，正式需求见 [Issue 规则](../engineering/agents/issue-tracker.md)，设计取舍见 [Agent Notes](../decisions/README.md)。结论已吸收或未采用的外部系统拆解与过渡调研直接删除，由 Git 历史保留原文，不另存到本地只读 `references/`。
 
 ## 临床指南与循证质控
 
@@ -26,3 +26,6 @@
 - [参考项目评估与采用边界](architecture-reference-decisions.md)
 - [dsh-our-free-model：模型来源、架构与使用边界](2026-10-26-dsh-our-free-model.md)
 - [专病智能体全景调研与建设蓝图](2026-11-10-disease-specific-agent-blueprint.md)
+- [国内外专病智能体调研：行业实践、数据治理与标准化架构](2026-11-17-disease-specific-agents-survey.md)
+- [CPG-on-FHIR、CDS Hooks、CardX、mCODE 与专病包的对齐调研](2026-11-24-cpg-cdshooks-cardx-mcode-pack-alignment.md)
+- [PathJX 病理阅片系统的接入面核验](2026-11-19-pathjx-integration-surface.md)

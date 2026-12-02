@@ -1,8 +1,7 @@
 import type { Page } from '@playwright/test'
-import { openInpatientDrgTools, selectInpatientStage, expectFollowing } from './inpatient-ui.ts'
+import { openInpatientDrgTools, selectInpatientStage } from './inpatient-ui.ts'
 import { inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDrgExplanationSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
-import { inpatientDrgFollowupSchema } from '@clinmesh/contracts/inpatient-drg-followup'
 import { inpatientDrgRecordChecksSchema } from '@clinmesh/contracts/inpatient-drg-review'
 import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import { inpatientFullClinicalSchema, inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -21,7 +20,6 @@ export async function prepareDrgRecordChecksBrowser(app: PciBrowserApp) {
   const checks = await f.read('inpatient-doctor', `${stay.path}/drg/record-checks`, inpatientDrgRecordChecksSchema)
   expect(checks.issues.some(issue => issue.kind === 'primary-procedure-difference')).toBe(true)
   const admission = (await f.read('inpatient-doctor', stay.path, inpatientDetailSchema)).admission
-  expect((await f.read('inpatient-doctor', `${stay.path}/drg/followup`, inpatientDrgFollowupSchema)).task).toBeNull()
   return { stay, admission, checks }
 }
 
@@ -49,7 +47,6 @@ export async function runDrgRecordChecksJourney(page: Page, app: PciBrowserApp,
   const panel = page.getByRole('region', { name: '分组核对', exact: true })
   await expect(panel).toContainText('实际 PCI')
   await expect(panel).toContainText('首页')
-  await expectFollowing(page, false)
   expect(app.modelCalls).toBe(requestsBefore)
 
   await expect(panel.getByRole('button', { name: '前往病案首页原记录', exact: true })).toHaveCount(0)
@@ -70,7 +67,6 @@ export async function runDrgRecordChecksJourney(page: Page, app: PciBrowserApp,
   expect(await formalFacts(app, prepared.stay.path)).toEqual(before)
   const after = await app.fixture.read('inpatient-doctor', `${prepared.stay.path}/drg/record-checks`, inpatientDrgRecordChecksSchema)
   expect(after.fingerprint).toBe(prepared.checks.fingerprint)
-  expect((await app.fixture.read('inpatient-doctor', `${prepared.stay.path}/drg/followup`, inpatientDrgFollowupSchema)).task).toBeNull()
 
   await app.fixture.confirmMainProcedure(prepared.stay, (await app.fixture.read('inpatient-doctor', `${prepared.stay.path}/surgeries`, inpatientSurgerySchema)).executions
     .find(execution => execution.requestId === prepared.stay.requestId)!.id)

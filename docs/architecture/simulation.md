@@ -1,6 +1,6 @@
 # 仿真、病例与素材
 
-本文拥有 Workspace/Epoch、虚拟时钟、合成病例、隐藏事实、重放及影像与病理素材的隔离和冻结规则。系统总入口见[系统架构](../architecture.md)，业务验证要求见[测试策略](../testing.md)。
+本文拥有 Workspace/Epoch、虚拟时钟、合成病例、隐藏事实、重放及影像与病理素材的隔离和冻结规则。系统总入口见[系统架构](../ARCHITECTURE.md)，业务验证要求见[测试策略](../TESTING.md)。
 
 ## 仿真架构
 
@@ -40,7 +40,7 @@
 
 **Synthea 动态生成与定向病例。** 固定 commit 的 Synthea Provider 支持全模块或有界模块过滤、人数、年龄、性别、时间范围与双 seed，也可选择已发布的放射或病理适配条目做定向生成：Server 从条目推导保留条件（须存在／不存在的疾病与操作编码，病理另有五项 Observation 编码值；病理历史跨度不足 `matching.json` 要求年数时在调用前以 `TARGET_HISTORY_TOO_SHORT` 失败），Synthea 限时 4 分钟筛选存活患者，Server 再用病例准备的同一匹配规则复核（每位患者最多十次尝试，全部未命中以 `IMAGING_TARGET_NOT_MET` 失败）；生成成功后随即运行目标素材包准备，准备失败仅在成功任务记录 `IMAGING_PREPARATION_FAILED` 或 `PATHOLOGY_PREPARATION_FAILED` 警告而不回滚患者。系统确定性选择最后一个含临床资源或明确 reason 的 Encounter（跳过纯行政、账单和单纯疫苗 Encounter）作为 Index Encounter，无合格 Encounter 时整体失败不留半成品。Index Encounter 之前的闭包构成按时间排序的 Visible Source History（临床岗位分页可读摘要与经可见性检查的原始 R4 详情），Index Encounter 与当次 episode 关联资源构成私有 Case Truth，病例类型推断为 `new-problem`、`follow-up` 或 `preventive`；缺译保留来源英文并保存有界 translation warning，FHIR 结构、引用、catalog hash 或 provenance 无效仍失败关闭。
 
-**Patient Persona、模型绑定与隐藏诊断出口检查。** 一般动态病例由管理员显式请求异步 Persona，通过严格 schema 与隐藏诊断泄漏检查后保存为不可变修订（失败不覆盖既有成功修订；管理员手工编辑命中泄漏检查时返回警告，显式强制保存才接受），选定有效修订后病例才能开始，已开始病例的绑定保持不变。DSH“设置 → 通用 → ClinMesh 模型”按 Profile 持久化模型选择（运行配置见[部署指南](../deployment.md#4-配置-ai-provider患者档案必需)）：Persona 与目录任务入队前固定模型，问诊和需模型的检验在首次实际生成时固定于 `ai_model_binding`，结构化修复、自动重试与重启恢复沿用该绑定；新的问诊人工重试按 Actor 与幂等键建立独立尝试，新的检验人工重试将申请版本作为尝试号写入 outbox，开始生成时读取当前模型选择；问诊模型输入不带医生 Session 的 transcript、系统提示或 Tools，取舍见[DSH 业务 Agent 装配与模型绑定决策](../decisions/implemented/architecture/2026-10-07-dsh-business-agent-harness.md)。Persona 生成、人工编辑与问诊出口共用基于可见既往 `Condition` 的文字检查：完整已知病名子串及明确命名 1/2 型糖尿病既往并发症的基础病名豁免（仅忽略病名内横向空白，保留标点与换行，不跨括号或破折号拼词），其余新增未知诊断、未知子型或编码一律拦截，见[已知病史与隐藏诊断的文字边界](../decisions/implemented/bug-fix/2026-10-06-persona-known-diagnosis-boundary.md)。
+**Patient Persona、模型绑定与隐藏诊断出口检查。** 管理员可查看或手工编辑并激活 `Patient Persona` 修订（提交命中隐藏诊断泄漏检查时返回警告，显式强制保存才接受），选定有效修订后病例才能开始，已开始病例的绑定保持不变。问诊模型与需模型的检验在首次实际生成时固定于 `ai_model_binding`（配置方式见[部署指南](../guides/deployment.md#4-配置-ai-provider患者档案必需)），结构化修复、自动重试与重启恢复沿用该绑定；新的问诊人工重试按 Actor 与幂等键建立独立尝试，新的检验人工重试将申请版本作为尝试号写入 outbox，开始生成时读取当前模型选择；问诊模型输入严格隔离医生临床助手会话历史与工具。Persona 编辑与问诊出口共用基于可见既往 `Condition` 的文字检查：完整已知病名子串及明确命名 1/2 型糖尿病既往并发症的基础病名豁免（仅忽略病名内横向空白，保留标点与换行，不跨括号或破折号拼词），其余新增未知诊断、未知子型或编码一律拦截，见[已知病史与隐藏诊断的文字边界](../decisions/implemented/bug-fix/2026-10-06-persona-known-diagnosis-boundary.md)。
 
 **开始就诊、患者库队列与重置模式。** 开始就诊是带 expected revision 与幂等键的一次性 Command，创建本院 R5 Patient 及门诊（Registration、Encounter、Queue Task、问诊）或直接住院（Encounter/Account）运行状态，不复制来源历史或参考目录。管理员“重置数据”默认保留患者库并在新 Epoch 重放同一 Case Revision（复用 Persona、Case Truth 与成功 Investigation Snapshot，零 Synthea／模型调用）；勾选清空模式则归档当前患者库并退役关联 Case（拒绝运行中生成任务并取消排队任务），两种模式均保留标准目录、已启用检验服务、账号与历史审计。患者库连续开始门诊逐人确认并提供具名下一位：候选须由有界详情确认为 `brief-ready` 且有活动 Persona（不能仅凭列表 `activeVisit=false` 判定），搜索或翻页重置当前选择，迟到生成结果不覆盖在办患者；发送前持久保存原输入、预期修订、完整 Actor 与幂等键，响应不明时在同一身份下先查 `registration.synthetic-case.start` 原回执，明确未找到才原键同体重发（其他账号／岗位／Epoch 的 404 或单凭 Case 已开始均不构成重发或成功依据），见[连续办理私稿与逐项原回执恢复决策](../decisions/implemented/architecture/2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。
 
@@ -51,13 +51,13 @@
 - 生成请求固定 Provider commit、localization hash、模块模式、人口参数和 seed；相同来源 Bundle 的 Index Encounter 选择、历史／真值闭包与 case type 保持确定。
 - Investigation resolver 先匹配 Case Truth 完全兼容的冻结 coding，并支持隐藏检验与功能检查 `Observation` 通过扩展 `urn:clinmesh:synthetic:truth-stage`（`initial`、`inpatient`、`repeat`、`follow-up` 及无标记兜底）按就诊阶段确定性选值：出院后跨就诊门诊复诊（`outpatient_case_source`）始终优先取 `follow-up`，同次就诊已有同编码终态报告时优先取 `repeat`，住院首次优先 `inpatient -> initial`，门诊首次优先 `initial`；所选阶段与就诊上下文计入 `inputHash` 独立冻结 `Investigation Result Snapshot`，在新 Epoch 重放时精确复用。功能检查同时支持 `urn:clinmesh:examination:ecg`／`tte` 指标与按 `exam-code` 区分的 `urn:clinmesh:examination:conclusion` 精确结论，保留 `clinmesh-authored` 零正常兜底与同阶段冲突拦截。作者来源快照标记 `case-truth-exact`，Synthea 快照标记 `synthea-exact`；缺失时按 Adult Reference Baseline 确定性生成，仅无规则 LOINC 叶子调用受限模型。
 - 支付与 LIS 模拟器确定性覆盖 `success`、`declined`、`ambiguous` 及 outbox retryable failure、租约回收与重复消费；当前 replay 是 Case Revision 到新 Epoch 的重新物化，而非 command-log replay。
-- 数据库备份的 canonical state hash 覆盖 FHIR current/history 与除派生 Search 索引、迁移和运行时元数据外的全部持久领域表，递归排除 FHIR `lastUpdated`、自引用哈希列以及问诊对话表 `message_text`／回执 `messageText`（轮次顺序、来源、档案版本和审计元数据仍参与计算）；`db:restore` 合并最新按日门诊号高水位后重算的新目标库 hash 允许与旧备份不同，见[数据库运维](storage.md#database-operations)与[部署指南](../deployment.md#生产构建与-nodejs-直跑)。
+- 数据库备份的 canonical state hash 覆盖 FHIR current/history 与除派生 Search 索引、迁移和运行时元数据外的全部持久领域表，递归排除 FHIR `lastUpdated`、自引用哈希列以及问诊对话表 `message_text`／回执 `messageText`（轮次顺序、来源、档案版本和审计元数据仍参与计算）；`db:restore` 合并最新按日门诊号高水位后重算的新目标库 hash 允许与旧备份不同，见[数据库运维](storage.md#database-operations)与[部署指南](../guides/deployment.md#生产构建与-nodejs-直跑)。
 
 <a id="105-case-truthpersona-与-action-trace"></a>
 
 ### Case Truth、Persona 与 Action Trace
 
-Case Truth 表示普通岗位不能直接读取、只能通过问诊和合规检查发现的隐藏病例事实。管理员在模拟数据患者详情展开默认折叠的“本次病例真值”时才请求 `GET /api/sim/v1/admin/synthetic-cases/:caseId/truth`（校验受信 administrator 会话与 Workspace，返回 `Cache-Control: no-store`，非管理员 403、不存在 404，收起或切换患者立即销毁正文）；该入口不加入 Operation Catalog、CLI、Page Context 或 Agent Tools。Patient Persona、Case Truth 与 Investigation Result Snapshot 均不进入普通 FHIR Search、Visible Source History 或 HIS 查询。
+Case Truth 表示普通岗位不能直接读取、只能通过问诊和合规检查发现的隐藏病例事实。管理员在模拟数据患者详情展开默认折叠的“本次病例真值”时才请求 `GET /api/sim/v1/admin/synthetic-cases/:caseId/truth`（校验受信 administrator 会话与 Workspace，返回 `Cache-Control: no-store`，非管理员 403、不存在 404，收起或切换患者立即销毁正文）；该入口不加入 Operation Catalog、CLI 或内置 `Clinician Assistant` 工具。Patient Persona、Case Truth 与 Investigation Result Snapshot 均不进入普通 FHIR Search、Visible Source History 或 HIS 查询。
 
 Action Trace 按 Scenario Run 记录 Command 尝试、结果、Effect 引用和资源版本，事件时间使用当前 Epoch Virtual Time（Audit Event 继续保存真实接收时间）；它本身不记录普通读取或模型 chain-of-thought，也不内建自动评分规则或 evaluator service account（面向离线与仿真基准的受控 Agent 输出双轨评测见[临床决策支持与质控](clinical-decision-support.md)）。
 
@@ -76,8 +76,8 @@ Action Trace 按 Scenario Run 记录 Command 尝试、结果、Effect 引用和�
 
 ### 影像素材与病例影像准备
 
-放射检查与乳腺切片病理会诊使用公开数据集中授权、去标识的真实影像作为“只使用合成数据”规则的唯一窄例外：仓库只提交[影像素材清单](../../imaging-assets/README.md)与[病理切片素材清单](../../pathology-assets/README.md)，像素与来源文件只存于本地素材目录（安装、校验、修复与备份命令见[影像部署](../deployment.md#影像素材)、[病理部署](../deployment.md#病理切片素材)及[影像指南](../imaging.md)、[病理指南](../pathology.md)），患者身份、病史和就诊事实仍全部为合成数据。放射与病理各自拥有独立的摄取适配器、清单与素材目录，任一缺失或损坏不影响另一方或 Server 启动（对应服务仅显示未开展）。
+放射检查与乳腺切片病理会诊使用公开数据集中授权、去标识的真实影像作为“只使用合成数据”规则的唯一窄例外：仓库只提交[影像素材清单](../../imaging-assets/README.md)与[病理切片素材清单](../../pathology-assets/README.md)，像素与来源文件只存于本地素材目录（安装、校验、修复与备份命令见[影像部署](../guides/deployment.md#影像素材)、[病理部署](../guides/deployment.md#病理切片素材)及[影像指南](../guides/imaging.md)、[病理指南](../guides/pathology.md)），患者身份、病史和就诊事实仍全部为合成数据。放射与病理各自拥有独立的摄取适配器、清单与素材目录，任一缺失或损坏不影响另一方或 Server 启动（对应服务仅显示未开展）。
 
 - **摄取与核对签署发布**：通用素材存储负责来源哈希与 UID 核对、原子发布和离线修复；放射仅接受未压缩 DICOM 并转码为单块 `<= 2 MiB` 的规范帧数据（超限胸片按固定参数降采样），病理从 TCGA-BRCA 公开切片提取组织金字塔（丢弃缩略图／标签图／宏观图，最高 20 倍、缺失 10 倍自动生成，JPEG 2000 统一转基线 JPEG 并打包单瓦片 `<= 2 MiB` 偏移索引，剥离文件头受试者标识，保存但不应用 ICC profile）。中文报告草稿由模型仅据来源结构化标注或临床字段整理（零像素输入）：放射自动核对病灶数量、侧别、图像序号与大小且阴性素材禁出阳性所见；病理自动核对组织学类型与受体一致、禁写分级／淋巴结判断／无依据分期且拒绝 HER2 矛盾素材。通过自动核对后须由人工在管理员复核预览中签署（绑定素材输出、来源哈希、许可、整理规则、适配条目、标注与报告正文哈希，任一变化签署即失效）方可发布。
 - **病例影像与病理准备冻结**：放射准备按就诊开始时刻判定未缓解阳性疾病、适用阴性范围与既往手术冲突（如肺移植、胸骨切开、瓣膜置换、起搏器冲突或未覆盖疾病均不配片；单病例固定单一适配条目使胸片与 CT 同源，多候选按病例来源哈希稳定选取）。病理准备从既往来源病史读取诊断、早于本次就诊的可送检手术及 ER、PR、HER2、淋巴结、肿瘤 T 类别五项最新结果逐项比对：全一致且已安装才可用，相符但未安装记 `ASSET_NOT_INSTALLED`，任一矛盾不可用，组织学类型作为补充事实单独记录，按来源手术为键固定绑定。两类准备结果均为包含签署内容哈希的不可变修订：病例开始前随清单更新，开始后只允许追加新检查，重试与重放绝不更换已固定素材或报告哈希；设计取舍见[胸片与 CT 阅片闭环决策](../decisions/implemented/architecture/2026-10-01-chest-imaging-reading-loop.md)与[病理切片摄取与匹配决策](../decisions/implemented/architecture/2026-10-02-pathology-slide-ingest.md)。
-- **私有与只读像素边界**：病例与素材绑定、匹配依据、素材标识、来源 UID 及准备／复核接口仅向管理员开放，绝不进入临床 DTO、FHIR `ImagingStudy`、Page Context、DSH Tools、CLI 或患者模型载荷。阅片路由每次校验 Workspace/Epoch、病例责任或已完诊权限、申请关联及发布状态，以 `application/octet-stream` 与 `Cache-Control: private, no-store` 按固定只读 SQL 语句返回单块 `<= 2 MiB` 的帧块或瓦片（像素文件缺失时描述返回不可用而不改写历史检查事实），不产生 Audit Event 或 Action Trace；standalone Web 与 DSH Surface 共用[阅片器](../frontend-architecture.md#阅片器)，Agent 不读取像素或渲染结果。
+- **私有与只读像素边界**：病例与素材绑定、匹配依据、素材标识、来源 UID 及准备／复核接口仅向管理员开放，绝不进入临床 DTO、FHIR `ImagingStudy`、内置 `Clinician Assistant` 上下文、CLI 或患者模型载荷。阅片路由每次校验 Workspace/Epoch、病例责任或已完诊权限、申请关联及发布状态，以 `application/octet-stream` 与 `Cache-Control: private, no-store` 按固定只读 SQL 语句返回单块 `<= 2 MiB` 的帧块或瓦片（像素文件缺失时描述返回不可用而不改写历史检查事实），不产生 Audit Event 或 Action Trace；Web 工作台使用[阅片器](frontend-architecture.md#阅片器)，Agent 不读取像素或渲染结果。

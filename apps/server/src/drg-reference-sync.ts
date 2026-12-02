@@ -69,7 +69,7 @@ async function publish(options: DrgReferenceSyncOptions, inventory: OfflineRefer
           if (registered) return { inventoryId: inventory.inventoryId, source, created: false, inputRoot }
         }
       } catch (error) {
-        throw new Error('DRG 离线登记校验失败；请按 docs/deployment.md#旧格式-drg-登记的局部恢复 核对，未确认替代关系前不要清理旧登记', { cause: error })
+        throw new Error('DRG 离线登记校验失败；请按 docs/guides/deployment.md#旧格式-drg-登记的局部恢复 核对，未确认替代关系前不要清理旧登记', { cause: error })
       } finally { database.close() }
     }
     if (options.checkOnly) temporary = await mkdtemp(join(tmpdir(), 'clinmesh-drg-check-'))

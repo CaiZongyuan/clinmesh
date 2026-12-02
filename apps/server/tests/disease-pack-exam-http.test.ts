@@ -3,7 +3,6 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { agentHumanRoleCodeSchema, agentToolsForContext, agentViewsForRole, doctorCaseSectionSchema, inpatientStageSchema } from '@clinmesh/contracts/agent'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { conceptVocabularyCatalogResponseSchema } from '@clinmesh/contracts/concept-vocabulary'
@@ -483,24 +482,6 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(prepared.modelCalls).toBe(0)
     void payOutpatientInvestigation
   }, 60_000)
-
-  it('keeps clinician Agent tools <= 32 per (role, view, section)', () => {
-    for (const role of agentHumanRoleCodeSchema.options) {
-      for (const view of agentViewsForRole(role)) {
-        if (view === 'consultation') {
-          for (const section of doctorCaseSectionSchema.options) {
-            expect(agentToolsForContext(role, view, section).length).toBeLessThanOrEqual(32)
-          }
-        } else if (view === 'inpatient') {
-          for (const stage of inpatientStageSchema.options) {
-            expect(agentToolsForContext(role, view, stage).length).toBeLessThanOrEqual(32)
-          }
-        } else {
-          expect(agentToolsForContext(role, view).length).toBeLessThanOrEqual(32)
-        }
-      }
-    }
-  })
 
   it('Startup Gate: demotes an active pack to draft on runtime startup when a clinical threshold is tampered', async () => {
     const tamperedDir = await mkdtemp(join(tmpdir(), 'clinmesh-startup-tampered-'))

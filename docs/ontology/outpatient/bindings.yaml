@@ -1,0 +1,1013 @@
+# ClinMesh 独立实现绑定层 - bindings.yaml
+# 原则：operation 元数据（roles/risk/mode/cliPath/requirements/handlerOwner/summary）不在此手抄，
+# 构建与投影期自动从 packages/contracts/src/his-operations.ts 的真实 hisOperationCatalog 合并。
+version: "1.0"
+domain: clinmesh-outpatient-walkin
+
+objects:
+  - ontologyId: AGG-PATIENT
+    context: clinical-business
+    fhirResourceType: Patient
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/fhir-and-commands.md
+      anchor: "53-资源映射"
+      label: FHIR R5 Patient 资源映射
+    sourceRefs:
+      - path: packages/contracts/src/his.ts
+        symbol: patientSummarySchema
+      - path: apps/server/src/infrastructure/sqlite/fhir-repository.ts
+        label: FHIR R5 仓储层
+    testRefs:
+      - apps/server/tests/fhir-http.test.ts
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: AGG-REGISTRATION
+    context: clinical-business
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+      label: 普通现场挂号与耐用门诊发号
+    sourceRefs:
+      - path: apps/server/src/application/synthetic-case-visit-service.ts
+        label: 合成病例现场开诊共享物化内核
+      - path: apps/server/src/infrastructure/sqlite/registration-numbering.ts
+        label: 耐用门诊号发行器
+    testRefs:
+      - apps/server/tests/registration-numbering-http.test.ts
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: AGG-ENCOUNTER
+    context: clinical-business
+    fhirResourceType: Encounter
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+      label: 单一门诊 Encounter 与七项完诊门禁
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+        label: 门诊工作流与完诊服务
+      - path: apps/server/src/application/command-executor.ts
+        label: 共享 CommandExecutor
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/command-executor.test.ts
+
+  - ontologyId: AGG-QUEUE-TASK
+    context: clinical-business
+    fhirResourceType: Task
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/fhir-and-commands.md
+      anchor: "53-资源映射"
+      label: 候诊与执行 Task 映射
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+      - path: apps/server/src/infrastructure/sqlite/fhir-repository.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: AGG-TRIAGE
+    context: clinical-business
+    fhirResourceType: Observation
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+      label: 门诊分诊体征与分级
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+      - path: packages/contracts/src/his.ts
+        symbol: clinicalPresentationSchema
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: AGG-CONSULTATION
+    context: clinical-business
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "受控自由问诊与回答恢复"
+      label: 受控自由问诊聚合与出口泄漏检查
+    sourceRefs:
+      - path: apps/server/src/application/consultation-dialogue-service.ts
+        label: 受控问诊对话与回复恢复服务
+    testRefs:
+      - apps/server/tests/consultation-dialogue-http.test.ts
+
+  - ontologyId: AGG-CLINICAL-DOCUMENT
+    context: clinical-business
+    fhirResourceType: Composition
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "专科动态病史策略与不可变文书签署修订"
+      label: 十二字段门诊病历签署与线性修订
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-clinical-document-service.ts
+        label: 门诊病历草稿预览签署与修订服务
+      - path: apps/server/src/application/clinical-history-context.ts
+        label: outpatient-history-v2 专科动态病史策略
+      - path: packages/core/src/clinical-document.ts
+        label: 病历文书纯函数
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: AGG-DIAGNOSIS
+    context: clinical-business
+    fhirResourceType: Condition
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "门诊诊断草稿与线性确认修订"
+      label: 门诊诊断草稿与线性确认
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+      - path: packages/contracts/src/his.ts
+        symbol: confirmDiagnosisRequestSchema
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: AGG-INVESTIGATION-REQUEST
+    context: clinical-business
+    fhirResourceType: ServiceRequest
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "四类医技共享申请生命周期内核"
+      label: 共享医技申请内核与预付费放行
+    sourceRefs:
+      - path: apps/server/src/application/clinical-request-kernel.ts
+        label: 四类医技共享申请内核
+      - path: apps/server/src/application/outpatient-laboratory-service.ts
+      - path: apps/server/src/application/outpatient-investigation-billing.ts
+        label: prepaid-v1 预付费与首次放行快照
+    testRefs:
+      - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+
+  - ontologyId: AGG-DIAGNOSTIC-REPORT
+    context: clinical-business
+    fhirResourceType: DiagnosticReport
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "连续报告阅读集中已阅与不可变报告修订"
+      label: 报告已阅与受控不可变报告修订
+    sourceRefs:
+      - path: apps/server/src/application/investigation-service.ts
+      - path: apps/server/src/application/outpatient-laboratory-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+
+  - ontologyId: AGG-PRESCRIPTION
+    context: clinical-business
+    fhirResourceType: MedicationRequest
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "门诊处方分轨无需用药结论与撤回"
+      label: 本院药房与外延处方分轨及声明式药事安全
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-prescription-service.ts
+      - path: packages/core/src/medication-safety.ts
+      - path: packages/contracts/src/medication-safety.ts
+    testRefs:
+      - apps/server/tests/outpatient-prescription-catalog-http.test.ts
+
+  - ontologyId: AGG-CHARGE-ITEM
+    context: clinical-business
+    fhirResourceType: ChargeItem
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/billing-and-insurance.md
+      anchor: "门诊只读账单与分次多费用合并收款"
+      label: 门诊账项与冲减合同
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+      - path: apps/server/src/application/outpatient-investigation-billing.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: AGG-PAYMENT-TRANSACTION
+    context: clinical-business
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/billing-and-insurance.md
+      anchor: "收费账单合并原款收款与逐分配原路退款"
+      label: 共享收款与未知结果恢复及原路退款
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+        label: PaymentCollection 共享收款与恢复内核
+      - path: apps/server/src/application/refund-ledger.ts
+        label: RefundLedger 原路退款账本
+      - path: packages/contracts/src/refunds.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+      - apps/server/tests/outpatient-multi-charge-collection-http.test.ts
+
+  - ontologyId: AGG-DISPENSE
+    context: clinical-business
+    fhirResourceType: MedicationDispense
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "药房集中调剂发药与已证明库存增量"
+      label: 药房审方发药与库存移动流水
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+operations:
+  - ontologyId: BEH-QRY-READY-CASES
+    operationId: registration.synthetic-case.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/fhir-and-commands.md
+      anchor: "his-command-api"
+    sourceRefs:
+      - path: apps/server/src/application/synthetic-case-visit-service.ts
+    testRefs:
+      - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: BEH-REG-START-SYNTHETIC-CASE
+    operationId: registration.synthetic-case.start
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/application/synthetic-case-visit-service.ts
+      - path: apps/server/src/infrastructure/sqlite/registration-numbering.ts
+    testRefs:
+      - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: BEH-QRY-TRIAGE-QUEUE
+    operationId: triage.queue.list
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-TRIAGE-RECORD
+    operationId: triage.record
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-QRY-DOCTOR-QUEUE
+    operationId: doctor.queue.list
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-QRY-COMPLETION-PREVIEW
+    operationId: encounter.completion.preview
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-QRY-COMPLETED-CASES
+    operationId: doctor.completed-cases.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "已完诊病例库业务时间线与受控纠错回跳"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-QRY-BILLING-QUEUE
+    operationId: billing.queue.list
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: BEH-QRY-PHARMACY-QUEUE
+    operationId: pharmacy.queue.list
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-CONSULT-ASK
+    operationId: encounter.consultation.ask
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "受控自由问诊与回答恢复"
+    sourceRefs:
+      - path: apps/server/src/application/consultation-dialogue-service.ts
+    testRefs:
+      - apps/server/tests/consultation-dialogue-http.test.ts
+
+  - ontologyId: BEH-DOC-DRAFT-SET
+    operationId: encounter.clinical-document.draft.set
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "专科动态病史策略与不可变文书签署修订"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-clinical-document-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: BEH-DOC-SIGN-PREVIEW
+    operationId: encounter.clinical-document.sign.preview
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-clinical-document-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: BEH-DOC-SIGN
+    operationId: encounter.clinical-document.sign
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "专科动态病史策略与不可变文书签署修订"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-clinical-document-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: BEH-DOC-REVISE
+    operationId: clinical-document.revise
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-clinical-document-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: BEH-DIAG-CONFIRM
+    operationId: encounter.diagnosis.confirm
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "门诊诊断草稿与线性确认修订"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: BEH-LAB-ISSUE
+    operationId: encounter.laboratory-request.issue
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "门诊开立与住院护士送检门禁"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-laboratory-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+      - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+
+  - ontologyId: BEH-LAB-CANCEL
+    operationId: laboratory-request.cancel
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "临床取消批量重试与退款收敛门禁"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-laboratory-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+
+  - ontologyId: BEH-LAB-REPORT-ACK
+    operationId: laboratory-report.acknowledge
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "门诊与住院连续阅读及集中已阅"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-laboratory-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+
+  - ontologyId: BEH-LAB-REPORT-CORRECT
+    operationId: laboratory-report.correct
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "受控不可变报告修订"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-laboratory-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+
+  - ontologyId: BEH-RX-ISSUE
+    operationId: encounter.prescription.issue
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "本院药房与国家参考目录分轨开具"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-prescription-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+      - apps/server/tests/outpatient-prescription-catalog-http.test.ts
+
+  - ontologyId: BEH-RX-CONFIRM-NONE
+    operationId: encounter.medication-conclusion.confirm-none
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "无需用药结论与受控处方撤回"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-prescription-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: BEH-RX-WITHDRAW
+    operationId: prescription.withdraw
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-prescription-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-prescription-catalog-http.test.ts
+
+  - ontologyId: BEH-ENCOUNTER-COMPLETE
+    operationId: encounter.complete
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-PAY-PREVIEW
+    operationId: payment.preview
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: BEH-PAY-CONFIRM
+    operationId: payment.confirm
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/billing-and-insurance.md
+      anchor: "门诊只读账单与分次多费用合并收款"
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: BEH-PAY-RECOVER
+    operationId: payment.recover
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/billing-and-insurance.md
+      anchor: "门诊只读账单与分次多费用合并收款"
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: BEH-PAY-MULTI-CONFIRM
+    operationId: payment.multi-charge.confirm
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+    testRefs:
+      - apps/server/tests/outpatient-multi-charge-collection-http.test.ts
+
+  - ontologyId: BEH-REFUND-CONFIRM
+    operationId: refund.confirm
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/billing-and-insurance.md
+      anchor: "费用冲减与逐分配原路退款"
+    sourceRefs:
+      - path: apps/server/src/application/refund-ledger.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: BEH-RX-REVIEW
+    operationId: prescription.review
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: BEH-RX-DISPENSE
+    operationId: prescription.dispense
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "药房集中调剂发药与已证明库存增量"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+rules:
+  - ontologyId: RULE-REG-CONCURRENT-MUTEX
+    errorCodes:
+      - WORKFLOW_CONFLICT
+      - REGISTRATION_NUMBER_STATE_INVALID
+      - REGISTRATION_NUMBER_EXHAUSTED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/application/synthetic-case-visit-service.ts
+      - path: apps/server/src/infrastructure/sqlite/registration-numbering.ts
+    testRefs:
+      - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: RULE-DOC-SIGNED-ORDER-GATE
+    errorCodes:
+      - CLINICAL_DOCUMENT_UNSIGNED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "专科动态病史策略与不可变文书签署修订"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-prescription-service.ts
+      - path: apps/server/src/application/outpatient-laboratory-service.ts
+      - path: apps/web/src/app/doctor/outpatient-order-gate.tsx
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+      - apps/web/src/app/doctor/outpatient-order-gate.test.tsx
+
+  - ontologyId: RULE-DIAG-CONFIRMED-ORDER-GATE
+    errorCodes:
+      - DIAGNOSIS_UNCONFIRMED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "专科动态病史策略与不可变文书签署修订"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-prescription-service.ts
+      - path: apps/web/src/app/doctor/outpatient-order-gate.tsx
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: RULE-DOCTOR-RESPONSIBILITY-BINDING
+    errorCodes:
+      - FORBIDDEN
+      - OUTPATIENT_RESPONSIBILITY_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: RULE-DOC-DYNAMIC-HISTORY-V2
+    errorCodes:
+      - WORKFLOW_CONFLICT
+      - CLINICAL_HISTORY_REQUIRED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "专科动态病史策略与不可变文书签署修订"
+    sourceRefs:
+      - path: apps/server/src/application/clinical-history-context.ts
+    testRefs:
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: RULE-COMPLETION-SEVEN-GATES
+    errorCodes:
+      - ENCOUNTER_COMPLETION_BLOCKED
+      - CLINICAL_QUALITY_ALERT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+      - path: apps/web/src/app/doctor/completion-checklist.tsx
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/web/src/app/doctor/completion-checklist.test.tsx
+
+  - ontologyId: RULE-RX-SINGLE-SOURCE-AND-SAFETY
+    errorCodes:
+      - PRESCRIPTION_MIXED_CATALOG_SOURCES
+      - PRESCRIPTION_ROUTE_NOT_ALLOWED
+      - CLINICAL_QUALITY_RED_LINE
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "门诊与住院共享声明式药事安全规则"
+    sourceRefs:
+      - path: packages/core/src/medication-safety.ts
+      - path: apps/server/src/application/outpatient-prescription-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-prescription-catalog-http.test.ts
+
+  - ontologyId: RULE-INV-PREPAID-RELEASE-GATE
+    errorCodes:
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "预付费冻结逐项确认与首次放行快照"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-investigation-billing.ts
+    testRefs:
+      - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+
+  - ontologyId: RULE-PAY-UNKNOWN-RECOVER-ONLY
+    errorCodes:
+      - WORKFLOW_CONFLICT
+      - PAYMENT_OUTCOME_AMBIGUOUS
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/billing-and-insurance.md
+      anchor: "门诊只读账单与分次多费用合并收款"
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: RULE-CONSULT-LEAK-EXIT-GUARD
+    errorCodes:
+      - MODEL_CONTROL_BLOCKED
+      - CONSULTATION_REPLY_UNKNOWN
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "对话聚合与隐藏诊断泄漏出口检查"
+    sourceRefs:
+      - path: apps/server/src/application/consultation-dialogue-service.ts
+    testRefs:
+      - apps/server/tests/consultation-dialogue-http.test.ts
+
+  - ontologyId: RULE-PHARMACY-DISPENSE-ELIGIBILITY
+    errorCodes:
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "药房集中调剂发药与已证明库存增量"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+events:
+  - ontologyId: EVT-REG-CREATED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/application/synthetic-case-visit-service.ts
+    testRefs:
+      - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: EVT-PAY-CONFIRMED
+    outboxKind: laboratory.request.accept
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "预付费冻结逐项确认与首次放行快照"
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+      - path: apps/server/src/application/outbox-dispatcher.ts
+    testRefs:
+      - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+
+  - ontologyId: EVT-REPORT-PUBLISHED
+    outboxKind: laboratory.report.publish
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "受控-lis-执行真值单位换算与失败关闭边界"
+    sourceRefs:
+      - path: apps/server/src/application/investigation-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+
+  - ontologyId: EVT-ENCOUNTER-COMPLETED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: EVT-RX-DISPENSED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "药房集中调剂发药与已证明库存增量"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+automations:
+  - ontologyId: AUTO-REG-ATOMIC-MATERIALIZE
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/application/synthetic-case-visit-service.ts
+    testRefs:
+      - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: AUTO-PREPAID-LAB-LIS-RELEASE
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "预付费冻结逐项确认与首次放行快照"
+    sourceRefs:
+      - path: apps/server/src/application/outpatient-investigation-billing.ts
+      - path: apps/server/src/application/outbox-dispatcher.ts
+    testRefs:
+      - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+
+  - ontologyId: AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/clinical-workflows.md
+      anchor: "状态机与责任边界总览"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+flows:
+  - ontologyId: FLOW-OUTPATIENT-WALKIN-CLOSED-LOOP
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+      - path: apps/server/src/application/synthetic-case-visit-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+roles:
+  - ontologyId: ROLE-REGISTRAR
+    roleCode: registrar
+    abacDimensions:
+      - workspace-epoch-isolation
+      - scenario-run-active
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/identity-service.ts
+      - path: packages/contracts/src/his.ts
+        symbol: roleCodeSchema
+    testRefs:
+      - apps/server/tests/his-operation-catalog.test.ts
+
+  - ontologyId: ROLE-TRIAGE-NURSE
+    roleCode: triage-nurse
+    abacDimensions:
+      - workspace-epoch-isolation
+      - encounter-awaiting-triage
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/identity-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: ROLE-OUTPATIENT-DOCTOR
+    roleCode: outpatient-doctor
+    abacDimensions:
+      - workspace-epoch-isolation
+      - outpatient-case-responsibility
+      - encounter-in-progress
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/application/identity-service.ts
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: ROLE-CASHIER
+    roleCode: cashier
+    abacDimensions:
+      - workspace-epoch-isolation
+      - scenario-run-active-or-unknown-refund-recovery
+      - financial-only-read-isolation
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/payment-collection.ts
+    testRefs:
+      - apps/server/tests/shared-payment-collection-http.test.ts
+
+  - ontologyId: ROLE-PHARMACIST
+    roleCode: pharmacist
+    abacDimensions:
+      - workspace-epoch-isolation
+      - encounter-completed
+      - prescription-paid-not-withdrawn
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/workflow-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: ROLE-ADMINISTRATOR
+    roleCode: administrator
+    abacDimensions:
+      - workspace-epoch-isolation
+      - acting-practitioner-audit-trail
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/identity-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+
+  - ontologyId: ROLE-LIS-SYSTEM
+    roleCode: lis-system
+    abacDimensions:
+      - outbox-lease-verified
+      - active-epoch-reverified
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/application/outbox-dispatcher.ts
+    testRefs:
+      - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+
+screens:
+  - ontologyId: SCR-REGISTRAR-WORKBENCH
+    route: /registrar
+    uiComponents: []
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/web/src/app/registrar-workspace.tsx
+    testRefs:
+      - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: SCR-TRIAGE-WORKBENCH
+    route: /triage
+    uiComponents: []
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/web/src/app/triage-workspace.tsx
+    testRefs:
+      - apps/server/tests/outpatient-workflow-http.test.ts
+
+  - ontologyId: SCR-DOCTOR-CASE-WORKBENCH
+    route: /doctor/cases/:caseId
+    uiComponents:
+      - packageExport: "@clinmesh/web/outpatient-patient-summary"
+        componentName: PatientBanner
+        sourcePath: apps/web/src/app/doctor/patient-summary.tsx
+      - packageExport: "@clinmesh/web/outpatient-order-gate"
+        componentName: OutpatientOrderGateGuidance
+        sourcePath: apps/web/src/app/doctor/outpatient-order-gate.tsx
+      - packageExport: "@clinmesh/web/outpatient-completion-checklist"
+        componentName: EncounterCompletionChecklist
+        sourcePath: apps/web/src/app/doctor/completion-checklist.tsx
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "专科动态病史策略与不可变文书签署修订"
+    sourceRefs:
+      - path: apps/web/src/app/doctor-workspace.tsx
+      - path: apps/web/src/app/doctor/patient-summary.tsx
+      - path: apps/web/src/app/doctor/outpatient-order-gate.tsx
+      - path: apps/web/src/app/doctor/completion-checklist.tsx
+    testRefs:
+      - apps/web/src/app/doctor/patient-summary.test.tsx
+      - apps/web/src/app/doctor/outpatient-order-gate.test.tsx
+      - apps/web/src/app/doctor/completion-checklist.test.tsx
+
+  - ontologyId: SCR-BILLING-WORKBENCH
+    route: /billing
+    uiComponents: []
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/web/src/app/billing-workspace.tsx
+    testRefs:
+      - apps/web/src/app/billing-workspace.test.tsx
+
+  - ontologyId: SCR-PHARMACY-WORKBENCH
+    route: /pharmacy
+    uiComponents: []
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/web/src/app/pharmacy-workspace.tsx
+    testRefs:
+      - apps/web/src/app/pharmacy-workspace.test.tsx

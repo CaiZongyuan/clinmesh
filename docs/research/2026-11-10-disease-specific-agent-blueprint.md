@@ -20,7 +20,7 @@
 ### 国内建设范式与互操作标准参考
 
 - **国内医院范式**：复旦中山“观心”等单病种全周期纵深闭环、华西 HAIP“统一底座 + 共享循证/质控/医保组件 + 专科智能体”、清华 AIR [Agent Hospital（arXiv:2405.02957）](https://arxiv.org/abs/2405.02957) 合成病例拟像演进，以及对接国家卫健委单病种过程质控指标的模块化“专病包”。
-- **标准衔接**：参考 [HL7 CPG-on-FHIR](https://hl7.org/fhir/uv/cpg/)（`PlanDefinition` / `ActivityDefinition` 对应 ClinMesh [领域词汇](../../CONTEXT.md)中的 `Order Set Template` 与 `Request Orchestration`）与 [CDS Hooks](https://cds-hooks.hl7.org/) 事件触发，智能体仅生成带原文引用的草稿或 Proposal，正式写入经人工审阅与共享 `CommandExecutor` 留存审计。
+- **标准衔接**：参考 [HL7 CPG-on-FHIR](https://hl7.org/fhir/uv/cpg/)（`PlanDefinition` / `ActivityDefinition` 对应 ClinMesh [医院业务域词汇表](../glossaries/clinical-his/GLOSSARY.md)中的 `Order Set Template` 与 `Request Orchestration`）与 [CDS Hooks](https://cds-hooks.hl7.org/) 事件触发，智能体仅生成带原文引用的草稿或 Proposal，正式写入经人工审阅与共享 `CommandExecutor` 留存审计。
 
 ## 可插拔“专病包（Disease Pack）”七组件蓝图
 

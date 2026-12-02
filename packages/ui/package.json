@@ -10,6 +10,7 @@
   },
   "exports": {
     "./styles.css": "./src/styles.css",
+    "./appearance": "./src/appearance/index.ts",
     "./components/*": "./src/components/*.tsx",
     "./hooks/*": "./src/hooks/*.ts",
     "./lib/*": "./src/lib/*.ts"
@@ -20,12 +21,11 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@base-ui/react": "catalog:",
-    "@shadcn/react": "catalog:",
+    "@ui-sdk/core": "catalog:",
+    "@ui-sdk/react": "catalog:",
     "class-variance-authority": "catalog:",
     "clsx": "catalog:",
     "lucide-react": "catalog:",
-    "shadcn": "catalog:",
     "tailwind-merge": "catalog:",
     "tw-animate-css": "catalog:"
   },

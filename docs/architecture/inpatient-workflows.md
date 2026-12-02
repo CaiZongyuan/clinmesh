@@ -21,7 +21,7 @@
 
 临床、行政、财务与病案生命周期分列独立字段维护，禁止压缩塞入单一 `Encounter.status` 或滥用 `Encounter.subjectStatus`：入科、转科、待出院、已出区、待清床与召回由领域状态、`Encounter.location` 时段及独立 `Task` 联合表达；科室责任归属通过 `Organization` 参与者／`serviceProvider` 记录，严禁将科室伪装成 `Location`。床位占用由领域互斥表维护起止时间与双唯一约束（同一时刻一张床位仅能被一个有效住院占用，一个在院患者仅占用一张有效床位），`Encounter.location` 仅作互操作投影；病区护士接诊分床、同病区转床与双人互换床位均为单笔原子 Command，任一侧版本、占用或审计失败整事务回滚。
 
-Scenario 默认提供单一“住院科”（`organization-inpatient-medicine`）、单一“住院病区”（`ward-general`）、一间病房与三张床位，住院医生与病区护士各设一个默认 `Practitioner Role`。病区目录以 `acceptingAdmissions` 控制新收治入口：新直接入院、转院登记与新签发住院证仅接受默认病区，其他病区返回 `INPATIENT_WARD_UNAVAILABLE`；已签发历史住院证仍按原目标病区幂等转收，存量多病区数据、历史占用、归档与回执在升级后原样保留，不自动转科或停嘱。住院领域模型与默认病区收敛见[住院闭环模型决策](../decisions/implemented/architecture/2026-10-21-inpatient-closed-loop-model.md)与[单住院科默认配置决策](../decisions/implemented/simplification/2026-10-21-single-inpatient-default.md)，CLI 与运行时操作见[住院 Skill](../../skills/clinmesh-inpatient/SKILL.md)。
+Scenario 默认提供单一“住院科”（`organization-inpatient-medicine`）、单一“住院病区”（`ward-general`）、一间病房与三张床位，住院医生与病区护士各设一个默认 `Practitioner Role`。病区目录以 `acceptingAdmissions` 控制新收治入口：新直接入院、转院登记与新签发住院证仅接受默认病区，其他病区返回 `INPATIENT_WARD_UNAVAILABLE`；已签发历史住院证仍按原目标病区幂等转收，存量多病区数据、历史占用、归档与回执在升级后原样保留，不自动转科或停嘱。住院领域模型与默认病区收敛见[住院闭环模型决策](../decisions/implemented/architecture/2026-10-21-inpatient-closed-loop-model.md)与[单住院科默认配置决策](../decisions/implemented/simplification/2026-10-21-single-inpatient-default.md)，CLI 与运行时操作见[住院 Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
 
 ### 三方责任转科
 
@@ -68,7 +68,7 @@ Scenario 内置八条临床版 3.0 手术操作分类有界摘录（保留完整
 
 `InpatientMaterialEstimate` 独立于持续后台跟进，拥有每个受支持冠脉造影或 PCI 手术计划的单次耗材预计意图与医生工作稿：保存手术计划时原子写入自动准备意图（依据不全时保持 `incomplete` 待事实补齐后续跑，造影计划使用独立合成依据包 `clinmesh-angiography-estimate@2026-10-28.r1` 核验 1 根或 2 根合成造影导管，绝不推断支架需求），复用住院分析执行器与模型计量账守卫（`queued`/`running`/`succeeded`/`incomplete`/`stale`/`blocked`/`unknown`/`failed`/`cancelled`；未知状态在核查原尝试前禁止重派，模型受阻或失败绝不阻断正常手术流程）。申请弹窗另支持在开启自动跟进时按已确认诊断与最新正式造影报告生成最多 2,000 字的申请理由草稿，迟到草稿不覆盖医生已编辑输入。
 
-医生工作稿（`expectedDraftRevision` + `basisFingerprint` CAS）与模型分析结果分离存储：首份有效分析仅在无稿时初始化，显式重新预计将新结果放入 `candidateItems` 供审阅采用而不覆盖人工稿；人工稿（`analysisId=null`）同样要求每项候选有效、目录版本匹配且数量符合已核验依据方可确认。`inpatient.material-estimate.confirm` 在同一共享 Command 事务内重验预计版本、工作稿修订、临床依据、`ServiceRequest`/`Encounter` 版本以及该手术计划当前完整活动预留集合的 `expectedReservationFingerprint`（集合发生新增、释放或消耗变化时返回 `INPATIENT_RESERVATION_CONFLICT` 要求重审；手工整批预留调整 `inpatient.drg.reservation.replace-batch` 复用同一集合指纹替换模块但不建立术前确认依据）。在造影报告草稿路径上，同一次确认原子串联选型确认、不可变术前清单快照 `inpatient_material_plan_confirmation`（记录确认人、临床指纹、材料版本、冻结单价、数量依据与 `supersedes` 链，不因后续预留消耗或实绩更正被改写）以及整批预留替代，任一步失败整事务回滚。单次预计与确认基准见[单次耗材预计决策](../decisions/implemented/architecture/2026-10-28-single-material-estimate.md)与[住院 Skill](../../skills/clinmesh-inpatient/SKILL.md#单次耗材预计工作稿与整批确认)。
+医生工作稿（`expectedDraftRevision` + `basisFingerprint` CAS）与模型分析结果分离存储：首份有效分析仅在无稿时初始化，显式重新预计将新结果放入 `candidateItems` 供审阅采用而不覆盖人工稿；人工稿（`analysisId=null`）同样要求每项候选有效、目录版本匹配且数量符合已核验依据方可确认。`inpatient.material-estimate.confirm` 在同一共享 Command 事务内重验预计版本、工作稿修订、临床依据、`ServiceRequest`/`Encounter` 版本以及该手术计划当前完整活动预留集合的 `expectedReservationFingerprint`（集合发生新增、释放或消耗变化时返回 `INPATIENT_RESERVATION_CONFLICT` 要求重审；手工整批预留调整 `inpatient.drg.reservation.replace-batch` 复用同一集合指纹替换模块但不建立术前确认依据）。在造影报告草稿路径上，同一次确认原子串联选型确认、不可变术前清单快照 `inpatient_material_plan_confirmation`（记录确认人、临床指纹、材料版本、冻结单价、数量依据与 `supersedes` 链，不因后续预留消耗或实绩更正被改写）以及整批预留替代，任一步失败整事务回滚。单次预计与确认基准见[单次耗材预计决策](../decisions/implemented/architecture/2026-10-28-single-material-estimate.md)与[住院 Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md#单次耗材预计工作稿与整批确认)。
 
 ## 术后核查与多岗位责任交接
 
@@ -96,7 +96,7 @@ Scenario 内置八条临床版 3.0 手术操作分类有界摘录（保留完整
 
 ### DRG 预分组、医保办核定与后台跟进／直接核对
 
-未归档病例的实时 DRG 预分组直接读取当前最新确认诊断与显式主操作选择（未保存主操作时如实返回输入不完整，绝不默认猜最近手术或回退术前分组；存在多台待实施手术计划时推演分组须通过 `primarySurgeryRequestId` 指定假想主操作；临床版编码与 CHS-DRG 3.0 医保版编码按同码精确直通，不做名称模糊匹配）。病案归档在同一事务内冻结正式 DRG 分组结果及医院支付预估基线 `paymentEstimate`。医保办通过独立窄接口读取已归档冻结摘要（绑定归档来源哈希，不暴露完整病历正文，不办理患者现金收退，也不是出区或归档前置门禁），先预览服务端金额再以 `expectedFingerprint` 与 `Encounter` 版本确认核定，追加保存 `estimateDifferenceFen`（核定减归档支付预估）与 `differenceFen`（核定减归档正式收费），并沿用每页 10 份的具名下一份连续办理模式（规则启用见[运行时 DRG 规则启用](../deployment.md#运行时-drg-规则启用)，联合审阅见[DRG 联合验收与核定决策](../decisions/implemented/feature/2026-10-25-drg-joint-acceptance-and-review.md)）。
+未归档病例的实时 DRG 预分组直接读取当前最新确认诊断与显式主操作选择（未保存主操作时如实返回输入不完整，绝不默认猜最近手术或回退术前分组；存在多台待实施手术计划时推演分组须通过 `primarySurgeryRequestId` 指定假想主操作；临床版编码与 CHS-DRG 3.0 医保版编码按同码精确直通，不做名称模糊匹配）。病案归档在同一事务内冻结正式 DRG 分组结果及医院支付预估基线 `paymentEstimate`。医保办通过独立窄接口读取已归档冻结摘要（绑定归档来源哈希，不暴露完整病历正文，不办理患者现金收退，也不是出区或归档前置门禁），先预览服务端金额再以 `expectedFingerprint` 与 `Encounter` 版本确认核定，追加保存 `estimateDifferenceFen`（核定减归档支付预估）与 `differenceFen`（核定减归档正式收费），并沿用每页 10 份的具名下一份连续办理模式（规则启用见[运行时 DRG 规则启用](../guides/deployment.md#运行时-drg-规则启用)，联合审阅见[DRG 联合验收与核定决策](../decisions/implemented/feature/2026-10-25-drg-joint-acceptance-and-review.md)）。
 
 住院临床侧提供持续后台规则跟进与零前置按需记录核对两条互补路径：
 

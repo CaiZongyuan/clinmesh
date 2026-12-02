@@ -13,5 +13,5 @@ runs:
         cache: pnpm
     - run: pnpm install --frozen-lockfile
       shell: bash
-    - run: node scripts/ci.ts prepare
+    - run: node scripts/ci/ci.ts prepare
       shell: bash

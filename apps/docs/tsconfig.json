@@ -3,12 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": [
-    "docs.ts",
-    ".vitepress/**/*.ts",
-    "../../scripts/project-doc-site.ts",
-    "../../scripts/verify-docs.ts",
-    "../../scripts/verify-agent-note-format.ts",
-    "../../scripts/agent-note-tree.ts"
-  ]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.ts", "public-manifest.ts", "rspress.config.ts"]
 }

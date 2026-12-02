@@ -71,7 +71,7 @@ export async function prepareDevelopmentDrgRules(input: {
     sourceLockPath: inspected.sourceLockPath,
     offlineLockPath: inspected.offlineLockPath,
   })
-  const defaultReviewPath = join(input.repositoryRoot, 'deployment/drg/pci-demo-review.json')
+  const defaultReviewPath = join(input.repositoryRoot, 'apps/server/config/drg/pci-demo-review.json')
   const reviewPath = input.reviewPath !== undefined
     ? resolve(input.reviewPath)
     : input.outputDirectory === undefined && existsSync(defaultReviewPath)

@@ -24,7 +24,7 @@ import type { GuidelineDocument } from '../src/application/guideline-corpus.ts'
 import { listGuidelineTopicDefinitions } from '../src/application/guideline-topic-registry.ts'
 import { listHospitalGeneralLabPanels } from '../src/application/order-set-template-registry.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
-import { findHardcodedPackIdViolations } from '../../../scripts/verify-no-hardcoded-pack-ids.ts'
+import { findHardcodedPackIdViolations } from '../../../scripts/verify/verify-no-hardcoded-pack-ids.ts'
 import {
   createPciPaymentDrgFixture,
   parsePciResponse,

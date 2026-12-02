@@ -4,7 +4,23 @@ import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
+import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
 import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
+import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
+import {
+  DEFAULT_VOICE_RATE_LIMIT_CONFIG,
+  type VoiceRateLimitConfig,
+} from './infrastructure/voice/voice-rate-limiter.ts'
+
+function boundedPositiveIntEnv(defaultValue: number, min: number, max: number) {
+  return z.string()
+    .trim()
+    .regex(/^\d+$/)
+    .default(String(defaultValue))
+    .transform(Number)
+    .pipe(z.number().int().min(min).max(max))
+}
 
 export const guidelineNonCommercialUseSchema = z.enum(['true', 'false']).default('false').transform(value => value === 'true')
 export const guidelineDeploymentPolicySchema = z.enum(['default', 'internal-testing']).default('default')
@@ -19,15 +35,8 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_PRICING_PATH: z.string().trim().min(1).optional(),
   CLINMESH_AI_API_KEY: z.string().min(1).optional(),
-  CLINMESH_AI_SOURCE: z.enum(['openai', 'dsh']).default('openai'),
-  CLINMESH_DSH_MODEL_ORIGIN: z.url().refine(value => {
-    const url = new URL(value)
-    return url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)
-      && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash
-  }, 'DSH model origin must be an HTTP loopback origin').default('http://127.0.0.1:3080'),
   CLINMESH_AI_BASE_URL: httpUrlSchema.optional(),
   CLINMESH_AI_CONSULTATION_MODEL: z.string().trim().min(1).max(256).optional(),
-  CLINMESH_AI_RECORDING_MODEL: z.string().trim().min(1).max(1024).optional(),
   CLINMESH_AI_BRIEF_MODEL: z.string().trim().min(1).max(256).optional(),
   CLINMESH_AI_CATALOG_ENRICHMENT_MODEL: z.string().trim().min(1).max(256).optional(),
   CLINMESH_AI_INVESTIGATION_MODEL: z.string().trim().min(1).max(256).optional(),
@@ -39,7 +48,10 @@ const serverEnvironmentSchema = z.object({
     .optional(),
   CLINMESH_AUTH_SECRET: z.string().min(32),
   CLINMESH_CURSOR_SECRET: z.string().min(32),
-  CLINMESH_DATABASE_PATH: z.string().trim().min(1),
+  CLINMESH_DATABASE_PATH: z.string().trim().min(1).refine(
+    value => !isInMemorySqlitePath(value),
+    'CLINMESH_DATABASE_PATH cannot use an in-memory SQLite database (:memory:) in server runtime; configure a persistent file path for WAL connection isolation',
+  ),
   CLINMESH_GUIDELINE_DATABASE_PATH: z.string().trim().min(1).optional(),
   CLINMESH_GUIDELINE_NON_COMMERCIAL_USE: guidelineNonCommercialUseSchema,
   CLINMESH_GUIDELINE_DEPLOYMENT_POLICY: guidelineDeploymentPolicySchema,
@@ -47,12 +59,13 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_DEMO_PASSWORD: z.string().min(12),
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
-  CLINMESH_DSH_BRIDGE_SECRET: z.string().min(32).optional(),
   CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
   CLINMESH_IMAGING_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
+  CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -61,19 +74,84 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_PUBLIC_ORIGIN: z.url().optional(),
   CLINMESH_REFERENCE_DATABASE_PATH: z.string().trim().min(1).optional(),
   CLINMESH_REFERENCE_RELEASE_ID: z.string().trim().min(1).max(256).optional(),
-  CLINMESH_SYNTHEA_PROVIDER_URL: httpUrlSchema.optional(),
   CLINMESH_TRUSTED_ORIGINS: z.string().trim().min(1).optional(),
   CLINMESH_WEB_ROOT: z.string().trim().min(1).optional(),
+  CLINMESH_VOICE_ENV_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxConcurrentPerUser,
+    1,
+    1_000,
+  ),
+  CLINMESH_VOICE_STT_MAX_CONCURRENT_GLOBAL: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxConcurrentGlobal,
+    1,
+    10_000,
+  ),
+  CLINMESH_VOICE_STT_IDLE_TIMEOUT_MS: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttIdleTimeoutMs,
+    100,
+    10 * 60 * 1_000,
+  ),
+  CLINMESH_VOICE_STT_MAX_CONTROL_PER_MIN: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxControlPerMin,
+    1,
+    6_000,
+  ),
+  CLINMESH_VOICE_STT_CONTROL_BURST: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttControlBurst,
+    1,
+    1_000,
+  ),
+  CLINMESH_VOICE_STT_MAX_AUDIO_BYTES_PER_SEC: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxAudioBytesPerSec,
+    1_024,
+    10 * 1_024 * 1_024,
+  ),
+  CLINMESH_VOICE_STT_AUDIO_BURST_BYTES: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttAudioBurstBytes,
+    1_024,
+    20 * 1_024 * 1_024,
+  ),
+  CLINMESH_VOICE_STT_MAX_AUDIO_FRAMES_PER_SEC: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxAudioFramesPerSec,
+    1,
+    10_000,
+  ),
+  CLINMESH_VOICE_STT_AUDIO_BURST_FRAMES: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttAudioBurstFrames,
+    1,
+    20_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_CONCURRENT_PER_USER: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxConcurrentPerUser,
+    1,
+    1_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_CONCURRENT_GLOBAL: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxConcurrentGlobal,
+    1,
+    10_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxRequestsPerMinPerUser,
+    1,
+    6_000,
+  ),
+  CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL: boundedPositiveIntEnv(
+    DEFAULT_VOICE_RATE_LIMIT_CONFIG.ttsMaxRequestsPerMinGlobal,
+    1,
+    60_000,
+  ),
+  BAILIAN_TOKEN: z.string().trim().min(1).optional(),
+  'BAILIAN-TOKEN': z.string().trim().min(1).optional(),
+  DASHSCOPE_API_KEY: z.string().trim().min(1).optional(),
+  BAILIAN_WORKSPACE: z.string().trim().min(1).optional(),
+  BAILIAN_VOICE_WS_URL: z.url().optional(),
+  BAILIAN_TTS_VOICE: sambertVoiceIdSchema.optional(),
 }).superRefine((environment, context) => {
   if ((environment.CLINMESH_DRG_RULES_DIRECTORY === undefined) !== (environment.CLINMESH_DRG_RULES_REVIEW_PATH === undefined)) {
     context.addIssue({ code: 'custom', path: ['CLINMESH_DRG_RULES_REVIEW_PATH'],
       message: 'DRG runtime rules require both a package directory and an explicit review file' })
-  }
-  if (environment.CLINMESH_AI_SOURCE === 'dsh') {
-    if (environment.CLINMESH_DSH_BRIDGE_SECRET === undefined) {
-      context.addIssue({ code: 'custom', path: ['CLINMESH_DSH_BRIDGE_SECRET'], message: 'DSH model calls require a bridge secret' })
-    }
-    return
   }
   const values = [
     environment.CLINMESH_AI_API_KEY,
@@ -93,8 +171,6 @@ const serverEnvironmentSchema = z.object({
 export interface ServerConfig {
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
-  consultationRecordingModel?: string
-  dshModelBridge?: { origin: string; secret: string; timeoutMs: number; maxResponseBytes: number }
   ai?: {
     apiKey: string
     baseUrl: string
@@ -116,17 +192,24 @@ export interface ServerConfig {
   demoPassword: string
   drgRulesDirectory?: string
   drgRulesReviewPath?: string
-  dshBridgeSecret?: string
   hostname: string
   imagingAssetDirectory: string
   imagingCatalogDirectory: string
   pathologyAssetDirectory: string
   pathologyCatalogDirectory: string
+  localCliProvidersEnabled: boolean
+  llmAllowPrivateHosts: string[]
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
-  syntheaProviderUrl?: string
   trustedOrigins: string[]
+  voice?: {
+    bailianToken?: string
+    bailianWorkspace?: string
+    bailianWsUrl?: string
+    defaultVoice?: SambertVoiceId
+  }
+  voiceLimits: VoiceRateLimitConfig
   webRoot?: string
 }
 
@@ -196,6 +279,7 @@ export function readServerEnvironment(
     'CLINMESH_PATHOLOGY_ASSET_DIRECTORY',
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
     'CLINMESH_REFERENCE_DATABASE_PATH',
+    'CLINMESH_VOICE_ENV_FILE',
     'CLINMESH_WEB_ROOT',
   ] as const) {
     const value = fromFile[name]
@@ -224,6 +308,25 @@ export function readServerConfig(
     ? defaultTrustedOrigins
     : parsed.CLINMESH_TRUSTED_ORIGINS.split(',').map(origin => z.url().parse(origin.trim()))
 
+  // Optional external env file for local voice credentials (e.g., CLINMESH_VOICE_ENV_FILE).
+  let voiceEnvOverrides: Record<string, string | undefined> = {}
+  if (parsed.CLINMESH_VOICE_ENV_FILE !== undefined) {
+    const voiceEnvPath = resolve(startDirectory, parsed.CLINMESH_VOICE_ENV_FILE)
+    if (existsSync(voiceEnvPath)) {
+      voiceEnvOverrides = parseEnv(readFileSync(voiceEnvPath, 'utf8'))
+    }
+  }
+  const bailianToken = parsed.BAILIAN_TOKEN
+    ?? parsed['BAILIAN-TOKEN']
+    ?? parsed.DASHSCOPE_API_KEY
+    ?? voiceEnvOverrides.BAILIAN_TOKEN?.trim()
+    ?? voiceEnvOverrides['BAILIAN-TOKEN']?.trim()
+    ?? voiceEnvOverrides.DASHSCOPE_API_KEY?.trim()
+  const bailianWorkspace = parsed.BAILIAN_WORKSPACE ?? voiceEnvOverrides.BAILIAN_WORKSPACE?.trim()
+  const bailianWsUrl = parsed.BAILIAN_VOICE_WS_URL ?? voiceEnvOverrides.BAILIAN_VOICE_WS_URL?.trim()
+  const defaultVoice = parsed.BAILIAN_TTS_VOICE
+  const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice)
+
   return {
     ...(parsed.CLINMESH_MODEL_PRICING_PATH === undefined ? {} : {
       modelPricing: modelPricingConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_PRICING_PATH), 'utf8'))),
@@ -231,14 +334,7 @@ export function readServerConfig(
     ...(parsed.CLINMESH_MODEL_CONTROL_PATH === undefined ? {} : {
       modelUsageControl: modelUsagePolicyConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_CONTROL_PATH), 'utf8'))),
     }),
-    ...(parsed.CLINMESH_AI_RECORDING_MODEL === undefined ? {} : { consultationRecordingModel: parsed.CLINMESH_AI_RECORDING_MODEL }),
-    ...(parsed.CLINMESH_AI_SOURCE === 'dsh' ? {
-      dshModelBridge: {
-        origin: parsed.CLINMESH_DSH_MODEL_ORIGIN, secret: parsed.CLINMESH_DSH_BRIDGE_SECRET!,
-        timeoutMs: Number(parsed.CLINMESH_AI_TIMEOUT_MS ?? 120_000), maxResponseBytes: Number(parsed.CLINMESH_AI_MAX_RESPONSE_BYTES),
-      },
-    } : {}),
-    ...(parsed.CLINMESH_AI_SOURCE === 'dsh' || parsed.CLINMESH_AI_BASE_URL === undefined
+    ...(parsed.CLINMESH_AI_BASE_URL === undefined
       ? {}
       : {
           ai: {
@@ -267,23 +363,44 @@ export function readServerConfig(
       drgRulesDirectory: parsed.CLINMESH_DRG_RULES_DIRECTORY,
       drgRulesReviewPath: parsed.CLINMESH_DRG_RULES_REVIEW_PATH!,
     }),
-    ...(parsed.CLINMESH_DSH_BRIDGE_SECRET === undefined
-      ? {}
-      : { dshBridgeSecret: parsed.CLINMESH_DSH_BRIDGE_SECRET }),
     hostname: parsed.CLINMESH_HOST,
     imagingAssetDirectory: parsed.CLINMESH_IMAGING_ASSET_DIRECTORY ?? defaultImagingAssetDirectory,
     imagingCatalogDirectory: parsed.CLINMESH_IMAGING_CATALOG_DIRECTORY ?? defaultImagingCatalogDirectory,
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
+    localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
+    llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined
       ? {}
       : { referenceDatabasePath: parsed.CLINMESH_REFERENCE_DATABASE_PATH }),
     ...(referenceReleaseId === undefined ? {} : { referenceReleaseId }),
-    ...(parsed.CLINMESH_SYNTHEA_PROVIDER_URL === undefined
-      ? {}
-      : { syntheaProviderUrl: parsed.CLINMESH_SYNTHEA_PROVIDER_URL }),
     trustedOrigins,
+    ...(hasVoiceConfig
+      ? {
+          voice: {
+            ...(bailianToken ? { bailianToken } : {}),
+            ...(bailianWorkspace ? { bailianWorkspace } : {}),
+            ...(bailianWsUrl ? { bailianWsUrl } : {}),
+            ...(defaultVoice ? { defaultVoice } : {}),
+          },
+        }
+      : {}),
+    voiceLimits: {
+      sttMaxConcurrentPerUser: parsed.CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER,
+      sttMaxConcurrentGlobal: parsed.CLINMESH_VOICE_STT_MAX_CONCURRENT_GLOBAL,
+      sttIdleTimeoutMs: parsed.CLINMESH_VOICE_STT_IDLE_TIMEOUT_MS,
+      sttMaxControlPerMin: parsed.CLINMESH_VOICE_STT_MAX_CONTROL_PER_MIN,
+      sttControlBurst: parsed.CLINMESH_VOICE_STT_CONTROL_BURST,
+      sttMaxAudioBytesPerSec: parsed.CLINMESH_VOICE_STT_MAX_AUDIO_BYTES_PER_SEC,
+      sttAudioBurstBytes: parsed.CLINMESH_VOICE_STT_AUDIO_BURST_BYTES,
+      sttMaxAudioFramesPerSec: parsed.CLINMESH_VOICE_STT_MAX_AUDIO_FRAMES_PER_SEC,
+      sttAudioBurstFrames: parsed.CLINMESH_VOICE_STT_AUDIO_BURST_FRAMES,
+      ttsMaxConcurrentPerUser: parsed.CLINMESH_VOICE_TTS_MAX_CONCURRENT_PER_USER,
+      ttsMaxConcurrentGlobal: parsed.CLINMESH_VOICE_TTS_MAX_CONCURRENT_GLOBAL,
+      ttsMaxRequestsPerMinPerUser: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER,
+      ttsMaxRequestsPerMinGlobal: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL,
+    },
     ...(parsed.CLINMESH_WEB_ROOT === undefined ? {} : { webRoot: parsed.CLINMESH_WEB_ROOT }),
   }
 }

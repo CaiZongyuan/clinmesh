@@ -698,11 +698,6 @@ export class ClinicalPromptCardService {
       true,
     )
     this.#persistSnapshots(context, subject, evaluated.cards, asOf, asOf, staleCardIds)
-
-    // 3. Re-evaluate existing blocked/stale inpatient guideline advice tasks if newly arrived reports unblock readiness
-    if (subject.kind === 'inpatient' && this.#inpatient !== undefined) {
-      this.#inpatient.guidelineAdvice.refreshAfterReportArrived(context, subject.id)
-    }
   }
 
   #handleReportEffectsPostCommit(context: ActorContext, reportRefs: readonly string[]): void {

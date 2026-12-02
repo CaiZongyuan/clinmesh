@@ -1,6 +1,6 @@
 # Synthea 患者生成的 macOS 兼容性核验
 
-> 证据范围：2026-10-13 对 Synthea Provider 与中国化 localizer 镜像 manifest 的架构核验；现行患者生成部署要求归[部署指南](../deployment.md#6-synthea-患者生成)。
+> 证据范围：2026-10-13 对 Synthea Provider 与中国化 localizer 镜像 manifest 的架构核验；现行患者生成部署要求归[部署指南](../guides/deployment.md#6-synthea-患者生成)。
 
 核验日期：2026-10-13。仓库基线：`87783c4b9182a75a07bbb94e08dc5157e77cb750`。本记录核对当前镜像发行、Docker 官方平台能力与 ClinMesh 的运行合同，不定义新平台支持方案。尚未取得同事 MacBook 的芯片型号、Docker Desktop 配置、失败命令和实际错误，不能据此认定其个案根因。
 
@@ -12,7 +12,7 @@ Docker Desktop 官方支持 Linux 虚拟机及跨架构模拟，因此“镜像�
 
 ## 当前锁定镜像的实际发行
 
-[standalone Compose](../../compose.synthea-provider.yaml)固定两个镜像；[完整 Compose](../../compose.synthea.yaml)通过 `extends` 复用它们，没有另一组 Mac 镜像。
+`compose.synthea-provider.yaml` 固定两个镜像；`compose.synthea.yaml` 通过 `extends` 复用它们，没有另一组 Mac 镜像（上述历史 Synthea 容器编排文件已于后续主干清理中移除）。
 
 | 服务 | 当前固定 digest | GHCR 返回类型与已核实平台 |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ docker buildx imagetools inspect ghcr.io/caizongyuan/cn-health-synthea-localizer
 
 随后以 GHCR 匿名 pull token 在内存中完成第二次核对：请求固定 digest 的 manifest，继续读取 Provider config，以及 localizer 的两个运行子 manifest/config。没有下载镜像层、启动容器或输出 token。第一方查询地址分别为 [Provider manifest](https://ghcr.io/v2/caizongyuan/clinmesh-synthea-provider/manifests/sha256:d93c5797b58ba9aa564cae0ce726a35430c5c8b053f4dcbff46f00b0bd2bf5a2)与 [localizer index](https://ghcr.io/v2/caizongyuan/cn-health-synthea-localizer/manifests/sha256:8b716811d6912b4502168bd23e2cf5f8c25b2f7dcc64caae6706eb1b45262448)；直接打开 Registry API 可能要求按其认证 challenge 获取匿名 token。
 
-[Provider 发行 workflow](../../.github/workflows/synthea-provider.yml)明确以 `platforms: linux/amd64` 构建、验证后发布。它的命令测试矩阵只有 Ubuntu 与 Windows，镜像组合测试在 Ubuntu 运行；该 workflow 不包含 macOS 或原生 arm64 验收。[Docker 合同测试](../../apps/server/tests/synthea-docker-contract.test.ts)也明确要求该 workflow 不出现 `linux/arm64`。因此补齐原生支持不仅是改变一个本地启动参数，还会涉及发行及相应合同。
+历史 Provider 发行 workflow（`.github/workflows/synthea-provider.yml`，已随主干清理移除）明确以 `platforms: linux/amd64` 构建、验证后发布。它的命令测试矩阵只有 Ubuntu 与 Windows，镜像组合测试在 Ubuntu 运行；该 workflow 不包含 macOS 或原生 arm64 验收。当时的 Docker 合同测试（`apps/server/tests/synthea-docker-contract.test.ts`）也明确要求该 workflow 不出现 `linux/arm64`。因此补齐原生支持不仅是改变一个本地启动参数，还会涉及发行及相应合同。
 
 历史[Synthea 病例来源与运行时决策](../decisions/implemented/architecture/2026-08-30-synthea-case-source-and-replay.md)记录的早期 Provider digest 已不是当前 Compose 的固定 digest。本轮查询使用当前 Compose 的 `d93c5797…`，不能使用历史 digest 推断当前发行。
 
@@ -49,11 +49,11 @@ docker buildx imagetools inspect ghcr.io/caizongyuan/cn-health-synthea-localizer
 
 ## 项目支持合同与实现的差异
 
-[部署指南](../deployment.md#6-synthea-患者生成)原文是：“当前 Provider 镜像只发布 `linux/amd64`。arm64 主机不自动启用模拟运行，必须等待对应的原生镜像发行。”这定义了当前产品支持范围，不是 Docker 本身的能力限制。
+[部署指南](../guides/deployment.md#6-synthea-患者生成)原文是：“当前 Provider 镜像只发布 `linux/amd64`。arm64 主机不自动启用模拟运行，必须等待对应的原生镜像发行。”这定义了当前产品支持范围，不是 Docker 本身的能力限制。
 
-实际 [runtime 脚本](../../scripts/synthea-runtime.ts)没有 `process.arch` 或 Docker 服务端架构判断，只检查 `docker --version` 是否可执行，然后调用 Compose。当前 Compose 没有 `platform:`，也没有禁止模拟的配置。因此不能把文档描述解释为“代码在发现 M 系列 Mac 时一定明确拒绝”，也不能把 Docker 偶然模拟成功提升为受项目支持的 Mac 验收。
+当时实际 runtime 脚本（`scripts/synthea-runtime.ts`）没有 `process.arch` 或 Docker 服务端架构判断，只检查 `docker --version` 是否可执行，然后调用 Compose。当前 Compose 没有 `platform:`，也没有禁止模拟的配置。因此不能把文档描述解释为“代码在发现 M 系列 Mac 时一定明确拒绝”，也不能把 Docker 偶然模拟成功提升为受项目支持的 Mac 验收。
 
-当前 `up` 拉取并启动两个服务，以 `--wait --wait-timeout 180` 等待 Compose 健康，再读取 Provider `/health`；Provider 健康响应读取另有 5 秒上限。启动失败时脚本尝试停止并移除这两个部分启动服务。`doctor` 先核对健康，再在 Provider 容器中执行一次全模块单患者 smoke；它不是只看端口是否能连通。该脚本和 [Provider Dockerfile](../../apps/synthea-provider/Dockerfile)拥有具体启动、健康检查与 smoke 合同。
+当前 `up` 拉取并启动两个服务，以 `--wait --wait-timeout 180` 等待 Compose 健康，再读取 Provider `/health`；Provider 健康响应读取另有 5 秒上限。启动失败时脚本尝试停止并移除这两个部分启动服务。`doctor` 先核对健康，再在 Provider 容器中执行一次全模块单患者 smoke；它不是只看端口是否能连通。该脚本和 `apps/synthea-provider/Dockerfile` 拥有具体启动、健康检查与 smoke 合同。
 
 `docker --version` 成功只证明 CLI 存在，不能证明 Docker Desktop 的 daemon 已就绪。脚本缺失 CLI 时的提示提到 WSL，即使发生在 Mac 也不能据这段通用文字断言同事是在 WSL 环境失败。
 
@@ -61,9 +61,9 @@ docker buildx imagetools inspect ghcr.io/caizongyuan/cn-health-synthea-localizer
 
 | 实际失败点 | 当前应查的 owner | 不能直接推出的结论 |
 | --- | --- | --- |
-| `pnpm synthea:up` 拉取、创建或健康等待失败 | [runtime 脚本](../../scripts/synthea-runtime.ts)、[Compose](../../compose.synthea-provider.yaml)、Docker Desktop/Registry 响应 | 不能直接归为患者病历生成逻辑错误；需要具体 daemon、架构、网络、资源与健康错误 |
-| Provider 健康，但“生成患者”任务失败 | [Synthea HTTP adapter](../../apps/server/src/infrastructure/scenario-generation/synthea-provider.ts)、[生成任务服务](../../apps/server/src/application/scenario-data/scenario-data-service.ts)、[ProviderServer](../../apps/synthea-provider/ProviderServer.java) | 需要区分连接、超时、定向条件不满足、无合格本次就诊、响应或来源合同校验；不能只因主页面能打开就认定 Provider 可用 |
-| 患者已生成，“生成患者档案”或 Brief 失败 | [Patient Persona 服务](../../apps/server/src/application/patient-persona-service.ts)、[运行时模型装配](../../apps/server/src/runtime.ts)、[部署的 AI 阶段](../deployment.md) | 这是后续 AI 模型配置、调用或输出验证阶段，不能直接归因于 Synthea 镜像平台 |
+| `pnpm synthea:up` 拉取、创建或健康等待失败 | `scripts/synthea-runtime.ts`、`compose.synthea-provider.yaml`、Docker Desktop/Registry 响应 | 不能直接归为患者病历生成逻辑错误；需要具体 daemon、架构、网络、资源与健康错误 |
+| Provider 健康，但“生成患者”任务失败 | `apps/server/src/infrastructure/scenario-generation/synthea-provider.ts`、[生成任务服务](../../apps/server/src/application/scenario-data/scenario-data-service.ts)、`apps/synthea-provider/ProviderServer.java` | 需要区分连接、超时、定向条件不满足、无合格本次就诊、响应或来源合同校验；不能只因主页面能打开就认定 Provider 可用 |
+| 患者已生成，“生成患者档案”或 Brief 失败 | [Patient Persona 服务](../../apps/server/src/application/patient-persona-service.ts)、[运行时模型装配](../../apps/server/src/runtime.ts)、[部署的 AI 阶段](../guides/deployment.md) | 这是后续 AI 模型配置、调用或输出验证阶段，不能直接归因于 Synthea 镜像平台 |
 | Brief 已成功，但不能开始门诊 | [病例就诊服务](../../apps/server/src/application/synthetic-case-visit-service.ts)及当前病例状态 | 需要看病例 revision、档案选择和业务错误；不属于 Docker 平台证明能够解决的问题 |
 
 ## 当前 Linux 基线的实际验证
@@ -105,7 +105,7 @@ pnpm synthea:doctor
 
 若需要让 Apple Silicon 原生运行，建议发布并组合验证 ClinMesh Provider 的 `linux/arm64` 版本，保留 amd64，随后将 Compose 锁定到对应的新发行并更新当前架构合同与文档。localizer 当前已含原生 arm64，可按现有固定发行验证，无须仅因 Mac 问题同时升级它。目标主机或原生 arm64 runner 的组合生成证据仍不可省略；本轮没有构建或发布该修复。
 
-临时使用远端 amd64 Provider 在接口上可行，因为 Server 通过 `CLINMESH_SYNTHEA_PROVIDER_URL` 消费 HTTP 协议。但现有 standalone Compose 仅发布本机回环地址，需要先建立受控可达路径；直接把另一台机器的 IP 写入配置不会改变其监听范围。配置变更后还需让实际 Server 进程读取新的来源，再核对健康与生成。本轮没有改动监听地址或建立远端连接。来源：[配置 owner](../../apps/server/src/config.ts)、[Compose](../../compose.synthea-provider.yaml)及[Provider HTTP adapter](../../apps/server/src/infrastructure/scenario-generation/synthea-provider.ts)。
+临时使用远端 amd64 Provider 在接口上可行，因为 Server 通过 `CLINMESH_SYNTHEA_PROVIDER_URL` 消费 HTTP 协议。但现有 standalone Compose 仅发布本机回环地址，需要先建立受控可达路径；直接把另一台机器的 IP 写入配置不会改变其监听范围。配置变更后还需让实际 Server 进程读取新的来源，再核对健康与生成。本轮没有改动监听地址或建立远端连接。来源：[配置 owner](../../apps/server/src/config.ts)、`compose.synthea-provider.yaml` 及 `apps/server/src/infrastructure/scenario-generation/synthea-provider.ts`。
 
 Docker 的 amd64 模拟可以作为另行验证的运行路径，当前项目没有相应 Mac 验收证据，不将开启 Rosetta、强制平台或增大超时直接当作已验证修复。Intel Mac 如失败则按实际错误检查，无须因“MacBook”名称要求更换 CPU 架构。
 

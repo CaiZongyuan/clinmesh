@@ -1,0 +1,281 @@
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { ReactNode } from 'react'
+import { cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  FORBIDDEN_OUTPUT_PATTERNS,
+  PUBLIC_DOC_PAGES,
+  isForbiddenPublicSource,
+} from '../../../public-manifest.ts'
+import { extractDecisionsProjection } from '../../../scripts/extractors/extract-decisions.ts'
+import type { PortalBuildMeta } from '../source-link.tsx'
+
+vi.mock('@rspress/core/runtime', () => ({
+  useInRouterContext: () => true,
+  Link: ({
+    to,
+    className,
+    title,
+    children,
+  }: {
+    readonly to: string
+    readonly className?: string
+    readonly title?: string
+    readonly children?: ReactNode
+  }) => (
+    <a className={className} href={to} title={title}>
+      {children}
+    </a>
+  ),
+}))
+
+import { DecisionsTimeline } from './decisions-timeline.tsx'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../../../../..')
+
+const TEST_META: PortalBuildMeta = {
+  repositoryUrl: 'https://github.com/CaiZongyuan/clinmesh',
+  repositoryRef: '1234567890abcdef1234567890abcdef12345678',
+  generatedAtRef: '1234567890ab',
+  branchHint: 'main',
+}
+
+const projection = extractDecisionsProjection(REPO_ROOT)
+
+beforeAll(() => {
+  if (typeof HTMLElement !== 'undefined') {
+    Element.prototype.scrollIntoView = function () {}
+    globalThis.ResizeObserver ??= class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  }
+})
+
+afterEach(() => {
+  cleanup()
+  if (typeof window !== 'undefined') {
+    window.history.replaceState(null, '', '/')
+  }
+})
+
+describe('extractDecisionsProjection', () => {
+  it('strictly projects only implemented decisions, excludes proposed/rejected, annotates 6 curated pages, and stays deterministic under 350 KB', () => {
+    const secondRun = extractDecisionsProjection(REPO_ROOT)
+    const json1 = JSON.stringify(projection)
+    const json2 = JSON.stringify(secondRun)
+
+    // Strict byte-for-byte determinism
+    expect(json1).toBe(json2)
+
+    // Compact JSON budget (< 350 KB)
+    const byteSize = Buffer.byteLength(json1, 'utf8')
+    expect(byteSize).toBeLessThan(350 * 1024)
+
+    // Non-empty implemented corpus
+    expect(projection.decisions.length).toBeGreaterThan(50)
+    expect(projection.stats.total).toBe(projection.decisions.length)
+
+    // Curated full-text portal routes match PUBLIC_DOC_PAGES (6 implemented Agent Notes)
+    const expectedCurated = PUBLIC_DOC_PAGES.filter(p => p.source.startsWith('docs/decisions/implemented/'))
+    expect(expectedCurated).toHaveLength(6)
+    expect(projection.stats.curatedCount).toBe(expectedCurated.length)
+    for (const page of expectedCurated) {
+      const found = projection.decisions.find(d => d.path === page.source)
+      expect(found?.portalRoute).toBeDefined()
+      expect(found?.portalRoute?.startsWith('/architecture/decisions/')).toBe(true)
+    }
+
+    // Security invariants on every record, edge, and verified path
+    const implementedIds = new Set(projection.decisions.map(d => d.id))
+    for (const adr of projection.decisions) {
+      expect(adr.status).toBe('implemented')
+      expect(adr.path.startsWith('docs/decisions/implemented/')).toBe(true)
+      expect(adr.path.includes('proposed/')).toBe(false)
+      expect(adr.path.includes('rejected/')).toBe(false)
+      expect(isForbiddenPublicSource(adr.path)).toBe(false)
+
+      for (const ref of adr.refs) {
+        expect(implementedIds.has(ref.to)).toBe(true)
+      }
+      for (const ref of adr.refBy) {
+        expect(implementedIds.has(ref.to)).toBe(true)
+      }
+      for (const p of adr.paths) {
+        expect(isForbiddenPublicSource(p)).toBe(false)
+        expect(existsSync(resolve(REPO_ROOT, p))).toBe(true)
+      }
+    }
+
+    // Zero forbidden output pattern matches
+    for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
+      expect(rule.pattern.test(json1), `Matched forbidden pattern: ${rule.label}`).toBe(false)
+    }
+  })
+
+  it('never scans proposed/ or rejected/ directories and strips cross-links to forbidden sources', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'clinmesh-decisions-test-'))
+    try {
+      const implDir = join(tmpRoot, 'docs/decisions/implemented/architecture')
+      const propDir = join(tmpRoot, 'docs/decisions/proposed/architecture')
+      const rejDir = join(tmpRoot, 'docs/decisions/rejected/architecture')
+      const memDir = join(tmpRoot, 'docs/memory')
+      const pubDir = join(tmpRoot, 'docs/architecture')
+      mkdirSync(implDir, { recursive: true })
+      mkdirSync(propDir, { recursive: true })
+      mkdirSync(rejDir, { recursive: true })
+      mkdirSync(memDir, { recursive: true })
+      mkdirSync(pubDir, { recursive: true })
+
+      writeFileSync(join(memDir, 'secret-note.md'), '# Private Memory\n', 'utf8')
+      writeFileSync(join(pubDir, 'system.md'), '# System\n', 'utf8')
+      writeFileSync(
+        join(propDir, '2026-11-30-unreleased-proposal.md'),
+        '# Agent Note: Unreleased Secret Proposal\n\nStatus: proposed\n\n## Problem\nPrivate.\n',
+        'utf8',
+      )
+      writeFileSync(
+        join(rejDir, '2026-11-29-rejected-idea.md'),
+        '# Agent Note: Rejected Idea\n\nStatus: rejected\n\n## Problem\nRejected.\n',
+        'utf8',
+      )
+      writeFileSync(
+        join(implDir, '2026-11-28-public-decision.md'),
+        [
+          '# Agent Note: Public Implemented Decision',
+          '',
+          'Status: implemented',
+          '',
+          '## Problem',
+          'Need a safe boundary; see [System](../../../architecture/system.md) and [Memory](../../../memory/secret-note.md).',
+          '',
+          '## Decision',
+          'Implemented cleanly; unrelated to [Proposed](../../proposed/architecture/2026-11-30-unreleased-proposal.md) or [Rejected](../../rejected/architecture/2026-11-29-rejected-idea.md).',
+          '',
+          '## Alternatives considered',
+          '- **Bypass allowlist**: rejected.',
+          '',
+          '## Consequences',
+          '- Public portal remains safe.',
+          '',
+        ].join('\n'),
+        'utf8',
+      )
+
+      const result = extractDecisionsProjection(tmpRoot)
+      expect(result.decisions).toHaveLength(1)
+      expect(result.decisions[0]?.id).toBe('2026-11-28-public-decision')
+      expect(result.decisions[0]?.refs).toEqual([])
+      expect(result.decisions[0]?.paths).toEqual(['docs/architecture/system.md'])
+      const serialized = JSON.stringify(result)
+      expect(serialized).not.toContain('unreleased-proposal')
+      expect(serialized).not.toContain('rejected-idea')
+      expect(serialized).not.toContain('docs/memory/secret-note.md')
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('DecisionsTimeline', () => {
+  it('renders PortalShell, monthly milestones, filters by category, and expands all four structured sections on click', async () => {
+    const user = userEvent.setup()
+    render(<DecisionsTimeline data={projection} meta={TEST_META} />)
+
+    // PortalShell provenance & entity hub jump
+    expect(screen.getByText(/确定性投影 · 锁定提交 1234567890ab/)).toBeTruthy()
+    expect(screen.getByRole('region', { name: '演进阶段总览' })).toBeTruthy()
+    expect(screen.getByText(new RegExp(`${projection.stats.total} 篇已落地决策`))).toBeTruthy()
+
+    // Filter by category (`测试验证`)
+    const testingBtn = screen.getByRole('button', { name: /测试验证/ })
+    await user.click(testingBtn)
+    expect(testingBtn.getAttribute('aria-pressed')).toBe('true')
+    const testingCount = projection.stats.byCategory.testing
+    expect(
+      screen.getByText(
+        (_content, el) =>
+          el?.tagName === 'SPAN'
+          && el.textContent === `显示 ${testingCount} / ${projection.stats.total} 篇已落地决策`,
+      ),
+    ).toBeTruthy()
+
+    // Click the first testing decision to expand its 4 structured sections
+    const firstTestingAdr = projection.decisions.find(d => d.category === 'testing')!
+    const cardToggle = screen.getByRole('button', { name: new RegExp(firstTestingAdr.title.slice(0, 12)) })
+    if (cardToggle.getAttribute('aria-expanded') === 'false') {
+      await user.click(cardToggle)
+    }
+
+    const detailPanel = screen.getByRole('region', { name: `决策详情：${firstTestingAdr.title}` })
+    expect(within(detailPanel).getByText('01 问题与动机')).toBeTruthy()
+    expect(within(detailPanel).getByText('02 核心决议')).toBeTruthy()
+    expect(within(detailPanel).getByText('03 放弃的备选方案')).toBeTruthy()
+    expect(within(detailPanel).getByText('04 后果与代价')).toBeTruthy()
+
+    // Entity Hub deep link and commit-pinned SourceLink are present
+    const entityLink = within(detailPanel).getByRole('link', { name: '实体枢纽反链' })
+    expect(entityLink.getAttribute('href')).toBe(
+      `/docs/entities?entity=${encodeURIComponent(`adr:${firstTestingAdr.id}`)}`,
+    )
+    const sourceLink = within(detailPanel).getByRole('link', { name: firstTestingAdr.path })
+    expect(sourceLink.getAttribute('href')).toContain(TEST_META.repositoryRef)
+
+    // Module reverse-filter via chip inside expanded panel
+    const firstMod = firstTestingAdr.modules[0]
+    if (firstMod !== undefined) {
+      const modChip = within(detailPanel).getByRole('button', { name: `按模块 ${firstMod} 筛选时间线` })
+      await user.click(modChip)
+      expect(screen.getByRole('button', { name: '移除模块筛选' })).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: '移除模块筛选' }))
+    }
+
+    // Restore all categories and filter to curated full-text pages
+    await user.click(screen.getByRole('button', { name: '全部分类' }))
+    await user.click(screen.getByRole('radio', { name: /精选全文页/ }))
+    expect(
+      screen.getByText(
+        (_content, el) =>
+          el?.tagName === 'SPAN'
+          && el.textContent === `显示 ${projection.stats.curatedCount} / ${projection.stats.total} 篇已落地决策`,
+      ),
+    ).toBeTruthy()
+
+    const curatedAdr = projection.decisions.find(d => d.portalRoute !== undefined)!
+    const curatedToggle = screen.getByRole('button', { name: new RegExp(curatedAdr.title.slice(0, 12)) })
+    if (curatedToggle.getAttribute('aria-expanded') === 'false') {
+      await user.click(curatedToggle)
+    }
+    const curatedPanel = screen.getByRole('region', { name: `决策详情：${curatedAdr.title}` })
+    const portalDocLink = within(curatedPanel).getByRole('link', { name: '阅读精选全文页' })
+    expect(portalDocLink.getAttribute('href')).toBe(curatedAdr.portalRoute)
+
+    // Toggle sort order and search input
+    await user.click(screen.getByRole('button', { name: /当前最新优先/ }))
+    expect(screen.getByRole('button', { name: /当前时间正序/ })).toBeTruthy()
+
+    // Search input highlights matched substring via HighlightText `<mark>`
+    const searchInput = screen.getByRole('searchbox', { name: '搜索架构决策' })
+    await user.type(searchInput, '完诊门禁')
+    const marks = document.querySelectorAll('mark')
+    expect(marks.length).toBeGreaterThan(0)
+    expect(Array.from(marks).some(el => el.textContent === '完诊门禁')).toBe(true)
+  })
+
+  it('honors ?adr= client deep link by focusing and expanding the requested decision', () => {
+    const targetAdr = projection.decisions.find(d => d.id === '2026-10-20-registration-numbering-integrity')!
+    window.history.replaceState(null, '', `/?adr=${encodeURIComponent(targetAdr.id)}`)
+
+    render(<DecisionsTimeline data={projection} meta={TEST_META} />)
+
+    const panel = screen.getByRole('region', { name: `决策详情：${targetAdr.title}` })
+    expect(within(panel).getByText('01 问题与动机')).toBeTruthy()
+    expect(within(panel).getByRole('link', { name: '阅读精选全文页' }).getAttribute('href')).toBe(
+      '/architecture/decisions/registration-numbering-integrity',
+    )
+  })
+})

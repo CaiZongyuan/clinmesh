@@ -1,6 +1,4 @@
 import type { PharmacyQueueItem, SessionContext } from '@clinmesh/contracts/his'
-import { agentToolInputSchemas, parseAgentToolInput, type AgentOperationId } from '@clinmesh/contracts/agent'
-import { z } from 'zod'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -23,12 +21,9 @@ import { QueuePatientRow } from './queue-patient-row.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
 import { formatFen, formatShanghaiMinute } from './workspace-format.ts'
 import { WorkspaceSelect } from './workspace-select.tsx'
-import { agentViewRevision, useRegisterAgentPage } from './agent-page-context.tsx'
-import { useAgentReview, useAgentReviewPending } from './agent-review.tsx'
 import { WorkspaceModeSwitch } from './workspace-mode.tsx'
 import { AgentDraftField, WorkspaceActionBar, WorkspaceCard, WorkspaceCardLayout, WorkspacePatientCard, WorkspaceQueueCard, useWorkspaceCardView, announceHandoff } from './workspace-card-layout.tsx'
 import { outpatientFlow } from './workspace-flow.ts'
-import type { SurfaceAgentPageAction } from './surface-agent-tools.ts'
 
 interface PharmacyWorkspaceProps { locale: WorkspaceLocale; session: SessionContext }
 type PharmacyStatus = 'completed' | 'pending'
@@ -44,14 +39,10 @@ function pharmacyNamespace(session: SessionContext): string {
   return JSON.stringify([session.user.id, ...(['actorId', 'workspaceId', 'epoch', 'scenarioRunId', 'practitionerRoleId',
     'roleCode', 'organizationId', 'locationId', 'practitionerId'] as const).map(key => session.actor[key])])
 }
-function parameters(operation: AgentOperationId): SurfaceAgentPageAction['parameters'] {
-  const json = z.toJSONSchema(agentToolInputSchemas[operation])
-  return { type: 'object', properties: json.properties ?? {}, required: json.required ?? [], additionalProperties: false }
-}
 
 export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): React.JSX.Element {
   const messages = getWorkspaceMessages(locale), t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
-  const agentReview = useAgentReview(), agentPending = useAgentReviewPending(), queryClient = useQueryClient()
+  const queryClient = useQueryClient()
   const namespace = pharmacyNamespace(session), scope = [session.actor.workspaceId, session.actor.epoch, namespace]
   const view = useWorkspaceCardView(`pharmacy:${namespace}`), status: PharmacyStatus = view.tab === 'completed' ? 'completed' : 'pending'
   const [selection, setSelection] = useState<{ namespace: string; page: number; id?: string }>({ namespace, page: 1 })
@@ -82,7 +73,6 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
   })
   const selectedInQueue = selectedId === undefined ? queue.data?.items[0] : queue.data?.items.find(item => item.prescriptionId === selectedId)
   const selectedPrescriptionId = selectedInQueue?.prescriptionId ?? selectedId
-  const selectedAcknowledgement = selectedPrescriptionId === undefined ? undefined : acknowledgements[JSON.stringify([namespace, selectedPrescriptionId])]
   const selectedPrescription = queueCurrent ? selectedInQueue : undefined
   const draftKey = selectedPrescription === undefined ? undefined : JSON.stringify([namespace, selectedPrescription.prescriptionId])
   const draft = draftKey === undefined ? emptyDraft : drafts[draftKey] ?? emptyDraft
@@ -97,7 +87,6 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
       projectionReady: queueCurrent, prescriptionVersion: selectedPrescription?.prescriptionVersion
     }
   })
-  useEffect(() => () => agentReview.cancel('当前岗位或处方已变化，请重新准备。'), [agentReview, namespace, selectedPrescriptionId, status, page])
   useLayoutEffect(() => { setManual(current => current?.draftKey === draftKey ? current : undefined) }, [draftKey])
   const updateDraft = (change: (current: PharmacyDraft) => PharmacyDraft) => {
     if (draftKey === undefined) return
@@ -152,7 +141,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
   const prepare = (kind: 'review' | 'dispense'): PharmacyCommand => {
     assertPage()
     if (!selectedPrescription || !draftKey || latest.current.draft !== draft
-      || status !== 'pending' || !queueCurrent || busy || latest.current.pending || manual || agentPending || session.actor.roleCode !== 'pharmacist') throw new Error(messages.pharmacyUnavailable)
+      || status !== 'pending' || !queueCurrent || busy || latest.current.pending || manual || session.actor.roleCode !== 'pharmacist') throw new Error(messages.pharmacyUnavailable)
     if (kind === 'review' && !canReview) throw new Error(messages.pharmacyUnavailable)
     if (kind === 'dispense' && !canDispense) throw new Error(messages.inventoryUnavailable)
     const item = selectedPrescription
@@ -182,83 +171,6 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
   const commit = (command: PharmacyCommand) => command.kind === 'review' ? review.mutateAsync(command) : dispense.mutateAsync(command)
   const changeStatus = (value: PharmacyStatus) => { dispense.reset(); view.setTab(value); setSelection({ namespace, page: 1 }); setManual(undefined) }
   const selectPrescription = (id: string) => { setSelection({ namespace, page, id }); setManual(undefined) }
-  const requestReview = (kind: 'review' | 'dispense', signal: AbortSignal) => {
-    const command = prepare(kind)
-    return agentReview.request({
-      signal, title: activeLocale => kind === 'review' ? getWorkspaceMessages(activeLocale).prescriptionReview : getWorkspaceMessages(activeLocale).dispenseReview,
-      confirmLabel: activeLocale => kind === 'review' ? getWorkspaceMessages(activeLocale).approvePrescription : getWorkspaceMessages(activeLocale).confirmDispense,
-      description: `${command.patientName} · ${command.prescriptionNumber}`,
-      content: activeLocale => <PreparedSummary command={command} locale={activeLocale} />, onConfirm: () => commit(command)
-    })
-  }
-  useRegisterAgentPage({
-    label: t('门诊药房', 'Outpatient pharmacy'),
-    claim: {
-      version: 1, viewId: 'pharmacy', activeSection: status,
-      viewRevision: agentViewRevision({ namespace, page, status, selectedPrescription, selectedPrescriptionId, selectedAcknowledgement, projectionReady: queueCurrent, draft }),
-      ...(selectedPrescription ? {
-        selection: { kind: 'prescription', id: selectedPrescription.prescriptionId, version: String(selectedPrescription.prescriptionVersion) },
-        draft: {
-          kind: selectedPrescription.status === 'awaiting-review' ? 'pharmacy-review' : 'dispense', id: `${selectedPrescription.prescriptionId}:pharmacy`,
-          dirty: reviewNote !== '' || Object.keys(selectedLotIds).length > 0 || Object.keys(dispenseQuantities).length > 0, revision: agentViewRevision(draft)
-        }
-      }
-        : selectedPrescriptionId && selectedAcknowledgement ? { selection: { kind: 'prescription', id: selectedPrescriptionId, version: String(selectedAcknowledgement.prescriptionVersion) } } : {}),
-      ui: { status: queue.isPending ? 'loading' : queue.isError ? 'error' : queue.data?.items.length ? 'ready' : 'empty' }
-    },
-    readState: () => ({
-      namespace, dispenseQuantities, selectedLotIds, reviewNote, queueCount: queue.data?.total ?? 0, status, projectionReady: queueCurrent,
-      selectedPrescription: selectedPrescription ? {
-        patientName: selectedPrescription.patient.name, prescriptionId: selectedPrescription.prescriptionId,
-        prescriptionNumber: selectedPrescription.prescriptionNumber, status: selectedPrescription.status
-      } : null
-    }),
-    actions: {
-      'pharmacy.queue.read': {
-        description: 'Read the current authorized pharmacy queue page.', parameters: parameters('pharmacy.queue.read'),
-        execute(raw, signal) { parseAgentToolInput('pharmacy.queue.read', raw); assertPage(); return getPharmacyQueue(status, signal, page) }
-      },
-      'pharmacy.prescription.select': {
-        description: 'Select one prescription from the current pharmacy queue.', parameters: parameters('pharmacy.prescription.select'), enabled: !busy && queueCurrent && !!queue.data?.items.length,
-        execute(raw) {
-          const { prescriptionId } = parseAgentToolInput('pharmacy.prescription.select', raw)
-          assertPage(); if (!queueCurrent || !queue.data?.items.some(item => item.prescriptionId === prescriptionId)) throw new Error(messages.pharmacyUnavailable)
-          selectPrescription(prescriptionId); return { prescriptionId, selected: true }
-        }
-      },
-      'pharmacy.review.draft.set': {
-        description: 'Fill the pharmacist review note without approving the prescription.', parameters: parameters('pharmacy.review.draft.set'), enabled: !busy && selectedPrescription?.status === 'awaiting-review',
-        execute(raw) {
-          const { note } = parseAgentToolInput('pharmacy.review.draft.set', raw)
-          assertPage(); if (!queueCurrent || !selectedPrescription || selectedPrescription.status !== 'awaiting-review') throw new Error(messages.pharmacyUnavailable)
-          updateDraft(current => ({ ...current, note, assisted: { ...current.assisted, note: true } })); return { updated: true }
-        }
-      },
-      'pharmacy.dispense.draft.set': {
-        description: 'Fill lot and quantity selections without dispensing medication.', parameters: parameters('pharmacy.dispense.draft.set'), enabled: !busy && status === 'pending' && selectedPrescription?.review !== undefined,
-        execute(raw) {
-          const { selections } = parseAgentToolInput('pharmacy.dispense.draft.set', raw)
-          assertPage(); if (!queueCurrent || !selectedPrescription || !selectedPrescription.review) throw new Error(messages.pharmacyUnavailable)
-          const lots: Record<string, string> = {}, quantities: Record<string, string> = {}, assisted: Record<string, boolean> = {}
-          for (const selection of selections) {
-            const medication = selectedPrescription.medications.find(item => item.medicationRequestId === selection.medicationRequestId)
-            if (!medication || !medication.lots.some(lot => lot.id === selection.lotId)) throw new Error(messages.inventoryUnavailable)
-            lots[selection.medicationRequestId] = selection.lotId; quantities[selection.medicationRequestId] = String(selection.quantity)
-            assisted[`lot:${selection.medicationRequestId}`] = true; assisted[`quantity:${selection.medicationRequestId}`] = true
-          }
-          updateDraft(current => ({ ...current, lots: { ...current.lots, ...lots }, quantities: { ...current.quantities, ...quantities }, assisted: { ...current.assisted, ...assisted } })); return { updated: true }
-        }
-      },
-      'pharmacy.review.propose': {
-        description: 'Prepare human review for formal pharmacist approval.', parameters: parameters('pharmacy.review.propose'), enabled: canReview && !busy && !manual && !agentPending,
-        execute(raw, signal) { parseAgentToolInput('pharmacy.review.propose', raw); return requestReview('review', signal) }
-      },
-      'pharmacy.dispense.propose': {
-        description: 'Prepare human review for formal medication dispense.', parameters: parameters('pharmacy.dispense.propose'), enabled: canDispense && !busy && !manual && !agentPending,
-        execute(raw, signal) { parseAgentToolInput('pharmacy.dispense.propose', raw); return requestReview('dispense', signal) }
-      },
-    },
-  })
   const trigger = useRef<HTMLButtonElement>(null), confirm = useRef<HTMLButtonElement>(null), previousManual = useRef<PharmacyCommand | undefined>(undefined)
   const currentManual = manual?.draftKey === draftKey ? manual : undefined
   useLayoutEffect(() => {
@@ -305,7 +217,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
   const beginManual = () => { review.reset(); dispense.reset(); setManual(prepare(primaryKind)) }
   const queuePanel = <WorkspaceQueueCard className="flex-1" title={<div className="flex items-center gap-2"><h2 className="text-base font-semibold">{messages.pharmacyQueue}</h2><Badge variant="secondary" className="tabular-nums">{queue.isError ? '—' : (queue.data?.total ?? 0)}</Badge></div>} actions={<Button size="xs" variant="outline" disabled={queue.isFetching} onClick={() => void queue.refetch()}>{t('刷新', 'Refresh')}</Button>}>
     <div className="flex flex-col gap-3"><WorkspaceModeSwitch presentation="select" />
-      <Tabs value={status} onValueChange={value => { if (!busy && (value === 'pending' || value === 'completed')) changeStatus(value) }}><TabsList className="w-full">
+      <Tabs value={status} onValueChange={value => { if (!busy && (value === 'pending' || value === 'completed')) changeStatus(value) }}><TabsList aria-label={messages.pharmacyQueue} className="w-full">
         <TabsTrigger disabled={busy} value="pending">{messages.pendingDispense}</TabsTrigger><TabsTrigger disabled={busy} value="completed">{messages.completedDispense}</TabsTrigger>
       </TabsList></Tabs>
       <p className="sr-only tabular-nums">{queue.isError ? '—' : (queue.data?.total ?? '—')} {t('张处方', 'prescriptions')}</p>
@@ -346,7 +258,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
           ? <Badge variant="warning">{t('部分已发 · 待继续发药', 'Partially dispensed')}</Badge>
           : <Badge variant="info">{messages.pendingDispense}</Badge>
     : null
-  const patient = activePatientPrescription ? <WorkspacePatientCard title={activePatientPrescription.patient.name} description={<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">{activePatientGender ? <><span>{activePatientGender}{activePatientAge !== undefined && activePatientAge !== null ? ` · ${activePatientAge} ${t('岁', 'years')}` : ''}</span><span>·</span></> : null}<span className="inline-flex items-center gap-1 font-mono text-foreground">{activePatientPrescription.prescriptionNumber}<button type="button" aria-label={t('复制处方号', 'Copy prescription number')} className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => { void navigator.clipboard?.writeText(activePatientPrescription.prescriptionNumber) }}><CopyIcon aria-hidden="true" className="size-3" /></button></span><span>·</span><span>{activePatientPrescription.encounterStatus === 'completed' ? t('就诊已完成', 'Visit completed') : activePatientPrescription.encounterStatus === 'in-progress' ? t('诊疗中', 'In progress') : activePatientPrescription.encounterStatus ?? t('未记录', 'Not recorded')}</span><details className="inline"><summary className="inline cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:underline">{t('查看开方记录', 'View prescription source')}</summary><span className="ml-1 text-xs text-muted-foreground">{t('医生已开具并完成收费', 'Issued by the doctor and paid')}</span></details></span>} actions={<div className="flex flex-wrap items-center gap-1.5">{selectedPrescription ? <Badge variant="outline">{messages.paid}</Badge> : <Badge variant="secondary">{completed?.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</Badge>}{activePatientStatusBadge}</div>}>
+  const patient = activePatientPrescription ? <WorkspacePatientCard title={activePatientPrescription.patient.name} description={<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">{activePatientGender ? <><span>{activePatientGender}{activePatientAge !== undefined && activePatientAge !== null ? ` · ${activePatientAge} ${t('岁', 'years')}` : ''}</span><span>·</span></> : null}<span className="inline-flex items-center gap-1 font-mono text-foreground">{activePatientPrescription.prescriptionNumber}<Button type="button" variant="ghost" size="icon-xs" aria-label={t('复制处方号', 'Copy prescription number')} className="size-5 rounded text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => { void navigator.clipboard?.writeText(activePatientPrescription.prescriptionNumber) }}><CopyIcon aria-hidden="true" className="size-3" /></Button></span><span>·</span><span>{activePatientPrescription.encounterStatus === 'completed' ? t('就诊已完成', 'Visit completed') : activePatientPrescription.encounterStatus === 'in-progress' ? t('诊疗中', 'In progress') : activePatientPrescription.encounterStatus ?? t('未记录', 'Not recorded')}</span><details className="inline"><summary className="inline cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:underline">{t('查看开方记录', 'View prescription source')}</summary><span className="ml-1 text-xs text-muted-foreground">{t('医生已开具并完成收费', 'Issued by the doctor and paid')}</span></details></span>} actions={<div className="flex flex-wrap items-center gap-1.5">{selectedPrescription ? <Badge variant="outline">{messages.paid}</Badge> : <Badge variant="secondary">{completed?.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</Badge>}{activePatientStatusBadge}</div>}>
     <p role="note" aria-label={messages.allergyWarnings} className="text-xs wrap-anywhere"><span className="font-medium">{messages.allergyWarnings}：</span><span className={activePatientPrescription.allergyWarnings.length ? 'font-medium text-destructive' : 'font-medium'}>{activePatientPrescription.allergyWarnings.length ? activePatientPrescription.allergyWarnings.map(item => item.display).join('；') : messages.noAllergyWarnings}</span><span className="ml-2 text-muted-foreground">{t('请药师核对过敏信息；此提示不阻止审核或发药。', 'Review allergy information. This warning does not prevent review or dispensing.')}</span></p>
   </WorkspacePatientCard> : completed ? <WorkspacePatientCard title={completed.patientName} description={dispense.variables?.prescriptionNumber}
     actions={<Badge variant="secondary">{completed.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</Badge>}>{null}</WorkspacePatientCard>
@@ -354,11 +266,11 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
   const action = currentManual ? <WorkspaceActionBar tone="confirm" summary={`${currentManual.patientName} · ${currentManual.prescriptionNumber}`}
     busy={busy ? currentManual.kind === 'review' ? t('正在审核处方', 'Approving prescription') : t('正在发药', 'Dispensing') : undefined}
     reason={<><PreparedSummary command={currentManual} locale={locale} /><p>{currentManual.kind === 'review' ? t('确认后记录审核意见，随后可办理发药。', 'Confirmation records this review and allows dispensing.') : t('确认后按以上批次扣减库存并登记发药；剩余数量继续待发。', 'Confirmation deducts this stock and records dispensing; any remainder stays pending.')}</p></>}
-    action={<><Button disabled={busy} variant="outline" onClick={() => setManual(undefined)}>{t('取消', 'Cancel')}</Button><Button ref={confirm} disabled={busy} onClick={() => { void commit(currentManual).catch(() => undefined) }}>{currentManual.kind === 'review' ? messages.approvePrescription : messages.confirmDispense}</Button></>} />
+    action={<><Button disabled={busy} variant="outline" onClick={() => setManual(undefined)}>{t('取消', 'Cancel')}</Button><Button data-agent-confirm={currentManual.kind === 'review' ? messages.approvePrescription : messages.confirmDispense} ref={confirm} disabled={busy} onClick={() => { void commit(currentManual).catch(() => undefined) }}>{currentManual.kind === 'review' ? messages.approvePrescription : messages.confirmDispense}</Button></>} />
     : selectedPrescription && status === 'pending' && selectedPrescription.status !== 'completed' ? <WorkspaceActionBar tone={canPrepare ? 'normal' : 'blocked'} summary={selectedPrescription.prescriptionNumber}
       reason={primaryKind === 'review' ? reviewNote.trim() ? t('先核对本次审核意见，再确认通过。', 'Review this note before approving.') : t('还差：填写审核意见。', 'Enter the review note.')
         : canDispense ? t('核对批次、有效期和数量；确认后扣减库存，可部分发药。', 'Check the lot, expiry and quantity. Confirmation deducts stock; partial dispensing is allowed.') : t('请核对可用批次、库存和本次发放数量。', 'Check available lots, stock and quantities.')}
-      action={<Button ref={trigger} className="disabled:border disabled:border-dashed disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={busy || !canPrepare || agentPending} onClick={beginManual}>{primaryKind === 'review' ? t('审核处方', 'Review prescription') : t('审阅发药', 'Review dispensing')}</Button>} />
+      action={<Button ref={trigger} className="disabled:border disabled:border-dashed disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={busy || !canPrepare} onClick={beginManual}>{primaryKind === 'review' ? t('审核处方', 'Review prescription') : t('审阅发药', 'Review dispensing')}</Button>} />
       : completed ? <WorkspaceActionBar tone="complete" summary={`${completed.patientName} · ${completed.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}`}
         reason={nextReason}
         action={<Button className="disabled:border disabled:border-dashed disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={nextPrescription === undefined} onClick={selectNextPrescription}>{nextPrescription ? t(`下一位：${nextPrescription.patient.name}`, `Next: ${nextPrescription.patient.name}`) : t('下一位', 'Next patient')}</Button>} />
@@ -371,8 +283,8 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
   return <WorkspaceCardLayout id={`pharmacy:${namespace}`} locale={locale} queue={queuePanel} patient={patient} action={action} flow={flow}>
     {currentError ? <PharmacyError message={getWorkspaceErrorMessage(currentError, messages)} title={getWorkspaceErrorTitle(currentError, messages, messages.operationFailed)} /> : null}
     {reviewed && selectedPrescription?.review === undefined
-      ? <p role="status" className="flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-900 dark:text-emerald-200"><span className="font-medium">{messages.prescriptionReviewed}</span><span className="wrap-anywhere text-muted-foreground">{reviewed.input.note}</span></p> : null}
-    {completed ? <Alert className="border-emerald-500/30 bg-emerald-500/10"><PackageCheckIcon aria-hidden="true" /><AlertTitle>{completed.patientName} · {completed.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</AlertTitle><AlertDescription><p>{completed.scenarioStatus === 'completed' ? messages.scenarioRunCompleted : messages.scenarioRunActive}</p><p>{t('本次发药', 'This dispense')}</p>{dispense.variables ? <PreparedSummary command={dispense.variables} locale={locale} /> : null}</AlertDescription></Alert> : null}
+      ? <p role="status" className="flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-sm text-success"><span className="font-medium">{messages.prescriptionReviewed}</span><span className="wrap-anywhere text-muted-foreground">{reviewed.input.note}</span></p> : null}
+    {completed ? <Alert className="border-success/30 bg-success/10"><PackageCheckIcon aria-hidden="true" /><AlertTitle>{completed.patientName} · {completed.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</AlertTitle><AlertDescription><p>{completed.scenarioStatus === 'completed' ? messages.scenarioRunCompleted : messages.scenarioRunActive}</p><p>{t('本次发药', 'This dispense')}</p>{dispense.variables ? <PreparedSummary command={dispense.variables} locale={locale} /> : null}</AlertDescription></Alert> : null}
     {selectedPrescription ? <><WorkspaceCard title={messages.prescriptionDetails}><PrescriptionDetails item={selectedPrescription} locale={locale} messages={messages} selectedLotIds={selectedLotIds} dispenseQuantities={dispenseQuantities}
       assisted={draft.assisted} disabled={busy || status !== 'pending'}
       onLotChange={(id, value) => updateDraft(current => ({ ...current, lots: { ...current.lots, [id]: value }, assisted: { ...current.assisted, [`lot:${id}`]: false } }))}
@@ -440,8 +352,8 @@ function PrescriptionDetails({
   const editable = item.status !== 'completed' && item.review !== undefined
   const showReadonlyLot = !editable && item.status === 'completed' && showCompletedLots
   return <div className="flex min-w-0 flex-col gap-3">
-    {item.review === undefined ? null : <div role="status" aria-label={locale === 'zh-CN' ? '处方审核结论' : 'Prescription review outcome'} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-950 dark:text-emerald-200">
-      <span className="font-semibold text-emerald-700 dark:text-emerald-300">{messages.prescriptionReviewed}</span>
+    {item.review === undefined ? null : <div role="status" aria-label={locale === 'zh-CN' ? '处方审核结论' : 'Prescription review outcome'} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-sm text-success">
+      <span className="font-semibold text-success">{messages.prescriptionReviewed}</span>
       <time className="text-xs text-muted-foreground tabular-nums" dateTime={item.review.reviewedAt}>{reviewTime}</time>
       <span className="wrap-anywhere text-muted-foreground">{item.review.note}</span>
     </div>}

@@ -1,5 +1,4 @@
 import { openInpatientDrgTools, openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
-import { runDrgFollowupJourney } from './inpatient-drg-followup.journey.ts'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientDrgSimulationSchema, inpatientDrgSimulationInputSchema, inpatientMaterialReservationListSchema, type InpatientDrgSimulationInput } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { inpatientDrgPayerReviewPreviewSchema, inpatientDrgPayerReviewListSchema } from '@clinmesh/contracts/inpatient-drg-payer'
@@ -274,14 +273,4 @@ test('医保办独立复核入口展示服务端预览，取消不写入，响�
   await expect(sourceDetails).toContainText(recorded.frozenRulesVersion)
   await expect(sourceDetails).toContainText(`归档首页修订 ${recorded.recordRevision}`)
   expect(clinicalReads).toEqual([])
-})
-
-test('住院跟进离开页面仍更新正式费用，返回保留任务且可以停止', async ({ page, browserApp }) => {
-  const s = await createDrgBrowserPatient(page, browserApp, '合成后台规则跟进患者')
-  await runDrgFollowupJourney(page, s, async () => {
-    await page.goto(`${browserApp.origin}/inpatient`)
-    await page.getByRole('button', { name: `查看${s.name}`, exact: true }).click()
-    await selectInpatientStage(page, "DRG 预分组")
-    await openInpatientDrgTools(page)
-  })
 })

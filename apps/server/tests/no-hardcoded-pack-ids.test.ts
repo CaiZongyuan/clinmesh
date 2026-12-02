@@ -5,7 +5,7 @@ import {
   FORBIDDEN_DISEASE_PACK_IDS,
   findHardcodedPackIdViolations,
   scanSourceTextForHardcodedPackIds,
-} from '../../../scripts/verify-no-hardcoded-pack-ids.ts'
+} from '../../../scripts/verify/verify-no-hardcoded-pack-ids.ts'
 
 const REPOSITORY_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 

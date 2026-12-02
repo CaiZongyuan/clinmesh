@@ -1,5 +1,9 @@
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
-import { agentToolCatalog, type AgentToolDefinition } from '@clinmesh/contracts/agent'
+import {
+  AGENT_ACTIVITY_EVENT_CATALOG,
+  toAgentHisToolName,
+  type AgentOperationPolicyItem,
+} from '@clinmesh/contracts/agent-capabilities'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type {
   DiseasePack,
@@ -97,18 +101,26 @@ const RUNTIME_KNOWLEDGE_OR_VOCAB_OP_RE =
  */
 export function countOnlineKnowledgeAndVocabularyWriteTools(
   operations: readonly HisOperationDefinition[] = listHisOperations(),
-  agentTools: readonly AgentToolDefinition[] = agentToolCatalog,
+  agentTools: readonly AgentOperationPolicyItem[] = [],
 ): number {
   let count = 0
+  for (const event of AGENT_ACTIVITY_EVENT_CATALOG) {
+    if (event.category === 'perceive' || event.permission === 'deny') continue
+    for (const toolName of event.tools) {
+      if (RUNTIME_KNOWLEDGE_OR_VOCAB_OP_RE.test(toolName)) {
+        count += 1
+      }
+    }
+  }
   for (const tool of agentTools) {
-    if (tool.mode === 'query') continue
+    if (tool.mode === 'query' || tool.permission === 'deny') continue
     if (RUNTIME_KNOWLEDGE_OR_VOCAB_OP_RE.test(tool.operationId) || RUNTIME_KNOWLEDGE_OR_VOCAB_OP_RE.test(tool.toolName)) {
       count += 1
     }
   }
   for (const op of operations) {
     if (op.risk === 'read' && op.mode === 'query') continue
-    const targetText = `${op.id} ${op.cliPath.join('.')} ${op.http.path}`
+    const targetText = `${op.id} ${toAgentHisToolName(op.id)} ${op.cliPath.join('.')} ${op.http.path}`
     if (RUNTIME_KNOWLEDGE_OR_VOCAB_OP_RE.test(targetText)) {
       count += 1
     }
@@ -412,7 +424,7 @@ export function runOfflineKnowledgeClaimPipeline(input: {
   clinicianReviewer?: ClinicalReviewerRecord
   topicMetadata?: OfflineKnowledgePipelineTopicMeta
   operations?: readonly HisOperationDefinition[]
-  agentTools?: readonly AgentToolDefinition[]
+  agentTools?: readonly AgentOperationPolicyItem[]
 }): OfflineKnowledgePipelineResult {
   if (input.controlledDraftStream.mode !== 'controlled-deterministic') {
     throw new KnowledgePipelineError(

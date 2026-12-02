@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { agentToolCatalog } from '@clinmesh/contracts/agent'
+import { AGENT_ACTIVITY_EVENT_CATALOG, classifyHisOperationPermission, toAgentHisToolName } from '@clinmesh/contracts/agent-capabilities'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
 import { listHisOperations } from '@clinmesh/contracts/his-operations'
@@ -104,16 +104,21 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
   it('guarantees 0 online write-knowledge/vocabulary tools and enforces controlled deterministic offline pipeline', async () => {
     // Verify online catalogs contain ZERO knowledge/vocabulary write operations or agent tools
     expect(countOnlineKnowledgeAndVocabularyWriteTools()).toBe(0)
-    const nonReadAgentKnowledgeTools = agentToolCatalog.filter(tool => (
-      tool.mode !== 'query'
-      && /(?:^|[./_-])(?:knowledge|vocabulary|concept-vocabulary|guideline-(?:claims?|diff|adjudicate|draft))(?:$|[./_-])/i
-        .test(`${tool.operationId} ${tool.toolName}`)
+    const knowledgeWritePattern = /(?:^|[./_-])(?:knowledge|vocabulary|concept-vocabulary|guideline-(?:claims?|diff|adjudicate|draft))(?:$|[./_-])/i
+    const nonReadAgentEventTools = AGENT_ACTIVITY_EVENT_CATALOG
+      .filter(event => event.category !== 'perceive' && event.permission !== 'deny')
+      .flatMap(event => event.tools)
+      .filter(toolName => knowledgeWritePattern.test(toolName))
+    expect(nonReadAgentEventTools).toEqual([])
+    const nonReadAgentHisTools = listHisOperations().filter(op => (
+      op.risk !== 'read'
+      && classifyHisOperationPermission(op) !== 'deny'
+      && knowledgeWritePattern.test(`${op.id} ${toAgentHisToolName(op.id)}`)
     ))
-    expect(nonReadAgentKnowledgeTools).toEqual([])
+    expect(nonReadAgentHisTools).toEqual([])
     const nonReadHisKnowledgeOps = listHisOperations().filter(op => (
       op.risk !== 'read'
-      && /(?:^|[./_-])(?:knowledge|vocabulary|concept-vocabulary|guideline-(?:claims?|diff|adjudicate|draft))(?:$|[./_-])/i
-        .test(`${op.id} ${op.cliPath.join('.')} ${op.http.path}`)
+      && knowledgeWritePattern.test(`${op.id} ${op.cliPath.join('.')} ${op.http.path}`)
     ))
     expect(nonReadHisKnowledgeOps).toEqual([])
 

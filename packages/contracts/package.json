@@ -5,9 +5,12 @@
   "type": "module",
   "exports": {
     "./agent": "./src/agent.ts",
+    "./agent-capabilities": "./src/agent-capabilities.ts",
+    "./agent-sessions": "./src/agent-sessions.ts",
+    "./artifacts": "./src/artifacts.ts",
+    "./open-artifact": "./src/open-artifact.ts",
     "./fhir": "./src/fhir.ts",
     "./health": "./src/health.ts",
-    "./model-bridge": "./src/model-bridge.ts",
     "./model-usage": "./src/model-usage.ts",
     "./model-pricing": "./src/model-pricing.ts",
     "./doctor-recommendations": "./src/doctor-recommendations.ts",
@@ -58,7 +61,8 @@
     "./knowledge-pipeline": "./src/knowledge-pipeline.ts",
     "./clinical-prompt-cards": "./src/clinical-prompt-cards.ts",
     "./phenotype-matcher": "./src/phenotype-matcher.ts",
-    "./agent-output-scorer": "./src/agent-output-scorer.ts"
+    "./agent-output-scorer": "./src/agent-output-scorer.ts",
+    "./voice": "./src/voice.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

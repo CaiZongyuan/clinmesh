@@ -1,0 +1,1375 @@
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import WebSocket from 'ws'
+import {
+  VOICE_RUNTIME_HEADERS,
+  selectPatientSambertVoice,
+  voiceConfigResponseSchema,
+  voiceSttServerMessageSchema,
+  type VoiceSttServerMessage,
+} from '@clinmesh/contracts/voice'
+import { readServerConfig } from '../src/config.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
+import { startServer } from '../src/server.ts'
+import {
+  DEFAULT_DASHSCOPE_WS_URL,
+  resolveBailianCredentials,
+  VoiceServiceError,
+  type ConnectVoiceUpstream,
+  type ResolvedBailianCredentials,
+  type VoiceUpstreamSocket,
+} from '../src/infrastructure/voice/bailian-voice-config.ts'
+import { createParaformerSession } from '../src/infrastructure/voice/paraformer-realtime-client.ts'
+import {
+  repairFinishedWav,
+  synthesizeSambertWav,
+} from '../src/infrastructure/voice/sambert-tts-client.ts'
+import {
+  DEFAULT_VOICE_RATE_LIMIT_CONFIG,
+  VoiceRateLimiter,
+  type VoiceRateLimitConfig,
+} from '../src/infrastructure/voice/voice-rate-limiter.ts'
+
+interface FakeUpstreamController {
+  socket: VoiceUpstreamSocket
+  sentText: string[]
+  sentBinary: Uint8Array[]
+  closed: boolean
+  onClientText: (handler: (payload: string) => void) => void
+  emitText: (event: unknown) => void
+  emitBinary: (chunk: Uint8Array) => void
+  emitClose: (code?: number, reason?: string) => void
+  emitError: (error: Error) => void
+}
+
+function createFakeUpstream(): FakeUpstreamController {
+  const sentText: string[] = []
+  const sentBinary: Uint8Array[] = []
+  const clientTextHandlers: Array<(payload: string) => void> = []
+  const textHandlers: Array<(payload: string) => void> = []
+  const binaryHandlers: Array<(chunk: Uint8Array) => void> = []
+  const closeHandlers: Array<(code: number, reason: string) => void> = []
+  const errorHandlers: Array<(error: Error) => void> = []
+  const controller: FakeUpstreamController = {
+    sentText,
+    sentBinary,
+    closed: false,
+    onClientText: (handler) => { clientTextHandlers.push(handler) },
+    socket: {
+      sendText: (payload) => {
+        sentText.push(payload)
+        for (const handler of clientTextHandlers) handler(payload)
+      },
+      sendBinary: (chunk) => { sentBinary.push(new Uint8Array(chunk)) },
+      close: () => { controller.closed = true },
+      onText: (handler) => { textHandlers.push(handler) },
+      onBinary: (handler) => { binaryHandlers.push(handler) },
+      onClose: (handler) => { closeHandlers.push(handler) },
+      onError: (handler) => { errorHandlers.push(handler) },
+    },
+    emitText: (event) => {
+      const payload = typeof event === 'string' ? event : JSON.stringify(event)
+      for (const handler of textHandlers) handler(payload)
+    },
+    emitBinary: (chunk) => {
+      for (const handler of binaryHandlers) handler(chunk)
+    },
+    emitClose: (code = 1000, reason = '') => {
+      for (const handler of closeHandlers) handler(code, reason)
+    },
+    emitError: (error) => {
+      for (const handler of errorHandlers) handler(error)
+    },
+  }
+  return controller
+}
+
+function makeSentinelWav(pcmPayloadBytes: number, withListChunk = false): Uint8Array {
+  const listChunk = withListChunk
+    ? (() => {
+        const bytes = new Uint8Array(12)
+        bytes.set(Buffer.from('LIST', 'ascii'), 0)
+        new DataView(bytes.buffer).setUint32(4, 4, true)
+        bytes.set(Buffer.from('INFO', 'ascii'), 8)
+        return bytes
+      })()
+    : new Uint8Array(0)
+
+  const headerSize = 12 + 24 + listChunk.byteLength + 8
+  const raw = new Uint8Array(headerSize + pcmPayloadBytes)
+  const view = new DataView(raw.buffer)
+  raw.set(Buffer.from('RIFF', 'ascii'), 0)
+  view.setUint32(4, 0x7fffffbf, true) // Sambert streaming sentinel
+  raw.set(Buffer.from('WAVE', 'ascii'), 8)
+  raw.set(Buffer.from('fmt ', 'ascii'), 12)
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true) // PCM
+  view.setUint16(22, 1, true) // mono
+  view.setUint32(24, 16_000, true)
+  view.setUint32(28, 32_000, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+
+  let offset = 36
+  if (listChunk.byteLength > 0) {
+    raw.set(listChunk, offset)
+    offset += listChunk.byteLength
+  }
+  raw.set(Buffer.from('data', 'ascii'), offset)
+  view.setUint32(offset + 4, 0x7fffff9b, true) // Sambert streaming sentinel
+  for (let i = 0; i < pcmPayloadBytes; i += 1) {
+    raw[offset + 8 + i] = i % 251
+  }
+  return raw
+}
+
+const activeRuntimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
+const tempDirectories: string[] = []
+afterEach(async () => {
+  await Promise.all(activeRuntimes.splice(0).map(rt => rt.close().catch(() => undefined)))
+  while (tempDirectories.length > 0) {
+    const dir = tempDirectories.pop()
+    if (dir) rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('Voice protocol helpers (WAV repair & patient voice matching)', () => {
+  it('repairs Sambert streaming WAV sentinel sizes for standard and extra-chunk headers', () => {
+    const rawStandard = makeSentinelWav(640, false)
+    const repairedStandard = repairFinishedWav(rawStandard)
+    const viewStandard = new DataView(repairedStandard.buffer, repairedStandard.byteOffset, repairedStandard.byteLength)
+    expect(viewStandard.getUint32(4, true)).toBe(rawStandard.byteLength - 8)
+    expect(viewStandard.getUint32(40, true)).toBe(640)
+
+    const rawWithList = makeSentinelWav(320, true)
+    const repairedWithList = repairFinishedWav(rawWithList)
+    const viewWithList = new DataView(repairedWithList.buffer, repairedWithList.byteOffset, repairedWithList.byteLength)
+    expect(viewWithList.getUint32(4, true)).toBe(rawWithList.byteLength - 8)
+    // `data` size sits right after 36 + 12 = 48 + 4 = 52
+    expect(viewWithList.getUint32(52, true)).toBe(320)
+  })
+
+  it('rejects truncated or non-WAV buffers', () => {
+    expect(() => repairFinishedWav(new Uint8Array(12))).toThrow(/truncated/i)
+    const fake = new Uint8Array(64)
+    fake.set(Buffer.from('OggS', 'ascii'), 0)
+    expect(() => repairFinishedWav(fake)).toThrow(/RIFF\/WAVE/i)
+  })
+
+  it('selects age- and gender-appropriate Sambert voices', () => {
+    const now = new Date('2026-11-28T00:00:00Z')
+    expect(selectPatientSambertVoice({ gender: 'female', birthDate: '2018-04-01', now }).voice).toBe('sambert-zhiying-v1')
+    expect(selectPatientSambertVoice({ gender: 'female', birthDate: '1958-01-01', now })).toEqual({
+      voice: 'sambert-zhistella-v1',
+      rate: 0.92,
+    })
+    expect(selectPatientSambertVoice({ gender: 'male', birthDate: '1990-05-10', now })).toEqual({
+      voice: 'sambert-zhishuo-v1',
+      rate: 1.0,
+    })
+    expect(selectPatientSambertVoice({ gender: 'male', birthDate: '1955-05-10', now })).toEqual({
+      voice: 'sambert-zhishu-v1',
+      rate: 0.92,
+    })
+  })
+})
+
+describe('Sambert TTS & Paraformer STT upstream clients', () => {
+  const credentials: ResolvedBailianCredentials = {
+    token: 'test-bailian-secret-token',
+    wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
+    source: 'server',
+  }
+
+  it('synthesizes WAV with a single run-task and NEVER sends finish-task', async () => {
+    const fake = createFakeUpstream()
+    const rawWav = makeSentinelWav(400)
+    const connectUpstream: ConnectVoiceUpstream = async () => fake.socket
+
+    const promise = synthesizeSambertWav({
+      credentials,
+      connectUpstream,
+      text: '医生您好，我胸口闷了两天。',
+      voice: 'sambert-zhiyue-v1',
+      rate: 0.95,
+    })
+
+    // Let run-task send
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(fake.sentText).toHaveLength(1)
+    const runTask = JSON.parse(fake.sentText[0]!) as {
+      header: { action: string; streaming: string }
+      payload: { model: string; input: { text: string }; parameters: { format: string; rate: number } }
+    }
+    expect(runTask.header.action).toBe('run-task')
+    expect(runTask.header.streaming).toBe('out')
+    expect(runTask.payload.model).toBe('sambert-zhiyue-v1')
+    expect(runTask.payload.parameters.format).toBe('wav')
+    expect(runTask.payload.parameters.rate).toBe(0.95)
+
+    fake.emitText({ header: { event: 'task-started' } })
+    fake.emitBinary(rawWav.subarray(0, 128))
+    fake.emitBinary(rawWav.subarray(128))
+    fake.emitText({ header: { event: 'task-finished' } })
+
+    const wav = await promise
+    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength)
+    expect(view.getUint32(4, true)).toBe(rawWav.byteLength - 8)
+    expect(view.getUint32(40, true)).toBe(400)
+    // Verify protocol invariant: NO finish-task was ever sent to Sambert.
+    expect(fake.sentText).toHaveLength(1)
+    expect(fake.closed).toBe(true)
+  })
+
+  it('buffers Paraformer PCM frames until task-started and supports continuous & hold modes', async () => {
+    const fakeContinuous = createFakeUpstream()
+    const interims: string[] = []
+    const finals: string[] = []
+    let readyCount = 0
+
+    const session = await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fakeContinuous.socket,
+      mode: 'continuous',
+      callbacks: {
+        onReady: () => { readyCount += 1 },
+        onInterim: (text) => { interims.push(text) },
+        onFinal: (text) => { finals.push(text) },
+        onEmpty: () => {},
+        onError: () => {},
+      },
+    })
+
+    const chunk1 = new Uint8Array([1, 2, 3, 4])
+    const chunk2 = new Uint8Array([5, 6, 7, 8])
+    session.feedAudio(chunk1)
+    expect(fakeContinuous.sentBinary).toHaveLength(0)
+
+    fakeContinuous.emitText({ header: { event: 'task-started' } })
+    expect(readyCount).toBe(1)
+    expect(fakeContinuous.sentBinary).toHaveLength(1)
+    expect(Array.from(fakeContinuous.sentBinary[0]!)).toEqual([1, 2, 3, 4])
+
+    session.feedAudio(chunk2)
+    expect(fakeContinuous.sentBinary).toHaveLength(2)
+
+    // Heartbeat must be ignored
+    fakeContinuous.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: 'noise', heartbeat: true, sentence_end: true } } },
+    })
+    fakeContinuous.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: '请问发热', sentence_end: false } } },
+    })
+    fakeContinuous.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: '请问发热几天了？', sentence_end: true } } },
+    })
+
+    expect(interims).toEqual(['请问发热'])
+    expect(finals).toEqual(['请问发热几天了？'])
+    session.cancel()
+
+    // Hold mode stitches multiple sentences and emits one final on commit -> task-finished
+    const fakeHold = createFakeUpstream()
+    const holdInterims: string[] = []
+    const holdFinals: string[] = []
+
+    const holdSession = await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fakeHold.socket,
+      mode: 'hold',
+      callbacks: {
+        onReady: () => {},
+        onInterim: (text) => { holdInterims.push(text) },
+        onFinal: (text) => { holdFinals.push(text) },
+        onEmpty: () => {},
+        onError: () => {},
+      },
+    })
+
+    fakeHold.emitText({ header: { event: 'task-started' } })
+    fakeHold.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: '最近有没有胸痛，', sentence_end: true } } },
+    })
+    fakeHold.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: '活动后气促？', sentence_end: false } } },
+    })
+    expect(holdFinals).toEqual([])
+    expect(holdInterims.at(-1)).toBe('最近有没有胸痛，活动后气促？')
+
+    holdSession.commit()
+    expect(fakeHold.sentText.some(item => item.includes('"action":"finish-task"'))).toBe(true)
+    fakeHold.emitText({ header: { event: 'task-finished' } })
+    expect(holdFinals).toEqual(['最近有没有胸痛，活动后气促？'])
+  })
+
+  it('safely ignores malformed JSON and schema-invalid Bailian WS frames in Paraformer and Sambert clients (#641)', async () => {
+    // 1. Paraformer: malformed text frames must never crash or fire bogus callbacks, and subsequent valid frames still work
+    const fakeParaformer = createFakeUpstream()
+    const readyEvents: number[] = []
+    const interims: string[] = []
+    const finals: string[] = []
+    const empties: number[] = []
+    const errors: Array<{ code: string; message: string }> = []
+
+    const session = await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fakeParaformer.socket,
+      mode: 'continuous',
+      callbacks: {
+        onReady: () => { readyEvents.push(1) },
+        onInterim: (text) => { interims.push(text) },
+        onFinal: (text) => { finals.push(text) },
+        onEmpty: () => { empties.push(1) },
+        onError: (code, message) => { errors.push({ code, message }) },
+      },
+    })
+
+    const malformedParaformerFrames: readonly unknown[] = [
+      '{not-valid-json',
+      'null',
+      '123',
+      '"plain-string"',
+      '[]',
+      {},
+      { header: null },
+      { header: 'task-started' },
+      { header: { event: '' } },
+      { header: { event: 123 } },
+      { header: { event: 'task-failed', error_code: 500, error_message: ['bad'] } },
+      { header: { event: 'result-generated' }, payload: 'corrupt-payload' },
+      { header: { event: 'result-generated' }, payload: { output: 'corrupt-output' } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: 'corrupt-sentence' } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 42, sentence_end: true } } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 'bad', sentence_end: 'true' } } } },
+      { header: { event: 'result-generated' }, payload: { output: { sentence: { text: 'bad', heartbeat: 'yes' } } } },
+    ]
+    for (const frame of malformedParaformerFrames) {
+      expect(() => fakeParaformer.emitText(frame)).not.toThrow()
+    }
+    expect(readyEvents).toEqual([])
+    expect(interims).toEqual([])
+    expect(finals).toEqual([])
+    expect(empties).toEqual([])
+    expect(errors).toEqual([])
+    expect(fakeParaformer.closed).toBe(false)
+
+    // Valid frames after malformed noise still process normally
+    fakeParaformer.emitText({ header: { event: 'task-started', task_id: 't1' }, payload: {} })
+    fakeParaformer.emitText({
+      header: { event: 'result-generated' },
+      payload: { output: { sentence: { text: '血常规复查', sentence_end: true } } },
+    })
+    expect(readyEvents).toEqual([1])
+    expect(finals).toEqual(['血常规复查'])
+    session.cancel()
+
+    // 2. Sambert: malformed control frames must be ignored without rejecting or resolving prematurely
+    const fakeSambert = createFakeUpstream()
+    const rawWav = makeSentinelWav(320)
+    const wavPromise = synthesizeSambertWav({
+      credentials,
+      connectUpstream: async () => fakeSambert.socket,
+      text: '请明天空腹复查肝功能。',
+      voice: 'sambert-zhiyue-v1',
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const malformedSambertFrames: readonly unknown[] = [
+      '{broken-json',
+      'null',
+      '[]',
+      '42',
+      {},
+      { header: null },
+      { header: { event: 123 } },
+      { header: { event: '' } },
+      { header: { event: 'task-failed', error_code: 500 } },
+      { header: { event: 'task-failed', error_message: { bad: true } } },
+      { header: { event: 'task-finished' }, payload: 'non-object-payload' },
+    ]
+    for (const frame of malformedSambertFrames) {
+      expect(() => fakeSambert.emitText(frame)).not.toThrow()
+    }
+    expect(fakeSambert.closed).toBe(false)
+
+    // Subsequent valid audio + task-finished resolves cleanly
+    fakeSambert.emitText({ header: { event: 'task-started' }, payload: {} })
+    fakeSambert.emitBinary(rawWav)
+    fakeSambert.emitText({ header: { event: 'task-finished' }, payload: { usage: { characters: 11 } } })
+    const repaired = await wavPromise
+    const view = new DataView(repaired.buffer, repaired.byteOffset, repaired.byteLength)
+    expect(view.getUint32(40, true)).toBe(320)
+  })
+})
+
+describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
+  async function createSignedInRuntime(options?: {
+    bailianToken?: string
+    connectUpstream?: ConnectVoiceUpstream
+  }) {
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-voice-test-'))
+    tempDirectories.push(dir)
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-characters-minimum-0001',
+      cursorSecret: 'test-cursor-secret-32-characters-minimum-01',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: 'ClinMesh-test-password-2026!',
+      localProviders: { enabled: false },
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      ...(options?.bailianToken ? { voice: { bailianToken: options.bailianToken } } : {}),
+      ...(options?.connectUpstream ? { voiceConnectUpstream: options.connectUpstream } : {}),
+    })
+    activeRuntimes.push(runtime)
+
+    const signInResponse = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        email: 'doctor@demo.clinmesh.local',
+        password: 'ClinMesh-test-password-2026!',
+      }),
+    })
+    expect(signInResponse.status).toBe(200)
+    const rawSetCookie = signInResponse.headers.get('set-cookie') ?? ''
+    const cookie = rawSetCookie.split(';')[0] ?? ''
+    expect(cookie.length).toBeGreaterThan(0)
+    return { runtime, cookie }
+  }
+
+  it('serves /api/voice/config safely without leaking secrets and enforces auth on /api/voice/tts', async () => {
+    const rawWav = makeSentinelWav(256)
+    const seenTokens: string[] = []
+    const connectUpstream: ConnectVoiceUpstream = async (creds) => {
+      seenTokens.push(creds.token)
+      const fakeTts = createFakeUpstream()
+      fakeTts.onClientText((payload) => {
+        if (payload.includes('"action":"run-task"')) {
+          fakeTts.emitText({ header: { event: 'task-started' } })
+          fakeTts.emitBinary(rawWav)
+          fakeTts.emitText({ header: { event: 'task-finished' } })
+        }
+      })
+      return fakeTts.socket
+    }
+
+    const { runtime, cookie } = await createSignedInRuntime({ connectUpstream })
+    // Unauthenticated request rejected
+    const unauth = await runtime.app.request('/api/voice/config')
+    expect(unauth.status).toBe(401)
+
+    // No token configured -> web-speech fallback
+    const configRes = await runtime.app.request('/api/voice/config', {
+      headers: { Cookie: cookie },
+    })
+    expect(configRes.status).toBe(200)
+    const configData = voiceConfigResponseSchema.parse(await configRes.json())
+    expect(configData.sttProvider).toBe('web-speech')
+    expect(configData.ttsProvider).toBe('web-speech')
+    expect(configData.bailianConfigured).toBe(false)
+
+    // TTS without token returns 503 VOICE_PROVIDER_UNCONFIGURED
+    const unconfiguredTts = await runtime.app.request('/api/voice/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({ text: '测试语音' }),
+    })
+    expect(unconfiguredTts.status).toBe(503)
+    const unconfiguredJson = await unconfiguredTts.json() as { error: { code: string } }
+    expect(unconfiguredJson.error.code).toBe('VOICE_PROVIDER_UNCONFIGURED')
+
+    // BYOK header enables Paraformer + Sambert and never echoes the token back
+    const byokSecret = 'sk-byok-secret-never-leak-12345'
+    const byokConfigRes = await runtime.app.request('/api/voice/config', {
+      headers: {
+        Cookie: cookie,
+        [VOICE_RUNTIME_HEADERS.apiKey]: byokSecret,
+      },
+    })
+    const byokConfigText = await byokConfigRes.text()
+    expect(byokConfigText).not.toContain(byokSecret)
+    const byokConfig = voiceConfigResponseSchema.parse(JSON.parse(byokConfigText))
+    expect(byokConfig.sttProvider).toBe('paraformer-realtime-v2')
+    expect(byokConfig.ttsProvider).toBe('sambert')
+    expect(byokConfig.bailianConfigured).toBe(true)
+
+    // BYOK TTS returns repaired audio/wav and auto-matched female voice header
+    const ttsRes = await runtime.app.request('/api/voice/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+        [VOICE_RUNTIME_HEADERS.apiKey]: byokSecret,
+      },
+      body: JSON.stringify({
+        text: '医生您好，我今天有点头晕。',
+        patientGender: 'female',
+        patientBirthDate: '1988-06-12',
+      }),
+    })
+    expect(ttsRes.status).toBe(200)
+    expect(ttsRes.headers.get('content-type')).toBe('audio/wav')
+    expect(ttsRes.headers.get('x-clinmesh-voice-model')).toBe('sambert-zhiyue-v1')
+    const wavBytes = new Uint8Array(await ttsRes.arrayBuffer())
+    const wavView = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength)
+    expect(wavView.getUint32(4, true)).toBe(wavBytes.byteLength - 8)
+    expect(wavView.getUint32(40, true)).toBe(256)
+    expect(seenTokens).toEqual([byokSecret])
+  })
+
+  it('authenticates /api/voice/stt WebSocket upgrades and streams PCM16 -> Paraformer transcripts', async () => {
+    const fakeStt = createFakeUpstream()
+    fakeStt.onClientText((payload) => {
+      if (payload.includes('"action":"run-task"')) {
+        fakeStt.emitText({ header: { event: 'task-started' } })
+      } else if (payload.includes('"action":"finish-task"')) {
+        fakeStt.emitText({ header: { event: 'task-finished' } })
+      }
+    })
+    const connectUpstream: ConnectVoiceUpstream = async () => fakeStt.socket
+
+    const { runtime, cookie } = await createSignedInRuntime({
+      bailianToken: 'server-bailian-token-xyz',
+      connectUpstream,
+    })
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+
+    try {
+      // 1. Reject unauthenticated upgrade
+      const unauthStatus = await new Promise<number>((resolve) => {
+        const client = new WebSocket(wsUrl, {
+          headers: { Origin: 'http://localhost' },
+        })
+        client.once('unexpected-response', (_req, res) => {
+          resolve(res.statusCode ?? 0)
+          client.terminate()
+        })
+        client.once('error', () => resolve(401))
+      })
+      expect(unauthStatus).toBe(401)
+
+      // 2. Authenticated upgrade with trusted Origin succeeds and relays events
+      const received: VoiceSttServerMessage[] = []
+      await new Promise<void>((resolve, reject) => {
+        const client = new WebSocket(wsUrl, {
+          headers: {
+            Cookie: cookie,
+            Origin: 'http://localhost',
+          },
+        })
+        client.once('error', reject)
+        client.once('open', () => {
+          client.send(JSON.stringify({ type: 'start', mode: 'hold', sampleRate: 16_000 }))
+        })
+        client.on('message', (data) => {
+          const parsed = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
+          received.push(parsed)
+          if (parsed.type === 'ready') {
+            client.send(new Uint8Array([10, 20, 30, 40]), { binary: true })
+            setTimeout(() => {
+              fakeStt.emitText({
+                header: { event: 'result-generated' },
+                payload: { output: { sentence: { text: '胸闷持续两天', sentence_end: true } } },
+              })
+              client.send(JSON.stringify({ type: 'commit' }))
+            }, 20)
+          } else if (parsed.type === 'final') {
+            client.close()
+            resolve()
+          }
+        })
+      })
+
+      expect(received.map(item => item.type)).toEqual(['ready', 'interim', 'final'])
+      expect(received[2]).toEqual({ type: 'final', text: '胸闷持续两天' })
+      expect(fakeStt.sentBinary.length).toBeGreaterThanOrEqual(1)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('keeps server Bailian credentials pinned to server workspace and ignores invalid host-injection workspaces', () => {
+    const serverCreds = resolveBailianCredentials(
+      { bailianToken: 'server-secret-token', bailianWorkspace: 'ws-trusted-1' },
+      { workspace: 'attacker.example#' },
+    )
+    expect(serverCreds).toEqual({
+      token: 'server-secret-token',
+      wsUrl: 'wss://ws-trusted-1.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference',
+      workspace: 'ws-trusted-1',
+      source: 'server',
+    })
+
+    const byokInjected = resolveBailianCredentials(
+      undefined,
+      { apiKey: 'byok-token', workspace: 'attacker.example#' },
+    )
+    expect(byokInjected).toEqual({
+      token: 'byok-token',
+      wsUrl: DEFAULT_DASHSCOPE_WS_URL,
+      source: 'byok',
+    })
+  })
+
+  it('flushes trailing continuous Paraformer transcripts cleanly on client stop without dropping them', async () => {
+    const fakeStt = createFakeUpstream()
+    fakeStt.onClientText((payload) => {
+      if (payload.includes('"action":"run-task"')) {
+        fakeStt.emitText({ header: { event: 'task-started' } })
+      } else if (payload.includes('"action":"finish-task"')) {
+        // Upstream flushes one finalized sentence and then completes the task
+        fakeStt.emitText({
+          header: { event: 'result-generated' },
+          payload: { output: { sentence: { text: '完善心电图检查', sentence_end: true } } },
+        })
+        fakeStt.emitText({ header: { event: 'task-finished' } })
+      }
+    })
+
+    const { runtime, cookie } = await createSignedInRuntime({
+      bailianToken: 'server-bailian-token-stop-test',
+      connectUpstream: async () => fakeStt.socket,
+    })
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+
+    try {
+      const received: VoiceSttServerMessage[] = []
+      await new Promise<void>((resolve, reject) => {
+        const client = new WebSocket(wsUrl, {
+          headers: {
+            Cookie: cookie,
+            Origin: 'http://localhost',
+          },
+        })
+        client.once('error', reject)
+        client.once('open', () => {
+          client.send(JSON.stringify({ type: 'start', mode: 'continuous', sampleRate: 16_000 }))
+        })
+        client.on('message', (data) => {
+          const parsed = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
+          received.push(parsed)
+          if (parsed.type === 'ready') {
+            fakeStt.emitText({
+              header: { event: 'result-generated' },
+              payload: { output: { sentence: { text: '完善心电图', sentence_end: false } } },
+            })
+            client.send(JSON.stringify({ type: 'stop' }))
+          } else if (parsed.type === 'empty') {
+            client.close()
+            resolve()
+          }
+        })
+      })
+
+      expect(received).toEqual([
+        { type: 'ready', provider: 'paraformer-realtime-v2', mode: 'continuous' },
+        { type: 'interim', text: '完善心电图' },
+        { type: 'final', text: '完善心电图检查' },
+        { type: 'empty' },
+      ])
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+})
+
+describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
+  async function createRuntimeWithLimits(options?: {
+    bailianToken?: string
+    connectUpstream?: ConnectVoiceUpstream
+    voiceLimits?: Partial<VoiceRateLimitConfig>
+    now?: () => Date
+  }) {
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-voice-limit-test-'))
+    tempDirectories.push(dir)
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-characters-minimum-0001',
+      cursorSecret: 'test-cursor-secret-32-characters-minimum-01',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: 'ClinMesh-test-password-2026!',
+      localProviders: { enabled: false },
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      ...(options?.bailianToken ? { voice: { bailianToken: options.bailianToken } } : {}),
+      ...(options?.voiceLimits ? { voiceLimits: options.voiceLimits } : {}),
+      ...(options?.connectUpstream ? { voiceConnectUpstream: options.connectUpstream } : {}),
+      ...(options?.now ? { now: options.now } : {}),
+    })
+    activeRuntimes.push(runtime)
+    return runtime
+  }
+
+  async function signInAs(
+    runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+    email: string,
+  ): Promise<string> {
+    const res = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        email,
+        password: 'ClinMesh-test-password-2026!',
+      }),
+    })
+    expect(res.status).toBe(200)
+    const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    expect(cookie.length).toBeGreaterThan(0)
+    return cookie
+  }
+
+  type WsUpgradeOutcome =
+    | { ok: true; ws: WebSocket }
+    | { ok: false; status: number; retryAfter: string | undefined; body: unknown }
+
+  function connectWsOrReject(
+    wsUrl: string,
+    cookie: string,
+  ): Promise<WsUpgradeOutcome> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, {
+        headers: {
+          Cookie: cookie,
+          Origin: 'http://localhost',
+        },
+      })
+      let settled = false
+      ws.once('open', () => {
+        if (settled) return
+        settled = true
+        resolve({ ok: true, ws })
+      })
+      ws.once('unexpected-response', (_req, res) => {
+        if (settled) return
+        settled = true
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+        res.once('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8')
+          let body: unknown = text
+          try { body = JSON.parse(text) } catch { /* leave as text */ }
+          const rawRetry = res.headers['retry-after']
+          const retryAfter = Array.isArray(rawRetry) ? rawRetry[0] : rawRetry
+          resolve({
+            ok: false,
+            status: res.statusCode ?? 0,
+            retryAfter,
+            body,
+          })
+        })
+      })
+      ws.once('error', (error) => {
+        if (settled) return
+        settled = true
+        reject(error)
+      })
+    })
+  }
+
+  async function waitForCondition(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for condition after ${timeoutMs}ms`)
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  it('mounts voiceLimits unconditionally on ServerConfig even in BYOK-only deployments without server DashScope tokens', () => {
+    const baseEnv = {
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+    }
+    const defaultConfig = readServerConfig(baseEnv, '/clinmesh-voice-config-isolated')
+    expect(defaultConfig.voice).toBeUndefined()
+    expect(defaultConfig.voiceLimits).toEqual(DEFAULT_VOICE_RATE_LIMIT_CONFIG)
+
+    const overriddenConfig = readServerConfig({
+      ...baseEnv,
+      CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: '3',
+      CLINMESH_VOICE_STT_MAX_CONCURRENT_GLOBAL: '24',
+      CLINMESH_VOICE_STT_IDLE_TIMEOUT_MS: '45000',
+      CLINMESH_VOICE_STT_MAX_CONTROL_PER_MIN: '40',
+      CLINMESH_VOICE_STT_CONTROL_BURST: '12',
+      CLINMESH_VOICE_STT_MAX_AUDIO_BYTES_PER_SEC: '128000',
+      CLINMESH_VOICE_STT_AUDIO_BURST_BYTES: '300000',
+      CLINMESH_VOICE_STT_MAX_AUDIO_FRAMES_PER_SEC: '90',
+      CLINMESH_VOICE_STT_AUDIO_BURST_FRAMES: '140',
+      CLINMESH_VOICE_TTS_MAX_CONCURRENT_PER_USER: '4',
+      CLINMESH_VOICE_TTS_MAX_CONCURRENT_GLOBAL: '20',
+      CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER: '50',
+      CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL: '200',
+    }, '/clinmesh-voice-config-isolated')
+    expect(overriddenConfig.voice).toBeUndefined()
+    expect(overriddenConfig.voiceLimits).toEqual({
+      sttMaxConcurrentPerUser: 3,
+      sttMaxConcurrentGlobal: 24,
+      sttIdleTimeoutMs: 45_000,
+      sttMaxControlPerMin: 40,
+      sttControlBurst: 12,
+      sttMaxAudioBytesPerSec: 128_000,
+      sttAudioBurstBytes: 300_000,
+      sttMaxAudioFramesPerSec: 90,
+      sttAudioBurstFrames: 140,
+      ttsMaxConcurrentPerUser: 4,
+      ttsMaxConcurrentGlobal: 20,
+      ttsMaxRequestsPerMinPerUser: 50,
+      ttsMaxRequestsPerMinGlobal: 200,
+    })
+
+    expect(() => readServerConfig({
+      ...baseEnv,
+      CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: '0',
+    })).toThrow()
+    expect(() => readServerConfig({
+      ...baseEnv,
+      CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER: '-5',
+    })).toThrow()
+  })
+
+  it('allows sustained 16kHz PCM16 streams (AudioWorklet + 48kHz/96kHz ScriptProcessorNode) with zero false positives and rejects floods deterministically', () => {
+    let nowMs = 1_000_000
+    const limiter = new VoiceRateLimiter({ now: () => nowMs })
+
+    // 1. AudioWorklet cadence: 1600 samples = 3200 bytes every 100ms (10 fps, 32 KB/s) for 60s
+    const workletAttempt = limiter.acquireSttConnection('actor-worklet')
+    expect(workletAttempt.allowed).toBe(true)
+    if (!workletAttempt.allowed) return
+    for (let i = 0; i < 600; i += 1) {
+      expect(workletAttempt.lease.consumeAudio(3_200)).toEqual({ allowed: true })
+      nowMs += 100
+    }
+    workletAttempt.lease.release()
+    // Double release is strictly idempotent and never drops below 0
+    workletAttempt.lease.release()
+    expect(limiter.activeSttGlobal).toBe(0)
+    expect(limiter.activeSttForUser('actor-worklet')).toBe(0)
+
+    // 2. ScriptProcessorNode @ 48kHz (bufferSize=2048 -> ~23.4375 fps, ~1366 bytes/frame, ~32 KB/s) for 60s
+    const sp48Attempt = limiter.acquireSttConnection('actor-sp48')
+    expect(sp48Attempt.allowed).toBe(true)
+    if (!sp48Attempt.allowed) return
+    const sp48IntervalMs = (2048 / 48_000) * 1_000
+    for (let i = 0; i < 1_400; i += 1) {
+      expect(sp48Attempt.lease.consumeAudio(1_366)).toEqual({ allowed: true })
+      nowMs += sp48IntervalMs
+    }
+    sp48Attempt.lease.release()
+
+    // 3. ScriptProcessorNode @ 96kHz (bufferSize=2048 -> ~46.875 fps, ~682 bytes/frame, ~32 KB/s) for 60s
+    const sp96Attempt = limiter.acquireSttConnection('actor-sp96')
+    expect(sp96Attempt.allowed).toBe(true)
+    if (!sp96Attempt.allowed) return
+    const sp96IntervalMs = (2048 / 96_000) * 1_000
+    for (let i = 0; i < 2_800; i += 1) {
+      expect(sp96Attempt.lease.consumeAudio(682)).toEqual({ allowed: true })
+      nowMs += sp96IntervalMs
+    }
+    sp96Attempt.lease.release()
+
+    // 4. Bandwidth flood (sending 64 KB bursts at t=0 quickly exceeds 256 KB burst)
+    const bwFloodAttempt = limiter.acquireSttConnection('actor-bw-flood')
+    expect(bwFloodAttempt.allowed).toBe(true)
+    if (!bwFloodAttempt.allowed) return
+    for (let i = 0; i < 4; i += 1) {
+      expect(bwFloodAttempt.lease.consumeAudio(64_000)).toEqual({ allowed: true })
+    }
+    const bwDenied = bwFloodAttempt.lease.consumeAudio(64_000)
+    expect(bwDenied.allowed).toBe(false)
+    if (!bwDenied.allowed) {
+      expect(bwDenied.reason).toBe('rate-limit')
+      expect(bwDenied.retryAfterSec).toBeGreaterThanOrEqual(1)
+    }
+    bwFloodAttempt.lease.release()
+
+    // 5. Frame-rate flood (sending tiny 8-byte frames at t=0 exceeds 120-frame burst)
+    const fpsFloodAttempt = limiter.acquireSttConnection('actor-fps-flood')
+    expect(fpsFloodAttempt.allowed).toBe(true)
+    if (!fpsFloodAttempt.allowed) return
+    for (let i = 0; i < 120; i += 1) {
+      expect(fpsFloodAttempt.lease.consumeAudio(8)).toEqual({ allowed: true })
+    }
+    const fpsDenied = fpsFloodAttempt.lease.consumeAudio(8)
+    expect(fpsDenied.allowed).toBe(false)
+    if (!fpsDenied.allowed) {
+      expect(fpsDenied.reason).toBe('rate-limit')
+      expect(fpsDenied.retryAfterSec).toBeGreaterThanOrEqual(1)
+    }
+    fpsFloodAttempt.lease.release()
+    expect(limiter.activeSttGlobal).toBe(0)
+  })
+
+  it('enforces /api/voice/stt per-user & global concurrency (429 + Retry-After) in BYOK-only mode and releases slots on abrupt drop', async () => {
+    // BYOK-only runtime: NO server bailianToken configured
+    const runtime = await createRuntimeWithLimits({
+      voiceLimits: {
+        sttMaxConcurrentPerUser: 2,
+        sttMaxConcurrentGlobal: 3,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+    const opened: WebSocket[] = []
+
+    try {
+      // Doctor opens 2 concurrent STT sockets (reaches per-user limit of 2)
+      const c1 = await connectWsOrReject(wsUrl, doctorCookie)
+      const c2 = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(c1.ok).toBe(true)
+      expect(c2.ok).toBe(true)
+      if (c1.ok) opened.push(c1.ws)
+      if (c2.ok) opened.push(c2.ws)
+      expect(runtime.voice.limiter.activeSttGlobal).toBe(2)
+
+      // 3rd connection for same doctor is rejected with HTTP 429 + Retry-After + JSON error envelope
+      const c3 = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(c3.ok).toBe(false)
+      if (!c3.ok) {
+        expect(c3.status).toBe(429)
+        expect(c3.retryAfter).toBe('1')
+        expect(c3.body).toMatchObject({
+          error: {
+            code: 'VOICE_CONCURRENCY_LIMIT',
+            message: expect.any(String),
+          },
+        })
+      }
+
+      // Different user (admin) can still connect (global count becomes 3 / 3)
+      const adminConn = await connectWsOrReject(wsUrl, adminCookie)
+      expect(adminConn.ok).toBe(true)
+      if (adminConn.ok) opened.push(adminConn.ws)
+      expect(runtime.voice.limiter.activeSttGlobal).toBe(3)
+
+      // 3rd user (registrar) hits global concurrency limit (3 / 3) -> 429 + Retry-After
+      const registrarConn = await connectWsOrReject(wsUrl, registrarCookie)
+      expect(registrarConn.ok).toBe(false)
+      if (!registrarConn.ok) {
+        expect(registrarConn.status).toBe(429)
+        expect(registrarConn.retryAfter).toBe('1')
+        expect(registrarConn.body).toMatchObject({
+          error: {
+            code: 'VOICE_CONCURRENCY_LIMIT',
+            message: expect.any(String),
+          },
+        })
+      }
+
+      // Abruptly terminate all sockets (simulates TCP drop without clean WS close)
+      for (const ws of opened.splice(0)) {
+        ws.terminate()
+      }
+      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+      expect(runtime.voice.limiter.activeSttGlobal).toBe(0)
+      expect(runtime.voice.limiter.activeSttForUser('actor-outpatient-doctor')).toBe(0)
+
+      // Subsequent connection from doctor succeeds cleanly after slot release
+      const recovered = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(recovered.ok).toBe(true)
+      if (recovered.ok) {
+        recovered.ws.close()
+      }
+      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+    } finally {
+      for (const ws of opened) {
+        try { ws.terminate() } catch { /* ignore */ }
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('closes silent /api/voice/stt connections on idle timeout and frees their concurrency slot', async () => {
+    const runtime = await createRuntimeWithLimits({
+      voiceLimits: {
+        sttMaxConcurrentPerUser: 1,
+        sttIdleTimeoutMs: 120,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+
+    try {
+      const conn = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(conn.ok).toBe(true)
+      if (!conn.ok) return
+
+      const result = await new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        conn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        conn.ws.once('close', (code) => {
+          resolve({ messages, closeCode: code })
+        })
+      })
+
+      expect(result.messages).toEqual([
+        {
+          type: 'error',
+          code: 'VOICE_IDLE_TIMEOUT',
+          message: expect.stringMatching(/inactivity/i),
+        },
+      ])
+      expect(result.closeCode).toBe(4008)
+      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+
+      // Slot is freed so the same user can immediately reconnect
+      const next = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(next.ok).toBe(true)
+      if (next.ok) next.ws.close()
+      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('rejects and closes /api/voice/stt connections on JSON control floods (aborting in-flight handshakes) and binary audio floods', async () => {
+    const observedSignals: AbortSignal[] = []
+    const slowConnectUpstream: ConnectVoiceUpstream = async (_creds, signal) => {
+      if (signal !== undefined) observedSignals.push(signal)
+      return await new Promise<VoiceUpstreamSocket>((_resolve, reject) => {
+        const onAbort = () => {
+          reject(new VoiceServiceError('VOICE_SESSION_ABORTED', 'Voice request was cancelled'))
+        }
+        if (signal?.aborted) {
+          onAbort()
+          return
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+
+    const runtime = await createRuntimeWithLimits({
+      connectUpstream: slowConnectUpstream,
+      voiceLimits: {
+        sttControlBurst: 3,
+        sttMaxControlPerMin: 6,
+        sttAudioBurstBytes: 8_192,
+        sttMaxAudioBytesPerSec: 4_096,
+        sttAudioBurstFrames: 4,
+        sttMaxAudioFramesPerSec: 4,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const server = startServer({
+      app: runtime.app,
+      hostname: '127.0.0.1',
+      identity: runtime.identity,
+      port: 0,
+      voice: runtime.voice,
+    })
+    await new Promise<void>(resolve => server.once('listening', () => resolve()))
+    const address = server.address() as AddressInfo
+    const wsUrl = `ws://127.0.0.1:${address.port}/api/voice/stt`
+
+    try {
+      // 1. Control frame flood (`start` spam) -> rejected on 4th frame, closed with 1008, and previous in-flight handshakes aborted
+      const controlConn = await connectWsOrReject(wsUrl, doctorCookie)
+      expect(controlConn.ok).toBe(true)
+      if (!controlConn.ok) return
+      const controlClose = new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        controlConn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        controlConn.ws.once('close', (code) => resolve({ messages, closeCode: code }))
+      })
+      for (let i = 0; i < 4; i += 1) {
+        controlConn.ws.send(JSON.stringify({
+          type: 'start',
+          mode: 'hold',
+          sampleRate: 16_000,
+          apiKey: 'sk-byok-control-flood-test',
+        }))
+      }
+      const controlResult = await controlClose
+      expect(controlResult.closeCode).toBe(1008)
+      expect(controlResult.messages.some(m => m.type === 'error' && m.code === 'VOICE_RATE_LIMITED')).toBe(true)
+      expect(observedSignals.length).toBe(3)
+      expect(observedSignals.every(s => s.aborted)).toBe(true)
+      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+
+      // 2. Binary audio bandwidth flood (3 x 4096 bytes > 8192 burst) -> closed with 1008
+      const bwConn = await connectWsOrReject(wsUrl, adminCookie)
+      expect(bwConn.ok).toBe(true)
+      if (!bwConn.ok) return
+      const bwClose = new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        bwConn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        bwConn.ws.once('close', (code) => resolve({ messages, closeCode: code }))
+      })
+      const chunk4k = new Uint8Array(4_096)
+      bwConn.ws.send(chunk4k, { binary: true })
+      bwConn.ws.send(chunk4k, { binary: true })
+      bwConn.ws.send(chunk4k, { binary: true })
+      const bwResult = await bwClose
+      expect(bwResult.closeCode).toBe(1008)
+      expect(bwResult.messages).toContainEqual({
+        type: 'error',
+        code: 'VOICE_RATE_LIMITED',
+        message: expect.stringMatching(/bandwidth/i),
+      })
+      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+
+      // 3. Binary audio frame-rate flood (5 x 16 bytes > 4-frame burst) -> closed with 1008
+      const fpsConn = await connectWsOrReject(wsUrl, registrarCookie)
+      expect(fpsConn.ok).toBe(true)
+      if (!fpsConn.ok) return
+      const fpsClose = new Promise<{ messages: VoiceSttServerMessage[]; closeCode: number }>((resolve) => {
+        const messages: VoiceSttServerMessage[] = []
+        fpsConn.ws.on('message', (data) => {
+          messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data))))
+        })
+        fpsConn.ws.once('close', (code) => resolve({ messages, closeCode: code }))
+      })
+      const tinyChunk = new Uint8Array(16)
+      for (let i = 0; i < 5; i += 1) {
+        fpsConn.ws.send(tinyChunk, { binary: true })
+      }
+      const fpsResult = await fpsClose
+      expect(fpsResult.closeCode).toBe(1008)
+      expect(fpsResult.messages).toContainEqual({
+        type: 'error',
+        code: 'VOICE_RATE_LIMITED',
+        message: expect.stringMatching(/frame rate/i),
+      })
+      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('enforces POST /api/voice/tts per-user & global concurrency (429 + Retry-After + error envelope) in BYOK-only mode and releases slots on error', async () => {
+    const rawWav = makeSentinelWav(256)
+    const pendingResolvers: Array<(fail?: boolean) => void> = []
+    const connectUpstream: ConnectVoiceUpstream = async () => {
+      const fakeTts = createFakeUpstream()
+      fakeTts.onClientText((payload) => {
+        if (payload.includes('"action":"run-task"')) {
+          pendingResolvers.push((fail = false) => {
+            if (fail) {
+              fakeTts.emitText({
+                header: { event: 'task-failed', error_code: 'UPSTREAM_ERR', error_message: 'Synthetic upstream failure' },
+              })
+              return
+            }
+            fakeTts.emitText({ header: { event: 'task-started' } })
+            fakeTts.emitBinary(rawWav)
+            fakeTts.emitText({ header: { event: 'task-finished' } })
+          })
+        }
+      })
+      return fakeTts.socket
+    }
+
+    // BYOK-only runtime (no server bailianToken)
+    const runtime = await createRuntimeWithLimits({
+      connectUpstream,
+      voiceLimits: {
+        ttsMaxConcurrentPerUser: 2,
+        ttsMaxConcurrentGlobal: 3,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const callTts = (cookie: string, text: string) => runtime.app.request('/api/voice/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-byok-tts-limit-test',
+      },
+      body: JSON.stringify({ text }),
+    })
+
+    // 2 concurrent requests for the same doctor are allowed (fast interrupt() + speak())
+    const req1 = callTts(doctorCookie, '第一句合成')
+    await waitForCondition(() => pendingResolvers.length === 1)
+    const req2 = callTts(doctorCookie, '第二句合成')
+    await waitForCondition(() => pendingResolvers.length === 2)
+    expect(runtime.voice.limiter.activeTtsGlobal).toBe(2)
+
+    // 3rd concurrent request from same doctor gets 429 + Retry-After + standard error envelope
+    const req3 = await callTts(doctorCookie, '第三句超限')
+    expect(req3.status).toBe(429)
+    expect(req3.headers.get('retry-after')).toBe('1')
+    const req3Json = await req3.json() as { error: { code: string; correlationId: string; message: string } }
+    expect(req3Json.error.code).toBe('VOICE_CONCURRENCY_LIMIT')
+    expect(req3Json.error.correlationId.length).toBeGreaterThan(0)
+    expect(req3Json.error.message.length).toBeGreaterThan(0)
+
+    // Admin takes the 3rd global slot (global = 3 / 3)
+    const adminReq = callTts(adminCookie, '管理员合成')
+    await waitForCondition(() => pendingResolvers.length === 3)
+    expect(runtime.voice.limiter.activeTtsGlobal).toBe(3)
+
+    // Registrar hits global concurrency cap (3 / 3) -> 429 + Retry-After
+    const registrarRes = await callTts(registrarCookie, '挂号员超限')
+    expect(registrarRes.status).toBe(429)
+    expect(registrarRes.headers.get('retry-after')).toBe('1')
+    const registrarJson = await registrarRes.json() as { error: { code: string; correlationId: string } }
+    expect(registrarJson.error.code).toBe('VOICE_CONCURRENCY_LIMIT')
+    expect(registrarJson.error.correlationId.length).toBeGreaterThan(0)
+
+    // Complete 1st with error, 2nd & 3rd with success -> ALL slots released cleanly
+    pendingResolvers[0]!(true)
+    pendingResolvers[1]!(false)
+    pendingResolvers[2]!(false)
+
+    const [res1, res2, resAdmin] = await Promise.all([req1, req2, adminReq])
+    expect(res1.status).toBe(502)
+    expect(res2.status).toBe(200)
+    expect(resAdmin.status).toBe(200)
+    expect(runtime.voice.limiter.activeTtsGlobal).toBe(0)
+    expect(runtime.voice.limiter.activeTtsForUser('actor-outpatient-doctor')).toBe(0)
+
+    // Subsequent TTS request succeeds immediately (no leaked concurrency slot from failed req1)
+    const recoveredReq = callTts(doctorCookie, '恢复后合成')
+    await waitForCondition(() => pendingResolvers.length === 4)
+    pendingResolvers[3]!(false)
+    const recoveredRes = await recoveredReq
+    expect(recoveredRes.status).toBe(200)
+    expect(runtime.voice.limiter.activeTtsGlobal).toBe(0)
+  })
+
+  it('enforces POST /api/voice/tts per-user & global rate limits with Retry-After and deterministic clock recovery', async () => {
+    let nowMs = Date.now()
+    const rawWav = makeSentinelWav(128)
+    const connectUpstream: ConnectVoiceUpstream = async () => {
+      const fakeTts = createFakeUpstream()
+      fakeTts.onClientText((payload) => {
+        if (payload.includes('"action":"run-task"')) {
+          fakeTts.emitText({ header: { event: 'task-started' } })
+          fakeTts.emitBinary(rawWav)
+          fakeTts.emitText({ header: { event: 'task-finished' } })
+        }
+      })
+      return fakeTts.socket
+    }
+
+    const runtime = await createRuntimeWithLimits({
+      connectUpstream,
+      now: () => new Date(nowMs),
+      voiceLimits: {
+        ttsMaxConcurrentPerUser: 2,
+        ttsMaxConcurrentGlobal: 16,
+        ttsMaxRequestsPerMinPerUser: 2,
+        ttsMaxRequestsPerMinGlobal: 3,
+      },
+    })
+    const doctorCookie = await signInAs(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signInAs(runtime, 'admin@demo.clinmesh.local')
+    const registrarCookie = await signInAs(runtime, 'registrar@demo.clinmesh.local')
+
+    const callTts = (cookie: string, text: string) => runtime.app.request('/api/voice/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-byok-tts-rate-test',
+      },
+      body: JSON.stringify({ text }),
+    })
+
+    // Doctor consumes 2 per-user tokens (and 2 of 3 global tokens)
+    expect((await callTts(doctorCookie, '第一条')).status).toBe(200)
+    expect((await callTts(doctorCookie, '第二条')).status).toBe(200)
+
+    // Doctor's 3rd request hits per-user rate limit (2/min -> 30s per token)
+    const doctorLimited = await callTts(doctorCookie, '第三条')
+    expect(doctorLimited.status).toBe(429)
+    expect(doctorLimited.headers.get('retry-after')).toBe('30')
+    const doctorJson = await doctorLimited.json() as { error: { code: string; correlationId: string; message: string } }
+    expect(doctorJson.error.code).toBe('VOICE_RATE_LIMITED')
+    expect(doctorJson.error.correlationId.length).toBeGreaterThan(0)
+
+    // Admin still has per-user quota and takes the 3rd global token
+    expect((await callTts(adminCookie, '管理员一条')).status).toBe(200)
+
+    // Registrar hits global rate limit (3/min -> 20s per token)
+    const globalLimited = await callTts(registrarCookie, '挂号员一条')
+    expect(globalLimited.status).toBe(429)
+    expect(globalLimited.headers.get('retry-after')).toBe('20')
+    const globalJson = await globalLimited.json() as { error: { code: string; correlationId: string } }
+    expect(globalJson.error.code).toBe('VOICE_RATE_LIMITED')
+    expect(globalJson.error.correlationId.length).toBeGreaterThan(0)
+
+    // Advance deterministic clock by 30s -> both doctor (30s refill) and global (1.5 tokens refilled) recover
+    nowMs += 30_000
+    expect((await callTts(doctorCookie, '恢复后医生一条')).status).toBe(200)
+    expect(runtime.voice.limiter.activeTtsGlobal).toBe(0)
+  })
+})

@@ -1,18 +1,38 @@
 name: Documentation
 
 on:
+  pull_request:
+    paths:
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'GLOSSARY-MAP.md'
+      - 'docs/**'
+      - 'packages/ontology/**'
+      - 'packages/contracts/src/his-operations*.ts'
+      - 'packages/ui/**'
+      - 'apps/docs/**'
+      - 'apps/docs/scripts/**'
+      - 'apps/web/package.json'
+      - 'apps/web/src/app/doctor/**'
+      - 'apps/web/src/app/workspace-i18n.ts'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'scripts/verify/verify-docs.ts'
+      - 'scripts/verify/verify-ontology.ts'
+      - 'scripts/verify/verify-agent-note-format.ts'
+      - 'scripts/verify/agent-note-tree.ts'
+      - '.github/workflows/docs.yml'
   push:
     branches: [main, master]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: ${{ github.ref == 'refs/heads/main' && 'pages-production' || format('docs-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -27,23 +47,36 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build documentation
+      - name: Install Playwright Chromium for docs browser smoke
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Verify docs, ontology, and build static portal
         env:
           DOCS_BASE: /${{ github.event.repository.name }}/
           DOCS_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
           DOCS_REPOSITORY_REF: ${{ github.sha }}
-        run: pnpm doc-sync
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+        run: pnpm docs:check
+      - name: Run docs browser E2E smoke
+        env:
+          DOCS_BASE: /${{ github.event.repository.name }}/
+        run: pnpm test:docs
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: apps/docs/.dist
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
       - name: Deploy documentation
         id: deployment
         uses: actions/deploy-pages@v4

@@ -1,0 +1,335 @@
+# M6 跨角色协作流模型 (Workflow & Collaboration) - m6-flow-model.yaml
+model_type: FLOW
+version: "5.0"
+domain: clinmesh-outpatient-walkin
+
+flows:
+  - id: FLOW-OUTPATIENT-WALKIN-CLOSED-LOOP
+    name: 现场普通门诊端到端跨角色协作流
+    flowType: COLLABORATION
+    primaryAggregate: AGG-ENCOUNTER
+    businessObjectRefs:
+      - AGG-PATIENT
+      - AGG-REGISTRATION
+      - AGG-ENCOUNTER
+      - AGG-QUEUE-TASK
+      - AGG-TRIAGE
+      - AGG-CONSULTATION
+      - AGG-CLINICAL-DOCUMENT
+      - AGG-DIAGNOSIS
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-DIAGNOSTIC-REPORT
+      - AGG-PRESCRIPTION
+      - AGG-CHARGE-ITEM
+      - AGG-PAYMENT-TRANSACTION
+      - AGG-DISPENSE
+    roleRefs:
+      - ROLE-REGISTRAR
+      - ROLE-TRIAGE-NURSE
+      - ROLE-OUTPATIENT-DOCTOR
+      - ROLE-CASHIER
+      - ROLE-LIS-SYSTEM
+      - ROLE-PHARMACIST
+    description: 完整刻画现场普通门诊从挂号开诊、分诊体征、受控问诊、首版病历电子签署、主诊断确认、双前置开单门禁、检验预付费放行与未知支付恢复、处方/无需用药、七项完诊门禁（Encounter completed）直至药房发药与 Scenario Run 收敛的全链路协作（不含预约 Appointment 与号源 Slot）。
+    preconditions:
+      - 管理员已准备处于 brief-ready 状态的合成病例并选定不可变 Patient Persona Revision
+      - 门诊发号器与目录处于 active 可用状态
+    postconditions:
+      - 临床责任在七项完诊门禁通过后以 Encounter.status = completed 终结
+      - 仅当药房发药及取消检查退款责任全部归零后，当前 Epoch Scenario Run 方收敛为 completed
+    startActivity: ACT-START
+    endActivities:
+      - ACT-END-ENCOUNTER-COMPLETED
+      - ACT-END-SCENARIO-CONVERGED
+    version: "1.0"
+    trigger:
+      triggerType: USER_ACTION
+      refId: BEH-REG-START-SYNTHETIC-CASE
+      behaviorRef: BEH-REG-START-SYNTHETIC-CASE
+      description: 挂号员从待挂号病例列表选择病例与号别科室发起现场挂号。
+    activities:
+      - id: ACT-START
+        name: 现场门诊患者到院挂号开始
+        activityType: START
+        nextActivity: ACT-REG-START
+        branches: []
+
+      - id: ACT-REG-START
+        name: 挂号员发起现场挂号开诊
+        activityType: USER_TASK
+        roleRef: ROLE-REGISTRAR
+        behaviorRef: BEH-REG-START-SYNTHETIC-CASE
+        screenRef: SCR-REGISTRAR-WORKBENCH
+        ruleRef: RULE-REG-CONCURRENT-MUTEX
+        nextActivity: GW-REG-CONFLICT
+        branches: []
+
+      - id: GW-REG-CONFLICT
+        name: 挂号并发版本冲突判定
+        activityType: XOR_GATEWAY
+        ruleRef: RULE-REG-CONCURRENT-MUTEX
+        branches:
+          - branchName: 挂号成功原子物化
+            targetActivity: ACT-REG-AUTO-MATERIALIZE
+            condition: registration.succeeded == true
+            isDefault: true
+            label: 挂号成功（原子物化）
+          - branchName: 同病例并发冲突刷新重选
+            targetActivity: ACT-REG-REFRESH-QUEUE
+            condition: error.code == "WORKFLOW_CONFLICT"
+            ruleRef: RULE-REG-CONCURRENT-MUTEX
+            isDefault: false
+            label: 并发冲突（409 WORKFLOW_CONFLICT）
+
+      - id: ACT-REG-REFRESH-QUEUE
+        name: 刷新待挂号病例列表重新确认
+        activityType: USER_TASK
+        roleRef: ROLE-REGISTRAR
+        behaviorRef: BEH-QRY-READY-CASES
+        screenRef: SCR-REGISTRAR-WORKBENCH
+        nextActivity: ACT-REG-START
+        branches: []
+
+      - id: ACT-REG-AUTO-MATERIALIZE
+        name: 自动物化分诊任务、账户、挂号费与问诊聚合
+        activityType: SCENARIO_CALL
+        scenarioRef: AUTO-REG-ATOMIC-MATERIALIZE
+        eventRef: EVT-REG-CREATED
+        nextActivity: ACT-TRIAGE-RECORD
+        branches: []
+
+      - id: ACT-TRIAGE-RECORD
+        name: 分诊护士录入生命体征并交接医生队列
+        activityType: USER_TASK
+        roleRef: ROLE-TRIAGE-NURSE
+        behaviorRef: BEH-TRIAGE-RECORD
+        screenRef: SCR-TRIAGE-WORKBENCH
+        nextActivity: ACT-DOC-CONSULT
+        branches: []
+
+      - id: ACT-DOC-CONSULT
+        name: 门诊医生绑定主接诊责任并开展受控自由问诊
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-CONSULT-ASK
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        ruleRef: RULE-DOCTOR-RESPONSIBILITY-BINDING
+        nextActivity: ACT-DOC-SIGN-RECORD
+        branches: []
+
+      - id: ACT-DOC-SIGN-RECORD
+        name: 整理并正式电子签署首版十二字段门诊病历
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-DOC-SIGN
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        ruleRef: RULE-DOC-DYNAMIC-HISTORY-V2
+        nextActivity: ACT-DOC-CONFIRM-DIAG
+        branches: []
+
+      - id: ACT-DOC-CONFIRM-DIAG
+        name: 确认唯一主诊断与可选次诊断
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-DIAG-CONFIRM
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        nextActivity: GW-ORDER-GATE
+        branches: []
+
+      - id: GW-ORDER-GATE
+        name: 现代门诊开单双前置门禁校验
+        activityType: XOR_GATEWAY
+        ruleRef: RULE-DOC-SIGNED-ORDER-GATE
+        branches:
+          - branchName: 未签署首版病历门禁阻断
+            targetActivity: ACT-DOC-SIGN-RECORD
+            condition: error.code == "CLINICAL_DOCUMENT_UNSIGNED"
+            ruleRef: RULE-DOC-SIGNED-ORDER-GATE
+            isDefault: false
+            label: 门禁阻断：未签首版病历（409 CLINICAL_DOCUMENT_UNSIGNED）
+          - branchName: 未确认主诊断门禁阻断
+            targetActivity: ACT-DOC-CONFIRM-DIAG
+            condition: error.code == "DIAGNOSIS_UNCONFIRMED"
+            ruleRef: RULE-DIAG-CONFIRMED-ORDER-GATE
+            isDefault: false
+            label: 门禁阻断：未确认主诊断（409 DIAGNOSIS_UNCONFIRMED）
+          - branchName: 双前置门禁通过开放正式开单
+            targetActivity: GW-NEED-LAB
+            condition: clinicalDocument.signed && diagnosis.primaryConfirmed
+            isDefault: true
+            label: 门禁通过（开放医技与处方签发）
+
+      - id: GW-NEED-LAB
+        name: 是否需要开立门诊检验检查
+        activityType: XOR_GATEWAY
+        branches:
+          - branchName: 开立门诊检验申请
+            targetActivity: ACT-DOC-ISSUE-LAB
+            condition: plan.requiresLaboratory == true
+            isDefault: true
+            label: 需要门诊检验
+          - branchName: 无需医技检查直接进入用药结论
+            targetActivity: GW-RX-PLAN
+            condition: plan.requiresLaboratory == false
+            isDefault: false
+            label: 无需检验检查
+
+      - id: ACT-DOC-ISSUE-LAB
+        name: 医生签发检验申请并冻结 prepaid-v1 原费用
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-LAB-ISSUE
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        ruleRef: RULE-DOC-SIGNED-ORDER-GATE
+        nextActivity: ACT-CASHIER-COLLECT-LAB
+        branches: []
+
+      - id: ACT-CASHIER-COLLECT-LAB
+        name: 收费员确认检验预付费收款
+        activityType: USER_TASK
+        roleRef: ROLE-CASHIER
+        behaviorRef: BEH-PAY-CONFIRM
+        screenRef: SCR-BILLING-WORKBENCH
+        ruleRef: RULE-PAY-UNKNOWN-RECOVER-ONLY
+        nextActivity: GW-PAY-OUTCOME
+        branches: []
+
+      - id: GW-PAY-OUTCOME
+        name: 支付结果确定性与未知恢复分支
+        activityType: XOR_GATEWAY
+        ruleRef: RULE-PAY-UNKNOWN-RECOVER-ONLY
+        branches:
+          - branchName: 支付成功且足额覆盖触发 LIS 放行
+            targetActivity: ACT-LIS-AUTO-REPORT
+            condition: payment.resolutionStatus == "succeeded" && charge.isFullyFunded
+            isDefault: true
+            label: 收款成功足额（触发 LIS 放行）
+          - branchName: 支付结果未知按原键查回执恢复
+            targetActivity: ACT-CASHIER-RECOVER-PAY
+            condition: payment.resolutionStatus == "pending-unknown"
+            ruleRef: RULE-PAY-UNKNOWN-RECOVER-ONLY
+            isDefault: false
+            label: 结果未知（阻断重收，走 payment.recover）
+
+      - id: ACT-CASHIER-RECOVER-PAY
+        name: 收费员按原交易版本与幂等键查回执恢复未知支付
+        activityType: USER_TASK
+        roleRef: ROLE-CASHIER
+        behaviorRef: BEH-PAY-RECOVER
+        screenRef: SCR-BILLING-WORKBENCH
+        ruleRef: RULE-PAY-UNKNOWN-RECOVER-ONLY
+        nextActivity: ACT-LIS-AUTO-REPORT
+        branches: []
+
+      - id: ACT-LIS-AUTO-REPORT
+        name: LIS 受控系统受理申请并签发不可变诊断报告
+        activityType: SCENARIO_CALL
+        scenarioRef: AUTO-PREPAID-LAB-LIS-RELEASE
+        eventRef: EVT-PAY-CONFIRMED
+        nextActivity: ACT-DOC-ACK-REPORT
+        branches: []
+
+      - id: ACT-DOC-ACK-REPORT
+        name: 主接诊医生阅读并确认检验报告已阅
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-LAB-REPORT-ACK
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        nextActivity: GW-RX-PLAN
+        branches: []
+
+      - id: GW-RX-PLAN
+        name: 门诊用药结论分流
+        activityType: XOR_GATEWAY
+        branches:
+          - branchName: 开具本院药房或国家外延处方
+            targetActivity: ACT-DOC-ISSUE-RX
+            condition: plan.requiresMedication == true
+            isDefault: true
+            label: 开具门诊处方
+          - branchName: 登记无需用药正式结论
+            targetActivity: ACT-DOC-NO-MED
+            condition: plan.requiresMedication == false
+            isDefault: false
+            label: 确认无需用药
+
+      - id: ACT-DOC-ISSUE-RX
+        name: 医生签发单源门诊处方（含药事安全与途径校验）
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-RX-ISSUE
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        ruleRef: RULE-RX-SINGLE-SOURCE-AND-SAFETY
+        nextActivity: ACT-DOC-COMPLETE-ENCOUNTER
+        branches: []
+
+      - id: ACT-DOC-NO-MED
+        name: 医生确认本次门诊无需用药结论
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-RX-CONFIRM-NONE
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        nextActivity: ACT-DOC-COMPLETE-ENCOUNTER
+        branches: []
+
+      - id: ACT-DOC-COMPLETE-ENCOUNTER
+        name: 医生核对七项完诊门禁并确认门诊完诊（Encounter completed）
+        activityType: USER_TASK
+        roleRef: ROLE-OUTPATIENT-DOCTOR
+        behaviorRef: BEH-ENCOUNTER-COMPLETE
+        screenRef: SCR-DOCTOR-CASE-WORKBENCH
+        ruleRef: RULE-COMPLETION-SEVEN-GATES
+        nextActivity: GW-POST-COMPLETE-DISPENSE
+        branches: []
+
+      - id: GW-POST-COMPLETE-DISPENSE
+        name: 临床完诊后本院处方缴费与发药分流
+        activityType: XOR_GATEWAY
+        branches:
+          - branchName: 存在本院药房待发处方进入收费与药房
+            targetActivity: ACT-CASHIER-COLLECT-RX
+            condition: prescription.catalogSource == "hospital-pharmacy" && prescription.status == "signed"
+            isDefault: true
+            label: 本院处方待收费发药
+          - branchName: 外延处方或无需用药临床完诊结束
+            targetActivity: ACT-END-ENCOUNTER-COMPLETED
+            condition: prescription == null || prescription.catalogSource == "national-reference"
+            isDefault: false
+            label: 无本院发药任务（Encounter completed）
+
+      - id: ACT-CASHIER-COLLECT-RX
+        name: 收费员收取完诊后本院处方药费
+        activityType: USER_TASK
+        roleRef: ROLE-CASHIER
+        behaviorRef: BEH-PAY-CONFIRM
+        screenRef: SCR-BILLING-WORKBENCH
+        nextActivity: ACT-PHARM-REVIEW-DISPENSE
+        branches: []
+
+      - id: ACT-PHARM-REVIEW-DISPENSE
+        name: 药师审方并按版本化库存批次调剂发药
+        activityType: USER_TASK
+        roleRef: ROLE-PHARMACIST
+        behaviorRef: BEH-RX-DISPENSE
+        screenRef: SCR-PHARMACY-WORKBENCH
+        ruleRef: RULE-PHARMACY-DISPENSE-ELIGIBILITY
+        nextActivity: ACT-AUTO-SCENARIO-CONVERGE
+        branches: []
+
+      - id: ACT-AUTO-SCENARIO-CONVERGE
+        name: 自动评估当前 Epoch 全部门诊与退款收敛推进 Scenario Run
+        activityType: SCENARIO_CALL
+        scenarioRef: AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE
+        eventRef: EVT-RX-DISPENSED
+        nextActivity: ACT-END-SCENARIO-CONVERGED
+        branches: []
+
+      - id: ACT-END-ENCOUNTER-COMPLETED
+        name: 门诊临床责任完诊结束（Encounter completed）
+        activityType: END
+        branches: []
+
+      - id: ACT-END-SCENARIO-CONVERGED
+        name: 药房发药与资金收敛完成（Scenario Run completed）
+        activityType: END
+        branches: []

@@ -24,4 +24,4 @@ Status: implemented
 
 - 导管室与手术室的台内对比剂、抗凝、局麻与基础液体回归医生在手术界面一键套用套餐或逐笔登记的真实职责边界，病区医嘱与中心药房集中发药仅承载真实的病区用药流转。
 - 术中给药与联动专科护理费用在手术实施／完成事务内同步冻结品规级医保属性并接入住院账单、患者医保待遇、DRG 预计总额、术后收费核查与病案首页分类汇总，收费员仍可在首次封账前使用既有费用冲正链路修正错记账项。
-- 新增一处窄范围住院手术写操作 `inpatient.surgery.record-medication`，同步纳入 `hisOperationCatalog`、`useInpatientWriteIntent` 原回执恢复与 `clinmesh-inpatient` Skill，同时保持 DSH 住院单阶段工具数量不膨胀。
+- 新增一处窄范围住院手术写操作 `inpatient.surgery.record-medication`，同步纳入 `hisOperationCatalog`、`useInpatientWriteIntent` 原回执恢复与 `clinmesh-inpatient` Skill。

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
-import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
+import { confirmDoctorPreparationResponseSchema, doctorReviewedInvestigationServiceSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
   clinicalQualityCheckSchema,
@@ -17,7 +17,9 @@ import {
   diseasePackSchema,
 } from '@clinmesh/contracts/disease-pack'
 import {
+  caseImagingServiceCatalogSchema,
   caseLaboratoryCatalogSearchSchema,
+  casePathologyServiceCatalogSchema,
   commandResponseSchema,
   createPatientResponseSchema,
   doctorCaseDetailSchema,
@@ -37,8 +39,18 @@ import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema } from '@
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { signIn } from './fixtures/imaging-scenario.ts'
+import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import {
+  SequenceSyntheaProvider,
+  generateCase,
+  persona,
+  signIn,
+  startConsultation,
+} from './fixtures/imaging-scenario.ts'
+import { installSyntheticPathologySlides } from './fixtures/pathology-catalog.ts'
+import { breastCaseBundle } from './fixtures/pathology-scenario.ts'
+import {
+  satisfyOutpatientOrderPrerequisites,
   signInitialOutpatientDocument,
 } from './fixtures/outpatient-order-gate.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
@@ -1887,4 +1899,226 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       .ruleOutItems.find(i => i.id === 'd-dimer')!
     expect(pregDdimer.noteZh).toBe('孕期 D-二聚体生理性升高，结果解读请结合孕周')
   }, 60_000)
+
+  it.each(['imaging', 'pathology'] as const)(
+    'blocks unindicated %s recommendation confirmation with 409 CLINICAL_QUALITY_ALERT and succeeds with clinicalOverride',
+    async (kind) => {
+      const packIndication = diseasePackSchema.parse({
+        examSuite: { cases: [{ caseId: 'rec-img-path-1', expectedActive: true, titleZh: '合成影像病理检验' }], passThreshold: 0.8 },
+        exitCriteria: [],
+        formulaRefs: [],
+        inapplicablePopulations: [],
+        indicationRules: [
+          {
+            condition: { category: 'diagnosis', itemCodes: ['I26.9'], kind: 'fact', presence: 'present', requireEligible: true },
+            id: 'syn-imaging-override-indication',
+            itemCodePattern: '^(?:CT-CHEST-PLAIN|chest-ct-plain|imaging-chest-ct-plain)$',
+            orderKind: 'imaging',
+            rationaleZh: '仅限特定肺血管适应证时常规开立胸部 CT 平扫',
+            requiredItemCodes: ['J10.1'],
+          },
+          {
+            condition: { category: 'diagnosis', itemCodes: ['I26.9'], kind: 'fact', presence: 'present', requireEligible: true },
+            id: 'syn-pathology-override-indication',
+            itemCodePattern: '^(?:PATH-BREAST-SLIDE-CONSULT|breast-slide-consultation|pathology-breast-slide-consultation)$',
+            orderKind: 'pathology',
+            rationaleZh: '仅限指定随访指征时常规开立乳腺切片病理会诊',
+            requiredItemCodes: ['J10.1'],
+          },
+        ],
+        knowledgeSnapshots: [],
+        manifest: {
+          dependencies: [],
+          fingerprint: 'a'.repeat(64),
+          id: 'synthetic-img-path-override-pack',
+          packType: 'full',
+          specialty: 'synthetic',
+          status: 'active',
+          supportedTasks: ['pci-preop-guideline-advice'],
+          titleEn: 'Synthetic Imaging Pathology Override Pack',
+          titleZh: '合成影像病理推荐越权包',
+          version: '1.0.0',
+        },
+        orderSets: [],
+        pointScales: [],
+        qualityTightenings: { examPassThreshold: 0.8, redLineRules: [], validityOverrides: [] },
+        questionnaireItems: [],
+        readinessTasks: [{ criticalItems: [], secondaryItems: [], taskId: 'pci-preop-guideline-advice', titleZh: '评估' }],
+        riskTags: [],
+        ruleOutChecklist: [],
+        stages: [
+          {
+            entryCondition: { category: 'diagnosis', itemCodes: ['J10.1'], kind: 'fact', presence: 'present', requireEligible: true },
+            id: 'syn-init',
+            order: 1,
+            orderSetIds: [],
+            questionnaireItemCodes: [],
+            taskIds: ['pci-preop-guideline-advice'],
+            titleZh: '初诊',
+            topicIds: [],
+          },
+        ],
+        toolPolicy: { allowedTools: [], forbiddenActions: [] },
+        triggers: [
+          {
+            condition: { category: 'diagnosis', itemCodes: ['J10.1'], kind: 'fact', presence: 'present', requireEligible: true },
+            descriptionZh: '流感触发测试包',
+            id: 'trigger-j10',
+          },
+        ],
+      })
+
+      const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-img-path-override-'))
+      const imagingAssetDirectory = join(directory, 'imaging-assets')
+      const imagingCatalogDirectory = join(directory, 'imaging-catalog')
+      const pathologyAssetDirectory = join(directory, 'pathology-assets')
+      const pathologyCatalogDirectory = join(directory, 'pathology-catalog')
+      if (kind === 'imaging') {
+        await installSyntheticImagingAssets({
+          assetDirectory: imagingAssetDirectory,
+          assets: [{ assetId: 'synthetic-ct', examCode: 'chest-ct-plain' }],
+          catalogDirectory: imagingCatalogDirectory,
+        })
+      } else {
+        await installSyntheticPathologySlides({
+          assetDirectory: pathologyAssetDirectory,
+          catalogDirectory: pathologyCatalogDirectory,
+          slides: [{ assetId: 'synthetic-breast-slide' }],
+        })
+      }
+
+      const runtime = await createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        chatCompletionsProvider: {
+          completeJson: async input => ({
+            content: JSON.stringify(input.schemaName === 'patient_dialogue_reply' ? { reply: '好的，医生。' } : persona),
+            model: 'fake-brief-model',
+          }),
+        },
+        consultationModel: 'fake-consultation-model',
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'operational.sqlite'),
+        demoPassword,
+        diseasePacks: [packIndication],
+        diseasePackVerifyFingerprint: false,
+        imagingAssetDirectory,
+        imagingCatalogDirectory,
+        investigationModel: 'fake-investigation-model',
+        migrationMode: 'apply',
+        outboxRetryDelayMs: 0,
+        pathologyAssetDirectory,
+        pathologyCatalogDirectory,
+        patientPersonaModel: 'fake-brief-model',
+        syntheaProvider: new SequenceSyntheaProvider([breastCaseBundle({ name: '合成影像病理越权患者' })]),
+        trustedOrigins: ['http://localhost'],
+      })
+      cleanups.push(async () => {
+        await runtime.close()
+        await rm(directory, { force: true, recursive: true })
+      })
+
+      const admin = await signIn(runtime)
+      const sourceCaseId = await generateCase(runtime, admin)
+      const visit = await startConsultation(runtime, admin, sourceCaseId)
+      await satisfyOutpatientOrderPrerequisites(runtime, visit.doctor, visit.outpatientCaseId)
+      await dispatchAll(runtime)
+
+      const clinical = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+        { headers: { cookie: visit.doctor } },
+      )).json())
+      const serviceSnapshot = await (async () => {
+        if (kind === 'imaging') {
+          const res = await runtime.app.request(
+            `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/imaging-services`,
+            { headers: { cookie: visit.doctor } },
+          )
+          expect(res.status).toBe(200)
+          const service = caseImagingServiceCatalogSchema.parse(await res.json()).items
+            .find(item => item.service.id === 'imaging-chest-ct-plain')?.service
+          expect(service).toBeDefined()
+          return doctorReviewedInvestigationServiceSchema.parse({
+            id: service!.id,
+            outpatientBilling: service!.outpatientBilling,
+            version: service!.version,
+          })
+        }
+        const res = await runtime.app.request(
+          `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/pathology-services`,
+          { headers: { cookie: visit.doctor } },
+        )
+        expect(res.status).toBe(200)
+        const service = casePathologyServiceCatalogSchema.parse(await res.json()).items
+          .find(item => item.service.id === 'pathology-breast-slide-consultation')?.service
+        expect(service).toBeDefined()
+        return doctorReviewedInvestigationServiceSchema.parse({
+          id: service!.id,
+          outpatientBilling: service!.outpatientBilling,
+          version: service!.version,
+        })
+      })()
+      const selection = kind === 'imaging'
+        ? {
+            indication: '结合症状排查胸部病变。',
+            kind: 'imaging' as const,
+            reviewedService: serviceSnapshot,
+            serviceId: 'imaging-chest-ct-plain',
+            source: 'manual' as const,
+          }
+        : {
+            kind: 'pathology' as const,
+            purpose: '复核既往手术切片。',
+            reviewedService: serviceSnapshot,
+            serviceId: 'pathology-breast-slide-consultation',
+            source: 'manual' as const,
+            sourceProcedureReference: 'urn:uuid:procedure-0',
+          }
+      const expectedVersions = { [`Encounter/${clinical.encounter.id}`]: clinical.encounter.versionId }
+
+      const blockedRes = await postJson(
+        runtime,
+        `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/recommendations/${kind}/actions/confirm`,
+        visit.doctor,
+        {
+          expectedVersions,
+          input: { expectedDraftVersion: 0, selections: [selection] },
+        },
+      )
+      expect(blockedRes.status, await blockedRes.clone().text()).toBe(409)
+      const blockedBody = z.object({
+        error: z.object({ clinicalQuality: clinicalQualityCheckSchema, code: z.string() }),
+      }).parse(await blockedRes.json())
+      expect(blockedBody.error.code).toBe('CLINICAL_QUALITY_ALERT')
+      expect(blockedBody.error.clinicalQuality.alerts[0]?.code).toBe('INVESTIGATION_WITHOUT_INDICATION')
+
+      const overrideRes = await postJson(
+        runtime,
+        `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/recommendations/${kind}/actions/confirm`,
+        visit.doctor,
+        {
+          expectedVersions,
+          input: {
+            clinicalOverride: {
+              acknowledgedAlerts: ['INVESTIGATION_WITHOUT_INDICATION'],
+              note: '结合病史确认仍需开具检查',
+              reasonCode: clinicalOverrideReasonSchema.options[0]!,
+            },
+            expectedDraftVersion: 0,
+            selections: [selection],
+          },
+        },
+      )
+      expect(overrideRes.status, await overrideRes.clone().text()).toBe(200)
+      const confirmed = confirmDoctorPreparationResponseSchema.parse(await overrideRes.json())
+      expect(confirmed.data.recordIds).toHaveLength(1)
+      expect(confirmed.clinicalQuality?.alerts.some(a => a.code === 'INVESTIGATION_WITHOUT_INDICATION')).toBe(true)
+      const expectedOp = kind === 'imaging' ? 'imaging-request.issue' : 'pathology-request.issue'
+      const overrideRows = runtime.database.driver.prepare(
+        'SELECT operation FROM clinical_quality_override WHERE operation = ?',
+      ).all(expectedOp)
+      expect(overrideRows.length).toBeGreaterThanOrEqual(1)
+    },
+    60_000,
+  )
 })
