@@ -638,8 +638,12 @@ export class ClinMeshProviderRegistry {
     }
   }
 
+  get localProvidersEnabled(): boolean {
+    return this.#localProviders.enabled
+  }
+
   getCatalog(options: { force?: boolean; includeLocalProviders?: boolean } = {}): LlmProviderCatalogResponse {
-    if (options.includeLocalProviders !== true) {
+    if (options.includeLocalProviders === false || !this.#localProviders.enabled) {
       return {
         discoveryEnabled: false,
         scannedAt: new Date().toISOString(),
@@ -696,7 +700,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (parsed.mode === 'local' && parsed.localProviderId !== undefined) {
-      if (options.allowLocalProviders !== true) return null
+      if (options.allowLocalProviders === false || !this.#localProviders.enabled) return null
       const runtime = this.#localProviders.resolveModelRuntime(parsed.localProviderId, parsed.modelId)
       if (runtime === null) return null
       const hasAuth = runtime.apiKey !== undefined
@@ -1042,14 +1046,14 @@ export class ClinMeshProviderRegistry {
     }
 
     if (effectiveMode === 'local') {
-      if (options.allowLocalProviders !== true) {
+      if (options.allowLocalProviders === false || !this.#localProviders.enabled) {
         return {
           ok: false,
           provider: 'local',
           modelId: request.modelId,
           latencyMs: 0,
           errorCode: 'LLM_PROVIDER_UNCONFIGURED',
-          message: '仅管理员可测试或使用宿主机本地 CLI 服务商凭证。',
+          message: '当前服务实例未开启宿主机本地 CLI 服务商发现（需设置 CLINMESH_LOCAL_CLI_PROVIDERS=true）。',
         }
       }
       const localProviderId = request.localProviderId ?? parsedHeaders.localProviderId

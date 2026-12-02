@@ -81,11 +81,11 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await expect(sidebar.getByText(/未配置模型 API Key/)).toBeVisible()
     await sidebar.getByRole('link', { name: '前往模型与服务商设置' }).click()
 
-    // 3. Configure Models & Provider: non-admin doctor does NOT see host CLI providers, while BYOK local storage, data-agent-secret, Mock Mode switch & connection test work
+    // 3. Configure Models & Provider: when CLINMESH_LOCAL_CLI_PROVIDERS is enabled, authenticated doctor sees host CLI providers without leaking secrets, while BYOK local storage, data-agent-secret, Mock Mode switch & connection test work
     await expect(page.getByRole('heading', { name: '模型与服务商（BYOK 与 Mock 模式）', exact: true })).toBeVisible()
-    await expect(page.getByTestId('local-provider-card-pi:e2e-pi')).toHaveCount(0)
-    await expect(page.getByTestId('local-provider-card-claude:local')).toHaveCount(0)
-    await expect(page.getByTestId('local-provider-card-codex:e2e-codex')).toHaveCount(0)
+    await expect(page.getByTestId('local-provider-card-pi:e2e-pi')).toBeVisible()
+    await expect(page.getByTestId('local-provider-card-claude:local')).toBeVisible()
+    await expect(page.getByTestId('local-provider-card-codex:e2e-codex')).toBeVisible()
     const settingsHtml = await page.content()
     expect(settingsHtml).not.toContain(localSentinel)
     const apiKeyInput = page.getByLabel('API Key（仅存本机浏览器）')
@@ -136,12 +136,12 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
     await expect(sidebar).toBeVisible()
 
-    // Inline Model Picker as non-admin doctor hides host CLI providers while allowing Mock & Thinking level controls
+    // Inline Model Picker as authenticated doctor shows discovered host CLI providers alongside Mock & Thinking level controls
     await sidebar.getByTestId('assistant-model-picker-trigger').click()
     const modelPopover = page.getByTestId('assistant-model-picker-popover')
     await expect(modelPopover).toBeVisible()
-    await expect(modelPopover.getByTestId('assistant-model-option-pi:e2e-pi-deepseek-r1')).toHaveCount(0)
-    await expect(modelPopover.getByTestId('assistant-model-option-codex:e2e-codex-gpt-5.4')).toHaveCount(0)
+    await expect(modelPopover.getByTestId('assistant-model-option-pi:e2e-pi-deepseek-r1')).toBeVisible()
+    await expect(modelPopover.getByTestId('assistant-model-option-codex:e2e-codex-gpt-5.4')).toBeVisible()
     await modelPopover.getByTestId('assistant-model-option-mock').click()
     await expect(sidebar.getByTestId('assistant-model-picker-trigger')).toContainText('Mock')
 
