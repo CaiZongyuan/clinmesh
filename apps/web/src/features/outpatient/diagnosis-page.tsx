@@ -22,6 +22,7 @@ import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-f
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { DoctorRecommendationsPanel, type ManualPreparedItem, type PreparationDraft } from './doctor-recommendations.tsx'
+import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { useAutosave } from '../../shell/use-autosave.ts'
 import { diagnosisEditorsChanged, useDiagnosisComposerDraft, useDiagnosisDraft, type DiagnosisDraftLine } from './diagnosis-draft-storage.ts'
@@ -63,6 +64,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   const operationPending = actions.save.pending || actions.confirm.pending || preparationSubmitting || discardPending
   const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
   const draftScope = JSON.stringify([recommendationScope, caseId, encounter?.id, 'diagnosis'])
+  const pack = usePackPanelSupport({ caseId, enabled: !readOnly, kind: 'diagnosis', revision: recommendationRevision, scope: recommendationScope })
   const activeDraftScope = useRef<string | undefined>(draftScope)
   activeDraftScope.current = draftScope
   useEffect(() => {
@@ -386,7 +388,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         hasRecords={state?.confirmation !== undefined}
         entry={readOnly ? null : draftEntrySection}
         pending={
-          <DoctorRecommendationsPanel caseId={caseId} enabled={!readOnly} disabled={operationPending || privateDraft.failed || composerDraft.failed || preferences.failed}
+          <DoctorRecommendationsPanel caseId={caseId} enabled={!readOnly} pack={pack} disabled={operationPending || privateDraft.failed || composerDraft.failed || preferences.failed}
             manualUnavailableReason={value => pendingEditorChanges ? pendingEditorMessage : value.kind === 'diagnosis' ? unavailableDiagnosis(value.catalogItemId, value.referenceConcept) : undefined}
             expectedDraftVersion={state?.draftVersion ?? 0} inputRevision={recommendationRevision}
             encounter={encounter} resolveExistingDraft={state?.draft !== undefined}

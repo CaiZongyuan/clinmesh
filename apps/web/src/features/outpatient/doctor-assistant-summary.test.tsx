@@ -126,3 +126,36 @@ it('完诊后只保留生命体征，不显示完诊清单和助手行', () => {
   expect(screen.queryByRole('button', { name: /完诊清单/ })).toBeNull()
   expect(screen.queryByRole('region', { name: messages.assistantPrepared })).toBeNull()
 })
+function stubDiseasePacks(): void {
+  const stub = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/disease-packs')) {
+      return Response.json({ evaluatedAt: '2026-11-28T10:00:00+08:00', packs: [{
+        activationReason: 'trigger-matched', activationStatus: 'active', allowedTools: [], currentStageId: null, forbiddenActions: [], localizations: {},
+        manualOverride: null, manualOverrideVersion: 0, matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: [], matchedTriggers: [],
+        packId: 'pack-a', packType: 'full', readinessTasks: [], recognitionCard: null, specialty: 'sp', stages: [], status: 'active', titleEn: 'Pack A', titleZh: '甲包', version: '1',
+      }], subjectId: detail.caseId, subjectKind: 'outpatient' })
+    }
+    return new Response('{}', { status: 500 })
+  })
+  vi.stubGlobal('fetch', stub)
+}
+
+it('事实行末尾有「专病包 n」，打开后可关闭', async () => {
+  stubDiseasePacks()
+  mountSummary({ completion: completionView({ data: completionPreview() }) })
+  const button = await screen.findByRole('button', { name: /专病包 1/ })
+  expect(button.parentElement?.previousElementSibling?.querySelector('button')?.textContent).toContain('完诊清单')
+  await userEvent.setup().click(button)
+  expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy()
+})
+
+it('完诊后只读时专病包按钮仍在，但不提供关闭与手动启用', async () => {
+  stubDiseasePacks()
+  const completedDetail = { ...detail, encounter: { ...detail.encounter, status: 'completed' } }
+  mountSummary({ completion: completionView({ data: completionPreview() }), detail: completedDetail })
+  await userEvent.setup().click(await screen.findByRole('button', { name: /专病包 1/ }))
+  expect(screen.getByText('甲包')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '关闭' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /手动启用/ })).toBeNull()
+})

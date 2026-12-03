@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FilePlus2, Trash2 } from 'lucide-react'
 import { ExaminationReportText, goldenCaseUnprepopulatedErrorMessage } from '../diagnostics/index.ts'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import type { DoctorCaseDetail, ExaminationRequest } from '@clinmesh/contracts/his'
 import { Alert, AlertTitle, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
@@ -31,6 +32,7 @@ import {
   newIdempotencyKey,
   saveExaminationRequestDraft,
 } from '../../shell/api-client.ts'
+import { ClinicalQualityBanner, extractClinicalQualityError, PendingIndicationLine } from '../cds/index.ts'
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -109,7 +111,7 @@ export function ExaminationPage({
     queryFn: ({ signal }) => getCaseExaminationServices(detail.caseId, signal),
   })
   const mutation = useMutation({
-    mutationFn: async (action: 'save' | 'issue' | 'delete') => {
+    mutationFn: async ({ action, clinicalOverride }: { action: 'save' | 'issue' | 'delete'; clinicalOverride?: ClinicalOverrideInput }) => {
       const input = {
         encounterId: detail.encounter.id,
         encounterVersion: detail.encounter.versionId,
@@ -118,10 +120,10 @@ export function ExaminationPage({
       return action === 'save'
         ? saveExaminationRequestDraft({ ...input, serviceId, indication }, newIdempotencyKey())
         : action === 'issue'
-          ? issueExaminationRequest(input, newIdempotencyKey())
+          ? issueExaminationRequest({ ...input, ...(clinicalOverride === undefined ? {} : { clinicalOverride }) }, newIdempotencyKey())
           : deleteExaminationRequestDraft(input, newIdempotencyKey())
     },
-    onSuccess: (_result, action) => {
+    onSuccess: (_result, { action }) => {
       unsavedExam.save(() => null)
       if (action === 'issue') setIndication('')
     },
@@ -214,7 +216,7 @@ export function ExaminationPage({
             {service ? <InvestigationPrice locale={locale} price={service.outpatientBilling} /> : null}
             <Button
               disabled={readOnly || mutation.isPending || indication.trim().length < 2 || !service}
-              onClick={() => mutation.mutate('save')}
+              onClick={() => mutation.mutate({ action: 'save' })}
             >
               {zh ? '保存功能检查草稿' : 'Save examination draft'}
             </Button>
@@ -226,11 +228,12 @@ export function ExaminationPage({
               <>
                 <strong>{state.draft.service.name}</strong>
                 <p>{state.draft.indication}</p>
+                <PendingIndicationLine target={{ caseId: detail.caseId, kind: 'outpatient' }} catalogItemId={state.draft.service.id} revision={detail.encounter.versionId} scope={recommendationScope} />
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     data-unavailable={effectiveOrderGate.blocked ? '' : undefined}
                     disabled={readOnly || mutation.isPending || effectiveOrderGate.blocked}
-                    onClick={() => mutation.mutate('issue')}
+                    onClick={() => mutation.mutate({ action: 'issue' })}
                   >
                     <FilePlus2 aria-hidden="true" />
                     {zh ? '开立功能检查' : 'Issue examination'}
@@ -256,7 +259,14 @@ export function ExaminationPage({
             ) : (
               <p>{zh ? '暂无功能检查草稿' : 'No examination draft'}</p>
             )}
-            {mutation.isError || catalog.isError ? (
+            {extractClinicalQualityError(mutation.error) ? (
+              <ClinicalQualityBanner
+                error={mutation.error}
+                locale={locale}
+                onSubmitOverride={clinicalOverride => mutation.mutate({ action: 'issue', clinicalOverride })}
+                pending={mutation.isPending}
+              />
+            ) : mutation.isError || catalog.isError ? (
               <Alert variant="destructive">
                 <AlertTitle>{zh ? '操作未完成' : 'Action incomplete'}</AlertTitle>
                 <AlertDescription>
@@ -338,7 +348,7 @@ export function ExaminationPage({
                 deleteReview?.version !== state?.draftVersion ||
                 deleteReview?.encounterVersion !== detail.encounter.versionId
               }
-              onClick={() => mutation.mutate('delete', { onSuccess: () => setDeleteReview(null) })}
+              onClick={() => mutation.mutate({ action: 'delete' }, { onSuccess: () => setDeleteReview(null) })}
             >
               <Trash2 aria-hidden="true" />
               {zh ? '确认删除草稿' : 'Confirm draft deletion'}

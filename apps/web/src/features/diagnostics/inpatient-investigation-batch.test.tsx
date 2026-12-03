@@ -44,6 +44,37 @@ it('住院功能检查分类保留两项指征并按examination类型逐项开�
   await vi.waitFor(() => expect(inputs).toHaveLength(2))
   expect(inputs).toEqual(functional.map(item => ({ encounterVersion: admission.versionId, catalogVersion: 1, selection: { kind: 'examination', serviceId: item.id, indication: '合成心功能评估' } })))
 })
+it('住院检验开立遇无指征黄牌：行内显示质控警示，填原因与说明后带 clinicalOverride 重新提交', async () => {
+  const posts: Array<{ input: Record<string, unknown>; key: string | null }> = []
+  const alert = { alerts: [{ code: 'INVESTIGATION_WITHOUT_INDICATION', evidence: [], message: '缺少支持该检验的依据', tier: 'alert' }], evaluatedAt: '2026-11-30T10:00:00+08:00', gate: 'inpatient-order', redLines: [], status: 'alert' }
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/investigation-catalog')) return Response.json({ items })
+    if (path.endsWith('/investigations')) return Response.json({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], examinationRequests: [], sent: [] })
+    if (path === '/api/auth/context') return Response.json(session)
+    if (path.endsWith('/admissions/admission-1')) return Response.json({ admission })
+    if (path.endsWith('/investigations/issue')) {
+      const body = JSON.parse(String(init?.body)) as { input: Record<string, unknown> }
+      posts.push({ input: body.input, key: new Headers(init?.headers).get('idempotency-key') })
+      if (body.input.clinicalOverride === undefined) return Response.json({ error: { clinicalQuality: alert, code: 'CLINICAL_QUALITY_ALERT', message: '需确认越权理由' } }, { status: 409 })
+      return Response.json({ auditId: 'audit-1', requestId: 'command-1', effects: [], warnings: [], data: { admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], examinationRequests: [], sent: [] } })
+    }
+    throw new Error(`Unexpected ${path}`)
+  }))
+  const user = userEvent.setup(); mount()
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  const dialog = within(screen.getByRole('dialog', { name: '开立住院检查' }))
+  await user.click(dialog.getByRole('button', { name: '选择白细胞计数' }))
+  await user.click(dialog.getByRole('button', { name: /^开立所选检验/ }))
+  expect(await dialog.findByRole('region', { name: '临床质控警示' })).toBeDefined()
+  const reason = dialog.getByRole('combobox', { name: '受控越权原因' })
+  reason.focus(); await user.keyboard('{Enter}')
+  await user.click(await screen.findByRole('option', { name: '已核对外院或床旁近期检查结果' }))
+  await user.type(dialog.getByLabelText('医学说明（至少 4 字）'), '已核实外院检验结果')
+  await user.click(dialog.getByRole('button', { name: '登记说明并重新提交' }))
+  await vi.waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts[1]!.input).toMatchObject({ clinicalOverride: { acknowledgedAlerts: ['INVESTIGATION_WITHOUT_INDICATION'], note: '已核实外院检验结果', reasonCode: 'external-result-verified' }, selection: { catalogItemId: 'lab-0', kind: 'laboratory' } })
+  expect(posts[1]!.key).not.toBe(posts[0]!.key)
+})
 function mount(current = admission, currentSession = session) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   clients.push(client)

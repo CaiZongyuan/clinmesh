@@ -3,6 +3,14 @@ import {
   outpatientRiskAssessmentResponseSchema,
   type ClinicalRiskAssessmentFieldsInput,
 } from '@clinmesh/contracts/clinical-scores'
+import { clinicalFactVerificationResponseSchema, type RecordClinicalFactVerificationBody } from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  clinicalPromptBundleSchema,
+  clinicalPromptDismissResponseSchema,
+  type ClinicalPromptDismissBody,
+  type ClinicalPromptReadQuery,
+} from '@clinmesh/contracts/clinical-prompt-cards'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema, type DiseasePackToggleBody } from '@clinmesh/contracts/disease-pack'
 import { type ClinicalOverrideInput, type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import {
@@ -581,6 +589,7 @@ export function deleteExaminationRequestDraft(input: {
 }
 
 export function issueExaminationRequest(input: {
+  clinicalOverride?: ClinicalOverrideInput | undefined
   encounterId: string
   encounterVersion: string
   expectedDraftVersion: number
@@ -590,7 +599,10 @@ export function issueExaminationRequest(input: {
     issueExaminationRequestResponseSchema,
     {
       expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
-      input: { expectedDraftVersion: input.expectedDraftVersion },
+      input: {
+        expectedDraftVersion: input.expectedDraftVersion,
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+      },
     },
     { idempotencyKey },
   )
@@ -683,6 +695,7 @@ export function deleteImagingRequestDraft(input: {
 }
 
 export function issueImagingRequest(input: {
+  clinicalOverride?: ClinicalOverrideInput | undefined
   encounterId: string
   encounterVersion: string
   expectedDraftVersion: number
@@ -692,7 +705,10 @@ export function issueImagingRequest(input: {
     issueImagingRequestResponseSchema,
     {
       expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
-      input: { expectedDraftVersion: input.expectedDraftVersion },
+      input: {
+        expectedDraftVersion: input.expectedDraftVersion,
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+      },
     },
     { idempotencyKey },
   )
@@ -1123,6 +1139,54 @@ export function recordTriage(input: {
 
 export function getOutpatientClinicalScores(caseId: string, signal?: AbortSignal) {
   return apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/clinical-scores`, clinicalScoreBundleSchema, signal)
+}
+
+/** 专病包界面的读写目标：门诊病例或住院入院。 */
+export type DiseasePackTarget = { caseId: string; kind: 'outpatient' } | { admissionId: string; kind: 'inpatient' }
+
+function diseasePackBase(target: DiseasePackTarget, outpatientPrefix: string) {
+  return target.kind === 'outpatient'
+    ? `/api/his/v1/${outpatientPrefix}/cases/${encodeURIComponent(target.caseId)}`
+    : `/api/his/v1/inpatient/admissions/${encodeURIComponent(target.admissionId)}`
+}
+
+export function getDiseasePacks(target: DiseasePackTarget, signal?: AbortSignal) {
+  return apiGet(`${diseasePackBase(target, 'outpatient')}/disease-packs`, diseasePackRuntimeBundleSchema, signal)
+}
+
+export function toggleDiseasePack(target: DiseasePackTarget, packId: string, body: DiseasePackToggleBody, idempotencyKey: string) {
+  return apiMutation(
+    `${diseasePackBase(target, 'outpatient')}/disease-packs/${encodeURIComponent(packId)}/toggle`,
+    diseasePackToggleResponseSchema,
+    { input: body },
+    { idempotencyKey },
+  )
+}
+
+/** 未给出的查询字段不入 URL；布尔值按服务端约定写 true/false。 */
+export function getClinicalPrompts(target: DiseasePackTarget, query: ClinicalPromptReadQuery, signal?: AbortSignal) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value))
+  const search = params.toString()
+  return apiGet(`${diseasePackBase(target, 'doctor')}/clinical-prompts${search ? `?${search}` : ''}`, clinicalPromptBundleSchema, signal)
+}
+
+export function dismissClinicalPrompt(target: DiseasePackTarget, cardId: string, body: ClinicalPromptDismissBody, idempotencyKey: string) {
+  return apiMutation(
+    `${diseasePackBase(target, 'doctor')}/clinical-prompts/${encodeURIComponent(cardId)}/dismiss`,
+    clinicalPromptDismissResponseSchema,
+    { input: body },
+    { idempotencyKey },
+  )
+}
+
+export function verifyClinicalFact(target: DiseasePackTarget, body: RecordClinicalFactVerificationBody, idempotencyKey: string) {
+  return apiMutation(
+    `${diseasePackBase(target, 'outpatient')}/clinical-fact-verifications`,
+    clinicalFactVerificationResponseSchema,
+    { input: body },
+    { idempotencyKey },
+  )
 }
 
 export function getOrderSetDrafts(
@@ -1670,6 +1734,7 @@ export function deleteLaboratoryRequestDraft(input: {
 }
 
 export function issueLaboratoryRequest(input: {
+  clinicalOverride?: ClinicalOverrideInput | undefined
   encounterId: string
   encounterVersion: string
   expectedDraftVersion: number
@@ -1679,7 +1744,10 @@ export function issueLaboratoryRequest(input: {
     issueLaboratoryRequestResponseSchema,
     {
       expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
-      input: { expectedDraftVersion: input.expectedDraftVersion },
+      input: {
+        expectedDraftVersion: input.expectedDraftVersion,
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+      },
     },
     { idempotencyKey },
   )

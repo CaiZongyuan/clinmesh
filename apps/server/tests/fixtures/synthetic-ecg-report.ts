@@ -1,9 +1,10 @@
 import { v7 as uuidv7 } from 'uuid'
+import { examinationServiceBaseline } from '../../src/modules/diagnostics/index.ts'
 import type { PciPaymentDrgFixture } from './pci-payment-drg.ts'
 
 /** 向病例或住院写入一份已签发的合成 12 导联心电图报告（ST-T 三组导联）。 */
 export function insertSyntheticEcgReport(
-  fixture: PciPaymentDrgFixture,
+  fixture: Pick<PciPaymentDrgFixture, 'runtime'>,
   options: {
     anteriorText: string
     caseId: string
@@ -50,8 +51,8 @@ export function insertSyntheticEcgReport(
       workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id,
       indication_code, service_snapshot_json, service_request_id, execution_task_id,
       diagnostic_report_id, status, version, authored_by, authored_at, reported_at
-    ) VALUES (?, ?, ?, ?, 'examination', 'examination-ecg-12-lead', 'clinical-evaluation', '{}', ?, ?, ?, 'reported', 1, 'actor-test', ?, ?)
-  `).run(options.workspaceId, options.epoch, requestId, options.caseId, serviceRequest.id, task.id, report.id, now, now)
+    ) VALUES (?, ?, ?, ?, 'examination', 'examination-ecg-12-lead', 'clinical-evaluation', ?, ?, ?, ?, 'reported', 1, 'actor-test', ?, ?)
+  `).run(options.workspaceId, options.epoch, requestId, options.caseId, JSON.stringify(examinationServiceBaseline[0]), serviceRequest.id, task.id, report.id, now, now)
   fixture.runtime.database.driver.prepare(`
     INSERT INTO examination_request_detail (workspace_id, epoch, request_id, exam_code, indication)
     VALUES (?, ?, ?, 'ecg-12-lead', '胸闷待查')

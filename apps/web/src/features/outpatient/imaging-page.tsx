@@ -37,6 +37,7 @@ import { useInvestigationPreferences, useManualInvestigationDrafts } from './inv
 import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import type { OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
+import { PendingIndicationLine } from '../cds/index.ts'
 
 interface ImagingRequestState {
   draft?: { indication: string; service: ImagingServiceSnapshot } | undefined
@@ -544,7 +545,7 @@ export function ImagingPage({
       unavailableReason={recommendationUnavailableReason}
       manualUnavailableReason={recommendationUnavailableReason}
       investigationServiceFor={value => value.kind === 'imaging' ? reviewedInvestigationService(services.data?.items.find(item => item.service.id === value.serviceId)?.service) : undefined}
-      itemDetails={value => value.kind === 'imaging' ? <InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /> : null}
+      itemDetails={value => value.kind === 'imaging' ? <><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /><PendingIndicationLine target={{ caseId: caseId, kind: 'outpatient' }} catalogItemId={value.serviceId} revision={recommendationRevision} scope={recommendationScope} /></> : null}
     />
   )
   return (

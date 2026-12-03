@@ -41,6 +41,7 @@ import {
   type ClinicalDocumentPageActions
 } from './clinical-document-page.tsx'
 import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
+import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { DoctorAssistantSummary, readyRecommendationCount } from './doctor-assistant-summary.tsx'
 import {
   ConsultationPage,
@@ -205,6 +206,7 @@ export function CaseDetail({
   const sectionView = useWorkspaceCardView('doctor-case-section')
   const parsedSection = doctorCaseSectionSchema.safeParse(sectionView.tab)
   const activeSection = parsedSection.success ? parsedSection.data : 'record'
+  useRefetchDiseasePacksOnChange({ caseId: detail.caseId, kind: 'outpatient' }, recommendationScope, activeSection)
   const setActiveSection = useCallback((section: DoctorCaseSection) => sectionView.setTab(section), [sectionView.setTab])
   const [openRecordRevisionNonce, setOpenRecordRevisionNonce] = useState(0)
   const orderGate = resolveOutpatientOrderPrerequisiteGate(detail, setActiveSection)

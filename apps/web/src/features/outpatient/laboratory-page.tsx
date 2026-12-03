@@ -52,6 +52,7 @@ import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { DoctorDraftEditorScope, DoctorDraftField as Field, useDoctorDraftFieldEdit, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { DoctorRecommendationsPanel, type PreparationDraft } from './doctor-recommendations.tsx'
+import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, reviewedInvestigationService } from '../billing-drg/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
@@ -65,6 +66,7 @@ import {
   useManualInvestigationDrafts,
   useOrderSetExamDraft,
 } from './investigation-draft-storage.ts'
+import { PendingIndicationLine } from '../cds/index.ts'
 
 export interface LaboratoryPageActions {
   correct: {
@@ -454,6 +456,7 @@ function LaboratoryRequestEditor({
   )
   const draftScope = JSON.stringify([recommendationScope, caseId, encounter.id, 'laboratory'])
   const manualDrafts = useManualInvestigationDrafts(draftScope)
+  const pack = usePackPanelSupport({ caseId, enabled: active && !readOnly, kind: 'laboratory', revision: recommendationRevision, scope: recommendationScope })
   const draftPreferences = useInvestigationPreferences(draftScope)
   const unsavedExam = useOrderSetExamDraft(caseId, encounter.id)
   const selectedItem = catalogById.get(laboratoryItemId)
@@ -592,6 +595,7 @@ function LaboratoryRequestEditor({
     <DoctorRecommendationsPanel
       caseId={caseId}
       kind="laboratory"
+      pack={pack}
       inputRevision={recommendationRevision}
       locale={locale}
       scope={recommendationScope}
@@ -627,7 +631,7 @@ function LaboratoryRequestEditor({
       investigationServiceFor={(value, recommendations) => value.kind === 'laboratory' ? reviewedInvestigationService(
         serviceFor(value.catalogItemId, recommendations),
       ) ?? value.reviewedService : undefined}
-      itemDetails={value => value.kind === 'laboratory' ? <InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /> : null}
+      itemDetails={value => value.kind === 'laboratory' ? <><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /><PendingIndicationLine target={{ caseId: caseId, kind: 'outpatient' }} catalogItemId={value.catalogItemId} revision={recommendationRevision} scope={recommendationScope} /></> : null}
     />
   )
   return (
