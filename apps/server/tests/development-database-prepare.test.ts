@@ -67,12 +67,52 @@ describe('development database preparation', () => {
     })
     expect(verifyReferenceDatabase(reference)).toMatchObject({ schemaVersion: 11 })
     reference.close()
+  })
 
-    const packageJson = JSON.parse(await readFile(join(process.cwd(), 'package.json'), 'utf8')) as {
+  it('wires dev startup scripts to Turbo-cached @clinmesh/web builds while keeping db:prepare and server runtime outside Turbo', async () => {
+    const serverPackageJson = JSON.parse(await readFile(join(process.cwd(), 'package.json'), 'utf8')) as {
       scripts: Record<string, string>
     }
-    expect(packageJson.scripts.dev).toContain('pnpm db:prepare')
-    expect(packageJson.scripts['dev:prepared']).toContain('pnpm db:prepare --migrations-only')
+    const rootPackageJson = JSON.parse(await readFile(join(process.cwd(), '../../package.json'), 'utf8')) as {
+      scripts: Record<string, string>
+    }
+    const turboConfig = JSON.parse(await readFile(join(process.cwd(), '../../turbo.json'), 'utf8')) as {
+      tasks: {
+        build?: {
+          cache?: boolean
+          dependsOn?: string[]
+          outputs?: string[]
+        }
+      }
+    }
+
+    expect(turboConfig.tasks.build?.cache).not.toBe(false)
+    expect(turboConfig.tasks.build?.dependsOn).toContain('^build')
+    expect(turboConfig.tasks.build?.outputs).toContain('dist/**')
+
+    expect(rootPackageJson.scripts['dev:server']).not.toContain('turbo')
+    expect(rootPackageJson.scripts['dev:server']).toContain('@clinmesh/server')
+    expect(rootPackageJson.scripts['dev:server']).toMatch(/\bdev\b/)
+
+    for (const [scriptName, expectedPrepare, expectWatch] of [
+      ['dev', 'pnpm db:prepare', true],
+      ['dev:prepared', 'pnpm db:prepare --migrations-only', false],
+    ] as const) {
+      const script = serverPackageJson.scripts[scriptName]
+      expect(script).toBeDefined()
+      expect(script).not.toContain('pnpm --filter @clinmesh/web build')
+
+      const stages = script!.split('&&').map(stage => stage.trim())
+      expect(stages).toHaveLength(3)
+      const [webBuildStage, prepareStage, runtimeStage] = stages
+      expect(webBuildStage).toMatch(/^turbo run build\b/)
+      expect(webBuildStage).toContain('--filter=@clinmesh/web')
+      expect(webBuildStage).toContain('--ui=stream')
+      expect(prepareStage).toBe(expectedPrepare)
+      expect(runtimeStage).not.toContain('turbo')
+      expect(runtimeStage).toContain('src/index.ts')
+      expect(runtimeStage?.includes('watch')).toBe(expectWatch)
+    }
   })
 
   it('prepares DRG materials during normal startup with an existing clinical reference release', async () => {
