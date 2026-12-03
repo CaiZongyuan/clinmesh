@@ -41,7 +41,7 @@ import {
   createVoiceModule,
   type VoicePort,
 } from '../src/modules/voice/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const SERVER_SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 

@@ -30,7 +30,7 @@ import { orderSetDraftBundleSchema, orderSetTemplateIds, orderSetTemplateListSch
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
 import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
 
 type ClinMeshRuntime = Awaited<ReturnType<typeof createClinMeshRuntime>>

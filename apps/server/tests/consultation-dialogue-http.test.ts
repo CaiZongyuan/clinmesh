@@ -1,5 +1,5 @@
 import { persona, StubSyntheaProvider, signIn, startConsultationCase, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   doctorCaseDetailSchema,
   issueLaboratoryRequestResponseSchema,

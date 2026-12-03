@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { copyFileSync, mkdirSync, readdirSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,11 +17,16 @@ import { inpatientRecordSchema, inpatientRecordResponseSchema } from '@clinmesh/
 import { inpatientInvestigationCatalogSchema, inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientPciDataResponseSchema, pciCaseSourceResponseSchema, startSyntheticInpatientCaseResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { referenceDataReleaseListSchema } from '@clinmesh/contracts/reference-data'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../../src/runtime.ts'
+import type { CreateClinMeshRuntimeOptions } from '../../src/runtime.ts'
 import { prepareDrgRulesPackage } from '../../src/infrastructure/reference-data/drg-rules-prepare.ts'
 import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../src/modules/hospital-catalog/index.ts'
+import {
+  createTestClinMeshRuntime,
+  createWorkerTemplateCache,
+  finalizeSqliteTemplate,
+} from './test-runtime.ts'
 
 /** Public provenance for four independently checked inputs; this is a hand-written acceptance slice, not the full grouper. */
 export const pciChsEvidence = {
@@ -60,11 +66,58 @@ const clinicalConcepts = [
   system: 'urn:clinmesh:reference:nhsa-diagnosis', version: '2022', code, display, status: 'active',
   sourceLocator: `cn-health:nhc-icd10-clinical@2022.r4:diagnosis:${row}` }))
 
+const ensureSyntheticPciDataTemplate = createWorkerTemplateCache(
+  'clinmesh-pci-data-template-',
+  async directory => {
+    const referenceDatabasePath = join(directory, 'reference.sqlite')
+    const drgRulesDirectory = join(directory, 'drg-rules')
+    const artifact = JSON.stringify({ schemaVersion: '1', concepts: clinicalConcepts,
+      medicationProducts: syntheticNhsaMedicationProductSnapshot, services: syntheticNhcMedicalServiceSnapshot, valueSetEntries: syntheticWstValueSetSnapshot })
+    await writeFile(join(directory, 'reference.json'), artifact)
+    await writeFile(join(directory, 'release.json'), JSON.stringify({ releaseId: 'synthetic-pci-acceptance-reference', schemaVersion: '1', createdAt: '2026-10-25T00:00:00.000Z',
+      sources: [{ sourceId: 'synthetic-pci-acceptance', artifactPath: 'reference.json', acquisitionMethod: 'generated', checksum: hash(artifact),
+        licenseId: 'CC0-1.0', retrievedAt: '2026-10-25T00:00:00.000Z', sourceUrl: 'https://example.test/clinmesh/pci-acceptance', upstreamVersion: '2022.r4-minimal-test-facts' }] }))
+    await runReferenceDatabaseCli(['migrate', '--database', referenceDatabasePath])
+    await runReferenceDatabaseCli(['import', '--database', referenceDatabasePath, '--manifest', join(directory, 'release.json')])
+    finalizeSqliteTemplate(referenceDatabasePath)
+    await mkdir(drgRulesDirectory)
+    const complicationTables = { CC: {}, MCC: {}, CCE: { 'I10.x09': 'synthetic' }, SS_VALID: ['36.0700', '88.5500'] }
+    const jsText = `const CC={},MCC={},CCE={"I10.x09":"synthetic"},SS_VALID=["36.0700","88.5500"];
+class Groups { FR59_group(x) { return true } FM39_group(x) { return true } FM59_group(x) { return true }
+  FR25_group(x) { return true } ES45_group(x) { return true } }
+function group_record(x) { return function(x) {
+  if (["J18.900"].includes(x.zdList[0])) { Q('符合MDCE入组条件，匹配规则：合成输入'); Q('符合ES4入组条件，匹配规则：合成输入'); return (new Groups).ES45_group(x) ? 'ES45' : '' }
+  Q('符合MDCF入组条件，匹配规则：合成输入');
+  if (["36.0700"].includes(x.ssList[0])) { Q('符合FM3入组条件，匹配规则：合成主操作'); return (new Groups).FM39_group(x) ? 'FM39' : '' }
+  if (["88.5500"].includes(x.ssList[0])) { Q('符合FM5入组条件，匹配规则：合成主操作'); return (new Groups).FM59_group(x) ? 'FM59' : '' }
+  if (["I25.103"].includes(x.zdList[0])) { Q('符合FR5入组条件，匹配规则：合成输入'); return (new Groups).FR59_group(x) ? 'FR59' : '' }
+  if (["I50.900"].includes(x.zdList[0])) { Q('符合FR2入组条件，匹配规则：合成输入'); return (new Groups).FR25_group(x) ? 'FR25' : '' }
+  return '0000'
+}(x) }`
+    const files = prepareDrgRulesPackage({ groups: pciAcceptanceGroups, jsText, complicationTables,
+      input: { openDrgJsSha256: hash(jsText), openDrgTablesSha256: hash(JSON.stringify(complicationTables)), r3GroupsSha256: hash(pciAcceptanceGroups.map(row => JSON.stringify(row)).join('\n') + '\n') },
+      releaseId: 'clinmesh-pci-acceptance-synthetic-v2', sourceVersion: 'self-authored-five-stage-cases-v2' })
+    for (const [name, content] of Object.entries(files)) await writeFile(join(drgRulesDirectory, name), content)
+    return { directory, drgFiles: readdirSync(drgRulesDirectory) }
+  },
+)
+
 export async function preparePciAcceptanceData(directory: string) {
   const referenceDatabasePath = join(directory, 'reference.sqlite'), drgRulesDirectory = join(directory, 'drg-rules')
   const externalReference = process.env.CLINMESH_TEST_REFERENCE_DATABASE
   const externalRelease = process.env.CLINMESH_TEST_REFERENCE_RELEASE_ID
   assert.equal(externalReference === undefined, externalRelease === undefined, 'Provide both the reference database and its active Release identity')
+  if (externalReference === undefined && !process.env.CLINMESH_TEST_DRG_RULES_DIRECTORY) {
+    const template = await ensureSyntheticPciDataTemplate()
+    copyFileSync(join(template.directory, 'reference.json'), join(directory, 'reference.json'))
+    copyFileSync(join(template.directory, 'release.json'), join(directory, 'release.json'))
+    copyFileSync(join(template.directory, 'reference.sqlite'), referenceDatabasePath)
+    mkdirSync(drgRulesDirectory, { recursive: true })
+    for (const name of template.drgFiles) {
+      copyFileSync(join(template.directory, 'drg-rules', name), join(drgRulesDirectory, name))
+    }
+    return { referenceDatabasePath, drgRulesDirectory }
+  }
   const artifact = JSON.stringify({ schemaVersion: '1', concepts: clinicalConcepts,
     medicationProducts: syntheticNhsaMedicationProductSnapshot, services: syntheticNhcMedicalServiceSnapshot, valueSetEntries: syntheticWstValueSetSnapshot })
   await writeFile(join(directory, 'reference.json'), artifact)
@@ -125,7 +178,7 @@ export async function preparePciPaymentDrgFixture() {
 
 export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<typeof preparePciPaymentDrgFixture>>) {
   const { directory, data, password, options } = prepared
-  let runtime = await createClinMeshRuntime(options)
+  let runtime = await createTestClinMeshRuntime(options)
   const cookies = new Map<string, string>()
   async function login(role: string) {
     const cached = cookies.get(role)
@@ -383,7 +436,7 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
     throw error
   }
   return { get runtime() { return runtime }, directory, options, ...data, login, request, read, admitSyntheticCase, preparePciAdmission, pciExecutionInput, executePci, executeAngiography, confirmMainProcedure, dispensePciMedications, dispensePostoperativePciAspirin, completePciLaboratories, depart,
-    restart: async () => { await runtime.close(); runtime = await createClinMeshRuntime(options) },
+    restart: async () => { await runtime.close(); runtime = await createTestClinMeshRuntime(options) },
     close: async () => { await runtime.close(); await rm(directory, { recursive: true }) } }
 }
 

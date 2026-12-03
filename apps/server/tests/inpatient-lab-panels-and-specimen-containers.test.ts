@@ -18,7 +18,7 @@ import {
 import { classifyInpatientLaboratoryCategory } from '../src/modules/diagnostics/index.ts'
 import { defaultSyntheticLaboratoryPriceFen } from '../src/modules/billing/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const panelSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/laboratory-panel-cn'
 const wstSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026'

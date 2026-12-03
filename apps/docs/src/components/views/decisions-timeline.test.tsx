@@ -64,7 +64,7 @@ afterEach(() => {
 })
 
 describe('extractDecisionsProjection', () => {
-  it('strictly projects only implemented decisions, excludes proposed/rejected, annotates 8 curated pages, and stays deterministic within compact JSON budget', () => {
+  it('strictly projects only implemented decisions, excludes proposed/rejected, annotates 8 curated pages, and stays deterministic under 400 KB', () => {
     const secondRun = extractDecisionsProjection(REPO_ROOT)
     const json1 = JSON.stringify(projection)
     const json2 = JSON.stringify(secondRun)
@@ -72,10 +72,9 @@ describe('extractDecisionsProjection', () => {
     // Strict byte-for-byte determinism
     expect(json1).toBe(json2)
 
-    // Compact JSON budget: keep per-decision payload compact (< 4.5 KB avg) and total under 500 KB
+    // Compact JSON budget (< 400 KB)
     const byteSize = Buffer.byteLength(json1, 'utf8')
-    expect(byteSize).toBeLessThan(500 * 1024)
-    expect(byteSize / projection.decisions.length).toBeLessThan(4.5 * 1024)
+    expect(byteSize).toBeLessThan(400 * 1024)
 
     // Non-empty implemented corpus
     expect(projection.decisions.length).toBeGreaterThan(50)

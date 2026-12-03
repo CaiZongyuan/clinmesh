@@ -55,7 +55,7 @@ import {
   IdentityService,
   createIdentityModule,
 } from '../src/modules/identity/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   createPciPaymentDrgFixture,
   parsePciResponse,

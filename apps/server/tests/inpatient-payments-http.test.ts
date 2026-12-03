@@ -8,7 +8,7 @@ import { inpatientChargesResponseSchema } from '@clinmesh/contracts/inpatient-cl
 import { inpatientDischargeResponseSchema, inpatientPaymentPreviewResponseSchema, inpatientPaymentResponseSchema, inpatientPaymentsSchema, inpatientRefundPreviewResponseSchema, inpatientSettlementPreviewSchema, inpatientSettlementResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { refundResponseSchema } from '@clinmesh/contracts/refunds'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { BillingRepository, PaymentCollection } from '../src/modules/billing/index.ts'
 import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
 

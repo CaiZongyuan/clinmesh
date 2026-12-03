@@ -53,7 +53,7 @@ import {
   startSyntheticCaseResultSchema,
   syntheticPatientProfileListSchema,
 } from '@clinmesh/contracts/scenario'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { defaultOutpatientGateDocument, satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 

@@ -2,6 +2,7 @@ export {
   IdentityService,
   type IdentityServiceOptions,
 } from './application/identity-service.ts'
+export type { BetterAuthPasswordHasher } from './infra/better-auth-adapter.ts'
 export { createIdentityRouter } from './http/routes.ts'
 export {
   createIdentityModule,

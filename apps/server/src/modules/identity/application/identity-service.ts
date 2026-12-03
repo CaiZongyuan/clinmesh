@@ -30,7 +30,10 @@ import {
   parseBearerAgentToken,
   syntheticAccounts,
 } from '../domain/accounts.ts'
-import { createBetterAuth } from '../infra/better-auth-adapter.ts'
+import {
+  createBetterAuth,
+  type BetterAuthPasswordHasher,
+} from '../infra/better-auth-adapter.ts'
 import {
   IdentityRepository,
   type AgentClientRow,
@@ -50,6 +53,8 @@ export interface IdentityServiceOptions {
   fhir?: FhirRepository
   workspaces?: WorkspaceRepository
   now?: () => Date
+  /** Test-only password hasher override; omitted in production and auth-security tests to preserve standard scrypt. */
+  passwordHasher?: BetterAuthPasswordHasher
   trustedOrigins: string[]
 }
 
@@ -108,6 +113,7 @@ export class IdentityService implements IdentityPort {
     this.auth = createBetterAuth(database, {
       authBaseUrl: options.authBaseUrl,
       authSecret: options.authSecret,
+      ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
       trustedOrigins: options.trustedOrigins,
     })
   }
@@ -474,9 +480,12 @@ export class IdentityService implements IdentityPort {
   }
 
   async seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void> {
-    for (const account of syntheticAccounts) {
-      const existing = this.#repository.findUserIdByEmail(account.email)
-      if (existing === undefined) {
+    const missingAccounts = syntheticAccounts.filter(
+      account => this.#repository.findUserIdByEmail(account.email) === undefined,
+    )
+    if (missingAccounts.length > 0) {
+      // Run sign-ups concurrently so Node's libuv threadpool parallelizes independent salted scrypt hashes.
+      await Promise.all(missingAccounts.map(async (account) => {
         const response = await this.auth.handler(new Request(
           new URL('/api/auth/sign-up/email', this.#trustedOrigin),
           {
@@ -493,8 +502,10 @@ export class IdentityService implements IdentityPort {
           },
         ))
         if (!response.ok) throw new Error(`Synthetic account seed failed for ${account.roleCode}`)
-      }
+      }))
+    }
 
+    for (const account of syntheticAccounts) {
       const userId = this.#repository.findUserIdByEmail(account.email)
       if (userId === undefined) throw new Error(`Synthetic account was not persisted for ${account.roleCode}`)
       const roleId = `practitioner-role-${account.roleCode}`

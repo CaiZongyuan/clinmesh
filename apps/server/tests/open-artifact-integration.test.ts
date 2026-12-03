@@ -21,7 +21,7 @@ import {
   openArtifactStatusResponseSchema,
   type OpenArtifactSseEvent,
 } from '@clinmesh/contracts/open-artifact'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   assertSafeOpenArtifactToolArgs,
   bundledOpenArtifactPackageSchema,

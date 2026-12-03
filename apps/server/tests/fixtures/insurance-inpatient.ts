@@ -6,7 +6,7 @@ import { expect } from 'vitest'
 import { createPatientResponseSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDischargeResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
-import { createClinMeshRuntime } from '../../src/runtime.ts'
+import { createTestClinMeshRuntime } from './test-runtime.ts'
 
 export async function inpatientInsuranceFixture() {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-inpatient-insurance-'))
@@ -16,7 +16,7 @@ export async function inpatientInsuranceFixture() {
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters', databasePath: join(directory, 'hospital.sqlite'),
     demoPassword: password, migrationMode: 'apply' as const, trustedOrigins: ['http://localhost'],
   }
-  let runtime = await createClinMeshRuntime(options)
+  let runtime = await createTestClinMeshRuntime(options)
   const cookies = new Map<string, string>()
   async function login(name: string) {
     const existing = cookies.get(name)
@@ -80,7 +80,7 @@ export async function inpatientInsuranceFixture() {
     return inpatientDischargeResponseSchema.parse(await departure.json()).data.admission
   }
   return { get runtime() { return runtime }, options, patient, request, insurance, login, admit, depart,
-    restart: async () => { await runtime.close(); runtime = await createClinMeshRuntime(options) }, close: async () => {
+    restart: async () => { await runtime.close(); runtime = await createTestClinMeshRuntime(options) }, close: async () => {
     await runtime.close()
     await rm(directory, { recursive: true })
   } }

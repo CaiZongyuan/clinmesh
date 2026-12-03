@@ -14,7 +14,7 @@ const browserTest = 'apps/web/src/shell/example.browser.test.ts'
 const e2eTest = 'apps/web/e2e/example.spec.ts'
 
 afterEach(async () => {
-  await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+  await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })))
 })
 
 function sandbox() {
@@ -23,8 +23,11 @@ function sandbox() {
   const configuration = join(directory, 'gitconfig')
   writeFileSync(configuration, '')
   const env = { ...process.env, GIT_CONFIG_GLOBAL: configuration, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Synthetic CI', GIT_AUTHOR_EMAIL: 'synthetic-ci@example.test',
+    GIT_COMMITTER_NAME: 'Synthetic CI', GIT_COMMITTER_EMAIL: 'synthetic-ci@example.test',
     GITHUB_EVENT_NAME: '', GITHUB_SHA: '', GITHUB_EVENT_PATH: '', GITHUB_OUTPUT: '', CI_PLAN: '', CI_RESULTS: '',
-    CI_SUCCESS_DIR: '', GITHUB_STEP_SUMMARY: '', GITHUB_REPOSITORY: '', GITHUB_SERVER_URL: '', GITHUB_RUN_ID: '',
+    CI_SUCCESS_DIR: '', CI_PLAYWRIGHT_CACHE_HIT: '', PLAYWRIGHT_BROWSERS_PATH: '',
+    GITHUB_STEP_SUMMARY: '', GITHUB_REPOSITORY: '', GITHUB_SERVER_URL: '', GITHUB_RUN_ID: '',
     GITHUB_RUN_ATTEMPT: '', RUNNER_OS: '', RUNNER_ARCH: '', ImageOS: '', ImageVersion: '' }
   const git = (args: string[], cwd = directory) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   const write = (path: string, value: string) => {
@@ -39,8 +42,6 @@ function pullRequest(commits: Array<Record<string, string>>, baseline: Record<st
   const fixture = sandbox()
   const { directory, env, git, write } = fixture
   git(['init', '--initial-branch=main'])
-  git(['config', 'user.name', 'Synthetic CI'])
-  git(['config', 'user.email', 'synthetic-ci@example.test'])
   write('README.md', '# Synthetic baseline\n')
   for (const path of [serverTest, secondServerTest, browserTest, e2eTest]) {
     write(path, "import { test } from 'vitest'\ntest('synthetic baseline', () => {})\n")
@@ -86,7 +87,8 @@ function readPlan(result: Awaited<ReturnType<typeof run>>): unknown {
 function commands() {
   const fixture = sandbox()
   for (const directory of ['apps/server', 'apps/web', 'apps/cli', 'apps/docs',
-    'packages/contracts', 'packages/core', 'packages/ontology', 'packages/ui']) {
+    'packages/contracts', 'packages/core', 'packages/data-foundation', 'packages/agent-mirage',
+    'packages/ontology', 'packages/ui']) {
     mkdirSync(join(fixture.directory, directory), { recursive: true })
   }
   for (const path of [serverTest, browserTest, e2eTest]) fixture.write(path, '// synthetic test entry\n')
@@ -115,7 +117,7 @@ if (process.env.CI_TEST_FAIL_ON && args.includes(process.env.CI_TEST_FAIL_ON)) p
 const fullPlan = { mode: 'full', tests: [], docs: true, reason: 'synthetic full verification' }
 const testsPlan = { mode: 'tests', tests: [serverTest, browserTest, e2eTest], docs: false, reason: 'synthetic existing tests' }
 
-describe('CI CLI with a real candidate merge', () => {
+describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
   it('prints the documentation plan and matching required-stage outputs', async () => {
     const fixture = pullRequest([{ 'README.md': '# Updated synthetic documentation\n' }])
     const result = await run(fixture.directory, ['plan'], fixture.env)
@@ -126,11 +128,13 @@ describe('CI CLI with a real candidate merge', () => {
       return [line.slice(0, equals), line.slice(equals + 1)]
     }))
     expect(JSON.parse(outputs.selection!)).toEqual(plan)
-    expect(outputs).toMatchObject({ checks: 'true', unit: 'false', browser: 'false', e2e: 'false',
-      unit_shards: '["1/1"]', browser_shards: '["1/1"]' })
+    expect(outputs).toMatchObject({
+      checks: 'true', unit_server: 'false', unit: 'false', browser: 'false', e2e: 'false',
+      unit_server_shards: '["1/1"]', unit_shards: '["1/1"]', browser_shards: '["1/1"]', e2e_shards: '["1/1"]',
+    })
   })
 
-  it('runs every group for engineering skill configuration mixed with ordinary documentation', async () => {
+  it('runs every group with expanded shards for engineering skill configuration mixed with ordinary documentation', async () => {
     const fixture = pullRequest([{
       'docs/engineering/agents/issue-tracker.md': '# Updated engineering skill configuration\n',
       'README.md': '# Updated ordinary documentation\n',
@@ -138,9 +142,11 @@ describe('CI CLI with a real candidate merge', () => {
 
     expect(readPlan(await run(fixture.directory, ['plan'], fixture.env))).toMatchObject({ mode: 'full', tests: [], docs: true })
     const outputs = readFileSync(fixture.outputPath, 'utf8')
-    for (const stage of ['checks', 'unit', 'browser', 'e2e']) expect(outputs).toContain(`${stage}=true\n`)
+    for (const stage of ['checks', 'unit_server', 'unit', 'browser', 'e2e']) expect(outputs).toContain(`${stage}=true\n`)
+    expect(outputs).toContain('unit_server_shards=["1/4","2/4","3/4","4/4"]\n')
     expect(outputs).toContain('unit_shards=["1/2","2/2"]\n')
     expect(outputs).toContain('browser_shards=["1/2","2/2"]\n')
+    expect(outputs).toContain('e2e_shards=["1/7","2/7","3/7","4/7","5/7","6/7","7/7"]\n')
   })
 
   it('selects all test changes across the PR rather than only its last commit', async () => {
@@ -150,6 +156,26 @@ describe('CI CLI with a real candidate merge', () => {
     ])
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env))
     expect(plan).toMatchObject({ mode: 'tests', tests: [serverTest, secondServerTest], docs: true })
+  })
+
+  it('plans backend-packages changes for data-foundation without unrelated E2E shards', async () => {
+    const fixture = pullRequest([
+      { 'packages/data-foundation/src/catalog.ts': 'export const catalog = 2\n' },
+    ], { 'packages/data-foundation/src/catalog.ts': 'export const catalog = 1\n' })
+    const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env))
+    expect(plan).toMatchObject({
+      mode: 'backend-packages',
+      packages: ['@clinmesh/data-foundation', '@clinmesh/agent-mirage'],
+      docs: true,
+    })
+    const outputs = readFileSync(fixture.outputPath, 'utf8')
+    expect(outputs).toContain('checks=true\n')
+    expect(outputs).toContain('unit_server=true\n')
+    expect(outputs).toContain('unit=true\n')
+    expect(outputs).toContain('browser=false\n')
+    expect(outputs).toContain('e2e=true\n')
+    expect(outputs).toContain('unit_server_shards=["1/4","2/4","3/4","4/4"]\n')
+    expect(outputs).toContain('e2e_shards=["1/1"]\n')
   })
 
   it('can plan from the same depth-two checkout used by Actions', async () => {
@@ -213,14 +239,21 @@ describe('CI CLI with a real candidate merge', () => {
       .toMatchObject({ mode: 'full', reason: '测试入口被共享或无法证明独立' })
   })
 
-  it('runs the planner and final gate without installed dependencies', async () => {
+  it('runs the planner, playwright-version, and final gate without installed dependencies', async () => {
     const fixture = pullRequest([{ 'README.md': '# Documentation only\n' }])
     const script = join(fixture.directory, 'ci.ts')
     copyFileSync(entry, script)
-    fixture.write('package.json', '{"type":"module"}\n')
+    fixture.write('package.json', '{"type":"module","devDependencies":{"@playwright/test":"1.63.0"}}\n')
+    const pwOutput = join(fixture.directory, 'pw-version.txt')
+    const pwRes = await run(fixture.directory, ['playwright-version'], { ...fixture.env, GITHUB_OUTPUT: pwOutput }, script)
+    expect(pwRes.code).toBe(0)
+    expect(pwRes.stdout.trim()).toBe('1.63.0')
+    expect(readFileSync(pwOutput, 'utf8')).toContain('version=1.63.0\n')
+
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env, script))
     const results = { plan: { result: 'success' }, checks: { result: 'success' },
-      unit: { result: 'skipped' }, browser: { result: 'skipped' }, e2e: { result: 'skipped' } }
+      'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
+      browser: { result: 'skipped' }, e2e: { result: 'skipped' } }
     expect((await run(fixture.directory, ['verify'], {
       ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify(results),
     }, script)).code).toBe(0)
@@ -273,37 +306,61 @@ describe('CI command execution boundary', () => {
   })
 
   it.each([
-    { stage: 'unit', shard: '2/2', expected: [['test:packages', '--', '--shard=2/2'], ['test:scripts', '--shard=2/2']] },
+    { stage: 'unit-server', shard: '3/4', expected: [['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', '--shard=3/4']] },
+    { stage: 'unit', shard: '2/2', expected: [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=2/2'], ['test:scripts', '--shard=2/2']] },
     { stage: 'browser', shard: '1/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:browser', '--shard=1/2']] },
     { stage: 'browser', shard: '2/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:browser', '--shard=2/2']] },
-    { stage: 'e2e', shard: '1/1', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--grep-invert=@surgery-flow'], ['test:e2e', '--grep=@surgery-flow']] },
+    { stage: 'e2e', shard: '1/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e']] },
+    { stage: 'e2e', shard: '6/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e']] },
+    { stage: 'e2e', shard: '7/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--grep=@dedicated-e2e']] },
   ])('runs complete $stage shard $shard on its own runner', async ({ stage, shard, expected }) => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', stage, shard], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual(expected)
   })
 
-  it.each(['--grep-invert=@surgery-flow', '--grep=@surgery-flow'])('fails the e2e stage when phase %s fails', async flag => {
+  it('skips Chromium download and runs install-deps when Playwright cache hits with a populated directory', async () => {
     const fixture = commands()
-    const result = await run(fixture.directory, ['run', 'e2e', '1/1'], {
-      ...fixture.env, CI_PLAN: JSON.stringify(fullPlan), CI_TEST_FAIL_ON: flag,
+    const pwCache = join(fixture.directory, 'ms-playwright')
+    mkdirSync(join(pwCache, 'chromium-1234'), { recursive: true })
+    const result = await run(fixture.directory, ['run', 'browser', '1/2'], {
+      ...fixture.env,
+      CI_PLAN: JSON.stringify(fullPlan),
+      CI_PLAYWRIGHT_CACHE_HIT: 'true',
+      PLAYWRIGHT_BROWSERS_PATH: pwCache,
     })
-    expect(result.code).not.toBe(0)
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain('Playwright Chromium 缓存命中')
     expect(fixture.calls().map(call => call.args)).toEqual([
-      ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--grep-invert=@surgery-flow'],
-      ...(flag === '--grep=@surgery-flow' ? [['test:e2e', '--grep=@surgery-flow']] : []),
+      ['exec', 'playwright', 'install-deps', 'chromium'],
+      ['test:browser', '--shard=1/2'],
     ])
   })
 
   it.each([
+    { shard: '1/7', flag: '--grep-invert=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e']] },
+    { shard: '7/7', flag: '--grep=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--grep=@dedicated-e2e']] },
+  ])('fails the e2e $shard shard when phase $flag fails', async ({ shard, flag, expected }) => {
+    const fixture = commands()
+    const result = await run(fixture.directory, ['run', 'e2e', shard], {
+      ...fixture.env, CI_PLAN: JSON.stringify(fullPlan), CI_TEST_FAIL_ON: flag,
+    })
+    expect(result.code).not.toBe(0)
+    expect(fixture.calls().map(call => call.args)).toEqual(expected)
+  })
+
+  it.each([
     { name: 'an unsharded complete unit suite', args: ['run', 'unit'] },
+    { name: 'an unsharded complete unit-server suite', args: ['run', 'unit-server'] },
     { name: 'a shard beyond the count', args: ['run', 'unit', '3/2'] },
     { name: 'a malformed shard', args: ['run', 'browser', '1/2;touch injected.txt'] },
-    { name: 'a sharded end-to-end suite', args: ['run', 'e2e', '1/2'] },
+    { name: 'an unsharded full end-to-end suite', args: ['run', 'e2e', '1/1'] },
+    { name: 'a shard beyond the e2e count', args: ['run', 'e2e', '8/7'] },
   ])('rejects $name before starting any pnpm process', async ({ args }) => {
     const fixture = commands()
     const result = await run(fixture.directory, args, { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })
@@ -312,10 +369,10 @@ describe('CI command execution boundary', () => {
     expect(existsSync(join(fixture.directory, 'injected.txt'))).toBe(false)
   })
 
-  it('selects the whole unit file through its owning package without passWithNoTests', async () => {
+  it('selects the whole server unit file through unit-server without passWithNoTests', async () => {
     const fixture = commands()
     fixture.write(serverTest, '// synthetic test entry\n')
-    expect((await run(fixture.directory, ['run', 'unit'], { ...fixture.env, CI_PLAN: JSON.stringify(testsPlan) })).code).toBe(0)
+    expect((await run(fixture.directory, ['run', 'unit-server'], { ...fixture.env, CI_PLAN: JSON.stringify(testsPlan) })).code).toBe(0)
     const calls = fixture.calls()
     expect(calls).toHaveLength(1)
     const call = calls[0]!
@@ -331,7 +388,7 @@ describe('CI command execution boundary', () => {
   it('does not turn a selected runner failure into a passing stage', async () => {
     const fixture = commands()
     fixture.write(serverTest, '// synthetic test entry\n')
-    const result = await run(fixture.directory, ['run', 'unit'], {
+    const result = await run(fixture.directory, ['run', 'unit-server'], {
       ...fixture.env, CI_PLAN: JSON.stringify(testsPlan), CI_TEST_FAIL_ON: 'vitest',
     })
     expect(result.code).not.toBe(0)
@@ -374,26 +431,27 @@ describe('CI command execution boundary', () => {
 })
 
 describe('CI result aggregation through the CLI', () => {
-  const unitPlan = { ...testsPlan, tests: [serverTest] }
+  const unitServerPlan = { ...testsPlan, tests: [serverTest] }
   const passing = {
-    plan: { result: 'success' }, checks: { result: 'success' }, unit: { result: 'success' },
+    plan: { result: 'success' }, checks: { result: 'success' },
+    'unit-server': { result: 'success' }, unit: { result: 'skipped' },
     browser: { result: 'skipped' }, e2e: { result: 'skipped' },
   }
 
   it.each(['skipped', 'success'])('accepts an explicitly unneeded group with result %s when required groups passed', async status => {
     const fixture = sandbox()
     expect((await run(fixture.directory, ['verify'], {
-      ...fixture.env, CI_PLAN: JSON.stringify(unitPlan), CI_RESULTS: JSON.stringify({ ...passing, browser: { result: status } }),
+      ...fixture.env, CI_PLAN: JSON.stringify(unitServerPlan), CI_RESULTS: JSON.stringify({ ...passing, browser: { result: status } }),
     })).code).toBe(0)
   })
 
   it.each(['failure', 'cancelled', 'skipped', 'missing', 'unknown'])('rejects a required group with result %s', async status => {
     const fixture = sandbox()
     const results: Record<string, { result: string }> = { ...passing }
-    if (status === 'missing') delete results.unit
-    else results.unit = { result: status }
+    if (status === 'missing') delete results['unit-server']
+    else results['unit-server'] = { result: status }
     expect((await run(fixture.directory, ['verify'], {
-      ...fixture.env, CI_PLAN: JSON.stringify(unitPlan), CI_RESULTS: JSON.stringify(results),
+      ...fixture.env, CI_PLAN: JSON.stringify(unitServerPlan), CI_RESULTS: JSON.stringify(results),
     })).code).not.toBe(0)
   })
 
@@ -401,14 +459,14 @@ describe('CI result aggregation through the CLI', () => {
     const fixture = sandbox()
     const results = { ...passing, [group]: { result: 'failure' } }
     expect((await run(fixture.directory, ['verify'], {
-      ...fixture.env, CI_PLAN: JSON.stringify(unitPlan), CI_RESULTS: JSON.stringify(results),
+      ...fixture.env, CI_PLAN: JSON.stringify(unitServerPlan), CI_RESULTS: JSON.stringify(results),
     })).code).not.toBe(0)
   })
 })
 
-describe('CI success reuse through the CLI', () => {
+describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
   const sourceChange = { 'apps/server/src/runtime.ts': 'export const runtime = 2\n' }
-  const groups = [['checks'], ['unit', '1/2'], ['browser', '1/2'], ['e2e']] as const
+  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/2'], ['browser', '1/2'], ['e2e', '1/7']] as const
 
   function reusable(commits: Array<Record<string, string>>, baseline: Record<string, string> = {}) {
     const fixture = withPnpm(pullRequest(commits, {
@@ -430,22 +488,24 @@ describe('CI success reuse through the CLI', () => {
     return { ...env, CI_PLAN: JSON.stringify(readPlan(await run(fixture.directory, ['plan'], env))) }
   }
 
-  async function key(fixture: ReturnType<typeof reusable>, stage: string, shard?: string, env = fixture.env) {
+  async function key(fixture: ReturnType<typeof reusable>, stage: string, shard?: string, env = fixture.env, preplanned?: NodeJS.ProcessEnv) {
     const outputPath = join(sandbox().directory, 'fingerprint.txt')
+    const resolvedEnv = preplanned ?? await plannedEnv(fixture, env)
     const result = await run(fixture.directory, ['fingerprint', stage, ...(shard ? [shard] : [])],
-      { ...await plannedEnv(fixture, env), GITHUB_OUTPUT: outputPath })
+      { ...resolvedEnv, GITHUB_OUTPUT: outputPath })
     expect(result.code, result.stderr).toBe(0)
     return output(outputPath, 'key')
   }
 
   async function keys(fixture: ReturnType<typeof reusable>) {
-    return Object.fromEntries(await Promise.all(groups.map(async ([stage, shard]) => [stage, await key(fixture, stage, shard)])))
+    const resolvedEnv = await plannedEnv(fixture)
+    return Object.fromEntries(await Promise.all(groups.map(async ([stage, shard]) => [stage, await key(fixture, stage, shard, fixture.env, resolvedEnv)])))
   }
 
   it('reuses identical candidate content after only the commit history changed', async () => {
     const fixture = reusable([sourceChange])
     const before = await keys(fixture)
-    for (const value of Object.values(before)) expect(value).toMatch(/^ci-success-v1-pr1-/)
+    for (const value of Object.values(before)) expect(value).toMatch(/^ci-success-v2-pr1-/)
     const rebuilt = fixture.git(['commit-tree', `${fixture.merge}^{tree}`, '-p', fixture.base, '-p', fixture.head, '-m', 'rebuilt candidate'])
     fixture.git(['reset', '--hard', rebuilt])
     expect(rebuilt).not.toBe(fixture.merge)
@@ -454,11 +514,22 @@ describe('CI success reuse through the CLI', () => {
 
   it('separates records by pull request, shard and runner image', async () => {
     const fixture = reusable([sourceChange])
-    const original = await key(fixture, 'unit', '1/2')
-    expect(await key(fixture, 'unit', '2/2')).not.toBe(original)
-    expect(await key(fixture, 'unit', '1/2', { ...fixture.env, ImageVersion: '20261108.1' })).not.toBe(original)
+    const original = await key(fixture, 'unit-server', '1/4')
+    expect(await key(fixture, 'unit-server', '2/4')).not.toBe(original)
+    expect(await key(fixture, 'unit-server', '1/4', { ...fixture.env, ImageVersion: '20261108.1' })).not.toBe(original)
     writeFileSync(fixture.eventPath, JSON.stringify({ ...fixture.event, number: 2, pull_request: { ...fixture.event.pull_request, number: 2 } }))
-    expect(await key(fixture, 'unit', '1/2')).toMatch(/^ci-success-v1-pr2-/)
+    expect(await key(fixture, 'unit-server', '1/4')).toMatch(/^ci-success-v2-pr2-/)
+  })
+
+  it('keeps browser fingerprint stable across pure server edits without new Tailwind candidates, and invalidates when Tailwind classes appear', async () => {
+    const before = await keys(reusable([{ 'apps/server/src/runtime.ts': 'export const runtime = 2\n' }]))
+    const afterPureServer = await keys(reusable([{ 'apps/server/src/runtime.ts': 'export const runtime = 3\n' }]))
+    expect(afterPureServer.browser).toBe(before.browser)
+    expect(afterPureServer['unit-server']).not.toBe(before['unit-server'])
+    expect(afterPureServer.e2e).not.toBe(before.e2e)
+
+    const afterTailwindInServer = await keys(reusable([{ 'apps/server/src/runtime.ts': "export const cls = 'bg-rose-500'\n" }]))
+    expect(afterTailwindInServer.browser).not.toBe(before.browser)
   })
 
   it('reruns only documentation checks after an ordinary documentation edit', async () => {
@@ -467,13 +538,18 @@ describe('CI success reuse through the CLI', () => {
       'docs/guide.md': '# 指南\n\n补充一段普通说明。\n', 'docs/new-note.md': '# 新说明\n\n仅有中文正文。\n',
     }]))
     expect(after.checks).not.toBe(before.checks)
-    expect({ unit: after.unit, browser: after.browser, e2e: after.e2e }).toEqual({ unit: before.unit, browser: before.browser, e2e: before.e2e })
+    expect({
+      'unit-server': after['unit-server'], unit: after.unit, browser: after.browser, e2e: after.e2e,
+    }).toEqual({
+      'unit-server': before['unit-server'], unit: before.unit, browser: before.browser, e2e: before.e2e,
+    })
   })
 
-  it('reruns test groups when documentation adds a Tailwind candidate', async () => {
+  it('reruns web-facing test groups when documentation adds a Tailwind candidate while reusing unit-server', async () => {
     const before = await keys(reusable([sourceChange]))
     const after = await keys(reusable([sourceChange, { 'docs/guide.md': '# 指南\n\n普通说明 `bg-rose-500`。\n' }]))
     for (const stage of ['checks', 'unit', 'browser', 'e2e']) expect(after[stage]).not.toBe(before[stage])
+    expect(after['unit-server']).toBe(before['unit-server'])
   })
 
   it('reuses other test groups after an exclusive edit to an existing end-to-end test', async () => {
@@ -482,7 +558,21 @@ describe('CI success reuse through the CLI', () => {
     const after = await keys(reusable([sourceChange, { [e2eTest]: `${body}\n` }]))
     expect(after.e2e).not.toBe(before.e2e)
     expect(after.checks).not.toBe(before.checks)
-    expect({ unit: after.unit, browser: after.browser }).toEqual({ unit: before.unit, browser: before.browser })
+    expect({
+      'unit-server': after['unit-server'], unit: after.unit, browser: after.browser,
+    }).toEqual({
+      'unit-server': before['unit-server'], unit: before.unit, browser: before.browser,
+    })
+  })
+
+  it('reuses non-server unit, browser, and e2e after an exclusive edit to an existing server test', async () => {
+    const body = "import { test } from 'vitest'\ntest('synthetic baseline', () => {})\n"
+    const before = await keys(reusable([sourceChange]))
+    const after = await keys(reusable([sourceChange, { [serverTest]: `${body}\n` }]))
+    expect(after['unit-server']).not.toBe(before['unit-server'])
+    expect(after.checks).not.toBe(before.checks)
+    expect({ unit: after.unit, browser: after.browser, e2e: after.e2e })
+      .toEqual({ unit: before.unit, browser: before.browser, e2e: before.e2e })
   })
 
   it.each([
@@ -495,8 +585,12 @@ describe('CI success reuse through the CLI', () => {
   ])('reruns every test group after $name', async ({ baseline, change }) => {
     const before = await keys(reusable([sourceChange], baseline))
     const after = await keys(reusable([{ ...sourceChange, ...change }], baseline))
-    if (Object.keys(change).length) for (const stage of ['unit', 'browser', 'e2e']) expect(after[stage]).not.toBe(before[stage])
-    else for (const stage of ['unit', 'browser', 'e2e']) expect(after[stage]).not.toBe((await keys(reusable([sourceChange])))[stage])
+    if (Object.keys(change).length) {
+      for (const stage of ['unit-server', 'unit', 'browser', 'e2e']) expect(after[stage]).not.toBe(before[stage])
+    } else {
+      const plain = await keys(reusable([sourceChange]))
+      for (const stage of ['unit-server', 'unit', 'browser', 'e2e']) expect(after[stage]).not.toBe(plain[stage])
+    }
   })
 
   it.each(['deleted', 'renamed'])('reruns every test group after an end-to-end test is %s', async change => {
@@ -513,7 +607,7 @@ describe('CI success reuse through the CLI', () => {
     const merge = fixture.git(['rev-parse', 'HEAD'])
     writeFileSync(fixture.eventPath, JSON.stringify({ ...fixture.event, pull_request: { ...fixture.event.pull_request, head: { sha: head } } }))
     const after = await keys({ ...fixture, env: { ...fixture.env, GITHUB_SHA: merge } })
-    for (const stage of ['unit', 'browser', 'e2e']) expect(after[stage]).not.toBe(before[stage])
+    for (const stage of ['unit-server', 'unit', 'browser', 'e2e']) expect(after[stage]).not.toBe(before[stage])
   })
 
   it('reruns every group when a submodule reference changes', async () => {
@@ -527,14 +621,17 @@ describe('CI success reuse through the CLI', () => {
     }
     const first = await pinned(fixture.base)
     const second = await pinned(fixture.head)
-    for (const stage of ['checks', 'unit', 'browser', 'e2e']) expect(second[stage]).not.toBe(first[stage])
+    for (const stage of ['checks', 'unit-server', 'unit', 'browser', 'e2e']) expect(second[stage]).not.toBe(first[stage])
   })
 
-  it('keeps a unit record when a selected-test PR adds an exclusive end-to-end edit', async () => {
+  it('keeps a unit-server record when a selected-test PR adds an exclusive end-to-end edit, and invalidates it when the server test changes', async () => {
     const unitOnly = reusable([{ [serverTest]: "import { test } from 'vitest'\ntest('synthetic baseline', () => {})\n\n" }])
     const withEndToEnd = reusable([{ [serverTest]: "import { test } from 'vitest'\ntest('synthetic baseline', () => {})\n\n" },
       { [e2eTest]: "import { test } from 'vitest'\ntest('synthetic baseline', () => {})\n\n" }])
-    expect(await key(withEndToEnd, 'unit')).toBe(await key(unitOnly, 'unit'))
+    const modifiedServerTest = reusable([{ [serverTest]: "import { test } from 'vitest'\ntest('synthetic baseline', () => { /* updated */ })\n" }])
+    const firstKey = await key(unitOnly, 'unit-server')
+    expect(await key(withEndToEnd, 'unit-server')).toBe(firstKey)
+    expect(await key(modifiedServerTest, 'unit-server')).not.toBe(firstKey)
   })
 
   it('disables reuse for a mainline push, an unknown runner image or a modified checkout', async () => {
@@ -547,35 +644,35 @@ describe('CI success reuse through the CLI', () => {
 
   it('records a successful execution and reuses it without running tests again', async () => {
     const fixture = reusable([sourceChange])
-    const expected = await key(fixture, 'unit', '1/2')
+    const expected = await key(fixture, 'unit-server', '1/4')
     const env = { ...await plannedEnv(fixture), GITHUB_OUTPUT: join(fixture.records, '..', 'run.txt') }
-    expect((await run(fixture.directory, ['run', 'unit', '1/2'], env)).code).toBe(0)
+    expect((await run(fixture.directory, ['run', 'unit-server', '1/4'], env)).code).toBe(0)
     expect(fixture.calls().length).toBeGreaterThan(0)
     expect(output(env.GITHUB_OUTPUT, 'saved')).toBe('true')
     expect(output(env.GITHUB_OUTPUT, 'key')).toBe(expected)
     expect(JSON.parse(readFileSync(join(fixture.records, 'record.json'), 'utf8')))
-      .toMatchObject({ stage: 'unit', shard: '1/2', run: 'https://github.example/synthetic/clinmesh/actions/runs/101/attempts/1' })
+      .toMatchObject({ stage: 'unit-server', shard: '1/4', run: 'https://github.example/synthetic/clinmesh/actions/runs/101/attempts/1' })
 
     rmSync(env.CI_TEST_COMMAND_LOG)
-    const reused = await run(fixture.directory, ['run', 'unit', '1/2'], { ...env, GITHUB_RUN_ID: '102' })
+    const reused = await run(fixture.directory, ['run', 'unit-server', '1/4'], { ...env, GITHUB_RUN_ID: '102' })
     expect(reused.code).toBe(0)
     expect(fixture.calls()).toEqual([])
     expect(reused.stdout).toContain('https://github.example/synthetic/clinmesh/actions/runs/101/attempts/1')
-    expect(readFileSync(fixture.summary, 'utf8')).toMatch(/unit 1\/2.*复用.*actions\/runs\/101/)
+    expect(readFileSync(fixture.summary, 'utf8')).toMatch(/unit-server 1\/4.*复用.*actions\/runs\/101/)
   })
 
   it.each([
     { name: 'a corrupt record', record: () => '{"version":' },
-    { name: 'a record for another shard', record: (current: Record<string, unknown>) => JSON.stringify({ ...current, shard: '2/2' }) },
+    { name: 'a record for another shard', record: (current: Record<string, unknown>) => JSON.stringify({ ...current, shard: '2/4' }) },
     { name: 'a record for other input', record: (current: Record<string, unknown>) => JSON.stringify({ ...current, fingerprint: '0'.repeat(64) }) },
   ])('runs the tests again for $name', async ({ record }) => {
     const fixture = reusable([sourceChange])
     const env = await plannedEnv(fixture)
-    expect((await run(fixture.directory, ['run', 'unit', '1/2'], env)).code).toBe(0)
+    expect((await run(fixture.directory, ['run', 'unit-server', '1/4'], env)).code).toBe(0)
     const path = join(fixture.records, 'record.json')
     writeFileSync(path, record(JSON.parse(readFileSync(path, 'utf8'))))
     rmSync(env.CI_TEST_COMMAND_LOG)
-    expect((await run(fixture.directory, ['run', 'unit', '1/2'], env)).code).toBe(0)
+    expect((await run(fixture.directory, ['run', 'unit-server', '1/4'], env)).code).toBe(0)
     expect(fixture.calls().length).toBeGreaterThan(0)
   })
 

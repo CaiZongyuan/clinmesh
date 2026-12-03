@@ -20,7 +20,7 @@ import { createDiseasePackExamReadAdapter } from '../src/composition/dsap-read-a
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { CommandExecutor } from '../src/kernel/index.ts'
 import { DiseasePackExamService, computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
