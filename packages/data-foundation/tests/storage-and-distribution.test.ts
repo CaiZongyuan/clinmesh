@@ -2045,4 +2045,76 @@ describe('HuggingFace, S3, HTTPS remote adapters & DataPackManager E2E lifecycle
     expect(await httpsCache.verifySha256(localBlobKey, validSha)).toBe(true)
     expect(await httpsCache.get(localBlobKey)).toEqual(validMedia)
   })
+
+  it('permits byte-identical recovery reinstalls while rejecting non-identical reinstalls of existing immutable pack coordinates', async () => {
+    const workDir = makeTempDir('clinmesh-pack-immut-')
+    const catalog = openDataCatalogStore({ databasePath: join(workDir, 'catalog.sqlite') })
+    openStores.push(catalog)
+    const blobStore = new LocalFsBlobStore(join(workDir, 'blobs'))
+    const credStore = new RemoteCredentialStore({ filePath: join(workDir, 'creds.json'), env: {} })
+    const remoteDir = join(workDir, 'remote')
+    catalog.upsertRemote({
+      id: 'local-immut',
+      label: 'Local Immut',
+      kind: 'local',
+      visibility: 'private',
+      rootDir: remoteDir,
+    })
+
+    const srcA = join(workDir, 'src-a')
+    const bundleA = join(workDir, 'bundle-a')
+    await mkdir(srcA, { recursive: true })
+    await writeFile(join(srcA, 'case.json'), JSON.stringify({ payload: 'original' }), 'utf8')
+    await packDirectoryToBundle({
+      sourceDir: srcA,
+      outputDir: bundleA,
+      packId: 'immut-case-pack',
+      version: '1.0.0',
+      packKind: 'case-pack',
+      assetManifest: makeAssetManifest({ id: 'immut-case-pack', version: '1.0.0' }),
+      createdAt: '2026-12-03T00:00:00Z',
+    })
+
+    const srcB = join(workDir, 'src-b')
+    const bundleB = join(workDir, 'bundle-b')
+    await mkdir(srcB, { recursive: true })
+    await writeFile(join(srcB, 'case.json'), JSON.stringify({ payload: 'modified-different-bytes' }), 'utf8')
+    await packDirectoryToBundle({
+      sourceDir: srcB,
+      outputDir: bundleB,
+      packId: 'immut-case-pack',
+      version: '1.0.0',
+      packKind: 'case-pack',
+      assetManifest: makeAssetManifest({ id: 'immut-case-pack', version: '1.0.0' }),
+      createdAt: '2026-12-03T00:00:00Z',
+    })
+
+    const mgr = new DataPackManager({
+      catalog,
+      blobStore,
+      credentialStore: credStore,
+      packsRootDir: join(workDir, 'packs'),
+    })
+
+    const firstInstall = await mgr.installFromBundleDir(bundleA)
+    expect((await mgr.verifyInstalledPack('immut-case-pack', '1.0.0')).valid).toBe(true)
+
+    // 1. Corrupt unpacked payload on disk -> byte-identical recovery reinstall from bundleA MUST succeed and heal it!
+    await writeFile(join(firstInstall.payloadDir, 'case.json'), '{"corrupt":true}', 'utf8')
+    expect((await mgr.verifyInstalledPack('immut-case-pack', '1.0.0')).valid).toBe(false)
+    await mgr.installFromBundleDir(bundleA)
+    expect((await mgr.verifyInstalledPack('immut-case-pack', '1.0.0')).valid).toBe(true)
+    expect(await readFile(join(firstInstall.payloadDir, 'case.json'), 'utf8')).toContain('original')
+
+    // 2. Non-identical reinstall via installFromBundleDir MUST fail with PACK_IMMUTABLE_VERSION_CONFLICT and keep original intact
+    await expect(mgr.installFromBundleDir(bundleB)).rejects.toThrow(/PACK_IMMUTABLE_VERSION_CONFLICT/)
+    expect(await readFile(join(firstInstall.payloadDir, 'case.json'), 'utf8')).toContain('original')
+
+    // 3. Non-identical reinstall via installFromRemote MUST also fail with PACK_IMMUTABLE_VERSION_CONFLICT
+    await mgr.publishToRemote({ remoteId: 'local-immut', bundleDir: bundleB })
+    await expect(
+      mgr.installFromRemote({ remoteId: 'local-immut', packId: 'immut-case-pack', version: '1.0.0' }),
+    ).rejects.toThrow(/PACK_IMMUTABLE_VERSION_CONFLICT/)
+    expect(await readFile(join(firstInstall.payloadDir, 'case.json'), 'utf8')).toContain('original')
+  })
 })

@@ -1590,5 +1590,22 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     expect(
       runtime.dataGovernance.catalog.getActivePack('workspace:workspace-demo', 'hospital-config-pack', 'cn-renhe-general')?.version,
     ).toBe(hospitalBefore)
+
+    // 4. Tenant-specific scope switches/activations/rollbacks MUST NOT overwrite the global default workspace runtime-assembly.json
+    const defaultAssemblyBeforeTenant = runtime.dataGovernance.getAssemblyProfile().desiredProfile.activatedPacks
+    await runtime.dataGovernance.switchPack('admin-test', {
+      scope: 'workspace:tenant-b',
+      packKind: 'hospital-config-pack',
+      packId: 'cn-renhe-general',
+      version: '2.9.0',
+      packDir: packV2Dir,
+    })
+    expect(
+      runtime.dataGovernance.catalog.getActivePack('workspace:tenant-b', 'hospital-config-pack', 'cn-renhe-general')?.version,
+    ).toBe('2.9.0')
+    expect(runtime.dataGovernance.getAssemblyProfile().desiredProfile.activatedPacks).toEqual(
+      defaultAssemblyBeforeTenant,
+    )
+    expect(runtime.hospitalCatalog.getActivePack('workspace-demo').version).toBe(hospitalBefore)
   })
 })

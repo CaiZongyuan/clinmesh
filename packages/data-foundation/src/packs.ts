@@ -28,6 +28,7 @@ import {
   assertSafeStorageKey,
   atomicWriteFile,
   computeFileSha256AndSize,
+  computeSha256Hex,
   contentAddressedBlobKey,
   renameWithRetry,
   type BlobStorePort,
@@ -464,6 +465,46 @@ export class DataPackManager {
     return { manifest, assetRecord }
   }
 
+  async #assertImmutableReinstallCompatible(
+    packId: string,
+    version: string,
+    dirs: { readonly bundleDir: string },
+    incomingManifestSha256: string,
+  ): Promise<void> {
+    const existingManifestPath = resolve(dirs.bundleDir, 'manifest.json')
+    if (existsSync(existingManifestPath)) {
+      let existingManifestSha256: string | undefined
+      try {
+        const existingRaw = await readFile(existingManifestPath)
+        // Parse to confirm the existing manifest.json itself is intact before comparing its digest.
+        clinMeshPackManifestSchema.parse(JSON.parse(existingRaw.toString('utf8')))
+        existingManifestSha256 = computeSha256Hex(
+          new Uint8Array(existingRaw.buffer, existingRaw.byteOffset, existingRaw.byteLength),
+        )
+      } catch {
+        // Corrupt on-disk manifest may be repaired by a byte-identical recovery reinstall verified against catalog below.
+        existingManifestSha256 = undefined
+      }
+      if (existingManifestSha256 !== undefined && existingManifestSha256 !== incomingManifestSha256) {
+        throw new Error(
+          `PACK_IMMUTABLE_VERSION_CONFLICT: pack ${packId}@${version} is already installed with different content (existing manifest sha256 ${existingManifestSha256}, incoming ${incomingManifestSha256})`,
+        )
+      }
+    }
+
+    const existingCatalog = this.catalog.getAsset(packId, version)
+    if (
+      existingCatalog !== undefined
+      && existingCatalog.manifest.storage.uri === `pack://${packId}@${version}`
+      && existingCatalog.manifest.storage.sha256 !== undefined
+      && existingCatalog.manifest.storage.sha256 !== incomingManifestSha256
+    ) {
+      throw new Error(
+        `PACK_IMMUTABLE_VERSION_CONFLICT: catalog asset ${packId}@${version} is already registered with different manifest sha256 (${existingCatalog.manifest.storage.sha256} !== ${incomingManifestSha256})`,
+      )
+    }
+  }
+
   async installFromRemote(input: {
     readonly remoteId: string
     readonly packId: string
@@ -486,7 +527,13 @@ export class DataPackManager {
         ...(input.downloadMedia !== undefined ? { downloadMedia: input.downloadMedia } : {}),
       })
       await unpackAndVerifyBundle(stagingBundleDir, stagingPayloadDir)
-      await verifyBundleDirectory(stagingBundleDir)
+      const verifiedStaging = await verifyBundleDirectory(stagingBundleDir)
+      await this.#assertImmutableReinstallCompatible(
+        manifest.packId,
+        manifest.version,
+        dirs,
+        verifiedStaging.manifestSha256,
+      )
 
       await mkdir(dirname(dirs.installDir), { recursive: true })
       if (existsSync(dirs.installDir)) {
@@ -505,6 +552,7 @@ export class DataPackManager {
         storage: {
           ...manifest.assetManifest.storage,
           uri: `pack://${manifest.packId}@${manifest.version}`,
+          sha256: verifiedStaging.manifestSha256,
         },
       })
       this.catalog.registerAsset(updatedManifest)
@@ -547,6 +595,13 @@ export class DataPackManager {
     const verifiedSource = await verifyBundleDirectory(absSourceBundleDir)
     const manifest = verifiedSource.manifest
     const dirs = this.#packInstallDirs(manifest.packId, manifest.version)
+    await this.#assertImmutableReinstallCompatible(
+      manifest.packId,
+      manifest.version,
+      dirs,
+      verifiedSource.manifestSha256,
+    )
+
     const stagingDir = resolve(
       this.packsRootDir,
       '.staging',
@@ -563,7 +618,7 @@ export class DataPackManager {
       // Manifest-only copy: copies ONLY verified manifest.json, checksums.json, and manifest.payloadFiles.
       await copyVerifiedBundleFiles(verifiedSource.bundleDir, manifest, stagingBundleDir)
       await unpackAndVerifyBundle(stagingBundleDir, stagingPayloadDir)
-      await verifyBundleDirectory(stagingBundleDir)
+      const verifiedStaging = await verifyBundleDirectory(stagingBundleDir)
 
       await mkdir(dirname(dirs.installDir), { recursive: true })
       if (existsSync(dirs.installDir)) {
@@ -586,6 +641,7 @@ export class DataPackManager {
         storage: {
           ...manifest.assetManifest.storage,
           uri: `pack://${manifest.packId}@${manifest.version}`,
+          sha256: verifiedStaging.manifestSha256,
         },
       })
       this.catalog.registerAsset(updatedManifest)

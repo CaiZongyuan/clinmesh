@@ -125,6 +125,7 @@ function mapKnownAdapterError(error: unknown): DataGovernanceError | undefined {
         || prefix === 'PACK_KIND_MISMATCH'
         || prefix === 'PACK_TAMPER_DETECTED'
         || prefix === 'PACK_IDENTITY_MISMATCH'
+        || prefix === 'PACK_IMMUTABLE_VERSION_CONFLICT'
         || prefix === 'HOSPITAL_PACK_IDENTITY_MISMATCH'
       ) {
         return new DataGovernanceError(prefix, message, 409)
@@ -768,7 +769,9 @@ export class DataGovernanceService implements DataGovernancePort {
             supersededPacks = switched.supersededPacks
           }
 
-          this.#syncAssemblyActivatedPack(input.packKind, input.packId, input.version, writeProfile)
+          if (input.scope === DEFAULT_WORKSPACE_SCOPE) {
+            this.#syncAssemblyActivatedPack(input.packKind, input.packId, input.version, writeProfile)
+          }
           return { activated, supersededPacks }
         },
         () => {
@@ -830,7 +833,9 @@ export class DataGovernanceService implements DataGovernancePort {
           activatedBy: actorId,
           ...(input.notes === undefined ? {} : { notes: input.notes }),
         })
-        this.#syncAssemblyActivatedPack(input.packKind, rolledBack.packId, rolledBack.version, writeProfile)
+        if (input.scope === DEFAULT_WORKSPACE_SCOPE) {
+          this.#syncAssemblyActivatedPack(input.packKind, rolledBack.packId, rolledBack.version, writeProfile)
+        }
         return rolledBack
       })
 
