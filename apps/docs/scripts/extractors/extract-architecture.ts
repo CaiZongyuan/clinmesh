@@ -143,8 +143,8 @@ function scanModuleSources(rootDir: string, modId: string) {
       const rel = toPosix(relative(rootDir, full))
       const parts = rel.slice(`${modId}/`.length).split('/')
       const bucketPath = parts[0] === 'src'
-        ? (modId === 'apps/web' && parts[1] === 'app' && parts.length >= 4
-            ? `${modId}/src/app/${parts[2]}`
+        ? (modId === 'apps/web' && parts[1] === 'features' && parts.length >= 4
+            ? `${modId}/src/features/${parts[2]}`
             : parts.length >= 3 ? `${modId}/src/${parts[1]}` : `${modId}/src`)
         : `${modId}/${parts[0] ?? ''}`
       const bucket = buckets.get(bucketPath) ?? { sourceFiles: 0, testFiles: 0, totalLines: 0 }
@@ -271,16 +271,16 @@ function computeBoundaryRules(
     }),
     scanScope({
       id: 'rule-ui-isolated', title: 'ui 原语层零医院业务依赖',
-      shortRule: 'ui ⊥ {core, ontology, contracts}', scopeLabel: 'packages/ui/**/*.{ts,tsx}',
-      forbidden: /from\s+['"]@clinmesh\/(?:core|ontology|contracts)(?:\/|['"])/,
+      shortRule: 'ui ⊥ {core, ontology, contracts, data-foundation, agent-mirage}', scopeLabel: 'packages/ui/**/*.{ts,tsx}',
+      forbidden: /from\s+['"]@clinmesh\/(?:core|ontology|contracts|data-foundation|agent-mirage)(?:\/|['"])/,
       pkgDep: { pkgId: 'packages/ui', allowed: [] }, governedModules: ['packages/ui'],
       description: '基于 @ui-sdk/react 与 Tailwind 4 的临床 UI 原语与外观主题引擎保持独立，不得导入业务包或耦合医院实体。',
     }),
     scanScope({
       id: 'rule-runtime-isolation', title: '共享包与领域层零框架/驱动泄漏',
       shortRule: 'domain / shared ⊥ {Hono, React, SQLite, env, core node:*}', ruleSource: 'scripts/verify/verify-package-boundaries.ts',
-      scopeLabel: '{server/domain, contracts, core, ontology}',
-      glob: '{apps/server/src/domain,packages/contracts,packages/core,packages/ontology}/**/*.{ts,tsx}',
+      scopeLabel: '{server/modules/*/domain, contracts, core, ontology}',
+      glob: '{apps/server/src/modules/*/domain,packages/contracts,packages/core,packages/ontology}/**/*.{ts,tsx}',
       forbidden: PLATFORM_OR_ENV_RE,
       extraChecks: [{
         glob: '{apps/server/src/domain,packages/contracts/src,packages/core/src,packages/ontology/src}/**/*.{ts,tsx}',
@@ -289,7 +289,7 @@ function computeBoundaryRules(
       }],
       governedModules: ['packages/contracts', 'packages/core', 'packages/ontology', 'apps/server'],
       sourcePaths: ['scripts/verify/verify-package-boundaries.ts', 'docs/architecture/system.md'],
-      description: '禁止 Hono、React、SQLite 驱动与 process.env 渗入共享包或纯领域代码，并禁止无平台核心 src/** 直接导入 node:*（测试与 packages/ontology/src/node.ts 显式豁免），确保运行时适配器边界清晰。',
+      description: '禁止 Hono、React、SQLite 驱动与 process.env 渗入共享包或服务端各模块纯领域代码，并禁止无平台核心 src/** 直接导入 node:*（测试与 packages/ontology/src/node.ts 显式豁免），确保运行时适配器边界清晰。',
     }),
     {
       id: 'rule-workspace-dag', title: 'Monorepo 工作区严格有向无环（DAG）',
@@ -305,14 +305,16 @@ function computeBoundaryRules(
 
 export function extractArchitectureProjection(rootDir: string): ArchitectureLayeredProjection {
   const pkgMeta: Record<string, { layer: ArchitectureModuleNode['layer']; layerId: ArchitectureLayerId; summary: string; docRoute: string }> = {
-    'apps/web': { layer: 'client', layerId: 'L1', summary: '独立 HIS Web 工作台（React 19 + Tailwind 4 + @ui-sdk/react + 内置 pi-durable 临床助手与语音交互）', docRoute: '/architecture/frontend-architecture' },
-    'apps/cli': { layer: 'client', layerId: 'L1', summary: '面向任务 Agent 与运维的 schema 驱动 CLI，基于单岗位短期 Capability Grant 执行受控操作', docRoute: '/agent/capabilities' },
+    'apps/web': { layer: 'client', layerId: 'L1', summary: '独立 HIS Web 工作台（React 19 + Tailwind 4 + @ui-sdk/react）：共享 shell + 11 个按域对齐的 features/* + 内置 pi-durable 临床助手、语音与模块/数据包设置', docRoute: '/architecture/frontend-architecture' },
+    'apps/cli': { layer: 'client', layerId: 'L1', summary: '面向任务 Agent 与运维的 schema 驱动 CLI（含 HIS/FHIR 与 data 资产/Pack/远端分发命令），基于单岗位短期 Capability Grant 执行受控操作', docRoute: '/agent/capabilities' },
     'apps/docs': { layer: 'client', layerId: 'L1', summary: 'Rspress 静态交互式文档门户，从权威文档、本体与真实组件确定性投影构建', docRoute: '/architecture/decisions/interactive-docs-ontology-portal' },
-    'apps/server': { layer: 'server', layerId: 'L4', summary: 'Hono 单进程模块化单体服务端：身份上下文、共享 CommandExecutor、FHIR R5 只读路由、持久 outbox 与仿真内核', docRoute: '/architecture/system' },
-    'packages/contracts': { layer: 'shared', layerId: 'L3', summary: `权威 Zod Schema、${hisOperationCatalog.length} 项 HIS Operation Catalog、FHIR/业务 DTO 与共享风险分级定义`, docRoute: '/architecture/fhir-and-commands' },
+    'apps/server': { layer: 'server', layerId: 'L4', summary: 'Hono 单进程模块化单体服务端：薄 kernel（CommandExecutor/UnitOfWork/ModuleHost/EventBus）+ L1–L4 共 16 个规范与可选模块 + 100% SQLite 表所有权门禁', docRoute: '/architecture/system' },
+    'packages/contracts': { layer: 'shared', layerId: 'L3', summary: `权威 Zod Schema、${hisOperationCatalog.length} 项 HIS Operation Catalog、数据治理契约、FHIR/业务 DTO 与共享风险分级定义`, docRoute: '/architecture/fhir-and-commands' },
     'packages/core': { layer: 'shared', layerId: 'L3', summary: '无平台领域纯函数（临床评分、专病组套预筛、用药安全、DRG/医保纯规则与文书差异计算）', docRoute: '/architecture/clinical-decision-support' },
     'packages/ui': { layer: 'shared', layerId: 'L3', summary: '基于 @ui-sdk/react 与 Tailwind 4 语义 Token 的高密度临床 UI 原语与外观主题引擎', docRoute: '/ui/design' },
     'packages/ontology': { layer: 'shared', layerId: 'L3', summary: '兼容 Ontology Plus 11 模型 YAML 的自包含解析、双层校验与业务对象中心投影包', docRoute: '/ontology/' },
+    'packages/data-foundation': { layer: 'shared', layerId: 'L3', summary: '独立数据治理底座：clinmesh.asset.v1/contract.v1/pack.v1 Schema 与 Frictionless/ODCS 导出、Data Catalog SQLite、SQL on FHIR v2、可选 DuckLake 湖仓、Local/S3 Blob Store 与 HF/S3 离仓分发', docRoute: '/docs/data' },
+    'packages/agent-mirage': { layer: 'shared', layerId: 'L3', summary: '可选 Mirage 只读 VFS 探索（6 个挂载点 + SessionProfile 硬隐藏 Case Truth）与虚拟 clinmesh CLI（写入严格经 OperationClient 路由回 CommandExecutor）', docRoute: '/agent/integration' },
   }
 
   const ownerCounts = new Map<string, number>()
@@ -382,7 +384,9 @@ export function extractArchitectureProjection(rootDir: string): ArchitectureLaye
   }
 
   modules.push(
-    { id: 'store/operational-sqlite', name: 'Operational SQLite', kind: 'store', layer: 'data', layerId: 'L5', status: 'implemented', summary: '单写入者业务库：FHIR Resource Store、HIS 领域表、审计与持久 outbox', docRoute: '/architecture/storage', dependencies: [], ...EMPTY_STATS },
+    { id: 'store/operational-sqlite', name: 'Operational SQLite', kind: 'store', layer: 'data', layerId: 'L5', status: 'implemented', summary: '单写入者业务库：FHIR Resource Store、100% 单主归属 HIS 领域表、审计、pi-durable 会话与持久 outbox', docRoute: '/architecture/storage', dependencies: [], ...EMPTY_STATS },
+    { id: 'store/data-catalog-sqlite', name: 'Data Catalog SQLite', kind: 'store', layer: 'data', layerId: 'L5', status: 'implemented', summary: '统一数据目录库：登记 Asset Manifest、Data Contract、质量校验、上下游血缘与 Epoch 医院配置包冻结绑定', docRoute: '/docs/data', dependencies: [], ...EMPTY_STATS },
+    { id: 'store/lakehouse-blob', name: 'Clinical Lakehouse (DuckDB/Parquet) & Blob Store', kind: 'store', layer: 'data', layerId: 'L5', status: 'implemented', summary: '按需懒加载 DuckLake Parquet 分析湖仓（SQL on FHIR v2 视图）与 Local/S3(R2) BlobStorePort（承载 Bronze 载荷与 clinmesh.pack.v1）', docRoute: '/docs/data', dependencies: [], ...EMPTY_STATS },
     { id: 'store/reference-guideline-sqlite', name: 'Reference & Guideline SQLite', kind: 'store', layer: 'data', layerId: 'L5', status: 'implemented', summary: '全局只读参考目录库（ICD-10/药品/检验）与临床指南全文检索库', docRoute: '/docs/data', dependencies: [], ...EMPTY_STATS },
     { id: 'docs/ontology/outpatient', name: 'docs/ontology/outpatient', kind: 'store', layer: 'data', layerId: 'L5', status: 'implemented', summary: 'Ontology Plus 兼容 11 模型现场普通门诊本体 YAML + 独立实现绑定与合同演练样例', packagePath: 'docs/ontology/outpatient/manifest.json', docRoute: '/ontology/', dependencies: [], ...EMPTY_STATS },
     { id: 'planned/stateless-mcp', name: '2026 Stateless MCP（Planned）', kind: 'planned', layer: 'planned', layerId: 'L2', status: 'planned', summary: '路线图规划：基于同一 Operation Catalog 的 3 元工具渐进式无状态远程 MCP 门面', docRoute: '/docs/roadmap', dependencies: ['apps/server', 'packages/contracts'], ...EMPTY_STATS },
@@ -393,6 +397,8 @@ export function extractArchitectureProjection(rootDir: string): ArchitectureLaye
     { from: 'apps/web', to: 'apps/server', label: 'HTTP / SSE', kind: 'runtime', status: 'implemented' },
     { from: 'apps/cli', to: 'apps/server', label: 'Agent API', kind: 'runtime', status: 'implemented' },
     { from: 'apps/server', to: 'store/operational-sqlite', label: 'SQLite Tx', kind: 'runtime', status: 'implemented' },
+    { from: 'apps/server', to: 'store/data-catalog-sqlite', label: '资产目录与血缘', kind: 'runtime', status: 'implemented' },
+    { from: 'apps/server', to: 'store/lakehouse-blob', label: '可选湖仓 / Blob', kind: 'runtime', status: 'implemented' },
     { from: 'apps/server', to: 'store/reference-guideline-sqlite', label: '只读检索', kind: 'runtime', status: 'implemented' },
     { from: 'apps/docs', to: 'docs/ontology/outpatient', label: '静态投影', kind: 'runtime', status: 'implemented' },
     { from: 'planned/stateless-mcp', to: 'packages/contracts', label: '共享 Catalog', kind: 'planned', status: 'planned' },

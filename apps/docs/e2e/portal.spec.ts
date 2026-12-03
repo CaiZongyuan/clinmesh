@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 import { expect, test } from '@playwright/test'
 
 const docsDir = fileURLToPath(new URL('..', import.meta.url))
@@ -186,10 +187,11 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   await expect(page.getByRole('heading', { name: /统一实体枢纽与双向反链/ })).toBeVisible()
   await expect(page.getByText('obj:AGG-ENCOUNTER').first()).toBeVisible()
 
-  // 2c. Three-Context Glossary Directory (/docs/glossary) — 3A
+  // 2c. Four-Context Glossary Directory (/docs/glossary) — 3A
   await page.goto(`${baseUrl}docs/glossary`, { waitUntil: 'networkidle' })
-  await expect(page.getByRole('heading', { name: /三上下文领域词典索引/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /四上下文领域词典索引/ })).toBeVisible()
   await expect(page.getByText('Clinical HIS').first()).toBeVisible()
+  await expect(page.getByText('Data Assets & Governance').first()).toBeVisible()
 
   // 2d. Roadmap Evolution Timeline (/docs/roadmap) — 12B + original ROADMAP.md anchors
   await page.goto(`${baseUrl}docs/roadmap`, { waitUntil: 'networkidle' })
@@ -255,7 +257,7 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   // 8b. Agent Operations Faceted Tree Reference (/agent/operations) — 6B
   await page.goto(`${baseUrl}agent/operations`, { waitUntil: 'networkidle' })
   await expect(page.getByRole('heading', { name: /HIS Operation 分面树与契约参考/ })).toBeVisible()
-  await expect(page.getByText('225').first()).toBeVisible()
+  await expect(page.getByText(String(hisOperationCatalog.length)).first()).toBeVisible()
 
   // 8c. Sanitized Benchmark Waterfall Trace Analyzer (/agent/traces) — 11A
   await page.goto(`${baseUrl}agent/traces`, { waitUntil: 'networkidle' })

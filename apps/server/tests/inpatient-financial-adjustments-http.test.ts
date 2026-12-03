@@ -8,7 +8,8 @@ import { inpatientDischargeResponseSchema, inpatientPaymentPreviewResponseSchema
 import { inpatientFinancialSchema, inpatientFinancialResponseSchema, inpatientFinancialRefundPreviewResponseSchema } from '@clinmesh/contracts/inpatient-finance'
 import { refundResponseSchema } from '@clinmesh/contracts/refunds'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })

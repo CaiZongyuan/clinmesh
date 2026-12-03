@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   referenceCodingPackageSchema,
   syntheticInvestigationReferenceRange,
-} from '../src/application/scenario-data/reference-coding-package.ts'
+} from '../src/modules/hospital-catalog/index.ts'
 
 const unit = {
   code: 'mg/dL',

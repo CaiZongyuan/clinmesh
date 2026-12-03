@@ -42,7 +42,9 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'pathology-report.acknowledge',
   ],
   bedsideObservationsAndRiskAssessment: [
+    'doctor.case.bedside-questionnaire.record',
     'encounter.risk-assessment.record',
+    'inpatient.bedside-questionnaire.record',
     'inpatient.risk-assessment.record',
     'inpatient.vital-signs.record',
   ],
@@ -182,6 +184,14 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inpatient.referral.issue',
       'triage.record',
       'admin.laboratory-services.publish',
+      'admin.disease-packs.activate',
+      'identity-quarantine.confirm-merge',
+      'doctor.case.clinical-fact-verification.record',
+      'inpatient.clinical-fact-verification.record',
+      'doctor.case.disease-packs.toggle',
+      'inpatient.disease-packs.toggle',
+      'doctor.case.clinical-prompts.dismiss',
+      'inpatient.clinical-prompts.dismiss',
     ]
 
     for (const id of requiredHighRiskIds) {

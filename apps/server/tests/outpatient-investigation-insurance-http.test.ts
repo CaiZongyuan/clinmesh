@@ -9,7 +9,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { insurancePreviewResponseSchema, insuranceResponseSchema, insuranceStateSchema } from '@clinmesh/contracts/insurance'
 import { refundCaseSchema } from '@clinmesh/contracts/refunds'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 

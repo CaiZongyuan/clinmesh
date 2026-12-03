@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { registrationCatalogSchema } from '@clinmesh/contracts/his'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
-import { sourceArtifactHash } from '../../src/application/scenario-data/provider.ts'
-import type { ScenarioGenerationProvider, SourcePatientCorpus } from '../../src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../../src/modules/case-simulation/index.ts'
+import type { ScenarioGenerationProvider, SourcePatientCorpus } from '../../src/modules/case-simulation/index.ts'
 
 export const persona: PatientPersonaContent = {
   chiefComplaint: '反复头晕一周',

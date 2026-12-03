@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fauxAssistantMessage,
   fauxText,
@@ -21,15 +21,16 @@ import {
   openArtifactStatusResponseSchema,
   type OpenArtifactSseEvent,
 } from '@clinmesh/contracts/open-artifact'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
+  assertSafeOpenArtifactToolArgs,
   bundledOpenArtifactPackageSchema,
+  createOpenArtifactToolsBundle,
   discoverBundledOpenArtifactRuntime,
   OpenArtifactService,
   OpenArtifactServiceError,
   type OpenArtifactServiceOptions,
-} from '../src/application/open-artifact-service.ts'
-import { createOpenArtifactToolsBundle } from '../src/application/open-artifact-tools.ts'
+} from '../src/modules/agent-runtime/index.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
@@ -1451,6 +1452,330 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
       service.close()
     }
   })
+
+  it('blocks top-level file_path and out_file on native Artifact tool (#655)', async () => {
+    for (const badArgs of [
+      { action: 'publish', type_url: 'open-artifact://type/slides', file_path: '/etc/passwd' },
+      { action: 'open', url: 'open-artifact://artifact/art-1', out_file: '/tmp/leak.json' },
+    ]) {
+      expect(() => assertSafeOpenArtifactToolArgs('Artifact', badArgs)).toThrowError(OpenArtifactServiceError)
+      try {
+        assertSafeOpenArtifactToolArgs('Artifact', badArgs)
+      } catch (err) {
+        expect(err).toBeInstanceOf(OpenArtifactServiceError)
+        expect((err as OpenArtifactServiceError).code).toBe('OPEN_ARTIFACT_FORBIDDEN')
+        expect((err as OpenArtifactServiceError).status).toBe(403)
+      }
+    }
+
+    let toolDaemonHits = 0
+    const fakeForTool = await startFakeDaemon({
+      onToolCall: () => {
+        toolDaemonHits += 1
+        return { ok: true, id: 'should-not-run' }
+      },
+    })
+    fakeDaemons.push(fakeForTool)
+    const toolService = new OpenArtifactService({
+      enabled: true,
+      autoStart: false,
+      home: fakeForTool.home,
+      workspaceDir: join(dirOrFallback(), 'ws-655-tool'),
+    })
+    try {
+      await toolService.startDaemon()
+      const bundle = createOpenArtifactToolsBundle({
+        openArtifact: toolService,
+        resolveSessionContext: async () => ({
+          sessionId: 'sess-655-1',
+          actorId: 'actor-doc-1',
+          kind: 'clinician-assistant',
+          presentationEnabled: true,
+          isClinicalDrawer: false,
+        }),
+      })
+      const artifactTool = bundle.tools.find(t => t.name === 'Artifact')!
+      const fakeApi = { conversationId: 'conv-655-1' } as unknown as Parameters<typeof artifactTool.execute>[1]
+      const fakeCtx = { abortSignal: new AbortController().signal } as unknown as Parameters<typeof artifactTool.execute>[2]
+      for (const [badArgs, expectedParam] of [
+        [{ action: 'publish', type_url: 'open-artifact://type/slides', file_path: '/etc/passwd' }, 'file_path'],
+        [{ action: 'publish', type_url: 'open-artifact://type/slides', out_file: '/tmp/out.html' }, 'out_file'],
+      ] as const) {
+        const res = await artifactTool.execute(badArgs, fakeApi, fakeCtx)
+        expect(res.isError).toBe(true)
+        const text = (res.output ?? []).map(o => ('text' in o ? o.text : '')).join('')
+        expect(text).toContain('"ok":false')
+        expect(text).toContain(expectedParam)
+      }
+      expect(toolDaemonHits).toBe(0)
+    } finally {
+      toolService.close()
+    }
+  })
+
+  it('restricts getStatus daemon origin to http(s) and ignores non-http schemes (#655)', async () => {
+    const badDaemonHome = join(dirOrFallback(), 'oa-bad-scheme-home')
+    await mkdir(badDaemonHome, { recursive: true })
+    await writeFile(
+      join(badDaemonHome, 'daemon.json'),
+      JSON.stringify({ url: 'javascript://evil.example', pid: process.pid, token: 'tok' }),
+      'utf8',
+    )
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (target.endsWith('/__open-artifact/health')) {
+        return new Response(JSON.stringify({ openArtifact: 1 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    })
+    const badOriginService = new OpenArtifactService({
+      enabled: true,
+      autoStart: false,
+      home: badDaemonHome,
+      workspaceDir: join(dirOrFallback(), 'ws-655-bad-origin'),
+    })
+    try {
+      const status = await badOriginService.getStatus()
+      expect(status.embedOrigins).toEqual([])
+      expect(status.daemonUrl).toBeNull()
+      expect(badOriginService.getEmbedOrigins()).toEqual([])
+    } finally {
+      badOriginService.close()
+      fetchSpy.mockRestore()
+    }
+
+    const fake = await startFakeDaemon()
+    fakeDaemons.push(fake)
+    const validStatusService = new OpenArtifactService({
+      enabled: true,
+      autoStart: false,
+      home: fake.home,
+      workspaceDir: join(dirOrFallback(), 'ws-655-valid-origin'),
+    })
+    try {
+      const validStatus = await validStatusService.getStatus()
+      expect(validStatus.embedOrigins).toContain(new URL(fake.url).origin)
+      expect(validStatus.daemonUrl).toBe(fake.url)
+    } finally {
+      validStatusService.close()
+    }
+  })
+
+  it('drafts owner Open Artifact wakes when manual /compact is active (#655)', async () => {
+    const fakeWake = await startFakeDaemon()
+    fakeDaemons.push(fakeWake)
+
+    let releaseCompact!: () => void
+    const compactGate = new Promise<void>(resolve => { releaseCompact = resolve })
+    let compactStartedResolve!: () => void
+    const compactStarted = new Promise<void>(resolve => { compactStartedResolve = resolve })
+    let responderCalls = 0
+
+    const { runtime } = await createRuntime({
+      openArtifact: {
+        enabled: true,
+        autoStart: false,
+        home: fakeWake.home,
+        workspaceDir: join(dirOrFallback(), 'ws-655-wake-compact'),
+      },
+      mockResponder: async () => {
+        responderCalls += 1
+        if (responderCalls === 1) {
+          return fauxAssistantMessage([fauxText('初始对话已完成，准备执行压缩。')])
+        }
+        // Call 2 is the manual /compact summarization call — hold it open to simulate concurrent wake
+        if (responderCalls === 2) {
+          compactStartedResolve()
+          await compactGate
+          return fauxAssistantMessage([fauxText('会话历史摘要已完成。')])
+        }
+        return fauxAssistantMessage([fauxText('不应在压缩期间触发的并发唤醒回复')])
+      },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    await runtime.openArtifact.startDaemon()
+
+    const session = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ title: '压缩期间唤醒互斥测试' }),
+    })).json())
+
+    await runtime.app.request(`/api/agents/sessions/${session.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ content: '初始化对话记录' }),
+    })
+    await waitForIdle(runtime, doctorCookie, session.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+
+    const compactPromise = runtime.app.request(`/api/agents/sessions/${session.session.sessionId}/compact`, {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ instructions: '保留关键临床事实' }),
+    })
+
+    try {
+      await compactStarted
+
+      const wakeDuringCompact = await fakeWake.wake({
+        session: session.session.sessionId,
+        text: '压缩进行中的协作画布 owner 唤醒消息',
+        source: {
+          kind: WAKE_SOURCE_KIND,
+          artifactId: 'art-compact-race-1',
+          title: '压缩互斥测试画布',
+          url: 'open-artifact://artifact/art-compact-race-1',
+          root: '',
+          viewUrl: `${fakeWake.url}/a/art-compact-race-1`,
+          threads: [],
+          requests: [],
+          summary: '压缩期间批注',
+          reason: 'comment',
+          from: { kind: 'owner' },
+        },
+      })
+      expect(wakeDuringCompact.status).toBe('drafted')
+      expect(responderCalls).toBe(2)
+    } finally {
+      releaseCompact()
+    }
+
+    const compactRes = await compactPromise
+    expect(compactRes.status).toBe(200)
+    const detailAfterCompact = agentSessionDetailSchema.parse(await compactRes.json())
+    expect(detailAfterCompact.pendingOpenArtifactWakes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          fromKind: 'owner',
+          text: '压缩进行中的协作画布 owner 唤醒消息',
+        }),
+      ]),
+    )
+    expect(responderCalls).toBe(2)
+  })
+
+  it('drafts owner Open Artifact wakes when LiveDoc reports active threshold compactions (#655)', async () => {
+    const fakeWake = await startFakeDaemon()
+    fakeDaemons.push(fakeWake)
+
+    let releaseThresholdCompact!: () => void
+    const thresholdCompactGate = new Promise<void>(resolve => { releaseThresholdCompact = resolve })
+    let thresholdCompactStartedResolve!: () => void
+    const thresholdCompactStarted = new Promise<void>(resolve => { thresholdCompactStartedResolve = resolve })
+    let chatTurnCalls = 0
+    let compactSummaryCalls = 0
+
+    const { runtime } = await createRuntime({
+      openArtifact: {
+        enabled: true,
+        autoStart: false,
+        home: fakeWake.home,
+        workspaceDir: join(dirOrFallback(), 'ws-655-wake-live-compaction'),
+      },
+      mockResponder: async (context) => {
+        if (extractSystemPromptText(context).includes('context summarization assistant')) {
+          compactSummaryCalls += 1
+          thresholdCompactStartedResolve()
+          await thresholdCompactGate
+          return fauxAssistantMessage([fauxText('自动阈值压缩摘要已完成。')])
+        }
+        chatTurnCalls += 1
+        return fauxAssistantMessage([fauxText(`OK${chatTurnCalls}`)])
+      },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    await runtime.openArtifact.startDaemon()
+
+    // Start with autoCompact: false while filling context past blocking threshold (111,616 tokens on 128k window)
+    const session = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ title: 'LiveDoc 阈值压缩互斥测试', autoCompact: false }),
+    })).json())
+
+    // 29 turns x ~15.8k chars (~114.5k tokens + system prompt > 111,616 blocking reserveTokens threshold)
+    const filler = 'A'.repeat(15_800)
+    for (let turn = 1; turn <= 29; turn += 1) {
+      const res = await runtime.app.request(`/api/agents/sessions/${session.session.sessionId}/messages`, {
+        method: 'POST',
+        headers: mockHeaders(doctorCookie),
+        body: JSON.stringify({ content: `${turn}:${filler}` }),
+      })
+      expect(res.status).toBe(202)
+      await waitForIdle(runtime, doctorCookie, session.session.sessionId, d => d.messages.filter(m => m.role === 'assistant').length >= turn)
+    }
+    expect(chatTurnCalls).toBe(29)
+
+    // Re-enable autoCompact so Turn 30 triggers a real pi-durable threshold CompactionTask in LiveDoc.compactions
+    // WITHOUT calling compactClinicianSession (so #compactingConversations remains empty).
+    const patchRes = await runtime.app.request(`/api/agents/sessions/${session.session.sessionId}`, {
+      method: 'PATCH',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ autoCompact: true }),
+    })
+    expect(patchRes.status).toBe(200)
+
+    const turn30Res = await runtime.app.request(`/api/agents/sessions/${session.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ content: '请复核最新检验趋势。' }),
+    })
+    expect(turn30Res.status).toBe(202)
+
+    try {
+      await thresholdCompactStarted
+      const detailWhileCompacting = agentSessionDetailSchema.parse(await (await runtime.app.request(
+        `/api/agents/sessions/${session.session.sessionId}`,
+        { headers: { cookie: doctorCookie } },
+      )).json())
+      expect(detailWhileCompacting.compactionState?.active).toBe(true)
+      expect(compactSummaryCalls).toBe(1)
+
+      // Even though live.run is also active during blocking compaction, live.compactions.length > 0
+      // MUST win and downgrade owner wake to 'drafted' instead of 'delivered' (steer).
+      const wakeResult = await fakeWake.wake({
+        session: session.session.sessionId,
+        text: '自动阈值压缩期间的 owner 唤醒消息',
+        source: {
+          kind: WAKE_SOURCE_KIND,
+          artifactId: 'art-threshold-compact-1',
+          title: '阈值压缩画布',
+          url: 'open-artifact://artifact/art-threshold-compact-1',
+          root: '',
+          viewUrl: `${fakeWake.url}/a/art-threshold-compact-1`,
+          threads: [],
+          requests: [],
+          summary: '阈值压缩批注',
+          reason: 'comment',
+          from: { kind: 'owner' },
+        },
+      })
+      expect(wakeResult.status).toBe('drafted')
+    } finally {
+      releaseThresholdCompact()
+    }
+
+    const detailAfterCompact = await waitForIdle(
+      runtime,
+      doctorCookie,
+      session.session.sessionId,
+      d => d.compactionState?.active === false && d.messages.filter(m => m.role === 'assistant').length >= 30,
+    )
+    expect(detailAfterCompact.pendingOpenArtifactWakes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          fromKind: 'owner',
+          text: '自动阈值压缩期间的 owner 唤醒消息',
+        }),
+      ]),
+    )
+    expect(chatTurnCalls).toBe(30)
+  }, 30_000)
 })
 
 function dirOrFallback(): string {

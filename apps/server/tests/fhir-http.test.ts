@@ -7,7 +7,7 @@ import {
 } from '@clinmesh/contracts/fhir'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApp } from '../src/app.ts'
-import { IdentityError } from '../src/application/identity-service.ts'
+import { IdentityError } from '../src/modules/identity/index.ts'
 import {
   applyMigrations,
   openClinMeshDatabase,

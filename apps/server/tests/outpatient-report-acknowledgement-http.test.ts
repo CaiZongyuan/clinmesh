@@ -18,7 +18,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import {
   createImagingRuntime, generateCase, mutation, prepareImaging, signIn, snomed, startConsultation,

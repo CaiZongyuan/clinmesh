@@ -23,7 +23,7 @@ export type NavSelection =
   | { readonly kind: 'section'; readonly contextId: GlossaryContextId; readonly section: string }
 
 function isContextId(value: string): value is GlossaryContextId {
-  return value === 'clinical-his' || value === 'simulation' || value === 'system-agent'
+  return value === 'clinical-his' || value === 'data-governance' || value === 'simulation' || value === 'system-agent'
 }
 
 export function parseNavValue(value: string | null): NavSelection {
@@ -209,8 +209,8 @@ export function GlossarySidebar({
         </div>
 
         <Tree
-          aria-label="三上下文词汇表分类树"
-          defaultExpanded={['clinical-his', 'simulation', 'system-agent']}
+          aria-label="四上下文词汇表分类树"
+          defaultExpanded={['clinical-his', 'data-governance', 'simulation', 'system-agent']}
           onValueChange={val => {
             if (typeof val === 'string') {
               onNavChange(parseNavValue(val))

@@ -34,7 +34,7 @@ const TREE_GROUPS: readonly {
   readonly kinds: readonly HubEntityKind[]
 }[] = [
   { id: 'layer-business', label: '业务本体与规则', kinds: ['object', 'action', 'rule'] },
-  { id: 'layer-glossary', label: '三上下文领域术语', kinds: ['term'] },
+  { id: 'layer-glossary', label: '四上下文领域术语', kinds: ['term'] },
   { id: 'layer-tech', label: '契约操作与代码模块', kinds: ['operation', 'module'] },
   { id: 'layer-knowledge', label: '架构决策与公开文档', kinds: ['adr', 'doc'] },
 ]
@@ -85,7 +85,13 @@ export function EntitySidebarTree({
         && !entity.title.toLowerCase().includes(q)
         && !entity.id.toLowerCase().includes(q)
         && !(entity.subtitle?.toLowerCase().includes(q) ?? false)
+        && !entity.badges.some(badge => badge.toLowerCase().includes(q))
         && !entity.keywords.some(kw => kw.toLowerCase().includes(q))
+        && !(entity.detail !== undefined && Object.values(entity.detail).some(val => (
+          Array.isArray(val)
+            ? val.some(item => typeof item === 'string' && item.toLowerCase().includes(q))
+            : typeof val === 'string' && val.toLowerCase().includes(q)
+        )))
         && !entity.summary.toLowerCase().includes(q)
       ) {
         continue

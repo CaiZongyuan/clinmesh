@@ -3,7 +3,7 @@ import {
   matchCasePathology,
   pathologyMatchingCatalogHash,
   type PathologyMatchingCatalog,
-} from '../src/application/pathology-preparation.ts'
+} from '../src/modules/case-simulation/index.ts'
 import {
   pathologyMatchingRulesSchema,
   type PathologyCatalogAsset,

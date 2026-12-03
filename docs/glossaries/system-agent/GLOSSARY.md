@@ -1,6 +1,6 @@
 # 系统与智能体协作域（System & Agent Collaboration）
 
-本上下文定义 ClinMesh 的认证参与主体、受控命令与回执语义、标准互操作与审计链、临床智能体协作机制，以及机器可校验业务本体与文档门户投影模型。医院临床业务概念见[医院业务域词汇表](../clinical-his/GLOSSARY.md)，仿真与评测概念见[仿真与评测域词汇表](../simulation/GLOSSARY.md)。
+本上下文定义 ClinMesh 的认证参与主体、受控命令与回执语义、标准互操作与审计链、临床智能体协作机制，以及机器可校验业务本体与文档门户投影模型。医院临床业务概念见[医院业务域词汇表](../clinical-his/GLOSSARY.md)，数据资产与治理概念见[数据资产与治理域词汇表](../data-governance/GLOSSARY.md)，仿真与评测概念见[仿真与评测域词汇表](../simulation/GLOSSARY.md)。
 
 ## 认证与参与
 
@@ -57,8 +57,8 @@ _Avoid_: Audit Event, Provenance, application log, chain-of-thought
 _Avoid_: Second source of truth, bidirectional sync
 
 **Provenance**:
-说明某个临床或业务事实由谁、代表谁、通过什么活动产生或修订的来源记录。
-_Avoid_: Access log, Audit Event
+说明某个临床或业务事实由谁、代表谁、通过什么活动产生或修订的来源记录。它表达临床责任出处，不等同于数据集加工演进的 **Data Lineage**。
+_Avoid_: Access log, Audit Event, Data Lineage
 
 **Audit Event**:
 说明谁在什么上下文中访问或操作了什么以及结果如何的安全事件。
@@ -95,8 +95,8 @@ _Avoid_: UI-only confirm flag, per-endpoint ad-hoc check
 _Avoid_: Durable Command, idempotent retry, background job
 
 **Clinical Playbook**:
-面向特定临床场景与岗位的精简操作指引，界定核对顺序、临床约束与异常处理路径。它按当前任务按需加载以替代冗长的全量手册，本身不构成授权、规则引擎或客观临床证据。
-_Avoid_: Monolithic manual, system prompt dump, Guideline Topic
+面向特定临床场景与岗位的精简操作指引，界定核对顺序、临床约束与异常处理路径。它按当前任务按需加载以替代冗长的全量手册，本身不构成授权、规则引擎、客观临床证据或数据摄取加工的 **Data Ingestion Recipe**。
+_Avoid_: Monolithic manual, system prompt dump, Guideline Topic, Data Ingestion Recipe
 
 **Clinical Workflow Macro**:
 将特定岗位高频、固定的多步临床只读核查（如接诊全景核查、开药前安全预筛、完诊门禁核查）收敛为单一确定性复合动作的能力。它只聚合可见事实与风险提示，不产生正式业务写入。
@@ -119,8 +119,8 @@ _Avoid_: Execution log, Audit Event, prompt dump
 _Avoid_: Inline app, Staged Draft, Clinical record, mini-HIS
 
 **Assistant Artifact**:
-归属当前受权工作空间、数据世代、岗位与绑定病例作用域的持久化展示与分析产物，包含不可变的 **Artifact Version** 历史与数据出处说明。它用于独立审阅、多轮迭代、版本回退与离线导出，严格保持只读分析投影边界，不作为正式临床医疗记录或业务真源。
-_Avoid_: Clinical Document, EHR record, Staged Draft, Workspace Surface
+归属当前受权工作空间、数据世代、岗位与绑定病例作用域的持久化展示与分析产物，包含不可变的 **Artifact Version** 历史与数据出处说明。它用于独立审阅、多轮迭代、版本回退与离线导出，严格保持只读分析投影边界，不作为正式临床医疗记录、业务真源或离仓分发的 **Dataset Package**。
+_Avoid_: Clinical Document, EHR record, Staged Draft, Workspace Surface, Dataset Package
 
 **Artifact Version**:
 某一 **Assistant Artifact** 在特定时刻的不可变内容快照与修订记录，记录来源上下文、父版本与数据出处；修订或恢复历史状态均产生新的 **Artifact Version**，不原地覆盖既有历史。

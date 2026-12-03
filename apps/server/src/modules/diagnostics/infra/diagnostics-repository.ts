@@ -1,0 +1,1883 @@
+import { laboratoryRequestSchema } from '@clinmesh/contracts/his'
+import { z } from 'zod'
+import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import {
+  clinicalRequestStatusSchema,
+  reportAcknowledgementRowSchema,
+  type ClinicalRequestKind,
+  type ClinicalRequestStatus,
+} from '../ports.ts'
+
+const laboratoryRequestRowSchema = z.object({
+  catalog_item_id: laboratoryRequestSchema.shape.catalogItemId,
+  diagnostic_report_id: z.string().min(1).nullable(),
+  execution_task_id: z.string().min(1),
+  generation_error_code: z.string().min(1).nullable(),
+  generation_error_message: z.string().min(1).nullable(),
+  indication_code: z.string().min(1),
+  reference_json: z.string().min(1),
+  service_snapshot_json: z.string().min(1).nullable(),
+  result_snapshot_id: z.string().min(1).nullable(),
+  request_id: z.string().min(1),
+  service_request_id: z.string().min(1),
+  status: laboratoryRequestSchema.shape.status,
+  version: z.number().int().positive(),
+})
+
+const laboratoryRequestCommandRowSchema = laboratoryRequestRowSchema.extend({
+  authored_by: z.string().min(1),
+  case_id: z.string().min(1),
+  encounter_id: z.string().min(1),
+  patient_id: z.string().min(1),
+})
+
+const laboratoryRequestStateRowSchema = z.object({
+  draft_catalog_item_id: laboratoryRequestSchema.shape.catalogItemId.nullable(),
+  draft_indication_code: z.string().min(1).nullable(),
+  draft_reference_json: z.string().min(1).nullable(),
+  draft_service_snapshot_json: z.string().min(1).nullable(),
+  draft_price_json: z.string().min(1).nullable(),
+  version: z.number().int().positive(),
+}).strict().refine(
+  row => (row.draft_catalog_item_id === null) === (row.draft_indication_code === null)
+    && (row.draft_catalog_item_id === null) === (row.draft_reference_json === null),
+  { message: 'Laboratory request draft fields must be present together' },
+)
+
+const reportRevisionRowSchema = z.object({
+  diagnostic_report_id: z.string().min(1),
+  provenance_id: z.string().min(1),
+  reason: z.string().min(1),
+  request_id: z.string().min(1),
+  revision_of_diagnostic_report_id: z.string().min(1),
+}).strict()
+
+const examinationDraftRowSchema = z.object({
+  draft_indication: z.string().nullable(),
+  draft_service_id: z.string().nullable(),
+  draft_service_snapshot_json: z.string().nullable(),
+  version: z.number().int().positive(),
+}).strict()
+
+const examinationRequestRowSchema = z.object({
+  authored_by: z.string().min(1),
+  case_id: z.string().min(1),
+  diagnostic_report_id: z.string().nullable(),
+  encounter_id: z.string().min(1),
+  exam_code: z.enum(['ecg-12-lead', 'tte']),
+  execution_task_id: z.string().min(1),
+  generation_error_code: z.string().nullable(),
+  generation_error_message: z.string().nullable(),
+  indication: z.string().min(1),
+  patient_id: z.string().min(1),
+  request_id: z.string().min(1),
+  service_request_id: z.string().min(1),
+  service_snapshot_json: z.string().min(1),
+  status: clinicalRequestStatusSchema,
+  version: z.number().int().positive(),
+}).strict()
+
+const examinationReportContentRowSchema = z.object({
+  request_id: z.string(),
+  case_id: z.string(),
+  content_json: z.string(),
+  issued_at: z.string(),
+})
+
+const imagingDraftRowSchema = z.object({
+  draft_indication: z.string().nullable(),
+  draft_service_id: z.string().nullable(),
+  draft_service_snapshot_json: z.string().nullable(),
+  version: z.number().int().positive(),
+}).strict()
+
+const imagingRequestRowSchema = z.object({
+  authored_by: z.string().min(1),
+  case_id: z.string().min(1),
+  diagnostic_report_id: z.string().nullable(),
+  encounter_id: z.string().min(1),
+  exam_code: z.enum(['chest-ct-plain', 'chest-radiograph']),
+  execution_task_id: z.string().min(1),
+  generation_error_code: z.string().nullable(),
+  generation_error_message: z.string().nullable(),
+  indication: z.string().min(1),
+  patient_id: z.string().min(1),
+  request_id: z.string().min(1),
+  service_request_id: z.string().min(1),
+  service_snapshot_json: z.string().min(1),
+  status: clinicalRequestStatusSchema,
+  version: z.number().int().positive(),
+}).strict()
+
+const imagingReportContentRowSchema = z.object({
+  case_id: z.string().min(1),
+  diagnostic_report_id: z.string().min(1),
+  findings: z.string().min(1),
+  impression: z.string().min(1),
+  issued_at: z.string().min(1),
+  performed_at: z.string().min(1),
+  report_revision: z.number().int().positive(),
+  report_content_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  study_id: z.string().min(1),
+  technique: z.string().min(1),
+}).strict()
+
+const pathologyDraftRowSchema = z.object({
+  draft_purpose: z.string().nullable(),
+  draft_service_id: z.string().nullable(),
+  draft_service_snapshot_json: z.string().nullable(),
+  draft_source_procedure_json: z.string().nullable(),
+  version: z.number().int().positive(),
+}).strict()
+
+const pathologyRequestRowSchema = z.object({
+  authored_by: z.string().min(1),
+  case_id: z.string().min(1),
+  diagnostic_report_id: z.string().nullable(),
+  encounter_id: z.string().min(1),
+  exam_code: z.enum(['breast-slide-consultation']),
+  execution_task_id: z.string().min(1),
+  generation_error_code: z.string().nullable(),
+  generation_error_message: z.string().nullable(),
+  patient_id: z.string().min(1),
+  purpose: z.string().min(1),
+  request_id: z.string().min(1),
+  service_request_id: z.string().min(1),
+  service_snapshot_json: z.string().min(1),
+  source_procedure_json: z.string().min(1),
+  status: clinicalRequestStatusSchema,
+  version: z.number().int().positive(),
+}).strict()
+
+const pathologyReportContentRowSchema = z.object({
+  case_id: z.string().min(1),
+  diagnosis: z.string().min(1),
+  diagnostic_report_id: z.string().min(1),
+  immunohistochemistry: z.string().min(1),
+  issued_at: z.string().min(1),
+  microscopy: z.string().min(1),
+  note: z.string().min(1),
+  received_at: z.string().min(1),
+  report_revision: z.number().int().positive(),
+  report_content_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  slide_count: z.number().int().positive(),
+  specimen_id: z.string().min(1),
+  study_id: z.string().min(1),
+}).strict()
+
+const inpatientInvestigationRequestRowSchema = z.object({
+  request_id: z.string(),
+  case_id: z.string(),
+  request_kind: z.enum(['laboratory', 'imaging', 'examination']),
+  authored_by: z.string(),
+  service_request_id: z.string(),
+  execution_task_id: z.string(),
+  diagnostic_report_id: z.string().nullable(),
+  status: clinicalRequestStatusSchema,
+  version: z.number().int().positive(),
+})
+
+export type LaboratoryRequestRow = z.infer<typeof laboratoryRequestRowSchema>
+export type LaboratoryRequestCommandRow = z.infer<typeof laboratoryRequestCommandRowSchema>
+export type LaboratoryRequestStateRow = z.infer<typeof laboratoryRequestStateRowSchema>
+export type ReportRevisionRow = z.infer<typeof reportRevisionRowSchema>
+export type ExaminationDraftRow = z.infer<typeof examinationDraftRowSchema>
+export type ExaminationRequestRow = z.infer<typeof examinationRequestRowSchema>
+export type ExaminationReportContentRow = z.infer<typeof examinationReportContentRowSchema>
+export type ImagingDraftRow = z.infer<typeof imagingDraftRowSchema>
+export type ImagingRequestRow = z.infer<typeof imagingRequestRowSchema>
+export type ImagingReportContentRow = z.infer<typeof imagingReportContentRowSchema>
+export type PathologyDraftRow = z.infer<typeof pathologyDraftRowSchema>
+export type PathologyRequestRow = z.infer<typeof pathologyRequestRowSchema>
+export type PathologyReportContentRow = z.infer<typeof pathologyReportContentRowSchema>
+export type InpatientInvestigationRequestRow = z.infer<typeof inpatientInvestigationRequestRowSchema>
+
+type RepoScope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+
+const EXAMINATION_REQUEST_SELECT = `
+  SELECT request.request_id, request.case_id, request.service_snapshot_json,
+    request.generation_error_code, request.generation_error_message,
+    request.service_request_id, request.execution_task_id, request.diagnostic_report_id,
+    request.status, request.version, request.authored_by,
+    detail.exam_code, detail.indication,
+    clinical_request_context.patient_id, clinical_request_context.encounter_id
+  FROM laboratory_request AS request
+  JOIN examination_request_detail AS detail
+    ON detail.workspace_id = request.workspace_id
+   AND detail.epoch = request.epoch
+   AND detail.request_id = request.request_id
+  JOIN clinical_request_context
+    ON clinical_request_context.workspace_id = request.workspace_id
+   AND clinical_request_context.epoch = request.epoch
+   AND clinical_request_context.case_id = request.case_id
+`
+
+const IMAGING_REQUEST_SELECT = `
+  SELECT request.request_id, request.case_id, request.service_snapshot_json,
+    request.generation_error_code, request.generation_error_message,
+    request.service_request_id, request.execution_task_id, request.diagnostic_report_id,
+    request.status, request.version, request.authored_by,
+    detail.exam_code, detail.indication,
+    clinical_request_context.patient_id, clinical_request_context.encounter_id
+  FROM laboratory_request AS request
+  JOIN imaging_request_detail AS detail
+    ON detail.workspace_id = request.workspace_id
+   AND detail.epoch = request.epoch
+   AND detail.request_id = request.request_id
+  JOIN clinical_request_context
+    ON clinical_request_context.workspace_id = request.workspace_id
+   AND clinical_request_context.epoch = request.epoch
+   AND clinical_request_context.case_id = request.case_id
+`
+
+const PATHOLOGY_REQUEST_SELECT = `
+  SELECT request.request_id, request.case_id, request.service_snapshot_json,
+    request.generation_error_code, request.generation_error_message,
+    request.service_request_id, request.execution_task_id, request.diagnostic_report_id,
+    request.status, request.version, request.authored_by,
+    detail.exam_code, detail.purpose, detail.source_procedure_json,
+    clinical_request_context.patient_id, clinical_request_context.encounter_id
+  FROM laboratory_request AS request
+  JOIN pathology_request_detail AS detail
+    ON detail.workspace_id = request.workspace_id
+   AND detail.epoch = request.epoch
+   AND detail.request_id = request.request_id
+  JOIN clinical_request_context
+    ON clinical_request_context.workspace_id = request.workspace_id
+   AND clinical_request_context.epoch = request.epoch
+   AND clinical_request_context.case_id = request.case_id
+`
+
+/**
+ * Infrastructure SQLite repository strictly scoped to the 19 tables owned by `diagnostics`
+ * in `apps/server/src/kernel/table-ownership.ts`.
+ */
+export class DiagnosticsRepository {
+  readonly #database: ClinMeshDatabase
+
+  constructor(database: ClinMeshDatabase) {
+    this.#database = database
+  }
+
+  // ── Shared ClinicalRequestKernel queries ────────────────────────────────────
+
+  listOpenRequestStatuses(context: RepoScope, caseId: string): ClinicalRequestStatus[] {
+    const rows = z.array(z.object({ status: clinicalRequestStatusSchema })).parse(
+      this.#database.driver.prepare(`
+        SELECT status FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status <> 'cancelled'
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+    return rows.map(row => row.status)
+  }
+
+  hasActiveRequestForCatalogItem(context: RepoScope, caseId: string, catalogItemId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT request_id FROM laboratory_request
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+        AND catalog_item_id = ?
+        AND status IN ('issued', 'accepted', 'in-progress', 'generation-failed')
+    `).get(context.workspaceId, context.epoch, caseId, catalogItemId) !== undefined
+  }
+
+  insertClinicalRequest(
+    context: RepoScope,
+    input: {
+      requestId: string
+      caseId: string
+      requestKind: ClinicalRequestKind
+      catalogItemId: string
+      referenceJson?: string | null | undefined
+      serviceSnapshotJson: string | null
+      indicationCode: string
+      serviceRequestId: string
+      executionTaskId: string
+      authoredBy: string
+      authoredAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO laboratory_request (
+        workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id,
+        reference_json, service_snapshot_json, indication_code,
+        service_request_id, execution_task_id, status, version, authored_by, authored_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', 1, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.caseId,
+      input.requestKind,
+      input.catalogItemId,
+      input.referenceJson ?? null,
+      input.serviceSnapshotJson,
+      input.indicationCode,
+      input.serviceRequestId,
+      input.executionTaskId,
+      input.authoredBy,
+      input.authoredAt,
+    )
+  }
+
+  markRequestCancelled(
+    context: RepoScope,
+    input: { requestId: string; expectedVersion: number; nextVersion: number; cancelledAt: string },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'cancelled', version = ?, cancelled_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND status IN ('issued', 'generation-failed') AND version = ?
+    `).run(
+      input.nextVersion,
+      input.cancelledAt,
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.expectedVersion,
+    )
+    return result.changes === 1
+  }
+
+  findInpatientDispatchStatus(
+    context: RepoScope,
+    requestId: string,
+    caseId: string,
+  ): { admission_id: string | null; sent_at: string | null } {
+    return z.object({
+      admission_id: z.string().nullable(),
+      sent_at: z.iso.datetime({ offset: true }).nullable(),
+    }).parse(
+      this.#database.driver.prepare(`
+        SELECT c.admission_id, i.sent_at FROM clinical_request_context c
+        LEFT JOIN inpatient_investigation i
+          ON i.workspace_id = c.workspace_id AND i.epoch = c.epoch
+          AND i.admission_id = c.admission_id AND i.request_id = ?
+        WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
+      `).get(requestId, context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  markRequestAccepted(
+    context: RepoScope,
+    input: { requestId: string; expectedVersion: number; acceptedAt: string },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'accepted', version = version + 1, accepted_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND status = 'issued' AND version = ?
+    `).run(input.acceptedAt, context.workspaceId, context.epoch, input.requestId, input.expectedVersion)
+    return result.changes === 1
+  }
+
+  markRequestStarted(
+    context: RepoScope,
+    input: { requestId: string; expectedVersion: number; startedAt: string },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'in-progress', version = version + 1, started_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND status = 'accepted' AND version = ?
+    `).run(input.startedAt, context.workspaceId, context.epoch, input.requestId, input.expectedVersion)
+    return result.changes === 1
+  }
+
+  markRequestReported(
+    context: RepoScope,
+    input: {
+      requestId: string
+      expectedVersion: number
+      diagnosticReportId: string
+      resultSnapshotId: string | null
+      reportedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'reported', version = version + 1, reported_at = ?,
+        diagnostic_report_id = ?, result_snapshot_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND status = 'in-progress' AND version = ?
+    `).run(
+      input.reportedAt,
+      input.diagnosticReportId,
+      input.resultSnapshotId,
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.expectedVersion,
+    )
+    return result.changes === 1
+  }
+
+  markRequestGenerationFailed(
+    context: RepoScope,
+    input: { requestId: string; expectedVersion: number; errorCode: string; errorMessage: string },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'generation-failed', version = version + 1,
+        generation_error_code = ?, generation_error_message = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND status = 'in-progress' AND version = ?
+    `).run(
+      input.errorCode,
+      input.errorMessage,
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.expectedVersion,
+    )
+    return result.changes === 1
+  }
+
+  markRequestRetrying(
+    context: RepoScope,
+    input: { requestId: string; expectedVersion: number },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'in-progress', version = version + 1,
+        generation_error_code = NULL, generation_error_message = NULL
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND status = 'generation-failed' AND version = ?
+    `).run(context.workspaceId, context.epoch, input.requestId, input.expectedVersion)
+    return result.changes === 1
+  }
+
+  findReportAcknowledgement(context: RepoScope, diagnosticReportId: string) {
+    return reportAcknowledgementRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT acknowledgement_id, acknowledged_at, acknowledged_by,
+          diagnostic_report_id, request_id, request_version
+        FROM laboratory_report_acknowledgement
+        WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ?
+      `).get(context.workspaceId, context.epoch, diagnosticReportId),
+    )
+  }
+
+  insertReportAcknowledgement(
+    context: RepoScope,
+    input: {
+      acknowledgementId: string
+      requestId: string
+      diagnosticReportId: string
+      acknowledgedBy: string
+      acknowledgedByPractitionerRoleId: string | undefined
+      acknowledgedAt: string
+      requestVersion: number
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO laboratory_report_acknowledgement (
+        workspace_id, epoch, acknowledgement_id, request_id, diagnostic_report_id,
+        acknowledged_by, acknowledged_by_practitioner_role_id, acknowledged_at,
+        request_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.acknowledgementId,
+      input.requestId,
+      input.diagnosticReportId,
+      input.acknowledgedBy,
+      input.acknowledgedByPractitionerRoleId,
+      input.acknowledgedAt,
+      input.requestVersion,
+    )
+  }
+
+  markRequestAcknowledged(
+    context: RepoScope,
+    input: { requestId: string; expectedVersion: number; diagnosticReportId: string; acknowledgedAt: string },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'acknowledged', version = version + 1, acknowledged_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND status = 'reported' AND version = ? AND diagnostic_report_id = ?
+    `).run(
+      input.acknowledgedAt,
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.expectedVersion,
+      input.diagnosticReportId,
+    )
+    return result.changes === 1
+  }
+
+  findReportRevision(context: RepoScope, diagnosticReportId: string): ReportRevisionRow | undefined {
+    return reportRevisionRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT diagnostic_report_id, provenance_id, reason, request_id,
+          revision_of_diagnostic_report_id
+        FROM laboratory_report_revision
+        WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ?
+      `).get(context.workspaceId, context.epoch, diagnosticReportId),
+    )
+  }
+
+  insertReportRevision(
+    context: RepoScope,
+    input: {
+      revisionId: string
+      requestId: string
+      diagnosticReportId: string
+      revisionOfDiagnosticReportId: string
+      provenanceId: string
+      reason: string
+      correctedBy: string
+      correctedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO laboratory_report_revision (
+        workspace_id, epoch, revision_id, request_id, diagnostic_report_id,
+        revision_of_diagnostic_report_id, provenance_id, reason, corrected_by, corrected_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.revisionId,
+      input.requestId,
+      input.diagnosticReportId,
+      input.revisionOfDiagnosticReportId,
+      input.provenanceId,
+      input.reason,
+      input.correctedBy,
+      input.correctedAt,
+    )
+  }
+
+  markRequestRevisedReport(
+    context: RepoScope,
+    input: {
+      requestId: string
+      expectedVersion: number
+      previousDiagnosticReportId: string
+      newDiagnosticReportId: string
+      reportedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request
+      SET status = 'reported', version = version + 1, reported_at = ?,
+        acknowledged_at = NULL, diagnostic_report_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+        AND version = ? AND diagnostic_report_id = ?
+        AND status IN ('reported', 'acknowledged')
+    `).run(
+      input.reportedAt,
+      input.newDiagnosticReportId,
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.expectedVersion,
+      input.previousDiagnosticReportId,
+    )
+    return result.changes === 1
+  }
+
+  findInpatientInvestigationChargeBasis(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    admission_id: string
+    request_kind: 'laboratory' | 'imaging' | 'examination'
+    price_fen: number
+    charge_definition_json: string
+  } | undefined {
+    return z.object({
+      admission_id: z.string(),
+      request_kind: z.enum(['laboratory', 'imaging', 'examination']),
+      price_fen: z.number().int().nonnegative().safe(),
+      charge_definition_json: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT i.admission_id, r.request_kind, i.price_fen, i.charge_definition_json
+        FROM inpatient_investigation i
+        JOIN laboratory_request r
+          ON r.workspace_id = i.workspace_id
+         AND r.epoch = i.epoch
+         AND r.request_id = i.request_id
+        WHERE i.workspace_id = ? AND i.epoch = ? AND i.request_id = ?
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findRequestGenerationErrorCode(context: RepoScope, requestId: string): string | null {
+    return z.object({ generation_error_code: z.string().nullable() }).parse(
+      this.#database.driver.prepare(
+        'SELECT generation_error_code FROM laboratory_request WHERE workspace_id = ? AND epoch = ? AND request_id = ?',
+      ).get(context.workspaceId, context.epoch, requestId),
+    ).generation_error_code
+  }
+
+  // ── Laboratory state & request queries ──────────────────────────────────────
+
+  findLaboratoryDraftState(context: RepoScope, caseId: string): LaboratoryRequestStateRow | undefined {
+    return laboratoryRequestStateRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT version, draft_catalog_item_id, draft_indication_code,
+          draft_reference_json, draft_service_snapshot_json, draft_price_json
+        FROM laboratory_request_state
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  findLaboratoryDraftVersion(context: RepoScope, caseId: string): number | undefined {
+    return z.object({ version: z.number() }).optional().parse(
+      this.#database.driver.prepare(
+        'SELECT version FROM laboratory_request_state WHERE workspace_id = ? AND epoch = ? AND case_id = ?',
+      ).get(context.workspaceId, context.epoch, caseId),
+    )?.version
+  }
+
+  insertLaboratoryDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      version: number
+      catalogItemId: string
+      indicationCode: string
+      referenceJson: string
+      serviceSnapshotJson: string | null
+      priceJson: string
+      updatedBy: string
+      updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO laboratory_request_state (
+        workspace_id, epoch, case_id, version, draft_catalog_item_id,
+        draft_indication_code, draft_reference_json, draft_service_snapshot_json, draft_price_json,
+        updated_by, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.version,
+      input.catalogItemId,
+      input.indicationCode,
+      input.referenceJson,
+      input.serviceSnapshotJson,
+      input.priceJson,
+      input.updatedBy,
+      input.updatedAt,
+    )
+  }
+
+  updateLaboratoryDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      currentVersion: number
+      nextVersion: number
+      catalogItemId: string
+      indicationCode: string
+      referenceJson: string
+      serviceSnapshotJson: string | null
+      priceJson: string
+      updatedBy: string
+      updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request_state
+      SET version = ?, draft_catalog_item_id = ?, draft_indication_code = ?,
+        draft_reference_json = ?, draft_service_snapshot_json = ?, draft_price_json = ?,
+        updated_by = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND version = ?
+    `).run(
+      input.nextVersion,
+      input.catalogItemId,
+      input.indicationCode,
+      input.referenceJson,
+      input.serviceSnapshotJson,
+      input.priceJson,
+      input.updatedBy,
+      input.updatedAt,
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.currentVersion,
+    )
+    return result.changes === 1
+  }
+
+  clearLaboratoryDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      currentVersion: number
+      nextVersion: number
+      requireNonEmpty: boolean
+      updatedBy: string
+      updatedAt: string
+    },
+  ): boolean {
+    const suffix = input.requireNonEmpty ? ' AND draft_catalog_item_id IS NOT NULL' : ''
+    const result = this.#database.driver.prepare(`
+      UPDATE laboratory_request_state
+      SET version = ?, draft_catalog_item_id = NULL, draft_indication_code = NULL,
+        draft_reference_json = NULL, draft_service_snapshot_json = NULL, draft_price_json = NULL,
+        updated_by = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND version = ?${suffix}
+    `).run(
+      input.nextVersion,
+      input.updatedBy,
+      input.updatedAt,
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.currentVersion,
+    )
+    return result.changes === 1
+  }
+
+  findLaboratoryRequestCommandRow(context: RepoScope, requestId: string): LaboratoryRequestCommandRow | undefined {
+    return laboratoryRequestCommandRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT laboratory_request.request_id, laboratory_request.case_id,
+          laboratory_request.catalog_item_id, laboratory_request.indication_code,
+          laboratory_request.reference_json, laboratory_request.service_snapshot_json,
+          laboratory_request.result_snapshot_id,
+          laboratory_request.generation_error_code,
+          laboratory_request.generation_error_message,
+          laboratory_request.service_request_id, laboratory_request.execution_task_id,
+          laboratory_request.diagnostic_report_id, laboratory_request.status,
+          laboratory_request.version, laboratory_request.authored_by,
+          clinical_request_context.patient_id, clinical_request_context.encounter_id
+        FROM laboratory_request
+        JOIN clinical_request_context
+          ON clinical_request_context.workspace_id = laboratory_request.workspace_id
+         AND clinical_request_context.epoch = laboratory_request.epoch
+         AND clinical_request_context.case_id = laboratory_request.case_id
+        WHERE laboratory_request.workspace_id = ? AND laboratory_request.epoch = ?
+          AND laboratory_request.request_id = ? AND laboratory_request.request_kind = 'laboratory'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  listLaboratoryRequestRows(context: RepoScope, caseId: string): LaboratoryRequestRow[] {
+    return z.array(laboratoryRequestRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT request_id, catalog_item_id, indication_code, service_request_id,
+          execution_task_id, diagnostic_report_id, reference_json,
+          service_snapshot_json,
+          result_snapshot_id, generation_error_code, generation_error_message,
+          status, version
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND request_kind = 'laboratory'
+        ORDER BY julianday(authored_at), request_id
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  // ── Functional examination queries ──────────────────────────────────────────
+
+  findExaminationDraftState(context: RepoScope, caseId: string): ExaminationDraftRow | undefined {
+    return examinationDraftRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT version, draft_service_id, draft_indication, draft_service_snapshot_json
+        FROM examination_request_state
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertExaminationDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      version: number
+      serviceId: string
+      indication: string
+      serviceSnapshotJson: string
+      updatedBy: string
+      updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO examination_request_state (
+        workspace_id, epoch, case_id, version, draft_service_id, draft_indication,
+        draft_service_snapshot_json, updated_by, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.version,
+      input.serviceId,
+      input.indication,
+      input.serviceSnapshotJson,
+      input.updatedBy,
+      input.updatedAt,
+    )
+  }
+
+  updateExaminationDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      currentVersion: number
+      serviceId: string | null
+      indication: string | null
+      serviceSnapshotJson: string | null
+      updatedBy: string
+      updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE examination_request_state
+      SET version = ?, draft_service_id = ?, draft_indication = ?, draft_service_snapshot_json = ?,
+        updated_by = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND version = ?
+    `).run(
+      input.currentVersion + 1,
+      input.serviceId,
+      input.indication,
+      input.serviceSnapshotJson,
+      input.updatedBy,
+      input.updatedAt,
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.currentVersion,
+    )
+    return result.changes === 1
+  }
+
+  insertExaminationRequestDetail(
+    context: RepoScope,
+    input: { requestId: string; examCode: string; indication: string },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO examination_request_detail (workspace_id, epoch, request_id, exam_code, indication)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(context.workspaceId, context.epoch, input.requestId, input.examCode, input.indication)
+  }
+
+  findExaminationRequestRow(context: RepoScope, requestId: string): ExaminationRequestRow | undefined {
+    return examinationRequestRowSchema.optional().parse(
+      this.#database.driver.prepare(`${EXAMINATION_REQUEST_SELECT}
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+          AND request.request_kind = 'examination'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  listExaminationRequestRows(context: RepoScope, caseId: string): ExaminationRequestRow[] {
+    return z.array(examinationRequestRowSchema).parse(
+      this.#database.driver.prepare(`${EXAMINATION_REQUEST_SELECT}
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.case_id = ?
+          AND request.request_kind = 'examination'
+        ORDER BY julianday(request.authored_at), request.request_id
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertExaminationReportContent(
+    context: RepoScope,
+    input: {
+      diagnosticReportId: string
+      requestId: string
+      caseId: string
+      contentJson: string
+      issuedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO examination_report_content (
+        workspace_id, epoch, diagnostic_report_id, request_id, case_id, content_json, issued_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.diagnosticReportId,
+      input.requestId,
+      input.caseId,
+      input.contentJson,
+      input.issuedAt,
+    )
+  }
+
+  findExaminationReportContent(
+    context: RepoScope,
+    diagnosticReportId: string,
+  ): ExaminationReportContentRow | undefined {
+    return examinationReportContentRowSchema.optional().parse(
+      this.#database.driver.prepare(
+        'SELECT request_id, case_id, content_json, issued_at FROM examination_report_content WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ?',
+      ).get(context.workspaceId, context.epoch, diagnosticReportId),
+    )
+  }
+
+  // ── Imaging queries ─────────────────────────────────────────────────────────
+
+  findImagingDraftState(context: RepoScope, caseId: string): ImagingDraftRow | undefined {
+    return imagingDraftRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT version, draft_service_id, draft_indication, draft_service_snapshot_json
+        FROM imaging_request_state
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertImagingDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      version: number
+      serviceId: string
+      indication: string
+      serviceSnapshotJson: string
+      updatedBy: string
+      updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO imaging_request_state (
+        workspace_id, epoch, case_id, version, draft_service_id, draft_indication,
+        draft_service_snapshot_json, updated_by, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.version,
+      input.serviceId,
+      input.indication,
+      input.serviceSnapshotJson,
+      input.updatedBy,
+      input.updatedAt,
+    )
+  }
+
+  updateImagingDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      currentVersion: number
+      serviceId: string | null
+      indication: string | null
+      serviceSnapshotJson: string | null
+      updatedBy: string
+      updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE imaging_request_state
+      SET version = ?, draft_service_id = ?, draft_indication = ?, draft_service_snapshot_json = ?,
+        updated_by = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND version = ?
+    `).run(
+      input.currentVersion + 1,
+      input.serviceId,
+      input.indication,
+      input.serviceSnapshotJson,
+      input.updatedBy,
+      input.updatedAt,
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.currentVersion,
+    )
+    return result.changes === 1
+  }
+
+  insertImagingRequestDetail(
+    context: RepoScope,
+    input: { requestId: string; examCode: string; indication: string },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO imaging_request_detail (workspace_id, epoch, request_id, exam_code, indication)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(context.workspaceId, context.epoch, input.requestId, input.examCode, input.indication)
+  }
+
+  findImagingRequestRow(context: RepoScope, requestId: string): ImagingRequestRow | undefined {
+    return imagingRequestRowSchema.optional().parse(
+      this.#database.driver.prepare(`${IMAGING_REQUEST_SELECT}
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+          AND request.request_kind = 'imaging'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  listImagingRequestRows(context: RepoScope, caseId: string): ImagingRequestRow[] {
+    return z.array(imagingRequestRowSchema).parse(
+      this.#database.driver.prepare(`${IMAGING_REQUEST_SELECT}
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.case_id = ?
+          AND request.request_kind = 'imaging'
+        ORDER BY julianday(request.authored_at), request.request_id
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertImagingStudy(
+    context: RepoScope,
+    input: {
+      studyId: string
+      requestId: string
+      caseId: string
+      examCode: string
+      studyInstanceUid: string
+      assetId: string
+      assetOutputJson: string
+      performedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO imaging_study (
+        workspace_id, epoch, study_id, request_id, case_id, exam_code,
+        study_instance_uid, asset_id, asset_output_json, performed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.studyId,
+      input.requestId,
+      input.caseId,
+      input.examCode,
+      input.studyInstanceUid,
+      input.assetId,
+      input.assetOutputJson,
+      input.performedAt,
+    )
+  }
+
+  findPublishedImagingStudy(
+    context: RepoScope,
+    studyId: string,
+  ): {
+    admission_id: string | null
+    asset_id: string
+    asset_output_json: string
+    case_id: string
+    exam_code: 'chest-ct-plain' | 'chest-radiograph'
+  } | undefined {
+    return z.object({
+      admission_id: z.string().min(1).nullable(),
+      asset_id: z.string().min(1),
+      asset_output_json: z.string().min(1),
+      case_id: z.string().min(1),
+      exam_code: z.enum(['chest-ct-plain', 'chest-radiograph']),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT ctx.admission_id, study.asset_id, study.asset_output_json, study.case_id, study.exam_code
+        FROM imaging_study AS study
+        JOIN laboratory_request AS request
+          ON request.workspace_id = study.workspace_id
+         AND request.epoch = study.epoch
+         AND request.request_id = study.request_id
+        JOIN clinical_request_context AS ctx
+          ON ctx.workspace_id = study.workspace_id
+         AND ctx.epoch = study.epoch
+         AND ctx.case_id = study.case_id
+        WHERE study.workspace_id = ? AND study.epoch = ? AND study.study_id = ?
+          AND request.status IN ('reported', 'acknowledged')
+      `).get(context.workspaceId, context.epoch, studyId),
+    )
+  }
+
+  findImagingStudyAssetId(context: RepoScope, studyId: string): string {
+    return z.object({ asset_id: z.string() }).parse(
+      this.#database.driver.prepare(
+        'SELECT asset_id FROM imaging_study WHERE workspace_id = ? AND epoch = ? AND study_id = ?',
+      ).get(context.workspaceId, context.epoch, studyId),
+    ).asset_id
+  }
+
+  insertImagingReportContent(
+    context: RepoScope,
+    input: {
+      diagnosticReportId: string
+      requestId: string
+      studyId: string
+      reportRevision: number
+      reportContentSha256: string
+      technique: string
+      findings: string
+      impression: string
+      issuedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO imaging_report_content (
+        workspace_id, epoch, diagnostic_report_id, request_id, study_id, report_revision,
+        report_content_sha256, technique, findings, impression, issued_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.diagnosticReportId,
+      input.requestId,
+      input.studyId,
+      input.reportRevision,
+      input.reportContentSha256,
+      input.technique,
+      input.findings,
+      input.impression,
+      input.issuedAt,
+    )
+  }
+
+  findImagingReportContent(
+    context: RepoScope,
+    diagnosticReportId: string,
+  ): ImagingReportContentRow | undefined {
+    return imagingReportContentRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT content.diagnostic_report_id, content.study_id, content.report_revision, content.report_content_sha256,
+          content.technique, content.findings, content.impression, content.issued_at,
+          study.performed_at, study.case_id
+        FROM imaging_report_content AS content
+        JOIN imaging_study AS study
+          ON study.workspace_id = content.workspace_id
+         AND study.epoch = content.epoch
+         AND study.study_id = content.study_id
+        WHERE content.workspace_id = ? AND content.epoch = ? AND content.diagnostic_report_id = ?
+      `).get(context.workspaceId, context.epoch, diagnosticReportId),
+    )
+  }
+
+  // ── Pathology queries ───────────────────────────────────────────────────────
+
+  findPathologyDraftState(context: RepoScope, caseId: string): PathologyDraftRow | undefined {
+    return pathologyDraftRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT version, draft_service_id, draft_purpose, draft_service_snapshot_json, draft_source_procedure_json
+        FROM pathology_request_state
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertPathologyDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      version: number
+      serviceId: string
+      purpose: string
+      serviceSnapshotJson: string
+      sourceProcedureJson: string
+      updatedBy: string
+      updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO pathology_request_state (
+        workspace_id, epoch, case_id, version, draft_service_id, draft_purpose,
+        draft_service_snapshot_json, draft_source_procedure_json, updated_by, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.version,
+      input.serviceId,
+      input.purpose,
+      input.serviceSnapshotJson,
+      input.sourceProcedureJson,
+      input.updatedBy,
+      input.updatedAt,
+    )
+  }
+
+  updatePathologyDraftState(
+    context: RepoScope,
+    input: {
+      caseId: string
+      currentVersion: number
+      serviceId: string | null
+      purpose: string | null
+      serviceSnapshotJson: string | null
+      sourceProcedureJson: string | null
+      updatedBy: string
+      updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE pathology_request_state
+      SET version = ?, draft_service_id = ?, draft_purpose = ?, draft_service_snapshot_json = ?,
+        draft_source_procedure_json = ?, updated_by = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND version = ?
+    `).run(
+      input.currentVersion + 1,
+      input.serviceId,
+      input.purpose,
+      input.serviceSnapshotJson,
+      input.sourceProcedureJson,
+      input.updatedBy,
+      input.updatedAt,
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.currentVersion,
+    )
+    return result.changes === 1
+  }
+
+  insertPathologyRequestDetail(
+    context: RepoScope,
+    input: {
+      requestId: string
+      examCode: string
+      purpose: string
+      sourceProcedureReference: string
+      sourceProcedureJson: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO pathology_request_detail (
+        workspace_id, epoch, request_id, exam_code, purpose, source_procedure_reference, source_procedure_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.examCode,
+      input.purpose,
+      input.sourceProcedureReference,
+      input.sourceProcedureJson,
+    )
+  }
+
+  findPathologyRequestRow(context: RepoScope, requestId: string): PathologyRequestRow | undefined {
+    return pathologyRequestRowSchema.optional().parse(
+      this.#database.driver.prepare(`${PATHOLOGY_REQUEST_SELECT}
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+          AND request.request_kind = 'pathology'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  listPathologyRequestRows(context: RepoScope, caseId: string): PathologyRequestRow[] {
+    return z.array(pathologyRequestRowSchema).parse(
+      this.#database.driver.prepare(`${PATHOLOGY_REQUEST_SELECT}
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.case_id = ?
+          AND request.request_kind = 'pathology'
+        ORDER BY request.authored_at, request.request_id
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  insertPathologyStudy(
+    context: RepoScope,
+    input: {
+      studyId: string
+      requestId: string
+      caseId: string
+      examCode: string
+      studyInstanceUid: string
+      specimenId: string
+      assetId: string
+      assetOutputJson: string
+      receivedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO pathology_study (
+        workspace_id, epoch, study_id, request_id, case_id, exam_code,
+        study_instance_uid, specimen_id, asset_id, asset_output_json, received_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.studyId,
+      input.requestId,
+      input.caseId,
+      input.examCode,
+      input.studyInstanceUid,
+      input.specimenId,
+      input.assetId,
+      input.assetOutputJson,
+      input.receivedAt,
+    )
+  }
+
+  findPublishedPathologyStudy(
+    context: RepoScope,
+    studyId: string,
+  ): {
+    asset_id: string
+    asset_output_json: string
+    case_id: string
+    exam_code: 'breast-slide-consultation'
+  } | undefined {
+    return z.object({
+      asset_id: z.string().min(1),
+      asset_output_json: z.string().min(1),
+      case_id: z.string().min(1),
+      exam_code: z.enum(['breast-slide-consultation']),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT study.asset_id, study.asset_output_json, study.case_id, study.exam_code
+        FROM pathology_study AS study
+        JOIN laboratory_request AS request
+          ON request.workspace_id = study.workspace_id
+         AND request.epoch = study.epoch
+         AND request.request_id = study.request_id
+        WHERE study.workspace_id = ? AND study.epoch = ? AND study.study_id = ?
+          AND request.status IN ('reported', 'acknowledged')
+      `).get(context.workspaceId, context.epoch, studyId),
+    )
+  }
+
+  findPathologyStudyAssetId(context: RepoScope, studyId: string): string {
+    return z.object({ asset_id: z.string() }).parse(
+      this.#database.driver.prepare(
+        'SELECT asset_id FROM pathology_study WHERE workspace_id = ? AND epoch = ? AND study_id = ?',
+      ).get(context.workspaceId, context.epoch, studyId),
+    ).asset_id
+  }
+
+  insertPathologyReportContent(
+    context: RepoScope,
+    input: {
+      diagnosticReportId: string
+      requestId: string
+      studyId: string
+      reportRevision: number
+      reportContentSha256: string
+      microscopy: string
+      diagnosis: string
+      immunohistochemistry: string
+      note: string
+      slideCount: number
+      issuedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO pathology_report_content (
+        workspace_id, epoch, diagnostic_report_id, request_id, study_id, report_revision,
+        report_content_sha256, microscopy, diagnosis, immunohistochemistry, note, slide_count, issued_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.diagnosticReportId,
+      input.requestId,
+      input.studyId,
+      input.reportRevision,
+      input.reportContentSha256,
+      input.microscopy,
+      input.diagnosis,
+      input.immunohistochemistry,
+      input.note,
+      input.slideCount,
+      input.issuedAt,
+    )
+  }
+
+  findPathologyReportContent(
+    context: RepoScope,
+    diagnosticReportId: string,
+  ): PathologyReportContentRow | undefined {
+    return pathologyReportContentRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT content.diagnostic_report_id, content.study_id, content.report_revision, content.report_content_sha256,
+          content.microscopy, content.diagnosis, content.immunohistochemistry, content.note,
+          content.slide_count, content.issued_at, study.received_at, study.specimen_id, study.case_id
+        FROM pathology_report_content AS content
+        JOIN pathology_study AS study
+          ON study.workspace_id = content.workspace_id
+         AND study.epoch = content.epoch
+         AND study.study_id = content.study_id
+        WHERE content.workspace_id = ? AND content.epoch = ? AND content.diagnostic_report_id = ?
+      `).get(context.workspaceId, context.epoch, diagnosticReportId),
+    )
+  }
+
+  // ── Inpatient investigations & coronary angiography queries ─────────────────
+
+  hasPendingInpatientInvestigation(context: RepoScope, admissionId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_investigation i
+      JOIN laboratory_request r
+        ON r.workspace_id = i.workspace_id AND r.epoch = i.epoch AND r.request_id = i.request_id
+      WHERE i.workspace_id = ? AND i.epoch = ? AND i.admission_id = ?
+        AND r.status IN ('issued', 'accepted', 'in-progress', 'generation-failed')
+    `).get(context.workspaceId, context.epoch, admissionId) !== undefined
+  }
+
+  findInpatientInvestigationRequest(
+    context: RepoScope,
+    admissionId: string,
+    requestId: string,
+  ): InpatientInvestigationRequestRow | undefined {
+    return inpatientInvestigationRequestRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT r.request_id, r.case_id, r.request_kind, r.authored_by,
+          r.service_request_id, r.execution_task_id, r.diagnostic_report_id,
+          r.status, r.version
+        FROM laboratory_request r
+        JOIN inpatient_investigation i
+          ON i.workspace_id = r.workspace_id AND i.epoch = r.epoch AND i.request_id = r.request_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.request_id = ? AND i.admission_id = ?
+      `).get(context.workspaceId, context.epoch, requestId, admissionId),
+    )
+  }
+
+  listSentInpatientInvestigations(
+    context: RepoScope,
+    admissionId: string,
+  ): Array<{ request_id: string; sent_at: string; sent_by: string }> {
+    return z.array(z.object({
+      request_id: z.string(),
+      sent_at: z.string(),
+      sent_by: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT request_id, sent_at, sent_by
+        FROM inpatient_investigation
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND sent_at IS NOT NULL
+        ORDER BY julianday(sent_at), request_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  listPostoperativeInvestigations(
+    context: RepoScope,
+    admissionId: string,
+  ): Array<{ request_id: string; surgery_execution_id: string }> {
+    return z.array(z.object({
+      request_id: z.string(),
+      surgery_execution_id: z.string(),
+    })).parse(
+      this.#database.driver.prepare(
+        'SELECT request_id, surgery_execution_id FROM inpatient_postoperative_investigation WHERE workspace_id = ? AND epoch = ? AND admission_id = ?',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  insertInpatientInvestigation(
+    context: RepoScope,
+    input: {
+      requestId: string
+      admissionId: string
+      priceFen: number
+      chargeDefinitionJson: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_investigation (
+        workspace_id, epoch, request_id, admission_id, price_fen, charge_definition_json
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+      input.admissionId,
+      input.priceFen,
+      input.chargeDefinitionJson,
+    )
+  }
+
+  insertInpatientPostoperativeInvestigation(
+    context: RepoScope,
+    input: {
+      admissionId: string
+      requestId: string
+      surgeryExecutionId: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO inpatient_postoperative_investigation (
+        workspace_id, epoch, admission_id, request_id, surgery_execution_id
+      ) VALUES (?, ?, ?, ?, ?)
+    `).run(context.workspaceId, context.epoch, input.admissionId, input.requestId, input.surgeryExecutionId)
+  }
+
+  markInpatientInvestigationSent(
+    context: RepoScope,
+    input: {
+      requestId: string
+      sentAt: string
+      sentBy: string
+      sentByPractitionerRoleId: string | undefined
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE inpatient_investigation
+      SET sent_at = ?, sent_by = ?, sent_by_practitioner_role_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND sent_at IS NULL
+    `).run(
+      input.sentAt,
+      input.sentBy,
+      input.sentByPractitionerRoleId,
+      context.workspaceId,
+      context.epoch,
+      input.requestId,
+    )
+    return result.changes === 1
+  }
+
+  isInpatientInvestigationSent(context: RepoScope, requestId: string): boolean {
+    return this.#database.driver.prepare(
+      'SELECT 1 FROM inpatient_investigation WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND sent_at IS NOT NULL',
+    ).get(context.workspaceId, context.epoch, requestId) !== undefined
+  }
+
+  listInpatientAngiographyReportJsons(context: RepoScope, admissionId: string): string[] {
+    return z.array(z.object({ report_json: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT report_json FROM inpatient_angiography_report
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+        ORDER BY report_id DESC
+      `).all(context.workspaceId, context.epoch, admissionId),
+    ).map(row => row.report_json)
+  }
+
+  insertInpatientAngiographyReport(
+    context: RepoScope,
+    input: {
+      admissionId: string
+      procedureId: string
+      reportId: string
+      reportJson: string
+    },
+  ): void {
+    this.#database.driver.prepare(
+      'INSERT INTO inpatient_angiography_report VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(context.workspaceId, context.epoch, input.admissionId, input.procedureId, input.reportId, input.reportJson)
+  }
+
+  updateInpatientAngiographyReport(
+    context: RepoScope,
+    input: { procedureId: string; reportJson: string },
+  ): void {
+    this.#database.driver.prepare(
+      'UPDATE inpatient_angiography_report SET report_json = ? WHERE workspace_id = ? AND epoch = ? AND procedure_id = ?',
+    ).run(input.reportJson, context.workspaceId, context.epoch, input.procedureId)
+  }
+
+  // ── Outpatient clinical request context & timing helpers ───────────────────
+
+  insertOutpatientRequestContext(
+    context: RepoScope,
+    input: { caseId: string; patientId: string; encounterId: string },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, outpatient_case_id, patient_id, encounter_id
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(context.workspaceId, context.epoch, input.caseId, input.caseId, input.patientId, input.encounterId)
+  }
+
+  insertInpatientRequestContext(
+    context: RepoScope,
+    input: { admissionId: string; patientId: string },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, admission_id, patient_id, encounter_id
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(context.workspaceId, context.epoch, input.admissionId, input.admissionId, input.patientId, input.admissionId)
+  }
+
+  hasUnsentInpatientInvestigations(context: RepoScope, admissionId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM inpatient_investigation i
+      JOIN laboratory_request r
+        ON r.workspace_id = i.workspace_id
+       AND r.epoch = i.epoch
+       AND r.request_id = i.request_id
+      WHERE i.workspace_id = ? AND i.epoch = ? AND i.admission_id = ?
+        AND i.sent_at IS NULL AND r.status <> 'cancelled'
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, admissionId) !== undefined
+  }
+
+  readInpatientRecordLaboratorySources(
+    context: RepoScope,
+    admissionId: string,
+  ): {
+    requests: Array<Record<string, string | number | null>>
+    revisions: Array<Record<string, string | number | null>>
+    acknowledgements: Array<Record<string, string | number | null>>
+  } {
+    const rawRowSchema = z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()])))
+    const requests = rawRowSchema.parse(
+      this.#database.driver.prepare(
+        'SELECT * FROM laboratory_request WHERE workspace_id = ? AND epoch = ? AND case_id = ? ORDER BY request_id',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+    const revisions = rawRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT v.* FROM laboratory_report_revision v
+        JOIN laboratory_request r
+          ON r.workspace_id = v.workspace_id AND r.epoch = v.epoch AND r.request_id = v.request_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id = ?
+        ORDER BY v.revision_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+    const acknowledgements = rawRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT a.* FROM laboratory_report_acknowledgement a
+        JOIN laboratory_request r
+          ON r.workspace_id = a.workspace_id AND r.epoch = a.epoch AND r.request_id = a.request_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id = ?
+        ORDER BY a.acknowledgement_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+    return { requests, revisions, acknowledgements }
+  }
+
+  listSupersededDiagnosticReportIds(context: RepoScope): Set<string> {
+    const rows = z.array(z.object({ revision_of_diagnostic_report_id: z.string() })).parse(
+      this.#database.driver.prepare(
+        'SELECT revision_of_diagnostic_report_id FROM laboratory_report_revision WHERE workspace_id = ? AND epoch = ?',
+      ).all(context.workspaceId, context.epoch),
+    )
+    return new Set(rows.map(row => row.revision_of_diagnostic_report_id))
+  }
+
+  listAngiographyReportIdsByAdmission(context: RepoScope, admissionId: string): Map<string, string> {
+    const rows = z.array(z.object({ procedure_id: z.string(), report_id: z.string() })).parse(
+      this.#database.driver.prepare(
+        'SELECT procedure_id, report_id FROM inpatient_angiography_report WHERE workspace_id = ? AND epoch = ? AND admission_id = ?',
+      ).all(context.workspaceId, context.epoch, admissionId),
+    )
+    return new Map(rows.map(row => [row.procedure_id, row.report_id]))
+  }
+
+  findFirstUnacknowledgedRequestKind(
+    context: RepoScope,
+    caseId: string,
+  ): ClinicalRequestKind | undefined {
+    return z.object({
+      request_kind: z.enum(['laboratory', 'imaging', 'pathology', 'examination']),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT request_kind FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status NOT IN ('cancelled', 'acknowledged')
+        ORDER BY authored_at, request_id LIMIT 1
+      `).get(context.workspaceId, context.epoch, caseId),
+    )?.request_kind
+  }
+
+  listRequestTimingsByIds(
+    context: RepoScope,
+    requestIds: readonly string[],
+  ): Map<string, { readonly authoredAt: string; readonly cancelledAt: string | null }> {
+    const result = new Map<string, { readonly authoredAt: string; readonly cancelledAt: string | null }>()
+    if (requestIds.length === 0) return result
+    const rows = z.array(z.object({
+      request_id: z.string(),
+      authored_at: z.iso.datetime({ offset: true }),
+      cancelled_at: z.iso.datetime({ offset: true }).nullable(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT request_id, authored_at, cancelled_at
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id IN (${requestIds.map(() => '?').join(', ')})
+      `).all(context.workspaceId, context.epoch, ...requestIds),
+    )
+    for (const row of rows) {
+      result.set(row.request_id, {
+        authoredAt: row.authored_at,
+        cancelledAt: row.cancelled_at,
+      })
+    }
+    return result
+  }
+
+  // ── Simulator / L3 resolution read helpers (strictly diagnostics-owned tables) ──
+
+  findClinicalRequestContext(
+    context: RepoScope,
+    caseId: string,
+  ): {
+    readonly case_id: string
+    readonly outpatient_case_id: string | null
+    readonly admission_id: string | null
+    readonly patient_id: string
+    readonly encounter_id: string
+  } | undefined {
+    return z.object({
+      admission_id: z.string().min(1).nullable(),
+      case_id: z.string().min(1),
+      encounter_id: z.string().min(1),
+      outpatient_case_id: z.string().min(1).nullable(),
+      patient_id: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, outpatient_case_id, admission_id, patient_id, encounter_id
+        FROM clinical_request_context
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  isLaboratoryRequestInProgress(context: RepoScope, requestId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM laboratory_request
+      WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND status = 'in-progress'
+    `).get(context.workspaceId, context.epoch, requestId) !== undefined
+  }
+
+  findLaboratoryRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly authored_at: string
+    readonly case_id: string
+    readonly catalog_item_id: string
+    readonly reference_json: string
+    readonly result_snapshot_id: string | null
+    readonly service_snapshot_json: string | null
+  } | undefined {
+    return z.object({
+      authored_at: z.iso.datetime({ offset: true }),
+      case_id: z.string().min(1),
+      catalog_item_id: z.string().min(1),
+      reference_json: z.string().min(1),
+      result_snapshot_id: z.string().min(1).nullable(),
+      service_snapshot_json: z.string().min(1).nullable(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT authored_at, case_id, catalog_item_id, reference_json, result_snapshot_id, service_snapshot_json
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND request_kind = 'laboratory'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findExaminationRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly authored_at: string
+    readonly case_id: string
+    readonly result_snapshot_id: string | null
+    readonly service_snapshot_json: string
+  } | undefined {
+    return z.object({
+      authored_at: z.string(),
+      case_id: z.string(),
+      result_snapshot_id: z.string().nullable(),
+      service_snapshot_json: z.string(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, service_snapshot_json, result_snapshot_id, authored_at
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ? AND request_kind = 'examination'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  hasPriorSignedExaminationReport(
+    context: RepoScope,
+    caseId: string,
+    examCode: string,
+    excludeRequestId: string,
+  ): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM examination_report_content AS c
+      JOIN laboratory_request AS r
+        ON r.workspace_id = c.workspace_id
+       AND r.epoch = c.epoch
+       AND r.request_id = c.request_id
+      JOIN examination_request_detail AS d
+        ON d.workspace_id = c.workspace_id
+       AND d.epoch = c.epoch
+       AND d.request_id = c.request_id
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ? AND d.exam_code = ?
+        AND r.status IN ('reported', 'acknowledged') AND c.request_id != ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId, examCode, excludeRequestId) !== undefined
+  }
+
+  findImagingRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly case_id: string
+    readonly exam_code: string
+  } | undefined {
+    return z.object({
+      case_id: z.string().min(1),
+      exam_code: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT request.case_id, detail.exam_code
+        FROM laboratory_request AS request
+        JOIN imaging_request_detail AS detail
+          ON detail.workspace_id = request.workspace_id
+         AND detail.epoch = request.epoch
+         AND detail.request_id = request.request_id
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+          AND request.request_kind = 'imaging'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findImagingStudyAsset(
+    context: RepoScope,
+    requestId: string,
+  ): { readonly asset_id: string; readonly asset_output_json: string } | undefined {
+    return z.object({
+      asset_id: z.string().min(1),
+      asset_output_json: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT asset_id, asset_output_json
+        FROM imaging_study
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findPathologyRequestForResolution(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly case_id: string
+    readonly exam_code: string
+    readonly source_procedure_reference: string
+  } | undefined {
+    return z.object({
+      case_id: z.string().min(1),
+      exam_code: z.string().min(1),
+      source_procedure_reference: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT request.case_id, detail.exam_code, detail.source_procedure_reference
+        FROM laboratory_request AS request
+        JOIN pathology_request_detail AS detail
+          ON detail.workspace_id = request.workspace_id
+         AND detail.epoch = request.epoch
+         AND detail.request_id = request.request_id
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+          AND request.request_kind = 'pathology'
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+
+  findPathologyStudyAsset(
+    context: RepoScope,
+    requestId: string,
+  ): { readonly asset_id: string; readonly asset_output_json: string } | undefined {
+    return z.object({
+      asset_id: z.string().min(1),
+      asset_output_json: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT asset_id, asset_output_json
+        FROM pathology_study
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+  }
+}

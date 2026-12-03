@@ -1,0 +1,80 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
+import type {
+  agentCapabilityContextSchema,
+  agentCapabilityGrantListSchema,
+  agentCapabilityGrantSchema,
+  agentCapabilityGrantViewSchema,
+  agentClientListSchema,
+  agentClientSchema,
+  revokedAgentCapabilityGrantSchema,
+} from '@clinmesh/contracts/agent'
+import type { z } from 'zod'
+import { createPortToken, type ActorContext } from '../../kernel/index.ts'
+import {
+  IdentityError,
+  syntheticAccounts,
+  type IdentityErrorCode,
+  type SyntheticAccountDefinition,
+} from './domain/accounts.ts'
+
+export type AgentCapabilityContext = z.infer<typeof agentCapabilityContextSchema>
+export type AgentCapabilityGrant = z.infer<typeof agentCapabilityGrantSchema>
+export type AgentCapabilityGrantList = z.infer<typeof agentCapabilityGrantListSchema>
+export type AgentCapabilityGrantView = z.infer<typeof agentCapabilityGrantViewSchema>
+export type AgentClient = z.infer<typeof agentClientSchema>
+export type AgentClientList = z.infer<typeof agentClientListSchema>
+export type RevokedAgentCapabilityGrant = z.infer<typeof revokedAgentCapabilityGrantSchema>
+
+export {
+  IdentityError,
+  syntheticAccounts,
+  type IdentityErrorCode,
+  type SyntheticAccountDefinition,
+}
+
+export type ResolvedSessionContext = Omit<SessionContext, 'actor'> & { actor: ActorContext }
+
+export interface SeedSyntheticAccountsInput {
+  password: string
+  workspaceId: string
+}
+
+export interface CreateAgentGrantInput {
+  agentClientId: string
+  operationIds: string[]
+  practitionerRoleId: string
+  ttlSeconds: number
+}
+
+export interface IdentityPort {
+  handle(request: Request): Promise<Response>
+  assertTrustedMutation(headers: Headers): void
+  doctorTaskContextStatus(context: ActorContext): 'active' | 'inactive' | 'superseded'
+  modelTaskContextStatus(context: ActorContext, operations?: readonly string[]): 'active' | 'inactive' | 'superseded'
+  createAgentClient(headers: Headers, input: { name: string }, idempotencyKey: string): Promise<AgentClient>
+  listAgentClients(headers: Headers): Promise<AgentClientList>
+  getAgentClient(headers: Headers, agentClientId: string): Promise<AgentClient>
+  disableAgentClient(headers: Headers, agentClientId: string, idempotencyKey: string): Promise<AgentClient>
+  createAgentGrant(headers: Headers, input: CreateAgentGrantInput, idempotencyKey: string): Promise<AgentCapabilityGrant>
+  listAgentGrants(headers: Headers): Promise<AgentCapabilityGrantList>
+  getAgentGrant(headers: Headers, grantId: string): Promise<AgentCapabilityGrantView>
+  revokeAgentGrant(headers: Headers, grantId: string, idempotencyKey: string): Promise<RevokedAgentCapabilityGrant>
+  resolveActorContext(headers: Headers, operationId: string): Promise<ActorContext>
+  resolveRequestActor(headers: Headers, method: string, pathname: string): Promise<ActorContext>
+  resolveReceiptActor(
+    headers: Headers,
+    method: string,
+    pathname: string,
+    targetOperationId: string,
+  ): Promise<ActorContext>
+  resolveAdministratorActor(headers: Headers, method: string, pathname: string): Promise<ActorContext>
+  resolveAgentCapabilityContext(headers: Headers): Promise<AgentCapabilityContext>
+  seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void>
+  selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext>
+  resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>
+}
+
+export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {
+  owner: 'identity',
+  description: 'Authentication, session context, RBAC, and Agent Capability Grants',
+})

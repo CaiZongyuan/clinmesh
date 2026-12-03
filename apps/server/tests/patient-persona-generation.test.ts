@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { generatePatientPersona, type PersonaResource } from '../src/application/patient-persona-service.ts'
+import { generatePatientPersona, type PersonaResource } from '../src/modules/case-simulation/index.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
 
 const hiddenResources = [{

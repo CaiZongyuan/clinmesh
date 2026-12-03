@@ -79,8 +79,8 @@ UK Biobank 的内容包括实际采集的检查结果、住院诊断、既往操
 
 | 项目 | 本地资料或核对问题 | UKB 公开证据 | 应采取的动作 |
 | --- | --- | --- | --- |
-| 肌酐 | [PCI 底稿](../../apps/server/src/application/scenario-data/pci-data.ts)的合成基线为 0.9 mg/dL，编码 2160-0 明确为质量浓度 | [30700](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30700)使用 umol/L，中位数 70.5，P10 为 54.9、P90 为 91.1；Notes 为 AU5800 酶法测量 | 先核实语义与换算规则；单位对齐前不直接比较 0.9 与 70.5。本次只确认单位差异，未完成换算规则的一手核验。 |
-| 糖化血红蛋白 | [既有示例配置](../../apps/server/src/application/scenario-data/hospital-baseline.ts)使用 %；这不代表当前每项已发布服务都用同一单位 | [30750](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30750)使用 mmol/mol，Notes 为 Bio-Rad VARIANT II Turbo 的 HPLC 测量 | 标记待单位对齐；不能直接把项目中的百分数与 UKB 数字比较。 |
+| 肌酐 | [PCI 底稿](../../apps/server/src/modules/case-simulation/domain/pci-data.ts)的合成基线为 0.9 mg/dL，编码 2160-0 明确为质量浓度 | [30700](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30700)使用 umol/L，中位数 70.5，P10 为 54.9、P90 为 91.1；Notes 为 AU5800 酶法测量 | 先核实语义与换算规则；单位对齐前不直接比较 0.9 与 70.5。本次只确认单位差异，未完成换算规则的一手核验。 |
+| 糖化血红蛋白 | [既有示例配置](../../apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts)使用 %；这不代表当前每项已发布服务都用同一单位 | [30750](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30750)使用 mmol/mol，Notes 为 Bio-Rad VARIANT II Turbo 的 HPLC 测量 | 标记待单位对齐；不能直接把项目中的百分数与 UKB 数字比较。 |
 | 血糖 | 需要明确本地结果属于空腹还是随机测量 | [30740](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30740)使用 mmol/L，Notes 为己糖激酶法；所查字段页未声明空腹或禁食时长 | 记录采样条件尚不足，不能把该汇总直接标作空腹血糖参考。 |
 | LDL 胆固醇 | 本地结果须确认是直接测定还是计算结果 | [30780](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30780)为 LDL direct，单位 mmol/L，Notes 为 AU5800 enzymatic protective selection analysis | 记录直接测定的语义；本地采用计算 LDL 时需另行确认可比性，不能只凭中文名称相近判为同一测量。 |
 
@@ -94,13 +94,13 @@ UK Biobank 的内容包括实际采集的检查结果、住院诊断、既往操
 
 | 优先级 | 可借鉴内容 | 当前基础与建议 |
 | --- | --- | --- |
-| 高 | 字段定义与来源集中展示 | 当前已保存编码、标本、UCUM 单位、成人参考规则、panel 成员及来源版本，并提供完整记录查询；可核对管理入口是否便于集中检查这些信息，复用现有查询与合同，避免另建平行数据字典。依据：[Reference 合同](../../packages/contracts/src/reference-data.ts)、[查询服务](../../apps/server/src/application/reference-data-service.ts)、[检验目录合同](../architecture/fhir-and-commands.md)。 |
-| 高 | 展示实际病例覆盖与缺项 | 当前 Reference 汇总统计的是目录记录数；可以补充管理员可见的病例覆盖清单，分别说明参考概念存在、本院服务启用、病例有兼容来源、报告能产生、住院价目已配置。现有住院目录已按开展条件与价目判断可用，新增说明应消费这些机制。依据：[Reference 合同](../../packages/contracts/src/reference-data.ts)、[住院检查服务](../../apps/server/src/application/inpatient-investigations.ts)。 |
-| 高 | 合成病例的一致性核查 | 在现有来源校验、病例冻结及隐藏事实隔离之上，针对目标病例检查结果单位、年龄适用性、事件先后、重复检查和来源引用，保留未采集、不适用与不支持的区别。疾病相关证据需要病例依据；队列统计或健康基线不能自动证明某个病例的疾病状态。依据：[病例编译](../../apps/server/src/application/scenario-data/synthea-index-case.ts)、[仿真合同](../architecture/simulation.md)、[成人参考生成](../../apps/server/src/application/laboratory-adult-reference.ts)。 |
-| 中 | 纵向病史与多次测量的组织 | 当前已有按临床时间排序的 Visible Source History、私有 Case Truth、Virtual Time 和不可变结果快照；可沿用这些基础设计慢病、多次复诊及住院前后的合成时间线。历史来源与本院当前正式检查需要保持区分，后续随访能力另行明确范围。依据：[仿真合同](../architecture/simulation.md)、[病例编译](../../apps/server/src/application/scenario-data/synthea-index-case.ts)。 |
+| 高 | 字段定义与来源集中展示 | 当前已保存编码、标本、UCUM 单位、成人参考规则、panel 成员及来源版本，并提供完整记录查询；可核对管理入口是否便于集中检查这些信息，复用现有查询与合同，避免另建平行数据字典。依据：[Reference 合同](../../packages/contracts/src/reference-data.ts)、[查询服务](../../apps/server/src/modules/hospital-catalog/application/reference-data-service.ts)、[检验目录合同](../architecture/fhir-and-commands.md)。 |
+| 高 | 展示实际病例覆盖与缺项 | 当前 Reference 汇总统计的是目录记录数；可以补充管理员可见的病例覆盖清单，分别说明参考概念存在、本院服务启用、病例有兼容来源、报告能产生、住院价目已配置。现有住院目录已按开展条件与价目判断可用，新增说明应消费这些机制。依据：[Reference 合同](../../packages/contracts/src/reference-data.ts)、[住院检查服务](../../apps/server/src/modules/diagnostics/application/inpatient-investigations.ts)。 |
+| 高 | 合成病例的一致性核查 | 在现有来源校验、病例冻结及隐藏事实隔离之上，针对目标病例检查结果单位、年龄适用性、事件先后、重复检查和来源引用，保留未采集、不适用与不支持的区别。疾病相关证据需要病例依据；队列统计或健康基线不能自动证明某个病例的疾病状态。依据：[病例编译](../../apps/server/src/modules/case-simulation/domain/golden-case-compiler.ts)、[仿真合同](../architecture/simulation.md)、[成人参考生成](../../apps/server/src/modules/diagnostics/domain/laboratory-adult-reference.ts)。 |
+| 中 | 纵向病史与多次测量的组织 | 当前已有按临床时间排序的 Visible Source History、私有 Case Truth、Virtual Time 和不可变结果快照；可沿用这些基础设计慢病、多次复诊及住院前后的合成时间线。历史来源与本院当前正式检查需要保持区分，后续随访能力另行明确范围。依据：[仿真合同](../architecture/simulation.md)、[病例编译](../../apps/server/src/modules/case-simulation/domain/golden-case-compiler.ts)。 |
 | 后置 | 人群分布对照及大规模系统测试 | UKB 公开汇总可提供分布检查思路，但其英国、入组时 40—69 岁的研究队列不能直接代表中国全龄医院患者；分位数也不能替代临床参考区间。公开随机合成集可作为未来工程测试候选，其内部一致性限制见上文。此次未下载、接入或运行测试。 |
 
-当前检验规则已经分别保存临床参考界限与仿真采样范围，成人健康结果使用确定性采样；这些事实不能被描述为已经具备经真实人群校准的疾病轨迹。后续若评估分布，应针对明确人群与用途建立独立证据，不能把 UKB 字段的均值、分位数或极值直接写成本院正常范围。依据：[规则 schema](../../packages/contracts/src/reference-data.ts)、[成人生成器](../../apps/server/src/application/laboratory-adult-reference.ts)。
+当前检验规则已经分别保存临床参考界限与仿真采样范围，成人健康结果使用确定性采样；这些事实不能被描述为已经具备经真实人群校准的疾病轨迹。后续若评估分布，应针对明确人群与用途建立独立证据，不能把 UKB 字段的均值、分位数或极值直接写成本院正常范围。依据：[规则 schema](../../packages/contracts/src/reference-data.ts)、[成人生成器](../../apps/server/src/modules/diagnostics/domain/laboratory-adult-reference.ts)。
 
 对当前 PCI 住院与 DRG 工作，建议优先把既有病例准备和目录能力汇成可检查的清单：血常规、肾功能、凝血等证据分别来自哪里、何时采集、能否生成本次报告、所需服务与价目是否齐全。底稿、来源病史、实际报告、手术实施、费用及病案继续由各自既有业务合同管理。UKB 不能补齐中国医院收费、医保结算、CHS-DRG 条件规则或实际岗位操作证据；这些应沿用项目的中国标准、Hospital Baseline 和正式 Command。当前 PCI 就绪度的部署核验见[既有研究](2026-10-27-pci-drg-demo-enablement.md)，具体状态仍以当前 owning 合同和实现为准。
 

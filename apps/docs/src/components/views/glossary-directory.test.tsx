@@ -78,7 +78,7 @@ afterEach(() => {
 })
 
 describe('extractGlossariesProjection', () => {
-  it('deterministically extracts >= 120 terms across all 3 contexts with strict public allowlist', () => {
+  it('deterministically extracts >= 120 terms across all 4 contexts with strict public allowlist', () => {
     const first = extractGlossariesProjection(repoRoot, outpatientProjection)
     const second = extractGlossariesProjection(repoRoot, outpatientProjection)
 
@@ -86,10 +86,11 @@ describe('extractGlossariesProjection', () => {
     expect(firstJson).toBe(JSON.stringify(second))
     expect('passages' in first).toBe(false)
 
-    // Three bounded contexts with canonical routes
-    expect(first.contexts.map(ctx => ctx.id)).toEqual(['clinical-his', 'simulation', 'system-agent'])
+    // Four bounded contexts with canonical routes
+    expect(first.contexts.map(ctx => ctx.id)).toEqual(['clinical-his', 'data-governance', 'simulation', 'system-agent'])
     expect(first.contexts.map(ctx => ctx.route)).toEqual([
       '/docs/glossary-clinical-his',
+      '/docs/glossary-data-governance',
       '/docs/glossary-simulation',
       '/docs/glossary-system-agent',
     ])
@@ -126,12 +127,12 @@ describe('extractGlossariesProjection', () => {
   it('works cleanly even when ontology argument is omitted', () => {
     const standalone = extractGlossariesProjection(repoRoot)
     expect(standalone.terms.length).toBe(glossaryProjection.terms.length)
-    expect(standalone.contexts).toHaveLength(3)
+    expect(standalone.contexts).toHaveLength(4)
   })
 })
 
 describe('GlossaryDirectory', () => {
-  it('renders PortalShell, 3-context routes, search filtering, term jumping with back-stack, and switch filters', async () => {
+  it('renders PortalShell, 4-context routes, search filtering, term jumping with back-stack, and switch filters', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter>
@@ -146,6 +147,7 @@ describe('GlossaryDirectory', () => {
 
     const topNav = document.querySelector<HTMLElement>('nav[aria-label="词表全景与原词表入口"]')!
     expect(within(topNav).getByRole('link', { name: '医院业务' }).getAttribute('href')).toBe('/docs/glossary-clinical-his')
+    expect(within(topNav).getByRole('link', { name: '数据治理' }).getAttribute('href')).toBe('/docs/glossary-data-governance')
     expect(within(topNav).getByRole('link', { name: '仿真评测' }).getAttribute('href')).toBe('/docs/glossary-simulation')
     expect(within(topNav).getByRole('link', { name: '系统智能体' }).getAttribute('href')).toBe('/docs/glossary-system-agent')
 

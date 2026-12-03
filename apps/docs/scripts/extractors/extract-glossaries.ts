@@ -4,7 +4,7 @@ import type { ClinMeshOntologyProjection } from '@clinmesh/ontology/projection'
 import { PUBLIC_DOC_PAGES, isForbiddenPublicSource, routeToUrlPath } from '../../public-manifest.ts'
 import { PORTAL_ROUTES } from '../../src/lib/portal-routes.ts'
 
-export type GlossaryContextId = 'clinical-his' | 'simulation' | 'system-agent'
+export type GlossaryContextId = 'clinical-his' | 'data-governance' | 'simulation' | 'system-agent'
 
 export interface GlossaryContextSection {
   readonly name: string
@@ -136,6 +136,13 @@ const CONTEXT_SPECS: readonly ContextSpec[] = [
     nameEn: 'Clinical HIS',
     path: 'docs/glossaries/clinical-his/GLOSSARY.md',
     fallbackRoute: '/docs/glossary-clinical-his',
+  },
+  {
+    id: 'data-governance',
+    nameZh: '数据资产与治理域',
+    nameEn: 'Data Assets & Governance',
+    path: 'docs/glossaries/data-governance/GLOSSARY.md',
+    fallbackRoute: '/docs/glossary-data-governance',
   },
   {
     id: 'simulation',
@@ -367,6 +374,8 @@ function parseGlossaryMap(
       const summary = summaryMatch?.[2]?.trim() ?? ''
       if (line.includes('clinical-his/GLOSSARY.md')) {
         mapSummaries.set('clinical-his', summary)
+      } else if (line.includes('data-governance/GLOSSARY.md')) {
+        mapSummaries.set('data-governance', summary)
       } else if (line.includes('simulation/GLOSSARY.md')) {
         mapSummaries.set('simulation', summary)
       } else if (line.includes('system-agent/GLOSSARY.md')) {
@@ -383,7 +392,13 @@ function parseGlossaryMap(
 
       let from: GlossaryContextId | 'ontology' = 'clinical-his'
       let to: GlossaryContextId[] = []
-      if (title.startsWith('Simulation') && title.includes('Clinical HIS')) {
+      if (title.startsWith('Data Assets') && title.includes('Clinical HIS')) {
+        from = 'data-governance'
+        to = ['clinical-his']
+      } else if (title.startsWith('Data Assets') && title.includes('Simulation')) {
+        from = 'data-governance'
+        to = ['simulation']
+      } else if (title.startsWith('Simulation') && title.includes('Clinical HIS')) {
         from = 'simulation'
         to = ['clinical-his']
       } else if (title.startsWith('System & Agent') && title.includes('Clinical HIS')) {
@@ -392,9 +407,12 @@ function parseGlossaryMap(
       } else if (title.startsWith('System & Agent') && title.includes('Simulation')) {
         from = 'system-agent'
         to = ['simulation']
+      } else if (title.startsWith('System & Agent') && title.includes('Data Assets')) {
+        from = 'system-agent'
+        to = ['data-governance']
       } else if (title.startsWith('Ontology Suite')) {
         from = 'ontology'
-        to = ['clinical-his', 'simulation', 'system-agent']
+        to = ['clinical-his', 'data-governance', 'simulation', 'system-agent']
       }
 
       const mentions = extractBoldMentions(text)

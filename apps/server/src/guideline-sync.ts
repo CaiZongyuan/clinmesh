@@ -3,7 +3,7 @@ import { resolve, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { defaultGuidelineDatabasePath, guidelineDeploymentPolicySchema, guidelineLocalEvaluationSchema, guidelineNonCommercialUseSchema, readServerEnvironment } from './config.ts'
-import { guidelineCorpusStatistics, isGuidelinePassageUsable, isGuidelineSourceUsable, type GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import { guidelineCorpusStatistics, isGuidelinePassageUsable, isGuidelineSourceUsable, type GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import { GuidelineCorpus, guidelineSourceDefinitionSchema } from './infrastructure/sqlite/guideline-corpus.ts'
 import { importGuidelineSource } from './infrastructure/guidelines/import-guideline-source.ts'
 
@@ -28,7 +28,7 @@ export async function runGuidelineSync(args: readonly string[], options: {
   const cacheDirectory = resolve(values['cache-dir'] ?? join(repositoryRoot, '.data/guidelines/cache'))
   let sources: z.output<typeof registrySchema>['sources'] = []
   if (!values.check) {
-    const manifestPath = resolve(values.manifest ?? join(repositoryRoot, 'apps/server/reference-data/guideline-sources.json'))
+    const manifestPath = resolve(values.manifest ?? join(repositoryRoot, 'data/manifests/guideline-sources.json'))
     if ((await stat(manifestPath)).size > 2 * 1024 * 1024) throw new Error('Guideline source registry exceeds 2 MiB')
     sources = registrySchema.parse(JSON.parse(await readFile(manifestPath, 'utf8'))).sources
   }

@@ -9,6 +9,7 @@ import {
   FORBIDDEN_SEARCH_INDEX_EXTRA_PREFIXES,
   PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
+  routeToUrlPath,
 } from '../public-manifest.ts'
 
 const repoRoot = resolve(import.meta.dirname, '../../..')
@@ -83,9 +84,14 @@ function buildForbiddenIndexCandidates(): ReadonlyArray<{ readonly rawPrefix: st
 
 const FORBIDDEN_INDEX_CANDIDATES = buildForbiddenIndexCandidates()
 
+const ALLOWLISTED_PUBLIC_ROUTES = new Set(
+  PUBLIC_DOC_PAGES.map(page => normalizeSearchIndexPath(routeToUrlPath(page.route))),
+)
+
 export function findForbiddenSearchIndexPrefix(rawPath: string): string | null {
   const normalized = normalizeSearchIndexPath(rawPath)
   if (normalized.length === 0) return null
+  if (ALLOWLISTED_PUBLIC_ROUTES.has(normalized)) return null
   for (const candidate of FORBIDDEN_INDEX_CANDIDATES) {
     const { matchBase, isDotEnv, rawPrefix } = candidate
     if (isDotEnv) {

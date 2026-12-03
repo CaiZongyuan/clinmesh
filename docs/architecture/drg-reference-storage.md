@@ -48,4 +48,4 @@ pnpm --filter @clinmesh/server drg:export --input-root <已安装版本根目录
 
 ## 当前固定快照
 
-当前精简快照 `clinmesh-drg-offline-2026-10-25.r1` 完整保留原 `clinmesh-drg-offline-2026-10-22.r2` 的全部逻辑文件与逐文件校验摘要，仅将可无损派生的 accepted、CSV、module、展开 DAT 等逻辑文件转为按需重建，并通过状态模板／原文页行引用压缩 `readiness` 与 `rule-members` 记录、以物理别名去重完全相同的文件。精确逻辑与物理文件计数、常驻与归档字节数、Release 下载地址及 SHA-256 校验值以仓库锁定的[离线清单](../../apps/server/reference-data/drg-offline.lock.json)和[分发锁](../../apps/server/reference-data/drg-distribution.lock.json)为唯一权威。
+当前精简快照 `clinmesh-drg-offline-2026-10-25.r1` 完整保留原 `clinmesh-drg-offline-2026-10-22.r2` 的全部逻辑文件与逐文件校验摘要，仅将可无损派生的 accepted、CSV、module、展开 DAT 等逻辑文件转为按需重建，并通过状态模板／原文页行引用压缩 `readiness` 与 `rule-members` 记录、以物理别名去重完全相同的文件。精确逻辑与物理文件计数、常驻与归档字节数、Release 下载地址及 SHA-256 校验值以仓库锁定的[离线清单](../../data/manifests/drg-offline.lock.json)和[分发锁](../../data/manifests/drg-distribution.lock.json)为唯一权威。

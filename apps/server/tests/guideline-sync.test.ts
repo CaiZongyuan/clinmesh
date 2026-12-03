@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { runGuidelineSync } from '../src/guideline-sync.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
-import type { GuidelineSourceDefinition } from '../src/application/guideline-corpus.ts'
+import type { GuidelineSourceDefinition } from '../src/modules/cds/index.ts'
 
 const disposals: Array<() => Promise<void> | void> = []
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose() })

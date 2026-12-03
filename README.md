@@ -65,10 +65,10 @@ cp .env.example .env
 
 | 使用场景 | 启动命令 | 访问地址 | 说明与依赖关系 |
 | --- | --- | --- | --- |
-| **一键体验 / 后端开发** | `pnpm dev:server` | `http://127.0.0.1:51868/` | 构建前端、执行 `db:prepare`（迁移并同步离线目录与指南），随后启动 Hono 服务并 seed 演示账号；**单终端即可完整使用**，前端无热更新 |
+| **一键体验 / 后端开发** | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行 `db:prepare`（迁移并同步离线目录与指南），随后启动 Hono 服务并 seed 演示账号；**单终端即可完整使用**，前端无热更新 |
 | **前端开发（热更新联调）** | 终端 1 `pnpm dev:server`<br>终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 运行 Vite HMR 并将 `/api`、`/fhir` 代理至 `51868`，**不能脱离 `dev:server` 独立启动** |
 | **局域网体验（一体化）** | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端同时拉起后端与 Vite（`0.0.0.0:51888`）并注入 `CLINMESH_TRUSTED_ORIGINS`，多网卡/WSL 可设 `CLINMESH_LAN_IP`；**勿与 `dev:server` 同时运行** |
-| **二次快速重启后端** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 重新构建前端并仅执行数据库迁移（跳过参考库与指南同步核对），适合离线资料已就绪后的日常重启 |
+| **二次快速重启后端** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），适合离线资料已就绪后的日常重启 |
 | **生产构建直跑** | `pnpm build`<br>`pnpm --filter @clinmesh/server db:migrate`<br>`pnpm --filter @clinmesh/server start` | `http://127.0.0.1:51868/` | `start` 仅校验 schema 不自动迁移，必须先执行 `db:migrate` |
 | **本地文档门户预览** | `pnpm docs:dev` | 终端打印地址 | 本地预览 Rspress 交互式产品与文档门户（线上版见 [caizongyuan.github.io/clinmesh](https://caizongyuan.github.io/clinmesh/)） |
 
@@ -190,7 +190,7 @@ ClinMesh 采用 pnpm workspace 与 Turborepo 组织 TypeScript monorepo：
 | `packages/ui` | 基于 `@ui-sdk/react` 与 Tailwind CSS 4 的交互原语、外观主题引擎与语义 Token（不含医院业务概念） |
 | `packages/ontology` | 自包含业务本体解析、跨模型引用校验与只读图谱查询包 |
 | `docs/` | 顶层固定 8 份全大写核心文档，以及 `guides/`、`architecture/`、`engineering/`、`ontology/`、`glossaries/`、`decisions/`、`memory/`、`research/` |
-| `imaging-assets/` · `pathology-assets/` | 公开去标识影像与病理切片素材清单、匹配规则与报告整理规则（仅清单入库，不含像素） |
+| `data/` | 仓内受控数据治理目录：`manifests/`（参考目录、指南、DRG 锁文件与映射）、`imaging/` 与 `pathology/`（公开去标识素材清单，仅清单入库、不含像素） |
 | `scripts/` | 归类为 `ci/`、`dev/`、`verify/` 的 CI 编排、本地开发与边界／UI／文档／本体门禁脚本 |
 
 包依赖方向固定为 `contracts -> core` 与 `ontology`，`ui` 保持业务无关独立（不依赖 `core`、`ontology` 或医院领域概念），详见 [前端架构](docs/architecture/frontend-architecture.md)。
@@ -284,7 +284,7 @@ pnpm --filter @clinmesh/web test
 
 ## 数据与安全红线
 
-- **全合成数据与去标识像素窄例外**：仓库只提交合成医疗数据与公开授权的最小术语子集；唯一例外是 [影像素材清单](imaging-assets/README.md) 与 [病理切片素材清单](pathology-assets/README.md) 登记的公开授权、已去标识影像，仅清单入库，像素与源文件留在本机素材目录，永不进入 Git、日志、模型输入或业务数据库。
+- **两区数据合规与去标识边界**：**Zone 1（Git 仓库与公开文档门户）**永久严禁提交真实患者病例、原始第三方数据集、不可再分发参考目录与 `Case Truth`，仓库 `data/` 仅存声明式 Manifest、医院配置、[影像素材清单](data/imaging/README.md)与[病理切片素材清单](data/pathology/README.md)及小规模纯合成／CC0 夹具；**Zone 2（本机 `.data/`）**仅允许在通过 `Asset Manifest` 的 `Data Classification` 与 `De-identification Attestation` 校验后导入授权开源数据集或已完成去标识化的病例，像素与源文件永不进入 Git、日志、模型输入或业务数据库（详规见[数据架构与素材边界](docs/DATA.md)）。
 - **零真实患者信息与生产凭证**：严禁提交真实患者身份、诊疗记录、医保／支付凭证或第三方密钥。
 - **最小权限与显式审计**：Agent 工具统一采用窄 schema、受信 context binding、幂等键、预期版本、临床风险分级与完整审计，绝不提供任意 SQL、URL、FHIR Bundle 或任意 method/path/body 写工具。
 - **只读研究输入隔离**：本地 `references/` 目录已被 Git 忽略，仅用于工程研究参考，不参与构建、运行时读取或公开文档门户发布。

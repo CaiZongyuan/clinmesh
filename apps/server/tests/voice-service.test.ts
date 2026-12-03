@@ -12,7 +12,7 @@ import {
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
 import { readServerConfig } from '../src/config.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { startServer } from '../src/server.ts'
 import {
   DEFAULT_DASHSCOPE_WS_URL,
@@ -974,7 +974,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
       expect(c2.ok).toBe(true)
       if (c1.ok) opened.push(c1.ws)
       if (c2.ok) opened.push(c2.ws)
-      expect(runtime.voice.limiter.activeSttGlobal).toBe(2)
+      expect(runtime.voice!.limiter!.activeSttGlobal).toBe(2)
 
       // 3rd connection for same doctor is rejected with HTTP 429 + Retry-After + JSON error envelope
       const c3 = await connectWsOrReject(wsUrl, doctorCookie)
@@ -994,7 +994,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
       const adminConn = await connectWsOrReject(wsUrl, adminCookie)
       expect(adminConn.ok).toBe(true)
       if (adminConn.ok) opened.push(adminConn.ws)
-      expect(runtime.voice.limiter.activeSttGlobal).toBe(3)
+      expect(runtime.voice!.limiter!.activeSttGlobal).toBe(3)
 
       // 3rd user (registrar) hits global concurrency limit (3 / 3) -> 429 + Retry-After
       const registrarConn = await connectWsOrReject(wsUrl, registrarCookie)
@@ -1014,9 +1014,9 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
       for (const ws of opened.splice(0)) {
         ws.terminate()
       }
-      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
-      expect(runtime.voice.limiter.activeSttGlobal).toBe(0)
-      expect(runtime.voice.limiter.activeSttForUser('actor-outpatient-doctor')).toBe(0)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
+      expect(runtime.voice!.limiter!.activeSttGlobal).toBe(0)
+      expect(runtime.voice!.limiter!.activeSttForUser('actor-outpatient-doctor')).toBe(0)
 
       // Subsequent connection from doctor succeeds cleanly after slot release
       const recovered = await connectWsOrReject(wsUrl, doctorCookie)
@@ -1024,7 +1024,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
       if (recovered.ok) {
         recovered.ws.close()
       }
-      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
     } finally {
       for (const ws of opened) {
         try { ws.terminate() } catch { /* ignore */ }
@@ -1075,13 +1075,13 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
         },
       ])
       expect(result.closeCode).toBe(4008)
-      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
 
       // Slot is freed so the same user can immediately reconnect
       const next = await connectWsOrReject(wsUrl, doctorCookie)
       expect(next.ok).toBe(true)
       if (next.ok) next.ws.close()
-      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
@@ -1154,7 +1154,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
       expect(controlResult.messages.some(m => m.type === 'error' && m.code === 'VOICE_RATE_LIMITED')).toBe(true)
       expect(observedSignals.length).toBe(3)
       expect(observedSignals.every(s => s.aborted)).toBe(true)
-      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
 
       // 2. Binary audio bandwidth flood (3 x 4096 bytes > 8192 burst) -> closed with 1008
       const bwConn = await connectWsOrReject(wsUrl, adminCookie)
@@ -1178,7 +1178,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
         code: 'VOICE_RATE_LIMITED',
         message: expect.stringMatching(/bandwidth/i),
       })
-      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
 
       // 3. Binary audio frame-rate flood (5 x 16 bytes > 4-frame burst) -> closed with 1008
       const fpsConn = await connectWsOrReject(wsUrl, registrarCookie)
@@ -1202,7 +1202,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
         code: 'VOICE_RATE_LIMITED',
         message: expect.stringMatching(/frame rate/i),
       })
-      await waitForCondition(() => runtime.voice.limiter.activeSttGlobal === 0)
+      await waitForCondition(() => runtime.voice!.limiter!.activeSttGlobal === 0)
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
@@ -1259,7 +1259,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
     await waitForCondition(() => pendingResolvers.length === 1)
     const req2 = callTts(doctorCookie, '第二句合成')
     await waitForCondition(() => pendingResolvers.length === 2)
-    expect(runtime.voice.limiter.activeTtsGlobal).toBe(2)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(2)
 
     // 3rd concurrent request from same doctor gets 429 + Retry-After + standard error envelope
     const req3 = await callTts(doctorCookie, '第三句超限')
@@ -1273,7 +1273,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
     // Admin takes the 3rd global slot (global = 3 / 3)
     const adminReq = callTts(adminCookie, '管理员合成')
     await waitForCondition(() => pendingResolvers.length === 3)
-    expect(runtime.voice.limiter.activeTtsGlobal).toBe(3)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(3)
 
     // Registrar hits global concurrency cap (3 / 3) -> 429 + Retry-After
     const registrarRes = await callTts(registrarCookie, '挂号员超限')
@@ -1292,8 +1292,8 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
     expect(res1.status).toBe(502)
     expect(res2.status).toBe(200)
     expect(resAdmin.status).toBe(200)
-    expect(runtime.voice.limiter.activeTtsGlobal).toBe(0)
-    expect(runtime.voice.limiter.activeTtsForUser('actor-outpatient-doctor')).toBe(0)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(0)
+    expect(runtime.voice!.limiter!.activeTtsForUser('actor-outpatient-doctor')).toBe(0)
 
     // Subsequent TTS request succeeds immediately (no leaked concurrency slot from failed req1)
     const recoveredReq = callTts(doctorCookie, '恢复后合成')
@@ -1301,7 +1301,7 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
     pendingResolvers[3]!(false)
     const recoveredRes = await recoveredReq
     expect(recoveredRes.status).toBe(200)
-    expect(runtime.voice.limiter.activeTtsGlobal).toBe(0)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(0)
   })
 
   it('enforces POST /api/voice/tts per-user & global rate limits with Retry-After and deterministic clock recovery', async () => {
@@ -1370,6 +1370,6 @@ describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {
     // Advance deterministic clock by 30s -> both doctor (30s refill) and global (1.5 tokens refilled) recover
     nowMs += 30_000
     expect((await callTts(doctorCookie, '恢复后医生一条')).status).toBe(200)
-    expect(runtime.voice.limiter.activeTtsGlobal).toBe(0)
+    expect(runtime.voice!.limiter!.activeTtsGlobal).toBe(0)
   })
 })

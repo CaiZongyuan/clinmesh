@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { modelPricingConfigSchema, modelUsageCostSchema } from '@clinmesh/contracts/model-pricing'
 import { unknownModelTokenUsage, type ModelTokenUsage } from '@clinmesh/contracts/model-usage'
-import { freezeModelPrice, priceModelUsage, priceModelReservation } from '../src/application/model-usage-pricing.ts'
+import { freezeModelPrice, priceModelUsage, priceModelReservation } from '../src/modules/agent-runtime/index.ts'
 
 const usage: ModelTokenUsage = {
   inputTokens: 1_000_000, outputTokens: 500_000, cachedInputTokens: 200_000,

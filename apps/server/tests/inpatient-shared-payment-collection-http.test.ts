@@ -11,7 +11,7 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDischargeResponseSchema, inpatientPaymentPreviewResponseSchema, inpatientPaymentResponseSchema,
   inpatientPaymentsSchema, inpatientRefundPreviewResponseSchema, inpatientSettlementPreviewSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { refundResponseSchema } from '@clinmesh/contracts/refunds'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { signIn } from './fixtures/consultation.ts'
 import { openPaymentCollectionWorker } from './fixtures/payment-collection-worker-client.ts'
 

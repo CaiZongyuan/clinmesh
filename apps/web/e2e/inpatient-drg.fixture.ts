@@ -11,8 +11,8 @@ import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { prepareDrgRulesPackage } from '../../server/src/infrastructure/reference-data/drg-rules-prepare.ts'
 import { syntheticDrgIdentity, syntheticDrgSource } from '../../server/tests/fixtures/drg-synthetic-program.ts'
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/application/scenario-data/medication-product-snapshot.ts'
-import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../server/src/application/scenario-data/medical-service-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
+import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
 import { expect, test as base } from './fixtures.ts'
 
 /** 合成规则只验证产品 wiring；固定 CHS-DRG PCI 分组由联合 HTTP 验收拥有。 */

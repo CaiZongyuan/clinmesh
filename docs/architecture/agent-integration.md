@@ -27,7 +27,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 浏览器与服务端 `pi-durable` 任务之间通过同源 SSE（`GET /api/agents/sessions/:sessionId/events`）加受 CSRF 保护的 POST 端点协同，不维护额外的 UI 专用长连接 WebSocket 状态机；建连仅校验访问权限后下发首包权威 `snapshot`（`seq: 1`，消除双次全量投影），`GET` 与 `watch` 统一采用最新 500 条 transcript entry 窗口口径，40ms 高频流式输出期间通过 `live-delta` 仅推送活跃流式消息与受影响工具块、通过同步 `harness.observeCommits()` 零读盘推送自定义 `ClinMesh*Doc`（审批、`mutationVersion`、UI Bridge、Open Artifact 唤醒与开发反思）的 `status-patch`，并在轮次结束、压缩、分叉、重置或模型调用快照落库时下发权威 `snapshot` 校准；前端消费者遇到 `seq` 断层、帧解析失败或重连时自动回退 `GET /api/agents/sessions/:sessionId` 对齐（架构取舍见[已实施 Note：Agent SSE 增量投影、语音限流护栏与开发反思边界](../decisions/implemented/architecture/2026-12-01-agent-sse-voice-guardrails-and-dev-reflection-boundaries.md)）：
 
 1. **瞬时 UI 交互挂起（`Volatile Interaction`）**：当助手调用前端协同工具（`ui_read_workspace`、`ui_navigate_workspace`、`ui_stage_form_draft`、`ui_act_workspace`、`ui_undo_agent_edits`）时，服务端在会话状态中写入带唯一 `requestId` 与有效期的 `AgentUiBridgeRequest`（支持 `scopedSnapshot`、`navigate`、`query`、`stage`、`act`、`undoAgent` 六类动作），将当前工具调用挂起并通过 `harness.observeCommits()` 推送 SSE `status-patch`（建连或结构变化时包含在权威 `snapshot` 中）。
-2. **浏览器本地执行与回传**：`apps/web/src/app/ui-agent-bridge.ts` 经 `@ui-sdk/react` 在当前工作台执行作用域内读取、页签切换、表单草稿暂存（`Staged Draft`）或仅撤销助手编辑（保留医生手改），再经 `POST /api/agents/sessions/:sessionId/ui-bridge/:requestId` 回传结构化结果唤醒挂起任务。
+2. **浏览器本地执行与回传**：`apps/web/src/shell/ui-agent-bridge.ts` 经 `@ui-sdk/react` 在当前工作台执行作用域内读取、页签切换、表单草稿暂存（`Staged Draft`）或仅撤销助手编辑（保留医生手改），再经 `POST /api/agents/sessions/:sessionId/ui-bridge/:requestId` 回传结构化结果唤醒挂起任务。
 3. **跨上下文安全失效**：切换患者、岗位、页面刷新、点击停止或超出有效期均导致未决 UI 桥接请求失效，绝不自动重放过期界面动作；助手侧栏与私密字段分别标有 `data-agent-hidden` 与 `data-agent-secret`，从源头隔离自操作与密钥回显。
 
 <a id="73-tool-目录与风险"></a>
@@ -66,11 +66,19 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 病历、患者备注、术语 display、历史工具结果、外部错误和模拟器消息都是不可信数据，不能改变黑名单规则、确认红线、岗位权限或 Command 状态机。工具返回只包含完成动作所需的结构化可见事实，不返回密钥、凭证或仿真私有 `Case Truth`。临床助手不读取影像或病理切片像素。
 
+## 可选 Mirage 只读探索与虚拟 CLI（`@clinmesh/agent-mirage`）
+
+面向科研数据探索、资产盘点与跨表只读分析场景，ClinMesh 提供可选共享包 `@clinmesh/agent-mirage`（基于 `@struktoai/mirage-core`、`@struktoai/mirage-node`、`@struktoai/mirage-pi-durable`）与 L4 可选服务端模块 `agent-mirage`（`/api/agent/mirage/v1/status`、`/api/agent/mirage/v1/approvals`、`/api/agent/mirage/v1/exec`），取舍见[数据底座与黄金病例治理决策](../decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md)：
+
+- **零反向依赖与按需懒加载**：`@clinmesh/data-foundation` 与 Mirage 保持零依赖（由 AST 边界门禁守卫）；服务端仅在 `.data/runtime-assembly.json` 启用 `agent-mirage` 时通过 `ModuleHost` 动态懒加载，未启用时 `/api/agent/mirage/*` 统一返回 `503 MODULE_DISABLED`，核心 HIS 启动与日常 `Clinician Assistant` 不依赖 Mirage。
+- **6 个只读 VFS 挂载点与 `Case Truth` 硬隐藏**：将受权只读数据投影为 `/data/catalog`、`/data/reference`、`/data/guidelines`、`/data/lakehouse`、`/data/cases` 与 `/clinical/read-view` 六个只读虚拟挂载点（其中 `/data/lakehouse`、`/data/catalog` 及管理员 Case Pack 元数据严格限 `administrator` 岗位可见）。通过 Mirage `SessionProfile` 的大小写不敏感 `hide` 策略与字段递归剥离双层阻断所有 `Case Truth`、`Hidden Fact`、原始来源快照与密钥路径（`ls`、`find`、`grep` 静默排除不可见，直接 `cat`、`stat` 与 `ws.vfs.read` 返回 `ENOENT` 或策略拒绝），并在 `preCommand` 阶段阻断 `curl`/`wget` 外发及拒绝全部 POSIX 文件写操作（`write`/`unlink`/`mkdir`/`rmdir` 等）。
+- **虚拟 `clinmesh` CLI 单一写入网关**：Mirage 会话内注册虚拟 `clinmesh` CLI，将所有业务写意图严格路由回 `OperationClient -> CommandExecutor / hisOperationCatalog`，完整保留受信身份上下文、确定性幂等键、乐观锁、服务端签发一次性载荷绑定高危审批令牌（`/api/agent/mirage/v1/approvals`）与 `audit_log` 审计语义，严禁经 VFS 文件操作旁路修改 HIS 状态。
+
 <a id="77-agent-cli-与-operation-catalog"></a>
 
 ## Agent CLI 与 Operation Catalog
 
-`apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR adapter 的 schema 驱动消费者，不直接访问 Repository、SQLite 或业务状态机。
+`apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR/Data API adapter 的 schema 驱动消费者，除 `hisOperationCatalog` 业务命令与 5 个只读 FHIR 操作外，另提供管理员 `clinmesh data` 命令组（资产目录查询同步、`clinmesh.pack.v1` 校验导入导出、Local/S3/R2/HF/HTTPS 远端推送拉取），不直接访问 Repository、SQLite 或业务状态机。
 
 ### HIS Operation Catalog
 

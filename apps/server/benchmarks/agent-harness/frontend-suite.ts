@@ -19,7 +19,7 @@ import type {
 } from './types.ts'
 import { createHttpExecutor } from '../../../cli/src/http-executor.ts'
 
-import type { ClinMeshUiAgentBridge } from '../../../web/src/app/ui-agent-bridge.ts'
+import type { ClinMeshUiAgentBridge } from '../../../web/src/shell/ui-agent-bridge.ts'
 
 declare global {
   interface Window {

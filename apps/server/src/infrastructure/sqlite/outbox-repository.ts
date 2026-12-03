@@ -80,6 +80,52 @@ export class OutboxRepository {
     return rows.map(toView)
   }
 
+  abandonPendingForEpoch(workspaceId: string, epoch: string, now: string): void {
+    this.#database.driver.prepare(`
+      UPDATE outbox_event
+      SET status = 'abandoned', lease_owner = NULL, leased_until = NULL, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND status IN ('queued', 'claimed')
+    `).run(now, workspaceId, epoch)
+  }
+
+  /**
+   * Lists event IDs currently in `'failed'` or `'claimed'` status for a given
+   * workspace/epoch (used by L4 model-task recovery waiting count without direct SQL).
+   */
+  listFailedOrClaimedEventIds(workspaceId: string, epoch: string): string[] {
+    const rows = this.#database.driver.prepare(`
+      SELECT event_id
+      FROM outbox_event
+      WHERE workspace_id = ? AND epoch = ? AND status IN ('failed', 'claimed')
+    `).all(workspaceId, epoch) as Array<{ event_id: string }>
+    return rows.map(row => row.event_id)
+  }
+
+  /**
+   * Reschedules a `'failed'` outbox event to `nextAttemptAt`.
+   * Returns `'rescheduled'` if updated, `'still-claimed'` if another lease is still completing,
+   * or `'settled'` if the event is no longer failed/claimed.
+   */
+  rescheduleFailedEvent(
+    workspaceId: string,
+    epoch: string,
+    eventId: string,
+    nextAttemptAt: string,
+  ): 'rescheduled' | 'still-claimed' | 'settled' {
+    const changed = this.#database.driver.prepare(`
+      UPDATE outbox_event
+      SET next_attempt_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND event_id = ? AND status = 'failed'
+    `).run(nextAttemptAt, workspaceId, epoch, eventId)
+    if (changed.changes > 0) return 'rescheduled'
+    const claimed = this.#database.driver.prepare(`
+      SELECT 1
+      FROM outbox_event
+      WHERE workspace_id = ? AND epoch = ? AND event_id = ? AND status = 'claimed'
+    `).get(workspaceId, epoch, eventId)
+    return claimed !== undefined ? 'still-claimed' : 'settled'
+  }
+
   claimNext(options: ClaimOptions): OutboxClaim | undefined {
     const now = options.now.toISOString()
     const leasedUntil = new Date(options.now.getTime() + options.leaseDurationMs).toISOString()
@@ -230,5 +276,31 @@ export class OutboxRepository {
       if (this.#database.driver.inTransaction) this.#database.driver.exec('ROLLBACK')
       throw error
     }
+  }
+
+  requeueTerminalEvent(
+    workspaceId: string,
+    epoch: string,
+    eventId: string,
+    nextAttemptAt: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outbox_event SET status = 'queued', next_attempt_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND event_id = ? AND status IN ('completed', 'failed')
+    `).run(nextAttemptAt, workspaceId, epoch, eventId)
+  }
+
+  requeueTerminalEventByDedupKey(
+    workspaceId: string,
+    epoch: string,
+    kind: string,
+    dedupKey: string,
+    nextAttemptAt: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outbox_event SET status = 'queued', next_attempt_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND kind = ? AND dedup_key = ?
+        AND status IN ('completed', 'failed')
+    `).run(nextAttemptAt, workspaceId, epoch, kind, dedupKey)
   }
 }

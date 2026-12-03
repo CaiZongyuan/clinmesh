@@ -18,7 +18,7 @@ import { refundResponseSchema } from '@clinmesh/contracts/refunds'
 import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture, parsePciResponse, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { pciGoldenAmounts, pciGoldenLedger } from './fixtures/pci-golden-ledger.ts'
 import { loadDrgRules } from '../src/infrastructure/reference-data/drg-rules-package.ts'
-import { groupDrgCase } from '../src/application/drg-grouping.ts'
+import { groupDrgCase } from '../src/modules/drg-cn/index.ts'
 
 describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', () => {
   let s: PciPaymentDrgFixture

@@ -1,5 +1,5 @@
 import { inpatientDrgPayerReviewListSchema, inpatientDrgPayerReviewPreviewSchema } from '@clinmesh/contracts/inpatient-drg-payer'
-import { inpatientDepartureLabel } from '../src/app/inpatient-labels.ts'
+import { inpatientDepartureLabel } from '../src/shell/inpatient-labels.ts'
 import { expect, test } from './inpatient-drg.fixture.ts'
 import { prepareInsurancePatient as prepare, selectInsurancePatient as select, assessInsurancePatient as assess, runInsuranceQueuePaginationJourney, runInsuranceQueueInvalidTargetJourney } from './inpatient-insurance-queue.journey.ts'
 

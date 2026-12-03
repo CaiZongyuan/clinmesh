@@ -1,0 +1,160 @@
+import { createHash } from 'node:crypto'
+import { listHisOperations } from '@clinmesh/contracts/his-operations'
+import { z } from 'zod'
+
+export const DOCTOR_TASK_CONTEXT_OPERATIONS = [
+  'encounter.consultation.ask',
+  'encounter.consultation.reply.retry',
+  'encounter.clinical-document.sign.cancel',
+] as const
+
+export const syntheticAccounts = [
+  {
+    actorId: 'actor-registrar',
+    email: 'registrar@demo.clinmesh.local',
+    name: '合成挂号员',
+    practitionerId: 'practitioner-registrar',
+    roleCode: 'registrar',
+  },
+  {
+    actorId: 'actor-triage-nurse',
+    email: 'triage@demo.clinmesh.local',
+    name: '合成分诊护士',
+    practitionerId: 'practitioner-triage-nurse',
+    roleCode: 'triage-nurse',
+  },
+  {
+    actorId: 'actor-outpatient-doctor',
+    email: 'doctor@demo.clinmesh.local',
+    name: '合成门诊医生',
+    practitionerId: 'practitioner-outpatient-doctor',
+    roleCode: 'outpatient-doctor',
+  },
+  {
+    actorId: 'actor-cashier',
+    email: 'cashier@demo.clinmesh.local',
+    name: '合成收费员',
+    practitionerId: 'practitioner-cashier',
+    roleCode: 'cashier',
+  },
+  {
+    actorId: 'actor-pharmacist',
+    email: 'pharmacist@demo.clinmesh.local',
+    name: '合成药师',
+    practitionerId: 'practitioner-pharmacist',
+    roleCode: 'pharmacist',
+  },
+  ...(['inpatient-doctor', 'ward-nurse', 'medical-records', 'medical-insurance'] as const).map(roleCode => ({
+    actorId: `actor-${roleCode}`,
+    email: `${roleCode}@demo.clinmesh.local`,
+    name: ({
+      'inpatient-doctor': '合成住院医生',
+      'ward-nurse': '合成病区护士',
+      'medical-records': '合成病案人员',
+      'medical-insurance': '合成医保办人员',
+    })[roleCode],
+    practitionerId: `practitioner-${roleCode}`,
+    roleCode,
+  })),
+  {
+    actorId: 'actor-administrator',
+    email: 'admin@demo.clinmesh.local',
+    name: '合成管理员',
+    practitionerId: 'practitioner-administrator',
+    roleCode: 'administrator',
+  },
+] as const
+
+export type SyntheticAccountDefinition = (typeof syntheticAccounts)[number]
+
+export type IdentityErrorCode =
+  | 'AGENT_CLIENT_NOT_FOUND'
+  | 'AGENT_GRANT_NOT_FOUND'
+  | 'AGENT_TOKEN_INVALID'
+  | 'AUTHENTICATION_REQUIRED'
+  | 'CSRF_REJECTED'
+  | 'OPERATION_NOT_ALLOWED'
+  | 'ROLE_NOT_ALLOWED'
+
+export class IdentityError extends Error {
+  readonly code: IdentityErrorCode
+  readonly status: 401 | 403 | 404
+
+  constructor(code: IdentityErrorCode, message: string) {
+    super(message)
+    this.name = 'IdentityError'
+    this.code = code
+    this.status = code === 'AUTHENTICATION_REQUIRED' || code === 'AGENT_TOKEN_INVALID'
+      ? 401
+      : code === 'AGENT_CLIENT_NOT_FOUND' || code === 'AGENT_GRANT_NOT_FOUND'
+        ? 404
+        : 403
+  }
+}
+
+let cachedOperationCatalogHash: string | undefined
+
+export function computeOperationCatalogHash(): string {
+  if (cachedOperationCatalogHash !== undefined) return cachedOperationCatalogHash
+  cachedOperationCatalogHash = createHash('sha256').update(JSON.stringify(
+    listHisOperations().map(operation => ({
+      cliPath: operation.cliPath,
+      commandOperation: operation.commandOperation,
+      error: z.toJSONSchema(operation.error),
+      http: { method: operation.http.method, path: operation.http.path },
+      handlerOwner: operation.handlerOwner,
+      id: operation.id,
+      identities: operation.identities,
+      input: z.toJSONSchema(operation.input),
+      mode: operation.mode,
+      output: z.toJSONSchema(operation.output),
+      previewToken: operation.previewToken,
+      requirements: operation.requirements,
+      risk: operation.risk,
+      roles: operation.roles,
+      skill: operation.skill,
+      version: operation.version,
+    })),
+  )).digest('hex')
+  return cachedOperationCatalogHash
+}
+
+export function parseBearerAgentToken(authorization: string | null): string | undefined {
+  if (authorization === null) return undefined
+  const match = /^Bearer (cma_[a-f0-9]{40})$/.exec(authorization)
+  if (match === null) {
+    throw new IdentityError('AGENT_TOKEN_INVALID', 'A valid Agent Capability Grant is required')
+  }
+  return match[1]
+}
+
+export function hashAgentToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+export function evaluateAgentGrantStatus(input: {
+  readonly revokedAt: string | null
+  readonly expiresAt: string
+  readonly nowIso: string
+  readonly clientStatus: 'active' | 'disabled'
+  readonly activeEpoch: string | null
+  readonly grantEpoch: string
+  readonly catalogHash: string
+  readonly expectedCatalogHash: string
+  readonly policyVersion: number
+  readonly workspacePolicyVersion: number
+  readonly runStatus: string | null
+}): 'active' | 'expired' | 'invalidated' | 'revoked' {
+  if (input.revokedAt !== null) return 'revoked'
+  if (input.expiresAt <= input.nowIso) return 'expired'
+  if (
+    input.clientStatus !== 'active'
+    || input.activeEpoch !== input.grantEpoch
+    || input.catalogHash !== input.expectedCatalogHash
+    || input.policyVersion !== input.workspacePolicyVersion
+    || input.runStatus !== 'active'
+  ) {
+    return 'invalidated'
+  }
+  return 'active'
+}

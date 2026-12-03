@@ -13,7 +13,7 @@ import {
 import { doctorCaseHistoryDetailSchema, doctorCaseHistorySchema } from '@clinmesh/contracts/agent'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
-import { uniquePatientCaseSource } from '../src/application/outpatient-case-source.ts'
+import { createOutpatientExternalContextAdapter } from '../src/composition/outpatient-context-adapter.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import {
   createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture,
@@ -54,11 +54,11 @@ afterEach(async () => { for (const item of fixtures.splice(0)) await item.close(
 
 it('completes a new consultation and exact follow-up investigation after PCI discharge using the same patient and authorized inpatient history', async () => {
   const registrarContext = (await fixture.read('registrar', '/api/auth/context', sessionContextSchema)).actor
-  expect(uniquePatientCaseSource(fixture.runtime.database, registrarContext, stay.patientId)).toBeUndefined()
+  expect(createOutpatientExternalContextAdapter(fixture.runtime.database).readUniquePatientCaseSource(registrarContext, stay.patientId)).toBeUndefined()
 
   const departed = await fixture.depart(stay)
   expect(departed.status).toBe('departed')
-  expect(uniquePatientCaseSource(fixture.runtime.database, registrarContext, stay.patientId)?.case_id).toBe(stay.sourceCaseId)
+  expect(createOutpatientExternalContextAdapter(fixture.runtime.database).readUniquePatientCaseSource(registrarContext, stay.patientId)?.case_id).toBe(stay.sourceCaseId)
 
   const patients = await fixture.read('registrar', `/api/his/v1/patients?query=${encodeURIComponent('合成冠脉')}`, patientSearchSchema)
   const patient = patients.items.find(item => item.id === stay.patientId)

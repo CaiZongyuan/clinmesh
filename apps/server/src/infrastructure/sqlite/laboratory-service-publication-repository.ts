@@ -7,7 +7,7 @@ import {
   type CatalogInsuranceCoverage,
 } from '@clinmesh/contracts/insurance'
 import { z } from 'zod'
-import type { ActorContext } from '../../application/command-executor.ts'
+import type { ActorContext } from '../../kernel/index.ts'
 import type { ClinMeshDatabase } from './database.ts'
 import { QueuedJobScan } from './queued-job-scan.ts'
 
@@ -361,6 +361,15 @@ export class LaboratoryServicePublicationRepository {
       job.jobId,
     )
     return this.get(job.workspaceId, job.epoch, job.jobId)!
+  }
+
+  listActiveJobIds(workspaceId: string, epoch: string): string[] {
+    const rows = this.#database.driver.prepare(`
+      SELECT job_id
+      FROM laboratory_service_publication_job
+      WHERE workspace_id = ? AND epoch = ? AND status IN ('queued', 'running')
+    `).all(workspaceId, epoch) as Array<{ job_id: string }>
+    return rows.map(row => row.job_id)
   }
 
   #publicJob(row: z.infer<typeof jobRowSchema>): LaboratoryServicePublicationJob {

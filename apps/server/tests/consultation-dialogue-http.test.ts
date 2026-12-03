@@ -1,5 +1,5 @@
 import { persona, StubSyntheaProvider, signIn, startConsultationCase, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   doctorCaseDetailSchema,
   issueLaboratoryRequestResponseSchema,
@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setModelControl } from './fixtures/model-control.ts'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 

@@ -1,0 +1,512 @@
+import {
+  ARTIFACT_MAX_CONTENT_BYTES,
+  ARTIFACT_MAX_LANGUAGE_LENGTH,
+  ARTIFACT_MAX_TITLE_LENGTH,
+  WIDGET_RUNTIME_VERSION,
+  artifactKindSchema,
+  artifactSourcesArraySchema,
+  utf8ByteLength,
+  type ArtifactKind,
+  type ArtifactMutationResponse,
+  type ArtifactSource,
+  type GetArtifactDetailResponse,
+  type GetArtifactVersionResponse,
+  type ListArtifactVersionsResponse,
+  type ListArtifactsResponse,
+  type RestoreArtifactVersionRequest,
+} from '@clinmesh/contracts/artifacts'
+import type { ActorContext } from '../../../kernel/index.ts'
+import {
+  ArtifactRepository,
+  mapArtifactRow,
+  mapVersionDetailRow,
+  mapVersionSummaryRow,
+  type ArtifactRow,
+} from '../infra/artifact-repository.ts'
+import {
+  ArtifactServiceError,
+  type ArtifactServiceErrorCode,
+  type ArtifactSessionScope,
+} from '../ports.ts'
+
+export { ArtifactServiceError, type ArtifactServiceErrorCode, type ArtifactSessionScope }
+
+export type ArtifactActor = Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'> & {
+  /**
+   * Authenticated clinician role grants visible together (e.g. a dual-role doctor holding
+   * both `outpatient-doctor` and `inpatient-doctor`).
+   */
+  readonly accessibleRoleCodes?: readonly string[] | undefined
+}
+
+function resolveAllowedRoleCodes(actor: ArtifactActor): readonly string[] {
+  const allowed = actor.accessibleRoleCodes
+  if (allowed !== undefined && allowed.length > 0) {
+    return allowed.includes(actor.roleCode) ? allowed : [actor.roleCode, ...allowed]
+  }
+  return [actor.roleCode]
+}
+
+function normalizeTitle(rawTitle: string): string {
+  const trimmed = rawTitle.trim()
+  if (trimmed.length === 0) {
+    throw new ArtifactServiceError('ARTIFACT_INVALID', '产物标题不能为空。', 400)
+  }
+  if (trimmed.length > ARTIFACT_MAX_TITLE_LENGTH) {
+    throw new ArtifactServiceError(
+      'ARTIFACT_INVALID',
+      `产物标题长度不能超过 ${ARTIFACT_MAX_TITLE_LENGTH} 个字符。`,
+      400,
+    )
+  }
+  return trimmed
+}
+
+function normalizeContent(rawContent: string): string {
+  if (rawContent.trim().length === 0) {
+    throw new ArtifactServiceError('ARTIFACT_INVALID', '产物内容不能为空。', 400)
+  }
+  const bytes = utf8ByteLength(rawContent)
+  if (bytes > ARTIFACT_MAX_CONTENT_BYTES) {
+    throw new ArtifactServiceError(
+      'ARTIFACT_INVALID',
+      `产物内容体积（${bytes} 字节）超过 128 KiB 上限，请精简数据或改用摘要视图。`,
+      400,
+    )
+  }
+  return rawContent
+}
+
+function normalizeLanguage(rawLanguage: string | null | undefined): string | null {
+  if (rawLanguage === undefined || rawLanguage === null) return null
+  const trimmed = rawLanguage.trim()
+  if (trimmed.length === 0) return null
+  if (trimmed.length > ARTIFACT_MAX_LANGUAGE_LENGTH) {
+    throw new ArtifactServiceError(
+      'ARTIFACT_INVALID',
+      `代码语言标识长度不能超过 ${ARTIFACT_MAX_LANGUAGE_LENGTH} 个字符。`,
+      400,
+    )
+  }
+  return trimmed
+}
+
+function normalizeSources(rawSources: readonly ArtifactSource[] | undefined): ArtifactSource[] {
+  if (rawSources === undefined) return []
+  const parsed = artifactSourcesArraySchema.safeParse(rawSources)
+  if (!parsed.success) {
+    throw new ArtifactServiceError('ARTIFACT_INVALID', '产物来源标注格式无效或超过 24 条上限。', 400)
+  }
+  return parsed.data
+}
+
+export class ArtifactService {
+  readonly #repository: ArtifactRepository
+
+  constructor(repository: ArtifactRepository) {
+    this.#repository = repository
+  }
+
+  assertCanAccessArtifact(
+    actor: ArtifactActor,
+    artifact: ArtifactRow,
+    sessionScope?: ArtifactSessionScope,
+  ): void {
+    if (artifact.archived_at !== null) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+    }
+    const allowedRoleCodes = resolveAllowedRoleCodes(actor)
+    if (
+      artifact.workspace_id !== actor.workspaceId
+      || artifact.epoch !== actor.epoch
+      || !allowedRoleCodes.includes(artifact.role_code)
+    ) {
+      throw new ArtifactServiceError('ARTIFACT_FORBIDDEN', '无权访问其他工作区、纪元或角色的产物。', 403)
+    }
+
+    const artifactIsUnbound = artifact.encounter_id === null
+      && artifact.case_id === null
+      && artifact.patient_id === null
+    if (artifactIsUnbound && artifact.actor_id !== actor.actorId) {
+      throw new ArtifactServiceError('ARTIFACT_FORBIDDEN', '无权访问其他账号创建的通用产物。', 403)
+    }
+
+    if (sessionScope !== undefined) {
+      const sessionIsBound = sessionScope.encounterId !== null
+        || sessionScope.caseId !== null
+        || sessionScope.patientId !== null
+      if (sessionIsBound) {
+        if (
+          artifact.encounter_id !== sessionScope.encounterId
+          || artifact.case_id !== sessionScope.caseId
+          || artifact.patient_id !== sessionScope.patientId
+        ) {
+          throw new ArtifactServiceError(
+            'ARTIFACT_FORBIDDEN',
+            '跨病例/跨接诊/跨患者会话禁止读写其他病例的产物，以防止临床上下文串用。',
+            403,
+          )
+        }
+      } else if (!artifactIsUnbound) {
+        throw new ArtifactServiceError(
+          'ARTIFACT_FORBIDDEN',
+          '未绑定病例的通用会话无法直接操作绑定至特定病例或患者的产物。',
+          403,
+        )
+      }
+    }
+  }
+
+  listArtifacts(
+    actor: ArtifactActor,
+    query: {
+      encounterId?: string | null | undefined
+      caseId?: string | null | undefined
+      kind?: ArtifactKind | undefined
+      search?: string | undefined
+      limit?: number | undefined
+      cursor?: string | undefined
+    } = {},
+  ): ListArtifactsResponse {
+    const limit = Math.min(50, Math.max(1, query.limit ?? 24))
+    const rawOffset = query.cursor !== undefined ? Number(query.cursor) : 0
+    const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
+
+    const { rows, total } = this.#repository.listScopedArtifacts({
+      workspaceId: actor.workspaceId,
+      epoch: actor.epoch,
+      roleCodes: resolveAllowedRoleCodes(actor),
+      actorId: actor.actorId,
+      encounterId: query.encounterId,
+      caseId: query.caseId,
+      kind: query.kind,
+      search: query.search,
+      limit,
+      offset,
+    })
+
+    const nextOffset = offset + rows.length
+    return {
+      items: rows.map(mapArtifactRow),
+      total,
+      nextCursor: nextOffset < total ? String(nextOffset) : null,
+    }
+  }
+
+  getArtifactDetail(
+    actor: ArtifactActor,
+    artifactId: string,
+    sessionScope?: ArtifactSessionScope,
+  ): GetArtifactDetailResponse {
+    const artifact = this.#repository.getArtifactById(artifactId)
+    if (artifact === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+    }
+    this.assertCanAccessArtifact(actor, artifact, sessionScope)
+    const latestVersion = this.#repository.getVersionById(artifact.id, artifact.current_version_id)
+    if (latestVersion === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '产物当前版本记录缺失。', 404)
+    }
+    return {
+      artifact: mapArtifactRow(artifact),
+      latestVersion: mapVersionDetailRow(latestVersion),
+    }
+  }
+
+  listArtifactVersions(
+    actor: ArtifactActor,
+    artifactId: string,
+    options: {
+      sessionScope?: ArtifactSessionScope | undefined
+      limit?: number | undefined
+      cursor?: string | undefined
+      offset?: number | undefined
+    } = {},
+  ): ListArtifactVersionsResponse {
+    const artifact = this.#repository.getArtifactById(artifactId)
+    if (artifact === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+    }
+    this.assertCanAccessArtifact(actor, artifact, options.sessionScope)
+    const limit = Math.min(100, Math.max(1, options.limit ?? 50))
+    let beforeRevision: number | undefined
+    let offset = 0
+    if (options.cursor !== undefined) {
+      const revMatch = /^rev:([1-9]\d*)$/.exec(options.cursor)
+      if (revMatch?.[1] !== undefined) {
+        beforeRevision = Number(revMatch[1])
+      } else {
+        const rawOffset = Number(options.cursor)
+        if (Number.isInteger(rawOffset) && rawOffset >= 0) {
+          offset = rawOffset
+        }
+      }
+    } else if (options.offset !== undefined && Number.isInteger(options.offset) && options.offset >= 0) {
+      offset = options.offset
+    }
+    const { rows, total, hasMore } = this.#repository.listVersions(artifact.id, limit, {
+      beforeRevision,
+      offset,
+    })
+    const lastRow = rows[rows.length - 1]
+    return {
+      artifactId: artifact.id,
+      versions: rows.map(mapVersionSummaryRow),
+      total,
+      nextCursor: hasMore && lastRow !== undefined ? `rev:${lastRow.revision}` : null,
+    }
+  }
+
+  getArtifactVersion(
+    actor: ArtifactActor,
+    artifactId: string,
+    versionId: string,
+    sessionScope?: ArtifactSessionScope,
+  ): GetArtifactVersionResponse {
+    const artifact = this.#repository.getArtifactById(artifactId)
+    if (artifact === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+    }
+    this.assertCanAccessArtifact(actor, artifact, sessionScope)
+    const version = this.#repository.getVersionById(artifact.id, versionId)
+    if (version === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物版本。', 404)
+    }
+    return {
+      artifact: mapArtifactRow(artifact),
+      version: mapVersionDetailRow(version),
+    }
+  }
+
+  createArtifact(input: {
+    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>
+    scope: ArtifactSessionScope
+    originatingSessionId: string
+    originatingCallId: string | null
+    kind: ArtifactKind
+    title: string
+    content: string
+    language?: string | null | undefined
+    runtimeVersion?: string | undefined
+    sources?: readonly ArtifactSource[] | undefined
+    idempotencyScope: string
+    idempotencyKey: string
+  }): ArtifactMutationResponse {
+    const kindParsed = artifactKindSchema.safeParse(input.kind)
+    if (!kindParsed.success) {
+      throw new ArtifactServiceError('ARTIFACT_INVALID', '不支持的产物类型。', 400)
+    }
+    const title = normalizeTitle(input.title)
+    const content = normalizeContent(input.content)
+    const language = normalizeLanguage(input.language)
+    const sources = normalizeSources(input.sources)
+    const runtimeVersion = input.runtimeVersion?.trim() || WIDGET_RUNTIME_VERSION
+
+    const result = this.#repository.createArtifactTx({
+      workspaceId: input.actor.workspaceId,
+      epoch: input.actor.epoch,
+      roleCode: input.actor.roleCode,
+      actorId: input.actor.actorId,
+      encounterId: input.scope.encounterId,
+      caseId: input.scope.caseId,
+      patientId: input.scope.patientId ?? null,
+      originatingSessionId: input.originatingSessionId,
+      originatingCallId: input.originatingCallId,
+      kind: kindParsed.data,
+      title,
+      content,
+      language,
+      runtimeVersion,
+      sources,
+      idempotencyScope: input.idempotencyScope,
+      idempotencyKey: input.idempotencyKey,
+    })
+
+    if (result.conflict === 'idempotency') {
+      throw new ArtifactServiceError(
+        'ARTIFACT_CONFLICT',
+        '幂等键冲突：同一调用标识已创建过不同内容的产物。',
+        409,
+        result.artifact.current_version_id,
+      )
+    }
+
+    return {
+      artifact: mapArtifactRow(result.artifact),
+      version: mapVersionDetailRow(result.version),
+      replayed: result.replayed,
+    }
+  }
+
+  updateArtifact(input: {
+    actor: ArtifactActor
+    sessionScope?: ArtifactSessionScope | undefined
+    sourceSessionId: string | null
+    artifactId: string
+    expectedVersionId: string
+    title?: string | undefined
+    content: string
+    language?: string | null | undefined
+    runtimeVersion?: string | undefined
+    sources?: readonly ArtifactSource[] | undefined
+    idempotencyScope: string
+    idempotencyKey: string
+  }): ArtifactMutationResponse {
+    const existing = this.#repository.getArtifactById(input.artifactId)
+    if (existing === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+    }
+    this.assertCanAccessArtifact(input.actor, existing, input.sessionScope)
+
+    const currentVersion = this.#repository.getVersionById(existing.id, existing.current_version_id)
+    const title = input.title !== undefined ? normalizeTitle(input.title) : existing.title
+    const content = normalizeContent(input.content)
+    const language = input.language !== undefined
+      ? normalizeLanguage(input.language)
+      : (currentVersion?.language ?? null)
+    const sources = input.sources !== undefined
+      ? normalizeSources(input.sources)
+      : (currentVersion !== undefined ? mapVersionSummaryRow(currentVersion).sources : [])
+    const runtimeVersion = input.runtimeVersion?.trim() || existing.runtime_version || WIDGET_RUNTIME_VERSION
+
+    const appended = this.#repository.appendVersionTx({
+      artifactId: existing.id,
+      expectedVersionId: input.expectedVersionId,
+      title,
+      content,
+      language,
+      runtimeVersion,
+      sources,
+      actorId: input.actor.actorId,
+      sourceSessionId: input.sourceSessionId,
+      restoredFromVersionId: null,
+      idempotencyScope: input.idempotencyScope,
+      idempotencyKey: input.idempotencyKey,
+    })
+
+    if (!appended.ok) {
+      if (appended.code === 'not_found') {
+        throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+      }
+      if (appended.code === 'version_conflict') {
+        throw new ArtifactServiceError(
+          'ARTIFACT_CONFLICT',
+          `产物版本已变化（当前版本 ${appended.currentVersionId ?? 'unknown'}），请先重新读取最新版本后再更新。`,
+          409,
+          appended.currentVersionId,
+        )
+      }
+      throw new ArtifactServiceError(
+        'ARTIFACT_CONFLICT',
+        '幂等键冲突：同一请求键已对应不同的产物更新内容。',
+        409,
+        existing.current_version_id,
+      )
+    }
+
+    return {
+      artifact: mapArtifactRow(appended.artifact),
+      version: mapVersionDetailRow(appended.version),
+      replayed: appended.replayed,
+    }
+  }
+
+  restoreArtifactVersion(
+    actor: ArtifactActor,
+    artifactId: string,
+    targetVersionId: string,
+    input: RestoreArtifactVersionRequest,
+  ): ArtifactMutationResponse {
+    const existing = this.#repository.getArtifactById(artifactId)
+    if (existing === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+    }
+    this.assertCanAccessArtifact(actor, existing)
+
+    const targetVersion = this.#repository.getVersionById(existing.id, targetVersionId)
+    if (targetVersion === undefined) {
+      throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到要恢复的历史产物版本。', 404)
+    }
+
+    const mappedTarget = mapVersionDetailRow(targetVersion)
+    const idempotencyScope = `restore-artifact:${actor.workspaceId}:${actor.epoch}:${existing.id}`
+    const idempotencyKey = input.idempotencyKey?.trim()
+      || `restore:${existing.id}:${targetVersion.id}:${input.expectedVersionId}`
+
+    const appended = this.#repository.appendVersionTx({
+      artifactId: existing.id,
+      expectedVersionId: input.expectedVersionId,
+      title: mappedTarget.title,
+      content: mappedTarget.content,
+      language: mappedTarget.language,
+      runtimeVersion: mappedTarget.runtimeVersion,
+      sources: mappedTarget.sources,
+      actorId: actor.actorId,
+      sourceSessionId: null,
+      restoredFromVersionId: targetVersion.id,
+      idempotencyScope,
+      idempotencyKey,
+    })
+
+    if (!appended.ok) {
+      if (appended.code === 'not_found') {
+        throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
+      }
+      if (appended.code === 'version_conflict') {
+        throw new ArtifactServiceError(
+          'ARTIFACT_CONFLICT',
+          `产物已有更新版本（${appended.currentVersionId ?? 'unknown'}），请刷新历史列表后重试恢复。`,
+          409,
+          appended.currentVersionId,
+        )
+      }
+      throw new ArtifactServiceError(
+        'ARTIFACT_CONFLICT',
+        '幂等键冲突：该恢复请求键已绑定其他版本。',
+        409,
+        existing.current_version_id,
+      )
+    }
+
+    return {
+      artifact: mapArtifactRow(appended.artifact),
+      version: mapVersionDetailRow(appended.version),
+      replayed: appended.replayed,
+    }
+  }
+
+  promoteWidgetToArtifact(input: {
+    actor: ArtifactActor
+    roleCode?: string | undefined
+    sessionId: string
+    callId: string
+    scope: ArtifactSessionScope
+    title: string
+    html: string
+    sources: readonly ArtifactSource[]
+    runtimeVersion: string
+    idempotencyKey?: string | undefined
+  }): ArtifactMutationResponse {
+    const idempotencyScope = `promote-widget:${input.actor.workspaceId}:${input.actor.epoch}`
+    const idempotencyKey = input.idempotencyKey?.trim() || `${input.sessionId}:${input.callId}`
+    const persistedRoleCode = input.roleCode ?? input.actor.roleCode
+
+    return this.createArtifact({
+      actor: {
+        ...input.actor,
+        roleCode: persistedRoleCode,
+      },
+      scope: input.scope,
+      originatingSessionId: input.sessionId,
+      originatingCallId: input.callId,
+      kind: 'html',
+      title: input.title,
+      content: input.html,
+      language: 'html',
+      runtimeVersion: input.runtimeVersion,
+      sources: input.sources,
+      idempotencyScope,
+      idempotencyKey,
+    })
+  }
+}

@@ -8,8 +8,15 @@ import { inpatientChargesResponseSchema } from '@clinmesh/contracts/inpatient-cl
 import { inpatientDischargeResponseSchema, inpatientPaymentPreviewResponseSchema, inpatientPaymentResponseSchema, inpatientPaymentsSchema, inpatientRefundPreviewResponseSchema, inpatientSettlementPreviewSchema, inpatientSettlementResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { refundResponseSchema } from '@clinmesh/contracts/refunds'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createClinMeshRuntime } from '../src/runtime.ts'
-import { PaymentCollection } from '../src/application/payment-collection.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { BillingRepository, PaymentCollection } from '../src/modules/billing/index.ts'
+import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
+
+const createPaymentCollection = (database: Parameters<typeof createBillingContextAdapter>[0]) => new PaymentCollection({
+  repository: new BillingRepository(database),
+  contextPort: createBillingContextAdapter(database),
+  simulator: createBillingSimulatorAdapter(database),
+})
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
@@ -75,7 +82,7 @@ describe('住院共享资金公共 HTTP', () => {
     expect(statement.payments).toEqual([])
     expect(statement.depositFen).toBe(2_000_000_001)
     const source = statement.sources[0]!
-    const collection = new PaymentCollection(s.runtime().database), context = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const collection = createPaymentCollection(s.runtime().database), context = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
     expect(collection.attempt(context, source.id)).toMatchObject({
       ownerKind: 'inpatient', ownerId: s.admission.id, purpose: 'inpatient-deposit', amountFen: 2_000_000_001, outcome: 'success',
     })
@@ -91,7 +98,7 @@ describe('住院共享资金公共 HTTP', () => {
       previewId: preview.previewId, commitToken: preview.commitToken,
     })).json()).data
     const context = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
-    const collection = () => new PaymentCollection(s.runtime().database)
+    const collection = () => createPaymentCollection(s.runtime().database)
     expect(collection().attempt(context, payment.paymentId)).toMatchObject({
       ownerKind: 'inpatient', ownerId: s.admission.id, encounterId: s.admission.id,
       purpose: 'inpatient-deposit', initialOutcome: 'ambiguous', outcome: 'ambiguous',

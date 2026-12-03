@@ -11,8 +11,8 @@ import type { JsonChatCompletionsProvider } from '../../src/infrastructure/ai/op
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
 import { runLocalGuidelineSync } from '../../src/guideline-local-sync.ts'
 import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
-import { pciDataPackage } from '../../src/application/scenario-data/pci-data.ts'
-import { sourceArtifactHash } from '../../src/application/scenario-data/provider.ts'
+import { pciDataPackage } from '../../src/modules/case-simulation/index.ts'
+import { sourceArtifactHash } from '../../src/modules/case-simulation/index.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from './consultation.ts'
 import { syntheticGuidelinePdf } from './synthetic-guideline-pdf.ts'
 

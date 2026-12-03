@@ -3,15 +3,15 @@ import {
   SYNTHETIC_PACKAGE_INSERT_DISCLAIMER,
   medicationPackageInsertSchema,
 } from '@clinmesh/contracts/medication-safety'
-import { createHospitalBaseline } from '../src/application/scenario-data/hospital-baseline.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+import { createHospitalBaseline } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
-} from '../src/application/scenario-data/medical-service-snapshot.ts'
-import { standardMedicationRoutes, standardMedicationSafety } from '../src/application/scenario-data/standard-medications.ts'
-import { standardMedicationPackageInsert } from '../src/application/scenario-data/medication-package-inserts.ts'
-import { inpatientMedicationConfigSchema, inpatientMedicationMissingFields } from '../src/application/inpatient-medication-config.ts'
+} from '../src/modules/hospital-catalog/index.ts'
+import { standardMedicationRoutes, standardMedicationSafety } from '../src/modules/hospital-catalog/index.ts'
+import { standardMedicationPackageInsert } from '../src/modules/hospital-catalog/index.ts'
+import { inpatientMedicationConfigSchema, inpatientMedicationMissingFields } from '../src/modules/hospital-catalog/index.ts'
 
 describe('synthetic medication package inserts and clinical rule alignment', () => {
   const baseline = createHospitalBaseline(

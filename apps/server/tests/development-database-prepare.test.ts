@@ -1,8 +1,12 @@
+import { execFile } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { prepareDevelopmentDatabases, prepareDevelopmentEnvironment } from '../src/development-database-prepare.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createDrgReferenceFixture, writeDrgCompactFixtureIndex } from './fixtures/drg-reference.ts'
@@ -67,12 +71,85 @@ describe('development database preparation', () => {
     })
     expect(verifyReferenceDatabase(reference)).toMatchObject({ schemaVersion: 11 })
     reference.close()
+  })
 
-    const packageJson = JSON.parse(await readFile(join(process.cwd(), 'package.json'), 'utf8')) as {
+  it('wires dev startup scripts to Turbo-cached @clinmesh/web builds while keeping db:prepare and server runtime outside Turbo', async () => {
+    const serverPackageJson = JSON.parse(await readFile(join(process.cwd(), 'package.json'), 'utf8')) as {
       scripts: Record<string, string>
     }
-    expect(packageJson.scripts.dev).toContain('pnpm db:prepare')
-    expect(packageJson.scripts['dev:prepared']).toContain('pnpm db:prepare --migrations-only')
+    const rootPackageJson = JSON.parse(await readFile(join(process.cwd(), '../../package.json'), 'utf8')) as {
+      scripts: Record<string, string>
+    }
+    const turboConfig = JSON.parse(await readFile(join(process.cwd(), '../../turbo.json'), 'utf8')) as {
+      tasks: {
+        build?: {
+          cache?: boolean
+          dependsOn?: string[]
+          outputs?: string[]
+        }
+      }
+    }
+
+    expect(turboConfig.tasks.build?.cache).not.toBe(false)
+    expect(turboConfig.tasks.build?.dependsOn).toContain('^build')
+    expect(turboConfig.tasks.build?.outputs).toContain('dist/**')
+
+    expect(rootPackageJson.scripts['dev:server']).toBe('pnpm --filter @clinmesh/server dev')
+
+    for (const [scriptName, expectedPrepare, expectWatch] of [
+      ['dev', 'pnpm db:prepare', true],
+      ['dev:prepared', 'pnpm db:prepare --migrations-only', false],
+    ] as const) {
+      const script = serverPackageJson.scripts[scriptName]
+      expect(script).toBeDefined()
+      expect(script).not.toContain('pnpm --filter @clinmesh/web build')
+
+      const stages = script!.split('&&').map(stage => stage.trim())
+      expect(stages).toHaveLength(3)
+      const [webBuildStage, prepareStage, runtimeStage] = stages
+      expect(webBuildStage).toMatch(/^turbo run build\b/)
+      expect(webBuildStage).toContain('--filter=@clinmesh/web')
+      expect(webBuildStage).toContain('--ui=stream')
+      expect(prepareStage).toBe(expectedPrepare)
+      expect(runtimeStage).not.toContain('turbo')
+      expect(runtimeStage).toContain('src/index.ts')
+      expect(runtimeStage?.includes('watch')).toBe(expectWatch)
+    }
+  })
+
+  it('shares the Web build cache between startup and root builds while tracking the Vite build mode and shared TypeScript config', async () => {
+    const turbo = createRequire(import.meta.url).resolve('turbo')
+    const planSchema = z.object({
+      tasks: z.array(z.object({
+        taskId: z.string(),
+        hash: z.string().min(1),
+        inputs: z.record(z.string(), z.string()),
+      })),
+    })
+    const run = promisify(execFile)
+
+    async function planWebBuild(cwd: string, nodeEnv: string, ...flags: string[]) {
+      const { stdout } = await run(process.execPath, [turbo, 'run', 'build', '--dry=json', ...flags], {
+        cwd,
+        env: { ...process.env, NODE_ENV: nodeEnv },
+      })
+      const plan = planSchema.parse(JSON.parse(stdout))
+      return plan.tasks.find(task => task.taskId === '@clinmesh/web#build')
+    }
+
+    const serverDirectory = process.cwd()
+    const repositoryRoot = join(serverDirectory, '../..')
+    const filter = ['--filter=@clinmesh/web', '--ui=stream']
+    const [rootBuild, productionBuild, developmentBuild] = await Promise.all([
+      planWebBuild(repositoryRoot, 'production'),
+      planWebBuild(serverDirectory, 'production', ...filter),
+      planWebBuild(serverDirectory, 'development', ...filter),
+    ])
+    expect(rootBuild?.hash).toBeDefined()
+    expect(productionBuild?.hash).toBe(rootBuild?.hash)
+    expect(developmentBuild?.hash).toBeDefined()
+    expect(developmentBuild?.hash).not.toBe(productionBuild?.hash)
+    expect(Object.keys(productionBuild?.inputs ?? {})).toContain('../../tsconfig.base.json')
   })
 
   it('prepares DRG materials during normal startup with an existing clinical reference release', async () => {
@@ -404,7 +481,8 @@ describe('development database preparation', () => {
       `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'requested'); process.exit(1)\n`)
     const publicKey = Buffer.alloc(32)
     const publicKeySha256 = createHash('sha256').update(publicKey).digest('hex')
-    await writeFile(join(directory, 'reference-data.lock.json'), JSON.stringify({
+    await mkdir(join(directory, 'data/manifests'), { recursive: true })
+    await writeFile(join(directory, 'data/manifests/reference-data.lock.json'), JSON.stringify({
       schemaVersion: 1, retrievedAt: '2026-10-22T00:00:00.000Z',
       cli: { package: 'cn-health', version: '0.5.2' },
       compositeRelease: { createdAt: '2026-10-22T00:00:00.000Z', releaseId: 'synthetic-clinical-reference', schemaVersion: '1' },

@@ -34,11 +34,15 @@ import {
   inpatientSurgeryResponseSchema,
   inpatientSurgerySchema,
 } from '@clinmesh/contracts/inpatient-surgery'
-import { createDevReflectionRuntime } from '../src/application/agent-dev-reflection.ts'
+import {
+  assertBoundPatientScopeForOperation,
+  resolveAuthoritativeSessionScope,
+} from '../src/composition/agent-scope-resolver.ts'
 import {
   APPROVAL_SUMMARY_MAP,
   APPROVAL_TITLE_MAP,
   canonicalIdempotencyInputHash,
+  createDevReflectionRuntime,
   createProductionHisToolsBundle,
   deriveDeterministicIdempotencyKey,
   formatApprovalSummary,
@@ -46,12 +50,8 @@ import {
   hisOpToToolName,
   stripDynamicVersionFields,
   type EphemeralHisAuthContext,
-} from '../src/application/agent-his-tools.ts'
-import {
-  assertBoundPatientScopeForOperation,
-  resolveAuthoritativeSessionScope,
-} from '../src/application/agent-scope-resolver.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+} from '../src/modules/agent-runtime/index.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {

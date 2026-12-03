@@ -7,7 +7,7 @@ import { afterEach, expect, it } from 'vitest'
 import { create } from 'tar'
 import { runGuidelinePrepare } from '../src/guideline-prepare.ts'
 import { runGuidelineSync } from '../src/guideline-sync.ts'
-import { guidelineCorpusStatistics, isGuidelinePassageUsable, type GuidelineDocument, type GuidelinePassage } from '../src/application/guideline-corpus.ts'
+import { guidelineCorpusStatistics, isGuidelinePassageUsable, type GuidelineDocument, type GuidelinePassage } from '../src/modules/cds/index.ts'
 import { defaultGuidelineReleaseOverlay } from '../src/infrastructure/guidelines/guideline-release-overlay.ts'
 import { GuidelineCorpus, guidelineSourceDefinitionSchema } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { createGuidelineReleaseFixture, guidelineDigest } from './fixtures/guideline-release.ts'
@@ -589,7 +589,7 @@ it.each([['../escape', '0'], ['/absolute', '0'], ['linked', '1'], ['symlink', '2
 })
 
 it('内置 guidelines-2026-10-26-v1 覆盖层对全部 58 项来源做 1:1 标注并在 SQLite FTS 与按页读取中验证 coronary-20-2021 第 4 页净文本勘误', async () => {
-  const referenceDir = join(import.meta.dirname, '../reference-data')
+  const referenceDir = join(import.meta.dirname, '../../../data/manifests')
   const manifest = JSON.parse(await readFile(join(referenceDir, 'guideline-release-manifest.json'), 'utf8')) as {
     packageId: string
     releaseId: string

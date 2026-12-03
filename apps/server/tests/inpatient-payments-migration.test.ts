@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { z } from 'zod'
-import { CommandExecutor, type ActorContext } from '../src/application/command-executor.ts'
-import { RefundLedger } from '../src/application/refund-ledger.ts'
+import { CommandExecutor, type ActorContext } from '../src/kernel/index.ts'
+import { BillingRepository, RefundLedger } from '../src/modules/billing/index.ts'
+import { createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
@@ -47,7 +48,7 @@ it('非空住院资金迁移适配旧退款，原入金、冻结账、归档JSON
     expect(applyMigrations(database, prePaymentCutoverMigrations(database)).applied).toEqual(files.filter(file=>file>=target))
     // Later migrations may add columns; every original column and row must remain unchanged.
     for (const {table,columns,rows} of before) expect(database.driver.prepare(`SELECT ${columns} FROM ${table}`).all()).toEqual(rows)
-    const ledger = new RefundLedger(database)
+    const ledger = new RefundLedger({ repository: new BillingRepository(database), simulator: createBillingSimulatorAdapter(database) })
     expect(ledger.balance(context,{kind:'inpatient-deposit',id:'legacy-deposit',amountFen:10000})).toMatchObject({refundedFen:6000,reservedFen:0,refundableFen:4000})
     expect(ledger.attempts(context,'inpatient','legacy')).toMatchObject([{refundId:'legacy-refund',sourceId:'legacy-deposit',amountFen:6000,outcome:'success'}])
     expect(database.driver.prepare('SELECT COUNT(*) AS count FROM inpatient_payment_attempt').get()).toEqual({count:0})

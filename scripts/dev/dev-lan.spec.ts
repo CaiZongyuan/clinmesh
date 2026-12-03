@@ -83,9 +83,11 @@ describe('createLanDevelopmentPlan', () => {
         {
           args: ['--filter', '@clinmesh/server', 'dev:prepared'],
           environment: {
+            CLINMESH_SUPERVISED_RESTART: '1',
             CLINMESH_TRUSTED_ORIGINS: 'http://127.0.0.1:51868,http://127.0.0.1:51888,http://localhost:51888,http://192.168.1.23:51888',
           },
           name: 'Server',
+          restartOnExitCodes: [75],
         },
         {
           args: ['dev:web', '--', '--host', '0.0.0.0'],

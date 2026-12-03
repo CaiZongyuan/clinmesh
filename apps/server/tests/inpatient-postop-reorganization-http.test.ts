@@ -40,11 +40,11 @@ import {
   orderSetTemplateListSchema,
 } from '@clinmesh/contracts/order-set-templates'
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 type ClinMeshRuntime = Awaited<ReturnType<typeof createClinMeshRuntime>>
 
@@ -560,7 +560,7 @@ describe('手术通知单停续术前医嘱策略与术后成套医嘱模板重�
          VALUES(?,?,'req-pre0123','adm-1',1,'requested','{}',?,'升级前已有申请',?,'doctor','org-1')`,
       ).run(scope.workspaceId, scope.epoch, now, now)
 
-      expect(applyMigrations(db).applied).toEqual([migrationFile, '0124_agent-artifacts.sql'])
+      expect(applyMigrations(db).applied).toEqual([migrationFile, '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql'])
       expect(db.driver.pragma('foreign_key_check')).toEqual([])
       const row = z.object({ preop_order_policy: z.literal('continue-active') }).parse(
         db.driver.prepare("SELECT preop_order_policy FROM inpatient_surgery_request WHERE request_id = 'req-pre0123'").get(),

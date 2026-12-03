@@ -22,7 +22,7 @@ import {
   startVisitResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   insurancePreviewResponseSchema,
   insuranceResponseSchema,

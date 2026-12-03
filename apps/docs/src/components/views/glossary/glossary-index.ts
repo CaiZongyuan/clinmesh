@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import CpuIcon from 'kubai-icons-react/line/icons/cpu'
+import DatabaseIcon from 'kubai-icons-react/line/icons/database'
 import FlaskConicalIcon from 'kubai-icons-react/line/icons/flask'
 import StethoscopeIcon from 'kubai-icons-react/line/icons/stethoscope'
 import type {
@@ -17,7 +18,7 @@ export interface ContextVisual {
   readonly shortZh: string
   readonly nameZh: string
   readonly nameEn: string
-  readonly badgeVariant: 'info' | 'warning' | 'success'
+  readonly badgeVariant: 'info' | 'warning' | 'success' | 'secondary'
   readonly textClass: string
   readonly bgSoftClass: string
   readonly borderClass: string
@@ -41,6 +42,20 @@ export const CONTEXT_VISUALS: Readonly<Record<GlossaryContextId, ContextVisual>>
     ringClass: 'ring-info/40',
     dotClass: 'bg-info',
     Icon: StethoscopeIcon,
+  },
+  'data-governance': {
+    id: 'data-governance',
+    shortZh: '数据治理',
+    nameZh: '数据资产与治理域',
+    nameEn: 'Data Assets & Governance',
+    badgeVariant: 'secondary',
+    textClass: 'text-primary',
+    bgSoftClass: 'bg-primary/10',
+    borderClass: 'border-primary/30',
+    borderStrongClass: 'border-primary',
+    ringClass: 'ring-primary/40',
+    dotClass: 'bg-primary',
+    Icon: DatabaseIcon,
   },
   simulation: {
     id: 'simulation',

@@ -62,9 +62,9 @@ docker buildx imagetools inspect ghcr.io/caizongyuan/cn-health-synthea-localizer
 | 实际失败点 | 当前应查的 owner | 不能直接推出的结论 |
 | --- | --- | --- |
 | `pnpm synthea:up` 拉取、创建或健康等待失败 | `scripts/synthea-runtime.ts`、`compose.synthea-provider.yaml`、Docker Desktop/Registry 响应 | 不能直接归为患者病历生成逻辑错误；需要具体 daemon、架构、网络、资源与健康错误 |
-| Provider 健康，但“生成患者”任务失败 | `apps/server/src/infrastructure/scenario-generation/synthea-provider.ts`、[生成任务服务](../../apps/server/src/application/scenario-data/scenario-data-service.ts)、`apps/synthea-provider/ProviderServer.java` | 需要区分连接、超时、定向条件不满足、无合格本次就诊、响应或来源合同校验；不能只因主页面能打开就认定 Provider 可用 |
-| 患者已生成，“生成患者档案”或 Brief 失败 | [Patient Persona 服务](../../apps/server/src/application/patient-persona-service.ts)、[运行时模型装配](../../apps/server/src/runtime.ts)、[部署的 AI 阶段](../guides/deployment.md) | 这是后续 AI 模型配置、调用或输出验证阶段，不能直接归因于 Synthea 镜像平台 |
-| Brief 已成功，但不能开始门诊 | [病例就诊服务](../../apps/server/src/application/synthetic-case-visit-service.ts)及当前病例状态 | 需要看病例 revision、档案选择和业务错误；不属于 Docker 平台证明能够解决的问题 |
+| Provider 健康，但“生成患者”任务失败 | `apps/server/src/infrastructure/scenario-generation/synthea-provider.ts`、[生成任务服务](../../apps/server/src/modules/case-simulation/application/scenario-data-service.ts)、`apps/synthea-provider/ProviderServer.java` | 需要区分连接、超时、定向条件不满足、无合格本次就诊、响应或来源合同校验；不能只因主页面能打开就认定 Provider 可用 |
+| 患者已生成，“生成患者档案”或 Brief 失败 | [Patient Persona 服务](../../apps/server/src/modules/case-simulation/application/patient-persona-service.ts)、[运行时模型装配](../../apps/server/src/runtime.ts)、[部署的 AI 阶段](../guides/deployment.md) | 这是后续 AI 模型配置、调用或输出验证阶段，不能直接归因于 Synthea 镜像平台 |
+| Brief 已成功，但不能开始门诊 | [病例就诊服务](../../apps/server/src/modules/case-simulation/application/synthetic-case-visit-service.ts)及当前病例状态 | 需要看病例 revision、档案选择和业务错误；不属于 Docker 平台证明能够解决的问题 |
 
 ## 当前 Linux 基线的实际验证
 

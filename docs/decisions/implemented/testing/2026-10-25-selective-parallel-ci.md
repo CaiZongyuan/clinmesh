@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 注：本文确立的保守净差异分流、主线全量兜底、`verify` 失败关闭、Tailwind 候选扫描指纹与 `@surgery-flow` 无分片隔离继续有效；原四组 2 分片与单机 `e2e` 布局已由 [CI 五组扩容分片、持久化缓存与服务端测试模板快照隔离](2026-12-03-ci-sharding-caching-and-server-test-snapshot.md) 扩展并部分取代。
+
 ## Problem
 
 若每次 PR 提交都在单台 runner 上串行跑完整个仓库的检查、全量 Server Vitest、双版本浏览器合同与 Web E2E，纯文档微调、独立脚本测试或追加文档后的同 PR 二次推送都要支付完整关键路径等待；反之，若仅按改动后缀名或静态 import 图跳过测试，又会漏掉动态 Vite 构建、跨文件 HTTP 消费者以及仓库根 Tailwind 扫描（文档或其他组测试中新增候选 class 可能改变运行时生成的 CSS）。此外，覆盖十阶段临床写入、助手核对与多宽主题矩阵的手术全程浏览器旅程（`@surgery-flow`）在与其他浏览器用例同 runner 并发争抢资源时易在末尾耗尽单测时限，而全局降为单 worker 或拉长超时则会拖慢整套套件并削弱卡死检测。

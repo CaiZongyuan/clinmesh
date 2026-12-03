@@ -32,20 +32,18 @@ import {
   testLlmProviderResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   AgentDoc,
   AgentSessionService,
-  SESSION_HISTORY_WINDOW_LIMIT,
-} from '../src/application/agent-session-service.ts'
-import {
+  ArtifactRepository,
+  ArtifactService,
+  ClinMeshDevReflectionsDoc,
   ClinMeshPendingApprovalsDoc,
   ClinMeshUiBridgeDoc,
-} from '../src/application/agent-his-tools.ts'
-import { ClinMeshDevReflectionsDoc } from '../src/application/agent-dev-reflection.ts'
-import { ArtifactService } from '../src/application/artifact-service.ts'
+  SESSION_HISTORY_WINDOW_LIMIT,
+} from '../src/modules/agent-runtime/index.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
-import { ArtifactRepository } from '../src/infrastructure/sqlite/artifact-repository.ts'
 import {
   classifyLlmError,
   ClinMeshProviderRegistry,
@@ -2543,6 +2541,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       })
       expect(sendRes.status).toBe(202)
       expect(runtime.agentSessions.activeHisAuthCount).toBe(1)
+      expect(runtime.agentSessions.activeActorRolesCount).toBe(1)
 
       const stopRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/stop`, {
         method: 'POST',
@@ -2550,6 +2549,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       })
       expect(stopRes.status).toBe(200)
       expect(runtime.agentSessions.activeHisAuthCount).toBe(0)
+      expect(runtime.agentSessions.activeActorRolesCount).toBe(0)
 
       // Verify the provider session has ZERO residual ephemeral bindings
       const providerRevs = runtime.database.driver.prepare(`
@@ -2568,6 +2568,26 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         }
       }
       expect(checkedProviderSessions).toBeGreaterThanOrEqual(1)
+
+      // Verify close() also wipes activeActorRolesCount symmetrically (#655)
+      const secondSendRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+          [LLM_RUNTIME_HEADERS.provider]: 'mock',
+          [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+        },
+        body: JSON.stringify({ content: '验证 close 对称清理角色缓存' }),
+      })
+      expect(secondSendRes.status).toBe(202)
+      expect(runtime.agentSessions.activeActorRolesCount).toBe(1)
+      releaseSlowTurn()
+      await runtime.agentSessions.close()
+      expect(runtime.agentSessions.activeHisAuthCount).toBe(0)
+      expect(runtime.agentSessions.activeActorRolesCount).toBe(0)
     } finally {
       releaseSlowTurn()
     }

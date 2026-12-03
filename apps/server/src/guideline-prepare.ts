@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { parseArgs } from 'node:util'
 import { extract } from 'tar'
 import { defaultGuidelineDatabasePath, guidelineDeploymentPolicySchema, guidelineLocalEvaluationSchema, guidelineNonCommercialUseSchema, readServerEnvironment } from './config.ts'
-import { guidelineCorpusStatistics, isGuidelinePassageUsable, isGuidelineSourceUsable, type GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import { guidelineCorpusStatistics, isGuidelinePassageUsable, isGuidelineSourceUsable, type GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
 import { inspectGuidelineDocuments } from './infrastructure/sqlite/guideline-corpus-check.ts'
 import { guidelinePathSchema, guidelineReleaseLockSchema, inspectGuidelineRelease,
@@ -133,7 +133,7 @@ async function download(artifact: GuidelineReleaseLock['artifact'], outputPath: 
 
 export async function runGuidelinePrepare(options: GuidelinePrepareOptions) {
   if (options.checkOnly && (options.restoreSourceIds?.length ?? 0) > 0) throw new Error('Guideline restore cannot be combined with read-only checking')
-  const lockPath = resolve(options.lockPath ?? resolve(import.meta.dirname, '../reference-data/guideline-release.lock.json'))
+  const lockPath = resolve(options.lockPath ?? resolve(import.meta.dirname, '../../../data/manifests/guideline-release.lock.json'))
   if ((await lstat(lockPath)).size > 2 * 1024 * 1024) throw new Error('Guideline release lock exceeds 2 MiB')
   const lock = guidelineReleaseLockSchema.parse(JSON.parse(await readFile(lockPath, 'utf8')))
   const installDirectory = resolve(options.installDirectory ?? join(dirname(resolve(options.databasePath)), 'guidelines'))

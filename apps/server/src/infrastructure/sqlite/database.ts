@@ -32,10 +32,14 @@ import {
 
 const MIGRATION_FILE_PATTERN = /^\d{4}_[a-z0-9-]+\.sql$/
 
+export type SqliteSynchronousMode = 'FULL' | 'NORMAL' | 'OFF'
+
 export interface OpenDatabaseOptions {
   databasePath: string
   busyTimeoutMs: number
   performanceObserver?: SqlitePerformanceObserver
+  /** Test-only SQLite synchronous mode override; omitted in production to keep default FULL durability. */
+  synchronous?: SqliteSynchronousMode
 }
 
 export interface DatabaseDiagnostics {
@@ -87,6 +91,18 @@ export function isInMemorySqlitePath(databasePath: string): boolean {
   return lower.startsWith('file::memory:') || /[?&]mode=memory(?:&|$)/.test(lower)
 }
 
+function readSchemaVersion(driver: Database.Database): number {
+  const hasMigrationTable = driver.prepare(`
+    SELECT 1 AS present FROM sqlite_schema
+    WHERE type = 'table' AND name = 'schema_migration'
+  `).get() !== undefined
+  return hasMigrationTable
+    ? (driver.prepare(
+        'SELECT COUNT(*) AS count FROM schema_migration',
+      ).get() as { count: number }).count
+    : 0
+}
+
 export class ClinMeshDatabase {
   readonly driver: Database.Database
   readonly databasePath: string
@@ -106,15 +122,7 @@ export class ClinMeshDatabase {
   }
 
   diagnostics(): DatabaseDiagnostics {
-    const hasMigrationTable = this.driver.prepare(`
-      SELECT 1 AS present FROM sqlite_schema
-      WHERE type = 'table' AND name = 'schema_migration'
-    `).get() !== undefined
-    const schemaVersion = hasMigrationTable
-      ? (this.driver.prepare(
-          'SELECT COUNT(*) AS count FROM schema_migration',
-        ).get() as { count: number }).count
-      : 0
+    const schemaVersion = readSchemaVersion(this.driver)
 
     return {
       busyTimeoutMs: Number(this.driver.pragma('busy_timeout', { simple: true })),
@@ -126,6 +134,15 @@ export class ClinMeshDatabase {
   }
 }
 
+interface LoadedMigrationEntry {
+  readonly checksum: string
+  readonly file: string
+  readonly sql: string
+}
+
+let cachedDefaultMigrationDirectory: string | undefined
+let cachedDefaultMigrations: readonly LoadedMigrationEntry[] | undefined
+
 function defaultMigrationDirectory(): string {
   // 先按本模块自身位置解析，调用方在任何 cwd（如 turbo 从 apps/dsh-web 跑测试）都能找到迁移目录。
   const moduleDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../../../drizzle')
@@ -135,10 +152,34 @@ function defaultMigrationDirectory(): string {
   return resolve(process.cwd(), 'apps/server/drizzle')
 }
 
+function loadMigrationEntries(migrationDirectory: string): readonly LoadedMigrationEntry[] {
+  const resolvedDirectory = resolve(migrationDirectory)
+  const defaultDirectory = resolve(defaultMigrationDirectory())
+  if (
+    resolvedDirectory === defaultDirectory
+    && cachedDefaultMigrations !== undefined
+    && cachedDefaultMigrationDirectory === defaultDirectory
+  ) {
+    return cachedDefaultMigrations
+  }
+  const entries = readdirSync(resolvedDirectory)
+    .filter(file => MIGRATION_FILE_PATTERN.test(file))
+    .toSorted()
+    .map((file) => {
+      const sql = readFileSync(resolve(resolvedDirectory, file), 'utf8')
+      return { checksum: migrationChecksum(sql), file, sql }
+    })
+  if (resolvedDirectory === defaultDirectory) {
+    cachedDefaultMigrationDirectory = defaultDirectory
+    cachedDefaultMigrations = entries
+  }
+  return entries
+}
+
 export function expectedSchemaVersion(
   migrationDirectory = defaultMigrationDirectory(),
 ): number {
-  return readdirSync(migrationDirectory).filter(file => MIGRATION_FILE_PATTERN.test(file)).length
+  return loadMigrationEntries(migrationDirectory).length
 }
 
 function canonicalize(value: unknown): unknown {
@@ -242,11 +283,31 @@ async function removeDatabaseArtifacts(databasePath: string): Promise<void> {
   ])
 }
 
-export function openConfiguredSqliteDriver(databasePath: string, busyTimeoutMs: number): Database.Database {
+const ALLOWED_SYNCHRONOUS_PRAGMAS: Record<SqliteSynchronousMode, string> = {
+  FULL: 'synchronous = FULL',
+  NORMAL: 'synchronous = NORMAL',
+  OFF: 'synchronous = OFF',
+}
+
+export function applySqliteSynchronousMode(
+  driver: Database.Database,
+  synchronous: SqliteSynchronousMode,
+): void {
+  driver.pragma(ALLOWED_SYNCHRONOUS_PRAGMAS[synchronous])
+}
+
+export function openConfiguredSqliteDriver(
+  databasePath: string,
+  busyTimeoutMs: number,
+  synchronous?: SqliteSynchronousMode,
+): Database.Database {
   const driver = new Database(databasePath)
   try {
     driver.pragma('foreign_keys = ON')
     driver.pragma('journal_mode = WAL')
+    if (synchronous !== undefined) {
+      applySqliteSynchronousMode(driver, synchronous)
+    }
     driver.pragma(`busy_timeout = ${busyTimeoutMs}`)
     return driver
   } catch (error) {
@@ -261,7 +322,7 @@ export function openClinMeshDatabase(options: OpenDatabaseOptions): ClinMeshData
   if (!inMemory) {
     mkdirSync(dirname(resolvedPath), { recursive: true })
   }
-  const driver = openConfiguredSqliteDriver(resolvedPath, options.busyTimeoutMs)
+  const driver = openConfiguredSqliteDriver(resolvedPath, options.busyTimeoutMs, options.synchronous)
   try {
     return new ClinMeshDatabase(
       options.performanceObserver === undefined
@@ -291,9 +352,8 @@ export function applyMigrations(
       applied_at TEXT NOT NULL
     ) STRICT
   `)
-  const migrationFiles = readdirSync(migrationDirectory)
-    .filter(file => MIGRATION_FILE_PATTERN.test(file))
-    .toSorted()
+  const migrationEntries = loadMigrationEntries(migrationDirectory)
+  const migrationFiles = migrationEntries.map(entry => entry.file)
   if (options.paymentCutover === undefined && migrationFiles.includes(paymentCutoverMigration)
     && database.driver.prepare('SELECT 1 FROM schema_migration WHERE migration_id=?').get(paymentCutoverMigration) === undefined) {
     assertPaymentUpgradeAllowed(database)
@@ -322,13 +382,13 @@ export function applyMigrations(
         .filter(row => !migrationFiles.includes(row.migration_id))
       if (unknown.length > 0) throw new Error(`PAYMENT_CUTOVER_UNKNOWN_MIGRATION: ${unknown.map(row => row.migration_id).join(', ')}`)
     }
-    for (const migrationFile of migrationFiles) {
-      const sql = readFileSync(resolve(migrationDirectory, migrationFile), 'utf8')
-      const checksum = migrationChecksum(sql)
+    for (const entry of migrationEntries) {
+      const { checksum, file: migrationFile, sql } = entry
       const existing = lookup.get(migrationFile) as { checksum: string } | undefined
 
       if (existing !== undefined) {
-        if (!matchesMigrationChecksum(sql, existing.checksum)
+        if (existing.checksum !== checksum
+          && !matchesMigrationChecksum(sql, existing.checksum)
           && !matchesEarlyIncrementalRecordingMigration(migrationFile, sql, existing.checksum)) {
           throw new Error(`Applied migration checksum changed: ${migrationFile}`)
         }
@@ -374,7 +434,7 @@ export function applyMigrations(
 
   return {
     applied,
-    schemaVersion: database.diagnostics().schemaVersion,
+    schemaVersion: readSchemaVersion(database.driver),
     ...(cutover === undefined ? {} : { cutover }),
   }
 }
@@ -384,9 +444,8 @@ export function verifyMigrations(
   migrationDirectory = defaultMigrationDirectory(),
   options: { allowRetiredRegistrationAuthority?: boolean } = {},
 ): MigrationResult {
-  const migrationFiles = readdirSync(migrationDirectory)
-    .filter(file => MIGRATION_FILE_PATTERN.test(file))
-    .toSorted()
+  const migrationEntries = loadMigrationEntries(migrationDirectory)
+  const migrationFiles = migrationEntries.map(entry => entry.file)
   const hasMigrationTable = database.driver.prepare(`
     SELECT 1 AS present FROM sqlite_schema
     WHERE type = 'table' AND name = 'schema_migration'
@@ -397,17 +456,15 @@ export function verifyMigrations(
   const rows = database.driver.prepare(`
     SELECT migration_id, checksum FROM schema_migration ORDER BY migration_id
   `).all() as Array<{ checksum: string; migration_id: string }>
-  const expected = new Map(migrationFiles.map((migrationFile) => {
-    const sql = readFileSync(resolve(migrationDirectory, migrationFile), 'utf8')
-    return [migrationFile, sql] as const
-  }))
+  const expected = new Map(migrationEntries.map(entry => [entry.file, entry] as const))
   for (const row of rows) {
-    const sql = expected.get(row.migration_id)
-    if (sql === undefined) {
+    const entry = expected.get(row.migration_id)
+    if (entry === undefined) {
       throw new Error(`Database migration is unknown to this release: ${row.migration_id}`)
     }
-    if (!matchesMigrationChecksum(sql, row.checksum)
-      && !matchesEarlyIncrementalRecordingMigration(row.migration_id, sql, row.checksum)) {
+    if (row.checksum !== entry.checksum
+      && !matchesMigrationChecksum(entry.sql, row.checksum)
+      && !matchesEarlyIncrementalRecordingMigration(row.migration_id, entry.sql, row.checksum)) {
       throw new Error(`Applied migration checksum changed: ${row.migration_id}`)
     }
   }

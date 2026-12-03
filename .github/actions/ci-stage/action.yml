@@ -18,12 +18,24 @@ runs:
         CI_STAGE: ${{ inputs.stage }}
         CI_SHARD: ${{ inputs.shard }}
     # restore 抛出的异常会令步骤失败；缓存故障只放弃复用，仍须执行检查。
-    - if: steps.fingerprint.outputs.key != ''
+    - id: ci-success
+      if: steps.fingerprint.outputs.key != ''
       continue-on-error: true
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/ci-success
         key: ${{ steps.fingerprint.outputs.key }}
+    - id: playwright-version
+      if: steps.ci-success.outputs.cache-hit != 'true' && (inputs.stage == 'browser' || inputs.stage == 'e2e')
+      run: node scripts/ci/ci.ts playwright-version
+      shell: bash
+    - id: playwright-cache
+      if: steps.ci-success.outputs.cache-hit != 'true' && (inputs.stage == 'browser' || inputs.stage == 'e2e') && steps.playwright-version.outputs.version != ''
+      continue-on-error: true
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
     - id: run
       run: node scripts/ci/ci.ts run "$CI_STAGE" "$CI_SHARD"
       shell: bash
@@ -31,6 +43,7 @@ runs:
         CI_STAGE: ${{ inputs.stage }}
         CI_SHARD: ${{ inputs.shard }}
         CI_SUCCESS_DIR: ${{ runner.temp }}/ci-success
+        CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
     - if: steps.run.outputs.saved == 'true'
       uses: actions/cache/save@v4
       with:

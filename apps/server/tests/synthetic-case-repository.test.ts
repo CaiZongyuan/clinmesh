@@ -6,9 +6,9 @@ import {
   syntheticPatientProfileSchema,
 } from '@clinmesh/contracts/scenario'
 import { afterEach, describe, expect, it } from 'vitest'
-import { canonicalJsonHash } from '../src/application/scenario-data/canonical-json.ts'
-import { compileSyntheaIndexCase } from '../src/application/scenario-data/synthea-index-case.ts'
-import { createSyntheticPatientProfiles } from '../src/application/scenario-data/synthetic-patient-profile.ts'
+import { canonicalJsonHash } from '../src/kernel/index.ts'
+import { compileSyntheaIndexCase } from '../src/modules/case-simulation/index.ts'
+import { createSyntheticPatientProfiles } from '../src/modules/case-simulation/index.ts'
 import {
   applyMigrations,
   openClinMeshDatabase,

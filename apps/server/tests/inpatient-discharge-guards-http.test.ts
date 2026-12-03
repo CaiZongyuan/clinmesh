@@ -6,7 +6,8 @@ import { inpatientCommandResponseSchema, inpatientDetailSchema } from '@clinmesh
 import { inpatientDischargeResponseSchema, inpatientSettlementPreviewSchema, inpatientSettlementResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
-import { InpatientBilling } from '../src/application/inpatient-billing.ts'
+import { InpatientBilling, InpatientBillingRepository } from '../src/modules/billing/index.ts'
+import { createStandaloneBillingInpatientContextAdapter } from '../src/composition/billing-context-adapter.ts'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { laboratoryServiceSnapshotSchema, sessionContextSchema } from '@clinmesh/contracts/his'
@@ -134,7 +135,11 @@ describe('住院出院跨检查与转科门禁', () => {
     expect(settled.status).toBe(200)
     const beforeLate = inpatientSettlementResponseSchema.parse(await settled.json()).data
     const context = await s.runtime.identity.resolveRequestActor(new Headers({cookie:cashier}),'GET',`${s.path}/charges`)
-    const billing = new InpatientBilling(s.runtime.database,s.runtime.fhir)
+    const billing = new InpatientBilling({
+      repository: new InpatientBillingRepository(s.runtime.database),
+      inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir),
+      fhir: s.runtime.fhir,
+    })
     s.runtime.database.driver.exec('BEGIN IMMEDIATE')
     try {
       expect(() => billing.record(context,{admissionId:s.admission.id,organizationId:s.admission.organizationId,kind:'laboratory',sourceId:randomUUID(),

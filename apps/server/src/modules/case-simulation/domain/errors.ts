@@ -1,0 +1,197 @@
+export { AuthoredCasePackCompileError } from './authored-case-pack-compiler.ts'
+export {
+  GoldenCaseCompileError,
+  SyntheaIndexCaseError,
+  SyntheaIndexCaseReferenceError,
+} from './golden-case-compiler.ts'
+export { PciCaseSourceError } from './pci-case-source.ts'
+export { PatientPersonaLeakError } from './persona-leak-guard.ts'
+
+export type ScenarioErrorCode =
+  | 'ROLE_NOT_ALLOWED'
+  | 'SCENARIO_GENERATION_RUNNING'
+  | 'SCENARIO_RUN_CONFLICT'
+  | 'SCENARIO_STATE_MISSING'
+
+export class ScenarioError extends Error {
+  readonly code: ScenarioErrorCode
+  readonly status: 403 | 404 | 409
+
+  constructor(code: ScenarioErrorCode, message: string) {
+    super(message)
+    this.name = 'ScenarioError'
+    this.code = code
+    this.status = code === 'ROLE_NOT_ALLOWED' ? 403 : code === 'SCENARIO_STATE_MISSING' ? 404 : 409
+  }
+}
+
+export type ScenarioDataErrorCode =
+  | 'CASE_NOT_FOUND'
+  | 'GENERATION_JOB_NOT_FOUND'
+  | 'PROFILE_IDENTITY_CONFLICT'
+  | 'PROFILE_NOT_FOUND'
+  | 'PROFILE_VERSION_CONFLICT'
+  | 'PROVIDER_NOT_AVAILABLE'
+  | 'ROLE_NOT_ALLOWED'
+
+export class ScenarioDataError extends Error {
+  readonly code: ScenarioDataErrorCode
+  readonly status: 403 | 404 | 409 | 503
+
+  constructor(code: ScenarioDataErrorCode, message: string) {
+    super(message)
+    this.name = 'ScenarioDataError'
+    this.code = code
+    if (code === 'ROLE_NOT_ALLOWED') this.status = 403
+    else if (
+      code === 'CASE_NOT_FOUND'
+      || code === 'GENERATION_JOB_NOT_FOUND'
+      || code === 'PROFILE_NOT_FOUND'
+    ) {
+      this.status = 404
+    } else if (code === 'PROVIDER_NOT_AVAILABLE') this.status = 503
+    else this.status = 409
+  }
+}
+
+export class AuthoredCasePackError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: 403 | 409,
+  ) {
+    super(message)
+    this.name = 'AuthoredCasePackError'
+  }
+}
+
+export type PatientPersonaErrorCode =
+  | 'CASE_NOT_FOUND'
+  | 'CASE_VERSION_CONFLICT'
+  | 'PERSONA_DIAGNOSIS_LEAK_WARNING'
+  | 'PERSONA_JOB_NOT_FOUND'
+  | 'PERSONA_REVISION_NOT_FOUND'
+  | 'PROVIDER_NOT_AVAILABLE'
+  | 'ROLE_NOT_ALLOWED'
+
+export class PatientPersonaError extends Error {
+  readonly code: PatientPersonaErrorCode
+  readonly status: 403 | 404 | 409 | 503
+
+  constructor(code: PatientPersonaErrorCode, message: string) {
+    super(message)
+    this.name = 'PatientPersonaError'
+    this.code = code
+    if (code === 'ROLE_NOT_ALLOWED') this.status = 403
+    else if (code === 'CASE_VERSION_CONFLICT' || code === 'PERSONA_DIAGNOSIS_LEAK_WARNING') this.status = 409
+    else if (code === 'PROVIDER_NOT_AVAILABLE') this.status = 503
+    else this.status = 404
+  }
+}
+
+export type SyntheticCaseVisitErrorCode =
+  | 'BRIEF_NOT_READY'
+  | 'CASE_NOT_FOUND'
+  | 'PROFILE_NOT_FOUND'
+  | 'ROLE_NOT_ALLOWED'
+
+export class SyntheticCaseVisitError extends Error {
+  readonly code: SyntheticCaseVisitErrorCode
+  readonly status: 403 | 404 | 409
+
+  constructor(code: SyntheticCaseVisitErrorCode, message: string) {
+    super(message)
+    this.name = 'SyntheticCaseVisitError'
+    this.code = code
+    if (code === 'ROLE_NOT_ALLOWED') this.status = 403
+    else if (code === 'CASE_NOT_FOUND' || code === 'PROFILE_NOT_FOUND') this.status = 404
+    else this.status = 409
+  }
+}
+
+export type ImagingPreparationErrorCode =
+  | 'CASE_NOT_FOUND'
+  | 'IMAGING_CATALOG_INVALID'
+  | 'IMAGING_CATALOG_UNAVAILABLE'
+  | 'ROLE_NOT_ALLOWED'
+
+export class ImagingPreparationError extends Error {
+  readonly code: ImagingPreparationErrorCode
+  readonly status: 403 | 404 | 409
+
+  constructor(code: ImagingPreparationErrorCode, message: string) {
+    super(message)
+    this.name = 'ImagingPreparationError'
+    this.code = code
+    this.status = code === 'ROLE_NOT_ALLOWED' ? 403 : code === 'CASE_NOT_FOUND' ? 404 : 409
+  }
+}
+
+export type PathologyPreparationErrorCode =
+  | 'CASE_NOT_FOUND'
+  | 'PATHOLOGY_CATALOG_INVALID'
+  | 'PATHOLOGY_CATALOG_UNAVAILABLE'
+  | 'ROLE_NOT_ALLOWED'
+
+export class PathologyPreparationError extends Error {
+  readonly code: PathologyPreparationErrorCode
+  readonly status: 403 | 404 | 409
+
+  constructor(code: PathologyPreparationErrorCode, message: string) {
+    super(message)
+    this.name = 'PathologyPreparationError'
+    this.code = code
+    this.status = code === 'ROLE_NOT_ALLOWED' ? 403 : code === 'CASE_NOT_FOUND' ? 404 : 409
+  }
+}
+
+export type InvestigationGenerationErrorCode =
+  | 'INVESTIGATION_OUTPUT_INVALID'
+  | 'INVESTIGATION_TRUTH_INCOMPATIBLE'
+  | 'INVESTIGATION_UNSUPPORTED'
+
+export class InvestigationGenerationError extends Error {
+  readonly code: InvestigationGenerationErrorCode
+
+  constructor(code: InvestigationGenerationErrorCode, message: string) {
+    super(message)
+    this.name = 'InvestigationGenerationError'
+    this.code = code
+  }
+}
+
+export type ImagingResultUnavailableReason =
+  | 'ASSET_CHANGED'
+  | 'ASSET_NOT_INSTALLED'
+  | 'CASE_NOT_PREPARED'
+  | 'REPORT_REVISION_NOT_PUBLISHED'
+  | 'REQUEST_NOT_FOUND'
+
+/** 一次检查无法从已核对素材取得结果；`reason` 只供管理员与日志使用，不进入临床读模型。 */
+export class ImagingResultUnavailableError extends Error {
+  readonly reason: ImagingResultUnavailableReason
+
+  constructor(reason: ImagingResultUnavailableReason) {
+    super(`The imaging result is unavailable: ${reason}`)
+    this.name = 'ImagingResultUnavailableError'
+    this.reason = reason
+  }
+}
+
+export type PathologyResultUnavailableReason =
+  | 'ASSET_CHANGED'
+  | 'ASSET_NOT_INSTALLED'
+  | 'CASE_NOT_PREPARED'
+  | 'REPORT_REVISION_NOT_PUBLISHED'
+  | 'REQUEST_NOT_FOUND'
+
+/** 一次会诊无法从已核对的切片素材取得结果；`reason` 只供管理员与日志使用，不进入临床读模型。 */
+export class PathologyResultUnavailableError extends Error {
+  readonly reason: PathologyResultUnavailableReason
+
+  constructor(reason: PathologyResultUnavailableReason) {
+    super(`The pathology result is unavailable: ${reason}`)
+    this.name = 'PathologyResultUnavailableError'
+    this.reason = reason
+  }
+}

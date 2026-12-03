@@ -2,7 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { PaymentCollection } from '../src/application/payment-collection.ts'
+import { BillingRepository, PaymentCollection } from '../src/modules/billing/index.ts'
+import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
+
+const createPaymentCollection = (database: Parameters<typeof createBillingContextAdapter>[0]) => new PaymentCollection({
+  repository: new BillingRepository(database),
+  contextPort: createBillingContextAdapter(database),
+  simulator: createBillingSimulatorAdapter(database),
+})
 import { applyMigrations, openClinMeshDatabase, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 
@@ -40,7 +47,7 @@ async function fixture() {
     database.driver.prepare(`INSERT INTO scenario_simulator_rule (workspace_id,epoch,simulator,rule_code,outcome,config_json)
       VALUES (?,?,'payment',?,?,'{}')`).run(context.workspaceId, context.epoch, rule, outcome)
   }
-  return { database, databasePath, collection: new PaymentCollection(database) }
+  return { database, databasePath, collection: createPaymentCollection(database) }
 }
 
 afterEach(async () => {
@@ -60,7 +67,7 @@ it('keeps original unknown money facts and resolves only that attempt after reop
   database.close()
   const reopened = openClinMeshDatabase({ databasePath, busyTimeoutMs: 5000 })
   databases.push(reopened)
-  const recovered = new PaymentCollection(reopened)
+  const recovered = createPaymentCollection(reopened)
   expect(recovered.tenders(context, payment.paymentId)).toEqual([
     { method: 'bank-card', amountFen: 1000 }, { method: 'mobile', amountFen: 2000 },
   ])

@@ -81,6 +81,7 @@ export const apiErrorSchema = z.object({
     code: z.string().min(1),
     conflict: apiConflictSchema.optional(),
     correlationId: correlationIdSchema.optional(),
+    details: z.record(z.string(), z.unknown()).optional(),
     message: z.string().min(1),
     reason: z.string().min(1).max(64).optional(),
     /** 事中临床质控拒绝详情：CLINICAL_QUALITY_RED_LINE 不可越权，CLINICAL_QUALITY_ALERT 可附 Clinical Override 重提。 */
@@ -294,7 +295,9 @@ export const serviceCatalogSearchSchema = z.object({
 
 export const orderHospitalServiceRequestSchema = z.object({
   expectedVersions: fhirExpectedVersionsSchema,
-  input: z.object({}).strict(),
+  input: z.object({
+    clinicalOverride: clinicalOverrideInputSchema.optional(),
+  }).strict(),
 }).strict()
 
 export const orderHospitalServiceResponseSchema = commandResponseSchema(z.object({
@@ -1864,6 +1867,7 @@ export const completedCaseLaboratoryRequestSchema = z.object({
 export const issueLaboratoryRequestRequestSchema = z.object({
   expectedVersions: fhirExpectedVersionsSchema,
   input: z.object({
+    clinicalOverride: clinicalOverrideInputSchema.optional(),
     expectedDraftVersion: z.number().int().positive(),
   }).strict(),
 }).strict()

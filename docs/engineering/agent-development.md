@@ -7,7 +7,7 @@
 | 内容 | 是否同步到 GitHub |
 | --- | --- |
 | `apps/`（含运行时 `apps/cli/skills/` 与 `apps/server/config/`）、`packages/`、`scripts/`、依赖 manifest/lock、`.github/` | 同步；构成可复现的产品、运行时配置与工程入口 |
-| `AGENTS.md`（根与子目录）、`GLOSSARY-MAP.md`、`docs/`（含 `docs/ontology/` 与 `docs/glossaries/`） | 同步；分别拥有工程规则、三上下文领域语言、业务本体、当前合同、路线图、决策与经验 |
+| `AGENTS.md`（根与子目录）、`GLOSSARY-MAP.md`、`docs/`（含 `docs/ontology/` 与 `docs/glossaries/`） | 同步；分别拥有工程规则、四上下文领域语言、业务本体、当前合同、路线图、决策与经验 |
 | `assets/`、影像与病理素材清单 | 同步公开源资产与许可清单；像素与原始来源文件遵循各自清单边界 |
 | `.agent/`、`.agents/`、`.claude/`、`.prototypes/`、`.dev-reflections/`、`previews/`、`.env`、`.data/`、`references/`、构建与测试产物 | 不同步；由 `.gitignore` 管理（`.claude/skills/` 按需建指向 `../../.agents/skills/<名称>` 的本地软链），取消跟踪时使用 `git rm --cached` 保留本地文件 |
 

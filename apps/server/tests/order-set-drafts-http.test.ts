@@ -28,9 +28,9 @@ import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatie
 import { inpatientInvestigationResponseSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { orderSetDraftBundleSchema, orderSetTemplateIds, orderSetTemplateListSchema } from '@clinmesh/contracts/order-set-templates'
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
 
 type ClinMeshRuntime = Awaited<ReturnType<typeof createClinMeshRuntime>>

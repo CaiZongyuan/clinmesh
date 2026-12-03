@@ -9,12 +9,12 @@ import {
   parseUcumXmlReferenceArtifact,
   parseWstValueSetCsvArtifact,
 } from '../src/infrastructure/reference-data/reference-source-importers.ts'
-import { createHospitalBaseline } from '../src/application/scenario-data/hospital-baseline.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+import { createHospitalBaseline } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
-} from '../src/application/scenario-data/medical-service-snapshot.ts'
+} from '../src/modules/hospital-catalog/index.ts'
 
 const fixture = (name: string) => fileURLToPath(
   new URL(`./fixtures/reference-data/${name}`, import.meta.url),
@@ -108,7 +108,7 @@ describe('Reference Data source importers', () => {
       dosageForm: '片剂',
       genericName: '对乙酰氨基酚片',
       id: 'nhsa-medication-product:nhsa-medication-products-2026-08-07:CM-NHSA-PRODUCT-ACETAMINOPHEN',
-      manufacturer: '仁和仿真制药一厂',
+      manufacturer: 'ClinMesh 仿真制药一厂',
       packageDescription: '20片/盒',
       sourceLocator: 'nhsa-medication-products.csv:2',
       status: 'active',

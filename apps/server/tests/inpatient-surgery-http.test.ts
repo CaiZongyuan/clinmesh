@@ -15,9 +15,18 @@ import { inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryCatalogSchema,
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
-import { seedInpatientEnvironment } from '../src/application/inpatient-environment.ts'
-import { commandRequestHash, type ActorContext } from '../src/application/command-executor.ts'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import {
+  HospitalCatalogRepository,
+  standardMedicationDoseBasis,
+  standardMedicationPackageInsert,
+  standardMedicationRoutes,
+  standardMedicationSafety,
+  syntheticInpatientSurgeryCatalog,
+} from '../src/modules/hospital-catalog/index.ts'
+import { seedInpatientEnvironmentFromPorts } from '../src/modules/inpatient/index.ts'
+import { commandRequestHash, type ActorContext } from '../src/kernel/index.ts'
+import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
@@ -1764,7 +1773,19 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       s.runtime.database.driver.prepare(`
         UPDATE fhir_resource SET deleted=1 WHERE workspace_id=? AND epoch=? AND resource_type='Practitioner' AND resource_id='practitioner-surgeon-attending'
       `).run(auth.workspaceId, auth.epoch)
-      seedInpatientEnvironment(s.runtime.database, new FhirRepository(s.runtime.database), auth, [])
+      seedInpatientEnvironmentFromPorts(
+        new HospitalCatalogRepository(s.runtime.database),
+        new FhirRepository(s.runtime.database),
+        auth,
+        [],
+        {
+          resolveMedicationDoseBasis: standardMedicationDoseBasis,
+          resolveMedicationRoutes: standardMedicationRoutes,
+          resolveMedicationSafety: standardMedicationSafety,
+          resolvePackageInsert: standardMedicationPackageInsert,
+          surgeryCatalog: syntheticInpatientSurgeryCatalog,
+        },
+      )
       const afterReseed = inpatientSurgeryCatalogSchema.parse(await (await s.request(s.doctor, '/api/his/v1/inpatient/surgery-catalog')).json())
       expect(afterReseed.locations.map(item => item.id)).not.toContain('location-outpatient-or')
       expect(afterReseed.practitioners.map(item => item.id)).not.toContain('practitioner-surgeon-attending')
@@ -2142,7 +2163,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
         VALUES(?,?,'guide-1','adm-1','pci-stent','req-inflight',1,'{}','{}','f2','automatic','succeeded',?)
       `).run(scope.workspaceId, scope.epoch, now)
 
-      expect(applyMigrations(db).applied).toEqual([migrationFile, '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql'])
+      expect(applyMigrations(db).applied).toEqual([migrationFile, '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql'])
       expect(db.driver.pragma('foreign_key_check')).toEqual([])
       const migratedRows = z.array(z.object({
         request_id: z.string(),

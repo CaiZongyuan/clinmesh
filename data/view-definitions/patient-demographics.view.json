@@ -1,0 +1,59 @@
+{
+  "resourceType": "ViewDefinition",
+  "id": "clinmesh-patient-demographics-v1",
+  "version": "1.0.0",
+  "name": "patient_demographics",
+  "title": "Patient Demographics (SQL on FHIR v2)",
+  "status": "active",
+  "description": "Projects FHIR R4/R5 Patient resources into a flat analytical demographics table with isolated source namespace provenance.",
+  "resource": "Patient",
+  "fhirVersion": ["4.0.1", "5.0.0"],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "patient_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR Patient resource key"
+        },
+        {
+          "name": "family_name",
+          "path": "name.first().family",
+          "type": "string",
+          "description": "Primary family name (if present)"
+        },
+        {
+          "name": "given_name",
+          "path": "name.first().given.join(' ')",
+          "type": "string",
+          "description": "Primary given name(s)"
+        },
+        {
+          "name": "display_name",
+          "path": "coalesce(name.first().text, name.first().family)",
+          "type": "string",
+          "description": "Display name or pseudonym"
+        },
+        {
+          "name": "gender",
+          "path": "gender",
+          "type": "code",
+          "description": "Administrative gender"
+        },
+        {
+          "name": "birth_date",
+          "path": "birthDate",
+          "type": "date",
+          "description": "Birth date (YYYY-MM-DD)"
+        },
+        {
+          "name": "source_namespace",
+          "path": "meta.source",
+          "type": "uri",
+          "description": "Isolated external Case Source namespace"
+        }
+      ]
+    }
+  ]
+}

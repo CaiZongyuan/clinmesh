@@ -4,7 +4,7 @@
 
 ## 目录铁律
 
-- **仓库根目录清爽化**：根目录只保留工作区清单、构建配置与极少数根入口文件（`README.md`、`AGENTS.md`、`GLOSSARY-MAP.md`）；严禁向根目录新增杂项目录。运行期 DRG 审核配置归 `apps/server/config/drg/`，产品运行时 CLI Skills 归 `apps/cli/skills/`，业务本体归 `docs/ontology/`，PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归 `scripts/{ci,dev,verify}/`，门户投影与产物扫描脚本归 `apps/docs/scripts/`。
+- **仓库根目录清爽化**：根目录只保留工作区清单、构建配置与极少数根入口文件（`README.md`、`AGENTS.md`、`GLOSSARY-MAP.md`）以及单一受控数据治理目录 `data/`（`data/{manifests,hospital-packs,imaging,pathology,recipes,view-definitions}/`）；严禁向根目录新增杂项目录。运行期 DRG 审核配置归 `apps/server/config/drg/`，产品运行时 CLI Skills 归 `apps/cli/skills/`，业务本体归 `docs/ontology/`，PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归 `scripts/{ci,dev,verify}/`，门户投影与产物扫描脚本归 `apps/docs/scripts/`。
 - **`docs/` 顶层固定 8 份全大写核心文档**：`docs/` 顶层仅允许存在下表列出的 8 份全大写 `.md` 文件，严禁新增第 9 份散落 `.md`，`scripts/verify/verify-docs.ts` 自动门禁会直接阻断任何违规文件。原 `docs/index.md` 已退役，门户首页由 Rspress 落地页 `/` 与 [`docs/PRODUCT.md`](PRODUCT.md) 共同承担。
 - **单一事实源与唯一 owner**：当前行为由代码实现、业务本体（`docs/ontology/`）与唯一合同文档共同说明；正式活动需求归 GitHub Issue，长期取舍理由归 Agent Note，外部标准核验归研究记录，排障线索归工程记忆。修改事实时只改详细 owner，其余导航与索引仅写摘要并用相对链接指向 owner。
 
@@ -14,10 +14,10 @@
 | --- | --- | --- |
 | [`docs/AGENTS.md`](AGENTS.md) | 文档目录铁律、内容归属表、维护操作手册与写作／校验规约 | 新增二级目录、调整文档治理规则或校验门禁时 |
 | [`docs/PRODUCT.md`](PRODUCT.md) | 产品定位、当前能力边界、核心流程摘要、代码地图与新成员总览（不拥有细粒度合同） | 重大产品形态、入口变化或顶层能力边界增删时 |
-| [`docs/BUSINESS.md`](BUSINESS.md) | 中国公立医院业务域全景、三上下文词汇表导航、业务本体切片入口与临床 owner 路由 | 新增临床子域、业务本体切片或调整医院业务域全景时 |
+| [`docs/BUSINESS.md`](BUSINESS.md) | 中国公立医院业务域全景、四上下文词汇表导航、业务本体切片入口与临床 owner 路由 | 新增临床子域、业务本体切片或调整医院业务域全景时 |
 | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | 系统架构任务路由表（“改什么技术域 → 读哪份 `docs/architecture/` 合同”） | 新增、拆分或重命名 `docs/architecture/` 详细合同时 |
 | [`docs/DESIGN.md`](DESIGN.md) | 临床 UI 设计语言、多空间框架、密度排版、语义 Token、外观引擎与组件交互规范（不含业务状态机） | 调整 UI 原则、Token、主题引擎、共用布局或 `@ui-sdk/react` 前端交互合同时 |
-| [`docs/DATA.md`](DATA.md) | 合成数据原则、数据层与资产全景、参考／指南库、公开去标识素材与隐私隔离总路由 | 新增数据类别、离线参考库、素材边界或隔离红线时 |
+| [`docs/DATA.md`](DATA.md) | 两区数据合规红线、仓内受控 `data/` 目录、数据层与资产全景、参考／指南库、公开去标识素材与隐私隔离总路由 | 新增数据类别、离线参考库、素材边界或隔离红线时 |
 | [`docs/TESTING.md`](TESTING.md) | 测试层级、测试设计准则、可观察证据、检查命令、CI 分流矩阵与领域验证合同 | 调整测试分层、CI 分流策略、性能／影像／病例／安全验证门禁时 |
 | [`docs/ROADMAP.md`](ROADMAP.md) | 仓内**唯一**允许登记 `planned` 方向的演进路线图索引（与当前实现硬隔离；具体规格归 GitHub Issue） | 新增规划方向，或某项能力落地后将其移出路线图并转交当前合同 owner 时 |
 
@@ -29,12 +29,13 @@
 | `docs/architecture/` | 细粒度技术与业务合同：系统拓扑、FHIR/Command、Agent 接入、临床六大子域、DRG 分组、`drg-reference-storage.md`、`frontend-architecture.md`、存储事务、仿真病例、安全可靠性 | 列入 `Public Manifest` 公开投影 |
 | `docs/engineering/` | 工程协作规范与模板：[Agent 工程开发](engineering/agent-development.md)、[`agents/`](engineering/agents/issue-tracker.md)（Issue、领域索引与标签适配）与[`templates/`](engineering/templates/README.md)（Agent Note 模板等；PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，Issue 模板归 `.github/ISSUE_TEMPLATE/feature-spec.md`） | 仅白名单页面（如 `agent-development.md`）公开 |
 | `docs/ontology/` | 与实现解耦的 `Ontology Suite`（11 类正交业务模型 YAML）与独立 `Implementation Binding`（首期 `outpatient/`），由 `packages/ontology/` 解析校验 | 按 `Public Manifest` 投影至交互式本体浏览器 |
-| `docs/glossaries/` | 三上下文领域词汇表（`clinical-his/GLOSSARY.md`、`simulation/GLOSSARY.md`、`system-agent/GLOSSARY.md`），由根 [`GLOSSARY-MAP.md`](../GLOSSARY-MAP.md) 统一索引 | 全量列入 `Public Manifest` 公开投影 |
+| `docs/glossaries/` | 四上下文领域词汇表（`clinical-his/GLOSSARY.md`、`data-governance/GLOSSARY.md`、`simulation/GLOSSARY.md`、`system-agent/GLOSSARY.md`），由根 [`GLOSSARY-MAP.md`](../GLOSSARY-MAP.md) 统一索引 | 全量列入 `Public Manifest` 公开投影 |
 | `docs/decisions/` | 长期有效的架构、流程与测试取舍；生命周期与写法见 [Agent Notes](decisions/README.md) | 全部 `implemented` 条目经受控提取投影至 ADR 时间线（精选条目同步全文页）；`proposed` / `rejected` 严禁公开 |
 | `docs/memory/` | [工程记忆](memory/memory.md)拥有稳定协作偏好并按场景索引紧凑排障线索，不作为产品合同权威 | **内部资料，严禁公开** |
 | `docs/research/`、`docs/postmortem/` | [研究索引](research/README.md)保存独有外部标准与数据核验（结论已吸收或未采用的外部拆解直接删除，由 Git 历史保留）；`postmortem/` 记录故障复盘 | **内部资料，严禁公开** |
 | `docs/benchmarks/` | Agent 评测基线快照与汇总报告 | 仅 `SANITIZED_PUBLIC_DATA_SOURCES` 登记的脱敏轨迹经强制剥离长回复、手改表单原文与隐藏病例真值后投影至 `/agent/traces`，由 `verify-docs-dist` 守门 |
 | `apps/docs/`、`apps/docs/public-manifest.ts` | Rspress 交互式文档门户配置、12 类 Projection View、公开投影白名单（`Public Manifest`）与单遍提取／扫描脚本；维护细则见 [`apps/docs/AGENTS.md`](../apps/docs/AGENTS.md) | 门户构建工程本身 |
+| `data/` | 仓内受控数据治理目录：`data/manifests/`（参考目录、指南、DRG 锁文件与映射）、`data/hospital-packs/`（声明式医院配置包）、`data/imaging/` 与 `data/pathology/`（公开去标识素材清单，不含像素）、`data/recipes/`（外部摄取配方）与 `data/view-definitions/`（SQL on FHIR v2 视图定义） | **严禁公开投影**（`FORBIDDEN_PUBLIC_PREFIXES` 含 `data/`；由 `verify-docs` 一并守卫 Markdown 链接） |
 | `apps/cli/skills/`、`apps/server/config/drg/` | 产品运行时 `clinmesh-*` CLI Skills 与本机 DRG 审核配置／署名文档 | 随代码运行，由 `verify-docs` 一并守卫链接 |
 
 ## 文档维护操作手册（改什么 → 改哪份 → 跑什么）
@@ -56,8 +57,8 @@
 
 1. **确认唯一 owner 与落点**：先核对上表确认该事实应归属哪个既有 owner，避免新建重复文档；确需新增专题文档时，只允许放入对应二级目录（`guides/`、`architecture/`、`engineering/`、`decisions/`、`memory/`、`research/`、`postmortem/`），禁止写入 `docs/` 顶层或仓库根目录。
 2. **仅改 owner，并在索引做摘要链接**：把详细规范写入唯一 owner；在 `docs/PRODUCT.md`、`docs/BUSINESS.md`、`docs/ARCHITECTURE.md`、`docs/DATA.md` 或 `README.md` 等总路由中只补充一句摘要与相对路径链接，不复制正文。移动或删除章节前，先全仓搜索入站相对链接、标题 `#anchor` 以及代码报错文案中的文档锚点引用（例如 `docs/guides/deployment.md#旧格式-drg-登记的局部恢复`）。
-3. **同步公开白名单（`Public Manifest`）**：若涉及公开文档新增、移动、重命名或删除，同步更新 [`apps/docs/public-manifest.ts`](../apps/docs/public-manifest.ts) 中的 `source` / `route` 配置；严禁把 `docs/memory/`、`docs/research/`、`docs/postmortem/`、`docs/decisions/proposed/`、`docs/decisions/rejected/` 或素材目录列入公开白名单（发布细则见[文档发布](engineering/agent-development.md#文档发布)）。
-4. **同步业务本体与三上下文词表**：若改动引入、重命名或变更了医院临床业务实体、状态机、动作语义或跨上下文术语，同步更新 `docs/ontology/` 对应模型／`bindings.yaml` 与 [`GLOSSARY-MAP.md`](../GLOSSARY-MAP.md) 下的对应 `docs/glossaries/*/GLOSSARY.md`。
+3. **同步公开白名单（`Public Manifest`）**：若涉及公开文档新增、移动、重命名或删除，同步更新 [`apps/docs/public-manifest.ts`](../apps/docs/public-manifest.ts) 中的 `source` / `route` 配置；严禁把 `docs/memory/`、`docs/research/`、`docs/postmortem/`、`docs/decisions/proposed/`、`docs/decisions/rejected/` 或 `data/` 受控目录列入公开白名单（发布细则见[文档发布](engineering/agent-development.md#文档发布)）。
+4. **同步业务本体与四上下文词表**：若改动引入、重命名或变更了医院临床业务实体、状态机、动作语义或跨上下文术语，同步更新 `docs/ontology/` 对应模型／`bindings.yaml` 与 [`GLOSSARY-MAP.md`](../GLOSSARY-MAP.md) 下的对应 `docs/glossaries/*/GLOSSARY.md`。
 5. **运行门禁校验**：纯文档／决策／本体变更运行 `pnpm verify:docs && pnpm verify:agent-notes && pnpm verify:ontology`（即 `pnpm doc-sync`）；涉及公开白名单、门户投影或路由变更时运行 `pnpm docs:check` 校验构建与产物零泄露。
 
 ## 生命周期与写作规则

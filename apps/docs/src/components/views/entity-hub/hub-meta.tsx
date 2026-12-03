@@ -62,7 +62,7 @@ export const HUB_ENTITY_KIND_META: Readonly<Record<HubEntityKind, HubEntityKindM
     layerLabel: '领域语言层',
     badgeVariant: 'success',
     dotClass: 'bg-success',
-    description: '三上下文 GLOSSARY.md 统一领域语言',
+    description: '四上下文 GLOSSARY.md 统一领域语言',
   },
   action: {
     kind: 'action',

@@ -395,7 +395,7 @@ async function main(): Promise<void> {
   const result = await runReferenceSync({
     checkOnly: process.argv.includes('--check'),
     databasePath: option('--database') ?? environment.CLINMESH_REFERENCE_DATABASE_PATH ?? join(defaultRepositoryRoot, '.data/clinmesh-reference.sqlite'),
-    lockPath: option('--lock') ?? join(defaultRepositoryRoot, 'reference-data.lock.json'),
+    lockPath: option('--lock') ?? join(defaultRepositoryRoot, 'data/manifests/reference-data.lock.json'),
     onProgress: line => process.stderr.write(`${line}\n`),
   })
   process.stdout.write(`${JSON.stringify(result)}\n`)

@@ -168,7 +168,7 @@ function DesignWorkbenchInner({
 
   const activeTitle = selectedEntry?.displayName ?? '门诊临床组合（3 项联动）'
   const activeSummary = selectedEntry?.summary ?? '同屏联动演练 PatientBanner、OutpatientOrderGateGuidance 与 EncounterCompletionChecklist（合成病例，零网络写入）'
-  const activeSourcePath = selectedEntry?.sourcePath ?? 'apps/web/src/app/doctor/completion-checklist.tsx'
+  const activeSourcePath = selectedEntry?.sourcePath ?? 'apps/web/src/features/outpatient/completion-checklist.tsx'
   const activeSourceLabel = activeSourcePath.split('/').pop() ?? activeSourcePath
   const isInteractiveSelection = selectedEntry === null || selectedEntry.hasInteractiveStage
 

@@ -36,7 +36,7 @@ import {
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
-import { EXAMINATION_ECG_SYSTEM } from '../src/application/scenario-data/truth-stage.ts'
+import { EXAMINATION_ECG_SYSTEM } from '../src/modules/case-simulation/index.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
 import { useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'

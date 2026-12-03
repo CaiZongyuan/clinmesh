@@ -11,8 +11,8 @@ import {
 } from '@clinmesh/contracts/his'
 import { chargeAdjustmentResponseSchema, refundCaseSchema, refundPreviewResponseSchema, refundResponseSchema } from '@clinmesh/contracts/refunds'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
-import { createClinMeshRuntime } from '../src/runtime.ts'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 

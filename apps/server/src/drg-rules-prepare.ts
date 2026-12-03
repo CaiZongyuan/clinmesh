@@ -29,9 +29,9 @@ export async function inspectDrgRulesSourceInputs(input: {
   sourceLockPath?: string
   offlineLockPath?: string
 }) {
-  const sourceLockPath = resolve(input.sourceLockPath ?? join(import.meta.dirname, '../reference-data/drg-rules-source.lock.json'))
+  const sourceLockPath = resolve(input.sourceLockPath ?? join(import.meta.dirname, '../../../data/manifests/drg-rules-source.lock.json'))
   const source = sourceLockSchema.parse(JSON.parse(await readFile(sourceLockPath, 'utf8')))
-  const offlineLockPath = resolve(input.offlineLockPath ?? join(import.meta.dirname, '../reference-data/drg-offline.lock.json'))
+  const offlineLockPath = resolve(input.offlineLockPath ?? join(import.meta.dirname, '../../../data/manifests/drg-offline.lock.json'))
   const offlineLock = offlineReferenceLockSchema.parse(JSON.parse(await readFile(offlineLockPath, 'utf8')))
   const storage = await openCompactStorage(offlineLock, input.inputRoot)
   const pinned = await listPinnedArtifacts(offlineLock, path => storage.read(path))

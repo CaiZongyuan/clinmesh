@@ -3,7 +3,7 @@ import { expect, test, loginPciBrowser } from './inpatient-pci.fixture.ts'
 import { runPciBrowserJourney } from './inpatient-pci.journey.ts'
 import { preparePciThroughPages, type OpenPciPatient } from './inpatient-pci-preparation.journey.ts'
 
-test('从零页面完成 PCI 九检、台内用药与联动专科护理、未知收款恢复、归档核定与原交易退款', async ({ page, pciApp: app }) => {
+test('从零页面完成 PCI 九检、台内用药与联动专科护理、未知收款恢复、归档核定与原交易退款', { tag: ['@pci-flow', '@dedicated-e2e'] }, async ({ page, pciApp: app }) => {
   test.setTimeout(180_000)
   const errors: string[] = []
   const writes: string[] = []

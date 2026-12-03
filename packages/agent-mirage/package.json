@@ -1,0 +1,32 @@
+{
+  "name": "@clinmesh/agent-mirage",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./vfs": "./src/vfs.ts",
+    "./cli": "./src/cli.ts",
+    "./extension": "./src/extension.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@clinmesh/contracts": "workspace:*",
+    "@clinmesh/data-foundation": "workspace:*",
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@struktoai/mirage-core": "0.1.0-alpha.4",
+    "@struktoai/mirage-node": "0.1.0-alpha.4",
+    "@struktoai/mirage-pi-durable": "0.1.0-alpha.4",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

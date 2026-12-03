@@ -110,9 +110,9 @@ describe('extractEntityHubProjection', () => {
     expect(firstJson).toBe(JSON.stringify(second))
     expect('enhancedDocs' in first).toBe(false)
 
-    // Compact JSON payload stays well under 700 KB (~90 KB gzipped, lazy-loaded only on /docs/entities)
+    // Compact JSON payload stays under 850 KB (~100 KB gzipped, lazy-loaded only on /docs/entities)
     const byteLength = Buffer.byteLength(firstJson, 'utf8')
-    expect(byteLength).toBeLessThan(700 * 1024)
+    expect(byteLength).toBeLessThan(850 * 1024)
 
     // Volume & 8-kind coverage
     expect(first.stats.totalEntities).toBeGreaterThanOrEqual(500)
@@ -140,7 +140,7 @@ describe('extractEntityHubProjection', () => {
     expect(first.stats.countsByKind.operation).toBeGreaterThanOrEqual(220)
     expect(first.stats.countsByKind.adr).toBe(decisionsProjection.decisions.length)
 
-    // 6 curated ADRs are merged onto `adr:` entities rather than duplicated as `doc:` entities
+    // 8 curated ADRs are merged onto `adr:` entities rather than duplicated as `doc:` entities
     const curatedAdrPages = PUBLIC_DOC_PAGES.filter(p => p.source.startsWith('docs/decisions/'))
     const docEntities = first.entities.filter(e => e.kind === 'doc')
     expect(docEntities.some(e => e.sourcePath?.startsWith('docs/decisions/') === true)).toBe(false)

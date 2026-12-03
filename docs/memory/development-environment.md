@@ -13,12 +13,12 @@
 
 - **符号链接与换行原字节**：Windows `core.symlinks=false` 会把 Git `120000` 符号链接（如 `CLAUDE.md`）检出为无换行的目标路径文本——严禁向其补换行；`git archive` 导出原始字节时显式加 `-c core.autocrlf=false`，而向 Linux 副本导出补丁时用默认 `git diff --cached <base> --binary --output=<path>` 避免整文件换行伪 diff。受 SHA-256 约束的 CSV/提示词已由 `.gitattributes` 锁 LF，校验不符时对比 `git show HEAD:<path>` 恢复原字节，不改清单哈希。
 - **PowerShell 编码、退出码与 .NET 路径**：PowerShell 管道传中文前设 `$OutputEncoding` 为无 BOM UTF-8，写文件用 `UTF8Encoding(false)`；`2>&1` 可能把原生 stderr 包装成 `NativeCommandError`，以紧随其后的 `$LASTEXITCODE` 或 Node `spawnSync().status` 判定成败；`Set-Location` 不改变 `.NET` 进程目录，`[System.IO.File]` 一律传绝对路径，多行脚本写成临时 `.mjs` 文件执行而非在 PowerShell 内拼 `node -e`。
-- **Windows 子进程与 PDF 工具**：Node 子进程禁止直接 `execFile` `.bin/*.cmd`，统一用 `process.execPath` 调用包内 JS 入口（升级 `cn-health` 时同步 `reference-data.lock.json`、根 `devDependencies` 与 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`）。PDF.js 的 `cMapUrl`/`standardFontDataUrl` 在 Windows 须转为正斜杠并保留末尾 `/`；`pdftotext` 显式加 `-enc UTF-8`，若字体映射仍乱码则渲染原页人工核对。
+- **Windows 子进程与 PDF 工具**：Node 子进程禁止直接 `execFile` `.bin/*.cmd`，统一用 `process.execPath` 调用包内 JS 入口（升级 `cn-health` 时同步 `data/manifests/reference-data.lock.json`、根 `devDependencies` 与 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`）。PDF.js 的 `cMapUrl`/`standardFontDataUrl` 在 Windows 须转为正斜杠并保留末尾 `/`；`pdftotext` 显式加 `-enc UTF-8`，若字体映射仍乱码则渲染原页人工核对。
 - **WSL 会话、字体与端口排障**：Linux worktree 固定在原生 Linux Git 操作（仅对象级推送见[GitHub 排障](github-delivery.md#连接权限与-pr-操作)）；WSL 报 `0x8007274c` 时不重启 WSL，起单个带 TTY 的 `/bin/bash --noprofile --norc` 会话（设 `GIT_PAGER=cat`）复用；缺中文字体时先向用户字体缓存载入本机授权 CJK 字体并 `fc-cache`；WSL mirrored 模式 `127.0.0.1` 无属主端口占用优先用 `docker ps` 排查容器发布端口。
 
 ## 进程、容器与服务启动
 
-- **环境变量继承与工作目录**：根启动器通过 `pnpm --filter` 进入 `apps/server` 前须用 `resolveServerEnvironmentPaths` 将 `.env`、数据库与 DRG 规则等相对路径解析为绝对路径；切换 worktree 时调用方已导出的 `CLINMESH_*_PATH` 会覆盖 `.env`，启动时须显式覆盖并核对子进程实际环境，隔离实例同时覆盖 `CLINMESH_PUBLIC_ORIGIN` 与 `CLINMESH_TRUSTED_ORIGINS`。常驻 `dev:server` 直连 `pnpm --filter` 绕开 Turbo（防 Windows 进程树冻结及 strict env 过滤 `CLINMESH_AI_*`）；POSIX 多服务启动使用独立进程组转发信号，进程存活断言轮询等待僵尸进程彻底 `ESRCH`。
+- **环境变量继承与工作目录**。根启动器通过 `pnpm --filter` 进入 `apps/server` 前，须用 `resolveServerEnvironmentPaths` 将 `.env`、数据库与 DRG 规则等相对路径解析为绝对路径。切换 worktree 时，调用方已导出的 `CLINMESH_*_PATH` 会覆盖 `.env`，启动时须显式覆盖并核对子进程实际环境。隔离实例同时覆盖 `CLINMESH_PUBLIC_ORIGIN` 与 `CLINMESH_TRUSTED_ORIGINS`。常驻 `dev:server` 直连 `pnpm --filter`，以规避 Windows 进程树冻结和 Turbo strict env 过滤 `CLINMESH_AI_*` 的问题。一次性 Web 构建由 `turbo run build --filter=@clinmesh/web --ui=stream` 执行，缓存输入见[Web 构建缓存决策](../decisions/implemented/bug-fix/2026-12-03-web-build-cache-inputs.md)。POSIX 多服务启动使用独立进程组转发信号，进程存活断言轮询等待僵尸进程彻底 `ESRCH`。
 - **Docker 构建与只读 SQLite**：生产镜像构建阶段保留 `python3`/`make`/`g++` 供 `better-sqlite3` 回退编译；将已写入 SQLite 封入只读镜像前必须 `PRAGMA wal_checkpoint(TRUNCATE)` 并切回 `journal_mode=DELETE`（否则只读文件系统因无法建 `-shm` 报错）；`pnpm deploy --prod --legacy` 局部关闭 `auto-install-peers`。跨架构兼容性以锁定 digest 的 manifest/config `os`/`architecture` 为准。
 
 ## 文档构建

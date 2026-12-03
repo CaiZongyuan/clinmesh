@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { inpatientCommandResponseSchema, inpatientDetailSchema, inpatientListSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientPciDataResponseSchema, pciCaseSourceResponseSchema, startSyntheticInpatientCaseResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
@@ -85,7 +85,6 @@ it('固定 PCI 来源准备生成独立作者来源和 Case Truth，可幂等读
   expect(repeated.data.case.caseId).toBe(prepared.data.case.caseId)
   expect(repeated.effects).toEqual([])
   await s.runtime.dispatchPatientPersonaJobs()
-  await s.runtime.dispatchScenarioGenerationJobs()
   await s.runtime.dispatchPending()
   expect(await readClinicalFacts()).toEqual(before)
   expect(s.modelCalls()).toBe(0)

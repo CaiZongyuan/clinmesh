@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-在通用素材存储与 `ClinicalRequestKernel` 之上构建独立的病理素材包、五项事实派生匹配与会诊闭环，当前合同见[检验、检查与报告](../../../architecture/examinations-and-reports.md)、[仿真、病例与素材](../../../architecture/simulation.md)、[病理使用指南](../../../guides/pathology.md)与[病理切片素材清单](../../../../pathology-assets/README.md)：
+在通用素材存储与 `ClinicalRequestKernel` 之上构建独立的病理素材包、五项事实派生匹配与会诊闭环，当前合同见[检验、检查与报告](../../../architecture/examinations-and-reports.md)、[仿真、病例与素材](../../../architecture/simulation.md)、[病理使用指南](../../../guides/pathology.md)与[病理切片素材清单](../../../../data/pathology/README.md)：
 
 1. **独立切片素材包、确定性补层转码与去标识存储**：病理拥有独立的清单目录、素材目录与 `pathology:*` 维护命令。摄取仅保留最高 20× 组织金字塔（40× 原生层按整数 2×2 区域均值降采样至 20×，缺 10× 层时同法生成，丢弃缩略图、标签图与宏观图并剔除 DICOM 患者头与非 JFIF/Adobe 应用段）；基线 JPEG 原样保留，JPEG 2000 经锁定版本 OpenJPEG WASM 与 `jpeg-js`（质量 85、YCbCr 4:4:4）离线转码，逐瓦片核验颜色空间后按行优先拼接为单层瓦片文件加累计偏移索引，供[OpenSeadragon 瓦片金字塔引擎](2026-10-02-slide-pyramid-engine.md)定位读取。
 2. **五项临床事实单一派生、可见病史匹配与长窗口定向生成**：适配条目直接从清单素材临床字段派生（ER、PR、HER2、病理 N0/N+、肿瘤 T1–T4），不手写平行条目清单。匹配器仅读取 Index Encounter 之前医生可见的来源病史，严格区分相符就绪、未安装（`ASSET_NOT_INSTALLED`）、缺项未知（`FACT_UNKNOWN`）与事实冲突，按“病例 + 来源身份 + 会诊服务 + 来源手术引用”冻结绑定。定向生成向 Synthea Provider 下发五项最新 Observation 编码值保留条件，并强制至少导出 45 年病史窗口，防止早期乳腺手术与受体记录因导出起点过晚被截断。

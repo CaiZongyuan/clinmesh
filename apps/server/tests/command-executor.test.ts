@@ -7,8 +7,8 @@ import {
   CommandConflictError,
   CommandExecutor,
   CommandReceiptNotFoundError,
-} from '../src/application/command-executor.ts'
-import { AuditQuery } from '../src/application/audit-query.ts'
+} from '../src/kernel/index.ts'
+import { AuditQuery } from '../src/kernel/index.ts'
 import { OutboxRepository } from '../src/infrastructure/sqlite/outbox-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { WorkspaceContextError } from '../src/infrastructure/sqlite/workspace-repository.ts'

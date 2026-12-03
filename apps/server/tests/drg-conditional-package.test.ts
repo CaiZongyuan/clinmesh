@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { loadDrgRules } from '../src/infrastructure/reference-data/drg-rules-package.ts'
 import { prepareDrgRulesPackage } from '../src/infrastructure/reference-data/drg-rules-prepare.ts'
-import { groupDrgCase } from '../src/application/drg-grouping.ts'
+import { groupDrgCase } from '../src/modules/drg-cn/index.ts'
 import { syntheticDrgIdentity, syntheticDrgSource } from './fixtures/drg-synthetic-program.ts'
 
 const groups = [
