@@ -20,6 +20,7 @@ import {
   loadCanonicalViewDefinitions,
   normalizeFhirBundleR4ToR5,
   promoteBronzeToSilver,
+  validateSilverBundleQuality,
 } from '../src/fhir-pipeline/index.ts'
 import {
   ClinicalLakehouseStore,
@@ -1008,5 +1009,95 @@ describe('FHIR Clinical Ingest Medallion Pipeline (Bronze -> Silver DuckLake -> 
     })
     expect(p2ByEnc.goldenCase.patient.id).toBe('pat-cohort-2')
     expect(readFileSync(join(p2ByEncDir, 'payload', 'case-source.json'), 'utf8')).not.toContain('pat-cohort-1')
+  })
+
+  it('enforces Bronze and Silver PHI gates on open-dataset bundles classified as public-deidentified', async () => {
+    const root = makeTempDir('clinmesh-public-deid-phi-')
+    const catalog = openDataCatalogStore({ databasePath: join(root, 'clinmesh-catalog.sqlite') })
+    openCatalogs.push(catalog)
+    const blobStore = new LocalFsBlobStore(join(root, 'blobs'))
+    const lakehouse = openClinicalLakehouseStore({
+      lakeRootDir: join(root, 'lake'),
+      blobStore,
+      dataCatalog: catalog,
+    })
+    openLakes.push(lakehouse)
+
+    const dirtyBundle = buildSyntheticMimicR4Bundle('pat-pub-deid-phi-01')
+    const patientEntry = dirtyBundle.entry.find(entry => entry.resource.resourceType === 'Patient')!
+    Object.assign(patientEntry.resource, {
+      identifier: [{ system: 'http://hl7.org/fhir/sid/us-ssn', value: '123-45-6789' }],
+      telecom: [{ system: 'phone', value: '13812345678' }],
+    })
+
+    // 1. Bronze gate MUST reject raw PHI on open-dataset + public-deidentified BEFORE writing any blob or catalog row
+    await expect(
+      ingestFhirBundleToBronze({
+        bundle: dirtyBundle,
+        datasetId: 'open-public-dirty',
+        version: '1.0.0',
+        title: 'Open Public De-identified Dirty Bundle',
+        origin: 'open-dataset',
+        classification: 'public-deidentified',
+        source: { publisher: 'Open Benchmark', sourceId: 'dirty-01' },
+        license: { id: 'CC-BY-4.0', redistribution: true },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        blobStore,
+        catalog,
+      }),
+    ).rejects.toMatchObject({
+      name: 'FhirPipelineError',
+      code: 'PHI_FIELD_VIOLATION',
+    } satisfies Partial<FhirPipelineError>)
+
+    expect(await blobStore.list()).toEqual([])
+    expect(catalog.listAssets()).toEqual([])
+
+    // 2. Silver quality gate MUST also reject raw PHI for open-dataset + public-deidentified
+    const normalizedDirty = normalizeFhirBundleR4ToR5(dirtyBundle as Parameters<typeof normalizeFhirBundleR4ToR5>[0], {
+      sourceNamespace: 'open-dataset:open-public-dirty',
+    })
+    const silverQuality = validateSilverBundleQuality(normalizedDirty.bundle, [], {
+      assetId: 'open-public-dirty.silver',
+      origin: 'open-dataset',
+      classification: 'public-deidentified',
+    })
+    expect(silverQuality.passed).toBe(false)
+    expect(silverQuality.phiViolations.length).toBeGreaterThanOrEqual(2)
+
+    // 3. Clean open-dataset + public-deidentified bundle passes Bronze -> Silver cleanly
+    const cleanBundle = buildSyntheticMimicR4Bundle('pat-pub-deid-clean-01')
+    const cleanBronze = await ingestFhirBundleToBronze({
+      bundle: cleanBundle,
+      datasetId: 'open-public-clean',
+      version: '1.0.0',
+      title: 'Open Public De-identified Clean Bundle',
+      origin: 'open-dataset',
+      classification: 'public-deidentified',
+      source: { publisher: 'Open Benchmark', sourceId: 'clean-01' },
+      license: { id: 'CC-BY-4.0', redistribution: true },
+      deidentification: {
+        attestedBy: 'steward',
+        attestedAt: '2026-12-03T00:00:00Z',
+        method: 'Safe Harbor',
+        noDirectIdentifiers: true,
+      },
+      blobStore,
+      catalog,
+    })
+    const cleanSilver = await promoteBronzeToSilver({
+      bronzeAssetId: cleanBronze.assetRecord.assetId,
+      viewDefinitionsDir: VIEW_DEFS_DIR,
+      lakehouse,
+      blobStore,
+      catalog,
+    })
+    expect(cleanSilver.qualityReport.passed).toBe(true)
+    expect(cleanSilver.qualityReport.phiViolations).toEqual([])
   })
 })

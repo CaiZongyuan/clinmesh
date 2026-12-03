@@ -613,6 +613,17 @@ function detectRawPhiViolations(bundle: FhirInputBundle): string[] {
   return violations
 }
 
+function requiresDeidentificationGate(
+  origin: AssetOrigin,
+  classification: DataClassification,
+): boolean {
+  return (
+    origin === 'deidentified-real'
+    || classification === 'controlled-deidentified'
+    || classification === 'public-deidentified'
+  )
+}
+
 export function validateSilverBundleQuality(
   silverBundle: FhirInputBundle,
   evaluatedViews: readonly ViewDefinitionEvaluationResult[],
@@ -633,10 +644,9 @@ export function validateSilverBundleQuality(
     contractResults.push(validateRecordsAgainstContract(view.rows, contract))
   }
 
-  const phiViolations =
-    options.origin === 'deidentified-real' || options.classification === 'controlled-deidentified'
-      ? detectRawPhiViolations(silverBundle)
-      : []
+  const phiViolations = requiresDeidentificationGate(options.origin, options.classification)
+    ? detectRawPhiViolations(silverBundle)
+    : []
 
   const errorCount = contractResults.reduce((sum, r) => sum + r.errorCount, 0) + phiViolations.length
   const warningCount = contractResults.reduce((sum, r) => sum + r.warningCount, 0)
@@ -688,12 +698,7 @@ export async function ingestFhirBundleToBronze(
   const license = assetLicenseSchema.parse(input.license)
   const bundle = fhirInputBundleSchema.parse(input.bundle)
 
-  if (
-    (origin === 'deidentified-real'
-      || classification === 'controlled-deidentified'
-      || classification === 'public-deidentified')
-    && input.deidentification === undefined
-  ) {
+  if (requiresDeidentificationGate(origin, classification) && input.deidentification === undefined) {
     throw new FhirPipelineError(
       'DEIDENTIFICATION_ATTESTATION_REQUIRED',
       `Bronze FHIR asset "${datasetId}" with origin "${origin}" and classification "${classification}" requires a deidentification attestation with noDirectIdentifiers: true`,
@@ -701,7 +706,7 @@ export async function ingestFhirBundleToBronze(
   }
 
   // Fail-closed PHI gate BEFORE writing any blob or catalog record.
-  if (origin === 'deidentified-real' || classification === 'controlled-deidentified') {
+  if (requiresDeidentificationGate(origin, classification)) {
     const phiViolations = detectRawPhiViolations(bundle)
     if (phiViolations.length > 0) {
       throw new FhirPipelineError(
@@ -744,8 +749,8 @@ export async function ingestFhirBundleToBronze(
     createdAt,
   })
 
-  const existing = await input.blobStore.head(blobKey)
-  if (existing === undefined) {
+  const bronzeBlobValid = await input.blobStore.verifySha256(blobKey, sha256)
+  if (!bronzeBlobValid) {
     await input.blobStore.put(blobKey, rawBytes, {
       contentType: 'application/fhir+json',
       expectedSha256: sha256,
@@ -878,8 +883,8 @@ export async function promoteBronzeToSilver(
   const silverBytes = new TextEncoder().encode(`${JSON.stringify(silverBundle, null, 2)}\n`)
   const silverSha = computeSha256Hex(silverBytes)
   const silverBlobKey = contentAddressedBlobKey(silverSha)
-  const existingSilverBlob = await input.blobStore.head(silverBlobKey)
-  if (existingSilverBlob === undefined) {
+  const silverBlobValid = await input.blobStore.verifySha256(silverBlobKey, silverSha)
+  if (!silverBlobValid) {
     await input.blobStore.put(silverBlobKey, silverBytes, {
       contentType: 'application/fhir+json',
       expectedSha256: silverSha,

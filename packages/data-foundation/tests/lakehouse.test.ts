@@ -399,4 +399,85 @@ describe('ClinicalLakehouseStore (embedded DuckDB Parquet + SQLite DuckLake cata
     expect(reopened.getSnapshot('clinical_labs', 1)?.engineMode).toBe('native-ducklake')
     expect(reopened.getSnapshot('clinical_labs', 2)?.engineMode).toBe('duckdb-parquet-sqlite-catalog')
   })
+
+  it('serializes concurrent snapshot version allocation and native DuckLake sync per table across calls and store instances', async () => {
+    const root = makeTempDir('clinmesh-lakehouse-concurrent-')
+    const lakeDir = join(root, 'lake')
+    const nativeProbe = async () => ({
+      engineMode: 'native-ducklake' as const,
+      duckdbVersion: 'v1.4.0',
+      nativeDuckLakeAvailable: true,
+    })
+
+    let inFlightSync = 0
+    let maxConcurrentSync = 0
+    const syncEvents: Array<{ readonly isFirstSnapshot: boolean; readonly rowsCount: number }> = []
+    const syncNativeDuckLake = async (input: {
+      readonly conn: { runAndReadAll: (sql: string) => Promise<{ getRowObjectsJson: () => Record<string, unknown>[] }> }
+      readonly stagedParquetPath: string
+      readonly isFirstSnapshot: boolean
+    }) => {
+      inFlightSync += 1
+      maxConcurrentSync = Math.max(maxConcurrentSync, inFlightSync)
+      try {
+        await new Promise(resolveTimer => setTimeout(resolveTimer, 25))
+        const reader = await input.conn.runAndReadAll(
+          `SELECT COUNT(*) AS cnt FROM read_parquet('${input.stagedParquetPath.replaceAll('\\', '/').replaceAll('\'', '\'\'')}')`,
+        )
+        const countRaw = reader.getRowObjectsJson()[0]?.cnt
+        syncEvents.push({
+          isFirstSnapshot: input.isFirstSnapshot,
+          rowsCount: Number(countRaw ?? 0),
+        })
+        return true
+      } finally {
+        inFlightSync -= 1
+      }
+    }
+
+    const lakeA = openClinicalLakehouseStore({
+      lakeRootDir: lakeDir,
+      probeEngine: nativeProbe,
+      syncNativeDuckLake,
+    })
+    const lakeB = openClinicalLakehouseStore({
+      lakeRootDir: lakeDir,
+      probeEngine: nativeProbe,
+      syncNativeDuckLake,
+    })
+    openLakes.push(lakeA, lakeB)
+
+    // Launch 4 overlapping writes to the same table across two store instances sharing one catalog.
+    const results = await Promise.all([
+      lakeA.writeSnapshot('concurrent_observations', [
+        { obs_id: 'o-1', val: 1 },
+      ]),
+      lakeA.writeSnapshot('concurrent_observations', [
+        { obs_id: 'o-1', val: 1 },
+        { obs_id: 'o-2', val: 2 },
+      ]),
+      lakeB.writeSnapshot('concurrent_observations', [
+        { obs_id: 'o-1', val: 1 },
+        { obs_id: 'o-2', val: 2 },
+        { obs_id: 'o-3', val: 3 },
+      ]),
+      lakeB.writeSnapshot('concurrent_observations', [
+        { obs_id: 'o-1', val: 1 },
+        { obs_id: 'o-2', val: 2 },
+        { obs_id: 'o-3', val: 3 },
+        { obs_id: 'o-4', val: 4 },
+      ]),
+    ])
+
+    expect(results.map(r => r.snapshotVersion)).toEqual([1, 2, 3, 4])
+    expect(maxConcurrentSync).toBe(1)
+    expect(syncEvents).toEqual([
+      { isFirstSnapshot: true, rowsCount: 1 },
+      { isFirstSnapshot: false, rowsCount: 2 },
+      { isFirstSnapshot: false, rowsCount: 3 },
+      { isFirstSnapshot: false, rowsCount: 4 },
+    ])
+    expect(lakeA.listSnapshots('concurrent_observations').map(s => s.rowCount)).toEqual([1, 2, 3, 4])
+    expect((await lakeA.queryTable('concurrent_observations')).rowCount).toBe(4)
+  })
 })

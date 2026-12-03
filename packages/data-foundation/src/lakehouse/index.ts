@@ -858,6 +858,30 @@ function verifyParquetMagic(bytes: Uint8Array): void {
   }
 }
 
+const PROCESS_LOCK_CHAINS = new Map<string, Promise<void>>()
+
+async function withProcessAsyncLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+  const previous = PROCESS_LOCK_CHAINS.get(lockKey) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolveLock) => {
+    release = resolveLock
+  })
+  const tail = previous.then(
+    () => current,
+    () => current,
+  )
+  PROCESS_LOCK_CHAINS.set(lockKey, tail)
+  await previous.catch(() => undefined)
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (PROCESS_LOCK_CHAINS.get(lockKey) === tail) {
+      PROCESS_LOCK_CHAINS.delete(lockKey)
+    }
+  }
+}
+
 export class ClinicalLakehouseStore {
   readonly lakeRootDir: string
   readonly catalogDatabasePath: string
@@ -1179,16 +1203,6 @@ export class ClinicalLakehouseStore {
       ? z.array(lakehouseColumnDefSchema).min(1).parse(options.columns)
       : inferColumnsFromRows(rows)
 
-    const existingTable = this.#db
-      .prepare('SELECT current_version FROM lakehouse_table WHERE table_name = ?')
-      .get(tableName) as { current_version: number } | undefined
-    const isFirstSnapshot = existingTable === undefined
-    const createdAt = options.createdAt ?? new Date().toISOString()
-    const nextVersion = (existingTable?.current_version ?? 0) + 1
-    const catalogAssetId = this.#dataCatalog !== undefined && options.registerAsset !== false
-      ? `lakehouse.${tableName}`
-      : undefined
-
     const classification = dataClassificationSchema.parse(options.classification ?? 'synthetic')
     const origin = assetOriginSchema.parse(options.origin ?? 'authored-synthetic')
     const deidentification = options.deidentification !== undefined
@@ -1200,224 +1214,251 @@ export class ClinicalLakehouseStore {
         ...(options.parentAssetIds ?? []),
       ]),
     ]
-    const buildAssetManifest = (blobKey: string, sha256: string, byteLength: number): ClinMeshAssetManifest =>
-      clinMeshAssetManifestSchema.parse({
-        schemaVersion: 'clinmesh.asset.v1',
-        id: catalogAssetId ?? `lakehouse.${tableName}`,
-        version: `v${nextVersion}`,
-        category: options.category ?? 'clinical',
-        packKind: 'dataset-package',
-        title: `Lakehouse Table ${tableName} (snapshot v${nextVersion})`,
-        ...(options.description !== undefined ? { description: options.description } : {}),
-        classification,
-        origin,
-        source: {
-          publisher: 'ClinMesh Lakehouse',
-          sourceId: `${tableName}@v${nextVersion}`,
-        },
-        license: {
-          id: classification === 'controlled-deidentified'
-            ? 'LicenseRef-ClinMesh-Controlled-Deidentified'
-            : 'CC0-1.0',
-          redistribution: classification !== 'controlled-deidentified',
-        },
-        ...(deidentification !== undefined ? { deidentification } : {}),
-        storage: {
-          format: 'parquet',
-          uri: `blob://${blobKey}`,
-          sha256,
-          byteLength,
-        },
-        lineage: {
-          ...(options.recipeId !== undefined ? { recipeId: options.recipeId } : {}),
-          ...(options.recipeVersion !== undefined ? { recipeVersion: options.recipeVersion } : {}),
-          ...(uniqueParents.length > 0 ? { parentAssetIds: uniqueParents } : {}),
-          snapshotId: `${tableName}@v${nextVersion}`,
-        },
-        createdAt,
-      })
 
-    // Fail-closed pre-validation BEFORE any DuckDB, BlobStore, Parquet, or SQLite writes.
-    const placeholderSha = '0'.repeat(64)
-    buildAssetManifest(contentAddressedBlobKey(placeholderSha), placeholderSha, 0)
+    const tableLockKey = `${this.catalogDatabasePath}::table::${tableName}`
+    const nativeLockKey = `${this.catalogDatabasePath}::__native_ducklake__`
 
-    const engine = await this.#probeEngine()
-    let snapshotEngineMode: LakehouseEngineMode = engine.engineMode
-    const stagingDir = join(this.lakeRootDir, '.staging', `${tableName}-${randomUUID()}`)
-    await mkdir(stagingDir, { recursive: true })
-    const stagedParquetPath = join(stagingDir, `${tableName}.parquet`)
-    const stagedJsonPath = join(stagingDir, `${tableName}.ndjson`)
+    return withProcessAsyncLock(tableLockKey, async () => {
+      this.#assertOpen()
+      const existingTable = this.#db
+        .prepare('SELECT current_version FROM lakehouse_table WHERE table_name = ?')
+        .get(tableName) as { current_version: number } | undefined
+      const isFirstSnapshot = existingTable === undefined
+      const createdAt = options.createdAt ?? new Date().toISOString()
+      const nextVersion = (existingTable?.current_version ?? 0) + 1
+      const catalogAssetId = this.#dataCatalog !== undefined && options.registerAsset !== false
+        ? `lakehouse.${tableName}`
+        : undefined
 
-    try {
-      // Materialize real Apache Parquet file through embedded DuckDB.
-      await withDuckDbConnection(async (conn) => {
-        const colDefsSql = columns
-          .map(col => `${quoteIdent(col.name)} ${col.type === 'JSON' ? 'VARCHAR' : col.type}`)
-          .join(', ')
+      const buildAssetManifest = (blobKey: string, sha256: string, byteLength: number): ClinMeshAssetManifest =>
+        clinMeshAssetManifestSchema.parse({
+          schemaVersion: 'clinmesh.asset.v1',
+          id: catalogAssetId ?? `lakehouse.${tableName}`,
+          version: `v${nextVersion}`,
+          category: options.category ?? 'clinical',
+          packKind: 'dataset-package',
+          title: `Lakehouse Table ${tableName} (snapshot v${nextVersion})`,
+          ...(options.description !== undefined ? { description: options.description } : {}),
+          classification,
+          origin,
+          source: {
+            publisher: 'ClinMesh Lakehouse',
+            sourceId: `${tableName}@v${nextVersion}`,
+          },
+          license: {
+            id: classification === 'controlled-deidentified'
+              ? 'LicenseRef-ClinMesh-Controlled-Deidentified'
+              : 'CC0-1.0',
+            redistribution: classification !== 'controlled-deidentified',
+          },
+          ...(deidentification !== undefined ? { deidentification } : {}),
+          storage: {
+            format: 'parquet',
+            uri: `blob://${blobKey}`,
+            sha256,
+            byteLength,
+          },
+          lineage: {
+            ...(options.recipeId !== undefined ? { recipeId: options.recipeId } : {}),
+            ...(options.recipeVersion !== undefined ? { recipeVersion: options.recipeVersion } : {}),
+            ...(uniqueParents.length > 0 ? { parentAssetIds: uniqueParents } : {}),
+            snapshotId: `${tableName}@v${nextVersion}`,
+          },
+          createdAt,
+        })
 
-        if (rows.length === 0) {
-          await conn.run(`CREATE TEMP TABLE staging_tbl (${colDefsSql})`)
-        } else {
-          const normalizedLines = rows.map((row) => {
-            const obj: Record<string, unknown> = {}
-            for (const col of columns) {
-              obj[col.name] = normalizeCellForType(row[col.name], col.type)
-            }
-            return JSON.stringify(obj)
-          })
-          await writeFile(stagedJsonPath, `${normalizedLines.join('\n')}\n`, 'utf8')
-          const columnsMapSql = columns
-            .map(col => `${escapeSqlStringLiteral(col.name)}: ${escapeSqlStringLiteral(col.type === 'JSON' ? 'VARCHAR' : col.type)}`)
+      // Fail-closed pre-validation BEFORE any DuckDB, BlobStore, Parquet, or SQLite writes.
+      const placeholderSha = '0'.repeat(64)
+      buildAssetManifest(contentAddressedBlobKey(placeholderSha), placeholderSha, 0)
+
+      const engine = await this.#probeEngine()
+      let snapshotEngineMode: LakehouseEngineMode = engine.engineMode
+      const stagingDir = join(this.lakeRootDir, '.staging', `${tableName}-${randomUUID()}`)
+      await mkdir(stagingDir, { recursive: true })
+      const stagedParquetPath = join(stagingDir, `${tableName}.parquet`)
+      const stagedJsonPath = join(stagingDir, `${tableName}.ndjson`)
+
+      try {
+        // Materialize real Apache Parquet file through embedded DuckDB.
+        await withDuckDbConnection(async (conn) => {
+          const colDefsSql = columns
+            .map(col => `${quoteIdent(col.name)} ${col.type === 'JSON' ? 'VARCHAR' : col.type}`)
             .join(', ')
+
+          if (rows.length === 0) {
+            await conn.run(`CREATE TEMP TABLE staging_tbl (${colDefsSql})`)
+          } else {
+            const normalizedLines = rows.map((row) => {
+              const obj: Record<string, unknown> = {}
+              for (const col of columns) {
+                obj[col.name] = normalizeCellForType(row[col.name], col.type)
+              }
+              return JSON.stringify(obj)
+            })
+            await writeFile(stagedJsonPath, `${normalizedLines.join('\n')}\n`, 'utf8')
+            const columnsMapSql = columns
+              .map(col => `${escapeSqlStringLiteral(col.name)}: ${escapeSqlStringLiteral(col.type === 'JSON' ? 'VARCHAR' : col.type)}`)
+              .join(', ')
+            await conn.run(
+              `CREATE TEMP TABLE staging_tbl AS SELECT * FROM read_json(${escapeSqlStringLiteral(toDuckDbPath(stagedJsonPath))}, format='newline_delimited', columns={${columnsMapSql}})`,
+            )
+          }
+
           await conn.run(
-            `CREATE TEMP TABLE staging_tbl AS SELECT * FROM read_json(${escapeSqlStringLiteral(toDuckDbPath(stagedJsonPath))}, format='newline_delimited', columns={${columnsMapSql}})`,
+            `COPY staging_tbl TO ${escapeSqlStringLiteral(toDuckDbPath(stagedParquetPath))} (FORMAT PARQUET, COMPRESSION ZSTD)`,
           )
+        })
+
+        const parquetBuf = await readFile(stagedParquetPath)
+        const parquetBytes = new Uint8Array(parquetBuf.buffer, parquetBuf.byteOffset, parquetBuf.byteLength)
+        verifyParquetMagic(parquetBytes)
+
+        const sha256 = computeSha256Hex(parquetBytes)
+        const byteLength = parquetBytes.byteLength
+        const blobKey = contentAddressedBlobKey(sha256)
+
+        const blobAlreadyValid = await this.blobStore.verifySha256(blobKey, sha256)
+        if (!blobAlreadyValid) {
+          await this.blobStore.put(blobKey, parquetBytes, {
+            contentType: 'application/vnd.apache.parquet',
+            expectedSha256: sha256,
+          })
         }
 
-        await conn.run(
-          `COPY staging_tbl TO ${escapeSqlStringLiteral(toDuckDbPath(stagedParquetPath))} (FORMAT PARQUET, COMPRESSION ZSTD)`,
-        )
+        const parquetRelativePath = `tables/${tableName}/v${nextVersion}-${sha256.slice(0, 12)}.parquet`
+        const parquetPath = resolve(this.lakeRootDir, ...parquetRelativePath.split('/'))
+        await atomicWriteFile(parquetPath, parquetBytes)
 
         if (engine.nativeDuckLakeAvailable) {
-          const synced = await this.#trySyncNativeDuckLake(conn, tableName, stagedParquetPath, isFirstSnapshot)
+          const synced = await withProcessAsyncLock(nativeLockKey, () =>
+            withDuckDbConnection(conn =>
+              this.#trySyncNativeDuckLake(conn, tableName, stagedParquetPath, isFirstSnapshot),
+            ),
+          )
           if (!synced) {
             snapshotEngineMode = 'duckdb-parquet-sqlite-catalog'
             this.#nativeSyncDegraded = true
           }
         }
-      })
 
-      const parquetBuf = await readFile(stagedParquetPath)
-      const parquetBytes = new Uint8Array(parquetBuf.buffer, parquetBuf.byteOffset, parquetBuf.byteLength)
-      verifyParquetMagic(parquetBytes)
+        const tx = this.#db.transaction(() => {
+          if (existingTable === undefined) {
+            this.#db
+              .prepare(
+                `INSERT INTO lakehouse_table (
+                   table_name, description, columns_json, current_version, created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?)`,
+              )
+              .run(
+                tableName,
+                options.description ?? null,
+                JSON.stringify(columns),
+                nextVersion,
+                createdAt,
+                createdAt,
+              )
+          } else {
+            const updateResult = this.#db
+              .prepare(
+                `UPDATE lakehouse_table
+                 SET description = COALESCE(?, description),
+                     columns_json = ?,
+                     current_version = ?,
+                     updated_at = ?
+                 WHERE table_name = ? AND current_version = ?`,
+              )
+              .run(
+                options.description ?? null,
+                JSON.stringify(columns),
+                nextVersion,
+                createdAt,
+                tableName,
+                existingTable.current_version,
+              )
+            if (updateResult.changes !== 1) {
+              throw new Error(
+                `LAKEHOUSE_CONCURRENT_VERSION_CONFLICT: table "${tableName}" version changed concurrently before commit`,
+              )
+            }
+          }
 
-      const sha256 = computeSha256Hex(parquetBytes)
-      const byteLength = parquetBytes.byteLength
-      const blobKey = contentAddressedBlobKey(sha256)
+          this.#db
+            .prepare(
+              `INSERT INTO lakehouse_snapshot (
+                 table_name, snapshot_version, row_count, columns_json,
+                 parquet_blob_key, parquet_sha256, parquet_byte_length, parquet_relative_path,
+                 engine_mode, recipe_id, recipe_version, source_asset_id, source_asset_version,
+                 catalog_asset_id, notes, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              tableName,
+              nextVersion,
+              rows.length,
+              JSON.stringify(columns),
+              blobKey,
+              sha256,
+              byteLength,
+              parquetRelativePath,
+              snapshotEngineMode,
+              options.recipeId ?? null,
+              options.recipeVersion ?? null,
+              options.sourceAssetId ?? null,
+              options.sourceAssetVersion ?? null,
+              catalogAssetId ?? null,
+              options.notes ?? null,
+              createdAt,
+            )
 
-      const blobAlreadyValid = await this.blobStore.verifySha256(blobKey, sha256)
-      if (!blobAlreadyValid) {
-        await this.blobStore.put(blobKey, parquetBytes, {
-          contentType: 'application/vnd.apache.parquet',
-          expectedSha256: sha256,
+          this.#db
+            .prepare(
+              `INSERT INTO lakehouse_snapshot_file (
+                 table_name, snapshot_version, file_index, blob_key, sha256, byte_length, row_count
+               ) VALUES (?, ?, 0, ?, ?, ?, ?)`,
+            )
+            .run(tableName, nextVersion, blobKey, sha256, byteLength, rows.length)
         })
-      }
+        tx.immediate()
 
-      const parquetRelativePath = `tables/${tableName}/v${nextVersion}-${sha256.slice(0, 12)}.parquet`
-      const parquetPath = resolve(this.lakeRootDir, ...parquetRelativePath.split('/'))
-      await atomicWriteFile(parquetPath, parquetBytes)
-
-      const tx = this.#db.transaction(() => {
-        if (existingTable === undefined) {
-          this.#db
-            .prepare(
-              `INSERT INTO lakehouse_table (
-                 table_name, description, columns_json, current_version, created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-              tableName,
-              options.description ?? null,
-              JSON.stringify(columns),
-              nextVersion,
-              createdAt,
-              createdAt,
-            )
-        } else {
-          this.#db
-            .prepare(
-              `UPDATE lakehouse_table
-               SET description = COALESCE(?, description),
-                   columns_json = ?,
-                   current_version = ?,
-                   updated_at = ?
-               WHERE table_name = ?`,
-            )
-            .run(
-              options.description ?? null,
-              JSON.stringify(columns),
-              nextVersion,
-              createdAt,
-              tableName,
-            )
+        if (this.#dataCatalog !== undefined && catalogAssetId !== undefined) {
+          const assetManifest = buildAssetManifest(blobKey, sha256, byteLength)
+          this.#dataCatalog.registerAsset(assetManifest)
+          if (options.sourceAssetId !== undefined) {
+            this.#dataCatalog.recordLineageEdge({
+              parentAssetId: options.sourceAssetId,
+              ...(options.sourceAssetVersion !== undefined ? { parentVersion: options.sourceAssetVersion } : {}),
+              childAssetId: catalogAssetId,
+              childVersion: `v${nextVersion}`,
+              ...(options.recipeId !== undefined ? { recipeId: options.recipeId } : {}),
+              ...(options.recipeVersion !== undefined ? { recipeVersion: options.recipeVersion } : {}),
+              snapshotId: `${tableName}@v${nextVersion}`,
+            })
+          }
         }
 
-        this.#db
-          .prepare(
-            `INSERT INTO lakehouse_snapshot (
-               table_name, snapshot_version, row_count, columns_json,
-               parquet_blob_key, parquet_sha256, parquet_byte_length, parquet_relative_path,
-               engine_mode, recipe_id, recipe_version, source_asset_id, source_asset_version,
-               catalog_asset_id, notes, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            tableName,
-            nextVersion,
-            rows.length,
-            JSON.stringify(columns),
-            blobKey,
-            sha256,
-            byteLength,
-            parquetRelativePath,
-            snapshotEngineMode,
-            options.recipeId ?? null,
-            options.recipeVersion ?? null,
-            options.sourceAssetId ?? null,
-            options.sourceAssetVersion ?? null,
-            catalogAssetId ?? null,
-            options.notes ?? null,
-            createdAt,
-          )
-
-        this.#db
-          .prepare(
-            `INSERT INTO lakehouse_snapshot_file (
-               table_name, snapshot_version, file_index, blob_key, sha256, byte_length, row_count
-             ) VALUES (?, ?, 0, ?, ?, ?, ?)`,
-          )
-          .run(tableName, nextVersion, blobKey, sha256, byteLength, rows.length)
-      })
-      tx.immediate()
-
-      if (this.#dataCatalog !== undefined && catalogAssetId !== undefined) {
-        const assetManifest = buildAssetManifest(blobKey, sha256, byteLength)
-        this.#dataCatalog.registerAsset(assetManifest)
-        if (options.sourceAssetId !== undefined) {
-          this.#dataCatalog.recordLineageEdge({
-            parentAssetId: options.sourceAssetId,
-            ...(options.sourceAssetVersion !== undefined ? { parentVersion: options.sourceAssetVersion } : {}),
-            childAssetId: catalogAssetId,
-            childVersion: `v${nextVersion}`,
-            ...(options.recipeId !== undefined ? { recipeId: options.recipeId } : {}),
-            ...(options.recipeVersion !== undefined ? { recipeVersion: options.recipeVersion } : {}),
-            snapshotId: `${tableName}@v${nextVersion}`,
-          })
+        return {
+          tableName,
+          snapshotVersion: nextVersion,
+          rowCount: rows.length,
+          columns,
+          parquetBlobKey: blobKey,
+          parquetSha256: sha256,
+          parquetByteLength: byteLength,
+          parquetRelativePath,
+          parquetPath,
+          engineMode: snapshotEngineMode,
+          ...(options.recipeId !== undefined ? { recipeId: options.recipeId } : {}),
+          ...(options.recipeVersion !== undefined ? { recipeVersion: options.recipeVersion } : {}),
+          ...(options.sourceAssetId !== undefined ? { sourceAssetId: options.sourceAssetId } : {}),
+          ...(options.sourceAssetVersion !== undefined ? { sourceAssetVersion: options.sourceAssetVersion } : {}),
+          ...(catalogAssetId !== undefined ? { catalogAssetId } : {}),
+          ...(options.notes !== undefined ? { notes: options.notes } : {}),
+          createdAt,
         }
+      } finally {
+        await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
       }
-
-      return {
-        tableName,
-        snapshotVersion: nextVersion,
-        rowCount: rows.length,
-        columns,
-        parquetBlobKey: blobKey,
-        parquetSha256: sha256,
-        parquetByteLength: byteLength,
-        parquetRelativePath,
-        parquetPath,
-        engineMode: snapshotEngineMode,
-        ...(options.recipeId !== undefined ? { recipeId: options.recipeId } : {}),
-        ...(options.recipeVersion !== undefined ? { recipeVersion: options.recipeVersion } : {}),
-        ...(options.sourceAssetId !== undefined ? { sourceAssetId: options.sourceAssetId } : {}),
-        ...(options.sourceAssetVersion !== undefined ? { sourceAssetVersion: options.sourceAssetVersion } : {}),
-        ...(catalogAssetId !== undefined ? { catalogAssetId } : {}),
-        ...(options.notes !== undefined ? { notes: options.notes } : {}),
-        createdAt,
-      }
-    } finally {
-      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
-    }
+    })
   }
 
   /**
