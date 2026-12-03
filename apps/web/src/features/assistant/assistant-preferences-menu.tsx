@@ -1,3 +1,4 @@
+import type { GenUiMode } from '@clinmesh/contracts/openui'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Input } from '@clinmesh/ui/components/input'
@@ -66,10 +67,12 @@ export interface AssistantPreferencesMenuProps {
   customInstructions: string | null | undefined
   autoCompact: boolean
   presentationEnabled?: boolean | undefined
+  genUiMode?: GenUiMode | undefined
   onSaveSessionSettings: (input: {
     customInstructions?: string | null
     autoCompact?: boolean
     presentationEnabled?: boolean
+    genUiMode?: GenUiMode
   }) => void
   savePending: boolean
   openOverride?: boolean
@@ -88,6 +91,7 @@ export function AssistantPreferencesMenu({
   customInstructions,
   autoCompact,
   presentationEnabled,
+  genUiMode,
   onSaveSessionSettings,
   savePending,
   openOverride,
@@ -205,22 +209,54 @@ export function AssistantPreferencesMenu({
           </div>
 
           {presentationEnabled !== undefined ? (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-foreground">
-                  {zh ? '可视化与产物（GenUI & Artifacts）' : 'GenUI & Artifacts'}
+            <div className="space-y-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground">
+                    {zh ? '可视化与产物（GenUI & Artifacts）' : 'GenUI & Artifacts'}
+                  </div>
+                  <div className="text-[0.6875rem] text-muted-foreground">
+                    {zh ? '关闭时零额外工具开销以保持门诊极速；开启后可生成图表与报告产物' : 'Zero overhead when off; enables charts, widgets, and versioned artifacts'}
+                  </div>
                 </div>
-                <div className="text-[0.6875rem] text-muted-foreground">
-                  {zh ? '关闭时零额外工具开销以保持门诊极速；开启后可生成图表与报告产物' : 'Zero overhead when off; enables charts, widgets, and versioned artifacts'}
-                </div>
+                <Switch
+                  aria-label={zh ? '切换当前会话可视化与产物能力' : 'Toggle session GenUI & Artifacts'}
+                  checked={presentationEnabled}
+                  data-testid="assistant-pref-presentation-switch"
+                  disabled={savePending}
+                  onCheckedChange={checked => onSaveSessionSettings({ presentationEnabled: checked })}
+                />
               </div>
-              <Switch
-                aria-label={zh ? '切换当前会话可视化与产物能力' : 'Toggle session GenUI & Artifacts'}
-                checked={presentationEnabled}
-                data-testid="assistant-pref-presentation-switch"
-                disabled={savePending}
-                onCheckedChange={checked => onSaveSessionSettings({ presentationEnabled: checked })}
-              />
+              {presentationEnabled && genUiMode !== undefined ? (
+                <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+                  <div className="min-w-0">
+                    <div className="text-[0.6875rem] font-medium text-foreground">
+                      {zh ? '行内交互视图引擎' : 'Inline widget engine'}
+                    </div>
+                    <div className="text-[0.625rem] text-muted-foreground">
+                      {zh
+                        ? '默认 HTML 沙箱；可选 OpenUI 流式原生组件（随时一键回退）'
+                        : 'HTML sandbox by default; opt into OpenUI native components anytime'}
+                    </div>
+                  </div>
+                  <ToggleGroup
+                    aria-label={zh ? '行内交互视图引擎模式' : 'Inline widget engine mode'}
+                    data-testid="assistant-pref-genui-mode"
+                    disabled={savePending}
+                    onValueChange={(values) => {
+                      const next = (values as GenUiMode[])[0]
+                      if (next) onSaveSessionSettings({ genUiMode: next })
+                    }}
+                    size="sm"
+                    spacing={0}
+                    value={[genUiMode]}
+                    variant="outline"
+                  >
+                    <ToggleGroupItem value="html">{zh ? 'HTML' : 'HTML'}</ToggleGroupItem>
+                    <ToggleGroupItem value="openui">{zh ? 'OpenUI' : 'OpenUI'}</ToggleGroupItem>
+                  </ToggleGroup>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

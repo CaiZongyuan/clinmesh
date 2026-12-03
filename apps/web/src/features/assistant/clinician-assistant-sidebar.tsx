@@ -601,6 +601,7 @@ export function ClinicianAssistantSidebar({
     devReflections,
     displayedError,
     effectiveCustomInstructions,
+    effectiveGenUiMode,
     effectivePresentationEnabled,
     exportMutation,
     firstProseAnchored,
@@ -609,6 +610,7 @@ export function ClinicianAssistantSidebar({
     forkMutation,
     groupedMessages,
     handleCancelBranchEdit,
+    handleChangeGenUiMode,
     handleEditAndBranch,
     handleExportSession,
     handleSaveSessionSettings,
@@ -1022,6 +1024,7 @@ export function ClinicianAssistantSidebar({
             <AssistantPreferencesMenu
               autoCompact={autoCompactEnabled}
               customInstructions={effectiveCustomInstructions}
+              genUiMode={effectiveGenUiMode}
               onOpenOverrideChange={setPreferencesOpen}
               onSaveSessionSettings={handleSaveSessionSettings}
               openOverride={preferencesOpen}
@@ -1430,6 +1433,7 @@ export function ClinicianAssistantSidebar({
             clinicalEntities={clinicalEntities}
             contextInspectorOpen={contextOpen}
             focusedArtifact={focusedArtifact}
+            genUiMode={effectiveGenUiMode}
             isRunning={isRunning}
             latestContextCall={activeDetail?.latestContextCall ?? null}
             onAttachEntity={(entity) => {
@@ -1437,6 +1441,7 @@ export function ClinicianAssistantSidebar({
             }}
             onCancelBranchEdit={handleCancelBranchEdit}
             onChange={setComposerText}
+            onChangeGenUiMode={handleChangeGenUiMode}
             onClearFocusedArtifact={() => setFocusedArtifact(null)}
             onClearQuote={() => setQuotedText(null)}
             onCompact={requestCompact}

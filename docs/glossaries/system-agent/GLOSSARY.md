@@ -115,7 +115,7 @@ _Avoid_: Separate backend, raw API proxy, duplicated service
 _Avoid_: Execution log, Audit Event, prompt dump
 
 **Generative Widget**:
-嵌入 **Clinician Assistant** 单条回复中的瞬时交互式可视化视图，基于 **Clinical Read View** 呈现结构化分析与本地交互探索，不拥有独立版本链。它既不是正式临床记录，也不是 **Staged Draft**，不得直接写回 **Workspace Surface** 或触发后端 **Command**；用户可显式将其保存为 **Assistant Artifact**。
+嵌入 **Clinician Assistant** 单条回复中的瞬时交互式可视化视图，支持隔离 HTML/SVG 沙箱与按会话启用的声明式原生组件（OpenUI Lang）两种形态，均基于 **Clinical Read View** 呈现结构化分析与本地零网络交互探索，不拥有独立版本链。它既不是正式临床记录，也不是 **Staged Draft**，不得直接写回 **Workspace Surface** 或触发后端 **Command**；HTML 沙箱形态可由用户显式保存为 **Assistant Artifact**，声明式原生形态则保持轻量对话内瞬时只读视图并支持结构化文本摘要复制。
 _Avoid_: Inline app, Staged Draft, Clinical record, mini-HIS
 
 **Assistant Artifact**:

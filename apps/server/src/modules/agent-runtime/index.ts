@@ -76,6 +76,14 @@ export {
   type VerifiedWidgetReceipt,
 } from './domain/agent-presentation-tools.ts'
 export {
+  buildClinMeshOpenUiGuideline,
+  getClinMeshServerOpenUiLibrary,
+  validateClinMeshOpenUiProgram,
+  type OpenUiValidationMetrics,
+  type OpenUiValidationOptions,
+  type OpenUiValidationResult,
+} from './domain/openui-validator.ts'
+export {
   assertSafeOpenArtifactToolArgs,
   createOpenArtifactToolsBundle,
   parseVerifiedOpenArtifactReceipt,

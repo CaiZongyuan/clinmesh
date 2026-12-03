@@ -20,17 +20,29 @@ import {
   type ArtifactSource,
   type UiGuidelineModule,
 } from '@clinmesh/contracts/artifacts'
+import {
+  OPENUI_BUDGETS,
+  OPENUI_LIBRARY_VERSION,
+  widgetFormatSchema,
+  type GenUiMode,
+  type WidgetFormat,
+} from '@clinmesh/contracts/openui'
 import { z } from 'zod'
 import {
   ArtifactServiceError,
   type ArtifactSessionScope,
   type ArtifactToolPort,
 } from '../ports.ts'
+import {
+  buildClinMeshOpenUiGuideline,
+  validateClinMeshOpenUiProgram,
+} from './openui-validator.ts'
 
 export interface PresentationSessionContext {
   readonly sessionId: string
   readonly kind: 'clinician-assistant' | 'patient-agent'
   readonly presentationEnabled: boolean
+  readonly genUiMode?: GenUiMode | undefined
   readonly workspaceId: string
   readonly epoch: string
   readonly roleCode: string
@@ -44,7 +56,12 @@ export interface PresentationSessionContext {
 export interface PresentationToolsBundle {
   readonly extension: Extension
   readonly tools: readonly ToolRegistration[]
+  readonly htmlGuidelinesExtension: Extension
+  readonly htmlGuidelinesTools: readonly ToolRegistration[]
   readonly systemPromptGuidance: string
+  readonly openUiExtension: Extension
+  readonly openUiTools: readonly ToolRegistration[]
+  readonly openUiSystemPromptGuidance: string
 }
 
 export interface VerifiedArtifactReceipt {
@@ -64,10 +81,12 @@ export interface VerifiedArtifactReceipt {
 export interface VerifiedWidgetReceipt {
   ok: true
   kind: 'widget'
+  format: WidgetFormat
   callId: string
   title: string
   contentBytes: number
   runtimeVersion: string
+  libraryVersion?: string | undefined
   sources: ArtifactSource[]
 }
 
@@ -110,7 +129,15 @@ const CLINICAL_VIZ_PLAYBOOK_MODULES: Record<UiGuidelineModule, string> = {
     '- 采用自适应 CSS Grid（`grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))`），保证窄屏侧栏与宽屏分屏面板都无横向溢出。',
     '- 顶部 2–4 个关键 KPI 卡片（大号 `tabular-nums` + 参考范围/变化趋势），下方放图表或对比表，底部保留数据口径说明。',
   ].join('\n'),
+  openui: '',
 }
+
+export const OPENUI_SYSTEM_PROMPT_GUIDANCE = [
+  `## OpenUI Lang 1.0 声明式原生小组件（已开启优先模式 · ${OPENUI_LIBRARY_VERSION}）`,
+  '- 当需要生成常规交互式趋势图、可筛选/排序检验对比表、病程/随访时间轴或本地情景推演滑块时，优先使用 `show_openui_widget({ title, program, sources })`（原生流式渲染、主题一致、零 iframe）；首次使用前先调用 `load_ui_guidelines({ modules: ["openui"] })` 获取精简组件签名。',
+  '- 当需要自由编写复杂 HTML/SVG/自定义脚本、或需要保存版本与离线单文件 HTML 导出时，继续使用 `show_widget` 或 `create_artifact`。',
+  '- OpenUI 小组件严禁声明 `Query`/`Mutation`/`@OpenUrl`/`@ToAssistant` 或外部 URL，严禁伪造缺失检验值，仅通过 `$var` + `@Set`/`@Reset` 做本地只读交互。',
+].join('\n')
 
 export const PRESENTATION_SYSTEM_PROMPT_GUIDANCE = [
   '## 可视化小组件与独立产物工作区（当前会话已开启）',
@@ -143,12 +170,19 @@ const ARTIFACT_SOURCE_JSON_SCHEMA = {
 } as const
 
 const loadUiGuidelinesInputSchema = z.object({
-  modules: z.array(uiGuidelineModuleSchema).min(1).max(5),
+  modules: z.array(uiGuidelineModuleSchema).min(1).max(6),
 }).strict()
 
 const showWidgetInputSchema = z.object({
   title: z.string().trim().min(1).max(ARTIFACT_MAX_TITLE_LENGTH),
   html: z.string().refine(v => v.trim().length > 0, '小组件 HTML 内容不能为空。'),
+  sources: artifactSourcesArraySchema.optional(),
+}).strict()
+
+const showOpenUiWidgetInputSchema = z.object({
+  title: z.string().trim().min(1).max(ARTIFACT_MAX_TITLE_LENGTH),
+  program: z.string().refine(v => v.trim().length > 0, 'OpenUI 程序正文不能为空。'),
+  libraryVersion: z.string().trim().min(1).max(64).optional(),
   sources: artifactSourcesArraySchema.optional(),
 }).strict()
 
@@ -191,10 +225,12 @@ const verifiedArtifactReceiptSchema = z.object({
 const verifiedWidgetReceiptSchema = z.object({
   ok: z.literal(true),
   kind: z.literal('widget'),
+  format: widgetFormatSchema.default('html'),
   callId: z.string().min(1),
   title: z.string().min(1),
   contentBytes: z.number().int().min(0).default(0),
   runtimeVersion: z.string().min(1),
+  libraryVersion: z.string().min(1).optional(),
   sources: artifactSourcesArraySchema.default([]),
 })
 
@@ -228,9 +264,34 @@ export function createPresentationToolsBundle(options: {
     return ctx
   }
 
-  const loadUiGuidelinesTool = defineTool({
+  const executeLoadUiGuidelines = async (raw: unknown, api: ToolExecutionApi) => {
+    try {
+      const ctx = await requirePresentationSession(api)
+      const parsed = loadUiGuidelinesInputSchema.safeParse(raw ?? {})
+      if (!parsed.success) {
+        return asErrorResult(`参数校验失败：${formatZodValidationError(parsed.error)}`)
+      }
+      const uniqueModules: UiGuidelineModule[] = [...new Set(parsed.data.modules)]
+      if (uniqueModules.includes('openui') && ctx.genUiMode !== 'openui') {
+        return asErrorResult('当前会话未开启 OpenUI 声明式渲染模式，无法加载 openui 规范。请使用 HTML 小组件规范或先切换至 OpenUI 模式。')
+      }
+      const text = [
+        CLINICAL_VIZ_PLAYBOOK_COMMON,
+        '',
+        ...uniqueModules.map(mod => (
+          mod === 'openui' ? buildClinMeshOpenUiGuideline() : CLINICAL_VIZ_PLAYBOOK_MODULES[mod]
+        )),
+      ].join('\n\n')
+      return { output: [{ type: 'text' as const, text }] }
+    } catch (error) {
+      return asErrorResult(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  // Strictly HTML-only 5-module schema mounted when genUiMode === 'html' (zero 'openui' mention/enum overhead)
+  const loadUiGuidelinesHtmlTool = defineTool({
     name: 'load_ui_guidelines',
-    description: '按需加载 ClinMesh 临床可视化与隔离沙箱设计规范（chart / timeline / interactive / document / page）。在生成图表、时间轴或交互推演前调用以获取本地 API 与主题变量。',
+    description: '按需加载 ClinMesh 临床可视化规范（chart / timeline / interactive / document / page）。在生成图表、时间轴或交互推演前调用以获取本地 API 与主题变量。',
     parameters: {
       type: 'object',
       properties: {
@@ -250,24 +311,33 @@ export function createPresentationToolsBundle(options: {
     } as const,
     callers: ['model'],
     replay: 'safe',
-    execute: async (raw, api) => {
-      try {
-        await requirePresentationSession(api)
-        const parsed = loadUiGuidelinesInputSchema.safeParse(raw ?? {})
-        if (!parsed.success) {
-          return asErrorResult(`参数校验失败：${formatZodValidationError(parsed.error)}`)
-        }
-        const uniqueModules: UiGuidelineModule[] = [...new Set(parsed.data.modules)]
-        const text = [
-          CLINICAL_VIZ_PLAYBOOK_COMMON,
-          '',
-          ...uniqueModules.map(mod => CLINICAL_VIZ_PLAYBOOK_MODULES[mod]),
-        ].join('\n\n')
-        return { output: [{ type: 'text', text }] }
-      } catch (error) {
-        return asErrorResult(error instanceof Error ? error.message : String(error))
-      }
-    },
+    execute: executeLoadUiGuidelines,
+  })
+
+  // 6-module schema mounted ONLY when genUiMode === 'openui'
+  const loadUiGuidelinesOpenUiTool = defineTool({
+    name: 'load_ui_guidelines',
+    description: '按需加载 ClinMesh 临床可视化规范（chart / timeline / interactive / document / page / openui）。在生成 OpenUI 原生组件或 HTML 沙箱图表前调用以获取组件签名与主题变量。',
+    parameters: {
+      type: 'object',
+      properties: {
+        modules: {
+          type: 'array',
+          description: '需要加载的规范模块列表（生成 OpenUI 视图请传 openui）。',
+          items: {
+            type: 'string',
+            enum: ['chart', 'timeline', 'interactive', 'document', 'page', 'openui'],
+          },
+          minItems: 1,
+          maxItems: 6,
+        },
+      },
+      required: ['modules'],
+      additionalProperties: false,
+    } as const,
+    callers: ['model'],
+    replay: 'safe',
+    execute: executeLoadUiGuidelines,
   })
 
   const showWidgetTool = defineTool({
@@ -305,10 +375,77 @@ export function createPresentationToolsBundle(options: {
         const receipt: VerifiedWidgetReceipt = {
           ok: true,
           kind: 'widget',
+          format: 'html',
           callId: api.callId,
           title: parsed.data.title,
           contentBytes,
           runtimeVersion: WIDGET_RUNTIME_VERSION,
+          sources: parsed.data.sources ?? [],
+        }
+        return {
+          output: [{ type: 'text', text: JSON.stringify(receipt) }],
+        }
+      } catch (error) {
+        return asErrorResult(error instanceof Error ? error.message : String(error))
+      }
+    },
+  })
+
+  const showOpenUiWidgetTool = defineTool({
+    name: 'show_openui_widget',
+    description: `在对话流中以 OpenUI Lang 1.0（${OPENUI_LIBRARY_VERSION}）声明式原生组件渲染交互式临床小组件（趋势图、可筛选对比表、随访时间轴与本地情景推演，上限 64 KiB）。严格只读，仅允许注册组件与 @Set/@Reset 本地交互。`,
+    parameters: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: '简洁清晰的中文小组件标题（1–160 字符）。',
+        },
+        program: {
+          type: 'string',
+          description: `OpenUI Lang 1.0 声明式程序源码（必须包含 root = Col(...)，禁止外部 URL/脚本/Query/Mutation/OpenUrl，UTF-8 不超过 ${OPENUI_BUDGETS.maxProgramBytes} 字节）。`,
+        },
+        libraryVersion: {
+          type: 'string',
+          description: `可选组件库版本号，默认 "${OPENUI_LIBRARY_VERSION}"。`,
+        },
+        sources: ARTIFACT_SOURCE_JSON_SCHEMA,
+      },
+      required: ['title', 'program'],
+      additionalProperties: false,
+    } as const,
+    callers: ['model'],
+    replay: 'safe',
+    execute: async (raw, api) => {
+      try {
+        const ctx = await requirePresentationSession(api)
+        if (ctx.genUiMode !== 'openui') {
+          return asErrorResult('当前会话未开启 OpenUI 声明式渲染模式，无法调用 show_openui_widget。')
+        }
+        const parsed = showOpenUiWidgetInputSchema.safeParse(raw ?? {})
+        if (!parsed.success) {
+          return asErrorResult(`OpenUI 小组件参数校验失败：${formatZodValidationError(parsed.error)}`)
+        }
+        const validation = validateClinMeshOpenUiProgram(parsed.data.program, {
+          mode: 'final',
+          ...(parsed.data.libraryVersion !== undefined ? { libraryVersion: parsed.data.libraryVersion } : {}),
+        })
+        if (!validation.ok) {
+          const detail = validation.issues
+            .slice(0, 5)
+            .map(item => `[${item.code}] ${item.message}`)
+            .join('; ')
+          return asErrorResult(`OpenUI 安全或语法校验未通过：${detail}`)
+        }
+        const receipt: VerifiedWidgetReceipt = {
+          ok: true,
+          kind: 'widget',
+          format: 'openui',
+          callId: api.callId,
+          title: parsed.data.title,
+          contentBytes: validation.metrics.contentBytes,
+          runtimeVersion: validation.libraryVersion,
+          libraryVersion: validation.libraryVersion,
           sources: parsed.data.sources ?? [],
         }
         return {
@@ -582,7 +719,6 @@ export function createPresentationToolsBundle(options: {
   })
 
   const tools: readonly ToolRegistration[] = [
-    loadUiGuidelinesTool,
     showWidgetTool,
     createArtifactTool,
     readArtifactTool,
@@ -594,10 +730,30 @@ export function createPresentationToolsBundle(options: {
     tools,
   })
 
+  const htmlGuidelinesTools: readonly ToolRegistration[] = [loadUiGuidelinesHtmlTool]
+  const htmlGuidelinesExtension = defineExtension({
+    name: 'clinmesh-presentation-guidelines-html',
+    tools: htmlGuidelinesTools,
+  })
+
+  const openUiTools: readonly ToolRegistration[] = [
+    loadUiGuidelinesOpenUiTool,
+    showOpenUiWidgetTool,
+  ]
+  const openUiExtension = defineExtension({
+    name: 'clinmesh-presentation-openui',
+    tools: openUiTools,
+  })
+
   return {
     extension,
     tools,
+    htmlGuidelinesExtension,
+    htmlGuidelinesTools,
     systemPromptGuidance: PRESENTATION_SYSTEM_PROMPT_GUIDANCE,
+    openUiExtension,
+    openUiTools,
+    openUiSystemPromptGuidance: OPENUI_SYSTEM_PROMPT_GUIDANCE,
   }
 }
 
@@ -607,6 +763,7 @@ export function foldPresentationToolArgumentsForTrace(
 ): string {
   if (
     toolName !== 'show_widget'
+    && toolName !== 'show_openui_widget'
     && toolName !== 'create_artifact'
     && toolName !== 'update_artifact'
   ) {
@@ -617,7 +774,7 @@ export function foldPresentationToolArgumentsForTrace(
   }
   const copy: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(rawArgs as Record<string, unknown>)) {
-    if ((key === 'html' || key === 'content') && typeof value === 'string') {
+    if ((key === 'html' || key === 'program' || key === 'content') && typeof value === 'string') {
       const bytes = utf8ByteLength(value)
       copy[key] = `[已折叠 ${key.toUpperCase()} 正文 · ${bytes} 字节]`
     } else {

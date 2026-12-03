@@ -54,6 +54,11 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
     en: 'Render inline interactive widget',
     phase: 'visualizing',
   },
+  show_openui_widget: {
+    zh: '生成 OpenUI 原生交互视图',
+    en: 'Render OpenUI native widget',
+    phase: 'visualizing',
+  },
   create_artifact: {
     zh: '创建持久化分析产物',
     en: 'Create persisted artifact',
@@ -113,6 +118,7 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
 const PRESENTATION_TOOL_NAMES = new Set([
   'load_ui_guidelines',
   'show_widget',
+  'show_openui_widget',
   'create_artifact',
   'read_artifact',
   'update_artifact',
@@ -188,17 +194,28 @@ export function summarizeToolArguments(
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
     const obj = parsed as Record<string, unknown>
 
-    if (toolName === 'show_widget' || toolName === 'create_artifact' || toolName === 'update_artifact') {
+    if (
+      toolName === 'show_widget'
+      || toolName === 'show_openui_widget'
+      || toolName === 'create_artifact'
+      || toolName === 'update_artifact'
+    ) {
       const title = typeof obj.title === 'string' && obj.title.trim().length > 0 ? obj.title.trim() : null
-      const kind = typeof obj.kind === 'string' ? obj.kind : null
+      const kind = toolName === 'show_openui_widget'
+        ? 'OpenUI'
+        : typeof obj.kind === 'string'
+          ? obj.kind
+          : null
       const bodyStr = typeof obj.html === 'string'
         ? obj.html
-        : typeof obj.content === 'string'
-          ? obj.content
-          : null
+        : typeof obj.program === 'string'
+          ? obj.program
+          : typeof obj.content === 'string'
+            ? obj.content
+            : null
       const parts: string[] = []
       if (title) parts.push(title)
-      if (kind) parts.push(kind.toUpperCase())
+      if (kind) parts.push(kind === 'OpenUI' ? kind : kind.toUpperCase())
       if (bodyStr !== null) {
         parts.push(formatByteSize(new TextEncoder().encode(bodyStr).byteLength))
       }
@@ -247,7 +264,7 @@ export function formatToolArgumentsForDetail(
     const parsed: unknown = JSON.parse(argumentsJson)
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
       const clone: Record<string, unknown> = { ...(parsed as Record<string, unknown>) }
-      for (const bigKey of ['html', 'content']) {
+      for (const bigKey of ['html', 'program', 'content']) {
         const val = clone[bigKey]
         if (typeof val === 'string' && val.length > 320) {
           const bytes = new TextEncoder().encode(val).byteLength

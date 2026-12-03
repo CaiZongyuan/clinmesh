@@ -329,6 +329,7 @@ export function ChatSpace({
     isRunning,
     autoCompactEnabled,
     effectiveCustomInstructions,
+    effectiveGenUiMode,
     effectivePresentationEnabled,
     scrollerViewportRef,
     scrollerContentRef,
@@ -351,6 +352,7 @@ export function ChatSpace({
     requestReset,
     handleToggleAutoCompact,
     handleTogglePresentation,
+    handleChangeGenUiMode,
     handleSaveSessionSettings,
     handleExportSession,
     sendMutation,
@@ -745,6 +747,7 @@ export function ChatSpace({
       clinicalEntities={clinicalEntities}
       contextInspectorOpen={contextOpen}
       focusedArtifact={focusedArtifact}
+      genUiMode={effectiveGenUiMode}
       heroFooter={composerVariant === 'hero' ? (
         <>
           <span className="truncate">
@@ -760,6 +763,7 @@ export function ChatSpace({
       onAttachEntity={entity => setAttachedEntities(curr => [...curr.filter(e => e.id !== entity.id), entity])}
       onCancelBranchEdit={handleCancelBranchEdit}
       onChange={setComposerText}
+      onChangeGenUiMode={handleChangeGenUiMode}
       onClearFocusedArtifact={() => setFocusedArtifact(null)}
       onClearQuote={() => setQuotedText(null)}
       onCompact={requestCompact}
@@ -911,6 +915,7 @@ export function ChatSpace({
             <AssistantPreferencesMenu
               autoCompact={autoCompactEnabled}
               customInstructions={effectiveCustomInstructions}
+              genUiMode={effectiveGenUiMode}
               onOpenOverrideChange={setPreferencesOpen}
               onSaveSessionSettings={handleSaveSessionSettings}
               openOverride={preferencesOpen}

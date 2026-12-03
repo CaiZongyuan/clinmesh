@@ -4,6 +4,7 @@ import type {
   LlmProviderCatalogResponse,
   ModelCallSummary,
 } from '@clinmesh/contracts/agent-sessions'
+import type { GenUiMode } from '@clinmesh/contracts/openui'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Field, FieldLabel } from '@clinmesh/ui/components/field'
@@ -132,6 +133,8 @@ export interface AssistantComposerProps {
   presentationEnabled?: boolean | undefined
   onTogglePresentation?: ((enabled: boolean) => void) | undefined
   presentationToggleDisabled?: boolean | undefined
+  genUiMode?: GenUiMode | undefined
+  onChangeGenUiMode?: ((mode: GenUiMode) => void) | undefined
   isRunning: boolean
   sendPending: boolean
   stopPending: boolean
@@ -182,6 +185,8 @@ export function AssistantComposer({
   presentationEnabled,
   onTogglePresentation,
   presentationToggleDisabled = false,
+  genUiMode,
+  onChangeGenUiMode,
   isRunning,
   sendPending,
   stopPending,
@@ -656,6 +661,35 @@ export function AssistantComposer({
                 <SparklesIcon aria-hidden="true" className="size-3 shrink-0" />
                 <span className="hidden whitespace-nowrap @[28rem]:inline">
                   {zh ? (presentationEnabled ? '可视化:开' : '可视化:关') : (presentationEnabled ? 'GenUI: On' : 'GenUI: Off')}
+                </span>
+              </Button>
+            ) : null}
+            {presentationEnabled && genUiMode !== undefined && onChangeGenUiMode !== undefined ? (
+              <Button
+                aria-label={zh
+                  ? (genUiMode === 'openui' ? '当前 OpenUI 原生模式，点击切回 HTML 沙箱' : '当前 HTML 沙箱模式，点击开启 OpenUI 原生组件')
+                  : (genUiMode === 'openui' ? 'OpenUI native mode active; click to switch back to HTML sandbox' : 'HTML sandbox mode active; click to opt into OpenUI native mode')}
+                aria-pressed={genUiMode === 'openui'}
+                className={genUiMode === 'openui'
+                  ? 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 font-mono text-[0.6875rem] text-info hover:text-info'
+                  : 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 font-mono text-[0.6875rem] text-muted-foreground hover:text-foreground'}
+                data-genui-mode={genUiMode}
+                data-testid="assistant-genui-mode-toggle"
+                disabled={presentationToggleDisabled}
+                onClick={() => onChangeGenUiMode(genUiMode === 'openui' ? 'html' : 'openui')}
+                size="xs"
+                title={zh
+                  ? (genUiMode === 'openui'
+                      ? 'OpenUI 声明式原生组件模式已启用（点击随时回退至 HTML 沙箱）'
+                      : '当前为默认 HTML 沙箱模式（点击开启 OpenUI 声明式原生组件）')
+                  : (genUiMode === 'openui'
+                      ? 'OpenUI declarative mode enabled (click to roll back to HTML sandbox)'
+                      : 'Default HTML sandbox mode (click to opt into OpenUI declarative mode)')}
+                type="button"
+                variant={genUiMode === 'openui' ? 'secondary' : 'ghost'}
+              >
+                <span className="whitespace-nowrap">
+                  {genUiMode === 'openui' ? 'OpenUI' : 'HTML'}
                 </span>
               </Button>
             ) : null}

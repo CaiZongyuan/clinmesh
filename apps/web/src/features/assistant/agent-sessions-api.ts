@@ -677,6 +677,7 @@ function measureSessionContentProgress(detail: AgentSessionDetail): number {
           break
         case 'widget':
           total += (block.previewHtml?.length ?? 0)
+            + (block.previewProgram?.length ?? 0)
             + (block.contentBytes ?? 0)
             + block.revision
             + (block.status === 'ready' || block.status === 'error' ? 2 : 0)

@@ -8,6 +8,7 @@
     "./agent-capabilities": "./src/agent-capabilities.ts",
     "./agent-sessions": "./src/agent-sessions.ts",
     "./artifacts": "./src/artifacts.ts",
+    "./openui": "./src/openui.ts",
     "./open-artifact": "./src/open-artifact.ts",
     "./fhir": "./src/fhir.ts",
     "./health": "./src/health.ts",

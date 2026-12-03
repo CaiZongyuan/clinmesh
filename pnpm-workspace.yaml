@@ -6,6 +6,7 @@ overrides:
   style-to-js: 2.0.2
 
 allowBuilds:
+  '@openuidev/lang-core': false
   better-sqlite3: true
   core-js-pure: false
   esbuild: true
@@ -17,6 +18,8 @@ catalog:
   '@open-artifact/cli': 0.18.0
   '@open-artifact/harness-kit': 0.18.0
   '@open-artifact/protocol': 0.18.0
+  '@openuidev/lang-core': 1.2.0
+  '@openuidev/react-lang': 1.2.0
   '@tailwindcss/vite': 4.3.3
   '@tanstack/react-query': 5.101.4
   '@tanstack/react-router': 1.170.32

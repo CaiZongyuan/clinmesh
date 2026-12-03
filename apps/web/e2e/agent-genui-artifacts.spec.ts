@@ -183,7 +183,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await expect(page.getByRole('button', { name: '新建对话' })).toBeVisible({ timeout: 15_000 })
 
     // 3. Send message in /chat -> triggers show_widget in real Chromium sandbox iframe
-    const composer = page.locator('textarea').first()
+    const composer = page.locator('#clinician-assistant-composer')
     await expect(composer).toBeVisible()
     await composer.fill('生成检验趋势与安全验证')
     await composer.press('Enter')
@@ -419,5 +419,176 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await server.close()
     await new Promise<void>(resolve => trapServer.close(() => resolve()))
     await rm(exportTempDir, { recursive: true, force: true })
+  }
+})
+
+test('verifies OpenUI Lang 1.0 opt-in/rollback, zero chunk overhead when disabled, 3 clinical scenarios with zero-network interactive controls, dark/narrow layout, and hostile DSL fail-closed', async ({ page, webRoot }) => {
+  const allRequests: string[] = []
+  const externalRequests: string[] = []
+  const openUiChunkRequests: string[] = []
+  page.on('request', (req) => {
+    const url = req.url()
+    allRequests.push(url)
+    if (url.includes('example.invalid')) {
+      externalRequests.push(url)
+    }
+    if (/openui.*\.(?:js|ts|tsx)(?:\?|$)|\/openui\//i.test(url)) {
+      openUiChunkRequests.push(url)
+    }
+  })
+
+  const server = await startBrowserServer(webRoot, {
+    syntheaProvider: new StubSyntheaProvider(),
+    mockTokensPerSecond: 20_000,
+    chatCompletionsProvider: {
+      async completeJson(input) {
+        if (input.schemaName === 'patient_persona') {
+          return { content: JSON.stringify(persona), model: input.model }
+        }
+        throw new Error('Unexpected direct provider call')
+      },
+    },
+    mockResponder: createGenUiE2eMockResponder('<section><p>HTML baseline</p></section>'),
+  })
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${server.origin}/chat`)
+    await page.evaluate(() => {
+      window.localStorage.setItem('clinmesh.llm-settings:v1', JSON.stringify({
+        mockMode: true,
+        provider: 'openai-compatible',
+        baseUrl: '',
+        apiKey: '',
+        showLiveThinking: true,
+        assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
+        patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },
+      }))
+    })
+    await page.reload()
+    await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+    await page.getByLabel('账户密码').fill(server.password)
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByRole('button', { name: '新建对话' })).toBeVisible({ timeout: 15_000 })
+
+    // 1. Default opt-in check: /chat starts in HTML mode and has loaded ZERO OpenUI renderer chunks
+    const modeToggle = page.getByTestId('assistant-genui-mode-toggle')
+    await expect(modeToggle).toBeVisible()
+    await expect(modeToggle).toHaveAttribute('data-genui-mode', 'html')
+    expect(openUiChunkRequests).toEqual([])
+
+    // 2. Opt into OpenUI mode with one click
+    await modeToggle.click()
+    await expect(modeToggle).toHaveAttribute('data-genui-mode', 'openui')
+
+    const composer = page.locator('#clinician-assistant-composer')
+
+    // 3. Scenario 1: Vital / Lab trend chart (Chart.js canvas + Select + @Reset + zero network during interaction)
+    await composer.fill('生成OpenUI血压趋势')
+    await composer.press('Enter')
+
+    const trendCard = page.locator('[data-cm-widget-card="ready"][data-cm-widget-format="openui"]').first()
+    await expect(trendCard).toBeVisible({ timeout: 15_000 })
+    await expect(trendCard.getByText('近期血压与代谢监测趋势').first()).toBeVisible()
+    await expect(trendCard.getByText('134')).toBeVisible()
+    await expect(trendCard.getByText(/参考区间 90–140 mmHg/)).toBeVisible()
+    // Q12 honest boundary: OpenUI card hides HTML promote / offline HTML export buttons
+    await expect(trendCard.getByRole('button', { name: /保存为产物/ })).toHaveCount(0)
+    await expect(trendCard.getByRole('button', { name: /离线导出单文件 HTML/ })).toHaveCount(0)
+    await expect(trendCard.getByTestId('openui-copy-summary-btn')).toBeVisible()
+
+    // Verify real Chart.js canvas rendered with non-zero box
+    const chartCanvas = trendCard.locator('canvas').first()
+    await expect(chartCanvas).toBeVisible()
+    const canvasBox = await chartCanvas.boundingBox()
+    expect(canvasBox).not.toBeNull()
+    expect(canvasBox!.width).toBeGreaterThan(120)
+    expect(canvasBox!.height).toBeGreaterThan(100)
+
+    // Verify local Select + @Reset interaction causes ZERO network requests
+    await expect(page.getByText('已通过 OpenUI 原生组件渲染：近期血压与代谢监测趋势。')).toBeVisible({ timeout: 15_000 })
+    const beforeTrendInteract = allRequests.length
+    await trendCard.getByRole('combobox', { name: '时间范围' }).click()
+    await page.getByRole('option', { name: '近 7 天' }).click()
+    await expect(trendCard.getByRole('combobox', { name: '时间范围' })).toContainText('近 7 天')
+    await trendCard.getByRole('button', { name: '恢复 30 天' }).click()
+    await expect(trendCard.getByRole('combobox', { name: '时间范围' })).toContainText('近 30 天')
+    await page.waitForTimeout(250)
+    expect(allRequests.slice(beforeTrendInteract)).toEqual([])
+
+    // 4. Scenario 2: Filterable & sortable lab comparison table (missing value "暂无记录" + Checkbox + @Reset)
+    await composer.fill('生成OpenUI检验对比表')
+    await composer.press('Enter')
+
+    const labCard = page.locator('[data-cm-widget-card="ready"][data-cm-widget-format="openui"]').nth(1)
+    await expect(labCard).toBeVisible({ timeout: 15_000 })
+    await expect(labCard.getByText(/当前显示 5 项检验指标/)).toBeVisible()
+    await expect(labCard.getByText('暂无记录').first()).toBeVisible()
+    await expect(page.getByText('已通过 OpenUI 原生组件渲染：近期检验结果对比表。')).toBeVisible({ timeout: 15_000 })
+
+    const beforeLabInteract = allRequests.length
+    await labCard.getByRole('combobox', { name: '检验类别' }).click()
+    await page.getByRole('option', { name: '炎症指标' }).click()
+    await expect(labCard.getByText(/当前显示 2 项检验指标/)).toBeVisible()
+    await labCard.getByRole('checkbox', { name: '仅看异常项' }).click()
+    await expect(labCard.getByText(/当前显示 1 项检验指标/)).toBeVisible()
+    await expect(labCard.getByText('白细胞计数 (WBC)')).toHaveCount(0)
+    await labCard.getByRole('button', { name: '重置筛选' }).click()
+    await expect(labCard.getByText(/当前显示 5 项检验指标/)).toBeVisible()
+    await page.waitForTimeout(200)
+    expect(allRequests.slice(beforeLabInteract)).toEqual([])
+
+    // 5. Scenario 3: Follow-up timeline + scenario planner (explicit assumption warning + @Set/@Reset)
+    await composer.fill('生成OpenUI随访规划')
+    await composer.press('Enter')
+
+    const planCard = page.locator('[data-cm-widget-card="ready"][data-cm-widget-format="openui"]').nth(2)
+    await expect(planCard).toBeVisible({ timeout: 15_000 })
+    await expect(planCard.getByText('情景推演说明（非正式医嘱或预约）')).toBeVisible()
+    await expect(planCard.getByText(/若于 14 天后复诊/)).toBeVisible()
+    await expect(page.getByText('已通过 OpenUI 原生组件渲染：慢病随访时间线与复查情景规划。')).toBeVisible({ timeout: 15_000 })
+
+    const beforePlanInteract = allRequests.length
+    await planCard.getByRole('button', { name: '常规 28 天' }).click()
+    await expect(planCard.getByText(/若于 28 天后复诊/)).toBeVisible()
+    await expect(planCard.getByText(/并复查肝肾功能及 HbA1c/)).toBeVisible()
+    await planCard.getByRole('button', { name: '重置默认' }).click()
+    await expect(planCard.getByText(/若于 14 天后复诊/)).toBeVisible()
+    await page.waitForTimeout(200)
+    expect(allRequests.slice(beforePlanInteract)).toEqual([])
+
+    // 6. Dark theme + narrow viewport layout check (zero horizontal overflow on OpenUI cards)
+    await page.evaluate(() => {
+      document.documentElement.classList.add('dark')
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    const overflowCount = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-cm-widget-format="openui"]'))
+      return cards.filter(el => el.scrollWidth > el.clientWidth + 2).length
+    })
+    expect(overflowCount).toBe(0)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+    await page.setViewportSize({ width: 1440, height: 900 })
+
+    // 7. Hostile OpenUI program fails closed (status: error, Ask-to-Fix button, zero external requests)
+    await composer.fill('生成恶意OpenUI探针')
+    await composer.press('Enter')
+
+    const hostileCard = page.locator('[data-cm-widget-card="error"][data-cm-widget-format="openui"]').first()
+    await expect(hostileCard).toBeVisible({ timeout: 15_000 })
+    await expect(hostileCard.getByRole('button', { name: '让助手修复' })).toBeVisible()
+    expect(externalRequests).toEqual([])
+
+    // 8. Instant rollback to HTML mode persists across reload while historical OpenUI cards stay readable
+    await modeToggle.click()
+    await expect(modeToggle).toHaveAttribute('data-genui-mode', 'html')
+    await page.reload()
+    await expect(page.getByTestId('assistant-genui-mode-toggle')).toHaveAttribute('data-genui-mode', 'html', { timeout: 15_000 })
+    await expect(page.locator('[data-cm-widget-card="ready"][data-cm-widget-format="openui"]').first()).toBeVisible({ timeout: 15_000 })
+  } finally {
+    await server.close()
   }
 })

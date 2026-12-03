@@ -30,6 +30,8 @@
     "@dicebear/core": "9.4.2",
     "@dicebear/lorelei": "9.4.2",
     "@open-artifact/harness-kit": "catalog:",
+    "@openuidev/lang-core": "catalog:",
+    "@openuidev/react-lang": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
     "@ui-sdk/core": "catalog:",

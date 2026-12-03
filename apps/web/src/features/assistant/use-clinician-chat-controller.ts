@@ -7,6 +7,7 @@ import type {
   ListAgentSessionsResponse,
 } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
+import type { GenUiMode } from '@clinmesh/contracts/openui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -235,6 +236,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const [draftCustomInstructions, setDraftCustomInstructions] = useState<string | null>(null)
   const [draftAutoCompact, setDraftAutoCompact] = useState(true)
   const [draftPresentationEnabled, setDraftPresentationEnabled] = useState(defaultPresentationEnabled)
+  const [draftGenUiMode, setDraftGenUiMode] = useState<GenUiMode>('html')
   const [pendingBranchEdit, setPendingBranchEdit] = useState<PendingBranchEdit | null>(null)
   const [composerText, setComposerText] = useState('')
   const [quotedText, setQuotedText] = useState<string | null>(null)
@@ -348,6 +350,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setDraftCustomInstructions(null)
     setDraftAutoCompact(true)
     setDraftPresentationEnabled(defaultPresentationEnabled)
+    setDraftGenUiMode('html')
     setPendingBranchEdit(null)
     setActionError(null)
     setStatusNotice(null)
@@ -504,6 +507,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setDraftCustomInstructions(null)
     setDraftAutoCompact(true)
     setDraftPresentationEnabled(defaultPresentationEnabled)
+    setDraftGenUiMode('html')
     setQuotedText(null)
     setAttachedEntities([])
     setSelectedPassage(null)
@@ -565,6 +569,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
             ...(branchEdit.customInstructions ? { customInstructions: branchEdit.customInstructions } : {}),
             autoCompact: branchEdit.autoCompact,
             presentationEnabled: activeDetail?.session.presentationEnabled ?? draftPresentationEnabled,
+            genUiMode: activeDetail?.session.genUiMode ?? draftGenUiMode,
           })
           createdFreshBaseline = toFreshBaseline(created)
           targetSessionId = createdFreshBaseline.sessionId
@@ -579,6 +584,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           ...(draftCustomInstructions ? { customInstructions: draftCustomInstructions } : {}),
           autoCompact: draftAutoCompact,
           presentationEnabled: draftPresentationEnabled,
+          genUiMode: draftGenUiMode,
         })
         createdFreshBaseline = toFreshBaseline(created)
         targetSessionId = createdFreshBaseline.sessionId
@@ -732,15 +738,18 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       customInstructions,
       autoCompact,
       presentationEnabled,
+      genUiMode,
     }: {
       sessionId: string
       customInstructions?: string | null
       autoCompact?: boolean
       presentationEnabled?: boolean
+      genUiMode?: GenUiMode
     }) => updateAgentSession(sessionId, {
       ...(customInstructions === undefined ? {} : { customInstructions }),
       ...(autoCompact === undefined ? {} : { autoCompact }),
       ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
+      ...(genUiMode === undefined ? {} : { genUiMode }),
     }),
     onSuccess: ({ session: updated }) => {
       setActionError(null)
@@ -925,6 +934,9 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const effectivePresentationEnabled = selectedSessionId !== null
     ? (activeDetail?.session.presentationEnabled ?? defaultPresentationEnabled)
     : draftPresentationEnabled
+  const effectiveGenUiMode: GenUiMode = selectedSessionId !== null
+    ? (activeDetail?.session.genUiMode ?? 'html')
+    : draftGenUiMode
 
   useDocumentSleepAttribute()
   const { activeTurnId, markActiveTurn } = useActiveTurnId(scrollerViewportRef, userTurns)
@@ -1172,10 +1184,27 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     }
   }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
 
+  const handleChangeGenUiMode = useCallback((mode: GenUiMode) => {
+    if (selectedSessionId !== null) {
+      updateSettingsMutation.mutate({
+        sessionId: selectedSessionId,
+        genUiMode: mode,
+      })
+    } else {
+      setDraftGenUiMode(mode)
+      flashNotice(
+        mode === 'openui'
+          ? (zh ? '已为新会话启用 OpenUI 声明式原生组件模式。' : 'Enabled OpenUI declarative native widgets for next session.')
+          : (zh ? '已切换回 HTML 沙箱小组件模式。' : 'Switched back to HTML sandbox widget mode.'),
+      )
+    }
+  }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
+
   const handleSaveSessionSettings = useCallback((input: {
     customInstructions?: string | null
     autoCompact?: boolean
     presentationEnabled?: boolean
+    genUiMode?: GenUiMode
   }) => {
     if (selectedSessionId !== null) {
       updateSettingsMutation.mutate({
@@ -1186,6 +1215,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       if (input.customInstructions !== undefined) setDraftCustomInstructions(input.customInstructions)
       if (input.autoCompact !== undefined) setDraftAutoCompact(input.autoCompact)
       if (input.presentationEnabled !== undefined) setDraftPresentationEnabled(input.presentationEnabled)
+      if (input.genUiMode !== undefined) setDraftGenUiMode(input.genUiMode)
       flashNotice(zh ? '已为新会话保存默认配置。' : 'Saved defaults for next session.')
     }
   }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
@@ -1219,6 +1249,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setDraftAutoCompact,
     draftPresentationEnabled,
     setDraftPresentationEnabled,
+    draftGenUiMode,
+    setDraftGenUiMode,
     pendingBranchEdit,
     setPendingBranchEdit,
     composerText,
@@ -1252,6 +1284,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     autoCompactEnabled,
     effectiveCustomInstructions,
     effectivePresentationEnabled,
+    effectiveGenUiMode,
     // Stream motion & refs
     scrollerViewportRef,
     scrollerContentRef,
@@ -1277,6 +1310,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     requestReset,
     handleToggleAutoCompact,
     handleTogglePresentation,
+    handleChangeGenUiMode,
     handleSaveSessionSettings,
     handleExportSession,
     // Mutations

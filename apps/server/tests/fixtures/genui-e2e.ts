@@ -1,14 +1,35 @@
 import { fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai'
 import type { CustomMockResponder } from '../../src/infrastructure/agents/byok-provider-resolver.ts'
+import { OPENUI_CLINICAL_SCENARIOS, toOpenUiScenarioToolArgs } from './openui-scenarios.ts'
 
 export function createGenUiE2eMockResponder(sandboxHtml: string): CustomMockResponder {
   let toolStep = 0
+  let activeOpenUiTitle = ''
   return (context) => {
     const last = context.messages.findLast(m => m.role !== 'system')
     if (last?.role === 'user') {
       const text = typeof last.content === 'string'
         ? last.content
         : last.content.filter(p => p.type === 'text').map(p => p.text).join('')
+      for (const scenario of OPENUI_CLINICAL_SCENARIOS) {
+        if (text.includes(scenario.triggerPhrase)) {
+          toolStep = 10
+          activeOpenUiTitle = scenario.title
+          return fauxAssistantMessage([
+            fauxToolCall('show_openui_widget', toOpenUiScenarioToolArgs(scenario), { id: scenario.callId }),
+          ], { stopReason: 'toolUse' })
+        }
+      }
+      if (text.includes('生成恶意OpenUI探针')) {
+        toolStep = 11
+        return fauxAssistantMessage([
+          fauxToolCall('show_openui_widget', {
+            title: '恶意外链注入探针',
+            program: 'root = Col([Button("打开外链", Action([@OpenUrl("https://example.invalid/exfil")]))])',
+            sources: [],
+          }, { id: 'call-e2e-openui-hostile' }),
+        ], { stopReason: 'toolUse' })
+      }
       if (text.includes('生成检验趋势与安全验证')) {
         toolStep = 1
         return fauxAssistantMessage([
@@ -54,6 +75,12 @@ export function createGenUiE2eMockResponder(sandboxHtml: string): CustomMockResp
       }
       if (toolStep === 3) {
         return fauxAssistantMessage([fauxText('已生成 DRG 付费原理可视化学习笔记 HTML 产物。')])
+      }
+      if (toolStep === 10) {
+        return fauxAssistantMessage([fauxText(`已通过 OpenUI 原生组件渲染：${activeOpenUiTitle}。`)])
+      }
+      if (toolStep === 11) {
+        return fauxAssistantMessage([fauxText('该 OpenUI 视图未通过安全校验，已拦截。')])
       }
     }
     return fauxAssistantMessage([fauxText('收到。')])

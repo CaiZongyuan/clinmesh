@@ -51,6 +51,7 @@
     "@open-artifact/cli": "catalog:",
     "@open-artifact/harness-kit": "catalog:",
     "@open-artifact/protocol": "catalog:",
+    "@openuidev/lang-core": "catalog:",
     "better-auth": "1.7.1",
     "better-sqlite3": "13.0.3",
     "csv-parse": "6.1.0",

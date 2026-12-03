@@ -7,6 +7,10 @@ import {
   sendAgentMessageRequestSchema,
 } from '../src/agent-sessions.ts'
 import {
+  OPENUI_BUDGETS,
+  OPENUI_LIBRARY_VERSION,
+} from '../src/openui.ts'
+import {
   ARTIFACT_MAX_CONTENT_BYTES,
   ARTIFACT_MAX_SOURCES,
   ARTIFACT_MAX_TITLE_LENGTH,
@@ -16,6 +20,8 @@ import {
   boundedArtifactContentSchema,
   promoteWidgetToArtifactRequestSchema,
   restoreArtifactVersionRequestSchema,
+  uiGuidelineModuleSchema,
+  widgetContentResponseSchema,
 } from '../src/artifacts.ts'
 
 describe('Artifacts & Presentation Contracts', () => {
@@ -111,5 +117,63 @@ describe('Artifacts & Presentation Contracts', () => {
     }).success).toBe(true)
 
     expect(clinicianMemoryStatusSchema.parse('disabled')).toBe('disabled')
+  })
+
+  it('validates OpenUI widget blocks, widget content responses, opt-in genUiMode, and openui guideline module without breaking HTML defaults', () => {
+    // Legacy HTML widget block with format omitted still parses cleanly
+    const legacyWidget = agentContentBlockSchema.parse({
+      type: 'widget',
+      callId: 'call-legacy-html',
+      title: '历史 HTML 小组件',
+      status: 'ready',
+      runtimeVersion: WIDGET_RUNTIME_VERSION,
+      revision: 300,
+      contentRef: '/api/agents/sessions/asess-1/widgets/call-legacy-html',
+    })
+    expect(legacyWidget.type).toBe('widget')
+    if (legacyWidget.type === 'widget') {
+      expect(legacyWidget.format).toBeUndefined()
+    }
+
+    // OpenUI streaming widget block carries bounded previewProgram and libraryVersion
+    const openUiStreaming = agentContentBlockSchema.parse({
+      type: 'widget',
+      callId: 'call-openui-1',
+      title: '近期血压趋势',
+      status: 'streaming',
+      format: 'openui',
+      libraryVersion: OPENUI_LIBRARY_VERSION,
+      runtimeVersion: WIDGET_RUNTIME_VERSION,
+      revision: 220,
+      previewProgram: 'root = Col([Title("近期血压趋势")])',
+    })
+    expect(openUiStreaming.type).toBe('widget')
+    if (openUiStreaming.type === 'widget') {
+      expect(openUiStreaming.format).toBe('openui')
+      expect(openUiStreaming.libraryVersion).toBe(OPENUI_LIBRARY_VERSION)
+      expect(openUiStreaming.previewProgram).toContain('Col')
+    }
+
+    // OpenUI settled content response keeps html: '' while supplying format + program + libraryVersion
+    const content = widgetContentResponseSchema.parse({
+      sessionId: 'asess-1',
+      callId: 'call-openui-1',
+      title: '近期血压趋势',
+      format: 'openui',
+      html: '',
+      program: 'root = Col([Title("近期血压趋势")])',
+      libraryVersion: OPENUI_LIBRARY_VERSION,
+      runtimeVersion: WIDGET_RUNTIME_VERSION,
+      contentBytes: 38,
+      sources: [{ kind: 'vital', label: '诊室血压' }],
+      status: 'ready',
+    })
+    expect(content.format).toBe('openui')
+    expect(content.program).toContain('Col')
+
+    expect(createAgentSessionRequestSchema.parse({ genUiMode: 'openui' }).genUiMode).toBe('openui')
+    expect(renameAgentSessionRequestSchema.parse({ genUiMode: 'html' }).genUiMode).toBe('html')
+    expect(uiGuidelineModuleSchema.parse('openui')).toBe('openui')
+    expect(OPENUI_BUDGETS.maxProgramBytes).toBe(64 * 1024)
   })
 })
