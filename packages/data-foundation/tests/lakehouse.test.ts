@@ -479,5 +479,45 @@ describe('ClinicalLakehouseStore (embedded DuckDB Parquet + SQLite DuckLake cata
     ])
     expect(lakeA.listSnapshots('concurrent_observations').map(s => s.rowCount)).toEqual([1, 2, 3, 4])
     expect((await lakeA.queryTable('concurrent_observations')).rowCount).toBe(4)
+
+    // Verify native sync is deferred until AFTER SQLite catalog commit succeeds:
+    // if SQLite commit fails (e.g., closed DB or commit error), native sync must NOT have been invoked!
+    const rootCommitFail = makeTempDir('clinmesh-lakehouse-defer-native-')
+    const lakeDirFail = join(rootCommitFail, 'lake')
+    let nativeSyncCalls = 0
+    const lakeFail = openClinicalLakehouseStore({
+      lakeRootDir: lakeDirFail,
+      probeEngine: nativeProbe,
+      syncNativeDuckLake: async () => {
+        nativeSyncCalls += 1
+        return true
+      },
+    })
+    openLakes.push(lakeFail)
+    // First snapshot succeeds and syncs native after commit
+    const firstSnap = await lakeFail.writeSnapshot('deferred_native_tbl', [{ id: '1' }])
+    expect(firstSnap.engineMode).toBe('native-ducklake')
+    expect(nativeSyncCalls).toBe(1)
+
+    // Close the DB from a hook? Simulate an external version conflict by updating current_version via a second SQLite handle
+    // while the snapshot is being generated -> SQLite commit rejects with LAKEHOUSE_CONCURRENT_VERSION_CONFLICT and native sync is NEVER invoked!
+    const { default: Database } = await import('better-sqlite3')
+    const externalDb = new Database(lakeFail.catalogDatabasePath)
+    try {
+      // Trigger a write where blobStore.put bumps current_version externally right before SQLite commit
+      const originalPut = lakeFail.blobStore.put.bind(lakeFail.blobStore)
+      lakeFail.blobStore.put = async (...args) => {
+        const meta = await originalPut(...args)
+        externalDb.prepare('UPDATE lakehouse_table SET current_version = 99 WHERE table_name = ?').run('deferred_native_tbl')
+        return meta
+      }
+      await expect(
+        lakeFail.writeSnapshot('deferred_native_tbl', [{ id: '2' }]),
+      ).rejects.toThrow(/LAKEHOUSE_CONCURRENT_VERSION_CONFLICT/)
+      // Native sync count MUST remain 1 (never called for the failed catalog commit!)
+      expect(nativeSyncCalls).toBe(1)
+    } finally {
+      externalDb.close()
+    }
   })
 })

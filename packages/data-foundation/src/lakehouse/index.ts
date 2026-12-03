@@ -1272,7 +1272,7 @@ export class ClinicalLakehouseStore {
       buildAssetManifest(contentAddressedBlobKey(placeholderSha), placeholderSha, 0)
 
       const engine = await this.#probeEngine()
-      let snapshotEngineMode: LakehouseEngineMode = engine.engineMode
+      let snapshotEngineMode: LakehouseEngineMode = 'duckdb-parquet-sqlite-catalog'
       const stagingDir = join(this.lakeRootDir, '.staging', `${tableName}-${randomUUID()}`)
       await mkdir(stagingDir, { recursive: true })
       const stagedParquetPath = join(stagingDir, `${tableName}.parquet`)
@@ -1329,18 +1329,8 @@ export class ClinicalLakehouseStore {
         const parquetPath = resolve(this.lakeRootDir, ...parquetRelativePath.split('/'))
         await atomicWriteFile(parquetPath, parquetBytes)
 
-        if (engine.nativeDuckLakeAvailable) {
-          const synced = await withProcessAsyncLock(nativeLockKey, () =>
-            withDuckDbConnection(conn =>
-              this.#trySyncNativeDuckLake(conn, tableName, stagedParquetPath, isFirstSnapshot),
-            ),
-          )
-          if (!synced) {
-            snapshotEngineMode = 'duckdb-parquet-sqlite-catalog'
-            this.#nativeSyncDegraded = true
-          }
-        }
-
+        // Commit the SQLite snapshot BEFORE touching native DuckLake so catalog commit failures
+        // never leave the native table ahead of SQLite; upgrade engine_mode only after native sync succeeds.
         const tx = this.#db.transaction(() => {
           if (existingTable === undefined) {
             this.#db
@@ -1419,6 +1409,30 @@ export class ClinicalLakehouseStore {
             .run(tableName, nextVersion, blobKey, sha256, byteLength, rows.length)
         })
         tx.immediate()
+
+        if (engine.nativeDuckLakeAvailable) {
+          const synced = await withProcessAsyncLock(nativeLockKey, () =>
+            withDuckDbConnection(conn =>
+              this.#trySyncNativeDuckLake(conn, tableName, stagedParquetPath, isFirstSnapshot),
+            ),
+          )
+          if (synced) {
+            try {
+              this.#db
+                .prepare(
+                  `UPDATE lakehouse_snapshot
+                   SET engine_mode = 'native-ducklake'
+                   WHERE table_name = ? AND snapshot_version = ?`,
+                )
+                .run(tableName, nextVersion)
+              snapshotEngineMode = 'native-ducklake'
+            } catch {
+              this.#nativeSyncDegraded = true
+            }
+          } else {
+            this.#nativeSyncDegraded = true
+          }
+        }
 
         if (this.#dataCatalog !== undefined && catalogAssetId !== undefined) {
           const assetManifest = buildAssetManifest(blobKey, sha256, byteLength)

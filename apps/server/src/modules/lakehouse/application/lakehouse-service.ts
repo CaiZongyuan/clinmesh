@@ -347,16 +347,17 @@ export class LakehouseService implements LakehousePort {
     }
 
     const stagingRoot = join(this.#store.lakeRootDir, '.pipeline-staging', randomUUID())
-    const tableVersionsBefore = new Map(this.#store.listTables().map(table => [table.tableName, table.currentVersion]))
     const candidateBlobKeys = new Set<string>()
+    let tableVersionsBefore = new Map<string, number>()
     let createdBronze = false
     let createdSilver = false
     let createdCasePack: { readonly packId: string; readonly version: string } | undefined
     let createdDatasetPack: { readonly packId: string; readonly version: string } | undefined
 
-    await mkdir(stagingRoot, { recursive: true })
-
     try {
+      tableVersionsBefore = new Map(this.#store.listTables().map(table => [table.tableName, table.currentVersion]))
+      await mkdir(stagingRoot, { recursive: true })
+
       // 1. Bronze Ingest
       const bronze = await ingestFhirBundleToBronze({
         bundle: input.bundle,

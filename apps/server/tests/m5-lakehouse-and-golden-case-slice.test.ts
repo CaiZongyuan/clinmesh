@@ -1440,5 +1440,56 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
     expect(packCollidesWithBronzeResp.status).toBe(409)
     expect(await packCollidesWithBronzeResp.json()).toMatchObject({ error: { code: 'IMMUTABLE_VERSION_CONFLICT' } })
     expect(runtime.dataGovernance.catalog.getAsset('cohort-self-collide-2.bronze', '1.0.0')).toBeUndefined()
+
+    // 6. If staging directory creation fails (e.g., .pipeline-staging blocked by a regular file), reserved coordinates MUST be released so retry succeeds
+    const pipelineStagingBlocker = join(dir, 'runtime-data', 'lake', '.pipeline-staging')
+    await rm(pipelineStagingBlocker, { recursive: true, force: true })
+    await writeFile(pipelineStagingBlocker, 'block-mkdir-enotdir', 'utf8')
+    const stagingFailResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-staging-retry',
+        version: '1.0.0',
+        packId: 'case-pack-staging-retry',
+        packVersion: '1.0.0',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 'staging-retry' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: bundleV1,
+      }),
+    })
+    expect(stagingFailResp.status).toBe(500)
+    // Remove blocker -> retrying with the EXACT same coordinates MUST succeed (NOT 409 in-flight leak!)
+    await rm(pipelineStagingBlocker, { force: true })
+    const stagingRetryResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-staging-retry',
+        version: '1.0.0',
+        packId: 'case-pack-staging-retry',
+        packVersion: '1.0.0',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 'staging-retry' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: bundleV1,
+      }),
+    })
+    expect(stagingRetryResp.status).toBe(201)
   })
 })
