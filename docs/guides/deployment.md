@@ -6,9 +6,9 @@
 
 | 目标 | 需要的工具 |
 | --- | --- |
-| 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git，首次启动可访问 cn-health Registry 与 GitHub Release |
+| 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`（`.npmrc` 开启 `engine-strict=true`，版本不符将直接中止安装；可通过 `pnpm runtime set node 24 -g`、`nvm` 或 `fnm` 切换）、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git；原生依赖 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）；首次启动需联网访问 cn-health Registry 与 GitHub Release（下载约 300–400 MB 离线资料，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`） |
 | 内置临床助手与自由问诊（步骤 4） | 同上，加 OpenAI-compatible / Anthropic / Gemini API key，或本机已配置的 `pi` / `claude` / `codex` CLI 模型源（固定 PCI 与专病病例包无需外部模型即可跑通完整门诊与住院闭环） |
-| 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（未配置时自动降级为浏览器 Web Speech API） |
+| 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY`；未配置时自动降级为浏览器 Web Speech API） |
 
 ## 1. 获取代码与安装依赖
 
@@ -26,11 +26,11 @@ pnpm install
 cp .env.example .env
 ```
 
-已有 `.env` 时不要覆盖。Server 与数据库 CLI 自动读取当前仓库或 git worktree 根目录的 `.env`，显式 shell 环境变量优先级更高。`.env.example` 已包含 `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DATABASE_PATH`、`CLINMESH_REFERENCE_DATABASE_PATH` 和 `CLINMESH_DEMO_PASSWORD`；默认 Server 监听 `127.0.0.1:51868`，Web 热更新入口监听 `127.0.0.1:51888`。
+已有 `.env` 时不要覆盖。Server 与数据库 CLI 自动读取当前仓库或 git worktree 根目录的 `.env`，显式 shell 环境变量优先级更高。`.env.example` 已包含 `CLINMESH_AUTH_SECRET`（至少 32 字符）、`CLINMESH_CURSOR_SECRET`（至少 32 字符）、`CLINMESH_DATABASE_PATH`（必须为文件型 SQLite 路径，禁止 `:memory:`）、`CLINMESH_REFERENCE_DATABASE_PATH` 和 `CLINMESH_DEMO_PASSWORD`（至少 12 字符）；默认 Server 监听 `127.0.0.1:51868`，Web 热更新入口监听 `127.0.0.1:51888`。
 
 ## 3. 参考目录、DRG 与指南同步
 
-`pnpm dev:server` 与 `pnpm dev:lan` 首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照；Server 运行期只读该库，不联网调用 `cn-health`。维护者可显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
+`pnpm dev:server` 与 `pnpm dev:lan` 首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照（总计需下载约 300–400 MB 参考目录、DRG 离线包与指南快照，耗时约数分钟；通过代理访问公网时在命令前设置 `NODE_USE_ENV_PROXY=1`）；Server 运行期只读该库，不联网调用 `cn-health`。维护者可显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
 
 ```sh
 pnpm reference:sync -- --check
@@ -88,8 +88,8 @@ pnpm guidelines:sync -- --check
 
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
-- **前端直配与本地 CLI 发现**：登录后在“设置 → 模型与语音”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 仅留在浏览器局部请求头，不落盘至数据库。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），在 `.env` 显式配置 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 后即向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中。
-- **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
+- **前端直配、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 仅保存在浏览器本地并通过请求头转发，不写入服务端数据库。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），在 `.env` 显式配置 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 后即向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中。
+- **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；`CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 与 `CLINMESH_AI_INVESTIGATION_MODEL` **四项必须同时配置**，缺项或仅填 `CLINMESH_AI_CONSULTATION_MODEL` 会导致启动校验失败；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
 
 ```dotenv
 CLINMESH_AI_BASE_URL=https://provider.example/v1
@@ -103,7 +103,7 @@ CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
 
 ### 语音识别与合成（阿里云百炼）
 
-门诊问诊与临床助手输入框内置语音听写（Paraformer realtime v2 16 kHz）与患者语音朗读（Sambert 10 款精选音色），在 `.env` 或前端“设置 → 模型与语音”配置百炼密钥即可启用：
+门诊问诊与临床助手输入框内置语音听写（Paraformer realtime v2 16 kHz）与患者语音朗读（Sambert 10 款精选音色），在 `.env` 或前端“设置 → 模型与服务商 → 语音交互”配置百炼密钥即可启用（服务端也兼容阿里云常用变量名 `DASHSCOPE_API_KEY`）：
 
 ```dotenv
 BAILIAN_TOKEN=replace-with-bailian-api-key
@@ -139,7 +139,16 @@ BAILIAN_TTS_VOICE=sambert-zhida-v1
 pnpm dev:server
 ```
 
-`pnpm dev:server` 通过 Turbo 缓存按需构建 Web（构建输入一致时与 `pnpm build` / `pnpm check` 共享缓存）、迁移 operational SQLite、准备参考与指南资料、seed 演示工作区与账号并监听 `http://127.0.0.1:51868/`（前端热更新另开终端运行 `pnpm dev:web` 访问 `http://127.0.0.1:51888/`；健康检查 `/api/health`，FHIR 元数据 `/fhir/R5/metadata`）。全部合成岗位账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`）：
+`pnpm dev:server` 通过 Turbo 缓存按需构建 Web（构建输入一致时与 `pnpm build` / `pnpm check` 共享缓存）、迁移 operational SQLite、准备参考与指南资料、seed 演示工作区与账号并监听 `http://127.0.0.1:51868/`。不同开发与运行入口的端口及依赖关系如下：
+
+| 场景 | 命令 | 默认入口 | 说明与端口关系 |
+| --- | --- | --- | --- |
+| 快速体验 / 后端开发 | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建 Web 并单命令启动 Hono 后端（直接托管 Web 静态资源），单终端即可完整使用（前端改动不会热更新） |
+| 前后端联调（前端热更新） | 终端 1 `pnpm dev:server`，终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 仅运行 Vite HMR 并将 `/api` 与 `/fhir` 代理至 `127.0.0.1:51868`，不能脱离 `dev:server` 独立运行；联调前端时统一访问 `51888`（`51868` 仍保留静态构建入口） |
+| 二次快速重启后端 | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），适合离线资料已就绪后的日常重启 |
+| 局域网体验 | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端一体化拉起后端（`dev:prepared`）与 Vite（`0.0.0.0:51888`），勿与 `pnpm dev:server` 同时运行以免端口冲突 |
+
+启动后可执行 `curl http://127.0.0.1:51868/api/health` 核验返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（FHIR 元数据位于 `/fhir/R5/metadata`，需登录后访问）。全部合成岗位账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`）：
 
 | 岗位 | 账户邮箱 |
 | --- | --- |
@@ -154,7 +163,7 @@ pnpm dev:server
 | 医保办 | `medical-insurance@demo.clinmesh.local` |
 | 管理员 | `admin@demo.clinmesh.local` |
 
-以门诊医生登录可搜索 ICD-10 目录即表示参考库生效；管理员进入“模拟数据”即可准备固定 PCI 与心肾专病病例包，住院跨科室交接与药耗目录准备分别见[住院与手术流程](../architecture/inpatient-workflows.md)、[处方、医嘱与药事](../architecture/orders-and-pharmacy.md)及[住院 CLI Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
+全新数据库初始不包含待诊患者，推荐首次体验按以下顺序上手：先以 `admin@demo.clinmesh.local` 登录并进入“模拟数据”一键准备固定 PCI 病例或心肾专病病例包（无需外部 AI 模型即可走通完整闭环）；再切换门诊医生等岗位（可搜索 ICD-10 目录即表示参考库生效）；如需体验内置临床助手或语音问诊，在页面“设置 → 模型与服务商”选择 `mock` 或配置 BYOK 密钥与语音交互。住院跨科室交接与药耗目录准备分别见[住院与手术流程](../architecture/inpatient-workflows.md)、[处方、医嘱与药事](../architecture/orders-and-pharmacy.md)及[住院 CLI Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
 
 <a id="6-synthea-患者生成"></a>
 
