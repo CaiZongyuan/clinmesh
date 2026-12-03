@@ -18,7 +18,7 @@
 
 ## 进程、容器与服务启动
 
-- **环境变量继承与工作目录**：根启动器通过 `pnpm --filter` 进入 `apps/server` 前须用 `resolveServerEnvironmentPaths` 将 `.env`、数据库与 DRG 规则等相对路径解析为绝对路径；切换 worktree 时调用方已导出的 `CLINMESH_*_PATH` 会覆盖 `.env`，启动时须显式覆盖并核对子进程实际环境，隔离实例同时覆盖 `CLINMESH_PUBLIC_ORIGIN` 与 `CLINMESH_TRUSTED_ORIGINS`。常驻 `dev:server` 直连 `pnpm --filter` 绕开 Turbo（防 Windows 进程树冻结及 strict env 过滤 `CLINMESH_AI_*`），仅一次性前端构建通过 `turbo run build --filter=@clinmesh/web --ui=stream` 复用本地缓存（`VITE_*` 由 Turbo 2 Vite 框架推断自动纳入哈希，若前端未来在构建期读取非 `VITE_*` 自定义环境变量须同步登记到 `turbo.json` 的 `build.env`）；POSIX 多服务启动使用独立进程组转发信号，进程存活断言轮询等待僵尸进程彻底 `ESRCH`。
+- **环境变量继承与工作目录**。根启动器通过 `pnpm --filter` 进入 `apps/server` 前，须用 `resolveServerEnvironmentPaths` 将 `.env`、数据库与 DRG 规则等相对路径解析为绝对路径。切换 worktree 时，调用方已导出的 `CLINMESH_*_PATH` 会覆盖 `.env`，启动时须显式覆盖并核对子进程实际环境。隔离实例同时覆盖 `CLINMESH_PUBLIC_ORIGIN` 与 `CLINMESH_TRUSTED_ORIGINS`。常驻 `dev:server` 直连 `pnpm --filter`，以规避 Windows 进程树冻结和 Turbo strict env 过滤 `CLINMESH_AI_*` 的问题。一次性 Web 构建由 `turbo run build --filter=@clinmesh/web --ui=stream` 执行，缓存输入见[Web 构建缓存决策](../decisions/implemented/bug-fix/2026-12-03-web-build-cache-inputs.md)。POSIX 多服务启动使用独立进程组转发信号，进程存活断言轮询等待僵尸进程彻底 `ESRCH`。
 - **Docker 构建与只读 SQLite**：生产镜像构建阶段保留 `python3`/`make`/`g++` 供 `better-sqlite3` 回退编译；将已写入 SQLite 封入只读镜像前必须 `PRAGMA wal_checkpoint(TRUNCATE)` 并切回 `journal_mode=DELETE`（否则只读文件系统因无法建 `-shm` 报错）；`pnpm deploy --prod --legacy` 局部关闭 `auto-install-peers`。跨架构兼容性以锁定 digest 的 manifest/config `os`/`architecture` 为准。
 
 ## 文档构建
