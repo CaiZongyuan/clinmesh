@@ -443,7 +443,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     expect(runtimeSource).not.toContain('dispatchScenarioGenerationJobs')
     expect(runtimeSource).not.toContain('generationCycle')
     expect(runtimeSource).not.toMatch(/if\s*\(\s*event\.kind\s*===/)
-  })
+  }, 30_000)
 
   it('boots cleanly via ModuleHost with strict dependency enforcement, 3 domain events, and declarative OutboxHandlerRegistry registration', async () => {
     const stubSim = createStubCaseSimulationPort()

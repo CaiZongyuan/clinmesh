@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import Database from 'better-sqlite3'
+import { verifyPassword } from 'better-auth/crypto'
 import {
   applyMigrations,
   isInMemorySqlitePath,
@@ -30,7 +31,9 @@ export function createFastTestPasswordHasher(): BetterAuthPasswordHasher {
       return `${FAST_HASH_PREFIX}${salt}:${digest}`
     },
     async verify({ hash, password }: { hash: string; password: string }): Promise<boolean> {
-      if (!hash.startsWith(FAST_HASH_PREFIX)) return false
+      if (!hash.startsWith(FAST_HASH_PREFIX)) {
+        return verifyPassword({ hash, password })
+      }
       const rest = hash.slice(FAST_HASH_PREFIX.length)
       const separator = rest.indexOf(':')
       if (separator <= 0 || separator === rest.length - 1) return false

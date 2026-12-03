@@ -70,7 +70,7 @@ describe('CI checks selected for a pull request', () => {
     expect(stageShards(plan, 'unit')).toEqual(['1/1'])
     expect(stageShards(plan, 'e2e')).toEqual(['1/1'])
     expect(ciCommands(plan, 'unit')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/data-foundation', '--filter=@clinmesh/agent-mirage'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/data-foundation', '--filter=@clinmesh/agent-mirage'],
     ])
     expect(ciCommands(plan, 'e2e')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
@@ -89,7 +89,7 @@ describe('CI checks selected for a pull request', () => {
     expect(plan.packages).toEqual(['@clinmesh/agent-mirage'])
     expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit'])
     expect(ciCommands(plan, 'unit')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/agent-mirage'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage'],
     ])
   })
 
@@ -103,7 +103,7 @@ describe('CI checks selected for a pull request', () => {
     expect(plan.packages).toEqual(['@clinmesh/data-foundation', '@clinmesh/agent-mirage'])
     expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit', 'e2e'])
     expect(ciCommands(plan, 'unit')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/data-foundation', '--filter=@clinmesh/agent-mirage'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/data-foundation', '--filter=@clinmesh/agent-mirage'],
     ])
   })
 
@@ -172,24 +172,24 @@ describe('CI stage execution contracts', () => {
       ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', '--shard=1/4'],
     ])
     expect(ciCommands(plan, 'unit', '1/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
       ['test:scripts', '--shard=1/2'],
     ])
     expect(ciCommands(plan, 'browser', '2/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=2/2'],
     ])
-    expect(ciCommands(plan, 'e2e', '1/4')).toEqual([
+    expect(ciCommands(plan, 'e2e', '1/6')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/4', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=1/6', '--grep-invert=@surgery-flow'],
       ['test:e2e', '--grep=@surgery-flow'],
     ])
-    expect(ciCommands(plan, 'e2e', '2/4')).toEqual([
+    expect(ciCommands(plan, 'e2e', '2/6')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=2/4', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=2/6', '--grep-invert=@surgery-flow'],
     ])
-    expect(ciCommands(plan, 'e2e', '4/4')).toEqual([
+    expect(ciCommands(plan, 'e2e', '6/6')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=4/4', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=6/6', '--grep-invert=@surgery-flow'],
     ])
   })
 
@@ -197,17 +197,17 @@ describe('CI stage execution contracts', () => {
     const plan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(ciCommands(plan, 'checks')).toContainEqual(['lint:ui-consistency'])
     expect(ciCommands(plan, 'unit', '2/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=2/2'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=2/2'],
     ])
     expect(ciCommands(plan, 'browser', '1/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=1/2'],
     ])
-    expect(ciCommands(plan, 'e2e', '1/4').slice(-2)).toEqual([
-      ['test:e2e', '--shard=1/4', '--grep-invert=@surgery-flow'],
+    expect(ciCommands(plan, 'e2e', '1/6').slice(-2)).toEqual([
+      ['test:e2e', '--shard=1/6', '--grep-invert=@surgery-flow'],
       ['test:e2e', '--grep=@surgery-flow'],
     ])
-    expect(ciCommands(plan, 'e2e', '3/4').slice(-1)).toEqual([
-      ['test:e2e', '--shard=3/4', '--grep-invert=@surgery-flow'],
+    expect(ciCommands(plan, 'e2e', '3/6').slice(-1)).toEqual([
+      ['test:e2e', '--shard=3/6', '--grep-invert=@surgery-flow'],
     ])
   })
 
@@ -217,13 +217,13 @@ describe('CI stage execution contracts', () => {
     expect(stageShards(full, 'unit-server')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(full, 'unit')).toEqual(['1/2', '2/2'])
     expect(stageShards(full, 'browser')).toEqual(['1/2', '2/2'])
-    expect(stageShards(full, 'e2e')).toEqual(['1/4', '2/4', '3/4', '4/4'])
+    expect(stageShards(full, 'e2e')).toEqual(['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'])
 
     const frontend = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(stageShards(frontend, 'unit-server')).toEqual(['1/1'])
     expect(stageShards(frontend, 'unit')).toEqual(['1/2', '2/2'])
     expect(stageShards(frontend, 'browser')).toEqual(['1/2', '2/2'])
-    expect(stageShards(frontend, 'e2e')).toEqual(['1/4', '2/4', '3/4', '4/4'])
+    expect(stageShards(frontend, 'e2e')).toEqual(['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'])
 
     const narrow = [
       createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }]),
@@ -241,7 +241,7 @@ describe('CI stage execution contracts', () => {
     { name: 'an unsharded complete unit-server suite', plan: createCiPlan('push'), stage: 'unit-server' as const, shard: undefined },
     { name: 'a shard outside the browser count', plan: createCiPlan('push'), stage: 'browser' as const, shard: '3/2' },
     { name: 'an unsharded full end-to-end suite', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '1/1' },
-    { name: 'a shard outside the e2e count', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '5/4' },
+    { name: 'a shard outside the e2e count', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '7/6' },
     { name: 'a sharded selected server test', plan: createCiPlan('pull_request', [
       { status: 'M', path: 'apps/server/tests/payment-ledger-migration.test.ts' }]), stage: 'unit-server' as const, shard: '1/4' },
     { name: 'a sharded selected unit test', plan: createCiPlan('pull_request', [

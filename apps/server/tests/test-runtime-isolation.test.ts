@@ -64,6 +64,25 @@ describe('test runtime snapshot isolation and production security defaults', () 
       method: 'POST',
     })
     expect(bad.status).toBe(401)
+
+    // Opening an existing scrypt-seeded DB via createTestClinMeshRuntime verifies existing scrypt hashes cleanly.
+    await runtime.close()
+    const reopened = await createTestClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(() => reopened.close())
+    const reopenedOk = await reopened.app.request('/api/auth/sign-in/email', {
+      body: JSON.stringify({ email: 'doctor@demo.clinmesh.local', password }),
+      headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      method: 'POST',
+    })
+    expect(reopenedOk.status).toBe(200)
   })
 
   it('physically isolates template-backed test runtimes, rekeys passwords, and preserves data across restarts', async () => {

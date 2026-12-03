@@ -276,7 +276,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     // 8. Full AST + SQL + Tarjan SCC boundary verification reports zero violations
     const report = verifyPackageBoundaries(resolve(SERVER_SRC_DIR, '../../..'))
     expect(report.errors).toEqual([])
-  })
+  }, 30_000)
 
   it('evaluates pure Inpatient domain rules deterministically without DB or Hono', () => {
     expect(() => assertAdmissionBedActionAllowed('receive', 'registered')).not.toThrow()

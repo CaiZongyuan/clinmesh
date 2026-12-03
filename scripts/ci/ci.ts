@@ -199,7 +199,7 @@ export function stageShards(plan: CiPlan, stage: CiStage): string[] {
   }
   if (stage === 'e2e') {
     return plan.mode === 'full' || plan.mode === 'frontend'
-      ? ['1/4', '2/4', '3/4', '4/4']
+      ? ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
       : ['1/1']
   }
   return ['1/1']
@@ -237,12 +237,12 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (!owner) throw new Error('测试所属包不明')
       return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
     })
-    if (plan.mode === 'frontend') return [['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/ui',
+    if (plan.mode === 'frontend') return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui',
       '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', ...shardArgs]]
     if (plan.mode === 'backend-packages') {
-      return [['exec', 'turbo', 'run', 'test', ...(plan.packages ?? []).map(name => `--filter=${name}`)]]
+      return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...(plan.packages ?? []).map(name => `--filter=${name}`)]]
     }
-    return [['exec', 'turbo', 'run', 'test', '--filter=!@clinmesh/server', '--', ...shardArgs], ['test:scripts', ...shardArgs]]
+    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', ...shardArgs], ['test:scripts', ...shardArgs]]
   }
   if (plan.mode === 'tests') return [
     [...PLAYWRIGHT_INSTALL_ARGS],
