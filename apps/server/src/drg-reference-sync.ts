@@ -10,7 +10,13 @@ import { extract } from 'tar'
 import { z } from 'zod'
 import { offlineReferenceLockSchema, type OfflineReferenceInventory } from '@clinmesh/contracts/reference-data'
 import { readServerEnvironment } from './config.ts'
-import { inspectOfflineInventory, listOfflineInventories, publishOfflineInventory } from './infrastructure/reference-data/offline-reference-inventory.ts'
+import {
+  inspectOfflineInventory,
+  listOfflineInventories,
+  matchesLockedOfflineInventory,
+  publishOfflineInventory,
+  verifyCompactPhysicalInventory,
+} from './infrastructure/reference-data/offline-reference-inventory.ts'
 import { applyReferenceMigrations, openReferenceDatabase } from './infrastructure/sqlite/reference-database.ts'
 import { openCompactStorage, safeArtifactPath } from './infrastructure/reference-data/drg-compact-storage.ts'
 
@@ -39,6 +45,7 @@ export interface DrgReferenceSyncOptions {
   lockPath?: string
   distributionPath?: string
   checkOnly?: boolean
+  fullVerify?: boolean
   onProgress?: (line: string) => void
 }
 
@@ -51,26 +58,44 @@ export interface DrgReferenceSyncResult {
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 
+/** 跨全部页只读核验每条现存登记的精简格式与 contentHash（不可短路），再返回是否存在匹配记录。 */
+function verifyAndFindRegisteredInventory(
+  databasePath: string,
+  match: (item: OfflineReferenceInventory) => boolean,
+): boolean {
+  if (!existsSync(databasePath)) return false
+  const database = openReferenceDatabase({ databasePath, readonly: true, busyTimeoutMs: 5_000 })
+  try {
+    if (database.driver.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'reference_offline_inventory'").get() === undefined) {
+      return false
+    }
+    let matched = false
+    let page = 1
+    while (true) {
+      const result = listOfflineInventories(database, { page, pageSize: 50 })
+      matched ||= result.items.some(match)
+      if (page * result.pageSize >= result.total) break
+      page += 1
+    }
+    return matched
+  } catch (error) {
+    throw new Error('DRG 离线登记校验失败；请按 docs/guides/deployment.md#旧格式-drg-登记的局部恢复 核对，未确认替代关系前不要清理旧登记', { cause: error })
+  } finally {
+    database.close()
+  }
+}
+
 async function publish(options: DrgReferenceSyncOptions, inventory: OfflineReferenceInventory, inputRoot: string, source: DrgReferenceSyncResult['source']) {
   let temporary: string | undefined
   try {
-    if (!options.checkOnly && existsSync(options.databasePath)) {
-      const database = openReferenceDatabase({ databasePath: options.databasePath, readonly: true, busyTimeoutMs: 5_000 })
-      try {
-        if (database.driver.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'reference_offline_inventory'").get() !== undefined) {
-          let registered = false
-          let page = 1
-          while (true) {
-            const result = listOfflineInventories(database, { page, pageSize: 50 })
-            registered ||= result.items.some(item => item.inventoryId === inventory.inventoryId && item.contentHash === inventory.contentHash)
-            if (page * result.pageSize >= result.total) break
-            page += 1
-          }
-          if (registered) return { inventoryId: inventory.inventoryId, source, created: false, inputRoot }
-        }
-      } catch (error) {
-        throw new Error('DRG 离线登记校验失败；请按 docs/guides/deployment.md#旧格式-drg-登记的局部恢复 核对，未确认替代关系前不要清理旧登记', { cause: error })
-      } finally { database.close() }
+    if (
+      !options.checkOnly
+      && verifyAndFindRegisteredInventory(
+        options.databasePath,
+        item => item.inventoryId === inventory.inventoryId && item.contentHash === inventory.contentHash,
+      )
+    ) {
+      return { inventoryId: inventory.inventoryId, source, created: false, inputRoot }
     }
     if (options.checkOnly) temporary = await mkdtemp(join(tmpdir(), 'clinmesh-drg-check-'))
     const databasePath = temporary === undefined ? options.databasePath : join(temporary, 'reference.sqlite')
@@ -124,11 +149,21 @@ export async function runDrgReferenceSync(options: DrgReferenceSyncOptions): Pro
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot)
   const installDirectory = resolve(options.installDirectory ?? join(dirname(resolve(options.databasePath)), 'drg-reference'))
   const installedRoot = join(installDirectory, lockHash)
+  const canReuseRegisteredInventory = options.checkOnly !== true
+    && options.fullVerify !== true
+    && verifyAndFindRegisteredInventory(options.databasePath, item => matchesLockedOfflineInventory(item, lock))
   for (const [source, inputRoot] of [['local', repositoryRoot], ['installed', installedRoot]] as const) {
+    const reuseMessage = `DRG 资料完整，复用${source === 'local' ? '本地' : '已安装'}资料：${lock.inventoryId}`
+    if (canReuseRegisteredInventory) {
+      try { await verifyCompactPhysicalInventory(lock, inputRoot) }
+      catch { continue }
+      options.onProgress?.(reuseMessage)
+      return { inventoryId: lock.inventoryId, source, created: false, inputRoot }
+    }
     let inventory: OfflineReferenceInventory
     try { inventory = await inspectOfflineInventory(lockPath, inputRoot) }
     catch { continue }
-    options.onProgress?.(`DRG 资料完整，复用${source === 'local' ? '本地' : '已安装'}资料：${lock.inventoryId}`)
+    options.onProgress?.(reuseMessage)
     return publish(options, inventory, inputRoot, source)
   }
 
@@ -205,6 +240,7 @@ async function main(): Promise<void> {
     database: { type: 'string' }, 'install-directory': { type: 'string' },
     manifest: { type: 'string' }, distribution: { type: 'string' },
     'input-root': { type: 'string' }, check: { type: 'boolean', default: false },
+    'full-verify': { type: 'boolean', default: false },
   } })
   const environment = readServerEnvironment(process.env)
   const databasePath = values.database ?? environment.CLINMESH_REFERENCE_DATABASE_PATH
@@ -218,7 +254,7 @@ async function main(): Promise<void> {
     ...(values.manifest === undefined ? {} : { lockPath: values.manifest }),
     ...(values.distribution === undefined ? {} : { distributionPath: values.distribution }),
     ...(values['input-root'] === undefined ? {} : { repositoryRoot: values['input-root'] }),
-    checkOnly: values.check, onProgress: line => process.stderr.write(`${line}\n`),
+    checkOnly: values.check, fullVerify: values['full-verify'], onProgress: line => process.stderr.write(`${line}\n`),
   })
   process.stdout.write(`${JSON.stringify(result)}\n`)
 }

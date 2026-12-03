@@ -55,6 +55,7 @@ it('installs the physical compact package, reuses it offline and repairs without
   const first = await runDrgReferenceSync(options)
   expect(first).toMatchObject({ source: 'download', created: true, inventoryId: 'synthetic-compact-v1' })
   expect(await runDrgReferenceSync(options)).toMatchObject({ source: 'installed', created: false })
+  expect(await runDrgReferenceSync({ ...options, fullVerify: true })).toMatchObject({ source: 'installed', created: false })
   expect(requests).toBe(2)
   const lock = offlineReferenceLockSchema.parse(JSON.parse(await readFile(compact.lockPath, 'utf8')))
   const exportPath = join(root, 'export.jsonl')
