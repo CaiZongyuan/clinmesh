@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { hospitalConfigurationPackSchema } from '@clinmesh/contracts/data-foundation'
@@ -1337,5 +1337,258 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     expect(
       compiled!.catalog.baselineMedications.find(m => m.id === 'medication-acetaminophen')?.priceFen,
     ).toBe(345)
+  })
+
+  it('applies bound reference-package payload to new Epoch baseline and fails closed on unresolvable frozen Epoch pack', async () => {
+    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-ref-pack-apply-')
+    const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
+
+    // 1. Capture original Epoch 1 acetaminophen product manufacturer from outpatient_catalog
+    const readMedicationProduct = (epoch: string) => {
+      const row = z.object({ config_json: z.string() }).parse(
+        runtime.database.driver.prepare(
+          'SELECT config_json FROM outpatient_catalog WHERE workspace_id = ? AND epoch = ? AND item_id = ?',
+        ).get('workspace-demo', epoch, 'medication-acetaminophen'),
+      )
+      return z.object({
+        product: z.object({
+          manufacturer: z.string(),
+          approvalNumber: z.string(),
+        }),
+      }).parse(JSON.parse(row.config_json)).product
+    }
+
+    const epoch1Product = readMedicationProduct('epoch-1')
+
+    // 2. Author & install a v2 reference-package overriding acetaminophen's NHSA product metadata
+    const acetaminophenRefCode = runtime.hospitalCatalog
+      .getActivePack('workspace-demo')
+      .catalog.baselineMedications.find(m => m.id === 'medication-acetaminophen')!
+      .referenceProductCode
+    const baseAcetaminophen = syntheticNhsaMedicationProductSnapshot.find(
+      p => p.code === acetaminophenRefCode,
+    )!
+    const refSrcDir = join(directory, 'ref-v2-src')
+    const refBundleDir = join(directory, 'ref-v2-bundle')
+    await mkdir(refSrcDir, { recursive: true })
+    const updatedManufacturer = '仁和参考药业（v2标准包验证）'
+    const updatedApproval = '国药准字H20269999'
+    await writeFile(
+      join(refSrcDir, 'medication-products.json'),
+      `${JSON.stringify([
+        {
+          ...baseAcetaminophen,
+          manufacturer: updatedManufacturer,
+          approvalNumber: updatedApproval,
+          version: '2026-12-20.r2',
+        },
+      ], null, 2)}\n`,
+      'utf8',
+    )
+
+    await packDirectoryToBundle({
+      sourceDir: refSrcDir,
+      outputDir: refBundleDir,
+      packId: 'custom-cn-reference',
+      version: '2026-12-20.r2',
+      packKind: 'reference-package',
+      assetManifest: {
+        schemaVersion: 'clinmesh.asset.v1',
+        id: 'custom-cn-reference',
+        version: '2026-12-20.r2',
+        category: 'reference',
+        packKind: 'reference-package',
+        title: 'Custom CN Reference Package v2',
+        classification: 'synthetic',
+        origin: 'authored-synthetic',
+        source: { publisher: 'ClinMesh Test', sourceId: 'custom-cn-reference' },
+        license: { id: 'CC0-1.0', redistribution: true },
+        storage: { format: 'clinmesh.pack.v1', uri: 'pack://custom-cn-reference@2026-12-20.r2' },
+        createdAt: '2026-12-03T00:00:00Z',
+      },
+    })
+
+    await runtime.dataGovernance.packManager.installFromBundleDir(refBundleDir)
+    await runtime.dataGovernance.switchPack('admin-test', {
+      scope: 'workspace:workspace-demo',
+      packKind: 'reference-package',
+      packId: 'custom-cn-reference',
+      version: '2026-12-20.r2',
+    })
+
+    // 3. Reset to Epoch 2 -> Epoch 2 baseline MUST apply v2 reference-package payload while Epoch 1 remains frozen
+    const resetResp = await runtime.app.request('/api/sim/v1/scenario-runs/scenario-run-1/actions/reset', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': `reset-ref-v2-${randomUUID()}`,
+        origin: 'http://localhost',
+      },
+      body: JSON.stringify({}),
+    })
+    expect(resetResp.status).toBe(200)
+
+    const epoch2Product = readMedicationProduct('epoch-2')
+    expect(epoch2Product.manufacturer).toBe(updatedManufacturer)
+    expect(epoch2Product.approvalNumber).toBe(updatedApproval)
+    expect(readMedicationProduct('epoch-1')).toEqual(epoch1Product)
+
+    // 4. Frozen Epoch bound to an unresolvable hospital pack MUST fail closed (never silently fall back)
+    runtime.dataGovernance.catalog.activatePack({
+      scope: 'epoch:workspace-demo:epoch-frozen-missing',
+      packKind: 'hospital-config-pack',
+      packId: 'deleted-hospital-pack',
+      version: '9.9.9',
+      activatedBy: 'system-test',
+    })
+    expect(() =>
+      runtime.hospitalCatalog.createBaselineForEpoch(
+        'workspace-demo',
+        'epoch-frozen-missing',
+        syntheticNhsaMedicationProductSnapshot,
+        syntheticNhcMedicalServiceSnapshot,
+        syntheticWstValueSetSnapshot,
+      ),
+    ).toThrow(/EPOCH_BOUND_PACK_UNRESOLVABLE/)
+
+    // 5. Frozen Epoch bound to an installed pack:// reference-package whose payload was removed MUST fail closed
+    await rm(join(runtime.dataGovernance.packManager.packsRootDir, 'custom-cn-reference', '2026-12-20.r2'), {
+      recursive: true,
+      force: true,
+    })
+    expect(() =>
+      runtime.hospitalCatalog.createBaselineForEpoch(
+        'workspace-demo',
+        'epoch-2',
+        syntheticNhsaMedicationProductSnapshot,
+        syntheticNhcMedicalServiceSnapshot,
+        syntheticWstValueSetSnapshot,
+      ),
+    ).toThrow(/EPOCH_BOUND_REFERENCE_UNRESOLVABLE/)
+  })
+
+  it('rolls back catalog activations and in-memory workspace overrides when assemblyStore.write fails during direct activate, switch, or rollback', async () => {
+    const { directory, runtime } = await createTestRuntime('clinmesh-m2-direct-lifecycle-rollback-')
+
+    // Prepare & install a valid case-pack v1 and v2 + hospital pack v2
+    const makeInstalledCasePack = async (version: string) => {
+      const srcDir = join(directory, `case-src-${version}`)
+      const bundleDir = join(directory, `case-bundle-${version}`)
+      await mkdir(srcDir, { recursive: true })
+      await writeFile(join(srcDir, 'case.json'), JSON.stringify({ version }), 'utf8')
+      await packDirectoryToBundle({
+        sourceDir: srcDir,
+        outputDir: bundleDir,
+        packId: 'rollback-test-case',
+        version,
+        packKind: 'case-pack',
+        assetManifest: {
+          schemaVersion: 'clinmesh.asset.v1',
+          id: 'rollback-test-case',
+          version,
+          category: 'simulation',
+          packKind: 'case-pack',
+          title: `Rollback Test Case ${version}`,
+          classification: 'synthetic',
+          origin: 'authored-synthetic',
+          source: { publisher: 'ClinMesh Test', sourceId: `case-${version}` },
+          license: { id: 'CC0-1.0', redistribution: true },
+          storage: { format: 'clinmesh.pack.v1', uri: `pack://rollback-test-case@${version}` },
+          createdAt: '2026-12-03T00:00:00Z',
+        },
+      })
+      await runtime.dataGovernance.packManager.installFromBundleDir(bundleDir)
+    }
+
+    await makeInstalledCasePack('1.0.0')
+    await makeInstalledCasePack('2.0.0')
+
+    const packV2Dir = join(directory, 'cn-renhe-general-direct-rb')
+    await cp(defaultHospitalPackDir('cn-renhe-general'), packV2Dir, { recursive: true })
+    const packV2Json = JSON.parse(await readFile(join(packV2Dir, 'pack.json'), 'utf8')) as { version: string }
+    packV2Json.version = '2.9.0'
+    await writeFile(join(packV2Dir, 'pack.json'), `${JSON.stringify(packV2Json, null, 2)}\n`, 'utf8')
+
+    // 1. Direct activatePack rollback on assemblyStore.write EACCES
+    const writeFailOnce = () =>
+      vi.spyOn(runtime.dataGovernance.assemblyStore, 'write').mockImplementationOnce(() => {
+        throw Object.assign(new Error('EACCES: locked'), { code: 'EACCES' })
+      })
+
+    const spyActivate = writeFailOnce()
+    try {
+      await expect(
+        runtime.dataGovernance.activatePack('admin-test', {
+          scope: 'workspace:workspace-demo',
+          packKind: 'case-pack',
+          packId: 'rollback-test-case',
+          version: '1.0.0',
+        }),
+      ).rejects.toThrow(/EACCES/)
+    } finally {
+      spyActivate.mockRestore()
+    }
+    expect(
+      runtime.dataGovernance.catalog.getActivePack('workspace:workspace-demo', 'case-pack', 'rollback-test-case'),
+    ).toBeUndefined()
+
+    // Activate v1 then v2 cleanly to set up rollback test
+    await runtime.dataGovernance.activatePack('admin-test', {
+      scope: 'workspace:workspace-demo',
+      packKind: 'case-pack',
+      packId: 'rollback-test-case',
+      version: '1.0.0',
+    })
+    await runtime.dataGovernance.activatePack('admin-test', {
+      scope: 'workspace:workspace-demo',
+      packKind: 'case-pack',
+      packId: 'rollback-test-case',
+      version: '2.0.0',
+    })
+    expect(
+      runtime.dataGovernance.catalog.getActivePack('workspace:workspace-demo', 'case-pack', 'rollback-test-case')?.version,
+    ).toBe('2.0.0')
+
+    // 2. Direct rollbackPack rollback on assemblyStore.write EACCES -> v2.0.0 stays active in BOTH catalog & assembly profile
+    const spyRollback = writeFailOnce()
+    try {
+      await expect(
+        runtime.dataGovernance.rollbackPack('admin-test', {
+          scope: 'workspace:workspace-demo',
+          packKind: 'case-pack',
+          packId: 'rollback-test-case',
+        }),
+      ).rejects.toThrow(/EACCES/)
+    } finally {
+      spyRollback.mockRestore()
+    }
+    expect(
+      runtime.dataGovernance.catalog.getActivePack('workspace:workspace-demo', 'case-pack', 'rollback-test-case')?.version,
+    ).toBe('2.0.0')
+    expect(runtime.dataGovernance.getAssemblyProfile().desiredProfile.activatedPacks.casePacks).toContain(
+      'rollback-test-case@2.0.0',
+    )
+
+    // 3. Direct switchPack with hospital packDir rollback on assemblyStore.write EACCES -> old hospital pack stays active!
+    const hospitalBefore = runtime.hospitalCatalog.getActivePack('workspace-demo').version
+    const spySwitch = writeFailOnce()
+    try {
+      await expect(
+        runtime.dataGovernance.switchPack('admin-test', {
+          scope: 'workspace:workspace-demo',
+          packKind: 'hospital-config-pack',
+          packId: 'cn-renhe-general',
+          version: '2.9.0',
+          packDir: packV2Dir,
+        }),
+      ).rejects.toThrow(/EACCES/)
+    } finally {
+      spySwitch.mockRestore()
+    }
+    expect(runtime.hospitalCatalog.getActivePack('workspace-demo').version).toBe(hospitalBefore)
+    expect(
+      runtime.dataGovernance.catalog.getActivePack('workspace:workspace-demo', 'hospital-config-pack', 'cn-renhe-general')?.version,
+    ).toBe(hospitalBefore)
   })
 })

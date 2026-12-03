@@ -591,6 +591,27 @@ export class DataCatalogStore {
     return result.changes > 0
   }
 
+  deleteContractsForAsset(assetId: string): number {
+    const result = this.#db
+      .prepare('DELETE FROM catalog_contract WHERE asset_id = ?')
+      .run(assetId)
+    return result.changes
+  }
+
+  deleteLineageForChild(childAssetId: string, childVersion: string): number {
+    const result = this.#db
+      .prepare('DELETE FROM catalog_lineage WHERE child_asset_id = ? AND child_version = ?')
+      .run(childAssetId, childVersion)
+    return result.changes
+  }
+
+  deleteValidationRuns(assetId: string, assetVersion: string): number {
+    const result = this.#db
+      .prepare('DELETE FROM catalog_validation_run WHERE asset_id = ? AND asset_version = ?')
+      .run(assetId, assetVersion)
+    return result.changes
+  }
+
   // ── Contracts ─────────────────────────────────────────────────────────────
 
   registerContract(contractInput: ClinMeshDataContract): CatalogContractRecord {

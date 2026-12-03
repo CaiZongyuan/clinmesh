@@ -772,6 +772,39 @@ export class DataPackManager {
     return manifest
   }
 
+  async verifyPackForLifecycle(
+    packId: string,
+    version: string,
+    expectedPackKind: PackKind,
+    action: 'activate' | 'switch' | 'rollback',
+  ): Promise<ClinMeshPackManifest> {
+    const errorCode = action === 'activate'
+      ? 'PACK_ACTIVATION_REJECTED'
+      : action === 'switch'
+        ? 'PACK_SWITCH_REJECTED'
+        : 'PACK_ROLLBACK_REJECTED'
+    return this.#assertPackVerifiedAndKindMatches(packId, version, expectedPackKind, errorCode)
+  }
+
+  async uninstallPack(packId: string, version: string): Promise<boolean> {
+    const dirs = this.#packInstallDirs(packId, version)
+    const activeRefs = this.catalog
+      .listActivePacks()
+      .filter(rec => rec.packId === packId && rec.version === version)
+    if (activeRefs.length > 0) {
+      throw new Error(
+        `PACK_IN_USE: cannot uninstall active pack ${packId}@${version} (active in ${activeRefs.map(r => r.scope).join(', ')})`,
+      )
+    }
+    const existedOnDisk = existsSync(dirs.installDir)
+    if (existedOnDisk) {
+      await rm(dirs.installDir, { recursive: true, force: true })
+    }
+    const deletedAsset = this.catalog.deleteAsset(packId, version)
+    this.catalog.deleteLineageForChild(packId, version)
+    return existedOnDisk || deletedAsset
+  }
+
   async activatePack(input: {
     readonly scope: string
     readonly packKind: PackKind

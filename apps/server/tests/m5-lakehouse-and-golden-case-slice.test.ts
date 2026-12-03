@@ -1201,4 +1201,191 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
     await rm(dirFail, { recursive: true, force: true })
     expect(existsSync(dirFail)).toBe(false)
   })
+
+  it('rejects immutable pipeline coordinate reuse (409 IMMUTABLE_VERSION_CONFLICT) and rolls back durable outputs on mid-pipeline failure', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-m5-immut-rollback-'))
+    tempDirs.push(dir)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(dir, 'hospital.sqlite'),
+      dataGovernance: {
+        runtimeDataDir: join(dir, 'runtime-data'),
+      },
+      demoPassword: password,
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(runtime)
+    const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
+
+    const bundleV1 = buildDeidentifiedR4Bundle({ patientId: 'pat-immut-01', priorSystolicBp: 148 })
+
+    // 1. Trigger Stage 3 failure (invalid patientId) -> ALL Bronze/Silver assets, snapshots, validation runs & blobs must roll back cleanly
+    const failedStage3Resp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-rollback-s3',
+        version: '1.0.0',
+        packId: 'case-pack-rollback-s3',
+        packVersion: '1.0.0',
+        patientId: 'nonexistent-patient-id',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 's3-fail' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: bundleV1,
+      }),
+    })
+    expect(failedStage3Resp.status).toBe(404)
+    expect(await failedStage3Resp.json()).toMatchObject({ error: { code: 'PATIENT_NOT_FOUND' } })
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-rollback-s3.bronze', '1.0.0')).toBeUndefined()
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-rollback-s3.silver', '1.0.0')).toBeUndefined()
+    expect(runtime.dataGovernance.catalog.getAsset('case-pack-rollback-s3', '1.0.0')).toBeUndefined()
+    expect(runtime.dataGovernance.catalog.listValidationRuns({ assetId: 'cohort-rollback-s3.silver' })).toEqual([])
+    expect(runtime.lakehouse!.listTables()).toEqual([])
+    expect(await runtime.dataGovernance.blobStore.list('sha256/')).toEqual([])
+
+    // 2. Register a PUBLIC remote and trigger Stage 5 failure (REMOTE_VISIBILITY_VIOLATION) -> installed Case Pack & Dataset Package also roll back!
+    const createPublicRemoteResp = await runtime.app.request('/api/data/v1/remotes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        remote: {
+          id: 'public-local-blocked',
+          label: 'Public Blocked Remote',
+          kind: 'local',
+          visibility: 'public',
+          rootDir: join(dir, 'public-remote'),
+        },
+      }),
+    })
+    expect(createPublicRemoteResp.status).toBe(201)
+
+    const failedStage5Resp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-rollback-s3',
+        version: '1.0.0',
+        packId: 'case-pack-rollback-s3',
+        packVersion: '1.0.0',
+        buildDatasetPackage: true,
+        remoteId: 'public-local-blocked',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 's5-fail' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: bundleV1,
+      }),
+    })
+    expect(failedStage5Resp.status).toBe(403)
+    expect(await failedStage5Resp.json()).toMatchObject({ error: { code: 'REMOTE_VISIBILITY_VIOLATION' } })
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-rollback-s3.bronze', '1.0.0')).toBeUndefined()
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-rollback-s3.silver', '1.0.0')).toBeUndefined()
+    expect(await runtime.dataGovernance.packManager.inspectPack('case-pack-rollback-s3', '1.0.0')).toBeUndefined()
+    expect(await runtime.dataGovernance.packManager.inspectPack('case-pack-rollback-s3-dataset', '1.0.0')).toBeUndefined()
+    expect(runtime.lakehouse!.listTables()).toEqual([])
+    expect(await runtime.dataGovernance.blobStore.list('sha256/')).toEqual([])
+
+    // 3. Retrying with valid parameters on the EXACT same coordinates succeeds cleanly at snapshot v1
+    const okResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-rollback-s3',
+        version: '1.0.0',
+        packId: 'case-pack-rollback-s3',
+        packVersion: '1.0.0',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 'ok-1' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: bundleV1,
+      }),
+    })
+    expect(okResp.status).toBe(201)
+    const okBody = (await okResp.json()) as {
+      bronze: { sha256: string }
+      silver: { snapshots: Array<{ snapshotVersion: number }> }
+    }
+    expect(okBody.silver.snapshots.every(s => s.snapshotVersion === 1)).toBe(true)
+
+    // 4. Retrying the same immutable coordinates with modified payload MUST fail with 409 IMMUTABLE_VERSION_CONFLICT and leave v1 intact
+    const modifiedBundle = buildDeidentifiedR4Bundle({ patientId: 'pat-immut-01', priorSystolicBp: 190 })
+    const dupDatasetResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-rollback-s3',
+        version: '1.0.0',
+        packId: 'case-pack-new-name',
+        packVersion: '1.0.0',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 'dup-1' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: modifiedBundle,
+      }),
+    })
+    expect(dupDatasetResp.status).toBe(409)
+    expect(await dupDatasetResp.json()).toMatchObject({ error: { code: 'IMMUTABLE_VERSION_CONFLICT' } })
+
+    const dupPackResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-brand-new',
+        version: '1.0.0',
+        packId: 'case-pack-rollback-s3',
+        packVersion: '1.0.0',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 'dup-2' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: modifiedBundle,
+      }),
+    })
+    expect(dupPackResp.status).toBe(409)
+    expect(await dupPackResp.json()).toMatchObject({ error: { code: 'IMMUTABLE_VERSION_CONFLICT' } })
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-rollback-s3.bronze', '1.0.0')?.manifest.storage.sha256).toBe(
+      okBody.bronze.sha256,
+    )
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-brand-new.bronze', '1.0.0')).toBeUndefined()
+    expect(runtime.lakehouse!.listSnapshots('clinical_observations')).toHaveLength(1)
+  })
 })

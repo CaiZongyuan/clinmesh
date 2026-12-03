@@ -634,60 +634,17 @@ export class DataGovernanceService implements DataGovernancePort {
         : this.#adapter.assertContainedPath(input.packDir, 'packDir')
 
       const installedBundle = this.#adapter.resolveInstalledBundleDir(input.packId, input.version)
-      let activated: Awaited<ReturnType<DataGovernancePort['switchPack']>>['activated']
-      let supersededPacks: Awaited<ReturnType<DataGovernancePort['switchPack']>>['supersededPacks'] = []
 
+      // 1. Pre-validate async pack integrity / existence BEFORE mutating SQLite or runtime-assembly.json.
       if (installedBundle !== undefined) {
-        if (mode === 'activate') {
-          activated = await this.#adapter.packManager.activatePack({
-            scope: input.scope,
-            packKind: input.packKind,
-            packId: input.packId,
-            version: input.version,
-            activatedBy: actorId,
-            ...(input.notes === undefined ? {} : { notes: input.notes }),
-          })
-        } else {
-          const switched = await this.#adapter.packManager.switchPack({
-            scope: input.scope,
-            packKind: input.packKind,
-            packId: input.packId,
-            version: input.version,
-            activatedBy: actorId,
-            ...(input.notes === undefined ? {} : { notes: input.notes }),
-          })
-          activated = switched.activated
-          supersededPacks = switched.supersededPacks
-        }
-        if (input.packKind === 'hospital-config-pack') {
-          this.#hospitalCatalog.getCompiledPack(input.packId, input.version)
-        }
+        await this.#adapter.packManager.verifyPackForLifecycle(
+          input.packId,
+          input.version,
+          input.packKind,
+          mode,
+        )
       } else if (input.packKind === 'hospital-config-pack') {
-        if (validatedPackDir !== undefined) {
-          const previousActive = this.#adapter.catalog.listActivePacks({
-            scope: input.scope,
-            packKind: input.packKind,
-          })
-          this.#hospitalCatalog.switchWorkspacePack({
-            workspaceId: workspaceIdFromScope(input.scope),
-            scope: input.scope,
-            packId: input.packId,
-            version: input.version,
-            packDir: validatedPackDir,
-            activatedBy: actorId,
-            ...(input.notes === undefined ? {} : { notes: input.notes }),
-          })
-          const active = this.#adapter.catalog.getActivePack(input.scope, input.packKind, input.packId)
-          if (active === undefined) {
-            throw new DataGovernanceError(
-              'HOSPITAL_PACK_NOT_FOUND',
-              `Hospital configuration pack ${input.packId}@${input.version} could not be activated`,
-              404,
-            )
-          }
-          activated = active
-          supersededPacks = previousActive.map(item => ({ ...item, status: 'superseded' as const }))
-        } else {
+        if (validatedPackDir === undefined) {
           const compiled = this.#hospitalCatalog.getCompiledPack(input.packId, input.version)
           if (compiled === undefined) {
             throw new DataGovernanceError(
@@ -696,12 +653,105 @@ export class DataGovernanceService implements DataGovernancePort {
               404,
             )
           }
-          if (mode === 'activate') {
+        }
+      } else {
+        await this.#adapter.packManager.verifyPackForLifecycle(
+          input.packId,
+          input.version,
+          input.packKind,
+          mode,
+        )
+      }
+
+      // 2. Execute catalog activation/switch AND runtime-assembly.json sync atomically.
+      const workspaceId = workspaceIdFromScope(input.scope)
+      const previousWorkspaceOverride = this.#hospitalCatalog.snapshotWorkspaceOverride?.(workspaceId)
+
+      return this.#runAtomicCatalogAndAssemblyUpdate(
+        (writeProfile) => {
+          let activated: Awaited<ReturnType<DataGovernancePort['switchPack']>>['activated']
+          let supersededPacks: Awaited<ReturnType<DataGovernancePort['switchPack']>>['supersededPacks'] = []
+
+          if (installedBundle !== undefined) {
+            if (mode === 'activate') {
+              activated = this.#adapter.catalog.activatePack({
+                scope: input.scope,
+                packKind: input.packKind,
+                packId: input.packId,
+                version: input.version,
+                activatedBy: actorId,
+                ...(input.notes === undefined ? {} : { notes: input.notes }),
+              })
+            } else {
+              const switched = this.#adapter.catalog.switchPack({
+                scope: input.scope,
+                packKind: input.packKind,
+                packId: input.packId,
+                version: input.version,
+                activatedBy: actorId,
+                ...(input.notes === undefined ? {} : { notes: input.notes }),
+              })
+              activated = switched.activated
+              supersededPacks = switched.supersededPacks
+            }
+            if (input.packKind === 'hospital-config-pack') {
+              this.#hospitalCatalog.getCompiledPack(input.packId, input.version)
+            }
+          } else if (input.packKind === 'hospital-config-pack') {
+            if (validatedPackDir !== undefined) {
+              const previousActive = this.#adapter.catalog.listActivePacks({
+                scope: input.scope,
+                packKind: input.packKind,
+              })
+              this.#hospitalCatalog.switchWorkspacePack({
+                workspaceId,
+                scope: input.scope,
+                packId: input.packId,
+                version: input.version,
+                packDir: validatedPackDir,
+                activatedBy: actorId,
+                ...(input.notes === undefined ? {} : { notes: input.notes }),
+              })
+              const active = this.#adapter.catalog.getActivePack(input.scope, input.packKind, input.packId)
+              if (active === undefined) {
+                throw new DataGovernanceError(
+                  'HOSPITAL_PACK_NOT_FOUND',
+                  `Hospital configuration pack ${input.packId}@${input.version} could not be activated`,
+                  404,
+                )
+              }
+              activated = active
+              supersededPacks = previousActive.map(item => ({ ...item, status: 'superseded' as const }))
+            } else {
+              const compiled = this.#hospitalCatalog.getCompiledPack(input.packId, input.version)!
+              if (mode === 'activate') {
+                activated = this.#adapter.catalog.activatePack({
+                  scope: input.scope,
+                  packKind: input.packKind,
+                  packId: compiled.packId,
+                  version: compiled.version,
+                  activatedBy: actorId,
+                  ...(input.notes === undefined ? {} : { notes: input.notes }),
+                })
+              } else {
+                const switched = this.#adapter.catalog.switchPack({
+                  scope: input.scope,
+                  packKind: input.packKind,
+                  packId: compiled.packId,
+                  version: compiled.version,
+                  activatedBy: actorId,
+                  ...(input.notes === undefined ? {} : { notes: input.notes }),
+                })
+                activated = switched.activated
+                supersededPacks = switched.supersededPacks
+              }
+            }
+          } else if (mode === 'activate') {
             activated = this.#adapter.catalog.activatePack({
               scope: input.scope,
               packKind: input.packKind,
-              packId: compiled.packId,
-              version: compiled.version,
+              packId: input.packId,
+              version: input.version,
               activatedBy: actorId,
               ...(input.notes === undefined ? {} : { notes: input.notes }),
             })
@@ -709,39 +759,22 @@ export class DataGovernanceService implements DataGovernancePort {
             const switched = this.#adapter.catalog.switchPack({
               scope: input.scope,
               packKind: input.packKind,
-              packId: compiled.packId,
-              version: compiled.version,
+              packId: input.packId,
+              version: input.version,
               activatedBy: actorId,
               ...(input.notes === undefined ? {} : { notes: input.notes }),
             })
             activated = switched.activated
             supersededPacks = switched.supersededPacks
           }
-        }
-      } else if (mode === 'activate') {
-        activated = await this.#adapter.packManager.activatePack({
-          scope: input.scope,
-          packKind: input.packKind,
-          packId: input.packId,
-          version: input.version,
-          activatedBy: actorId,
-          ...(input.notes === undefined ? {} : { notes: input.notes }),
-        })
-      } else {
-        const switched = await this.#adapter.packManager.switchPack({
-          scope: input.scope,
-          packKind: input.packKind,
-          packId: input.packId,
-          version: input.version,
-          activatedBy: actorId,
-          ...(input.notes === undefined ? {} : { notes: input.notes }),
-        })
-        activated = switched.activated
-        supersededPacks = switched.supersededPacks
-      }
 
-      this.#syncAssemblyActivatedPack(input.packKind, input.packId, input.version)
-      return { activated, supersededPacks }
+          this.#syncAssemblyActivatedPack(input.packKind, input.packId, input.version, writeProfile)
+          return { activated, supersededPacks }
+        },
+        () => {
+          this.#hospitalCatalog.restoreWorkspaceOverride?.(workspaceId, previousWorkspaceOverride)
+        },
+      )
     } catch (error) {
       rethrowMappedAdapterError(error)
     }
@@ -774,40 +807,33 @@ export class DataGovernanceService implements DataGovernancePort {
         ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
       })
       const targetInstalled = this.#adapter.resolveInstalledBundleDir(input.packId, plan.targetVersion)
-      let activation
-      if (targetInstalled !== undefined) {
-        activation = await this.#adapter.packManager.rollbackPack({
-          scope: input.scope,
-          packKind: input.packKind,
-          packId: input.packId,
-          ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
-          activatedBy: actorId,
-          ...(input.notes === undefined ? {} : { notes: input.notes }),
-        })
-      } else if (
+      const isCompiledHospitalTarget =
         input.packKind === 'hospital-config-pack'
         && this.#hospitalCatalog.getCompiledPack(input.packId, plan.targetVersion) !== undefined
-      ) {
-        activation = this.#adapter.catalog.rollbackPack({
-          scope: input.scope,
-          packKind: input.packKind,
-          packId: input.packId,
-          ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
-          activatedBy: actorId,
-          ...(input.notes === undefined ? {} : { notes: input.notes }),
-        })
-      } else {
-        activation = await this.#adapter.packManager.rollbackPack({
-          scope: input.scope,
-          packKind: input.packKind,
-          packId: input.packId,
-          ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
-          activatedBy: actorId,
-          ...(input.notes === undefined ? {} : { notes: input.notes }),
-        })
+
+      // Pre-verify target bundle BEFORE mutating catalog or runtime-assembly.json.
+      if (targetInstalled !== undefined || !isCompiledHospitalTarget) {
+        await this.#adapter.packManager.verifyPackForLifecycle(
+          input.packId,
+          plan.targetVersion,
+          input.packKind,
+          'rollback',
+        )
       }
 
-      this.#syncAssemblyActivatedPack(input.packKind, activation.packId, activation.version)
+      const activation = this.#runAtomicCatalogAndAssemblyUpdate((writeProfile) => {
+        const rolledBack = this.#adapter.catalog.rollbackPack({
+          scope: input.scope,
+          packKind: input.packKind,
+          packId: input.packId,
+          ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
+          activatedBy: actorId,
+          ...(input.notes === undefined ? {} : { notes: input.notes }),
+        })
+        this.#syncAssemblyActivatedPack(input.packKind, rolledBack.packId, rolledBack.version, writeProfile)
+        return rolledBack
+      })
+
       return {
         activation,
         effectiveFor: 'next-epoch' as const,
@@ -1231,64 +1257,41 @@ export class DataGovernanceService implements DataGovernancePort {
       updatedAt: this.#now().toISOString(),
     }
 
-    const hadExistingProfileFile = this.#adapter.assemblyStore.exists()
-    const previousPersistedProfile = hadExistingProfileFile ? this.#adapter.assemblyStore.read() : undefined
-    let wroteProfile = false
-    let saved: RuntimeAssemblyProfile
+    const saved = this.#runAtomicCatalogAndAssemblyUpdate((writeProfile) => {
+      // Reconcile removed/cleared packs before applying new activations so catalog never retains stale active rows.
+      for (const target of plannedCatalogDeactivations) {
+        this.#adapter.catalog.deactivatePack({
+          scope: DEFAULT_WORKSPACE_SCOPE,
+          packKind: target.packKind,
+          ...(target.packId === undefined ? {} : { packId: target.packId }),
+        })
+      }
 
-    try {
-      saved = this.#adapter.catalog.runInTransaction(() => {
-        // Reconcile removed/cleared packs before applying new activations so catalog never retains stale active rows.
-        for (const target of plannedCatalogDeactivations) {
-          this.#adapter.catalog.deactivatePack({
+      // Apply synchronized catalog pack switches so hot-applicable changes take effect on the next Epoch.
+      for (const target of plannedCatalogSwitches) {
+        if (target.packKind === 'case-pack' || target.packKind === 'dataset-package') {
+          this.#adapter.catalog.activatePack({
             scope: DEFAULT_WORKSPACE_SCOPE,
             packKind: target.packKind,
-            ...(target.packId === undefined ? {} : { packId: target.packId }),
+            packId: target.packId,
+            version: target.version,
+            activatedBy: actorId,
+            notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
+          })
+        } else {
+          this.#adapter.catalog.switchPack({
+            scope: DEFAULT_WORKSPACE_SCOPE,
+            packKind: target.packKind,
+            packId: target.packId,
+            version: target.version,
+            activatedBy: actorId,
+            notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
           })
         }
-
-        // Apply synchronized catalog pack switches so hot-applicable changes take effect on the next Epoch.
-        for (const target of plannedCatalogSwitches) {
-          if (target.packKind === 'case-pack' || target.packKind === 'dataset-package') {
-            this.#adapter.catalog.activatePack({
-              scope: DEFAULT_WORKSPACE_SCOPE,
-              packKind: target.packKind,
-              packId: target.packId,
-              version: target.version,
-              activatedBy: actorId,
-              notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
-            })
-          } else {
-            this.#adapter.catalog.switchPack({
-              scope: DEFAULT_WORKSPACE_SCOPE,
-              packKind: target.packKind,
-              packId: target.packId,
-              version: target.version,
-              activatedBy: actorId,
-              notes: 'Synchronized from Runtime Assembly Profile update (applies on next Epoch)',
-            })
-          }
-        }
-
-        const written = this.#adapter.assemblyStore.write(nextProfile)
-        wroteProfile = true
-        return written
-      })
-    } catch (error) {
-      // If assemblyStore.write() succeeded before SQLite COMMIT failed, compensate by restoring the prior profile file.
-      if (wroteProfile) {
-        try {
-          if (previousPersistedProfile !== undefined) {
-            this.#adapter.assemblyStore.write(previousPersistedProfile)
-          } else if (!hadExistingProfileFile) {
-            this.#adapter.assemblyStore.removeIfExists()
-          }
-        } catch {
-          // Best-effort compensation: preserve the original transaction/commit error.
-        }
       }
-      throw error
-    }
+
+      return writeProfile(nextProfile)
+    })
 
     const diff = diffAssemblyChanges(this.#activeBootProfile, saved)
 
@@ -1367,19 +1370,57 @@ export class DataGovernanceService implements DataGovernancePort {
     )
   }
 
+  #runAtomicCatalogAndAssemblyUpdate<T>(
+    fn: (writeProfile: (profile: RuntimeAssemblyProfile) => RuntimeAssemblyProfile) => T,
+    onRollback?: () => void,
+  ): T {
+    const hadExistingProfileFile = this.#adapter.assemblyStore.exists()
+    const previousPersistedProfile = hadExistingProfileFile ? this.#adapter.assemblyStore.read() : undefined
+    let wroteProfile = false
+
+    try {
+      return this.#adapter.catalog.runInTransaction(() =>
+        fn((profile) => {
+          const written = this.#adapter.assemblyStore.write(profile)
+          wroteProfile = true
+          return written
+        }),
+      )
+    } catch (error) {
+      // If assemblyStore.write() succeeded before SQLite COMMIT failed, compensate by restoring the prior profile file.
+      if (wroteProfile) {
+        try {
+          if (previousPersistedProfile !== undefined) {
+            this.#adapter.assemblyStore.write(previousPersistedProfile)
+          } else if (!hadExistingProfileFile) {
+            this.#adapter.assemblyStore.removeIfExists()
+          }
+        } catch {
+          // Best-effort compensation: preserve the original transaction/commit error.
+        }
+      }
+      try {
+        onRollback?.()
+      } catch {
+        // Best-effort compensation: preserve the original error.
+      }
+      throw error
+    }
+  }
+
   #syncAssemblyActivatedPack(
     packKind: PackKind,
     packId: string,
     version: string,
+    writeProfile: (profile: RuntimeAssemblyProfile) => RuntimeAssemblyProfile = profile =>
+      this.#adapter.assemblyStore.write(profile),
   ): void {
-    this.#adapter.assemblyStore.update(
-      current => ({
-        ...current,
-        activatedPacks: updateActivatedPackSlot(current.activatedPacks, packKind, packId, version),
-        updatedAt: this.#now().toISOString(),
-      }),
-      this.#activeBootProfile.enabledModules,
-    )
+    const current = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    writeProfile({
+      ...current,
+      activatedPacks: updateActivatedPackSlot(current.activatedPacks, packKind, packId, version),
+      updatedAt: this.#now().toISOString(),
+    })
   }
 
   close(): void {

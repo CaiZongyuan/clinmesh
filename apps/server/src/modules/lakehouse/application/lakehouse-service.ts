@@ -107,6 +107,7 @@ export class LakehouseService implements LakehousePort {
   readonly #dataGovernance: DataGovernancePort
   readonly #store: ClinicalLakehouseStore
   readonly #viewDefinitionsDir: string
+  readonly #inFlightCoordinates = new Set<string>()
 
   constructor(options: LakehouseServiceOptions) {
     this.#dataGovernance = options.dataGovernance
@@ -168,11 +169,173 @@ export class LakehouseService implements LakehousePort {
     }
   }
 
+  async #collectReferencedBlobKeys(): Promise<Set<string>> {
+    const referenced = new Set<string>()
+    for (const record of this.#dataGovernance.catalog.listAssets()) {
+      const uri = record.manifest.storage.uri
+      if (uri.startsWith('blob://')) {
+        referenced.add(uri.slice('blob://'.length).replace(/^\/+/, ''))
+      }
+    }
+    for (const table of this.#store.listTables()) {
+      for (const snap of this.#store.listSnapshots(table.tableName)) {
+        referenced.add(snap.parquetBlobKey)
+      }
+    }
+    const installedPacks = await this.#dataGovernance.packManager.listInstalledPacks()
+    for (const pack of installedPacks) {
+      for (const ref of pack.manifest.mediaRefs) {
+        referenced.add(`sha256/${ref.sha256.slice(0, 2)}/${ref.sha256}`)
+      }
+    }
+    return referenced
+  }
+
+  async #rollbackFailedPipeline(state: {
+    readonly bronzeAssetId: string
+    readonly silverAssetId: string
+    readonly datasetVersion: string
+    readonly createdBronze: boolean
+    readonly createdSilver: boolean
+    readonly createdCasePack?: { readonly packId: string; readonly version: string }
+    readonly createdDatasetPack?: { readonly packId: string; readonly version: string }
+    readonly tableVersionsBefore: ReadonlyMap<string, number>
+    readonly candidateBlobKeys: ReadonlySet<string>
+  }): Promise<void> {
+    const catalog = this.#dataGovernance.catalog
+    const blobKeysToCheck = new Set<string>(state.candidateBlobKeys)
+
+    if (state.createdDatasetPack !== undefined) {
+      await this.#dataGovernance.packManager
+        .uninstallPack(state.createdDatasetPack.packId, state.createdDatasetPack.version)
+        .catch(() => undefined)
+    }
+
+    if (state.createdCasePack !== undefined) {
+      await this.#dataGovernance.packManager
+        .uninstallPack(state.createdCasePack.packId, state.createdCasePack.version)
+        .catch(() => undefined)
+    }
+
+    // Delete any lakehouse snapshots written during this failed Silver promotion (even partial multi-table writes).
+    for (const table of this.#store.listTables()) {
+      const beforeVersion = state.tableVersionsBefore.get(table.tableName) ?? 0
+      const tableSnapshots = this.#store
+        .listSnapshots(table.tableName)
+        .filter(snap => snap.snapshotVersion > beforeVersion && snap.sourceAssetId === state.silverAssetId)
+        .toSorted((left, right) => right.snapshotVersion - left.snapshotVersion)
+
+      for (const snap of tableSnapshots) {
+        blobKeysToCheck.add(snap.parquetBlobKey)
+        await this.#store.deleteSnapshot(table.tableName, snap.snapshotVersion).catch(() => undefined)
+      }
+    }
+
+    // Remove Silver validation runs, lineage, asset row, and orphaned contracts.
+    try {
+      catalog.deleteValidationRuns(state.silverAssetId, state.datasetVersion)
+      catalog.deleteLineageForChild(state.silverAssetId, state.datasetVersion)
+      if (state.createdSilver) {
+        catalog.deleteAsset(state.silverAssetId, state.datasetVersion)
+      }
+      if (catalog.listAssets({ assetId: state.silverAssetId }).length === 0) {
+        catalog.deleteContractsForAsset(state.silverAssetId)
+      }
+    } catch {
+      // Best-effort compensation: never mask the original pipeline failure.
+    }
+
+    // Remove Bronze asset & child lineage if created during this failed run.
+    if (state.createdBronze) {
+      try {
+        catalog.deleteLineageForChild(state.bronzeAssetId, state.datasetVersion)
+        catalog.deleteAsset(state.bronzeAssetId, state.datasetVersion)
+      } catch {
+        // Best-effort compensation.
+      }
+    }
+
+    // Remove any newly written blobs that are not referenced by any surviving asset, snapshot, or pack.
+    if (blobKeysToCheck.size > 0) {
+      try {
+        const stillReferenced = await this.#collectReferencedBlobKeys()
+        for (const blobKey of blobKeysToCheck) {
+          if (!stillReferenced.has(blobKey)) {
+            await this.#dataGovernance.blobStore.delete(blobKey).catch(() => undefined)
+          }
+        }
+      } catch {
+        // Best-effort compensation.
+      }
+    }
+  }
+
   async runFhirToGoldenCasePipeline(
     rawInput: LakehouseFhirToGoldenCaseRequest,
   ): Promise<FhirToGoldenCasePipelineResponse> {
     const input = lakehouseFhirToGoldenCaseRequestSchema.parse(rawInput)
+    const bronzeAssetId = `${input.datasetId}.bronze`
+    const silverAssetId = `${input.datasetId}.silver`
+    const datasetPackId = input.buildDatasetPackage
+      ? (input.datasetPackageId ?? `${input.packId}-dataset`)
+      : undefined
+
+    const requiredCoords: Array<{ readonly key: string; readonly label: string }> = [
+      { key: `asset:${bronzeAssetId}@${input.version}`, label: `${bronzeAssetId}@${input.version}` },
+      { key: `asset:${silverAssetId}@${input.version}`, label: `${silverAssetId}@${input.version}` },
+      { key: `pack:${input.packId}@${input.packVersion}`, label: `${input.packId}@${input.packVersion}` },
+      ...(datasetPackId === undefined
+        ? []
+        : [{ key: `pack:${datasetPackId}@${input.packVersion}`, label: `${datasetPackId}@${input.packVersion}` }]),
+    ]
+
+    // Reject reuse of immutable dataset/pack version coordinates BEFORE any durable write.
+    const conflicts: string[] = []
+    for (const coord of requiredCoords) {
+      if (this.#inFlightCoordinates.has(coord.key)) {
+        conflicts.push(`${coord.label} (in-flight)`)
+      }
+    }
+    if (this.#dataGovernance.catalog.getAsset(bronzeAssetId, input.version) !== undefined) {
+      conflicts.push(`${bronzeAssetId}@${input.version}`)
+    }
+    if (this.#dataGovernance.catalog.getAsset(silverAssetId, input.version) !== undefined) {
+      conflicts.push(`${silverAssetId}@${input.version}`)
+    }
+    if (
+      this.#dataGovernance.catalog.getAsset(input.packId, input.packVersion) !== undefined
+      || (await this.#dataGovernance.packManager.inspectPack(input.packId, input.packVersion)) !== undefined
+    ) {
+      conflicts.push(`${input.packId}@${input.packVersion}`)
+    }
+    if (
+      datasetPackId !== undefined
+      && (this.#dataGovernance.catalog.getAsset(datasetPackId, input.packVersion) !== undefined
+        || (await this.#dataGovernance.packManager.inspectPack(datasetPackId, input.packVersion)) !== undefined)
+    ) {
+      conflicts.push(`${datasetPackId}@${input.packVersion}`)
+    }
+    if (conflicts.length > 0) {
+      throw new LakehouseModuleError(
+        'IMMUTABLE_VERSION_CONFLICT',
+        `Cannot overwrite existing immutable pipeline coordinates: ${conflicts.join(', ')}`,
+        409,
+        { conflicts },
+      )
+    }
+
+    for (const coord of requiredCoords) {
+      this.#inFlightCoordinates.add(coord.key)
+    }
+
     const stagingRoot = join(this.#store.lakeRootDir, '.pipeline-staging', randomUUID())
+    const tableVersionsBefore = new Map(this.#store.listTables().map(table => [table.tableName, table.currentVersion]))
+    const candidateBlobKeys = new Set<string>()
+    let createdBronze = false
+    let createdSilver = false
+    let createdCasePack: { readonly packId: string; readonly version: string } | undefined
+    let createdDatasetPack: { readonly packId: string; readonly version: string } | undefined
+
     await mkdir(stagingRoot, { recursive: true })
 
     try {
@@ -191,6 +354,8 @@ export class LakehouseService implements LakehousePort {
         blobStore: this.#dataGovernance.blobStore,
         catalog: this.#dataGovernance.catalog,
       })
+      createdBronze = true
+      candidateBlobKeys.add(bronze.blobKey)
 
       // 2. Silver Promotion (R4->R5 + Data Contracts + SQL on FHIR -> DuckLake Parquet)
       const viewDefinitions = await loadCanonicalViewDefinitions(this.#viewDefinitionsDir)
@@ -204,6 +369,14 @@ export class LakehouseService implements LakehousePort {
         blobStore: this.#dataGovernance.blobStore,
         catalog: this.#dataGovernance.catalog,
       })
+      createdSilver = true
+      const silverUri = silver.silverAssetRecord.manifest.storage.uri
+      if (silverUri.startsWith('blob://')) {
+        candidateBlobKeys.add(silverUri.slice('blob://'.length).replace(/^\/+/, ''))
+      }
+      for (const snap of silver.snapshots) {
+        candidateBlobKeys.add(snap.parquetBlobKey)
+      }
 
       // 3. Gold Case Pack
       const casePackStagingDir = join(stagingRoot, 'case-pack')
@@ -230,11 +403,11 @@ export class LakehouseService implements LakehousePort {
 
       // Atomically install the verified Case Pack into DataPackManager so it can be pushed/exported/materialized.
       const installedCasePack = await this.#dataGovernance.packManager.installFromBundleDir(casePackStagingDir)
+      createdCasePack = { packId: installedCasePack.packId, version: installedCasePack.version }
 
       // 4. Optional Gold Dataset Package from Lakehouse Parquet snapshots
       let goldDatasetPackage: FhirToGoldenCasePipelineResponse['goldDatasetPackage']
-      if (input.buildDatasetPackage) {
-        const datasetPackId = input.datasetPackageId ?? `${input.packId}-dataset`
+      if (input.buildDatasetPackage && datasetPackId !== undefined) {
         const datasetStagingDir = join(stagingRoot, 'dataset-package')
         const goldDataset = await buildDatasetPackageFromLakehouse({
           lakehouse: this.#store,
@@ -255,6 +428,7 @@ export class LakehouseService implements LakehousePort {
           catalog: this.#dataGovernance.catalog,
         })
         const installedDataset = await this.#dataGovernance.packManager.installFromBundleDir(datasetStagingDir)
+        createdDatasetPack = { packId: installedDataset.packId, version: installedDataset.version }
         goldDatasetPackage = {
           packId: installedDataset.packId,
           version: installedDataset.version,
@@ -314,8 +488,22 @@ export class LakehouseService implements LakehousePort {
         ...(pushedRemote === undefined ? {} : { pushedRemote }),
       }
     } catch (error) {
-      rethrowMapped(error)
+      await this.#rollbackFailedPipeline({
+        bronzeAssetId,
+        silverAssetId,
+        datasetVersion: input.version,
+        createdBronze,
+        createdSilver,
+        ...(createdCasePack === undefined ? {} : { createdCasePack }),
+        ...(createdDatasetPack === undefined ? {} : { createdDatasetPack }),
+        tableVersionsBefore,
+        candidateBlobKeys,
+      })
+      return rethrowMapped(error)
     } finally {
+      for (const coord of requiredCoords) {
+        this.#inFlightCoordinates.delete(coord.key)
+      }
       await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined)
     }
   }

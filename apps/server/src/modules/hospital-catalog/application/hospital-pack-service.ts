@@ -1,12 +1,16 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import type { ReferenceProviderPort } from '@clinmesh/data-foundation/packs'
-import type {
-  ReferenceMedicalService,
-  ReferenceMedicationProduct,
-  ReferenceValueSetEntry,
+import {
+  referenceMedicalServiceSchema,
+  referenceMedicationProductSchema,
+  referenceValueSetEntrySchema,
+  type ReferenceMedicalService,
+  type ReferenceMedicationProduct,
+  type ReferenceValueSetEntry,
 } from '@clinmesh/contracts/reference-data'
+import { z } from 'zod'
 import {
   investigationLoincCoding,
   resolveUcumUnit,
@@ -25,9 +29,36 @@ import {
 import type {
   EpochPackBinding,
   HospitalCatalogPort,
+  ReferenceDataReader,
   SwitchWorkspaceHospitalPackInput,
   WorkspacePackSwitchResult,
 } from '../ports.ts'
+
+const referencePackagePayloadSchema = z.object({
+  medicationProducts: z.array(referenceMedicationProductSchema).optional(),
+  medicalServices: z.array(referenceMedicalServiceSchema).optional(),
+  valueSetEntries: z.array(referenceValueSetEntrySchema).optional(),
+}).passthrough()
+
+function overlayBySystemCode<T extends { readonly system: string; readonly code: string }>(
+  base: readonly T[],
+  overrides: readonly T[],
+): T[] {
+  if (overrides.length === 0) return [...base]
+  const byKey = new Map<string, T>()
+  const order: string[] = []
+  for (const item of base) {
+    const key = `${item.system}|${item.code}`
+    if (!byKey.has(key)) order.push(key)
+    byKey.set(key, item)
+  }
+  for (const item of overrides) {
+    const key = `${item.system}|${item.code}`
+    if (!byKey.has(key)) order.push(key)
+    byKey.set(key, item)
+  }
+  return order.map(key => byKey.get(key)!)
+}
 
 export function epochPackScope(workspaceId: string, epoch: string): string {
   return `epoch:${workspaceId}:${epoch}`
@@ -46,6 +77,7 @@ export interface HospitalPackServiceOptions {
   readonly initialPackDir?: string
   readonly catalog?: DataCatalogStore
   readonly referenceProvider: ReferenceProviderPort
+  readonly referenceDataReader?: ReferenceDataReader
   readonly activeReferenceReleaseId?: string
   readonly now?: () => Date
 }
@@ -60,6 +92,7 @@ export interface HospitalPackServiceOptions {
  */
 export class HospitalPackService implements HospitalCatalogPort {
   readonly referenceProvider: ReferenceProviderPort
+  readonly #referenceDataReader: ReferenceDataReader | undefined
   readonly #defaultPack: CompiledHospitalPack
   readonly #packsByKey = new Map<string, CompiledHospitalPack>()
   readonly #workspaceActiveKey = new Map<string, string>()
@@ -71,6 +104,7 @@ export class HospitalPackService implements HospitalCatalogPort {
 
   constructor(options: HospitalPackServiceOptions) {
     this.referenceProvider = options.referenceProvider
+    this.#referenceDataReader = options.referenceDataReader
     this.#activeReferenceReleaseId = options.activeReferenceReleaseId
     this.#now = options.now ?? (() => new Date())
     this.#catalog = options.catalog
@@ -168,6 +202,129 @@ export class HospitalPackService implements HospitalCatalogPort {
     return this.getCompiledPack(binding.hospitalPackId, binding.hospitalPackVersion)
   }
 
+  #resolveReferenceSnapshots(
+    referenceBinding: { readonly packId: string; readonly version: string } | undefined,
+    fallbackMedications: readonly ReferenceMedicationProduct[],
+    fallbackServices: readonly ReferenceMedicalService[],
+    fallbackValueSets: readonly ReferenceValueSetEntry[],
+  ): {
+    readonly medicationProducts: readonly ReferenceMedicationProduct[]
+    readonly medicalServices: readonly ReferenceMedicalService[]
+    readonly valueSetEntries: readonly ReferenceValueSetEntry[]
+  } {
+    if (referenceBinding === undefined) {
+      return {
+        medicationProducts: fallbackMedications,
+        medicalServices: fallbackServices,
+        valueSetEntries: fallbackValueSets,
+      }
+    }
+
+    const { packId, version } = referenceBinding
+    const installedPayloadDir = this.#packPayloadResolver?.(packId, version)
+    const catalogAsset = this.#catalog?.getAsset(packId, version)
+
+    if (
+      catalogAsset !== undefined
+      && catalogAsset.manifest.packKind === 'reference-package'
+      && catalogAsset.manifest.storage.uri.startsWith('pack://')
+      && installedPayloadDir === undefined
+    ) {
+      throw new Error(
+        `EPOCH_BOUND_REFERENCE_UNRESOLVABLE: reference package ${packId}@${version} is registered as an installed pack, but its payload directory could not be resolved`,
+      )
+    }
+
+    let payloadDir = installedPayloadDir
+    if (
+      payloadDir === undefined
+      && catalogAsset !== undefined
+      && catalogAsset.manifest.packKind === 'reference-package'
+    ) {
+      const storageUri = catalogAsset.manifest.storage.uri
+      if (
+        !storageUri.startsWith('pack://')
+        && !storageUri.startsWith('blob://')
+        && !storageUri.endsWith('.lock.json')
+        && !storageUri.endsWith('.sqlite')
+      ) {
+        const candidateDir = isAbsolute(storageUri)
+          ? storageUri
+          : resolve(resolveRepoRoot(), storageUri)
+        if (existsSync(candidateDir)) {
+          payloadDir = candidateDir
+        }
+      }
+    }
+
+    if (payloadDir !== undefined) {
+      let medicationOverrides: readonly ReferenceMedicationProduct[] = []
+      let serviceOverrides: readonly ReferenceMedicalService[] = []
+      let valueSetOverrides: readonly ReferenceValueSetEntry[] = []
+      let loadedAnyPayloadFile = false
+
+      const combinedPath = join(payloadDir, 'reference-data.json')
+      if (existsSync(combinedPath)) {
+        const parsed = referencePackagePayloadSchema.parse(JSON.parse(readFileSync(combinedPath, 'utf8')))
+        if (parsed.medicationProducts !== undefined) medicationOverrides = parsed.medicationProducts
+        if (parsed.medicalServices !== undefined) serviceOverrides = parsed.medicalServices
+        if (parsed.valueSetEntries !== undefined) valueSetOverrides = parsed.valueSetEntries
+        loadedAnyPayloadFile = true
+      }
+
+      const medsPath = join(payloadDir, 'medication-products.json')
+      if (existsSync(medsPath)) {
+        medicationOverrides = z.array(referenceMedicationProductSchema).parse(JSON.parse(readFileSync(medsPath, 'utf8')))
+        loadedAnyPayloadFile = true
+      }
+
+      const servicesPath = join(payloadDir, 'medical-services.json')
+      if (existsSync(servicesPath)) {
+        serviceOverrides = z.array(referenceMedicalServiceSchema).parse(JSON.parse(readFileSync(servicesPath, 'utf8')))
+        loadedAnyPayloadFile = true
+      }
+
+      const valueSetsPath = join(payloadDir, 'value-set-entries.json')
+      if (existsSync(valueSetsPath)) {
+        valueSetOverrides = z.array(referenceValueSetEntrySchema).parse(JSON.parse(readFileSync(valueSetsPath, 'utf8')))
+        loadedAnyPayloadFile = true
+      }
+
+      if (loadedAnyPayloadFile) {
+        return {
+          medicationProducts: overlayBySystemCode(fallbackMedications, medicationOverrides),
+          medicalServices: overlayBySystemCode(fallbackServices, serviceOverrides),
+          valueSetEntries: overlayBySystemCode(fallbackValueSets, valueSetOverrides),
+        }
+      }
+    }
+
+    if (this.#referenceDataReader !== undefined) {
+      const releases = this.#referenceDataReader.list().items
+      const matched = releases.find(
+        item => item.releaseId === version
+          || item.releaseId === `${packId}-${version}`
+          || item.releaseId === packId,
+      )
+      if (matched !== undefined) {
+        const releaseMeds = this.#referenceDataReader.medicationProducts(matched.releaseId)
+        const releaseServices = this.#referenceDataReader.medicalServices(matched.releaseId)
+        const releaseValueSets = this.#referenceDataReader.valueSetEntries(matched.releaseId)
+        return {
+          medicationProducts: overlayBySystemCode(fallbackMedications, releaseMeds),
+          medicalServices: overlayBySystemCode(fallbackServices, releaseServices),
+          valueSetEntries: overlayBySystemCode(fallbackValueSets, releaseValueSets),
+        }
+      }
+    }
+
+    return {
+      medicationProducts: fallbackMedications,
+      medicalServices: fallbackServices,
+      valueSetEntries: fallbackValueSets,
+    }
+  }
+
   createBaselineForWorkspace(
     workspaceId: string,
     medicationProducts: readonly ReferenceMedicationProduct[],
@@ -175,11 +332,18 @@ export class HospitalPackService implements HospitalCatalogPort {
     valueSetEntries: readonly ReferenceValueSetEntry[],
   ): HospitalBaseline {
     const activePack = this.getActivePack(workspaceId)
-    return buildHospitalBaselineFromPack(
-      activePack,
+    const refBinding = this.#resolveWorkspaceReferenceBinding(workspaceId)
+    const resolvedRef = this.#resolveReferenceSnapshots(
+      refBinding,
       medicationProducts,
       medicalServices,
       valueSetEntries,
+    )
+    return buildHospitalBaselineFromPack(
+      activePack,
+      resolvedRef.medicationProducts,
+      resolvedRef.medicalServices,
+      resolvedRef.valueSetEntries,
       { investigationLoincCoding, resolveUcumUnit },
     )
   }
@@ -191,12 +355,41 @@ export class HospitalPackService implements HospitalCatalogPort {
     medicalServices: readonly ReferenceMedicalService[],
     valueSetEntries: readonly ReferenceValueSetEntry[],
   ): HospitalBaseline {
-    const boundPack = this.getEpochBoundPack(workspaceId, epoch) ?? this.getActivePack(workspaceId)
-    return buildHospitalBaselineFromPack(
-      boundPack,
+    const binding = this.getEpochPackBinding(workspaceId, epoch)
+    let boundPack: CompiledHospitalPack
+    let refBinding: { readonly packId: string; readonly version: string } | undefined
+
+    if (binding !== undefined) {
+      const resolvedPack = this.getCompiledPack(binding.hospitalPackId, binding.hospitalPackVersion)
+      if (resolvedPack === undefined) {
+        throw new Error(
+          `EPOCH_BOUND_PACK_UNRESOLVABLE: Epoch "${epoch}" in workspace "${workspaceId}" is bound to hospital pack ${binding.hospitalPackId}@${binding.hospitalPackVersion}, but its payload could not be resolved`,
+        )
+      }
+      boundPack = resolvedPack
+      if (binding.referencePackId !== undefined && binding.referencePackVersion !== undefined) {
+        refBinding = {
+          packId: binding.referencePackId,
+          version: binding.referencePackVersion,
+        }
+      }
+    } else {
+      boundPack = this.getActivePack(workspaceId)
+      refBinding = this.#resolveWorkspaceReferenceBinding(workspaceId)
+    }
+
+    const resolvedRef = this.#resolveReferenceSnapshots(
+      refBinding,
       medicationProducts,
       medicalServices,
       valueSetEntries,
+    )
+
+    return buildHospitalBaselineFromPack(
+      boundPack,
+      resolvedRef.medicationProducts,
+      resolvedRef.medicalServices,
+      resolvedRef.valueSetEntries,
       { investigationLoincCoding, resolveUcumUnit },
     )
   }
@@ -317,6 +510,18 @@ export class HospitalPackService implements HospitalCatalogPort {
       }
     }
     return this.#epochBindings.get(scope)
+  }
+
+  snapshotWorkspaceOverride(workspaceId: string): string | undefined {
+    return this.#workspaceActiveKey.get(workspaceId)
+  }
+
+  restoreWorkspaceOverride(workspaceId: string, previousKey: string | undefined): void {
+    if (previousKey === undefined) {
+      this.#workspaceActiveKey.delete(workspaceId)
+    } else {
+      this.#workspaceActiveKey.set(workspaceId, previousKey)
+    }
   }
 
   switchWorkspacePack(input: SwitchWorkspaceHospitalPackInput): WorkspacePackSwitchResult {

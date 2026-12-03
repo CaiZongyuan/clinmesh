@@ -316,6 +316,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     })
     const hospitalCatalog = new HospitalPackService({
       referenceProvider,
+      ...(referenceDataReader === undefined ? {} : { referenceDataReader }),
       ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
       ...(options.dataGovernance?.initialHospitalPack === undefined
         ? {}

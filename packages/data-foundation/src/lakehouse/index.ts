@@ -1462,6 +1462,72 @@ export class ClinicalLakehouseStore {
   }
 
   /**
+   * Removes a specific snapshot version from the SQLite catalog, deletes its
+   * materialized Parquet file, reconciles `lakehouse_table.current_version`,
+   * and removes the corresponding catalog asset & child lineage if registered.
+   * Intended for saga/compensation rollback when a multi-stage pipeline fails.
+   */
+  async deleteSnapshot(tableNameInput: string, snapshotVersion: number): Promise<boolean> {
+    this.#assertOpen()
+    const tableName = lakehouseTableNameSchema.parse(tableNameInput)
+    if (!Number.isInteger(snapshotVersion) || snapshotVersion < 1) {
+      throw new RangeError(`Snapshot version must be a positive integer (received ${snapshotVersion})`)
+    }
+    const tableLockKey = `${this.catalogDatabasePath}::table::${tableName}`
+
+    return withProcessAsyncLock(tableLockKey, async () => {
+      this.#assertOpen()
+      const snapshot = this.getSnapshot(tableName, snapshotVersion)
+      if (snapshot === undefined) return false
+
+      const tx = this.#db.transaction(() => {
+        this.#db
+          .prepare('DELETE FROM lakehouse_snapshot_file WHERE table_name = ? AND snapshot_version = ?')
+          .run(tableName, snapshotVersion)
+        this.#db
+          .prepare('DELETE FROM lakehouse_snapshot WHERE table_name = ? AND snapshot_version = ?')
+          .run(tableName, snapshotVersion)
+
+        const remainingLatest = this.#db
+          .prepare(
+            `SELECT snapshot_version, columns_json, created_at
+             FROM lakehouse_snapshot
+             WHERE table_name = ?
+             ORDER BY snapshot_version DESC
+             LIMIT 1`,
+          )
+          .get(tableName) as { snapshot_version: number; columns_json: string; created_at: string } | undefined
+
+        if (remainingLatest === undefined) {
+          this.#db.prepare('DELETE FROM lakehouse_table WHERE table_name = ?').run(tableName)
+        } else {
+          this.#db
+            .prepare(
+              `UPDATE lakehouse_table
+               SET current_version = ?, columns_json = ?, updated_at = ?
+               WHERE table_name = ?`,
+            )
+            .run(
+              remainingLatest.snapshot_version,
+              remainingLatest.columns_json,
+              remainingLatest.created_at,
+              tableName,
+            )
+        }
+      })
+      tx.immediate()
+
+      if (this.#dataCatalog !== undefined && snapshot.catalogAssetId !== undefined) {
+        this.#dataCatalog.deleteAsset(snapshot.catalogAssetId, `v${snapshotVersion}`)
+        this.#dataCatalog.deleteLineageForChild(snapshot.catalogAssetId, `v${snapshotVersion}`)
+      }
+
+      await rm(snapshot.parquetPath, { force: true }).catch(() => undefined)
+      return true
+    })
+  }
+
+  /**
    * Resolves a verified local Parquet file path for a snapshot, restoring from
    * `BlobStorePort` if the local staging copy was removed while verifying SHA-256.
    */

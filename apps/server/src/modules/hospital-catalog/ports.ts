@@ -154,6 +154,8 @@ export interface HospitalCatalogPort {
   }): EpochPackBinding
   getEpochPackBinding(workspaceId: string, epoch: string): EpochPackBinding | undefined
   switchWorkspacePack(input: SwitchWorkspaceHospitalPackInput): WorkspacePackSwitchResult
+  snapshotWorkspaceOverride?(workspaceId: string): string | undefined
+  restoreWorkspaceOverride?(workspaceId: string, previousKey: string | undefined): void
   readonly referenceProvider: ReferenceProviderPort
 }
 
