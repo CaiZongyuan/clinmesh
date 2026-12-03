@@ -364,6 +364,18 @@ function extractArtifactIdFromUrl(url: string): string {
   return url.trim()
 }
 
+function extractHttpOrigin(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return null
+}
+
 function isValidUrlInEmbedOrigins(url: string, origins: readonly string[]): boolean {
   let parsed: URL
   try {
@@ -562,9 +574,9 @@ export class OpenArtifactService {
     try {
       const daemon = await readDaemon(this.#home)
       if (daemon?.url) {
-        const parsed = new URL(daemon.url)
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          this.#embedOrigins = new Set([parsed.origin])
+        const origin = extractHttpOrigin(daemon.url)
+        if (origin !== null) {
+          this.#embedOrigins = new Set([origin])
           return
         }
       }
@@ -1196,15 +1208,13 @@ export class OpenArtifactService {
 
   async getStatus(): Promise<OpenArtifactStatusResponse> {
     const existing = await readDaemon(this.#home)
+    const validExistingOrigin = existing?.url ? extractHttpOrigin(existing.url) : null
+    const safeExistingUrl = validExistingOrigin !== null && existing?.url ? existing.url : null
     if (this.#config.enabled && this.#harness === null) {
       // Opportunistically detect an already-running daemon without forcing auto-start during passive status check.
-      if (existing?.url) {
-        this.#daemonUrl = existing.url
-        try {
-          this.#embedOrigins.add(new URL(existing.url).origin)
-        } catch {
-          // Ignore
-        }
+      if (safeExistingUrl !== null && validExistingOrigin !== null) {
+        this.#daemonUrl = safeExistingUrl
+        this.#embedOrigins.add(validExistingOrigin)
         if (this.#daemonState === 'stopped') {
           void this.#ensureConnected(false).catch(() => undefined)
         }
@@ -1217,7 +1227,7 @@ export class OpenArtifactService {
       runtimeAvailable: this.#bundledRuntime !== null || this.#daemonBin !== undefined || existing !== null,
       runtimeVersion: this.#bundledRuntime?.version ?? existing?.version ?? null,
       daemonState: this.#daemonState,
-      daemonUrl: this.#daemonUrl ?? existing?.url ?? null,
+      daemonUrl: this.#daemonUrl ?? safeExistingUrl,
       daemonError: this.#daemonError,
       workspaceDir: this.#workspaceDir,
       embedOrigins: listed.embedOrigins,

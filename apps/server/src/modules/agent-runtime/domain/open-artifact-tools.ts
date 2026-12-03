@@ -27,6 +27,23 @@ const plainRecordSchema = z.record(z.string(), z.unknown())
 const FORBIDDEN_ROOT_SUBDIRS = new Set(['_blobs', '_agent', '.git', 'node_modules'])
 const FORBIDDEN_ROOT_FILES = new Set(['.artifact.json'])
 
+function assertNoHostFileArgs(args: Record<string, unknown>, toolLabel: string): void {
+  if (args.file_path !== undefined && args.file_path !== null) {
+    throw new OpenArtifactServiceError(
+      'OPEN_ARTIFACT_FORBIDDEN',
+      `禁止在 ${toolLabel} 中传入宿主机文件路径参数 file_path。`,
+      403,
+    )
+  }
+  if (args.out_file !== undefined && args.out_file !== null) {
+    throw new OpenArtifactServiceError(
+      'OPEN_ARTIFACT_FORBIDDEN',
+      `禁止在 ${toolLabel} 中传入宿主机输出路径参数 out_file。`,
+      403,
+    )
+  }
+}
+
 export function assertSafeOpenArtifactToolArgs(
   toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
   args: Record<string, unknown>,
@@ -40,6 +57,7 @@ export function assertSafeOpenArtifactToolArgs(
         403,
       )
     }
+    assertNoHostFileArgs(args, '协作画布工具')
     if (action === 'adopt') {
       throw new OpenArtifactServiceError(
         'OPEN_ARTIFACT_FORBIDDEN',
@@ -103,20 +121,7 @@ export function assertSafeOpenArtifactToolArgs(
   }
 
   if (toolName === 'ArtifactData') {
-    if (args.file_path !== undefined && args.file_path !== null) {
-      throw new OpenArtifactServiceError(
-        'OPEN_ARTIFACT_FORBIDDEN',
-        '禁止在 ArtifactData 中传入宿主机文件路径参数 file_path。',
-        403,
-      )
-    }
-    if (args.out_file !== undefined && args.out_file !== null) {
-      throw new OpenArtifactServiceError(
-        'OPEN_ARTIFACT_FORBIDDEN',
-        '禁止在 ArtifactData 中传入宿主机输出路径参数 out_file。',
-        403,
-      )
-    }
+    assertNoHostFileArgs(args, 'ArtifactData')
     if (Array.isArray(args.writes)) {
       for (const item of args.writes) {
         const parsedItem = plainRecordSchema.safeParse(item)

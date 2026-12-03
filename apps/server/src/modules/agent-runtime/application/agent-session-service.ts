@@ -1097,7 +1097,7 @@ export class AgentSessionService {
   readonly #lastTurnModelBySession = new Map<string, LastTurnModelMetadata>()
   readonly #queuedBindingBySubmission = new Map<number, { providerSessionId: string; bindingToken: string }>()
   readonly #compactingConversations = new Set<ConversationId>()
-  readonly #submittingConversations = new Set<ConversationId>()
+  readonly #submittingCounts = new Map<ConversationId, number>()
   readonly #visibleCaseReader: VisibleCaseReader | undefined
   readonly #shutdown = new AbortController()
   readonly #activeWatchers = new Set<AbortController>()
@@ -1901,9 +1901,45 @@ export class AgentSessionService {
     return this.#adapter
   }
 
+  #isSubmitting(conversationId: ConversationId): boolean {
+    return (this.#submittingCounts.get(conversationId) ?? 0) > 0
+  }
+
+  #beginSubmitting(conversationId: ConversationId): void {
+    this.#submittingCounts.set(conversationId, (this.#submittingCounts.get(conversationId) ?? 0) + 1)
+  }
+
+  #endSubmitting(conversationId: ConversationId): void {
+    const next = (this.#submittingCounts.get(conversationId) ?? 0) - 1
+    if (next <= 0) {
+      this.#submittingCounts.delete(conversationId)
+    } else {
+      this.#submittingCounts.set(conversationId, next)
+    }
+  }
+
+  #clearConversationRuntimeBindings(conversationId: ConversationId, providerSessionId: string | undefined): void {
+    this.#hisAuthByConversation.delete(conversationId)
+    this.#activeActorByConversation.delete(conversationId)
+    this.#activeActorContextByConversation.delete(conversationId)
+    this.#activeActorRolesByConversation.delete(conversationId)
+    if (providerSessionId !== undefined) {
+      this.#providers.clearSession(providerSessionId)
+      for (const [subId, entry] of this.#queuedBindingBySubmission) {
+        if (entry.providerSessionId === providerSessionId) {
+          this.#queuedBindingBySubmission.delete(subId)
+        }
+      }
+    }
+  }
+
   get activeHisAuthCount(): number {
     this.#pruneExpiredHisAuth()
     return this.#hisAuthByConversation.size
+  }
+
+  get activeActorRolesCount(): number {
+    return this.#activeActorRolesByConversation.size
   }
 
   get openArtifact(): OpenArtifactService {
@@ -2145,21 +2181,10 @@ export class AgentSessionService {
   async deleteClinicianSession(actor: ActorContext, sessionId: string): Promise<void> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
     const providerDoc = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
-    this.#hisAuthByConversation.delete(conversation.id)
-    this.#activeActorByConversation.delete(conversation.id)
-    this.#activeActorContextByConversation.delete(conversation.id)
-    if (providerDoc?.sessionId !== undefined) {
-      this.#providers.clearSession(providerDoc.sessionId)
-      for (const [subId, entry] of this.#queuedBindingBySubmission) {
-        if (entry.providerSessionId === providerDoc.sessionId) {
-          this.#queuedBindingBySubmission.delete(subId)
-        }
-      }
-    }
+    this.#clearConversationRuntimeBindings(conversation.id, providerDoc?.sessionId)
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
     this.#devReflection.clearConversation(conversation.id)
     this.#lastTurnModelBySession.delete(sessionId)
-    this.#activeActorRolesByConversation.delete(conversation.id)
     void this.#openArtifact.detachSession(sessionId).catch(() => undefined)
     await this.#harness.commit(async (tx) => {
       const meta = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
@@ -2286,7 +2311,7 @@ export class AgentSessionService {
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
     }
-    this.#submittingConversations.add(conversation.id)
+    this.#beginSubmitting(conversation.id)
     try {
       const liveBeforeSubmit = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
       if (this.#compactingConversations.has(conversation.id) || (liveBeforeSubmit?.compactions?.length ?? 0) > 0) {
@@ -2379,7 +2404,7 @@ export class AgentSessionService {
         throw error
       }
     } finally {
-      this.#submittingConversations.delete(conversation.id)
+      this.#endSubmitting(conversation.id)
     }
 
     return this.#buildDetail(conversation)
@@ -2427,7 +2452,7 @@ export class AgentSessionService {
     }
     this.#assertSafeByokConfig(resolved)
 
-    if (this.#compactingConversations.has(conversation.id) || this.#submittingConversations.has(conversation.id)) {
+    if (this.#compactingConversations.has(conversation.id) || this.#isSubmitting(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请等待完成。', 409)
     }
     this.#compactingConversations.add(conversation.id)
@@ -2435,7 +2460,7 @@ export class AgentSessionService {
     try {
       const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
       if (
-        this.#submittingConversations.has(conversation.id)
+        this.#isSubmitting(conversation.id)
         || liveBefore?.run !== undefined
         || (liveBefore?.compactions?.length ?? 0) > 0
       ) {
@@ -2914,18 +2939,7 @@ export class AgentSessionService {
     try {
       await conversation.abort(BACKGROUND_CONTEXT)
     } finally {
-      this.#hisAuthByConversation.delete(conversation.id)
-      this.#activeActorByConversation.delete(conversation.id)
-      this.#activeActorContextByConversation.delete(conversation.id)
-      this.#activeActorRolesByConversation.delete(conversation.id)
-      if (providerDoc?.sessionId !== undefined) {
-        this.#providers.clearSession(providerDoc.sessionId)
-        for (const [subId, entry] of this.#queuedBindingBySubmission) {
-          if (entry.providerSessionId === providerDoc.sessionId) {
-            this.#queuedBindingBySubmission.delete(subId)
-          }
-        }
-      }
+      this.#clearConversationRuntimeBindings(conversation.id, providerDoc?.sessionId)
     }
     return this.#buildDetail(conversation)
   }
@@ -3253,7 +3267,17 @@ export class AgentSessionService {
       return draftPendingWake()
     }
 
+    const isCompacting = (liveSnapshot?: { compactions?: readonly unknown[] } | null): boolean =>
+      this.#compactingConversations.has(conversation.id) || (liveSnapshot?.compactions?.length ?? 0) > 0
+
+    if (isCompacting()) {
+      return draftPendingWake()
+    }
+
     const live = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+    if (isCompacting(live)) {
+      return draftPendingWake()
+    }
     if (live?.run !== undefined) {
       try {
         await conversation.submit({
@@ -3294,10 +3318,27 @@ export class AgentSessionService {
       } catch {
         return 'failed'
       }
-      const providerSessionId = await this.#ensureProviderSessionId(conversation)
-      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
-      this.#activeActorByConversation.set(conversation.id, meta.actorId)
+      if (isCompacting()) {
+        return draftPendingWake()
+      }
+      this.#beginSubmitting(conversation.id)
+      let providerSessionId: string | null = null
+      let bindingToken: string | null = null
+      let attachedAsRunning = false
       try {
+        const liveBeforeConfigure = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+        if (isCompacting(liveBeforeConfigure)) {
+          return draftPendingWake()
+        }
+        if (liveBeforeConfigure?.run !== undefined) {
+          await conversation.submit({
+            type: 'input',
+            content: messageText,
+            whenBusy: 'steer',
+          }, BACKGROUND_CONTEXT)
+          return 'delivered'
+        }
+        providerSessionId = await this.#ensureProviderSessionId(conversation)
         const actorScope: ActorContext = {
           actorId: meta.actorId,
           workspaceId: meta.workspaceId,
@@ -3307,31 +3348,45 @@ export class AgentSessionService {
           scenarioRunId: 'scenario-run-1',
         }
         const approvedMemories = await this.#approvedMemoriesFor(actorScope)
+        bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+        this.#activeActorByConversation.set(conversation.id, meta.actorId)
         await conversation.configure({
           model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
           thinkingLevel: resolved.thinkingLevel,
           ...this.#clinicianAgentConfig(meta, approvedMemories),
         }, BACKGROUND_CONTEXT)
+        attachedAsRunning = true
         await this.#openArtifact.attachSession(sessionId, meta.title, 'running').catch(() => undefined)
         const submission = await conversation.submit({
           type: 'input',
           content: messageText,
           whenBusy: 'steer',
         }, BACKGROUND_CONTEXT)
-        this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
-        this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+        const activeProviderSessionId = providerSessionId
+        const activeBindingToken = bindingToken
+        this.#providers.associateSubmission(activeProviderSessionId, activeBindingToken, submission.id)
+        this.#queuedBindingBySubmission.set(submission.id, {
+          providerSessionId: activeProviderSessionId,
+          bindingToken: activeBindingToken,
+        })
         void submission.wait(BACKGROUND_CONTEXT)
           .then(() => undefined, () => undefined)
           .finally(() => {
             this.#queuedBindingBySubmission.delete(submission.id)
-            this.#providers.releaseTurn(providerSessionId, bindingToken)
+            this.#providers.releaseTurn(activeProviderSessionId, activeBindingToken)
             void this.#openArtifact.setSessionStatus(sessionId, 'idle').catch(() => undefined)
           })
         return 'resumed'
       } catch {
-        this.#providers.releaseTurn(providerSessionId, bindingToken)
-        void this.#openArtifact.setSessionStatus(sessionId, 'idle').catch(() => undefined)
+        if (providerSessionId !== null && bindingToken !== null) {
+          this.#providers.releaseTurn(providerSessionId, bindingToken)
+        }
+        if (attachedAsRunning) {
+          void this.#openArtifact.setSessionStatus(sessionId, 'idle').catch(() => undefined)
+        }
         return 'failed'
+      } finally {
+        this.#endSubmitting(conversation.id)
       }
     }
 
@@ -3349,7 +3404,7 @@ export class AgentSessionService {
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再重试。', 409)
     }
-    this.#submittingConversations.add(conversation.id)
+    this.#beginSubmitting(conversation.id)
     try {
       const live = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
       if (this.#compactingConversations.has(conversation.id) || live?.run !== undefined || (live?.compactions?.length ?? 0) > 0) {
@@ -3470,7 +3525,7 @@ export class AgentSessionService {
         throw error
       }
     } finally {
-      this.#submittingConversations.delete(conversation.id)
+      this.#endSubmitting(conversation.id)
     }
 
     return this.#buildDetail(conversation)

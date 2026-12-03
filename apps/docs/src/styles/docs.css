@@ -85,7 +85,7 @@ html.rp-dark {
   --ui-ring-border: var(--ring);
 }
 
-/* 允许 ComponentPreview 舞台在全局暗色模式下独立切回临床亮色主题 */
+/* 允许文档预览舞台在全局暗色模式下独立切回临床亮色主题 */
 [data-preview-theme="light"] {
   color-scheme: light;
   --background: #f5f6f7;

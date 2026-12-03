@@ -65,6 +65,15 @@ export const PROVIDER_CONFIG_ERROR_CODES = new Set([
   'AI_AUTH_FAILED',
 ])
 
+/**
+ * 503 error codes guaranteed to be rejected before turn submission in ClinMesh server.
+ * Unstructured gateway/reverse-proxy 503 responses are NOT in this set and must reconcile
+ * via `getAgentSession` before cleaning up a freshly created or forked session.
+ */
+const CONFIRMED_PRE_SUBMISSION_503_CODES = new Set([
+  'LLM_PROVIDER_UNCONFIGURED',
+])
+
 export interface ClinicianChatNewSessionScope {
   readonly encounterId: string | null
   readonly caseId: string | null
@@ -526,8 +535,16 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       branchEdit,
     }: SendMutationVariables) => {
       let targetSessionId = selectedSessionId
-      let createdFreshSessionId: string | null = null
-      let createdFreshInitialMessageCount = 0
+      let createdFreshBaseline: {
+        sessionId: string
+        messageCount: number
+        lastMessageId: string | null
+      } | null = null
+      const toFreshBaseline = (detail: AgentSessionDetail) => ({
+        sessionId: detail.session.sessionId,
+        messageCount: detail.messages.length,
+        lastMessageId: detail.messages.at(-1)?.id ?? null,
+      })
       const trimmedTitle = titleCandidate?.trim().slice(0, 48)
       const optionalTitle = trimmedTitle && trimmedTitle.length > 0 ? { title: trimmedTitle } : {}
 
@@ -536,9 +553,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           const forked = await forkAgentSession(branchEdit.sourceSessionId, {
             atEntryId: branchEdit.atEntryId,
           })
-          targetSessionId = forked.session.sessionId
-          createdFreshSessionId = forked.session.sessionId
-          createdFreshInitialMessageCount = forked.messages.length
+          createdFreshBaseline = toFreshBaseline(forked)
+          targetSessionId = createdFreshBaseline.sessionId
         } else {
           const created = await createAgentSession({
             ...optionalTitle,
@@ -550,9 +566,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
             autoCompact: branchEdit.autoCompact,
             presentationEnabled: activeDetail?.session.presentationEnabled ?? draftPresentationEnabled,
           })
-          targetSessionId = created.session.sessionId
-          createdFreshSessionId = created.session.sessionId
-          createdFreshInitialMessageCount = created.messages.length
+          createdFreshBaseline = toFreshBaseline(created)
+          targetSessionId = createdFreshBaseline.sessionId
         }
       } else if (targetSessionId === null) {
         const created = await createAgentSession({
@@ -565,9 +580,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           autoCompact: draftAutoCompact,
           presentationEnabled: draftPresentationEnabled,
         })
-        targetSessionId = created.session.sessionId
-        createdFreshSessionId = created.session.sessionId
-        createdFreshInitialMessageCount = created.messages.length
+        createdFreshBaseline = toFreshBaseline(created)
+        targetSessionId = createdFreshBaseline.sessionId
       }
 
       try {
@@ -577,25 +591,33 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           ...(focusedArtifact !== null ? { focusedArtifact } : {}),
         })
       } catch (error) {
-        if (createdFreshSessionId !== null) {
+        if (createdFreshBaseline !== null) {
+          const baseline = createdFreshBaseline
           const isConfirmedPreSubmissionRejection =
             error instanceof ApiClientError
-            && ((error.status >= 400 && error.status < 500) || error.status === 503)
+            && (
+              (error.status >= 400 && error.status < 500)
+              || (error.status === 503 && CONFIRMED_PRE_SUBMISSION_503_CODES.has(error.code))
+            )
           if (isConfirmedPreSubmissionRejection) {
-            await deleteAgentSession(createdFreshSessionId).catch(() => undefined)
+            await deleteAgentSession(baseline.sessionId).catch(() => undefined)
           } else {
-            // Ambiguous transport/timeout/5xx failure: reconcile before deleting so an accepted
-            // turn is never discarded.
-            const inspected = await getAgentSession(createdFreshSessionId).catch(() => null)
+            // Ambiguous transport/timeout/5xx failure (including unstructured proxy 503): reconcile
+            // before deleting so an accepted turn is never discarded, including full-window forks.
+            // Do NOT rely on `session.updatedAt`: the server commits metadata timestamps before
+            // `conversation.submit`, so a pre-submit failure can advance `updatedAt` without accepting input.
+            const inspected = await getAgentSession(baseline.sessionId).catch(() => null)
             if (inspected !== null) {
+              const inspectedLastMessageId = inspected.messages.at(-1)?.id ?? null
               const turnAccepted =
-                inspected.messages.length > createdFreshInitialMessageCount
+                inspected.messages.length > baseline.messageCount
+                || inspectedLastMessageId !== baseline.lastMessageId
                 || inspected.session.status === 'running'
                 || (inspected.queuedInputs?.length ?? 0) > 0
               if (turnAccepted) {
                 return inspected
               }
-              await deleteAgentSession(createdFreshSessionId).catch(() => undefined)
+              await deleteAgentSession(baseline.sessionId).catch(() => undefined)
             }
           }
         }
