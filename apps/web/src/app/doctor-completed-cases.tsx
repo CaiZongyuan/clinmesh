@@ -27,6 +27,7 @@ import {
   SearchIcon,
 } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
+import { DiseasePackPopover } from './disease-pack-popover.tsx'
 import {
   getClinicalCatalog,
   getDoctorCompletedCase,
@@ -391,6 +392,7 @@ export function DoctorCompletedCaseLibrary({
             locale={locale}
             onImagingChanged={() => detail.refetch()}
             onOpenCorrection={onOpenCorrection}
+            scope={scope}
           />
         )}
       </section>
@@ -412,13 +414,14 @@ function CompletedCaseError({ error, fallbackTitle, messages }: {
   )
 }
 
-function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, onImagingChanged, onOpenCorrection }: {
+function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, onImagingChanged, onOpenCorrection, scope }: {
   canCorrectReports: boolean
   catalog?: ClinicalCatalog | undefined
   detail: DoctorCompletedCaseDetail
   locale: WorkspaceLocale
   onImagingChanged: () => Promise<unknown>
   onOpenCorrection: (caseId: string, target: CompletedCaseCorrectionTarget) => void
+  scope: unknown
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const imagingView = useImagingViewState(detail.caseId)
@@ -440,6 +443,11 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
         <Fact label={messages.completedAt} value={formatDateTime(detail.completedAt, locale)} />
         <Fact label={messages.status} value={messages.encounterCompleted} />
       </dl>
+
+      <div className="flex">
+        <DiseasePackPopover asOf={detail.completedAt} canWrite={false} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal"
+          locale={locale} scope={scope} target={{ caseId: detail.caseId, kind: 'outpatient' }} />
+      </div>
 
       <div className="flex flex-wrap justify-end gap-2">
         {hasCorrectableClinicalDocument ? (

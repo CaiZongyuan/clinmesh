@@ -23,6 +23,8 @@ import { InpatientCommandRejection, OriginalContinuationUnreadable } from './inp
 import { subscribeIssueDraftSettlement } from './inpatient-issue-draft-settlement.ts'
 import { OrderSetSelectorBar } from './order-set-selector.tsx'
 import { getBatchFailureMessage } from './workspace-error.ts'
+import { ClinicalQualityBanner } from './clinical-quality-banner.tsx'
+import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import { applyOrderSetInvestigations, investigationBatchLimit, investigationDraftSchema, readInvestigationDraft, saveInvestigationDraft, type InvestigationAttempt, type InvestigationDraft, type InvestigationDraftRow } from './inpatient-investigation-drafts.ts'
 
 type CatalogItem = z.infer<typeof inpatientInvestigationCatalogSchema>['items'][number]
@@ -176,15 +178,16 @@ export function InpatientInvestigationComposer({ open, onOpenChange, items, surg
       setNotice('')
     }
   }
-  const run = async (recover?: InvestigationDraftRow) => {
-    if (busy.current || storageError || (recover === undefined && (locked || loading || error !== undefined || selected.length === 0 || selected.some(problem)))) return
+  const run = async (recover?: InvestigationDraftRow, overrideForRow?: { rowId: string; clinicalOverride: ClinicalOverrideInput }) => {
+    if (busy.current || storageError || (overrideForRow !== undefined && locked) || (recover === undefined && overrideForRow === undefined && (locked || loading || error !== undefined || selected.length === 0 || selected.some(problem)))) return
     busy.current = true; setRunning(true); setNotice('')
     try {
-      for (const row of recover ? [recover] : selected) {
+      for (const row of overrideForRow ? selected.filter(item => item.id === overrideForRow.rowId) : recover ? [recover] : selected) {
         if (!active.current) break
         const attempt: InvestigationAttempt = row.attempt ?? { idempotencyKey: newIdempotencyKey(), input: { admissionId, encounterVersion, catalogVersion: row.item.version,
           ...(row.surgeryExecutionId ? { surgeryExecutionId: row.surgeryExecutionId } : {}),
-          selection: row.item.kind !== 'laboratory' ? { kind: row.item.kind, serviceId: row.item.id, indication: row.indication.trim() } : { kind: 'laboratory', catalogItemId: row.item.id, indicationCode: row.indicationCode } } }
+          selection: row.item.kind !== 'laboratory' ? { kind: row.item.kind, serviceId: row.item.id, indication: row.indication.trim() } : { kind: 'laboratory', catalogItemId: row.item.id, indicationCode: row.indicationCode },
+          ...(overrideForRow?.rowId === row.id ? { clinicalOverride: overrideForRow.clinicalOverride } : {}) } }
         if (!update(row.id, { attempt, error: undefined })) break
         try {
           await (recover ? onRecover(attempt, () => active.current) : onIssue(attempt, () => active.current))
@@ -287,7 +290,9 @@ export function InpatientInvestigationComposer({ open, onOpenChange, items, surg
                     : <WorkspaceSelect id={`${formId}-${row.id}`} disabled={locked || !!row.attempt} value={row.indicationCode || null} onValueChange={value => update(row.id, { indicationCode: value ?? '', error: undefined })} items={row.item.indicationCodes.map(code => ({ value: code, label: indicationLabel(code, messages) }))} />}</Field>
               {surgeries.length > 0 ? <Field><FieldLabel htmlFor={`${formId}-${row.id}-surgery`}>{t('术后复查关联手术', 'Postoperative procedure')}</FieldLabel><WorkspaceSelect id={`${formId}-${row.id}-surgery`} disabled={locked || !!row.attempt} value={row.surgeryExecutionId ?? ''} items={[{ value: '', label: t('不关联（普通检查）', 'None (regular investigation)') }, ...surgeries.map(item => ({ value: item.id, label: `${item.actualProcedure.coding.code} · ${item.actualProcedure.coding.display}` }))]} onValueChange={value => update(row.id, { surgeryExecutionId: value || undefined, error: undefined })} /></Field> : null}
               {!loading && error === undefined && problem(row) ? <p className="text-xs text-destructive">{problem(row)}</p> : null}
-              {row.error ? <p role="alert" className="text-xs text-destructive">{typeof row.error === 'string' && zh ? row.error : <>
+              {row.error && typeof row.error !== 'string' && row.error.clinicalQuality !== undefined && !row.attempt ? <ClinicalQualityBanner check={row.error.clinicalQuality} code={row.error.code} locale={locale}
+                onSubmitOverride={override => { void run(undefined, { rowId: row.id, clinicalOverride: override }) }} pending={locked || Boolean(problem(row))} />
+              : row.error ? <p role="alert" className="text-xs text-destructive">{typeof row.error === 'string' && zh ? row.error : <>
                   {getBatchFailureMessage(typeof row.error === 'string' ? undefined : row.error, locale)} · {row.attempt
                     ? t('结果待确认，请恢复原操作', 'Result unconfirmed; recover the original operation')
                     : t('请核对信息后重试', 'Review before retrying')}

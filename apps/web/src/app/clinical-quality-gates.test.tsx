@@ -224,6 +224,35 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
     expect(screen.queryByRole('button', { name: '登记说明并重新提交' })).toBeNull()
   })
 
+  it('shows 需要／已查到／判断 for indication alerts with basis, hiding code badge, rule id and FHIR references', async () => {
+    const onSubmitOverride = vi.fn()
+    const check: ClinicalQualityCheck = {
+      evaluatedAt: '2026-11-28T10:00:00+08:00',
+      gate: 'outpatient-completion',
+      status: 'alert',
+      redLines: [],
+      alerts: [{
+        code: 'INVESTIGATION_WITHOUT_INDICATION',
+        tier: 'alert',
+        message: '冠状动脉 CTA 缺乏明确临床适应症（规则 internal-rule）',
+        ruleId: 'internal-rule',
+        evidence: [{ label: '十二导联心电图', reference: 'DiagnosticReport/dr-1' }],
+        basis: { needZh: '冠心病或心肌缺血客观依据', foundZh: '心电图无 ST-T 改变；肌钙蛋白正常', judgementZh: '没有常规冠脉 CTA 适应证' },
+      }],
+    }
+    render(<ClinicalQualityBanner check={check} locale="zh-CN" onSubmitOverride={onSubmitOverride} />)
+    const region = screen.getByRole('region', { name: '临床质控警示' })
+    expect(within(region).getByText('需要').nextElementSibling?.textContent).toBe('冠心病或心肌缺血客观依据')
+    expect(within(region).getByText('已查到').nextElementSibling?.textContent).toBe('心电图无 ST-T 改变；肌钙蛋白正常')
+    expect(within(region).getByText('判断').nextElementSibling?.textContent).toBe('没有常规冠脉 CTA 适应证')
+    expect(region.textContent).not.toContain('INVESTIGATION_WITHOUT_INDICATION')
+    expect(region.textContent).not.toContain('internal-rule')
+    expect(region.textContent).not.toContain('DiagnosticReport/dr-1')
+    expect(within(region).getByLabelText('受控越权原因')).toBeTruthy()
+    await userEvent.setup().click(within(region).getByRole('button', { name: '登记说明并重新提交' }))
+    expect(onSubmitOverride).not.toHaveBeenCalled()
+  })
+
   it('Gate 1 (Outpatient PrescriptionPage): renders non-overridable red-line block and inline override resubmission on 409 alert', async () => {
     const user = userEvent.setup()
     const confirmCalls: Array<{ body: unknown; idempotencyKey: string | null }> = []

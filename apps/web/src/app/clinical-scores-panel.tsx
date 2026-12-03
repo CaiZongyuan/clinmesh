@@ -258,6 +258,9 @@ function ClinicalScoresBody({
   )
 }
 
+/** 门诊评分查询键前缀：写入成功后按它整体失效。 */
+export const doctorClinicalScoresKey = (scope: unknown, caseId: string) => ['doctor-clinical-scores', scope, caseId] as const
+
 export function buildOutpatientClinicalScoreRevision(
   detail: Partial<Pick<
     DoctorCaseDetail,
@@ -299,7 +302,7 @@ export function OutpatientClinicalScoresDisclosure({
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const scoresKey = ['doctor-clinical-scores', scope, caseId, encounterVersion, clinicalRevision ?? ''] as const
+  const scoresKey = [...doctorClinicalScoresKey(scope, caseId), encounterVersion, clinicalRevision ?? ''] as const
   const scores = useQuery({
     enabled: open,
     queryFn: ({ signal }) => getOutpatientClinicalScores(caseId, signal),

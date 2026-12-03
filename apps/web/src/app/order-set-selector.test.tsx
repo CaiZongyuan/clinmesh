@@ -45,6 +45,18 @@ function emptyRecommendationState(kind: 'laboratory' | 'prescription', caseId: s
   }
 }
 
+const riskPromptBundle = (catalogItemId: string, subjectKind: 'outpatient') => ({
+  blockedAuditCount: 0,
+  cards: [{
+    attachTargets: { candidateClasses: ['p2y12'], catalogItemIds: [catalogItemId], templateId: 'cad-pci-secondary-prevention' },
+    blockingTier: 'none', cardId: 'order-draft-select:risk-tag:p-1:bleeding', category: 'order-set-risk', deliveryMode: 'display',
+    detail: '双抗出血风险增高，先核对评分和既往出血史。', indicator: 'warning', knowledgeSnapshotVersion: '1', knowledgeStatus: 'published',
+    packId: 'p-1', packVersion: '1', riskTags: [{ id: 'bleeding', labelZh: '出血风险', severity: 'warning' }],
+    source: { label: '某专病包 · 医嘱草稿风险核对' }, summary: '出血风险', timing: 'order-draft-select',
+  }],
+  evaluatedAt: '2026-11-18T09:10:00+08:00', historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [], subjectId: 's-1', subjectKind,
+})
+
 describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
   it('hydrates chest-pain-stat-workup into outpatient laboratory and examination forms even when an examination server draft already exists', async () => {
     const tteDraftService = examinationFixture(true).service
@@ -525,6 +537,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       const method = (init?.method ?? 'GET').toUpperCase()
       if (method !== 'GET') writeMethods.push(`${method} ${String(input)}`)
       if (String(input).includes('/order-set-drafts')) return Response.json(activeBundle)
+      if (String(input).includes('/clinical-prompts')) return Response.json(riskPromptBundle('medication-pci-clopidogrel', 'outpatient'))
       return Response.json(emptyRecommendationState('prescription', detail.caseId, detail.encounter.id))
     }))
 
@@ -562,6 +575,12 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       expect(within(pendingPanel).getByRole('checkbox', { name: '选择培哚普利片' }).getAttribute('aria-checked')).toBe('true')
     })
     expect(within(pendingPanel).queryByRole('checkbox', { name: /美托洛尔/ })).toBeNull()
+    const riskNote = await screen.findByText('双抗出血风险增高，先核对评分和既往出血史。')
+    // 提示挂在氯吡格雷行：包含提示的最小祖先里有氯吡格雷勾选框，没有阿司匹林勾选框。
+    let row: HTMLElement | null = riskNote
+    while (row && !row.querySelector('[aria-label="选择硫酸氢氯吡格雷片"]')) row = row.parentElement
+    expect(row).not.toBeNull()
+    expect(row!.querySelector('[aria-label="选择阿司匹林肠溶片"]')).toBeNull()
     expect(screen.getByText('已按禁忌剔除')).toBeTruthy()
     expect(screen.getByText(/心率 46 次\/分 低于 50 次\/分/)).toBeTruthy()
 

@@ -5,6 +5,9 @@ import { createContext, useContext, useState, type ReactNode } from 'react'
 import { getSession } from '../api-client.ts'
 import { useInvestigationPreferences } from './investigation-draft-storage.ts'
 
+/** 助手建议查询键前缀：开具、核实或不采纳成功后按它整体失效。 */
+export const doctorRecommendationsKey = (scope: unknown, caseId: string, kind: string) => ['doctor-recommendations', scope, caseId, kind] as const
+
 export const preparationKinds = ['diagnosis', 'laboratory', 'imaging', 'pathology', 'prescription'] as const
 
 type JobInput = { caseId: string; kind: DoctorRecommendationKind; enabled: boolean; paused: boolean; scope?: string | undefined; inputRevision?: string | undefined }

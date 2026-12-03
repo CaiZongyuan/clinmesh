@@ -39,7 +39,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ClinicalQualityBanner, extractClinicalQualityError } from '../clinical-quality-banner.tsx'
-import { orderSetExcludedIds, OrderSetSelectorBar } from '../order-set-selector.tsx'
+import { orderSetExcludedIds, OrderSetRiskNotes, OrderSetSelectorBar, useOrderSetRisks } from '../order-set-selector.tsx'
 import {
   getPrescriptionIssueErrorMessage,
   getWorkspaceErrorMessage,
@@ -192,6 +192,7 @@ export function PrescriptionPage({
   const noMedicationConclusion = state?.noMedication
   const hasActivePrescription = prescription !== undefined && prescription.status !== 'withdrawn'
   const draftScope = JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'prescription'])
+  const risks = useOrderSetRisks({ caseId: detail.caseId, scope: 'outpatient' }, recommendationScope)
   const privateDraft = usePrescriptionDraft(draftScope,
     (state?.draft?.items ?? []).map(item => ({ ...item, key: `saved:${item.catalogItemId}` })),
     noMedicationConclusion === undefined ? 'prescription' : 'no-medication')
@@ -652,6 +653,7 @@ export function PrescriptionPage({
             itemKinds={['medication']}
             locale={locale}
             onApply={draft => {
+              risks.setTemplateId(draft.template.id)
               if (currentItems.current.some(r => r.referenceProduct !== undefined)) {
                 return { addedCount: 0, error: messages.prescriptionIssueReason_mixedCatalogSources, reviewCount: 0 }
               }
@@ -965,7 +967,10 @@ export function PrescriptionPage({
                   ? `${locale === 'zh-CN' ? '发药总量 ' : 'Total '}${value.quantity} ${unit}`
                   : undefined
                 const detailText = [specText || undefined, unitText].filter(Boolean).join(' · ')
-                return detailText ? <p className="break-words text-xs text-muted-foreground">{detailText}</p> : null
+                return <>
+                  {detailText ? <p className="break-words text-xs text-muted-foreground">{detailText}</p> : null}
+                  <OrderSetRiskNotes catalogItemId={value.catalogItemId} locale={locale} risks={risks} />
+                </>
               }}
               manualItems={unissuedManualItems.map(item => {
                 const parsedRoute = medicationRouteSchema.safeParse(item.routeCode)
