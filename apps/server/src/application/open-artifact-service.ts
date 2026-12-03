@@ -305,6 +305,23 @@ async function readResponseBytesWithCap(resp: Response, maxBytes: number): Promi
   return out
 }
 
+function assertNoHostFileArgs(args: Record<string, unknown>, toolLabel: string): void {
+  if (args.file_path !== undefined && args.file_path !== null) {
+    throw new OpenArtifactServiceError(
+      'OPEN_ARTIFACT_FORBIDDEN',
+      `禁止在 ${toolLabel} 中传入宿主机文件路径参数 file_path。`,
+      403,
+    )
+  }
+  if (args.out_file !== undefined && args.out_file !== null) {
+    throw new OpenArtifactServiceError(
+      'OPEN_ARTIFACT_FORBIDDEN',
+      `禁止在 ${toolLabel} 中传入宿主机输出路径参数 out_file。`,
+      403,
+    )
+  }
+}
+
 export function assertSafeOpenArtifactToolArgs(
   toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
   args: Record<string, unknown>,
@@ -318,6 +335,7 @@ export function assertSafeOpenArtifactToolArgs(
         403,
       )
     }
+    assertNoHostFileArgs(args, '协作画布工具')
     if (action === 'adopt') {
       throw new OpenArtifactServiceError(
         'OPEN_ARTIFACT_FORBIDDEN',
@@ -381,20 +399,7 @@ export function assertSafeOpenArtifactToolArgs(
   }
 
   if (toolName === 'ArtifactData') {
-    if (args.file_path !== undefined && args.file_path !== null) {
-      throw new OpenArtifactServiceError(
-        'OPEN_ARTIFACT_FORBIDDEN',
-        '禁止在 ArtifactData 中传入宿主机文件路径参数 file_path。',
-        403,
-      )
-    }
-    if (args.out_file !== undefined && args.out_file !== null) {
-      throw new OpenArtifactServiceError(
-        'OPEN_ARTIFACT_FORBIDDEN',
-        '禁止在 ArtifactData 中传入宿主机输出路径参数 out_file。',
-        403,
-      )
-    }
+    assertNoHostFileArgs(args, 'ArtifactData')
     if (Array.isArray(args.writes)) {
       for (const item of args.writes) {
         const parsedItem = plainRecordSchema.safeParse(item)
@@ -490,6 +495,18 @@ function extractArtifactIdFromUrl(url: string): string {
   const httpMatch = /\/a\/([^/?#]+)/i.exec(url.trim())
   if (httpMatch?.[1]) return httpMatch[1]
   return url.trim()
+}
+
+function extractHttpOrigin(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return null
 }
 
 function isValidUrlInEmbedOrigins(url: string, origins: readonly string[]): boolean {
@@ -690,9 +707,9 @@ export class OpenArtifactService {
     try {
       const daemon = await readDaemon(this.#home)
       if (daemon?.url) {
-        const parsed = new URL(daemon.url)
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          this.#embedOrigins = new Set([parsed.origin])
+        const origin = extractHttpOrigin(daemon.url)
+        if (origin !== null) {
+          this.#embedOrigins = new Set([origin])
           return
         }
       }
@@ -1324,15 +1341,13 @@ export class OpenArtifactService {
 
   async getStatus(): Promise<OpenArtifactStatusResponse> {
     const existing = await readDaemon(this.#home)
+    const validExistingOrigin = existing?.url ? extractHttpOrigin(existing.url) : null
+    const safeExistingUrl = validExistingOrigin !== null && existing?.url ? existing.url : null
     if (this.#config.enabled && this.#harness === null) {
       // Opportunistically detect an already-running daemon without forcing auto-start during passive status check.
-      if (existing?.url) {
-        this.#daemonUrl = existing.url
-        try {
-          this.#embedOrigins.add(new URL(existing.url).origin)
-        } catch {
-          // Ignore
-        }
+      if (safeExistingUrl !== null && validExistingOrigin !== null) {
+        this.#daemonUrl = safeExistingUrl
+        this.#embedOrigins.add(validExistingOrigin)
         if (this.#daemonState === 'stopped') {
           void this.#ensureConnected(false).catch(() => undefined)
         }
@@ -1345,7 +1360,7 @@ export class OpenArtifactService {
       runtimeAvailable: this.#bundledRuntime !== null || this.#daemonBin !== undefined || existing !== null,
       runtimeVersion: this.#bundledRuntime?.version ?? existing?.version ?? null,
       daemonState: this.#daemonState,
-      daemonUrl: this.#daemonUrl ?? existing?.url ?? null,
+      daemonUrl: this.#daemonUrl ?? safeExistingUrl,
       daemonError: this.#daemonError,
       workspaceDir: this.#workspaceDir,
       embedOrigins: listed.embedOrigins,

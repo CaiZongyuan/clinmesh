@@ -262,7 +262,7 @@ export function ChatSessionList({
         />
       </div>
 
-      {/* Identity-scoped care-setting tabs: default is General; Outpatient/Inpatient appear only for matching roles */}
+      {/* Identity-scoped care-setting tabs: default is All; Outpatient/Inpatient appear only for matching roles */}
       {visibleTabs.length > 1 ? (
         <ToggleGroup
           aria-label={zh ? '切换对话分类' : 'Switch conversation scope'}
