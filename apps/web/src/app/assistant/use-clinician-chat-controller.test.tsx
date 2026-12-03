@@ -817,7 +817,7 @@ describe('useClinicianChatController (#626)', () => {
     })
   }
 
-  it('reconciles full-window forked turns via lastMessageId/updatedAt without deleting (#655)', async () => {
+  it('reconciles full-window forked turns via lastMessageId without deleting (#655)', async () => {
     const deletedIds: string[] = []
     const getReconcileHits: string[] = []
 
@@ -1062,5 +1062,69 @@ describe('useClinicianChatController (#626)', () => {
       expect(deletedIds).toEqual(['asess-unconfigured-503'])
     })
     expect(getReconcileHits).toEqual([])
+  })
+
+  it('does not treat metadata updatedAt changes alone as an accepted turn when submit fails (#655)', async () => {
+    const deletedIds: string[] = []
+    const getReconcileHits: string[] = []
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return new Response(JSON.stringify({ sessions: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions' && method === 'POST') {
+        return new Response(JSON.stringify(makeDetail(
+          { sessionId: 'asess-meta-only-500', title: '新临床助手对话', messageCount: 0, updatedAt: '2026-12-03T01:00:00.000Z' },
+          { messages: [] },
+        )), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-meta-only-500/messages' && method === 'POST') {
+        return new Response(JSON.stringify({
+          error: { code: 'INTERNAL_SERVER_ERROR', message: '提交阶段瞬时失败' },
+        }), { status: 500, headers: { 'content-type': 'application/json' } })
+      }
+      // Server committed metadata title + updatedAt before conversation.submit failed: no new message, idle, empty queue
+      if (url.pathname === '/api/agents/sessions/asess-meta-only-500' && method === 'GET') {
+        getReconcileHits.push('asess-meta-only-500')
+        return new Response(JSON.stringify(makeDetail(
+          {
+            sessionId: 'asess-meta-only-500',
+            title: '请保留这条草稿避免误清空',
+            status: 'idle',
+            messageCount: 0,
+            updatedAt: '2026-12-03T01:00:03.000Z',
+          },
+          { messages: [], queuedInputs: [] },
+        )), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-meta-only-500' && method === 'DELETE') {
+        deletedIds.push('asess-meta-only-500')
+        return new Response(JSON.stringify({ deleted: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const { result } = createControllerFixture()
+    act(() => {
+      result.current.setComposerText('请保留这条草稿避免误清空')
+    })
+    act(() => {
+      result.current.handleSend()
+    })
+    await waitFor(() => {
+      expect(deletedIds).toEqual(['asess-meta-only-500'])
+      expect(result.current.displayedError).not.toBeNull()
+    })
+    expect(getReconcileHits).toEqual(['asess-meta-only-500'])
+    expect(result.current.selectedSessionId).toBeNull()
+    expect(result.current.composerText).toBe('请保留这条草稿避免误清空')
   })
 })

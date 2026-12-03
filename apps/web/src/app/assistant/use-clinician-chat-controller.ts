@@ -539,13 +539,11 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
         sessionId: string
         messageCount: number
         lastMessageId: string | null
-        updatedAt: string
       } | null = null
       const toFreshBaseline = (detail: AgentSessionDetail) => ({
         sessionId: detail.session.sessionId,
         messageCount: detail.messages.length,
         lastMessageId: detail.messages.at(-1)?.id ?? null,
-        updatedAt: detail.session.updatedAt,
       })
       const trimmedTitle = titleCandidate?.trim().slice(0, 48)
       const optionalTitle = trimmedTitle && trimmedTitle.length > 0 ? { title: trimmedTitle } : {}
@@ -606,13 +604,14 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           } else {
             // Ambiguous transport/timeout/5xx failure (including unstructured proxy 503): reconcile
             // before deleting so an accepted turn is never discarded, including full-window forks.
+            // Do NOT rely on `session.updatedAt`: the server commits metadata timestamps before
+            // `conversation.submit`, so a pre-submit failure can advance `updatedAt` without accepting input.
             const inspected = await getAgentSession(baseline.sessionId).catch(() => null)
             if (inspected !== null) {
               const inspectedLastMessageId = inspected.messages.at(-1)?.id ?? null
               const turnAccepted =
                 inspected.messages.length > baseline.messageCount
                 || inspectedLastMessageId !== baseline.lastMessageId
-                || inspected.session.updatedAt !== baseline.updatedAt
                 || inspected.session.status === 'running'
                 || (inspected.queuedInputs?.length ?? 0) > 0
               if (turnAccepted) {
