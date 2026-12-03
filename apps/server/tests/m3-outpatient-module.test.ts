@@ -98,7 +98,7 @@ import {
   createPharmacyModule,
   type PharmacyPort,
 } from '../src/modules/pharmacy/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
 import { defaultOutpatientGateDocument } from './fixtures/outpatient-order-gate.ts'

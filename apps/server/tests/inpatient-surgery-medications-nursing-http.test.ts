@@ -27,7 +27,8 @@ import { inpatientPciDataResponseSchema } from '@clinmesh/contracts/inpatient-pc
 import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { preparePciAcceptanceData } from './fixtures/pci-payment-drg.ts'
 
 const cleanups: Array<() => Promise<void>> = []

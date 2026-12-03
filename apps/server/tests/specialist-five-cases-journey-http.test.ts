@@ -65,7 +65,7 @@ import { insurancePreviewResponseSchema, insuranceResponseSchema } from '@clinme
 import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const leakPattern = /hiddenResources|caseTruth|rawBundle|angiography-conclusion|truth-stage/
 

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,13 +12,14 @@ export interface ChangedFile {
 }
 
 export interface CiPlan {
-  mode: 'full' | 'docs' | 'tests' | 'frontend'
+  mode: 'full' | 'docs' | 'tests' | 'frontend' | 'backend-packages'
   tests: string[]
+  packages?: string[]
   docs: boolean
   reason: string
 }
 
-const stages = ['checks', 'unit', 'browser', 'e2e'] as const
+const stages = ['checks', 'unit-server', 'unit', 'browser', 'e2e'] as const
 export type CiStage = typeof stages[number]
 
 const testPackages = [
@@ -27,9 +29,32 @@ const testPackages = [
   ['apps/docs', '@clinmesh/docs', /^src\/.*\.(test|spec)\.tsx?$/],
   ['packages/contracts', '@clinmesh/contracts', /^(src|tests)\/.*\.(test|spec)\.ts$/],
   ['packages/core', '@clinmesh/core', /^(src|tests)\/.*\.(test|spec)\.ts$/],
+  ['packages/data-foundation', '@clinmesh/data-foundation', /^(src|tests)\/.*\.(test|spec)\.ts$/],
+  ['packages/agent-mirage', '@clinmesh/agent-mirage', /^(src|tests)\/.*\.(test|spec)\.ts$/],
   ['packages/ontology', '@clinmesh/ontology', /^(src|tests)\/.*\.(test|spec)\.ts$/],
   ['packages/ui', '@clinmesh/ui', /^(src|tests)\/.*\.(test|spec)\.tsx?$/],
 ] as const
+
+const backendPackageSpecs = [
+  {
+    directory: 'packages/data-foundation',
+    name: '@clinmesh/data-foundation',
+    dependents: ['@clinmesh/agent-mirage'],
+    e2eTests: ['apps/web/e2e/settings-data-governance.spec.ts'],
+  },
+  {
+    directory: 'packages/agent-mirage',
+    name: '@clinmesh/agent-mirage',
+    dependents: [],
+    e2eTests: [],
+  },
+] as const
+
+type BackendPackageName = (typeof backendPackageSpecs)[number]['name']
+const allowedBackendPackages = new Set<string>(backendPackageSpecs.map(spec => spec.name))
+
+const PLAYWRIGHT_INSTALL_ARGS = ['exec', 'playwright', 'install', '--with-deps', 'chromium'] as const
+const PLAYWRIGHT_INSTALL_DEPS_ARGS = ['exec', 'playwright', 'install-deps', 'chromium'] as const
 
 function testOwner(path: string) {
   return testPackages.find(([directory]) => path.startsWith(`${directory}/`))
@@ -41,7 +66,9 @@ function testStage(path: string): Exclude<CiStage, 'checks'> | undefined {
   if (/^apps\/web\/e2e\/[^/]+\.spec\.ts$/.test(path)) return 'e2e'
   if (path.includes('/e2e/') || path.includes('.browser.test.')) return
   const owner = testOwner(path)
-  if (owner?.[2].test(path.slice(owner[0].length + 1))) return 'unit'
+  if (owner?.[2].test(path.slice(owner[0].length + 1))) {
+    return owner[0] === 'apps/server' ? 'unit-server' : 'unit'
+  }
 }
 
 function isSafePath(path: string): boolean {
@@ -64,25 +91,78 @@ function isFrontendSource(path: string): boolean {
     || /^packages\/ui\/src\/.*\.(tsx?|css)$/.test(path)
 }
 
+function backendPackageOwner(path: string) {
+  if (!isSafePath(path) || path.endsWith('.d.ts')) return undefined
+  return backendPackageSpecs.find(spec =>
+    path.startsWith(`${spec.directory}/src/`) && path.endsWith('.ts') && !/\.(test|spec)\.ts$/.test(path),
+  )
+}
+
+function isPureBackendSource(path: string): boolean {
+  return /^(apps\/(server|cli)|packages\/(data-foundation|agent-mirage))\/src\/.*\.ts$/.test(path)
+    && !path.endsWith('.d.ts')
+}
+
+function backendE2eTests(packages: readonly string[] | undefined): string[] {
+  if (!packages?.length) return []
+  const selected = new Set<string>()
+  for (const spec of backendPackageSpecs) {
+    if (packages.includes(spec.name)) {
+      for (const e2eTest of spec.e2eTests) selected.add(e2eTest)
+    }
+  }
+  return [...selected]
+}
+
 export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
   if (event === 'pull_request' && changes?.length) {
     const tests: string[] = []
+    const backendPackages = new Set<BackendPackageName>()
     let docs = false
     let frontend = false
     for (const file of changes) {
+      const backendOwner = ['A', 'M'].includes(file.status) ? backendPackageOwner(file.path) : undefined
       if (isSafePath(file.path) && ['A', 'M', 'D'].includes(file.status) && isDocumentation(file.path)) docs = true
       else if (testStage(file.path)) {
         if (file.status !== 'M') return { mode: 'full', tests: [], docs: true, reason: '测试入口新增、删除或重命名' }
         tests.push(file.path)
       }
       else if (['A', 'M'].includes(file.status) && isFrontendSource(file.path)) frontend = true
+      else if (backendOwner !== undefined) {
+        backendPackages.add(backendOwner.name)
+        for (const dep of backendOwner.dependents) backendPackages.add(dep)
+      }
       else return { mode: 'full', tests: [], docs: true, reason: '包含关键、共享或未知改动' }
     }
+    if (frontend && backendPackages.size > 0) {
+      return { mode: 'full', tests: [], docs: true, reason: '混合前端与后端包改动' }
+    }
     if (frontend) {
-      if (tests.some(path => /^(apps\/(server|cli|docs)|packages\/(contracts|core|ontology))\//.test(path))) {
+      if (tests.some(path => !/^(apps\/web|packages\/ui)\//.test(path))) {
         return { mode: 'full', tests: [], docs: true, reason: '前端与非前端测试的混合改动' }
       }
       return { mode: 'frontend', tests: [], docs: true, reason: '普通前端代码变化，保留全部浏览器合同及 Web E2E' }
+    }
+    if (backendPackages.size > 0) {
+      for (const path of tests) {
+        if (path.startsWith('apps/server/')) continue
+        const matchingSpec = backendPackageSpecs.find(spec => path.startsWith(`${spec.directory}/`))
+        if (matchingSpec === undefined) {
+          return { mode: 'full', tests: [], docs: true, reason: '后端包与非相关测试的混合改动' }
+        }
+        backendPackages.add(matchingSpec.name)
+        for (const dep of matchingSpec.dependents) backendPackages.add(dep)
+      }
+      const packages = backendPackageSpecs
+        .map(spec => spec.name)
+        .filter(name => backendPackages.has(name))
+      return {
+        mode: 'backend-packages',
+        tests: [],
+        packages,
+        docs: true,
+        reason: '纯后端数据或探索包变化，运行全局检查、受影响包、服务端单测及关联 E2E',
+      }
     }
     if (tests.length) return { mode: 'tests', tests: [...new Set(tests)], docs, reason: '只有已有独立测试及普通文档变化' }
     return { mode: 'docs', tests: [], docs: true, reason: '只有普通说明文档变化' }
@@ -94,12 +174,35 @@ export function requiredStages(plan: CiPlan): CiStage[] {
   if (plan.mode === 'docs') return ['checks']
   if (plan.mode === 'tests') return stages
     .filter(stage => stage === 'checks' || plan.tests.some(path => testStage(path) === stage))
+  if (plan.mode === 'frontend') return ['checks', 'unit', 'browser', 'e2e']
+  if (plan.mode === 'backend-packages') {
+    return [
+      'checks',
+      'unit-server',
+      'unit',
+      ...(backendE2eTests(plan.packages).length > 0 ? (['e2e'] as const) : []),
+    ]
+  }
   return [...stages]
 }
 
 export function stageShards(plan: CiPlan, stage: CiStage): string[] {
-  return (stage === 'unit' || stage === 'browser') && (plan.mode === 'full' || plan.mode === 'frontend')
-    ? ['1/2', '2/2'] : ['1/1']
+  if (stage === 'unit-server') {
+    return plan.mode === 'full' || plan.mode === 'backend-packages'
+      ? ['1/4', '2/4', '3/4', '4/4']
+      : ['1/1']
+  }
+  if (stage === 'unit' || stage === 'browser') {
+    return plan.mode === 'full' || plan.mode === 'frontend'
+      ? ['1/2', '2/2']
+      : ['1/1']
+  }
+  if (stage === 'e2e') {
+    return plan.mode === 'full' || plan.mode === 'frontend'
+      ? ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7']
+      : ['1/1']
+  }
+  return ['1/1']
 }
 
 export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[][] {
@@ -120,27 +223,97 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
     return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
       ['doc-sync'], ['build']]
   }
+  if (stage === 'unit-server') {
+    if (plan.mode === 'tests') return plan.tests.filter(path => testStage(path) === 'unit-server').map(path => {
+      const owner = testOwner(path)
+      if (!owner) throw new Error('测试所属包不明')
+      return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
+    })
+    return [['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', ...shardArgs]]
+  }
   if (stage === 'unit') {
     if (plan.mode === 'tests') return plan.tests.filter(path => testStage(path) === 'unit').map(path => {
       const owner = testOwner(path)
       if (!owner) throw new Error('测试所属包不明')
       return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
     })
-    if (plan.mode === 'frontend') return [['-r', '--filter', '@clinmesh/ui',
-      '--filter', '@clinmesh/web', '--filter', '@clinmesh/docs', 'test', ...shardArgs]]
-    return [['test:packages', '--', ...shardArgs], ['test:scripts', ...shardArgs]]
+    if (plan.mode === 'frontend') return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui',
+      '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', ...shardArgs]]
+    if (plan.mode === 'backend-packages') {
+      return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...(plan.packages ?? []).map(name => `--filter=${name}`)]]
+    }
+    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', ...shardArgs], ['test:scripts', ...shardArgs]]
   }
   if (plan.mode === 'tests') return [
-    ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+    [...PLAYWRIGHT_INSTALL_ARGS],
     ...plan.tests.filter(path => testStage(path) === stage).map(path =>
       ['exec', 'playwright', 'test', stage === 'browser' ? '--project=contracts' : '--project=web', path.replaceAll('.', '\\.') + '$']),
   ]
   if (stage === 'browser') {
-    return [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', ...shardArgs]]
+    return [[...PLAYWRIGHT_INSTALL_ARGS], ['test:browser', ...shardArgs]]
   }
-  return [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-    ['test:e2e', ...shardArgs, '--grep-invert=@surgery-flow'],
-    ...(shard === '2/2' ? [] : [['test:e2e', '--grep=@surgery-flow']])]
+  if (plan.mode === 'backend-packages') {
+    return [
+      [...PLAYWRIGHT_INSTALL_ARGS],
+      ...backendE2eTests(plan.packages).map(path =>
+        ['exec', 'playwright', 'test', '--project=web', path.replaceAll('.', '\\.') + '$']),
+    ]
+  }
+  if (shard === '1/1') {
+    return [
+      [...PLAYWRIGHT_INSTALL_ARGS],
+      ['test:e2e', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--grep=@dedicated-e2e'],
+    ]
+  }
+  const [shardIndex, shardTotal] = shard.split('/')
+  if (shardIndex === shardTotal) {
+    return [
+      [...PLAYWRIGHT_INSTALL_ARGS],
+      ['test:e2e', '--grep=@dedicated-e2e'],
+    ]
+  }
+  const regularTotal = Number(shardTotal) - 1
+  return [
+    [...PLAYWRIGHT_INSTALL_ARGS],
+    ['test:e2e', `--shard=${shardIndex}/${regularTotal}`, '--grep-invert=@dedicated-e2e'],
+  ]
+}
+
+export function readPlaywrightVersion(directory = process.cwd()): string {
+  const pkg: unknown = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+  const version = isObject(pkg) && isObject(pkg.devDependencies) ? pkg.devDependencies['@playwright/test'] : undefined
+  if (typeof version !== 'string' || !/^[0-9A-Za-z._-]+$/.test(version)) {
+    throw new Error('无法读取有效的 @playwright/test 版本')
+  }
+  return version
+}
+
+export function resolvePlaywrightInstallArgs(
+  args: readonly string[],
+  environment: NodeJS.ProcessEnv = process.env,
+): { args: string[]; cached: boolean } {
+  if (
+    args.length !== PLAYWRIGHT_INSTALL_ARGS.length
+    || !PLAYWRIGHT_INSTALL_ARGS.every((part, index) => args[index] === part)
+  ) {
+    return { args: [...args], cached: false }
+  }
+  if (environment.CI_PLAYWRIGHT_CACHE_HIT !== 'true') {
+    return { args: [...args], cached: false }
+  }
+  const configuredPath = environment.PLAYWRIGHT_BROWSERS_PATH
+  const cacheDirectory = configuredPath && configuredPath !== '0'
+    ? configuredPath
+    : join(homedir(), '.cache', 'ms-playwright')
+  try {
+    if (existsSync(cacheDirectory) && readdirSync(cacheDirectory).some(entry => entry.startsWith('chromium'))) {
+      return { args: [...PLAYWRIGHT_INSTALL_DEPS_ARGS], cached: true }
+    }
+  } catch {
+    // 缓存目录不可读时安全回退到完整安装。
+  }
+  return { args: [...args], cached: false }
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -165,11 +338,21 @@ function parsePlan(encoded: string | undefined): CiPlan {
   const value: unknown = JSON.parse(encoded)
   if (!isObject(value) || typeof value.docs !== 'boolean' || typeof value.reason !== 'string'
     || value.reason.length > 512 || !Array.isArray(value.tests)) throw new Error('无效的 CI 计划')
-  const mode = (['full', 'docs', 'tests', 'frontend'] as const).find(mode => mode === value.mode)
+  const mode = (['full', 'docs', 'tests', 'frontend', 'backend-packages'] as const).find(mode => mode === value.mode)
   const tests: unknown[] = value.tests
   if (!mode || !tests.every((path): path is string => typeof path === 'string' && testStage(path) !== undefined)
     || (mode === 'tests' ? tests.length === 0 : tests.length !== 0 || !value.docs)
     || new Set(tests).size !== tests.length) throw new Error('无效的 CI 计划范围')
+  if (mode === 'backend-packages') {
+    const packages: unknown = value.packages
+    if (!Array.isArray(packages) || packages.length === 0
+      || !packages.every((name): name is string => typeof name === 'string' && allowedBackendPackages.has(name))
+      || new Set(packages).size !== packages.length) {
+      throw new Error('无效的 CI 后端包范围')
+    }
+    return { mode, tests, packages, docs: value.docs, reason: value.reason }
+  }
+  if (value.packages !== undefined) throw new Error('无效的 CI 后端包范围')
   return { mode, tests, docs: value.docs, reason: value.reason }
 }
 
@@ -247,6 +430,7 @@ export function planFromCheckout(environment: NodeJS.ProcessEnv = process.env): 
 
 const runnerIdentity = ['GITHUB_REPOSITORY', 'RUNNER_OS', 'RUNNER_ARCH', 'ImageOS', 'ImageVersion'] as const
 const successRecordFile = 'record.json'
+const successRecordVersion = 2
 
 interface SuccessIdentity {
   key: string
@@ -282,9 +466,16 @@ function stageInputs(stage: CiStage): { tree: string[]; candidates: string[] } {
   })
   const shared = sharedEntries(others)
   const excluded = new Set(others.filter(path => !shared.has(path)))
-  // 测试组只依赖其他组专属测试的路径与模式；这些文件和普通文档仍经仓库根 Tailwind 扫描影响生成样式。
+  // browser 合同套件仅编译 Web/UI 样式与组件，不加载后端实现；仍保留路径模式并扫描 Tailwind 候选类。
+  if (stage === 'browser') {
+    for (const { path } of entries) {
+      if (isPureBackendSource(path)) excluded.add(path)
+    }
+  }
+  // 测试组只依赖其他组专属测试的路径与模式；这些文件和普通文档仍经仓库根 Tailwind 扫描影响生成样式（纯服务端单测不编译 CSS）。
   const tree = entries.filter(({ path }) => !isDocumentation(path)).map(({ meta, path }) =>
     excluded.has(path) ? `${meta.split(' ')[0]}\t${path}` : `${meta}\t${path}`)
+  if (stage === 'unit-server') return { tree, candidates: [] }
   const documents = entries.map(({ path }) => path).filter(isDocumentation)
   return { tree, candidates: tailwindCandidates([...documents, ...excluded]) }
 }
@@ -302,11 +493,11 @@ function successIdentity(plan: CiPlan, stage: CiStage, shard: string,
     if (git(['status', '--porcelain', '--untracked-files=no'])) return { reason: '工作区与候选提交不一致' }
     const { tree, candidates } = stageInputs(stage)
     const fingerprint = createHash('sha256').update(JSON.stringify({
-      version: 1, pr: number, stage, shard, commands: ciCommands(plan, stage, shard),
+      version: successRecordVersion, pr: number, stage, shard, commands: ciCommands(plan, stage, shard),
       runner: [...runner, process.version, process.platform, process.arch],
       tree, candidates,
     })).digest('hex')
-    return { fingerprint, key: `ci-success-v1-pr${number}-${stage}-${shard.replace('/', 'of')}-${fingerprint}` }
+    return { fingerprint, key: `ci-success-v${successRecordVersion}-pr${number}-${stage}-${shard.replace('/', 'of')}-${fingerprint}` }
   } catch (error) {
     return { reason: `无法计算检查输入：${(error instanceof Error ? error.message : String(error)).split('\n')[0]}` }
   }
@@ -323,7 +514,7 @@ function recordedSuccess(directory: string, identity: SuccessIdentity, stage: Ci
   if (!existsSync(path)) return { reason: '未找到匹配的成功记录' }
   try {
     const record: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (isObject(record) && record.version === 1 && record.fingerprint === identity.fingerprint && record.stage === stage
+    if (isObject(record) && record.version === successRecordVersion && record.fingerprint === identity.fingerprint && record.stage === stage
       && record.shard === shard && typeof record.run === 'string' && record.run.length <= 512 && /^https:\/\/\S+$/.test(record.run)) {
       return { run: record.run }
     }
@@ -344,7 +535,7 @@ async function execute(args: string[]): Promise<void> {
   if (result.error || result.status !== 0) throw new Error(`pnpm ${args.join(' ')} 未通过`)
 }
 
-const usage = '用法：ci.ts plan | prepare | fingerprint <阶段> [<序号>/<总数>] | run <阶段> [<序号>/<总数>] | verify'
+const usage = '用法：ci.ts plan | prepare | playwright-version | fingerprint <阶段> [<序号>/<总数>] | run <阶段> [<序号>/<总数>] | verify'
 
 async function main(): Promise<void> {
   const [command, stage, shardArg, ...extra] = process.argv.slice(2)
@@ -355,8 +546,17 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(plan, null, 2))
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,
       `selection=${JSON.stringify(plan)}\n` + stages
-        .map(name => `${name}=${requiredStages(plan).includes(name)}\n`).join('')
-        + `unit_shards=${JSON.stringify(stageShards(plan, 'unit'))}\nbrowser_shards=${JSON.stringify(stageShards(plan, 'browser'))}\n`)
+        .map(name => `${name.replace('-', '_')}=${requiredStages(plan).includes(name)}\n`).join('')
+        + `unit_server_shards=${JSON.stringify(stageShards(plan, 'unit-server'))}\n`
+        + `unit_shards=${JSON.stringify(stageShards(plan, 'unit'))}\n`
+        + `browser_shards=${JSON.stringify(stageShards(plan, 'browser'))}\n`
+        + `e2e_shards=${JSON.stringify(stageShards(plan, 'e2e'))}\n`)
+    return
+  }
+  if (command === 'playwright-version' && stage === undefined) {
+    const version = readPlaywrightVersion()
+    console.log(version)
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`)
     return
   }
   const plan = parsePlan(process.env.CI_PLAN)
@@ -387,16 +587,20 @@ async function main(): Promise<void> {
     : { reason: '未启用成功记录' }
   if ('run' in recorded) return report(label, `复用，来源 ${recorded.run}`)
   report(label, `执行（${recorded.reason}）`)
-  for (const args of commands) {
-    console.log(`::group::pnpm ${args.join(' ')}`)
-    try { await execute(args) }
+  for (const plannedArgs of commands) {
+    const resolved = resolvePlaywrightInstallArgs(plannedArgs)
+    if (resolved.cached) {
+      report(label, 'Playwright Chromium 缓存命中，跳过浏览器下载，仅校验系统依赖')
+    }
+    console.log(`::group::pnpm ${resolved.args.join(' ')}`)
+    try { await execute(resolved.args) }
     finally { console.log('::endgroup::') }
   }
   if (!directory || !source || !('key' in identity)) return
   try {
     mkdirSync(directory, { recursive: true })
     writeFileSync(join(directory, successRecordFile), `${JSON.stringify({
-      version: 1, fingerprint: identity.fingerprint, stage: selected, shard, run: source })}\n`)
+      version: successRecordVersion, fingerprint: identity.fingerprint, stage: selected, shard, run: source })}\n`)
   } catch (error) {
     // 记录写入失败只放弃本次复用，不改变已经通过的检查结果。
     return report(label, `成功记录未保存：${error instanceof Error ? error.message : String(error)}`)

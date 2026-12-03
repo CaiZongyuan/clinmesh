@@ -6,7 +6,7 @@ import { apiErrorSchema, commandResponseSchema, registrationCatalogSchema, regis
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { patientPersonaRevisionSchema, startSyntheticCaseResultSchema, syntheticCaseInstanceSchema, syntheticPatientProfileDetailSchema } from '@clinmesh/contracts/scenario'
 import { expect, it } from 'vitest'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { persona, signIn, StubSyntheaProvider } from './fixtures/consultation.ts'
 
 it('recovers an administrator patient-library start after a runtime restart without creating a second visit', async () => {

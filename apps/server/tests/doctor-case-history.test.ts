@@ -10,7 +10,7 @@ import { createSyntheticPatientProfiles } from '../src/modules/case-simulation/i
 import { SyntheticCaseRepository } from '../src/infrastructure/sqlite/synthetic-case-repository.ts'
 import { PathologyPreparationRepository } from '../src/infrastructure/sqlite/pathology-preparation-repository.ts'
 import { SyntheticPatientProfileRepository } from '../src/infrastructure/sqlite/synthetic-patient-profile-repository.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const doctor: ActorContext = {
   actorId: 'actor-outpatient-doctor',

@@ -13,7 +13,7 @@ import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema } from '@
 import { inpatientInvestigationCatalogSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { InpatientService } from '../src/composition/inpatient-service.ts'
 import { CommandExecutor, type ActorContext } from '../src/kernel/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'

@@ -13,7 +13,7 @@ import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import {
   chargeAdjustmentResponseSchema, refundCaseSchema, refundPreviewResponseSchema, refundResponseSchema,
 } from '@clinmesh/contracts/refunds'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { openPaymentCollectionWorker } from './fixtures/payment-collection-worker-client.ts'
 import { signIn, StubSyntheaProvider } from './fixtures/consultation.ts'
 import { completeSyntheticOutpatient, FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'

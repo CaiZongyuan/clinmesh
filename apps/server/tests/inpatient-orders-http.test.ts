@@ -16,7 +16,7 @@ import { mkdtemp, rm, writeFile, mkdir, readdir, copyFile, readFile } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { laboratoryServiceSnapshotSchema } from '@clinmesh/contracts/his'

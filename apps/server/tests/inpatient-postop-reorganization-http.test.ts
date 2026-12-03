@@ -44,7 +44,7 @@ import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 type ClinMeshRuntime = Awaited<ReturnType<typeof createClinMeshRuntime>>
 

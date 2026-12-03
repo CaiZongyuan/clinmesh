@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { serve } from '@hono/node-server'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
 import { recordingFixtureProvider } from './fixtures/consultation-history.ts'
+import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 export async function startBrowserServer(webRoot: string, options: Partial<Pick<CreateClinMeshRuntimeOptions,
   'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
@@ -14,7 +15,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   | 'mockResponder' | 'mockTokensPerSecond'
 >> & { qualityCompletions?: NonNullable<CreateClinMeshRuntimeOptions['chatCompletionsProvider']>['completeJson'] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-server-'))
-  let runtime: Awaited<ReturnType<typeof createClinMeshRuntime>> | undefined
+  let runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>> | undefined
   const server = serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -57,13 +58,13 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
       trustedOrigins: [origin, ...(options.trustedOrigins ?? [])],
       webRoot,
     }
-    runtime = await createClinMeshRuntime(runtimeOptions)
+    runtime = await createTestClinMeshRuntime(runtimeOptions)
     return { origin, password, close,
       get runtime() { if (runtime === undefined) throw new Error('Browser server is restarting'); return runtime },
       async restart(options: Pick<CreateClinMeshRuntimeOptions, 'drgRulesDirectory'>) {
         await runtime?.close()
         runtime = undefined
-        runtime = await createClinMeshRuntime({ ...runtimeOptions, ...options })
+        runtime = await createTestClinMeshRuntime({ ...runtimeOptions, ...options })
       },
     }
   } catch (error) {

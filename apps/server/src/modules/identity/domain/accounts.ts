@@ -92,8 +92,11 @@ export class IdentityError extends Error {
   }
 }
 
+let cachedOperationCatalogHash: string | undefined
+
 export function computeOperationCatalogHash(): string {
-  return createHash('sha256').update(JSON.stringify(
+  if (cachedOperationCatalogHash !== undefined) return cachedOperationCatalogHash
+  cachedOperationCatalogHash = createHash('sha256').update(JSON.stringify(
     listHisOperations().map(operation => ({
       cliPath: operation.cliPath,
       commandOperation: operation.commandOperation,
@@ -113,6 +116,7 @@ export function computeOperationCatalogHash(): string {
       version: operation.version,
     })),
   )).digest('hex')
+  return cachedOperationCatalogHash
 }
 
 export function parseBearerAgentToken(authorization: string | null): string | undefined {

@@ -12,7 +12,7 @@ import {
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
 import { readServerConfig } from '../src/config.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { startServer } from '../src/server.ts'
 import {
   DEFAULT_DASHSCOPE_WS_URL,

@@ -28,8 +28,10 @@ import { PathologyAssetLibrary } from './infrastructure/imaging-assets/pathology
 import { loadDrgRules, loadReviewedDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
 import {
   applyMigrations,
+  applySqliteSynchronousMode,
   openClinMeshDatabase,
   verifyMigrations,
+  type SqliteSynchronousMode,
 } from './infrastructure/sqlite/database.ts'
 import { FhirRepository } from './infrastructure/sqlite/fhir-repository.ts'
 import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
@@ -139,7 +141,11 @@ import {
   SqliteReferenceProvider,
   type CompiledHospitalPack,
 } from './modules/hospital-catalog/index.ts'
-import { createIdentityModule, IdentityService } from './modules/identity/index.ts'
+import {
+  createIdentityModule,
+  IdentityService,
+  type BetterAuthPasswordHasher,
+} from './modules/identity/index.ts'
 import { createInpatientModule, InpatientAdmissionRepository } from './modules/inpatient/index.ts'
 import { createOutpatientModule, OutpatientCaseRepository } from './modules/outpatient/index.ts'
 import {
@@ -188,6 +194,12 @@ export interface CreateClinMeshRuntimeOptions {
     readonly initialHospitalPack?: CompiledHospitalPack
   }
   databasePath: string
+  /** Test-only SQLite synchronous mode override; omitted in production to keep default FULL durability. */
+  databaseSynchronous?: SqliteSynchronousMode
+  /** Test-only password hasher override; omitted in production and auth-security tests to preserve standard scrypt. */
+  passwordHasher?: BetterAuthPasswordHasher
+  /** Test-only baseline runtime factory override for DSAP golden baseline checks. */
+  createBaselineRuntime?: typeof createClinMeshRuntime
   /** 显式覆盖本运行时启用的模块集合（用于控制如 `drg-cn` 等可选模块开关）。 */
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
@@ -239,6 +251,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   const database = openClinMeshDatabase({
     busyTimeoutMs: 5_000,
     databasePath: options.databasePath,
+    ...(options.databaseSynchronous === undefined
+      ? {}
+      : { synchronous: options.databaseSynchronous }),
     ...(options.performanceObserver === undefined
       ? {}
       : { performanceObserver: options.performanceObserver }),
@@ -496,7 +511,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       workspaces: workspaceRepo,
     })
     const workflow: WorkflowService = new WorkflowService(database, fhir, commands, {
-      createBaselineRuntime: createClinMeshRuntime,
+      createBaselineRuntime: options.createBaselineRuntime ?? createClinMeshRuntime,
       readInpatientInsuranceSource: (context, target) => {
         if (target.kind !== 'inpatient') throw new Error('Expected an inpatient insurance source')
         return inpatientInsurance.read(context, { kind: 'inpatient', id: target.id })
@@ -734,6 +749,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
     })
+    if (options.databaseSynchronous !== undefined) {
+      // pi-durable's SqliteStorage configures WAL/NORMAL on open; restore explicit test-only synchronous mode.
+      applySqliteSynchronousMode(database.driver, options.databaseSynchronous)
+    }
     const consultationDialogue = new ConsultationDialogueService({
       canResume: (workspaceId, taskId) => modelTasks.ready(workspaceId, taskId),
       contextStatus: context => identity.modelTaskContextStatus(context, ['consultation.ask-question', 'consultation.reply.retry']),
@@ -772,6 +791,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       authSecret: options.authSecret,
       commands,
       ...clockOptions,
+      ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
       trustedOrigins: options.trustedOrigins,
     })
     await identity.seedSyntheticAccounts({

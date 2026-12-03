@@ -5,6 +5,10 @@ on:
   push:
     branches: [main, master]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -14,11 +18,14 @@ jobs:
     outputs:
       selection: ${{ steps.plan.outputs.selection }}
       checks: ${{ steps.plan.outputs.checks }}
+      unit_server: ${{ steps.plan.outputs.unit_server }}
       unit: ${{ steps.plan.outputs.unit }}
       browser: ${{ steps.plan.outputs.browser }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      unit_server_shards: ${{ steps.plan.outputs.unit_server_shards }}
       unit_shards: ${{ steps.plan.outputs.unit_shards }}
       browser_shards: ${{ steps.plan.outputs.browser_shards }}
+      e2e_shards: ${{ steps.plan.outputs.e2e_shards }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,9 +49,34 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
       - uses: ./.github/actions/ci-setup
+        with:
+          cache-scope: checks
+          turbo-cache: 'true'
       - uses: ./.github/actions/ci-stage
         with:
           stage: checks
+
+  unit-server:
+    name: unit-server ${{ matrix.shard }}
+    needs: plan
+    if: needs.plan.outputs.unit_server == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.unit_server_shards) }}
+    runs-on: ubuntu-latest
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - uses: ./.github/actions/ci-setup
+      - uses: ./.github/actions/ci-stage
+        with:
+          stage: unit-server
+          shard: ${{ matrix.shard }}
 
   unit:
     name: unit ${{ matrix.shard }}
@@ -91,8 +123,13 @@ jobs:
           shard: ${{ matrix.shard }}
 
   e2e:
+    name: e2e ${{ matrix.shard }}
     needs: plan
     if: needs.plan.outputs.e2e == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
     runs-on: ubuntu-latest
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}
@@ -105,10 +142,11 @@ jobs:
       - uses: ./.github/actions/ci-stage
         with:
           stage: e2e
+          shard: ${{ matrix.shard }}
 
   verify:
     if: always()
-    needs: [plan, checks, unit, browser, e2e]
+    needs: [plan, checks, unit-server, unit, browser, e2e]
     runs-on: ubuntu-latest
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}

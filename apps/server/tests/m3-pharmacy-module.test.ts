@@ -100,7 +100,7 @@ import {
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
 } from '../src/composition/billing-context-adapter.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
 import { signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
