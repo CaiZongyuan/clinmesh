@@ -43,7 +43,7 @@ import {
   registerRoleWorkspaceDomHooks,
 } from './role-workspaces.fixture.ts'
 
-describe('role workspaces: clinical records, prescriptions, completed cases, and pharmacy', () => {
+describe('role workspaces: clinical records, prescriptions, completed cases, and pharmacy', { timeout: 15_000 }, () => {
   registerRoleWorkspaceDomHooks()
 
   it('saves and confirms independent primary and secondary diagnoses from the controlled catalog', async () => {

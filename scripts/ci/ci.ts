@@ -259,10 +259,12 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
         ['exec', 'playwright', 'test', '--project=web', path.replaceAll('.', '\\.') + '$']),
     ]
   }
+  const [shardIndex, shardTotal] = shard.split('/')
   return [
     [...PLAYWRIGHT_INSTALL_ARGS],
-    ['test:e2e', ...shardArgs, '--grep-invert=@surgery-flow'],
-    ...(shard === '1/1' || shard.startsWith('1/') ? [['test:e2e', '--grep=@surgery-flow']] : []),
+    ['test:e2e', ...shardArgs, '--grep-invert=@dedicated-e2e'],
+    ...(shard === '1/1' || shardIndex === '1' ? [['test:e2e', '--grep=@surgery-flow']] : []),
+    ...(shard === '1/1' || shardIndex === shardTotal ? [['test:e2e', '--grep=@pci-flow']] : []),
   ]
 }
 

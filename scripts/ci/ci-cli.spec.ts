@@ -313,9 +313,11 @@ describe('CI command execution boundary', () => {
     { stage: 'browser', shard: '2/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:browser', '--shard=2/2']] },
     { stage: 'e2e', shard: '1/6', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@surgery-flow'], ['test:e2e', '--grep=@surgery-flow']] },
+      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'], ['test:e2e', '--grep=@surgery-flow']] },
     { stage: 'e2e', shard: '2/6', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=2/6', '--grep-invert=@surgery-flow']] },
+      ['test:e2e', '--shard=2/6', '--grep-invert=@dedicated-e2e']] },
+    { stage: 'e2e', shard: '6/6', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e'], ['test:e2e', '--grep=@pci-flow']] },
   ])('runs complete $stage shard $shard on its own runner', async ({ stage, shard, expected }) => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', stage, shard], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
@@ -340,7 +342,7 @@ describe('CI command execution boundary', () => {
     ])
   })
 
-  it.each(['--grep-invert=@surgery-flow', '--grep=@surgery-flow'])('fails the e2e 1/6 shard when phase %s fails', async flag => {
+  it.each(['--grep-invert=@dedicated-e2e', '--grep=@surgery-flow'])('fails the e2e 1/6 shard when phase %s fails', async flag => {
     const fixture = commands()
     const result = await run(fixture.directory, ['run', 'e2e', '1/6'], {
       ...fixture.env, CI_PLAN: JSON.stringify(fullPlan), CI_TEST_FAIL_ON: flag,
@@ -348,7 +350,7 @@ describe('CI command execution boundary', () => {
     expect(result.code).not.toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
       ...(flag === '--grep=@surgery-flow' ? [['test:e2e', '--grep=@surgery-flow']] : []),
     ])
   })

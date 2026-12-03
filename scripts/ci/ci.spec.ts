@@ -180,16 +180,17 @@ describe('CI stage execution contracts', () => {
     ])
     expect(ciCommands(plan, 'e2e', '1/6')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
       ['test:e2e', '--grep=@surgery-flow'],
     ])
     expect(ciCommands(plan, 'e2e', '2/6')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=2/6', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=2/6', '--grep-invert=@dedicated-e2e'],
     ])
     expect(ciCommands(plan, 'e2e', '6/6')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=6/6', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--grep=@pci-flow'],
     ])
   })
 
@@ -203,11 +204,15 @@ describe('CI stage execution contracts', () => {
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=1/2'],
     ])
     expect(ciCommands(plan, 'e2e', '1/6').slice(-2)).toEqual([
-      ['test:e2e', '--shard=1/6', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
       ['test:e2e', '--grep=@surgery-flow'],
     ])
     expect(ciCommands(plan, 'e2e', '3/6').slice(-1)).toEqual([
-      ['test:e2e', '--shard=3/6', '--grep-invert=@surgery-flow'],
+      ['test:e2e', '--shard=3/6', '--grep-invert=@dedicated-e2e'],
+    ])
+    expect(ciCommands(plan, 'e2e', '6/6').slice(-2)).toEqual([
+      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--grep=@pci-flow'],
     ])
   })
 

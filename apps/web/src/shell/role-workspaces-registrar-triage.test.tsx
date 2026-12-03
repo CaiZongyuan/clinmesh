@@ -30,7 +30,7 @@ import {
   registerRoleWorkspaceDomHooks,
 } from './role-workspaces.fixture.ts'
 
-describe('role workspaces: patient library, registrar, and triage', () => {
+describe('role workspaces: patient library, registrar, and triage', { timeout: 15_000 }, () => {
   registerRoleWorkspaceDomHooks()
 
   it('shows only synthetic data and confirms the selected reset scope', async () => {

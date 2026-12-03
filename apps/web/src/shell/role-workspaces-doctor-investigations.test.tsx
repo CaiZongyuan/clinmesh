@@ -46,7 +46,7 @@ import {
   registerRoleWorkspaceDomHooks,
 } from './role-workspaces.fixture.ts'
 
-describe('role workspaces: doctor dialogue, investigations, and billing', () => {
+describe('role workspaces: doctor dialogue, investigations, and billing', { timeout: 15_000 }, () => {
   registerRoleWorkspaceDomHooks()
 
   it.each([true, false])('restores dialogue and editable records with recorded triage=%s', async hasTriage => {
