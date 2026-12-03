@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { toast } from '@clinmesh/ui/components/toast'
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryHistory, type RouterHistory } from '@tanstack/react-router'
@@ -95,8 +96,78 @@ async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('menuitem', { name: '设置' }))
 }
 
+function installTrackedTimers(): () => void {
+  const nativeSetTimeout = globalThis.setTimeout
+  const nativeClearTimeout = globalThis.clearTimeout
+  const nativeSetInterval = globalThis.setInterval
+  const nativeClearInterval = globalThis.clearInterval
+  const nativeRequestAnimationFrame = globalThis.requestAnimationFrame
+  const nativeCancelAnimationFrame = globalThis.cancelAnimationFrame
+  const timeouts = new Set<ReturnType<typeof setTimeout>>()
+  const intervals = new Set<ReturnType<typeof setInterval>>()
+  const animationFrames = new Set<number>()
+
+  vi.stubGlobal('setTimeout', (handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    let id: ReturnType<typeof setTimeout>
+    if (typeof handler === 'function') {
+      id = nativeSetTimeout.call(globalThis, (...cbArgs: unknown[]) => {
+        timeouts.delete(id)
+        Reflect.apply(handler, globalThis, cbArgs)
+      }, timeout, ...args)
+    } else {
+      id = Reflect.apply(nativeSetTimeout, globalThis, [handler, timeout, ...args])
+    }
+    timeouts.add(id)
+    return id
+  })
+
+  vi.stubGlobal('clearTimeout', (id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) timeouts.delete(id)
+    nativeClearTimeout.call(globalThis, id)
+  })
+
+  vi.stubGlobal('setInterval', (handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const id: ReturnType<typeof setInterval> = Reflect.apply(nativeSetInterval, globalThis, [handler, timeout, ...args])
+    intervals.add(id)
+    return id
+  })
+
+  vi.stubGlobal('clearInterval', (id?: ReturnType<typeof setInterval>) => {
+    if (id !== undefined) intervals.delete(id)
+    nativeClearInterval.call(globalThis, id)
+  })
+
+  if (typeof nativeRequestAnimationFrame === 'function' && typeof nativeCancelAnimationFrame === 'function') {
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      let id = 0
+      id = nativeRequestAnimationFrame.call(globalThis, timestamp => {
+        animationFrames.delete(id)
+        callback(timestamp)
+      })
+      animationFrames.add(id)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      animationFrames.delete(id)
+      nativeCancelAnimationFrame.call(globalThis, id)
+    })
+  }
+
+  return () => {
+    for (const id of timeouts) nativeClearTimeout.call(globalThis, id)
+    timeouts.clear()
+    for (const id of intervals) nativeClearInterval.call(globalThis, id)
+    intervals.clear()
+    for (const id of animationFrames) nativeCancelAnimationFrame?.call(globalThis, id)
+    animationFrames.clear()
+  }
+}
+
 describe('Web application shell', () => {
+  let clearTrackedTimers: (() => void) | undefined
+
   beforeEach(() => {
+    clearTrackedTimers = installTrackedTimers()
     localStorage.clear()
     sessionStorage.clear()
     document.body.removeAttribute('style')
@@ -125,11 +196,34 @@ describe('Web application shell', () => {
     }))
   })
 
-  afterEach(() => {
-    cleanup()
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-    vi.unstubAllGlobals()
+  afterEach(async () => {
+    try {
+      // 关闭残留菜单/弹层与全局 Toast，并排空 @ui-sdk/react 卸载后的微任务销毁与残留定时器，
+      // 避免 menu hoverTimer 等定时器在 JSDOM 拆除后触发 document is not defined。
+      try {
+        act(() => {
+          for (let depth = 0; depth < 5; depth += 1) {
+            if (!document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]')) break
+            const target = document.activeElement ?? document
+            target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+          }
+          toast.dismiss()
+        })
+      } finally {
+        cleanup()
+      }
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    } finally {
+      if (vi.isFakeTimers()) vi.clearAllTimers()
+      clearTrackedTimers?.()
+      clearTrackedTimers = undefined
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('opens the active role workspace without a duplicate overview entry', async () => {
