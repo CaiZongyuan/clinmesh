@@ -1371,7 +1371,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     const refSrcDir = join(directory, 'ref-v2-src')
     const refBundleDir = join(directory, 'ref-v2-bundle')
     await mkdir(refSrcDir, { recursive: true })
-    const updatedManufacturer = '仁和参考药业（v2标准包验证）'
+    const updatedManufacturer = 'ClinMesh 合成参考药业（v2标准包验证）'
     const updatedApproval = '国药准字H20269999'
     await writeFile(
       join(refSrcDir, 'medication-products.json'),
