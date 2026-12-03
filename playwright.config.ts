@@ -8,7 +8,7 @@ const envWorkers = Number(process.env.PLAYWRIGHT_WORKERS)
 const workers = Number.isInteger(envWorkers) && envWorkers > 0
   ? envWorkers
   : process.env.CI
-    ? 2
+    ? 3
     : Math.min(6, Math.max(2, Math.floor(availableParallelism() / 2)))
 
 export default defineConfig({
