@@ -281,13 +281,31 @@ export class LakehouseService implements LakehousePort {
       : undefined
 
     const requiredCoords: Array<{ readonly key: string; readonly label: string }> = [
-      { key: `asset:${bronzeAssetId}@${input.version}`, label: `${bronzeAssetId}@${input.version}` },
-      { key: `asset:${silverAssetId}@${input.version}`, label: `${silverAssetId}@${input.version}` },
-      { key: `pack:${input.packId}@${input.packVersion}`, label: `${input.packId}@${input.packVersion}` },
+      { key: `${bronzeAssetId}@${input.version}`, label: `${bronzeAssetId}@${input.version}` },
+      { key: `${silverAssetId}@${input.version}`, label: `${silverAssetId}@${input.version}` },
+      { key: `${input.packId}@${input.packVersion}`, label: `${input.packId}@${input.packVersion}` },
       ...(datasetPackId === undefined
         ? []
-        : [{ key: `pack:${datasetPackId}@${input.packVersion}`, label: `${datasetPackId}@${input.packVersion}` }]),
+        : [{ key: `${datasetPackId}@${input.packVersion}`, label: `${datasetPackId}@${input.packVersion}` }]),
     ]
+
+    // Reject self-colliding output coordinates (e.g. datasetPackageId === packId, or packId colliding with Bronze/Silver assetId at the same version) BEFORE any write.
+    const seenOutputKeys = new Set<string>()
+    const selfCollisions: string[] = []
+    for (const coord of requiredCoords) {
+      if (seenOutputKeys.has(coord.key)) {
+        selfCollisions.push(coord.label)
+      }
+      seenOutputKeys.add(coord.key)
+    }
+    if (selfCollisions.length > 0) {
+      throw new LakehouseModuleError(
+        'IMMUTABLE_VERSION_CONFLICT',
+        `Pipeline output coordinates collide with each other: ${selfCollisions.join(', ')}`,
+        409,
+        { conflicts: selfCollisions },
+      )
+    }
 
     // Reject reuse of immutable dataset/pack version coordinates BEFORE any durable write.
     const conflicts: string[] = []

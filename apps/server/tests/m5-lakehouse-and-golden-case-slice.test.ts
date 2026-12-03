@@ -1387,5 +1387,58 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
     )
     expect(runtime.dataGovernance.catalog.getAsset('cohort-brand-new.bronze', '1.0.0')).toBeUndefined()
     expect(runtime.lakehouse!.listSnapshots('clinical_observations')).toHaveLength(1)
+
+    // 5. Reject intra-request colliding output coordinates BEFORE any durable write
+    const samePackAndDatasetResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-self-collide-1',
+        version: '1.0.0',
+        packId: 'same-id-pack',
+        packVersion: '1.0.0',
+        buildDatasetPackage: true,
+        datasetPackageId: 'same-id-pack',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 'collide-1' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: bundleV1,
+      }),
+    })
+    expect(samePackAndDatasetResp.status).toBe(409)
+    expect(await samePackAndDatasetResp.json()).toMatchObject({ error: { code: 'IMMUTABLE_VERSION_CONFLICT' } })
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-self-collide-1.bronze', '1.0.0')).toBeUndefined()
+
+    const packCollidesWithBronzeResp = await runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        datasetId: 'cohort-self-collide-2',
+        version: '1.0.0',
+        packId: 'cohort-self-collide-2.bronze',
+        packVersion: '1.0.0',
+        origin: 'deidentified-real',
+        classification: 'controlled-deidentified',
+        source: { publisher: 'Test Hospital', sourceId: 'collide-2' },
+        license: { id: 'LicenseRef-Controlled', redistribution: false },
+        deidentification: {
+          attestedBy: 'steward',
+          attestedAt: '2026-12-03T00:00:00Z',
+          method: 'Safe Harbor',
+          noDirectIdentifiers: true,
+        },
+        bundle: bundleV1,
+      }),
+    })
+    expect(packCollidesWithBronzeResp.status).toBe(409)
+    expect(await packCollidesWithBronzeResp.json()).toMatchObject({ error: { code: 'IMMUTABLE_VERSION_CONFLICT' } })
+    expect(runtime.dataGovernance.catalog.getAsset('cohort-self-collide-2.bronze', '1.0.0')).toBeUndefined()
   })
 })
