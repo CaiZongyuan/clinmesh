@@ -139,7 +139,7 @@ BAILIAN_TTS_VOICE=sambert-zhida-v1
 pnpm dev:server
 ```
 
-`pnpm dev:server` 构建 Web、迁移 operational SQLite、准备参考与指南资料、seed 演示工作区与账号并监听 `http://127.0.0.1:51868/`（前端热更新另开终端运行 `pnpm dev:web` 访问 `http://127.0.0.1:51888/`；健康检查 `/api/health`，FHIR 元数据 `/fhir/R5/metadata`）。全部合成岗位账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`）：
+`pnpm dev:server` 通过 Turbo 缓存按需构建 Web（构建输入一致时与 `pnpm build` / `pnpm check` 共享缓存）、迁移 operational SQLite、准备参考与指南资料、seed 演示工作区与账号并监听 `http://127.0.0.1:51868/`（前端热更新另开终端运行 `pnpm dev:web` 访问 `http://127.0.0.1:51888/`；健康检查 `/api/health`，FHIR 元数据 `/fhir/R5/metadata`）。全部合成岗位账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`）：
 
 | 岗位 | 账户邮箱 |
 | --- | --- |
