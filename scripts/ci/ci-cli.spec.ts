@@ -146,7 +146,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     expect(outputs).toContain('unit_server_shards=["1/4","2/4","3/4","4/4"]\n')
     expect(outputs).toContain('unit_shards=["1/2","2/2"]\n')
     expect(outputs).toContain('browser_shards=["1/2","2/2"]\n')
-    expect(outputs).toContain('e2e_shards=["1/6","2/6","3/6","4/6","5/6","6/6"]\n')
+    expect(outputs).toContain('e2e_shards=["1/7","2/7","3/7","4/7","5/7","6/7","7/7"]\n')
   })
 
   it('selects all test changes across the PR rather than only its last commit', async () => {
@@ -312,12 +312,12 @@ describe('CI command execution boundary', () => {
       ['test:browser', '--shard=1/2']] },
     { stage: 'browser', shard: '2/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:browser', '--shard=2/2']] },
-    { stage: 'e2e', shard: '1/6', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'], ['test:e2e', '--grep=@surgery-flow']] },
-    { stage: 'e2e', shard: '2/6', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=2/6', '--grep-invert=@dedicated-e2e']] },
-    { stage: 'e2e', shard: '6/6', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e'], ['test:e2e', '--grep=@pci-flow']] },
+    { stage: 'e2e', shard: '1/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e']] },
+    { stage: 'e2e', shard: '6/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e']] },
+    { stage: 'e2e', shard: '7/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--grep=@dedicated-e2e']] },
   ])('runs complete $stage shard $shard on its own runner', async ({ stage, shard, expected }) => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', stage, shard], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
@@ -342,17 +342,16 @@ describe('CI command execution boundary', () => {
     ])
   })
 
-  it.each(['--grep-invert=@dedicated-e2e', '--grep=@surgery-flow'])('fails the e2e 1/6 shard when phase %s fails', async flag => {
+  it.each([
+    { shard: '1/7', flag: '--grep-invert=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e']] },
+    { shard: '7/7', flag: '--grep=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--grep=@dedicated-e2e']] },
+  ])('fails the e2e $shard shard when phase $flag fails', async ({ shard, flag, expected }) => {
     const fixture = commands()
-    const result = await run(fixture.directory, ['run', 'e2e', '1/6'], {
+    const result = await run(fixture.directory, ['run', 'e2e', shard], {
       ...fixture.env, CI_PLAN: JSON.stringify(fullPlan), CI_TEST_FAIL_ON: flag,
     })
     expect(result.code).not.toBe(0)
-    expect(fixture.calls().map(call => call.args)).toEqual([
-      ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
-      ...(flag === '--grep=@surgery-flow' ? [['test:e2e', '--grep=@surgery-flow']] : []),
-    ])
+    expect(fixture.calls().map(call => call.args)).toEqual(expected)
   })
 
   it.each([
@@ -361,7 +360,7 @@ describe('CI command execution boundary', () => {
     { name: 'a shard beyond the count', args: ['run', 'unit', '3/2'] },
     { name: 'a malformed shard', args: ['run', 'browser', '1/2;touch injected.txt'] },
     { name: 'an unsharded full end-to-end suite', args: ['run', 'e2e', '1/1'] },
-    { name: 'a shard beyond the e2e count', args: ['run', 'e2e', '7/6'] },
+    { name: 'a shard beyond the e2e count', args: ['run', 'e2e', '8/7'] },
   ])('rejects $name before starting any pnpm process', async ({ args }) => {
     const fixture = commands()
     const result = await run(fixture.directory, args, { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })
@@ -467,7 +466,7 @@ describe('CI result aggregation through the CLI', () => {
 
 describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
   const sourceChange = { 'apps/server/src/runtime.ts': 'export const runtime = 2\n' }
-  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/2'], ['browser', '1/2'], ['e2e', '1/6']] as const
+  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/2'], ['browser', '1/2'], ['e2e', '1/7']] as const
 
   function reusable(commits: Array<Record<string, string>>, baseline: Record<string, string> = {}) {
     const fixture = withPnpm(pullRequest(commits, {

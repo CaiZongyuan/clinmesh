@@ -199,7 +199,7 @@ export function stageShards(plan: CiPlan, stage: CiStage): string[] {
   }
   if (stage === 'e2e') {
     return plan.mode === 'full' || plan.mode === 'frontend'
-      ? ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
+      ? ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7']
       : ['1/1']
   }
   return ['1/1']
@@ -259,12 +259,24 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
         ['exec', 'playwright', 'test', '--project=web', path.replaceAll('.', '\\.') + '$']),
     ]
   }
+  if (shard === '1/1') {
+    return [
+      [...PLAYWRIGHT_INSTALL_ARGS],
+      ['test:e2e', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--grep=@dedicated-e2e'],
+    ]
+  }
   const [shardIndex, shardTotal] = shard.split('/')
+  if (shardIndex === shardTotal) {
+    return [
+      [...PLAYWRIGHT_INSTALL_ARGS],
+      ['test:e2e', '--grep=@dedicated-e2e'],
+    ]
+  }
+  const regularTotal = Number(shardTotal) - 1
   return [
     [...PLAYWRIGHT_INSTALL_ARGS],
-    ['test:e2e', ...shardArgs, '--grep-invert=@dedicated-e2e'],
-    ...(shard === '1/1' || shardIndex === '1' ? [['test:e2e', '--grep=@surgery-flow']] : []),
-    ...(shard === '1/1' || shardIndex === shardTotal ? [['test:e2e', '--grep=@pci-flow']] : []),
+    ['test:e2e', `--shard=${shardIndex}/${regularTotal}`, '--grep-invert=@dedicated-e2e'],
   ]
 }
 
