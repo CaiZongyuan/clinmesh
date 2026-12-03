@@ -19,7 +19,7 @@ ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server。它不�
 
 ## 能做什么
 
-ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 工作台（默认落点为临床工作台，另设全屏聊天、个人智能体、临床科研与设置中心），只能看到和操作本岗位授权范围内的事实；合成账号及入口见[部署指南](guides/deployment.md)。
+ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 工作台（默认落点为临床工作台，另设全屏聊天、个人智能体、临床科研、自定义应用 `/apps` 与设置中心），只能看到和操作本岗位授权范围内的事实；合成账号及入口见[部署指南](guides/deployment.md)。
 
 | 业务线 | 主要岗位 | 当前能力与合同 owner |
 | --- | --- | --- |
@@ -38,13 +38,13 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 
 | 入口 | 谁在使用 | 正式业务动作由谁提交 |
 | --- | --- | --- |
-| `apps/web`（Web 医院工作台） | 人类岗位在多空间浏览器工作台（`shell/` + 11 个 `features/*`，含百炼语音问诊、外观主题引擎与模块/数据包设置）中操作 | 登录的人类 |
+| `apps/web`（Web 医院工作台） | 人类岗位在多空间浏览器工作台（`shell/` + 12 个 `features/*`，含 `/apps` 自定义临床应用平台、百炼语音问诊、外观主题引擎与模块/数据包设置）中操作 | 登录的人类 |
 | 内置临床助手（`Clinician Assistant`） | 嵌入工作台右侧抽屉与全屏聊天，由服务端 `pi-durable` 驱动，经 `@ui-sdk/react` 原位导航、读屏、起草并调用授权工具；可选启用 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI | 高风险正式临床与财务提交挂起，由登录人类一键确认后提交 |
 | `clinmesh` CLI（`apps/cli`） | 运维人员（含 `clinmesh data` 目录/Pack/远端推送拉取），或由外部 runner 注入单岗位短期授权的任务 Agent | CLI 调用者；Agent 只能执行其 Grant allowlist 中的 operation |
 
 ## 整体架构
 
-ClinMesh 是运行在单个 Node.js 进程中的双层 TypeScript 模块化单体（6 个共享 `packages/*` + 服务端薄 `kernel/` 与 L1–L4 共 16 个规范模块）。Hono 同时提供 Web 静态资源、认证、业务 API、数据治理与装配 API、内置智能体会话 SSE、可选语音代理、可选 FHIR R5、可选 DuckLake 湖仓与可选 Mirage 探索接口；运行期业务事实持久化在单个 file-backed Operational SQLite，并配套 Data Catalog SQLite、按需可选 DuckLake Parquet 湖仓与 Local/S3(R2) Blob Store。
+ClinMesh 是运行在单个 Node.js 进程中的双层 TypeScript 模块化单体（6 个共享 `packages/*` + 服务端薄 `kernel/` 与 L1–L4 共 17 个规范模块）。Hono 同时提供 Web 静态资源、认证、业务 API、数据治理与装配 API、内置智能体会话 SSE、自定义临床应用与 DuckDB 语义分析 API（`/api/apps/v1/*`）、可选语音代理、可选 FHIR R5、可选 DuckLake 湖仓与可选 Mirage 探索接口；运行期业务事实持久化在单个 file-backed Operational SQLite，并配套 Data Catalog SQLite、按需可选 DuckLake Parquet 湖仓与 Local/S3(R2) Blob Store。
 
 ```text
 Web 工作台 + 内置临床助手 ─┐

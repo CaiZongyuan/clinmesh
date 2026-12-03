@@ -35,7 +35,7 @@ ClinMesh 既有轻量化 Generative UI / Artifacts 体系（见 [对话流式动
 - **直接复用 `show_widget` 扩展为联合入参（`html | program`）**：会弱化工具参数窄 schema 语义并增加模型误填交叉字段的概率；独立的 `show_openui_widget` 保持窄 schema、清晰审计轨迹，且可在 `genUiMode === 'html'` 时物理零挂载，同时前后端仍共享同一 `type: 'widget'` 投影块与鉴权读取端点。
 - **首期将 `'openui'` 加入 `artifactKindSchema` 并新增 SQLite 迁移**：OpenUI 类似流式对话内 Intelligent UI，强行将其纳入面向持久化文档/HTML 的 `agent_artifacts` 会引入版本升级兼容与导出语义歧义；保持“OpenUI 专注对话内流式原生交互，HTML Sandbox / Artifacts 负责持久沉淀与离线导出”的职责边界更清晰，零数据库迁移风险。
 - **直接将默认渲染模式切换为 `'openui'`**：在未经实模大样本长周期评估前直接翻转默认模式存在模型语法合规波动风险；以 `genUiMode: 'html'` 为默认、允许单会话一键开启并随时回退是最稳妥的渐进演进路径。
-- **引入 OpenUI `Query()`/`Mutation()` 作为前端直连数据通道**：违背 ClinMesh 单向只读展示投影与高危操作审批边界，首期通过服务端与客户端双层 AST 校验彻底阻断，后续应用平台数据绑定由 [智能体原生应用平台提案](../../proposed/architecture/2026-12-03-agent-native-application-platform.md) 单独演进。
+- **引入 OpenUI `Query()`/`Mutation()` 作为前端直连数据通道**：违背 ClinMesh 单向只读展示投影与高危操作审批边界，首期通过服务端与客户端双层 AST 校验彻底阻断，多页应用的数据绑定已由 [智能体原生应用平台决策](2026-12-03-agent-native-application-platform.md) 经声明式 `Analytical Query` 独立落地。
 
 ## Consequences
 

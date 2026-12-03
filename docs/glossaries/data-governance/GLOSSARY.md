@@ -59,8 +59,16 @@ _Avoid_: Unverified RAG dump, Guideline Topic, Clinical Document
 _Avoid_: Assistant Artifact, operational backup, raw archive, Case Run
 
 **Environment Bundle**:
-通过声明式版本清单组合多个 **Hospital Configuration Pack**、**Reference Data Package**、**Knowledge Package**、**Case Pack** 与 **Dataset Package** 的运行环境装配方案。它仅声明版本引用，不重复复制底层数据资产。
+通过声明式版本清单组合多个 **Hospital Configuration Pack**、**Reference Data Package**、**Knowledge Package**、**Case Pack**、**Dataset Package** 与 **App Package** 的运行环境装配方案。它仅声明版本引用，不重复复制底层数据资产。
 _Avoid_: Monolithic zip, Data Pack, Scenario
+
+**App Package**:
+按内容寻址打包的不可变应用便携包（`app-package`），封装 **App Manifest**、页面与可选沙箱源码、**Analytical Query** 定义与版本依赖声明，严禁包含患者临床记录、`Case Truth` 或凭据；导入后一律落为当前用户个人草稿。
+_Avoid_: Operational backup, Patient data export, Disease Pack
+
+**Analytical Query**:
+绑定受权临床读模型或 **Clinical Lakehouse** 视图、带显式 **Data Lineage**、统计比率口径与参数契约的可复现声明式查询定义，永不暴露 `Case Truth` 或 `Hidden Fact`。
+_Avoid_: Raw SQL string, Unified Resource Registry, FHIR Resource
 
 **Runtime Assembly Profile**:
 某个本地运行实例持久化保存的模块与资产装配状态，记录启用的功能模块、已激活的数据包版本与远端分发配置，与受版本控制的项目定义文件分离。

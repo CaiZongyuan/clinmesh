@@ -126,6 +126,14 @@ _Avoid_: Clinical Document, EHR record, Staged Draft, Workspace Surface, Dataset
 某一 **Assistant Artifact** 在特定时刻的不可变内容快照与修订记录，记录来源上下文、父版本与数据出处；修订或恢复历史状态均产生新的 **Artifact Version**，不原地覆盖既有历史。
 _Avoid_: Mutable draft, overwrite, file revision
 
+**Clinical Application**:
+归属特定 `Workspace`、跨 `Epoch` 持久留存且版本受控的多页面交互应用（含受信原生 React 组合与隔离编译代码沙箱两种运行形态）；运行态严格绑定当前活跃 `Epoch`、`Actor` 与 `Practitioner Role`，单向只读消费专病规则而不改写 `Disease Pack`。
+_Avoid_: Plugin, Disease Pack, Generative Widget, Mini-HIS
+
+**App Manifest**:
+经 schema 校验的 **Clinical Application** 唯一声明式定义，描述导航、页面、原生与沙箱区块、数据绑定、所需权限声明与白名单 **Operation Surface** 动作；实际运行权限由服务端按当前 **Actor** 裁决。
+_Avoid_: Source code bundle, RBAC policy, Disease Pack manifest
+
 ## 本体与文档投影建模
 
 **Ontology Suite**:

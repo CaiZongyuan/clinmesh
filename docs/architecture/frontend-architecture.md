@@ -7,11 +7,11 @@
 ## 包拓扑与依赖方向
 
 ```text
-apps/web    (Vite + React 19: shell/ + 11 features/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
+apps/web    (Vite + React 19: shell/ + 12 features/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
                                                         ├──> packages/core            (无平台领域纯函数与 API client)
                                                         └──> packages/contracts       (Zod schema / DTO / Operation Catalog)
 
-apps/server (Hono 模块化单体: kernel/ + 16 modules/*) ──+──> packages/contracts
+apps/server (Hono 模块化单体: kernel/ + 17 modules/*) ──+──> packages/contracts
                                                         ├──> packages/core
                                                         ├──> packages/data-foundation (统一数据底座与湖仓治理)
                                                         └──> packages/agent-mirage    (可选 Mirage 只读 VFS + 虚拟 CLI，懒加载)
@@ -39,17 +39,17 @@ packages/agent-mirage    ──> packages/contracts + packages/data-foundation
 
 ### Web（`apps/web`）
 
-`apps/web` 是基于 React 19 与 Vite 的 SPA，承载十个医院岗位工作台及跨岗位一级应用空间，开发时将 `/api`（含 SSE 与 `/api/voice/stt` WebSocket）和 `/fhir` 代理至本地 Node.js Hono 服务。原平铺目录 `apps/web/src/app/` 已彻底退役并由边界门禁禁止回流，源码收敛为 `apps/web/src/shell/` 与 11 个按后端垂域对齐的 `apps/web/src/features/*` 模块（`outpatient`、`inpatient`、`diagnostics`、`pharmacy`、`billing-drg`、`cds`、`simulation`、`assistant`、`voice`、`settings`、`data-governance`）：
+`apps/web` 是基于 React 19 与 Vite 的 SPA，承载十个医院岗位工作台及跨岗位一级应用空间，开发时将 `/api`（含 SSE 与 `/api/voice/stt` WebSocket）和 `/fhir` 代理至本地 Node.js Hono 服务。原平铺目录 `apps/web/src/app/` 已彻底退役并由边界门禁禁止回流，源码收敛为 `apps/web/src/shell/` 与 12 个按后端垂域对齐的 `apps/web/src/features/*` 模块（`outpatient`、`inpatient`、`diagnostics`、`pharmacy`、`billing-drg`、`cds`、`simulation`、`assistant`、`voice`、`settings`、`data-governance`、`applications`）：
 
-- **多空间应用壳层与导航（`apps/web/src/shell/`）**：`workspace-shell.tsx` 与 `app-rail.tsx` 提供常驻左侧主导航轨（`56px` 图标轨 / `198px` 展开 / 专注隐藏）与统一 `AppShellCard` 浮卡壳层，连接五个真实数据驱动空间——临床工作台、全屏聊天（`/chat`）、个人智能体（`/agents`）、临床科研（`/research`）与设置中心（`/settings`），配顶部 `2px` `NavigationProgress`、`space-navigation-store.ts` 路径记忆与全局 `Ctrl+K` `command-palette.tsx`（详见[多空间导航轨与主题引擎决策](../decisions/implemented/architecture/2026-11-28-app-shell-rail-and-appearance-system.md)）。
-- **模块装配与离仓分发设置（`features/settings/` + `features/data-governance/`）**：设置中心提供 `modulesAndPacks`（展示 16 个后端模块依赖拓扑，执行诚实开关契约——`core`/`domain` 模块锁定 ON，已接入 `ModuleHost` 的 5 个 `optional` 模块可切换，支持实时关闭依赖链校验、待重启横幅、受管运行器一键安全重启 `exit code 75`、启动失败 `last-known-good` 回滚告警以及声明式数据包按新 `Epoch` 热切换）与 `artifactRemotes`（配置 Local / S3(R2) / Hugging Face / 只读 HTTPS 远端、执行 `clinmesh.pack.v1` 推送拉取与 fail-closed 可见性守卫）。
+- **多空间应用壳层与导航（`apps/web/src/shell/`）**：`workspace-shell.tsx` 与 `app-rail.tsx` 提供常驻左侧主导航轨（`56px` 图标轨 / `198px` 展开 / 专注隐藏）与统一 `AppShellCard` 浮卡壳层，连接六个真实数据驱动入口——临床工作台、全屏聊天（`/chat`）、个人智能体（`/agents`）、临床科研（`/research`）、自定义临床应用（`/apps`）与设置中心（`/settings`），配顶部 `2px` `NavigationProgress`、`space-navigation-store.ts` 路径记忆与全局 `Ctrl+K` `command-palette.tsx`（详见[多空间导航轨与主题引擎决策](../decisions/implemented/architecture/2026-11-28-app-shell-rail-and-appearance-system.md)与[智能体原生应用平台决策](../decisions/implemented/architecture/2026-12-03-agent-native-application-platform.md)）。
+- **模块装配与离仓分发设置（`features/settings/` + `features/data-governance/`）**：设置中心提供 `modulesAndPacks`（展示 17 个后端模块依赖拓扑，执行诚实开关契约——`core`/`domain` 模块锁定 ON，已接入 `ModuleHost` 的 6 个 `optional` 模块可切换，支持实时关闭依赖链校验、待重启横幅、受管运行器一键安全重启 `exit code 75`、启动失败 `last-known-good` 回滚告警以及声明式数据包按新 `Epoch` 热切换）与 `artifactRemotes`（配置 Local / S3(R2) / Hugging Face / 只读 HTTPS 远端、执行 `clinmesh.pack.v1` 推送拉取与 fail-closed 可见性守卫）。
 - **内置临床助手与 UI 桥接（`features/assistant/` + `shell/ui-agent-bridge.ts`）**：`clinician-assistant-sidebar.tsx` 消费 `/api/agents/*` SSE 流与审批接口，`ui-agent-bridge.ts` 将服务端挂起的 UI 动作经 `@ui-sdk/react` 映射到工作台控件，并由 `agent-presence-overlay.tsx` 渲染可开关的非阻塞执行视觉反馈。
 - **内置语音交互（`features/voice/`）**：封装 16 kHz PCM 采音、阿里云百炼 Paraformer 实时 STT WebSocket 客户端、Sambert WAV 播放与浏览器 Web Speech 自动回退，接入患者问诊栏（`consultation-voice-bar.tsx`）与助手输入栏（`assistant-voice-dictate-button.tsx`）。
 - **HTTP 适配与错误恢复（`shell/api-client.ts`）**：Web HTTP adapter 为 fetch、完整响应体读取和 schema 校验设置 30 秒统一期限，将网络、超时、取消、非 JSON 与 schema 失配转换为 `ApiClientError`。岗位页面只从受控错误 code 与 conflict 字段生成本地化反馈；住院与批量写入遵循[绑定原意图的恢复](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)，根 Error Boundary 捕获渲染异常而不自动重放写请求。
 
 ### Server（`apps/server`）
 
-`apps/server` 是运行于 Node.js 的 Hono 模块化单体后端应用，由薄 `src/kernel/` 与 L1–L4 共 16 个规范模块（`src/modules/*`）组成，经 `ModuleHost` 按 `.data/runtime-assembly.json` 拓扑装配，提供 HTTP/FHIR/SSE/WebSocket adapter、鉴权、共享 Command、`pi-durable` 助手运行时、数据治理与装配 API、可选语音代理／湖仓／Mirage 探索、SQLite adapter 以及生产构建中的 Web 静态资源 fallback。单实例运行与持久化约束分别见[部署拓扑与单实例约束](system.md#部署拓扑与单实例约束)与[存储与事务](storage.md)。
+`apps/server` 是运行于 Node.js 的 Hono 模块化单体后端应用，由薄 `src/kernel/` 与 L1–L4 共 17 个规范模块（`src/modules/*`）组成，经 `ModuleHost` 按 `.data/runtime-assembly.json` 拓扑装配，提供 HTTP/FHIR/SSE/WebSocket adapter、鉴权、共享 Command、`pi-durable` 助手运行时、数据治理与装配 API、自定义临床应用平台与 DuckDB 语义分析 API、可选语音代理／湖仓／Mirage 探索、SQLite adapter 以及生产构建中的 Web 静态资源 fallback。单实例运行与持久化约束分别见[部署拓扑与单实例约束](system.md#部署拓扑与单实例约束)与[存储与事务](storage.md)。
 
 ### 交互式文档门户（`apps/docs`）
 

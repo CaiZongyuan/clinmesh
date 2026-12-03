@@ -6,15 +6,16 @@
 
 ## 执行摘要
 
-ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server 产品。它用可重复、可审计的医院仿真场景，让人类岗位在单实例多空间 Web 工作台（`apps/web`：`shell/` + 11 个 `features/*`）、内置 `pi-durable` 临床助手经 `@ui-sdk/react` 原位协作与审批门禁、可选 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI、以及任务 Agent 经 `clinmesh` CLI 完成同一套中国公立医院业务交接。当前发布覆盖双层模块化单体边界（6 个共享包 + 服务端薄 `kernel/` 与 L1–L4 共 16 个规范模块）、多岗位普通门诊闭环、住院全链路（登记入科、床位、医嘱与给药、按采血管合管送检、手术与同台造影转 PCI、台内基数用药与耗材核实、出区结算清床与召回、病案首页归档、CHS-DRG 分组推演与医保办模拟核定）、统一数据底座与黄金病例治理（`Data Catalog SQLite`、声明式医院配置包与 `Epoch` 版本冻结、可选 `DuckLake` 湖仓与 `clinmesh.pack.v1` 离仓分发）、内置 `pi-durable` 临床助手、阿里云百炼语音交互、Agent CLI、门诊业务本体切片及 Rspress 交互式文档门户。
+ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server 产品。它用可重复、可审计的医院仿真场景，让人类岗位在单实例多空间 Web 工作台（`apps/web`：`shell/` + 12 个 `features/*`，含 `/apps` 自定义临床应用空间）、内置 `pi-durable` 临床助手经 `@ui-sdk/react` 原位协作与审批门禁、可选 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI、以及任务 Agent 经 `clinmesh` CLI 完成同一套中国公立医院业务交接。当前发布覆盖双层模块化单体边界（6 个共享包 + 服务端薄 `kernel/` 与 L1–L4 共 17 个规范模块）、多岗位普通门诊闭环、住院全链路（登记入科、床位、医嘱与给药、按采血管合管送检、手术与同台造影转 PCI、台内基数用药与耗材核实、出区结算清床与召回、病案首页归档、CHS-DRG 分组推演与医保办模拟核定）、统一数据底座与黄金病例治理（`Data Catalog SQLite`、声明式医院配置包与 `Epoch` 版本冻结、可选 `DuckLake` 湖仓与 `clinmesh.pack.v1` 离仓分发）、智能体原生临床应用平台（L4 `applications` 模块、`/apps` 双信任域原生 React 19 运行态、服务端 DuckDB 语义分析与开源专病队列、SEP-1865 `esbuild` TSX 沙箱与 `app-package` 导入导出）、内置 `pi-durable` 临床助手、阿里云百炼语音交互、Agent CLI、门诊业务本体切片及 Rspress 交互式文档门户。
 
 ```text
-React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · 临床助手 · 语音 · 模块/数据包设置)
+React 19 SPA (apps/web: shell/ + 12 features/* · @ui-sdk/react · AppRail · /apps 应用平台 · 临床助手 · 语音 · 模块/数据包设置)
    |
    +-- /fhir/R5/* --------------- FHIR R5 只读互操作 API（可选模块 fhir-interop）
    +-- /api/his/v1/* ------------ 显式业务 Query / Command API
    +-- /api/sim/v1/* ------------ 场景、时钟、黄金病例包与管理员重置 API
    +-- /api/data/v1/* ----------- 资产目录、Pack 生命周期、远端分发与可选 DuckLake 湖仓 API
+   +-- /api/apps/v1/* ----------- 自定义临床应用、DuckDB 语义分析、TSX 编译与 app-package API（可选模块 applications）
    +-- /api/assembly/v1/* ------- Runtime Assembly Profile、模块开关与受管安全重启 API
    +-- /api/auth/* -------------- Web 会话与十岗位上下文
    +-- /api/agents/* ------------ pi-durable 双智能体会话、SSE、能力清单、审批与 UI 桥接 API
@@ -23,7 +24,7 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
    +-- /api/agent/v1/* ---------- Agent Client 与 Capability Grant 管理 API（供 CLI 使用）
             |
             v
-     ModuleHost (16 个 L1–L4 模块，显式 PortRegistry / DomainEventBus) -> 薄 kernel (CommandExecutor / UnitOfWork)
+     ModuleHost (17 个 L1–L4 模块，显式 PortRegistry / DomainEventBus) -> 薄 kernel (CommandExecutor / UnitOfWork)
                                                                                  |
                       +-----------------------------------+----------------------+-------------------+
                       v                                   v                      v                   v
