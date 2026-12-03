@@ -217,12 +217,17 @@ export class LakehouseService implements LakehousePort {
         .catch(() => undefined)
     }
 
-    // Delete any lakehouse snapshots written during this failed Silver promotion (even partial multi-table writes).
+    // Delete ONLY lakehouse snapshots written by this failed Silver version (never touch concurrent runs for other versions of the same datasetId).
     for (const table of this.#store.listTables()) {
       const beforeVersion = state.tableVersionsBefore.get(table.tableName) ?? 0
       const tableSnapshots = this.#store
         .listSnapshots(table.tableName)
-        .filter(snap => snap.snapshotVersion > beforeVersion && snap.sourceAssetId === state.silverAssetId)
+        .filter(
+          snap =>
+            snap.snapshotVersion > beforeVersion
+            && snap.sourceAssetId === state.silverAssetId
+            && snap.sourceAssetVersion === state.datasetVersion,
+        )
         .toSorted((left, right) => right.snapshotVersion - left.snapshotVersion)
 
       for (const snap of tableSnapshots) {
@@ -238,7 +243,10 @@ export class LakehouseService implements LakehousePort {
       if (state.createdSilver) {
         catalog.deleteAsset(state.silverAssetId, state.datasetVersion)
       }
-      if (catalog.listAssets({ assetId: state.silverAssetId }).length === 0) {
+      const hasOtherInFlightSilver = [...this.#inFlightCoordinates].some(
+        key => key.startsWith(`${state.silverAssetId}@`) && key !== `${state.silverAssetId}@${state.datasetVersion}`,
+      )
+      if (catalog.listAssets({ assetId: state.silverAssetId }).length === 0 && !hasOtherInFlightSilver) {
         catalog.deleteContractsForAsset(state.silverAssetId)
       }
     } catch {

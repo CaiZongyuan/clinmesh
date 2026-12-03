@@ -520,4 +520,101 @@ describe('ClinicalLakehouseStore (embedded DuckDB Parquet + SQLite DuckLake cata
       externalDb.close()
     }
   })
+
+  it('resyncs native DuckLake to the remaining latest snapshot or drops the native table when deleting the current snapshot', async () => {
+    const root = makeTempDir('clinmesh-lakehouse-delete-native-')
+    const lakeDir = join(root, 'lake')
+    const nativeProbe = async () => ({
+      engineMode: 'native-ducklake' as const,
+      duckdbVersion: 'v1.4.4',
+      nativeDuckLakeAvailable: true,
+    })
+
+    const nativeOps: Array<{ kind: 'sync'; tableName: string; rowsCount: number; isFirstSnapshot: boolean } | { kind: 'drop'; tableName: string }> = []
+    let failNextSync = false
+    let failNextDrop = false
+
+    const lake = openClinicalLakehouseStore({
+      lakeRootDir: lakeDir,
+      probeEngine: nativeProbe,
+      syncNativeDuckLake: async (input) => {
+        if (failNextSync) {
+          failNextSync = false
+          return false
+        }
+        const reader = await input.conn.runAndReadAll(
+          `SELECT COUNT(*) AS cnt FROM read_parquet('${input.stagedParquetPath.replaceAll('\\', '/').replaceAll('\'', '\'\'')}')`,
+        )
+        const rowsCount = Number(reader.getRowObjectsJson()[0]?.cnt ?? 0)
+        nativeOps.push({
+          kind: 'sync',
+          tableName: input.tableName,
+          rowsCount,
+          isFirstSnapshot: input.isFirstSnapshot,
+        })
+        return true
+      },
+      dropNativeDuckLakeTable: async (input) => {
+        if (failNextDrop) {
+          failNextDrop = false
+          return false
+        }
+        nativeOps.push({ kind: 'drop', tableName: input.tableName })
+        return true
+      },
+    })
+    openLakes.push(lake)
+
+    // Write v1 (1 row), v2 (2 rows), v3 (3 rows)
+    const v1 = await lake.writeSnapshot('rollback_native_tbl', [{ id: 'a' }])
+    const v2 = await lake.writeSnapshot('rollback_native_tbl', [{ id: 'a' }, { id: 'b' }])
+    const v3 = await lake.writeSnapshot('rollback_native_tbl', [{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+    expect([v1.snapshotVersion, v2.snapshotVersion, v3.snapshotVersion]).toEqual([1, 2, 3])
+    expect((await lake.status()).engineMode).toBe('native-ducklake')
+
+    // 1. Deleting a non-current historical snapshot (v1 while v3 is current) MUST NOT touch native DuckLake
+    nativeOps.length = 0
+    expect(await lake.deleteSnapshot('rollback_native_tbl', 1)).toBe(true)
+    expect(nativeOps).toEqual([])
+    expect((await lake.status()).engineMode).toBe('native-ducklake')
+
+    // 2. Deleting the current snapshot (v3) MUST resync native DuckLake back to v2 (2 rows, CREATE OR REPLACE)
+    expect(await lake.deleteSnapshot('rollback_native_tbl', 3)).toBe(true)
+    expect(nativeOps).toEqual([
+      { kind: 'sync', tableName: 'rollback_native_tbl', rowsCount: 2, isFirstSnapshot: true },
+    ])
+    expect(lake.listTables().find(t => t.tableName === 'rollback_native_tbl')?.currentVersion).toBe(2)
+    expect((await lake.status()).engineMode).toBe('native-ducklake')
+
+    // 3. Deleting the sole remaining snapshot (v2) MUST drop the native DuckLake table
+    nativeOps.length = 0
+    expect(await lake.deleteSnapshot('rollback_native_tbl', 2)).toBe(true)
+    expect(nativeOps).toEqual([
+      { kind: 'drop', tableName: 'rollback_native_tbl' },
+    ])
+    expect(lake.listTables()).toEqual([])
+    expect((await lake.status()).engineMode).toBe('native-ducklake')
+
+    // 4. If native resync fails when rolling back current snapshot, status() MUST degrade and persist fallback on remaining snapshot
+    await lake.writeSnapshot('degrade_on_resync_tbl', [{ id: '1' }])
+    await lake.writeSnapshot('degrade_on_resync_tbl', [{ id: '1' }, { id: '2' }])
+    failNextSync = true
+    expect(await lake.deleteSnapshot('degrade_on_resync_tbl', 2)).toBe(true)
+    expect((await lake.status()).engineMode).toBe('duckdb-parquet-sqlite-catalog')
+    expect(lake.getSnapshot('degrade_on_resync_tbl', 1)?.engineMode).toBe('duckdb-parquet-sqlite-catalog')
+
+    // 5. If native drop fails when removing the sole snapshot on a fresh store, status() MUST degrade
+    const rootDropFail = makeTempDir('clinmesh-lakehouse-drop-fail-')
+    const lakeDropFail = openClinicalLakehouseStore({
+      lakeRootDir: join(rootDropFail, 'lake'),
+      probeEngine: nativeProbe,
+      syncNativeDuckLake: async () => true,
+      dropNativeDuckLakeTable: async () => false,
+    })
+    openLakes.push(lakeDropFail)
+    await lakeDropFail.writeSnapshot('drop_fail_tbl', [{ id: '1' }])
+    expect((await lakeDropFail.status()).engineMode).toBe('native-ducklake')
+    expect(await lakeDropFail.deleteSnapshot('drop_fail_tbl', 1)).toBe(true)
+    expect((await lakeDropFail.status()).engineMode).toBe('duckdb-parquet-sqlite-catalog')
+  })
 })

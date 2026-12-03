@@ -171,6 +171,11 @@ export interface NativeDuckLakeSyncInput {
   readonly isFirstSnapshot: boolean
 }
 
+export interface NativeDuckLakeDropInput {
+  readonly conn: DuckDbConnectionLike
+  readonly tableName: string
+}
+
 export interface ClinicalLakehouseStoreOptions {
   readonly lakeRootDir?: string
   readonly catalogDatabasePath?: string
@@ -181,6 +186,7 @@ export interface ClinicalLakehouseStoreOptions {
   readonly busyTimeoutMs?: number
   readonly probeEngine?: () => Promise<LakehouseEngineProbeResult>
   readonly syncNativeDuckLake?: (input: NativeDuckLakeSyncInput) => Promise<boolean>
+  readonly dropNativeDuckLakeTable?: (input: NativeDuckLakeDropInput) => Promise<boolean>
 }
 
 const LAKEHOUSE_MIGRATIONS = [
@@ -891,6 +897,7 @@ export class ClinicalLakehouseStore {
   readonly #allowExtensionInstall: boolean
   readonly #probeEngineOverride: (() => Promise<LakehouseEngineProbeResult>) | undefined
   readonly #syncNativeDuckLakeOverride: ((input: NativeDuckLakeSyncInput) => Promise<boolean>) | undefined
+  readonly #dropNativeDuckLakeTableOverride: ((input: NativeDuckLakeDropInput) => Promise<boolean>) | undefined
   readonly #db: Database.Database
   #closed = false
   #nativeSyncDegraded = false
@@ -915,6 +922,7 @@ export class ClinicalLakehouseStore {
     this.#allowExtensionInstall = options.allowExtensionInstall ?? false
     this.#probeEngineOverride = options.probeEngine
     this.#syncNativeDuckLakeOverride = options.syncNativeDuckLake
+    this.#dropNativeDuckLakeTableOverride = options.dropNativeDuckLakeTable
 
     const db = new Database(this.catalogDatabasePath)
     try {
@@ -1044,6 +1052,39 @@ export class ClinicalLakehouseStore {
         await conn.run(`DELETE FROM clinmesh_lake.${quoteIdent(tableName)}`)
         await conn.run(`INSERT INTO clinmesh_lake.${quoteIdent(tableName)} SELECT * FROM read_parquet(${pqLiteral})`)
       }
+      await conn.run('DETACH clinmesh_lake')
+      return true
+    } catch {
+      try {
+        await conn.run('DETACH IF EXISTS clinmesh_lake')
+      } catch {
+        // Ignore cleanup failure when ATTACH never succeeded
+      }
+      return false
+    }
+  }
+
+  async #tryDropNativeDuckLakeTable(
+    conn: DuckDbConnectionLike,
+    tableName: string,
+  ): Promise<boolean> {
+    if (!this.#engineProbeCache?.nativeDuckLakeAvailable) return false
+    if (this.#dropNativeDuckLakeTableOverride !== undefined) {
+      try {
+        return await this.#dropNativeDuckLakeTableOverride({ conn, tableName })
+      } catch {
+        return false
+      }
+    }
+    const nativeCatalogPath = toDuckDbPath(join(this.lakeRootDir, 'native.ducklake.sqlite'))
+    const nativeDataPath = toDuckDbPath(join(this.lakeRootDir, 'ducklake-data'))
+    mkdirSync(join(this.lakeRootDir, 'ducklake-data'), { recursive: true })
+    try {
+      await conn.run('LOAD ducklake; LOAD sqlite;')
+      await conn.run(
+        `ATTACH 'ducklake:sqlite:${nativeCatalogPath.replaceAll('\'', '\'\'')}' AS clinmesh_lake (DATA_PATH ${escapeSqlStringLiteral(nativeDataPath)})`,
+      )
+      await conn.run(`DROP TABLE IF EXISTS clinmesh_lake.${quoteIdent(tableName)}`)
       await conn.run('DETACH clinmesh_lake')
       return true
     } catch {
@@ -1478,6 +1519,7 @@ export class ClinicalLakehouseStore {
   /**
    * Removes a specific snapshot version from the SQLite catalog, deletes its
    * materialized Parquet file, reconciles `lakehouse_table.current_version`,
+   * resyncs or drops the native DuckLake table when removing the current snapshot,
    * and removes the corresponding catalog asset & child lineage if registered.
    * Intended for saga/compensation rollback when a multi-stage pipeline fails.
    */
@@ -1488,12 +1530,19 @@ export class ClinicalLakehouseStore {
       throw new RangeError(`Snapshot version must be a positive integer (received ${snapshotVersion})`)
     }
     const tableLockKey = `${this.catalogDatabasePath}::table::${tableName}`
+    const nativeLockKey = `${this.catalogDatabasePath}::__native_ducklake__`
 
     return withProcessAsyncLock(tableLockKey, async () => {
       this.#assertOpen()
       const snapshot = this.getSnapshot(tableName, snapshotVersion)
       if (snapshot === undefined) return false
 
+      const currentTableRow = this.#db
+        .prepare('SELECT current_version FROM lakehouse_table WHERE table_name = ?')
+        .get(tableName) as { current_version: number } | undefined
+      const wasCurrentSnapshot = currentTableRow?.current_version === snapshotVersion
+
+      let remainingLatestVersion: number | undefined
       const tx = this.#db.transaction(() => {
         this.#db
           .prepare('DELETE FROM lakehouse_snapshot_file WHERE table_name = ? AND snapshot_version = ?')
@@ -1514,6 +1563,7 @@ export class ClinicalLakehouseStore {
 
         if (remainingLatest === undefined) {
           this.#db.prepare('DELETE FROM lakehouse_table WHERE table_name = ?').run(tableName)
+          remainingLatestVersion = undefined
         } else {
           this.#db
             .prepare(
@@ -1527,6 +1577,7 @@ export class ClinicalLakehouseStore {
               remainingLatest.created_at,
               tableName,
             )
+          remainingLatestVersion = remainingLatest.snapshot_version
         }
       })
       tx.immediate()
@@ -1537,6 +1588,62 @@ export class ClinicalLakehouseStore {
       }
 
       await rm(snapshot.parquetPath, { force: true }).catch(() => undefined)
+
+      if (wasCurrentSnapshot) {
+        const engine = await this.#probeEngine()
+        if (engine.nativeDuckLakeAvailable) {
+          if (remainingLatestVersion !== undefined) {
+            const remainingSnapshot = this.getSnapshot(tableName, remainingLatestVersion)
+            let resynced = false
+            if (remainingSnapshot !== undefined) {
+              try {
+                const verifiedParquetPath = await this.resolveVerifiedParquetPath(remainingSnapshot)
+                resynced = await withProcessAsyncLock(nativeLockKey, () =>
+                  withDuckDbConnection(conn =>
+                    this.#trySyncNativeDuckLake(conn, tableName, verifiedParquetPath, true),
+                  ),
+                )
+              } catch {
+                resynced = false
+              }
+            }
+            if (resynced) {
+              try {
+                this.#db
+                  .prepare(
+                    `UPDATE lakehouse_snapshot
+                     SET engine_mode = 'native-ducklake'
+                     WHERE table_name = ? AND snapshot_version = ?`,
+                  )
+                  .run(tableName, remainingLatestVersion)
+              } catch {
+                this.#nativeSyncDegraded = true
+              }
+            } else {
+              this.#nativeSyncDegraded = true
+              try {
+                this.#db
+                  .prepare(
+                    `UPDATE lakehouse_snapshot
+                     SET engine_mode = 'duckdb-parquet-sqlite-catalog'
+                     WHERE table_name = ? AND snapshot_version = ?`,
+                  )
+                  .run(tableName, remainingLatestVersion)
+              } catch {
+                // Best-effort status downgrade
+              }
+            }
+          } else {
+            const dropped = await withProcessAsyncLock(nativeLockKey, () =>
+              withDuckDbConnection(conn => this.#tryDropNativeDuckLakeTable(conn, tableName)),
+            )
+            if (!dropped) {
+              this.#nativeSyncDegraded = true
+            }
+          }
+        }
+      }
+
       return true
     })
   }

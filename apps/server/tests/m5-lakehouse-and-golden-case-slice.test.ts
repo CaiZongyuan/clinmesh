@@ -1491,5 +1491,108 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       }),
     })
     expect(stagingRetryResp.status).toBe(201)
+
+    // 7. Concurrent pipelines for the SAME datasetId at DIFFERENT versions:
+    //    When v2 fails AFTER Silver writes snapshots while v1 also writes snapshots and succeeds,
+    //    v2's rollback MUST delete ONLY v2's snapshots and preserve v1's snapshots intact!
+    const sharedDatasetId = 'cohort-concurrent-versions'
+    const originalInstallFromBundleDir = runtime.dataGovernance.packManager.installFromBundleDir.bind(
+      runtime.dataGovernance.packManager,
+    )
+    const v1ReadySignal = { resolve: () => {} }
+    const v1Ready = new Promise<void>((res) => {
+      v1ReadySignal.resolve = res
+    })
+    let sawV2Install = false
+    let releaseV2Failure = () => {}
+    const waitV2Failure = new Promise<void>((res) => {
+      releaseV2Failure = res
+    })
+    runtime.dataGovernance.packManager.installFromBundleDir = async (sourceBundleDir) => {
+      // Detect v2's case-pack install (after Silver snapshots for v2 have been written), wait until v1 has written & installed, then fail v2!
+      const rawManifest = await readFile(join(sourceBundleDir, 'manifest.json'), 'utf8')
+      const parsedManifest = JSON.parse(rawManifest) as { packId?: string; version?: string }
+      if (parsedManifest.packId === 'case-pack-concurrent-v2') {
+        sawV2Install = true
+        await waitV2Failure
+        throw new Error('SIMULATED_V2_PACK_INSTALL_FAILURE')
+      }
+      const installed = await originalInstallFromBundleDir(sourceBundleDir)
+      if (parsedManifest.packId === 'case-pack-concurrent-v1') {
+        v1ReadySignal.resolve()
+        releaseV2Failure()
+      }
+      return installed
+    }
+    try {
+      const [v2Resp, v1Resp] = await Promise.all([
+        runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+          body: JSON.stringify({
+            datasetId: sharedDatasetId,
+            version: '2.0.0',
+            packId: 'case-pack-concurrent-v2',
+            packVersion: '2.0.0',
+            origin: 'deidentified-real',
+            classification: 'controlled-deidentified',
+            source: { publisher: 'Test Hospital', sourceId: 'concurrent-v2' },
+            license: { id: 'LicenseRef-Controlled', redistribution: false },
+            deidentification: {
+              attestedBy: 'steward',
+              attestedAt: '2026-12-03T00:00:00Z',
+              method: 'Safe Harbor',
+              noDirectIdentifiers: true,
+            },
+            bundle: bundleV1,
+          }),
+        }),
+        runtime.app.request('/api/data/v1/lakehouse/pipelines/fhir-to-golden-case', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+          body: JSON.stringify({
+            datasetId: sharedDatasetId,
+            version: '1.0.0',
+            packId: 'case-pack-concurrent-v1',
+            packVersion: '1.0.0',
+            origin: 'deidentified-real',
+            classification: 'controlled-deidentified',
+            source: { publisher: 'Test Hospital', sourceId: 'concurrent-v1' },
+            license: { id: 'LicenseRef-Controlled', redistribution: false },
+            deidentification: {
+              attestedBy: 'steward',
+              attestedAt: '2026-12-03T00:00:00Z',
+              method: 'Safe Harbor',
+              noDirectIdentifiers: true,
+            },
+            bundle: bundleV1,
+          }),
+        }),
+      ])
+      await v1Ready
+      expect(sawV2Install).toBe(true)
+      expect(v1Resp.status).toBe(201)
+      expect(v2Resp.status).toBe(500)
+
+      // v1's Bronze/Silver assets, Gold pack, AND lakehouse snapshots MUST survive untouched; v2's MUST be rolled back!
+      expect(runtime.dataGovernance.catalog.getAsset(`${sharedDatasetId}.bronze`, '1.0.0')).toBeDefined()
+      expect(runtime.dataGovernance.catalog.getAsset(`${sharedDatasetId}.silver`, '1.0.0')).toBeDefined()
+      expect(runtime.dataGovernance.catalog.getAsset(`${sharedDatasetId}.bronze`, '2.0.0')).toBeUndefined()
+      expect(runtime.dataGovernance.catalog.getAsset(`${sharedDatasetId}.silver`, '2.0.0')).toBeUndefined()
+
+      const patientSnapshots = runtime.lakehouse!.listSnapshots('patient_demographics')
+      expect(
+        patientSnapshots.some(
+          snap => snap.sourceAssetId === `${sharedDatasetId}.silver` && snap.sourceAssetVersion === '1.0.0',
+        ),
+      ).toBe(true)
+      expect(
+        patientSnapshots.some(
+          snap => snap.sourceAssetId === `${sharedDatasetId}.silver` && snap.sourceAssetVersion === '2.0.0',
+        ),
+      ).toBe(false)
+    } finally {
+      runtime.dataGovernance.packManager.installFromBundleDir = originalInstallFromBundleDir
+    }
   })
 })
