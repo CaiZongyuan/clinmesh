@@ -170,12 +170,61 @@ export function auditOfflineInventory(database: ReferenceDatabase, input: {
     .run(new Date().toISOString(), `local:${userInfo().username}`, input.operation, input.outcome, input.inventoryId ?? null, input.contentHash ?? null)
 }
 
-async function inspectLock(lock: OfflineReferenceLock, inputRoot: string): Promise<OfflineReferenceInventory> {
+async function openAndVerifyCompactStorage(lock: OfflineReferenceLock, inputRoot: string): Promise<CompactStorage> {
   const storage = await openCompactStorage(lock, inputRoot)
   const pinned = await listPinnedArtifacts(lock, path => storage.read(path))
   if (pinned.size !== Object.keys(storage.index.files).length
-    || [...pinned].some(([path, sha256]) => storage.index.files[path]?.sha256 !== sha256)) throw new Error('Compact index does not cover the complete pinned inventory')
+    || [...pinned].some(([path, sha256]) => storage.index.files[path]?.sha256 !== sha256)) {
+    throw new Error('Compact index does not cover the complete pinned inventory')
+  }
   await storage.verifyObjects()
+  return storage
+}
+
+/** 核验锁定精简储存的物理索引、全部物理对象 SHA-256 及逻辑清单覆盖，不重建派生逻辑表。 */
+export async function verifyCompactPhysicalInventory(lock: OfflineReferenceLock, inputRoot: string): Promise<void> {
+  await openAndVerifyCompactStorage(lock, inputRoot)
+}
+
+type LockedPackageAuthority = Omit<OfflineReferenceLock['packages'][number], 'root'>
+type LockedInventoryAuthority = Omit<OfflineReferenceLock, 'packages'> & {
+  packages: LockedPackageAuthority[]
+}
+
+function projectLockedPackageAuthority(pkg: LockedPackageAuthority): LockedPackageAuthority {
+  return {
+    id: pkg.id,
+    format: pkg.format,
+    version: pkg.version,
+    manifest: pkg.manifest,
+    ...(pkg.checksums === undefined ? {} : { checksums: pkg.checksums }),
+    sourceUrl: pkg.sourceUrl,
+    quarantineReasons: pkg.quarantineReasons,
+  }
+}
+
+function projectLockedInventoryAuthority(source: LockedInventoryAuthority): LockedInventoryAuthority {
+  return {
+    schemaVersion: source.schemaVersion,
+    inventoryId: source.inventoryId,
+    createdAt: source.createdAt,
+    scheme: source.scheme,
+    storage: source.storage,
+    packages: source.packages.map(projectLockedPackageAuthority),
+  }
+}
+
+/** 核对持久化登记的锁定权威字段是否与当前离线锁完全一致。 */
+export function matchesLockedOfflineInventory(
+  inventory: OfflineReferenceInventory,
+  lock: OfflineReferenceLock,
+): boolean {
+  return JSON.stringify(projectLockedInventoryAuthority(inventory))
+    === JSON.stringify(projectLockedInventoryAuthority(lock))
+}
+
+async function inspectLock(lock: OfflineReferenceLock, inputRoot: string): Promise<OfflineReferenceInventory> {
+  const storage = await openAndVerifyCompactStorage(lock, inputRoot)
   const packages = []
   for (const input of lock.packages) packages.push(await inspectPackage(input, storage))
   const basis = offlineReferenceInventorySchema.omit({ contentHash: true }).parse({

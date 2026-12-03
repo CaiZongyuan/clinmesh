@@ -1,9 +1,12 @@
+import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { createReadStream } from 'node:fs'
 import * as filesystem from 'node:fs/promises'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'tar'
@@ -24,6 +27,7 @@ describe('DRG reference installation', () => {
   const servers: Server[] = []
   afterEach(async () => {
     vi.mocked(filesystem.rename).mockRestore()
+    vi.mocked(filesystem.readFile).mockClear()
     vi.mocked(createReadStream).mockClear()
     await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => {
       server.closeAllConnections()
@@ -91,6 +95,110 @@ describe('DRG reference installation', () => {
     await expect(stat(input.installDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(join(input.root, input.packageRoot, 'services/records.jsonl'), 'utf8')).toBe(input.records)
   })
+
+  it('reuses a registered inventory via physical verification without re-parsing logical tables unless fullVerify or checkOnly is requested', async () => {
+    const input = await fixture()
+    vi.mocked(createReadStream).mockClear()
+    vi.mocked(filesystem.readFile).mockClear()
+    const options = { ...input, repositoryRoot: input.root, distributionPath: join(input.root, 'does-not-exist.json') }
+    const countStreamReads = () => vi.mocked(createReadStream).mock.calls.filter(([path]) => String(path).endsWith('records.jsonl')).length
+    const countLogicalReads = () => vi.mocked(filesystem.readFile).mock.calls.filter(([path]) => String(path).endsWith('records.jsonl')).length
+
+    expect(await runDrgReferenceSync(options)).toMatchObject({ source: 'local', created: true })
+    expect(countStreamReads()).toBe(1)
+    expect(countLogicalReads()).toBe(1)
+
+    expect(await runDrgReferenceSync(options)).toMatchObject({ source: 'local', created: false })
+    expect(countStreamReads()).toBe(2)
+    expect(countLogicalReads()).toBe(1)
+
+    expect(await runDrgReferenceSync({ ...options, fullVerify: true })).toMatchObject({ source: 'local', created: false })
+    expect(countStreamReads()).toBe(3)
+    expect(countLogicalReads()).toBe(2)
+
+    expect(await runDrgReferenceSync({ ...options, checkOnly: true })).toMatchObject({ source: 'local', created: true })
+    expect(countStreamReads()).toBe(4)
+    expect(countLogicalReads()).toBe(3)
+  })
+
+  async function tamperFirstTableRowCount(databasePath: string): Promise<void> {
+    const current = offlineReferenceInventoryListSchema.parse(
+      await runReferenceDatabaseCli(['list-inventories', '--database', databasePath]),
+    ).items[0]!
+    const { contentHash: _ignored, ...basis } = current
+    const alteredBasis = {
+      ...basis,
+      packages: basis.packages.map((pkg, index) => index === 0
+        ? { ...pkg, tables: pkg.tables.map((table, tIdx) => tIdx === 0 ? { ...table, rows: table.rows + 1 } : table) }
+        : pkg),
+    }
+    const alteredHash = sha256(JSON.stringify(alteredBasis))
+    const database = openReferenceDatabase({ databasePath, busyTimeoutMs: 5_000 })
+    try {
+      database.driver.prepare('UPDATE reference_offline_inventory SET content_hash = ?, inventory_json = ? WHERE inventory_id = ?')
+        .run(alteredHash, JSON.stringify({ ...alteredBasis, contentHash: alteredHash }), current.inventoryId)
+    } finally { database.close() }
+  }
+
+  it('detects tampered registered table summaries when fullVerify is requested', async () => {
+    const input = await fixture()
+    const options = { ...input, repositoryRoot: input.root, distributionPath: join(input.root, 'does-not-exist.json') }
+    await runDrgReferenceSync(options)
+    await tamperFirstTableRowCount(input.databasePath)
+
+    // Default repeat startup checks physical files + lock binding and reuses the registered entry.
+    expect(await runDrgReferenceSync(options)).toMatchObject({ source: 'local', created: false })
+    // Explicit fullVerify recomputes logical tables and rejects immutable hash drift without overwriting the registration.
+    const beforeInventories = await runReferenceDatabaseCli(['list-inventories', '--database', input.databasePath])
+    await expect(runDrgReferenceSync({ ...options, fullVerify: true })).rejects.toThrow(/immutable/)
+    expect(await runReferenceDatabaseCli(['list-inventories', '--database', input.databasePath])).toEqual(beforeInventories)
+  })
+
+  it.each([
+    ['createdAt', (lock: Record<string, unknown>) => { lock.createdAt = '2026-10-26T00:00:00.000Z' }],
+    ['quarantineReasons', (lock: Record<string, unknown>) => {
+      const packages = lock.packages as Array<{ quarantineReasons: string[] }>
+      packages[0]!.quarantineReasons = ['usage-terms-unconfirmed', 'algorithm-unvalidated']
+    }],
+    ['storage.manifest.sha256', (lock: Record<string, unknown>) => {
+      const storage = lock.storage as { manifest: { sha256: string } }
+      storage.manifest.sha256 = '0'.repeat(64)
+    }],
+  ])('bypasses the fast path and fails closed when lock %s drifts', async (field, mutate) => {
+    const input = await fixture()
+    const options = { ...input, repositoryRoot: input.root, distributionPath: join(input.root, 'does-not-exist.json') }
+    await runDrgReferenceSync(options)
+    const driftedLock = JSON.parse(input.lockBytes) as Record<string, unknown>
+    mutate(driftedLock)
+    await writeFile(input.lockPath, JSON.stringify(driftedLock))
+    const beforeInventories = await runReferenceDatabaseCli(['list-inventories', '--database', input.databasePath])
+    await expect(runDrgReferenceSync(options)).rejects.toThrow(
+      field === 'storage.manifest.sha256' ? /does-not-exist|ENOENT/ : /immutable/,
+    )
+    expect(await runReferenceDatabaseCli(['list-inventories', '--database', input.databasePath])).toEqual(beforeInventories)
+  })
+
+  it('forwards --full-verify from the drg:prepare CLI entrypoint', async () => {
+    const input = await fixture()
+    const options = { ...input, repositoryRoot: input.root, distributionPath: join(input.root, 'does-not-exist.json') }
+    await runDrgReferenceSync(options)
+    await tamperFirstTableRowCount(input.databasePath)
+
+    const run = promisify(execFile)
+    const tsxCli = createRequire(import.meta.url).resolve('tsx/cli')
+    const cliEntry = join(process.cwd(), 'src/drg-reference-sync.ts')
+    const baseArgs = [
+      tsxCli, cliEntry,
+      '--database', input.databasePath,
+      '--manifest', input.lockPath,
+      '--distribution', options.distributionPath,
+      '--input-root', input.root,
+    ]
+    const fast = await run(process.execPath, baseArgs, { cwd: process.cwd() })
+    expect(JSON.parse(fast.stdout)).toMatchObject({ source: 'local', created: false })
+    await expect(run(process.execPath, [...baseArgs, '--full-verify'], { cwd: process.cwd() }))
+      .rejects.toThrow(/immutable/)
+  }, 30_000)
 
   it('downloads current compact storage when only complete logical source files are present', async () => {
     const input = await downloadable()
