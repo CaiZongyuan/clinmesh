@@ -46,8 +46,6 @@ export interface ExplorationSessionMetaSnapshot {
 
 export interface TrustedMirageExecBinding {
   readonly actor: ActorContext
-  readonly cookie?: string | undefined
-  readonly origin?: string | undefined
 }
 
 export interface CreateOptionalExplorationToolsOptions {
@@ -128,7 +126,7 @@ export function buildOptionalExplorationGuidance(input: {
       '## 可选能力：Mirage 只读虚拟文件系统探索（`agent-mirage` 已启用）',
       '- 可调用 `mirage_status` 查看当前挂载状态与角色权限范围，调用 `mirage_exec({ command })` 在只读沙箱中执行标准只读命令（`ls`、`find`、`grep`、`cat`、`head`、`wc` 等）或虚拟 `clinmesh ops list` / `clinmesh ops describe <opId>`。',
       `- 当前角色（\`${input.roleCode}\`）可访问的只读挂载点：${mountSummary}。`,
-      '- 严格红线：全部挂载点均为只读（禁止任何文件写操作），`Case Truth`、未揭示 `Hidden Fact` 与明文凭据已被多层硬隐藏；任何临床高危正式提交严禁尝试在 `mirage_exec` 内绕过，请继续使用原生 HIS 审批确认工具。',
+      '- 严格红线：全部挂载点均为只读（禁止任何文件写操作），`Case Truth`、未揭示 `Hidden Fact` 与明文凭据已被多层硬隐藏；`mirage_exec` 处于严格只读探索模式，已禁用 `clinmesh ops run`（仅允许 VFS 只读浏览及 `clinmesh ops list` / `clinmesh ops describe`），任何患者范围的 HIS 读写与高危正式提交必须使用原生 HIS 作用域工具与审批确认流程。',
     ].join('\n'))
   }
 
@@ -233,20 +231,25 @@ export function createOptionalExplorationToolsBundle(
           isError: true,
         }
       }
-
-      const headers = new Headers()
-      if (binding.cookie !== undefined && binding.cookie.length > 0) {
-        headers.set('cookie', binding.cookie)
-      }
-      if (binding.origin !== undefined && binding.origin.length > 0) {
-        headers.set('origin', binding.origin)
+      if (
+        binding.actor.roleCode !== meta.roleCode
+        || binding.actor.workspaceId !== meta.workspaceId
+        || binding.actor.epoch !== meta.epoch
+      ) {
+        return {
+          output: [{ type: 'text', text: '当前会话角色或工作区上下文已变更，请刷新页面后重试。' }],
+          isError: true,
+        }
       }
 
       try {
-        // Intentionally never passes approvalToken: high-risk clinical writes stay gated by native HIS approval cards.
+        // Strictly read-only exploration mode (`inspect-only`): blocks `clinmesh ops run` and
+        // forwards zero ambient session cookies so patient-scoped HIS reads/writes cannot bypass
+        // AgentScopeResolverPort or native clinician approval cards.
         const result = await bridge.exec({
           actor: binding.actor,
-          headers,
+          headers: new Headers(),
+          cliMode: 'inspect-only',
           request: {
             command,
             ...(meta.encounterId === null ? {} : { encounterId: meta.encounterId }),

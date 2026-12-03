@@ -37,10 +37,18 @@ export interface AgentMirageExecResponse {
   readonly decision: AgentMiragePolicyDecisionView | null
 }
 
+export type AgentMirageCliMode = 'full' | 'inspect-only'
+
 export interface AgentMirageExecInput {
   readonly actor: ActorContext
   readonly headers: Headers
   readonly request: AgentMirageExecRequest
+  /**
+   * Controls virtual `clinmesh` CLI execution mode:
+   * - `'full'` (default for direct HTTP `/api/agent/mirage/v1/exec`): allows `ops list`, `ops describe`, and controlled `ops run`.
+   * - `'inspect-only'` (used by built-in clinician assistant `mirage_exec`): strictly read-only VFS + `ops list`/`ops describe`; blocks `ops run` and forwards zero session credentials.
+   */
+  readonly cliMode?: AgentMirageCliMode | undefined
 }
 
 export interface AgentMirageApprovalInput {

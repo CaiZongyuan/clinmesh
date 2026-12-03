@@ -368,6 +368,22 @@ export const clinMeshPackManifestSchema = z.object({
   mediaRefs: z.array(packMediaRefSchema),
   createdAt: z.iso.datetime({ offset: true }),
 }).strict().superRefine((pack, ctx) => {
+  if (pack.packId !== pack.assetManifest.id) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['packId'],
+      message: `Pack id "${pack.packId}" must match assetManifest.id "${pack.assetManifest.id}"`,
+    })
+  }
+
+  if (pack.version !== pack.assetManifest.version) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['version'],
+      message: `Pack version "${pack.version}" must match assetManifest.version "${pack.assetManifest.version}"`,
+    })
+  }
+
   if (pack.packKind !== pack.assetManifest.packKind) {
     ctx.addIssue({
       code: 'custom',

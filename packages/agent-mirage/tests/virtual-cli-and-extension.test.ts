@@ -372,6 +372,55 @@ describe('Controlled virtual clinmesh CLI and pi-durable Mirage bridge', () => {
     }
   })
 
+  it('blocks all clinmesh ops run calls (reads and writes) while keeping ops list/describe usable when allowOpsRun is false', async () => {
+    const dispatch = vi.fn<MirageOperationClient['dispatch']>()
+    const attempts: Array<{ operationId: string; risk: string; outcome: string }> = []
+    const cli = createClinMeshVirtualCli({
+      operationClient: { dispatch },
+      auth: TEST_AUTH,
+      allowOpsRun: false,
+      onOperationAttempt: event => attempts.push({
+        operationId: event.operationId,
+        risk: event.risk,
+        outcome: event.outcome,
+      }),
+    })
+    const workspace = createClinMeshMirageWorkspace({ cli })
+
+    try {
+      const listRes = await workspace.shell('clinmesh ops list --category doctor')
+      expect(listRes.exitCode).toBe(0)
+      expect(listRes.stdoutText).toContain('doctor.case.get')
+
+      const describeRes = await workspace.shell('clinmesh ops describe doctor.case.get')
+      expect(describeRes.exitCode).toBe(0)
+      expect(JSON.parse(describeRes.stdoutText)).toMatchObject({ id: 'doctor.case.get', risk: 'read' })
+
+      const crossPatientRead = await workspace.shell('clinmesh ops run doctor.queue.list')
+      expect(crossPatientRead.exitCode).toBe(1)
+      expect(crossPatientRead.stderrText).toContain('READ_ONLY_EXPLORATION_MODE')
+
+      const writeOp = await workspace.shell(
+        `clinmesh ops run encounter.diagnosis.draft.set --params '{"encounterId":"enc-9"}' --body '{"encounterVersion":"1","expectedDraftVersion":0,"entries":[]}'`,
+      )
+      expect(writeOp.exitCode).toBe(1)
+      expect(writeOp.stderrText).toContain('READ_ONLY_EXPLORATION_MODE')
+
+      const blacklisted = await workspace.shell('clinmesh ops run auth.sign-in')
+      expect(blacklisted.exitCode).toBe(1)
+      expect(blacklisted.stderrText).toContain('OPERATION_BLACKLISTED')
+
+      expect(dispatch).not.toHaveBeenCalled()
+      expect(attempts).toEqual([
+        { operationId: 'doctor.queue.list', risk: 'read', outcome: 'read-only-blocked' },
+        { operationId: 'encounter.diagnosis.draft.set', risk: 'write', outcome: 'read-only-blocked' },
+        { operationId: 'auth.sign-in', risk: 'unknown', outcome: 'blacklisted' },
+      ])
+    } finally {
+      await workspace.close()
+    }
+  })
+
   it('builds a pi-durable bridge with MirageExecutionEnv, mirageExtension, and mount-aware systemPrompt', async () => {
     const dispatch = vi.fn<MirageOperationClient['dispatch']>()
     const cli = createClinMeshVirtualCli({

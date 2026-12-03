@@ -144,6 +144,9 @@ function rethrowMappedAdapterError(error: unknown): never {
 function sanitizeRemoteTestError(error: unknown): string {
   if (error instanceof Error) {
     const message = error.message
+    if (message.startsWith('INVALID_PATH:')) {
+      return 'Local remote rootDir is outside allowed directories or targets a protected path'
+    }
     if (message.startsWith('MISSING_REMOTE_CREDENTIALS:') || message.startsWith('INVALID_REMOTE_CREDENTIAL:')) {
       return 'Missing or invalid remote credentials'
     }
@@ -874,8 +877,14 @@ export class DataGovernanceService implements DataGovernancePort {
       )
     }
     try {
-      const previousRemote = this.#adapter.catalog.getRemote(input.remote.id)
-      const saved = this.#adapter.catalog.upsertRemote(input.remote)
+      const remoteToSave = input.remote.kind === 'local'
+        ? {
+            ...input.remote,
+            rootDir: this.#adapter.assertWritableLocalRemoteRootDir(input.remote.rootDir),
+          }
+        : input.remote
+      const previousRemote = this.#adapter.catalog.getRemote(remoteToSave.id)
+      const saved = this.#adapter.catalog.upsertRemote(remoteToSave)
       if (input.credentials !== undefined) {
         try {
           await this.#adapter.credentialStore.set(saved.id, input.credentials)

@@ -1297,11 +1297,16 @@ export function ArtifactRemotesSettingsPage({
                       autoComplete="off"
                       id="remote-local-root-input"
                       onChange={e => setFormField('rootDir', e.currentTarget.value)}
-                      placeholder={zh ? '如：.data/remotes/local-store 或 NAS 挂载路径' : 'e.g. .data/remotes/local-store or mounted NAS path'}
+                      placeholder={zh ? '如：.data/remotes/local-store 或已授权 NAS 挂载路径' : 'e.g. .data/remotes/local-store or allowlisted NAS path'}
                       required
                       spellCheck={false}
                       value={form.rootDir}
                     />
+                    <FieldDescription>
+                      {zh
+                        ? '默认须位于本机运行时 .data/ 下的专用子目录（禁止指向 Zone 1 data/、.data/ 根目录或 packs/blobs/lake 等受保护目录）；如需挂载外部 NAS 路径，请在环境变量 CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS 中显式授权。'
+                        : 'Defaults to a dedicated subdirectory under runtime .data/ (Zone 1 data/, .data/ root, and protected packs/blobs/lake stores are blocked). Allowlist external NAS mount roots via CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS.'}
+                    </FieldDescription>
                   </Field>
                 ) : null}
 

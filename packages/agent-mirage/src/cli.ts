@@ -60,7 +60,7 @@ export type HighRiskWriteApprovalResult =
 export interface MirageOperationAttemptEvent {
   readonly operationId: string
   readonly risk: HisOperationDefinition['risk'] | 'unknown'
-  readonly outcome: 'executed' | 'approval-blocked' | 'blacklisted' | 'invalid-input' | 'http-error'
+  readonly outcome: 'executed' | 'approval-blocked' | 'read-only-blocked' | 'blacklisted' | 'invalid-input' | 'http-error'
   readonly status?: number | undefined
   readonly idempotencyKey?: string | undefined
   readonly approvalId?: string | undefined
@@ -69,6 +69,7 @@ export interface MirageOperationAttemptEvent {
 export interface CreateClinMeshVirtualCliOptions {
   readonly operationClient: MirageOperationClient
   readonly auth: MirageAuthContext
+  readonly allowOpsRun?: boolean | undefined
   readonly approveHighRiskWrite?: (
     request: HighRiskWriteApprovalRequest,
   ) => Promise<HighRiskWriteApprovalResult> | HighRiskWriteApprovalResult
@@ -435,10 +436,7 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
     ctx: Context,
   ): Promise<CommandFnResult> => {
     const operationId = texts[0]?.trim()
-    if (operationId === undefined || operationId.length === 0) {
-      return jsonErrorResult('INVALID_ARGUMENT', 'Missing required <operationId> argument')
-    }
-    if (isHardBlacklistedHisOperation({ id: operationId })) {
+    if (operationId !== undefined && operationId.length > 0 && isHardBlacklistedHisOperation({ id: operationId })) {
       options.onOperationAttempt?.({
         operationId,
         risk: 'unknown',
@@ -449,6 +447,28 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
         `Operation "${operationId}" is hard-blacklisted and cannot be invoked via clinmesh CLI`,
         { operationId },
       )
+    }
+
+    if (options.allowOpsRun === false) {
+      const targetOpId = operationId && operationId.length > 0 ? operationId : '(unspecified)'
+      const op = operationId ? catalogById.get(operationId) : undefined
+      options.onOperationAttempt?.({
+        operationId: targetOpId,
+        risk: op?.risk ?? 'unknown',
+        outcome: 'read-only-blocked',
+      })
+      return jsonErrorResult(
+        'READ_ONLY_EXPLORATION_MODE',
+        `Executing HIS operation "${targetOpId}" via "clinmesh ops run" is disabled in read-only exploration mode; use scoped native HIS tools instead`,
+        {
+          operationId: targetOpId,
+          ...(op === undefined ? {} : { risk: op.risk }),
+        },
+      )
+    }
+
+    if (operationId === undefined || operationId.length === 0) {
+      return jsonErrorResult('INVALID_ARGUMENT', 'Missing required <operationId> argument')
     }
 
     const op = catalogById.get(operationId)

@@ -1202,8 +1202,6 @@ export class AgentSessionService {
           }
           return {
             actor,
-            cookie: authEntry.context.cookie,
-            origin: authEntry.context.origin,
           }
         },
       })

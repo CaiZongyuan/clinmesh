@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import {
@@ -52,6 +52,7 @@ export function resolveWorkspaceRepoRoot(): string {
 
 export interface DataFoundationAdapterOptions {
   readonly catalogDatabasePath?: string
+  readonly operationalDatabasePath?: string
   readonly blobRootDir?: string
   readonly packsRootDir?: string
   readonly remoteCredentialsPath?: string
@@ -59,6 +60,7 @@ export interface DataFoundationAdapterOptions {
   readonly repoRoot?: string
   readonly dataDir?: string
   readonly runtimeDataDir?: string
+  readonly allowedLocalRemoteRoots?: readonly string[]
   readonly fetchImpl?: typeof fetch
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly now?: () => Date
@@ -74,7 +76,11 @@ function canonicalizePath(targetPath: string): string {
         throw new Error(`INVALID_PATH: path "${targetPath}" contains a dangling symlink`)
       }
     } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOTDIR') {
+        throw new Error(`INVALID_PATH: path "${targetPath}" traverses through a non-directory file`)
+      }
+      if (code !== 'ENOENT') {
         throw error
       }
     }
@@ -84,6 +90,9 @@ function canonicalizePath(targetPath: string): string {
     cursor = parent
   }
   const realBase = realpathSync(cursor)
+  if (tailSegments.length > 0 && !lstatSync(realBase).isDirectory()) {
+    throw new Error(`INVALID_PATH: path "${targetPath}" traverses through a non-directory file`)
+  }
   return tailSegments.length === 0 ? realBase : join(realBase, ...tailSegments)
 }
 
@@ -121,8 +130,10 @@ export class DataFoundationAdapter {
   readonly packManager: DataPackManager
   readonly assemblyStore: RuntimeAssemblyStore
   readonly #catalogDatabasePath: string
+  readonly #operationalDatabasePath: string | undefined
   readonly #remoteCredentialsPath: string
   readonly #runtimeAssemblyPath: string
+  readonly #allowedLocalRemoteRoots: readonly string[]
   readonly #fetchImpl: typeof fetch | undefined
 
   constructor(options: DataFoundationAdapterOptions = {}) {
@@ -130,6 +141,21 @@ export class DataFoundationAdapter {
     this.dataDir = resolve(options.dataDir ?? join(this.repoRoot, 'data'))
     this.runtimeDataDir = resolve(options.runtimeDataDir ?? join(this.repoRoot, '.data'))
     this.#fetchImpl = options.fetchImpl
+
+    const envSource = options.env ?? process.env
+    const envAllowedRoots = (envSource.CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS ?? '')
+      .split(delimiter)
+      .map(entry => entry.trim())
+      .filter(entry => entry.length > 0)
+    const rawAllowedRoots = [
+      ...(options.allowedLocalRemoteRoots ?? []),
+      ...envAllowedRoots,
+    ]
+    this.#allowedLocalRemoteRoots = rawAllowedRoots
+      .map(entry => entry.trim())
+      .filter(entry => entry.length > 0 && !entry.includes('\0'))
+      .map(entry => resolve(entry))
+      .filter(resolvedPath => dirname(resolvedPath) !== resolvedPath)
 
     const catalogDatabasePath = options.catalogDatabasePath
       ?? join(this.runtimeDataDir, 'clinmesh-catalog.sqlite')
@@ -140,6 +166,10 @@ export class DataFoundationAdapter {
     const runtimeAssemblyPath = options.runtimeAssemblyPath
       ?? join(this.runtimeDataDir, 'runtime-assembly.json')
     this.#catalogDatabasePath = catalogDatabasePath
+    this.#operationalDatabasePath = options.operationalDatabasePath !== undefined
+      && options.operationalDatabasePath !== ':memory:'
+      ? resolve(options.operationalDatabasePath)
+      : undefined
     this.#remoteCredentialsPath = remoteCredentialsPath
     this.#runtimeAssemblyPath = runtimeAssemblyPath
 
@@ -155,6 +185,7 @@ export class DataFoundationAdapter {
         blobStore: this.blobStore,
         credentialStore: this.credentialStore,
         packsRootDir,
+        adapterFactory: remote => this.createRemoteAdapter(remote),
         ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
       })
       this.assemblyStore = new RuntimeAssemblyStore({
@@ -285,6 +316,51 @@ export class DataFoundationAdapter {
     return normalizedCandidate
   }
 
+  #assertWritableDirectoryTarget(
+    normalizedCandidate: string,
+    label: 'outputDir' | 'local remote rootDir',
+    extraProtectedPaths: readonly string[] = [],
+  ): string {
+    const lowerBase = basename(normalizedCandidate).toLowerCase()
+    if (
+      lowerBase.endsWith('.sqlite')
+      || lowerBase.endsWith('.sqlite-wal')
+      || lowerBase.endsWith('.sqlite-shm')
+    ) {
+      throw new Error(
+        `INVALID_PATH: ${label} must not target a SQLite database file`,
+      )
+    }
+    if (existsSync(normalizedCandidate) && !lstatSync(normalizedCandidate).isDirectory()) {
+      throw new Error(
+        `INVALID_PATH: ${label} must not target an existing regular file`,
+      )
+    }
+
+    const protectedPaths = [
+      this.dataDir,
+      join(this.repoRoot, '.git'),
+      this.packManager.packsRootDir,
+      this.blobStore.rootDir,
+      resolve(this.runtimeDataDir, 'lake'),
+      this.#remoteCredentialsPath,
+      this.#runtimeAssemblyPath,
+      ...(this.#catalogDatabasePath === ':memory:' ? [] : [this.#catalogDatabasePath]),
+      ...(this.#operationalDatabasePath === undefined ? [] : [this.#operationalDatabasePath]),
+      ...extraProtectedPaths,
+    ].map(pathEntry => canonicalizePath(pathEntry))
+
+    for (const protectedPath of protectedPaths) {
+      if (pathsOverlap(normalizedCandidate, protectedPath)) {
+        throw new Error(
+          `INVALID_PATH: ${label} must not overlap Zone 1 data/, .git/, protected runtime stores or state files (packs, blobs, lake, catalog, credentials, assembly, operational database), or pack source directories`,
+        )
+      }
+    }
+
+    return normalizedCandidate
+  }
+
   /**
    * Ensures a caller-supplied writable export directory (`outputDir`) resolves
    * strictly to a non-root descendant of runtime `.data/` (NEVER equal to
@@ -300,7 +376,7 @@ export class DataFoundationAdapter {
       throw new Error('INVALID_PATH: outputDir must not be blank')
     }
     if (!isAbsolute(trimmed)) {
-      const normalizedRel = trimmed.replaceAll('\\', '/').replace(/^\.\//, '')
+      const normalizedRel = trimmed.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
       if (normalizedRel === 'data' || normalizedRel.startsWith('data/')) {
         throw new Error(
           'INVALID_PATH: outputDir must target a dedicated subdirectory under runtime .data/ and must never target Zone 1 data/',
@@ -323,46 +399,96 @@ export class DataFoundationAdapter {
       )
     }
 
-    const lowerBase = basename(normalizedCandidate).toLowerCase()
-    if (
-      lowerBase.endsWith('.sqlite')
-      || lowerBase.endsWith('.sqlite-wal')
-      || lowerBase.endsWith('.sqlite-shm')
-    ) {
-      throw new Error(
-        'INVALID_PATH: outputDir must not target a SQLite database file',
-      )
+    return this.#assertWritableDirectoryTarget(normalizedCandidate, 'outputDir', sourceDirs)
+  }
+
+  /**
+   * Ensures a caller-supplied `local` artifact remote `rootDir` resolves strictly
+   * to either a dedicated writable subdirectory inside runtime `.data/` or an
+   * explicitly operator-configured `CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS` directory,
+   * and NEVER overlaps Zone 1 `data/`, repository source/git trees outside `.data/`,
+   * or protected runtime stores/databases (`packs`, `blobs`, `lake`, `catalog`,
+   * `credentials`, `assembly`, operational SQLite DB).
+   */
+  assertWritableLocalRemoteRootDir(candidatePath: string): string {
+    if (candidatePath.includes('\0')) {
+      throw new Error('INVALID_PATH: local remote rootDir contains illegal NUL characters')
     }
-    if (existsSync(normalizedCandidate) && !lstatSync(normalizedCandidate).isDirectory()) {
-      throw new Error(
-        'INVALID_PATH: outputDir must not overwrite an existing regular file',
-      )
+    const trimmed = candidatePath.trim()
+    if (trimmed.length === 0) {
+      throw new Error('INVALID_PATH: local remote rootDir must not be blank')
     }
 
-    const protectedPaths = [
-      this.dataDir,
-      this.packManager.packsRootDir,
-      this.blobStore.rootDir,
-      resolve(this.runtimeDataDir, 'lake'),
-      this.#remoteCredentialsPath,
-      this.#runtimeAssemblyPath,
-      ...(this.#catalogDatabasePath === ':memory:' ? [] : [this.#catalogDatabasePath]),
-      ...sourceDirs,
-    ].map(pathEntry => canonicalizePath(pathEntry))
-
-    for (const protectedPath of protectedPaths) {
-      if (pathsOverlap(normalizedCandidate, protectedPath)) {
+    let resolvedCandidate: string
+    if (!isAbsolute(trimmed)) {
+      const normalizedRel = trimmed.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
+      if (normalizedRel === 'data' || normalizedRel.startsWith('data/')) {
         throw new Error(
-          'INVALID_PATH: outputDir must not overlap Zone 1 data/, protected runtime stores or state files (packs, blobs, lake, catalog, credentials, assembly), or pack source directories',
+          'INVALID_PATH: local remote rootDir must not target Zone 1 data/',
         )
       }
+      if (/^\.data\/*$/.test(normalizedRel)) {
+        throw new Error(
+          'INVALID_PATH: local remote rootDir must target a dedicated subdirectory under runtime .data/ (never .data/ itself)',
+        )
+      }
+      resolvedCandidate = normalizedRel.startsWith('.data/')
+        ? resolve(this.runtimeDataDir, normalizedRel.replace(/^\.data\/+/, ''))
+        : resolve(this.runtimeDataDir, trimmed)
+    } else {
+      resolvedCandidate = resolve(trimmed)
     }
 
-    return normalizedCandidate
+    if (dirname(resolvedCandidate) === resolvedCandidate) {
+      throw new Error('INVALID_PATH: local remote rootDir must not be a filesystem root')
+    }
+
+    const normalizedCandidate = canonicalizePath(resolvedCandidate)
+    const canonicalRuntimeRoot = canonicalizePath(this.runtimeDataDir)
+    const canonicalRepoRoot = canonicalizePath(this.repoRoot)
+    const inRuntimeSubdir = isStrictDescendant(canonicalRuntimeRoot, normalizedCandidate)
+
+    const insideRepoOutsideRuntime = (
+      normalizeForComparison(normalizedCandidate) === normalizeForComparison(canonicalRepoRoot)
+      || isStrictDescendant(canonicalRepoRoot, normalizedCandidate)
+    ) && !inRuntimeSubdir
+    if (insideRepoOutsideRuntime) {
+      throw new Error(
+        'INVALID_PATH: local remote rootDir inside the repository must resolve strictly within a dedicated subdirectory under runtime .data/',
+      )
+    }
+
+    const inAllowedExternalRoot = !inRuntimeSubdir && this.#allowedLocalRemoteRoots.some((allowedRoot) => {
+      try {
+        const canonicalAllowed = canonicalizePath(allowedRoot)
+        if (dirname(canonicalAllowed) === canonicalAllowed) return false
+        return (
+          normalizeForComparison(normalizedCandidate) === normalizeForComparison(canonicalAllowed)
+          || isStrictDescendant(canonicalAllowed, normalizedCandidate)
+        )
+      } catch {
+        // Ignore unmounted/dangling allowlist entries so they cannot break valid `.data/` or other mounted NAS roots.
+        return false
+      }
+    })
+
+    if (!inRuntimeSubdir && !inAllowedExternalRoot) {
+      throw new Error(
+        'INVALID_PATH: local remote rootDir must resolve to a dedicated subdirectory strictly inside runtime .data/ (or an explicitly configured CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS directory)',
+      )
+    }
+
+    return this.#assertWritableDirectoryTarget(normalizedCandidate, 'local remote rootDir')
   }
 
   async createRemoteAdapter(remote: ArtifactRemoteConfig): Promise<ArtifactDistributionPort> {
-    return createArtifactDistributionAdapter(remote, {
+    const validatedRemote: ArtifactRemoteConfig = remote.kind === 'local'
+      ? {
+          ...remote,
+          rootDir: this.assertWritableLocalRemoteRootDir(remote.rootDir),
+        }
+      : remote
+    return createArtifactDistributionAdapter(validatedRemote, {
       credentialStore: this.credentialStore,
       ...(this.#fetchImpl === undefined ? {} : { fetchImpl: this.#fetchImpl }),
     })

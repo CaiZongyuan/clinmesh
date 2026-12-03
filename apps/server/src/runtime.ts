@@ -179,6 +179,7 @@ export interface CreateClinMeshRuntimeOptions {
     readonly repoRoot?: string
     readonly dataDir?: string
     readonly runtimeDataDir?: string
+    readonly allowedLocalRemoteRoots?: readonly string[]
     readonly fetchImpl?: typeof fetch
     readonly env?: Readonly<Record<string, string | undefined>>
     readonly syncOnBoot?: boolean
@@ -360,6 +361,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       hospitalCatalog,
       runtimeDataDir: resolvedRuntimeDataDir,
       catalogDatabasePath: resolvedCatalogDatabasePath,
+      ...(isMemoryDb ? {} : { operationalDatabasePath: resolve(options.databasePath) }),
+      ...(options.dataGovernance?.allowedLocalRemoteRoots === undefined
+        ? {}
+        : { allowedLocalRemoteRoots: options.dataGovernance.allowedLocalRemoteRoots }),
       ...(options.dataGovernance?.blobRootDir === undefined ? {} : { blobRootDir: options.dataGovernance.blobRootDir }),
       ...(options.dataGovernance?.packsRootDir === undefined ? {} : { packsRootDir: options.dataGovernance.packsRootDir }),
       ...(options.dataGovernance?.remoteCredentialsPath === undefined

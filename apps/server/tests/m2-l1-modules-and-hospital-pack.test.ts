@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { hospitalConfigurationPackSchema } from '@clinmesh/contracts/data-foundation'
 import { packDirectoryToBundle } from '@clinmesh/data-foundation/distribution'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1303,8 +1303,12 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       packKind: 'hospital-config-pack',
     })
 
-    // Pull into a brand-new runtime against the same local remote -> must compile as v2.5.0 with 345 fen price
-    const fresh = await createTestRuntime('clinmesh-m2-pull-v2-')
+    // Pull into a brand-new runtime against the same local remote (allowlisted as shared NAS root) -> must compile as v2.5.0 with 345 fen price
+    const fresh = await createTestRuntime('clinmesh-m2-pull-v2-', {
+      dataGovernance: {
+        allowedLocalRemoteRoots: [localRemoteRoot],
+      },
+    })
     const freshAdminCookie = await signIn(fresh.runtime, fresh.password, 'admin@demo.clinmesh.local')
     const registerRemoteResp = await fresh.runtime.app.request('/api/data/v1/remotes', {
       method: 'POST',
@@ -1607,5 +1611,182 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       defaultAssemblyBeforeTenant,
     )
     expect(runtime.hospitalCatalog.getActivePack('workspace-demo').version).toBe(hospitalBefore)
+  })
+
+  it('enforces local remote rootDir path containment on upsert and runtime adapter execution while supporting explicit allowlisted NAS roots', async () => {
+    const outsideBase = await mkdtemp(join(tmpdir(), 'clinmesh-m2-outside-remote-'))
+    temporaryDirectories.push(outsideBase)
+    const allowedNasBase = await mkdtemp(join(tmpdir(), 'clinmesh-m2-allowed-nas-'))
+    temporaryDirectories.push(allowedNasBase)
+    const envNasBase = await mkdtemp(join(tmpdir(), 'clinmesh-m2-env-nas-'))
+    temporaryDirectories.push(envNasBase)
+    const nonDirEnvParent = join(outsideBase, 'not-a-dir.txt')
+    await writeFile(nonDirEnvParent, 'regular file', 'utf8')
+
+    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-remote-containment-', {
+      dataGovernance: {
+        allowedLocalRemoteRoots: [allowedNasBase],
+        // Include an invalid child-of-regular-file entry ahead of envNasBase to verify one broken entry does not break `.data/` or subsequent allowlisted roots
+        env: {
+          CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS: `${join(nonDirEnvParent, 'broken-root')}${delimiter}${envNasBase}`,
+        },
+      },
+    })
+    const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
+
+    const regularFilePath = join(directory, 'existing-regular-file.txt')
+    await writeFile(regularFilePath, 'not a dir', 'utf8')
+
+    // 1. Unsafe local remote rootDir values MUST fail closed with 400 INVALID_PATH and persist zero catalog rows
+    const forbiddenRoots = [
+      outsideBase,
+      directory, // runtime .data/ root itself
+      '.data',
+      '.data//',
+      'data/escape-remote',
+      join(runtime.dataGovernance.dataDir, 'escape-remote'),
+      join(dirname(runtime.dataGovernance.dataDir), '.git'),
+      join(dirname(runtime.dataGovernance.dataDir), 'apps'),
+      join(directory, 'packs'),
+      join(directory, 'packs', 'nested-store'),
+      join(directory, 'blobs'),
+      join(directory, 'lake'),
+      join(directory, 'clinmesh.sqlite'),
+      join(directory, 'clinmesh-catalog.sqlite'),
+      join(directory, 'remote-credentials.json'),
+      join(directory, 'runtime-assembly.json'),
+      regularFilePath,
+      join(regularFilePath, 'child-under-regular-file'),
+      join(directory, 'clinmesh.sqlite', 'child-under-sqlite'),
+    ]
+
+    // Exercise symlink escape where OS permits symlink creation (always runs on Linux CI; Windows may EPERM without Developer Mode)
+    const symlinkEscapePath = join(directory, 'remotes-symlink-escape')
+    try {
+      await symlink(outsideBase, symlinkEscapePath)
+      forbiddenRoots.push(symlinkEscapePath, join(symlinkEscapePath, 'nested'))
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') {
+        throw error
+      }
+    }
+
+    for (let idx = 0; idx < forbiddenRoots.length; idx += 1) {
+      const rootDir = forbiddenRoots[idx]!
+      const remoteId = `blocked-local-${idx}`
+      const resp = await runtime.app.request('/api/data/v1/remotes', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          remote: {
+            id: remoteId,
+            label: `Blocked Local ${idx}`,
+            kind: 'local',
+            visibility: 'private',
+            rootDir,
+          },
+        }),
+      })
+      expect(resp.status, `Expected 400 for rootDir=${rootDir}`).toBe(400)
+      expect(await resp.json()).toMatchObject({ error: { code: 'INVALID_PATH' } })
+      expect(runtime.dataGovernance.catalog.getRemote(remoteId)).toBeUndefined()
+    }
+
+    // 2. Relative `.data/remotes/...` and `.data//remotes/...` normalize cleanly under runtimeDataDir
+    const relResp = await runtime.app.request('/api/data/v1/remotes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        remote: {
+          id: 'rel-local-mirror',
+          label: 'Relative Local Mirror',
+          kind: 'local',
+          visibility: 'private',
+          rootDir: '.data//remotes/private-mirror',
+        },
+      }),
+    })
+    expect(relResp.status).toBe(201)
+    const relBody = await relResp.json() as { remote: { rootDir: string } }
+    expect(relBody.remote.rootDir).toBe(join(directory, 'remotes', 'private-mirror'))
+
+    // 3. Operator-allowlisted external NAS subdirectories (via option AND CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS env) succeed for upsert + push
+    const envNasSubdir = join(envNasBase, 'env-hospital-mirror')
+    const envNasResp = await runtime.app.request('/api/data/v1/remotes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        remote: {
+          id: 'env-nas-mirror',
+          label: 'Env Allowlisted NAS Mirror',
+          kind: 'local',
+          visibility: 'private',
+          rootDir: envNasSubdir,
+        },
+      }),
+    })
+    expect(envNasResp.status).toBe(201)
+    const nasSubdir = join(allowedNasBase, 'hospital-mirror')
+    const nasResp = await runtime.app.request('/api/data/v1/remotes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({
+        remote: {
+          id: 'nas-mirror',
+          label: 'Allowlisted NAS Mirror',
+          kind: 'local',
+          visibility: 'private',
+          rootDir: nasSubdir,
+        },
+      }),
+    })
+    expect(nasResp.status).toBe(201)
+    const nasPush = await runtime.app.request('/api/data/v1/remotes/nas-mirror/push', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({ packId: 'cn-renhe-general', version: '2026-12-01.r1' }),
+    })
+    expect(nasPush.status).toBe(200)
+
+    // 4. Defense-in-depth: pre-existing tampered out-of-bounds local remote row in SQLite catalog is STILL blocked on test, discover, push, and pull
+    runtime.dataGovernance.catalog.upsertRemote({
+      id: 'tampered-local-row',
+      label: 'Tampered Local Row',
+      kind: 'local',
+      visibility: 'private',
+      rootDir: outsideBase,
+    })
+
+    const tamperedTest = await runtime.app.request('/api/data/v1/remotes/tampered-local-row/test', {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin: 'http://localhost' },
+    })
+    expect(tamperedTest.status).toBe(200)
+    expect(await tamperedTest.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('outside allowed directories'),
+    })
+
+    const tamperedDiscover = await runtime.app.request('/api/data/v1/remotes/tampered-local-row/packs', {
+      headers: { cookie: adminCookie },
+    })
+    expect(tamperedDiscover.status).toBe(400)
+    expect(await tamperedDiscover.json()).toMatchObject({ error: { code: 'INVALID_PATH' } })
+
+    const tamperedPush = await runtime.app.request('/api/data/v1/remotes/tampered-local-row/push', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({ packId: 'cn-renhe-general', version: '2026-12-01.r1' }),
+    })
+    expect(tamperedPush.status).toBe(400)
+    expect(await tamperedPush.json()).toMatchObject({ error: { code: 'INVALID_PATH' } })
+
+    const tamperedPull = await runtime.app.request('/api/data/v1/remotes/tampered-local-row/pull', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'http://localhost' },
+      body: JSON.stringify({ packId: 'cn-renhe-general', version: '2026-12-01.r1' }),
+    })
+    expect(tamperedPull.status).toBe(400)
+    expect(await tamperedPull.json()).toMatchObject({ error: { code: 'INVALID_PATH' } })
   })
 })

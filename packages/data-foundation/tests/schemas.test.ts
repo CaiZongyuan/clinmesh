@@ -279,10 +279,10 @@ describe('Asset Manifest & De-identification Attestation schemas', () => {
       ).toBe(false)
     }
 
-    // Mismatched packKind between pack manifest and assetManifest is rejected
+    // Mismatched packKind, packId, or version between pack manifest and assetManifest is rejected
     const mismatchedKind = clinMeshPackManifestSchema.safeParse({
       schemaVersion: 'clinmesh.pack.v1',
-      packId: 'valid-pack',
+      packId: 'clinmesh.synthetic.outpatient-cohort',
       version: '1.0.0',
       packKind: 'case-pack',
       assetManifest: makeSyntheticManifest({ packKind: 'dataset-package' }),
@@ -291,6 +291,30 @@ describe('Asset Manifest & De-identification Attestation schemas', () => {
       createdAt: '2026-12-01T08:00:00Z',
     })
     expect(mismatchedKind.success).toBe(false)
+
+    const mismatchedId = clinMeshPackManifestSchema.safeParse({
+      schemaVersion: 'clinmesh.pack.v1',
+      packId: 'other-pack-id',
+      version: '1.0.0',
+      packKind: 'dataset-package',
+      assetManifest: makeSyntheticManifest({ id: 'clinmesh.synthetic.outpatient-cohort', version: '1.0.0' }),
+      payloadFiles: [],
+      mediaRefs: [],
+      createdAt: '2026-12-01T08:00:00Z',
+    })
+    expect(mismatchedId.success).toBe(false)
+
+    const mismatchedVersion = clinMeshPackManifestSchema.safeParse({
+      schemaVersion: 'clinmesh.pack.v1',
+      packId: 'clinmesh.synthetic.outpatient-cohort',
+      version: '2.0.0',
+      packKind: 'dataset-package',
+      assetManifest: makeSyntheticManifest({ id: 'clinmesh.synthetic.outpatient-cohort', version: '1.0.0' }),
+      payloadFiles: [],
+      mediaRefs: [],
+      createdAt: '2026-12-01T08:00:00Z',
+    })
+    expect(mismatchedVersion.success).toBe(false)
   })
 
   it('parses YAML, JSON, and flow-style YAML manifests identically via parseManifestYamlOrJson', () => {

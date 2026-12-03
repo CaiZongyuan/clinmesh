@@ -1115,6 +1115,23 @@ describe('M7a Optional L4 Agent Mirage module', () => {
             fauxToolCall('mirage_exec', { command: 'cat /data/reference/status.json' }),
           ], { stopReason: 'toolUse' })
         }
+        if (doctorStep === 4) {
+          return fauxAssistantMessage([
+            fauxToolCall('mirage_exec', { command: 'clinmesh ops describe doctor.case.get' }),
+          ], { stopReason: 'toolUse' })
+        }
+        if (doctorStep === 5) {
+          return fauxAssistantMessage([
+            fauxToolCall('mirage_exec', { command: 'clinmesh ops run doctor.queue.list' }),
+          ], { stopReason: 'toolUse' })
+        }
+        if (doctorStep === 6) {
+          return fauxAssistantMessage([
+            fauxToolCall('mirage_exec', {
+              command: `clinmesh ops run encounter.diagnosis.draft.set --params '{"encounterId":"enc-other"}' --body '{"encounterVersion":"1","expectedDraftVersion":0,"entries":[]}'`,
+            }),
+          ], { stopReason: 'toolUse' })
+        }
         return fauxAssistantMessage([fauxText('已完成医生只读探索核查。')])
       },
     })
@@ -1258,6 +1275,45 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       const doctorRefExec = JSON.parse(doctorToolOutputs[2]!) as { exitCode: number; stdout: string }
       expect(doctorRefExec.exitCode).toBe(0)
       expect(doctorRefExec.stdout).toContain('cn-renhe-general')
+
+      // `clinmesh ops describe` remains available in inspect-only exploration mode
+      const doctorDescribeExec = JSON.parse(doctorToolOutputs[3]!) as { exitCode: number; stdout: string }
+      expect(doctorDescribeExec.exitCode).toBe(0)
+      expect(JSON.parse(doctorDescribeExec.stdout)).toMatchObject({ id: 'doctor.case.get', risk: 'read' })
+
+      // Cross-patient reads (`doctor.queue.list`) and non-high-risk writes (`encounter.diagnosis.draft.set`)
+      // via `clinmesh ops run` MUST be hard-blocked in `mirage_exec` inspect-only mode and audited.
+      const doctorCrossPatientExec = JSON.parse(doctorToolOutputs[4]!) as { exitCode: number; stdout: string; stderr?: string }
+      expect(doctorCrossPatientExec.exitCode).toBe(1)
+      expect(doctorCrossPatientExec.stderr).toContain('READ_ONLY_EXPLORATION_MODE')
+      expect(doctorCrossPatientExec.stdout).toBe('')
+
+      const doctorWriteExec = JSON.parse(doctorToolOutputs[5]!) as { exitCode: number; stdout: string; stderr?: string }
+      expect(doctorWriteExec.exitCode).toBe(1)
+      expect(doctorWriteExec.stderr).toContain('READ_ONLY_EXPLORATION_MODE')
+      expect(doctorWriteExec.stdout).toBe('')
+
+      const bridgeAuditRows = new AuditQuery(enabledRuntime.database)
+        .list({ workspaceId: 'workspace-demo', epoch: 'epoch-1' })
+        .filter(row => row.operation === 'agent.mirage.operation')
+      const bridgeAuditOutcomes = bridgeAuditRows.map((row) => {
+        const auditEvent = enabledRuntime.fhir.read(
+          { workspaceId: 'workspace-demo', epoch: 'epoch-1' },
+          'AuditEvent',
+          row.auditId,
+        ) as {
+          entity?: Array<{ detail?: Array<{ type?: { text?: string }; valueString?: string }> }>
+        }
+        return Object.fromEntries(
+          (auditEvent.entity?.[0]?.detail ?? []).map(item => [item.type?.text ?? '', item.valueString ?? '']),
+        )
+      })
+      expect(bridgeAuditOutcomes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ operationId: 'doctor.queue.list', outcome: 'read-only-blocked' }),
+          expect.objectContaining({ operationId: 'encounter.diagnosis.draft.set', outcome: 'read-only-blocked' }),
+        ]),
+      )
     } finally {
       await enabledRuntime.close()
     }

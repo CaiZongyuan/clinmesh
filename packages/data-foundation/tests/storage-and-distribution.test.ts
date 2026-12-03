@@ -2117,4 +2117,104 @@ describe('HuggingFace, S3, HTTPS remote adapters & DataPackManager E2E lifecycle
     ).rejects.toThrow(/PACK_IMMUTABLE_VERSION_CONFLICT/)
     expect(await readFile(join(firstInstall.payloadDir, 'case.json'), 'utf8')).toContain('original')
   })
+
+  it('rejects bundles whose packId/version disagree with assetManifest.id/version across pack, verify, and install', async () => {
+    const workDir = makeTempDir('clinmesh-pack-coord-mismatch-')
+    const catalog = openDataCatalogStore({ databasePath: join(workDir, 'catalog.sqlite') })
+    openStores.push(catalog)
+    const blobStore = new LocalFsBlobStore(join(workDir, 'blobs'))
+    const credStore = new RemoteCredentialStore({ filePath: join(workDir, 'creds.json'), env: {} })
+    const remoteDir = join(workDir, 'remote')
+    catalog.upsertRemote({
+      id: 'local-coord',
+      label: 'Local Coord',
+      kind: 'local',
+      visibility: 'private',
+      rootDir: remoteDir,
+    })
+
+    const srcDir = join(workDir, 'src')
+    const validBundleDir = join(workDir, 'valid-bundle')
+    await mkdir(srcDir, { recursive: true })
+    await writeFile(join(srcDir, 'case.json'), '{"ok":true}', 'utf8')
+
+    // 1. packDirectoryToBundle refuses mismatched assetManifest.id or assetManifest.version BEFORE writing any files/dirs
+    const badPackIdDir = join(workDir, 'bad-pack-id')
+    await expect(
+      packDirectoryToBundle({
+        sourceDir: srcDir,
+        outputDir: badPackIdDir,
+        packId: 'outer-pack',
+        version: '1.0.0',
+        packKind: 'case-pack',
+        assetManifest: makeAssetManifest({ id: 'different-asset', version: '1.0.0' }),
+      }),
+    ).rejects.toThrow(/PACK_IDENTITY_MISMATCH/)
+    expect(existsSync(badPackIdDir)).toBe(false)
+
+    const badPackVerDir = join(workDir, 'bad-pack-ver')
+    await expect(
+      packDirectoryToBundle({
+        sourceDir: srcDir,
+        outputDir: badPackVerDir,
+        packId: 'outer-pack',
+        version: '1.0.0',
+        packKind: 'case-pack',
+        assetManifest: makeAssetManifest({ id: 'outer-pack', version: '2.0.0' }),
+      }),
+    ).rejects.toThrow(/PACK_IDENTITY_MISMATCH/)
+    expect(existsSync(badPackVerDir)).toBe(false)
+
+    // 2. Hand-crafted bundle with matching checksums.json SHA-256 but mismatched assetManifest coordinates MUST fail verification & installation with zero catalog pollution
+    const packed = await packDirectoryToBundle({
+      sourceDir: srcDir,
+      outputDir: validBundleDir,
+      packId: 'outer-pack',
+      version: '1.0.0',
+      packKind: 'case-pack',
+      assetManifest: makeAssetManifest({ id: 'outer-pack', version: '1.0.0' }),
+    })
+
+    const craftedManifest = {
+      ...packed.manifest,
+      assetManifest: {
+        ...packed.manifest.assetManifest,
+        id: 'rogue-asset',
+        version: '9.9.9',
+      },
+    }
+    const craftedManifestJson = `${JSON.stringify(craftedManifest, null, 2)}\n`
+    const craftedManifestSha = computeSha256Hex(craftedManifestJson)
+    const craftedChecksums = {
+      ...packed.checksums,
+      manifestSha256: craftedManifestSha,
+    }
+    await writeFile(join(validBundleDir, 'manifest.json'), craftedManifestJson, 'utf8')
+    await writeFile(join(validBundleDir, 'checksums.json'), `${JSON.stringify(craftedChecksums, null, 2)}\n`, 'utf8')
+
+    await expect(verifyBundleDirectory(validBundleDir)).rejects.toThrow(/must match assetManifest\.id/)
+
+    const mgr = new DataPackManager({
+      catalog,
+      blobStore,
+      credentialStore: credStore,
+      packsRootDir: join(workDir, 'packs'),
+    })
+    await expect(mgr.installFromBundleDir(validBundleDir)).rejects.toThrow(/must match assetManifest\.id/)
+    expect(catalog.getAsset('outer-pack', '1.0.0')).toBeUndefined()
+    expect(catalog.getAsset('rogue-asset', '9.9.9')).toBeUndefined()
+
+    // Also place the crafted bundle directly on the local remote -> installFromRemote MUST reject it too
+    const remotePackDir = join(remoteDir, 'packs', 'outer-pack', '1.0.0')
+    await mkdir(join(remotePackDir, 'payload'), { recursive: true })
+    await writeFile(join(remotePackDir, 'payload', 'case.json'), '{"ok":true}', 'utf8')
+    await writeFile(join(remotePackDir, 'manifest.json'), craftedManifestJson, 'utf8')
+    await writeFile(join(remotePackDir, 'checksums.json'), `${JSON.stringify(craftedChecksums, null, 2)}\n`, 'utf8')
+
+    await expect(
+      mgr.installFromRemote({ remoteId: 'local-coord', packId: 'outer-pack', version: '1.0.0' }),
+    ).rejects.toThrow(/must match assetManifest\.id/)
+    expect(catalog.getAsset('outer-pack', '1.0.0')).toBeUndefined()
+    expect(catalog.getAsset('rogue-asset', '9.9.9')).toBeUndefined()
+  })
 })

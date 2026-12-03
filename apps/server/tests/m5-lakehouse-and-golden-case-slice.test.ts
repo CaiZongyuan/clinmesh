@@ -274,6 +274,9 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dirA, 'hospital.sqlite'),
+      dataGovernance: {
+        allowedLocalRemoteRoots: [sharedRemoteRoot],
+      },
       demoPassword: passwordA,
       enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
       migrationMode: 'apply',
@@ -481,6 +484,9 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dirB, 'hospital.sqlite'),
+      dataGovernance: {
+        allowedLocalRemoteRoots: [sharedRemoteRoot],
+      },
       demoPassword: passwordB,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
@@ -1266,7 +1272,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
           label: 'Public Blocked Remote',
           kind: 'local',
           visibility: 'public',
-          rootDir: join(dir, 'public-remote'),
+          rootDir: join(dir, 'runtime-data', 'public-remote'),
         },
       }),
     })

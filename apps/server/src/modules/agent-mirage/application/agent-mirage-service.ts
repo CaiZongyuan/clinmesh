@@ -94,6 +94,16 @@ function hashApprovalToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
 }
 
+function createErrorOperationClient(
+  code: string,
+  message: string,
+  status: number,
+): OperationClient {
+  return {
+    dispatch: async () => Response.json({ error: { code, message } }, { status }),
+  }
+}
+
 export class AgentMirageService implements AgentMiragePort {
   readonly #dataGovernance: DataGovernancePort
   readonly #visibleCaseReader: VisibleCaseReader
@@ -256,27 +266,29 @@ export class AgentMirageService implements AgentMiragePort {
 
     const parsedRequest = agentMirageExecRequestSchema.parse(input.request)
     const { actor, headers } = input
+    const inspectOnly = input.cliMode === 'inspect-only'
 
-    const operationClient: OperationClient = this.#operationClient ?? {
-      dispatch: async () => Response.json(
-        {
-          error: {
-            code: 'OPERATION_CLIENT_UNAVAILABLE',
-            message: 'Internal HIS OperationClient is not attached yet',
-          },
-        },
-        { status: 503 },
-      ),
-    }
+    const operationClient: OperationClient = inspectOnly
+      ? createErrorOperationClient(
+          'READ_ONLY_EXPLORATION_MODE',
+          'HIS operation dispatch is disabled in read-only exploration mode',
+          403,
+        )
+      : (this.#operationClient ?? createErrorOperationClient(
+          'OPERATION_CLIENT_UNAVAILABLE',
+          'Internal HIS OperationClient is not attached yet',
+          503,
+        ))
 
     const trustedOrigin = this.#resolveTrustedOrigin(headers)
-    // Forward ONLY the cookie authenticated by `identity.resolveSessionContext`.
-    // Never forward raw unverified `Authorization` headers to avoid identity split.
-    const cookie = headers.get('cookie') ?? undefined
-    const requestApprovalToken = parsedRequest.approvalToken
+    // Forward ONLY the cookie authenticated by `identity.resolveSessionContext` in full CLI mode.
+    // Never forward credentials in read-only `inspect-only` mode, and never forward raw `Authorization` headers.
+    const cookie = inspectOnly ? undefined : (headers.get('cookie') ?? undefined)
+    const requestApprovalToken = inspectOnly ? undefined : parsedRequest.approvalToken
 
     const cli = createClinMeshVirtualCli({
       operationClient,
+      allowOpsRun: !inspectOnly,
       auth: {
         origin: trustedOrigin,
         actorId: actor.actorId,

@@ -478,6 +478,7 @@ export interface AgentMirageToolBridgePort {
   exec(input: {
     readonly actor: ActorContext
     readonly headers: Headers
+    readonly cliMode?: 'full' | 'inspect-only' | undefined
     readonly request: {
       readonly command: string
       readonly encounterId?: string | undefined

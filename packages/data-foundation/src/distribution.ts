@@ -202,6 +202,16 @@ async function cancelBodyQuietly(resp: Response): Promise<void> {
 
 export async function packDirectoryToBundle(input: PackDirectoryInput): Promise<PackBundleResult> {
   const assetManifest = clinMeshAssetManifestSchema.parse(input.assetManifest)
+  if (input.packId !== assetManifest.id) {
+    throw new Error(
+      `PACK_IDENTITY_MISMATCH: packId "${input.packId}" must match assetManifest.id "${assetManifest.id}"`,
+    )
+  }
+  if (input.version !== assetManifest.version) {
+    throw new Error(
+      `PACK_IDENTITY_MISMATCH: version "${input.version}" must match assetManifest.version "${assetManifest.version}"`,
+    )
+  }
   if (input.packKind !== assetManifest.packKind) {
     throw new Error(
       `PACK_KIND_MISMATCH: packKind "${input.packKind}" does not match assetManifest.packKind "${assetManifest.packKind}"`,
