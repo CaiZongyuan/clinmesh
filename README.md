@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/pnpm-11.17.0-F69220?style=flat&logo=pnpm&logoColor=white" alt="pnpm 11.17.0" />
 </p>
 
-[在线产品与文档门户 ↗](https://caizongyuan.github.io/clinmesh/) · [核心能力](#核心能力) · [系统架构](#系统架构) · [仓库结构](#仓库结构) · [快速开始](#快速开始) · [人机协同与 Agent CLI](#人机协同与-agent-cli) · [文档导航](#业务本体与文档导航) · [数据与安全](#数据与安全红线)
+[在线产品与文档门户 ↗](https://caizongyuan.github.io/clinmesh/) · [核心能力](#核心能力) · [快速开始](#快速开始) · [核心配置](#核心配置) · [系统架构](#系统架构) · [仓库结构](#仓库结构) · [人机协同与 Agent CLI](#人机协同与-agent-cli) · [文档导航](#业务本体与文档导航) · [数据与安全](#数据与安全红线)
 
 </div>
 
@@ -46,6 +46,84 @@ ClinMesh 以医院真实岗位交接为核心，在单一共享业务内核上�
 | **住院与同台 PCI 手术** | 登记员、病区护士、住院医生、病案人员 | 住院证转收与直接入院、分床与三方转科、长期／临时／PRN 医嘱校对与给药、手术六要素与知情同意、同台造影转 PCI、台内基数用药与耗材净差额核实、出区清床与病案首页归档 | [住院与手术流程](docs/architecture/inpatient-workflows.md) |
 | **收费结算与合成医保** | 收费员 | 费用预览、成功／拒绝／结果未知三种支付模拟、多费用合并收款与逐分配原路退款、住院预交金与首次冻结结算、品规级甲乙丙医保待遇与结算后关联更正 | [收费、结算与医保](docs/architecture/billing-and-insurance.md) |
 | **临床决策、质控与 DRG** | 医生、病案人员、医保办 | 六项确定性临床风险算子、心血管及术后医嘱组套预筛、58 份锁定临床指南专题、四关口双层事中质控与受审计 `Clinical Override`；按配置启用 CHS-DRG 3.0 预分组、归档冻结与模拟核定 | [临床决策支持与质控](docs/architecture/clinical-decision-support.md) · [CHS-DRG 启用](docs/guides/deployment.md#运行时-drg-规则启用) |
+
+## 快速开始
+
+### 1. 环境准备与安装
+
+- **Node.js `>=24.9.0` 与 pnpm `11.17.0`**：仓库 [`.npmrc`](.npmrc) 开启了 `engine-strict=true`，Node 版本低于 `24.9.0` 时 `pnpm install` 会直接报错退出；系统默认若为旧版 Node，可用 `pnpm runtime set node 24 -g`（或 `nvm` / `fnm`）切换后再执行安装。
+- **原生模块与首次联网下载**：数据库驱动 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）。首次启动会自动同步约 300–400 MB 离线资料（ICD-10、医保药品、`laboratory-cn`、五目录 r3 / OpenDRG 离线包与 58 份锁定临床指南），耗时约数分钟；经代理访问公网时在命令前附加 `NODE_USE_ENV_PROXY=1`。
+
+```sh
+git clone https://github.com/CaiZongyuan/clinmesh.git
+cd clinmesh
+pnpm install
+cp .env.example .env
+```
+
+### 2. 按场景选择启动方式
+
+| 使用场景 | 启动命令 | 访问地址 | 说明与依赖关系 |
+| --- | --- | --- | --- |
+| **一键体验 / 后端开发** | `pnpm dev:server` | `http://127.0.0.1:51868/` | 构建前端、执行 `db:prepare`（迁移并同步离线目录与指南），随后启动 Hono 服务并 seed 演示账号；**单终端即可完整使用**，前端无热更新 |
+| **前端开发（热更新联调）** | 终端 1 `pnpm dev:server`<br>终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 运行 Vite HMR 并将 `/api`、`/fhir` 代理至 `51868`，**不能脱离 `dev:server` 独立启动** |
+| **局域网体验（一体化）** | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端同时拉起后端与 Vite（`0.0.0.0:51888`）并注入 `CLINMESH_TRUSTED_ORIGINS`，多网卡/WSL 可设 `CLINMESH_LAN_IP`；**勿与 `dev:server` 同时运行** |
+| **二次快速重启后端** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 重新构建前端并仅执行数据库迁移（跳过参考库与指南同步核对），适合离线资料已就绪后的日常重启 |
+| **生产构建直跑** | `pnpm build`<br>`pnpm --filter @clinmesh/server db:migrate`<br>`pnpm --filter @clinmesh/server start` | `http://127.0.0.1:51868/` | `start` 仅校验 schema 不自动迁移，必须先执行 `db:migrate` |
+| **本地文档门户预览** | `pnpm docs:dev` | 终端打印地址 | 本地预览 Rspress 交互式产品与文档门户（线上版见 [caizongyuan.github.io/clinmesh](https://caizongyuan.github.io/clinmesh/)） |
+
+> [!NOTE]
+> **为什么同时运行 `pnpm dev:server` 和 `pnpm dev:web` 会看到两个前端界面？**`pnpm dev:server` 在 `51868` 端口既提供后端 API，也直接托管已构建好的 Web 静态页；`pnpm dev:web` 在 `51888` 端口提供带热更新的 Vite 前端并把 API 代理到 `51868`。**仅体验或调试后端时，只启动 `pnpm dev:server` 访问 `http://127.0.0.1:51868/` 即可；开发前端页面时再另开 `pnpm dev:web`，并统一访问 `http://127.0.0.1:51888/`**。
+
+### 3. 启动验证与首次体验
+
+1. **检查服务健康状态**：确认返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（`/fhir/R5/metadata` 需登录后访问）：
+
+```sh
+curl http://127.0.0.1:51868/api/health
+```
+
+2. **首次登录准备患者数据（必做）**：全新数据库初始化后**没有待诊患者**，直接用医生登录会看到空诊室。全部 10 个演示账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`），推荐按以下顺序上手：
+   - 先用管理员 `admin@demo.clinmesh.local` 登录，进入「模拟数据」一键准备 **固定 PCI 黄金病例** 或五例心肾专病 `Authored Case Pack`（无需外部 AI 模型即可走通完整门诊与住院闭环，完整演练见 [PCI 黄金病例演示](docs/guides/pci-demo.md)）。
+   - 再切换岗位账号（如 `registrar`、`triage`、`doctor`、`cashier`、`pharmacist`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance`，后缀均为 `@demo.clinmesh.local`，完整清单见 [部署指南](docs/guides/deployment.md#5-启动并验证)）体验院内交接。
+3. **配置 AI 助手与语音（可选）**：首次进入时默认未接入外部模型，打开界面「设置 → 模型与服务商」即可直接切换 `mock` 模式体验，或配置浏览器端 BYOK（OpenAI 兼容 / Anthropic / Gemini，密钥仅保存在浏览器本地并通过请求头转发，不写入服务端数据库）；也可按下方说明在 `.env` 开启服务端默认模型、本地 CLI 模型或阿里云百炼语音。
+
+## 核心配置
+
+复制 `.env.example` 生成的 `.env` 即可零改动启动基础演示。高频开关速查如下，完整参数说明（含 13 项语音限流、DRG 审核配置、模型用量上限与 SQLite 运维）由唯一 owner [部署指南](docs/guides/deployment.md) 维护：
+
+| 分组 | 关键变量 / 配置方式 | 摘要与生效条件 |
+| --- | --- | --- |
+| **基础必填与端口** | `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DEMO_PASSWORD`、`CLINMESH_DATABASE_PATH`、`CLINMESH_HOST` / `CLINMESH_PORT` | 两个 Secret ≥32 字符、密码 ≥12 字符、数据库禁止 `:memory:`，默认 `127.0.0.1:51868`（见 [创建环境文件](docs/guides/deployment.md#2-创建环境文件)） |
+| **AI 模型（前端 BYOK）** | Web 界面「设置 → 模型与服务商」 | 免改 `.env`，直接选 `openai-compatible` / `anthropic` / `gemini` / `mock`；接本地 Ollama 或内网网关须配下方白名单 |
+| **本地/内网模型白名单** | `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` | 默认拦截 `localhost`、内网 IP 与 `http://`（`LLM_SSRF_BLOCKED`）；接入本地模型须显式放行（如 `localhost:11434`）并重启 |
+| **本机 CLI 模型发现** | `CLINMESH_LOCAL_CLI_PROVIDERS=true` | 默认 `false`；开启重启后开放本机 `pi` / `claude` / `codex` CLI 模型源 |
+| **服务端默认 AI（可选）** | `CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL`、`CLINMESH_AI_INVESTIGATION_MODEL`（及可选 `CLINMESH_AI_CONSULTATION_MODEL`） | 启用服务端默认模型时**前四项必须同时配置**（见 [AI 模型配置](docs/guides/deployment.md#4-配置-ai-模型与语音交互可选)） |
+| **百炼语音（可选）** | `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY`）、`BAILIAN_TTS_VOICE` | 未配置自动降级浏览器 Web Speech API |
+| **指南全文检索** | `CLINMESH_GUIDELINE_DEPLOYMENT_POLICY=internal-testing` | 默认 `default` 下 58 份指南可检索数为 `0`，本地测试须显式设为 `internal-testing` 并重启（见 [免费指南全文同步](docs/guides/deployment.md#免费指南全文同步)） |
+| **CHS-DRG 3.0 分组** | `CLINMESH_DRG_RULES_DIRECTORY` 与 `CLINMESH_DRG_RULES_REVIEW_PATH` | 默认仅离线核验；在 `.env` 同时取消两项注释并重启即可启用（见 [运行时 DRG 规则启用](docs/guides/deployment.md#运行时-drg-规则启用)） |
+
+<details>
+<summary>展开查看可选素材同步命令与常见启动排障</summary>
+
+**按需同步参考库与影像／病理素材**（未安装素材时系统照常启动，放射／病理仅显示“本院当前未开展”）：
+
+```sh
+pnpm reference:sync -- --check   # 只读核对 ICD-10 / 药品 / 检验参考库
+pnpm guidelines:prepare -- --check  # 核对 58 份临床指南库
+pnpm imaging:sync                # 拉取公开去标识胸片 / 胸部 CT DICOM（代理加 NODE_USE_ENV_PROXY=1）
+pnpm pathology:sync              # 拉取公开去标识乳腺病理切片（约 1.2 GB）
+```
+
+**常见启动排障**：
+
+- **`pnpm install` 报 Node 版本不兼容**：`.npmrc` 强制校验 `node >= 24.9.0`，请先切换至 Node 24（如 `pnpm runtime set node 24 -g` 并确保其 `bin` 目录在 `PATH` 前部）再安装。
+- **首次 `pnpm dev:server` 卡在下载或报网络超时**：首次需下载约 300–400 MB 参考与指南数据；使用代理时请运行 `NODE_USE_ENV_PROXY=1 pnpm dev:server`。
+- **接入本地 Ollama / LM Studio 报 `LLM_SSRF_BLOCKED`**：在 `.env` 配置 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434`（按实际主机与端口调整）并重启后端。
+- **端口 `51868` 或 `51888` 被占用**：勿同时运行 `pnpm dev:server` 与 `pnpm dev:lan`（`dev:lan` 已自带后端与前端）；仅独立运行 `dev:server` 或生产 `start` 时可通过 `.env` 中的 `CLINMESH_PORT` 更换后端端口（`dev:web` / `dev:lan` 的 Vite 代理固定指向 `127.0.0.1:51868` 且前端端口固定为 `51888`）。
+- **生产 `pnpm --filter @clinmesh/server start` 启动即报错退出**：生产入口只校验 schema 而不隐式迁移，须先执行 `pnpm --filter @clinmesh/server db:migrate`。
+
+</details>
 
 ## 系统架构
 
@@ -116,27 +194,6 @@ ClinMesh 采用 pnpm workspace 与 Turborepo 组织 TypeScript monorepo：
 | `scripts/` | 归类为 `ci/`、`dev/`、`verify/` 的 CI 编排、本地开发与边界／UI／文档／本体门禁脚本 |
 
 包依赖方向固定为 `contracts -> core` 与 `ontology`，`ui` 保持业务无关独立（不依赖 `core`、`ontology` 或医院领域概念），详见 [前端架构](docs/architecture/frontend-architecture.md)。
-
-## 快速开始
-
-环境要求：Node.js `>=24.9.0` 与 pnpm `11.17.0`（由 `packageManager` 固定，可通过 Corepack 自动切换）。
-
-```sh
-pnpm install
-cp .env.example .env
-pnpm dev:server
-```
-
-| 入口与命令 | 默认地址 / 说明 |
-| --- | --- |
-| `pnpm dev:server` | 自动构建 Web、迁移 SQLite、准备参考目录与指南库、seed 演示账号并监听 `http://127.0.0.1:51868/` |
-| `pnpm dev:web` | 另开终端启动前端热更新开发服务器 `http://127.0.0.1:51888/` |
-| `pnpm dev:lan` | 启动局域网访问体验模式 |
-| `pnpm docs:dev` | 本地预览 Rspress 交互式产品与文档门户（线上版见 [caizongyuan.github.io/clinmesh](https://caizongyuan.github.io/clinmesh/)） |
-| **默认演示账号** | `doctor@demo.clinmesh.local` / `.env` 中 `CLINMESH_DEMO_PASSWORD`（从 `.env.example` 复制时默认 `ClinMesh-demo-password-2026!`），全部 10 个岗位账号见 [部署指南](docs/guides/deployment.md) |
-
-> [!TIP]
-> 默认环境首次启动需要联网，自动同步疾病、药品与检验目录、固定版本的五目录 r3 与 OpenDRG 2026-10-20 资料及 58 份锁定临床指南快照，无需人工导入。固定 PCI 病例与五例心肾专病 `Authored Case Pack` 无需配置外部 AI 模型即可离线跑通完整门诊与住院闭环；DRG 资料默认仅做离线核验，如需启用 CHS-DRG 3.0 预分组、归档冻结与医保办模拟核定，请按 [运行时 DRG 规则启用](docs/guides/deployment.md#运行时-drg-规则启用) 配置。生产直跑、局域网访问、AI 模型与百炼语音密钥配置同见 [部署指南](docs/guides/deployment.md)。
 
 ## 人机协同与 Agent CLI
 
