@@ -128,6 +128,7 @@ import {
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
 import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
+import type { ApplicationsPort } from './modules/applications/ports.ts'
 import type { DrgCnService } from './modules/drg-cn/index.ts'
 import type { FhirInteropPort } from './modules/fhir-interop/ports.ts'
 import type { LakehousePort } from './modules/lakehouse/ports.ts'
@@ -191,7 +192,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** 显式覆盖本运行时启用的模块集合（用于控制如 `drg-cn` 等可选模块开关）。 */
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
-  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage', OptionalModuleLoaderFn>>
+  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' | 'applications', OptionalModuleLoaderFn>>
   diseasePackDirs?: readonly string[]
   diseasePacks?: readonly unknown[]
   diseasePackVerifyFingerprint?: boolean
@@ -253,6 +254,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let billingRef: BillingService | undefined
   let drgCn: DrgCnService | undefined
   let voice: VoicePort | undefined
+  let applications: ApplicationsPort | undefined
   let fhirInterop: FhirInteropPort | undefined
   let lakehouse: LakehousePort | undefined
   let agentMirage: AgentMiragePort | undefined
@@ -340,18 +342,20 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'drg-cn',
       'voice',
       'fhir-interop',
+      'applications',
     ]
     const initialEnabledModules: ClinMeshModuleId[] = options.enabledModules === undefined
       ? defaultSeedModules
       : [
           ...DEFAULT_ENABLED_MODULE_IDS,
           ...options.enabledModules.filter(
-            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' => (
+            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' | 'applications' => (
               id === 'drg-cn'
               || id === 'voice'
               || id === 'fhir-interop'
               || id === 'lakehouse'
               || id === 'agent-mirage'
+              || id === 'applications'
             ),
           ),
         ]
@@ -389,6 +393,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const fhirInteropEnabled = activeEnabledModules.includes('fhir-interop')
     const lakehouseEnabled = activeEnabledModules.includes('lakehouse')
     const agentMirageEnabled = activeEnabledModules.includes('agent-mirage')
+    const applicationsEnabled = activeEnabledModules.includes('applications')
     const enabledModuleHostModules: ClinMeshModuleId[] = [
       'identity',
       'hospital-catalog',
@@ -406,6 +411,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(fhirInteropEnabled ? (['fhir-interop'] as const) : []),
       ...(lakehouseEnabled ? (['lakehouse'] as const) : []),
       ...(agentMirageEnabled ? (['agent-mirage'] as const) : []),
+      ...(applicationsEnabled ? (['applications'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
 
@@ -1105,9 +1111,37 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           },
         })
       }],
+      ['applications', async () => {
+        const [{ createApplicationsModule }, { createApplicationsReadAdapter }] = await Promise.all([
+          import('./modules/applications/index.ts'),
+          import('./composition/applications-read-adapter.ts'),
+        ])
+        const readPort = createApplicationsReadAdapter({
+          database,
+          diseasePackRegistry: workflow.diseasePacks.registry,
+          getActiveHospitalPackVersion: workspaceId => {
+            const pack = hospitalCatalog.getActivePack(workspaceId)
+            return `${pack.packId}@${pack.version}`
+          },
+        })
+        return createApplicationsModule({
+          database,
+          runtimeDataDir: resolvedRuntimeDataDir,
+          catalogStore: dataGovernance!.catalog,
+          readPort,
+          onAttach: (port) => {
+            applications = port
+            agentRuntime.attachApplicationsBridge(port)
+          },
+          onDetach: () => {
+            applications = undefined
+            agentRuntime.attachApplicationsBridge(undefined)
+          },
+        })
+      }],
     ])
     if (options.optionalModuleLoaders !== undefined) {
-      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse', 'agent-mirage'] as const) {
+      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse', 'agent-mirage', 'applications'] as const) {
         const override = options.optionalModuleLoaders[moduleId]
         if (override !== undefined) {
           optionalLoader.register(moduleId, override)
@@ -1559,6 +1593,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         return closePromise
       },
       billing,
+      applications,
       caseSimulation,
       cds,
       dataGovernance,

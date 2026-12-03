@@ -16,6 +16,7 @@ export { type AssistantMessageEnter, type AssistantOngoingIndicator, type Assist
 export { ClinicianAssistantSidebar } from './clinician-assistant-sidebar.tsx'
 export { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 export { GenerativeWidgetCard } from './generative-widget.tsx'
+export { LazyOpenUiWidgetRenderer } from './openui/lazy-openui-renderer.tsx'
 export { deleteOpenArtifact, dismissOpenArtifactWake, formatOpenArtifactTypeLabel, getOpenArtifactStatus, OPEN_ARTIFACT_TYPE_CATALOG, openArtifactThumbnailUrl, openOpenArtifact, resetOpenArtifactConfig, restartOpenArtifactDaemon, startOpenArtifactDaemon, stopOpenArtifactDaemon, subscribeOpenArtifactEvents, updateOpenArtifactConfig, updateOpenArtifactMetadata } from './open-artifact-api.ts'
 export { OpenArtifactCard, type OpenArtifactCardTarget, openArtifactTypeIcon } from './open-artifact-card.tsx'
 export { OpenArtifactFrame } from './open-artifact-frame.tsx'

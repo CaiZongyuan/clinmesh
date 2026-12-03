@@ -103,6 +103,7 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   'fhir-interop': { zh: 'FHIR R5 互操作门面', en: 'FHIR R5 Interoperability' },
   lakehouse: { zh: 'DuckLake 科研湖仓分析', en: 'DuckLake Analytical Lakehouse' },
   'agent-mirage': { zh: 'Mirage 虚拟文件系统投影', en: 'Mirage VFS Projection' },
+  applications: { zh: '智能体原生临床应用平台', en: 'Agent-Native Clinical Applications' },
 }
 
 const TIER_META: readonly {
@@ -181,8 +182,15 @@ const PACK_KIND_META: readonly {
     kind: 'environment-bundle',
     titleZh: '环境组合包（Environment Bundle）',
     titleEn: 'Environment Bundle',
-    descriptionZh: '将医院配置、参考目录、指南与病例包锁定为单一可复现环境快照。',
-    descriptionEn: 'Composite environment snapshot locking hospital config, references, guidelines, and case packs together.',
+    descriptionZh: '将医院配置、参考目录、指南、病例包与应用包锁定为单一可复现环境快照。',
+    descriptionEn: 'Composite environment snapshot locking hospital config, references, guidelines, case packs, and app packages together.',
+  },
+  {
+    kind: 'app-package',
+    titleZh: '临床应用包（App Package）',
+    titleEn: 'Clinical App Package',
+    descriptionZh: '便携临床应用定义包（零患者行数据与零 Case Truth，支持 SHA-256 校验与 Fail-Closed 导入）。',
+    descriptionEn: 'Portable Clinical Application bundles (zero patient rows or Case Truth, SHA-256 verified fail-closed import).',
   },
 ]
 

@@ -1,5 +1,7 @@
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
+import { appDetailResponseSchema, appSummarySchema } from '@clinmesh/contracts/applications'
 import type { ArtifactSource } from '@clinmesh/contracts/artifacts'
+import { z } from 'zod'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@clinmesh/ui/components/popover'
@@ -14,6 +16,7 @@ import {
   ExternalLinkIcon,
   LayersIcon,
   Maximize2Icon,
+  PinIcon,
   PlayIcon,
   RefreshCwIcon,
   SparklesIcon,
@@ -120,6 +123,8 @@ export function GenerativeWidgetCard({
   } | null>(null)
   const [exporting, setExporting] = useState(false)
   const [copiedSummary, setCopiedSummary] = useState(false)
+  const [pinPopoverOpen, setPinPopoverOpen] = useState(false)
+  const [pinStatus, setPinStatus] = useState<string | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
   const lastPreviewHtmlRef = useRef<string>('')
@@ -229,6 +234,83 @@ export function GenerativeWidgetCard({
   const handleOpenUiRuntimeError = useCallback((msg: string | null) => {
     setRuntimeError(msg)
   }, [])
+
+  const pinAppsListSchema = z.object({
+    apps: z.array(appSummarySchema),
+  })
+
+  const pinCandidatesQuery = useQuery({
+    queryKey: ['clinical-apps-pin-candidates'],
+    queryFn: async ({ signal }) => {
+      const res = await fetch('/api/apps/v1/apps', { credentials: 'same-origin', signal })
+      if (!res.ok) throw new Error('无法加载个人应用列表')
+      const parsed = pinAppsListSchema.parse(await res.json())
+      return parsed.apps
+        .filter(a => a.shareScope !== 'built-in')
+        .map(a => ({ appId: a.appId, title: a.title }))
+    },
+    enabled: pinPopoverOpen,
+    staleTime: 10_000,
+  })
+
+  const pinMutation = useMutation({
+    mutationFn: async (targetAppId: string | null) => {
+      if (!activeOpenUiProgram) throw new Error('当前 OpenUI 内容尚未就绪')
+      let appId = targetAppId
+      if (!appId) {
+        const createRes = await fetch('/api/apps/v1/apps', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            title: `${resolvedTitle}（自定义应用）`,
+            specialty: 'general',
+            runtimeMode: 'host-native',
+          }),
+        })
+        if (!createRes.ok) throw new Error('新建个人应用失败')
+        const created = appDetailResponseSchema.parse(await createRes.json())
+        appId = created.app.appId
+      }
+      const pinRes = await fetch('/api/apps/v1/pin-openui', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          appId,
+          title: resolvedTitle,
+          program: activeOpenUiProgram,
+          libraryVersion: resolvedLibraryVersion,
+          sources: resolvedSources,
+          sessionId,
+          callId: block.callId,
+        }),
+      })
+      if (!pinRes.ok) throw new Error('钉选到应用失败')
+      return appDetailResponseSchema.parse(await pinRes.json())
+    },
+    onSuccess: (pinned) => {
+      void queryClient.invalidateQueries({ queryKey: ['clinical-apps-list'] })
+      void queryClient.invalidateQueries({ queryKey: ['clinical-apps-pin-candidates'] })
+      setPinStatus(zh ? `已钉选至应用（/apps/${pinned.app.appId}）` : `Pinned to /apps/${pinned.app.appId}`)
+    },
+    onError: (error) => {
+      setPinStatus(error instanceof Error ? error.message : '钉选失败')
+    },
+  })
+
+  const pinCandidates = pinCandidatesQuery.data ?? []
+  const pinLoading = pinCandidatesQuery.isFetching || pinMutation.isPending
+
+  const handleOpenPinPopover = (nextOpen: boolean) => {
+    setPinPopoverOpen(nextOpen)
+    if (nextOpen) setPinStatus(null)
+  }
+
+  const handlePinToTargetApp = (targetAppId: string | null) => {
+    setPinStatus(null)
+    pinMutation.mutate(targetAppId)
+  }
 
   const handleCopyOpenUiSummary = async () => {
     if (!activeOpenUiProgram) return
@@ -375,23 +457,80 @@ export function GenerativeWidgetCard({
         <div className="flex shrink-0 items-center gap-1">
           <ArtifactSourcesPopover sources={resolvedSources} zh={zh} />
           {block.status === 'ready' && isOpenUi ? (
-            <Button
-              aria-label={zh ? '复制结构化文本摘要' : 'Copy structured summary'}
-              className="h-6 gap-1 px-1.5 text-[11px]"
-              data-testid="openui-copy-summary-btn"
-              disabled={!activeOpenUiProgram}
-              onClick={() => { void handleCopyOpenUiSummary() }}
-              size="xs"
-              type="button"
-              variant="ghost"
-            >
-              {copiedSummary ? (
-                <CheckIcon aria-hidden="true" className="size-3 text-success" />
-              ) : (
-                <CopyIcon aria-hidden="true" className="size-3" />
-              )}
-              <span>{copiedSummary ? (zh ? '已复制摘要' : 'Copied') : (zh ? '复制摘要' : 'Copy summary')}</span>
-            </Button>
+            <>
+              <Popover onOpenChange={open => { void handleOpenPinPopover(open) }} open={pinPopoverOpen}>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      aria-label={zh ? '钉选到自定义应用' : 'Pin to Clinical App'}
+                      className="h-6 gap-1 px-1.5 text-[11px]"
+                      data-testid="openui-pin-to-app-btn"
+                      disabled={!activeOpenUiProgram}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    />
+                  }
+                >
+                  <PinIcon aria-hidden="true" className="size-3" />
+                  <span>{zh ? '钉选到应用' : 'Pin to App'}</span>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-72 p-3 text-xs">
+                  <div className="mb-2 font-medium text-foreground">
+                    {zh ? '将此 OpenUI 交互块钉选到自定义应用' : 'Pin OpenUI Block to Clinical App'}
+                  </div>
+                  {pinStatus ? (
+                    <div className="mb-2 rounded-md border bg-muted/40 px-2 py-1.5 text-[11px] text-foreground" data-testid="openui-pin-status">
+                      {pinStatus}
+                    </div>
+                  ) : null}
+                  {pinLoading ? (
+                    <div className="py-2 text-[11px] text-muted-foreground">{zh ? '处理中…' : 'Loading…'}</div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {pinCandidates.map(app => (
+                        <Button
+                          className="justify-start truncate text-xs"
+                          key={app.appId}
+                          onClick={() => { void handlePinToTargetApp(app.appId) }}
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                        >
+                          <PinIcon aria-hidden="true" className="size-3 shrink-0" />
+                          <span className="truncate">{app.title}</span>
+                        </Button>
+                      ))}
+                      <Button
+                        data-testid="openui-pin-new-app-btn"
+                        onClick={() => { void handlePinToTargetApp(null) }}
+                        size="xs"
+                        type="button"
+                      >
+                        <span>{zh ? '新建个人应用并钉选' : 'Create Personal App & Pin'}</span>
+                      </Button>
+                    </div>
+                  )}
+                </PopoverContent>
+              </Popover>
+              <Button
+                aria-label={zh ? '复制结构化文本摘要' : 'Copy structured summary'}
+                className="h-6 gap-1 px-1.5 text-[11px]"
+                data-testid="openui-copy-summary-btn"
+                disabled={!activeOpenUiProgram}
+                onClick={() => { void handleCopyOpenUiSummary() }}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                {copiedSummary ? (
+                  <CheckIcon aria-hidden="true" className="size-3 text-success" />
+                ) : (
+                  <CopyIcon aria-hidden="true" className="size-3" />
+                )}
+                <span>{copiedSummary ? (zh ? '已复制摘要' : 'Copied') : (zh ? '复制摘要' : 'Copy summary')}</span>
+              </Button>
+            </>
           ) : null}
           {block.status === 'ready' && !isOpenUi ? (
             <>

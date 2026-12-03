@@ -32,7 +32,7 @@ export const MOTION_MODES = ['system', 'reduced', 'full'] as const
 export type MotionMode = (typeof MOTION_MODES)[number]
 export type ResolvedMotionMode = 'full' | 'reduced'
 export type AppRailMode = 'rail' | 'expanded' | 'hidden'
-export type AppSpaceId = 'clinical' | 'chat' | 'agents' | 'research' | 'settings'
+export type AppSpaceId = 'clinical' | 'chat' | 'agents' | 'research' | 'apps' | 'settings'
 
 export type LocalizedText = string | Readonly<Record<string, string>>
 

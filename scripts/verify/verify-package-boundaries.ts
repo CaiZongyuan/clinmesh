@@ -44,6 +44,7 @@ export const SERVER_MODULE_LAYER_MAP: Readonly<Record<string, ServerModuleLayer>
   'fhir-interop': 4,
   lakehouse: 4,
   'agent-mirage': 4,
+  applications: 4,
 } as const
 
 export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
@@ -58,6 +59,7 @@ export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
   'voice',
   'settings',
   'data-governance',
+  'applications',
 ])
 
 export interface ExtractedImport {

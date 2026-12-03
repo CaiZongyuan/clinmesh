@@ -15,6 +15,7 @@ import { HighlightText } from '@clinmesh/ui/components/highlight-text'
 import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import { useShortcut } from '@clinmesh/ui/hooks/use-shortcuts'
 import {
+  BlocksIcon,
   BotIcon,
   CheckIcon,
   ClockIcon,
@@ -116,6 +117,10 @@ export function GlobalCommandPalette({
   useShortcut('alt+4', event => {
     event.preventDefault()
     onNavigate('/research')
+  })
+  useShortcut('alt+5', event => {
+    event.preventDefault()
+    onNavigate('/apps')
   })
 
   return (
@@ -255,6 +260,16 @@ export function GlobalCommandPalette({
                   <MicroscopeIcon aria-hidden="true" className="size-4 text-muted-foreground" />
                   <CommandItemText>{zh ? '前往临床科研空间' : 'Go to Clinical Research'}</CommandItemText>
                   <CommandShortcut shortcut="alt+4" />
+                </CommandItem>
+                <CommandItem
+                  keywords={['apps', 'studio', 'custom', 'duckdb', '应用', '自定义', '专病', '工作台']}
+                  label={zh ? '前往自定义临床应用空间' : 'Go to Clinical Apps'}
+                  onSelect={() => { onNavigate('/apps'); closePalette() }}
+                  value="space:apps"
+                >
+                  <BlocksIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                  <CommandItemText>{zh ? '前往自定义临床应用空间' : 'Go to Clinical Apps'}</CommandItemText>
+                  <CommandShortcut shortcut="alt+5" />
                 </CommandItem>
               </CommandGroup>
 

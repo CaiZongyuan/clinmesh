@@ -547,6 +547,111 @@ export interface AgentLakehouseToolBridgePort {
   }>
 }
 
+export interface AgentApplicationsActor {
+  readonly actorId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly roleCode: string
+  readonly displayName?: string
+}
+
+export interface AgentApplicationsToolBridgePort {
+  listApps(actor: AgentApplicationsActor): Promise<{
+    readonly apps: readonly {
+      readonly appId: string
+      readonly slug: string
+      readonly title: string
+      readonly specialty: string
+      readonly runtimeMode: string
+      readonly shareScope: string
+      readonly latestVersionNumber: number
+      readonly publishedVersionNumber: number
+    }[]
+    readonly models: readonly {
+      readonly id: string
+      readonly title: string
+      readonly sourceKind: string
+      readonly grain: string
+      readonly rowCount: number
+      readonly columns: readonly {
+        readonly name: string
+        readonly type: string
+        readonly label: string
+        readonly isDimension: boolean
+        readonly isMetric: boolean
+      }[]
+    }[]
+    readonly playbooks: readonly {
+      readonly id: string
+      readonly title: string
+      readonly category: string
+    }[]
+  }>
+  getAppDetail(
+    actor: AgentApplicationsActor,
+    appId: string,
+    versionNumber?: number,
+  ): Promise<{
+    readonly app: unknown
+    readonly activeVersion: { readonly versionNumber: number; readonly hasCompiledBundle: boolean }
+    readonly manifest: unknown
+    readonly sourceFiles: Record<string, string>
+    readonly validation: unknown
+    readonly telemetry: unknown
+    readonly matchedDiseasePacks: readonly unknown[]
+  }>
+  createApp(
+    actor: AgentApplicationsActor,
+    input: {
+      readonly title: string
+      readonly specialty?: string | undefined
+      readonly runtimeMode?: 'host-native' | 'sandbox-tsx' | undefined
+      readonly manifest?: unknown
+      readonly sourceFiles?: Record<string, string> | undefined
+      readonly changeSummary?: string | undefined
+      readonly authoredByKind?: 'human' | 'agent' | undefined
+    },
+  ): Promise<{
+    readonly app: { readonly appId: string; readonly slug: string; readonly title: string }
+    readonly activeVersion: { readonly versionNumber: number; readonly hasCompiledBundle: boolean }
+    readonly validation: unknown
+  }>
+  saveDraft(
+    actor: AgentApplicationsActor,
+    appId: string,
+    input: {
+      readonly manifest: unknown
+      readonly sourceFiles?: Record<string, string> | undefined
+      readonly changeSummary?: string | undefined
+      readonly authoredByKind?: 'human' | 'agent' | undefined
+      readonly compileTsx?: boolean | undefined
+    },
+  ): Promise<{
+    readonly app: { readonly appId: string }
+    readonly activeVersion: { readonly versionNumber: number; readonly hasCompiledBundle: boolean }
+    readonly validation: unknown
+  }>
+  validateApp(
+    actor: AgentApplicationsActor,
+    appId: string,
+  ): Promise<unknown>
+  compileTsx(
+    actor: AgentApplicationsActor,
+    input: { readonly entryFile?: string | undefined; readonly sourceFiles: Record<string, string> },
+  ): Promise<{
+    readonly ok: boolean
+    readonly bundleBytes: number
+    readonly durationMs: number
+    readonly diagnostics: readonly unknown[]
+  }>
+  runBatchQueries(
+    actor: AgentApplicationsActor,
+    input: { readonly queries: readonly unknown[]; readonly includeProfile?: boolean | undefined },
+  ): Promise<{
+    readonly results: Readonly<Record<string, unknown>>
+  }>
+}
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -612,6 +717,7 @@ export interface AgentSessionsRouterPort {
   attachHttpDispatcher(dispatcher: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
+  attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
   close(): Promise<void>
 }
 
@@ -729,6 +835,7 @@ export interface AgentRuntimePort {
   attachOperationClient(client: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
+  attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
   close(): Promise<void>
 }
 

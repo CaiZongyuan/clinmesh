@@ -34,6 +34,7 @@ catalog:
   '@vitejs/plugin-react': 5.1.1
   class-variance-authority: 0.7.1
   clsx: 2.1.1
+  esbuild: 0.28.2
   hono: 4.13.3
   jsdom: 30.0.1
   lucide-react: 1.33.0

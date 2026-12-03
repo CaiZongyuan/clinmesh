@@ -286,9 +286,19 @@ function buildDynamicModel(
           : api === 'openai-completions' || api === 'openai-responses'
             ? 'https://api.openai.com/v1'
             : 'mock://clinmesh.local')
+  const isZaiReasonableGlm = api === 'openai-completions'
+    && (resolvedBaseUrl.includes('open.bigmodel.cn') || resolvedBaseUrl.includes('api.z.ai'))
+    && /^glm-5\.[34]/i.test(modelId)
   const compat = api === 'anthropic-messages'
     ? resolveAnthropicCompat(overrides.compat, overrides.thinkingMode, overrides.supportsAdaptiveThinking)
     : overrides.compat
+      ?? (isZaiReasonableGlm
+        ? { supportsReasoningEffort: true, thinkingFormat: 'zai', zaiToolStream: true }
+        : undefined)
+  const thinkingLevelMap = overrides.thinkingLevelMap
+    ?? (isZaiReasonableGlm
+      ? { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' }
+      : undefined)
   return {
     id: modelId,
     name: modelId,
@@ -301,9 +311,9 @@ function buildDynamicModel(
     contextWindow: overrides.contextWindow ?? 128_000,
     maxTokens: overrides.maxTokens ?? 8_192,
     ...(compat === undefined ? {} : { compat: compat as NonNullable<Model<Api>['compat']> }),
-    ...(overrides.thinkingLevelMap === undefined
+    ...(thinkingLevelMap === undefined
       ? {}
-      : { thinkingLevelMap: overrides.thinkingLevelMap as NonNullable<Model<Api>['thinkingLevelMap']> }),
+      : { thinkingLevelMap: thinkingLevelMap as NonNullable<Model<Api>['thinkingLevelMap']> }),
     ...(overrides.headers === undefined ? {} : { headers: overrides.headers }),
   }
 }

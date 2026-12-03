@@ -132,6 +132,7 @@ export const packKindSchema = z.enum([
   'case-pack',
   'dataset-package',
   'environment-bundle',
+  'app-package',
 ])
 
 export const assetOriginSchema = z.enum([
@@ -635,6 +636,7 @@ export const environmentBundleSchema = z.object({
   knowledgePackages: z.array(assetVersionRefSchema).default([]),
   casePacks: z.array(assetVersionRefSchema).default([]),
   datasetPackages: z.array(assetVersionRefSchema).default([]),
+  appPackages: z.array(assetVersionRefSchema).default([]),
   createdAt: z.iso.datetime({ offset: true }).optional(),
 }).strict()
 

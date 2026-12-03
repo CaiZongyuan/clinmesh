@@ -9,6 +9,7 @@ export default defineConfig({
     rollupOptions: {
       external: [
         'better-sqlite3',
+        'esbuild',
         /^@duckdb\//,
         /^@struktoai\/mirage-(?:core|node|pi-durable)(?:\/|$)/,
       ],

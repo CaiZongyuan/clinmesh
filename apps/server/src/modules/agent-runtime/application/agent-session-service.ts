@@ -130,6 +130,10 @@ import {
   type ProductionHisToolsBundle,
 } from './agent-his-tools.ts'
 import {
+  createAppBuilderToolsBundle,
+  type AppBuilderToolsBundle,
+} from './app-builder-tools.ts'
+import {
   createPresentationToolsBundle,
   foldPresentationToolArgumentsForTrace,
   parseVerifiedArtifactReceipt,
@@ -168,6 +172,7 @@ import {
 import {
   AgentSessionError,
   ArtifactServiceError,
+  type AgentApplicationsToolBridgePort,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentScopeResolverPort,
@@ -1129,10 +1134,12 @@ export class AgentSessionService {
   readonly #presentationBundle: PresentationToolsBundle
   readonly #openArtifactBundle: OpenArtifactToolsBundle
   readonly #optionalExplorationBundle: OptionalExplorationToolsBundle
+  readonly #appBuilderBundle: AppBuilderToolsBundle
   readonly #devReflection: DevReflectionRuntime
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
   readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
+  readonly #applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined }
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
@@ -1163,10 +1170,12 @@ export class AgentSessionService {
     presentationBundle: PresentationToolsBundle,
     openArtifactBundle: OpenArtifactToolsBundle,
     optionalExplorationBundle: OptionalExplorationToolsBundle,
+    appBuilderBundle: AppBuilderToolsBundle,
     devReflection: DevReflectionRuntime,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
     lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
+    applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined },
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
@@ -1189,10 +1198,12 @@ export class AgentSessionService {
     this.#presentationBundle = presentationBundle
     this.#openArtifactBundle = openArtifactBundle
     this.#optionalExplorationBundle = optionalExplorationBundle
+    this.#appBuilderBundle = appBuilderBundle
     this.#devReflection = devReflection
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
     this.#lakehouseBridgeRef = lakehouseBridgeRef
+    this.#applicationsBridgeRef = applicationsBridgeRef
     this.#hisAuthByConversation = hisAuthByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
@@ -1213,6 +1224,7 @@ export class AgentSessionService {
       const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
       const mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined } = {}
       const lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined } = {}
+      const applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined } = {}
       const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
       const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
       const activeActorByConversation = new Map<number, string>()
@@ -1246,6 +1258,27 @@ export class AgentSessionService {
           }
           return {
             actor,
+          }
+        },
+      })
+
+      const appBuilderBundle = createAppBuilderToolsBundle({
+        bridgeRef: applicationsBridgeRef,
+        resolveActor: async (conversationId) => {
+          if (harnessRef === undefined) {
+            throw new Error('AGENT_SESSION_NOT_READY')
+          }
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId as ConversationId, BACKGROUND_CONTEXT)
+          if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
+            throw new Error('APP_BUILDER_FORBIDDEN: 仅临床助手会话可调用应用构建工具。')
+          }
+          const liveActor = activeActorContextByConversation.get(conversationId)
+          const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
+          return {
+            actorId: actorId || 'unknown',
+            workspaceId: liveActor?.workspaceId ?? meta.workspaceId,
+            epoch: liveActor?.epoch ?? meta.epoch,
+            roleCode: liveActor?.roleCode ?? meta.roleCode,
           }
         },
       })
@@ -1617,6 +1650,7 @@ export class AgentSessionService {
       openArtifactBundle.extension,
       optionalExplorationBundle.mirageExtension,
       optionalExplorationBundle.lakehouseExtension,
+      appBuilderBundle.extension,
     ]) {
       registry.install(ext)
     }
@@ -1679,10 +1713,12 @@ export class AgentSessionService {
         presentationBundle,
         openArtifactBundle,
         optionalExplorationBundle,
+        appBuilderBundle,
         devReflection,
         httpDispatcherRef,
         mirageBridgeRef,
         lakehouseBridgeRef,
+        applicationsBridgeRef,
         hisAuthByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
@@ -1711,6 +1747,10 @@ export class AgentSessionService {
     this.#lakehouseBridgeRef.current = bridge
   }
 
+  attachApplicationsBridge(bridge: AgentApplicationsToolBridgePort | undefined): void {
+    this.#applicationsBridgeRef.current = bridge
+  }
+
   #clinicianAgentConfig(
     meta: StoredSessionMeta,
     approvedMemories: readonly StoredClinicianMemoryItem[],
@@ -1732,6 +1772,7 @@ export class AgentSessionService {
     const modelReflectionActive = this.#devReflection.isModelSelfReflectionActive()
     const mirageActive = this.#mirageBridgeRef.current !== undefined
     const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
+    const appBuilderActive = presentationActive && this.#applicationsBridgeRef.current !== undefined
     const allowedTools: ToolRegistration[] = [
       ...this.#baseAssistantTools,
       ...this.#toolSearchTools,
@@ -1745,6 +1786,7 @@ export class AgentSessionService {
       ...(openArtifactActive ? this.#openArtifactBundle.tools : []),
       ...(mirageActive ? this.#optionalExplorationBundle.mirageTools : []),
       ...(lakehouseActive ? this.#optionalExplorationBundle.lakehouseTools : []),
+      ...(appBuilderActive ? this.#appBuilderBundle.tools : []),
       ...roleHisTools,
     ]
     const extensions: readonly Extension[] = [
@@ -1755,12 +1797,14 @@ export class AgentSessionService {
       ...(openArtifactActive ? [this.#openArtifactBundle.extension] : []),
       ...(mirageActive ? [this.#optionalExplorationBundle.mirageExtension] : []),
       ...(lakehouseActive ? [this.#optionalExplorationBundle.lakehouseExtension] : []),
+      ...(appBuilderActive ? [this.#appBuilderBundle.extension] : []),
     ]
     const combinedPresentationGuidance = presentationActive
       ? [
           this.#presentationBundle.systemPromptGuidance,
           ...(openUiActive ? [this.#presentationBundle.openUiSystemPromptGuidance] : []),
           ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
+          ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
         ].join('\n\n')
       : undefined
     const optionalExplorationGuidance = buildOptionalExplorationGuidance({

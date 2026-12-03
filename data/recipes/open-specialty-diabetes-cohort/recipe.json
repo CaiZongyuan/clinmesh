@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "clinmesh.recipe.v1",
+  "id": "open-specialty-diabetes-cohort",
+  "version": "1.0.0",
+  "title": "Open-Source Diabetes & Cardiometabolic Specialty Cohort Ingest (DuckDB Parquet)",
+  "description": "Transforms the public NIDDK/UCI de-identified diabetes cohort (or offline calibrated synthetic fallback) into a versioned DuckLake Silver/Gold Parquet table (specialty_diabetes_cohort) with HbA1c control flags, BMI bands, BP stratification, and explicit missing values.",
+  "runtime": "builtin-typescript",
+  "inputs": [
+    {
+      "name": "diabetes-open-csv",
+      "format": "csv",
+      "description": "Public de-identified NIDDK diabetes CSV (Zone 2 .data/specialty-sources/) or deterministic offline synthetic generator"
+    }
+  ],
+  "outputs": [
+    {
+      "layer": "gold",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "DuckLake ZSTD Parquet snapshot table specialty_diabetes_cohort registered in Data Catalog with clinmesh.asset.v1 attestation"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "clinmesh.recipe.v1",
+  "id": "open-specialty-ckd-cohort",
+  "version": "1.0.0",
+  "title": "Open-Source Chronic Kidney Disease (KDIGO) Specialty Cohort Ingest (DuckDB Parquet)",
+  "description": "Materializes a KDIGO G1-G5 / A1-A3 chronic kidney disease cohort aligned with the public UCI CKD schema into a versioned DuckLake Gold Parquet table (specialty_ckd_cohort) with eGFR, UACR, potassium, hemoglobin, and explicit null preservation.",
+  "runtime": "builtin-typescript",
+  "inputs": [
+    {
+      "name": "uci-ckd-schema-cohort",
+      "format": "csv",
+      "description": "Public UCI CKD schema-aligned de-identified/synthetic cohort (Zone 2 .data/specialty-sources/)"
+    }
+  ],
+  "outputs": [
+    {
+      "layer": "gold",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "DuckLake ZSTD Parquet snapshot table specialty_ckd_cohort registered in Data Catalog with clinmesh.asset.v1 attestation"
+    }
+  ]
+}

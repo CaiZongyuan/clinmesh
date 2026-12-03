@@ -182,6 +182,14 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     implementedInModuleHost: true,
     summary: 'Optional Mirage VFS and virtual CLI projection adapter',
   },
+  {
+    id: 'applications',
+    layer: 4,
+    tier: 'optional',
+    dependsOn: ['identity', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Agent-native Clinical Application Platform (Host-Native React, DuckDB Semantic Analytics, esbuild TSX Sandbox, App Package)',
+  },
 ] as const
 
 export const DEFAULT_ENABLED_MODULE_IDS: readonly ClinMeshModuleId[] = CANONICAL_MODULE_CATALOG
@@ -311,6 +319,7 @@ export const assemblyProfileUpdateRequestSchema = z.object({
     'fhir-interop',
     'lakehouse',
     'agent-mirage',
+    'applications',
   ])).min(1),
   activatedPacks: z.object({
     environmentBundle: nonBlankString.optional(),
@@ -319,6 +328,7 @@ export const assemblyProfileUpdateRequestSchema = z.object({
     knowledge: nonBlankString.optional(),
     casePacks: z.array(nonBlankString).optional(),
     datasetPackages: z.array(nonBlankString).optional(),
+    appPackages: z.array(nonBlankString).optional(),
   }).strict().optional(),
 }).strict()
 

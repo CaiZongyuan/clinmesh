@@ -30,6 +30,7 @@ export const CLINMESH_MODULE_IDS = [
   'fhir-interop',
   'lakehouse',
   'agent-mirage',
+  'applications',
 ] as const
 
 export type ClinMeshModuleId = (typeof CLINMESH_MODULE_IDS)[number]
@@ -62,6 +63,7 @@ export const MODULE_LAYER_MAP: Readonly<Record<ClinMeshModuleId, ModuleLayer>> =
   'fhir-interop': 4,
   lakehouse: 4,
   'agent-mirage': 4,
+  applications: 4,
 } as const
 
 const nonBlankStringSchema = z.string().trim().min(1)
@@ -73,6 +75,7 @@ export const activatedPacksSchema = z.object({
   knowledge: nonBlankStringSchema.optional(),
   casePacks: z.array(nonBlankStringSchema).optional(),
   datasetPackages: z.array(nonBlankStringSchema).optional(),
+  appPackages: z.array(nonBlankStringSchema).optional(),
 }).strict()
 
 export type ActivatedPacks = z.infer<typeof activatedPacksSchema>
@@ -111,6 +114,7 @@ export type ActivatedPackSlot =
   | 'knowledge'
   | 'casePacks'
   | 'datasetPackages'
+  | 'appPackages'
 
 export interface PackChange {
   readonly slot: ActivatedPackSlot
@@ -179,7 +183,7 @@ export function diffAssemblyChanges(
     }
   }
 
-  const arraySlots = ['casePacks', 'datasetPackages'] as const
+  const arraySlots = ['casePacks', 'datasetPackages', 'appPackages'] as const
   for (const slot of arraySlots) {
     const previous = normalizedList(active.activatedPacks[slot])
     const next = normalizedList(desired.activatedPacks[slot])

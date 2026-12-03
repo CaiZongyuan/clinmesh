@@ -27,6 +27,7 @@ export const clinMeshModuleIdSchema = z.enum([
   'fhir-interop',
   'lakehouse',
   'agent-mirage',
+  'applications',
 ])
 
 export type ClinMeshModuleId = z.infer<typeof clinMeshModuleIdSchema>
@@ -66,6 +67,7 @@ export const activatedPacksSchema = z.object({
   knowledge: z.string().optional(),
   casePacks: z.array(z.string()).optional(),
   datasetPackages: z.array(z.string()).optional(),
+  appPackages: z.array(z.string()).optional(),
 })
 
 export const lastKnownGoodSnapshotSchema = z.object({
@@ -97,6 +99,7 @@ export const packChangeSchema = z.object({
     'knowledge',
     'casePacks',
     'datasetPackages',
+    'appPackages',
   ]),
   previous: z.union([z.string(), z.array(z.string())]).optional(),
   next: z.union([z.string(), z.array(z.string())]).optional(),

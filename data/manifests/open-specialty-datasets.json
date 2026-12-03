@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "clinmesh.open-specialty-datasets.v1",
+  "updatedAt": "2026-12-03T00:00:00Z",
+  "zonePolicy": "Zone 1 stores ONLY declarative metadata, upstream open-source attributions, schemas, and ingestion recipes. Materialized Parquet tables and downloaded CSVs belong strictly in gitignored Zone 2 (.data/lake/ and .data/specialty-sources/).",
+  "cohorts": [
+    {
+      "tableName": "specialty_diabetes_cohort",
+      "packId": "open-specialty-diabetes-cohort",
+      "version": "2026-12-03.r1",
+      "title": "糖尿病与代谢专病开源队列（Diabetes & Cardiometabolic Open Cohort）",
+      "specialty": "endocrinology",
+      "grain": "patient_visit",
+      "upstreamSource": {
+        "name": "NIDDK / UCI Pima Indians Diabetes & Public Metabolic Biomarker Schema",
+        "url": "https://raw.githubusercontent.com/jbrownlee/Datasets/master/pima-indians-diabetes.data.csv",
+        "license": "CC0-1.0 / Public Educational Clinical Dataset (NIDDK)",
+        "redistribution": true,
+        "attribution": "Derived from NIDDK public diabetes clinical dataset (768 de-identified records, augmented with calibrated synthetic HbA1c/eGFR/regimen simulation columns for clinical analytics education)."
+      },
+      "classification": "public-deidentified",
+      "origin": "open-dataset",
+      "deidentification": {
+        "attestedBy": "ClinMesh Open Specialty Cohort Pipeline",
+        "attestedAt": "2026-12-03T00:00:00Z",
+        "method": "Upstream public de-identified numeric cohort (no names, MRNs, birth dates, or direct identifiers) + deterministic synthetic longitudinal clinical covariates",
+        "noDirectIdentifiers": true
+      }
+    },
+    {
+      "tableName": "specialty_cardiovascular_cohort",
+      "packId": "open-specialty-cardiovascular-cohort",
+      "version": "2026-12-03.r1",
+      "title": "心血管与高血压专病开源队列（UCI Cleveland Heart Disease Open Cohort）",
+      "specialty": "cardiology",
+      "grain": "patient_assessment",
+      "upstreamSource": {
+        "name": "UCI Machine Learning Repository — Heart Disease (Cleveland Processed Cohort)",
+        "url": "https://archive.ics.uci.edu/ml/machine-learning-databases/heart-disease/processed.cleveland.data",
+        "license": "CC-BY-4.0 (UCI Machine Learning Repository / Janosi, Steinbrunn, Pfisterer, Detrano)",
+        "redistribution": true,
+        "attribution": "UCI Heart Disease Cleveland Dataset (303 de-identified records, CC BY 4.0), normalized to ClinMesh cardiovascular cohort schema with explicit missing-value preservation."
+      },
+      "classification": "public-deidentified",
+      "origin": "open-dataset",
+      "deidentification": {
+        "attestedBy": "ClinMesh Open Specialty Cohort Pipeline",
+        "attestedAt": "2026-12-03T00:00:00Z",
+        "method": "Upstream UCI Cleveland public de-identified dataset (14 clinical attributes, zero direct patient identifiers)",
+        "noDirectIdentifiers": true
+      }
+    },
+    {
+      "tableName": "specialty_ckd_cohort",
+      "packId": "open-specialty-ckd-cohort",
+      "version": "2026-12-03.r1",
+      "title": "慢性肾脏病（CKD）专病开源队列（KDIGO Staging & Progression Open Cohort）",
+      "specialty": "nephrology",
+      "grain": "patient_followup",
+      "upstreamSource": {
+        "name": "UCI Machine Learning Repository — Chronic Kidney Disease Dataset (Rubini & Soundarapandian)",
+        "url": "https://archive.ics.uci.edu/static/public/336/chronic+kidney+disease.zip",
+        "license": "CC-BY-4.0 (UCI Machine Learning Repository)",
+        "redistribution": true,
+        "attribution": "Schema & risk stratification derived from UCI Chronic Kidney Disease Dataset (CC BY 4.0) + KDIGO 2024 G1-G5/A1-A3 clinical staging rules; calibrated deterministic cohort materialized locally in Zone 2."
+      },
+      "classification": "synthetic",
+      "origin": "open-dataset",
+      "deidentification": {
+        "attestedBy": "ClinMesh Open Specialty Cohort Pipeline",
+        "attestedAt": "2026-12-03T00:00:00Z",
+        "method": "Public schema-aligned synthetic & de-identified CKD progression cohort with explicit missingness preservation",
+        "noDirectIdentifiers": true
+      }
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import type {
+  AgentApplicationsToolBridgePort,
   AgentLakehouseToolBridgePort,
   AgentMirageToolBridgePort,
   AgentOutputScorerRouterPort,
@@ -47,6 +48,10 @@ export class AgentRuntimeService implements AgentRuntimePort {
 
   attachLakehouseBridge(bridge: AgentLakehouseToolBridgePort | undefined): void {
     this.agentSessions.attachLakehouseBridge?.(bridge)
+  }
+
+  attachApplicationsBridge(bridge: AgentApplicationsToolBridgePort | undefined): void {
+    this.agentSessions.attachApplicationsBridge?.(bridge)
   }
 
   async close(): Promise<void> {

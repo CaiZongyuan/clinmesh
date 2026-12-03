@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "clinmesh.recipe.v1",
+  "id": "open-specialty-cardiovascular-cohort",
+  "version": "1.0.0",
+  "title": "Open-Source Cardiovascular & Hypertension Specialty Cohort Ingest (UCI Cleveland -> DuckDB Parquet)",
+  "description": "Transforms the public CC-BY-4.0 UCI Heart Disease Cleveland dataset (or offline calibrated synthetic fallback) into a versioned DuckLake Gold Parquet table (specialty_cardiovascular_cohort) with age bands, chest-pain phenotypes, resting BP, cholesterol, and risk strata.",
+  "runtime": "builtin-typescript",
+  "inputs": [
+    {
+      "name": "uci-cleveland-heart-data",
+      "format": "csv",
+      "description": "UCI Heart Disease processed.cleveland.data (Zone 2 .data/specialty-sources/) or deterministic offline synthetic generator"
+    }
+  ],
+  "outputs": [
+    {
+      "layer": "gold",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "DuckLake ZSTD Parquet snapshot table specialty_cardiovascular_cohort registered in Data Catalog with CC-BY-4.0 attribution"
+    }
+  ]
+}

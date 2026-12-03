@@ -28,6 +28,7 @@ import {
   RouterProvider,
   type RouterHistory,
   useNavigate,
+  useRouterState,
 } from '@tanstack/react-router'
 import { CircleAlertIcon, LogInIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -50,6 +51,7 @@ import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
 import { SettingsWorkspace } from '../features/settings/index.ts'
+import { AppsSpace } from './spaces/apps-space.tsx'
 import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
 import { ResearchSpace } from './spaces/research-space.tsx'
@@ -71,6 +73,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const { preferences, setPreferences } = useWebPreferences()
   const messages = getWorkspaceMessages(preferences.locale)
   const navigate = useNavigate()
+  const currentPathname = useRouterState({ select: state => state.location.pathname })
   const queryClient = useQueryClient()
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
 
@@ -213,6 +216,13 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
           onNavigate={path => handleJump(path)}
           session={session.data}
         />
+      ) : effectiveSection === 'appsSpace' ? (
+        <AppsSpace
+          currentPath={currentPathname}
+          locale={preferences.locale}
+          onNavigate={path => handleJump(path)}
+          session={session.data}
+        />
       ) : (
         <RoleWorkspace
           activeSection={effectiveSection}
@@ -344,9 +354,23 @@ const componentCatalogRoute = createRoute({
   path: '/components',
 })
 
+const appsDetailRoute = createRoute({
+  component: () => <WorkspacePage activeSection="appsSpace" />,
+  getParentRoute: () => rootRoute,
+  path: '/apps/$appId',
+})
+
+const appsStudioRoute = createRoute({
+  component: () => <WorkspacePage activeSection="appsSpace" />,
+  getParentRoute: () => rootRoute,
+  path: '/apps/$appId/studio',
+})
+
 const routeTree = rootRoute.addChildren([
   ...routes,
   ...platformSpaceRouteTree,
+  appsDetailRoute,
+  appsStudioRoute,
   ...settingsRouteTree,
   legacyCanvasSettingsRoute,
   componentCatalogRoute,

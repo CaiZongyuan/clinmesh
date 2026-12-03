@@ -113,6 +113,15 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
     en: 'Write Canvas file',
     phase: 'visualizing',
   },
+
+  // Agent-native Application Platform (App Builder tools)
+  app_list: { zh: '列举临床应用与语义分析模型', en: 'List clinical apps & analytical models' },
+  app_read: { zh: '读取临床应用 Manifest 与体检报告', en: 'Read clinical app manifest & health' },
+  app_create_draft: { zh: '创建自定义临床应用草稿', en: 'Create custom clinical app draft', phase: 'visualizing' },
+  app_upsert_draft: { zh: '更新自定义临床应用草稿', en: 'Update custom clinical app draft', phase: 'visualizing' },
+  app_validate_draft: { zh: '执行应用静态体检与影响面分析', en: 'Validate clinical app draft' },
+  app_compile_tsx: { zh: 'esbuild 编译 React 19 TSX 沙箱', en: 'Compile React 19 TSX sandbox', phase: 'visualizing' },
+  app_run_analytical_query: { zh: '执行受控语义分析查询 (DuckDB/HIS)', en: 'Run semantic analytical query' },
 }
 
 const PRESENTATION_TOOL_NAMES = new Set([

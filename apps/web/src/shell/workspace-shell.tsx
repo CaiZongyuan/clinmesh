@@ -49,6 +49,7 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowLeftIcon,
   BellIcon,
+  BlocksIcon,
   BotIcon,
   ChevronDownIcon,
   FlaskConicalIcon,
@@ -406,6 +407,9 @@ function UserMenu({
           <DropdownMenuItem render={<Link to="/research" />}>
             <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
           </DropdownMenuItem>
+          <DropdownMenuItem render={<Link to="/apps" />}>
+            <BlocksIcon aria-hidden="true" />{messages.appsSpace}
+          </DropdownMenuItem>
           <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
           <NotificationsMenu messages={messages} />
@@ -669,6 +673,7 @@ function CompactSpaceSheet({
     { id: 'chat', label: zh ? '全屏聊天' : 'Chat', icon: MessageSquareIcon },
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
     { id: 'research', label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon },
+    { id: 'apps', label: zh ? '自定义应用' : 'Clinical Apps', icon: BlocksIcon },
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
   return (
@@ -799,7 +804,9 @@ export function WorkspaceShell({
             ? '/agents'
             : space === 'research'
               ? '/research'
-              : '/settings'
+              : space === 'apps'
+                ? '/apps'
+                : '/settings'
     // Clicking another space restores its last visited path; clicking active space returns to its home.
     const target = space === activeSpace ? home : (spaceLastUrls[space] ?? home)
     handleNavigate(target)

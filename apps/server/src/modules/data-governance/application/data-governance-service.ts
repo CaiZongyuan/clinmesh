@@ -211,6 +211,10 @@ function updateActivatedPackSlot(
       const existing = (current.datasetPackages ?? []).filter(entry => !entry.startsWith(`${packId}@`))
       return { ...current, datasetPackages: [...existing, ref].toSorted() }
     }
+    case 'app-package': {
+      const existing = (current.appPackages ?? []).filter(entry => !entry.startsWith(`${packId}@`))
+      return { ...current, appPackages: [...existing, ref].toSorted() }
+    }
   }
 }
 
@@ -1220,6 +1224,7 @@ export class DataGovernanceService implements DataGovernancePort {
       const arrayMappings = [
         ['casePacks', 'case-pack'],
         ['datasetPackages', 'dataset-package'],
+        ['appPackages', 'app-package'],
       ] as const
 
       for (const [slot, packKind] of arrayMappings) {

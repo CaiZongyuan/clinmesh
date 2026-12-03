@@ -32,7 +32,7 @@ import {
   type DuckDbParamValue,
 } from './duckdb-loader.ts'
 
-export { isDuckDbLoaded }
+export { isDuckDbLoaded, withDuckDbConnection, type DuckDbParamValue }
 
 export type LakehouseErrorCode =
   | 'INVALID_LAKEHOUSE_QUERY'

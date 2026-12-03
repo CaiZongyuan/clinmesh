@@ -206,6 +206,18 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     howToUseZh: '开启 → 保存 → 一键安全重启生效。全部目录严格只读且多层硬隐藏 Case Truth；非管理员自动隔离 /data/lakehouse 与 /data/catalog。',
     howToUseEn: 'Enable -> Save -> Safe Restart. Strictly read-only with Case Truth hard-hidden; non-admins are isolated from /data/lakehouse & /data/catalog.',
   },
+  applications: {
+    titleZh: '智能体原生应用平台（L4 Optional · 默认开启）',
+    titleEn: 'Agent-native Application Platform (L4 Optional · Default ON)',
+    summaryZh: '提供 /apps 第五空间、受信原生 React 多页临床应用宿主、DuckDB 语义分析引擎、esbuild 隔离 React 19 TSX 沙箱、App Studio 与 clinmesh.app-package.v1 安全导入导出。',
+    summaryEn: 'Powers the /apps space, trusted host-native React clinical apps, DuckDB semantic analytics, esbuild React 19 TSX sandbox, App Studio, and clinmesh.app-package.v1 import/export.',
+    exampleLabelZh: '典型能力',
+    exampleLabelEn: 'Capabilities',
+    exampleCodeZh: '内置糖尿病/心血管/CKD 开源队列专病应用、自定义 TSX 模拟器、App Builder 工具与 OpenUI 一键钉选',
+    exampleCodeEn: 'Built-in Diabetes/Cardio/CKD open-cohort apps, React 19 TSX sandbox, App Builder tools, and OpenUI pin-to-app',
+    howToUseZh: '默认开启；访问左侧「应用（Alt+5）」直接使用。关闭后 /api/apps/v1/* 返回 503 MODULE_DISABLED。',
+    howToUseEn: 'Enabled by default; open Apps (Alt+5) in the left rail. Returns 503 MODULE_DISABLED on /api/apps/v1/* when OFF.',
+  },
 }
 
 export const PACK_KIND_HOVER_GUIDES: Readonly<Record<PackKind, StructuredHoverGuide>> = {
@@ -280,6 +292,18 @@ export const PACK_KIND_HOVER_GUIDES: Readonly<Record<PackKind, StructuredHoverGu
     exampleCodeEn: '{\n  "hospitalConfig": "cn-renhe-general@2026-12-01.r1",\n  "reference": "clinmesh-cn-health@2026-09-15.r1",\n  "knowledge": "clinmesh-guidelines@2026-10-26-v1",\n  "casePacks": ["pci-benchmark-2026@1.0.0"]\n}',
     howToUseZh: '适合论文复现、团队共享或跨机器迁移整套评测环境：从远端拉取组合包后一键应用，即可精确复现同一套模拟医院与评测考卷。',
     howToUseEn: 'Ideal for reproducible benchmarks or sharing full environments across machines: pull a bundle and apply it on a fresh Epoch.',
+  },
+  'app-package': {
+    titleZh: '临床应用包是什么？',
+    titleEn: 'What is an App Package?',
+    summaryZh: '按内容寻址打包的便携应用定义包（clinmesh.app-package.v1），封装 App Manifest、分析查询、可选沙箱 TSX 源码与 SHA-256 校验，强制剥离一切患者行数据与 Case Truth。',
+    summaryEn: 'Content-addressed portable Clinical Application bundle (clinmesh.app-package.v1) with manifest, queries, optional TSX source, and SHA-256 checksum; strictly strips patient rows and Case Truth.',
+    exampleLabelZh: '导入门禁',
+    exampleLabelEn: 'Import Gate',
+    exampleCodeZh: 'Fail-Closed 预检（SHA-256 + Schema + 安全扫描）→ 一律先落为当前用户 personal 草稿，绝不自动提权为 workspace 共享',
+    exampleCodeEn: 'Fail-closed preflight (SHA-256 + schema + static scan) -> always lands as unpublished personal draft',
+    howToUseZh: '可在左侧「应用」空间导出任意应用为便携 JSON 包，或在另一台 ClinMesh 实例导入复用。',
+    howToUseEn: 'Export any app from the Apps space and safely import it into another ClinMesh workspace.',
   },
 }
 

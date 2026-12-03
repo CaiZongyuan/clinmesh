@@ -10,6 +10,7 @@ export {
   createOperationClient,
   modelTaskOutcomeUnknown,
   modelUsageControlFailure,
+  type AgentApplicationsToolBridgePort,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentOutputScorerRouterPort,
@@ -75,6 +76,12 @@ export {
   type VerifiedArtifactReceipt,
   type VerifiedWidgetReceipt,
 } from './domain/agent-presentation-tools.ts'
+export {
+  CLINICAL_PLAYBOOK_BY_ID,
+  CLINICAL_PLAYBOOK_CATALOG,
+  getClinicalPlaybookById,
+  listClinicalPlaybooks,
+} from './domain/clinical-playbooks.ts'
 export {
   buildClinMeshOpenUiGuideline,
   getClinMeshServerOpenUiLibrary,

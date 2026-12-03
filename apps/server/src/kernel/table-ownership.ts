@@ -18,6 +18,7 @@ export const MODULE_OWNER_IDS = [
   'case-simulation',
   'agent-runtime',
   'voice',
+  'applications',
 ] as const
 
 export type ModuleOwnerId = (typeof MODULE_OWNER_IDS)[number]
@@ -303,6 +304,11 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   model_usage_dimension_reservation: { owner: 'agent-runtime' },
   model_usage_request_reservation: { owner: 'agent-runtime' },
   model_usage_retention: { owner: 'agent-runtime' },
+
+  // L4: applications (Agent-native Clinical Application Platform: workspace-scoped manifests, versions & non-PHI telemetry)
+  app_definition: { owner: 'applications' },
+  app_telemetry_event: { owner: 'applications' },
+  app_version: { owner: 'applications' },
 } as const
 
 export function getTableOwnership(tableName: string): TableOwnershipEntry | undefined {

@@ -3,6 +3,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Kbd } from '@clinmesh/ui/components/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import {
+  BlocksIcon,
   BotIcon,
   MessageSquareIcon,
   MicroscopeIcon,
@@ -66,6 +67,15 @@ const MAIN_SPACE_ITEMS: readonly RailItemDef[] = [
     fullEn: 'Research',
     shortcut: 'Alt+4',
     icon: MicroscopeIcon,
+  },
+  {
+    id: 'apps',
+    shortZh: '应用',
+    shortEn: 'Apps',
+    fullZh: '自定义应用',
+    fullEn: 'Clinical Apps',
+    shortcut: 'Alt+5',
+    icon: BlocksIcon,
   },
 ]
 
