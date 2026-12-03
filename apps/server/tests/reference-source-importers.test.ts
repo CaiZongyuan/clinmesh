@@ -9,12 +9,12 @@ import {
   parseUcumXmlReferenceArtifact,
   parseWstValueSetCsvArtifact,
 } from '../src/infrastructure/reference-data/reference-source-importers.ts'
-import { createHospitalBaseline } from '../src/application/scenario-data/hospital-baseline.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+import { createHospitalBaseline } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
-} from '../src/application/scenario-data/medical-service-snapshot.ts'
+} from '../src/modules/hospital-catalog/index.ts'
 
 const fixture = (name: string) => fileURLToPath(
   new URL(`./fixtures/reference-data/${name}`, import.meta.url),

@@ -99,3 +99,109 @@ process.exitCode = 0
     await rm(directory, { recursive: true, force: true })
   }
 }, 20_000)
+
+it('respawns only the supervised process on exit code 75 without tearing down siblings', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'clinmesh-supervised-restart-'))
+  const pidsToCleanup: number[] = []
+  try {
+    const fixture = join(directory, 'supervised-child.cjs')
+    await writeFile(fixture, `
+const { spawn } = require('node:child_process')
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+const [directory, role] = process.argv.slice(2)
+const countPath = join(directory, role + '.count')
+const runNumber = existsSync(countPath) ? Number(readFileSync(countPath, 'utf8')) + 1 : 1
+writeFileSync(countPath, String(runNumber))
+appendFileSync(join(directory, role + '.runs.log'), runNumber + ':' + process.pid + '\\n')
+const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: process.platform === 'win32' })
+appendFileSync(join(directory, 'grandchildren.pid'), grandchild.pid + '\\n')
+console.log('started-' + role + '-run-' + runNumber)
+if (role === 'server' && runNumber === 1) {
+  setInterval(() => {
+    if (existsSync(join(directory, 'web.count'))) {
+      process.exit(75)
+    }
+  }, 20)
+} else {
+  setInterval(() => {}, 1000)
+}
+`)
+    const harness = join(directory, 'supervised-harness.mts')
+    const command = process.platform === 'win32' ? join(directory, 'launcher.cmd') : process.execPath
+    if (process.platform === 'win32') await writeFile(command, `@echo off\r\n"${process.execPath}" %*\r\n`)
+    await writeFile(harness, `
+import { runDevelopmentProcesses, SUPERVISED_RESTART_EXIT_CODE } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'development-processes.ts')).href)}
+let serverRestarted = false
+let webStarted = false
+let signalled = false
+const maybeStop = () => {
+  if (serverRestarted && webStarted && !signalled) {
+    signalled = true
+    process.emit('SIGINT')
+  }
+}
+const code = await runDevelopmentProcesses({
+  processes: [
+    {
+      name: 'server',
+      command: ${JSON.stringify(command)},
+      args: [${JSON.stringify(fixture)}, ${JSON.stringify(directory)}, 'server'],
+      environment: {},
+      restartOnExitCodes: [SUPERVISED_RESTART_EXIT_CODE],
+      output: {
+        prefix: 'server',
+        onText(text) {
+          if (text.includes('started-server-run-2')) {
+            serverRestarted = true
+            maybeStop()
+          }
+        },
+      },
+    },
+    {
+      name: 'web',
+      command: ${JSON.stringify(command)},
+      args: [${JSON.stringify(fixture)}, ${JSON.stringify(directory)}, 'web'],
+      environment: {},
+      output: {
+        prefix: 'web',
+        onText(text) {
+          if (text.includes('started-web-run-1')) {
+            webStarted = true
+            maybeStop()
+          }
+        },
+      },
+    },
+  ],
+})
+console.log('exit-code=' + code)
+process.exitCode = 0
+`)
+    const output = await runHarness(['--import', 'tsx', harness])
+    expect(output).toContain('started-server-run-1')
+    expect(output).toContain('started-server-run-2')
+    expect(output).toContain('started-web-run-1')
+    expect(output).toContain('exit-code=0')
+
+    const serverRuns = (await readFile(join(directory, 'server.runs.log'), 'utf8')).trim().split(/\r?\n/)
+    const webRuns = (await readFile(join(directory, 'web.runs.log'), 'utf8')).trim().split(/\r?\n/)
+    expect(serverRuns).toHaveLength(2)
+    expect(webRuns).toHaveLength(1)
+
+    const grandchildPids = (await readFile(join(directory, 'grandchildren.pid'), 'utf8'))
+      .trim()
+      .split(/\r?\n/)
+      .map(Number)
+      .filter(pid => Number.isInteger(pid) && pid > 0)
+    pidsToCleanup.push(...grandchildPids)
+    expect(grandchildPids.length).toBeGreaterThanOrEqual(3)
+    await expect.poll(() => grandchildPids.every(pid => !alive(pid)), { timeout: 3000 }).toBe(true)
+  } finally {
+    for (const pid of pidsToCleanup) {
+      if (alive(pid)) process.kill(pid, 'SIGKILL')
+    }
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 20_000)

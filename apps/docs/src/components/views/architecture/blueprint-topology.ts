@@ -223,7 +223,7 @@ export function buildBlueprintNodes(data: ArchitectureLayeredProjection): readon
       status: 'implemented',
       badge: '信任边界',
       summary: '统一解析人类十岗位会话与 Agent 短期 Grant，每条 HIS 写路由强制 assertTrustedMutation 校验 Origin。',
-      sourcePath: 'apps/server/src/application/identity-service.ts',
+      sourcePath: 'apps/server/src/modules/identity/application/identity-service.ts',
       docRoute: '/architecture/security-and-reliability',
     },
     {
@@ -235,7 +235,7 @@ export function buildBlueprintNodes(data: ArchitectureLayeredProjection): readon
       status: 'implemented',
       badge: '原子事务核',
       summary: '把全部业务写入封装在 <1s 单写者短事务内，统一处理 expectedVersions、幂等回执重放、AuditEvent 与 Action Trace。',
-      sourcePath: 'apps/server/src/application/command-executor.ts',
+      sourcePath: 'apps/server/src/kernel/command-executor.ts',
       docRoute: '/architecture/fhir-and-commands',
     },
     {
@@ -247,7 +247,7 @@ export function buildBlueprintNodes(data: ArchitectureLayeredProjection): readon
       status: 'implemented',
       badge: '领域应用层',
       summary: 'WorkflowService 协同门诊专项服务与 InpatientService、InsuranceService，承载全部临床状态机与业务不变量。',
-      sourcePath: 'apps/server/src/application/workflow-service.ts',
+      sourcePath: 'apps/server/src/modules/outpatient/application/outpatient-service.ts',
       docRoute: '/architecture/system',
     },
     {
@@ -259,7 +259,7 @@ export function buildBlueprintNodes(data: ArchitectureLayeredProjection): readon
       status: 'implemented',
       badge: '异步与智能体',
       summary: '同进程运行双智能体 Park/Signal 挂起与持久 outbox 租约调度，进程重启可从 SQLite 无损恢复。',
-      sourcePath: 'apps/server/src/application/agent-session-service.ts',
+      sourcePath: 'apps/server/src/modules/agent-runtime/application/agent-session-service.ts',
       docRoute: '/agent/integration',
     },
 
@@ -285,7 +285,7 @@ export function buildBlueprintNodes(data: ArchitectureLayeredProjection): readon
       status: 'implemented',
       badge: '全局只读',
       summary: '独立只读参考目录库与临床指南全文检索库（FTS 分页），不复制进 operational SQLite，保持运行期离线可用。',
-      sourcePath: 'apps/server/src/application/reference-data-service.ts',
+      sourcePath: 'apps/server/src/modules/hospital-catalog/application/reference-data-service.ts',
       docRoute: '/docs/data',
     },
     {

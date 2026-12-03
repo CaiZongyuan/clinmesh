@@ -7,7 +7,7 @@ const lockSchema = z.object({ compositeRelease: z.object({ releaseId: z.string()
 
 export function referenceDatabaseIsReady(databasePath: string, repositoryRoot: string, releaseId?: string): boolean {
   if (!existsSync(databasePath)) return false
-  const expected = releaseId ?? lockSchema.parse(JSON.parse(readFileSync(join(repositoryRoot, 'reference-data.lock.json'), 'utf8'))).compositeRelease.releaseId
+  const expected = releaseId ?? lockSchema.parse(JSON.parse(readFileSync(join(repositoryRoot, 'data/manifests/reference-data.lock.json'), 'utf8'))).compositeRelease.releaseId
   let database: ReturnType<typeof openReferenceDatabase> | undefined
   try {
     database = openReferenceDatabase({ databasePath, busyTimeoutMs: 5_000, readonly: true })

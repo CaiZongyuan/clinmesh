@@ -18,7 +18,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
-import type { GuidelineDocument } from '../../src/application/guideline-corpus.ts'
+import type { GuidelineDocument } from '../../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../../src/infrastructure/sqlite/guideline-corpus.ts'
 import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'

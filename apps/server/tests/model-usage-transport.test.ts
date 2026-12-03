@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { type ModelUsageContext, type ModelUsageOutcome } from '@clinmesh/contracts/model-usage'
-import type { ModelUsageRecorder } from '../src/application/model-usage-lifecycle.ts'
+import type { ModelUsageRecorder } from '../src/modules/agent-runtime/index.ts'
 import { OpenAIChatCompletionsClient, type JsonChatCompletionInput } from '../src/infrastructure/ai/openai-chat-completions.ts'
 
 const usageContext: ModelUsageContext = {

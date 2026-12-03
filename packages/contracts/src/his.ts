@@ -81,6 +81,7 @@ export const apiErrorSchema = z.object({
     code: z.string().min(1),
     conflict: apiConflictSchema.optional(),
     correlationId: correlationIdSchema.optional(),
+    details: z.record(z.string(), z.unknown()).optional(),
     message: z.string().min(1),
     reason: z.string().min(1).max(64).optional(),
     /** 事中临床质控拒绝详情：CLINICAL_QUALITY_RED_LINE 不可越权，CLINICAL_QUALITY_ALERT 可附 Clinical Override 重提。 */

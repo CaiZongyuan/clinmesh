@@ -140,7 +140,7 @@ describe('extractEntityHubProjection', () => {
     expect(first.stats.countsByKind.operation).toBeGreaterThanOrEqual(220)
     expect(first.stats.countsByKind.adr).toBe(decisionsProjection.decisions.length)
 
-    // 6 curated ADRs are merged onto `adr:` entities rather than duplicated as `doc:` entities
+    // 8 curated ADRs are merged onto `adr:` entities rather than duplicated as `doc:` entities
     const curatedAdrPages = PUBLIC_DOC_PAGES.filter(p => p.source.startsWith('docs/decisions/'))
     const docEntities = first.entities.filter(e => e.kind === 'doc')
     expect(docEntities.some(e => e.sourcePath?.startsWith('docs/decisions/') === true)).toBe(false)

@@ -15,7 +15,7 @@ import '@ui-sdk/web/toggle'
 import {
   sanitizeWidgetContainerTree,
   sanitizeWidgetCssText,
-} from '../src/app/assistant/widget-markup-sanitize.ts'
+} from '../src/features/assistant/widget-markup-sanitize.ts'
 
 Chart.register(...registerables)
 

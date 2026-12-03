@@ -1,6 +1,6 @@
 # 影像检查使用指南
 
-本文面向第一次接触放射检查功能的管理员、医生和开发者，说明胸片与胸部 CT 平扫从准备到阅片的完整用法，以及界面上每种状态的含义。设计边界见 [申请与报告合同](../architecture/examinations-and-reports.md)及[素材与病例准备合同](../architecture/simulation.md#107-影像素材与病例影像准备)，素材来源与许可见 [影像素材清单](../../imaging-assets/README.md)。
+本文面向第一次接触放射检查功能的管理员、医生和开发者，说明胸片与胸部 CT 平扫从准备到阅片的完整用法，以及界面上每种状态的含义。设计边界见 [申请与报告合同](../architecture/examinations-and-reports.md)及[素材与病例准备合同](../architecture/simulation.md#107-影像素材与病例影像准备)，素材来源与许可见 [影像素材清单](../../data/imaging/README.md)。
 
 ## 功能概览
 
@@ -83,7 +83,7 @@ pnpm imaging:verify
 
 ### 得到一个能看片的病例
 
-当前清单覆盖两类病例，完整条件见 [覆盖矩阵](../../imaging-assets/README.md#覆盖矩阵)：
+当前清单覆盖两类病例，完整条件见 [覆盖矩阵](../../data/imaging/README.md#覆盖矩阵)：
 
 | 病例 | 胸片 | 胸部 CT 平扫 |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ Provider 不支持定向生成时，“定向病例”不显示，生成行为�
 
 当前账号兼有管理员岗位时，每份报告下方有“更正报告（管理员）”。更正不能改写报告文字，只能填写同一素材另一份已复核发布的“报告内容修订号”和更正原因。提交后系统按该修订重新签发报告，原报告和原确认保留在“历史报告”中，新报告需要医生重新确认。
 
-可选的修订号在“影像覆盖清单 → 复核预览”中查看。素材只有一份报告修订时无法更正；新增修订的步骤见 [影像素材清单](../../imaging-assets/README.md#新增或修订素材)。
+可选的修订号在“影像覆盖清单 → 复核预览”中查看。素材只有一份报告修订时无法更正；新增修订的步骤见 [影像素材清单](../../data/imaging/README.md#新增或修订素材)。
 
 ## Agent 与 CLI
 
@@ -187,11 +187,11 @@ clinmesh imaging-report correct --input @imaging-correction.json --idempotency-k
 
 **完诊时提示有报告未确认。** 最新的放射报告尚未确认已阅，包括更正后重新签发的报告。
 
-**页面提示没有可用的影像素材清单或适配规则。** Server 找不到 `imaging-assets/` 清单。阅片功能需在包含 `imaging-assets/` 的完整源码运行方式下使用。
+**页面提示没有可用的影像素材清单或适配规则。** Server 找不到 `data/imaging/` 清单。阅片功能需在包含 `data/imaging/` 的完整源码运行方式下使用。
 
 ## 延伸阅读
 
-- [影像素材清单](../../imaging-assets/README.md)：素材来源、许可与署名、逐素材核对记录、覆盖矩阵、新增素材的步骤。
+- [影像素材清单](../../data/imaging/README.md)：素材来源、许可与署名、逐素材核对记录、覆盖矩阵、新增素材的步骤。
 - [申请与报告](../architecture/examinations-and-reports.md)、[像素存放边界](../architecture/storage.md#98-文书与附件边界)与[素材、病例准备及读取边界](../architecture/simulation.md#107-影像素材与病例影像准备)。
 - [前端架构的阅片器](../architecture/frontend-architecture.md#阅片器)：外壳与渲染引擎。
 - [词汇表索引](../../GLOSSARY-MAP.md)：[仿真与评测域](../glossaries/simulation/GLOSSARY.md)中的 `Imaging Asset`、`Imaging Preparation`、`Imaging Binding`，以及[医院业务域](../glossaries/clinical-his/GLOSSARY.md)中的 `Imaging Request`、`Imaging Study` 等术语。

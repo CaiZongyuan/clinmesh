@@ -1,0 +1,814 @@
+{
+  "schemaVersion": "clinmesh.hospital-pack.v1",
+  "packId": "cn-renhe-general",
+  "version": "2026-12-01.r1",
+  "hospital": {
+    "id": "hospital-synthetic-renhe",
+    "name": "ClinMesh 临床仿真医院",
+    "country": "CN",
+    "locale": "zh-CN",
+    "timezone": "Asia/Shanghai",
+    "currency": {
+      "code": "CNY",
+      "symbol": "¥",
+      "minorUnitExponent": 2
+    }
+  },
+  "enabledModules": [
+    "identity",
+    "hospital-catalog",
+    "data-governance",
+    "cds",
+    "diagnostics",
+    "pharmacy",
+    "billing",
+    "drg-cn",
+    "outpatient",
+    "inpatient",
+    "case-simulation",
+    "agent-runtime",
+    "fhir-interop"
+  ],
+  "referencePackages": [
+    {
+      "id": "clinmesh-cn-health",
+      "version": "2026-09-15.r1"
+    }
+  ],
+  "policies": {
+    "drgPaymentParameters": {
+      "parameterSetId": "clinmesh-synthetic-hospital-drg-payment",
+      "version": "2026-demo-3",
+      "baseRateFen": 500000,
+      "weightsBp": {
+        "RA15": 6000,
+        "FR59": 8000,
+        "FR25": 12000,
+        "ES45": 6000
+      },
+      "note": "模拟核定基于固定版本合成支付参数（仅覆盖列出病组），支付额=基础费率×权重；差异为模拟核定支付额与正式收费净额之差，不构成完整盈亏，不代表任何地区真实结算，不触发患者退款。"
+    },
+    "pciDrgPaymentParameters": {
+      "parameterSetId": "clinmesh-synthetic-pci-payment",
+      "version": "2026-10-25.r1",
+      "synthetic": true,
+      "baseRateFen": 500000,
+      "weightsBp": {
+        "FM39": 24000
+      },
+      "note": "FM39 权重与基础费率均为合成医院演示参数，金额由既有核定算法计算；不代表地区结算标准或真实成本。"
+    },
+    "angiographyDrgPaymentParameters": {
+      "parameterSetId": "clinmesh-synthetic-angiography-payment",
+      "version": "2026-11-02.r1",
+      "synthetic": true,
+      "baseRateFen": 500000,
+      "weightsBp": {
+        "FM59": 8000
+      },
+      "note": "FM59 权重与基础费率为合成医院造影阶段演示参数，不代表任何地区真实医保点值、待遇或医院成本。"
+    }
+  },
+  "organization": {
+    "active": true,
+    "businessCode": "CM-SYN-HOSPITAL-001",
+    "displayOrder": 1,
+    "status": "active",
+    "type": "public-general-hospital",
+    "departments": [
+      {
+        "id": "department-general-medicine",
+        "code": "GM",
+        "name": "全科医学科",
+        "priceFen": 0,
+        "displayOrder": 10,
+        "registrationAvailable": true,
+        "type": "department"
+      },
+      {
+        "id": "department-laboratory",
+        "code": "LAB",
+        "name": "检验科",
+        "priceFen": 0,
+        "displayOrder": 20,
+        "registrationAvailable": false,
+        "type": "department"
+      }
+    ],
+    "wards": [
+      {
+        "id": "ward-general",
+        "name": "住院病区",
+        "department": "medicine",
+        "organizationId": "organization-inpatient-medicine",
+        "organizationName": "住院科",
+        "rooms": [
+          {
+            "id": "room-general-101",
+            "bedNumbers": [1, 2, 3],
+            "bedPriceFen": 5000
+          }
+        ]
+      }
+    ]
+  },
+  "catalog": {
+    "diagnoses": [
+      { "id": "diagnosis-influenza", "code": "J10.1", "name": "流感伴呼吸道表现", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-acute-upper-respiratory-infection", "code": "J06.9", "name": "急性上呼吸道感染，未特指", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-fever", "code": "R50.9", "name": "发热，未特指", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-type-2-diabetes-hyperglycemia", "code": "E11.65", "name": "2型糖尿病伴高血糖", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-hypertension", "code": "I10", "name": "高血压", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-hyperthyroidism", "code": "E05.90", "name": "甲状腺功能亢进", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-coronary-heart-disease", "code": "I25.1", "name": "冠状动脉粥样硬化性心脏病", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-heart-failure", "code": "I50.9", "name": "心力衰竭", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-dyslipidemia", "code": "E78.5", "name": "血脂异常", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-chronic-kidney-disease", "code": "N18.9", "name": "慢性肾脏病", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-pneumonia", "code": "J18.9", "name": "肺炎", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 }
+    ],
+    "investigations": [
+      {
+        "id": "lab-body-temperature",
+        "code": "BODY-TEMP",
+        "name": "体温",
+        "category": "examination",
+        "minimum": 36,
+        "maximum": 37.3,
+        "mean": 36.6,
+        "standardDeviation": 0.2,
+        "assayCv": 0.005,
+        "physiologyGeneratorId": "body-temperature",
+        "priceFen": 0,
+        "referenceRange": "36.0-37.3 °C",
+        "reportTemplate": "体温 {value} °C。",
+        "tatMinutes": 0,
+        "unit": "°C"
+      },
+      {
+        "id": "exam-bmi",
+        "code": "BMI",
+        "name": "体重指数",
+        "category": "examination",
+        "allowedIndicationCodes": ["type-2-diabetes"],
+        "minimum": 18.5,
+        "maximum": 23.9,
+        "physiologyGeneratorId": "body-mass-index",
+        "priceFen": 0,
+        "referenceRange": "18.5-23.9 kg/m²",
+        "reportTemplate": "体重指数 {value} kg/m²。",
+        "tatMinutes": 0,
+        "unit": "kg/m²"
+      },
+      {
+        "id": "lab-cbc",
+        "code": "CBC",
+        "name": "血常规",
+        "componentItemIds": ["lab-wbc", "lab-hemoglobin", "lab-rbc", "lab-mcv", "lab-hematocrit"],
+        "priceFen": 2500,
+        "referenceRange": "按血细胞分类项目报告",
+        "reportTemplate": "{value}",
+        "tatMinutes": 20,
+        "valueType": "panel"
+      },
+      {
+        "id": "lab-wbc",
+        "code": "WBC",
+        "name": "白细胞计数",
+        "assayCv": 0.04,
+        "criticalMinimum": 1,
+        "criticalMaximum": 30,
+        "minimum": 3.5,
+        "maximum": 9.5,
+        "mean": 6.5,
+        "standardDeviation": 1.2,
+        "priceFen": 800,
+        "referenceRange": "3.5-9.5 x10^9/L",
+        "reportTemplate": "白细胞计数 {value} x10^9/L。",
+        "tatMinutes": 20,
+        "unit": "10^9/L"
+      },
+      {
+        "id": "lab-hemoglobin",
+        "code": "HGB",
+        "name": "血红蛋白",
+        "assayCv": 0.02,
+        "criticalMinimum": 60,
+        "criticalMaximum": 200,
+        "minimum": 115,
+        "maximum": 175,
+        "mean": 145,
+        "standardDeviation": 12,
+        "physiologyGeneratorId": "hemoglobin",
+        "priceFen": 800,
+        "referenceRange": "115-175 g/L（需结合性别）",
+        "reportTemplate": "血红蛋白 {value} g/L。",
+        "tatMinutes": 20,
+        "unit": "g/L"
+      },
+      {
+        "id": "lab-rbc",
+        "code": "RBC",
+        "name": "红细胞计数",
+        "assayCv": 0.03,
+        "minimum": 3.8,
+        "maximum": 5.8,
+        "mean": 4.7,
+        "standardDeviation": 0.35,
+        "physiologyGeneratorId": "red-blood-cells",
+        "priceFen": 800,
+        "referenceRange": "3.8-5.8 x10^12/L（需结合性别）",
+        "reportTemplate": "红细胞计数 {value} x10^12/L。",
+        "tatMinutes": 20,
+        "unit": "10^12/L"
+      },
+      {
+        "id": "lab-mcv",
+        "code": "MCV",
+        "name": "平均红细胞体积",
+        "assayCv": 0.02,
+        "minimum": 80,
+        "maximum": 100,
+        "mean": 90,
+        "standardDeviation": 4,
+        "physiologyGeneratorId": "mean-corpuscular-volume",
+        "priceFen": 800,
+        "referenceRange": "80-100 fL",
+        "reportTemplate": "平均红细胞体积 {value} fL。",
+        "tatMinutes": 20,
+        "unit": "fL"
+      },
+      {
+        "id": "lab-hematocrit",
+        "code": "HCT",
+        "name": "红细胞压积",
+        "assayCv": 0.02,
+        "minimum": 0.35,
+        "maximum": 0.52,
+        "mean": 0.43,
+        "standardDeviation": 0.035,
+        "physiologyGeneratorId": "hematocrit",
+        "priceFen": 800,
+        "referenceRange": "0.35-0.52 L/L（需结合性别）",
+        "reportTemplate": "红细胞压积 {value} L/L。",
+        "tatMinutes": 20,
+        "unit": "L/L"
+      },
+      {
+        "id": "lab-crp",
+        "code": "CRP",
+        "name": "C 反应蛋白",
+        "assayCv": 0.05,
+        "minimum": 0,
+        "maximum": 8,
+        "mean": 2,
+        "standardDeviation": 1.5,
+        "priceFen": 4300,
+        "referenceRange": "0-8 mg/L",
+        "reportTemplate": "C 反应蛋白 {value} mg/L。",
+        "tatMinutes": 30,
+        "unit": "mg/L"
+      },
+      {
+        "id": "lab-random-glucose",
+        "code": "GLUCOSE",
+        "name": "随机血糖",
+        "assayCv": 0.02,
+        "criticalMinimum": 2.8,
+        "criticalMaximum": 27.8,
+        "minimum": 3.9,
+        "maximum": 11,
+        "mean": 6.2,
+        "standardDeviation": 1.5,
+        "physiologyGeneratorId": "random-glucose",
+        "priceFen": 500,
+        "referenceRange": "3.9-11.1 mmol/L",
+        "reportTemplate": "随机血糖 {value} mmol/L。",
+        "tatMinutes": 30,
+        "unit": "mmol/L"
+      },
+      {
+        "id": "lab-urine-glucose",
+        "code": "URINE-GLUCOSE",
+        "name": "尿糖",
+        "physiologyGeneratorId": "urine-glucose",
+        "priceFen": 500,
+        "referenceRange": "阴性",
+        "reportTemplate": "尿糖 {value}。",
+        "tatMinutes": 30,
+        "valueType": "codeable"
+      },
+      {
+        "id": "lab-hba1c",
+        "code": "HBA1C",
+        "name": "糖化血红蛋白",
+        "assayCv": 0.02,
+        "minimum": 4,
+        "maximum": 6,
+        "mean": 5.2,
+        "standardDeviation": 0.35,
+        "priceFen": 4500,
+        "referenceRange": "4.0-6.0 %",
+        "reportTemplate": "糖化血红蛋白 {value}%。",
+        "tatMinutes": 120,
+        "unit": "%"
+      },
+      {
+        "id": "lab-creatinine",
+        "code": "CREATININE",
+        "name": "血清肌酐",
+        "assayCv": 0.03,
+        "criticalMaximum": 700,
+        "minimum": 45,
+        "maximum": 104,
+        "mean": 75,
+        "standardDeviation": 12,
+        "physiologyGeneratorId": "serum-creatinine",
+        "priceFen": 1500,
+        "referenceRange": "45-104 μmol/L（需结合性别）",
+        "reportTemplate": "血清肌酐 {value} μmol/L。",
+        "tatMinutes": 60,
+        "unit": "μmol/L"
+      },
+      {
+        "id": "lab-egfr",
+        "code": "EGFR",
+        "name": "估算肾小球滤过率",
+        "minimum": 60,
+        "physiologyGeneratorId": "estimated-gfr",
+        "priceFen": 0,
+        "referenceRange": ">=60 mL/min/1.73m²",
+        "reportTemplate": "估算肾小球滤过率 {value} mL/min/1.73m²。",
+        "tatMinutes": 60,
+        "unit": "mL/min/1.73m²"
+      },
+      {
+        "id": "lab-tsh",
+        "code": "TSH",
+        "name": "促甲状腺激素",
+        "assayCv": 0.02,
+        "minimum": 0.55,
+        "maximum": 4.78,
+        "mean": 2.1,
+        "standardDeviation": 0.8,
+        "priceFen": 18000,
+        "referenceRange": "0.55-4.78 mIU/L",
+        "reportTemplate": "促甲状腺激素 {value} mIU/L。",
+        "tatMinutes": 240,
+        "unit": "mIU/L"
+      },
+      {
+        "id": "exam-fundus-screening",
+        "code": "FUNDUS",
+        "name": "眼底筛查",
+        "available": false,
+        "category": "imaging",
+        "priceFen": 0,
+        "referenceRange": "不适用",
+        "reportTemplate": "本院门诊未开展，可转诊眼科。",
+        "tatMinutes": 0,
+        "valueType": "string"
+      },
+      {
+        "id": "lab-ogtt",
+        "code": "OGTT",
+        "name": "口服葡萄糖耐量试验",
+        "priceFen": 6000,
+        "referenceRange": "按试验时点解释",
+        "reportTemplate": "{value}",
+        "tatMinutes": 180,
+        "valueType": "panel"
+      }
+    ],
+    "baselineMedications": [
+      {
+        "id": "medication-acetaminophen",
+        "code": "ACETAMINOPHEN",
+        "name": "对乙酰氨基酚片",
+        "priceFen": 120,
+        "referenceProductCode": "CM-NHSA-PRODUCT-ACETAMINOPHEN",
+        "availableScopes": ["outpatient"],
+        "category": "解热镇痛药",
+        "defaultDose": "0.5 g",
+        "defaultFrequency": "PRN",
+        "defaultRoute": "口服",
+        "dosageForm": "片剂",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "drugConcept": {
+          "code": "CM-DRUG-ACETAMINOPHEN-500MG-ORAL-TABLET",
+          "conceptId": "drug-concept-acetaminophen-500mg-oral-tablet",
+          "display": "对乙酰氨基酚 500 mg 口服片剂",
+          "kind": "drug-concept",
+          "system": "urn:clinmesh:reference:drug-concept",
+          "version": "clinmesh-drug-concepts-2026-08-28"
+        },
+        "restriction": "注意总剂量及肝功能风险。",
+        "unit": "片",
+        "verifiedAt": "2026-08-28T00:00:00+08:00",
+        "workflow": {
+          "allowedCombinationIds": ["medication-metformin"],
+          "allowedCourseDays": [3],
+          "allowedDiagnosisCodes": ["J10.1", "J06.9", "R50.9"],
+          "allowedDoseTexts": ["0.5 g"],
+          "allowedFrequencyCodes": ["PRN"],
+          "allowedQuantities": [6],
+          "allowedRouteCodes": ["PO"],
+          "defaultCourseDays": 3,
+          "defaultQuantity": 6,
+          "defaultRouteCode": "PO"
+        }
+      },
+      {
+        "id": "medication-metformin",
+        "code": "METFORMIN",
+        "name": "盐酸二甲双胍片",
+        "priceFen": 1200,
+        "referenceProductCode": "CM-NHSA-PRODUCT-METFORMIN",
+        "availableScopes": ["outpatient"],
+        "category": "双胍类降糖药",
+        "defaultDose": "0.5 g",
+        "defaultFrequency": "BID",
+        "defaultRoute": "口服",
+        "dosageForm": "片剂",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "drugConcept": {
+          "code": "CM-DRUG-METFORMIN-HCL-500MG-ORAL-TABLET",
+          "conceptId": "drug-concept-metformin-hcl-500mg-oral-tablet",
+          "display": "盐酸二甲双胍 500 mg 口服片剂",
+          "kind": "drug-concept",
+          "system": "urn:clinmesh:reference:drug-concept",
+          "version": "clinmesh-drug-concepts-2026-08-28"
+        },
+        "restriction": "调整方案前评估肾功能。",
+        "unit": "片",
+        "verifiedAt": "2026-08-28T00:00:00+08:00",
+        "workflow": {
+          "allowedCombinationIds": [],
+          "allowedCourseDays": [30],
+          "allowedDiagnosisCodes": ["E11.65"],
+          "allowedDoseTexts": ["0.5 g"],
+          "allowedFrequencyCodes": ["BID"],
+          "allowedQuantities": [60],
+          "allowedRouteCodes": ["PO"],
+          "defaultCourseDays": 30,
+          "defaultQuantity": 60,
+          "defaultRouteCode": "PO"
+        }
+      },
+      {
+        "id": "medication-amlodipine",
+        "code": "AMLODIPINE",
+        "name": "苯磺酸氨氯地平片",
+        "priceFen": 1500,
+        "referenceProductCode": "CM-NHSA-PRODUCT-AMLODIPINE",
+        "availableScopes": ["outpatient"],
+        "category": "钙通道阻滞剂",
+        "defaultDose": "5 mg",
+        "defaultFrequency": "QD",
+        "defaultRoute": "口服",
+        "dosageForm": "片剂",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "drugConcept": {
+          "code": "CM-DRUG-AMLODIPINE-5MG-ORAL-TABLET",
+          "conceptId": "drug-concept-amlodipine-5mg-oral-tablet",
+          "display": "氨氯地平 5 mg 口服片剂",
+          "kind": "drug-concept",
+          "system": "urn:clinmesh:reference:drug-concept",
+          "version": "clinmesh-drug-concepts-2026-08-28"
+        },
+        "restriction": "开始或调整方案前评估血压和外周水肿。",
+        "unit": "片",
+        "verifiedAt": "2026-08-28T00:00:00+08:00",
+        "workflow": {
+          "allowedCombinationIds": [],
+          "allowedCourseDays": [30],
+          "allowedDiagnosisCodes": ["I10"],
+          "allowedDoseTexts": ["5 mg"],
+          "allowedFrequencyCodes": ["QD"],
+          "allowedQuantities": [30],
+          "allowedRouteCodes": ["PO"],
+          "defaultCourseDays": 30,
+          "defaultQuantity": 30,
+          "defaultRouteCode": "PO"
+        }
+      }
+    ],
+    "standardMedications": {
+      "defaultManufacturer": "ClinMesh 仿真制药厂",
+      "defaultRestriction": "固定合成药事规则，仅用于仿真。",
+      "defaultPackageTemplate": "10{unit}/盒",
+      "idPrefixes": ["medication-pci-", "medication-"],
+      "definitions": [
+        { "suffix": "aspirin", "name": "阿司匹林肠溶片", "pharmacologyClass": "antiplatelet-aspirin", "indicationPrefixes": ["I20", "I21", "I22", "I25", "Z95"], "defaultDoseAmount": 100, "minimumSingleDose": 50, "maximumSingleDose": 300, "maximumDailyDose": 300, "frequency": "QD", "priceFen": 50, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 } },
+        { "suffix": "clopidogrel", "name": "硫酸氢氯吡格雷片", "pharmacologyClass": "p2y12", "indicationPrefixes": ["I20", "I21", "I22", "I25", "Z95"], "defaultDoseAmount": 75, "minimumSingleDose": 75, "maximumSingleDose": 300, "maximumDailyDose": 300, "frequency": "QD", "priceFen": 80, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 } },
+        { "suffix": "ticagrelor", "name": "替格瑞洛片", "pharmacologyClass": "p2y12", "indicationPrefixes": ["I20", "I21", "I22", "I25", "Z95"], "defaultDoseAmount": 90, "minimumSingleDose": 60, "maximumSingleDose": 180, "maximumDailyDose": 180, "frequency": "BID", "priceFen": 150, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "14片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1500 } },
+        { "suffix": "atorvastatin", "name": "阿托伐他汀钙片", "pharmacologyClass": "statin", "indicationPrefixes": ["I20", "I21", "I22", "I25", "E78", "Z95"], "defaultDoseAmount": 20, "minimumSingleDose": 10, "maximumSingleDose": 80, "maximumDailyDose": 80, "frequency": "QN", "priceFen": 70, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 } },
+        { "suffix": "rosuvastatin", "name": "瑞舒伐他汀钙片", "pharmacologyClass": "statin", "indicationPrefixes": ["I20", "I21", "I22", "I25", "E78", "Z95"], "defaultDoseAmount": 10, "minimumSingleDose": 5, "maximumSingleDose": 20, "maximumDailyDose": 20, "frequency": "QN", "priceFen": 100, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "7片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 } },
+        { "suffix": "ezetimibe", "name": "依折麦布片", "pharmacologyClass": "ezetimibe", "indicationPrefixes": ["E78", "I20", "I21", "I25"], "defaultDoseAmount": 10, "minimumSingleDose": 10, "maximumSingleDose": 10, "maximumDailyDose": 10, "frequency": "QD", "priceFen": 100, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "10片/盒", "insuranceCoverage": { "included": false, "priorSelfPayBps": 0 } },
+        { "suffix": "perindopril", "name": "培哚普利片", "pharmacologyClass": "acei", "indicationPrefixes": ["I10", "I11", "I12", "I13", "I25", "I50"], "defaultDoseAmount": 4, "minimumSingleDose": 2, "maximumSingleDose": 8, "maximumDailyDose": 8, "frequency": "QD", "priceFen": 80, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "30片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 } },
+        { "suffix": "valsartan", "name": "缬沙坦胶囊", "pharmacologyClass": "arb", "indicationPrefixes": ["I10", "I11", "I12", "I13", "I50"], "defaultDoseAmount": 80, "minimumSingleDose": 40, "maximumSingleDose": 160, "maximumDailyDose": 320, "frequency": "QD", "priceFen": 80, "unit": "粒", "doseUnit": "mg", "dosageForm": "胶囊剂", "defaultRouteDisplay": "口服", "packageDescription": "7粒/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 } },
+        { "suffix": "sacubitril-valsartan", "name": "沙库巴曲缬沙坦钠片", "pharmacologyClass": "arni", "indicationPrefixes": ["I50"], "defaultDoseAmount": 50, "minimumSingleDose": 25, "maximumSingleDose": 200, "maximumDailyDose": 400, "frequency": "BID", "priceFen": 200, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "14片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1500 } },
+        { "suffix": "metoprolol", "name": "琥珀酸美托洛尔缓释片", "pharmacologyClass": "beta-blocker", "indicationPrefixes": ["I10", "I20", "I21", "I25", "I47", "I48", "I50"], "defaultDoseAmount": 47.5, "minimumSingleDose": 23.75, "maximumSingleDose": 190, "maximumDailyDose": 190, "frequency": "QD", "priceFen": 80, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "7片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 } },
+        { "suffix": "nitroglycerin", "name": "硝酸甘油片", "pharmacologyClass": "nitrate", "indicationPrefixes": ["I20", "I21", "I25"], "defaultDoseAmount": 0.5, "minimumSingleDose": 0.5, "maximumSingleDose": 1, "maximumDailyDose": 4, "frequency": "PRN", "priceFen": 30, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "100片/瓶", "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 } },
+        { "suffix": "heparin", "name": "肝素钠注射液", "pharmacologyClass": "heparin", "indicationPrefixes": ["I20", "I21", "I25", "I26", "I80", "I82"], "defaultDoseAmount": 1, "doseBasisAmount": 1, "minimumSingleDose": 1, "maximumSingleDose": 2, "maximumDailyDose": 8, "frequency": "PRN", "priceFen": 200, "unit": "mL", "doseUnit": "mL", "dosageForm": "注射剂", "defaultRouteDisplay": "注射", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 } },
+        { "suffix": "enoxaparin", "name": "依诺肝素钠注射液", "pharmacologyClass": "heparin", "indicationPrefixes": ["I20", "I21", "I25", "I26", "I80", "I82"], "defaultDoseAmount": 40, "minimumSingleDose": 20, "maximumSingleDose": 100, "maximumDailyDose": 200, "frequency": "BID", "priceFen": 300, "unit": "支", "doseUnit": "mg", "dosageForm": "注射剂", "defaultRouteDisplay": "注射", "packageDescription": "2支/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 } },
+        { "suffix": "sodium-chloride", "name": "0.9%氯化钠注射液", "pharmacologyClass": "fluid", "indicationPrefixes": ["E86", "I20", "I21", "I25", "K", "N18", "Z"], "defaultDoseAmount": 500, "minimumSingleDose": 100, "maximumSingleDose": 1000, "maximumDailyDose": 3000, "frequency": "QD", "priceFen": 100, "unit": "瓶", "doseUnit": "mL", "dosageForm": "注射剂", "defaultRouteDisplay": "注射", "packageDescription": "1瓶/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 } },
+        { "suffix": "furosemide", "name": "呋塞米片", "pharmacologyClass": "loop-diuretic", "indicationPrefixes": ["I50", "I11", "N18", "R60"], "defaultDoseAmount": 20, "minimumSingleDose": 20, "maximumSingleDose": 80, "maximumDailyDose": 240, "frequency": "QD", "priceFen": 30, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "20片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 } },
+        { "suffix": "spironolactone", "name": "螺内酯片", "pharmacologyClass": "mra", "indicationPrefixes": ["I50", "I10", "I11", "R60"], "defaultDoseAmount": 20, "minimumSingleDose": 20, "maximumSingleDose": 100, "maximumDailyDose": 200, "frequency": "QD", "priceFen": 30, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "20片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 } },
+        { "suffix": "dapagliflozin", "name": "达格列净片", "pharmacologyClass": "sglt2", "indicationPrefixes": ["E11", "I50", "N18"], "defaultDoseAmount": 10, "minimumSingleDose": 5, "maximumSingleDose": 10, "maximumDailyDose": 10, "frequency": "QD", "priceFen": 200, "unit": "片", "doseUnit": "mg", "dosageForm": "片剂", "defaultRouteDisplay": "口服", "packageDescription": "14片/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 1500 } },
+        { "suffix": "oseltamivir", "name": "磷酸奥司他韦胶囊", "pharmacologyClass": "antiviral", "indicationPrefixes": ["J09", "J10", "J11"], "defaultDoseAmount": 75, "minimumSingleDose": 30, "maximumSingleDose": 150, "maximumDailyDose": 300, "frequency": "BID", "priceFen": 760, "unit": "粒", "doseUnit": "mg", "dosageForm": "胶囊剂", "defaultRouteDisplay": "口服", "allowedQuantities": [1, 10], "defaultCourseDays": 5, "defaultQuantity": 10, "packageDescription": "10粒/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 2000 } },
+        { "suffix": "amoxicillin", "name": "阿莫西林胶囊", "pharmacologyClass": "penicillin", "indicationPrefixes": ["J00", "J01", "J02", "J03", "J06", "J13", "J18", "J20", "N30", "N39"], "defaultDoseAmount": 500, "minimumSingleDose": 250, "maximumSingleDose": 1000, "maximumDailyDose": 3000, "frequency": "TID", "priceFen": 50, "unit": "粒", "doseUnit": "mg", "dosageForm": "胶囊剂", "defaultRouteDisplay": "口服", "packageDescription": "24粒/盒", "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 } }
+      ],
+      "legacyRules": {
+        "medication-acetaminophen": { "classes": ["analgesic"], "prefixes": ["R50", "R51", "R52", "J"], "basis": 500, "minimum": 250, "single": 1000, "daily": 4000 },
+        "medication-metformin": { "classes": ["biguanide"], "prefixes": ["E11"], "basis": 500, "minimum": 250, "single": 1000, "daily": 3000 },
+        "medication-amlodipine": { "classes": ["calcium-channel-blocker"], "prefixes": ["I10", "I11", "I20", "I25"], "basis": 5, "minimum": 2.5, "single": 10, "daily": 10 }
+      },
+      "specialSafetyOverrides": {
+        "medication-pci-iohexol": {
+          "maximumDailyQuantity": 400,
+          "pharmacologyClasses": ["contrast"],
+          "indicationPrefixes": ["I20", "I21", "I25"],
+          "doseLimits": { "unit": "mL", "minimumSingleDose": 1, "maximumSingleDose": 100, "maximumDailyDose": 400 },
+          "doseBasis": { "amount": 1, "unit": "mL" }
+        },
+        "medication-surgical-lidocaine": {
+          "maximumDailyQuantity": 20,
+          "pharmacologyClasses": ["local-anesthetic"],
+          "indicationPrefixes": ["I", "K", "C", "D", "M", "S", "T", "Z"],
+          "doseLimits": { "unit": "mg", "minimumSingleDose": 20, "maximumSingleDose": 400, "maximumDailyDose": 400 },
+          "doseBasis": { "amount": 20, "unit": "mg" }
+        }
+      },
+      "specialRoutes": {
+        "medication-nitroglycerin": { "defaultRouteCode": "SL", "allowedRouteCodes": ["SL", "PO"] },
+        "medication-pci-heparin": { "defaultRouteCode": "IV", "allowedRouteCodes": ["IV", "IVGTT", "IH"] },
+        "medication-heparin": { "defaultRouteCode": "IV", "allowedRouteCodes": ["IV", "IVGTT", "IH"] },
+        "medication-enoxaparin": { "defaultRouteCode": "IH", "allowedRouteCodes": ["IH"] },
+        "medication-sodium-chloride": { "defaultRouteCode": "IVGTT", "allowedRouteCodes": ["IVGTT", "IV"] },
+        "medication-pci-iohexol": { "defaultRouteCode": "IV", "allowedRouteCodes": ["IV", "IVGTT"] },
+        "medication-surgical-lidocaine": { "defaultRouteCode": "IH", "allowedRouteCodes": ["IH", "IM", "IV"] }
+      },
+      "pciOverrides": {
+        "aspirin": {
+          "id": "medication-pci-aspirin",
+          "doseBasis": { "amount": 100, "unit": "mg" },
+          "route": "口服",
+          "product": {
+            "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XB01ACA056A012010100002",
+            "system": "urn:clinmesh:reference:nhsa-medication-product",
+            "version": "2026-01-09",
+            "code": "XB01ACA056A012010100002",
+            "genericName": "阿司匹林肠溶片",
+            "brandName": "拜阿司匹灵",
+            "dosageForm": "片剂",
+            "strength": "100mg",
+            "packageDescription": "铝塑包装；30片/盒",
+            "manufacturer": "Bayer HealthCare Manufacturing S.r.l.",
+            "approvalNumber": "国药准字J20171021"
+          }
+        },
+        "clopidogrel": {
+          "id": "medication-pci-clopidogrel",
+          "doseBasis": { "amount": 75, "unit": "mg" },
+          "route": "口服",
+          "product": {
+            "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XB01ACL190A001010209639",
+            "system": "urn:clinmesh:reference:nhsa-medication-product",
+            "version": "2026-01-09",
+            "code": "XB01ACL190A001010209639",
+            "genericName": "硫酸氢氯吡格雷片",
+            "brandName": null,
+            "dosageForm": "片剂",
+            "strength": "75mg(按C₁₆H₁₆ClNO₂S计)",
+            "packageDescription": "铝塑泡罩；14片/盒",
+            "manufacturer": "吉林省博大伟业制药有限公司",
+            "approvalNumber": "国药准字H20203667"
+          }
+        },
+        "atorvastatin": {
+          "id": "medication-pci-atorvastatin",
+          "doseBasis": { "amount": 10, "unit": "mg" },
+          "route": "口服",
+          "product": {
+            "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XC10AAA067A001010100042",
+            "system": "urn:clinmesh:reference:nhsa-medication-product",
+            "version": "2026-01-09",
+            "code": "XC10AAA067A001010100042",
+            "genericName": "阿托伐他汀钙片",
+            "brandName": null,
+            "dosageForm": "片剂",
+            "strength": "10mg(以阿托伐他汀计)",
+            "packageDescription": "双铝包装；7片/盒",
+            "manufacturer": "珠海同益制药有限公司",
+            "approvalNumber": "国药准字H20213108"
+          }
+        },
+        "heparin": {
+          "id": "medication-pci-heparin",
+          "doseBasis": { "amount": 6250, "unit": "IU" },
+          "route": "注射",
+          "product": {
+            "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XB01ABG047B002010100651",
+            "system": "urn:clinmesh:reference:nhsa-medication-product",
+            "version": "2026-01-09",
+            "code": "XB01ABG047B002010100651",
+            "genericName": "肝素钠注射液",
+            "brandName": null,
+            "dosageForm": "注射剂",
+            "strength": "2ml:12500单位",
+            "packageDescription": "低硼硅玻璃安瓿；10支/盒",
+            "manufacturer": "上海上药第一生化药业有限公司",
+            "approvalNumber": "国药准字H31022051"
+          }
+        }
+      }
+    },
+    "defaultServiceEffectiveOn": "2026-08-28",
+    "services": [
+      {
+        "itemId": "hospital-service-cbc",
+        "localCode": "HOSP-SVC-CBC",
+        "name": "血常规服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-CBC",
+        "componentServiceIds": [
+          "hospital-service-wbc",
+          "hospital-service-hgb",
+          "hospital-service-rbc",
+          "hospital-service-mcv",
+          "hospital-service-hct"
+        ],
+        "executingDepartmentId": "department-laboratory",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "priceFen": 2500,
+        "reportTemplate": "{value}",
+        "requestCatalogItemIds": ["lab-cbc"],
+        "tatMinutes": 20
+      },
+      {
+        "itemId": "hospital-service-wbc",
+        "localCode": "HOSP-SVC-WBC",
+        "name": "白细胞计数服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-WBC",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-laboratory",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "priceFen": 800,
+        "reportTemplate": "白细胞计数 {value} x10^9/L。",
+        "requestCatalogItemIds": ["lab-wbc"],
+        "tatMinutes": 20
+      },
+      {
+        "itemId": "hospital-service-hgb",
+        "localCode": "HOSP-SVC-HGB",
+        "name": "血红蛋白服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-HGB",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-laboratory",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "priceFen": 800,
+        "reportTemplate": "血红蛋白 {value} g/L。",
+        "requestCatalogItemIds": ["lab-hemoglobin"],
+        "tatMinutes": 20
+      },
+      {
+        "itemId": "hospital-service-rbc",
+        "localCode": "HOSP-SVC-RBC",
+        "name": "红细胞计数服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-RBC",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-laboratory",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "priceFen": 800,
+        "reportTemplate": "红细胞计数 {value} x10^12/L。",
+        "requestCatalogItemIds": ["lab-rbc"],
+        "tatMinutes": 20
+      },
+      {
+        "itemId": "hospital-service-mcv",
+        "localCode": "HOSP-SVC-MCV",
+        "name": "平均红细胞体积服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-MCV",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-laboratory",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "priceFen": 800,
+        "reportTemplate": "平均红细胞体积 {value} fL。",
+        "requestCatalogItemIds": ["lab-mcv"],
+        "tatMinutes": 20
+      },
+      {
+        "itemId": "hospital-service-hct",
+        "localCode": "HOSP-SVC-HCT",
+        "name": "红细胞压积服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-HCT",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-laboratory",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 0 },
+        "priceFen": 800,
+        "reportTemplate": "红细胞压积 {value} L/L。",
+        "requestCatalogItemIds": ["lab-hematocrit"],
+        "tatMinutes": 20
+      },
+      {
+        "itemId": "hospital-service-hba1c",
+        "localCode": "HOSP-SVC-HBA1C",
+        "name": "糖化血红蛋白服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-HBA1C",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-laboratory",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 },
+        "priceFen": 4500,
+        "reportTemplate": "糖化血红蛋白 {value}%。",
+        "requestCatalogItemIds": ["lab-hba1c"],
+        "tatMinutes": 120
+      },
+      {
+        "itemId": "hospital-service-fundus",
+        "localCode": "HOSP-SVC-FUNDUS",
+        "name": "眼底检查服务",
+        "nationalServiceCode": "CM-NHC-SERVICE-FUNDUS",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-general-medicine",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 },
+        "priceFen": 8000,
+        "reportTemplate": "眼底检查结果：{value}。",
+        "requestCatalogItemIds": [],
+        "tatMinutes": 60
+      },
+      {
+        "itemId": "hospital-service-coronary-cta",
+        "localCode": "CT-CORONARY-CTA",
+        "name": "冠状动脉 CTA",
+        "nationalServiceCode": "CM-NHC-SERVICE-CORONARY-CTA",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-general-medicine",
+        "insuranceCoverage": { "included": true, "priorSelfPayBps": 1000 },
+        "priceFen": 68000,
+        "reportTemplate": "冠状动脉 CTA 检查结果：{value}。",
+        "requestCatalogItemIds": [],
+        "tatMinutes": 120
+      },
+      {
+        "itemId": "hospital-service-diabetes-education",
+        "localCode": "HOSP-SVC-DIABETES-EDUCATION",
+        "name": "糖尿病健康教育",
+        "nationalServiceCode": "CM-NHC-SERVICE-DIABETES-EDUCATION",
+        "componentServiceIds": [],
+        "executingDepartmentId": "department-general-medicine",
+        "insuranceCoverage": { "included": false, "priorSelfPayBps": 0 },
+        "priceFen": 3000,
+        "reportTemplate": "完成糖尿病饮食、运动和用药教育。",
+        "requestCatalogItemIds": [],
+        "tatMinutes": 30
+      }
+    ],
+    "inventory": [
+      { "itemId": "medication-acetaminophen", "lotId": "lot-acetaminophen-synthetic-001", "expiresOn": "2030-12-31", "quantity": 1000 },
+      { "itemId": "medication-metformin", "lotId": "lot-metformin-synthetic-001", "expiresOn": "2030-12-31", "quantity": 1000 },
+      { "itemId": "medication-amlodipine", "lotId": "lot-amlodipine-synthetic-001", "expiresOn": "2030-12-31", "quantity": 1000 }
+    ],
+    "inpatientSurgery": {
+      "procedureCodingSystem": "urn:clinmesh:classification:icd-9-cm-3-clinical",
+      "procedureCodingVersion": "3.0",
+      "procedureReleaseId": "clinmesh-surgery-subset-2026-10-20",
+      "procedureSourceUrl": "https://wst.hainan.gov.cn/swjw/xxgk/0200/0202/202006/P020200617426075784563.xlsx",
+      "procedureSourceSha256": "1dd3bbbca436ab5c6b1c7a16a8ef5bcb619fe1b241be35bb9130476d917c053d",
+      "procedureUnit": "次",
+      "cardiovascularSheetName": "心血管价格明细",
+      "procedures": [
+        { "id": "hospital-surgery-1", "code": "00.6600", "display": "经皮冠状动脉腔内血管成形术[PTCA]", "category": "介入治疗", "row": 149, "priceFen": 120000 },
+        { "id": "hospital-surgery-2", "code": "00.6600x008", "display": "经皮冠状动脉药物球囊扩张成形术", "category": "介入治疗", "row": 151, "priceFen": 150000 },
+        { "id": "hospital-surgery-3", "code": "36.0700", "display": "药物洗脱冠状动脉支架置入", "category": "介入治疗", "row": 3966, "priceFen": 180000 },
+        { "id": "hospital-surgery-4", "code": "47.0100", "display": "腹腔镜下阑尾切除术", "category": "手术", "row": 6277, "priceFen": 200000 },
+        { "id": "hospital-surgery-5", "code": "51.2300", "display": "腹腔镜下胆囊切除术", "category": "手术", "row": 6694, "priceFen": 250000 },
+        { "id": "hospital-surgery-6", "code": "53.0001", "display": "单侧腹股沟疝修补术", "category": "手术", "row": 6999, "priceFen": 100000 },
+        { "id": "hospital-surgery-7", "code": "88.5500", "display": "单根导管的冠状动脉造影术", "category": "诊断性操作", "row": 12309, "priceFen": 80000 },
+        { "id": "hospital-surgery-8", "code": "88.5600", "display": "用两根导管的冠状动脉造影术", "category": "诊断性操作", "row": 12311, "priceFen": 90000 }
+      ],
+      "baseMaterials": [
+        { "id": "hospital-material-suture", "version": 1, "display": "合成演示缝合材料", "chargeDefinition": { "id": "hospital-charge-material-suture", "priceFen": 2000, "unit": "包", "synthetic": true, "trigger": "execution" } },
+        { "id": "hospital-material-catheter", "version": 1, "display": "合成演示导管", "chargeDefinition": { "id": "hospital-charge-material-catheter", "priceFen": 5000, "unit": "根", "synthetic": true, "trigger": "execution" } },
+        { "id": "hospital-material-stent", "version": 1, "display": "合成演示冠脉支架", "chargeDefinition": { "id": "hospital-charge-material-stent", "priceFen": 80000, "unit": "个", "synthetic": true, "trigger": "execution" } },
+        { "id": "hospital-material-balloon", "version": 1, "display": "合成演示冠脉球囊", "chargeDefinition": { "id": "hospital-charge-material-balloon", "priceFen": 40000, "unit": "个", "synthetic": true, "trigger": "execution" } },
+        { "id": "hospital-material-guidewire", "version": 1, "display": "合成演示冠脉导丝", "chargeDefinition": { "id": "hospital-charge-material-guidewire", "priceFen": 20000, "unit": "根", "synthetic": true, "trigger": "execution" } }
+      ],
+      "cardiovascularMaterialsFile": "cardiovascular-materials.json"
+    },
+    "medicationPackageInsertsFile": "medication-package-inserts.json"
+  },
+  "clinicalRecordTemplate": {
+    "templateId": "cn-outpatient-standard-12-fields-v1",
+    "locale": "zh-CN",
+    "sections": [
+      { "key": "chiefComplaint", "label": "主诉", "required": true },
+      { "key": "presentIllnessHistory", "label": "现病史", "required": true },
+      { "key": "pastMedicalHistory", "label": "既往史", "required": false },
+      { "key": "allergyHistory", "label": "过敏史", "required": false },
+      { "key": "familyHistory", "label": "家族史", "required": false },
+      { "key": "physicalExamination", "label": "体格检查", "required": false },
+      { "key": "auxiliaryExamination", "label": "辅助检查", "required": false },
+      { "key": "preliminaryDiagnosis", "label": "初步诊断", "required": true },
+      { "key": "treatmentPlan", "label": "处理意见", "required": false }
+    ]
+  }
+}

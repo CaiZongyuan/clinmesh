@@ -14,7 +14,7 @@ import {
 import { apiErrorSchema } from '@clinmesh/contracts/his'
 import { operationOutcomeSchema } from '@clinmesh/contracts/fhir'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { AuditQuery } from '../src/application/audit-query.ts'
+import { AuditQuery } from '../src/kernel/index.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 

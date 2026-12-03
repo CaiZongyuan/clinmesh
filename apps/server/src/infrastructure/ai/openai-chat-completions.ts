@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { modelUsageOutcomeSchema, unknownModelTokenUsage, type ModelUsageContext, type ModelUsageOutcome } from '@clinmesh/contracts/model-usage'
-import type { ModelUsageRecorder } from '../../application/model-usage-lifecycle.ts'
+import type { ModelUsageRecorder } from '../../modules/agent-runtime/ports.ts'
 
 const providerMessageSchema = z.object({
   content: z.string().nullable().optional(),

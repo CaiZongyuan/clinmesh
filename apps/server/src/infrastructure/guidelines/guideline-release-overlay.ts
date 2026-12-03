@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import defaultOverlayJson from '../../../reference-data/guideline-release-overlay.json' with { type: 'json' }
-import { isGuidelinePassageUsable, type GuidelineDocument } from '../../application/guideline-corpus.ts'
+import defaultOverlayJson from '../../../../../data/manifests/guideline-release-overlay.json' with { type: 'json' }
+import { isGuidelinePassageUsable, type GuidelineDocument } from '../../modules/cds/index.ts'
 import { guidelineSourceDefinitionSchema } from '../sqlite/guideline-corpus.ts'
 import { guidelineDigest } from './guideline-release.ts'
 

@@ -1,4 +1,4 @@
-import { sourceArtifactHash } from '../../server/src/application/scenario-data/provider.ts'
+import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

@@ -21,28 +21,28 @@ describe('DSAP static hardcoded disease pack ID guardrail', () => {
     expect(FORBIDDEN_DISEASE_PACK_IDS).toContain('t2dm-renal-medication')
     for (const packId of FORBIDDEN_DISEASE_PACK_IDS) {
       const hit = scanSourceTextForHardcodedPackIds(
-        'apps/server/src/application/example-service.ts',
+        'apps/server/src/modules/case-simulation/application/example-service.ts',
         `if (packId === '${packId}') return true`,
       )
       expect(hit).toEqual([
         {
           line: 1,
           packId,
-          path: 'apps/server/src/application/example-service.ts',
+          path: 'apps/server/src/modules/case-simulation/application/example-service.ts',
         },
       ])
     }
 
     expect(
       scanSourceTextForHardcodedPackIds(
-        'apps/server/src/application/example-service.ts',
+        'apps/server/src/modules/case-simulation/application/example-service.ts',
         "const tpl = 'cad-admission-baseline'",
       ),
     ).toEqual([
       {
         line: 1,
         packId: 'cad-admission-baseline',
-        path: 'apps/server/src/application/example-service.ts',
+        path: 'apps/server/src/modules/case-simulation/application/example-service.ts',
       },
     ])
 

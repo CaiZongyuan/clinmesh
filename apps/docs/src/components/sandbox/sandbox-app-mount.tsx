@@ -5,11 +5,11 @@ import {
 } from '@clinmesh/ui/appearance'
 import { WebApp } from '@clinmesh/web/application'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import '../../../../web/src/app/ui-agent-bridge.ts'
-import '../../../../web/src/app/agent-action-feedback.css'
-import '../../../../web/src/app/agent-presence-overlay.css'
-import '../../../../web/src/app/doctor/clinical-document-updates.css'
-import '../../../../web/src/app/workspace-card-layout.css'
+import '../../../../web/src/shell/ui-agent-bridge.ts'
+import '../../../../web/src/shell/agent-action-feedback.css'
+import '../../../../web/src/shell/agent-presence-overlay.css'
+import '../../../../web/src/shell/clinical-document-updates.css'
+import '../../../../web/src/shell/workspace-card-layout.css'
 import {
   SANDBOX_BRIEF_ARTIFACT_ID,
   SANDBOX_PRIMARY_SESSION_ID,

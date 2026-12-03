@@ -3,12 +3,12 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { createHospitalBaseline } from '../src/application/scenario-data/hospital-baseline.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
 import {
+  createHospitalBaseline,
   syntheticNhcMedicalServiceSnapshot,
+  syntheticNhsaMedicationProductSnapshot,
   syntheticWstValueSetSnapshot,
-} from '../src/application/scenario-data/medical-service-snapshot.ts'
+} from '../src/modules/hospital-catalog/index.ts'
 
 const REPOSITORY_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const LEGACY_HOSPITAL_NAME = '仁' + '和'

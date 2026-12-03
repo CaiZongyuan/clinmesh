@@ -62,7 +62,8 @@
     "./clinical-prompt-cards": "./src/clinical-prompt-cards.ts",
     "./phenotype-matcher": "./src/phenotype-matcher.ts",
     "./agent-output-scorer": "./src/agent-output-scorer.ts",
-    "./voice": "./src/voice.ts"
+    "./voice": "./src/voice.ts",
+    "./data-foundation": "./src/data-foundation.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

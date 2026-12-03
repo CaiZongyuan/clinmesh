@@ -16,9 +16,11 @@ import {
 import { apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { diseasePackKnowledgeEvaluationSchema } from '@clinmesh/contracts/knowledge-claims'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
-import { CommandExecutor } from '../src/application/command-executor.ts'
-import { DiseasePackExamService } from '../src/application/disease-pack-exam-service.ts'
-import { computeDiseasePackFingerprint } from '../src/application/disease-pack-runtime-service.ts'
+import { createDiseasePackExamReadAdapter } from '../src/composition/dsap-read-adapter.ts'
+import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
+import { CommandExecutor } from '../src/kernel/index.ts'
+import { DiseasePackExamService, computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
@@ -613,8 +615,11 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
 
     const dirtyExamService = new DiseasePackExamService({
       commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
+      createBaselineRuntime: createClinMeshRuntime,
+      createExamHarness: createEphemeralExamHarness,
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.diseasePacks,
+      readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
       sourceScanRoot: tempRoot,
       tokenSecret: 'test-secret',
     })
@@ -678,7 +683,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       workspaceId: scopeRow.workspace_id,
     }
 
-    const baselinePath = resolve(import.meta.dirname, '../reference-data/dsap-golden-baseline.json')
+    const baselinePath = resolve(import.meta.dirname, '../../../data/manifests/dsap-golden-baseline.json')
     const frozen = JSON.parse(await readFile(baselinePath, 'utf8')) as Record<string, unknown>
 
     // Drifted baseline runner produces non-zero migrationDiffCount with exact JSON path diff details
@@ -695,8 +700,11 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
         },
       }),
       commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
+      createBaselineRuntime: createClinMeshRuntime,
+      createExamHarness: createEphemeralExamHarness,
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.workflow.diseasePacks,
+      readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
       tokenSecret: 'test-secret',
     })
     const driftedRes = await driftedExamService.runExamSuite(adminActor, { includePublicTraps: false, packId: 't2dm-renal-care' })

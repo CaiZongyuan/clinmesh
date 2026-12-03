@@ -1,61 +1,670 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyPackageBoundaries } from './verify-package-boundaries.ts'
+import {
+  extractSqlTableReferences,
+  verifyPackageBoundaries,
+} from './verify-package-boundaries.ts'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../..')
 
 const tempDirs: string[] = []
 
-function makeTempRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'clinmesh-pkg-boundaries-'))
+function createFixture(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'clinmesh-boundaries-'))
   tempDirs.push(dir)
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = join(dir, relPath)
+    mkdirSync(dirname(absPath), { recursive: true })
+    writeFileSync(absPath, content, 'utf8')
+  }
   return dir
-}
-
-function writeRel(repo: string, relPath: string, content: string): void {
-  const full = join(repo, relPath)
-  mkdirSync(join(full, '..'), { recursive: true })
-  writeFileSync(full, content, 'utf8')
 }
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()
-    if (dir) rmSync(dir, { recursive: true, force: true })
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
-describe('verify-package-boundaries core rules', () => {
-  it('blocks node:* imports in platform-agnostic core src/** while allowing tests/** and packages/ontology/src/node.ts', () => {
-    const repo = makeTempRepo()
+describe('verifyPackageBoundaries', () => {
+  it('passes against the real ClinMesh repository with zero violations', () => {
+    const result = verifyPackageBoundaries(REPO_ROOT)
+    expect(result.errors).toEqual([])
+    expect(result.checkedFiles).toBeGreaterThan(0)
+  }, 20_000)
 
-    // Allowed: tests/** and explicit packages/ontology/src/node.ts subpath
-    writeRel(repo, 'packages/contracts/tests/native-esm.test.ts', `import { readFileSync } from 'node:fs'\nvoid readFileSync\n`)
-    writeRel(repo, 'packages/ontology/tests/validator.test.ts', `import { resolve } from 'node:path'\nvoid resolve\n`)
-    writeRel(repo, 'packages/ontology/src/node.ts', `import { existsSync } from 'node:fs'\nexport const ok = Boolean(existsSync)\n`)
+  it('passes on a valid modular monolith and package layout (including non-module server files and prose strings)', () => {
+    const fixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE workspace (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE user (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE charge_record (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE inpatient_drg_review (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE outpatient_case (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE session (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE legacy_temp (id TEXT PRIMARY KEY) STRICT;',
+        'DROP TABLE legacy_temp;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [
+  { prefix: 'pi_', owner: 'agent-runtime', subModule: 'pi-durable', runtimeCreated: true },
+] as const
 
-    expect(verifyPackageBoundaries(repo)).toEqual([])
+export const TABLE_OWNERSHIP_MANIFEST = {
+  workspace: { owner: 'kernel' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+  user: { owner: 'identity' },
+  session: { owner: 'identity' },
+  charge_record: { owner: 'billing' },
+  inpatient_drg_review: { owner: 'billing', subModule: 'drg-cn' },
+  outpatient_case: { owner: 'outpatient' },
+} as const
+`,
+      'apps/server/src/kernel/unit.ts': `
+export interface Unit { readonly id: string }
+`,
+      'apps/server/src/modules/identity/ports.ts': `
+export interface IdentityPort { verify(id: string): boolean }
+`,
+      'apps/server/src/modules/identity/index.ts': `
+export type { IdentityPort } from './ports.ts'
+`,
+      'apps/server/src/modules/identity/infra/user-repo.ts': `
+export function findUserSql(): string {
+  return 'SELECT id FROM user WHERE id = ?'
+}
+`,
+      'apps/server/src/modules/billing/ports.ts': `
+export interface BillingPort { charge(amountFen: number): void }
+`,
+      'apps/server/src/modules/billing/domain/calc.ts': `
+// Comments mentioning process.env or SELECT * FROM user must be ignored.
+export const uiHelpA = 'Select item from user'
+export const uiHelpB = 'Please update session state'
+export const uiHelpC = 'Update user set to active'
+export const uiHelpD = 'Insert into user profile'
+export const uiHelpE = 'Cannot delete from user settings'
+export function addFen(a: number, b: number): number { return a + b }
+`,
+      'apps/server/src/modules/billing/infra/charge-repo.ts': `
+export function findChargeSql(): string {
+  return \`
+    WITH recent_charges AS (
+      SELECT id FROM charge_record
+    )
+    SELECT id FROM recent_charges
+  \`
+}
+`,
+      'apps/server/src/modules/billing/index.ts': `
+export type { BillingPort } from './ports.ts'
+`,
+      'apps/server/src/modules/drg-cn/infra/drg-repo.ts': `
+export function findDrgSql(): string {
+  return 'SELECT id FROM inpatient_drg_review WHERE id = ?'
+}
+`,
+      'apps/server/src/modules/outpatient/application/visit.ts': `
+import type { Unit } from '../../../kernel/unit.ts'
+import type { IdentityPort } from '../../identity/index.ts'
+import type { BillingPort } from '../../billing/ports.ts'
+export type VisitDeps = { unit: Unit; identity: IdentityPort; billing: BillingPort }
+`,
+      'apps/server/src/modules/outpatient/index.ts': `
+export type { VisitDeps } from './application/visit.ts'
+`,
+      'apps/server/src/modules/case-simulation/application/sim.ts': `
+import type { VisitDeps } from '../../outpatient/index.ts'
+export type SimDeps = { visit: VisitDeps }
+`,
+      'apps/server/src/modules/case-simulation/index.ts': `
+export type { SimDeps } from './application/sim.ts'
+`,
+      'apps/server/src/modules/agent-runtime/ports.ts': `
+export interface AgentRuntimePort { run(): void }
+`,
+      'apps/server/src/modules/agent-runtime/application/agent.ts': `
+import type { SimDeps } from '../../case-simulation/index.ts'
+export type AgentDeps = { sim: SimDeps }
+`,
+      'apps/server/src/modules/agent-mirage/application/mirage.ts': `
+import type { AgentRuntimePort } from '../../agent-runtime/ports.ts'
+export type MirageDeps = { runtime: AgentRuntimePort }
+`,
+      'apps/server/src/app.ts': `
+import type { BillingPort } from './modules/billing/index.ts'
+import type { IdentityPort } from './modules/identity/ports.ts'
+export type AppDeps = { billing: BillingPort; identity: IdentityPort }
+`,
+      'packages/data-foundation/src/catalog.ts': `
+import type { SomeContract } from '@clinmesh/contracts/his'
+export type CatalogEntry = SomeContract
+`,
+      'packages/agent-mirage/src/vfs.ts': `
+import type { SomeContract } from '@clinmesh/contracts/his'
+import type { CatalogEntry } from '@clinmesh/data-foundation'
+export type VfsNode = { contract: SomeContract; entry: CatalogEntry }
+`,
+    })
 
-    // Forbidden: node:* and every bare Node builtin (including events/buffer/assert/timers) in core src/**
-    writeRel(repo, 'packages/ontology/src/schema.ts', `import { readFileSync } from 'node:fs'\nexport const bad = readFileSync\n`)
-    writeRel(repo, 'packages/core/src/helper.ts', `import { EventEmitter } from 'events'\nexport const ee = new EventEmitter()\n`)
-    writeRel(repo, 'apps/server/src/domain/order.ts', `import { Buffer } from 'buffer'\nexport const b = Buffer.from('x')\n`)
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors).toEqual([])
+    expect(result.checkedFiles).toBeGreaterThanOrEqual(18)
+  })
 
-    const errors = verifyPackageBoundaries(repo)
+  it('rejects cross-module deep imports (static, export-from, dynamic import, import type, ImportTypeNode) and same-layer index imports across L1..L4', () => {
+    const fixture = createFixture({
+      'apps/server/src/modules/identity/index.ts': 'export const idApi = 1\n',
+      'apps/server/src/modules/hospital-catalog/application/cat.ts': `
+import { idApi } from '../../identity/index.ts'
+export const usesL1Index = idApi
+`,
+      'apps/server/src/modules/billing/infra/repo.ts': 'export const repo = 1\nexport interface RepoRow { id: string }\n',
+      'apps/server/src/modules/billing/domain/calc.ts': 'export const calc = 2\n',
+      'apps/server/src/modules/billing/application/internal.ts': 'export interface Secret { x: number }\n',
+      'apps/server/src/modules/billing/index.ts': 'export const api = 3\n',
+      'apps/server/src/modules/outpatient/application/service.ts': `
+import { repo } from '../../billing/infra/repo.ts'
+import type { Secret } from '../../billing/application/internal.ts'
+export { calc } from '../../billing/domain/calc.ts'
+import { api } from '../../billing/index.ts'
+export type InlineDeep = import('../../billing/infra/repo.ts').RepoRow
+export async function lazy(): Promise<unknown> {
+  return import('../../billing/infra/repo.ts')
+}
+export type Uses = [typeof repo, Secret, typeof api, InlineDeep]
+`,
+      'apps/server/src/modules/agent-runtime/index.ts': 'export const agentApi = 4\n',
+      'apps/server/src/modules/agent-mirage/application/mirage.ts': `
+import { agentApi } from '../../agent-runtime/index.ts'
+export const usesL4Index = agentApi
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    // static, dynamic, and ImportTypeNode deep imports into billing/infra/repo.ts
+    expect(result.errors.filter(e => e.includes('billing/infra/repo.ts')).length).toBe(3)
+    expect(result.errors.some(e => e.includes('deep import') && e.includes('billing/application/internal.ts'))).toBe(true)
+    expect(result.errors.some(e => e.includes('deep import') && e.includes('billing/domain/calc.ts'))).toBe(true)
+    // Same-layer index.ts forbidden across L1, L2, and L4
+    expect(result.errors.some(e => e.includes('same-layer L1 import') && e.includes('ports.ts'))).toBe(true)
+    expect(result.errors.some(e => e.includes('same-layer L2 import') && e.includes('ports.ts'))).toBe(true)
+    expect(result.errors.some(e => e.includes('same-layer L4 import') && e.includes('ports.ts'))).toBe(true)
+  })
+
+  it('rejects deep imports into modules/<X>/** from non-module server files (app.ts, runtime.ts, composition/**) and forbids files in retired application/**', () => {
+    const fixture = createFixture({
+      'apps/server/src/modules/billing/infra/repo.ts': 'export const secretRepo = 1\n',
+      'apps/server/src/modules/billing/domain/rules.ts': 'export type SecretRule = string\n',
+      'apps/server/src/app.ts': `
+import { secretRepo } from './modules/billing/infra/repo.ts'
+export const a = secretRepo
+`,
+      'apps/server/src/runtime.ts': `
+export type R = import('./modules/billing/domain/rules.ts').SecretRule
+`,
+      'apps/server/src/composition/legacy-adapter.ts': `
+import { secretRepo } from '../modules/billing/infra/repo.ts'
+export const c = secretRepo
+`,
+      'apps/server/src/application/retired-service.ts': `
+export const retired = 1
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.startsWith('apps/server/src/app.ts') && e.includes('billing/infra/repo.ts'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('billing/domain/rules.ts'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('apps/server/src/composition/legacy-adapter.ts') && e.includes('billing/infra/repo.ts'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('apps/server/src/application/retired-service.ts') && e.includes('retired'))).toBe(true)
+  })
+
+  it('rejects kernel importing modules and upward layer imports', () => {
+    const fixture = createFixture({
+      'apps/server/src/kernel/bad-kernel.ts': `
+import { idApi } from '../modules/identity/index.ts'
+export const x = idApi
+`,
+      'apps/server/src/modules/identity/index.ts': `
+import type { BillingPort } from '../billing/ports.ts'
+export const idApi = 1
+export type BadUpward = BillingPort
+`,
+      'apps/server/src/modules/billing/ports.ts': `
+import type { SimPort } from '../case-simulation/ports.ts'
+export interface BillingPort { sim: SimPort }
+`,
+      'apps/server/src/modules/case-simulation/ports.ts': `
+import type { AgentPort } from '../agent-runtime/ports.ts'
+export interface SimPort { agent: AgentPort }
+`,
+      'apps/server/src/modules/agent-runtime/ports.ts': `
+export interface AgentPort { run(): void }
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.includes('kernel (L0) must not import from server modules'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"identity" L1 -> "billing" L2'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"billing" L2 -> "case-simulation" L3'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"case-simulation" L3 -> "agent-runtime" L4'))).toBe(true)
+  })
+
+  it('detects cross-module cycles, intra-module file cycles, and kernel file cycles', () => {
+    const fixture = createFixture({
+      'apps/server/src/kernel/a.ts': `import { b } from './b.ts'\nexport const a = b\n`,
+      'apps/server/src/kernel/b.ts': `import { a } from './a.ts'\nexport const b = a\n`,
+      'apps/server/src/modules/billing/ports.ts': `
+import type { OutpatientPort } from '../outpatient/ports.ts'
+export interface BillingPort { o: OutpatientPort }
+`,
+      'apps/server/src/modules/outpatient/ports.ts': `
+import type { BillingPort } from '../billing/ports.ts'
+export interface OutpatientPort { b: BillingPort }
+`,
+      'apps/server/src/modules/inpatient/application/one.ts': `
+import { two } from './two.ts'
+export const one = () => two()
+`,
+      'apps/server/src/modules/inpatient/application/two.ts': `
+import { one } from './one.ts'
+export const two = () => one()
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.includes('cyclic dependency across server modules'))).toBe(true)
+    expect(result.errors.some(e => e.includes('modules/inpatient: cyclic file dependency inside module'))).toBe(true)
+    expect(result.errors.some(e => e.includes('kernel: cyclic file dependency inside kernel'))).toBe(true)
+  })
+
+  it('enforces pure domain/ rules including ImportTypeNode and indirect env access', () => {
+    const fixture = createFixture({
+      'apps/server/src/infrastructure/sqlite/database.ts': 'export class ClinMeshDatabase {}\n',
+      'apps/server/src/modules/billing/domain/impure.ts': `
+import { Hono } from 'hono'
+import React from 'react'
+import Database from 'better-sqlite3'
+import { sqliteTable } from 'drizzle-orm/sqlite-core'
+import { readFileSync } from 'node:fs'
+import process from 'node:process'
+import { ClinMeshDatabase } from '../../../infrastructure/sqlite/database.ts'
+
+export type InlineHono = import('hono').Context
+export const envA = process.env.SECRET
+export const envB = import.meta.env.MODE
+export const envC = process['env'].SECRET
+export const envD = globalThis.process.env.SECRET
+export const envE = globalThis['process']['env'].SECRET
+export const refs = [Hono, React, Database, sqliteTable, readFileSync, process, ClinMeshDatabase]
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.filter(e => e.includes('"hono"')).length).toBe(2)
+    expect(result.errors.some(e => e.includes('"react"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"better-sqlite3"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"drizzle-orm/sqlite-core"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"node:fs"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"node:process"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('infrastructure/sqlite/database.ts'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"process.env"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('"import.meta.env"'))).toBe(true)
+    expect(result.errors.some(e => e.includes(`"process['env']"`))).toBe(true)
+    expect(result.errors.some(e => e.includes('"globalThis.process.env"'))).toBe(true)
+    expect(result.errors.some(e => e.includes(`"globalThis['process']['env']"`))).toBe(true)
+  })
+
+  it('enforces package rules for contracts, core, ontology, ui, data-foundation, and agent-mirage (including ImportTypeNode)', () => {
+    const fixture = createFixture({
+      'apps/server/src/runtime.ts': 'export const runtime = 1\n',
+      'packages/contracts/src/bad.ts': `
+export type BadHono = import('hono').Context
+export type BadServer = import('@clinmesh/server').Runtime
+export const loc = window.location.href
+export const envIndirect = globalThis.process.env.FOO
+`,
+      'packages/core/src/bad.ts': `
+import type { Server } from '@clinmesh/server'
+export type S = Server
+`,
+      'packages/ontology/src/bad.ts': `
+import { calc } from '@clinmesh/core/calc'
+import type { Server } from '@clinmesh/server'
+export const x = calc
+export type S = Server
+`,
+      'packages/ui/src/bad.ts': `
+import { something } from '@clinmesh/core/something'
+export const x = something
+`,
+      'packages/data-foundation/src/bad.ts': `
+import React from 'react'
+import { Hono } from 'hono'
+import { runtime } from '../../../apps/server/src/runtime.ts'
+export const bad = [React, Hono, runtime]
+`,
+      'packages/agent-mirage/src/bad.ts': `
+import { Hono } from 'hono'
+import Database from 'better-sqlite3'
+import { Button } from '@clinmesh/ui'
+import { runtime } from '../../../apps/server/src/runtime.ts'
+export const bad = [Hono, Database, Button, runtime]
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.startsWith('packages/contracts/src/bad.ts') && e.includes('"hono"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/contracts/src/bad.ts') && e.includes('"@clinmesh/server"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/contracts/src/bad.ts') && e.includes('"window"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/contracts/src/bad.ts') && e.includes('"globalThis.process.env"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/core/src/bad.ts') && e.includes('"@clinmesh/server"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/ontology/src/bad.ts') && e.includes('@clinmesh/core'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/ontology/src/bad.ts') && e.includes('"@clinmesh/server"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/ui/src/bad.ts') && e.includes('@clinmesh/core'))).toBe(true)
+    expect(result.errors.filter(e => e.startsWith('packages/data-foundation/src/bad.ts')).length).toBe(3)
+    expect(result.errors.filter(e => e.startsWith('packages/agent-mirage/src/bad.ts')).length).toBe(4)
+    expect(result.errors.some(e => e.startsWith('packages/agent-mirage/src/bad.ts') && e.includes('"better-sqlite3"'))).toBe(true)
+  })
+
+  it('rejects cross-module SQL (including concat, comma-joins, aliased UPDATE, DDL) and SQL outside infra/', () => {
+    const fixture = createFixture({
+      'apps/server/src/modules/billing/infra/bad-repo.ts': `
+export const q1 = 'SELECT * ' + 'FROM outpatient_case WHERE case_id = ?'
+export const q2 = 'SELECT a.id FROM charge_record a, registration b WHERE a.id = b.id'
+export const q3 = 'UPDATE outpatient_case oc SET oc.status = ? WHERE oc.case_id = ?'
+export const q4 = 'ALTER TABLE outbox_event ADD COLUMN extra TEXT'
+export const q5 = 'DROP TABLE IF EXISTS pi_durable_state'
+export const q6 = 'CREATE TABLE triage_record (id TEXT PRIMARY KEY)'
+`,
+      'apps/server/src/modules/billing/application/bad-service.ts': `
+export const q7 = 'INSERT INTO charge_record (id) VALUES (?)'
+`,
+      'apps/server/src/modules/billing/http/bad-routes.ts': `
+export const q8 = 'DELETE FROM charge_record WHERE id = ?'
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.includes('bad-repo.ts') && e.includes('"outpatient_case"') && e.includes('"outpatient"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-repo.ts') && e.includes('"registration"') && e.includes('"outpatient"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-repo.ts') && e.includes('"outbox_event"') && e.includes('"kernel"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-repo.ts') && e.includes('"pi_durable_state"') && e.includes('"agent-runtime"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-repo.ts') && e.includes('"triage_record"') && e.includes('"outpatient"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-service.ts') && e.includes('"charge_record"') && e.includes('outside modules/billing/infra/'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-routes.ts') && e.includes('"charge_record"') && e.includes('outside modules/billing/infra/'))).toBe(true)
+  })
+
+  it('enforces strict subModule SQL isolation: rejects billing/infra/ querying drg-cn tables while allowing drg-cn/infra/', () => {
+    const fixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE charge_record (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE inpatient_drg_review (id TEXT PRIMARY KEY) STRICT;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  charge_record: { owner: 'billing' },
+  inpatient_drg_review: { owner: 'billing', subModule: 'drg-cn' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+      'apps/server/src/modules/billing/infra/leak-drg.ts': `
+export const leakedQuery = 'SELECT id FROM inpatient_drg_review WHERE id = ?'
+`,
+      'apps/server/src/modules/billing/infra/own-billing.ts': `
+export const ownQuery = 'SELECT id FROM charge_record WHERE id = ?'
+`,
+      'apps/server/src/modules/drg-cn/infra/own-drg.ts': `
+export const drgQuery = 'SELECT id FROM inpatient_drg_review WHERE id = ?'
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors).toHaveLength(1)
+    expect(result.errors[0]).toContain('modules/billing/infra/leak-drg.ts')
+    expect(result.errors[0]).toContain('"inpatient_drg_review"')
+    expect(result.errors[0]).toContain('subModule "drg-cn"')
+    expect(result.errors.some(e => e.includes('own-billing.ts'))).toBe(false)
+    expect(result.errors.some(e => e.includes('own-drg.ts'))).toBe(false)
+  })
+
+  it('flags unowned active migration tables and phantom manifest tables', () => {
+    const fixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE owned_table (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE mystery_table (id TEXT PRIMARY KEY) STRICT;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  owned_table: { owner: 'billing' },
+  phantom_table: { owner: 'billing' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.includes('active migration table "mystery_table" has no registered owner'))).toBe(true)
+    expect(result.errors.some(e => e.includes('manifest table "phantom_table" does not exist in active migrations'))).toBe(true)
+    expect(result.errors.some(e => e.includes('schema_migration'))).toBe(false)
+  })
+
+  it('extracts SQL table references for CTEs, comma-joins, aliased UPDATEs, and DDL while ignoring prose strings', () => {
+    const cteAndJoinSql = `
+      -- SELECT * FROM fake_comment_table
+      WITH active_cases AS (
+        SELECT c.case_id FROM outpatient_case c, triage_record t
+        WHERE c.case_id = t.case_id
+      )
+      SELECT * FROM active_cases
+      JOIN "charge_record" cr ON cr.case_id = active_cases.case_id
+    `
+    expect(extractSqlTableReferences(cteAndJoinSql)).toEqual(['charge_record', 'outpatient_case', 'triage_record'])
+
+    expect(extractSqlTableReferences('UPDATE charge_record cr SET cr.status = ? WHERE cr.id = ?')).toEqual(['charge_record'])
+    expect(extractSqlTableReferences('UPDATE OR IGNORE outpatient_case AS oc SET status = ?')).toEqual(['outpatient_case'])
+    expect(extractSqlTableReferences('CREATE TABLE IF NOT EXISTS main.outpatient_case (id TEXT)')).toEqual(['outpatient_case'])
+    expect(extractSqlTableReferences('ALTER TABLE registration ADD COLUMN note TEXT')).toEqual(['registration'])
+    expect(extractSqlTableReferences('DROP TABLE IF EXISTS session;')).toEqual(['session'])
+    expect(extractSqlTableReferences('CREATE INDEX idx_u ON user (id)')).toEqual(['user'])
+
+    // Ordinary prose strings must NOT trigger false positives!
+    expect(extractSqlTableReferences('Select item from user')).toEqual([])
+    expect(extractSqlTableReferences('Please select an item from user')).toEqual([])
+    expect(extractSqlTableReferences('Please update session state')).toEqual([])
+    expect(extractSqlTableReferences('Update user set to active')).toEqual([])
+    expect(extractSqlTableReferences('Insert into user profile')).toEqual([])
+    expect(extractSqlTableReferences('Cannot delete from user settings')).toEqual([])
+  })
+
+  it('rejects retired apps/server/src/application/ even when empty or containing only non-TS files', () => {
+    const emptyDirFixture = createFixture({
+      'apps/server/src/kernel/unit.ts': 'export const ok = 1\n',
+    })
+    mkdirSync(join(emptyDirFixture, 'apps/server/src/application'), { recursive: true })
+    const emptyResult = verifyPackageBoundaries(emptyDirFixture)
+    expect(emptyResult.errors.some(e => e.includes('apps/server/src/application') && e.includes('retired'))).toBe(true)
+
+    const nonTsFixture = createFixture({
+      'apps/server/src/application/README.md': '# legacy\n',
+    })
+    const nonTsResult = verifyPackageBoundaries(nonTsFixture)
+    expect(nonTsResult.errors.some(e => e.includes('apps/server/src/application') && e.includes('retired'))).toBe(true)
+  })
+
+  it('forbids SQL DML/DDL mutations and Case Truth / hidden-fact access in apps/server/src/composition/**', () => {
+    const fixture = createFixture({
+      'apps/server/src/composition/bad-adapter.ts': `
+export const sqlUpdate = 'UPDATE outpatient_case SET status = ? WHERE case_id = ?'
+export const sqlInsert = 'INSERT INTO prescription (id) VALUES (?)'
+export const sqlDelete = 'DELETE FROM charge_record WHERE id = ?'
+export const sqlReplace = 'REPLACE INTO outbox_event (event_id) VALUES (?)'
+export const sqlDdl = 'CREATE TABLE temp_leak (id TEXT PRIMARY KEY)'
+export const sqlHiddenFact = 'SELECT value_json FROM scenario_hidden_fact WHERE fact_code = ?'
+export const sqlCaseTruth = 'SELECT payload_json FROM synthetic_case_truth WHERE case_id = ?'
+export const sqlAllowedRead = 'SELECT case_id FROM outpatient_case WHERE case_id = ?'
+export const proseAllowed = 'Update user set to active'
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"outpatient_case"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"prescription"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"charge_record"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DML mutation') && e.includes('"outbox_event"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('DDL') && e.includes('"temp_leak"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('"scenario_hidden_fact"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-adapter.ts') && e.includes('"synthetic_case_truth"'))).toBe(true)
+    // Read-only SELECT on ordinary operational tables and prose strings are allowed in composition/
+    expect(result.errors.filter(e => e.includes('"outpatient_case"'))).toHaveLength(1)
+    expect(result.errors.some(e => e.includes('"user"'))).toBe(false)
+  })
+
+  it('enforces M6b web feature boundaries: rejects deep cross-feature & shell imports, allows barrel imports, rejects cycles, and rejects resurrected apps/web/src/app/', () => {
+    // (a) deep cross-feature import & deep shell import fail
+    const deepFixture = createFixture({
+      'apps/web/src/features/pharmacy/internal.ts': 'export const secret = 1\n',
+      'apps/web/src/features/pharmacy/index.ts': 'export { secret } from "./internal.ts"\n',
+      'apps/web/src/features/outpatient/a.ts': `
+import { secret } from '../pharmacy/internal.ts'
+export const x = secret
+`,
+      'apps/web/src/shell/web-app.tsx': `
+import { secret } from '../features/pharmacy/internal.ts'
+export const y = secret
+`,
+    })
+    const deepResult = verifyPackageBoundaries(deepFixture)
+    expect(deepResult.errors.some(e => e.startsWith('apps/web/src/features/outpatient/a.ts') && e.includes('cross-feature deep import') && e.includes('pharmacy/internal.ts'))).toBe(true)
+    expect(deepResult.errors.some(e => e.startsWith('apps/web/src/shell/web-app.tsx') && e.includes('deep import from shell') && e.includes('pharmacy/internal.ts'))).toBe(true)
+
+    // (b) barrel import (and types.ts import + shell leaf import) passes cleanly
+    const validFixture = createFixture({
+      'apps/web/src/shell/workspace-i18n.ts': 'export const msg = "ok"\n',
+      'apps/web/src/features/pharmacy/types.ts': 'export interface RxItem { readonly id: string }\n',
+      'apps/web/src/features/pharmacy/internal.ts': 'export const rxApi = 1\n',
+      'apps/web/src/features/pharmacy/index.ts': 'export { rxApi } from "./internal.ts"\n',
+      'apps/web/src/features/outpatient/a.ts': `
+import { msg } from '../../shell/workspace-i18n.ts'
+import { rxApi } from '../pharmacy/index.ts'
+import type { RxItem } from '../pharmacy/types.ts'
+export const ok: { msg: string; rxApi: number; item?: RxItem } = { msg, rxApi }
+`,
+      'apps/web/src/shell/web-app.tsx': `
+import { ok } from '../features/outpatient/index.ts'
+export const app = ok
+`,
+      'apps/web/src/features/outpatient/index.ts': 'export { ok } from "./a.ts"\n',
+    })
+    const validResult = verifyPackageBoundaries(validFixture)
+    expect(validResult.errors).toEqual([])
+
+    // (c) cyclic feature imports fail
+    const cycleFixture = createFixture({
+      'apps/web/src/features/outpatient/x.ts': `
+import { bVal } from '../pharmacy/index.ts'
+export const aVal = bVal
+`,
+      'apps/web/src/features/outpatient/index.ts': 'export { aVal } from "./x.ts"\n',
+      'apps/web/src/features/pharmacy/y.ts': `
+import { aVal } from '../outpatient/index.ts'
+export const bVal = aVal
+`,
+      'apps/web/src/features/pharmacy/index.ts': 'export { bVal } from "./y.ts"\n',
+    })
+    const cycleResult = verifyPackageBoundaries(cycleFixture)
+    expect(cycleResult.errors.some(e => e.includes('apps/web/src/features: cyclic dependency across web features'))).toBe(true)
+
+    // (d) resurrected apps/web/src/app/ directory (empty or populated) fails
+    const emptyAppDirFixture = createFixture({
+      'apps/web/src/shell/workspace-i18n.ts': 'export const ok = 1\n',
+    })
+    mkdirSync(join(emptyAppDirFixture, 'apps/web/src/app'), { recursive: true })
+    const emptyAppResult = verifyPackageBoundaries(emptyAppDirFixture)
+    expect(emptyAppResult.errors.some(e => e.includes('apps/web/src/app') && e.includes('retired'))).toBe(true)
+
+    const populatedAppDirFixture = createFixture({
+      'apps/web/src/app/legacy.ts': 'export const legacy = 1\n',
+    })
+    const populatedAppResult = verifyPackageBoundaries(populatedAppDirFixture)
+    expect(populatedAppResult.errors.some(e => e.includes('apps/web/src/app') && e.includes('retired'))).toBe(true)
+  })
+
+  it('enforces M7a Mirage lazy-isolation boundaries across data-foundation and apps/server/src/**', () => {
+    const badFixture = createFixture({
+      'packages/data-foundation/src/leak-mirage.ts': `
+import { Workspace } from '@struktoai/mirage-node'
+import { helper } from '@struktoai/mirage/subpath'
+import { createClinMeshMirageWorkspace } from '@clinmesh/agent-mirage/vfs'
+export const leaked = [Workspace, helper, createClinMeshMirageWorkspace]
+`,
+      'apps/server/src/modules/agent-mirage/ports.ts': 'export interface AgentMiragePort { close(): void }\n',
+      'apps/server/src/modules/agent-mirage/index.ts': 'export const mirageSvc = 1\n',
+      'apps/server/src/runtime.ts': `
+import { mirageSvc } from './modules/agent-mirage/index.ts'
+import { Workspace } from '@struktoai/mirage-node'
+export const eager = [mirageSvc, Workspace]
+`,
+      'apps/server/src/modules/agent-runtime/application/leak.ts': `
+import { createClinMeshVirtualCli } from '@clinmesh/agent-mirage/cli'
+export const badCli = createClinMeshVirtualCli
+`,
+    })
+
+    const badResult = verifyPackageBoundaries(badFixture)
+    expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@struktoai/mirage/subpath'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@clinmesh/agent-mirage/vfs'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('lazy dynamic import'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/leak.ts') && e.includes('@clinmesh/agent-mirage/cli'))).toBe(true)
+
+    const goodFixture = createFixture({
+      'apps/server/src/modules/agent-mirage/ports.ts': 'export interface AgentMiragePort { close(): void }\n',
+      'apps/server/src/modules/agent-mirage/application/service.ts': `
+import { createClinMeshMirageWorkspace } from '@clinmesh/agent-mirage/vfs'
+import { Workspace } from '@struktoai/mirage-node'
+export const ok = [createClinMeshMirageWorkspace, Workspace]
+`,
+      'apps/server/src/modules/agent-mirage/index.ts': 'export { ok } from "./application/service.ts"\n',
+      'apps/server/src/runtime.ts': `
+import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
+export type RuntimeMirage = AgentMiragePort
+export async function loadMirage() {
+  return import('./modules/agent-mirage/index.ts')
+}
+`,
+    })
+
+    const goodResult = verifyPackageBoundaries(goodFixture)
+    expect(goodResult.errors).toEqual([])
+  })
+
+  it('blocks node:* and bare Node builtin imports in platform-agnostic core src/** while allowing tests/** and packages/ontology/src/node.ts', () => {
+    const allowedFixture = createFixture({
+      'packages/contracts/tests/native-esm.test.ts': `import { readFileSync } from 'node:fs'\nvoid readFileSync\n`,
+      'packages/ontology/tests/validator.test.ts': `import { resolve } from 'node:path'\nvoid resolve\n`,
+      'packages/ontology/src/node.ts': `import { existsSync } from 'node:fs'\nexport const ok = Boolean(existsSync)\n`,
+    })
+    expect(verifyPackageBoundaries(allowedFixture).errors).toEqual([])
+
+    const badFixture = createFixture({
+      'packages/ontology/src/node.ts': `import { existsSync } from 'node:fs'\nexport const ok = Boolean(existsSync)\n`,
+      'packages/contracts/tests/native-esm.test.ts': `import { readFileSync } from 'node:fs'\nvoid readFileSync\n`,
+      'packages/ontology/src/schema.ts': `import { readFileSync } from 'node:fs'\nexport const bad = readFileSync\n`,
+      'packages/core/src/helper.ts': `import { EventEmitter } from 'events'\nexport const ee = new EventEmitter()\n`,
+      'apps/server/src/domain/order.ts': `import { Buffer } from 'buffer'\nexport const b = Buffer.from('x')\n`,
+    })
+    const errors = verifyPackageBoundaries(badFixture).errors
     expect(errors.some(e => e.startsWith('packages/ontology/src/schema.ts:'))).toBe(true)
     expect(errors.some(e => e.startsWith('packages/core/src/helper.ts:'))).toBe(true)
     expect(errors.some(e => e.startsWith('apps/server/src/domain/order.ts:'))).toBe(true)
     expect(errors.some(e => e.includes('packages/ontology/src/node.ts'))).toBe(false)
     expect(errors.some(e => e.includes('tests/'))).toBe(false)
-  })
-
-  it('blocks @clinmesh/core imports inside packages/ui and framework/env leakage in contracts', () => {
-    const repo = makeTempRepo()
-    writeRel(repo, 'packages/ui/src/button.tsx', `import { x } from '@clinmesh/core/x'\nexport const b = x\n`)
-    writeRel(repo, 'packages/contracts/src/bad.ts', `import { Hono } from 'hono'\nexport const env = process.env.SECRET\nvoid Hono\n`)
-
-    const errors = verifyPackageBoundaries(repo)
-    expect(errors.some(e => e.startsWith('packages/ui/src/button.tsx:'))).toBe(true)
-    expect(errors.some(e => e.startsWith('packages/contracts/src/bad.ts:'))).toBe(true)
   })
 })

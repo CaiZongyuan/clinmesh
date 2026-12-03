@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, expect, it } from 'vitest'
-import type { GuidelineDocument } from '../src/application/guideline-corpus.ts'
+import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import {
   collectActivePackGuidelineTopicIds,
   computeGuidelineTopicFingerprint,
@@ -12,7 +12,7 @@ import {
   normalizeGuidelineFragmentText,
   readGuidelineTopicSource,
   summarizeCoronaryAngiographyVessels,
-} from '../src/application/guideline-topic-registry.ts'
+} from '../src/modules/cds/index.ts'
 import { defaultGuidelineReleaseOverlay } from '../src/infrastructure/guidelines/guideline-release-overlay.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 

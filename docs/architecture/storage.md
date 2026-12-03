@@ -1,8 +1,17 @@
 # 存储与事务
 
-本文拥有 FHIR 与领域存储、标识符、SQLite 事务、outbox、附件、数据库运维与迁移，以及模型调用账本和浏览器未提交私稿存储边界。系统总入口见[系统架构](../ARCHITECTURE.md)，业务验证要求见[测试策略](../TESTING.md)。
+本文拥有四类物理存储隔离拓扑、Operational SQLite 表所有权、FHIR 与领域存储、标识符、SQLite 事务、outbox、附件、数据库运维与迁移，以及模型调用账本和浏览器未提交私稿存储边界。系统总入口见[系统架构](../ARCHITECTURE.md)，两区数据合规见[数据架构与素材边界](../DATA.md)，业务验证要求见[测试策略](../TESTING.md)。
 
 ## 数据架构
+
+### 四类物理存储隔离与单库表所有权
+
+ClinMesh 在本地 `.data/` 下以零强制常驻中间件维持四类物理隔离存储（外加只读 Reference SQLite 与 Guideline SQLite，取舍见[数据底座与黄金病例治理决策](../decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md)）：
+
+1. **Operational SQLite（`.data/clinmesh.sqlite`）**：独占 HIS 事务事实、FHIR R5、`Workspace`/`Epoch`、`pi-durable` 会话、审计与持久 outbox，绝不被批量分析或 ETL 覆写。全部活跃迁移表与运行时前缀表（如 `pi_*`）在 [table-ownership.ts](../../apps/server/src/kernel/table-ownership.ts) 中登记唯一归属（`kernel` 或唯一业务模块），由 [verify-package-boundaries.ts](../../scripts/verify/verify-package-boundaries.ts) 的 AST SQL 扫描器守卫 100% 覆盖且严禁跨模块直查他人私有表。
+2. **Data Catalog SQLite（`.data/clinmesh-catalog.sqlite`）**：由 `@clinmesh/data-foundation/catalog` 维护，保存统一 **Data Catalog**、`clinmesh.asset.v1` **Asset Manifest**、`clinmesh.contract.v1` **Data Contract**、质量校验运行记录、上下游 **Data Lineage** 及作用域绑定（含 `epoch:<workspaceId>:<epoch>` 不可变 **Hospital Configuration Pack** 与参考库版本冻结记录）。
+3. **Clinical Lakehouse（`.data/lake/` + DuckLake Parquet，按需可选）**：封装在 L4 可选模块 `lakehouse` 后，基于可选依赖 `@duckdb/node-api` 按需懒加载，承载 Medallion `Silver`/`Gold` 分析宽表与 SQL on FHIR v2（`data/view-definitions/`）视图物化；核心 HIS 启动不强依赖原生扩展，禁用时 `/api/data/v1/lakehouse/*` 返回 `503 MODULE_DISABLED`。
+4. **Blob Store（`BlobStorePort`）与装配配置**：默认落盘 `.data/blobs/`，同一接口支持 S3 兼容对象存储（Cloudflare R2、RustFS、MinIO、AWS S3，SigV4 签名），承载 `Bronze` 原始载荷、规范媒体对象与 `clinmesh.pack.v1` 不可变便携包；本机模块与数据包装配状态独立持久化于 `.data/runtime-assembly.json`（含 `lastKnownGood` Safe-Mode Rollback 快照），不污染 operational SQLite。
 
 ### FHIR Resource Store
 

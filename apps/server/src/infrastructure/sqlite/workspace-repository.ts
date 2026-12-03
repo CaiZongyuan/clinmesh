@@ -1,5 +1,42 @@
+import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
 import type { RepositoryContext } from './fhir-repository.ts'
+
+const workspaceStateRowSchema = z.object({
+  workspace_id: z.string(),
+  active_epoch: z.string().nullable(),
+  policy_version: z.number().int(),
+})
+
+const scenarioRunIdRowSchema = z.object({
+  scenario_run_id: z.string(),
+})
+
+const scenarioRunStatusRowSchema = z.object({
+  status: z.string(),
+})
+
+const activeEpochRunStatusRowSchema = z.object({
+  status: z.enum(['active', 'closed', 'completed']),
+})
+
+const countRowSchema = z.object({
+  count: z.number().int().nonnegative(),
+}).strict()
+
+const activeWorkspaceRowSchema = z.object({
+  workspaceId: z.string(),
+  epoch: z.string(),
+  scenarioRunId: z.string(),
+})
+
+const workspaceRoleResourceRowSchema = z.object({
+  epoch: z.string(),
+  scenario_run_id: z.string(),
+  resource_type: z.string(),
+  resource_id: z.string(),
+  content_json: z.string(),
+})
 
 export interface InstallWorkspaceInput extends RepositoryContext {
   scenarioId: string
@@ -101,5 +138,237 @@ export class WorkspaceRepository {
     if (row === undefined) {
       throw new WorkspaceContextError('The Workspace, Epoch, or Scenario Run is unknown')
     }
+  }
+
+  getWorkspaceState(workspaceId: string): {
+    readonly workspaceId: string
+    readonly activeEpoch: string | null
+    readonly policyVersion: number
+  } | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT workspace_id, active_epoch, policy_version
+      FROM workspace
+      WHERE workspace_id = ?
+    `).get(workspaceId)
+    if (raw === undefined) return undefined
+    const row = workspaceStateRowSchema.parse(raw)
+    return {
+      workspaceId: row.workspace_id,
+      activeEpoch: row.active_epoch,
+      policyVersion: row.policy_version,
+    }
+  }
+
+  isEpochActive(workspaceId: string, epoch: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM workspace AS w
+      JOIN workspace_epoch AS e
+        ON e.workspace_id = w.workspace_id
+       AND e.epoch = w.active_epoch
+      WHERE w.workspace_id = ? AND w.active_epoch = ? AND e.state = 'active'
+    `).get(workspaceId, epoch) !== undefined
+  }
+
+  getActiveEpochRunStatus(
+    workspaceId: string,
+    epoch: string,
+    scenarioRunId: string,
+  ): 'active' | 'closed' | 'completed' | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT run.status
+      FROM workspace
+      JOIN scenario_run AS run
+        ON run.workspace_id = workspace.workspace_id
+       AND run.epoch = workspace.active_epoch
+      WHERE workspace.workspace_id = ?
+        AND workspace.active_epoch = ?
+        AND run.scenario_run_id = ?
+    `).get(workspaceId, epoch, scenarioRunId)
+    if (raw === undefined) return undefined
+    return activeEpochRunStatusRowSchema.parse(raw).status
+  }
+
+  countEpochs(workspaceId: string): number {
+    return countRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count FROM workspace_epoch WHERE workspace_id = ?
+      `).get(workspaceId),
+    ).count
+  }
+
+  beginEpochTransition(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scenarioRunId: string
+    readonly scenarioId: string
+    readonly now: string
+  }): void {
+    this.#database.driver.prepare(`
+      INSERT INTO workspace_epoch (
+        workspace_id, epoch, state, scenario_id, created_at, activated_at
+      ) VALUES (?, ?, 'building', ?, ?, ?)
+    `).run(input.workspaceId, input.epoch, input.scenarioId, input.now, input.now)
+    this.#database.driver.prepare(`
+      INSERT INTO scenario_run (
+        workspace_id, epoch, scenario_run_id, scenario_id, status, started_at
+      ) VALUES (?, ?, ?, ?, 'active', ?)
+    `).run(input.workspaceId, input.epoch, input.scenarioRunId, input.scenarioId, input.now)
+    this.#database.driver.prepare(`
+      INSERT INTO audit_head (workspace_id, epoch, sequence, hash)
+      VALUES (?, ?, 0, ?)
+    `).run(input.workspaceId, input.epoch, '0'.repeat(64))
+  }
+
+  completeEpochTransition(input: {
+    readonly workspaceId: string
+    readonly fromEpoch: string
+    readonly fromScenarioRunId: string
+    readonly toEpoch: string
+    readonly now: string
+  }): void {
+    this.#database.driver.prepare(`
+      UPDATE scenario_run
+      SET status = 'closed', completed_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+        AND status = 'active'
+    `).run(input.now, input.workspaceId, input.fromEpoch, input.fromScenarioRunId)
+    this.#database.driver.prepare(`
+      UPDATE workspace_epoch
+      SET state = 'closed', closed_at = ?
+      WHERE workspace_id = ? AND epoch = ?
+    `).run(input.now, input.workspaceId, input.fromEpoch)
+    this.#database.driver.prepare(`
+      UPDATE workspace_epoch SET state = 'active' WHERE workspace_id = ? AND epoch = ?
+    `).run(input.workspaceId, input.toEpoch)
+    this.#database.driver.prepare(`
+      UPDATE workspace SET active_epoch = ? WHERE workspace_id = ?
+    `).run(input.toEpoch, input.workspaceId)
+  }
+
+  getActiveScenarioRunId(workspaceId: string, epoch: string): string | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT scenario_run_id
+      FROM scenario_run
+      WHERE workspace_id = ? AND epoch = ?
+      ORDER BY started_at DESC, scenario_run_id DESC
+      LIMIT 1
+    `).get(workspaceId, epoch)
+    if (raw === undefined) return undefined
+    return scenarioRunIdRowSchema.parse(raw).scenario_run_id
+  }
+
+  getScenarioRunStatus(workspaceId: string, epoch: string, scenarioRunId: string): string | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT status
+      FROM scenario_run
+      WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+    `).get(workspaceId, epoch, scenarioRunId)
+    if (raw === undefined) return undefined
+    return scenarioRunStatusRowSchema.parse(raw).status
+  }
+
+  listActiveWorkspaces(): Array<{
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scenarioRunId: string
+  }> {
+    const rows = this.#database.driver.prepare(`
+      SELECT workspace.workspace_id AS workspaceId, workspace.active_epoch AS epoch,
+        run.scenario_run_id AS scenarioRunId
+      FROM workspace
+      JOIN scenario_run AS run
+        ON run.workspace_id = workspace.workspace_id
+       AND run.epoch = workspace.active_epoch
+      WHERE workspace.active_epoch IS NOT NULL
+    `).all()
+    return z.array(activeWorkspaceRowSchema).parse(rows)
+  }
+
+  /**
+   * Batched kernel-only read of active workspace epoch, latest scenario_run_id,
+   * and referenced PractitionerRole / Practitioner / Location FHIR resources
+   * in a single SQL statement (avoids N+1 lookups during session actor resolution).
+   */
+  resolveWorkspaceRoleResources(
+    workspaceId: string,
+    input: {
+      readonly practitionerRoleIds: readonly string[]
+      readonly practitionerIds: readonly string[]
+      readonly locationIds: readonly string[]
+    },
+  ): {
+    readonly epoch: string
+    readonly scenarioRunId: string
+    readonly resources: ReadonlyMap<string, string>
+  } | undefined {
+    const roleIds = [...new Set(input.practitionerRoleIds)]
+    const practitionerIds = [...new Set(input.practitionerIds)]
+    const locationIds = [...new Set(input.locationIds)]
+    if (roleIds.length === 0 || practitionerIds.length === 0) return undefined
+
+    const predicates: string[] = []
+    const params: string[] = [workspaceId]
+    predicates.push(
+      `(fr.resource_type = 'PractitionerRole' AND fr.resource_id IN (${roleIds.map(() => '?').join(', ')}))`,
+    )
+    params.push(...roleIds)
+    predicates.push(
+      `(fr.resource_type = 'Practitioner' AND fr.resource_id IN (${practitionerIds.map(() => '?').join(', ')}))`,
+    )
+    params.push(...practitionerIds)
+    if (locationIds.length > 0) {
+      predicates.push(
+        `(fr.resource_type = 'Location' AND fr.resource_id IN (${locationIds.map(() => '?').join(', ')}))`,
+      )
+      params.push(...locationIds)
+    }
+
+    const rawRows = this.#database.driver.prepare(`
+      SELECT
+        workspace.active_epoch AS epoch,
+        (
+          SELECT run.scenario_run_id
+          FROM scenario_run AS run
+          WHERE run.workspace_id = workspace.workspace_id
+            AND run.epoch = workspace.active_epoch
+          ORDER BY run.started_at DESC, run.scenario_run_id DESC
+          LIMIT 1
+        ) AS scenario_run_id,
+        fr.resource_type,
+        fr.resource_id,
+        fr.content_json
+      FROM workspace
+      JOIN fhir_resource AS fr
+        ON fr.workspace_id = workspace.workspace_id
+       AND fr.epoch = workspace.active_epoch
+       AND fr.deleted = 0
+      WHERE workspace.workspace_id = ?
+        AND workspace.active_epoch IS NOT NULL
+        AND (${predicates.join(' OR ')})
+    `).all(...params) as Array<{ scenario_run_id?: string | null }>
+
+    if (rawRows.length === 0 || rawRows[0]?.scenario_run_id == null) return undefined
+    const rows = z.array(workspaceRoleResourceRowSchema).parse(rawRows)
+    const resources = new Map<string, string>()
+    for (const row of rows) {
+      resources.set(`${row.resource_type}/${row.resource_id}`, row.content_json)
+    }
+    return {
+      epoch: rows[0]!.epoch,
+      scenarioRunId: rows[0]!.scenario_run_id,
+      resources,
+    }
+  }
+
+  markScenarioRunCompleted(
+    context: { readonly workspaceId: string; readonly epoch: string; readonly scenarioRunId: string },
+    completedAt: string,
+  ): boolean {
+    const updated = this.#database.driver.prepare(`
+      UPDATE scenario_run SET status = 'completed', completed_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ? AND status = 'active'
+    `).run(completedAt, context.workspaceId, context.epoch, context.scenarioRunId)
+    return updated.changes > 0
   }
 }

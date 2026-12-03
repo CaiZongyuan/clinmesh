@@ -25,12 +25,12 @@ import {
   startSyntheticCaseResultSchema,
   syntheticCaseInstanceSchema,
 } from '@clinmesh/contracts/scenario'
-import { personaLeaksDiagnosis } from '../src/application/patient-persona-service.ts'
-import { compiledCardiorenalAuthoredCasePack } from '../src/application/scenario-data/cardiorenal-authored-case-pack.ts'
 import {
+  compiledCardiorenalAuthoredCasePack,
   compiledDsapExtraGoldenCasePack,
   listFrozenDsapGoldenCases,
-} from '../src/application/scenario-data/dsap-golden-case-pack.ts'
+  personaLeaksDiagnosis,
+} from '../src/modules/case-simulation/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { signIn } from './fixtures/imaging-scenario.ts'

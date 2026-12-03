@@ -22,7 +22,7 @@
 
 ## 二、21 份国内官方指南的使用依据与独立附表核验（2026-10-26 核验）
 
-针对[指南注册表](../../apps/server/reference-data/guideline-sources.json)中 21 份国内官方 PDF（共 1,139 个物理页），逐份结合[《著作权法》（2020 修正）](https://www.gov.cn/guoqing/2021-10/29/content_5647633.htm)第 5/19/24/59 条、[《政府信息公开条例》](https://www.gov.cn/zhengce/content/2019-04/15/content_5382991.htm)、[中国政府网声明](https://www.gov.cn/home/2014-02/23/content_5046258.htm)及[《生成式人工智能服务管理暂行办法》](https://www.cac.gov.cn/2023-07/13/c_1690898327029107.htm)核验：
+针对[指南注册表](../../data/manifests/guideline-sources.json)中 21 份国内官方 PDF（共 1,139 个物理页），逐份结合[《著作权法》（2020 修正）](https://www.gov.cn/guoqing/2021-10/29/content_5647633.htm)第 5/19/24/59 条、[《政府信息公开条例》](https://www.gov.cn/zhengce/content/2019-04/15/content_5382991.htm)、[中国政府网声明](https://www.gov.cn/home/2014-02/23/content_5046258.htm)及[《生成式人工智能服务管理暂行办法》](https://www.cac.gov.cn/2023-07/13/c_1690898327029107.htm)核验：
 
 - **软件状态 `unverified` 的准确含义**：代表项目尚未将整份 PDF 放行至默认对外模型检索，**不代表法律已禁止模型推理引用**，也不能将“无 AI 专用许可证”等同于禁用；同时必须区分“行政印发通知主体”与“附件内引入的第三方受保护图表/评价量表”。
 - **5 份综合与慢病/肿瘤国内官方资料（735 页）**：

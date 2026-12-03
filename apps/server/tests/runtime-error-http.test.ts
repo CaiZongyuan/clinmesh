@@ -2,7 +2,7 @@ import { apiErrorSchema } from '@clinmesh/contracts/his'
 import { operationOutcomeSchema } from '@clinmesh/contracts/fhir'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../src/app.ts'
-import { IdentityError, type IdentityService } from '../src/application/identity-service.ts'
+import { IdentityError, type IdentityService } from '../src/modules/identity/index.ts'
 import type { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { reportRuntimeError } from '../src/runtime-error-reporting.ts'
 

@@ -6,7 +6,7 @@ import {
   generateAdultReferenceResult,
   isLaboratoryValueCritical,
   selectAdultReferenceRule,
-} from '../src/application/laboratory-adult-reference.ts'
+} from '../src/modules/diagnostics/index.ts'
 
 const service = laboratoryServiceSnapshotSchema.parse({
   allowedIndicationCodes: ['clinical-evaluation'],

@@ -38,11 +38,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type {
   ScenarioGenerationProvider,
   SourcePatientCorpus,
-} from '../src/application/scenario-data/provider.ts'
-import { sourceArtifactHash } from '../src/application/scenario-data/provider.ts'
+} from '../src/modules/case-simulation/index.ts'
+import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { OutboxRepository } from '../src/infrastructure/sqlite/outbox-repository.ts'
-import { CommandExecutor } from '../src/application/command-executor.ts'
+import { CommandExecutor } from '../src/kernel/index.ts'
 import { ChatCompletionsError } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'

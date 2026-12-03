@@ -11,8 +11,8 @@ import {
   syntheaTranslationWarningSchema,
 } from '@clinmesh/contracts/scenario'
 import { runDatabaseCli } from '../src/database-cli.ts'
-import { canonicalJsonHash } from '../src/application/scenario-data/canonical-json.ts'
-import { createSyntheticPatientProfiles } from '../src/application/scenario-data/synthetic-patient-profile.ts'
+import { canonicalJsonHash } from '../src/kernel/index.ts'
+import { createSyntheticPatientProfiles } from '../src/modules/case-simulation/index.ts'
 import {
   applyMigrations,
   backupDatabase,

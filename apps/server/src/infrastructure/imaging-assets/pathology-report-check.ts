@@ -1,4 +1,4 @@
-import { canonicalJsonHash } from '../../application/scenario-data/canonical-json.ts'
+import { canonicalJsonHash } from '../../kernel/index.ts'
 import {
   pathologyReviewItems,
   type PathologyCatalogAsset,

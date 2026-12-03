@@ -15,6 +15,8 @@ const REPOSITORY_ROOT = resolve(import.meta.dirname, '../..')
 const SERVER_EXTRA_PACK_SCAN_EXCLUSIONS: readonly RegExp[] = [
   /^apps\/server\/src\/application\/scenario-data\/pci-data\.ts$/,
   /^apps\/server\/src\/application\/scenario-data\/pci-selection-evidence\.ts$/,
+  /^apps\/server\/src\/modules\/case-simulation\/domain\/pci-data\.ts$/,
+  /^apps\/server\/src\/modules\/case-simulation\/domain\/pci-selection-evidence\.ts$/,
 ]
 
 const packManifestIdSchema = z.object({

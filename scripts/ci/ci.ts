@@ -59,8 +59,8 @@ function isFrontendSource(path: string): boolean {
   if (!isSafePath(path) || path.endsWith('.d.ts')
     || /(^|[./_-])(test|spec|fixture|fixtures|stub|setup|journey)([./_-]|$)/.test(path)
     || /(^|[./_-])(auth|agent|api|bridge|proof|session|binding|permission|runtime|recovery|receipt|adapter|controller)([./_-]|$)/.test(path)
-    || ['apps/web/src/app/web-app.tsx', 'apps/web/src/app/inpatient-write-intent.ts'].includes(path)) return false
-  return /^apps\/web\/src\/app\/.*\.(tsx?|css)$/.test(path)
+    || ['apps/web/src/shell/web-app.tsx', 'apps/web/src/shell/inpatient-write-intent.ts'].includes(path)) return false
+  return /^apps\/web\/src\/(?:shell|features)\/.*\.(tsx?|css)$/.test(path)
     || /^packages\/ui\/src\/.*\.(tsx?|css)$/.test(path)
 }
 

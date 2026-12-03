@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { expect, test as base } from './fixtures.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/application/scenario-data/medication-product-snapshot.ts'
-import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../server/src/application/scenario-data/medical-service-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
+import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
 import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 const test = base.extend({ browserApp: async ({ webRoot }, use) => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-record-reference-')), database = join(directory, 'reference.sqlite')

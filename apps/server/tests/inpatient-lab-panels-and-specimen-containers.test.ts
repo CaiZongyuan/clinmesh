@@ -15,8 +15,8 @@ import {
   pciCaseSourceResponseSchema,
   startSyntheticInpatientCaseResponseSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
-import { classifyInpatientLaboratoryCategory } from '../src/application/inpatient-laboratory-category.ts'
-import { defaultSyntheticLaboratoryPriceFen } from '../src/application/outpatient-investigation-billing.ts'
+import { classifyInpatientLaboratoryCategory } from '../src/modules/diagnostics/index.ts'
+import { defaultSyntheticLaboratoryPriceFen } from '../src/modules/billing/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 

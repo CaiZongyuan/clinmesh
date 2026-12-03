@@ -187,10 +187,11 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   await expect(page.getByRole('heading', { name: /统一实体枢纽与双向反链/ })).toBeVisible()
   await expect(page.getByText('obj:AGG-ENCOUNTER').first()).toBeVisible()
 
-  // 2c. Three-Context Glossary Directory (/docs/glossary) — 3A
+  // 2c. Four-Context Glossary Directory (/docs/glossary) — 3A
   await page.goto(`${baseUrl}docs/glossary`, { waitUntil: 'networkidle' })
-  await expect(page.getByRole('heading', { name: /三上下文领域词典索引/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /四上下文领域词典索引/ })).toBeVisible()
   await expect(page.getByText('Clinical HIS').first()).toBeVisible()
+  await expect(page.getByText('Data Assets & Governance').first()).toBeVisible()
 
   // 2d. Roadmap Evolution Timeline (/docs/roadmap) — 12B + original ROADMAP.md anchors
   await page.goto(`${baseUrl}docs/roadmap`, { waitUntil: 'networkidle' })

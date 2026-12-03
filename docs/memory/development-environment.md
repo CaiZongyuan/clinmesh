@@ -13,7 +13,7 @@
 
 - **符号链接与换行原字节**：Windows `core.symlinks=false` 会把 Git `120000` 符号链接（如 `CLAUDE.md`）检出为无换行的目标路径文本——严禁向其补换行；`git archive` 导出原始字节时显式加 `-c core.autocrlf=false`，而向 Linux 副本导出补丁时用默认 `git diff --cached <base> --binary --output=<path>` 避免整文件换行伪 diff。受 SHA-256 约束的 CSV/提示词已由 `.gitattributes` 锁 LF，校验不符时对比 `git show HEAD:<path>` 恢复原字节，不改清单哈希。
 - **PowerShell 编码、退出码与 .NET 路径**：PowerShell 管道传中文前设 `$OutputEncoding` 为无 BOM UTF-8，写文件用 `UTF8Encoding(false)`；`2>&1` 可能把原生 stderr 包装成 `NativeCommandError`，以紧随其后的 `$LASTEXITCODE` 或 Node `spawnSync().status` 判定成败；`Set-Location` 不改变 `.NET` 进程目录，`[System.IO.File]` 一律传绝对路径，多行脚本写成临时 `.mjs` 文件执行而非在 PowerShell 内拼 `node -e`。
-- **Windows 子进程与 PDF 工具**：Node 子进程禁止直接 `execFile` `.bin/*.cmd`，统一用 `process.execPath` 调用包内 JS 入口（升级 `cn-health` 时同步 `reference-data.lock.json`、根 `devDependencies` 与 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`）。PDF.js 的 `cMapUrl`/`standardFontDataUrl` 在 Windows 须转为正斜杠并保留末尾 `/`；`pdftotext` 显式加 `-enc UTF-8`，若字体映射仍乱码则渲染原页人工核对。
+- **Windows 子进程与 PDF 工具**：Node 子进程禁止直接 `execFile` `.bin/*.cmd`，统一用 `process.execPath` 调用包内 JS 入口（升级 `cn-health` 时同步 `data/manifests/reference-data.lock.json`、根 `devDependencies` 与 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`）。PDF.js 的 `cMapUrl`/`standardFontDataUrl` 在 Windows 须转为正斜杠并保留末尾 `/`；`pdftotext` 显式加 `-enc UTF-8`，若字体映射仍乱码则渲染原页人工核对。
 - **WSL 会话、字体与端口排障**：Linux worktree 固定在原生 Linux Git 操作（仅对象级推送见[GitHub 排障](github-delivery.md#连接权限与-pr-操作)）；WSL 报 `0x8007274c` 时不重启 WSL，起单个带 TTY 的 `/bin/bash --noprofile --norc` 会话（设 `GIT_PAGER=cat`）复用；缺中文字体时先向用户字体缓存载入本机授权 CJK 字体并 `fc-cache`；WSL mirrored 模式 `127.0.0.1` 无属主端口占用优先用 `docker ps` 排查容器发布端口。
 
 ## 进程、容器与服务启动

@@ -1,6 +1,6 @@
 # 病理切片会诊使用指南
 
-本文面向第一次接触病理切片会诊的管理员、医生和开发者，说明乳腺切片病理会诊从安装切片、准备病例到开单、阅片和已阅的完整用法，以及界面上每种状态的含义。设计边界见 [申请与报告合同](../architecture/examinations-and-reports.md)及[素材与病例准备合同](../architecture/simulation.md#107-影像素材与病例影像准备)，切片来源与许可见 [病理切片素材清单](../../pathology-assets/README.md)；放射检查见 [影像检查使用指南](imaging.md)。
+本文面向第一次接触病理切片会诊的管理员、医生和开发者，说明乳腺切片病理会诊从安装切片、准备病例到开单、阅片和已阅的完整用法，以及界面上每种状态的含义。设计边界见 [申请与报告合同](../architecture/examinations-and-reports.md)及[素材与病例准备合同](../architecture/simulation.md#107-影像素材与病例影像准备)，切片来源与许可见 [病理切片素材清单](../../data/pathology/README.md)；放射检查见 [影像检查使用指南](imaging.md)。
 
 ## 功能概览
 
@@ -48,7 +48,7 @@ pnpm pathology:verify
 pnpm pathology:review --asset <素材标识> --reviewer <复核人> --pathologist no --conclusion approved
 ```
 
-`--pathologist` 如实填写复核人是否为病理专业人员。签署绑定切片文件、来源字段、报告内容和整理规则的哈希，任何一项变化都需要重新签署。演示、截图和录屏使用这些切片时保留 [清单](../../pathology-assets/README.md#来源许可与署名) 要求的署名。
+`--pathologist` 如实填写复核人是否为病理专业人员。签署绑定切片文件、来源字段、报告内容和整理规则的哈希，任何一项变化都需要重新签署。演示、截图和录屏使用这些切片时保留 [清单](../../data/pathology/README.md#来源许可与署名) 要求的署名。
 
 ### 病理准备
 
@@ -142,10 +142,10 @@ clinmesh pathology-report correct --input @pathology-correction.json --idempoten
 
 **报告不能加入已阅选择。** 在当前阅读窗口打开报告及切片，等切片成功显示；关闭或刷新后的旧选择需重新查看。
 
-**页面提示没有可用的病理素材清单或适配规则。** Server 找不到 `pathology-assets/` 清单。病理会诊在源码运行方式下使用。
+**页面提示没有可用的病理素材清单或适配规则。** Server 找不到 `data/pathology/` 清单。病理会诊在源码运行方式下使用。
 
 ## 延伸阅读
 
-- [病理切片素材清单](../../pathology-assets/README.md)：来源、许可与署名、摄取规则、逐张切片的记录和适配条目。
+- [病理切片素材清单](../../data/pathology/README.md)：来源、许可与署名、摄取规则、逐张切片的记录和适配条目。
 - [申请生命周期](../architecture/examinations-and-reports.md)及[素材、病例准备与读取边界](../architecture/simulation.md#107-影像素材与病例影像准备)。
 - [Agent Note：病理切片摄取、匹配与会诊闭环](../decisions/implemented/architecture/2026-10-02-pathology-slide-ingest.md)：会诊入口、切片包与本院活检的取舍。

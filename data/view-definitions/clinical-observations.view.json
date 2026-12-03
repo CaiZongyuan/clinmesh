@@ -1,0 +1,89 @@
+{
+  "resourceType": "ViewDefinition",
+  "id": "clinmesh-clinical-observations-v1",
+  "version": "1.0.0",
+  "name": "clinical_observations",
+  "title": "Clinical Observations (SQL on FHIR v2)",
+  "status": "active",
+  "description": "Projects FHIR R4/R5 Observation resources including LOINC/terminology coding, numeric quantity, unit, and effective timestamp.",
+  "resource": "Observation",
+  "fhirVersion": ["4.0.1", "5.0.0"],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "observation_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR Observation resource key"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey('Patient')",
+          "type": "id",
+          "description": "Referenced Patient key"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey('Encounter')",
+          "type": "id",
+          "description": "Referenced Encounter key"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code",
+          "description": "Observation status"
+        },
+        {
+          "name": "code_system",
+          "path": "code.coding.first().system",
+          "type": "uri",
+          "description": "Primary observation coding system"
+        },
+        {
+          "name": "code",
+          "path": "code.coding.first().code",
+          "type": "code",
+          "description": "Primary observation code"
+        },
+        {
+          "name": "display",
+          "path": "coalesce(code.text, code.coding.first().display)",
+          "type": "string",
+          "description": "Primary observation display label"
+        },
+        {
+          "name": "value_quantity",
+          "path": "valueQuantity.value",
+          "type": "decimal",
+          "description": "Numeric observation quantity value"
+        },
+        {
+          "name": "value_unit",
+          "path": "coalesce(valueQuantity.unit, valueQuantity.code)",
+          "type": "string",
+          "description": "Observation quantity unit"
+        },
+        {
+          "name": "value_string",
+          "path": "coalesce(valueString, valueCodeableConcept.text, valueCodeableConcept.coding.first().display)",
+          "type": "string",
+          "description": "String or coded observation value"
+        },
+        {
+          "name": "effective_datetime",
+          "path": "coalesce(effectiveDateTime, effectivePeriod.start, issued)",
+          "type": "dateTime",
+          "description": "Observation effective timestamp"
+        },
+        {
+          "name": "source_namespace",
+          "path": "meta.source",
+          "type": "uri",
+          "description": "Isolated external Case Source namespace"
+        }
+      ]
+    }
+  ]
+}

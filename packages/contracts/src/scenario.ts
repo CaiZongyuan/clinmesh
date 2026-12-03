@@ -739,7 +739,7 @@ const syntheticPatientSourceSchema = z.object({
   authoring: z.object({
     packageId: z.string().min(1), packageVersion: z.string().min(1), draftId: z.string().min(1),
   }).strict().optional(),
-  format: z.literal('fhir-r4-bundle'),
+  format: z.enum(['fhir-r4-bundle', 'fhir-r5-bundle']),
   hash: z.string().regex(/^[a-f0-9]{64}$/),
   patientId: z.string().min(1),
   providerId: z.enum(['synthea', 'clinmesh-authored']),
@@ -920,7 +920,7 @@ export const syntheticPatientProfileDetailSchema = z.object({
   source: z.object({
     batchId: z.string().min(1),
     batchName: z.string().min(1),
-    format: z.literal('fhir-r4-bundle'),
+    format: z.enum(['fhir-r4-bundle', 'fhir-r5-bundle']),
     hash: z.string().regex(/^[a-f0-9]{64}$/),
     localization: syntheaCnLocalizationProvenanceSchema.optional(),
     translationWarning: syntheaTranslationWarningSchema.optional(),

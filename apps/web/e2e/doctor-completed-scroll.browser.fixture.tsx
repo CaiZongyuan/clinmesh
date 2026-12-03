@@ -3,7 +3,7 @@ import type { Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { DoctorCompletedCaseDetail, DoctorCompletedCaseList, SessionContext } from '@clinmesh/contracts/his'
 import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import { DoctorCompletedCaseLibrary } from '../src/app/doctor-completed-cases.tsx'
+import { DoctorCompletedCaseLibrary } from '../src/features/outpatient/doctor-completed-cases.tsx'
 import { findScrollViewport } from './scroll-viewport.browser.fixture.ts'
 
 export async function runCompletedCaseScrollFixture(appRoot: Root, root: HTMLElement, host: HTMLElement,

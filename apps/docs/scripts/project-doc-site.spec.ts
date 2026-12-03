@@ -107,8 +107,8 @@ describe('project-doc-site deterministic projection & allowlist', () => {
     }
   })
 
-  it('scans structured search_index JSON across all 13 FORBIDDEN_PUBLIC_PREFIXES + private benchmarks without false positives on public prose (#640)', () => {
-    expect(FORBIDDEN_PUBLIC_PREFIXES).toHaveLength(13)
+  it('scans structured search_index JSON across all 14 FORBIDDEN_PUBLIC_PREFIXES + private benchmarks without false positives on public prose (#640)', () => {
+    expect(FORBIDDEN_PUBLIC_PREFIXES).toHaveLength(14)
 
     // Every forbidden prefix (plus docs/benchmarks/) must be caught on routePath / source
     for (const prefix of [...FORBIDDEN_PUBLIC_PREFIXES, 'docs/benchmarks/']) {

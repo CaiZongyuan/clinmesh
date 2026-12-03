@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { GuidelineDocument } from '../../application/guideline-corpus.ts'
+import type { GuidelineDocument } from '../../modules/cds/index.ts'
 import { guidelineSourceDefinitionSchema } from '../sqlite/guideline-corpus.ts'
 
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)

@@ -6,7 +6,7 @@ import type {
   ReferenceMedicationProduct,
   ReferenceValueSetEntry,
 } from '@clinmesh/contracts/reference-data'
-import type { ReferenceDataReader } from '../../application/reference-data-service.ts'
+import type { ReferenceDataReader } from '../../modules/hospital-catalog/index.ts'
 import { listOfflineInventories } from '../reference-data/offline-reference-inventory.ts'
 import {
   listReferenceDataReleases,

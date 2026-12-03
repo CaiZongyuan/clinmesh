@@ -15,8 +15,16 @@ import { inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryCatalogSchema,
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
-import { seedInpatientEnvironment } from '../src/application/inpatient-environment.ts'
-import { commandRequestHash, type ActorContext } from '../src/application/command-executor.ts'
+import {
+  HospitalCatalogRepository,
+  standardMedicationDoseBasis,
+  standardMedicationPackageInsert,
+  standardMedicationRoutes,
+  standardMedicationSafety,
+  syntheticInpatientSurgeryCatalog,
+} from '../src/modules/hospital-catalog/index.ts'
+import { seedInpatientEnvironmentFromPorts } from '../src/modules/inpatient/index.ts'
+import { commandRequestHash, type ActorContext } from '../src/kernel/index.ts'
 import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -1764,7 +1772,19 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       s.runtime.database.driver.prepare(`
         UPDATE fhir_resource SET deleted=1 WHERE workspace_id=? AND epoch=? AND resource_type='Practitioner' AND resource_id='practitioner-surgeon-attending'
       `).run(auth.workspaceId, auth.epoch)
-      seedInpatientEnvironment(s.runtime.database, new FhirRepository(s.runtime.database), auth, [])
+      seedInpatientEnvironmentFromPorts(
+        new HospitalCatalogRepository(s.runtime.database),
+        new FhirRepository(s.runtime.database),
+        auth,
+        [],
+        {
+          resolveMedicationDoseBasis: standardMedicationDoseBasis,
+          resolveMedicationRoutes: standardMedicationRoutes,
+          resolveMedicationSafety: standardMedicationSafety,
+          resolvePackageInsert: standardMedicationPackageInsert,
+          surgeryCatalog: syntheticInpatientSurgeryCatalog,
+        },
+      )
       const afterReseed = inpatientSurgeryCatalogSchema.parse(await (await s.request(s.doctor, '/api/his/v1/inpatient/surgery-catalog')).json())
       expect(afterReseed.locations.map(item => item.id)).not.toContain('location-outpatient-or')
       expect(afterReseed.practitioners.map(item => item.id)).not.toContain('practitioner-surgeon-attending')

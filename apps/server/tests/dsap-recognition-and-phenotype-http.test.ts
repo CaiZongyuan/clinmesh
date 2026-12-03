@@ -45,9 +45,9 @@ import { SYNTHETIC_PHENOTYPE_KB, matchPhenotypeCandidates } from '@clinmesh/core
 import {
   DiseasePackRegistry,
   computeDiseasePackFingerprint,
-} from '../src/application/disease-pack-runtime-service.ts'
-import { listFrozenDsapGoldenCases } from '../src/application/scenario-data/dsap-golden-case-pack.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/application/scenario-data/medication-product-snapshot.ts'
+  listFrozenDsapGoldenCases,
+} from '../src/modules/case-simulation/index.ts'
+import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { signIn } from './fixtures/imaging-scenario.ts'

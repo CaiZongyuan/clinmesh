@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "clinmesh.recipe.v1",
+  "id": "fhir-clinical-ingest",
+  "version": "1.0.0",
+  "title": "FHIR R4/R5 Clinical Bundle Medallion Ingest (Bronze -> Silver DuckLake Parquet -> Gold Golden Case / Dataset Package)",
+  "description": "Zero-Python pure-TypeScript data governance recipe transforming public or de-identified FHIR R4/R5 Bundles through Bronze immutable archiving, Silver R4->R5 normalization + Data Contract quality validation + SQL on FHIR DuckLake Parquet snapshots, to Gold portable clinmesh.pack.v1 Case Packs and Dataset Packages.",
+  "runtime": "builtin-typescript",
+  "inputs": [
+    {
+      "name": "fhir-bundle",
+      "format": "fhir-bundle-json",
+      "supportedFhirVersions": ["4.0.1", "5.0.0"],
+      "description": "Raw public open-dataset (MIMIC-IV FHIR Demo / Synthea) or de-identified hospital FHIR R4/R5 Bundle JSON"
+    }
+  ],
+  "viewDefinitions": [
+    "data/view-definitions/patient-demographics.view.json",
+    "data/view-definitions/clinical-encounters.view.json",
+    "data/view-definitions/clinical-conditions.view.json",
+    "data/view-definitions/clinical-observations.view.json"
+  ],
+  "outputs": [
+    {
+      "layer": "bronze",
+      "packKind": "dataset-package",
+      "format": "fhir-bundle-json",
+      "description": "Immutable content-addressed raw FHIR Bundle archive with mandatory clinmesh.asset.v1 manifest and attestation"
+    },
+    {
+      "layer": "silver",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "Normalized FHIR R5 Case Source with isolated sourceNamespace plus versioned DuckLake Parquet table snapshots"
+    },
+    {
+      "layer": "gold",
+      "packKind": "case-pack",
+      "format": "clinmesh.pack.v1",
+      "description": "Portable Golden Case Pack with read-only External History, admin-only Case Truth, leak-checked Persona, and deduplicated media hashes"
+    },
+    {
+      "layer": "gold",
+      "packKind": "dataset-package",
+      "format": "clinmesh.pack.v1",
+      "description": "Portable analytical Dataset Package bundling verified DuckLake Parquet snapshots and SQL on FHIR ViewDefinitions"
+    }
+  ]
+}

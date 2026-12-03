@@ -1,5 +1,5 @@
 import { v7 as uuidv7 } from 'uuid'
-import { examinationServiceBaseline } from '../../src/application/examination-request-service.ts'
+import { examinationServiceBaseline } from '../../src/modules/diagnostics/index.ts'
 import type { PciPaymentDrgFixture } from './pci-payment-drg.ts'
 
 /** 向病例或住院写入一份已签发的合成 12 导联心电图报告（ST-T 三组导联）。 */

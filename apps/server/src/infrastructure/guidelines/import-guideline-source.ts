@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { GuidelineDocument, GuidelinePassage, GuidelineSourceDefinition } from '../../application/guideline-corpus.ts'
+import type { GuidelineDocument, GuidelinePassage, GuidelineSourceDefinition } from '../../modules/cds/index.ts'
 
 const maximumBytes = 32 * 1024 * 1024
 

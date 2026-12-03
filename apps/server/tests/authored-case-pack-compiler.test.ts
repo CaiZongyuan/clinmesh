@@ -5,12 +5,12 @@ import {
   AuthoredCasePackCompileError,
   compileAuthoredCase,
   compileAuthoredCasePack,
-} from '../src/application/scenario-data/authored-case-pack-compiler.ts'
+} from '../src/modules/case-simulation/index.ts'
 import {
   cardiorenalAuthoredCasePackDefinition,
   compiledCardiorenalAuthoredCasePack,
-} from '../src/application/scenario-data/cardiorenal-authored-case-pack.ts'
-import { buildTruthStagePriority } from '../src/application/scenario-data/truth-stage.ts'
+} from '../src/modules/case-simulation/index.ts'
+import { buildTruthStagePriority } from '../src/modules/case-simulation/index.ts'
 
 describe('AuthoredCasePackCompiler', () => {
   it('compiles all 5 specialist cases deterministically with male/female, 0/1 stents, visible history, and exact clinical math', () => {

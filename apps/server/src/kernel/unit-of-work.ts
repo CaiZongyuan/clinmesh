@@ -1,0 +1,280 @@
+import { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
+import { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
+import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
+import { CommandExecutor } from './command-executor.ts'
+
+export {
+  ClinMeshDatabase,
+  applyMigrations,
+  canonicalStateHash,
+  expectedSchemaVersion,
+  openClinMeshDatabase,
+  verifyMigrations,
+  type DatabaseDiagnostics,
+  type MigrationResult,
+  type OpenDatabaseOptions,
+} from '../infrastructure/sqlite/database.ts'
+export {
+  FhirRepository,
+  FhirRepositoryError,
+  type FhirSearchPage,
+  type RepositoryContext,
+} from '../infrastructure/sqlite/fhir-repository.ts'
+export {
+  WorkspaceContextError,
+  WorkspaceRepository,
+  type InstallWorkspaceInput,
+} from '../infrastructure/sqlite/workspace-repository.ts'
+export {
+  OutboxRepository,
+  type ClaimOptions,
+  type OutboxClaim,
+  type OutboxCompletion,
+  type OutboxEventView,
+} from '../infrastructure/sqlite/outbox-repository.ts'
+export {
+  CommandConflictError,
+  CommandExecutor,
+  CommandReceiptNotFoundError,
+  CommandTransaction,
+  ExpectedVersionConflictError,
+  commandRequestHash,
+  provenanceAgents,
+  readHisCommandReceipt,
+  type ActorContext,
+  type CommandEffect,
+  type CommandHandlerResult,
+  type CommandInvocation,
+  type CommandResponse,
+} from './command-executor.ts'
+export {
+  OutboxDispatcher,
+  type OutboxHandler,
+  type OutboxHandlerInput,
+  type OutboxHandlerResult,
+} from './outbox-dispatcher.ts'
+
+export type SyncTransactionResult<T> = T extends PromiseLike<unknown> ? never : T
+
+export interface UnitOfWork {
+  readonly database: ClinMeshDatabase
+  readonly fhir: FhirRepository
+  readonly workspaces: WorkspaceRepository
+  readonly commands: CommandExecutor
+  inTransaction(): boolean
+  runInTransaction<T>(work: () => SyncTransactionResult<T>): T
+}
+
+export interface CreateSqliteUnitOfWorkOptions {
+  readonly database: ClinMeshDatabase
+  readonly fhir?: FhirRepository
+  readonly workspaces?: WorkspaceRepository
+  readonly commands?: CommandExecutor
+  readonly cursorSecret?: string
+  readonly now?: () => Date
+}
+
+function isThenable(value: unknown): boolean {
+  return (
+    (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function'
+  )
+}
+
+const ASYNC_TRANSACTION_ERROR_MESSAGE =
+  'SqliteUnitOfWork.runInTransaction requires a synchronous callback; Promise/thenable return values are forbidden'
+
+/**
+ * Shared single-SQLite Unit of Work. When invoked inside an existing
+ * `BEGIN IMMEDIATE` transaction (for example inside `CommandExecutor.execute`),
+ * `runInTransaction` creates a SQLite `SAVEPOINT` so inner errors roll back
+ * cleanly without corrupting or aborting the outer transaction.
+ */
+export class SqliteUnitOfWork implements UnitOfWork {
+  readonly database: ClinMeshDatabase
+  readonly fhir: FhirRepository
+  readonly workspaces: WorkspaceRepository
+  readonly commands: CommandExecutor
+  #savepointSequence = 0
+
+  constructor(options: CreateSqliteUnitOfWorkOptions) {
+    this.database = options.database
+    const fhirOptions = {
+      ...(options.cursorSecret === undefined ? {} : { cursorSecret: options.cursorSecret }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    }
+    this.fhir = options.fhir ?? new FhirRepository(options.database, fhirOptions)
+    this.workspaces = options.workspaces ?? new WorkspaceRepository(options.database)
+    const commandOptions = options.now === undefined ? {} : { now: options.now }
+    this.commands = options.commands ?? new CommandExecutor(options.database, this.fhir, commandOptions)
+  }
+
+  inTransaction(): boolean {
+    return this.database.driver.inTransaction
+  }
+
+  runInTransaction<T>(work: () => SyncTransactionResult<T>): T {
+    if (this.database.driver.inTransaction) {
+      this.#savepointSequence += 1
+      const savepointName = `clinmesh_uow_sp_${this.#savepointSequence}`
+      this.database.driver.exec(`SAVEPOINT ${savepointName}`)
+      try {
+        const result = work()
+        if (isThenable(result)) {
+          throw new Error(ASYNC_TRANSACTION_ERROR_MESSAGE)
+        }
+        this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        return result
+      } catch (error) {
+        if (this.database.driver.inTransaction) {
+          this.database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+        throw error
+      }
+    }
+
+    this.database.driver.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      if (isThenable(result)) {
+        throw new Error(ASYNC_TRANSACTION_ERROR_MESSAGE)
+      }
+      this.database.driver.exec('COMMIT')
+      return result
+    } catch (error) {
+      if (this.database.driver.inTransaction) {
+        this.database.driver.exec('ROLLBACK')
+      }
+      throw error
+    }
+  }
+}
+
+declare const PORT_TOKEN_TYPE: unique symbol
+
+export interface PortToken<T> {
+  readonly id: string
+  readonly owner?: string
+  readonly description?: string
+  readonly [PORT_TOKEN_TYPE]?: T
+}
+
+export function createPortToken<T>(
+  id: string,
+  metadata: { owner?: string; description?: string } = {},
+): PortToken<T> {
+  const trimmed = id.trim()
+  if (trimmed.length === 0) {
+    throw new Error('PortToken id must be a non-empty string')
+  }
+  return Object.freeze({
+    id: trimmed,
+    ...(metadata.owner === undefined ? {} : { owner: metadata.owner }),
+    ...(metadata.description === undefined ? {} : { description: metadata.description }),
+  }) as PortToken<T>
+}
+
+export type PortRegistryErrorCode = 'PORT_ALREADY_REGISTERED' | 'PORT_NOT_REGISTERED'
+
+export class PortRegistryError extends Error {
+  readonly code: PortRegistryErrorCode
+  readonly portId: string
+
+  constructor(code: PortRegistryErrorCode, portId: string, message: string) {
+    super(message)
+    this.name = 'PortRegistryError'
+    this.code = code
+    this.portId = portId
+  }
+}
+
+export interface RegisteredPortMetadata {
+  readonly id: string
+  readonly owner?: string
+  readonly providerModuleId?: string
+  readonly description?: string
+}
+
+interface StoredPortEntry {
+  readonly token: PortToken<unknown>
+  readonly implementation: unknown
+  readonly providerModuleId?: string
+}
+
+export class PortRegistry {
+  readonly #entries = new Map<string, StoredPortEntry>()
+
+  register<T>(
+    token: PortToken<T>,
+    implementation: T,
+    options: { providerModuleId?: string } = {},
+  ): void {
+    if (this.#entries.has(token.id)) {
+      throw new PortRegistryError(
+        'PORT_ALREADY_REGISTERED',
+        token.id,
+        `Port "${token.id}" is already registered`,
+      )
+    }
+    this.#entries.set(token.id, {
+      token: token as PortToken<unknown>,
+      implementation,
+      ...(options.providerModuleId === undefined ? {} : { providerModuleId: options.providerModuleId }),
+    })
+  }
+
+  resolve<T>(token: PortToken<T>): T {
+    const entry = this.#entries.get(token.id)
+    if (entry === undefined) {
+      throw new PortRegistryError(
+        'PORT_NOT_REGISTERED',
+        token.id,
+        `Port "${token.id}" is not registered`,
+      )
+    }
+    return entry.implementation as T
+  }
+
+  tryResolve<T>(token: PortToken<T>): T | undefined {
+    const entry = this.#entries.get(token.id)
+    return entry === undefined ? undefined : (entry.implementation as T)
+  }
+
+  has(tokenOrId: PortToken<unknown> | string): boolean {
+    const id = typeof tokenOrId === 'string' ? tokenOrId : tokenOrId.id
+    return this.#entries.has(id)
+  }
+
+  unregister(tokenOrId: PortToken<unknown> | string): boolean {
+    const id = typeof tokenOrId === 'string' ? tokenOrId : tokenOrId.id
+    return this.#entries.delete(id)
+  }
+
+  unregisterByModule(providerModuleId: string): number {
+    let removed = 0
+    for (const [id, entry] of this.#entries) {
+      if (entry.providerModuleId === providerModuleId) {
+        this.#entries.delete(id)
+        removed += 1
+      }
+    }
+    return removed
+  }
+
+  listRegistered(): RegisteredPortMetadata[] {
+    return [...this.#entries.values()]
+      .map(entry => ({
+        id: entry.token.id,
+        ...(entry.token.owner === undefined ? {} : { owner: entry.token.owner }),
+        ...(entry.token.description === undefined ? {} : { description: entry.token.description }),
+        ...(entry.providerModuleId === undefined ? {} : { providerModuleId: entry.providerModuleId }),
+      }))
+      .toSorted((left, right) => left.id.localeCompare(right.id))
+  }
+
+  clear(): void {
+    this.#entries.clear()
+  }
+}

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runDrgRulesPrepare } from '../src/drg-rules-prepare.ts'
 import { loadDrgRules } from '../src/infrastructure/reference-data/drg-rules-package.ts'
-import { groupDrgCase } from '../src/application/drg-grouping.ts'
+import { groupDrgCase } from '../src/modules/drg-cn/index.ts'
 import type { CompactIndex } from '../src/infrastructure/reference-data/drg-compact-storage.ts'
 import { syntheticDrgSource } from './fixtures/drg-synthetic-program.ts'
 

@@ -24,7 +24,7 @@ describe('CI checks selected for a pull request', () => {
 
   it('runs complete changed test files through their owning runners', () => {
     const files = [
-      'apps/web/src/app/doctor/prescription-page.test.tsx',
+      'apps/web/src/features/outpatient/prescription-page.test.tsx',
       'apps/web/e2e/diagnosis-prescription.spec.ts',
     ]
     const plan = createCiPlan('pull_request', files.map(path => ({ status: 'M', path })))
@@ -37,8 +37,8 @@ describe('CI checks selected for a pull request', () => {
 
   it('checks frontend production changes with both complete browser projects', () => {
     const plan = createCiPlan('pull_request', [
-      { status: 'M', path: 'apps/web/src/app/doctor/patient-summary.tsx' },
-      { status: 'M', path: 'apps/web/src/app/doctor/patient-summary.test.tsx' },
+      { status: 'M', path: 'apps/web/src/features/outpatient/patient-summary.tsx' },
+      { status: 'M', path: 'apps/web/src/features/outpatient/patient-summary.test.tsx' },
       { status: 'M', path: 'packages/ui/src/components/input.tsx' },
     ])
 
@@ -52,12 +52,12 @@ describe('CI checks selected for a pull request', () => {
     ['M', 'apps/web/--help.test.tsx'],
     ['M', 'apps/web/e2e/untyped.browser.test.ts'],
     ['M', 'apps/web/untyped.browser.test.ts'],
-    ['A', 'apps/web/src/app/doctor/new.test.tsx'],
-    ['D', 'apps/web/src/app/doctor/patient-summary.test.tsx'],
-    ['R100', 'apps/web/src/app/doctor/patient-summary.test.tsx'],
-    ['M', 'apps/web/src/app/auth-workflow.tsx'],
-    ['M', 'apps/web/src/app/web-app.tsx'],
-    ['M', 'apps/web/src/app/inpatient-write-intent.ts'],
+    ['A', 'apps/web/src/features/outpatient/new.test.tsx'],
+    ['D', 'apps/web/src/features/outpatient/patient-summary.test.tsx'],
+    ['R100', 'apps/web/src/features/outpatient/patient-summary.test.tsx'],
+    ['M', 'apps/web/src/shell/auth-workflow.tsx'],
+    ['M', 'apps/web/src/shell/web-app.tsx'],
+    ['M', 'apps/web/src/shell/inpatient-write-intent.ts'],
     ['M', 'packages/contracts/src/his.ts'],
     ['M', 'packages/core/src/platform.ts'],
     ['M', 'apps/server/src/runtime.ts'],

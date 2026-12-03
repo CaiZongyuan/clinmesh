@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { GuidelineDocument, GuidelineSourceStatus } from '../../application/guideline-corpus.ts'
+import type { GuidelineDocument, GuidelineSourceStatus } from '../../modules/cds/index.ts'
 import { GuidelineCorpus } from './guideline-corpus.ts'
 
 function fileState(path: string): string | undefined {

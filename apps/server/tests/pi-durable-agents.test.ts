@@ -36,16 +36,14 @@ import { createClinMeshRuntime } from '../src/runtime.ts'
 import {
   AgentDoc,
   AgentSessionService,
-  SESSION_HISTORY_WINDOW_LIMIT,
-} from '../src/application/agent-session-service.ts'
-import {
+  ArtifactRepository,
+  ArtifactService,
+  ClinMeshDevReflectionsDoc,
   ClinMeshPendingApprovalsDoc,
   ClinMeshUiBridgeDoc,
-} from '../src/application/agent-his-tools.ts'
-import { ClinMeshDevReflectionsDoc } from '../src/application/agent-dev-reflection.ts'
-import { ArtifactService } from '../src/application/artifact-service.ts'
+  SESSION_HISTORY_WINDOW_LIMIT,
+} from '../src/modules/agent-runtime/index.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
-import { ArtifactRepository } from '../src/infrastructure/sqlite/artifact-repository.ts'
 import {
   classifyLlmError,
   ClinMeshProviderRegistry,

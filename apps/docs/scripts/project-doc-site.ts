@@ -396,8 +396,8 @@ const INTERACTIVE_TEMPLATE_SPECS: Readonly<Record<InteractiveTemplateId, Interac
     componentName: 'EntityHubView',
   },
   'glossary-directory': {
-    heading: '三上下文领域词典索引',
-    lead: '覆盖医院业务域（Clinical HIS）、仿真评测域（Simulation）与系统智能体域（System & Agent），高亮易混反模式（Avoid）与公开文档反链。',
+    heading: '四上下文领域词典索引',
+    lead: '覆盖医院业务域（Clinical HIS）、数据资产与治理域（Data Assets & Governance）、仿真评测域（Simulation）与系统智能体域（System & Agent），高亮易混反模式（Avoid）与公开文档反链。',
     dataFile: '.generated/data/glossaries.json',
     dataProp: 'data',
     componentPath: 'src/components/views/glossary-directory.tsx',

@@ -190,8 +190,7 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
     'packages/**/AGENTS.md',
     'apps/cli/skills/**/*.md',
     'apps/server/config/drg/**/*.md',
-    'imaging-assets/**/*.md',
-    'pathology-assets/**/*.md',
+    'data/**/*.md',
     '.github/**/*.md',
   ], {
     cwd: defaultRoot,

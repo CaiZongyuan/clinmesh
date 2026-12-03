@@ -5,7 +5,7 @@ import { expect, it } from 'vitest'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
-import { readInpatientBirthWeight } from '../src/application/inpatient-birth-weight.ts'
+import { readInpatientBirthWeight } from '../src/modules/inpatient/index.ts'
 
 it('从同一患者正式出生体重Observation投影克数和版本，缺失/冲突明确未知', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'drg-birth-weight-'))

@@ -1,0 +1,640 @@
+import type { ImagingExamCode, ImagingStudyView } from '@clinmesh/contracts/imaging'
+import { inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
+import type { PathologyExamCode, PathologySourceProcedure } from '@clinmesh/contracts/pathology'
+import type { ActorContext, CommandTransaction, DomainEventBus, OutboxHandlerInput, RepositoryContext } from '../../../kernel/index.ts'
+import {
+  ImagingStudyReadError,
+  type ClinicalRequestKind,
+  type DiagnosticsCatalogRow,
+  type DiagnosticsExternalResolversPort,
+  type DiagnosticsOutpatientHostPort,
+  type DiagnosticsPort,
+  type SlideTilePosition,
+} from '../ports.ts'
+import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
+import type { DiagnosticsEventPublisher } from './diagnostics-events.ts'
+import type { ExaminationRequestService } from './examination-request-service.ts'
+import type { ImagingRequestService } from './imaging-request-service.ts'
+import type { ImagingStudyReader } from './imaging-study-reader.ts'
+import type { InpatientAngiography } from './inpatient-angiography.ts'
+import type { InpatientInvestigations } from './inpatient-investigations.ts'
+import type { OutpatientLaboratoryService } from './outpatient-laboratory-service.ts'
+import type { PathologyRequestService } from './pathology-request-service.ts'
+import type { PathologySlideReader } from './pathology-slide-reader.ts'
+
+export interface DiagnosticsServiceOptions {
+  readonly requests: ClinicalRequestKernel
+  readonly laboratory: OutpatientLaboratoryService
+  readonly examination: ExaminationRequestService
+  readonly imaging: ImagingRequestService
+  readonly imagingReader: ImagingStudyReader
+  readonly pathology: PathologyRequestService
+  readonly pathologyReader: PathologySlideReader
+  readonly inpatientInvestigations?: InpatientInvestigations | undefined
+  readonly inpatientAngiography?: InpatientAngiography | undefined
+  readonly outpatientHost: DiagnosticsOutpatientHostPort
+  readonly externalResolvers: DiagnosticsExternalResolversPort
+  readonly events: DiagnosticsEventPublisher
+}
+
+/**
+ * Facade implementing `DiagnosticsPort` for the L2 `diagnostics` module.
+ * Coordinates shared `ClinicalRequestKernel`, outpatient laboratory, functional examination,
+ * imaging request + study reader, pathology request + slide reader, and inpatient
+ * investigations + coronary angiography, while publishing typed events on `DomainEventBus`.
+ */
+export class DiagnosticsService implements DiagnosticsPort {
+  readonly #requests: ClinicalRequestKernel
+  readonly #laboratory: OutpatientLaboratoryService
+  readonly #examination: ExaminationRequestService
+  readonly #imaging: ImagingRequestService
+  readonly #imagingReader: ImagingStudyReader
+  readonly #pathology: PathologyRequestService
+  readonly #pathologyReader: PathologySlideReader
+  readonly #inpatientInvestigations: InpatientInvestigations | undefined
+  readonly #inpatientAngiography: InpatientAngiography | undefined
+  readonly #outpatientHost: DiagnosticsOutpatientHostPort
+  readonly #externalResolvers: DiagnosticsExternalResolversPort
+  readonly #events: DiagnosticsEventPublisher
+
+  constructor(options: DiagnosticsServiceOptions) {
+    this.#requests = options.requests
+    this.#laboratory = options.laboratory
+    this.#examination = options.examination
+    this.#imaging = options.imaging
+    this.#imagingReader = options.imagingReader
+    this.#pathology = options.pathology
+    this.#pathologyReader = options.pathologyReader
+    this.#inpatientInvestigations = options.inpatientInvestigations
+    this.#inpatientAngiography = options.inpatientAngiography
+    this.#outpatientHost = options.outpatientHost
+    this.#externalResolvers = options.externalResolvers
+    this.#events = options.events
+  }
+
+  get hasInpatientCapabilities(): boolean {
+    return this.#inpatientInvestigations !== undefined && this.#inpatientAngiography !== undefined
+  }
+
+  attachEventBus(eventBus: DomainEventBus): void {
+    this.#events.attach(eventBus)
+  }
+
+  detachEventBus(): void {
+    this.#events.detach()
+  }
+
+  // ── Shared ClinicalRequestKernel helpers ────────────────────────────────────
+
+  openRequestStatuses(context: ActorContext, caseId: string) {
+    return this.#requests.openRequestStatuses(context, caseId)
+  }
+
+  assertDoctorCaseAccessible(context: ActorContext, caseId: string): void {
+    if (this.#outpatientHost.assertDoctorCaseAccessible !== undefined) {
+      this.#outpatientHost.assertDoctorCaseAccessible(context, caseId)
+      return
+    }
+    this.#outpatientHost.requireDoctorCase(context, caseId)
+  }
+
+  registerOutpatientRequestContext(
+    context: RepositoryContext,
+    input: { caseId: string; patientId: string; encounterId: string },
+  ): void {
+    this.#requests.registerOutpatientRequestContext(context, input)
+  }
+
+  firstUnacknowledgedRequestKind(
+    context: RepositoryContext,
+    caseId: string,
+  ): ClinicalRequestKind | undefined {
+    return this.#requests.firstUnacknowledgedRequestKind(context, caseId)
+  }
+
+  pendingInvestigationDraftTarget(
+    context: ActorContext,
+    caseId: string,
+  ): ClinicalRequestKind | undefined {
+    if (this.#laboratory.hasDraft(context, caseId)) return 'laboratory'
+    if (this.#examination.hasDraft(context, caseId)) return 'examination'
+    if (this.#imaging.hasDraft(context, caseId)) return 'imaging'
+    if (this.#pathology.hasDraft(context, caseId)) return 'pathology'
+    return undefined
+  }
+
+  listRequestTimingsByIds(
+    context: RepositoryContext,
+    requestIds: readonly string[],
+  ) {
+    return this.#requests.listRequestTimingsByIds(context, requestIds)
+  }
+
+  // ── Outpatient Laboratory ───────────────────────────────────────────────────
+
+  outpatientLaboratoryCatalogItems(
+    context: ActorContext,
+    rows: Array<DiagnosticsCatalogRow & { config_json: string }>,
+  ) {
+    return this.#laboratory.catalogItems(context, rows)
+  }
+
+  laboratoryState(context: ActorContext, caseId: string) {
+    return this.#laboratory.state(context, caseId)
+  }
+
+  lisOrderSummary(context: ActorContext, diagnosticReportId: string) {
+    return this.#laboratory.lisOrderSummary(context, diagnosticReportId)
+  }
+
+  completedCaseLaboratoryRequests(context: ActorContext, caseId: string) {
+    return this.#laboratory.completedCaseLaboratoryRequests(context, caseId)
+  }
+
+  applySaveLaboratoryRequestDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applySaveLaboratoryRequestDraft']>[1],
+  ) {
+    return this.#laboratory.applySaveLaboratoryRequestDraft(transaction, input)
+  }
+
+  applyDeleteLaboratoryRequestDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyDeleteLaboratoryRequestDraft']>[1],
+  ) {
+    return this.#laboratory.applyDeleteLaboratoryRequestDraft(transaction, input)
+  }
+
+  applyIssueLaboratoryRequest(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyIssueLaboratoryRequest']>[1],
+  ) {
+    return this.#laboratory.applyIssueLaboratoryRequest(transaction, input)
+  }
+
+  caseLaboratoryCatalog(
+    context: ActorContext,
+    caseId: string,
+    input: { page: number; pageSize: number; query?: string },
+  ) {
+    return this.#laboratory.caseLaboratoryCatalog(context, caseId, input)
+  }
+
+  saveLaboratoryRequestDraft(input: Parameters<DiagnosticsPort['saveLaboratoryRequestDraft']>[0]) {
+    return this.#laboratory.saveLaboratoryRequestDraft(input)
+  }
+
+  deleteLaboratoryRequestDraft(input: Parameters<DiagnosticsPort['deleteLaboratoryRequestDraft']>[0]) {
+    return this.#laboratory.deleteLaboratoryRequestDraft(input)
+  }
+
+  issueLaboratoryRequest(input: Parameters<DiagnosticsPort['issueLaboratoryRequest']>[0]) {
+    return this.#laboratory.issueLaboratoryRequest(input)
+  }
+
+  cancelLaboratoryRequest(input: Parameters<DiagnosticsPort['cancelLaboratoryRequest']>[0]) {
+    return this.#laboratory.cancelLaboratoryRequest(input)
+  }
+
+  retryLaboratoryResultGeneration(input: Parameters<DiagnosticsPort['retryLaboratoryResultGeneration']>[0]) {
+    return this.#laboratory.retryLaboratoryResultGeneration(input)
+  }
+
+  acknowledgeLaboratoryReport(input: Parameters<DiagnosticsPort['acknowledgeLaboratoryReport']>[0]) {
+    return this.#laboratory.acknowledgeLaboratoryReport(input)
+  }
+
+  correctLaboratoryReport(input: Parameters<DiagnosticsPort['correctLaboratoryReport']>[0]) {
+    return this.#laboratory.correctLaboratoryReport(input)
+  }
+
+  issueLaboratoryOrder(input: Parameters<DiagnosticsPort['issueLaboratoryOrder']>[0]) {
+    return this.#laboratory.issueLaboratoryOrder(input)
+  }
+
+  // ── Functional Examination ──────────────────────────────────────────────────
+
+  examinationServiceCatalog(context: ActorContext) {
+    return this.#examination.serviceCatalog(context)
+  }
+
+  examinationState(context: ActorContext, caseId: string) {
+    return this.#examination.state(context, caseId)
+  }
+
+  saveExaminationDraft(input: Parameters<DiagnosticsPort['saveExaminationDraft']>[0]) {
+    return this.#examination.saveDraft(input)
+  }
+
+  deleteExaminationDraft(input: Parameters<DiagnosticsPort['deleteExaminationDraft']>[0]) {
+    return this.#examination.deleteDraft(input)
+  }
+
+  issueExaminationRequest(input: Parameters<DiagnosticsPort['issueExaminationRequest']>[0]) {
+    return this.#examination.issue({
+      ...input,
+      readyExamCodes: new Set(['ecg-12-lead', 'tte']),
+    })
+  }
+
+  cancelExaminationRequest(input: Parameters<DiagnosticsPort['cancelExaminationRequest']>[0]) {
+    return this.#examination.cancel(input)
+  }
+
+  retryExaminationRequest(input: Parameters<DiagnosticsPort['retryExaminationRequest']>[0]) {
+    return this.#examination.retry(input)
+  }
+
+  acknowledgeExaminationReport(input: Parameters<DiagnosticsPort['acknowledgeExaminationReport']>[0]) {
+    return this.#examination.acknowledge(input)
+  }
+
+  // ── Imaging Requests & Study Reader ─────────────────────────────────────────
+
+  async imagingServiceCatalog(context: ActorContext) {
+    const readyExamCodes = await this.#externalResolvers.imagingReadyExamCodes()
+    return this.#imaging.serviceCatalog(context, readyExamCodes)
+  }
+
+  imagingServiceCatalogWithReadyCodes(context: ActorContext, readyExamCodes: ReadonlySet<ImagingExamCode>) {
+    return this.#imaging.serviceCatalog(context, readyExamCodes)
+  }
+
+  imagingState(context: ActorContext, caseId: string) {
+    return this.#imaging.state(context, caseId)
+  }
+
+  applySaveImagingDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applySaveImagingDraft']>[1],
+  ) {
+    return this.#imaging.applySaveDraft(transaction, input)
+  }
+
+  applyDeleteImagingDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyDeleteImagingDraft']>[1],
+  ) {
+    return this.#imaging.applyDeleteDraft(transaction, input)
+  }
+
+  applyIssueImagingRequest(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyIssueImagingRequest']>[1],
+  ) {
+    return this.#imaging.applyIssue(transaction, input)
+  }
+
+  saveImagingDraft(input: Parameters<DiagnosticsPort['saveImagingDraft']>[0]) {
+    return this.#imaging.saveDraft(input)
+  }
+
+  deleteImagingDraft(input: Parameters<DiagnosticsPort['deleteImagingDraft']>[0]) {
+    return this.#imaging.deleteDraft(input)
+  }
+
+  async issueImagingRequest(input: Parameters<DiagnosticsPort['issueImagingRequest']>[0]) {
+    const readyExamCodes = await this.#externalResolvers.imagingReadyExamCodes()
+    return this.#imaging.issue({ ...input, readyExamCodes })
+  }
+
+  cancelImagingRequest(input: Parameters<DiagnosticsPort['cancelImagingRequest']>[0]) {
+    return this.#imaging.cancel(input)
+  }
+
+  retryImagingRequest(input: Parameters<DiagnosticsPort['retryImagingRequest']>[0]) {
+    return this.#imaging.retry(input)
+  }
+
+  async acknowledgeImagingReport(input: Parameters<DiagnosticsPort['acknowledgeImagingReport']>[0]) {
+    const studyAvailable = await this.#externalResolvers.imagingStudyAvailable(
+      input.context.workspaceId,
+      input.context.epoch,
+      input.requestId,
+    )
+    return this.#imaging.acknowledge({ ...input, studyAvailable })
+  }
+
+  async correctImagingReport(input: Parameters<DiagnosticsPort['correctImagingReport']>[0]) {
+    const resolution = await this.#externalResolvers.imagingResolveCorrection(
+      input.context.workspaceId,
+      input.context.epoch,
+      input.requestId,
+      input.reportRevision,
+    )
+    return this.#imaging.correct({ ...input, resolution })
+  }
+
+  async describeStudy(context: ActorContext, studyId: string): Promise<ImagingStudyView> {
+    try {
+      return await this.#imagingReader.describeStudy(context, studyId)
+    } catch (error) {
+      // 病理检查与放射检查共用同一个本院检查入口：不是放射检查时交给病理读取边界，放射读取的语句预算不变。
+      const pathologyStudy = error instanceof ImagingStudyReadError && error.code === 'IMAGING_STUDY_NOT_FOUND'
+        ? await this.#pathologyReader.describeStudy(context, studyId)
+        : undefined
+      if (pathologyStudy === undefined) throw error
+      return pathologyStudy
+    }
+  }
+
+  async readStudyBlock(
+    context: ActorContext,
+    studyId: string,
+    position: { blockIndex: number; frameIndex: number; seriesIndex: number },
+  ): Promise<Uint8Array> {
+    return this.#imagingReader.readStudyBlock(context, studyId, position)
+  }
+
+  async describeImagingAsset(context: ActorContext, assetId: string) {
+    return this.#imagingReader.describeAsset(context, assetId)
+  }
+
+  async readImagingAssetBlock(
+    context: ActorContext,
+    assetId: string,
+    position: { blockIndex: number; frameIndex: number; seriesIndex: number },
+  ): Promise<Uint8Array> {
+    return this.#imagingReader.readAssetBlock(context, assetId, position)
+  }
+
+  // ── Pathology Requests & Slide Reader ───────────────────────────────────────
+
+  async pathologyServiceCatalog(context: ActorContext, outpatientCaseId: string) {
+    const offering = await this.#externalResolvers.pathologyOffering(context, { outpatientCaseId })
+    return this.#pathology.serviceCatalog(context, offering.readyExamCodes, offering.sourceProcedures)
+  }
+
+  pathologyServiceCatalogWithOffering(
+    context: ActorContext,
+    readyExamCodes: ReadonlySet<PathologyExamCode>,
+    sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>,
+  ) {
+    return this.#pathology.serviceCatalog(context, readyExamCodes, sourceProcedures)
+  }
+
+  pathologyState(context: ActorContext, caseId: string) {
+    return this.#pathology.state(context, caseId)
+  }
+
+  applySavePathologyDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applySavePathologyDraft']>[1],
+  ) {
+    return this.#pathology.applySaveDraft(transaction, input)
+  }
+
+  applyDeletePathologyDraft(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyDeletePathologyDraft']>[1],
+  ) {
+    return this.#pathology.applyDeleteDraft(transaction, input)
+  }
+
+  applyIssuePathologyRequest(
+    transaction: CommandTransaction,
+    input: Parameters<DiagnosticsPort['applyIssuePathologyRequest']>[1],
+  ) {
+    return this.#pathology.applyIssue(transaction, input)
+  }
+
+  async savePathologyDraft(input: Parameters<DiagnosticsPort['savePathologyDraft']>[0]) {
+    const offering = await this.#externalResolvers.pathologyOffering(input.context, { encounterId: input.encounterId })
+    return this.#pathology.saveDraft({ ...input, sourceProcedures: offering.sourceProcedures })
+  }
+
+  deletePathologyDraft(input: Parameters<DiagnosticsPort['deletePathologyDraft']>[0]) {
+    return this.#pathology.deleteDraft(input)
+  }
+
+  async issuePathologyRequest(input: Parameters<DiagnosticsPort['issuePathologyRequest']>[0]) {
+    const offering = await this.#externalResolvers.pathologyOffering(input.context, { encounterId: input.encounterId })
+    return this.#pathology.issue({
+      ...input,
+      readyExamCodes: offering.readyExamCodes,
+      sourceProcedures: offering.sourceProcedures,
+    })
+  }
+
+  cancelPathologyRequest(input: Parameters<DiagnosticsPort['cancelPathologyRequest']>[0]) {
+    return this.#pathology.cancel(input)
+  }
+
+  retryPathologyRequest(input: Parameters<DiagnosticsPort['retryPathologyRequest']>[0]) {
+    return this.#pathology.retry(input)
+  }
+
+  async acknowledgePathologyReport(input: Parameters<DiagnosticsPort['acknowledgePathologyReport']>[0]) {
+    const studyAvailable = await this.#externalResolvers.pathologyStudyAvailable(
+      input.context.workspaceId,
+      input.context.epoch,
+      input.requestId,
+    )
+    return this.#pathology.acknowledge({ ...input, studyAvailable })
+  }
+
+  async correctPathologyReport(input: Parameters<DiagnosticsPort['correctPathologyReport']>[0]) {
+    const resolution = await this.#externalResolvers.pathologyResolveCorrection(
+      input.context.workspaceId,
+      input.context.epoch,
+      input.requestId,
+      input.reportRevision,
+    )
+    return this.#pathology.correct({ ...input, resolution })
+  }
+
+  async readStudyTile(context: ActorContext, studyId: string, position: SlideTilePosition): Promise<Uint8Array> {
+    return this.#pathologyReader.readStudyTile(context, studyId, position)
+  }
+
+  async describePathologyAsset(context: ActorContext, assetId: string) {
+    return this.#pathologyReader.describeAsset(context, assetId)
+  }
+
+  async readPathologyAssetTile(context: ActorContext, assetId: string, position: SlideTilePosition): Promise<Uint8Array> {
+    return this.#pathologyReader.readAssetTile(context, assetId, position)
+  }
+
+  // ── Inpatient Investigations & Coronary Angiography ─────────────────────────
+
+  async inpatientInvestigationCatalog(context: ActorContext) {
+    const investigations = this.#requireInpatientInvestigations()
+    const ready = await this.#externalResolvers.imagingReadyExamCodes()
+    return investigations.catalog(context, ready)
+  }
+
+  inpatientInvestigationCatalogSync(context: ActorContext) {
+    return this.#requireInpatientInvestigations().catalog(context, new Set())
+  }
+
+  readInpatientInvestigations(context: ActorContext, admissionId: string) {
+    return this.#requireInpatientInvestigations().read(context, admissionId)
+  }
+
+  readInpatientInvestigationSnapshot(context: ActorContext, admissionId: string) {
+    return this.#requireInpatientInvestigations().readSnapshot(context, admissionId)
+  }
+
+  async issueInpatientInvestigation(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    const investigations = this.#requireInpatientInvestigations()
+    const ready = await this.#externalResolvers.imagingReadyExamCodes()
+    return investigations.issue(context, raw, idempotencyKey, ready)
+  }
+
+  actionInpatientInvestigation(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    action: 'send' | 'cancel' | 'retry',
+  ) {
+    return this.#requireInpatientInvestigations().action(context, raw, idempotencyKey, action)
+  }
+
+  async acknowledgeInpatientInvestigation(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    const investigations = this.#requireInpatientInvestigations()
+    const parsed = inpatientInvestigationAcknowledgeInputSchema.parse(raw)
+    const request = investigations.request(context, parsed.admissionId, parsed.requestId)
+    const studyAvailable = request.request_kind !== 'imaging'
+      || await this.#externalResolvers.imagingStudyAvailable(
+        context.workspaceId,
+        context.epoch,
+        parsed.requestId,
+      )
+    return investigations.acknowledge(context, parsed, idempotencyKey, studyAvailable)
+  }
+
+  listInpatientAngiographyReports(context: ActorContext, admissionId: string) {
+    return this.#requireInpatientAngiography().list(context, admissionId)
+  }
+
+  async processInpatientAngiographyEvent(event: OutboxHandlerInput, context: ActorContext) {
+    return this.#requireInpatientAngiography().process(event, context)
+  }
+
+  readInpatientAngiographyReports(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ) {
+    return this.#requireInpatientAngiography().reports(context, admissionId)
+  }
+
+  registerInpatientRequestContext(
+    context: RepositoryContext,
+    input: { admissionId: string; patientId: string },
+  ): void {
+    this.#requests.registerInpatientRequestContext(context, input)
+  }
+
+  hasUnsentInpatientInvestigations(context: RepositoryContext, admissionId: string): boolean {
+    return this.#requests.hasUnsentInpatientInvestigations(context, admissionId)
+  }
+
+  assertNoPendingInpatientInvestigations(context: ActorContext, admissionId: string): void {
+    this.#requireInpatientInvestigations().assertNoPending(context, admissionId)
+  }
+
+  readInpatientRecordLaboratorySources(context: RepositoryContext, admissionId: string) {
+    return this.#requests.readInpatientRecordLaboratorySources(context, admissionId)
+  }
+
+  scheduleInpatientAngiography(
+    context: ActorContext,
+    admissionId: string,
+    procedureId: string,
+    transaction: CommandTransaction,
+  ): void {
+    this.#requireInpatientAngiography().schedule(context, admissionId, procedureId, transaction)
+  }
+
+  listSupersededDiagnosticReportIds(context: RepositoryContext): Set<string> {
+    return this.#requests.listSupersededDiagnosticReportIds(context)
+  }
+
+  listAngiographyReportIdsByAdmission(context: RepositoryContext, admissionId: string): Map<string, string> {
+    return this.#requests.listAngiographyReportIdsByAdmission(context, admissionId)
+  }
+
+  // ── Simulator / outbox execution hooks ──────────────────────────────────────
+
+  acceptLaboratoryRequest(input: Parameters<DiagnosticsPort['acceptLaboratoryRequest']>[0]) {
+    return this.#laboratory.acceptLaboratoryRequest(input)
+  }
+
+  startLaboratoryRequest(input: Parameters<DiagnosticsPort['startLaboratoryRequest']>[0]) {
+    return this.#laboratory.startLaboratoryRequest(input)
+  }
+
+  reportLaboratoryRequest(input: Parameters<DiagnosticsPort['reportLaboratoryRequest']>[0]) {
+    return this.#laboratory.reportLaboratoryRequest(input)
+  }
+
+  failLaboratoryResultGeneration(input: Parameters<DiagnosticsPort['failLaboratoryResultGeneration']>[0]) {
+    return this.#laboratory.failLaboratoryResultGeneration(input)
+  }
+
+  processLisOrder(input: Parameters<DiagnosticsPort['processLisOrder']>[0]) {
+    return this.#laboratory.processLisOrder(input)
+  }
+
+  acceptExaminationRequest(input: Parameters<DiagnosticsPort['acceptExaminationRequest']>[0]) {
+    return this.#examination.accept(input)
+  }
+
+  startExaminationRequest(input: Parameters<DiagnosticsPort['startExaminationRequest']>[0]) {
+    return this.#examination.start(input)
+  }
+
+  reportExaminationRequest(input: Parameters<DiagnosticsPort['reportExaminationRequest']>[0]) {
+    return this.#examination.report(input)
+  }
+
+  failExaminationRequest(input: Parameters<DiagnosticsPort['failExaminationRequest']>[0]) {
+    return this.#examination.fail(input)
+  }
+
+  acceptImagingRequest(input: Parameters<DiagnosticsPort['acceptImagingRequest']>[0]) {
+    return this.#imaging.accept(input)
+  }
+
+  startImagingRequest(input: Parameters<DiagnosticsPort['startImagingRequest']>[0]) {
+    return this.#imaging.start(input)
+  }
+
+  reportImagingRequest(input: Parameters<DiagnosticsPort['reportImagingRequest']>[0]) {
+    return this.#imaging.report(input)
+  }
+
+  failImagingRequest(input: Parameters<DiagnosticsPort['failImagingRequest']>[0]) {
+    return this.#imaging.fail(input)
+  }
+
+  acceptPathologyRequest(input: Parameters<DiagnosticsPort['acceptPathologyRequest']>[0]) {
+    return this.#pathology.accept(input)
+  }
+
+  startPathologyRequest(input: Parameters<DiagnosticsPort['startPathologyRequest']>[0]) {
+    return this.#pathology.start(input)
+  }
+
+  reportPathologyRequest(input: Parameters<DiagnosticsPort['reportPathologyRequest']>[0]) {
+    return this.#pathology.report(input)
+  }
+
+  failPathologyRequest(input: Parameters<DiagnosticsPort['failPathologyRequest']>[0]) {
+    return this.#pathology.fail(input)
+  }
+
+  #requireInpatientInvestigations(): InpatientInvestigations {
+    if (this.#inpatientInvestigations === undefined) {
+      throw new Error('InpatientInvestigations is not configured on DiagnosticsService')
+    }
+    return this.#inpatientInvestigations
+  }
+
+  #requireInpatientAngiography(): InpatientAngiography {
+    if (this.#inpatientAngiography === undefined) {
+      throw new Error('InpatientAngiography is not configured on DiagnosticsService')
+    }
+    return this.#inpatientAngiography
+  }
+}

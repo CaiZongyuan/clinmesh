@@ -78,7 +78,7 @@ export async function prepareDevelopmentDrgRules(input: {
       ? resolve(defaultReviewPath)
       : null
   if (reviewPath !== null) {
-    const referenceLockPath = join(input.repositoryRoot, 'reference-data.lock.json')
+    const referenceLockPath = join(input.repositoryRoot, 'data/manifests/reference-data.lock.json')
     const effectiveReferenceReleaseId = input.referenceReleaseId
       ?? (existsSync(referenceLockPath)
         ? referenceLockReleaseSchema.parse(JSON.parse(await readFile(referenceLockPath, 'utf8'))).compositeRelease.releaseId
@@ -141,7 +141,7 @@ export async function prepareDevelopmentEnvironment(input: {
     ? (await runReferenceSync({
         checkOnly: false,
         databasePath,
-        lockPath: join(repositoryRoot, 'reference-data.lock.json'),
+        lockPath: join(repositoryRoot, 'data/manifests/reference-data.lock.json'),
         repositoryRoot,
         ...(input.drgReference === undefined ? {} : { drgReference: input.drgReference }),
         ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),

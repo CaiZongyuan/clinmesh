@@ -1,0 +1,1465 @@
+import {
+  clinicalFactCategorySchema,
+  clinicalFactLedgerFilterQuerySchema,
+  clinicalFactVerificationResponseSchema,
+  DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
+  type ClinicalFactCategory,
+  type ClinicalFactLedger,
+  type ClinicalFactSubjectKind,
+  type ClinicalFactVerificationRecord,
+  type ClinicalFactVerificationResponse,
+  type RecordClinicalFactVerificationBody,
+} from '@clinmesh/contracts/clinical-fact-ledger'
+import { bedsideQuestionnaireValueInputSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { visibleSourceClinicalSchema } from '@clinmesh/contracts/agent'
+import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
+import {
+  evaluateClinicalFactLedger,
+  LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS,
+  normalizeBedsideItemCode,
+  observationVersionKey,
+  resolveCanonicalItemCode,
+  synthesizeUnaskedQuestionnaireCandidates,
+  transcribeBedsideQuestionnaireFacts,
+  transcribeLocalFhirFacts,
+  transcribeVisibleSourceHistoryFacts,
+  type ActivePackPromptItemInput,
+  type BedsideQuestionnaireExtraAnswerInput,
+  type FhirAllergyIntoleranceLike,
+  type FhirConditionLike,
+  type FhirDiagnosticReportLike,
+  type FhirMedicationLike,
+  type FhirObservationLike,
+  type FhirProcedureLike,
+  type TranscribedClinicalFactCandidate,
+} from '@clinmesh/core/clinical-fact-ledger'
+import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
+import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
+import { v7 as uuidv7 } from 'uuid'
+import { z } from 'zod'
+import type {
+  ActorContext,
+  ClinMeshDatabase,
+  CommandExecutor,
+  CommandTransaction,
+  FhirRepository,
+  RepositoryContext,
+} from '../../../kernel/index.ts'
+import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
+import { OutpatientCaseRepository } from '../../outpatient/index.ts'
+import { DsapRepository } from '../infra/dsap-repository.ts'
+import { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
+import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
+
+export class ClinicalFactLedgerError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: 400 | 403 | 404 | 409,
+    readonly reason?: string,
+  ) {
+    super(message)
+    this.name = 'ClinicalFactLedgerError'
+  }
+}
+
+const ingestedFhirObservationSchema = z.object({
+  resourceType: z.literal('Observation'),
+  id: z.string(),
+  meta: z.object({ versionId: z.string().optional() }).loose().optional(),
+  status: z.string(),
+}).loose()
+
+const ingestedProvenancePayloadSchema = z.object({
+  resourceType: z.literal('Provenance'),
+  id: z.string().min(1),
+  target: z.array(z.object({ reference: z.string().min(1) }).strict()).min(1),
+  recorded: z.string().min(1),
+  sourceSystemId: z.string().min(1),
+  hospitalId: z.string().min(1),
+  batchId: z.string().min(1),
+  ingestedAt: z.string().min(1),
+  mappingVersion: z.string().min(1),
+  orderedAt: z.string().nullable(),
+  externalReportId: z.string().min(1),
+  specimenBarcode: z.string().nullable(),
+  adapterFormat: z.enum(['clinmesh-sim-lis-v2', 'clinmesh-his-fhir-v1']),
+  meta: z.object({
+    versionId: z.string().min(1),
+    lastUpdated: z.string().min(1),
+  }).strict(),
+}).strict()
+
+export interface ClinicalFactLedgerQueryOptions {
+  asOf?: string | undefined
+  itemCodes?: readonly string[] | undefined
+  categories?: readonly ClinicalFactCategory[] | undefined
+  includeSuperseded?: boolean | undefined
+}
+
+export type ActivePackPromptsResolver = (
+  context: ActorContext,
+  subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+  baseLedger: ClinicalFactLedger,
+  asOf: string,
+) => ActivePackPromptItemInput[]
+
+export interface ClinicalFactLedgerReadPort {
+  findOutpatientCasePatientId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined
+  findOutpatientCaseArrivedAt(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined
+  findInpatientAdmissionSourceCaseId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): string | undefined
+  listPatientAllergyHistoryRows(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly content_json: string
+    readonly deleted: number
+    readonly last_updated: string
+    readonly resource_id: string
+    readonly version_id: number
+  }>
+  listActivePatientFhirHistoryRows(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    resourceType: string,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly content_json: string
+    readonly last_updated: string
+    readonly resource_id: string
+    readonly version_id: number
+  }>
+  listPatientLaboratoryRequests(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly authored_at: string
+    readonly diagnostic_report_id: string | null
+    readonly request_id: string
+    readonly service_request_id: string
+  }>
+  listPatientLaboratoryReportRevisions(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly diagnostic_report_id: string
+    readonly request_id: string
+    readonly revision_of_diagnostic_report_id: string
+  }>
+  listPatientInpatientVitalRevisions(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly admission_id: string
+    readonly observation_id: string
+    readonly revision: number
+  }>
+  listClosedLabServiceRequestIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+    asOf: string,
+  ): readonly string[]
+  listActiveLaboratoryPanelSnapshots(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly authored_at: string
+    readonly request_kind: string
+    readonly service_request_id: string
+    readonly service_snapshot_json: string
+  }>
+  listPlannedInpatientSurgeries(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly planned_procedure_json: string
+    readonly request_id: string
+    readonly requested_at: string
+  }>
+  listEffectiveInpatientDischarges(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+    asOf: string,
+  ): ReadonlyArray<{
+    readonly event_id: string
+    readonly virtual_time: string
+  }>
+  listPatientClinicalRiskAssessments(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly assessment_json: string
+    readonly case_id: string
+    readonly observation_id: string
+    readonly observation_version: string
+    readonly recorded_at: string
+    readonly revision: number
+  }>
+  listPatientBedsideQuestionnaireAnswers(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly answers_json: string
+    readonly recorded_at: string
+    readonly revision: number
+    readonly subject_id: string
+    readonly subject_kind: 'outpatient' | 'inpatient'
+  }>
+}
+
+export interface ClinicalFactLedgerServiceOptions {
+  activePromptsResolver?: ActivePackPromptsResolver
+  commands: CommandExecutor
+  database: ClinMeshDatabase
+  fhir: FhirRepository
+  outpatientContext: DsapOutpatientContext
+  readPort?: ClinicalFactLedgerReadPort
+}
+
+const patientSexSchema = z.enum(['male', 'female', 'other', 'unknown'])
+
+function parseCommaList(raw: string | readonly string[] | undefined): string[] | undefined {
+  if (raw === undefined) return undefined
+  const entries = (Array.isArray(raw) ? raw : [raw])
+    .flatMap(chunk => chunk.split(','))
+    .map(token => token.trim())
+    .filter(token => token.length > 0)
+  return entries.length > 0 ? entries : undefined
+}
+
+export function parseClinicalFactLedgerFilterParams(raw: {
+  asOf?: string | undefined
+  itemCodes?: string | readonly string[] | undefined
+  categories?: string | readonly string[] | undefined
+  includeSuperseded?: boolean | string | undefined
+}): ClinicalFactLedgerQueryOptions {
+  let includeSuperseded: boolean | undefined
+  if (typeof raw.includeSuperseded === 'boolean') {
+    includeSuperseded = raw.includeSuperseded
+  } else if (typeof raw.includeSuperseded === 'string') {
+    const normalized = raw.includeSuperseded.trim().toLowerCase()
+    if (normalized === 'true' || normalized === '1') includeSuperseded = true
+    else if (normalized === 'false' || normalized === '0') includeSuperseded = false
+    else throw new ClinicalFactLedgerError('INVALID_INPUT', 'Invalid includeSuperseded boolean value', 400)
+  }
+
+  const itemCodes = parseCommaList(raw.itemCodes)
+  const rawCategories = parseCommaList(raw.categories)
+  const categories = rawCategories ? z.array(clinicalFactCategorySchema).parse(rawCategories) : undefined
+
+  const checkedFilter = clinicalFactLedgerFilterQuerySchema.parse({
+    ...(raw.asOf !== undefined ? { asOf: raw.asOf } : {}),
+    ...(itemCodes ? { itemCodes: itemCodes.join(',') } : {}),
+    ...(categories ? { categories: categories.join(',') } : {}),
+    ...(includeSuperseded !== undefined ? { includeSuperseded } : {}),
+  })
+
+  return {
+    ...(checkedFilter.asOf !== undefined ? { asOf: checkedFilter.asOf } : {}),
+    ...(itemCodes !== undefined ? { itemCodes } : {}),
+    ...(categories !== undefined ? { categories } : {}),
+    ...(includeSuperseded !== undefined ? { includeSuperseded } : {}),
+  }
+}
+
+export function buildFactQueryFromHttp(queries: {
+  single: Record<string, string | undefined>
+  multi: (key: string) => string[] | undefined
+}): ClinicalFactLedgerQueryOptions {
+  const allowed = new Set(['asOf', 'itemCodes', 'categories', 'includeSuperseded'])
+  for (const key of Object.keys(queries.single)) {
+    if (!allowed.has(key)) {
+      throw new ClinicalFactLedgerError('INVALID_INPUT', `Unsupported query parameter: ${key}`, 400)
+    }
+  }
+  return parseClinicalFactLedgerFilterParams({
+    ...(queries.single['asOf'] !== undefined ? { asOf: queries.single['asOf'] } : {}),
+    ...(queries.multi('itemCodes')?.length ? { itemCodes: queries.multi('itemCodes') } : {}),
+    ...(queries.multi('categories')?.length ? { categories: queries.multi('categories') } : {}),
+    ...(queries.single['includeSuperseded'] !== undefined ? { includeSuperseded: queries.single['includeSuperseded'] } : {}),
+  })
+}
+
+const fhirCodingCodeSchema = z.object({
+  code: z.string().optional(),
+}).loose()
+
+const fhirCodeableConceptSchema = z.object({
+  coding: z.array(fhirCodingCodeSchema).optional(),
+}).loose()
+
+const allergyIntoleranceHistoryPayloadSchema = z.object({
+  category: z.array(z.string()).optional(),
+  clinicalStatus: fhirCodeableConceptSchema.optional(),
+  code: fhirCodeableConceptSchema.optional(),
+  id: z.string().optional(),
+  meta: z.object({ lastUpdated: z.string().optional() }).loose().optional(),
+  patient: z.object({ reference: z.string().optional() }).loose().optional(),
+  recordedDate: z.string().optional(),
+  resourceType: z.literal('AllergyIntolerance').optional(),
+  subject: z.object({ reference: z.string().optional() }).loose().optional(),
+  verificationStatus: fhirCodeableConceptSchema.optional(),
+}).loose()
+
+export class ClinicalFactLedgerService {
+  #activePromptsResolver: ActivePackPromptsResolver | undefined
+  readonly #commands: CommandExecutor
+  readonly #dsap: DsapRepository
+  readonly #fhir: FhirRepository
+  readonly #inpatientAdmissions: InpatientAdmissionRepository
+  readonly #outpatient: DsapOutpatientContext
+  readonly #outpatientCases: OutpatientCaseRepository
+  readonly #readPort: ClinicalFactLedgerReadPort | undefined
+  readonly #syntheticCases: SyntheticCaseRepository
+
+  constructor(options: ClinicalFactLedgerServiceOptions) {
+    this.#activePromptsResolver = options.activePromptsResolver
+    this.#commands = options.commands
+    this.#dsap = new DsapRepository(options.database)
+    this.#fhir = options.fhir
+    this.#inpatientAdmissions = new InpatientAdmissionRepository(options.database)
+    this.#outpatient = options.outpatientContext
+    this.#outpatientCases = new OutpatientCaseRepository(options.database)
+    this.#readPort = options.readPort
+    this.#syntheticCases = new SyntheticCaseRepository(options.database)
+  }
+
+  setActivePromptsResolver(resolver: ActivePackPromptsResolver): void {
+    this.#activePromptsResolver = resolver
+  }
+
+  #findOutpatientCasePatientId(context: RepositoryContext, caseId: string): string | undefined {
+    return this.#readPort !== undefined
+      ? this.#readPort.findOutpatientCasePatientId(context, caseId)
+      : this.#outpatientCases.findCaseById(context, caseId)?.patient_id
+  }
+
+  readOutpatientLedger(
+    context: ActorContext,
+    caseId: string,
+    options?: ClinicalFactLedgerQueryOptions,
+  ): ClinicalFactLedger {
+    const auditInput = { caseId, ...options }
+    try {
+      this.#outpatient.requireDoctorCase(context, caseId)
+      this.#outpatient.assertCaseResponsibility(context, caseId)
+      const patientId = this.#findOutpatientCasePatientId(context, caseId)
+      if (patientId === undefined) {
+        throw new ClinicalFactLedgerError('OUTPATIENT_CASE_NOT_FOUND', `Outpatient case ${caseId} was not found`, 404)
+      }
+      const asOf = options?.asOf ?? this.#outpatient.virtualTime(context)
+      const ledger = this.buildInternalLedger(
+        context,
+        { kind: 'outpatient', id: caseId, patientId },
+        { ...options, asOf },
+      )
+      this.#commands.auditRead(context, 'doctor.case.clinical-fact-ledger.read', auditInput, 'success')
+      return ledger
+    } catch (error) {
+      try {
+        this.#commands.auditRead(context, 'doctor.case.clinical-fact-ledger.read', auditInput, 'failed')
+      } catch {
+        /* preserve original error */
+      }
+      throw error
+    }
+  }
+
+  readInpatientLedger(
+    inpatient: DsapInpatientHost,
+    context: ActorContext,
+    admissionId: string,
+    options?: ClinicalFactLedgerQueryOptions,
+  ): ClinicalFactLedger {
+    const auditInput = { admissionId, ...options }
+    try {
+      inpatient.assertRole(context, ['inpatient-doctor'])
+      const binding = inpatient.admissionBinding(context, admissionId)
+      const asOf = options?.asOf ?? inpatient.virtualTime(context)
+      const ledger = this.buildInternalLedger(
+        context,
+        { kind: 'inpatient', id: admissionId, patientId: binding.patientId },
+        { ...options, asOf },
+      )
+      inpatient.commands.auditRead(context, 'inpatient.clinical-fact-ledger.read', auditInput, 'success')
+      return ledger
+    } catch (error) {
+      try {
+        inpatient.commands.auditRead(context, 'inpatient.clinical-fact-ledger.read', auditInput, 'failed')
+      } catch {
+        /* preserve original error */
+      }
+      throw error
+    }
+  }
+
+  recordOutpatientVerification(input: {
+    context: ActorContext
+    caseId: string
+    body: RecordClinicalFactVerificationBody
+    idempotencyKey: string
+  }): ClinicalFactVerificationResponse {
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.requireDoctorCase(input.context, input.caseId)
+        this.#outpatient.assertCaseResponsibility(input.context, input.caseId)
+      },
+      context: input.context,
+      dataSchema: clinicalFactVerificationResponseSchema.shape.data,
+      expectedVersions: {},
+      idempotencyKey: input.idempotencyKey,
+      input: { caseId: input.caseId, ...input.body },
+      operation: 'doctor.case.clinical-fact-verification.record',
+    }, transaction => {
+      const patientId = this.#findOutpatientCasePatientId(input.context, input.caseId)
+      if (patientId === undefined) {
+        throw new ClinicalFactLedgerError('OUTPATIENT_CASE_NOT_FOUND', `Outpatient case ${input.caseId} was not found`, 404)
+      }
+      const now = this.#outpatient.virtualTime(input.context)
+      return this.#persistVerification(
+        transaction,
+        input.context,
+        { kind: 'outpatient', id: input.caseId, patientId },
+        input.body,
+        now,
+      )
+    })
+  }
+
+  recordInpatientVerification(
+    inpatient: DsapInpatientHost,
+    input: {
+      context: ActorContext
+      admissionId: string
+      body: RecordClinicalFactVerificationBody
+      idempotencyKey: string
+    },
+  ): ClinicalFactVerificationResponse {
+    return inpatient.commands.execute({
+      authorize: () => {
+        inpatient.assertRole(input.context, ['inpatient-doctor'])
+        inpatient.admissionBinding(input.context, input.admissionId)
+      },
+      context: input.context,
+      dataSchema: clinicalFactVerificationResponseSchema.shape.data,
+      expectedVersions: {},
+      idempotencyKey: input.idempotencyKey,
+      input: { admissionId: input.admissionId, ...input.body },
+      operation: 'inpatient.clinical-fact-verification.record',
+    }, transaction => {
+      const binding = inpatient.admissionBinding(input.context, input.admissionId)
+      const now = inpatient.virtualTime(input.context)
+      return this.#persistVerification(
+        transaction,
+        input.context,
+        { kind: 'inpatient', id: input.admissionId, patientId: binding.patientId },
+        input.body,
+        now,
+      )
+    })
+  }
+
+  #persistVerification(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+    body: RecordClinicalFactVerificationBody,
+    now: string,
+  ) {
+    const preLedger = this.buildInternalLedger(context, subject, {
+      asOf: now,
+      includeSuperseded: false,
+    })
+    const targetFact = preLedger.facts.find(f => f.factId === body.factId)
+    if (!targetFact) {
+      throw new ClinicalFactLedgerError(
+        'CLINICAL_FACT_NOT_FOUND',
+        `Active clinical fact ${body.factId} was not found for patient ${subject.patientId}`,
+        404,
+      )
+    }
+    if (
+      body.expectedSourceVersion !== undefined
+      && body.expectedSourceVersion !== targetFact.provenance.recordVersion
+    ) {
+      throw new ClinicalFactLedgerError(
+        'CLINICAL_FACT_VERSION_CONFLICT',
+        `Clinical fact ${body.factId} expected source version ${body.expectedSourceVersion}, actual ${targetFact.provenance.recordVersion}`,
+        409,
+      )
+    }
+
+    const verificationId = uuidv7()
+    const decision = body.decision ?? 'verified'
+    const sourceReference = targetFact.provenance.recordId.includes('/')
+      ? targetFact.provenance.recordId
+      : `${targetFact.provenance.recordType}/${targetFact.provenance.recordId}`
+
+    this.#dsap.insertClinicalFactVerification(context, {
+      actorId: context.actorId,
+      decision,
+      factId: targetFact.factId,
+      itemCode: targetFact.itemCode.code,
+      note: body.note ?? null,
+      patientId: subject.patientId,
+      practitionerId: context.practitionerId ?? null,
+      practitionerRoleId: context.practitionerRoleId ?? null,
+      sourceReference,
+      sourceVersion: targetFact.provenance.recordVersion,
+      subjectId: subject.id,
+      subjectKind: subject.kind,
+      verificationId,
+      verifiedAt: now,
+    })
+
+    // Maintain transaction command audit effect contract without duplicating state
+    void transaction
+
+    const refreshedLedger = this.buildInternalLedger(context, subject, {
+      asOf: now,
+      includeSuperseded: false,
+    })
+    const refreshedFact = refreshedLedger.facts.find(f => f.factId === targetFact.factId) ?? targetFact
+
+    const verification: ClinicalFactVerificationRecord = {
+      verificationId,
+      subjectKind: subject.kind,
+      subjectId: subject.id,
+      patientId: subject.patientId,
+      factId: targetFact.factId,
+      itemCode: targetFact.itemCode.code,
+      sourceReference,
+      sourceVersion: targetFact.provenance.recordVersion,
+      decision,
+      note: body.note ?? null,
+      verifiedAt: now,
+      verifiedByActorId: context.actorId,
+      verifiedByPractitionerId: context.practitionerId ?? null,
+      verifiedByPractitionerRoleId: context.practitionerRoleId ?? null,
+    }
+
+    return {
+      data: {
+        verification,
+        fact: refreshedFact,
+      },
+      effects: [
+        {
+          kind: 'created' as const,
+          reference: `ClinicalFactVerification/${verificationId}`,
+          versionId: '1',
+        },
+      ],
+      warnings: [],
+    }
+  }
+
+  buildInternalLedger(
+    context: ActorContext,
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+    options?: ClinicalFactLedgerQueryOptions & { asOf: string },
+  ): ClinicalFactLedger {
+    const asOf = options?.asOf ?? new Date().toISOString()
+    const patientResource = this.#safeReadPatient(context, subject.patientId)
+    const rawGender = typeof patientResource?.['gender'] === 'string' ? patientResource['gender'] : undefined
+    const parsedGender = patientSexSchema.safeParse(rawGender)
+    const patientSex = parsedGender.success ? parsedGender.data : null
+
+    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, asOf)
+    const orderedCandidates = this.#loadOrderedWorkupAndProcedureCandidates(context, subject.patientId, asOf)
+    const encounterContextCandidates = this.#loadDischargeAndEncounterContextCandidates(context, subject, asOf)
+    const visibleCandidates = this.#loadVisibleHistoryCandidates(context, subject)
+    const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
+    const verifications = this.#loadClinicianVerifications(context, subject.patientId)
+
+    const baseCandidates = [
+      ...localCandidates,
+      ...orderedCandidates,
+      ...encounterContextCandidates,
+      ...visibleCandidates,
+      ...bedsideCandidates,
+    ]
+    const evaluationUnfiltered = {
+      hospitalId: DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
+      patientId: subject.patientId,
+      patientSex,
+      subjectKind: subject.kind,
+      subjectId: subject.id,
+      evaluatedAsOf: asOf,
+      includeSuperseded: options?.includeSuperseded ?? false,
+      candidates: baseCandidates,
+      verifications,
+    }
+    const filterProps = {
+      ...(options?.itemCodes ? { filterItemCodes: options.itemCodes } : {}),
+      ...(options?.categories ? { filterCategories: options.categories } : {}),
+    }
+
+    if (this.#activePromptsResolver === undefined) {
+      return evaluateClinicalFactLedger({ ...evaluationUnfiltered, ...filterProps })
+    }
+
+    const baseLedger = evaluateClinicalFactLedger(evaluationUnfiltered)
+    const promptItems = this.#activePromptsResolver(context as ActorContext, subject, baseLedger, asOf)
+    if (promptItems.length === 0) {
+      return evaluateClinicalFactLedger({ ...evaluationUnfiltered, ...filterProps })
+    }
+
+    const recordedCodes = new Set(
+      bedsideCandidates
+        .filter(c => c.category === 'bedside-questionnaire' && c.presence !== 'not-asked')
+        .map(c => normalizeBedsideItemCode(c.itemCode.code)),
+    )
+    const unaskedCandidates = synthesizeUnaskedQuestionnaireCandidates({
+      evaluatedAt: asOf,
+      items: promptItems,
+      recordedCodes,
+      subjectId: subject.id,
+      subjectKind: subject.kind,
+    })
+    if (unaskedCandidates.length === 0) {
+      return evaluateClinicalFactLedger({ ...evaluationUnfiltered, ...filterProps })
+    }
+
+    return evaluateClinicalFactLedger({
+      ...evaluationUnfiltered,
+      ...filterProps,
+      candidates: [...baseCandidates, ...unaskedCandidates],
+    })
+  }
+
+  /** 按历史 `asOf` 时点检索患者所有有效已确认药物过敏编码（Zod 校验 + 游标分页，Fail-Closed 拦截未来或异常时间戳版本）。 */
+  activeMedicationAllergyCodesAt(
+    context: RepositoryContext,
+    patientId: string,
+    asOf: string,
+  ): Set<string> {
+    const historyRows = this.#readPort !== undefined
+      ? this.#readPort.listPatientAllergyHistoryRows(context, patientId)
+      : this.#fallbackFhirHistoryRows(context, 'AllergyIntolerance', patientId).map(row => ({
+          ...row,
+          deleted: 0,
+        }))
+
+    type AllergyPayload = z.infer<typeof allergyIntoleranceHistoryPayloadSchema>
+    const latestByResourceId = new Map<string, { content: AllergyPayload; deleted: boolean }>()
+    const firstRecordedByResourceId = new Map<string, string | undefined>()
+    const seenResourceIds = new Set<string>()
+    for (const row of historyRows) {
+      seenResourceIds.add(row.resource_id)
+      const parsed = allergyIntoleranceHistoryPayloadSchema.parse(JSON.parse(row.content_json) as unknown)
+      const recordedDate = parsed.recordedDate
+      if (!firstRecordedByResourceId.has(row.resource_id)) {
+        firstRecordedByResourceId.set(row.resource_id, recordedDate)
+      }
+      const recordedChanged = row.version_id > 1
+        && recordedDate !== undefined
+        && recordedDate !== firstRecordedByResourceId.get(row.resource_id)
+      const effectiveTimestamp = (row.version_id === 1 || recordedChanged) && recordedDate !== undefined
+        ? recordedDate
+        : row.last_updated
+      if (!isAtOrBeforeCutoff(effectiveTimestamp, asOf)) {
+        continue
+      }
+      latestByResourceId.set(row.resource_id, {
+        content: parsed,
+        deleted: row.deleted === 1,
+      })
+    }
+
+    for (const entry of this.#searchAllFhirIdsForPatient(context, 'AllergyIntolerance', patientId)) {
+      if (seenResourceIds.has(entry.id)) continue
+      const parsed = allergyIntoleranceHistoryPayloadSchema.parse(entry.resource)
+      const effectiveTimestamp = parsed.recordedDate ?? parsed.meta?.lastUpdated
+      if (!isAtOrBeforeCutoff(effectiveTimestamp, asOf)) {
+        continue
+      }
+      latestByResourceId.set(entry.id, { content: parsed, deleted: false })
+    }
+
+    const extractStatusCode = (concept: z.infer<typeof fhirCodeableConceptSchema> | undefined): string | undefined => (
+      concept?.coding?.find(candidate => typeof candidate.code === 'string')?.code
+    )
+
+    const codes = new Set<string>()
+    for (const entry of latestByResourceId.values()) {
+      if (entry.deleted) continue
+      if (!(entry.content.category?.includes('medication') ?? false)) continue
+      if (extractStatusCode(entry.content.clinicalStatus) !== 'active') continue
+      if (extractStatusCode(entry.content.verificationStatus) !== 'confirmed') continue
+      for (const candidate of entry.content.code?.coding ?? []) {
+        if (typeof candidate.code === 'string') {
+          codes.add(candidate.code)
+        }
+      }
+    }
+    return codes
+  }
+
+  #safeReadPatient(context: RepositoryContext, patientId: string): Record<string, unknown> | null {
+    try {
+      return this.#fhir.read(context, 'Patient', patientId) as Record<string, unknown>
+    } catch {
+      return null
+    }
+  }
+
+  #searchAllFhirIdsForPatient(
+    context: RepositoryContext,
+    resourceType: Parameters<FhirRepository['search']>[1],
+    patientId: string,
+  ): Array<{ id: string; resource: Record<string, unknown> }> {
+    const results: Array<{ id: string; resource: Record<string, unknown> }> = []
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    while (true) {
+      const params = new URLSearchParams({ _count: '100', patient: `Patient/${patientId}` })
+      if (cursor) params.set('_cursor', cursor)
+      const bundle = this.#fhir.search(context, resourceType, params)
+      for (const res of bundle.resources) {
+        const record = res as Record<string, unknown>
+        if (typeof record['id'] === 'string') {
+          results.push({ id: record['id'], resource: record })
+        }
+      }
+      const nextCursor = bundle.nextCursor
+      if (!nextCursor) break
+      if (seenCursors.has(nextCursor)) {
+        throw new Error(`Repeated FHIR search cursor detected for ${resourceType} (${patientId})`)
+      }
+      seenCursors.add(nextCursor)
+      cursor = nextCursor
+    }
+    return results
+  }
+
+  #resourceBelongsToPatient(resource: Record<string, unknown>, patientRef: string): boolean {
+    const subject = resource['subject']
+    if (typeof subject === 'object' && subject !== null && (subject as { reference?: unknown }).reference === patientRef) {
+      return true
+    }
+    const patient = resource['patient']
+    if (typeof patient === 'object' && patient !== null && (patient as { reference?: unknown }).reference === patientRef) {
+      return true
+    }
+    return false
+  }
+
+  #fallbackFhirHistoryRows(
+    context: RepositoryContext,
+    resourceType: Parameters<FhirRepository['search']>[1],
+    patientId: string,
+  ): Array<{
+    readonly content_json: string
+    readonly last_updated: string
+    readonly resource_id: string
+    readonly version_id: number
+  }> {
+    const entries = this.#searchAllFhirIdsForPatient(context, resourceType, patientId)
+      .sort((a, b) => a.id.localeCompare(b.id))
+    const rows: Array<{
+      readonly content_json: string
+      readonly last_updated: string
+      readonly resource_id: string
+      readonly version_id: number
+    }> = []
+    for (const entry of entries) {
+      const versions = this.#fhir.history(context, resourceType, entry.id).toReversed()
+      for (const version of versions) {
+        const versionNum = Number.parseInt(version.meta?.versionId ?? '1', 10)
+        rows.push({
+          content_json: JSON.stringify(version),
+          last_updated: version.meta?.lastUpdated ?? '',
+          resource_id: entry.id,
+          version_id: Number.isFinite(versionNum) && versionNum > 0 ? versionNum : 1,
+        })
+      }
+    }
+    return rows
+  }
+
+  #loadFhirHistoryForPatient(
+    context: RepositoryContext,
+    resourceType: Parameters<FhirRepository['search']>[1],
+    patientId: string,
+  ): Record<string, unknown>[] {
+    const patientRef = `Patient/${patientId}`
+    const historyRows = this.#readPort !== undefined
+      ? this.#readPort.listActivePatientFhirHistoryRows(context, resourceType, patientId)
+      : this.#fallbackFhirHistoryRows(context, resourceType, patientId)
+
+    const resources: Record<string, unknown>[] = []
+    const seenResourceIds = new Set<string>()
+    for (const row of historyRows) {
+      const parsed = fhirResourceSchema.parse(JSON.parse(row.content_json))
+      if (!this.#resourceBelongsToPatient(parsed as Record<string, unknown>, patientRef)) {
+        continue
+      }
+      seenResourceIds.add(row.resource_id)
+      const existingMeta = parsed.meta
+      resources.push({
+        ...parsed,
+        meta: {
+          ...existingMeta,
+          versionId: String(row.version_id),
+          lastUpdated: existingMeta?.lastUpdated ?? row.last_updated,
+        },
+      })
+    }
+
+    // Fallback for any current FHIR resource lacking a fhir_history row
+    for (const entry of this.#searchAllFhirIdsForPatient(context, resourceType, patientId)) {
+      if (seenResourceIds.has(entry.id)) continue
+      if (!this.#resourceBelongsToPatient(entry.resource, patientRef)) continue
+      resources.push(entry.resource)
+    }
+    return resources
+  }
+
+  #loadLocalFhirCandidates(
+    context: RepositoryContext,
+    patientId: string,
+    asOf?: string,
+  ): TranscribedClinicalFactCandidate[] {
+    const rawObservations = this.#loadFhirHistoryForPatient(context, 'Observation', patientId) as unknown as FhirObservationLike[]
+    const eligibleIngested = this.listEligibleIngestedObservations(context, patientId, asOf)
+    const eligibleKeys = new Set(
+      eligibleIngested.map(entry => observationVersionKey(entry.observation.id, entry.observation.meta?.versionId)),
+    )
+    const allIngestedKeys = asOf !== undefined
+      ? this.#listAllIngestedObservationVersionKeys(context, patientId)
+      : undefined
+    const observations = allIngestedKeys === undefined
+      ? [...rawObservations]
+      : rawObservations.filter(obs => {
+          const key = observationVersionKey(obs.id, obs.meta?.versionId)
+          return !allIngestedKeys.has(key) || eligibleKeys.has(key)
+        })
+    const diagnosticReports = this.#loadFhirHistoryForPatient(context, 'DiagnosticReport', patientId) as unknown as FhirDiagnosticReportLike[]
+    const conditions = this.#loadFhirHistoryForPatient(context, 'Condition', patientId) as unknown as FhirConditionLike[]
+    const allergyIntolerances = this.#loadFhirHistoryForPatient(context, 'AllergyIntolerance', patientId) as unknown as FhirAllergyIntoleranceLike[]
+    const medicationRequests = this.#loadFhirHistoryForPatient(context, 'MedicationRequest', patientId)
+    const medicationAdmins = this.#loadFhirHistoryForPatient(context, 'MedicationAdministration', patientId)
+    const medicationDispenses = this.#loadFhirHistoryForPatient(context, 'MedicationDispense', patientId)
+    const procedures = this.#loadFhirHistoryForPatient(context, 'Procedure', patientId) as unknown as FhirProcedureLike[]
+    const serviceRequests = this.#searchAllFhirIdsForPatient(context, 'ServiceRequest', patientId)
+
+    const orderedAtByObservationId: Record<string, string> = {}
+    const orderedAtByReportId: Record<string, string> = {}
+    const orderedAtByRequestRef: Record<string, string> = {}
+    const sourceSystemIdByObservationId: Record<string, string> = {}
+    const ingestedAtByObservationId: Record<string, string> = {}
+
+    const existingObsVersionKeys = new Set(
+      observations.map(obs => observationVersionKey(obs.id, obs.meta?.versionId)),
+    )
+    for (const entry of eligibleIngested) {
+      const obsId = entry.observation.id
+      const obsVer = entry.observation.meta?.versionId ?? '1'
+      const versionKey = observationVersionKey(obsId, obsVer)
+      if (!existingObsVersionKeys.has(versionKey)) {
+        observations.push(entry.observation)
+        existingObsVersionKeys.add(versionKey)
+      }
+      const existingIngestedAt = ingestedAtByObservationId[versionKey]
+      const existingMs = parseIsoTimestampMs(existingIngestedAt)
+      const candidateMs = parseIsoTimestampMs(entry.ingestedAt)
+      const isEarlier = existingIngestedAt === undefined
+        || (candidateMs !== null && (existingMs === null || candidateMs < existingMs))
+      if (isEarlier) {
+        ingestedAtByObservationId[versionKey] = entry.ingestedAt
+        sourceSystemIdByObservationId[versionKey] = entry.sourceSystemId
+      } else if (sourceSystemIdByObservationId[versionKey] === undefined) {
+        sourceSystemIdByObservationId[versionKey] = entry.sourceSystemId
+      }
+      if (entry.orderedAt && (isEarlier || orderedAtByObservationId[versionKey] === undefined)) {
+        orderedAtByObservationId[versionKey] = entry.orderedAt
+      }
+    }
+
+    for (const sr of serviceRequests) {
+      if (typeof sr.resource['authoredOn'] === 'string') {
+        orderedAtByRequestRef[`ServiceRequest/${sr.id}`] = sr.resource['authoredOn']
+      }
+    }
+
+    const labReqRows = this.#readPort?.listPatientLaboratoryRequests(context, patientId) ?? []
+
+    const requestIds: string[] = []
+    for (const row of labReqRows) {
+      requestIds.push(row.request_id)
+      orderedAtByRequestRef[`ServiceRequest/${row.service_request_id}`] = row.authored_at
+      if (row.diagnostic_report_id) {
+        orderedAtByReportId[row.diagnostic_report_id] = row.authored_at
+      }
+    }
+
+    const supersedesReportId: Record<string, string> = {}
+    if (requestIds.length > 0) {
+      const revRows = this.#readPort?.listPatientLaboratoryReportRevisions(context, patientId) ?? []
+      for (const rev of revRows) {
+        supersedesReportId[rev.diagnostic_report_id] = rev.revision_of_diagnostic_report_id
+        const authored = labReqRows.find(r => r.request_id === rev.request_id)?.authored_at
+        if (authored) orderedAtByReportId[rev.diagnostic_report_id] = authored
+      }
+    }
+
+    const supersedesObservationId: Record<string, string> = {}
+    const vitalRevRows = this.#readPort?.listPatientInpatientVitalRevisions(context, patientId) ?? []
+    let prevVitalAdmission: string | null = null
+    let prevVitalObsId: string | null = null
+    for (const row of vitalRevRows) {
+      if (row.admission_id === prevVitalAdmission && prevVitalObsId && prevVitalObsId !== row.observation_id) {
+        supersedesObservationId[row.observation_id] = prevVitalObsId
+      }
+      prevVitalAdmission = row.admission_id
+      prevVitalObsId = row.observation_id
+    }
+
+    const specimenLabelById: Record<string, string> = {}
+    const specimenIds = new Set<string>()
+    for (const obs of observations) {
+      const ref = obs.specimen?.reference
+      if (ref && !obs.specimen?.display) {
+        specimenIds.add(ref.replace(/^Specimen\//, ''))
+      }
+    }
+    for (const report of diagnosticReports) {
+      for (const spec of report.specimen ?? []) {
+        if (spec.reference && !spec.display) {
+          specimenIds.add(spec.reference.replace(/^Specimen\//, ''))
+        }
+      }
+    }
+    for (const specimenId of specimenIds) {
+      try {
+        const specimen = this.#fhir.read(context, 'Specimen', specimenId) as { type?: { text?: string; coding?: Array<{ display?: string }> } }
+        const label = specimen.type?.text ?? specimen.type?.coding?.[0]?.display
+        if (label) specimenLabelById[specimenId] = label
+      } catch {
+        /* ignore missing Specimen reference */
+      }
+    }
+
+    return transcribeLocalFhirFacts({
+      observations,
+      diagnosticReports,
+      conditions,
+      allergyIntolerances,
+      medications: [...medicationRequests, ...medicationAdmins, ...medicationDispenses] as unknown as FhirMedicationLike[],
+      procedures,
+      orderedAtByObservationId,
+      orderedAtByReportId,
+      orderedAtByRequestRef,
+      specimenLabelById,
+      supersedesObservationId,
+      supersedesReportId,
+      sourceSystemIdByObservationId,
+      ingestedAtByObservationId,
+    })
+  }
+
+  #listAllIngestedObservationVersionKeys(context: RepositoryContext, patientId: string): Set<string> {
+    const observationJsons = this.#dsap.listIngestedObservationJsonsByPatient(context, patientId)
+    const keys = new Set<string>()
+    for (const rawJson of observationJsons) {
+      const obs = ingestedFhirObservationSchema.parse(JSON.parse(rawJson))
+      keys.add(observationVersionKey(obs.id, obs.meta?.versionId))
+    }
+    return keys
+  }
+
+  listEligibleIngestedObservations(
+    context: RepositoryContext,
+    patientId: string,
+    asOf?: string,
+  ): ReadonlyArray<{
+    observation: FhirObservationLike & {
+      referenceRange?: ReadonlyArray<{ low?: { value?: number }; high?: { value?: number } }>
+      interpretation?: ReadonlyArray<{ coding?: ReadonlyArray<{ code?: string; display?: string }> }>
+    }
+    sourceSystemId: string
+    ingestedAt: string
+    orderedAt: string | null
+  }> {
+    const rows = this.#dsap.listEligibleIngestedObservationRows(context, patientId)
+
+    type EligibleEntry = {
+      observation: FhirObservationLike & {
+        referenceRange?: ReadonlyArray<{ low?: { value?: number }; high?: { value?: number } }>
+        interpretation?: ReadonlyArray<{ coding?: ReadonlyArray<{ code?: string; display?: string }> }>
+      }
+      sourceSystemId: string
+      ingestedAt: string
+      orderedAt: string | null
+    }
+    const dedupedByProvenanceId = new Map<string, { entry: EligibleEntry; ingestedMs: number; recordId: string }>()
+    for (const row of rows) {
+      if (asOf !== undefined) {
+        const ingestedEligible = isAtOrBeforeCutoff(row.ingested_at, asOf)
+        const batchCompletedEligible = isAtOrBeforeCutoff(row.completed_at, asOf)
+        const quarantineEligible = row.resolution_status === 'confirmed-merged'
+          ? isAtOrBeforeCutoff(row.resolved_at, asOf)
+          : isAtOrBeforeCutoff(row.quarantine_created_at, asOf)
+        if (!ingestedEligible || !batchCompletedEligible || !quarantineEligible) {
+          continue
+        }
+      }
+      const obs = ingestedFhirObservationSchema.parse(
+        JSON.parse(row.fhir_observation_json),
+      ) as unknown as EligibleEntry['observation']
+      const prov = ingestedProvenancePayloadSchema.parse(JSON.parse(row.provenance_json))
+      const ingestedAt = row.ingested_at
+      const ingestedMs = parseIsoTimestampMs(ingestedAt) ?? Number.NaN
+      const orderedAt = prov.orderedAt ?? null
+      const existing = dedupedByProvenanceId.get(prov.id)
+      if (existing === undefined) {
+        dedupedByProvenanceId.set(prov.id, {
+          entry: {
+            observation: obs,
+            sourceSystemId: row.source_system_id,
+            ingestedAt,
+            orderedAt,
+          },
+          ingestedMs,
+          recordId: row.ingestion_record_id,
+        })
+      } else {
+        const isEarlier = !Number.isNaN(ingestedMs)
+          && (Number.isNaN(existing.ingestedMs) || ingestedMs < existing.ingestedMs)
+        if (isEarlier) {
+          existing.entry.ingestedAt = ingestedAt
+          existing.ingestedMs = ingestedMs
+          if (orderedAt !== null) {
+            existing.entry.orderedAt = orderedAt
+          }
+        } else if (existing.entry.orderedAt === null && orderedAt !== null) {
+          existing.entry.orderedAt = orderedAt
+        }
+      }
+    }
+
+    return [...dedupedByProvenanceId.values()]
+      .sort((a, b) => {
+        if (!Number.isNaN(a.ingestedMs) && !Number.isNaN(b.ingestedMs) && a.ingestedMs !== b.ingestedMs) {
+          return a.ingestedMs - b.ingestedMs
+        }
+        return a.recordId.localeCompare(b.recordId)
+      })
+      .map(item => item.entry)
+  }
+
+  #loadVisibleHistoryCandidates(
+    context: ActorContext,
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+  ): TranscribedClinicalFactCandidate[] {
+    let sourceCaseId: string | undefined
+    if (subject.kind === 'outpatient') {
+      const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+      const outpatientCase = this.#outpatientCases.findCaseById(scope, subject.id)
+      if (outpatientCase !== undefined && outpatientCase.patient_id === subject.patientId) {
+        const revisitSourceCaseId = this.#outpatientCases.findOutpatientCaseSourceId(scope, subject.id)
+        const binding = this.#syntheticCases.findMaterializationForOutpatientCase(
+          context.workspaceId,
+          context.epoch,
+          subject.patientId,
+          subject.id,
+          revisitSourceCaseId,
+        )
+        if (binding !== undefined) {
+          const original = this.#syntheticCases.get(context.workspaceId, binding.case_id)
+          if (original !== undefined && original.status !== 'retired') {
+            sourceCaseId = binding.case_id
+          }
+        }
+      }
+    } else {
+      sourceCaseId = this.#readPort !== undefined
+        ? this.#readPort.findInpatientAdmissionSourceCaseId(context, subject.id)
+        : this.#inpatientAdmissions.findAdmissionSourceCaseId(context, subject.id)
+    }
+    if (!sourceCaseId) return []
+
+    const rows = this.#dsap.listVisibleHistoryWithResources(context.workspaceId, sourceCaseId)
+
+    return transcribeVisibleSourceHistoryFacts({
+      entries: rows.map(row => ({
+        entryId: `${sourceCaseId}:${row.sequence}:${row.source_reference}`,
+        sourceReference: row.source_reference,
+        resourceType: row.resource_type,
+        clinicalDate: row.clinical_date,
+        title: row.title,
+        clinical: visibleSourceClinicalSchema.parse(JSON.parse(row.resource_json)),
+      })),
+    })
+  }
+
+  #loadOrderedWorkupAndProcedureCandidates(
+    context: RepositoryContext,
+    patientId: string,
+    asOf: string,
+  ): TranscribedClinicalFactCandidate[] {
+    const candidates: TranscribedClinicalFactCandidate[] = []
+    const emittedRequestKeys = new Set<string>()
+    const srList = this.#searchAllFhirIdsForPatient(context, 'ServiceRequest', patientId)
+    const closedServiceRequestIds = new Set(
+      this.#readPort?.listClosedLabServiceRequestIds(context, patientId, asOf) ?? [],
+    )
+
+    const pushRequestCandidate = (input: {
+      category: 'laboratory' | 'examination' | 'procedure'
+      code: string
+      display: string
+      effectiveAt: string
+      recordId: string
+      system: string
+    }) => {
+      const dedupKey = `${input.recordId}:${input.code}`
+      if (emittedRequestKeys.has(dedupKey)) return
+      emittedRequestKeys.add(dedupKey)
+      candidates.push({
+        category: input.category,
+        effectiveAt: input.effectiveAt,
+        factId: `his-fhir:ServiceRequest:${input.recordId}:1:${input.code}`,
+        ingestedAt: input.effectiveAt,
+        institutionScope: 'local',
+        itemCode: {
+          code: input.code,
+          display: input.display,
+          system: input.system,
+        },
+        mappingVersion: 'clinmesh-fact-map-v1',
+        method: null,
+        orderedAt: input.effectiveAt,
+        presence: 'present',
+        provenance: {
+          recordId: input.recordId,
+          recordType: 'ServiceRequest',
+          recordVersion: '1',
+          sourceSystemId: 'clinmesh-his-fhir',
+        },
+        recordStatus: 'final',
+        reportedAt: null,
+        specimenOrSite: null,
+        supersedesFactId: null,
+        value: {
+          normalizedValue: {
+            code: input.code,
+            display: input.display,
+            system: input.system,
+          },
+          rawText: `已开立${input.display}`,
+        },
+        verificationStatus: 'provisional',
+      })
+    }
+
+    for (const sr of srList) {
+      const parsed = z.object({
+        authoredOn: z.string().optional(),
+        category: z.array(z.object({
+          coding: z.array(z.object({ code: z.string().optional(), display: z.string().optional(), system: z.string().optional() }).loose()).optional(),
+          text: z.string().optional(),
+        }).loose()).optional(),
+        code: z.object({
+          coding: z.array(z.object({ code: z.string().optional(), display: z.string().optional(), system: z.string().optional() }).loose()).optional(),
+          concept: z.object({
+            coding: z.array(z.object({ code: z.string().optional(), display: z.string().optional(), system: z.string().optional() }).loose()).optional(),
+            text: z.string().optional(),
+          }).loose().optional(),
+          text: z.string().optional(),
+        }).loose().optional(),
+        id: z.string().min(1),
+        meta: z.object({ lastUpdated: z.string().optional() }).loose().optional(),
+        status: z.string().optional(),
+      }).loose().safeParse(sr.resource)
+      if (!parsed.success || parsed.data.status !== 'active' || closedServiceRequestIds.has(parsed.data.id)) continue
+      const authoredAt = parsed.data.authoredOn ?? parsed.data.meta?.lastUpdated ?? asOf
+      const codings = [
+        ...(parsed.data.code?.concept?.coding ?? []),
+        ...(parsed.data.code?.coding ?? []),
+      ].filter((c): c is { code: string; display?: string; system?: string } => typeof c.code === 'string' && c.code.length > 0)
+      if (codings.length > 0) {
+        const preferredCoding =
+          codings.find(c => resolveCanonicalItemCode(c.code) !== c.code)
+          ?? codings.find(c => /loinc\.org|wst-886|laboratory-panel-cn|reference/.test(c.system ?? ''))
+          ?? codings[0]!
+        const canonicalCode = resolveCanonicalItemCode(preferredCoding.code)
+        const categoryText = (parsed.data.category ?? [])
+          .flatMap(cat => [cat.text, ...(cat.coding ?? []).flatMap(c => [c.code, c.display, c.system])])
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        const systemText = codings.map(c => c.system ?? '').join(' ').toLowerCase()
+        const vocabNode = PUBLIC_CONCEPT_VOCABULARY.nodes.find(
+          node => node.code === canonicalCode || codings.some(c => node.code === c.code || (node.synonyms ?? []).includes(c.code)),
+        )
+        const vocabCategory: 'laboratory' | 'examination' | 'procedure' | undefined =
+          vocabNode?.domain === 'examination' || vocabNode?.domain === 'procedure' || vocabNode?.domain === 'laboratory'
+            ? vocabNode.domain
+            : undefined
+        const inferredCategory: 'laboratory' | 'examination' | 'procedure' =
+          /363679005|imaging|examination/.test(categoryText) || /examination-service|imaging-service/.test(systemText)
+            ? 'examination'
+            : /surgical|procedure|387713003/.test(categoryText) || /surgery|procedure|icd-9-cm/.test(systemText)
+              ? 'procedure'
+              : /laboratory/.test(categoryText) || /laboratory-service/.test(systemText)
+                ? 'laboratory'
+                : vocabCategory ?? 'laboratory'
+        const itemDisplay = preferredCoding.display ?? parsed.data.code?.concept?.text ?? parsed.data.code?.text ?? canonicalCode
+        pushRequestCandidate({
+          category: inferredCategory,
+          code: canonicalCode,
+          display: itemDisplay,
+          effectiveAt: authoredAt,
+          recordId: parsed.data.id,
+          system: preferredCoding.system ?? 'urn:clinmesh:order',
+        })
+      }
+    }
+
+    // Also project active laboratory panel component codes from frozen service snapshots so panel orders satisfy rule-out checks.
+    const activePanelRows = this.#readPort?.listActiveLaboratoryPanelSnapshots(context, patientId) ?? []
+    const panelSnapshotSchema = z.object({
+      reportDefinition: z.object({
+        results: z.array(z.object({
+          referenceConcept: z.object({
+            code: z.string().min(1),
+            display: z.string().optional(),
+            system: z.string().optional(),
+          }).loose().optional(),
+        }).loose()).optional(),
+      }).loose().optional(),
+    }).loose()
+    for (const row of activePanelRows) {
+      if (closedServiceRequestIds.has(row.service_request_id) || !isAtOrBeforeCutoff(row.authored_at, asOf)) continue
+      const parsedSnapshot = panelSnapshotSchema.safeParse(JSON.parse(row.service_snapshot_json) as unknown)
+      if (!parsedSnapshot.success) continue
+      const compCategory: 'laboratory' | 'examination' = row.request_kind === 'examination' || row.request_kind === 'imaging'
+        ? 'examination'
+        : 'laboratory'
+      for (const comp of parsedSnapshot.data.reportDefinition?.results ?? []) {
+        const refConcept = comp.referenceConcept
+        if (!refConcept) continue
+        const canonicalCode = resolveCanonicalItemCode(refConcept.code)
+        pushRequestCandidate({
+          category: compCategory,
+          code: canonicalCode,
+          display: refConcept.display ?? canonicalCode,
+          effectiveAt: row.authored_at,
+          recordId: row.service_request_id,
+          system: refConcept.system ?? 'http://loinc.org',
+        })
+      }
+    }
+
+    const plannedSurgeries = this.#readPort?.listPlannedInpatientSurgeries(context, patientId) ?? []
+    for (const row of plannedSurgeries) {
+      const proc = z.object({
+        coding: z.object({ code: z.string(), display: z.string(), system: z.string() }).optional(),
+        code: z.string().optional(),
+        display: z.string().optional(),
+        system: z.string().optional(),
+      }).loose().safeParse(JSON.parse(row.planned_procedure_json))
+      if (!proc.success) continue
+      const code = proc.data.coding?.code ?? proc.data.code
+      const display = proc.data.coding?.display ?? proc.data.display ?? '计划手术'
+      const system = proc.data.coding?.system ?? proc.data.system ?? 'urn:clinmesh:procedure'
+      if (code !== undefined && code.trim().length > 0) {
+        pushRequestCandidate({
+          category: 'procedure',
+          code: code.trim(),
+          display,
+          effectiveAt: row.requested_at,
+          recordId: row.request_id,
+          system,
+        })
+      }
+    }
+
+    return candidates
+  }
+
+  #loadDischargeAndEncounterContextCandidates(
+    context: RepositoryContext,
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+    asOf: string,
+  ): TranscribedClinicalFactCandidate[] {
+    const candidates: TranscribedClinicalFactCandidate[] = []
+
+    const dischargeRows = this.#readPort?.listEffectiveInpatientDischarges(context, subject.patientId, asOf) ?? []
+    for (const row of dischargeRows) {
+      candidates.push({
+        category: 'procedure',
+        effectiveAt: row.virtual_time,
+        factId: `his-fhir:DischargeEvent:${row.event_id}:1:18842-5`,
+        ingestedAt: row.virtual_time,
+        institutionScope: 'local',
+        itemCode: {
+          code: '18842-5',
+          display: '住院出院时间/出院小结',
+          system: 'http://loinc.org',
+        },
+        mappingVersion: 'clinmesh-fact-map-v1',
+        method: null,
+        orderedAt: null,
+        presence: 'present',
+        provenance: {
+          recordId: row.event_id,
+          recordType: 'DischargeEvent',
+          recordVersion: '1',
+          sourceSystemId: 'clinmesh-his-fhir',
+        },
+        recordStatus: 'final',
+        reportedAt: row.virtual_time,
+        specimenOrSite: null,
+        supersedesFactId: null,
+        value: {
+          normalizedValue: row.virtual_time,
+          rawText: `出院时间 ${row.virtual_time}`,
+        },
+        verificationStatus: 'confirmed',
+      })
+    }
+
+    if (subject.kind === 'outpatient') {
+      const arrivedAt = this.#readPort !== undefined
+        ? this.#readPort.findOutpatientCaseArrivedAt(context, subject.id)
+        : this.#outpatientCases.findDoctorCaseJoinRow(context, subject.id)?.arrived_at
+      if (arrivedAt !== undefined) {
+        const recordId = `outpatient-encounter-context:${subject.id}`
+        candidates.push({
+          category: 'procedure',
+          effectiveAt: arrivedAt,
+          factId: `his-fhir:EncounterContext:${recordId}:1:outpatient-encounter-context`,
+          ingestedAt: arrivedAt,
+          institutionScope: 'local',
+          itemCode: {
+            code: 'outpatient-encounter-context',
+            display: '当前门诊接诊上下文',
+            system: 'urn:clinmesh:encounter-context',
+          },
+          mappingVersion: 'clinmesh-fact-map-v1',
+          method: null,
+          orderedAt: null,
+          presence: 'present',
+          provenance: {
+            recordId,
+            recordType: 'EncounterContext',
+            recordVersion: '1',
+            sourceSystemId: 'clinmesh-his-fhir',
+          },
+          recordStatus: 'final',
+          reportedAt: arrivedAt,
+          specimenOrSite: null,
+          supersedesFactId: null,
+          value: {
+            normalizedValue: subject.id,
+            rawText: `门诊接诊 ${subject.id}`,
+          },
+          verificationStatus: 'confirmed',
+        })
+      }
+    }
+
+    return candidates
+  }
+
+  #loadBedsideQuestionnaireCandidates(
+    context: RepositoryContext,
+    patientId: string,
+  ): TranscribedClinicalFactCandidate[] {
+    const rows = this.#readPort?.listPatientClinicalRiskAssessments(context, patientId) ?? []
+
+    const byCaseId = new Map<string, Array<(typeof rows)[number]>>()
+    for (const row of rows) {
+      const list = byCaseId.get(row.case_id)
+      if (list) list.push(row)
+      else byCaseId.set(row.case_id, [row])
+    }
+
+    const legacyCodes = new Set(LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.map(field => field.code))
+    const answerRows = this.#readPort?.listPatientBedsideQuestionnaireAnswers(context, patientId) ?? []
+
+    const extrasBySubject = new Map<string, Array<(typeof answerRows)[number]>>()
+    for (const row of answerRows) {
+      const key = `${row.subject_kind}:${row.subject_id}`
+      const list = extrasBySubject.get(key)
+      if (list) list.push(row)
+      else extrasBySubject.set(key, [row])
+    }
+
+    const candidates: TranscribedClinicalFactCandidate[] = []
+    for (const [caseId, caseRows] of byCaseId) {
+      candidates.push(...transcribeBedsideQuestionnaireFacts({
+        revisions: caseRows.map(row => ({
+          revisionId: `${caseId}-rev-${row.revision}`,
+          revisionNumber: row.revision,
+          recordedAt: row.recorded_at,
+          observationId: row.observation_id,
+          observationVersion: row.observation_version,
+          values: clinicalRiskAssessmentValuesSchema.parse(JSON.parse(row.assessment_json)),
+        })),
+      }))
+    }
+
+    for (const [subjectKey, subjectRows] of extrasBySubject) {
+      const subjectId = subjectRows[0]!.subject_id
+      const skipLegacyForSubject = byCaseId.has(subjectId)
+      candidates.push(...transcribeBedsideQuestionnaireFacts({
+        revisions: subjectRows.map(row => {
+          const parsedAnswers = z.array(bedsideQuestionnaireValueInputSchema).parse(JSON.parse(row.answers_json))
+          const extraAnswers: BedsideQuestionnaireExtraAnswerInput[] = []
+          for (const answer of parsedAnswers) {
+            const code = normalizeBedsideItemCode(answer.code)
+            if (skipLegacyForSubject && legacyCodes.has(code)) continue
+            const scalar = answer.booleanValue ?? answer.numberValue ?? answer.textValue ?? null
+            extraAnswers.push({ code, value: scalar })
+          }
+          return {
+            extraAnswers,
+            observationId: `questionnaire-${subjectKey}-rev-${row.revision}`,
+            observationVersion: String(row.revision),
+            recordedAt: row.recorded_at,
+            revisionId: `${subjectKey}-q-rev-${row.revision}`,
+            revisionNumber: row.revision,
+          }
+        }),
+      }))
+    }
+
+    return candidates
+  }
+
+  #loadClinicianVerifications(
+    context: RepositoryContext,
+    patientId: string,
+  ): ClinicalFactVerificationRecord[] {
+    const rows = this.#dsap.listClinicalFactVerifications(context, patientId)
+
+    return rows.map(row => ({
+      verificationId: row.verification_id,
+      subjectKind: row.subject_kind,
+      subjectId: row.subject_id,
+      patientId: row.patient_id,
+      factId: row.fact_id,
+      itemCode: row.item_code,
+      sourceReference: row.source_reference,
+      sourceVersion: row.source_version,
+      decision: row.decision,
+      note: row.note,
+      verifiedAt: row.verified_at,
+      verifiedByActorId: row.actor_id,
+      verifiedByPractitionerId: row.practitioner_id,
+      verifiedByPractitionerRoleId: row.practitioner_role_id,
+    }))
+  }
+}

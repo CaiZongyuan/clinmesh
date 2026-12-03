@@ -3,7 +3,7 @@ import {
   compileSyntheaIndexCase,
   SyntheaIndexCaseError,
   SyntheaIndexCaseReferenceError,
-} from '../src/application/scenario-data/synthea-index-case.ts'
+} from '../src/modules/case-simulation/index.ts'
 
 function sourceBundle(): {
   entry: Array<{

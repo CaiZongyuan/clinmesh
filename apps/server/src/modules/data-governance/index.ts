@@ -1,0 +1,68 @@
+export {
+  DATA_GOVERNANCE_PORT,
+  DataGovernanceError,
+  type ActiveBootStateSyncInput,
+  type AssemblyModuleStatusView,
+  type AssemblyProfileUpdateResult,
+  type AssemblyProfileView,
+  type AssemblyRestartResult,
+  type AssetInspectionView,
+  type AssetSchemaView,
+  type DataGovernancePort,
+  type PackListView,
+  type RedactedRemoteView,
+  type RemoteTestResult,
+  type SupervisedRestartHandler,
+} from './ports.ts'
+export {
+  CANONICAL_MODULE_CATALOG,
+  DEFAULT_ENABLED_MODULE_IDS,
+  assemblyProfileUpdateRequestSchema,
+  assetInspectQuerySchema,
+  assertScopeMutable,
+  catalogAssetsQuerySchema,
+  packActivateRequestSchema,
+  packListQuerySchema,
+  packRollbackRequestSchema,
+  packSwitchRequestSchema,
+  packVerifyRequestSchema,
+  remoteCredentialInputSchema,
+  remotePullRequestSchema,
+  remotePushRequestSchema,
+  remoteUpsertRequestSchema,
+  type AssemblyProfileUpdateRequest,
+  type CanonicalModuleDescriptor,
+  type CatalogAssetsQuery,
+  type DataGovernanceErrorStatus,
+  type PackActivateRequest,
+  type PackListQuery,
+  type PackRollbackRequest,
+  type PackSwitchRequest,
+  type PackVerifyRequest,
+  type RemoteCredentialInput,
+  type RemotePullRequest,
+  type RemotePushRequest,
+  type RemoteUpsertRequest,
+} from './domain/schemas.ts'
+export {
+  DataFoundationAdapter,
+  RemoteVisibilityViolationError,
+  redactCredential,
+  resolveWorkspaceRepoRoot,
+  type DataFoundationAdapterOptions,
+  type RedactedRemoteCredential,
+  type RemoteCredential,
+} from './infra/data-foundation-adapter.ts'
+export {
+  DataGovernanceService,
+  type DataGovernanceServiceOptions,
+} from './application/data-governance-service.ts'
+export {
+  createDataGovernanceRouter,
+  type DataGovernanceRouterDeps,
+} from './http/routes.ts'
+export {
+  createDataGovernanceModule,
+  dataGovernanceModule,
+  type CreateDataGovernanceModuleOptions,
+} from './module.ts'

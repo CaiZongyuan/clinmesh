@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
-import type { GuidelineDeploymentPolicy } from './application/guideline-corpus.ts'
+import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
 import {
@@ -213,11 +213,11 @@ export interface ServerConfig {
   webRoot?: string
 }
 
-/** 影像素材的默认位置：清单随仓库提交，像素安装在不进入版本库的 `.data` 下。 */
-export const defaultImagingCatalogDirectory = resolve(import.meta.dirname, '../../../imaging-assets')
+/** 影像素材的默认位置：清单随仓库提交于 `data/imaging/`，像素安装在不进入版本库的 `.data` 下。 */
+export const defaultImagingCatalogDirectory = resolve(import.meta.dirname, '../../../data/imaging')
 export const defaultImagingAssetDirectory = resolve(import.meta.dirname, '../../../.data/imaging-assets')
 /** 病理切片素材包与放射分开：清单目录与素材目录各自独立，安装、修复与备份互不影响。 */
-export const defaultPathologyCatalogDirectory = resolve(import.meta.dirname, '../../../pathology-assets')
+export const defaultPathologyCatalogDirectory = resolve(import.meta.dirname, '../../../data/pathology')
 export const defaultPathologyAssetDirectory = resolve(import.meta.dirname, '../../../.data/pathology-assets')
 export const defaultGuidelineDatabasePath = resolve(import.meta.dirname, '../../../.data/clinmesh-guidelines.sqlite')
 
@@ -239,7 +239,7 @@ function findWorkspaceLockedReferenceReleaseId(startDirectory: string): string |
   let directory = resolve(startDirectory)
   while (true) {
     if (existsSync(join(directory, 'pnpm-workspace.yaml'))) {
-      const lockFile = join(directory, 'reference-data.lock.json')
+      const lockFile = join(directory, 'data/manifests/reference-data.lock.json')
       if (!existsSync(lockFile)) return undefined
       try {
         const lock = JSON.parse(readFileSync(lockFile, 'utf8')) as {

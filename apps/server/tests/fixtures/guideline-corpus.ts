@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
-import type { GuidelineDocument, GuidelinePassage } from '../../src/application/guideline-corpus.ts'
+import type { GuidelineDocument, GuidelinePassage } from '../../src/modules/cds/index.ts'
 import { applyGuidelineReleaseOverlay, defaultGuidelineReleaseOverlay } from '../../src/infrastructure/guidelines/guideline-release-overlay.ts'
 import { guidelineSourceDefinitionSchema } from '../../src/infrastructure/sqlite/guideline-corpus.ts'
 

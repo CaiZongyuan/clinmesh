@@ -1,0 +1,21 @@
+export {
+  IdentityService,
+  type IdentityServiceOptions,
+} from './application/identity-service.ts'
+export { createIdentityRouter } from './http/routes.ts'
+export {
+  createIdentityModule,
+  identityModule,
+  type CreateIdentityModuleOptions,
+} from './module.ts'
+export {
+  IDENTITY_PORT,
+  IdentityError,
+  syntheticAccounts,
+  type CreateAgentGrantInput,
+  type IdentityErrorCode,
+  type IdentityPort,
+  type ResolvedSessionContext,
+  type SeedSyntheticAccountsInput,
+  type SyntheticAccountDefinition,
+} from './ports.ts'

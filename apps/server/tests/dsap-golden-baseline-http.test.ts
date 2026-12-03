@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { runDsapGoldenBaseline } from '../src/application/scenario-data/dsap-golden-baseline-runner.ts'
+import { runDsapGoldenBaseline } from '../src/modules/case-simulation/index.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
-const frozenBaselinePath = resolve(currentDir, '../reference-data/dsap-golden-baseline.json')
+const frozenBaselinePath = resolve(currentDir, '../../../data/manifests/dsap-golden-baseline.json')
 const LEGACY_HOSPITAL_NAME = '仁' + '和'
 
 describe('DSAP Frozen Pre-Migration Golden Baseline HTTP Verification', () => {
@@ -15,7 +16,7 @@ describe('DSAP Frozen Pre-Migration Golden Baseline HTTP Verification', () => {
     expect(frozenText.includes(LEGACY_HOSPITAL_NAME)).toBe(false)
 
     const frozen = JSON.parse(frozenText) as unknown
-    const actual = await runDsapGoldenBaseline()
+    const actual = await runDsapGoldenBaseline({ createRuntime: createClinMeshRuntime })
 
     expect(actual.baselinePack.hospital.name).toBe('ClinMesh 临床仿真医院')
     expect(actual.baselinePack.llmInvocationCount).toBe(0)

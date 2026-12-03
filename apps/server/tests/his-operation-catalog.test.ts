@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { globSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   excludedHisRoutes,
@@ -10,11 +11,24 @@ function routeKey(method: string, path: string): string {
 }
 
 function registeredHisRoutes(): string[] {
-  const source = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8')
-  return [...source.matchAll(/app\.(get|post|put|delete)\(\s*['"]([^'"]+)/g)]
-    .map(match => routeKey(match[1]!, match[2]!))
-    .filter(route => route.includes(' /api/his/v1/'))
-    .toSorted()
+  const srcRoot = fileURLToPath(new URL('../src', import.meta.url))
+  const files = [
+    fileURLToPath(new URL('../src/app.ts', import.meta.url)),
+    ...globSync('modules/*/http/*.ts', { cwd: srcRoot }).map(rel => (
+      fileURLToPath(new URL(`../src/${rel.replaceAll('\\', '/')}`, import.meta.url))
+    )),
+  ]
+  const routes: string[] = []
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8')
+    for (const match of source.matchAll(/(?:app|router)\.(get|post|put|delete)\(\s*['"]([^'"]+)/g)) {
+      const route = routeKey(match[1]!, match[2]!)
+      if (route.includes(' /api/his/v1/')) {
+        routes.push(route)
+      }
+    }
+  }
+  return routes.toSorted()
 }
 
 describe('HIS operation route coverage', () => {

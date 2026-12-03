@@ -4,9 +4,9 @@ import {
   syntheaTranslationWarningSchema,
 } from '@clinmesh/contracts/scenario'
 import { describe, expect, it } from 'vitest'
-import { canonicalJsonHash } from '../src/application/scenario-data/canonical-json.ts'
-import type { SourcePatientArtifact } from '../src/application/scenario-data/provider.ts'
-import { createSyntheticPatientProfiles } from '../src/application/scenario-data/synthetic-patient-profile.ts'
+import { canonicalJsonHash } from '../src/kernel/index.ts'
+import type { SourcePatientArtifact } from '../src/modules/case-simulation/index.ts'
+import { createSyntheticPatientProfiles } from '../src/modules/case-simulation/index.ts'
 
 const profileContentHash = 'd8a4ef19561434cb66c8a391aebfcf6a4dc5f14baf4d4171eac3b8c340b5dd12'
 const localization = syntheaCnLocalizationProvenanceSchema.parse({

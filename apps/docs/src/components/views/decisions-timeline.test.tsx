@@ -80,9 +80,9 @@ describe('extractDecisionsProjection', () => {
     expect(projection.decisions.length).toBeGreaterThan(50)
     expect(projection.stats.total).toBe(projection.decisions.length)
 
-    // Curated full-text portal routes match PUBLIC_DOC_PAGES (6 implemented Agent Notes)
+    // Curated full-text portal routes match PUBLIC_DOC_PAGES (8 implemented Agent Notes)
     const expectedCurated = PUBLIC_DOC_PAGES.filter(p => p.source.startsWith('docs/decisions/implemented/'))
-    expect(expectedCurated).toHaveLength(6)
+    expect(expectedCurated).toHaveLength(8)
     expect(projection.stats.curatedCount).toBe(expectedCurated.length)
     for (const page of expectedCurated) {
       const found = projection.decisions.find(d => d.path === page.source)

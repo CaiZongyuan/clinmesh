@@ -1,7 +1,29 @@
 import type Database from 'better-sqlite3'
 import { medicationRouteSchema, type MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import { deriveReferenceMedicationRoutes } from '@clinmesh/core/medication-safety'
-import { resolveCatalogMedicationRoutes } from '../../application/inpatient-medication-config.ts'
+
+function resolveMigrationMedicationRoutes(
+  config: {
+    allowedRouteCodes?: readonly MedicationRoute[] | undefined
+    defaultRouteCode?: MedicationRoute | undefined
+    product?: { dosageForm?: string | undefined } | undefined
+    route?: string | undefined
+  },
+  genericName: string,
+): { defaultRouteCode: MedicationRoute; allowedRouteCodes: MedicationRoute[] } {
+  if (config.defaultRouteCode !== undefined && config.allowedRouteCodes !== undefined && config.allowedRouteCodes.length > 0) {
+    return {
+      defaultRouteCode: config.defaultRouteCode,
+      allowedRouteCodes: config.allowedRouteCodes.includes(config.defaultRouteCode)
+        ? [...config.allowedRouteCodes]
+        : [config.defaultRouteCode, ...config.allowedRouteCodes],
+    }
+  }
+  return deriveReferenceMedicationRoutes({
+    dosageForm: config.product?.dosageForm ?? config.route ?? '',
+    genericName,
+  })
+}
 
 const localHospitalDefaultRoutes: Readonly<Record<string, MedicationRoute>> = {
   'medication-enoxaparin': 'IH',
@@ -36,7 +58,7 @@ function parseCatalogRowRoutes(nameZh: string, configJson: string): {
       const product = isObject(parsed.product) && typeof parsed.product.dosageForm === 'string'
         ? { dosageForm: parsed.product.dosageForm }
         : undefined
-      return resolveCatalogMedicationRoutes({
+      return resolveMigrationMedicationRoutes({
         ...(parsedAllowed.length > 0 ? { allowedRouteCodes: parsedAllowed } : {}),
         ...(parsedDefault.success ? { defaultRouteCode: parsedDefault.data } : {}),
         ...(product === undefined ? {} : { product }),

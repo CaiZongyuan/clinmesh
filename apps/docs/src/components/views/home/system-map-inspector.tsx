@@ -30,7 +30,7 @@ import type { SystemMapMode } from './system-map-canvas.tsx'
 
 const QUICK_PORTAL_LINKS: readonly { readonly label: string; readonly to: string }[] = [
   { label: '分层架构剖面', to: PORTAL_ROUTES.architecture },
-  { label: '三上下文词典', to: PORTAL_ROUTES.glossary },
+  { label: '四上下文词典', to: PORTAL_ROUTES.glossary },
   { label: '实体枢纽', to: PORTAL_ROUTES.entityHub },
   { label: 'Operation 目录', to: PORTAL_ROUTES.operations },
   { label: '评测轨迹', to: PORTAL_ROUTES.traces },

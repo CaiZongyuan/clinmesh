@@ -96,12 +96,20 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     order: 11,
   },
   {
+    source: 'docs/glossaries/data-governance/GLOSSARY.md',
+    route: 'docs/glossary-data-governance.md',
+    title: '数据资产与治理域词汇表',
+    nav: 'docs',
+    group: '多上下文领域词汇表',
+    order: 12,
+  },
+  {
     source: 'docs/glossaries/simulation/GLOSSARY.md',
     route: 'docs/glossary-simulation.md',
     title: '仿真与评测域词汇表',
     nav: 'docs',
     group: '多上下文领域词汇表',
-    order: 12,
+    order: 13,
   },
   {
     source: 'docs/glossaries/system-agent/GLOSSARY.md',
@@ -109,7 +117,7 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     title: '系统与智能体协作词汇表',
     nav: 'docs',
     group: '多上下文领域词汇表',
-    order: 13,
+    order: 14,
   },
   {
     source: 'docs/guides/deployment.md',
@@ -339,6 +347,22 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     group: '架构决策（Agent Notes）',
     order: 35,
   },
+  {
+    source: 'docs/decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md',
+    route: 'architecture/decisions/modular-monolith-boundaries-and-package-loading.md',
+    title: '模块化单体垂直边界、表所有权与双轨包装配',
+    nav: 'architecture',
+    group: '架构决策（Agent Notes）',
+    order: 36,
+  },
+  {
+    source: 'docs/decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md',
+    route: 'architecture/decisions/data-foundation-and-golden-case-governance.md',
+    title: '统一数据底座、治理湖仓、黄金病例与离仓分发',
+    nav: 'architecture',
+    group: '架构决策（Agent Notes）',
+    order: 37,
+  },
 
   // UI 与组件 (/ui/)
   {
@@ -374,7 +398,7 @@ export const INTERACTIVE_PORTAL_PAGES: readonly InteractivePortalPage[] = [
   { route: 'sandbox/index.mdx', title: 'ClinMesh 实时交互沙箱', nav: 'home', order: 1, template: 'live-sandbox' },
   { route: 'docs/index.mdx', title: '系统地图与文档入口', nav: 'docs', group: '快速认识 ClinMesh', order: 0, template: 'docs-system-map', wide: true },
   { route: 'docs/entities.mdx', title: '统一实体枢纽与反链', nav: 'docs', group: '快速认识 ClinMesh', order: 5, template: 'entity-hub', wide: true },
-  { route: 'docs/glossary.mdx', title: '三上下文词典索引', nav: 'docs', group: '多上下文领域词汇表', order: 9, template: 'glossary-directory', wide: true },
+  { route: 'docs/glossary.mdx', title: '四上下文词典索引', nav: 'docs', group: '多上下文领域词汇表', order: 9, template: 'glossary-directory', wide: true },
   { route: 'workflows/index.mdx', title: '现场普通门诊服务蓝图', nav: 'workflows', group: '医疗工作流', order: 0, template: 'workflows-blueprint', wide: true },
   { route: 'ontology/index.mdx', title: '业务对象与生命周期状态机', nav: 'ontology', group: '业务本体探索', order: 0, template: 'ontology-objects', wide: true },
   { route: 'ontology/actions.mdx', title: '业务动作演练场（ActionPlayground）', nav: 'ontology', group: '业务本体探索', order: 1, template: 'ontology-actions', wide: true },
@@ -404,6 +428,7 @@ export const FORBIDDEN_PUBLIC_PREFIXES: readonly string[] = [
   'docs/postmortem/',
   'docs/decisions/proposed/',
   'docs/decisions/rejected/',
+  'data/',
   'imaging-assets/',
   'pathology-assets/',
   'references/',
@@ -430,6 +455,7 @@ export const FORBIDDEN_DIST_DIRS: readonly string[] = [
   'benchmarks',
   'decisions/proposed',
   'decisions/rejected',
+  'data',
   'imaging-assets',
   'pathology-assets',
   'references',

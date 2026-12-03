@@ -18,8 +18,8 @@ import {
   type SyntheaKeepCriteria,
 } from '@clinmesh/contracts/scenario'
 import { expect } from 'vitest'
-import type { ScenarioGenerationProvider, SourcePatientCorpus } from '../../src/application/scenario-data/provider.ts'
-import { sourceArtifactHash } from '../../src/application/scenario-data/provider.ts'
+import type { ScenarioGenerationProvider, SourcePatientCorpus } from '../../src/modules/case-simulation/index.ts'
+import { sourceArtifactHash } from '../../src/modules/case-simulation/index.ts'
 import type {
   JsonChatCompletionInput,
   JsonChatCompletionsProvider,

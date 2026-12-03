@@ -2,6 +2,8 @@ import type { ChildProcess } from 'node:child_process'
 import spawn from 'cross-spawn'
 import { resolve } from 'node:path'
 
+export const SUPERVISED_RESTART_EXIT_CODE = 75
+
 export interface DevelopmentProcessOutput {
   /** 日志行前缀；同时开启 stdout/stderr 管道与 onText 回调。 */
   prefix: string
@@ -15,6 +17,8 @@ export interface DevelopmentProcess {
   environment: Record<string, string>
   name: string
   output?: DevelopmentProcessOutput
+  /** 子进程以此集合中的退出码正常退出（且未处于全局停机状态）时，仅原地重启该子进程，不终止同组其他进程。 */
+  restartOnExitCodes?: readonly number[]
 }
 
 export interface DevelopmentProcessPlan {
@@ -50,58 +54,75 @@ export function createPrefixedLineWriter(
   }
 }
 
-/** POSIX 使用进程组，Windows 使用 Job Object；任一退出或收到终止信号时停止全部子树。 */
+interface RunningProcessSlot {
+  child: ChildProcess
+  configuration: DevelopmentProcess
+}
+
+/** POSIX 使用进程组，Windows 使用 Job Object；任一退出或收到终止信号时停止全部子树（命中 restartOnExitCodes 时仅原地重启对应进程）。 */
 export async function runDevelopmentProcesses(plan: DevelopmentProcessPlan): Promise<number> {
   const packageManager = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
   const repositoryRoot = resolve(import.meta.dirname, '../..')
   const useProcessGroups = process.platform !== 'win32'
-  const running: Array<{ child: ChildProcess, name: string, output?: DevelopmentProcessOutput }> = plan
-    .processes.map(configuration => {
-      const command = configuration.command ?? packageManager
-      const executable = process.platform === 'win32' ? 'powershell.exe' : command
-      const args = process.platform === 'win32'
-        ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-            resolve(import.meta.dirname, 'windows-process-job.ps1'), process.execPath,
-            resolve(import.meta.dirname, 'windows-process-bootstrap.mjs'),
-            Buffer.from(JSON.stringify({ command, args: configuration.args })).toString('base64')]
-        : configuration.args
-      return {
-        child: spawn(executable, args, {
-          cwd: repositoryRoot,
-          detached: useProcessGroups,
-          windowsHide: true,
-          env: { ...process.env, ...configuration.environment },
-          stdio: configuration.output === undefined
-            ? 'inherit'
-            : ['ignore', 'pipe', 'pipe'],
-        }),
-        name: configuration.name,
-        output: configuration.output,
-      }
+
+  const spawnChildProcess = (configuration: DevelopmentProcess): ChildProcess => {
+    const command = configuration.command ?? packageManager
+    const executable = process.platform === 'win32' ? 'powershell.exe' : command
+    const args = process.platform === 'win32'
+      ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+          resolve(import.meta.dirname, 'windows-process-job.ps1'), process.execPath,
+          resolve(import.meta.dirname, 'windows-process-bootstrap.mjs'),
+          Buffer.from(JSON.stringify({ command, args: configuration.args })).toString('base64')]
+      : configuration.args
+    const child = spawn(executable, args, {
+      cwd: repositoryRoot,
+      detached: useProcessGroups,
+      windowsHide: true,
+      env: { ...process.env, ...configuration.environment },
+      stdio: configuration.output === undefined
+        ? 'inherit'
+        : ['ignore', 'pipe', 'pipe'],
     })
 
-  for (const { child, output } of running) {
-    if (output === undefined || child.stdout === null || child.stderr === null) continue
-    const stdoutWriter = createPrefixedLineWriter(output.prefix, line => process.stdout.write(`${line}\n`))
-    const stderrWriter = createPrefixedLineWriter(output.prefix, line => process.stderr.write(`${line}\n`))
-    child.stdout.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8')
-      stdoutWriter.write(text)
-      output.onText?.(text)
-    })
-    child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8')
-      stderrWriter.write(text)
-      output.onText?.(text)
-    })
-    child.stdout.once('end', () => stdoutWriter.flush())
-    child.stderr.once('end', () => stderrWriter.flush())
+    const { output } = configuration
+    if (output !== undefined && child.stdout !== null && child.stderr !== null) {
+      const stdoutWriter = createPrefixedLineWriter(output.prefix, line => process.stdout.write(`${line}\n`))
+      const stderrWriter = createPrefixedLineWriter(output.prefix, line => process.stderr.write(`${line}\n`))
+      child.stdout.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8')
+        stdoutWriter.write(text)
+        output.onText?.(text)
+      })
+      child.stderr.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8')
+        stderrWriter.write(text)
+        output.onText?.(text)
+      })
+      child.stdout.once('end', () => stdoutWriter.flush())
+      child.stderr.once('end', () => stderrWriter.flush())
+    }
+
+    return child
   }
+
+  const running: RunningProcessSlot[] = plan.processes.map(configuration => ({
+    child: spawnChildProcess(configuration),
+    configuration,
+  }))
 
   return await new Promise((resolveExitCode) => {
     let closed = 0
     let exitCode = 0
     let stopping = false
+    const retiredProcessGroups = new Set<number>()
+
+    const signalProcessGroup = (pid: number, signal: NodeJS.Signals): void => {
+      try {
+        process.kill(-pid, signal)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+    }
 
     const stop = (signal: NodeJS.Signals, code: number): void => {
       if (stopping) return
@@ -112,11 +133,13 @@ export async function runDevelopmentProcesses(plan: DevelopmentProcessPlan): Pro
           if (child.exitCode === null && child.signalCode === null) child.kill(signal)
           continue
         }
-        try {
-          process.kill(-child.pid, signal)
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+        signalProcessGroup(child.pid, signal)
+      }
+      if (useProcessGroups) {
+        for (const pid of retiredProcessGroups) {
+          signalProcessGroup(pid, signal)
         }
+        retiredProcessGroups.clear()
       }
     }
 
@@ -125,12 +148,31 @@ export async function runDevelopmentProcesses(plan: DevelopmentProcessPlan): Pro
     process.once('SIGINT', interrupt)
     process.once('SIGTERM', terminate)
 
-    for (const { child, name } of running) {
+    const attachLifecycle = (slot: RunningProcessSlot): void => {
+      const { child, configuration } = slot
+      const { name, restartOnExitCodes } = configuration
+
       child.once('error', (error) => {
         console.error(`${name} failed to start:`, error)
         stop('SIGTERM', 1)
       })
       child.once('close', (code, signal) => {
+        if (
+          !stopping
+          && code !== null
+          && restartOnExitCodes !== undefined
+          && restartOnExitCodes.includes(code)
+        ) {
+          if (useProcessGroups && child.pid !== undefined) {
+            signalProcessGroup(child.pid, 'SIGTERM')
+            retiredProcessGroups.add(child.pid)
+          }
+          console.info(`${name} exited with supervised restart code ${code}; respawning…`)
+          slot.child = spawnChildProcess(configuration)
+          attachLifecycle(slot)
+          return
+        }
+
         closed += 1
         if (!stopping) {
           if (code !== 0) console.error(`${name} exited with ${code ?? signal ?? 'unknown status'}`)
@@ -142,6 +184,10 @@ export async function runDevelopmentProcesses(plan: DevelopmentProcessPlan): Pro
           resolveExitCode(exitCode)
         }
       })
+    }
+
+    for (const slot of running) {
+      attachLifecycle(slot)
     }
   })
 }

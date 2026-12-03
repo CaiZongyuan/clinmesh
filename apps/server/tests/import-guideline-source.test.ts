@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { GuidelineSourceDefinition } from '../src/application/guideline-corpus.ts'
+import type { GuidelineSourceDefinition } from '../src/modules/cds/index.ts'
 import { importGuidelineSource } from '../src/infrastructure/guidelines/import-guideline-source.ts'
 import { syntheticGuidelinePdf } from './fixtures/synthetic-guideline-pdf.ts'
 

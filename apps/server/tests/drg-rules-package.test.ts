@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { loadDrgRules, loadReviewedDrgRules } from '../src/infrastructure/reference-data/drg-rules-package.ts'
 import { prepareDrgRulesPackage } from '../src/infrastructure/reference-data/drg-rules-prepare.ts'
-import { groupDrgCase } from '../src/application/drg-grouping.ts'
+import { groupDrgCase } from '../src/modules/drg-cn/index.ts'
 import { syntheticDrgSource, syntheticDrgIdentity } from './fixtures/drg-synthetic-program.ts'
 const groups = [
   { level: 'MDC', code: 'MDCR', name: '合成系统', parentCode: null },

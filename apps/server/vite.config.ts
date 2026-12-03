@@ -7,7 +7,11 @@ export default defineConfig({
     ssr: true,
     target: 'node22',
     rollupOptions: {
-      external: ['better-sqlite3'],
+      external: [
+        'better-sqlite3',
+        /^@duckdb\//,
+        /^@struktoai\/mirage-(?:core|node|pi-durable)(?:\/|$)/,
+      ],
       input: {
         'database-cli': 'src/database-cli.ts',
         'drg-reference-sync': 'src/drg-reference-sync.ts',

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   diseasePackCatalogListSchema,
@@ -32,9 +32,9 @@ import {
   DiseasePackRegistry,
   DiseasePackRuntimeError,
   resolveServerPackageAsset,
-} from '../src/application/disease-pack-runtime-service.ts'
+} from '../src/modules/case-simulation/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
-import type { GuidelineDocument } from '../src/application/guideline-corpus.ts'
+import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 
@@ -1088,16 +1088,17 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
 
   it('resolves built-in disease packs and frozen baseline from both source and bundled dist layouts', () => {
     const serverRoot = resolve(import.meta.dirname, '..')
-    const expectedDirs = discoverDefaultDiseasePackDirs(resolve(serverRoot, 'src/application'))
-    expect(expectedDirs.map(dir => dir.split('/').at(-1))).toEqual(
+    const repoRoot = resolve(serverRoot, '../..')
+    const expectedDirs = discoverDefaultDiseasePackDirs(resolve(serverRoot, 'src/modules/case-simulation/application'))
+    expect(expectedDirs.map(dir => basename(dir))).toEqual(
       expect.arrayContaining(['coronary-cad', 'familial-hypercholesterolemia', 't2dm-renal-care']),
     )
     expect(discoverDefaultDiseasePackDirs(resolve(serverRoot, 'dist'))).toEqual(expectedDirs)
     expect(discoverDefaultDiseasePackDirs(resolve(serverRoot, 'dist/assets'))).toEqual(expectedDirs)
 
-    const expectedBaseline = resolve(serverRoot, 'reference-data/dsap-golden-baseline.json')
-    expect(resolveServerPackageAsset('reference-data/dsap-golden-baseline.json', resolve(serverRoot, 'src/application'))).toBe(expectedBaseline)
-    expect(resolveServerPackageAsset('reference-data/dsap-golden-baseline.json', resolve(serverRoot, 'dist'))).toBe(expectedBaseline)
-    expect(resolveServerPackageAsset('reference-data/dsap-golden-baseline.json', resolve(serverRoot, 'dist/assets'))).toBe(expectedBaseline)
+    const expectedBaseline = resolve(repoRoot, 'data/manifests/dsap-golden-baseline.json')
+    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'src/modules/case-simulation/application'))).toBe(expectedBaseline)
+    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'dist'))).toBe(expectedBaseline)
+    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'dist/assets'))).toBe(expectedBaseline)
   })
 })

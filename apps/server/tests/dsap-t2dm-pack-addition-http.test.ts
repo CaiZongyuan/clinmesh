@@ -19,10 +19,9 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { DiseasePackRegistry, computeDiseasePackFingerprint } from '../src/application/disease-pack-runtime-service.ts'
-import type { GuidelineDocument } from '../src/application/guideline-corpus.ts'
-import { listGuidelineTopicDefinitions } from '../src/application/guideline-topic-registry.ts'
-import { listHospitalGeneralLabPanels } from '../src/application/order-set-template-registry.ts'
+import { DiseasePackRegistry, computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../src/modules/cds/index.ts'
+import { listHospitalGeneralLabPanels } from '../src/modules/pharmacy/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { findHardcodedPackIdViolations } from '../../../scripts/verify/verify-no-hardcoded-pack-ids.ts'
 import {

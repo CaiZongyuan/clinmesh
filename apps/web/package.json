@@ -9,12 +9,12 @@
     "#lib/*": "./src/lib/*.ts"
   },
   "exports": {
-    "./application": "./src/app/web-app.tsx",
-    "./runtime": "./src/app/web-runtime.tsx",
-    "./outpatient-completion-checklist": "./src/app/doctor/completion-checklist.tsx",
-    "./outpatient-order-gate": "./src/app/doctor/outpatient-order-gate.tsx",
-    "./outpatient-patient-summary": "./src/app/doctor/patient-summary.tsx",
-    "./workspace-i18n": "./src/app/workspace-i18n.ts"
+    "./application": "./src/shell/web-app.tsx",
+    "./runtime": "./src/shell/web-runtime.tsx",
+    "./outpatient-completion-checklist": "./src/features/outpatient/completion-checklist.tsx",
+    "./outpatient-order-gate": "./src/features/outpatient/outpatient-order-gate.tsx",
+    "./outpatient-patient-summary": "./src/features/outpatient/patient-summary.tsx",
+    "./workspace-i18n": "./src/shell/workspace-i18n.ts"
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 51888 --strictPort",

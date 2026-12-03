@@ -24,8 +24,8 @@ import {
 } from '@clinmesh/contracts/knowledge-claims'
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
-import { computeDiseasePackFingerprint } from '../src/application/disease-pack-runtime-service.ts'
-import type { GuidelineDocument } from '../src/application/guideline-corpus.ts'
+import { computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import {
   createPciPaymentDrgFixture,

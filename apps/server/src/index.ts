@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readServerConfig, readServerEnvironment } from './config.ts'
 import { createClinMeshRuntime } from './runtime.ts'
-import { startServer } from './server.ts'
+import { createSupervisedRestartController, startServer } from './server.ts'
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url))
 const config = readServerConfig(readServerEnvironment(process.env))
@@ -11,6 +11,9 @@ const defaultWebRoot = resolve(moduleDirectory, '../../web/dist')
 const webRoot = resolve(config.webRoot ?? defaultWebRoot)
 const databasePath = resolve(config.databasePath)
 await mkdir(dirname(databasePath), { recursive: true })
+const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
+  ? createSupervisedRestartController()
+  : undefined
 const runtime = await createClinMeshRuntime({
   ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
   ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
@@ -22,6 +25,13 @@ const runtime = await createClinMeshRuntime({
   authSecret: config.authSecret,
   autoDispatchIntervalMs: 250,
   cursorSecret: config.cursorSecret,
+  ...(supervisedRestart === undefined ? {} : {
+    dataGovernance: {
+      onSupervisedRestart: () => {
+        supervisedRestart.schedule()
+      },
+    },
+  }),
   databasePath,
   guidelineDatabasePath: config.guidelineDatabasePath,
   guidelineNonCommercialUse: config.guidelineNonCommercialUse,
@@ -54,8 +64,10 @@ const server = startServer({
   port: config.port,
   voice: runtime.voice,
 })
+supervisedRestart?.bind({ server, runtime })
 
 server.once('close', () => {
+  if (supervisedRestart?.isRestarting() === true) return
   void runtime.close().catch(() => {
     console.error('ClinMesh runtime shutdown failed')
   })
@@ -68,6 +80,7 @@ server.once('listening', () => {
 })
 
 const shutdown = (): void => {
+  if (supervisedRestart?.isRestarting() === true) return
   server.close()
 }
 
