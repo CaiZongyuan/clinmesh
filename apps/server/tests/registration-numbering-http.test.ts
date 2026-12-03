@@ -12,7 +12,7 @@ import {
   scenarioCommandResponseSchema,
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { registrationCountersHash } from '../src/infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'

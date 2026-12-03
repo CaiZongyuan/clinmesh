@@ -49,7 +49,7 @@ import {
 } from '../src/modules/case-simulation/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'

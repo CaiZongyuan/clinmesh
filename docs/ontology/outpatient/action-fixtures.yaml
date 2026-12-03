@@ -288,7 +288,7 @@ fixtures:
           message: 当前就诊已由其他主接诊医生负责，禁止非责任医生接管或提交完诊。
     relatedRuleIds:
       - RULE-DOCTOR-RESPONSIBILITY-BINDING
-    sourceTestRef: apps/server/tests/outpatient-workflow-http.test.ts
+    sourceTestRef: apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - id: FIX-PAY-CONFIRM-AMBIGUOUS
     titleZh: 门诊收款返回未知结果（阻断重收，进入待恢复态）

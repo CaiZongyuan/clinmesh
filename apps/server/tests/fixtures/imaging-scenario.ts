@@ -25,9 +25,10 @@ import type {
   JsonChatCompletionsProvider,
 } from '../../src/infrastructure/ai/openai-chat-completions.ts'
 import type { SqlitePerformanceObserver } from '../../src/infrastructure/sqlite/performance-observer.ts'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../../src/runtime.ts'
+import type { CreateClinMeshRuntimeOptions } from '../../src/runtime.ts'
+import { createTestClinMeshRuntime } from './test-runtime.ts'
 
-export type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
+export type Runtime = Awaited<ReturnType<typeof createTestClinMeshRuntime>>
 
 export const snomed = 'http://snomed.info/sct'
 export const lungCancer = { code: '254637007', display: '非小细胞肺癌' }
@@ -215,7 +216,7 @@ export async function createImagingRuntime(bundles: unknown[], options: {
     syntheaProvider,
     trustedOrigins: ['http://localhost'],
   }
-  const runtime = await createClinMeshRuntime(runtimeOptions)
+  const runtime = await createTestClinMeshRuntime(runtimeOptions)
   return {
     assetDirectory,
     catalogDirectory,

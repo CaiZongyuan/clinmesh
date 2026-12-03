@@ -39,7 +39,7 @@ import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-cha
 import { setModelControl } from './fixtures/model-control.ts'
 import { openReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { referenceDatabaseIsReady } from '../src/reference-readiness.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 

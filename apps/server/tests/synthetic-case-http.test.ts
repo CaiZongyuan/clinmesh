@@ -40,7 +40,7 @@ import type {
   SourcePatientCorpus,
 } from '../src/modules/case-simulation/index.ts'
 import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { OutboxRepository } from '../src/infrastructure/sqlite/outbox-repository.ts'
 import { CommandExecutor } from '../src/kernel/index.ts'
 import { ChatCompletionsError } from '../src/infrastructure/ai/openai-chat-completions.ts'

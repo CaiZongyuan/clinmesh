@@ -31,7 +31,7 @@ import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doct
 import { inpatientCatalogSearchSchema, inpatientFullCatalogSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { referenceMedicationCatalogSearchSchema } from '@clinmesh/contracts/reference-data'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { completeSyntheticOutpatient, FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
 import { satisfyOutpatientOrderPrerequisites, signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'

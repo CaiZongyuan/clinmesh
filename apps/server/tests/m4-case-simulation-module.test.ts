@@ -76,7 +76,8 @@ import { createIdentityModule, type IdentityPort } from '../src/modules/identity
 import { createInpatientModule, type InpatientPort } from '../src/modules/inpatient/index.ts'
 import { createOutpatientModule, type OutpatientPort } from '../src/modules/outpatient/index.ts'
 import { createPharmacyModule, type PharmacyPort } from '../src/modules/pharmacy/index.ts'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import {
   caseBundle,

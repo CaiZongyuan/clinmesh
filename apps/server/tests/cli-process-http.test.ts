@@ -12,7 +12,7 @@ import {
   agentCapabilityGrantSchema,
   agentClientSchema,
 } from '@clinmesh/contracts/agent'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { startServer } from '../src/server.ts'
 import { z } from 'zod'
 import { pciCaseSourceResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'

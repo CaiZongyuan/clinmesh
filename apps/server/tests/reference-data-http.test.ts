@@ -29,7 +29,7 @@ import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
 } from '../src/modules/hospital-catalog/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 describe('Reference Data HTTP contract', () => {
   const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []

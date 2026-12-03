@@ -22,7 +22,7 @@ objects:
         label: FHIR R5 仓储层
     testRefs:
       - apps/server/tests/fhir-http.test.ts
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: AGG-REGISTRATION
     context: clinical-business
@@ -40,7 +40,7 @@ objects:
         label: 耐用门诊号发行器
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: AGG-ENCOUNTER
     context: clinical-business
@@ -58,7 +58,7 @@ objects:
       - path: apps/server/src/kernel/command-executor.ts
         label: 共享 CommandExecutor
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
       - apps/server/tests/command-executor.test.ts
 
   - ontologyId: AGG-QUEUE-TASK
@@ -75,7 +75,7 @@ objects:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
       - path: apps/server/src/infrastructure/sqlite/fhir-repository.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: AGG-TRIAGE
     context: clinical-business
@@ -92,7 +92,7 @@ objects:
       - path: packages/contracts/src/his.ts
         symbol: clinicalPresentationSchema
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: AGG-CONSULTATION
     context: clinical-business
@@ -246,7 +246,7 @@ objects:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
 operations:
   - ontologyId: BEH-QRY-READY-CASES
@@ -281,7 +281,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: BEH-TRIAGE-RECORD
     operationId: triage.record
@@ -293,7 +293,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: BEH-QRY-DOCTOR-QUEUE
     operationId: doctor.queue.list
@@ -302,7 +302,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - ontologyId: BEH-QRY-COMPLETION-PREVIEW
     operationId: encounter.completion.preview
@@ -314,7 +314,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - ontologyId: BEH-QRY-COMPLETED-CASES
     operationId: doctor.completed-cases.list
@@ -326,7 +326,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - ontologyId: BEH-QRY-BILLING-QUEUE
     operationId: billing.queue.list
@@ -344,7 +344,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: BEH-CONSULT-ASK
     operationId: encounter.consultation.ask
@@ -505,7 +505,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - ontologyId: BEH-PAY-PREVIEW
     operationId: payment.preview
@@ -568,7 +568,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: BEH-RX-DISPENSE
     operationId: prescription.dispense
@@ -580,7 +580,7 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
 rules:
   - ontologyId: RULE-REG-CONCURRENT-MUTEX
@@ -641,7 +641,7 @@ rules:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - ontologyId: RULE-DOC-DYNAMIC-HISTORY-V2
     errorCodes:
@@ -670,7 +670,7 @@ rules:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
       - path: apps/web/src/features/outpatient/completion-checklist.tsx
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
       - apps/web/src/features/outpatient/completion-checklist.test.tsx
 
   - ontologyId: RULE-RX-SINGLE-SOURCE-AND-SAFETY
@@ -741,7 +741,7 @@ rules:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
 events:
   - ontologyId: EVT-REG-CREATED
@@ -789,7 +789,7 @@ events:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - ontologyId: EVT-RX-DISPENSED
     status: implemented
@@ -800,7 +800,7 @@ events:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
 automations:
   - ontologyId: AUTO-REG-ATOMIC-MATERIALIZE
@@ -835,7 +835,7 @@ automations:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
 flows:
   - ontologyId: FLOW-OUTPATIENT-WALKIN-CLOSED-LOOP
@@ -848,7 +848,7 @@ flows:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
       - path: apps/server/src/modules/case-simulation/application/synthetic-case-visit-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
 roles:
   - ontologyId: ROLE-REGISTRAR
@@ -875,7 +875,7 @@ roles:
     sourceRefs:
       - path: apps/server/src/modules/identity/application/identity-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: ROLE-OUTPATIENT-DOCTOR
     roleCode: outpatient-doctor
@@ -892,7 +892,7 @@ roles:
       - path: apps/server/src/modules/identity/application/identity-service.ts
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
   - ontologyId: ROLE-CASHIER
     roleCode: cashier
@@ -918,7 +918,7 @@ roles:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: ROLE-ADMINISTRATOR
     roleCode: administrator
@@ -963,7 +963,7 @@ screens:
     sourceRefs:
       - path: apps/web/src/features/outpatient/triage-workspace.tsx
     testRefs:
-      - apps/server/tests/outpatient-workflow-http.test.ts
+      - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
   - ontologyId: SCR-DOCTOR-CASE-WORKBENCH
     route: /doctor/cases/:caseId

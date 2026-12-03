@@ -17,7 +17,7 @@
 
 HTTP、FHIR、SSE、WebSocket（语音代理）、SQLite、文件持久卷与浏览器 `sessionStorage` 均属于 adapter。测试通过公开接口驱动真实 adapter，mock 仅停留在外部网络、时钟或独立进程边界：
 
-- **Server HTTP 与 SQLite 持久化边界**：路由测试严格解析响应 schema；SQLite 合同使用真实临时文件验证 `BEGIN IMMEDIATE` 事务回滚、`(workspace_id, epoch)` 复合外键、WAL 锁竞争、幂等键与 `expectedVersions` 条件写、outbox 租约回收与重启恢复、在线备份还原合并门诊号高水位，以及非空旧库前向迁移保真与归属歧义原子回滚。
+- **Server HTTP 与 SQLite 持久化边界**：路由测试严格解析响应 schema；SQLite 合同使用真实临时文件验证 `BEGIN IMMEDIATE` 事务回滚、`(workspace_id, epoch)` 复合外键、WAL 锁竞争、幂等键与 `expectedVersions` 条件写、outbox 租约回收与重启恢复、在线备份还原合并门诊号高水位，以及非空旧库前向迁移保真与归属歧义原子回滚。非认证常规业务 HTTP 测试与 Web E2E 后端通过 `apps/server/tests/fixtures/test-runtime.ts` 在每个 worker 内构建只读模板 SQLite 快照并按用例 `copyFileSync` 到独立临时文件（配合显式测试专用快速密码哈希器与临时库 `synchronous=OFF`）加速冷启动；生产入口及认证／CSRF／Origin／迁移生命周期专项测试保持 `createClinMeshRuntime()` 默认行为（标准 `scrypt` 与完整持久性校验，不注入测试覆盖）。
 - **内置临床助手与语音代理边界**：覆盖 `pi-durable` 会话生命周期、SSE 推送、高危工具 Park 挂起与人类审批确认、`@ui-sdk/react` UI 桥接结果回传、黑名单硬拦截（`auth.*`、`agent.*`）、以及百炼 Paraformer STT / Sambert TTS 协议与错误分类（无真实外网调用）。
 - **跨层异常与脱敏边界**：Server 注入未知 HIS/FHIR 异常断言结构化响应、`X-Correlation-Id` 与脱敏日志；Web HTTP adapter 覆盖超时、取消、非 JSON 与 schema 失配分类；Web composition 让子树抛出渲染异常断言 Error Boundary 恢复；CLI 子进程断言 correlation ID 不改变退出码、`retryable` 或 `ambiguous_outcome` 恢复语义。
 - **Agent CLI 六重互补 seam**：Catalog 映射拥有 operation/route/schema/Skill 分类，Identity HTTP 拥有 Grant 哈希／单岗位 allowlist／过期矩阵，CLI 子进程拥有 `argv/stdin/stdout/stderr/exit`（含人工财务命令缺少 `--yes` 返回 `confirmation_required/definitely_not_sent` 不发请求，而 Agent Grant 不受人工确认标志阻塞），HIS 场景套件拥有业务状态机，Skill 套件将命令示例交给真实 parser 校验标志与版本，ambiguous 套件在写响应丢失后凭原 `operationId + idempotencyKey` 查询公开 receipt 证明唯一 Effect。
@@ -76,9 +76,10 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
 | 仅根 `README.md` 或 `docs/` 普通说明文档（不含 `AGENTS.md`、`docs/engineering/agents/` 与运行时 `apps/cli/skills/`） | `docs`：仅运行 `doc-sync` |
 | 仅修改已有独立测试入口（可含普通文档，不含新增／删除／重命名或共享 fixture） | 定向运行该入口全部用例（零用例即失败）、所属包 `typecheck` 与定向 `lint`（含文档追加 `doc-sync`） |
 | 明确的普通前端展示与共享 `ui` 源码（排除鉴权、API/Agent/Bridge/Session、写意图恢复等协议边界） | `frontend`：全局类型／lint／UI 一致性／边界／短性能／文档／构建、前端组件测试，以及完整 Playwright `contracts` 与 `web` |
+| 仅 `packages/data-foundation/src/**` 或 `packages/agent-mirage/src/**` 的纯后端数据／探索包源码（可含普通文档及对应后端测试，不含删除、配置变更或混合前端改动） | `backend-packages`：全量 `checks`、`unit-server` 4 分片、受影响包单测，以及按依赖图关联的定向 E2E（`packages/data-foundation` 关联 `settings-data-governance.spec.ts`；纯 `packages/agent-mirage` 跳过无关 E2E 与 `browser`） |
 | 服务端代码、跨包协议、配置或混合改动 | `full`：完整覆盖全套检查、单元测试、浏览器合同与 E2E |
 
-`checks`、`unit`（`1/2`、`2/2` 分片）、`browser`（`1/2`、`2/2` 分片运行 `test:browser` 合同套件）与 `e2e` 在独立 runner 并行执行；`e2e` 按互斥两阶段先运行 `--grep-invert=@surgery-flow` 常规集合，再无分片独立运行 `@surgery-flow` 手术全程。同一 PR 内各执行组与分片按包含 Git 树、Tailwind 扫描候选类与运行环境的精确输入指纹恢复成功记录，最终由仅依赖 Node 内建能力的 `verify` 汇总全部分片状态（设计理由见[选择性并行 CI 与分片复用决策](decisions/implemented/testing/2026-10-25-selective-parallel-ci.md)）。
+`.github/workflows/ci.yml` 按 PR 启用 `concurrency.cancel-in-progress`（主线 `push` 不取消），并在独立 runner 上并行执行 `checks`、`unit-server`（`@clinmesh/server` 独占 `1/4`..`4/4` 分片）、`unit`（其余工作区包与 `test:scripts` 走 `1/2`、`2/2` 分片）、`browser`（`1/2`、`2/2` 分片运行 `test:browser` 合同套件）与 `e2e`（`1/4`..`4/4` 分片按 `--grep-invert=@surgery-flow` 并行运行常规集合，并在 `1/4` 分片常规集合通过后无分片独立运行 `@surgery-flow` 手术全程）；`turbo.json` 声明根级 `globalDependencies`、移除 `test` 的 `^test` 串行依赖并关闭 `test` 与 `@clinmesh/docs#build` 的任务缓存。`.turbo/cache` 仅在 `pull_request` 的 `checks` 作业通过 GitHub Actions 缓存持久化（加速 `typecheck` 与各包构建，主线 `push` 永不读写 `.turbo/cache`）；按 `@playwright/test` 版本隔离的 `~/.cache/ms-playwright` 在 `browser`/`e2e` 未命中 `ci-success` 时恢复（Chromium 缓存命中且目录完整时跳过下载，仅执行 `playwright install-deps chromium`）。同一 PR 内各执行组与分片按包含 Git 树、Tailwind 扫描候选类与运行环境的精确输入指纹（`v2`：`browser` 排除纯后端源码的 blob 哈希并仍扫描其 Tailwind 候选类，`unit-server` 与 `unit` 互不因对方独立测试正文修改失效）恢复成功记录，最终由仅依赖 Node 内建能力的 `verify` 汇总全部分片状态（设计理由见[选择性并行 CI 与分片复用决策](decisions/implemented/testing/2026-10-25-selective-parallel-ci.md)与[CI 五组扩容分片、持久化缓存与服务端测试模板快照隔离](decisions/implemented/testing/2026-12-03-ci-sharding-caching-and-server-test-snapshot.md)）。
 
 ## 测试数据
 

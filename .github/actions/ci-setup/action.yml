@@ -1,5 +1,14 @@
 name: 准备 CI 运行环境
-description: 安装锁定的现有依赖，供独立检查组使用
+description: 安装锁定的现有依赖并按需恢复 Turborepo 持久化缓存，供独立检查组使用
+inputs:
+  cache-scope:
+    description: Turborepo 缓存键作用域，避免并行矩阵作业相互覆盖
+    required: false
+    default: default
+  turbo-cache:
+    description: 是否启用 .turbo/cache 持久化缓存（仅 pull_request 生效，主线 push 永不读写缓存）
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -11,6 +20,15 @@ runs:
       with:
         node-version: 24
         cache: pnpm
+    - if: inputs.turbo-cache == 'true' && github.event_name == 'pull_request'
+      continue-on-error: true
+      uses: actions/cache@v4
+      with:
+        path: .turbo/cache
+        key: turbo-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'tsconfig.base.json') }}-${{ inputs.cache-scope }}-${{ github.sha }}
+        restore-keys: |
+          turbo-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'tsconfig.base.json') }}-${{ inputs.cache-scope }}-
+          turbo-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'tsconfig.base.json') }}-
     - run: pnpm install --frozen-lockfile
       shell: bash
     - run: node scripts/ci/ci.ts prepare

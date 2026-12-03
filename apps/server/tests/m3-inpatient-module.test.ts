@@ -82,7 +82,8 @@ import {
 import { createOutpatientModule, type OutpatientPort } from '../src/modules/outpatient/index.ts'
 import { createPharmacyModule, type PharmacyPort } from '../src/modules/pharmacy/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 
 const SERVER_SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))

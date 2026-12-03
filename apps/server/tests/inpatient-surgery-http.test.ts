@@ -25,7 +25,8 @@ import {
 } from '../src/modules/hospital-catalog/index.ts'
 import { seedInpatientEnvironmentFromPorts } from '../src/modules/inpatient/index.ts'
 import { commandRequestHash, type ActorContext } from '../src/kernel/index.ts'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })

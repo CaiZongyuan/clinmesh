@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { runDsapGoldenBaseline } from '../src/modules/case-simulation/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const frozenBaselinePath = resolve(currentDir, '../../../data/manifests/dsap-golden-baseline.json')

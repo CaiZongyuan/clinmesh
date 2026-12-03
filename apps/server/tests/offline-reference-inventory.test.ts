@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { offlineReferenceInventoryListSchema } from '@clinmesh/contracts/reference-data'
 import { fhirBundleSchema } from '@clinmesh/contracts/fhir'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { openReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
 import { writeDrgCompactFixtureIndex } from './fixtures/drg-reference.ts'
 
