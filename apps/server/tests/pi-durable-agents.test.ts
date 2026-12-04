@@ -800,7 +800,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         'requires_openai_auth = false',
       ].join('\n'))
 
-      // 0. When CLINMESH_LOCAL_CLI_PROVIDERS is disabled (default), ALL roles (doctor & admin) fail closed
+      // 0. When CLINMESH_LOCAL_CLI_PROVIDERS is explicitly disabled, ALL roles (doctor & admin) fail closed
       const { runtime: disabledRuntime } = await createTestRuntime({
         localProviders: { enabled: false, homeDir: fakeHome, env: {} },
       })

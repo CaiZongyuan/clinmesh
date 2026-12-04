@@ -31,6 +31,8 @@ const httpUrlSchema = z.url().refine((value) => {
   return protocol === 'http:' || protocol === 'https:'
 }, 'URL must use HTTP or HTTPS')
 
+export const defaultLlmAllowPrivateHosts = 'open.bigmodel.cn'
+
 const serverEnvironmentSchema = z.object({
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_PRICING_PATH: z.string().trim().min(1).optional(),
@@ -64,8 +66,8 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
-  CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
-  CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
+  CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().default(defaultLlmAllowPrivateHosts),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')

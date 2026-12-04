@@ -25,6 +25,6 @@ ClinMesh 引入外部主题包导入、临床助手可执行 HIS 工具、Open A
 
 ## Consequences
 
-- **兼容性与配置约定**：单患者绑定会话创建时若传入不存在或冲突的 `(patientId, encounterId, caseId)` 将立即返回 HTTP 400；面向内网自建模型网关（如 Ollama / vLLM）部署 BYOK 时必须显式配置环境变量 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS`（支持精确 IP、CIDR、域名、`*.域名` 及 `host:port`）；历史遗留 `meta.actorId === null` 的临床助手会话将不再对任何账号可见或可接管。
+- **兼容性与配置约定**：单患者绑定会话创建时若传入不存在或冲突的 `(patientId, encounterId, caseId)` 将立即返回 HTTP 400；面向内网自建模型网关（如 Ollama / vLLM）部署 BYOK 时必须显式配置环境变量 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS`（支持精确 IP、CIDR、域名、`*.域名` 及 `host:port`）；历史遗留 `meta.actorId === null` 的临床助手会话将不再对任何账号可见或可接管。关于 `readServerConfig` 默认开启 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 及默认白名单 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=open.bigmodel.cn` 的后续调整，见部分取代记录[已实施 Note：默认开启本地 CLI 智能体发现与 GLM 主机白名单](2026-12-04-default-local-cli-providers-and-glm-host-allowlist.md)。
 - **资源生命周期与依赖**：`apps/server` 新增直接依赖 `undici@8.10.0`（`pnpm-lock.yaml` 仅最小增量更新），`ClinMeshProviderRegistry.close()` 变为异步并由 `AgentSessionService.close()` 与 `createClinMeshRuntime` 启动失败路径统一 `await` 释放连接池。
 - **可复用边界与验证**：`isSafeThemeDataImageUrl` / `validateThemeAssetDataUrl` 已作为公共助手导出供后续客户端主题持久化校验直接复用；全部 6 个安全域均通过单元测试、服务端集成测试、全仓类型检查/构建以及真实 Chromium Playwright E2E（验证 `/widget-runtime/*` HTTP CSP 响应头与沙箱内图表渲染）守卫。

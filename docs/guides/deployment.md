@@ -88,7 +88,7 @@ pnpm guidelines:sync -- --check
 
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
-- **前端直配与本地 CLI 发现**：登录后在“设置 → 模型与语音”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 仅留在浏览器局部请求头，不落盘至数据库。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），在 `.env` 显式配置 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 后即向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中。
+- **前端直配与本地 CLI 发现**：登录后在“设置 → 模型与语音”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 仅留在浏览器局部请求头，不落盘至数据库。服务端默认开启宿主机本地 CLI 发现（`CLINMESH_LOCAL_CLI_PROVIDERS=true`），向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中；同时默认将 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 设为 `open.bigmodel.cn` 以兼容本机代理／FakeIP DNS。共享或受限部署可在 `.env` 显式设置 `CLINMESH_LOCAL_CLI_PROVIDERS=false` 关闭宿主机 CLI 发现，或设置 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=` 清空白名单（亦可用逗号分隔指定自建内网网关地址）。
 - **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
 
 ```dotenv
