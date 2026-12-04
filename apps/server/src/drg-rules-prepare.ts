@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { offlineReferenceLockSchema } from '@clinmesh/contracts/reference-data'
 import { z } from 'zod'
-import { loadDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
+import { drgRulesManifestSchema, loadDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
 import { prepareDrgRulesPackage } from './infrastructure/reference-data/drg-rules-prepare.ts'
 import { listPinnedArtifacts, openCompactStorage, safeArtifactPath } from './infrastructure/reference-data/drg-compact-storage.ts'
 
@@ -52,6 +52,7 @@ export async function runDrgRulesPrepare(input: {
   outputDirectory: string
   sourceLockPath?: string
   offlineLockPath?: string
+  skipOutputLoad?: boolean
 }) {
   const { source, storage, pinned } = await inspectDrgRulesSourceInputs(input)
   const lockedInput = async (file: z.infer<typeof sourceFileSchema>) => {
@@ -63,15 +64,7 @@ export async function runDrgRulesPrepare(input: {
   const [groupsText, jsText, tablesText] = await Promise.all([
     lockedInput(source.inputs.groups), lockedInput(source.inputs.js), lockedInput(source.inputs.tables),
   ])
-  const files = prepareDrgRulesPackage({
-    groups: groupsText.split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line)),
-    jsText, complicationTables: complicationTablesSchema.parse(JSON.parse(tablesText)),
-    input: { openDrgJsSha256: source.inputs.js.sha256, openDrgTablesSha256: source.inputs.tables.sha256,
-      r3GroupsSha256: source.inputs.groups.sha256 }, releaseId: source.releaseId, sourceVersion: source.sourceVersion,
-  })
   const outputDirectory = resolve(input.outputDirectory)
-  const result = { outputDirectory, releaseId: source.releaseId, sourceVersion: source.sourceVersion,
-    manifestSha256: sha256(files['manifest.json']!), runtimeEnabled: false as const }
   const existingOutput = await lstat(outputDirectory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
     throw error
@@ -82,10 +75,41 @@ export async function runDrgRulesPrepare(input: {
       if (error.code === 'ENOENT') throw new Error('DRG output exists without a manifest; use a new immutable release directory')
       throw error
     })
-    if (existingManifest !== files['manifest.json']) throw new Error('DRG output already contains a different rules package')
-    await loadDrgRules(outputDirectory)
-    return { status: 'already-prepared' as const, ...result }
+    let parsedManifest: z.infer<typeof drgRulesManifestSchema> | undefined
+    try {
+      const candidate = drgRulesManifestSchema.safeParse(JSON.parse(existingManifest))
+      if (candidate.success) parsedManifest = candidate.data
+    } catch {
+      parsedManifest = undefined
+    }
+    if (
+      parsedManifest === undefined
+      || parsedManifest.releaseId !== source.releaseId
+      || parsedManifest.sourceVersion !== source.sourceVersion
+      || parsedManifest.inputs.openDrgJsSha256 !== source.inputs.js.sha256
+      || parsedManifest.inputs.openDrgTablesSha256 !== source.inputs.tables.sha256
+      || parsedManifest.inputs.r3GroupsSha256 !== source.inputs.groups.sha256
+    ) {
+      throw new Error('DRG output already contains a different rules package')
+    }
+    if (input.skipOutputLoad !== true) await loadDrgRules(outputDirectory)
+    return {
+      status: 'already-prepared' as const,
+      outputDirectory,
+      releaseId: source.releaseId,
+      sourceVersion: source.sourceVersion,
+      manifestSha256: sha256(existingManifest),
+      runtimeEnabled: false as const,
+    }
   }
+  const files = prepareDrgRulesPackage({
+    groups: groupsText.split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line)),
+    jsText, complicationTables: complicationTablesSchema.parse(JSON.parse(tablesText)),
+    input: { openDrgJsSha256: source.inputs.js.sha256, openDrgTablesSha256: source.inputs.tables.sha256,
+      r3GroupsSha256: source.inputs.groups.sha256 }, releaseId: source.releaseId, sourceVersion: source.sourceVersion,
+  })
+  const result = { outputDirectory, releaseId: source.releaseId, sourceVersion: source.sourceVersion,
+    manifestSha256: sha256(files['manifest.json']!), runtimeEnabled: false as const }
   await mkdir(dirname(outputDirectory), { recursive: true })
   const staging = await mkdtemp(join(dirname(outputDirectory), '.drg-rules-'))
   try {

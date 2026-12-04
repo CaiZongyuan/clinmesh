@@ -315,7 +315,7 @@ export class ScenarioService {
   readonly #commands: CommandExecutor
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
-  readonly #hospitalBaseline: HospitalBaseline
+  readonly #hospitalBaseline: HospitalBaseline | undefined
   readonly #hospitalCatalog: HospitalCatalogPort | undefined
   readonly #hospitalCatalogRepo: HospitalCatalogRepository
   readonly #medicationProducts: readonly ReferenceMedicationProduct[]
@@ -352,12 +352,7 @@ export class ScenarioService {
     this.#hospitalCatalogRepo = options.hospitalCatalogRepository ?? new HospitalCatalogRepository(database)
     this.#pharmacyRepo = options.pharmacyRepository ?? new PharmacyRepository(database)
     this.#hospitalBaseline = options.hospitalCatalog !== undefined
-      ? options.hospitalCatalog.createBaselineForWorkspace(
-          'workspace-demo',
-          medicationProducts,
-          medicalServices,
-          valueSetEntries,
-        )
+      ? undefined
       : buildHospitalBaselineFromPack(
           getDefaultCompiledHospitalPack(),
           medicationProducts,
@@ -377,7 +372,7 @@ export class ScenarioService {
   }
 
   #resolveBaselineForNewEpoch(workspaceId: string): HospitalBaseline {
-    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline
+    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline!
     return this.#hospitalCatalog.createBaselineForWorkspace(
       workspaceId,
       this.#medicationProducts,
@@ -387,7 +382,7 @@ export class ScenarioService {
   }
 
   #resolveBaselineForExistingEpoch(workspaceId: string, epoch: string): HospitalBaseline {
-    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline
+    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline!
     return this.#hospitalCatalog.createBaselineForEpoch(
       workspaceId,
       epoch,

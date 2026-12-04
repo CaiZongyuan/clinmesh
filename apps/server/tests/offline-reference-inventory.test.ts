@@ -8,7 +8,7 @@ import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { offlineReferenceInventoryListSchema } from '@clinmesh/contracts/reference-data'
 import { fhirBundleSchema } from '@clinmesh/contracts/fhir'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
-import { openReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
+import { openReferenceDatabase, verifyReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
 import { writeDrgCompactFixtureIndex } from './fixtures/drg-reference.ts'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -225,6 +225,10 @@ describe('offline reference inventory maintenance CLI', () => {
         .run('0'.repeat(64), 'synthetic-50')
     } finally { database.close() }
     await expect(runReferenceDatabaseCli(['verify', '--database', input.databasePath])).rejects.toThrow('content hash')
+    const readonlyDb = openReferenceDatabase({ databasePath: input.databasePath, busyTimeoutMs: 5000, readonly: true })
+    try {
+      expect(() => verifyReferenceDatabase(readonlyDb, { mode: 'metadata' })).toThrow('content hash')
+    } finally { readonlyDb.close() }
     await expect(runReferenceDatabaseCli([...listArgs, '--page', '2', '--page-size', '50'])).rejects.toThrow('content hash')
     expect(await runReferenceDatabaseCli(['inventory-audit', '--database', input.databasePath]))
       .toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ operation: 'list', outcome: 'failure' })]) })

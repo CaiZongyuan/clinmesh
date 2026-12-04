@@ -48,7 +48,7 @@ export class SqliteReferenceDataRepository implements ReferenceDataReader {
 
   medicationProducts(
     releaseId: string,
-    codings?: readonly { code: string; system: string; version: string }[],
+    codings?: readonly { code: string; system: string; version?: string }[],
   ): ReferenceMedicationProduct[] {
     return listReferenceMedicationProducts(this.#database, releaseId, codings)
   }

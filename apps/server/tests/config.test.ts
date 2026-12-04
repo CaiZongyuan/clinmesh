@@ -121,6 +121,7 @@ describe('Node.js server configuration', () => {
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
+      referenceVerifyMode: 'metadata',
       trustedOrigins: ['http://127.0.0.1:51868', 'http://127.0.0.1:51888'],
       voiceLimits: DEFAULT_VOICE_RATE_LIMIT_CONFIG,
     })
@@ -302,6 +303,36 @@ describe('Node.js server configuration', () => {
         })
     } finally {
       await rm(workspace, { recursive: true })
+    }
+  })
+
+  it('parses CLINMESH_REFERENCE_VERIFY_MODE with metadata default and rejects unsupported values', () => {
+    const baseEnvironment = {
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+    }
+    expect(readServerConfig(baseEnvironment, '/clinmesh-config-test-isolated')).toMatchObject({
+      referenceVerifyMode: 'metadata',
+    })
+    expect(readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_REFERENCE_VERIFY_MODE: 'full',
+    }, '/clinmesh-config-test-isolated')).toMatchObject({
+      referenceVerifyMode: 'full',
+    })
+    expect(readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_REFERENCE_VERIFY_MODE: 'metadata',
+    }, '/clinmesh-config-test-isolated')).toMatchObject({
+      referenceVerifyMode: 'metadata',
+    })
+    for (const invalidMode of ['', 'none', 'quick', 'strict']) {
+      expect(() => readServerConfig({
+        ...baseEnvironment,
+        CLINMESH_REFERENCE_VERIFY_MODE: invalidMode,
+      }, '/clinmesh-config-test-isolated')).toThrow()
     }
   })
 

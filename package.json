@@ -11,6 +11,7 @@
     "dev:lan": "tsx scripts/dev/dev-lan.ts",
     "dev:web": "turbo run dev --filter=@clinmesh/web",
     "dev:server": "pnpm --filter @clinmesh/server dev",
+    "dev:server:fast": "pnpm --filter @clinmesh/server dev:fast",
     "perf:ci": "pnpm --filter @clinmesh/server performance --profile ci",
     "perf:full-import": "pnpm --filter @clinmesh/server performance --profile full-import",
     "perf:saturation": "pnpm --filter @clinmesh/server performance --profile saturation",

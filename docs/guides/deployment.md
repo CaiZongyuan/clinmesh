@@ -30,7 +30,7 @@ cp .env.example .env
 
 ## 3. 参考目录、DRG 与指南同步
 
-`pnpm dev:server` 与 `pnpm dev:lan` 首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照（总计需下载约 300–400 MB 参考目录、DRG 离线包与指南快照，耗时约数分钟；通过代理访问公网时在命令前设置 `NODE_USE_ENV_PROXY=1`）；Server 运行期只读该库，不联网调用 `cn-health`。维护者可显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
+`pnpm dev:server` 与 `pnpm dev:lan` 首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照（总计需下载约 300–400 MB 参考目录、DRG 离线包与指南快照，耗时约数分钟；通过代理访问公网时在命令前设置 `NODE_USE_ENV_PROXY=1`）；Server 运行期以 `readonly: true` 只读挂载该库、不联网调用 `cn-health`，默认在启动期执行 `CLINMESH_REFERENCE_VERIFY_MODE=metadata` 轻量校验（核验迁移版本/校验和、离线清单登记哈希与发布元数据）。需要启动期强制复核全库 `PRAGMA integrity_check`、`foreign_key_check` 与全量流式 `contentHash` 时，可在 `.env` 或命令行设置 `CLINMESH_REFERENCE_VERIFY_MODE=full`，维护者也可随时显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
 
 ```sh
 pnpm reference:sync -- --check
@@ -144,9 +144,10 @@ pnpm dev:server
 
 | 场景 | 命令 | 默认入口 | 说明与端口关系 |
 | --- | --- | --- | --- |
-| 快速体验 / 后端开发 | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建 Web 并单命令启动 Hono 后端（直接托管 Web 静态资源），单终端即可完整使用（前端改动不会热更新） |
+| 快速体验 / 后端开发 | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建 Web、并行准备并加密核验参考／DRG／指南资料后以 `tsx watch` 启动 Hono 后端（直接托管 Web 静态资源），单终端即可完整使用（前端改动不会热更新） |
+| 后端日常快速热启动 | `pnpm dev:server:fast` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建 Web、仅执行数据库迁移检查（`db:prepare --migrations-only`）并以 `tsx watch` 启动后端，适合离线参考／DRG／指南资料已就绪后的日常开发重启 |
 | 前后端联调（前端热更新） | 终端 1 `pnpm dev:server`，终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 仅运行 Vite HMR 并将 `/api` 与 `/fhir` 代理至 `127.0.0.1:51868`，不能脱离 `dev:server` 独立运行；联调前端时统一访问 `51888`（`51868` 仍保留静态构建入口） |
-| 二次快速重启后端 | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），适合离线资料已就绪后的日常重启 |
+| 二次快速重启后端（无 watch） | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），供 `dev:lan` 或无需热重载的受控重启复用 |
 | 局域网体验 | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端一体化拉起后端（`dev:prepared`）与 Vite（`0.0.0.0:51888`），勿与 `pnpm dev:server` 同时运行以免端口冲突 |
 
 启动后可执行 `curl http://127.0.0.1:51868/api/health` 核验返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（FHIR 元数据位于 `/fhir/R5/metadata`，需登录后访问）。全部合成岗位账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`）：

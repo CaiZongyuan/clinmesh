@@ -72,6 +72,15 @@ function packCacheKey(packId: string, version: string): string {
   return `${packId}@${version}`
 }
 
+const NHSA_MEDICATION_PRODUCT_SYSTEM = 'urn:clinmesh:reference:nhsa-medication-product'
+
+function requiredMedicationCodingsForPack(
+  pack: CompiledHospitalPack,
+): readonly { readonly system: string; readonly code: string }[] {
+  return [...new Set(pack.catalog.baselineMedications.map(med => med.referenceProductCode))]
+    .map(code => ({ system: NHSA_MEDICATION_PRODUCT_SYSTEM, code }))
+}
+
 export interface HospitalPackServiceOptions {
   readonly initialPack?: CompiledHospitalPack
   readonly initialPackDir?: string
@@ -204,6 +213,7 @@ export class HospitalPackService implements HospitalCatalogPort {
 
   #resolveReferenceSnapshots(
     referenceBinding: { readonly packId: string; readonly version: string } | undefined,
+    requiredMedicationCodings: readonly { readonly system: string; readonly code: string }[],
     fallbackMedications: readonly ReferenceMedicationProduct[],
     fallbackServices: readonly ReferenceMedicalService[],
     fallbackValueSets: readonly ReferenceValueSetEntry[],
@@ -307,7 +317,9 @@ export class HospitalPackService implements HospitalCatalogPort {
           || item.releaseId === packId,
       )
       if (matched !== undefined) {
-        const releaseMeds = this.#referenceDataReader.medicationProducts(matched.releaseId)
+        const releaseMeds = requiredMedicationCodings.length === 0
+          ? []
+          : this.#referenceDataReader.medicationProducts(matched.releaseId, requiredMedicationCodings)
         const releaseServices = this.#referenceDataReader.medicalServices(matched.releaseId)
         const releaseValueSets = this.#referenceDataReader.valueSetEntries(matched.releaseId)
         return {
@@ -335,6 +347,7 @@ export class HospitalPackService implements HospitalCatalogPort {
     const refBinding = this.#resolveWorkspaceReferenceBinding(workspaceId)
     const resolvedRef = this.#resolveReferenceSnapshots(
       refBinding,
+      requiredMedicationCodingsForPack(activePack),
       medicationProducts,
       medicalServices,
       valueSetEntries,
@@ -380,6 +393,7 @@ export class HospitalPackService implements HospitalCatalogPort {
 
     const resolvedRef = this.#resolveReferenceSnapshots(
       refBinding,
+      requiredMedicationCodingsForPack(boundPack),
       medicationProducts,
       medicalServices,
       valueSetEntries,

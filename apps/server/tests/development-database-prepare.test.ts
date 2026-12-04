@@ -95,9 +95,11 @@ describe('development database preparation', () => {
     expect(turboConfig.tasks.build?.outputs).toContain('dist/**')
 
     expect(rootPackageJson.scripts['dev:server']).toBe('pnpm --filter @clinmesh/server dev')
+    expect(rootPackageJson.scripts['dev:server:fast']).toBe('pnpm --filter @clinmesh/server dev:fast')
 
     for (const [scriptName, expectedPrepare, expectWatch] of [
       ['dev', 'pnpm db:prepare', true],
+      ['dev:fast', 'pnpm db:prepare --migrations-only', true],
       ['dev:prepared', 'pnpm db:prepare --migrations-only', false],
     ] as const) {
       const script = serverPackageJson.scripts[scriptName]

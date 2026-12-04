@@ -6,6 +6,7 @@ import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clin
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
+import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
 import {
@@ -25,6 +26,7 @@ function boundedPositiveIntEnv(defaultValue: number, min: number, max: number) {
 export const guidelineNonCommercialUseSchema = z.enum(['true', 'false']).default('false').transform(value => value === 'true')
 export const guidelineDeploymentPolicySchema = z.enum(['default', 'internal-testing']).default('default')
 export const guidelineLocalEvaluationSchema = guidelineNonCommercialUseSchema
+export const referenceVerifyModeSchema = z.enum(['metadata', 'full']).default('metadata')
 
 const httpUrlSchema = z.url().refine((value) => {
   const protocol = new URL(value).protocol
@@ -74,6 +76,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_PUBLIC_ORIGIN: z.url().optional(),
   CLINMESH_REFERENCE_DATABASE_PATH: z.string().trim().min(1).optional(),
   CLINMESH_REFERENCE_RELEASE_ID: z.string().trim().min(1).max(256).optional(),
+  CLINMESH_REFERENCE_VERIFY_MODE: referenceVerifyModeSchema,
   CLINMESH_TRUSTED_ORIGINS: z.string().trim().min(1).optional(),
   CLINMESH_WEB_ROOT: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_ENV_FILE: z.string().trim().min(1).optional(),
@@ -202,6 +205,7 @@ export interface ServerConfig {
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
+  referenceVerifyMode: ReferenceDatabaseVerifyMode
   trustedOrigins: string[]
   voice?: {
     bailianToken?: string
@@ -375,6 +379,7 @@ export function readServerConfig(
       ? {}
       : { referenceDatabasePath: parsed.CLINMESH_REFERENCE_DATABASE_PATH }),
     ...(referenceReleaseId === undefined ? {} : { referenceReleaseId }),
+    referenceVerifyMode: parsed.CLINMESH_REFERENCE_VERIFY_MODE,
     trustedOrigins,
     ...(hasVoiceConfig
       ? {

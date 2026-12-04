@@ -51,7 +51,10 @@ const runtime = await createClinMeshRuntime({
   migrationMode: 'verify',
   ...(config.referenceDatabasePath === undefined
     ? {}
-    : { referenceDatabasePath: config.referenceDatabasePath }),
+    : {
+        referenceDatabasePath: config.referenceDatabasePath,
+        referenceDatabaseVerifyMode: config.referenceVerifyMode,
+      }),
   trustedOrigins: config.trustedOrigins,
   ...(config.voice === undefined ? {} : { voice: config.voice }),
   voiceLimits: config.voiceLimits,

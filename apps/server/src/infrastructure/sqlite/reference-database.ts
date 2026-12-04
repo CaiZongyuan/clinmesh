@@ -57,11 +57,17 @@ export interface ReferenceMigrationResult {
   schemaVersion: number
 }
 
+export type ReferenceDatabaseVerifyMode = 'full' | 'metadata'
+
 export interface ReferenceDatabaseDiagnostics {
   integrity: string
   releaseCount: number
   schemaVersion: number
 }
+
+const systemVersionRowSchema = z.object({
+  system_version: z.string(),
+})
 
 export interface ReferenceImportResult extends Omit<ReferenceDataReleaseSummary, 'sources' | 'status' | 'schemaVersion' | 'createdAt'> {
   created: boolean
@@ -592,10 +598,11 @@ function valueSetEntryRows(
 export function listReferenceMedicationProducts(
   database: ReferenceDatabase,
   releaseId: string,
-  codings?: readonly { code: string; system: string; version: string }[],
+  codings?: readonly { code: string; system: string; version?: string }[],
 ): ReferenceMedicationProduct[] {
   verifyReferenceMigrations(database)
   if (codings !== undefined) {
+    if (codings.length === 0) return []
     const lookup = database.driver.prepare(`
       SELECT product_id, system, system_version, code, generic_name, brand_name,
         dosage_form, strength, package_description, manufacturer, approval_number,
@@ -603,11 +610,44 @@ export function listReferenceMedicationProducts(
       FROM reference_medication_product
       WHERE release_id = ? AND system = ? AND system_version = ? AND code = ?
     `)
+    const firstVersionQuery = database.driver.prepare(`
+      SELECT system_version
+      FROM reference_medication_product
+      WHERE release_id = ? AND system = ?
+      ORDER BY system_version ASC
+      LIMIT 1
+    `)
+    const nextVersionQuery = database.driver.prepare(`
+      SELECT system_version
+      FROM reference_medication_product
+      WHERE release_id = ? AND system = ? AND system_version > ?
+      ORDER BY system_version ASC
+      LIMIT 1
+    `)
+    const versionsBySystem = new Map<string, string[]>()
+    const versionsForSystem = (system: string): string[] => {
+      const cached = versionsBySystem.get(system)
+      if (cached !== undefined) return cached
+      const versions: string[] = []
+      let current = firstVersionQuery.get(releaseId, system)
+      while (current !== undefined) {
+        const version = systemVersionRowSchema.parse(current).system_version
+        versions.push(version)
+        current = nextVersionQuery.get(releaseId, system, version)
+      }
+      versionsBySystem.set(system, versions)
+      return versions
+    }
     return codings.flatMap((coding) => {
-      const row = lookup.get(releaseId, coding.system, coding.version, coding.code)
-      return row === undefined
-        ? []
-        : [mapMedicationProductRow(medicationProductDatabaseRowSchema.parse(row))]
+      const versions = coding.version !== undefined
+        ? [coding.version]
+        : versionsForSystem(coding.system)
+      return versions.flatMap((version) => {
+        const row = lookup.get(releaseId, coding.system, version, coding.code)
+        return row === undefined
+          ? []
+          : [mapMedicationProductRow(medicationProductDatabaseRowSchema.parse(row))]
+      })
     }).map(({ sourceId: _sourceId, ...product }) => product)
   }
   return medicationProductRows(database, releaseId).map(({ sourceId: _sourceId, ...product }) => (
@@ -2143,8 +2183,32 @@ function streamMappedRows<RawRow, Mapped extends { sourceId: string }>(input: {
   }
 }
 
-export function verifyReferenceDatabase(database: ReferenceDatabase): ReferenceDatabaseDiagnostics {
+function verifyReferenceMetadata(database: ReferenceDatabase): ReferenceDataReleaseList {
+  verifyOfflineInventories(database)
+  const releases = readReferenceDataReleases(database)
+  for (const release of releases.items) {
+    referenceDataReleaseSummarySchema.parse(release)
+    if (release.sourceCount !== release.sources.length) {
+      throw new Error(`Reference Data Release source count mismatch: ${release.releaseId}`)
+    }
+  }
+  return releases
+}
+
+export function verifyReferenceDatabase(
+  database: ReferenceDatabase,
+  options: { readonly mode?: ReferenceDatabaseVerifyMode } = {},
+): ReferenceDatabaseDiagnostics {
+  const mode = options.mode ?? 'full'
   const migration = verifyReferenceMigrations(database)
+  if (mode === 'metadata') {
+    const releases = verifyReferenceMetadata(database)
+    return {
+      integrity: 'skipped',
+      releaseCount: releases.items.length,
+      schemaVersion: migration.schemaVersion,
+    }
+  }
   const integrity = String(database.driver.pragma('integrity_check', { simple: true }))
   if (integrity !== 'ok') throw new Error(`Reference database integrity check failed: ${integrity}`)
   const foreignKeyViolations = z.array(foreignKeyViolationRowSchema)
@@ -2155,13 +2219,8 @@ export function verifyReferenceDatabase(database: ReferenceDatabase): ReferenceD
       `Reference database foreign key check failed: ${violation.table}->${violation.parent}`,
     )
   }
-  verifyOfflineInventories(database)
-  const releases = readReferenceDataReleases(database)
+  const releases = verifyReferenceMetadata(database)
   for (const release of releases.items) {
-    referenceDataReleaseSummarySchema.parse(release)
-    if (release.sourceCount !== release.sources.length) {
-      throw new Error(`Reference Data Release source count mismatch: ${release.releaseId}`)
-    }
     const counts = {
       conceptCount: 0,
       laboratoryDefinitionCount: 0,
