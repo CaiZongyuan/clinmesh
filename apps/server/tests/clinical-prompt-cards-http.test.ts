@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
@@ -1522,5 +1522,68 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     expect(missingItemRes.status).toBe(404)
     expect(apiErrorSchema.parse(await missingItemRes.json()).error.code).toBe('CLINICAL_PROMPT_RULE_OUT_ITEM_NOT_FOUND')
+  })
+
+  it('deduplicates guideline readReferences within a single prompt request and never caches across requests when an in-memory proxy retracts a source', async () => {
+    const { fixture } = await setupFixture({ withGuidelineCorpus: true })
+    const visit = await createOutpatientVisit(fixture, '胸闷胸痛待查', 'male')
+    const { epoch, virtualTime, workspaceId } = currentScope(fixture)
+    const scope = { epoch, workspaceId } as const
+    const baselineIso = new Date(Date.parse(virtualTime) - 3_600_000).toISOString()
+
+    fixture.runtime.fhir.create(scope, {
+      clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/condition-clinical' }] },
+      code: { coding: [{ code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', system: 'http://hl7.org/fhir/sid/icd-10' }], text: '冠状动脉粥样硬化性心脏病' },
+      encounter: { reference: `Encounter/${visit.encounterId}` },
+      id: `cond-dedupe-${randomUUID()}`,
+      recordedDate: baselineIso,
+      resourceType: 'Condition',
+      subject: { reference: `Patient/${visit.patientId}` },
+      verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status' }] },
+    })
+
+    const originalReadReferences = GuidelineCorpus.prototype.readReferences
+    const seenKeys: string[] = []
+    let simulateRetracted = false
+    const spy = vi.spyOn(GuidelineCorpus.prototype, 'readReferences').mockImplementation(function (this: GuidelineCorpus, references, options) {
+      for (const ref of references) {
+        seenKeys.push(JSON.stringify([options?.population ?? null, ref.sourceId, ref.version, ref.sha256, ref.page]))
+      }
+      if (simulateRetracted) {
+        return {
+          guidelines: [],
+          missing: references.map(ref => ({ page: ref.page, reason: 'simulated-in-memory-retraction', sourceId: ref.sourceId, status: 'withheld' as const })),
+          revision: 'simulated-retracted',
+        }
+      }
+      return originalReadReferences.call(this, references, options)
+    })
+
+    try {
+      // Request 1: historical replay + reevaluateWithLatestKnowledge triggers multiple verification passes inside one request
+      const firstBundle = await fixture.read(
+        'doctor',
+        `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open&asOf=${encodeURIComponent(baselineIso)}&reevaluateWithLatestKnowledge=true`,
+        clinicalPromptBundleSchema,
+      )
+      expect(seenKeys.length).toBeGreaterThan(0)
+      // Every unique (population, sourceId, version, sha256, page) must be read at most ONCE within the single request
+      expect(seenKeys.length).toBe(new Set(seenKeys).size)
+      expect(firstBundle.cards.some(card => card.packId === 'coronary-cad')).toBe(true)
+
+      // Request 2: flip in-memory retraction WITHOUT touching SQLite -> must take effect immediately (no cross-request app cache)
+      const callsBeforeRetract = seenKeys.length
+      simulateRetracted = true
+      const secondBundle = await fixture.read(
+        'doctor',
+        `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+        clinicalPromptBundleSchema,
+      )
+      expect(seenKeys.length).toBeGreaterThan(callsBeforeRetract)
+      // Cited knowledge cards must be blocked when the in-memory proxy simulates retraction
+      expect(secondBundle.cards.every(card => card.source.citation === undefined)).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

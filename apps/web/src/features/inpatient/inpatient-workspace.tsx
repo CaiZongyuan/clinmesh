@@ -34,6 +34,7 @@ import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-gro
 import { ChevronDownIcon, RefreshCwIcon } from 'lucide-react'
 import { useInpatientRecordContinuation } from './inpatient-record-continuation.tsx'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
+import { invalidateDiseasePackSubjectQueries } from '../cds/index.ts'
 
 export { yuanToFen } from '../../shell/workspace-format.ts'
 
@@ -98,7 +99,10 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   const availableWards = (catalog.data?.wards ?? []).filter(ward => ward.acceptingAdmissions !== false)
   const receivingWardId = route === 'outpatient' ? wardId ?? referral?.wardId ?? null : wardId ?? (availableWards.length === 1 ? availableWards[0]!.id : null)
   const receivingWard = catalog.data?.wards.find(ward => ward.id === receivingWardId)
-  const refresh = () => Promise.all([client.invalidateQueries({ queryKey: ['inpatient'] }), client.invalidateQueries({ queryKey: ['scenario', 'virtual-time'] })])
+  const refresh = () => {
+    void invalidateDiseasePackSubjectQueries(client, { kind: 'inpatient' })
+    return Promise.all([client.invalidateQueries({ queryKey: ['inpatient'] }), client.invalidateQueries({ queryKey: ['scenario', 'virtual-time'] })])
+  }
   const write = useInpatientWriteIntent(session, async (command, response) => {
     const handedTo = zh ? '已交给病区护士接诊并分床' : 'Handed to the ward nurse to receive and assign a bed'
     if (command.operation === 'inpatient.admission.register') {

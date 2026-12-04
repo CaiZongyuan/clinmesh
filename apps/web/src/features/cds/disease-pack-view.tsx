@@ -34,7 +34,7 @@ export function PackRowDismissForm({ locale, onCancel, onSubmit, pending = false
     <ClinicalOverrideFields disabled={pending} id={id} locale={locale} reasonLabel={zh ? '不采纳原因' : 'Dismissal reason'} note={note} reason={reason} setNote={setNote} setReason={setReason} />
     <div className="flex flex-wrap items-center justify-end gap-2">
       <Button disabled={pending} onClick={onCancel} size="sm" type="button" variant="outline">{zh ? '取消' : 'Cancel'}</Button>
-      <Button disabled={pending || !parsed.success} onClick={() => { if (parsed.success) onSubmit(parsed.data) }} size="sm" type="button">
+      <Button data-agent-confirm={zh ? '确认不采纳临床提示' : 'Confirm clinical prompt dismissal'} disabled={pending || !parsed.success} onClick={() => { if (parsed.success) onSubmit(parsed.data) }} size="sm" type="button">
         {zh ? '确认不采纳' : 'Confirm dismissal'}
       </Button>
     </div>

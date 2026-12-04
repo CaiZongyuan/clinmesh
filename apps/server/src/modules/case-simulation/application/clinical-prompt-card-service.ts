@@ -30,7 +30,6 @@ import {
   type ReviewedInvestigationService,
 } from '@clinmesh/contracts/investigation-billing'
 import type {
-  KnowledgeAnchorCitation,
   KnowledgeVersionComparison,
 } from '@clinmesh/contracts/knowledge-claims'
 import { medicationSafetyRuleSchema } from '@clinmesh/contracts/medication-safety'
@@ -92,6 +91,10 @@ import { DsapRepository, type PromptCardDismissalRow } from '../infra/dsap-repos
 import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
+import {
+  createRequestScopedPassageVerifier,
+  type RequestGuidelineReadCache,
+} from './guideline-anchor-verifier.ts'
 
 export interface ClinicalPromptCardReadPort {
   findOutpatientCaseByEncounter(
@@ -487,8 +490,9 @@ export class ClinicalPromptCardService {
       asOf,
       includeSuperseded: false,
     })
+    const verificationCache: RequestGuidelineReadCache = new Map()
     const { evaluatedPacks, riskTagsByPackId, retiredClaimIds, snapshotVersionsByPackId } =
-      this.#evaluatePacksForSubject(input.context, input.subject, ledger, asOf)
+      this.#evaluatePacksForSubject(input.context, input.subject, ledger, asOf, verificationCache)
     const effectiveInpatient = input.inpatient ?? this.#inpatient
     const needsMedicationContext = (
       input.medicationCandidatesByCardId !== undefined && input.medicationCandidatesByCardId.size > 0
@@ -522,7 +526,7 @@ export class ClinicalPromptCardService {
       medicationCatalog,
       ...(scores === undefined ? {} : { renal: renalFactFromScores(scores) }),
       retiredOrInactiveClaimIds: retiredClaimIds,
-      verifySourcePassage: this.#sourceVerifier(input.context, input.subject.patientId, asOf),
+      verifySourcePassage: this.#sourceVerifier(input.context, input.subject.patientId, asOf, verificationCache),
     })
 
     const auditedBlocks = input.recordAudit === false
@@ -794,41 +798,18 @@ export class ClinicalPromptCardService {
     context: ActorContext,
     patientId: string,
     asOf: string,
+    cache?: RequestGuidelineReadCache,
   ): KnowledgePassageVerifier {
     const patient = this.#fhir.read(context, 'Patient', patientId)
     const birthDate = patient.resourceType === 'Patient' && typeof patient.birthDate === 'string'
       ? patient.birthDate
       : undefined
     const population = resolvePatientGuidelinePopulation(birthDate, asOf)
-    return (anchor: KnowledgeAnchorCitation) => {
-      if (this.#guidelines === undefined) {
-        return { reason: 'guideline-corpus-unavailable', valid: false }
-      }
-      const read = this.#guidelines.readReferences(
-        [{ page: anchor.page, sha256: anchor.sha256, sourceId: anchor.sourceId, version: anchor.version }],
-        { population },
-      )
-      if (read.missing.length > 0) {
-        return { reason: read.missing[0]!.reason, valid: false }
-      }
-      const matched = read.guidelines.filter(item => (
-        item.sourceHash === anchor.sha256
-        && item.version === anchor.version
-        && (
-          anchor.locator === undefined
-          || item.locator === anchor.locator
-          || item.locator.startsWith(`${anchor.locator}；`)
-          || item.locator.startsWith(`${anchor.locator};`)
-        )
-      ))
-      if (matched.length === 0) {
-        return { reason: 'passage-locator-mismatch', valid: false }
-      }
-      return {
-        passageText: matched.map(item => item.text).join('\n'),
-        valid: true,
-      }
-    }
+    return createRequestScopedPassageVerifier({
+      cache,
+      guidelines: this.#guidelines,
+      population,
+    })
   }
 
   #buildMedicationCatalog(context: Pick<ActorContext, 'workspaceId' | 'epoch'>): Map<string, PromptMedicationDescriptor> {
@@ -1171,6 +1152,7 @@ export class ClinicalPromptCardService {
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
     ledger: ClinicalFactLedger,
     asOf: string,
+    verificationCache?: RequestGuidelineReadCache,
   ): {
     evaluatedPacks: EvaluatedPackForPromptBuild[]
     retiredClaimIds: Set<string>
@@ -1187,7 +1169,7 @@ export class ClinicalPromptCardService {
     const snapshotVersionsByPackId = new Map<string, string>()
     const retiredClaimIds = new Set<string>()
     const riskTagsByPackId = new Map<string, ClinicalPromptRiskTag[]>()
-    const verifySourcePassage = this.#sourceVerifier(context, subject.patientId, asOf)
+    const verifySourcePassage = this.#sourceVerifier(context, subject.patientId, asOf, verificationCache)
 
     for (const effective of this.#diseasePacks.registry.listEffective()) {
       const packId = effective.pack.manifest.id
@@ -1524,6 +1506,7 @@ export class ClinicalPromptCardService {
     subject: PromptSubject
     systemBackgroundRefresh?: boolean | undefined
     timing: ClinicalPromptTiming
+    verificationCache?: RequestGuidelineReadCache | undefined
   }): {
     blockedRecords: ClinicalPromptSafetyBlock[]
     cards: ClinicalPromptCard[]
@@ -1532,12 +1515,13 @@ export class ClinicalPromptCardService {
     pendingIndications: ClinicalQualityPendingIndication[]
     snapshotVersionsByPackId: Map<string, string>
   } {
+    const verificationCache = input.verificationCache ?? new Map()
     const ledger = this.#factLedger.buildInternalLedger(input.context, input.subject, {
       asOf: input.asOf,
       includeSuperseded: false,
     })
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(input.context, input.subject.patientId)
-    const { evaluatedPacks } = this.#evaluatePacksForSubject(input.context, input.subject, ledger, input.asOf)
+    const { evaluatedPacks } = this.#evaluatePacksForSubject(input.context, input.subject, ledger, input.asOf, verificationCache)
     const medicationCatalog = this.#buildMedicationCatalog(input.context)
     const { classesByTemplateId: templateClassesByTemplateId, itemsByTemplateId: templateMedicationItemsByTemplateId } =
       this.#resolveTemplateMedicationMaps(medicationCatalog)
@@ -1565,7 +1549,7 @@ export class ClinicalPromptCardService {
       input.asOf,
       input.inpatient,
     )
-    const verifySourcePassage = this.#sourceVerifier(input.context, input.subject.patientId, input.asOf)
+    const verifySourcePassage = this.#sourceVerifier(input.context, input.subject.patientId, input.asOf, verificationCache)
     const resolveCatalogItemForCodes = this.#buildOrderCatalogLookup(input.context)
 
     const built = buildTimingPromptCards({
@@ -1675,6 +1659,7 @@ export class ClinicalPromptCardService {
     const baselineAsOf = query.asOf ?? virtualNow
 
     const isHistoricalReadOnly = query.asOf !== undefined
+    const verificationCache: RequestGuidelineReadCache = new Map()
     const baseline = this.#evaluateSingleSnapshotPass({
       asOf: baselineAsOf,
       context,
@@ -1685,6 +1670,7 @@ export class ClinicalPromptCardService {
       subject,
       systemBackgroundRefresh,
       timing,
+      verificationCache,
     })
 
     let workingCards = baseline.cards
@@ -1703,14 +1689,15 @@ export class ClinicalPromptCardService {
         recordAudit: persistSnapshot && !isHistoricalReadOnly,
         subject,
         timing,
+        verificationCache,
       })
       activeEvaluatedPacks = latest.evaluatedPacks
       blockedRecords = [...baseline.blockedRecords, ...latest.blockedRecords]
       pendingIndications = latest.pendingIndications
 
       const comparisonsByPack = new Map<string, KnowledgeVersionComparison>()
-      const verifyLatest = this.#sourceVerifier(context, subject.patientId, virtualNow)
-      const verifyBaseline = this.#sourceVerifier(context, subject.patientId, baselineAsOf)
+      const verifyLatest = this.#sourceVerifier(context, subject.patientId, virtualNow, verificationCache)
+      const verifyBaseline = this.#sourceVerifier(context, subject.patientId, baselineAsOf, verificationCache)
       const baselineEncounterMap = this.#diseasePacks.resolvePatientEncounterMap(context, subject.patientId)
 
       for (const item of latest.evaluatedPacks) {
@@ -1760,6 +1747,7 @@ export class ClinicalPromptCardService {
       }
     } else if (query.asOf !== undefined) {
       const latestSnapshotVersions = new Map<string, string>()
+      const verifyLatest = this.#sourceVerifier(context, subject.patientId, virtualNow, verificationCache)
       for (const item of baseline.evaluatedPacks) {
         const snapshots = item.effective.pack.knowledgeSnapshots ?? []
         if (snapshots.length === 0) continue
@@ -1769,7 +1757,7 @@ export class ClinicalPromptCardService {
           packId: item.effective.pack.manifest.id,
           packVersion: item.effective.pack.manifest.version,
           snapshots,
-          verifySourcePassage: this.#sourceVerifier(context, subject.patientId, virtualNow),
+          verifySourcePassage: verifyLatest,
           vocabulary: item.vocabulary,
         }).snapshotVersion
         latestSnapshotVersions.set(item.effective.pack.manifest.id, latestVer)
