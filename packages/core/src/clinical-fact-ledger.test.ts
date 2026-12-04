@@ -9,6 +9,7 @@ import {
   transcribeLocalFhirFacts,
   transcribeVisibleSourceHistoryFacts,
 } from './clinical-fact-ledger.ts'
+import { evaluatePackTrigger } from './disease-pack.ts'
 
 describe('clinical-fact-ledger core transcription and evaluation', () => {
   it('transcribes all 8 categories, extracts Observation.component vitals, excludes drafts and narrative docs', () => {
@@ -743,5 +744,59 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     expect(formatShanghaiDateBucket('2026-08-24T09:00:00+08:00')).toBe('2026-08-24')
     expect(formatShanghaiDateBucket('not-a-date')).toBe('not-a-date')
     expect(formatShanghaiDateBucket('bad')).toBe('日期未知')
+  })
+  it('transcribes R5 medication.concept and medication.reference alongside R4 medicationCodeableConcept', () => {
+    const drugConcept = 'urn:clinmesh:reference:drug-concept'
+    const local = transcribeLocalFhirFacts({
+      medications: [
+        {
+          authoredOn: '2026-08-24T08:00:00+08:00',
+          id: 'med-r5-concept',
+          medication: { concept: { coding: [{ code: 'CM-DRUG-HEPARIN', display: '肝素钠注射液', system: drugConcept }] } },
+          resourceType: 'MedicationRequest',
+          status: 'active',
+        },
+        {
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          id: 'med-r5-reference',
+          medication: { reference: { reference: 'Medication/medication-surgical-lidocaine', display: '利多卡因注射液' } },
+          resourceType: 'MedicationAdministration',
+          status: 'completed',
+        },
+        {
+          authoredOn: '2026-08-24T08:00:00+08:00',
+          id: 'med-r4',
+          medicationCodeableConcept: { coding: [{ code: 'aspirin', display: '阿司匹林' }] },
+          resourceType: 'MedicationRequest',
+          status: 'active',
+        },
+      ],
+    })
+    const byRecord = new Map(local.filter(fact => fact.category === 'medication').map(fact => [fact.provenance.recordId, fact.itemCode]))
+    expect(byRecord.get('med-r5-concept')).toEqual({ code: 'CM-DRUG-HEPARIN', display: '肝素钠注射液', system: drugConcept })
+    expect(byRecord.get('med-r5-reference')?.display).toBe('利多卡因注射液')
+    expect(byRecord.get('med-r4')?.display).toBe('阿司匹林')
+    const ledger = evaluateClinicalFactLedger({
+      candidates: local,
+      evaluatedAsOf: '2026-08-24T10:00:00+08:00',
+      patientId: 'pat-1',
+      patientSex: 'male',
+      subjectId: 'case-1',
+      subjectKind: 'outpatient',
+    })
+    const heparinTrigger = evaluatePackTrigger({ category: 'medication', itemCodes: ['CM-DRUG-HEPARIN'], kind: 'fact', presence: 'present', requireEligible: true }, ledger)
+    expect(heparinTrigger.matched).toBe(true)
+
+    const external = transcribeVisibleSourceHistoryFacts({
+      entries: [{
+        clinical: { medication: { concept: { coding: [{ code: 'CM-DRUG-WARFARIN', display: '华法林钠片', system: drugConcept }] } } },
+        clinicalDate: '2026-08-10T09:00:00+08:00',
+        entryId: 'vh-med-r5',
+        resourceType: 'MedicationStatement',
+        sourceReference: 'MedicationStatement/ext-warfarin',
+        title: '外院华法林',
+      }],
+    })
+    expect(external.find(fact => fact.category === 'medication')?.itemCode).toEqual({ code: 'CM-DRUG-WARFARIN', display: '华法林钠片', system: drugConcept })
   })
 })

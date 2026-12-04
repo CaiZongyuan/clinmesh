@@ -528,6 +528,10 @@ export interface FhirMedicationLike {
   resourceType: 'MedicationRequest' | 'MedicationAdministration' | 'MedicationDispense'
   id: string
   status: string
+  medication?: {
+    concept?: FhirCodeableConceptLike | undefined
+    reference?: { reference?: string | undefined; display?: string | undefined } | undefined
+  } | undefined
   medicationCodeableConcept?: FhirCodeableConceptLike
   medicationReference?: { display?: string }
   authoredOn?: string
@@ -593,6 +597,10 @@ export interface VisibleSourceClinicalLike extends VisibleSourceObservationField
   effectiveDateTime?: string | undefined
   effectivePeriod?: { start?: string | undefined; end?: string | undefined } | undefined
   issued?: string | undefined
+  medication?: {
+    concept?: FhirCodeableConceptLike | undefined
+    reference?: { display?: string | undefined } | undefined
+  } | undefined
   medicationCodeableConcept?: FhirCodeableConceptLike | undefined
   medicationReference?: { display?: string | undefined } | undefined
   occurrenceDateTime?: string | undefined
@@ -1410,10 +1418,11 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     if (med.status === 'draft' || med.status === 'unknown') continue
     const recordStatus: ClinicalFactRecordStatus = med.status === 'entered-in-error' ? 'entered-in-error' : 'final'
     const recordVersion = med.meta?.versionId ?? '1'
+    const concept = med.medication?.concept ?? med.medicationCodeableConcept
     const { itemCode } = pickCodingConcept(
-      med.medicationCodeableConcept,
+      concept,
       med.id,
-      med.medicationReference?.display ?? med.medicationCodeableConcept?.text ?? med.id,
+      med.medication?.reference?.display ?? med.medicationReference?.display ?? concept?.text ?? med.id,
     )
     const dosageText = med.dosageInstruction?.map(d => d.text).filter(Boolean).join(' ')
       || med.dosage?.text
@@ -1716,7 +1725,11 @@ export function transcribeVisibleSourceHistoryFacts(
       || entry.resourceType === 'MedicationDispense'
       || entry.resourceType === 'MedicationAdministration'
     ) {
-      const { itemCode } = pickCodingConcept(c.medicationCodeableConcept ?? c.code, entry.sourceReference, c.medicationReference?.display ?? entry.title)
+      const { itemCode } = pickCodingConcept(
+        c.medication?.concept ?? c.medicationCodeableConcept ?? c.code,
+        entry.sourceReference,
+        c.medication?.reference?.display ?? c.medicationReference?.display ?? entry.title,
+      )
       const doseText = c.dosageInstruction?.map((d: { text?: string | undefined }) => d.text).filter(Boolean).join(' ')
       candidates.push({
         factId: buildFactId('clinmesh-visible-source-history', entry.resourceType, entry.sourceReference, recordVersion),
