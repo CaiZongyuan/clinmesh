@@ -8,7 +8,7 @@ import {
   type PreviewDemoResetResponse,
   type PreviewDemoStatusResponse,
 } from '@clinmesh/contracts/scenario'
-import type { ActorContext } from '../../../kernel/index.ts'
+import type { ActorContext, WorkspaceRepository } from '../../../kernel/index.ts'
 import type { BillingPort } from '../../billing/ports.ts'
 import type { CdsPort } from '../../cds/ports.ts'
 import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
@@ -47,6 +47,7 @@ export interface PreviewDemoServiceDeps {
   readonly pharmacy: PharmacyPort
   readonly previewMode: boolean
   readonly workspaceId: string
+  readonly workspaces: WorkspaceRepository
 }
 
 const PREVIEW_CASE_SPECS = [
@@ -271,8 +272,37 @@ export class PreviewDemoService {
   }
 
   async #bootstrapIfEmpty(): Promise<readonly PreviewDemoCaseEntry[]> {
-    const probeActor = this.#makeSeededActor(this.#deps.workspaceId, 'epoch-1', 'scenario-run-1', 'administrator')
-    const current = this.#deps.caseSimulation.currentScenario(probeActor)
+    const workspaceState = this.#deps.workspaces.getWorkspaceState(this.#deps.workspaceId)
+    const activeEpoch = workspaceState?.activeEpoch ?? null
+    if (activeEpoch === null) {
+      throw new PreviewDemoError('PREVIEW_BOOTSTRAP_FAILED', '未找到活跃工作区数据世代。', 500)
+    }
+    const activeScenarioRunId = this.#deps.workspaces.getActiveScenarioRunId(this.#deps.workspaceId, activeEpoch)
+    if (activeScenarioRunId === undefined) {
+      throw new PreviewDemoError('PREVIEW_BOOTSTRAP_FAILED', '未找到活跃场景运行实例。', 500)
+    }
+
+    const probeActor = this.#makeSeededActor(this.#deps.workspaceId, activeEpoch, activeScenarioRunId, 'administrator')
+    let current = this.#deps.caseSimulation.currentScenario(probeActor)
+
+    // 若现有本地库当前活跃世代是在非 Preview 模式下初始化的（不含 Preview 多科室执业身份），
+    // 自动推进至新的 Preview 数据世代（保留旧世代不可变审计链），确保切换开关即可开箱体验。
+    const previewRoleCheck = this.#deps.workspaces.resolveWorkspaceRoleResources(this.#deps.workspaceId, {
+      locationIds: [],
+      practitionerIds: [previewChiefPhysicianAccount.practitionerId],
+      practitionerRoleIds: ['practitioner-role-preview-cardio-opd'],
+    })
+    const hasPreviewRoles = previewRoleCheck?.resources.has('PractitionerRole/practitioner-role-preview-cardio-opd') === true
+    if (!hasPreviewRoles) {
+      this.#deps.onResetPreviewOverrides?.()
+      current = this.#deps.caseSimulation.resetScenario({
+        clearPatientLibrary: true,
+        context: probeActor,
+        idempotencyKey: `preview-upgrade-epoch-${activeEpoch}-${randomUUID()}`,
+        scenarioRunId: current.scenarioRunId,
+      }).data
+    }
+
     const cacheKey = `${current.workspaceId}:${current.epoch}`
     const cached = this.#casesByEpoch.get(cacheKey)
     if (cached !== undefined && cached.length > 0) return cached

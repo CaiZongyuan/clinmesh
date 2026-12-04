@@ -10,6 +10,7 @@ import {
   doctorQueueSchema,
   issuePrescriptionResponseSchema,
   prescriptionDraftResponseSchema,
+  sessionContextSchema,
 } from '@clinmesh/contracts/his'
 import { inpatientListSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
@@ -390,4 +391,103 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     )
     expect(surgeriesAfterReset.requests.some(item => item.status === 'standby-pci')).toBe(true)
   }, 45_000)
+
+  it('已有非 Preview 本地库（已推进至 epoch-2）开启 Preview 重启时自动切换至新 Preview 世代并保留二次重启幂等性', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-preview-existing-db-'))
+    tempDirs.push(dir)
+    const dbPath = join(dir, 'clinmesh.sqlite')
+    const password = `Test-${randomUUID()}-Aa1!`
+
+    // 1. 先以默认非 Preview 模式建库并推进至 epoch-2（模拟本机已使用过的 .data/clinmesh.sqlite）
+    const nonPreviewRuntime = await createTestClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: dbPath,
+      demoPassword: password,
+      migrationMode: 'apply',
+      previewMode: false,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(nonPreviewRuntime)
+    const adminCookie = await signIn(nonPreviewRuntime, 'admin@demo.clinmesh.local', password)
+    const adminCtx = sessionContextSchema.parse(
+      await (await nonPreviewRuntime.app.request('/api/auth/context', { headers: { cookie: adminCookie } })).json(),
+    )
+    const advanceRes = await nonPreviewRuntime.app.request(
+      `/api/sim/v1/scenario-runs/${adminCtx.actor.scenarioRunId}/actions/reset`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': randomUUID(),
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ clearPatientLibrary: false }),
+      },
+    )
+    expect(advanceRes.status).toBe(200)
+    await nonPreviewRuntime.close()
+    runtimes.pop()
+
+    // 2. 在同一本地库上以 previewMode: true + migrationMode: 'verify' 启动（复现 pnpm dev:server:fast）
+    const previewRuntime1 = await createTestClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: dbPath,
+      demoPassword: password,
+      migrationMode: 'verify',
+      previewMode: true,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(previewRuntime1)
+
+    const linhaiCookie1 = await signIn(previewRuntime1, previewChiefPhysicianAccount.email, password)
+    const ctx1 = sessionContextSchema.parse(
+      await (await previewRuntime1.app.request('/api/auth/context', { headers: { cookie: linhaiCookie1 } })).json(),
+    )
+    expect(ctx1.previewMode).toBe(true)
+    expect(ctx1.availableRoles.some(r => r.id === 'practitioner-role-preview-cardio-opd')).toBe(true)
+    expect(ctx1.availableRoles.some(r => r.id === 'practitioner-role-preview-endo-opd')).toBe(true)
+    expect(ctx1.availableRoles.some(r => r.id === 'practitioner-role-preview-cardio-ward')).toBe(true)
+    const upgradedEpoch = ctx1.actor.epoch
+    expect(upgradedEpoch).not.toBe('epoch-1')
+
+    const status1 = previewDemoStatusResponseSchema.parse(
+      await (await previewRuntime1.app.request('/api/sim/v1/preview/status', { headers: { cookie: linhaiCookie1 } })).json(),
+    )
+    expect(status1.bootstrapped).toBe(true)
+    expect(status1.cases).toHaveLength(4)
+
+    await previewRuntime1.close()
+    runtimes.pop()
+
+    // 3. 再次以 previewMode: true 重启同一本地库：保留已灌入的 Preview 世代，不重复推进新世代
+    const previewRuntime2 = await createTestClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: dbPath,
+      demoPassword: password,
+      migrationMode: 'verify',
+      previewMode: true,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(previewRuntime2)
+
+    const linhaiCookie2 = await signIn(previewRuntime2, previewChiefPhysicianAccount.email, password)
+    const ctx2 = sessionContextSchema.parse(
+      await (await previewRuntime2.app.request('/api/auth/context', { headers: { cookie: linhaiCookie2 } })).json(),
+    )
+    expect(ctx2.actor.epoch).toBe(upgradedEpoch)
+    const status2 = previewDemoStatusResponseSchema.parse(
+      await (await previewRuntime2.app.request('/api/sim/v1/preview/status', { headers: { cookie: linhaiCookie2 } })).json(),
+    )
+    expect(status2.bootstrapped).toBe(true)
+  }, 60_000)
 })

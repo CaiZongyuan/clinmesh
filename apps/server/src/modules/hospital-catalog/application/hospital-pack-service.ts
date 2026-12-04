@@ -76,6 +76,7 @@ function packCacheKey(packId: string, version: string): string {
 export interface HospitalPackServiceOptions {
   readonly initialPack?: CompiledHospitalPack
   readonly initialPackDir?: string
+  readonly preferInitialPack?: boolean
   readonly catalog?: DataCatalogStore
   readonly referenceProvider: ReferenceProviderPort
   readonly referenceDataReader?: ReferenceDataReader
@@ -95,6 +96,7 @@ export class HospitalPackService implements HospitalCatalogPort {
   readonly referenceProvider: ReferenceProviderPort
   readonly #referenceDataReader: ReferenceDataReader | undefined
   readonly #defaultPack: CompiledHospitalPack
+  readonly #preferInitialPack: boolean
   readonly #packsByKey = new Map<string, CompiledHospitalPack>()
   readonly #workspaceActiveKey = new Map<string, string>()
   readonly #epochBindings = new Map<string, EpochPackBinding>()
@@ -109,6 +111,7 @@ export class HospitalPackService implements HospitalCatalogPort {
     this.#activeReferenceReleaseId = options.activeReferenceReleaseId
     this.#now = options.now ?? (() => new Date())
     this.#catalog = options.catalog
+    this.#preferInitialPack = options.preferInitialPack === true
     this.#defaultPack = options.initialPack
       ?? (options.initialPackDir !== undefined
         ? loadHospitalPackFromDir(options.initialPackDir)
@@ -175,6 +178,15 @@ export class HospitalPackService implements HospitalCatalogPort {
   }
 
   getActivePack(workspaceId = 'workspace-demo'): CompiledHospitalPack {
+    if (this.#preferInitialPack) {
+      const overrideKey = this.#workspaceActiveKey.get(workspaceId)
+      if (overrideKey !== undefined) {
+        const override = this.#packsByKey.get(overrideKey)
+        if (override !== undefined) return override
+      }
+      return this.#defaultPack
+    }
+
     if (this.#catalog !== undefined) {
       const scopesToCheck = [workspacePackScope(workspaceId), 'workspace-default']
       for (const scope of scopesToCheck) {

@@ -365,6 +365,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(resolvedInitialHospitalPackDir === undefined
         ? {}
         : { initialPackDir: resolvedInitialHospitalPackDir }),
+      ...(previewMode || options.hospitalPackId !== undefined
+        ? { preferInitialPack: true }
+        : {}),
       ...clockOptions,
     })
     const isMemoryDb = options.databasePath === ':memory:'
@@ -1326,6 +1329,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       pharmacy,
       previewMode,
       workspaceId: 'workspace-demo',
+      workspaces: workspaceRepo,
     })
     if (previewMode) {
       identity.setRoleCaseCountReader(input => previewDemo.readRoleCaseCounts(input))
