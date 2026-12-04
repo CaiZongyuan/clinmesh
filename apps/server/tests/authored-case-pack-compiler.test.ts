@@ -80,6 +80,18 @@ describe('AuthoredCasePackCompiler', () => {
     expect(compiledCardiorenalAuthoredCasePack.cases[4]!.definition.angiography).toBeUndefined()
   })
 
+  it('codes INR results with LOINC only, never with the hospital APTT code 0500203A', () => {
+    const codingSets: Array<ReadonlyArray<{ code?: string }>> = []
+    JSON.stringify(compiledCardiorenalAuthoredCasePack, (key, value: unknown) => {
+      if ((key === 'coding' || key === 'codings') && Array.isArray(value)) codingSets.push(value)
+      return value
+    })
+    const inrCodingSets = codingSets.filter(set => set.some(coding => coding.code === '6301-6'))
+    expect(inrCodingSets.length).toBeGreaterThan(0)
+    for (const set of inrCodingSets) expect(set.map(coding => coding.code)).toEqual(['6301-6'])
+    expect(codingSets.flat().some(coding => coding.code === '0500203A')).toBe(false)
+  })
+
   it('rejects a persona that leaks an undiagnosed hidden condition', () => {
     const baseCase = cardiorenalAuthoredCasePackDefinition.cases[0]!
     expect(() => compileAuthoredCase({
