@@ -367,8 +367,8 @@ describe('OpenUI runtime gating, auto-routing/rollback, reference-only SSE, auth
     expect(observedCalls[0]!.toolNames).toContain('show_widget')
     expect(observedCalls[0]!.toolNames).toContain('show_openui_widget')
     expect(observedCalls[0]!.systemPrompt).toContain('show_openui_widget')
-    expect(observedCalls[0]!.systemPrompt).toContain('主动触发原则')
-    expect(observedCalls[0]!.systemPrompt).toContain('主动先问后做')
+    expect(observedCalls[0]!.systemPrompt).toContain('对话内主动可视化')
+    expect(observedCalls[0]!.systemPrompt).toContain('先问后做')
     expect(JSON.stringify(observedCalls[0]!.tools.get('load_ui_guidelines'))).toContain('openui')
 
     // 2. Explicit 'openui' preference via PATCH propagates across fork, compact, and reset
@@ -391,7 +391,7 @@ describe('OpenUI runtime gating, auto-routing/rollback, reference-only SSE, auth
 
     expect(observedCalls[callIdxBeforeOpenUi]!.toolNames).toContain('show_openui_widget')
     expect(observedCalls[callIdxBeforeOpenUi]!.toolNames).toContain('show_widget')
-    expect(observedCalls[callIdxBeforeOpenUi]!.systemPrompt).toContain('优先智能视图')
+    expect(observedCalls[callIdxBeforeOpenUi]!.systemPrompt).toContain('优先 `show_openui_widget`')
 
     const forkRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/fork`, {
       method: 'POST',

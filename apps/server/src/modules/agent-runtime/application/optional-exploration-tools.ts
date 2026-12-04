@@ -123,19 +123,16 @@ export function buildOptionalExplorationGuidance(input: {
         : '`/data/reference`（医院目录与参考标准）、`/data/guidelines`（临床指南）、`/clinical/read-view`（当前医生可见病例摘要/检验/影像/处方/生命体征）；`/data/lakehouse`、`/data/catalog` 与管理员病例包目录仅限管理员'
 
     sections.push([
-      '## 可选能力：Mirage 只读虚拟文件系统探索（`agent-mirage` 已启用）',
-      '- 可调用 `mirage_status` 查看当前挂载状态与角色权限范围，调用 `mirage_exec({ command })` 在只读沙箱中执行标准只读命令（`ls`、`find`、`grep`、`cat`、`head`、`wc` 等）或虚拟 `clinmesh ops list` / `clinmesh ops describe <opId>`。',
-      `- 当前角色（\`${input.roleCode}\`）可访问的只读挂载点：${mountSummary}。`,
-      '- 严格红线：全部挂载点均为只读（禁止任何文件写操作），`Case Truth`、未揭示 `Hidden Fact` 与明文凭据已被多层硬隐藏；`mirage_exec` 处于严格只读探索模式，已禁用 `clinmesh ops run`（仅允许 VFS 只读浏览及 `clinmesh ops list` / `clinmesh ops describe`），任何患者范围的 HIS 读写与高危正式提交必须使用原生 HIS 作用域工具与审批确认流程。',
+      '## 可选能力：Mirage 只读虚拟文件系统（`agent-mirage` 已启用）',
+      `- 当前角色（\`${input.roleCode}\`）可访问挂载点：${mountSummary}。`,
+      '- 严格只读探索：禁文件写操作，已禁用 `clinmesh ops run`，`Case Truth`/`Hidden Fact`/凭据已硬隐藏；所有患者范围 HIS 读写与审批须走原生 HIS 工具。',
     ].join('\n'))
   }
 
   if (input.lakehouseActive && isAdmin) {
     sections.push([
-      '## 可选能力：DuckLake 科研湖仓分析（`lakehouse` 已启用 · 仅管理员）',
-      '- 可直接调用 `lakehouse_status` 查看 DuckDB/DuckLake 运行状态，调用 `lakehouse_list_tables` 列出全部 Parquet 宽表、列定义及快照历史（传入 `tableName` 查看该表全部历史版本）。',
-      '- 可调用 `lakehouse_query_table({ tableName, snapshotVersion?, columns?, whereSql?, limit?, offset? })` 查询结构化分析表或按 `snapshotVersion` 执行时间旅行（Time Travel）回溯历史快照。',
-      '- 若当前宽表为空，可说明尚未运行 FHIR→DuckLake 摄取管道（`POST /api/data/v1/lakehouse/pipelines/fhir-to-golden-case`），切勿臆造表数据。',
+      '## 可选能力：DuckLake 科研湖仓（`lakehouse` 已启用 · 仅管理员）',
+      '- 若查询表为空，说明尚未运行 FHIR→DuckLake 摄取管道（`POST /api/data/v1/lakehouse/pipelines/fhir-to-golden-case`），切勿臆造数据。',
     ].join('\n'))
   }
 

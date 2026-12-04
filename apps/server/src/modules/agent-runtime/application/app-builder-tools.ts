@@ -55,11 +55,9 @@ export interface AppBuilderToolsBundle {
 }
 
 export const APP_BUILDER_SYSTEM_PROMPT_GUIDANCE = [
-  '## ClinMesh 自定义临床应用构建器（App Builder）',
-  '- 当用户希望创建、迭代、体检、编译或分析多页自定义临床应用（`/apps`）时，优先调用 `read_clinical_playbook` 阅读 `app-builder-manifest-authoring`、`app-builder-sandbox-tsx` 或对应专病队列 Playbook。',
-  '- 使用 `app_list` / `app_read` 查看当前应用、可用语义分析模型（实时 HIS 视图 + DuckDB 开源专病队列）与现有版本；通过 `app_create_draft` / `app_upsert_draft` 增量编写 Manifest 或 React 19 TSX 源码。',
-  '- 每次修改草稿后务必执行 `app_validate_draft`（若为 `sandbox-tsx` 还需调用 `app_compile_tsx`），根据返回的精确诊断自愈修复直至零 error。',
-  '- 安全红线：应用默认严格只读；严禁绕过 `Clinical Risk Tier` 直接写回正式医嘱，严禁修改任何 `Disease Pack` 临床规则，严禁在 TSX 中使用 `fetch` / `eval` / 外链或访问 `Case Truth`。',
+  '## 自定义临床应用构建器（App Builder · `/apps`）',
+  '- 闭环流程：先用 `read_clinical_playbook` 读对应 Playbook（`app-builder-manifest-authoring` / `app-builder-sandbox-tsx` / 专病队列）→ 创建或更新草稿后必跑 `app_validate_draft`（`sandbox-tsx` 另跑 `app_compile_tsx`）自愈至零 error。',
+  '- 安全红线：应用默认只读；禁绕过 `Clinical Risk Tier` 写医嘱、禁改 `Disease Pack`、禁 TSX 中 `fetch`/`eval`/外链或访问 `Case Truth`。',
 ].join('\n')
 
 function formatJsonOutput(value: unknown, maxChars = 16_000): string {
