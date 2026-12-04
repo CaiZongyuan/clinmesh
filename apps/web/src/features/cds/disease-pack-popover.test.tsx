@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { DiseasePackRuntimeEntry } from '@clinmesh/contracts/disease-pack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { conditionText, DiseasePackPopover } from './disease-pack-popover.tsx'
@@ -36,21 +36,49 @@ function prompts(extra: Record<string, unknown> = {}) {
 
 
 type Call = { body?: unknown; headers?: Record<string, string>; method: string; url: string }
-function setup(options: { packs: DiseasePackRuntimeEntry[]; onPrompts?: (url: string) => unknown }) {
+function setup(options: {
+  failPost?: boolean
+  onPrompts?: (url: string) => unknown | Promise<unknown>
+  packs: DiseasePackRuntimeEntry[]
+}) {
   const calls: Call[] = []
   let packs = options.packs
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     calls.push({ body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers as Record<string, string>, method, url })
     if (method === 'POST') {
-      const { input: body } = JSON.parse(String(init?.body)) as { input: { overrideMode: 'disabled' | 'enabled'; note?: string } }
+      if (options.failPost) {
+        return Response.json({ error: { code: 'DISEASE_PACK_VERSION_CONFLICT', message: '版本冲突' } }, { status: 409 })
+      }
+      const { input: body } = JSON.parse(String(init?.body)) as { input: { overrideMode: 'auto' | 'disabled' | 'enabled'; note?: string } }
       const id = decodeURIComponent(url.split('/disease-packs/')[1]!.split('/')[0]!)
-      packs = packs.map(item => item.packId !== id ? item : { ...item,
-        ...(body.overrideMode === 'disabled' ? { activationStatus: 'inactive' as const, activationReason: 'manual-disabled' as const } : { activationStatus: 'active' as const, activationReason: 'manual-enabled' as const }),
-        manualOverride: body.overrideMode, manualOverrideVersion: item.manualOverrideVersion + 1 })
+      packs = packs.map(item => {
+        if (item.packId !== id) return item
+        if (body.overrideMode === 'auto') {
+          const autoActive = item.matchedTriggers.length > 0
+          const { manualOverrideNote: _omitted, ...rest } = item
+          return {
+            ...rest,
+            activationReason: autoActive ? 'trigger-matched' as const : 'not-triggered' as const,
+            activationStatus: autoActive ? 'active' as const : 'inactive' as const,
+            manualOverride: null,
+            manualOverrideVersion: 0,
+          }
+        }
+        const { exited: _exited, exitReasonZh: _exitReason, manualOverrideNote: _prevNote, ...rest } = item
+        return {
+          ...rest,
+          ...(body.overrideMode === 'disabled'
+            ? { activationReason: 'manual-disabled' as const, activationStatus: 'inactive' as const }
+            : { activationReason: 'manual-enabled' as const, activationStatus: 'active' as const, exited: false }),
+          manualOverride: body.overrideMode,
+          ...(body.note ? { manualOverrideNote: body.note } : {}),
+          manualOverrideVersion: item.manualOverrideVersion + 1,
+        }
+      })
       return Response.json({ auditId: 'a', data: packs.find(item => item.packId === id), effects: [], requestId: 'r', warnings: [] })
     }
-    if (url.includes('/clinical-prompts')) return Response.json(options.onPrompts?.(url) ?? prompts())
+    if (url.includes('/clinical-prompts')) return Response.json(await options.onPrompts?.(url) ?? prompts())
     if (url.endsWith('/disease-packs')) return Response.json({ evaluatedAt: at, packs, subjectId: 'x', subjectKind: 'outpatient' })
     return new Response('{}', { status: 500 })
   }))
@@ -112,7 +140,7 @@ describe('DiseasePackPopover', () => {
     expect(screen.queryByText(/关闭于|分关闭/)).toBeNull()
   })
 
-  it('closes a pack with an optional note, then re-enables it; both writes carry expectedVersion and an idempotency key', async () => {
+  it('closes a pack with an optional note, shows the note, then restores auto evaluation; both writes carry expectedVersion and an idempotency key', async () => {
     const calls = setup({ packs: [entry('pack-a', '甲包')] })
     mount()
     const user = userEvent.setup()
@@ -121,27 +149,180 @@ describe('DiseasePackPopover', () => {
     await user.type(screen.getByLabelText(/关闭说明/), '本次就诊不需要')
     await user.click(screen.getByRole('button', { name: '确认关闭' }))
     await waitFor(() => expect(screen.getAllByText('已关闭').length).toBeGreaterThan(0))
+    expect(screen.getByText('本次就诊不需要')).toBeTruthy()
     const close = calls.find(call => call.method === 'POST')!
     expect(close.url).toBe('/api/his/v1/outpatient/cases/case-1/disease-packs/pack-a/toggle')
     expect(close.body).toEqual({ input: { expectedVersion: 0, note: '本次就诊不需要', overrideMode: 'disabled' } })
     expect(JSON.stringify(close.headers)).toMatch(/idempotency/i)
     expect(screen.getByRole('button', { name: /专病包 0/ })).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '重新启用' }))
+    await user.click(screen.getByRole('button', { name: '恢复自动' }))
     await waitFor(() => expect(screen.getByRole('button', { name: /专病包 1/ })).toBeTruthy())
-    expect(calls.filter(call => call.method === 'POST')[1]!.body).toEqual({ input: { expectedVersion: 1, overrideMode: 'enabled' } })
+    expect(calls.filter(call => call.method === 'POST')[1]!.body).toEqual({ input: { expectedVersion: 1, overrideMode: 'auto' } })
+    expect(screen.queryByText('本次就诊不需要')).toBeNull()
   })
 
-  it('manually enables a pack that was not triggered', async () => {
-    const calls = setup({ packs: [entry('pack-a', '甲包'), entry('pack-c', '丙包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggers: [] })] })
+  it('manually enables an untriggered pack with compact 手动 badge, shows note only when provided, closes form immediately despite slow prompts, and restores auto cleanly', async () => {
+    let releasePrompts!: () => void
+    const slowPrompts = new Promise<unknown>(resolve => { releasePrompts = () => resolve(prompts()) })
+    const calls = setup({
+      onPrompts: () => slowPrompts,
+      packs: [
+        entry('pack-a', '甲包'),
+        entry('pack-c', '丙包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggerIds: [], matchedTriggers: [] }),
+        entry('pack-d', '丁包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggerIds: [], matchedTriggers: [] }),
+      ],
+    })
     mount()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
     await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
     await user.click(screen.getByRole('radio', { name: '丙包' }))
+    await user.type(screen.getByLabelText(/启用说明/), '合并胸闷需关注')
     await user.click(screen.getByRole('button', { name: '启用' }))
+
+    // Form closes & button count updates immediately WITHOUT waiting for slowPrompts!
     await waitFor(() => expect(screen.getByRole('button', { name: /专病包 2/ })).toBeTruthy())
-    expect(calls.find(call => call.method === 'POST')!.url).toContain('/disease-packs/pack-c/toggle')
+    expect(screen.queryByLabelText(/启用说明/)).toBeNull()
+    const blockC = screen.getByRole('region', { name: '丙包' })
+    expect(within(blockC).getByText('手动')).toBeTruthy()
+    expect(within(blockC).getByText('合并胸闷需关注')).toBeTruthy()
+    expect(within(blockC).queryByText('为什么启用')).toBeNull()
+    expect(within(blockC).queryByRole('list')).toBeNull()
+    // Untriggered manually-enabled pack offers 恢复自动 (not 关闭, avoiding lingering disabled stub)
+    expect(within(blockC).queryByRole('button', { name: '关闭' })).toBeNull()
+
+    // Enable 丁包 without a note -> shows 手动 badge only, no extra note line
+    await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
+    await user.click(screen.getByRole('radio', { name: '丁包' }))
+    await user.click(screen.getByRole('button', { name: '启用' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /专病包 3/ })).toBeTruthy())
+    const blockD = screen.getByRole('region', { name: '丁包' })
+    expect(within(blockD).getByText('手动')).toBeTruthy()
+    expect(within(blockD).queryByText('为什么启用')).toBeNull()
+
+    // Restore auto on 丙包 removes it cleanly without leaving 已关闭
+    await user.click(within(blockC).getByRole('button', { name: '恢复自动' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /专病包 2/ })).toBeTruthy())
+    expect(screen.queryByRole('region', { name: '丙包' })).toBeNull()
+    const restoreCall = calls.filter(call => call.method === 'POST').at(-1)!
+    expect(restoreCall.url).toContain('/disease-packs/pack-c/toggle')
+    expect(restoreCall.body).toEqual({ input: { expectedVersion: 1, overrideMode: 'auto' } })
+    releasePrompts()
+  })
+
+  it('exited pack keeps 重新启用 sending overrideMode enabled', async () => {
+    const calls = setup({
+      packs: [entry('pack-a', '甲包', { activationReason: 'pack-exited', activationStatus: 'inactive', exitReasonZh: '已完成排查', exited: true })],
+    })
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /专病包 0/ }))
+    await user.click(screen.getByRole('button', { name: '重新启用' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /专病包 1/ })).toBeTruthy())
     expect(calls.find(call => call.method === 'POST')!.body).toEqual({ input: { expectedVersion: 0, overrideMode: 'enabled' } })
+  })
+
+  it('sticks to button on outer scroll, closes only when button leaves viewport, and resets transient form/error state on close', async () => {
+    setup({ failPost: true, packs: [entry('pack-a', '甲包'), entry('pack-c', '丙包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggers: [] })] })
+    mount()
+    const user = userEvent.setup()
+    const button = await screen.findByRole('button', { name: /专病包 1/ })
+    let rect = { bottom: 100, height: 24, left: 40, right: 140, top: 76, width: 100, x: 40, y: 76, toJSON: () => ({}) }
+    vi.spyOn(button, 'getBoundingClientRect').mockImplementation(() => rect as DOMRect)
+
+    await user.click(button)
+    const dialog = screen.getByRole('dialog', { name: '专病包' })
+    expect(dialog.style.top).toBe('104px')
+
+    // Open sub-form, focus textarea, and fire outer scroll while button moves -> dialog stays open and follows button!
+    await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
+    const noteBox = screen.getByLabelText(/启用说明/)
+    noteBox.focus()
+    rect = { ...rect, bottom: 160, top: 136, y: 136 }
+    fireEvent.scroll(document.body)
+    await waitFor(() => expect(screen.getByRole('dialog', { name: '专病包' }).style.top).toBe('164px'))
+
+    // Trigger a toggle error inside the open popover
+    await user.click(screen.getByRole('radio', { name: '丙包' }))
+    await user.click(screen.getByRole('button', { name: '启用' }))
+    await screen.findByRole('alert')
+
+    // Button scrolls out of viewport -> dialog closes automatically
+    rect = { ...rect, bottom: -10, top: -34, y: -34 }
+    fireEvent.scroll(document.body)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    // Re-open -> adding form & previous error are completely reset!
+    rect = { ...rect, bottom: 100, top: 76, y: 76 }
+    await user.click(button)
+    expect(screen.queryByLabelText(/启用说明/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('marks all high-risk toggle submit buttons with data-agent-confirm, handles single-axis overflow-x clip, and clears post-close mutation errors on reopen', async () => {
+    let rejectPost!: () => void
+    const deferredPost = new Promise<Response>(resolve => {
+      rejectPost = () => resolve(Response.json({ error: { code: 'DISEASE_PACK_VERSION_CONFLICT', message: '版本冲突' } }, { status: 409 }))
+    })
+    const packs = [
+      entry('pack-a', '甲包'),
+      entry('pack-b', '乙包', { activationReason: 'pack-exited', activationStatus: 'inactive', exitReasonZh: '已完成', exited: true }),
+      entry('pack-c', '丙包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggers: [] }),
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return deferredPost
+      if (url.includes('/clinical-prompts')) return Response.json(prompts())
+      if (url.endsWith('/disease-packs')) return Response.json({ evaluatedAt: at, packs, subjectId: 'x', subjectKind: 'outpatient' })
+      return new Response('{}', { status: 500 })
+    }))
+
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <div data-testid="x-clip-wrapper" style={{ overflowX: 'clip', overflowY: 'visible' }}>
+          <DiseasePackPopover canWrite locale="zh-CN" scope={scope} target={outpatient} />
+        </div>
+      </QueryClientProvider>,
+    )
+    const user = userEvent.setup()
+    const wrapper = screen.getByTestId('x-clip-wrapper')
+    const button = await screen.findByRole('button', { name: /专病包 1/ })
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({ bottom: 40, height: 20, left: 0, right: 400, top: 20, width: 400, x: 0, y: 20, toJSON: () => ({}) } as DOMRect)
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue({ bottom: 120, height: 24, left: 40, right: 140, top: 96, width: 100, x: 40, y: 96, toJSON: () => ({}) } as DOMRect)
+
+    // Open trigger must NOT have data-agent-confirm
+    expect(button.hasAttribute('data-agent-confirm')).toBe(false)
+    await user.click(button)
+    // Single-axis overflow-x: clip must NOT close dialog even though button.top (96) > wrapper.bottom (40)
+    fireEvent.scroll(document.body)
+    const dialog = screen.getByRole('dialog', { name: '专病包' })
+    expect(dialog).toBeTruthy()
+
+    // Exited pack 重新启用 carries data-agent-confirm
+    expect(within(dialog).getByRole('button', { name: '重新启用' }).getAttribute('data-agent-confirm')).toContain('乙包')
+
+    // Closing reveal button has no data-agent-confirm, while 确认关闭 submit button does
+    const closeReveal = within(dialog).getByRole('button', { name: '关闭' })
+    expect(closeReveal.hasAttribute('data-agent-confirm')).toBe(false)
+    await user.click(closeReveal)
+    expect(within(dialog).getByRole('button', { name: '确认关闭' }).getAttribute('data-agent-confirm')).toContain('甲包')
+    await user.click(within(dialog).getByRole('button', { name: '取消' }))
+
+    // Start in-flight manual enable -> close dialog -> reject POST while closed -> reopen must NOT show stale error
+    await user.click(within(dialog).getByRole('button', { name: /手动启用其他专病包/ }))
+    await user.click(within(dialog).getByRole('radio', { name: '丙包' }))
+    const enableSubmit = within(dialog).getByRole('button', { name: '启用' })
+    expect(enableSubmit.hasAttribute('data-agent-confirm')).toBe(true)
+    await user.click(enableSubmit)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    rejectPost()
+    await waitFor(() => expect(client.getMutationCache().getAll()[0]?.state.status).toBe('error'))
+
+    await user.click(button)
+    expect(screen.getByRole('dialog', { name: '专病包' })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('read-only review shows the knowledge version at the time and can re-read with the latest knowledge', async () => {

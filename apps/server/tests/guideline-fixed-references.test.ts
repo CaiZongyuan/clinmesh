@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import {
   collectActivePackGuidelineTopicIds,
@@ -276,4 +276,54 @@ it('六个注册 Guideline Topic 均通过精确 SHA-256、物理页码、软连
       conclusionKinds: [acsSpec.conclusionKinds[0], acsSpec.conclusionKinds[1], 'stent-category'],
     }),
   ).not.toBe(baseFp)
+})
+
+it('固定引用在同连接复用版本缓存（热读零重复扫库）且兼容前导零页码，同连接撤回后即时失效', () => {
+  const s = setup()
+  const page3Doc: GuidelineDocument = {
+    source: {
+      ...s.document.source,
+      id: 'synthetic-page-prefix-check',
+      sha256: 'd'.repeat(64),
+    },
+    passages: [
+      { locator: 'PDF 物理第 03 页', text: 'Page three zero-padded recommendation. Retain population context.' },
+      { locator: 'PDF 物理第 35 页', text: 'Page thirty-five recommendation. Distinct page content.' },
+      { locator: 'PDF 物理第 35 页；第 2 段', text: 'Page thirty-five second paragraph. Distinct page content.' },
+    ],
+  }
+  s.writer.importDocument(page3Doc)
+  const page3Ref = { sourceId: page3Doc.source.id, version: '2021', sha256: page3Doc.source.sha256, page: 3 }
+  const page35Ref = { sourceId: page3Doc.source.id, version: '2021', sha256: page3Doc.source.sha256, page: 35 }
+
+  // 首次读取命中零填充第 03 页与第 35 页，互不串页
+  const firstPage3 = s.writer.readReferences([page3Ref])
+  expect(firstPage3.missing).toEqual([])
+  expect(firstPage3.guidelines.map(item => item.locator)).toEqual(['PDF 物理第 03 页'])
+
+  const page35 = s.writer.readReferences([page35Ref])
+  expect(page35.missing).toEqual([])
+  expect(page35.guidelines.map(item => item.locator)).toEqual(['PDF 物理第 35 页', 'PDF 物理第 35 页；第 2 段'])
+
+  // 再次热读：应完全命中版本缓存，不再对 guideline_source / guideline_body / guideline_passage 准备新 SQL 查询
+  const prepareSpy = vi.spyOn(Database.prototype, 'prepare')
+  try {
+    const secondPage3 = s.writer.readReferences([page3Ref])
+    expect(secondPage3).toEqual(firstPage3)
+    const hotSql = prepareSpy.mock.calls.map(([sql]) => String(sql))
+    expect(hotSql.some(sql => /guideline_(source|body|passage)/i.test(sql))).toBe(false)
+  } finally {
+    prepareSpy.mockRestore()
+  }
+
+  // 同一可写连接撤回来源后，缓存必须通过 total_changes() 即时失效，不返回旧正文
+  s.writer.importDocument({
+    ...page3Doc,
+    source: { ...page3Doc.source, status: 'withdrawn' },
+    passages: [],
+  })
+  const afterWithdraw = s.writer.readReferences([page3Ref])
+  expect(afterWithdraw.guidelines).toEqual([])
+  expect(afterWithdraw.missing).toEqual([{ sourceId: page3Doc.source.id, page: 3, reason: 'source-unavailable' }])
+  expect(afterWithdraw.revision).not.toBe(firstPage3.revision)
 })

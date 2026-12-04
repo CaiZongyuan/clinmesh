@@ -9,7 +9,6 @@ import {
   diseasePackKnowledgeReadQuerySchema,
   type DiseasePackKnowledgeEvaluation,
   type DiseasePackKnowledgeReadQuery,
-  type KnowledgeAnchorCitation,
 } from '@clinmesh/contracts/knowledge-claims'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import {
@@ -36,6 +35,10 @@ import { WorkflowError } from '../../outpatient/index.ts'
 import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
+import {
+  createRequestScopedPassageVerifier,
+  type RequestGuidelineReadCache,
+} from './guideline-anchor-verifier.ts'
 
 export class KnowledgeSemanticError extends Error {
   constructor(
@@ -305,38 +308,12 @@ export class KnowledgeSemanticService {
         : { packLayer: effective.pack.conceptVocabulary }),
     })
 
-    const createSourceVerifier = (referenceIso: string): KnowledgePassageVerifier => {
-      const population = resolvePatientGuidelinePopulation(birthDate, referenceIso)
-      return (anchor: KnowledgeAnchorCitation) => {
-        if (this.#guidelines === undefined) {
-          return { reason: 'guideline-corpus-unavailable', valid: false }
-        }
-        const read = this.#guidelines.readReferences(
-          [{ page: anchor.page, sha256: anchor.sha256, sourceId: anchor.sourceId, version: anchor.version }],
-          { population },
-        )
-        if (read.missing.length > 0) {
-          return { reason: read.missing[0]!.reason, valid: false }
-        }
-        const matched = read.guidelines.filter(item => (
-          item.sourceHash === anchor.sha256
-          && item.version === anchor.version
-          && (
-            anchor.locator === undefined
-            || item.locator === anchor.locator
-            || item.locator.startsWith(`${anchor.locator}；`)
-            || item.locator.startsWith(`${anchor.locator};`)
-          )
-        ))
-        if (matched.length === 0) {
-          return { reason: 'passage-locator-mismatch', valid: false }
-        }
-        return {
-          passageText: matched.map(item => item.text).join('\n'),
-          valid: true,
-        }
-      }
-    }
+    const verificationCache: RequestGuidelineReadCache = new Map()
+    const createSourceVerifier = (referenceIso: string): KnowledgePassageVerifier => createRequestScopedPassageVerifier({
+      cache: verificationCache,
+      guidelines: this.#guidelines,
+      population: resolvePatientGuidelinePopulation(birthDate, referenceIso),
+    })
 
     const snapshots = effective.pack.knowledgeSnapshots ?? []
     const baselineEval = evaluateKnowledgeSnapshotForPatient({

@@ -68,9 +68,24 @@ const documentSchema = z.object({
   'Guideline passage locators must be unique')
 const sourceRowSchema = z.object({ id: z.string(), metadata: z.string(), digest: z.string(), bodyId: z.string().nullable(), passageCount: z.number().int().nonnegative(),
   unusablePassageCount: z.number().int().nonnegative() })
+const sourceCatalogRowSchema = z.object({ id: z.string(), metadata: z.string(), digest: z.string(), bodyId: z.string().nullable(), integrityInvalid: z.number().int() })
 const passageRowSchema = z.object({ id: z.string(), locator: z.string(), text: z.string(), rank: z.number() })
 const storedDocumentSchema = z.object({ metadata: z.string(), digest: z.string(), body_id: z.string().nullable(), integrity_invalid: z.number().int() })
 const storedPassagesSchema = z.array(z.object({ id: z.string(), ordinal: z.number().int(), locator: z.string(), text: z.string() }))
+type StoredPassage = z.infer<typeof storedPassagesSchema>[number]
+type SourceCatalogEntry = {
+  readonly bodyId: string | null
+  readonly digest: string
+  readonly id: string
+  readonly integrityInvalid: number
+  readonly metadata: string
+  readonly source: GuidelineSourceDefinition | undefined
+}
+type SourceCatalogSnapshot = {
+  readonly byId: Map<string, SourceCatalogEntry>
+  readonly rows: readonly SourceCatalogEntry[]
+  readonly sources: readonly GuidelineSourceDefinition[]
+}
 const bodySchema = z.object({ id: z.string(), format: z.enum(['pdf', 'text']), source_sha256: z.string(), version: z.string() })
 const documentsSchema = z.array(documentSchema).refine(items => new Set(items.map(item => item.source.id)).size === items.length,
   'Guideline source IDs must be unique within a release')
@@ -84,6 +99,7 @@ type SourceRestriction = z.infer<typeof restrictionSchema>
 const applicationId = 0x434d4743
 const searchRevision = 'topic-shared-body-rounds-v3'
 const searchCacheLimit = 64
+const pagePassageCacheLimit = 256
 const databaseVersionSchema = z.object({ dataVersion: z.number().int(), totalChanges: z.number().int() })
 const patientPopulationSchema = z.enum(['adult', 'pediatric', 'all-only'])
 
@@ -169,7 +185,10 @@ export class GuidelineCorpus {
   readonly #allowLocalEvaluation: boolean
   readonly #databaseVersion: Database.Statement
   readonly #searchResults = new Map<string, GuidelineSearchResult>()
-  #searchVersion: string | undefined
+  readonly #integrityCache = new Map<string, { digest: string; valid: boolean } | undefined>()
+  readonly #pagePassagesCache = new Map<string, readonly StoredPassage[]>()
+  #cacheVersion: string | undefined
+  #sourceCatalog: SourceCatalogSnapshot | undefined
 
   constructor(options: { databasePath: string; readOnly?: boolean; allowNonCommercial?: boolean; deploymentPolicy?: GuidelineDeploymentPolicy; allowLocalEvaluation?: boolean }) {
     this.#allowNonCommercial = options.allowNonCommercial === true
@@ -268,14 +287,25 @@ export class GuidelineCorpus {
     return storedPassagesSchema.parse(this.#database.prepare('SELECT id, ordinal, locator, text FROM guideline_passage WHERE body_id = ? ORDER BY ordinal').all(bodyId))
   }
 
-  #bodyIntegrity(bodyId: string): boolean {
+  #readVerifiedBody(bodyId: string): {
+    body: z.infer<typeof bodySchema>
+    passages: Array<{ locator: string; text: string }>
+  } | undefined {
     const body = bodySchema.safeParse(this.#database.prepare('SELECT id, format, source_sha256, version FROM guideline_body WHERE id = ?').get(bodyId))
-    if (!body.success) return false
+    if (!body.success) return undefined
     const rows = this.#bodyPassages(bodyId)
+    if (rows.length === 0) return undefined
+    if (!rows.every((passage, index) => passage.ordinal === index
+      && passage.id === passageIdentity(bodyId, index, passage.locator))) return undefined
     const passages = rows.map(({ locator, text }) => ({ locator, text }))
-    return rows.length > 0 && rows.every((passage, index) => passage.ordinal === index
-      && passage.id === passageIdentity(bodyId, index, passage.locator))
-      && bodyIdentity({ format: body.data.format, sha256: body.data.source_sha256, version: body.data.version }, passages) === bodyId
+    if (bodyIdentity({ format: body.data.format, sha256: body.data.source_sha256, version: body.data.version }, passages) !== bodyId) {
+      return undefined
+    }
+    return { body: body.data, passages }
+  }
+
+  #bodyIntegrity(bodyId: string): boolean {
+    return this.#readVerifiedBody(bodyId) !== undefined
   }
 
   #saveBody(source: Pick<GuidelineSourceDefinition, 'format' | 'sha256' | 'version'>,
@@ -476,23 +506,113 @@ export class GuidelineCorpus {
     }
   }
 
+  #syncCacheVersion(): void {
+    const version = JSON.stringify(databaseVersionSchema.parse(this.#databaseVersion.get()))
+    if (version !== this.#cacheVersion) {
+      this.#searchResults.clear()
+      this.#sourceCatalog = undefined
+      this.#integrityCache.clear()
+      this.#pagePassagesCache.clear()
+      this.#cacheVersion = version
+    }
+  }
+
+  #loadSourceCatalog(): SourceCatalogSnapshot {
+    if (this.#sourceCatalog !== undefined) return this.#sourceCatalog
+    const rawRows = z.array(sourceCatalogRowSchema).parse(this.#database.prepare(`
+      SELECT id, metadata, digest, body_id AS bodyId, integrity_invalid AS integrityInvalid
+      FROM guideline_source ORDER BY id
+    `).all())
+    const byId = new Map<string, SourceCatalogEntry>()
+    const rows: SourceCatalogEntry[] = []
+    const sources: GuidelineSourceDefinition[] = []
+    for (const raw of rawRows) {
+      let source: GuidelineSourceDefinition | undefined
+      try {
+        const parsed = guidelineSourceDefinitionSchema.safeParse(JSON.parse(raw.metadata))
+        if (parsed.success && parsed.data.id === raw.id) source = parsed.data
+      } catch {
+        source = undefined
+      }
+      const entry: SourceCatalogEntry = { ...raw, source }
+      byId.set(raw.id, entry)
+      rows.push(entry)
+      if (source !== undefined) sources.push(source)
+    }
+    this.#sourceCatalog = { byId, rows, sources }
+    return this.#sourceCatalog
+  }
+
+  #verifyDocumentIntegrityFromRow(
+    sourceId: string,
+    row: { bodyId: string | null; digest: string; integrityInvalid: number; metadata: string },
+    preparsedSource?: GuidelineSourceDefinition,
+  ): { digest: string; valid: boolean } {
+    const invalid = { digest: row.digest, valid: false }
+    if (row.integrityInvalid !== 0) return invalid
+    let source = preparsedSource
+    if (source === undefined) {
+      let raw: unknown
+      try { raw = JSON.parse(row.metadata) }
+      catch { return invalid }
+      const metadata = guidelineSourceDefinitionSchema.safeParse(raw)
+      if (!metadata.success || metadata.data.id !== sourceId) return invalid
+      source = metadata.data
+    }
+    let passages: Array<{ locator: string; text: string }> = []
+    if (row.bodyId !== null) {
+      const verifiedBody = this.#readVerifiedBody(row.bodyId)
+      if (verifiedBody === undefined) return invalid
+      if (verifiedBody.body.format !== source.format
+        || verifiedBody.body.source_sha256 !== source.sha256
+        || verifiedBody.body.version !== source.version) return invalid
+      passages = verifiedBody.passages
+    }
+    return {
+      digest: row.digest,
+      valid: hash(JSON.stringify({ source, passages })) === row.digest,
+    }
+  }
+
   #storedDocumentIntegrity(sourceId: string): { digest: string; valid: boolean } | undefined {
     const stored = this.#database.prepare('SELECT metadata, digest, body_id, integrity_invalid FROM guideline_source WHERE id = ?').get(sourceId)
     if (stored === undefined) return undefined
     const row = storedDocumentSchema.safeParse(stored)
     if (!row.success) return { digest: '', valid: false }
-    const invalid = { digest: row.data.digest, valid: false }
-    if (row.data.integrity_invalid !== 0) return invalid
-    let source: unknown
-    try { source = JSON.parse(row.data.metadata) }
-    catch { return invalid }
-    const metadata = guidelineSourceDefinitionSchema.safeParse(source)
-    if (!metadata.success || metadata.data.id !== sourceId) return invalid
-    if (row.data.body_id !== null && !this.#bodyIntegrity(row.data.body_id)) return invalid
-    const passages = row.data.body_id === null ? [] : this.#bodyPassages(row.data.body_id).map(({ locator, text }) => ({ locator, text }))
-    if (row.data.body_id !== null && bodyIdentity(metadata.data, passages) !== row.data.body_id) return invalid
-    return { digest: row.data.digest, valid: hash(JSON.stringify({ source: metadata.data,
-      passages })) === row.data.digest }
+    return this.#verifyDocumentIntegrityFromRow(sourceId, {
+      bodyId: row.data.body_id,
+      digest: row.data.digest,
+      integrityInvalid: row.data.integrity_invalid,
+      metadata: row.data.metadata,
+    })
+  }
+
+  #cachedDocumentIntegrity(sourceId: string, catalog: SourceCatalogSnapshot): { digest: string; valid: boolean } | undefined {
+    if (this.#integrityCache.has(sourceId)) return this.#integrityCache.get(sourceId)
+    const entry = catalog.byId.get(sourceId)
+    const result = entry === undefined
+      ? undefined
+      : this.#verifyDocumentIntegrityFromRow(sourceId, entry, entry.source)
+    this.#integrityCache.set(sourceId, result)
+    return result
+  }
+
+  #cachedPagePassages(bodyId: string, page: number): readonly StoredPassage[] {
+    const key = `${bodyId}\0${page}`
+    const cached = this.#pagePassagesCache.get(key)
+    if (cached !== undefined) return cached
+    // 同时覆盖普通页码与带前导零页码（如 PDF 物理第 03 页），再以精确正则 + Number(...) 过滤。
+    const rows = storedPassagesSchema.parse(this.#database.prepare(
+      `SELECT id, ordinal, locator, text FROM guideline_passage
+       WHERE body_id = ? AND (locator LIKE ? OR locator LIKE ?)
+       ORDER BY ordinal`,
+    ).all(bodyId, `PDF 物理第 ${page} 页%`, `PDF 物理第 0%${page} 页%`))
+      .filter(passage => Number(/^PDF 物理第 (\d+) 页/.exec(passage.locator)?.[1]) === page)
+    this.#pagePassagesCache.set(key, rows)
+    if (this.#pagePassagesCache.size > pagePassageCacheLimit) {
+      this.#pagePassagesCache.delete(this.#pagePassagesCache.keys().next().value!)
+    }
+    return rows
   }
 
   /** Fixed topic references still pass the same source, lineage and original-body checks as search. */
@@ -504,36 +624,28 @@ export class GuidelineCorpus {
       sha256: z.string().regex(/^[a-f0-9]{64}$/), page: z.number().int().positive() }).strict()).max(7).parse(references)
     const population = options?.population === undefined ? undefined : patientPopulationSchema.parse(options.population)
     return this.#database.transaction(() => {
-      const rows = this.#sourceRows()
-      const sources = rows.flatMap(row => {
-        const source = this.#storedSource(row.id)
-        return source === undefined || source.id !== row.id ? [] : [source]
-      })
-      const integrity = new Map<string, boolean>()
-      const valid = (sourceId: string) => {
-        if (!integrity.has(sourceId)) integrity.set(sourceId, this.#storedDocumentIntegrity(sourceId)?.valid === true)
-        return integrity.get(sourceId)!
-      }
+      this.#syncCacheVersion()
+      const catalog = this.#loadSourceCatalog()
+      const valid = (sourceId: string) => this.#cachedDocumentIntegrity(sourceId, catalog)?.valid === true
       const guidelines: GuidelineEvidence[] = []
       const missing: Array<{ sourceId: string; page: number; status?: 'withheld'; reason: string }> = []
       const revisions: unknown[] = [], seen = new Set<string>()
       for (const reference of parsed) {
-        const source = sources.find(item => item.id === reference.sourceId)
-        const row = rows.find(item => item.id === reference.sourceId)
-        const lineage = source && guidelineSourceLineage(source, sources)
+        const row = catalog.byId.get(reference.sourceId)
+        const source = row?.source
+        const lineage = source && guidelineSourceLineage(source, catalog.sources)
         const usableLineage = lineage !== null && lineage !== undefined && lineage.complete && lineage.sources.every(item => valid(item.id))
         revisions.push([reference, row?.digest, source, lineage, usableLineage])
         let reason: string | undefined
         if (!source || !usableLineage) reason = 'source-missing-or-invalid'
         else if (source.version !== reference.version || source.sha256 !== reference.sha256) reason = 'source-revision-changed'
         else if (!isGuidelineSourceUsable(source, this.#allowNonCommercial, { deploymentPolicy: this.#deploymentPolicy,
-          allowLocalEvaluation: this.#allowLocalEvaluation, knownSources: sources })) reason = 'source-unavailable'
-        else if (!matchesGuidelineLineagePopulation(source, sources, population)) {
+          allowLocalEvaluation: this.#allowLocalEvaluation, knownSources: catalog.sources })) reason = 'source-unavailable'
+        else if (!matchesGuidelineLineagePopulation(source, catalog.sources, population)) {
           missing.push({ sourceId: reference.sourceId, page: reference.page, status: 'withheld', reason: 'population-mismatch' })
           continue
         }
-        const passages = reason === undefined && row?.bodyId ? this.#bodyPassages(row.bodyId)
-          .filter(passage => Number(/^PDF 物理第 (\d+) 页/.exec(passage.locator)?.[1]) === reference.page) : []
+        const passages = reason === undefined && row?.bodyId ? this.#cachedPagePassages(row.bodyId, reference.page) : []
         if (reason === undefined && passages.length === 0) reason = 'passage-not-available'
         if (passages.some(passage => !isGuidelinePassageUsable(passage))) reason = 'passage-unreadable'
         if (reason !== undefined) { missing.push({ sourceId: reference.sourceId, page: reference.page, reason }); continue }
@@ -569,23 +681,17 @@ export class GuidelineCorpus {
     const asOfDate = options?.asOfDate
     const cacheKey = JSON.stringify([population ?? null, customVocabKey, asOfDate ?? null, text])
     return this.#database.transaction(() => {
-      const version = JSON.stringify(databaseVersionSchema.parse(this.#databaseVersion.get()))
-      if (version !== this.#searchVersion) {
-        this.#searchResults.clear()
-        this.#searchVersion = version
-      }
+      this.#syncCacheVersion()
       const cached = this.#searchResults.get(cacheKey)
       if (cached !== undefined) {
         this.#searchResults.delete(cacheKey)
         this.#searchResults.set(cacheKey, cached)
         return structuredClone(cached)
       }
-      const rows = this.#sourceRows()
-      const validSourceIds = new Set(rows.filter(row => this.#storedDocumentIntegrity(row.id)?.valid).map(row => row.id))
-      const metadata = new Map(rows.flatMap(row => {
-        const source = this.#storedSource(row.id)
-        return source === undefined || source.id !== row.id ? [] : [[row.id, source] as const]
-      }))
+      const catalog = this.#loadSourceCatalog()
+      const rows = catalog.rows
+      const validSourceIds = new Set(rows.filter(row => this.#cachedDocumentIntegrity(row.id, catalog)?.valid).map(row => row.id))
+      const metadata = new Map(rows.flatMap(row => row.source === undefined ? [] : [[row.id, row.source] as const]))
       const sources = [...metadata.values()].filter(source => validSourceIds.has(source.id))
         .toSorted((left, right) => Number(left.id.startsWith(localEvaluationSourcePrefix)) - Number(right.id.startsWith(localEvaluationSourcePrefix))
         || Number(left.derivedFromSourceId !== undefined) - Number(right.derivedFromSourceId !== undefined) || left.id.localeCompare(right.id))

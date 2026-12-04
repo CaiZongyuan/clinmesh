@@ -3,7 +3,7 @@ import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, t
 
 test.describe.configure({ timeout: 180_000 })
 
-test('门诊双包：关闭一个包并重新启用，接口留下回执与版本，按钮计数随之变化', async ({ page, dsapApp }) => {
+test('门诊双包：关闭一个包展示可选说明并恢复自动，接口留下回执与版本，按钮计数随之变化', async ({ page, dsapApp }) => {
   const { epigastricDiabetesRuleOut } = dsapApp.scenarios.cases
   await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut)
   await selectDsapPatient(page, epigastricDiabetesRuleOut)
@@ -29,21 +29,98 @@ test('门诊双包：关闭一个包并重新启用，接口留下回执与版�
   await firstBlock.getByLabel('关闭说明（选填）').fill('本次就诊不需要该专病包')
   const closed = page.waitForResponse(response => response.url().endsWith(`/disease-packs/${first.packId}/toggle`) && response.request().method() === 'POST')
   await firstBlock.getByRole('button', { name: '确认关闭' }).click()
-  const closeBody = await (await closed).json() as { auditId: string; data: { manualOverride: string; manualOverrideVersion: number } }
+  const closeBody = await (await closed).json() as { auditId: string; data: { manualOverride: string; manualOverrideNote?: string; manualOverrideVersion: number } }
   expect(closeBody.auditId).not.toBe('')
-  expect(closeBody.data).toMatchObject({ manualOverride: 'disabled', manualOverrideVersion: 1 })
+  expect(closeBody.data).toMatchObject({ manualOverride: 'disabled', manualOverrideNote: '本次就诊不需要该专病包', manualOverrideVersion: 1 })
   await expect(page.getByRole('button', { name: /^专病包 1$/ })).toBeVisible()
   await expect(firstBlock.getByText('已关闭', { exact: true })).toBeVisible()
+  await expect(firstBlock.getByText('本次就诊不需要该专病包')).toBeVisible()
   const afterClose = await readDsapPacksAndPrompts(page, dsapApp, epigastricDiabetesRuleOut)
-  expect(afterClose.packs.packs.find(pack => pack.packId === first.packId)).toMatchObject({ activationStatus: 'inactive', manualOverride: 'disabled' })
+  expect(afterClose.packs.packs.find(pack => pack.packId === first.packId)).toMatchObject({
+    activationStatus: 'inactive',
+    manualOverride: 'disabled',
+    manualOverrideNote: '本次就诊不需要该专病包',
+  })
 
-  const reenabled = page.waitForResponse(response => response.url().endsWith(`/disease-packs/${first.packId}/toggle`) && response.request().method() === 'POST')
-  await firstBlock.getByRole('button', { name: '重新启用' }).click()
-  expect(((await (await reenabled).json()) as { data: { manualOverride: string; manualOverrideVersion: number } }).data).toMatchObject({ manualOverride: 'enabled', manualOverrideVersion: 2 })
+  const restored = page.waitForResponse(response => response.url().endsWith(`/disease-packs/${first.packId}/toggle`) && response.request().method() === 'POST')
+  await firstBlock.getByRole('button', { name: '恢复自动', exact: true }).click()
+  expect(((await (await restored).json()) as { data: { activationStatus: string; manualOverride: string | null; manualOverrideVersion: number } }).data)
+    .toMatchObject({ activationStatus: 'active', manualOverride: null, manualOverrideVersion: 0 })
   await expect(page.getByRole('button', { name: /^专病包 2$/ })).toBeVisible()
+  await expect(firstBlock.getByText('本次就诊不需要该专病包')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('button', { name: /^专病包 2$/ })).toBeFocused()
+})
+
+test('门诊手动启用：聚焦备注与滚动不闪关且粘附按钮、慢提示卡不阻塞收起、展示手动小标签并可恢复自动', async ({ page, dsapApp }) => {
+  const { epigastricDiabetesRuleOut } = dsapApp.scenarios.cases
+  await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut)
+  await selectDsapPatient(page, epigastricDiabetesRuleOut)
+  const before = await readDsapPacksAndPrompts(page, dsapApp, epigastricDiabetesRuleOut)
+  const candidate = before.packs.packs.find(pack => pack.activationStatus === 'inactive' && pack.status === 'active')
+  expect(candidate).toBeDefined()
+
+  const trigger = page.getByRole('button', { name: /^专病包 2$/ })
+  await expect(trigger).toBeVisible()
+  await trigger.click()
+  const dialog = page.getByRole('dialog', { name: '专病包' })
+  await dialog.getByRole('button', { name: /手动启用其他专病包/ }).click()
+  await dialog.getByRole('radio', { name: candidate!.titleZh }).click()
+
+  // 聚焦备注输入框并触发外层滚动，弹层保持打开并紧贴按钮下方
+  const noteInput = dialog.getByLabel('启用说明（选填）')
+  await noteInput.click()
+  await noteInput.fill('临床怀疑相关风险需关注')
+  await page.evaluate(() => { window.dispatchEvent(new Event('scroll')) })
+  await expect(dialog).toBeVisible()
+  const [btnBox, dlgBox] = await Promise.all([trigger.boundingBox(), dialog.boundingBox()])
+  expect(btnBox).not.toBeNull()
+  expect(dlgBox).not.toBeNull()
+  expect(Math.abs(dlgBox!.y - (btnBox!.y + btnBox!.height + 4))).toBeLessThanOrEqual(6)
+
+  // 拦截后续 clinical-prompts 慢查询：启用提交后表单必须立即收起、计数立即更新，不等慢查询
+  let releasePrompts!: () => void
+  const holdPrompts = new Promise<void>(resolve => { releasePrompts = resolve })
+  let heldPromptsCount = 0
+  const promptsPattern = `**/api/his/v1/doctor/cases/${epigastricDiabetesRuleOut.caseId}/clinical-prompts*`
+  await page.route(promptsPattern, async route => {
+    heldPromptsCount += 1
+    await holdPrompts
+    await route.continue()
+  })
+
+  try {
+    const enabledRes = page.waitForResponse(
+      response => response.url().endsWith(`/disease-packs/${candidate!.packId}/toggle`) && response.request().method() === 'POST',
+    )
+    await dialog.getByRole('button', { name: '启用', exact: true }).click()
+    const enabledJson = await (await enabledRes).json() as { data: { manualOverride: string; manualOverrideNote?: string } }
+    expect(enabledJson.data).toMatchObject({ manualOverride: 'enabled', manualOverrideNote: '临床怀疑相关风险需关注' })
+
+    // 慢提示卡尚未放行时，按钮计数与表单收起已经完成
+    await expect(page.getByRole('button', { name: /^专病包 3$/ })).toBeVisible()
+    await expect(dialog.getByLabel('启用说明（选填）')).toHaveCount(0)
+    const block = dialog.getByRole('region', { name: candidate!.titleZh })
+    await expect(block.getByText('手动', { exact: true })).toBeVisible()
+    await expect(block.getByText('临床怀疑相关风险需关注')).toBeVisible()
+    await expect(block.getByText('为什么启用')).toHaveCount(0)
+    await expect.poll(() => heldPromptsCount).toBeGreaterThan(0)
+  } finally {
+    releasePrompts()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
+
+  // 点击恢复自动，未自动命中的包干净收起且不残留「已关闭」
+  const block = dialog.getByRole('region', { name: candidate!.titleZh })
+  const restored = page.waitForResponse(
+    response => response.url().endsWith(`/disease-packs/${candidate!.packId}/toggle`) && response.request().method() === 'POST',
+  )
+  await block.getByRole('button', { name: '恢复自动', exact: true }).click()
+  expect(((await (await restored).json()) as { data: { activationStatus: string; manualOverride: string | null } }).data)
+    .toMatchObject({ activationStatus: 'inactive', manualOverride: null })
+  await expect(page.getByRole('button', { name: /^专病包 2$/ })).toBeVisible()
+  await expect(dialog.getByRole('region', { name: candidate!.titleZh })).toHaveCount(0)
 })
 
 test('孕妇胸痛：按钮显示超出范围，弹层写明命中的条件', async ({ page, dsapApp }) => {
@@ -117,4 +194,62 @@ test('门诊切换页签时专病包重取，且不轮询', async ({ page, dsapA
   const settled = reads
   await page.waitForTimeout(6_000)
   expect(reads).toBe(settled)
+})
+
+test('住院头部专病包：在院医生可查看启停与切页刷新，病区护士与病案人员只读可见', async ({ page, dsapApp }) => {
+  const { highRiskNstemiInpatient } = dsapApp.scenarios.cases
+  const packsPath = `/api/his/v1/inpatient/admissions/${highRiskNstemiInpatient.caseId}/disease-packs`
+  let reads = 0
+  page.on('request', request => { if (request.method() === 'GET' && new URL(request.url()).pathname === packsPath) reads += 1 })
+
+  await openDsapScenario(page, dsapApp, highRiskNstemiInpatient)
+  await selectDsapPatient(page, highRiskNstemiInpatient)
+  const before = await readDsapPacksAndPrompts(page, dsapApp, highRiskNstemiInpatient)
+  const active = before.packs.packs.filter(pack => pack.activationStatus === 'active')
+  expect(active.length).toBeGreaterThan(0)
+
+  const alertsRow = page.locator('.clinmesh-inpatient-head-alerts')
+  const trigger = alertsRow.getByRole('button', { name: new RegExp(`^专病包 ${active.length}$`) })
+  await expect(trigger).toBeVisible()
+  await trigger.click()
+  const dialog = page.getByRole('dialog', { name: '专病包' })
+  const first = active[0]!
+  const block = dialog.getByRole('region', { name: first.titleZh })
+  await expect(block).toBeVisible()
+  await block.getByRole('button', { name: '关闭', exact: true }).click()
+  await block.getByLabel('关闭说明（选填）').fill('住院已安排专科会诊')
+  await block.getByRole('button', { name: '确认关闭' }).click()
+  await expect(alertsRow.getByRole('button', { name: new RegExp(`^专病包 ${active.length - 1}$`) })).toBeVisible()
+  await expect(block.getByText('住院已安排专科会诊')).toBeVisible()
+
+  await block.getByRole('button', { name: '恢复自动', exact: true }).click()
+  await expect(alertsRow.getByRole('button', { name: new RegExp(`^专病包 ${active.length}$`) })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+
+  // 切换住院阶段页签时重取专病包（当前默认停留在有待办的「检查检验」，切到「诊断医嘱」）
+  const readsBeforeTab = reads
+  await page.getByRole('tab', { name: /^诊断医嘱/ }).click()
+  await expect.poll(() => reads, { message: '住院切换阶段后重取专病包' }).toBeGreaterThan(readsBeforeTab)
+
+  // 病区护士与病案人员：只读可见，无写入控件
+  for (const role of ['ward-nurse', 'medical-records'] as const) {
+    await page.request.post(`${dsapApp.origin}/api/auth/sign-out`, { headers: { origin: dsapApp.origin } })
+    const signIn = await page.request.post(`${dsapApp.origin}/api/auth/sign-in/email`, {
+      data: { email: `${role}@demo.clinmesh.local`, password: dsapApp.password },
+      headers: { origin: dsapApp.origin },
+    })
+    expect(signIn.status()).toBe(200)
+    await page.goto(`${dsapApp.origin}/inpatient`)
+    await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
+    await selectDsapPatient(page, highRiskNstemiInpatient)
+    const readonlyTrigger = page.locator('.clinmesh-inpatient-head-alerts').getByRole('button', { name: new RegExp(`^专病包 ${active.length}$`) })
+    await expect(readonlyTrigger).toBeVisible()
+    await readonlyTrigger.click()
+    const readonlyDialog = page.getByRole('dialog', { name: '专病包' })
+    await expect(readonlyDialog.getByRole('region', { name: first.titleZh })).toBeVisible()
+    await expect(readonlyDialog.getByRole('button', { name: '关闭', exact: true })).toHaveCount(0)
+    await expect(readonlyDialog.getByRole('button', { name: /手动启用/ })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  }
 })

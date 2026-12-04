@@ -56,6 +56,7 @@ import {
 } from '../../shell/api-client.ts'
 import { useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { invalidateDiseasePackSubjectQueries } from '../cds/index.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import {
@@ -422,6 +423,7 @@ export function useDoctorCaseModel({
       ? requestedIndicationCode ?? ''
       : resolvedLaboratoryItem?.allowedIndicationCodes[0] ?? ''
   const refreshCaseById = async (caseId: string | undefined, startedStatus?: DoctorQueueStatus) => {
+    void invalidateDiseasePackSubjectQueries(queryClient, { caseId, kind: 'outpatient' })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['doctor-queue', ...scope] }),
       queryClient.invalidateQueries({
