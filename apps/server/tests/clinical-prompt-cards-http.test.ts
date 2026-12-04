@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
@@ -73,13 +74,15 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
 
   async function setupFixture(options: {
     onModelCall?: (schemaName: string, payload: unknown, modelCallCount: number) => unknown
+    syntheticPackDir?: string
     withGuidelineCorpus?: boolean
     withSyntheticPack?: boolean
   } = {}) {
     const prepared = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     if (options.withSyntheticPack) {
-      prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
+      prepared.options.diseasePackDirs = [options.syntheticPackDir ?? SYNTHETIC_PACK_DIR]
+      if (options.syntheticPackDir !== undefined) prepared.options.diseasePackVerifyFingerprint = false
       prepared.options.registeredClinicianReviewers = [{
         licenseVerified: true,
         nameZh: '合成测试审核人',
@@ -665,6 +668,32 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(pciPrompts.cards.filter(c => c.category === 'quality-gate').length).toBe(
       expectedPciQuality.redLines.length + expectedPciQuality.alerts.length,
     )
+  })
+
+  it('skips packs whose knowledge is not yet effective at the virtual clock when replaying asOf history', async () => {
+    const futurePackDir = await mkdtemp(join(tmpdir(), 'clinmesh-future-knowledge-'))
+    cleanups.push(() => rm(futurePackDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, futurePackDir, { recursive: true })
+    const knowledgePath = join(futurePackDir, 'knowledge.json')
+    const knowledge = await readFile(knowledgePath, 'utf8')
+    await writeFile(knowledgePath, knowledge.replaceAll(/"effectiveFrom": "[^"]+"/g, '"effectiveFrom": "2026-12-01T00:00:00Z"'))
+    const { fixture } = await setupFixture({ syntheticPackDir: futurePackDir, withGuidelineCorpus: true, withSyntheticPack: true })
+    const visit = await createOutpatientVisit(fixture, 'PCI 术后门诊复诊二级预防评估')
+    insertCondition(fixture, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visit.encounterId,
+      patientId: visit.patientId,
+      recordedDate: '2026-06-10T09:00:00Z',
+    })
+
+    const replay = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open&asOf=2026-06-15T00:00:00Z`,
+      clinicalPromptBundleSchema,
+    )
+    expect(replay.historicalReplay?.latestSnapshotVersions['coronary-cad']).toBe('2026.08.v2')
+    expect(replay.historicalReplay?.latestSnapshotVersions).not.toHaveProperty('synthetic-test-syndrome')
   })
 
   it('replays historical knowledge snapshot asOf 2026-06-15 (2026.06.v1), diffs against 2026.08.v2 on reevaluation, and hides retired claims', async () => {

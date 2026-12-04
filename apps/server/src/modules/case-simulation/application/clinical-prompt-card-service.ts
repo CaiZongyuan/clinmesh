@@ -1762,7 +1762,7 @@ export class ClinicalPromptCardService {
       const latestSnapshotVersions = new Map<string, string>()
       for (const item of baseline.evaluatedPacks) {
         const snapshots = item.effective.pack.knowledgeSnapshots ?? []
-        if (snapshots.length === 0) continue
+        if (!snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, virtualNow))) continue
         const latestVer = evaluateKnowledgeSnapshotForPatient({
           asOf: virtualNow,
           ledger: baseline.ledger,
