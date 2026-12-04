@@ -509,4 +509,27 @@ describe('development database preparation', () => {
     expect(await runReferenceDatabaseCli(['list-inventories', '--database', referenceDatabasePath]))
       .toMatchObject({ items: [], total: 0 })
   })
+
+  it('preserves both errors via AggregateError when parallel guideline and reference/DRG tracks both fail', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-development-dual-fail-'))
+    temporaryDirectories.push(directory)
+    const referenceDatabasePath = join(directory, 'reference.sqlite')
+
+    let caught: unknown
+    try {
+      await prepareDevelopmentEnvironment({
+        databasePath: join(directory, 'operational.sqlite'),
+        referenceDatabasePath,
+        repositoryRoot: directory,
+        guidelineDatabasePath: join(directory, 'guidelines.sqlite'),
+        guidelineReference: { lockPath: join(directory, 'absent-guideline-lock.json') },
+        drgReference: { lockPath: join(directory, 'absent-drg-lock.json') },
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AggregateError)
+    if (!(caught instanceof AggregateError)) throw new Error('Expected AggregateError')
+    expect(caught.errors).toHaveLength(2)
+  })
 })

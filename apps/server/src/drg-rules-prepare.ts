@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { offlineReferenceLockSchema } from '@clinmesh/contracts/reference-data'
 import { z } from 'zod'
-import { drgRulesManifestSchema, loadDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
+import { drgRulesManifestSchema, loadDrgRules, loadReviewedDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
 import { prepareDrgRulesPackage } from './infrastructure/reference-data/drg-rules-prepare.ts'
 import { listPinnedArtifacts, openCompactStorage, safeArtifactPath } from './infrastructure/reference-data/drg-compact-storage.ts'
 
@@ -52,7 +52,10 @@ export async function runDrgRulesPrepare(input: {
   outputDirectory: string
   sourceLockPath?: string
   offlineLockPath?: string
-  skipOutputLoad?: boolean
+  review?: {
+    readonly reviewPath: string
+    readonly referenceReleaseId: string | undefined
+  }
 }) {
   const { source, storage, pinned } = await inspectDrgRulesSourceInputs(input)
   const lockedInput = async (file: z.infer<typeof sourceFileSchema>) => {
@@ -69,7 +72,7 @@ export async function runDrgRulesPrepare(input: {
     if (error.code === 'ENOENT') return null
     throw error
   })
-  if (existingOutput !== null) {
+  if (existingOutput !== null && input.review !== undefined) {
     if (!existingOutput.isDirectory() || existingOutput.isSymbolicLink()) throw new Error('DRG output must be an immutable package directory without links')
     const existingManifest = await readFile(join(outputDirectory, 'manifest.json'), 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') throw new Error('DRG output exists without a manifest; use a new immutable release directory')
@@ -92,7 +95,11 @@ export async function runDrgRulesPrepare(input: {
     ) {
       throw new Error('DRG output already contains a different rules package')
     }
-    if (input.skipOutputLoad !== true) await loadDrgRules(outputDirectory)
+    await loadReviewedDrgRules({
+      directory: outputDirectory,
+      reviewPath: input.review.reviewPath,
+      referenceReleaseId: input.review.referenceReleaseId,
+    })
     return {
       status: 'already-prepared' as const,
       outputDirectory,
@@ -110,6 +117,16 @@ export async function runDrgRulesPrepare(input: {
   })
   const result = { outputDirectory, releaseId: source.releaseId, sourceVersion: source.sourceVersion,
     manifestSha256: sha256(files['manifest.json']!), runtimeEnabled: false as const }
+  if (existingOutput !== null) {
+    if (!existingOutput.isDirectory() || existingOutput.isSymbolicLink()) throw new Error('DRG output must be an immutable package directory without links')
+    const existingManifest = await readFile(join(outputDirectory, 'manifest.json'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') throw new Error('DRG output exists without a manifest; use a new immutable release directory')
+      throw error
+    })
+    if (existingManifest !== files['manifest.json']) throw new Error('DRG output already contains a different rules package')
+    await loadDrgRules(outputDirectory)
+    return { status: 'already-prepared' as const, ...result }
+  }
   await mkdir(dirname(outputDirectory), { recursive: true })
   const staging = await mkdtemp(join(dirname(outputDirectory), '.drg-rules-'))
   try {
@@ -117,6 +134,13 @@ export async function runDrgRulesPrepare(input: {
     await loadDrgRules(staging)
     await rename(staging, outputDirectory)
   } finally { await rm(staging, { recursive: true, force: true }) }
+  if (input.review !== undefined) {
+    await loadReviewedDrgRules({
+      directory: outputDirectory,
+      reviewPath: input.review.reviewPath,
+      referenceReleaseId: input.review.referenceReleaseId,
+    })
+  }
   return { status: 'prepared' as const, ...result }
 }
 

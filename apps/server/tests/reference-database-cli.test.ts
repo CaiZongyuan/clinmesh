@@ -513,6 +513,15 @@ describe('Reference Data database CLI', () => {
         UPDATE reference_release SET source_count = 99 WHERE release_id = ?
       `).run('synthetic-verify-mode-v1')
       expect(() => verifyReferenceDatabase(database, { mode: 'metadata' })).toThrow('source count mismatch')
+
+      // Migration checksum corruption still fails closed in metadata mode.
+      database.driver.prepare(`
+        UPDATE reference_release SET source_count = 1 WHERE release_id = ?
+      `).run('synthetic-verify-mode-v1')
+      database.driver.prepare(`
+        UPDATE schema_migration SET checksum = ? WHERE migration_id = (SELECT migration_id FROM schema_migration LIMIT 1)
+      `).run('0'.repeat(64))
+      expect(() => verifyReferenceDatabase(database, { mode: 'metadata' })).toThrow(/checksum|migration/i)
     } finally {
       database.close()
     }

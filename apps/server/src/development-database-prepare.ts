@@ -69,25 +69,28 @@ export async function prepareDevelopmentDrgRules(input: {
     : input.outputDirectory === undefined && existsSync(defaultReviewPath)
       ? resolve(defaultReviewPath)
       : null
+  const referenceLockPath = join(input.repositoryRoot, 'data/manifests/reference-data.lock.json')
+  const effectiveReferenceReleaseId = reviewPath === null
+    ? undefined
+    : input.referenceReleaseId
+      ?? (existsSync(referenceLockPath)
+        ? referenceLockReleaseSchema.parse(JSON.parse(await readFile(referenceLockPath, 'utf8'))).compositeRelease.releaseId
+        : undefined)
   const prepared = await runDrgRulesPrepare({
     inputRoot: input.inputRoot,
     outputDirectory,
     sourceLockPath: inspected.sourceLockPath,
     offlineLockPath: inspected.offlineLockPath,
-    ...(reviewPath !== null ? { skipOutputLoad: true } : {}),
+    ...(reviewPath === null
+      ? {}
+      : {
+          review: {
+            reviewPath,
+            referenceReleaseId: effectiveReferenceReleaseId,
+          },
+        }),
   })
   if (reviewPath !== null) {
-    const { loadReviewedDrgRules } = await import('./infrastructure/reference-data/drg-rules-package.ts')
-    const referenceLockPath = join(input.repositoryRoot, 'data/manifests/reference-data.lock.json')
-    const effectiveReferenceReleaseId = input.referenceReleaseId
-      ?? (existsSync(referenceLockPath)
-        ? referenceLockReleaseSchema.parse(JSON.parse(await readFile(referenceLockPath, 'utf8'))).compositeRelease.releaseId
-        : undefined)
-    await loadReviewedDrgRules({
-      directory: prepared.outputDirectory,
-      reviewPath,
-      referenceReleaseId: effectiveReferenceReleaseId,
-    })
     const noticeSourcePath = join(dirname(reviewPath), 'NOTICE.md')
     if (existsSync(noticeSourcePath)) {
       const sourceStat = await lstat(noticeSourcePath)
@@ -166,6 +169,12 @@ export async function prepareDevelopmentEnvironment(input: {
         })
       })()
   const [guidelineOutcome, drgOutcome] = await Promise.allSettled([guidelineTask, referenceAndDrgTask])
+  if (guidelineOutcome.status === 'rejected' && drgOutcome.status === 'rejected') {
+    throw new AggregateError(
+      [guidelineOutcome.reason, drgOutcome.reason],
+      'Development environment preparation failed for both guidelines and reference/DRG data',
+    )
+  }
   if (guidelineOutcome.status === 'rejected') throw guidelineOutcome.reason
   if (drgOutcome.status === 'rejected') throw drgOutcome.reason
   return { ...result, drgRules: drgOutcome.value }

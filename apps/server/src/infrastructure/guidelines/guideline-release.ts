@@ -112,23 +112,23 @@ const GUIDELINE_INSPECT_CONCURRENCY = 8
 async function mapWithConcurrency<Input, Output>(
   items: readonly Input[],
   concurrency: number,
-  worker: (item: Input, index: number) => Promise<Output>,
+  worker: (item: Input) => Promise<Output>,
 ): Promise<Output[]> {
   if (items.length === 0) return []
   const results = Array.from<Output>({ length: items.length })
   let nextIndex = 0
-  let failed = false
+  let failedIndex: number | undefined
   let firstError: unknown
   const runWorker = async () => {
-    while (!failed) {
+    while (failedIndex === undefined) {
       const current = nextIndex
       nextIndex += 1
       if (current >= items.length) return
       try {
-        results[current] = await worker(items[current]!, current)
+        results[current] = await worker(items[current]!)
       } catch (error) {
-        if (!failed) {
-          failed = true
+        if (failedIndex === undefined || current < failedIndex) {
+          failedIndex = current
           firstError = error
         }
         return
@@ -137,7 +137,7 @@ async function mapWithConcurrency<Input, Output>(
   }
   const workerCount = Math.min(concurrency, items.length)
   await Promise.allSettled(Array.from({ length: workerCount }, () => runWorker()))
-  if (failed) throw firstError
+  if (failedIndex !== undefined) throw firstError
   return results
 }
 
@@ -255,7 +255,6 @@ export async function inspectGuidelineRelease(inputRoot: string, manifestPin: Fi
   const remainingPins = [...pins.values()].filter(pin => !verifiedPinPaths.has(pin.path))
   await mapWithConcurrency(remainingPins, GUIDELINE_INSPECT_CONCURRENCY, async (pin) => {
     await readPinned(inputRoot, pin)
-    verifiedPinPaths.add(pin.path)
   })
   // Reject unlisted physical files, including hidden files and links in otherwise complete installations.
   const walk = async (directory: string, prefix = ''): Promise<string[]> => {

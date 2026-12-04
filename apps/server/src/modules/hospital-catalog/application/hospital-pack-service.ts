@@ -17,6 +17,7 @@ import {
 } from '../domain/reference-coding-package.ts'
 import {
   buildHospitalBaselineFromPack,
+  requiredMedicationCodingsForPack,
   type CompiledHospitalPack,
   type HospitalBaseline,
 } from '../domain/hospital-pack-compiler.ts'
@@ -70,15 +71,6 @@ export function workspacePackScope(workspaceId: string): string {
 
 function packCacheKey(packId: string, version: string): string {
   return `${packId}@${version}`
-}
-
-const NHSA_MEDICATION_PRODUCT_SYSTEM = 'urn:clinmesh:reference:nhsa-medication-product'
-
-function requiredMedicationCodingsForPack(
-  pack: CompiledHospitalPack,
-): readonly { readonly system: string; readonly code: string }[] {
-  return [...new Set(pack.catalog.baselineMedications.map(med => med.referenceProductCode))]
-    .map(code => ({ system: NHSA_MEDICATION_PRODUCT_SYSTEM, code }))
 }
 
 export interface HospitalPackServiceOptions {
