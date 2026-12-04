@@ -31,6 +31,7 @@ ClinMesh 是面向 Agent 的中国公立医院仿真 HIS。修改业务或接口
 ```sh
 pnpm install
 pnpm dev:server
+pnpm dev:server:fast
 pnpm dev:web
 pnpm dev:lan
 pnpm verify:boundaries
