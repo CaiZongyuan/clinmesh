@@ -206,6 +206,8 @@ export interface CreateClinMeshRuntimeOptions {
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
   optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage', OptionalModuleLoaderFn>>
   diseasePackDirs?: readonly string[]
+  /** Root that admin exam run and activation `packDir` must resolve under; tests point it at their temp directory. */
+  diseasePackDirRoot?: string
   diseasePacks?: readonly unknown[]
   diseasePackVerifyFingerprint?: boolean
   hospitalOverlays?: readonly unknown[]
@@ -522,6 +524,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       },
       assertInpatientInsuranceChangeAllowed: (context, source) => inpatientInsurance.assertFirstSettlementWritable(context, source.target.id),
       ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
+      ...(options.diseasePackDirRoot === undefined ? {} : { diseasePackDirRoot: options.diseasePackDirRoot }),
       ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
       ...(options.diseasePackVerifyFingerprint === undefined ? {} : { diseasePackVerifyFingerprint: options.diseasePackVerifyFingerprint }),
       ...(options.hospitalOverlays === undefined ? {} : { hospitalOverlays: options.hospitalOverlays }),

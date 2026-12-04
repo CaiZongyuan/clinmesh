@@ -181,6 +181,7 @@ export class WorkflowService {
       createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory
       diseasePacks?: readonly unknown[]
       diseasePackDirs?: readonly string[]
+      diseasePackDirRoot?: string
       diseasePackVerifyFingerprint?: boolean
       hospitalOverlays?: readonly unknown[]
       includeBuiltinDraftDiseasePacks?: boolean

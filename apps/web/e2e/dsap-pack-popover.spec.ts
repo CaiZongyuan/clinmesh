@@ -81,7 +81,9 @@ test('回看已完诊病例：只读，显示就诊当时的知识版本，可�
   await page.getByRole('tab', { name: '完诊', exact: true }).click()
   await page.getByRole('button', { name: `查看病例 ${highRiskNstemi.patientName}`, exact: true }).click()
   const replay = await readDsapPacksAndPrompts(page, dsapApp, highRiskNstemi, `timing=encounter-open&asOf=${encodeURIComponent(replayAsOf)}&reevaluateWithLatestKnowledge=true`)
-  expect(replay.prompts.historicalReplay?.baselineSnapshotVersions).toEqual({ 'coronary-cad': '2026.06.v1' })
+  // Other packs may also have knowledge effective by then; t2dm-renal-care only takes effect on 2026-08-01.
+  expect(replay.prompts.historicalReplay?.baselineSnapshotVersions).toMatchObject({ 'coronary-cad': '2026.06.v1' })
+  expect(replay.prompts.historicalReplay?.baselineSnapshotVersions).not.toHaveProperty('t2dm-renal-care')
   const latestVersion = replay.prompts.historicalReplay!.latestSnapshotVersions['coronary-cad']!
 
   await page.getByRole('button', { name: /^专病包 \d+$/ }).click()

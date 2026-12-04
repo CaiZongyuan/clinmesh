@@ -31,6 +31,7 @@ export interface DsapWorkflowOptions {
   readonly createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory
   readonly diseasePacks?: readonly unknown[]
   readonly diseasePackDirs?: readonly string[]
+  readonly diseasePackDirRoot?: string
   readonly diseasePackVerifyFingerprint?: boolean
   readonly guidelines?: GuidelineCorpus
   readonly hospitalOverlays?: readonly unknown[]
@@ -116,6 +117,7 @@ export function createDsapRuntimeServices(deps: {
     database: deps.database,
     diseasePacks,
     now: options.now,
+    ...(options.diseasePackDirRoot === undefined ? {} : { packDirRoot: options.diseasePackDirRoot }),
     readPort: readAdapters.diseasePackExam,
     ...(options.referenceData === undefined ? {} : { referenceData: options.referenceData }),
     tokenSecret: options.tokenSecret,

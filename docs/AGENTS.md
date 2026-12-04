@@ -25,7 +25,7 @@
 
 | 路径 | 职责边界 | 公开门户策略 |
 | --- | --- | --- |
-| `docs/guides/` | 面向用户的操作与运行手册：`deployment.md`、`pci-demo.md`、`imaging.md`、`pathology.md`、`agent-capabilities.md` | 列入 `Public Manifest` 公开投影 |
+| `docs/guides/` | 面向用户的操作与运行手册：`deployment.md`、`pci-demo.md`、`imaging.md`、`pathology.md`、`agent-capabilities.md`、`disease-pack-authoring.md` | 列入 `Public Manifest` 公开投影 |
 | `docs/architecture/` | 细粒度技术与业务合同：系统拓扑、FHIR/Command、Agent 接入、临床六大子域、DRG 分组、`drg-reference-storage.md`、`frontend-architecture.md`、存储事务、仿真病例、安全可靠性 | 列入 `Public Manifest` 公开投影 |
 | `docs/engineering/` | 工程协作规范与模板：[Agent 工程开发](engineering/agent-development.md)、[`agents/`](engineering/agents/issue-tracker.md)（Issue、领域索引与标签适配）与[`templates/`](engineering/templates/README.md)（Agent Note 模板等；PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，Issue 模板归 `.github/ISSUE_TEMPLATE/feature-spec.md`） | 仅白名单页面（如 `agent-development.md`）公开 |
 | `docs/ontology/` | 与实现解耦的 `Ontology Suite`（11 类正交业务模型 YAML）与独立 `Implementation Binding`（首期 `outpatient/`），由 `packages/ontology/` 解析校验 | 按 `Public Manifest` 投影至交互式本体浏览器 |
@@ -47,6 +47,7 @@
 | 内置 `Clinician Assistant` 能力策略、UI 桥接或 `clinmesh` CLI `cliPath`/schema | `docs/architecture/agent-integration.md`、`docs/guides/agent-capabilities.md` 与对应 `apps/cli/skills/clinmesh-*` Skill（同 diff 同步 Operation Catalog 与漂移测试） | `pnpm verify:docs` + 对应 CLI/Skill 测试 |
 | 前端包拓扑、多空间壳层、语义 Token、外观引擎或共用卡片交互 | 包边界与状态归 `docs/architecture/frontend-architecture.md`，视觉与组件交互归 `docs/DESIGN.md` | `pnpm verify:docs` + `pnpm lint:ui-consistency` |
 | 本地安装运行、参考库／指南同步、AI 模型／语音配置、DRG 审核配置或影像／病理素材操作 | `docs/guides/deployment.md`、对应专题手册（`docs/guides/{pci-demo,imaging,pathology}.md`）及 `apps/server/config/drg/README.md`；数据与隐私红线变化同步 `docs/DATA.md` | `pnpm verify:docs` |
+| 专病包格式、考卷、启用门禁或制作流程 | 格式与门禁归 `docs/architecture/clinical-decision-support.md`，制作步骤归 `docs/guides/disease-pack-authoring.md` | `pnpm verify:docs` |
 | 测试层级、CI 分流、浏览器／性能／影像／病例合同 | `docs/TESTING.md`（若调整 CI 脚本同步 `scripts/ci/` 与测试） | `pnpm verify:docs` |
 | 非平凡架构、流程、协议或测试策略取舍 | 按 [`docs/decisions/README.md`](decisions/README.md) 在 `docs/decisions/` 新增或更新 Agent Note | `pnpm verify:docs && pnpm verify:agent-notes` |
 | 长期方向规划，或既有 `planned` 项正式落地 | `docs/ROADMAP.md`（落地后从路线图移除，把已实现行为写入对应当前合同 owner） | `pnpm verify:docs` |

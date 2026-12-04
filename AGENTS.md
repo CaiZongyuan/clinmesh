@@ -24,6 +24,7 @@ ClinMesh 是面向 Agent 的中国公立医院仿真 HIS。修改业务或接口
 主 Agent 默认统筹澄清、实施、验证与交付，需求确认并获授权后连续推进；分派、worktree 隔离、双轴审查与交付边界见 [开发入口](docs/engineering/agent-development.md#开发入口) 与 [实施与交付](docs/engineering/agent-development.md#实施与交付)。
 
 - 本机开发 skills 位于被忽略的 `.agents/skills/` 等宿主目录（不纳入 Git），保留上游原文及显式调用限制，通用 ADR 映射为 [Agent Note](docs/decisions/README.md)；产品运行时 `clinmesh-*` skills 位于 `apps/cli/skills/` 并随版本库同步。
+- 专病包新增或修改（`apps/server/disease-packs/`）按 [专病包制作手册](docs/guides/disease-pack-authoring.md) 逐步执行。
 - 代码简化保留行为与合同，可用时调用 `reduce-complexity`；编写 skills 或 `AGENTS.md` 时使用 `writing-for-agents`；普通文档遵循 [docs/AGENTS.md](docs/AGENTS.md)。
 
 ## Commands
