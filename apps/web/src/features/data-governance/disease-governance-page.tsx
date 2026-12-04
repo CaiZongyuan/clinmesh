@@ -173,7 +173,7 @@ export function DiseaseGovernancePage({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div
-        className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 md:p-6"
+        className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6"
         data-testid="disease-governance-page"
       >
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
@@ -453,7 +453,7 @@ export function DiseaseGovernancePage({
                                 {row.passed ? (zh ? '通过' : 'Pass') : (zh ? '拦截' : 'Blocked')}
                               </Badge>
                             </TableCell>
-                            <TableCell className="max-w-md text-xs text-muted-foreground">{row.detailZh}</TableCell>
+                            <TableCell className="max-w-md whitespace-normal text-xs text-muted-foreground">{row.detailZh}</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -515,14 +515,14 @@ export function DiseaseGovernancePage({
                       ))
                     ) : guidelineItems.map(item => (
                       <TableRow data-testid={`gov-guideline-row-${item.sourceId}`} key={item.sourceId}>
-                        <TableCell className="font-medium">
+                        <TableCell className="max-w-md whitespace-normal font-medium">
                           <div>{item.title}</div>
                           <div className="text-[11px] text-muted-foreground">
                             {item.version} · {item.publisher}
                           </div>
                         </TableCell>
                         <TableCell className="font-mono text-xs tabular-nums">{item.locator}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
+                        <TableCell className="whitespace-normal text-xs text-muted-foreground">
                           {item.packTitlesZh.join('、')}
                         </TableCell>
                         <TableCell>
