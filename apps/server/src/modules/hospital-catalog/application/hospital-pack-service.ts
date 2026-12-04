@@ -17,6 +17,7 @@ import {
 } from '../domain/reference-coding-package.ts'
 import {
   buildHospitalBaselineFromPack,
+  requiredMedicationCodingsForPack,
   type CompiledHospitalPack,
   type HospitalBaseline,
 } from '../domain/hospital-pack-compiler.ts'
@@ -204,6 +205,7 @@ export class HospitalPackService implements HospitalCatalogPort {
 
   #resolveReferenceSnapshots(
     referenceBinding: { readonly packId: string; readonly version: string } | undefined,
+    requiredMedicationCodings: readonly { readonly system: string; readonly code: string }[],
     fallbackMedications: readonly ReferenceMedicationProduct[],
     fallbackServices: readonly ReferenceMedicalService[],
     fallbackValueSets: readonly ReferenceValueSetEntry[],
@@ -307,7 +309,9 @@ export class HospitalPackService implements HospitalCatalogPort {
           || item.releaseId === packId,
       )
       if (matched !== undefined) {
-        const releaseMeds = this.#referenceDataReader.medicationProducts(matched.releaseId)
+        const releaseMeds = requiredMedicationCodings.length === 0
+          ? []
+          : this.#referenceDataReader.medicationProducts(matched.releaseId, requiredMedicationCodings)
         const releaseServices = this.#referenceDataReader.medicalServices(matched.releaseId)
         const releaseValueSets = this.#referenceDataReader.valueSetEntries(matched.releaseId)
         return {
@@ -335,6 +339,7 @@ export class HospitalPackService implements HospitalCatalogPort {
     const refBinding = this.#resolveWorkspaceReferenceBinding(workspaceId)
     const resolvedRef = this.#resolveReferenceSnapshots(
       refBinding,
+      requiredMedicationCodingsForPack(activePack),
       medicationProducts,
       medicalServices,
       valueSetEntries,
@@ -380,6 +385,7 @@ export class HospitalPackService implements HospitalCatalogPort {
 
     const resolvedRef = this.#resolveReferenceSnapshots(
       refBinding,
+      requiredMedicationCodingsForPack(boundPack),
       medicationProducts,
       medicalServices,
       valueSetEntries,

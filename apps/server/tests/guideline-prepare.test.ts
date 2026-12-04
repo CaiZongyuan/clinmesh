@@ -9,6 +9,7 @@ import { runGuidelinePrepare } from '../src/guideline-prepare.ts'
 import { runGuidelineSync } from '../src/guideline-sync.ts'
 import { guidelineCorpusStatistics, isGuidelinePassageUsable, type GuidelineDocument, type GuidelinePassage } from '../src/modules/cds/index.ts'
 import { defaultGuidelineReleaseOverlay } from '../src/infrastructure/guidelines/guideline-release-overlay.ts'
+import { inspectGuidelineRelease } from '../src/infrastructure/guidelines/guideline-release.ts'
 import { GuidelineCorpus, guidelineSourceDefinitionSchema } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { createGuidelineReleaseFixture, guidelineDigest } from './fixtures/guideline-release.ts'
 import { buildOverlaidReleaseDocuments, syntheticGuidelineDocument } from './fixtures/guideline-corpus.ts'
@@ -744,4 +745,72 @@ it('准备阶段叠加人群元数据与第 4 页净文本勘误，并在 before
     expect(read.missing).toEqual([])
     expect(read.guidelines).toMatchObject([{ locator: validOverlay.errata[0]!.afterLocator, text: cleanPage4Text }])
   } finally { corpus.close() }
+})
+
+it('超过并发上限的多来源校验保持清单顺序、校验未直接读取的书目文件并确定性报告最小索引错误', async () => {
+  const input = await fixture()
+  const baseSource = input.manifest.sources[0]!
+  const baseOriginal = await readFile(join(input.inputRoot, baseSource.original.path))
+  const baseExtracted = JSON.parse(await readFile(join(input.inputRoot, baseSource.extracted!.path), 'utf8'))
+  const baseVerification = JSON.parse(await readFile(join(input.inputRoot, baseSource.verification.path), 'utf8'))
+  await rm(join(input.inputRoot, baseSource.original.path))
+  await rm(join(input.inputRoot, baseSource.extracted!.path))
+  await rm(join(input.inputRoot, baseSource.verification.path))
+
+  const pinText = async (path: string, content: string | Buffer) => {
+    const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
+    await writeFile(join(input.inputRoot, path), bytes)
+    return { path, sha256: guidelineDigest(bytes), sizeBytes: bytes.length }
+  }
+
+  const bibliographyPin = await pinText('bibliography.json', JSON.stringify({ references: ['synthetic'] }))
+  const sources = []
+  for (let index = 0; index < 10; index += 1) {
+    const tag = String(index).padStart(2, '0')
+    const sourceId = `synthetic-batch-${tag}`
+    const originalPin = await pinText(`original-${tag}.pdf`, Buffer.concat([baseOriginal, Buffer.from(`\n%id=${tag}\n`)]))
+    const extractedPin = await pinText(`extracted-${tag}.json`, JSON.stringify({
+      ...baseExtracted,
+      sourceId,
+      originalSha256: originalPin.sha256,
+    }))
+    const verificationPin = await pinText(`verification-${tag}.json`, JSON.stringify({
+      ...baseVerification,
+      sourceSha256: originalPin.sha256,
+      textSha256: extractedPin.sha256,
+    }))
+    sources.push({
+      ...structuredClone(baseSource),
+      inputFilename: `original-${tag}.pdf`,
+      source: {
+        ...structuredClone(baseSource.source),
+        id: sourceId,
+        sha256: originalPin.sha256,
+      },
+      original: originalPin,
+      extracted: extractedPin,
+      verification: verificationPin,
+    })
+  }
+  const manifestPin = await pinText('manifest.json', JSON.stringify({
+    ...input.manifest,
+    bibliography: bibliographyPin,
+    sources,
+  }))
+
+  // 1. >8 sources complete with exact deterministic manifest ordering.
+  const inspected = await inspectGuidelineRelease(input.inputRoot, manifestPin)
+  expect(inspected.documents.map(doc => doc.source.id)).toEqual(sources.map(item => item.source.id))
+  expect(inspected.items.map(item => item.sourceId)).toEqual(sources.map(item => item.source.id))
+
+  // 2. Remaining pin (bibliography) not read during source loop still fails closed on tampering.
+  const originalBibliography = await readFile(join(input.inputRoot, 'bibliography.json'))
+  await writeFile(join(input.inputRoot, 'bibliography.json'), '{"references":["tampered!"]}')
+  await expect(inspectGuidelineRelease(input.inputRoot, manifestPin)).rejects.toThrow(/bibliography\.json/)
+  await writeFile(join(input.inputRoot, 'bibliography.json'), originalBibliography)
+
+  // 3. Concurrent failures across multiple indices deterministically report the lowest manifest index.
+  await writeFile(join(input.inputRoot, 'original-02.pdf'), '%PDF-tampered-02')
+  await writeFile(join(input.inputRoot, 'original-07.pdf'), '%PDF-tampered-07')
+  await expect(inspectGuidelineRelease(input.inputRoot, manifestPin)).rejects.toThrow(/original-02\.pdf/)
 })

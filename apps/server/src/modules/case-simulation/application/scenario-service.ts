@@ -311,11 +311,15 @@ interface SeededInventoryLotView {
   readonly quantityOnHand: number
 }
 
+type HospitalBaselineSource =
+  | { readonly mode: 'catalog'; readonly catalog: HospitalCatalogPort }
+  | { readonly mode: 'static'; readonly baseline: HospitalBaseline }
+
 export class ScenarioService {
+  readonly #baselineSource: HospitalBaselineSource
   readonly #commands: CommandExecutor
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
-  readonly #hospitalBaseline: HospitalBaseline
   readonly #hospitalCatalog: HospitalCatalogPort | undefined
   readonly #hospitalCatalogRepo: HospitalCatalogRepository
   readonly #medicationProducts: readonly ReferenceMedicationProduct[]
@@ -351,20 +355,18 @@ export class ScenarioService {
     this.#outboxRepo = options.outboxRepository ?? new OutboxRepository(database)
     this.#hospitalCatalogRepo = options.hospitalCatalogRepository ?? new HospitalCatalogRepository(database)
     this.#pharmacyRepo = options.pharmacyRepository ?? new PharmacyRepository(database)
-    this.#hospitalBaseline = options.hospitalCatalog !== undefined
-      ? options.hospitalCatalog.createBaselineForWorkspace(
-          'workspace-demo',
-          medicationProducts,
-          medicalServices,
-          valueSetEntries,
-        )
-      : buildHospitalBaselineFromPack(
-          getDefaultCompiledHospitalPack(),
-          medicationProducts,
-          medicalServices,
-          valueSetEntries,
-          { investigationLoincCoding, resolveUcumUnit },
-        )
+    this.#baselineSource = options.hospitalCatalog !== undefined
+      ? { mode: 'catalog', catalog: options.hospitalCatalog }
+      : {
+          mode: 'static',
+          baseline: buildHospitalBaselineFromPack(
+            getDefaultCompiledHospitalPack(),
+            medicationProducts,
+            medicalServices,
+            valueSetEntries,
+            { investigationLoincCoding, resolveUcumUnit },
+          ),
+        }
     this.#replaySyntheticCases = options.replaySyntheticCases
   }
 
@@ -377,8 +379,8 @@ export class ScenarioService {
   }
 
   #resolveBaselineForNewEpoch(workspaceId: string): HospitalBaseline {
-    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline
-    return this.#hospitalCatalog.createBaselineForWorkspace(
+    if (this.#baselineSource.mode === 'static') return this.#baselineSource.baseline
+    return this.#baselineSource.catalog.createBaselineForWorkspace(
       workspaceId,
       this.#medicationProducts,
       this.#medicalServices,
@@ -387,8 +389,8 @@ export class ScenarioService {
   }
 
   #resolveBaselineForExistingEpoch(workspaceId: string, epoch: string): HospitalBaseline {
-    if (this.#hospitalCatalog === undefined) return this.#hospitalBaseline
-    return this.#hospitalCatalog.createBaselineForEpoch(
+    if (this.#baselineSource.mode === 'static') return this.#baselineSource.baseline
+    return this.#baselineSource.catalog.createBaselineForEpoch(
       workspaceId,
       epoch,
       this.#medicationProducts,

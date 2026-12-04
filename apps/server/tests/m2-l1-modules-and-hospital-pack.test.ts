@@ -16,9 +16,16 @@ import { standardMedicationPackageInsert } from '../src/modules/hospital-catalog
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
+  HospitalPackService,
+  SqliteReferenceProvider,
   defaultHospitalPackDir,
   loadHospitalPackFromDir,
+  type ReferenceDataReader,
 } from '../src/modules/hospital-catalog/index.ts'
+import { ScenarioService } from '../src/modules/case-simulation/index.ts'
+import { CommandExecutor } from '../src/kernel/command-executor.ts'
+import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
+import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
 describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governance & assembly APIs', () => {
@@ -1788,5 +1795,107 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     })
     expect(tamperedPull.status).toBe(400)
     expect(await tamperedPull.json()).toMatchObject({ error: { code: 'INVALID_PATH' } })
+  })
+
+  it('queries only pack baseline medication codings from ReferenceDataReader and skips eager baseline build in ScenarioService constructor', () => {
+    const pack = loadHospitalPackFromDir(defaultHospitalPackDir())
+    const expectedCodes = [...new Set(pack.catalog.baselineMedications.map(med => med.referenceProductCode))]
+    const overriddenProduct = {
+      ...syntheticNhsaMedicationProductSnapshot[0]!,
+      manufacturer: '定向查询覆盖药企',
+    }
+    const medicationCalls: Array<{
+      releaseId: string
+      codings: readonly { code: string; system: string; version?: string }[] | undefined
+    }> = []
+
+    const reader: ReferenceDataReader = {
+      list: () => ({
+        items: [{
+          conceptCount: 0,
+          contentHash: '0'.repeat(64),
+          createdAt: '2026-12-04T00:00:00.000Z',
+          laboratoryDefinitionCount: 0,
+          laboratoryPanelMemberCount: 0,
+          laboratorySpecimenCount: 0,
+          laboratoryUnitCount: 0,
+          medicationProductCount: 269_110,
+          releaseId: 'clinmesh-cn-health-2026-09-15.r1',
+          schemaVersion: '1',
+          serviceCount: 0,
+          sourceCount: 0,
+          sources: [],
+          status: 'published',
+          valueSetEntryCount: 0,
+        }],
+      }),
+      concepts: () => [],
+      medicationProducts: (releaseId, codings) => {
+        medicationCalls.push({ releaseId, codings })
+        if (codings === undefined) {
+          throw new Error('Unexpected unfiltered full-table medicationProducts scan')
+        }
+        return codings.some(coding => coding.code === overriddenProduct.code)
+          ? [overriddenProduct]
+          : []
+      },
+      medicalServices: () => [],
+      valueSetEntries: () => [],
+    }
+
+    const hospitalCatalog = new HospitalPackService({
+      initialPack: pack,
+      referenceProvider: new SqliteReferenceProvider({ reader }),
+      referenceDataReader: reader,
+      activeReferenceReleaseId: 'clinmesh-cn-health-2026-09-15.r1',
+    })
+    hospitalCatalog.bindEpochPack({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      referenceReleaseId: 'clinmesh-cn-health-2026-09-15.r1',
+    })
+
+    const workspaceBaseline = hospitalCatalog.createBaselineForEpoch(
+      'workspace-demo',
+      'epoch-1',
+      syntheticNhsaMedicationProductSnapshot,
+      syntheticNhcMedicalServiceSnapshot,
+      syntheticWstValueSetSnapshot,
+    )
+    expect(medicationCalls).toHaveLength(1)
+    expect(medicationCalls[0]).toEqual({
+      releaseId: 'clinmesh-cn-health-2026-09-15.r1',
+      codings: expectedCodes.map(code => ({
+        system: 'urn:clinmesh:reference:nhsa-medication-product',
+        code,
+      })),
+    })
+    expect(
+      workspaceBaseline.catalog.medications.find(item => item.product.code === overriddenProduct.code)?.product.manufacturer,
+    ).toBe('定向查询覆盖药企')
+
+    // ScenarioService with hospitalCatalog should not eagerly build an unused baseline in its constructor.
+    const database = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    try {
+      applyMigrations(database)
+      const fhir = new FhirRepository(database, { cursorSecret: 'test-cursor-secret-with-at-least-32-characters' })
+      const commands = new CommandExecutor(database, fhir)
+      const createWorkspaceSpy = vi.spyOn(hospitalCatalog, 'createBaselineForWorkspace')
+      const createEpochSpy = vi.spyOn(hospitalCatalog, 'createBaselineForEpoch')
+      const scenario = new ScenarioService(
+        database,
+        fhir,
+        commands,
+        syntheticNhsaMedicationProductSnapshot,
+        syntheticNhcMedicalServiceSnapshot,
+        syntheticWstValueSetSnapshot,
+        { hospitalCatalog },
+      )
+      expect(scenario).toBeDefined()
+      expect(createWorkspaceSpy).not.toHaveBeenCalled()
+      expect(createEpochSpy).not.toHaveBeenCalled()
+    } finally {
+      database.close()
+    }
   })
 })

@@ -563,6 +563,15 @@ function regulatoryVerification(
   }
 }
 
+export const NHSA_MEDICATION_PRODUCT_SYSTEM = 'urn:clinmesh:reference:nhsa-medication-product' as const
+
+export function requiredMedicationCodingsForPack(
+  pack: CompiledHospitalPack,
+): readonly { readonly system: typeof NHSA_MEDICATION_PRODUCT_SYSTEM; readonly code: string }[] {
+  return [...new Set(pack.catalog.baselineMedications.map(med => med.referenceProductCode))]
+    .map(code => ({ system: NHSA_MEDICATION_PRODUCT_SYSTEM, code }))
+}
+
 function selectMedicationProduct(
   products: readonly ReferenceMedicationProduct[],
   catalogItemId: string,
@@ -570,7 +579,7 @@ function selectMedicationProduct(
 ): ReferenceMedicationProduct {
   const matches = products.filter(product => (
     product.code === code
-    && product.system === 'urn:clinmesh:reference:nhsa-medication-product'
+    && product.system === NHSA_MEDICATION_PRODUCT_SYSTEM
   ))
   if (matches.length !== 1) {
     throw new Error(`Medication Product snapshot must contain exactly one ${catalogItemId}`)
@@ -591,7 +600,7 @@ function selectProductSnapshot(product: ReferenceMedicationProduct) {
     manufacturer: product.manufacturer,
     packageDescription: product.packageDescription,
     strength: product.strength,
-    system: 'urn:clinmesh:reference:nhsa-medication-product' as const,
+    system: NHSA_MEDICATION_PRODUCT_SYSTEM,
     version: product.version,
   }
 }

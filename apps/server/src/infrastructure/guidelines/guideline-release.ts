@@ -107,6 +107,40 @@ async function correctedLocatorTargets(root: string, source: GuidelineDocument['
   return targets
 }
 
+const GUIDELINE_INSPECT_CONCURRENCY = 8
+
+async function mapWithConcurrency<Input, Output>(
+  items: readonly Input[],
+  concurrency: number,
+  worker: (item: Input) => Promise<Output>,
+): Promise<Output[]> {
+  if (items.length === 0) return []
+  const results = Array.from<Output>({ length: items.length })
+  let nextIndex = 0
+  let failedIndex: number | undefined
+  let firstError: unknown
+  const runWorker = async () => {
+    while (failedIndex === undefined) {
+      const current = nextIndex
+      nextIndex += 1
+      if (current >= items.length) return
+      try {
+        results[current] = await worker(items[current]!)
+      } catch (error) {
+        if (failedIndex === undefined || current < failedIndex) {
+          failedIndex = current
+          firstError = error
+        }
+        return
+      }
+    }
+  }
+  const workerCount = Math.min(concurrency, items.length)
+  await Promise.allSettled(Array.from({ length: workerCount }, () => runWorker()))
+  if (failedIndex !== undefined) throw firstError
+  return results
+}
+
 export async function inspectGuidelineRelease(inputRoot: string, manifestPin: FilePin) {
   const rootInfo = await lstat(inputRoot)
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Guideline root must be a regular directory')
@@ -129,52 +163,99 @@ export async function inspectGuidelineRelease(inputRoot: string, manifestPin: Fi
   }
   addPin(manifestPin)
   if (manifest.bibliography !== undefined) addPin(manifest.bibliography)
-  const documents: GuidelineDocument[] = []
-  const items: Array<{ sourceId: string; textStatus: 'verified' | 'pending' | 'unreadable'; passageCount: number;
-    manualReview: 'pending' | 'complete'; reason: string }> = []
   const sourceIds = new Set(manifest.sources.map(item => item.source.id))
   for (const item of manifest.sources) {
     for (const related of item.relatedSourceIds) if (related === item.source.id || !sourceIds.has(related)) throw new Error('Invalid related guideline source')
     if (item.source.distribution !== undefined) throw new Error('Release provenance is assigned by the installer')
     if (item.original.sha256 !== item.source.sha256) throw new Error('Original guideline identity differs from the source registry')
     addPin(item.original); addPin(item.verification)
+    if (item.extracted !== undefined) addPin(item.extracted)
     for (const pin of item.extractionInputs ?? []) addPin(pin)
-    const original = await readPinned(inputRoot, item.original)
-    if (item.source.format === 'pdf' && original.subarray(0, 5).toString() !== '%PDF-') throw new Error('Guideline original has no PDF signature')
-    const verification = verificationSchema.parse(JSON.parse((await readPinned(inputRoot, item.verification)).toString('utf8')))
-    if (verification.sourceSha256 !== item.original.sha256) throw new Error('Guideline verification refers to a different original')
-    let passages: GuidelineDocument['passages'] = []
-    if (item.extracted !== undefined) {
-      addPin(item.extracted)
-      const extracted = extractedSchema.parse(JSON.parse((await readPinned(inputRoot, item.extracted)).toString('utf8')))
-      if (extracted.sourceId !== item.source.id || extracted.originalSha256 !== item.original.sha256
-        || verification.textSha256 !== item.extracted.sha256) throw new Error('Guideline extraction provenance mismatch')
-      if (new Set(extracted.passages.map(passage => passage.locator)).size !== extracted.passages.length) throw new Error('Duplicate guideline passage locators')
-      passages = extracted.passages
-    } else if (verification.textSha256 !== null) throw new Error('Missing verified extraction file')
-    if (verification.textStatus === 'verified') {
-      if (passages.length === 0 || verification.locators.length === 0 || verification.checks.length === 0) {
-        throw new Error('Verified guideline requires readable, located original passages')
-      }
-      if (new Set(verification.locators).size !== verification.locators.length) throw new Error('Duplicate guideline verification locators')
-      const passageLocators = new Set(passages.map(passage => passage.locator))
-      const missing = new Set(verification.locators.filter(locator => !passageLocators.has(locator)))
-      const corrected = missing.size === 0 ? new Map<string, string[]>()
-        : await correctedLocatorTargets(inputRoot, item.source, item.extractionInputs ?? [], passages, missing)
-      const resolved = new Set<string>()
-      for (const locator of verification.locators) {
-        const targets = passageLocators.has(locator) ? [locator] : corrected.get(locator)
-        if (targets?.length !== 1) throw new Error('Guideline verification locator does not match extracted passages')
-        if (resolved.has(targets[0]!)) throw new Error('Duplicate resolved guideline verification locators')
-        resolved.add(targets[0]!)
-      }
-    }
-    documents.push({ source: { ...item.source, distribution: { packageId: manifest.packageId, releaseId: manifest.releaseId,
-      textStatus: verification.textStatus, verificationRecord: item.verification.path } }, passages })
-    items.push({ sourceId: item.source.id, textStatus: verification.textStatus, passageCount: passages.length,
-      manualReview: verification.manualReview, reason: verification.notes })
   }
-  for (const pin of pins.values()) await readPinned(inputRoot, pin)
+
+  const verifiedPinPaths = new Set<string>([manifestPin.path])
+  const originalPdfHeaderChecks = new Map<string, Promise<boolean>>()
+  const verifyOriginalFile = (pin: FilePin): Promise<boolean> => {
+    const cached = originalPdfHeaderChecks.get(pin.path)
+    if (cached !== undefined) return cached
+    const promise = readPinned(inputRoot, pin).then((bytes) => {
+      verifiedPinPaths.add(pin.path)
+      return bytes.subarray(0, 5).toString() === '%PDF-'
+    })
+    originalPdfHeaderChecks.set(pin.path, promise)
+    return promise
+  }
+
+  const verifiedSources = await mapWithConcurrency(
+    manifest.sources,
+    GUIDELINE_INSPECT_CONCURRENCY,
+    async (item) => {
+      const hasPdfSignature = await verifyOriginalFile(item.original)
+      if (item.source.format === 'pdf' && !hasPdfSignature) throw new Error('Guideline original has no PDF signature')
+      const verificationBytes = await readPinned(inputRoot, item.verification)
+      verifiedPinPaths.add(item.verification.path)
+      const verification = verificationSchema.parse(JSON.parse(verificationBytes.toString('utf8')))
+      if (verification.sourceSha256 !== item.original.sha256) throw new Error('Guideline verification refers to a different original')
+      let passages: GuidelineDocument['passages'] = []
+      if (item.extracted !== undefined) {
+        const extractedBytes = await readPinned(inputRoot, item.extracted)
+        verifiedPinPaths.add(item.extracted.path)
+        const extracted = extractedSchema.parse(JSON.parse(extractedBytes.toString('utf8')))
+        if (extracted.sourceId !== item.source.id || extracted.originalSha256 !== item.original.sha256
+          || verification.textSha256 !== item.extracted.sha256) throw new Error('Guideline extraction provenance mismatch')
+        if (new Set(extracted.passages.map(passage => passage.locator)).size !== extracted.passages.length) throw new Error('Duplicate guideline passage locators')
+        passages = extracted.passages
+      } else if (verification.textSha256 !== null) throw new Error('Missing verified extraction file')
+      if (verification.textStatus === 'verified') {
+        if (passages.length === 0 || verification.locators.length === 0 || verification.checks.length === 0) {
+          throw new Error('Verified guideline requires readable, located original passages')
+        }
+        if (new Set(verification.locators).size !== verification.locators.length) throw new Error('Duplicate guideline verification locators')
+        const passageLocators = new Set(passages.map(passage => passage.locator))
+        const missing = new Set(verification.locators.filter(locator => !passageLocators.has(locator)))
+        const corrected = missing.size === 0 ? new Map<string, string[]>()
+          : await correctedLocatorTargets(inputRoot, item.source, item.extractionInputs ?? [], passages, missing)
+        if (missing.size > 0) {
+          for (const pin of item.extractionInputs ?? []) verifiedPinPaths.add(pin.path)
+        }
+        const resolved = new Set<string>()
+        for (const locator of verification.locators) {
+          const targets = passageLocators.has(locator) ? [locator] : corrected.get(locator)
+          if (targets?.length !== 1) throw new Error('Guideline verification locator does not match extracted passages')
+          if (resolved.has(targets[0]!)) throw new Error('Duplicate resolved guideline verification locators')
+          resolved.add(targets[0]!)
+        }
+      }
+      return {
+        document: {
+          source: {
+            ...item.source,
+            distribution: {
+              packageId: manifest.packageId,
+              releaseId: manifest.releaseId,
+              textStatus: verification.textStatus,
+              verificationRecord: item.verification.path,
+            },
+          },
+          passages,
+        } satisfies GuidelineDocument,
+        entry: {
+          sourceId: item.source.id,
+          textStatus: verification.textStatus,
+          passageCount: passages.length,
+          manualReview: verification.manualReview,
+          reason: verification.notes,
+        },
+      }
+    },
+  )
+
+  const documents = verifiedSources.map(result => result.document)
+  const items = verifiedSources.map(result => result.entry)
+  const remainingPins = [...pins.values()].filter(pin => !verifiedPinPaths.has(pin.path))
+  await mapWithConcurrency(remainingPins, GUIDELINE_INSPECT_CONCURRENCY, async (pin) => {
+    await readPinned(inputRoot, pin)
+  })
   // Reject unlisted physical files, including hidden files and links in otherwise complete installations.
   const walk = async (directory: string, prefix = ''): Promise<string[]> => {
     const paths: string[] = []

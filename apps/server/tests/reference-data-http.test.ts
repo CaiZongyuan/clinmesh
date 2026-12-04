@@ -60,6 +60,7 @@ describe('Reference Data HTTP contract', () => {
     migrationMode?: 'apply' | 'verify'
     password?: string
     referenceDatabasePath?: string
+    referenceDatabaseVerifyMode?: 'full' | 'metadata'
   } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-reference-http-'))
     temporaryDirectories.push(directory)
@@ -80,6 +81,9 @@ describe('Reference Data HTTP contract', () => {
       ...(input.referenceDatabasePath === undefined
         ? {}
         : { referenceDatabasePath: input.referenceDatabasePath }),
+      ...(input.referenceDatabaseVerifyMode === undefined
+        ? {}
+        : { referenceDatabaseVerifyMode: input.referenceDatabaseVerifyMode }),
       trustedOrigins: ['http://localhost'],
     })
     runtimes.push(runtime)
@@ -710,5 +714,29 @@ describe('Reference Data HTTP contract', () => {
     expect(byId.get('ref-im')).toMatchObject({ defaultRouteCode: 'IM', allowedRouteCodes: ['IM'] })
     expect(byId.get('ref-ivgtt')).toMatchObject({ defaultRouteCode: 'IVGTT', allowedRouteCodes: ['IVGTT', 'IV'] })
     expect(byId.get('ref-iv')).toMatchObject({ defaultRouteCode: 'IV', allowedRouteCodes: ['IV', 'IVGTT', 'IH'] })
+  })
+
+  it('defaults runtime startup reference verification to metadata mode and enforces content hash verification in full mode', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-reference-startup-mode-'))
+    temporaryDirectories.push(directory)
+    const referenceDatabasePath = await createReferenceDatabase(directory)
+    const writable = openReferenceDatabase({ busyTimeoutMs: 5_000, databasePath: referenceDatabasePath })
+    try {
+      writable.driver.prepare(`
+        UPDATE reference_concept SET display = '篡改诊断显示名' WHERE release_id = ? AND concept_id = ?
+      `).run('reference-http-test-v1', 'diagnosis:hypertension')
+    } finally {
+      writable.close()
+    }
+
+    // Default startup mode uses metadata verification and boots without recomputing row-level release hashes.
+    const { runtime } = await createRuntime({ referenceDatabasePath })
+    expect(runtime.referenceData.current().releaseId).toBe('reference-http-test-v1')
+
+    // Explicit full verification mode fails closed on row-level tampering.
+    await expect(createRuntime({
+      referenceDatabasePath,
+      referenceDatabaseVerifyMode: 'full',
+    })).rejects.toThrow('content hash mismatch')
   })
 })

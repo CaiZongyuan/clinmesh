@@ -8,6 +8,7 @@ import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import {
   applyReferenceMigrations,
   listReferenceDataReleases,
+  listReferenceMedicationProducts,
   openReferenceDatabase,
   verifyReferenceDatabase,
 } from '../src/infrastructure/sqlite/reference-database.ts'
@@ -441,5 +442,189 @@ describe('Reference Data database CLI', () => {
     database.driver.pragma('foreign_keys = ON')
     expect(() => verifyReferenceDatabase(database)).toThrow('foreign key check failed')
     database.close()
+  })
+
+  it('supports metadata-only verification for startup while keeping full mode authoritative on row tampering', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-reference-verify-mode-'))
+    temporaryDirectories.push(directory)
+    const databasePath = join(directory, 'reference.sqlite')
+    const artifactPath = join(directory, 'concepts.json')
+    const manifestPath = join(directory, 'release.json')
+    const artifactJson = `${JSON.stringify({
+      concepts: [{
+        code: 'R50.9',
+        display: '发热，未特指',
+        domain: 'diagnosis',
+        id: 'diagnosis:fever',
+        sourceLocator: 'concepts[0]',
+        status: 'active',
+        system: 'http://hl7.org/fhir/sid/icd-10',
+        version: 'synthetic-2026',
+      }],
+      schemaVersion: '1',
+    })}\n`
+    const checksum = createHash('sha256').update(artifactJson).digest('hex')
+    await writeFile(artifactPath, artifactJson, 'utf8')
+    await writeFile(manifestPath, JSON.stringify({
+      createdAt: '2026-12-04T00:00:00.000Z',
+      releaseId: 'synthetic-verify-mode-v1',
+      schemaVersion: '1',
+      sources: [{
+        acquisitionMethod: 'bundled-fixture',
+        artifactPath: 'concepts.json',
+        checksum,
+        licenseId: 'LicenseRef-Synthetic-Test',
+        retrievedAt: '2026-12-04T00:00:00.000Z',
+        sourceId: 'synthetic-concepts',
+        sourceUrl: 'https://example.test/synthetic-concepts',
+        upstreamVersion: 'synthetic-2026',
+      }],
+    }), 'utf8')
+
+    await runReferenceDatabaseCli(['migrate', '--database', databasePath])
+    await runReferenceDatabaseCli(['import', '--database', databasePath, '--manifest', manifestPath])
+
+    const database = openReferenceDatabase({ busyTimeoutMs: 5_000, databasePath })
+    try {
+      expect(verifyReferenceDatabase(database, { mode: 'metadata' })).toEqual({
+        integrity: 'skipped',
+        releaseCount: 1,
+        schemaVersion: 11,
+      })
+      expect(verifyReferenceDatabase(database)).toEqual({
+        integrity: 'ok',
+        releaseCount: 1,
+        schemaVersion: 11,
+      })
+
+      // Row-level tampering is caught in full mode while metadata mode only checks schema/release/offline metadata.
+      database.driver.prepare(`
+        UPDATE reference_concept SET display = '篡改发热' WHERE release_id = ? AND concept_id = ?
+      `).run('synthetic-verify-mode-v1', 'diagnosis:fever')
+      expect(verifyReferenceDatabase(database, { mode: 'metadata' })).toEqual({
+        integrity: 'skipped',
+        releaseCount: 1,
+        schemaVersion: 11,
+      })
+      expect(() => verifyReferenceDatabase(database, { mode: 'full' })).toThrow('content hash mismatch')
+
+      // Release metadata inconsistency still fails closed in metadata mode.
+      database.driver.prepare(`
+        UPDATE reference_release SET source_count = 99 WHERE release_id = ?
+      `).run('synthetic-verify-mode-v1')
+      expect(() => verifyReferenceDatabase(database, { mode: 'metadata' })).toThrow('source count mismatch')
+
+      // Migration checksum corruption still fails closed in metadata mode.
+      database.driver.prepare(`
+        UPDATE reference_release SET source_count = 1 WHERE release_id = ?
+      `).run('synthetic-verify-mode-v1')
+      database.driver.prepare(`
+        UPDATE schema_migration SET checksum = ? WHERE migration_id = (SELECT migration_id FROM schema_migration LIMIT 1)
+      `).run('0'.repeat(64))
+      expect(() => verifyReferenceDatabase(database, { mode: 'metadata' })).toThrow(/checksum|migration/i)
+    } finally {
+      database.close()
+    }
+  })
+
+  it('queries reference medication products by (system, code) across multiple system versions without full-table scan', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-reference-med-codings-'))
+    temporaryDirectories.push(directory)
+    const databasePath = join(directory, 'reference.sqlite')
+    const artifactPath = join(directory, 'meds.json')
+    const manifestPath = join(directory, 'release.json')
+    const system = 'urn:clinmesh:reference:nhsa-medication-product'
+    const artifactJson = `${JSON.stringify({
+      concepts: [],
+      medicationProducts: [
+        {
+          approvalNumber: '国药准字H20250001',
+          brandName: null,
+          code: 'SHARED-MED-CODE',
+          dosageForm: '片剂',
+          genericName: '合成测试药旧版',
+          id: 'med-v1',
+          manufacturer: '合成药厂A',
+          packageDescription: '10片/盒',
+          sourceLocator: 'meds[0]',
+          status: 'active',
+          strength: '10mg',
+          system,
+          version: '2025',
+        },
+        {
+          approvalNumber: '国药准字H20260001',
+          brandName: null,
+          code: 'SHARED-MED-CODE',
+          dosageForm: '片剂',
+          genericName: '合成测试药新版',
+          id: 'med-v2',
+          manufacturer: '合成药厂B',
+          packageDescription: '10片/盒',
+          sourceLocator: 'meds[1]',
+          status: 'active',
+          strength: '10mg',
+          system,
+          version: '2026',
+        },
+        {
+          approvalNumber: '国药准字H20260002',
+          brandName: null,
+          code: 'UNRELATED-MED-CODE',
+          dosageForm: '胶囊剂',
+          genericName: '其他合成药',
+          id: 'med-other',
+          manufacturer: '合成药厂C',
+          packageDescription: '20粒/盒',
+          sourceLocator: 'meds[2]',
+          status: 'active',
+          strength: '25mg',
+          system,
+          version: '2026',
+        },
+      ],
+      schemaVersion: '1',
+    })}\n`
+    const checksum = createHash('sha256').update(artifactJson).digest('hex')
+    await writeFile(artifactPath, artifactJson, 'utf8')
+    await writeFile(manifestPath, JSON.stringify({
+      createdAt: '2026-12-04T00:00:00.000Z',
+      releaseId: 'synthetic-med-codings-v1',
+      schemaVersion: '1',
+      sources: [{
+        acquisitionMethod: 'bundled-fixture',
+        artifactPath: 'meds.json',
+        checksum,
+        licenseId: 'LicenseRef-Synthetic-Test',
+        retrievedAt: '2026-12-04T00:00:00.000Z',
+        sourceId: 'synthetic-meds',
+        sourceUrl: 'https://example.test/synthetic-meds',
+        upstreamVersion: 'synthetic-2026',
+      }],
+    }), 'utf8')
+
+    await runReferenceDatabaseCli(['migrate', '--database', databasePath])
+    await runReferenceDatabaseCli(['import', '--database', databasePath, '--manifest', manifestPath])
+
+    const database = openReferenceDatabase({ busyTimeoutMs: 5_000, databasePath, readonly: true })
+    try {
+      expect(listReferenceMedicationProducts(database, 'synthetic-med-codings-v1', [])).toEqual([])
+      expect(
+        listReferenceMedicationProducts(database, 'synthetic-med-codings-v1', [{ system, code: 'MISSING-CODE' }]),
+      ).toEqual([])
+      expect(
+        listReferenceMedicationProducts(database, 'synthetic-med-codings-v1', [{ system, code: 'SHARED-MED-CODE' }])
+          .map(item => [item.id, item.version]),
+      ).toEqual([
+        ['med-v1', '2025'],
+        ['med-v2', '2026'],
+      ])
+      expect(
+        listReferenceMedicationProducts(database, 'synthetic-med-codings-v1', [{ system, code: 'SHARED-MED-CODE', version: '2026' }])
+          .map(item => item.id),
+      ).toEqual(['med-v2'])
+    } finally {
+      database.close()
+    }
   })
 })

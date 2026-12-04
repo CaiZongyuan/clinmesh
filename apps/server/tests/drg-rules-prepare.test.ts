@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { runDrgRulesPrepare } from '../src/drg-rules-prepare.ts'
 import { loadDrgRules } from '../src/infrastructure/reference-data/drg-rules-package.ts'
 import { groupDrgCase } from '../src/modules/drg-cn/index.ts'
@@ -126,5 +127,74 @@ describe('离线 DRG 规则制包入口', () => {
     await writeFile(join(options.outputDirectory, 'program.json'), 'changed')
     await expect(runDrgRulesPrepare(options)).rejects.toThrow(/checksum mismatch/)
     expect(await readFile(join(options.outputDirectory, 'program.json'), 'utf8')).toBe('changed')
+  })
+
+  it('无审核路径拒绝伪造的 manifest+program 联动篡改，有审核路径锚定 manifestSha256 复用且对源与产物篡改失败关闭', async () => {
+    const { directory, options } = await setup()
+    const prepared = await runDrgRulesPrepare(options)
+    const manifestPath = join(options.outputDirectory, 'manifest.json')
+    const programPath = join(options.outputDirectory, 'program.json')
+    const originalManifestText = await readFile(manifestPath, 'utf8')
+    const originalProgramText = await readFile(programPath, 'utf8')
+
+    // 1. Coordinated tamper of program.json + manifest.json (preserving releaseId/sourceVersion/inputs)
+    // must still fail closed on unreviewed runDrgRulesPrepare.
+    const tamperedProgramText = `${originalProgramText}\n`
+    const parsedManifest = z.object({
+      files: z.array(z.object({ path: z.string(), sha256: z.string(), rows: z.number() })),
+    }).passthrough().parse(JSON.parse(originalManifestText))
+    const tamperedManifestText = JSON.stringify({
+      ...parsedManifest,
+      files: parsedManifest.files.map(file => (
+        file.path === 'program.json'
+          ? { ...file, sha256: hash(tamperedProgramText) }
+          : file
+      )),
+    })
+    await writeFile(programPath, tamperedProgramText)
+    await writeFile(manifestPath, tamperedManifestText)
+    await expect(runDrgRulesPrepare(options)).rejects.toThrow(/different rules package/)
+
+    // 2. Restore original package and attach a signed/pinned review record -> reviewed fast path reuses cleanly.
+    await writeFile(programPath, originalProgramText)
+    await writeFile(manifestPath, originalManifestText)
+    const reviewPath = join(directory, 'drg-review.json')
+    await writeFile(reviewPath, JSON.stringify({
+      schemaVersion: 'clinmesh.drg-rules-review.v1',
+      scope: 'hospital-simulation',
+      releaseId: prepared.releaseId,
+      sourceVersion: prepared.sourceVersion,
+      manifestSha256: prepared.manifestSha256,
+      referenceReleaseId: 'synthetic-clinical-reference',
+      reviewedBy: 'Synthetic Reviewer',
+      reviewedAt: '2026-12-04T00:00:00.000Z',
+      checks: {
+        usageTerms: { status: 'verified', evidence: ['synthetic'] },
+        codingCompatibility: { status: 'verified', evidence: ['synthetic'] },
+        sourceApplicability: { status: 'verified', evidence: ['synthetic'] },
+        algorithmValidation: { status: 'verified', evidence: ['synthetic'] },
+      },
+    }))
+    const reviewedOptions = {
+      ...options,
+      review: { reviewPath, referenceReleaseId: 'synthetic-clinical-reference' },
+    }
+    expect(await runDrgRulesPrepare(reviewedOptions)).toMatchObject({
+      status: 'already-prepared',
+      manifestSha256: prepared.manifestSha256,
+      runtimeEnabled: false,
+    })
+
+    // 3. Reviewed fast path still rejects coordinated manifest+program tampering via review.manifestSha256.
+    await writeFile(programPath, tamperedProgramText)
+    await writeFile(manifestPath, tamperedManifestText)
+    await expect(runDrgRulesPrepare(reviewedOptions)).rejects.toThrow(/manifest checksum mismatch/)
+
+    // 4. Reviewed fast path still rejects program.json tampering and compact source tampering.
+    await writeFile(manifestPath, originalManifestText)
+    await expect(runDrgRulesPrepare(reviewedOptions)).rejects.toThrow(/checksum mismatch/)
+    await writeFile(programPath, originalProgramText)
+    await writeFile(join(options.inputRoot, '.data/drg-compact/v1/js.txt'), 'changed')
+    await expect(runDrgRulesPrepare(reviewedOptions)).rejects.toThrow(/checksum or size mismatch/)
   })
 })

@@ -41,6 +41,7 @@ import {
   openReferenceDatabase,
   verifyReferenceDatabase,
   type ReferenceDatabase,
+  type ReferenceDatabaseVerifyMode,
 } from './infrastructure/sqlite/reference-database.ts'
 import { WorkspaceRepository } from './infrastructure/sqlite/workspace-repository.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
@@ -237,6 +238,7 @@ export interface CreateClinMeshRuntimeOptions {
   outboxRetryDelayMs?: number
   performanceObserver?: SqlitePerformanceObserver
   referenceDatabasePath?: string
+  referenceDatabaseVerifyMode?: ReferenceDatabaseVerifyMode
   referencePerformanceObserver?: SqlitePerformanceObserver
   /** Test-only case-source provider override; omitted in production (Synthea dynamic generation retired). */
   syntheaProvider?: ScenarioGenerationProvider
@@ -316,7 +318,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           : { performanceObserver: options.referencePerformanceObserver }),
         readonly: true,
       })
-      verifyReferenceDatabase(referenceDatabase)
+      verifyReferenceDatabase(referenceDatabase, {
+        mode: options.referenceDatabaseVerifyMode ?? 'metadata',
+      })
     }
     const referenceDataReader = referenceDatabase === undefined
       ? undefined

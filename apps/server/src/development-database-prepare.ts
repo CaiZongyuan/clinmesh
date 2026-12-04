@@ -6,12 +6,9 @@ import { z } from 'zod'
 import { defaultGuidelineDatabasePath, readServerConfig, readServerEnvironment } from './config.ts'
 import { runDatabaseCli } from './database-cli.ts'
 import { runReferenceDatabaseCli } from './reference-database-cli.ts'
-import { runDrgReferenceSync, type DrgReferenceSyncOptions } from './drg-reference-sync.ts'
-import { inspectDrgRulesSourceInputs, runDrgRulesPrepare } from './drg-rules-prepare.ts'
-import { runGuidelinePrepare } from './guideline-prepare.ts'
-import { loadReviewedDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
+import type { DrgReferenceSyncOptions } from './drg-reference-sync.ts'
+import type { GuidelinePrepareOptions } from './guideline-prepare.ts'
 import { referenceDatabaseIsReady } from './reference-readiness.ts'
-import { runReferenceSync } from './reference-sync.ts'
 
 const referenceLockReleaseSchema = z.object({
   compositeRelease: z.object({ releaseId: z.string().min(1) }),
@@ -47,6 +44,7 @@ export async function prepareDevelopmentDrgRules(input: {
   outputDirectory?: string
   reviewPath?: string
 }) {
+  const { inspectDrgRulesSourceInputs, runDrgRulesPrepare } = await import('./drg-rules-prepare.ts')
   const inspected = await inspectDrgRulesSourceInputs({
     inputRoot: input.inputRoot,
     ...(input.sourceLockPath === undefined ? {} : { sourceLockPath: input.sourceLockPath }),
@@ -65,29 +63,34 @@ export async function prepareDevelopmentDrgRules(input: {
     }
   }
   const outputDirectory = resolve(input.outputDirectory ?? join(input.repositoryRoot, '.data/drg-rules', inspected.source.releaseId))
-  const prepared = await runDrgRulesPrepare({
-    inputRoot: input.inputRoot,
-    outputDirectory,
-    sourceLockPath: inspected.sourceLockPath,
-    offlineLockPath: inspected.offlineLockPath,
-  })
   const defaultReviewPath = join(input.repositoryRoot, 'apps/server/config/drg/pci-demo-review.json')
   const reviewPath = input.reviewPath !== undefined
     ? resolve(input.reviewPath)
     : input.outputDirectory === undefined && existsSync(defaultReviewPath)
       ? resolve(defaultReviewPath)
       : null
-  if (reviewPath !== null) {
-    const referenceLockPath = join(input.repositoryRoot, 'data/manifests/reference-data.lock.json')
-    const effectiveReferenceReleaseId = input.referenceReleaseId
+  const referenceLockPath = join(input.repositoryRoot, 'data/manifests/reference-data.lock.json')
+  const effectiveReferenceReleaseId = reviewPath === null
+    ? undefined
+    : input.referenceReleaseId
       ?? (existsSync(referenceLockPath)
         ? referenceLockReleaseSchema.parse(JSON.parse(await readFile(referenceLockPath, 'utf8'))).compositeRelease.releaseId
         : undefined)
-    await loadReviewedDrgRules({
-      directory: prepared.outputDirectory,
-      reviewPath,
-      referenceReleaseId: effectiveReferenceReleaseId,
-    })
+  const prepared = await runDrgRulesPrepare({
+    inputRoot: input.inputRoot,
+    outputDirectory,
+    sourceLockPath: inspected.sourceLockPath,
+    offlineLockPath: inspected.offlineLockPath,
+    ...(reviewPath === null
+      ? {}
+      : {
+          review: {
+            reviewPath,
+            referenceReleaseId: effectiveReferenceReleaseId,
+          },
+        }),
+  })
+  if (reviewPath !== null) {
     const noticeSourcePath = join(dirname(reviewPath), 'NOTICE.md')
     if (existsSync(noticeSourcePath)) {
       const sourceStat = await lstat(noticeSourcePath)
@@ -124,42 +127,57 @@ export async function prepareDevelopmentEnvironment(input: {
     sourceLockPath?: string
   }
   guidelineDatabasePath?: string
-  guidelineReference?: Pick<Parameters<typeof runGuidelinePrepare>[0], 'lockPath' | 'inputRoot' | 'installDirectory' | 'deploymentPolicy' | 'allowNonCommercial' | 'allowLocalEvaluation'>
+  guidelineReference?: Pick<GuidelinePrepareOptions, 'lockPath' | 'inputRoot' | 'installDirectory' | 'deploymentPolicy' | 'allowNonCommercial' | 'allowLocalEvaluation'>
   onProgress?: (line: string) => void
 }) {
   const repositoryRoot = resolve(input.repositoryRoot ?? join(import.meta.dirname, '../../..'))
   const result = await prepareDevelopmentDatabases(input)
   if (input.migrationsOnly === true) return { ...result, drgRules: null }
-  await runGuidelinePrepare({
-    ...input.guidelineReference,
-    databasePath: resolve(input.guidelineDatabasePath ?? defaultGuidelineDatabasePath),
-    ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
-  })
-  if (input.referenceDatabasePath === undefined) return { ...result, drgRules: null }
-  const databasePath = resolve(input.referenceDatabasePath)
-  const drgSync = !referenceDatabaseIsReady(databasePath, repositoryRoot, input.referenceReleaseId)
-    ? (await runReferenceSync({
-        checkOnly: false,
-        databasePath,
-        lockPath: join(repositoryRoot, 'data/manifests/reference-data.lock.json'),
-        repositoryRoot,
-        ...(input.drgReference === undefined ? {} : { drgReference: input.drgReference }),
-        ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
-      })).drg
-    : await runDrgReferenceSync({
-        ...input.drgReference,
-        databasePath,
-        repositoryRoot,
-        ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
-      })
-  const drgRules = await prepareDevelopmentDrgRules({
-    inputRoot: drgSync.inputRoot,
-    repositoryRoot,
-    ...(input.referenceReleaseId === undefined ? {} : { referenceReleaseId: input.referenceReleaseId }),
-    ...(input.drgReference?.lockPath === undefined ? {} : { offlineLockPath: input.drgReference.lockPath }),
-    ...input.drgRules,
-  })
-  return { ...result, drgRules }
+  const guidelineTask = (async () => {
+    const { runGuidelinePrepare } = await import('./guideline-prepare.ts')
+    await runGuidelinePrepare({
+      ...input.guidelineReference,
+      databasePath: resolve(input.guidelineDatabasePath ?? defaultGuidelineDatabasePath),
+      ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
+    })
+  })()
+  const referenceAndDrgTask = input.referenceDatabasePath === undefined
+    ? Promise.resolve(null)
+    : (async () => {
+        const databasePath = resolve(input.referenceDatabasePath!)
+        const drgSync = !referenceDatabaseIsReady(databasePath, repositoryRoot, input.referenceReleaseId)
+          ? (await (await import('./reference-sync.ts')).runReferenceSync({
+              checkOnly: false,
+              databasePath,
+              lockPath: join(repositoryRoot, 'data/manifests/reference-data.lock.json'),
+              repositoryRoot,
+              ...(input.drgReference === undefined ? {} : { drgReference: input.drgReference }),
+              ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
+            })).drg
+          : await (await import('./drg-reference-sync.ts')).runDrgReferenceSync({
+              ...input.drgReference,
+              databasePath,
+              repositoryRoot,
+              ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
+            })
+        return prepareDevelopmentDrgRules({
+          inputRoot: drgSync.inputRoot,
+          repositoryRoot,
+          ...(input.referenceReleaseId === undefined ? {} : { referenceReleaseId: input.referenceReleaseId }),
+          ...(input.drgReference?.lockPath === undefined ? {} : { offlineLockPath: input.drgReference.lockPath }),
+          ...input.drgRules,
+        })
+      })()
+  const [guidelineOutcome, drgOutcome] = await Promise.allSettled([guidelineTask, referenceAndDrgTask])
+  if (guidelineOutcome.status === 'rejected' && drgOutcome.status === 'rejected') {
+    throw new AggregateError(
+      [guidelineOutcome.reason, drgOutcome.reason],
+      'Development environment preparation failed for both guidelines and reference/DRG data',
+    )
+  }
+  if (guidelineOutcome.status === 'rejected') throw guidelineOutcome.reason
+  if (drgOutcome.status === 'rejected') throw drgOutcome.reason
+  return { ...result, drgRules: drgOutcome.value }
 }
 
 const entrypoint = process.argv[1]
