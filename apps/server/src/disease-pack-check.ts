@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { diseasePackSlugSchema } from '@clinmesh/contracts/disease-pack'
 import { dsapExamRunResponseSchema } from '@clinmesh/contracts/disease-pack-exam'
-import { DiseasePackRegistry, resolveServerPackageAsset } from './application/disease-pack-runtime-service.ts'
+import { DiseasePackRegistry, resolveServerPackageAsset } from './modules/case-simulation/index.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 
 const lockedGuidelineSourcesSchema = z.object({
@@ -17,8 +17,8 @@ const lockedGuidelineSourcesSchema = z.object({
 })
 
 /** Guideline sources a pack may cite: the locked release shipped with every deployment, keyed by id to file sha256. */
-export function readLockedGuidelineSources(referenceDataDir: string): Map<string, Set<string>> {
-  const { sources } = lockedGuidelineSourcesSchema.parse(JSON.parse(readFileSync(join(referenceDataDir, 'guideline-release-manifest.json'), 'utf8')))
+export function readLockedGuidelineSources(manifestsDir: string): Map<string, Set<string>> {
+  const { sources } = lockedGuidelineSourcesSchema.parse(JSON.parse(readFileSync(join(manifestsDir, 'guideline-release-manifest.json'), 'utf8')))
   return new Map(sources.map(({ source }) => [source.id, new Set([source.sha256])]))
 }
 
@@ -121,10 +121,11 @@ export async function runDiseasePackCheck(argv: readonly string[]) {
   const packsRoot = resolveServerPackageAsset('disease-packs')
   const packDir = join(packsRoot, packId)
   if (!existsSync(join(packDir, 'manifest.json'))) throw new Error(`apps/server/disease-packs/${packId}/manifest.json 不存在`)
-  const isNewPack = !isPackOnBase(resolve(packsRoot, '../../..'), values.base, packId)
+  const repositoryRoot = resolve(packsRoot, '../../..')
+  const isNewPack = !isPackOnBase(repositoryRoot, values.base, packId)
   const inspection = inspectDiseasePackDirectory(packDir, {
     isNewPack,
-    knownGuidelineSources: readLockedGuidelineSources(resolveServerPackageAsset('reference-data')),
+    knownGuidelineSources: readLockedGuidelineSources(join(repositoryRoot, 'data/manifests')),
   })
   if (inspection.problems.length > 0) {
     return { exitCode: 1, summary: { exam: '静态检查未通过，未运行考卷', isNewPack, packId, problems: inspection.problems } }

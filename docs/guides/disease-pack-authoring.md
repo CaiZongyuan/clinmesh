@@ -4,7 +4,7 @@
 
 ## 边界
 
-- **只改包文件夹**：规则写不出来、数据看不见、指南不在锁定库或需要新目录项时，停下向人说明缺口，由人决定是否另开 Issue 改平台、目录或指南库。包 PR 中平台代码、目录与 `apps/server/src/application/scenario-data/` 保持零改动。
+- **只改包文件夹**：规则写不出来、数据看不见、指南不在锁定库或需要新目录项时，停下向人说明缺口，由人决定是否另开 Issue 改平台、目录或指南库。包 PR 中平台代码、目录与 `apps/server/src/modules/case-simulation/domain/` 保持零改动。
 - **知识只到试用版**：主张与专题的 `status` 写 `auto-verified`、`reviewerId` 写 `null`，界面显示“试用版 · 未经医生检查，仅用于仿真”。`clinician-reviewed` 与 `published` 需要登记的临床审核人签发，属架构预留，不由开发 Agent 填写。
 - **触发条件直接列编码**：概念映射只有 `approved` 并带审核人时才参与匹配，本流程不产出 `approved` 映射；触发条件、排查项与考卷事实直接写数据中会出现的全部编码（例如同一检验的 LOINC 与本院 WS/T 编码）。确需概念归并时停下问人。
 - 全部病例为合成数据；考卷零模型调用，不运行真实模型。
@@ -21,11 +21,11 @@
 
 ### 2. 查证据
 
-1. 在锁定指南库清单 `apps/server/reference-data/guideline-release-manifest.json` 中按标题找指南来源，记下 `source.id` 与 `source.sha256`。
+1. 在锁定指南库清单 `data/manifests/guideline-release-manifest.json` 中按标题找指南来源，记下 `source.id` 与 `source.sha256`。
 2. 运行 `pnpm guidelines:prepare`，原件落在 `.data/guidelines/<发布包 sha256>/originals/<来源 sha256>.pdf`，逐页阅读相关章节。
 3. 为每条拟写规则摘录证据：原文逐字片段、PDF 物理页码、`sourceId`、`sha256`。
 
-锁定库中没有所需指南时，先补来源再写包，补来源是对指南库的独立 Issue 与 PR：官方网站的免费指南登记到 `apps/server/reference-data/guideline-sources.json` 并用 `pnpm guidelines:sync` 下载核验；学会指南与付费期刊原件由人提供，按 `<sha256>.pdf` 放入原件目录并登记到 `local-guideline-sources.json`，用 `pnpm guidelines:local-sync` 核验（见[免费指南全文同步](deployment.md#免费指南全文同步)）。两类来源都要由维护者打进锁定发布包、出现在 `guideline-release-manifest.json` 后，包才能引用，因为医院部署只携带锁定发布包。
+锁定库中没有所需指南时，先补来源再写包，补来源是对指南库的独立 Issue 与 PR：官方网站的免费指南登记到 `data/manifests/guideline-sources.json` 并用 `pnpm guidelines:sync` 下载核验；学会指南与付费期刊原件由人提供，按 `<sha256>.pdf` 放入原件目录并登记到 `local-guideline-sources.json`，用 `pnpm guidelines:local-sync` 核验（见[免费指南全文同步](deployment.md#免费指南全文同步)）。两类来源都要由维护者打进锁定发布包、出现在 `guideline-release-manifest.json` 后，包才能引用，因为医院部署只携带锁定发布包。
 
 完成标准：每条拟写规则（触发、不适用人群、排查或建议检查、阈值）都有逐字原文片段与页码。
 
@@ -33,7 +33,7 @@
 
 规则只能读取[临床事实总账](../architecture/clinical-decision-support.md#只读按需的临床事实总账与受审计核实)中的结构化事实（`diagnosis`、`laboratory`、`examination`、`vital-sign`、`medication`、`procedure`、`bedside-questionnaire`）。逐条规则确认：
 
-- **编码**：从已有包的 `triggers.json` 与 `exam-suite.json`、`apps/server/src/application/scenario-data/` 的合成病例中找同类事实的编码先例；诊断用 ICD-10，检验列出 LOINC 与本院编码。
+- **编码**：从已有包的 `triggers.json` 与 `exam-suite.json`、`apps/server/src/modules/case-simulation/domain/` 的合成病例中找同类事实的编码先例；诊断用 ICD-10，检验列出 LOINC 与本院编码。
 - **只在病历文字里的信息**（如“既往无出血史”“无家族史”）：规则看不见，提示卡写成“请核实……”，不写成“已排除”。
 - **建议检查能否开立**：启动开发服务后用 CLI 的目录查询（`clinmesh operations list` 中的 `catalog.*`，如 `clinmesh catalog services search`）查本院目录，CLI 登录见 `apps/cli/skills/clinmesh-shared/SKILL.md`。目录中没有的项目照常写编码，平台会在提示卡上显示不可开立原因并建议转诊。
 

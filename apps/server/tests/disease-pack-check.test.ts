@@ -4,10 +4,10 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { inspectDiseasePackDirectory, readLockedGuidelineSources } from '../src/disease-pack-check.ts'
-import { computeDiseasePackFingerprint } from '../src/application/disease-pack-runtime-service.ts'
+import { computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
-const REFERENCE_DATA_DIR = resolve(import.meta.dirname, '../reference-data')
+const MANIFESTS_DIR = resolve(import.meta.dirname, '../../../data/manifests')
 const SPLIT_FILES = ['triggers.json', 'stages.json', 'readiness.json', 'clinical.json', 'exam-suite.json', 'vocabulary.json', 'knowledge.json']
 
 const directories: string[] = []
@@ -43,7 +43,7 @@ function asDraft(files: Record<string, Record<string, unknown>>) {
 }
 
 describe('disease pack authoring check', () => {
-  const knownGuidelineSources = readLockedGuidelineSources(REFERENCE_DATA_DIR)
+  const knownGuidelineSources = readLockedGuidelineSources(MANIFESTS_DIR)
 
   it('accepts a draft pack whose guideline references match the locked guideline release', async () => {
     const dir = await copySyntheticPack(asDraft)
