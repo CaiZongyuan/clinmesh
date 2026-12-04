@@ -13,6 +13,7 @@ import { reportRuntimeError } from './runtime-error-reporting.ts'
 
 export interface CreateAppOptions {
   readonly commands?: CommandExecutor | undefined
+  readonly extraRouters?: readonly Hono[] | undefined
   readonly fhir?: FhirInteropRuntime | undefined
   readonly identity?: IdentityPort | undefined
   readonly moduleHost?: ModuleHost | undefined
@@ -126,6 +127,12 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         throw error
       }
     })
+  }
+
+  if (options.extraRouters !== undefined) {
+    for (const router of options.extraRouters) {
+      app.route('/', router)
+    }
   }
 
   if (options.webRoot !== undefined) {

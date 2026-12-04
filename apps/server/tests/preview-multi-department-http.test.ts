@@ -44,6 +44,7 @@ describe('Slice 1 (#671): Preview 多科室配置包、登录后选科与门诊�
       demoPassword: password,
       migrationMode: 'apply',
       previewMode,
+      skipPreviewDemoBootstrap: true,
       skipStartupExamVerification: true,
       trustedOrigins: ['http://localhost'],
     })

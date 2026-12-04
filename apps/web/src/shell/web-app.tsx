@@ -1,4 +1,14 @@
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@clinmesh/ui/components/alert-dialog'
 import { Button } from '@clinmesh/ui/components/button'
 import {
   Card,
@@ -12,7 +22,7 @@ import { Field, FieldGroup, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { PortalContainerProvider } from '@clinmesh/ui/components/portal-context'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
-import { Toaster } from '@clinmesh/ui/components/toast'
+import { Toaster, toast } from '@clinmesh/ui/components/toast'
 import {
   QueryClient,
   QueryClientProvider,
@@ -29,7 +39,7 @@ import {
   type RouterHistory,
   useNavigate,
 } from '@tanstack/react-router'
-import { CircleAlertIcon, LogInIcon } from 'lucide-react'
+import { CircleAlertIcon, LogInIcon, RotateCcwIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
@@ -37,12 +47,15 @@ import {
   ApiClientError,
   configureApiBasePath,
   getSession,
+  newIdempotencyKey,
   onAuthenticationFailure,
+  resetPreviewDemo,
   selectRole,
   sessionQueryKey,
   signIn,
   signOut,
 } from './api-client.ts'
+import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { ComponentCatalog } from '../features/settings/index.ts'
 import { DepartmentPortal, shouldShowDepartmentPortal } from './department-portal.tsx'
@@ -76,6 +89,23 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
   const [departmentPortalOpen, setDepartmentPortalOpen] = useState(false)
   const [departmentPortalDismissed, setDepartmentPortalDismissed] = useState(false)
+  const [resetDemoDialogOpen, setResetDemoDialogOpen] = useState(false)
+  const previewResetMutation = useMutation({
+    mutationFn: () => resetPreviewDemo(newIdempotencyKey()),
+    onSuccess: async () => {
+      setResetDemoDialogOpen(false)
+      useActiveEncounterStore.getState().clearActiveEncounter()
+      queryClient.removeQueries({
+        predicate: query => query.queryKey[0] !== sessionQueryKey[0],
+      })
+      await queryClient.invalidateQueries({ queryKey: sessionQueryKey })
+      toast.success(
+        preferences.locale === 'zh-CN'
+          ? '演示环境已重置，4 个专病演示剧本已恢复初始状态。'
+          : 'Preview demo reset: all 4 specialty demo scripts restored.',
+      )
+    },
+  })
 
   const session = useQuery({
     queryFn: ({ signal }) => getSession(signal),
@@ -179,9 +209,62 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       ? activeSection
       : roleSection
 
+  const previewHeaderActions = session.data.previewMode === true ? (
+    <>
+      <Button
+        data-agent-confirm={preferences.locale === 'zh-CN' ? '重置 Preview 演示环境并重建 4 个专病演示剧本' : 'Reset Preview demo workspace and restore 4 clinical demo scripts'}
+        data-testid="topbar-reset-preview-demo"
+        disabled={previewResetMutation.isPending}
+        onClick={() => setResetDemoDialogOpen(true)}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
+        {preferences.locale === 'zh-CN' ? '重置演示' : 'Reset demo'}
+      </Button>
+      <AlertDialog onOpenChange={setResetDemoDialogOpen} open={resetDemoDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {preferences.locale === 'zh-CN' ? '重置演示环境' : 'Reset Preview Demo'}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {preferences.locale === 'zh-CN'
+                ? '将开启全新数据世代并重新灌入 4 个专病演示剧本（陈志远、王淑芬、周明远、周秀兰），同时恢复所有模拟治理状态。是否继续？'
+                : 'This starts a fresh epoch, re-seeds all 4 specialty demo cases, and restores simulated governance overrides. Continue?'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {previewResetMutation.isError ? (
+            <Alert variant="destructive">
+              <CircleAlertIcon aria-hidden="true" />
+              <AlertTitle>{getWorkspaceErrorTitle(previewResetMutation.error, messages, messages.operationFailed)}</AlertTitle>
+              <AlertDescription>{getWorkspaceErrorMessage(previewResetMutation.error, messages)}</AlertDescription>
+            </Alert>
+          ) : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={previewResetMutation.isPending}>
+              {preferences.locale === 'zh-CN' ? '取消' : 'Cancel'}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="confirm-reset-preview-demo"
+              disabled={previewResetMutation.isPending}
+              onClick={() => previewResetMutation.mutate()}
+            >
+              {previewResetMutation.isPending
+                ? (preferences.locale === 'zh-CN' ? '正在重置…' : 'Resetting…')
+                : (preferences.locale === 'zh-CN' ? '确认重置' : 'Confirm reset')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  ) : undefined
+
   return (
     <WorkspaceShell
       activeSection={effectiveSection}
+      headerExtraActions={previewHeaderActions}
       locale={preferences.locale}
       onJumpToSettingsAnchor={handleJump}
       onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}

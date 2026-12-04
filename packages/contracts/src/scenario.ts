@@ -1201,3 +1201,37 @@ export type SyntheticSourceHistoryGroup = z.infer<typeof syntheticSourceHistoryG
 export type SyntheticSourceHistoryList = z.infer<typeof syntheticSourceHistoryListSchema>
 export type SyntheticSourceHistoryGroupList = z.infer<typeof syntheticSourceHistoryGroupListSchema>
 export type SyntheticSourceResourceDetail = z.infer<typeof syntheticSourceResourceDetailSchema>
+
+export const previewDemoCaseEntrySchema = z.object({
+  caseId: z.string().min(1),
+  departmentId: z.string().min(1),
+  draftId: z.string().min(1),
+  encounterId: z.string().min(1),
+  kind: z.enum(['outpatient', 'inpatient']),
+  patientId: z.string().min(1),
+  patientName: z.string().min(1),
+  roleId: z.string().min(1),
+  scenarioLabelZh: z.string().min(1),
+}).strict()
+
+export const previewDemoResetResponseSchema = z.object({
+  cases: z.array(previewDemoCaseEntrySchema),
+  epoch: z.string().min(1),
+  requestId: z.string().min(1),
+  resetAt: z.iso.datetime({ offset: true }),
+  scenarioRunId: z.string().min(1),
+  workspaceId: z.string().min(1),
+}).strict()
+
+export const previewDemoStatusResponseSchema = z.object({
+  bootstrapped: z.boolean(),
+  cases: z.array(previewDemoCaseEntrySchema),
+  epoch: z.string().min(1),
+  previewMode: z.literal(true),
+  scenarioRunId: z.string().min(1),
+  workspaceId: z.string().min(1),
+}).strict()
+
+export type PreviewDemoCaseEntry = z.infer<typeof previewDemoCaseEntrySchema>
+export type PreviewDemoResetResponse = z.infer<typeof previewDemoResetResponseSchema>
+export type PreviewDemoStatusResponse = z.infer<typeof previewDemoStatusResponseSchema>

@@ -6,6 +6,7 @@ import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
 import { createApp } from './app.ts'
+import { createPreviewDemoRouter, PreviewDemoService } from './preview-demo-service.ts'
 import { createAgentScopeResolver } from './composition/agent-scope-resolver.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
@@ -224,6 +225,8 @@ export interface CreateClinMeshRuntimeOptions {
   demoPassword: string
   hospitalPackId?: string
   previewMode?: boolean
+  /** Test-only flag to skip automatic Preview demo script bootstrap while testing Preview auth/isolation. */
+  skipPreviewDemoBootstrap?: boolean
   imagingAssetDirectory?: string
   imagingCatalogDirectory?: string
   pathologyAssetDirectory?: string
@@ -1445,13 +1448,35 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       return laboratoryServicePublicationCycle
     }
 
+    const previewDemo = new PreviewDemoService({
+      billing,
+      caseSimulation,
+      cds,
+      diagnostics,
+      dispatchPending,
+      inpatient: inpatient.moduleService,
+      now: options.now ?? (() => new Date()),
+      outpatient,
+      pharmacy,
+      previewMode,
+      workspaceId: 'workspace-demo',
+    })
+    const previewDemoRouter = createPreviewDemoRouter({
+      identity,
+      previewDemo,
+    })
+
     const app = createApp({
       commands,
+      extraRouters: [previewDemoRouter],
       identity,
       moduleHost,
       voice,
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
+    if (previewMode && options.skipPreviewDemoBootstrap !== true) {
+      await previewDemo.ensureBootstrapped()
+    }
     const operationClient = createOperationClient(request => Promise.resolve(app.fetch(request)))
     agentRuntime.attachOperationClient(operationClient)
     agentMirage?.attachOperationClient(operationClient)
@@ -1621,6 +1646,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       outpatient,
       patientPersona,
       pharmacy,
+      previewDemo,
       referenceData,
       scenario,
       scenarioData,

@@ -127,6 +127,7 @@ import {
   administratorCaseTruthSchema,
   patientPersonaRevisionListSchema,
   patientPersonaRevisionSchema,
+  previewDemoResetResponseSchema,
   startSyntheticCaseResultSchema,
   syntheticCaseRegistrationListSchema,
   syntheticPatientProfileDetailSchema,
@@ -2100,6 +2101,15 @@ export function dispensePrescription(input: {
         lotSelections: input.lotSelections,
       },
     },
+    { idempotencyKey },
+  )
+}
+
+export function resetPreviewDemo(idempotencyKey: string) {
+  return apiMutation(
+    '/api/sim/v1/preview/reset',
+    previewDemoResetResponseSchema,
+    {},
     { idempotencyKey },
   )
 }
