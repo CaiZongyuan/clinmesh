@@ -186,6 +186,16 @@ export function createClinicalFactLedgerReadAdapter(
   database: ClinMeshDatabase,
 ): ClinicalFactLedgerReadPort {
   return {
+    listMedicationCatalogItems(context: Scope) {
+      return z.array(medicationCatalogRowSchema.omit({ code: true })).parse(
+        database.driver.prepare(`
+          SELECT item_id, name_zh, config_json
+          FROM outpatient_catalog
+          WHERE workspace_id = ? AND epoch = ? AND kind = 'medication'
+        `).all(context.workspaceId, context.epoch),
+      )
+    },
+
     findOutpatientCasePatientId(context: Scope, caseId: string) {
       return patientIdRowSchema.optional().parse(
         database.driver.prepare(`

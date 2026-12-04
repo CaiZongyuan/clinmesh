@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { laboratoryServiceSnapshotSchema } from '@clinmesh/contracts/his'
@@ -133,6 +134,14 @@ async function paidOutpatient(s: Awaited<ReturnType<typeof setup>>) {
 }
 
 describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
+  it('已核对的住院药物医嘱在临床事实总账中以目录药物概念码与药名出现', async () => {
+    const { s } = await pendingBidDispenses()
+    const ledger = clinicalFactLedgerSchema.parse(await (await s.request(s.doctor, `${s.path}/clinical-fact-ledger?categories=medication`)).json())
+    expect(ledger.facts.map(fact => fact.itemCode)).toContainEqual(
+      { code: 'CM-DRUG-METFORMIN-HCL-500MG-ORAL-TABLET', display: '盐酸二甲双胍片', system: 'urn:clinmesh:reference:drug-concept' },
+    )
+  })
+
   it('逐项停嘱的共同与覆盖理由可由护士正式回读，原键重放不改变理由', async () => {
     const s = await setup()
     let clinical = inpatientFullClinicalSchema.parse(await (await s.request(s.doctor, `${s.path}/clinical`)).json())

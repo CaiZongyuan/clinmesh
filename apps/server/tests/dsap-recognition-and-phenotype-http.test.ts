@@ -764,6 +764,16 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     expect(rxIssueRes.status, await rxIssueRes.clone().text()).toBe(200)
     issuePrescriptionResponseSchema.parse(await rxIssueRes.json())
 
+    // Issued R5 MedicationRequests reference Medication/<catalogItemId>; the ledger resolves them to catalog drug concepts.
+    const ledgerAfterRx = clinicalFactLedgerSchema.parse(await (await ready.app.request(
+      `/api/his/v1/outpatient/cases/${fhVisit.outpatientCaseId}/clinical-fact-ledger?categories=medication`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    expect(ledgerAfterRx.facts.map(fact => fact.itemCode)).toEqual(expect.arrayContaining([
+      { code: 'CM-DRUG-ASPIRIN', display: '阿司匹林肠溶片', system: 'urn:clinmesh:reference:drug-concept' },
+      { code: 'CM-DRUG-ATORVASTATIN', display: '阿托伐他汀钙片', system: 'urn:clinmesh:reference:drug-concept' },
+    ]))
+
     const completionGate = clinicalQualityCheckSchema.parse(await (await ready.app.request(
       `/api/his/v1/encounters/${fhVisit.encounterId}/clinical-quality?gate=outpatient-completion`,
       { headers: { cookie: cookies.doctor } },
