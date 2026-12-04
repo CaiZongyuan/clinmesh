@@ -6,8 +6,8 @@
 
 - **只改包文件夹**：规则写不出来、数据看不见、指南不在锁定库或需要新目录项时，停下向人说明缺口，由人决定是否另开 Issue 改平台、目录或指南库。包 PR 中平台代码、目录与 `apps/server/src/modules/case-simulation/domain/` 保持零改动。
 - **知识只到试用版**：主张与专题的 `status` 写 `auto-verified`、`reviewerId` 写 `null`，界面显示“试用版 · 未经医生检查，仅用于仿真”。`clinician-reviewed` 与 `published` 需要登记的临床审核人签发，属架构预留，不由开发 Agent 填写。
-- **触发条件直接列编码**：概念映射只有 `approved` 并带审核人时才参与匹配，本流程不产出 `approved` 映射；触发条件、排查项与考卷事实直接写数据中会出现的全部编码（例如同一检验的 LOINC 与本院 WS/T 编码）。确需概念归并时停下问人。
-- **平台尚不支持的事实**：总账暂读不到本系统写入的用药记录（[#676](https://github.com/CaiZongyuan/clinmesh/issues/676)），考卷也不写入 `bedside-questionnaire` 事实。规则需要这两类事实时，改用能看到的诊断或检验间接表达，并在提示卡与 PR 中写明限制，或停下问人。
+- **触发条件直接列编码**：概念映射只有 `approved` 并带审核人时才参与匹配，本流程不产出 `approved` 映射；触发条件、排查项与考卷事实直接写数据中会出现的全部编码，例如同一检验的 LOINC 与本院 WS/T 编码。用药事实以药物概念码（`urn:clinmesh:reference:drug-concept`）记录，同一药物在目录与合成病例中粒度可能不同（如 `CM-DRUG-ATORVASTATIN` 与 `CM-DRUG-ATORVASTATIN-20MG-ORAL-TABLET`），需全部列出。确需概念归并时停下问人。
+- **平台尚不支持的事实**：考卷不写入 `bedside-questionnaire` 事实。规则需要这类事实时，改用能看到的诊断或检验间接表达，并在提示卡与 PR 中写明限制，或停下问人。
 - 全部病例为合成数据；考卷零模型调用，不运行真实模型。
 
 ## 步骤
