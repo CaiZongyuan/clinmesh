@@ -64,6 +64,7 @@ import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
 import { SettingsWorkspace } from '../features/settings/index.ts'
+import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
 import { ResearchSpace } from './spaces/research-space.tsx'
@@ -89,8 +90,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
   const [departmentPortalOpen, setDepartmentPortalOpen] = useState(false)
   const [departmentPortalDismissed, setDepartmentPortalDismissed] = useState(false)
+  const assistantOpen = useSpaceNavigationStore(s => s.assistantOpen)
+  const setAssistantOpen = useSpaceNavigationStore(s => s.setAssistantOpen)
+  const pendingPostRolePath = useSpaceNavigationStore(s => s.pendingPostRolePath)
+  const setPendingPostRolePath = useSpaceNavigationStore(s => s.setPendingPostRolePath)
   const [resetDemoDialogOpen, setResetDemoDialogOpen] = useState(false)
-  const pendingPostRolePathRef = useRef<string | null>(null)
   const previewResetMutation = useMutation({
     mutationFn: () => resetPreviewDemo(newIdempotencyKey()),
     onSuccess: async () => {
@@ -115,17 +119,24 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   })
   const roleChange = useMutation({
     mutationFn: selectRole,
+    onError: () => {
+      setPendingPostRolePath(null)
+    },
     onSuccess: async nextSession => {
+      useActiveEncounterStore.getState().clearActiveEncounter()
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
       queryClient.setQueryData(sessionQueryKey, nextSession)
       setDepartmentPortalOpen(false)
       setDepartmentPortalDismissed(true)
-      const explicitTarget = pendingPostRolePathRef.current
-      pendingPostRolePathRef.current = null
+      const explicitTarget = useSpaceNavigationStore.getState().pendingPostRolePath
       if (explicitTarget !== null) {
-        await navigate({ replace: true, to: explicitTarget })
+        try {
+          await navigate({ replace: true, to: explicitTarget })
+        } finally {
+          setPendingPostRolePath(null)
+        }
         return
       }
       const nextSection = roleSections[nextSession.actor.roleCode]
@@ -136,11 +147,14 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const signOutRequest = useMutation({
     mutationFn: signOut,
     onSuccess: async () => {
+      useActiveEncounterStore.getState().clearActiveEncounter()
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
       setDepartmentPortalOpen(false)
       setDepartmentPortalDismissed(false)
+      setAssistantOpen(false)
+      setPendingPostRolePath(null)
       await navigate({ replace: true, to: '/' })
       await session.refetch()
     },
@@ -149,13 +163,14 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
 
   useEffect(() => {
     if (roleCode === undefined) return
+    if (pendingPostRolePath !== null) return
     if (isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)) return
     if (roleCode === 'administrator' && activeSection === 'diseaseGovernance') return
     const roleSection = roleSections[roleCode]
     if (activeSection === roleSection) return
     const roleRoute = workspaceRoutes.find(route => route.key === roleSection)
     void navigate({ replace: true, to: roleRoute?.path ?? '/' })
-  }, [activeSection, navigate, roleCode])
+  }, [activeSection, navigate, pendingPostRolePath, roleCode])
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale
@@ -201,7 +216,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       return
     }
     if (adminRole !== undefined) {
-      pendingPostRolePathRef.current = '/governance/disease-packs'
+      setPendingPostRolePath('/governance/disease-packs')
       roleChange.mutate(adminRole.id)
     }
   }
@@ -217,7 +232,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         onCancel={departmentPortalOpen ? () => setDepartmentPortalOpen(false) : undefined}
         onEnterGovernance={canOpenGovernance ? handleEnterGovernance : undefined}
         onSelectRole={practitionerRoleId => {
-          pendingPostRolePathRef.current = null
+          setPendingPostRolePath(null)
           roleChange.mutate(practitionerRoleId)
         }}
         onSignOut={() => signOutRequest.mutate()}
@@ -252,7 +267,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
         {preferences.locale === 'zh-CN' ? '重置演示' : 'Reset demo'}
       </Button>
-      <AlertDialog onOpenChange={setResetDemoDialogOpen} open={resetDemoDialogOpen}>
+      <AlertDialog
+        onOpenChange={setResetDemoDialogOpen}
+        open={resetDemoDialogOpen}
+        pending={previewResetMutation.isPending}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -293,14 +312,16 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   return (
     <WorkspaceShell
       activeSection={effectiveSection}
+      assistantOpen={assistantOpen}
       headerExtraActions={previewHeaderActions}
       locale={preferences.locale}
+      onAssistantOpenChange={setAssistantOpen}
       onJumpToSettingsAnchor={handleJump}
       onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
       onOpenDepartmentPortal={() => setDepartmentPortalOpen(true)}
       onOpenGovernance={canOpenGovernance ? handleEnterGovernance : undefined}
       onRoleChange={practitionerRoleId => {
-        pendingPostRolePathRef.current = null
+        setPendingPostRolePath(null)
         roleChange.mutate(practitionerRoleId)
       }}
       onSignOut={() => signOutRequest.mutate()}

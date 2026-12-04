@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import {
   apiErrorSchema,
   doctorCaseDetailSchema,
@@ -132,6 +133,12 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${chenItem.caseId}`, { headers: { cookie: linhaiCookie } })).json(),
     )
     expect(chenDetail.consultation?.turns.length).toBeGreaterThanOrEqual(2)
+    const chenTopics = guidelineTopicBundleSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${chenItem.caseId}/guideline-topics`, {
+        headers: { cookie: linhaiCookie },
+      })).json(),
+    )
+    expect(chenTopics.items.length).toBeGreaterThan(0)
 
     const zhouMingyuanItem = cardioQueue.items.find(item => item.patient.name === '周明远')!
     const zhouPacks = diseasePackRuntimeBundleSchema.parse(

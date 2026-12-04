@@ -15,6 +15,12 @@ interface SpaceNavigationState {
   lastNonSettingsPath: string | null
   /** Recent visited routes for Command Palette quick recall (max 5). */
   recentVisits: readonly RecentVisit[]
+  /** Clinician assistant right-sidebar open state, preserved across route/department transitions. */
+  assistantOpen: boolean
+  setAssistantOpen: (open: boolean) => void
+  /** Explicit route target pending an in-flight role switch (prevents role-default redirect race). */
+  pendingPostRolePath: string | null
+  setPendingPostRolePath: (path: string | null) => void
   recordVisit: (visit: RecentVisit) => void
 }
 
@@ -24,6 +30,10 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>(set => ({
   spaceLastUrls: {},
   lastNonSettingsPath: null,
   recentVisits: [],
+  assistantOpen: false,
+  setAssistantOpen: open => set({ assistantOpen: open }),
+  pendingPostRolePath: null,
+  setPendingPostRolePath: path => set({ pendingPostRolePath: path }),
   recordVisit: visit => {
     set(state => {
       const nextSpaceLastUrls: Partial<Record<AppSpaceId, string>> = {

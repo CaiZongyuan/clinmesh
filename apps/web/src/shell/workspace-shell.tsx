@@ -135,10 +135,12 @@ const DEVELOPER_SETTINGS_KEYS = new Set<string>(['uiComponents', 'devReflections
 
 interface WorkspaceShellProps {
   activeSection: AppSection
+  assistantOpen?: boolean | undefined
   children: ReactNode
   headerExtraActions?: ReactNode
   session: SessionContext
   locale: WorkspaceLocale
+  onAssistantOpenChange?: ((open: boolean) => void) | undefined
   onLocaleChange: (locale: WorkspaceLocale) => void
   onOpenDepartmentPortal?: (() => void) | undefined
   onOpenGovernance?: (() => void) | undefined
@@ -739,9 +741,11 @@ function CompactSpaceSheet({
 
 export function WorkspaceShell({
   activeSection,
+  assistantOpen: controlledAssistantOpen,
   children,
   headerExtraActions,
   locale,
+  onAssistantOpenChange,
   onLocaleChange: _onLocaleChange,
   onOpenDepartmentPortal,
   onOpenGovernance,
@@ -762,7 +766,16 @@ export function WorkspaceShell({
   const spaceLastUrls = useSpaceNavigationStore(s => s.spaceLastUrls)
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
-  const [assistantOpen, setAssistantOpen] = useState(false)
+  const [uncontrolledAssistantOpen, setUncontrolledAssistantOpen] = useState(false)
+  const assistantOpen = controlledAssistantOpen ?? uncontrolledAssistantOpen
+  const setAssistantOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(assistantOpen) : next
+    if (onAssistantOpenChange !== undefined) {
+      onAssistantOpenChange(resolved)
+    } else {
+      setUncontrolledAssistantOpen(resolved)
+    }
+  }, [assistantOpen, onAssistantOpenChange])
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -782,6 +795,7 @@ export function WorkspaceShell({
   const settingsMode = isSettingsSection(activeSection)
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
+  const showAssistantSidebar = clinicalMode && activeSection !== 'diseaseGovernance'
   const activeSpace = sectionToAppSpace(activeSection)
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
@@ -906,7 +920,7 @@ export function WorkspaceShell({
               </Badge>
             </Link>
           ) : null}
-          {clinicalMode ? (
+          {showAssistantSidebar ? (
             <Button
               aria-expanded={assistantOpen}
               aria-label={locale === 'zh-CN'
@@ -986,7 +1000,7 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
-      onToggleAssistant={clinicalMode ? () => setAssistantOpen(open => !open) : undefined}
+      onToggleAssistant={showAssistantSidebar ? () => setAssistantOpen(open => !open) : undefined}
       open={commandOpen}
     />
   )
@@ -1030,7 +1044,7 @@ export function WorkspaceShell({
                 ) : null}
                 {content}
               </main>
-              {clinicalMode ? (
+              {showAssistantSidebar ? (
                 <SectionErrorBoundary
                   agentHidden
                   className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}

@@ -65,6 +65,7 @@ const PREVIEW_CASE_SPECS = [
     triage: {
       acuityCode: 'level-2' as const,
       bloodPressure: { diastolicMmHg: 90, systolicMmHg: 148 },
+      chiefComplaint: '间断胸骨后闷痛 6 小时，伴出汗与轻微气促。',
       oxygenSaturationPct: 97,
       pulseBpm: 96,
       respirationBpm: 19,
@@ -82,6 +83,7 @@ const PREVIEW_CASE_SPECS = [
     triage: {
       acuityCode: 'level-2' as const,
       bloodPressure: { diastolicMmHg: 86, systolicMmHg: 144 },
+      chiefComplaint: '2型糖尿病合并慢性肾脏病复诊，评估降糖与肾功能安全。',
       oxygenSaturationPct: 96,
       pulseBpm: 84,
       respirationBpm: 18,
@@ -99,6 +101,7 @@ const PREVIEW_CASE_SPECS = [
     triage: {
       acuityCode: 'level-2' as const,
       bloodPressure: { diastolicMmHg: 80, systolicMmHg: 128 },
+      chiefComplaint: '快走及上坡时胸骨后紧缩感 3 周，多年外院血脂显著升高。',
       oxygenSaturationPct: 99,
       pulseBpm: 78,
       respirationBpm: 18,
@@ -444,6 +447,7 @@ export class PreviewDemoService {
     readonly triageVitals: {
       readonly acuityCode: 'level-1' | 'level-2' | 'level-3' | 'level-4'
       readonly bloodPressure: { readonly diastolicMmHg: number; readonly systolicMmHg: number }
+      readonly chiefComplaint?: string
       readonly oxygenSaturationPct: number
       readonly pulseBpm: number
       readonly respirationBpm: number
@@ -469,7 +473,7 @@ export class PreviewDemoService {
     }).data
 
     const binding = this.#deps.outpatient.casePersonaBinding(input.doctor, started.outpatientCaseId)
-    const chiefComplaint = binding?.content.chiefComplaint ?? '门诊初诊评估。'
+    const chiefComplaint = input.triageVitals.chiefComplaint ?? binding?.content.chiefComplaint ?? '门诊初诊评估。'
 
     const triaged = this.#deps.outpatient.recordTriage({
       context: input.triage,
