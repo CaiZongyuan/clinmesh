@@ -1,0 +1,550 @@
+{
+  "knowledgeSnapshots": [
+    {
+      "claims": [
+        {
+          "anchor": {
+            "locator": "PDF 物理第 9 页",
+            "page": 9,
+            "quoteFragment": "如果合并凝血酶原时间（prothrombin time，PT）延长需排除服用抗凝药物等。本指南中APTT延长的定义为超过本地实验室的正常参考范围上限，或超过当天本地实验室正常对照值10s",
+            "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+            "sourceId": "nhc-rare-diseases-2025",
+            "title": "86个罕见病病种诊疗指南（2025年版）",
+            "version": "2025"
+          },
+          "applicabilityCondition": {
+            "kind": "allOf",
+            "nodes": [
+              {
+                "kind": "anyOf",
+                "nodes": [
+                  {
+                    "kind": "allOf",
+                    "nodes": [
+                      {
+                        "abnormal": true,
+                        "category": "laboratory",
+                        "itemCodes": ["0500203A", "3173-2", "14979-9"],
+                        "kind": "fact",
+                        "minValue": 35,
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      },
+                      {
+                        "abnormal": false,
+                        "category": "laboratory",
+                        "itemCodes": ["0500103A", "5902-2"],
+                        "kind": "fact",
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      }
+                    ]
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["5946-9", "96265-4"],
+                    "kind": "fact",
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "withinDays": 90
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["3209-4"],
+                    "kind": "fact",
+                    "maxValue": 49.9,
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "unit": "%",
+                    "withinDays": 90
+                  }
+                ]
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["0500103A", "5902-2"],
+                  "kind": "fact",
+                  "minValue": 14,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "unit": "s",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["6301-6"],
+                  "kind": "fact",
+                  "minValue": 1.2,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "category": "diagnosis",
+                  "itemCodePattern": "^(?:D68\\.3|D66|D67|D68\\.[012]|D65|K72|Z92\\.1|T45\\.5|Y44\\.2)",
+                  "kind": "fact",
+                  "presence": "present",
+                  "requireEligible": true
+                }
+              }
+            ]
+          },
+          "associatedConceptCodes": ["0500203A", "3173-2", "14979-9", "0500103A", "5902-2"],
+          "effectiveFrom": "2026-12-01T00:00:00Z",
+          "id": "aha-claim-isolated-aptt-screening",
+          "packId": "acquired-hemophilia",
+          "reviewerId": null,
+          "statementZh": "获得性血友病出凝血筛查以孤立性 APTT 延长（超过本地实验室正常参考范围上限或对照值 10 s）为特征；若合并 PT 延长须排除抗凝药物等，同时即使合并正常 PT 也须结合临床核实抗凝药暴露与新近出血或既往无出血/家族史。",
+          "status": "auto-verified",
+          "topicId": "aha-recognition-and-workup",
+          "version": "1.0.0"
+        },
+        {
+          "anchor": {
+            "locator": "PDF 物理第 10 页",
+            "page": 10,
+            "quoteFragment": "不能单独用来确定或者排除AHA的诊断，需要同时进行FⅧ∶C、FⅧ抑制物定量和LA检测，以尽快确诊",
+            "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+            "sourceId": "nhc-rare-diseases-2025",
+            "title": "86个罕见病病种诊疗指南（2025年版）",
+            "version": "2025"
+          },
+          "applicabilityCondition": {
+            "kind": "allOf",
+            "nodes": [
+              {
+                "kind": "anyOf",
+                "nodes": [
+                  {
+                    "kind": "allOf",
+                    "nodes": [
+                      {
+                        "abnormal": true,
+                        "category": "laboratory",
+                        "itemCodes": ["0500203A", "3173-2", "14979-9"],
+                        "kind": "fact",
+                        "minValue": 35,
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      },
+                      {
+                        "abnormal": false,
+                        "category": "laboratory",
+                        "itemCodes": ["0500103A", "5902-2"],
+                        "kind": "fact",
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      }
+                    ]
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["5946-9", "96265-4"],
+                    "kind": "fact",
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "withinDays": 90
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["3209-4"],
+                    "kind": "fact",
+                    "maxValue": 49.9,
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "unit": "%",
+                    "withinDays": 90
+                  }
+                ]
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["0500103A", "5902-2"],
+                  "kind": "fact",
+                  "minValue": 14,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "unit": "s",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["6301-6"],
+                  "kind": "fact",
+                  "minValue": 1.2,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "category": "diagnosis",
+                  "itemCodePattern": "^(?:D68\\.3|D66|D67|D68\\.[012]|D65|K72|Z92\\.1|T45\\.5|Y44\\.2)",
+                  "kind": "fact",
+                  "presence": "present",
+                  "requireEligible": true
+                }
+              }
+            ]
+          },
+          "associatedConceptCodes": ["5946-9", "96265-4", "3209-4", "3204-5", "6303-2"],
+          "effectiveFrom": "2026-12-01T00:00:00Z",
+          "id": "aha-claim-aptt-mixing-and-limits",
+          "packId": "acquired-hemophilia",
+          "reviewerId": null,
+          "statementZh": "确定孤立性 APTT 延长后应行 1∶1 混合血浆纠正试验（即刻及 37℃ 孵育 2h，超过正常混合血浆 5s 以上或延长 > 15% 或高于参考范围提示不纠正）；因纠正试验缺乏标准化且 FⅧ 抑制物具时间/温度依赖性，不能单独用于确定或排除 AHA，须同步查 FⅧ∶C、FⅧ 抑制物定量及 LA。",
+          "status": "auto-verified",
+          "topicId": "aha-recognition-and-workup",
+          "version": "1.0.0"
+        },
+        {
+          "anchor": {
+            "locator": "PDF 物理第 10 页",
+            "page": 10,
+            "quoteFragment": "确诊AHA必须测定抑制物滴度，常用的检测方法为Bethesda法及Nijmegen改良法",
+            "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+            "sourceId": "nhc-rare-diseases-2025",
+            "title": "86个罕见病病种诊疗指南（2025年版）",
+            "version": "2025"
+          },
+          "applicabilityCondition": {
+            "kind": "allOf",
+            "nodes": [
+              {
+                "kind": "anyOf",
+                "nodes": [
+                  {
+                    "kind": "allOf",
+                    "nodes": [
+                      {
+                        "abnormal": true,
+                        "category": "laboratory",
+                        "itemCodes": ["0500203A", "3173-2", "14979-9"],
+                        "kind": "fact",
+                        "minValue": 35,
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      },
+                      {
+                        "abnormal": false,
+                        "category": "laboratory",
+                        "itemCodes": ["0500103A", "5902-2"],
+                        "kind": "fact",
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      }
+                    ]
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["5946-9", "96265-4"],
+                    "kind": "fact",
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "withinDays": 90
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["3209-4"],
+                    "kind": "fact",
+                    "maxValue": 49.9,
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "unit": "%",
+                    "withinDays": 90
+                  }
+                ]
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["0500103A", "5902-2"],
+                  "kind": "fact",
+                  "minValue": 14,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "unit": "s",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["6301-6"],
+                  "kind": "fact",
+                  "minValue": 1.2,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "category": "diagnosis",
+                  "itemCodePattern": "^(?:D68\\.3|D66|D67|D68\\.[012]|D65|K72|Z92\\.1|T45\\.5|Y44\\.2)",
+                  "kind": "fact",
+                  "presence": "present",
+                  "requireEligible": true
+                }
+              }
+            ]
+          },
+          "associatedConceptCodes": ["3209-4", "3204-5", "3206-0", "6303-2", "75515-7", "27816-8"],
+          "effectiveFrom": "2026-12-01T00:00:00Z",
+          "id": "aha-claim-fviii-inhibitor-and-la",
+          "packId": "acquired-hemophilia",
+          "reviewerId": null,
+          "statementZh": "确诊 AHA 须在除外遗传性血友病 A、VWD/AVWD 及狼疮抗凝物（LA，注意少数患者可同时存在抗 FⅧ 自身抗体和 LA，可用多稀释度或发色底物法鉴别）基础上，通过 Bethesda 法或 Nijmegen 改良法检测 FⅧ 抑制物（滴度 >= 0.6 BU/ml 为阳性）。",
+          "status": "auto-verified",
+          "topicId": "aha-recognition-and-workup",
+          "version": "1.0.0"
+        },
+        {
+          "anchor": {
+            "locator": "PDF 物理第 11 页",
+            "page": 11,
+            "quoteFragment": "应避免手术、有创操作等，如无法避免，应在有经验的中心或专家指导下，预防性应用旁路途径止血药物后完成；发生肌肉血肿时及时给予止血治疗，避免发生骨筋膜室综合征，应尽量避免手术切开，以防止发生难以控制的出血；静脉穿刺需由有经验的人员进行并减少穿刺次数",
+            "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+            "sourceId": "nhc-rare-diseases-2025",
+            "title": "86个罕见病病种诊疗指南（2025年版）",
+            "version": "2025"
+          },
+          "applicabilityCondition": {
+            "kind": "allOf",
+            "nodes": [
+              {
+                "kind": "anyOf",
+                "nodes": [
+                  {
+                    "kind": "allOf",
+                    "nodes": [
+                      {
+                        "abnormal": true,
+                        "category": "laboratory",
+                        "itemCodes": ["0500203A", "3173-2", "14979-9"],
+                        "kind": "fact",
+                        "minValue": 35,
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      },
+                      {
+                        "abnormal": false,
+                        "category": "laboratory",
+                        "itemCodes": ["0500103A", "5902-2"],
+                        "kind": "fact",
+                        "presence": "present",
+                        "requireEligible": true,
+                        "timestampField": "effectiveAt",
+                        "unit": "s",
+                        "withinDays": 90
+                      }
+                    ]
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["5946-9", "96265-4"],
+                    "kind": "fact",
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "withinDays": 90
+                  },
+                  {
+                    "abnormal": true,
+                    "category": "laboratory",
+                    "itemCodes": ["3209-4"],
+                    "kind": "fact",
+                    "maxValue": 49.9,
+                    "presence": "present",
+                    "requireEligible": true,
+                    "timestampField": "effectiveAt",
+                    "unit": "%",
+                    "withinDays": 90
+                  }
+                ]
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["0500103A", "5902-2"],
+                  "kind": "fact",
+                  "minValue": 14,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "unit": "s",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "abnormal": true,
+                  "category": "laboratory",
+                  "itemCodes": ["6301-6"],
+                  "kind": "fact",
+                  "minValue": 1.2,
+                  "presence": "present",
+                  "requireEligible": true,
+                  "timestampField": "effectiveAt",
+                  "withinDays": 90
+                }
+              },
+              {
+                "kind": "not",
+                "node": {
+                  "category": "diagnosis",
+                  "itemCodePattern": "^(?:D68\\.3|D66|D67|D68\\.[012]|D65|K72|Z92\\.1|T45\\.5|Y44\\.2)",
+                  "kind": "fact",
+                  "presence": "present",
+                  "requireEligible": true
+                }
+              }
+            ]
+          },
+          "associatedConceptCodes": ["0500203A", "3173-2", "5946-9", "3209-4"],
+          "effectiveFrom": "2026-12-01T00:00:00Z",
+          "id": "aha-claim-avoid-invasive-procedures",
+          "packId": "acquired-hemophilia",
+          "reviewerId": null,
+          "statementZh": "疑似或确诊 AHA 患者应避免手术、肌肉血肿切开及非必要有创操作；确实无法避免时应在有经验中心或专家指导下预防性使用旁路止血药物后完成，且应减少静脉穿刺次数并尽快血液科会诊转诊。",
+          "status": "auto-verified",
+          "topicId": "aha-recognition-and-workup",
+          "version": "1.0.0"
+        }
+      ],
+      "effectiveFrom": "2026-12-01T00:00:00Z",
+      "snapshotVersion": "2026.12.v1",
+      "topics": [
+        {
+          "effectiveFrom": "2026-12-01T00:00:00Z",
+          "id": "aha-recognition-and-workup",
+          "limitationsZh": [
+            "临床事实总账当前无法读取病历自由文本中的既往出血史/家族史与 FHIR R5 抗凝药医嘱，使用肝素等抗凝药但未记录 Z92.1 等诊断且 PT/INR 正常的患者仍可能触发提示，须由医生人工核实。",
+            "本识别包仅提供非阻断式识别、鉴别检验外送/转诊及操作安全提示，不直接开立止血药物或免疫抑制治疗。"
+          ],
+          "navigationZh": "适用于门急诊及住院患者发现孤立性 APTT 延长或 APTT 纠正试验不纠正/FⅧ∶C 降低时，快速排查抗凝药与 LA、安排混合血浆纠正试验及 Bethesda/Nijmegen 抑制物定量并保护有创操作安全。",
+          "packId": "acquired-hemophilia",
+          "references": [
+            {
+              "locator": "PDF 物理第 9 页",
+              "page": 9,
+              "quoteFragment": "如果合并凝血酶原时间（prothrombin time，PT）延长需排除服用抗凝药物等。本指南中APTT延长的定义为超过本地实验室的正常参考范围上限，或超过当天本地实验室正常对照值10s",
+              "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+              "sourceId": "nhc-rare-diseases-2025",
+              "title": "86个罕见病病种诊疗指南（2025年版）",
+              "version": "2025"
+            },
+            {
+              "locator": "PDF 物理第 9 页",
+              "page": 9,
+              "quoteFragment": "确定APTT延长后应进行APTT纠正试验，即正常人混合血浆和患者血浆按1∶1混合后，于即刻和37℃孵育2h后再分别测定APTT",
+              "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+              "sourceId": "nhc-rare-diseases-2025",
+              "title": "86个罕见病病种诊疗指南（2025年版）",
+              "version": "2025"
+            },
+            {
+              "locator": "PDF 物理第 10 页",
+              "page": 10,
+              "quoteFragment": "不能单独用来确定或者排除AHA的诊断，需要同时进行FⅧ∶C、FⅧ抑制物定量和LA检测，以尽快确诊",
+              "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+              "sourceId": "nhc-rare-diseases-2025",
+              "title": "86个罕见病病种诊疗指南（2025年版）",
+              "version": "2025"
+            },
+            {
+              "locator": "PDF 物理第 10 页",
+              "page": 10,
+              "quoteFragment": "确诊AHA必须测定抑制物滴度，常用的检测方法为Bethesda法及Nijmegen改良法",
+              "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+              "sourceId": "nhc-rare-diseases-2025",
+              "title": "86个罕见病病种诊疗指南（2025年版）",
+              "version": "2025"
+            },
+            {
+              "locator": "PDF 物理第 11 页",
+              "page": 11,
+              "quoteFragment": "应避免手术、有创操作等，如无法避免，应在有经验的中心或专家指导下，预防性应用旁路途径止血药物后完成；发生肌肉血肿时及时给予止血治疗，避免发生骨筋膜室综合征，应尽量避免手术切开，以防止发生难以控制的出血；静脉穿刺需由有经验的人员进行并减少穿刺次数",
+              "sha256": "d03fe69585320fea7938bf85bea9ec346a3d5d7671c7d8627fff8393679bbfef",
+              "sourceId": "nhc-rare-diseases-2025",
+              "title": "86个罕见病病种诊疗指南（2025年版）",
+              "version": "2025"
+            }
+          ],
+          "reviewerId": null,
+          "status": "auto-verified",
+          "titleEn": "Acquired Hemophilia (AHA) Early Recognition, Differential Workup & Procedure Safety",
+          "titleZh": "获得性血友病（AHA）早期识别、纠正与抑制物排查及操作安全",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  ]
+}

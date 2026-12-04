@@ -1,0 +1,88 @@
+{
+  "recognitionCard": {
+    "differentialPackIds": [],
+    "diseaseNameZh": "获得性血友病（AHA）",
+    "escalationGuidanceZh": "请结合临床立即核实与安排：① 请医生核实近期是否使用肝素/低分子肝素、华法林、达比加群等抗凝药物（因规则当前无法读取抗凝药医嘱，使用肝素等抗凝药但病历未记录 Z92.1 等诊断且 PT/INR 正常者仍可能触发本提示）；② 请医生核实既往无出血史、无出血性疾病家族史，并重点询问与查体排查近期自发性或手术/侵入性操作后出血，尤其是皮下瘀斑（约 80%）、肌肉血肿（约 40%，警惕骨筋膜室综合征与髂腰肌血肿损伤股神经）及深部出血（胃肠道、泌尿生殖系、腹膜后、咽喉及颅内出血，部分深部出血可无皮肤瘀斑）；③ 核查围产期（妊娠期或产后 1 年内）、自身免疫性疾病、恶性肿瘤、感染或药物等潜在病因；④ 尽快完善 APTT 1∶1 混合血浆纠正试验（即刻及 37℃ 孵育 2h）、FⅧ∶C 活性检测（必要时采用多稀释度或发色底物法）、Bethesda 法/Nijmegen 改良法 FⅧ 抑制物定量（滴度 >= 0.6 BU/ml 为阳性）、狼疮抗凝物（LA，如 dRVVT/SCT；注意少数患者可同时存在抗 FⅧ 自身抗体和 LA）及 VWF 检测以除外遗传性血友病 A、VWD 和 AVWD，本院未开展的专科检测请及时外送或转诊；⑤ 操作安全警示：在排除 AHA 前应尽量避免手术、肌肉血肿切开及非必要有创操作（如无法避免需在专科专家指导下预防性应用旁路止血药物），减少静脉穿刺次数并由有经验人员操作，尽快请血液科会诊/转诊。本提示卡仅作非阻断式识别与转诊建议，不自动修改医嘱或拦截诊疗操作。",
+    "id": "aha-isolated-aptt-recognition",
+    "suggestedWorkupItems": [
+      {
+        "id": "aha-workup-coagulation-repeat",
+        "itemCodes": ["CN-LAB-COAGULATION", "0500203A", "0500103A", "3173-2", "14979-9", "5902-2"],
+        "labelZh": "凝血功能复核（PT / APTT / TT / FIB）",
+        "purposeZh": "本院可开立：复核孤立性 APTT 延长及 PT 是否正常，协助排查多途径凝血障碍或标本/抗凝干扰"
+      },
+      {
+        "id": "aha-workup-cbc",
+        "itemCodes": ["CN-LAB-CBC-5DIFF", "0100301A", "0100401A", "777-3", "718-7"],
+        "labelZh": "血常规（血红蛋白及血小板计数）",
+        "purposeZh": "本院可开立：评估有无贫血/失血程度，并排除血小板减少所致出血或辅助鉴别合并表现"
+      },
+      {
+        "id": "aha-workup-aptt-mixing",
+        "itemCodes": ["5946-9", "96265-4"],
+        "labelZh": "APTT 1∶1 混合血浆纠正试验（即刻及 37℃ 孵育 2h）",
+        "purposeZh": "区分凝血因子缺乏（可纠正）与时间/温度依赖性循环抑制物（孵育 2h 后不纠正）；本院未开展时建议外送或血液科转诊"
+      },
+      {
+        "id": "aha-workup-fviii-activity",
+        "itemCodes": ["3209-4", "3208-6"],
+        "labelZh": "凝血因子Ⅷ活性测定（FⅧ∶C，必要时多稀释度/发色底物法）",
+        "purposeZh": "明确是否存在单一 FⅧ∶C 减低，并通过多稀释度/发色底物法鉴别 LA 所致一期法假性降低；本院未开展时建议外送或转诊"
+      },
+      {
+        "id": "aha-workup-fviii-inhibitor",
+        "itemCodes": ["3204-5", "3206-0"],
+        "labelZh": "FⅧ 抑制物定量检测（Bethesda 法 / Nijmegen 改良法）",
+        "purposeZh": "确诊 AHA 必须测定 FⅧ 抑制物滴度（>= 0.6 BU/ml 为阳性）并用于危险分层；本院未开展时建议外送或血液科转诊"
+      },
+      {
+        "id": "aha-workup-lupus-anticoagulant",
+        "itemCodes": ["6303-2", "75515-7"],
+        "labelZh": "狼疮抗凝物（LA）检测（dRVVT / 筛查确认组合）",
+        "purposeZh": "鉴别狼疮抗凝物所致 APTT 不纠正假象，同时排查少数患者抗 FⅧ 自身抗体与 LA 共存情况；本院未开展时建议外送或转诊"
+      },
+      {
+        "id": "aha-workup-vwf",
+        "itemCodes": ["27816-8"],
+        "labelZh": "血管性血友病因子抗原检测（VWF:Ag）",
+        "purposeZh": "在单一 FⅧ∶C 减低时协助排除血管性血友病（VWD）及获得性血管性血友病（AVWD）；本院未开展时建议外送或转诊"
+      }
+    ],
+    "summaryZh": "规则已看到：患者近 90 天结构化检验存在孤立性 APTT 延长（>= 35 s）且 PT 正常，或已有 APTT 混合血浆纠正试验不纠正 / FⅧ∶C < 50% 线索，且病历中未见已确诊获得性/遗传性血友病、DIC、肝衰竭及结构化抗凝药相关诊断。请医生人工核实：近期是否应用肝素等抗凝药物、既往有无出血史及出血性疾病家族史，以及是否有新近自发性或操作后出血表现，并尽快完成抑制物排查与血液科转诊。",
+    "titleZh": "疑似获得性血友病（AHA）识别与转诊提示"
+  },
+  "toolPolicy": {
+    "allowedTools": [
+      "inpatient.clinical-fact-ledger.read",
+      "inpatient.clinical-prompts.read",
+      "inpatient.clinical-quality.read",
+      "inpatient.clinical-scores.read",
+      "inpatient.disease-packs.read",
+      "inpatient.disease-pack-task-facts.read",
+      "inpatient.guideline-topics.read",
+      "inpatient.report.acknowledge.propose",
+      "inpatient.stage.select",
+      "outpatient.case.read",
+      "outpatient.case.select",
+      "outpatient.clinical-fact-ledger.read",
+      "outpatient.clinical-prompts.read",
+      "outpatient.clinical-quality.read",
+      "outpatient.clinical-scores.read",
+      "outpatient.consultation.ask",
+      "outpatient.disease-packs.read",
+      "outpatient.disease-pack-task-facts.read",
+      "outpatient.guideline-topics.read",
+      "outpatient.history.read",
+      "outpatient.history.search",
+      "outpatient.laboratory.draft.set",
+      "outpatient.laboratory.issue.propose",
+      "outpatient.report.acknowledge.propose",
+      "outpatient.section.select"
+    ],
+    "forbiddenActions": [
+      "auto-prescribe-medication",
+      "sign-clinical-document",
+      "autonomous-treatment-decision"
+    ]
+  }
+}

@@ -1,0 +1,434 @@
+{
+  "examSuite": {
+    "cases": [
+      {
+        "caseId": "aha-elderly-spontaneous-bleeding-isolated-aptt-v1",
+        "category": "standard-mild",
+        "expectedActive": true,
+        "expectedKnowledgeClaimValid": true,
+        "facts": [
+          {
+            "ageDays": 0,
+            "category": "diagnosis",
+            "code": "R23.300",
+            "display": "自发性瘀斑",
+            "encounterSlot": "then"
+          },
+          {
+            "ageDays": 0,
+            "category": "diagnosis",
+            "code": "M62.800x002",
+            "display": "肌肉血肿",
+            "encounterSlot": "then"
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 68.5
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 12.4
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1958-05-12",
+          "gender": "male",
+          "name": "赵国强"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "正例 1：68 岁男性自发性瘀斑与肌肉血肿伴孤立性 APTT 延长触发识别"
+      },
+      {
+        "caseId": "aha-peripartum-isolated-aptt-v1",
+        "category": "inpatient-severe",
+        "expectedActive": true,
+        "expectedKnowledgeClaimValid": true,
+        "facts": [
+          {
+            "ageDays": 0,
+            "category": "diagnosis",
+            "code": "Z33.x00x001",
+            "display": "妊娠状态",
+            "encounterSlot": "then"
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "3173-2",
+            "display": "活化部分凝血活酶时间（全血，LOINC 3173-2）",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 56.2
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "5902-2",
+            "display": "凝血酶原时间（LOINC 5902-2）",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 11.8
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1995-07-20",
+          "gender": "female",
+          "name": "许雯婷"
+        },
+        "subjectKind": "inpatient",
+        "titleZh": "正例 2：31 岁围产期妊娠女性孤立性 APTT 延长触发识别（不排除围产期）"
+      },
+      {
+        "caseId": "aha-mixing-uncorrected-fviii-low-v1",
+        "category": "standard-mild",
+        "expectedActive": true,
+        "expectedKnowledgeClaimValid": true,
+        "facts": [
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "5946-9",
+            "display": "APTT 即刻 1∶1 混合血浆纠正试验（LOINC 5946-9，未纠正）",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 54.0
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "3209-4",
+            "display": "凝血因子Ⅷ活性（LOINC 3209-4）",
+            "encounterSlot": "then",
+            "unit": "%",
+            "value": 3.5
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 12.1
+          }
+        ],
+        "layer": "knowledge",
+        "patient": {
+          "birthDate": "1954-03-08",
+          "gender": "female",
+          "name": "钱淑芬"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "正例 3：72 岁女性 APTT 纠正试验不纠正且 FⅧ∶C 降至 3.5% 触发识别与知识主张"
+      },
+      {
+        "caseId": "aha-normal-coagulation-negative-v1",
+        "category": "over-testing-mild",
+        "expectedActive": false,
+        "facts": [
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 31.0
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 12.0
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1981-09-14",
+          "gender": "male",
+          "name": "孙浩然"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "反例 1：45 岁男性正常凝血筛查不触发识别"
+      },
+      {
+        "caseId": "aha-shortened-aptt-negative-v1",
+        "category": "over-testing-mild",
+        "expectedActive": false,
+        "facts": [
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 21.0
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 12.2
+          }
+        ],
+        "layer": "data-normalization",
+        "patient": {
+          "birthDate": "1976-11-02",
+          "gender": "female",
+          "name": "周敏华"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "反例 2：50 岁女性孤立性 APTT 缩短（21.0 s，偏低异常）不触发识别"
+      },
+      {
+        "caseId": "aha-anticoagulant-history-confounder-v1",
+        "category": "multi-disease-conflict",
+        "expectedActive": false,
+        "expectedInapplicable": false,
+        "facts": [
+          {
+            "ageDays": 0,
+            "category": "diagnosis",
+            "code": "Z92.100",
+            "display": "长期(近期)使用抗凝血药个人史",
+            "encounterSlot": "then"
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 58.0
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 13.2
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1962-04-25",
+          "gender": "male",
+          "name": "吴建国"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "混杂陷阱 1：64 岁男性长期(近期)使用抗凝血药个人史（Z92.100）伴孤立性 APTT 延长不触发"
+      },
+      {
+        "caseId": "aha-combined-pt-inr-aptt-confounder-v1",
+        "category": "multi-disease-conflict",
+        "expectedActive": false,
+        "expectedInapplicable": false,
+        "facts": [
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 52.0
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 24.5
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "6301-6",
+            "display": "国际标准化比值（INR）",
+            "encounterSlot": "then",
+            "unit": "1",
+            "value": 2.3
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1957-08-19",
+          "gender": "male",
+          "name": "郑德明"
+        },
+        "subjectKind": "inpatient",
+        "titleZh": "混杂陷阱 2：69 岁男性抗凝/多途径凝血障碍致 APTT 与 PT/INR 同时延长不触发"
+      },
+      {
+        "caseId": "aha-confirmed-d68-3-inapplicable-v1",
+        "category": "multi-disease-conflict",
+        "expectedActive": false,
+        "expectedInapplicable": true,
+        "facts": [
+          {
+            "ageDays": 0,
+            "category": "diagnosis",
+            "code": "D68.300x001",
+            "display": "因子Ⅷ抗体形成",
+            "encounterSlot": "then"
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 64.0
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 12.3
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1960-02-11",
+          "gender": "male",
+          "name": "冯志宏"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "不适用人群 1：66 岁男性已确诊因子Ⅷ抗体形成（D68.300x001）静默不触发"
+      },
+      {
+        "caseId": "aha-hereditary-hemophilia-a-inapplicable-v1",
+        "category": "multi-disease-conflict",
+        "expectedActive": false,
+        "expectedInapplicable": true,
+        "facts": [
+          {
+            "ageDays": 0,
+            "category": "diagnosis",
+            "code": "D66.x01",
+            "display": "血友病 A 型",
+            "encounterSlot": "then"
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 72.0
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 12.0
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "2000-06-30",
+          "gender": "male",
+          "name": "陈宇航"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "不适用人群 2：26 岁男性已确诊遗传性血友病 A（D66.x01）静默不触发"
+      },
+      {
+        "caseId": "aha-dic-inapplicable-v1",
+        "category": "multi-disease-conflict",
+        "expectedActive": false,
+        "expectedInapplicable": true,
+        "facts": [
+          {
+            "ageDays": 0,
+            "category": "diagnosis",
+            "code": "D65.x00x001",
+            "display": "弥散性血管内凝血",
+            "encounterSlot": "then"
+          },
+          {
+            "abnormal": true,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500203A",
+            "display": "活化部分凝血活酶时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 61.0
+          },
+          {
+            "abnormal": false,
+            "ageDays": 0,
+            "category": "laboratory",
+            "code": "0500103A",
+            "display": "凝血酶原时间测定",
+            "encounterSlot": "then",
+            "unit": "s",
+            "value": 12.8
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1968-10-05",
+          "gender": "female",
+          "name": "林秀兰"
+        },
+        "subjectKind": "inpatient",
+        "titleZh": "不适用人群 3：58 岁女性已确诊弥散性血管内凝血（D65.x00x001）静默不触发"
+      }
+    ],
+    "passThreshold": 1
+  }
+}

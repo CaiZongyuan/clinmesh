@@ -1,0 +1,15 @@
+{
+  "dependencies": [],
+  "fingerprint": "cb77eb56292568106be654601a9515bb84c9ff6c162306ca91d589b40c1a400d",
+  "id": "acquired-hemophilia",
+  "packType": "recognition",
+  "specialty": "hematology",
+  "status": "draft",
+  "supportedTasks": [
+    "early-phenotype-recognition",
+    "aha-workup-referral"
+  ],
+  "titleEn": "Acquired Hemophilia (AHA) Recognition Pack",
+  "titleZh": "获得性血友病（AHA）识别专病包",
+  "version": "2026-12-04.r1"
+}

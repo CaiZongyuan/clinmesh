@@ -1,0 +1,185 @@
+{
+  "inapplicablePopulations": [
+    {
+      "condition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^D68\\.3",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "descriptionZh": "已确诊获得性血友病或循环抗凝物所致出血性疾患（ICD-10 D68.3 范畴，覆盖 D68.300、D68.300x001 因子Ⅷ抗体形成、D68.300x003、D68.300x004、D68.301 高肝素血症、D68.302），避免确诊后重复触发识别提示",
+      "id": "acquired-hemophilia-confirmed-d68-3"
+    },
+    {
+      "condition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^(?:D66|D67|D68\\.[012])",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "descriptionZh": "已确诊遗传性血友病 A/B、血管性血友病/获得性血管性血友病或其他先天性凝血因子缺乏（ICD-10 D66/D67/D68.0/D68.1/D68.2）",
+      "id": "hereditary-coagulopathy-or-vwd"
+    },
+    {
+      "condition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^(?:D65|K72)",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "descriptionZh": "已确诊弥散性血管内凝血（D65）或肝衰竭（K72）所致广泛/消耗性凝血障碍",
+      "id": "dic-or-liver-failure-coagulopathy"
+    }
+  ],
+  "triggers": [
+    {
+      "condition": {
+        "kind": "allOf",
+        "nodes": [
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "itemCodes": ["0500203A", "3173-2", "14979-9"],
+            "kind": "fact",
+            "minValue": 35,
+            "presence": "present",
+            "requireEligible": true,
+            "timestampField": "effectiveAt",
+            "unit": "s",
+            "withinDays": 90
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "itemCodes": ["0500103A", "5902-2"],
+            "kind": "fact",
+            "presence": "present",
+            "requireEligible": true,
+            "timestampField": "effectiveAt",
+            "unit": "s",
+            "withinDays": 90
+          },
+          {
+            "kind": "not",
+            "node": {
+              "abnormal": true,
+              "category": "laboratory",
+              "itemCodes": ["0500103A", "5902-2"],
+              "kind": "fact",
+              "minValue": 14,
+              "presence": "present",
+              "requireEligible": true,
+              "timestampField": "effectiveAt",
+              "unit": "s",
+              "withinDays": 90
+            }
+          },
+          {
+            "kind": "not",
+            "node": {
+              "abnormal": true,
+              "category": "laboratory",
+              "itemCodes": ["6301-6"],
+              "kind": "fact",
+              "minValue": 1.2,
+              "presence": "present",
+              "requireEligible": true,
+              "timestampField": "effectiveAt",
+              "withinDays": 90
+            }
+          },
+          {
+            "kind": "not",
+            "node": {
+              "category": "diagnosis",
+              "itemCodePattern": "^(?:Z92\\.1|T45\\.5|Y44\\.2)",
+              "kind": "fact",
+              "presence": "present",
+              "requireEligible": true
+            }
+          }
+        ]
+      },
+      "descriptionZh": "近 90 天出凝血筛查呈孤立性 APTT 异常延长（>= 35 s）且 PT 正常，未见近 90 天合并 PT 异常延长（>= 14 s）/INR 异常升高（>= 1.2），且无抗凝药暴露或中毒相关诊断（Z92.1/T45.5/Y44.2）",
+      "id": "aha-isolated-aptt-prolongation"
+    },
+    {
+      "condition": {
+        "kind": "allOf",
+        "nodes": [
+          {
+            "kind": "anyOf",
+            "nodes": [
+              {
+                "abnormal": true,
+                "category": "laboratory",
+                "itemCodes": ["5946-9", "96265-4"],
+                "kind": "fact",
+                "presence": "present",
+                "requireEligible": true,
+                "timestampField": "effectiveAt",
+                "withinDays": 90
+              },
+              {
+                "abnormal": true,
+                "category": "laboratory",
+                "itemCodes": ["3209-4"],
+                "kind": "fact",
+                "maxValue": 49.9,
+                "presence": "present",
+                "requireEligible": true,
+                "timestampField": "effectiveAt",
+                "unit": "%",
+                "withinDays": 90
+              }
+            ]
+          },
+          {
+            "kind": "not",
+            "node": {
+              "abnormal": true,
+              "category": "laboratory",
+              "itemCodes": ["0500103A", "5902-2"],
+              "kind": "fact",
+              "minValue": 14,
+              "presence": "present",
+              "requireEligible": true,
+              "timestampField": "effectiveAt",
+              "unit": "s",
+              "withinDays": 90
+            }
+          },
+          {
+            "kind": "not",
+            "node": {
+              "abnormal": true,
+              "category": "laboratory",
+              "itemCodes": ["6301-6"],
+              "kind": "fact",
+              "minValue": 1.2,
+              "presence": "present",
+              "requireEligible": true,
+              "timestampField": "effectiveAt",
+              "withinDays": 90
+            }
+          },
+          {
+            "kind": "not",
+            "node": {
+              "category": "diagnosis",
+              "itemCodePattern": "^(?:Z92\\.1|T45\\.5|Y44\\.2)",
+              "kind": "fact",
+              "presence": "present",
+              "requireEligible": true
+            }
+          }
+        ]
+      },
+      "descriptionZh": "近 90 天已有 APTT 1∶1 混合血浆纠正试验不纠正（5946-9/96265-4）或 FⅧ∶C 活性低于 50%（3209-4，单位 %），且未见合并 PT/INR 异常延长及抗凝药相关诊断",
+      "id": "aha-mixing-uncorrected-or-fviii-low"
+    }
+  ]
+}
