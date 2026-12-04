@@ -175,6 +175,24 @@ pnpm dev:server
 
 管理端“模拟数据 → PCI 演示准备”与 `clinmesh admin authored-case-pack prepare` 提供零模型依赖的固定 PCI 病例与五例心肾专病 `Authored Case Pack` 准备，覆盖门诊、住院、手术与出院随访完整闭环（详见 [PCI 黄金病例演示](pci-demo.md)与[仿真、病例与素材](../architecture/simulation.md#103-场景定义)）。
 
+### Preview 多科室专病演示模式
+
+如需以“医院多科室选科 + 4 个开箱即用专病剧本 + 右侧专病感知伴随助手 + 管理层《专病管理与上线准入》”模式进行本地演示，可在启动 Server 时显式开启 `CLINMESH_PREVIEW_MODE=true`（默认自动加载 `data/hospital-packs/cn-renhe-preview/`，也可通过 `CLINMESH_HOSPITAL_PACK` 指定医院包）：
+
+```sh
+CLINMESH_PREVIEW_MODE=true pnpm dev:server:fast
+```
+
+Windows PowerShell：
+
+```powershell
+$env:CLINMESH_PREVIEW_MODE='true'; pnpm dev:server:fast
+```
+
+- **演示账号**：`linhai@demo.clinmesh.local`（林海 主任医师，密码同 `.env` 的 `CLINMESH_DEMO_PASSWORD`），拥有心血管内科门诊、内分泌科门诊、心内一病区与医务科/信息科专病管理 4 个执业身份；登录后进入“选择本次登录科室”门户，工作台内可通过顶栏科室胶囊或左侧应用轨切换科室。
+- **预置剧本与重置**：首次启动空 Epoch 自动通过真实命令灌入陈志远（急性胸痛门诊）、王淑芬（糖尿病合并 CKD 4 期肾功红线门诊）、周明远（早发冠心病伴高 LDL-C 线索门诊）与周秀兰（心内一病区临界病变 `FFR = 0.86` 待同台 PCI 决策）；演示后可点击顶栏“重置演示”一键开启新 Epoch 并恢复初始状态。
+- **管理层准入展示**：在选科门户底部或左侧应用轨进入“专病管理”（`/governance/disease-packs`），可演练三层安全底线预检、上线准入考场（含模拟注入失效指南）、锁定指南内存态可逆模拟撤回与脱敏操作留痕；所有演练均不修改不可变的 `.data/clinmesh-guidelines.sqlite`。
+
 ### 影像素材
 
 胸片与胸部 CT 阅片按[影像素材清单](../../data/imaging/README.md)从公开数据源拉取 DICOM 到 `.data/imaging-assets`（可用 `CLINMESH_IMAGING_ASSET_DIRECTORY` 覆盖，支持重复 `--asset <assetId>` 限定范围，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`；不安装时放射服务仅显示未开展）：

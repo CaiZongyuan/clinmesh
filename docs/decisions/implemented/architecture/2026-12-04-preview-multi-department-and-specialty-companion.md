@@ -1,0 +1,44 @@
+# Agent Note: ClinMesh Preview 多科室选科、专病伴随助手与管理准入展示
+
+Status: implemented
+
+## Problem
+
+ClinMesh 默认单病区单账号种子（`cn-renhe-general`）与空候诊队列面向研发和回归测试，客户演示时存在四个断层：
+
+1. 缺乏中国三甲医院 HIS 常见的“登录后选择本次执业科室”入口与门诊科室级队列隔离；
+2. 新库启动后需手动逐个准备病例、挂号、分诊、签病历并推动检查报告，无法开箱即用演示高危胸痛、肾功能用药红线、遗传血脂早筛与临界病变 FFR 决策四条典型专病闭环；
+3. 右侧临床助手未直观呈现当前患者已启用的专病上下文、关键客观评分/提示与指南逐字原文抽屉，同时客户演示期应尽量不侵入主内容区已稳定的临床工作台排版；
+4. 医院医务科与信息科管理层缺少面向非研发视角的专病包安全底线预检、上线准入考场、锁定指南可逆撤回演练与脱敏操作留痕展示页。
+
+## Decision
+
+在保持默认 `cn-renhe-general` 基线、FHIR R5 契约与 `hisOperationCatalog` 临床工具目录零破坏的前提下，以显式环境变量 `CLINMESH_PREVIEW_MODE=true` 门控交付四项可独立验证的能力：
+
+1. **多科室配置包与登录后选科隔离（`data/hospital-packs/cn-renhe-preview/`）**：
+   - 新增独立配置包 `cn-renhe-preview`（复用 `ward-general` 作为“心内一病区”以维持住院单病区不变式，扩展心血管内科与内分泌科门诊及肾功能安全替代药 `medication-insulin-glargine`）。
+   - 仅在 Preview 模式初始化多执业身份自然人账号 `linhai@demo.clinmesh.local`（复用 `User -> Membership -> PractitionerRole` 模型），并在 `/api/auth/context` 扩展向后兼容可选字段（`previewMode`、`hospitalName`、`roleSelectedExplicitly`、`organizationName`）。
+   - 门诊候诊列表与单病例读取按执业 `PractitionerRole.organizationId`（`department-*`）实施 SQL 下推过滤与跨科 `403 ROLE_NOT_ALLOWED` 拒绝，保留院级默认账号 `organization-clinmesh` 的全院向后兼容。
+   - 前端提供登录后 `DepartmentPortal` 选科页、顶栏科室切换胶囊与左侧应用轨「换科室」入口，并在 Preview 模式下隐藏内部演示措辞。
+2. **开箱即用 4 剧本编排与顶栏「重置演示」（`apps/server/src/preview-demo-service.ts`）**：
+   - Preview 首次启动且当前 Epoch 无临床就诊记录时，经真实命令编排（零直写业务表、零外部模型调用）自动灌入 4 个作者编写病例：陈志远（心内门诊急性胸痛 + 预置问诊）、王淑芬（内分泌门诊已签病历与肌酐回报 `eGFR < 30`，就绪演练二甲双胍 L1 硬红线与甘精胰岛素安全替代）、周明远（心内门诊跨年度外院 LDL-C 与 FH 早筛）、周秀兰（心内一病区 `standby-pci` + `FFR = 0.86` 造影报告 + 心动过缓体征与在用他汀）。
+   - 提供 `/api/sim/v1/preview/reset` 与顶栏带二次确认的「重置演示」按钮，按 `clearPatientLibrary: true` 开启新 Epoch、清空内存态 Preview 治理覆盖并重建 4 剧本。
+3. **零主内容区侵入的右侧专病感知伴随模式（`apps/web/src/features/assistant/`）**：
+   - 仅在 `ActiveEncounterContext` 补充非视觉元数据（`targetKind`、`queryScope`），主内容区 `outpatient` / `inpatient` 布局与中部 `DiseasePackPopover` 保持不变。
+   - 在 `clinician-assistant-sidebar.tsx` 48px 顶栏下方挂载可折叠 `AssistantSpecialtyDock`，与中部 `DiseasePackPopover` 共享完全一致的 `diseasePackKeys` TanStack Query 缓存实现双向同步，提供只读逐字指南原文抽屉（`Sheet`）与纯数据驱动的动态专病快捷指令（零硬编码专病包/专题 ID）。
+4. **管理层《专病管理与上线准入》三标签页与可逆演练覆盖层（`apps/server/src/preview-governance-service.ts`、`apps/web/src/features/data-governance/disease-governance-page.tsx`）**：
+   - 在 `/api/sim/v1/admin/governance/*` 提供强校验当前激活角色必须为 `administrator` 的 5 个接口（不污染临床 `/api/his/v1/*` 操作目录）：三层合并 `mergeThreeLayerPack` 纯内存安全底线预检、上线准入考场（含隔离沙箱失效指南注入）、锁定指南列表、Preview 内存态可逆模拟撤回覆盖层（`PreviewGuidelineCorpusOverlay` 代理 `readReferences`，绝不修改不可变 `.data/clinmesh-guidelines.sqlite`）以及基于 `AuditQuery` 的脱敏操作留痕。
+   - 路由注册为 `/governance/disease-packs`，由选科门户底栏与左侧应用轨「专病管理」直达。
+
+## Alternatives considered
+
+- **直接改造默认 `cn-renhe-general` 并全局开启多科室种子**：会破坏既有单科回归测试、文档基线与 `auth-scenario-http.test.ts` 的严格会话断言，故改为 `CLINMESH_PREVIEW_MODE=true` 显式门控。
+- **在临床主内容区重写患者头部与右侧双栏**：违反保持主内容区 UI 稳定的约束且会引入测试大规模回归，故收敛为复用右侧 `clinician-assistant-sidebar.tsx` 并通过 `diseasePackKeys` 与中部 `DiseasePackPopover` 共享缓存。
+- **直接修改 `.data/clinmesh-guidelines.sqlite` 实现指南撤回演练**：破坏只读参考/指南库不可变性且重置困难，故改为内存态 `Proxy` 覆盖层，确保只读库零写入且一键可逆恢复。
+- **将 Preview 重置与治理预检路由放入 `/api/his/v1/*`**：会把非临床演练接口混入 Agent Capability Grant 与 `hisOperationCatalog` 临床工具目录，故统一归口 `/api/sim/v1/*`。
+
+## Consequences
+
+- **默认模式零影响**：未设置 `CLINMESH_PREVIEW_MODE=true` 时，医院包、账号种子、会话响应、队列行为、只读指南库及全部临床路由与先前完全一致；`/api/sim/v1/preview/*` 与模拟撤回接口返回 `403 PREVIEW_MODE_DISABLED`。
+- **强角色边界**：即使多角色演示账号同时拥有管理员身份，在其激活角色处于临床科室会话期间访问 `/api/sim/v1/admin/governance/*` 仍返回 `403 ROLE_NOT_ALLOWED`，必须显式切换至管理员身份后方可操作。
+- **维护约束**：所有专病感知、动态快捷指令与管理页均由运行时目录与契约驱动，继续受 `verify-no-hardcoded-pack-ids`、`verify:boundaries`、`lint:ui-consistency` 与 `his-operation-catalog.test.ts` 自动门禁约束。
