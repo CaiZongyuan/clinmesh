@@ -8,7 +8,7 @@ import {
   fauxText,
   fauxToolCall,
 } from '@earendil-works/pi-ai'
-import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
+import { agentCapabilitiesManifestSchema, requiresClinicianConfirmation } from '@clinmesh/contracts/agent-capabilities'
 import {
   agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
@@ -1078,6 +1078,13 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
         expect(tool!.callers, `allow tool should be callable from codemode: ${op.id}`).toEqual(['model', 'tools'])
       }
     }
+  })
+
+  it('requires approval to switch a disease pack off for a patient, while running the exam stays read-only', () => {
+    const operation = (id: string) => hisOperationCatalog.find(op => op.id === id)!
+    expect(requiresClinicianConfirmation(operation('doctor.case.disease-packs.toggle'))).toBe(true)
+    expect(requiresClinicianConfirmation(operation('inpatient.disease-packs.toggle'))).toBe(true)
+    expect(requiresClinicianConfirmation(operation('admin.disease-packs.exam.run'))).toBe(false)
   })
 
   it('parks administrator disease pack activation behind approval: reject keeps the draft, approve activates and records the activation', async () => {
