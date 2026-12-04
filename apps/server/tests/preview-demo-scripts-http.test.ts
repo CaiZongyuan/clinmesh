@@ -132,7 +132,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     const chenDetail = doctorCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${chenItem.caseId}`, { headers: { cookie: linhaiCookie } })).json(),
     )
-    expect(chenDetail.consultation?.turns.length).toBeGreaterThanOrEqual(2)
+    expect(chenDetail.consultation?.turns.length).toBeGreaterThanOrEqual(4)
     const chenTopics = guidelineTopicBundleSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${chenItem.caseId}/guideline-topics`, {
         headers: { cookie: linhaiCookie },

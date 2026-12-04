@@ -10,6 +10,8 @@ import { IDENTITY_PORT } from '../identity/ports.ts'
 import { INPATIENT_PORT } from '../inpatient/ports.ts'
 import { OUTPATIENT_PORT } from '../outpatient/ports.ts'
 import { PHARMACY_PORT } from '../pharmacy/ports.ts'
+import type { PreviewDemoService } from './application/preview-demo-service.ts'
+import type { PreviewGovernanceService } from './application/preview-governance-service.ts'
 import {
   registerSimulationOutboxHandlers,
   SIMULATION_OUTBOX_HANDLER_KINDS,
@@ -18,6 +20,7 @@ import {
   createCaseSimulationDsapRouter,
   type CaseSimulationDsapRouterPort,
 } from './http/dsap-routes.ts'
+import { createCaseSimulationPreviewRouter } from './http/preview-routes.ts'
 import { createCaseSimulationRouter } from './http/routes.ts'
 import {
   CASE_SIMULATION_DOMAIN_EVENTS,
@@ -36,6 +39,8 @@ export interface CreateCaseSimulationModuleOptions {
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly dsap?: CaseSimulationDsapRouterPort | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
+  readonly previewDemo?: PreviewDemoService | undefined
+  readonly previewGovernance?: PreviewGovernanceService | undefined
   readonly processLisOrder?: Parameters<typeof registerSimulationOutboxHandlers>[1]['processLisOrder']
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
@@ -111,6 +116,13 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
         context.mountRoutes('/', createCaseSimulationDsapRouter({
           identity,
           dsap: options.dsap,
+        }))
+      }
+      if (options.previewDemo !== undefined || options.previewGovernance !== undefined) {
+        context.mountRoutes('/', createCaseSimulationPreviewRouter({
+          identity,
+          previewDemo: options.previewDemo,
+          previewGovernance: options.previewGovernance,
         }))
       }
 

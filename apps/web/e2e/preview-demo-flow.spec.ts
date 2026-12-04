@@ -95,6 +95,10 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await expect(portal.getByText('Preview', { exact: true })).toBeVisible()
   await expect(portal.getByText('选择本次登录科室')).toBeVisible()
   await expect(portal.getByRole('button', { name: '进入专病管理后台' })).toBeVisible()
+  // 验证实时科室候诊/在院人数摘要
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]')).toContainText('候诊 2 人')
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-endo-opd"]')).toContainText('候诊 1 人')
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 1 床')
   const portalText = await portal.innerText()
   expect(portalText).not.toContain('合成')
   expect(portalText).not.toContain('仿真')
@@ -190,9 +194,9 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
 
   // Tab 1: 三层合并安全底线（调严通过 vs 放松阻断）
   await page.getByTestId('gov-overlay-tighten-btn').click()
-  await expect(page.getByTestId('gov-overlay-result')).toContainText('HOSPITAL_OVERLAY_VALID')
+  await expect(page.getByTestId('gov-overlay-result')).toContainText('允许应用')
   await page.getByTestId('gov-overlay-relax-btn').click()
-  await expect(page.getByTestId('gov-overlay-result')).toContainText('HOSPITAL_OVERLAY_SAFETY_RELAXATION_FORBIDDEN')
+  await expect(page.getByTestId('gov-overlay-result')).toContainText('安全红线硬拦截')
 
   // Tab 2: 上线准入考试（正常通过 vs 注入失效指南阻断；首次运行会校验 10 例冻结金标基线并缓存，放宽等待）
   await page.getByTestId('gov-tab-exam').click()
@@ -220,8 +224,8 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await expect(firstGuideRow).toContainText('生效中')
 
   const auditCard = page.getByTestId('gov-audit-card')
-  await expect(auditCard).toContainText('admin.governance.overlay-dry-run')
-  await expect(auditCard).toContainText('admin.governance.guideline.simulate-retract')
+  await expect(auditCard.locator('[data-audit-operation="admin.governance.overlay-dry-run"]').first()).toBeVisible()
+  await expect(auditCard.locator('[data-audit-operation="admin.governance.guideline.simulate-retract"]').first()).toBeVisible()
 
   // 确认治理页在 1440x900 视口内无横向溢出且滚动容器可向下滚动
   const govLayoutHealth = await page.evaluate(() => {

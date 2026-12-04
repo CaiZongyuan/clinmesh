@@ -79,18 +79,6 @@ function collectCurrentStageTopicIds(entry: DiseasePackRuntimeEntry): string[] {
   return [...topicIds]
 }
 
-function isHighPriorityScore(score: Extract<ClinicalScoreResult, { status: 'complete' }>): boolean {
-  const tier = score.tierCode.toLowerCase()
-  return tier.includes('high')
-    || tier.includes('very-high')
-    || tier.includes('extreme')
-    || tier.includes('g4')
-    || tier.includes('g5')
-    || tier.includes('g3b')
-    || tier.includes('severe')
-    || score.ldlGoalEvaluation?.atGoal === false
-}
-
 function scoreTone(score: Extract<ClinicalScoreResult, { status: 'complete' }>): 'critical' | 'warning' | 'info' {
   const tier = score.tierCode.toLowerCase()
   if (tier.includes('very-high') || tier.includes('extreme') || tier.includes('high') || tier.includes('g4') || tier.includes('g5') || tier.includes('severe')) {
@@ -100,6 +88,10 @@ function scoreTone(score: Extract<ClinicalScoreResult, { status: 'complete' }>):
     return 'warning'
   }
   return 'info'
+}
+
+function isHighPriorityScore(score: Extract<ClinicalScoreResult, { status: 'complete' }>): boolean {
+  return scoreTone(score) !== 'info'
 }
 
 function cardPriorityWeight(card: ClinicalPromptCard): number {

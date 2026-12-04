@@ -253,10 +253,14 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         ? activeSection
         : roleSection
 
-  const previewHeaderActions = session.data.previewMode === true ? (
+  const previewResetConfirmText = preferences.locale === 'zh-CN'
+    ? '重置 Preview 演示环境并重建 4 个专病演示剧本'
+    : 'Reset Preview demo workspace and restore 4 clinical demo scripts'
+  const canResetPreviewDemo = session.data.previewMode === true && canOpenGovernance
+  const previewHeaderActions = canResetPreviewDemo ? (
     <>
       <Button
-        data-agent-confirm={preferences.locale === 'zh-CN' ? '重置 Preview 演示环境并重建 4 个专病演示剧本' : 'Reset Preview demo workspace and restore 4 clinical demo scripts'}
+        data-agent-confirm={previewResetConfirmText}
         data-testid="topbar-reset-preview-demo"
         disabled={previewResetMutation.isPending}
         onClick={() => setResetDemoDialogOpen(true)}
@@ -295,6 +299,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
               {preferences.locale === 'zh-CN' ? '取消' : 'Cancel'}
             </AlertDialogCancel>
             <AlertDialogAction
+              data-agent-confirm={previewResetConfirmText}
               data-testid="confirm-reset-preview-demo"
               disabled={previewResetMutation.isPending}
               onClick={() => previewResetMutation.mutate()}

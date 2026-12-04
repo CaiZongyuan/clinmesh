@@ -8,6 +8,17 @@ export interface RecentVisit {
   labelEn: string
 }
 
+const SPECIALTY_DOCK_STORAGE_KEY = 'clinmesh.assistant.specialtyDockExpanded.v1'
+
+function readStoredSpecialtyDockExpanded(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    return window.localStorage.getItem(SPECIALTY_DOCK_STORAGE_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
 interface SpaceNavigationState {
   /** Last visited URL per top-level space so switching spaces restores context. */
   spaceLastUrls: Partial<Record<AppSpaceId, string>>
@@ -18,6 +29,9 @@ interface SpaceNavigationState {
   /** Clinician assistant right-sidebar open state, preserved across route/department transitions. */
   assistantOpen: boolean
   setAssistantOpen: (open: boolean) => void
+  /** Right-sidebar specialty companion dock collapse state, persisted across reloads. */
+  specialtyDockExpanded: boolean
+  setSpecialtyDockExpanded: (expanded: boolean) => void
   /** Explicit route target pending an in-flight role switch (prevents role-default redirect race). */
   pendingPostRolePath: string | null
   setPendingPostRolePath: (path: string | null) => void
@@ -32,6 +46,17 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>(set => ({
   recentVisits: [],
   assistantOpen: false,
   setAssistantOpen: open => set({ assistantOpen: open }),
+  specialtyDockExpanded: readStoredSpecialtyDockExpanded(),
+  setSpecialtyDockExpanded: expanded => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(SPECIALTY_DOCK_STORAGE_KEY, String(expanded))
+      }
+    } catch {
+      // ignore storage errors
+    }
+    set({ specialtyDockExpanded: expanded })
+  },
   pendingPostRolePath: null,
   setPendingPostRolePath: path => set({ pendingPostRolePath: path }),
   recordVisit: visit => {

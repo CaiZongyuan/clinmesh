@@ -25,6 +25,7 @@ import {
   getGuidelineTopics,
   type DiseasePackTarget,
 } from '../../shell/api-client.ts'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import {
   diseasePackKeys,
   useClinicalPrompts,
@@ -172,7 +173,8 @@ export function AssistantSpecialtyDock({
   context: AssistantSpecialtyContextData
   zh: boolean
 }): React.JSX.Element | null {
-  const [expanded, setExpanded] = useState(true)
+  const expanded = useSpaceNavigationStore(s => s.specialtyDockExpanded)
+  const setExpanded = useSpaceNavigationStore(s => s.setSpecialtyDockExpanded)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
 
@@ -245,7 +247,7 @@ export function AssistantSpecialtyDock({
               aria-label={expanded ? (zh ? '收起专病区' : 'Collapse specialty dock') : (zh ? '展开专病区' : 'Expand specialty dock')}
               className="h-6 px-1.5 text-[0.6875rem] text-muted-foreground"
               data-testid="assistant-specialty-dock-toggle"
-              onClick={() => setExpanded(prev => !prev)}
+              onClick={() => setExpanded(!expanded)}
               size="xs"
               type="button"
               variant="ghost"

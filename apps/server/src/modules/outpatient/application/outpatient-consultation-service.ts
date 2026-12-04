@@ -55,7 +55,10 @@ import {
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
-import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
+import {
+  resolveClinicalDepartmentScope,
+  type OutpatientWorkflowContext,
+} from './outpatient-workflow-context.ts'
 
 const serviceCatalogConfigSchema = scenarioHospitalServiceCatalogItemSchema.omit({
   active: true,
@@ -360,9 +363,7 @@ export class OutpatientConsultationService {
     const statuses: readonly string[] = view === undefined
       ? [...doctorQueueViewStatusGroups.waiting, ...doctorQueueViewStatusGroups.active]
       : doctorQueueViewStatusGroups[view]
-    const departmentFilter = context.organizationId?.startsWith('department-')
-      ? context.organizationId
-      : undefined
+    const departmentFilter = resolveClinicalDepartmentScope(context.organizationId)
     const candidates = this.#context.cases.listDoctorQueueCandidates(context, statuses, departmentFilter)
     const encounters = this.#context.fhir.readBatch(context, 'Encounter', candidates.map(row => row.encounter_id))
     const patients = this.#context.fhir.readBatch(context, 'Patient', candidates.map(row => row.patient_id))
@@ -664,7 +665,8 @@ export class OutpatientConsultationService {
     if (row === undefined || row.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
-    if (context.organizationId?.startsWith('department-') && row.department_id !== context.organizationId) {
+    const departmentScope = resolveClinicalDepartmentScope(context.organizationId)
+    if (departmentScope !== undefined && row.department_id !== departmentScope) {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another department')
     }
     const patientResource = this.#context.fhir.readBatch(context, 'Patient', [row.patient_id]).get(row.patient_id)

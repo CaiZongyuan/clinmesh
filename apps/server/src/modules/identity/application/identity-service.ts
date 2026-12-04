@@ -100,6 +100,18 @@ function extractOrganizationName(resource: Record<string, unknown> | undefined):
   return typeof resource.name === 'string' && resource.name.length > 0 ? resource.name : null
 }
 
+export type RoleCaseCountReader = (input: {
+  readonly epoch: string
+  readonly roles: ReadonlyArray<{
+    readonly code: RoleCode
+    readonly id: string
+    readonly locationId: string
+    readonly organizationId: string
+  }>
+  readonly scenarioRunId: string
+  readonly workspaceId: string
+}) => ReadonlyMap<string, number>
+
 export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   readonly #catalogHash: string
@@ -109,6 +121,7 @@ export class IdentityService implements IdentityPort {
   readonly #now: () => Date
   readonly #previewMode: boolean
   readonly #repository: IdentityRepository
+  #roleCaseCountReader: RoleCaseCountReader | undefined
   readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
   readonly #workspaces: WorkspaceRepository
@@ -130,6 +143,10 @@ export class IdentityService implements IdentityPort {
       ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
       trustedOrigins: options.trustedOrigins,
     })
+  }
+
+  setRoleCaseCountReader(reader: RoleCaseCountReader | undefined): void {
+    this.#roleCaseCountReader = reader
   }
 
   doctorTaskContextStatus(context: ActorContext): 'active' | 'inactive' | 'superseded' {
@@ -674,6 +691,23 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The account has no active Workspace role')
     }
 
+    const workspaceRoles = roles
+      .filter(role => role.workspaceId === selectedRole.workspaceId)
+      .toSorted((left, right) => left.practitionerRoleId.localeCompare(right.practitionerRoleId))
+    const roleCaseCounts = this.#previewMode && this.#roleCaseCountReader !== undefined
+      ? this.#roleCaseCountReader({
+          epoch: selectedRole.epoch,
+          roles: workspaceRoles.map(role => ({
+            code: role.roleCode,
+            id: role.practitionerRoleId,
+            locationId: role.locationId,
+            organizationId: role.organizationId,
+          })),
+          scenarioRunId: selectedRole.scenarioRunId,
+          workspaceId: selectedRole.workspaceId,
+        })
+      : undefined
+
     return {
       actor: {
         actorId: selectedRole.actorId,
@@ -686,10 +720,10 @@ export class IdentityService implements IdentityPort {
         scenarioRunId: selectedRole.scenarioRunId,
         workspaceId: selectedRole.workspaceId,
       },
-      availableRoles: roles
-        .filter(role => role.workspaceId === selectedRole.workspaceId)
-        .toSorted((left, right) => left.practitionerRoleId.localeCompare(right.practitionerRoleId))
-        .map(role => ({
+      availableRoles: workspaceRoles.map(role => {
+        const activeCaseCount = roleCaseCounts?.get(role.practitionerRoleId)
+        return {
+          ...(activeCaseCount === undefined ? {} : { activeCaseCount }),
           code: role.roleCode,
           id: role.practitionerRoleId,
           locationId: role.locationId,
@@ -698,7 +732,8 @@ export class IdentityService implements IdentityPort {
           ...(this.#previewMode && role.organizationName !== null ? { organizationName: role.organizationName } : {}),
           practitionerId: role.practitionerId,
           practitionerName: role.practitionerName,
-        })),
+        }
+      }),
       ...(this.#previewMode
         ? {
             ...(this.#hospitalName === undefined ? {} : { hospitalName: this.#hospitalName }),

@@ -9,6 +9,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActiveEncounterContext } from '../../shell/active-encounter-context.tsx'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import { DiseasePackPopover } from '../cds/index.ts'
 import {
   AssistantSpecialtyDock,
@@ -306,6 +307,7 @@ function Harness({
 
 afterEach(() => {
   cleanup()
+  useSpaceNavigationStore.getState().setSpecialtyDockExpanded(true)
   vi.unstubAllGlobals()
 })
 

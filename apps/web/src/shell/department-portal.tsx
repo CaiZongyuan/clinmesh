@@ -116,7 +116,7 @@ export function DepartmentPortal({
       className="flex min-h-svh flex-col items-center justify-center bg-app-shell p-4 sm:p-6"
       data-clinmesh-department-portal=""
     >
-      <Card className="w-full max-w-4xl overflow-hidden border-border bg-card shadow-xs">
+      <Card className="w-full max-w-4xl overflow-hidden border-border bg-card">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background p-1.5">
@@ -191,51 +191,57 @@ export function DepartmentPortal({
               const isCurrent = session.roleSelectedExplicitly === true
                 && session.actor.practitionerRoleId === role.id
               const isInpatient = role.code === 'inpatient-doctor' || role.code === 'ward-nurse'
-              const orgSubtitle = isInpatient && role.organizationName
+              const countSummary = role.activeCaseCount === undefined
+                ? null
+                : isInpatient
+                  ? (zh ? `在院 ${role.activeCaseCount} 床` : `${role.activeCaseCount} admitted`)
+                  : (zh ? `候诊 ${role.activeCaseCount} 人` : `${role.activeCaseCount} waiting`)
+              const orgBase = isInpatient && role.organizationName
                 ? `${roleLabel} · ${sanitizePreviewLabel(role.organizationName, session.previewMode)}`
                 : roleLabel
+              const orgSubtitle = countSummary === null ? orgBase : `${orgBase} · ${countSummary}`
 
               return (
-                <Button
-                  aria-current={isCurrent ? 'true' : undefined}
-                  className={isCurrent
-                    ? 'h-auto min-h-36 w-full flex-col items-stretch justify-between gap-3 rounded-xl border border-info/60 bg-info/5 p-4 text-left whitespace-normal hover:bg-info/10'
-                    : 'h-auto min-h-36 w-full flex-col items-stretch justify-between gap-3 rounded-xl border border-border bg-card p-4 text-left whitespace-normal hover:border-info/50 hover:bg-accent/40'}
-                  data-department-role-id={role.id}
-                  disabled={pending}
-                  key={role.id}
-                  onClick={() => onSelectRole(role.id)}
-                  role="listitem"
-                  type="button"
-                  variant="ghost"
-                >
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-sm font-semibold text-foreground">{title}</span>
-                      {isCurrent ? (
-                        <Badge className="shrink-0" variant="info">
-                          {zh ? '当前' : 'Active'}
-                        </Badge>
-                      ) : null}
+                <div key={role.id} role="listitem">
+                  <Button
+                    aria-current={isCurrent ? 'true' : undefined}
+                    className={isCurrent
+                      ? 'h-auto min-h-36 w-full flex-col items-stretch justify-between gap-3 rounded-lg border border-info/60 bg-info/5 p-4 text-left whitespace-normal hover:bg-info/10'
+                      : 'h-auto min-h-36 w-full flex-col items-stretch justify-between gap-3 rounded-lg border border-border bg-card p-4 text-left whitespace-normal hover:border-info/50 hover:bg-accent/40'}
+                    data-department-role-id={role.id}
+                    disabled={pending}
+                    onClick={() => onSelectRole(role.id)}
+                    type="button"
+                    variant="ghost"
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-semibold text-foreground">{title}</span>
+                        {isCurrent ? (
+                          <Badge className="shrink-0" variant="info">
+                            {zh ? '当前' : 'Active'}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                        {orgSubtitle}
+                      </span>
                     </div>
-                    <span className="text-xs font-normal text-muted-foreground">
-                      {orgSubtitle}
-                    </span>
-                  </div>
 
-                  <div className="flex items-center justify-between border-t border-border/80 pt-3 text-xs">
-                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                      {isInpatient
-                        ? <Building2Icon aria-hidden="true" className="size-3.5" />
-                        : <StethoscopeIcon aria-hidden="true" className="size-3.5" />}
-                      <span>{workbenchLabel}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-medium text-info">
-                      <span>{zh ? '进入' : 'Enter'}</span>
-                      <ArrowRightIcon aria-hidden="true" className="size-3.5" />
-                    </span>
-                  </div>
-                </Button>
+                    <div className="flex items-center justify-between border-t border-border/80 pt-3 text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                        {isInpatient
+                          ? <Building2Icon aria-hidden="true" className="size-3.5" />
+                          : <StethoscopeIcon aria-hidden="true" className="size-3.5" />}
+                        <span>{workbenchLabel}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-medium text-info">
+                        <span>{zh ? '进入' : 'Enter'}</span>
+                        <ArrowRightIcon aria-hidden="true" className="size-3.5" />
+                      </span>
+                    </div>
+                  </Button>
+                </div>
               )
             })}
           </div>

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { doctorQueueSchema } from '@clinmesh/contracts/his'
+import { doctorQueueSchema, type RoleCode } from '@clinmesh/contracts/his'
 import {
   isLegacyPatientPersonaContent,
   previewDemoResetResponseSchema,
@@ -8,25 +8,20 @@ import {
   type PreviewDemoResetResponse,
   type PreviewDemoStatusResponse,
 } from '@clinmesh/contracts/scenario'
-import { Hono, type Context } from 'hono'
-import { z } from 'zod'
-import { apiErrorBody, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
-import type { ActorContext } from './kernel/index.ts'
-import type { BillingPort } from './modules/billing/ports.ts'
-import type { CaseSimulationPort } from './modules/case-simulation/ports.ts'
-import type { CdsPort } from './modules/cds/ports.ts'
-import type { DiagnosticsPort } from './modules/diagnostics/ports.ts'
+import type { ActorContext } from '../../../kernel/index.ts'
+import type { BillingPort } from '../../billing/ports.ts'
+import type { CdsPort } from '../../cds/ports.ts'
+import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
 import {
-  IdentityError,
   previewChiefPhysicianAccount,
   previewChiefPhysicianRoles,
   syntheticAccounts,
-  type IdentityPort,
   type ResolvedSessionContext,
-} from './modules/identity/index.ts'
-import type { InpatientPort } from './modules/inpatient/ports.ts'
-import type { OutpatientPort } from './modules/outpatient/ports.ts'
-import type { PharmacyPort } from './modules/pharmacy/ports.ts'
+} from '../../identity/index.ts'
+import type { InpatientPort } from '../../inpatient/ports.ts'
+import type { OutpatientPort } from '../../outpatient/ports.ts'
+import type { PharmacyPort } from '../../pharmacy/ports.ts'
+import type { CaseSimulationPort } from '../ports.ts'
 
 export class PreviewDemoError extends Error {
   constructor(
@@ -119,7 +114,8 @@ const PREVIEW_CASE_SPECS = [
   },
 ] as const
 
-const PREVIEW_CONSULTATION_QUESTION = '请问您这次胸口闷痛从什么时候开始？大概是什么性质的疼，有没有出汗、气促或向肩背放散？既往有哪些慢病或日常用药？'
+const PREVIEW_CONSULTATION_QUESTION_1 = '请问您这次胸骨后闷痛从什么时候开始？大概是什么性质的疼，有没有伴随出汗、气促或向肩背放散？'
+const PREVIEW_CONSULTATION_QUESTION_2 = '您既往有哪些慢性病史？平时长期规律服用哪些药物，有没有已知药物过敏史？'
 
 export class PreviewDemoService {
   readonly #deps: PreviewDemoServiceDeps
@@ -141,6 +137,66 @@ export class PreviewDemoService {
       this.#bootstrapPromise = undefined
     })
     return this.#bootstrapPromise
+  }
+
+  readRoleCaseCounts(input: {
+    readonly epoch: string
+    readonly roles: ReadonlyArray<{
+      readonly code: RoleCode
+      readonly id: string
+      readonly locationId: string
+      readonly organizationId: string
+    }>
+    readonly scenarioRunId: string
+    readonly workspaceId: string
+  }): ReadonlyMap<string, number> {
+    const counts = new Map<string, number>()
+    if (!this.#deps.previewMode) return counts
+    for (const role of input.roles) {
+      if (role.code === 'outpatient-doctor') {
+        try {
+          const actor: ActorContext = {
+            actorId: previewChiefPhysicianAccount.actorId,
+            epoch: input.epoch,
+            locationId: role.locationId,
+            organizationId: role.organizationId,
+            practitionerId: previewChiefPhysicianAccount.practitionerId,
+            practitionerRoleId: role.id,
+            roleCode: 'outpatient-doctor',
+            scenarioRunId: input.scenarioRunId,
+            workspaceId: input.workspaceId,
+          }
+          const queue = doctorQueueSchema.parse(this.#deps.outpatient.doctorQueue(actor, 50, 1))
+          counts.set(role.id, queue.total)
+        } catch {
+          // ignore transient count read errors before bootstrap completes
+        }
+      } else if (role.code === 'inpatient-doctor' || role.code === 'ward-nurse') {
+        try {
+          const actor: ActorContext = {
+            actorId: previewChiefPhysicianAccount.actorId,
+            epoch: input.epoch,
+            locationId: role.locationId,
+            organizationId: role.organizationId,
+            practitionerId: previewChiefPhysicianAccount.practitionerId,
+            practitionerRoleId: role.id,
+            roleCode: role.code,
+            scenarioRunId: input.scenarioRunId,
+            workspaceId: input.workspaceId,
+          }
+          const admissions = this.#deps.inpatient.list(actor)
+          const activeCount = admissions.items.filter(item => (
+            item.wardId === role.locationId
+            && item.status !== 'departed'
+            && item.status !== 'cleared'
+          )).length
+          counts.set(role.id, activeCount)
+        } catch {
+          // ignore transient count read errors before bootstrap completes
+        }
+      }
+    }
+    return counts
   }
 
   status(session: ResolvedSessionContext): PreviewDemoStatusResponse {
@@ -320,20 +376,38 @@ export class PreviewDemoService {
     const visitDate = registrationCatalog.virtualDate
     const results: PreviewDemoCaseEntry[] = []
 
-    // 2. 剧本① 陈志远（心血管内科门诊：胸痛已接诊并沉淀一轮问诊，待起草 12 字段病历与开急查）
-    const chenSpec = PREVIEW_CASE_SPECS[0]
-    const chenStarted = this.#startAndTriageOutpatient({
-      admin,
-      doctor: cardioOpd,
-      draftId: chenSpec.draftId,
-      departmentId: chenSpec.departmentId,
-      locationId: chenSpec.locationId,
-      syntheticCaseId: syntheticCaseIdByDraft.get(chenSpec.draftId)!,
-      triage,
-      triageVitals: chenSpec.triage,
-      visitDate,
-      visitTypeId,
-    })
+    const seedOutpatientSpec = (
+      spec: typeof PREVIEW_CASE_SPECS[0] | typeof PREVIEW_CASE_SPECS[1] | typeof PREVIEW_CASE_SPECS[2],
+      doctor: ActorContext,
+    ) => {
+      const started = this.#startAndTriageOutpatient({
+        admin,
+        doctor,
+        draftId: spec.draftId,
+        departmentId: spec.departmentId,
+        locationId: spec.locationId,
+        syntheticCaseId: syntheticCaseIdByDraft.get(spec.draftId)!,
+        triage,
+        triageVitals: spec.triage,
+        visitDate,
+        visitTypeId,
+      })
+      results.push({
+        caseId: started.outpatientCaseId,
+        departmentId: spec.departmentId,
+        draftId: spec.draftId,
+        encounterId: started.encounterId,
+        kind: 'outpatient',
+        patientId: started.patientId,
+        patientName: started.patientName,
+        roleId: spec.roleId,
+        scenarioLabelZh: spec.scenarioLabelZh,
+      })
+      return started
+    }
+
+    // 2. 剧本① 陈志远（心血管内科门诊：胸痛已接诊并沉淀两轮多回合问诊，待起草 12 字段病历与开急查）
+    const chenStarted = seedOutpatientSpec(PREVIEW_CASE_SPECS[0], cardioOpd)
     this.#seedConsultationExchange(
       cardioOpd,
       chenStarted.outpatientCaseId,
@@ -341,75 +415,18 @@ export class PreviewDemoService {
       chenStarted.doctorTaskId,
       chenStarted.doctorTaskVersion,
     )
-    results.push({
-      caseId: chenStarted.outpatientCaseId,
-      departmentId: chenSpec.departmentId,
-      draftId: chenSpec.draftId,
-      encounterId: chenStarted.encounterId,
-      kind: 'outpatient',
-      patientId: chenStarted.patientId,
-      patientName: chenStarted.patientName,
-      roleId: chenSpec.roleId,
-      scenarioLabelZh: chenSpec.scenarioLabelZh,
-    })
 
     // 3. 剧本② 王淑芬（内分泌科门诊：已完成病历签名、诊断与肌酐检验回报 eGFR < 30，待演练用药红线与安全替代）
-    const wangSpec = PREVIEW_CASE_SPECS[1]
-    const wangStarted = this.#startAndTriageOutpatient({
-      admin,
-      doctor: endoOpd,
-      draftId: wangSpec.draftId,
-      departmentId: wangSpec.departmentId,
-      locationId: wangSpec.locationId,
-      syntheticCaseId: syntheticCaseIdByDraft.get(wangSpec.draftId)!,
-      triage,
-      triageVitals: wangSpec.triage,
-      visitDate,
-      visitTypeId,
-    })
+    const wangStarted = seedOutpatientSpec(PREVIEW_CASE_SPECS[1], endoOpd)
     await this.#prepareRenalRedLineOutpatient({
       caseId: wangStarted.outpatientCaseId,
       cashier,
       doctor: endoOpd,
       encounterId: wangStarted.encounterId,
     })
-    results.push({
-      caseId: wangStarted.outpatientCaseId,
-      departmentId: wangSpec.departmentId,
-      draftId: wangSpec.draftId,
-      encounterId: wangStarted.encounterId,
-      kind: 'outpatient',
-      patientId: wangStarted.patientId,
-      patientName: wangStarted.patientName,
-      roleId: wangSpec.roleId,
-      scenarioLabelZh: wangSpec.scenarioLabelZh,
-    })
 
     // 4. 剧本③ 周明远（心血管内科门诊：携多年度外院 LDL-C 与家族史可见记录，就绪展示 FH 早筛线索与外院事实核实）
-    const zhouMingyuanSpec = PREVIEW_CASE_SPECS[2]
-    const zhouMingyuanStarted = this.#startAndTriageOutpatient({
-      admin,
-      doctor: cardioOpd,
-      draftId: zhouMingyuanSpec.draftId,
-      departmentId: zhouMingyuanSpec.departmentId,
-      locationId: zhouMingyuanSpec.locationId,
-      syntheticCaseId: syntheticCaseIdByDraft.get(zhouMingyuanSpec.draftId)!,
-      triage,
-      triageVitals: zhouMingyuanSpec.triage,
-      visitDate,
-      visitTypeId,
-    })
-    results.push({
-      caseId: zhouMingyuanStarted.outpatientCaseId,
-      departmentId: zhouMingyuanSpec.departmentId,
-      draftId: zhouMingyuanSpec.draftId,
-      encounterId: zhouMingyuanStarted.encounterId,
-      kind: 'outpatient',
-      patientId: zhouMingyuanStarted.patientId,
-      patientName: zhouMingyuanStarted.patientName,
-      roleId: zhouMingyuanSpec.roleId,
-      scenarioLabelZh: zhouMingyuanSpec.scenarioLabelZh,
-    })
+    seedOutpatientSpec(PREVIEW_CASE_SPECS[2], cardioOpd)
 
     // 5. 剧本④ 周秀兰（心内一病区：入科分床、确诊冠心病、心动过缓体征与在用他汀、完成造影待同台决策且 FFR=0.86 已回报）
     const zhouXiulanSpec = PREVIEW_CASE_SPECS[3]
@@ -517,37 +534,50 @@ export class PreviewDemoService {
     doctorTaskId: string,
     doctorTaskVersion: string,
   ): void {
-    const detail = this.#deps.outpatient.doctorCaseDetail(doctor, caseId)
     const binding = this.#deps.outpatient.casePersonaBinding(doctor, caseId)
     if (binding === undefined || isLegacyPatientPersonaContent(binding.content)) return
 
-    const doctorTurn = this.#deps.outpatient.appendDoctorConsultationTurn({
-      context: doctor,
-      encounterId,
-      expectedConsultationVersion: detail.consultation?.version ?? 1,
-      expectedVersions: {
-        [`Encounter/${encounterId}`]: detail.encounter.versionId,
-        [`Task/${doctorTaskId}`]: doctorTaskVersion,
+    const exchanges: ReadonlyArray<{ readonly doctorMessage: string; readonly patientReply: string }> = [
+      {
+        doctorMessage: PREVIEW_CONSULTATION_QUESTION_1,
+        patientReply: [
+          binding.content.openingStatement,
+          binding.content.symptomExperience,
+        ].filter(part => part.trim().length > 0).join(' '),
       },
-      idempotencyKey: `preview-consult-doc-${caseId}-${randomUUID()}`,
-      message: PREVIEW_CONSULTATION_QUESTION,
-    }).data
+      {
+        doctorMessage: PREVIEW_CONSULTATION_QUESTION_2,
+        patientReply: [
+          binding.content.knownHistorySummary,
+          binding.content.medicationMemory,
+        ].filter(part => part.trim().length > 0).join(' ') || '平时无特殊慢病史，也无已知药物过敏史。',
+      },
+    ]
 
-    const patientReply = [
-      binding.content.openingStatement,
-      binding.content.symptomExperience,
-      binding.content.knownHistorySummary,
-      binding.content.medicationMemory,
-    ].filter(part => part.trim().length > 0).join(' ')
+    for (const exchange of exchanges) {
+      if (exchange.patientReply.trim().length === 0) continue
+      const currentDetail = this.#deps.outpatient.doctorCaseDetail(doctor, caseId)
+      const doctorTurn = this.#deps.outpatient.appendDoctorConsultationTurn({
+        context: doctor,
+        encounterId,
+        expectedConsultationVersion: currentDetail.consultation?.version ?? 1,
+        expectedVersions: {
+          [`Encounter/${encounterId}`]: currentDetail.encounter.versionId,
+          [`Task/${doctorTaskId}`]: doctorTaskVersion,
+        },
+        idempotencyKey: `preview-consult-doc-${caseId}-${randomUUID()}`,
+        message: exchange.doctorMessage,
+      }).data
 
-    this.#deps.outpatient.appendPatientConsultationTurn({
-      context: doctor,
-      doctorSequence: doctorTurn.turn.sequence,
-      encounterId,
-      idempotencyKey: `preview-consult-pat-${caseId}-${randomUUID()}`,
-      message: patientReply,
-      personaRevision: binding.revision,
-    })
+      this.#deps.outpatient.appendPatientConsultationTurn({
+        context: doctor,
+        doctorSequence: doctorTurn.turn.sequence,
+        encounterId,
+        idempotencyKey: `preview-consult-pat-${caseId}-${randomUUID()}`,
+        message: exchange.patientReply,
+        personaRevision: binding.revision,
+      })
+    }
   }
 
   async #prepareRenalRedLineOutpatient(input: {
@@ -965,50 +995,4 @@ export class PreviewDemoService {
       patientName: registered.admission.patientName,
     }
   }
-}
-
-export function createPreviewDemoRouter(deps: {
-  readonly identity: IdentityPort
-  readonly previewDemo: PreviewDemoService
-}): Hono {
-  const router = new Hono()
-
-  const handleError = (context: Context, error: unknown) => {
-    if (error instanceof SyntaxError || error instanceof z.ZodError) {
-      return invalidInputResponse(context)
-    }
-    if (error instanceof IdentityError || error instanceof PreviewDemoError) {
-      return context.json(apiErrorBody(context, error.code, error.message), error.status)
-    }
-    throw error
-  }
-
-  router.get('/api/sim/v1/preview/status', async (context) => {
-    try {
-      const session = await deps.identity.resolveSessionContext(context.req.raw.headers)
-      return context.json(deps.previewDemo.status(session))
-    } catch (error) {
-      return handleError(context, error)
-    }
-  })
-
-  router.post('/api/sim/v1/preview/reset', async (context) => {
-    try {
-      deps.identity.assertTrustedMutation(context.req.raw.headers)
-      const session = await deps.identity.resolveSessionContext(context.req.raw.headers)
-      const idempotencyKey = z.string().min(8).max(128).parse(
-        context.req.header('idempotency-key'),
-      )
-      const result = await deps.previewDemo.resetDemo({
-        idempotencyKey,
-        requestId: requestCorrelationId(context),
-        session,
-      })
-      return context.json(result)
-    } catch (error) {
-      return handleError(context, error)
-    }
-  })
-
-  return router
 }

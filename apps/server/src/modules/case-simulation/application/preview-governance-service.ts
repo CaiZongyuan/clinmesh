@@ -24,26 +24,19 @@ import {
   DiseasePackValidationError,
   mergeThreeLayerPack,
 } from '@clinmesh/core/disease-pack'
-import { Hono, type Context } from 'hono'
-import { z } from 'zod'
-import { apiErrorBody, invalidInputResponse } from './http/http-helpers.ts'
-import type { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
+import type { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
 import {
   AuditQuery,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
-} from './kernel/index.ts'
+} from '../../../kernel/index.ts'
 import {
   listRegisteredGuidelineTopicEntries,
   type CdsDiseasePackRegistryPort,
   type CdsGuidelineCorpusPort,
-} from './modules/cds/index.ts'
-import {
-  IdentityError,
-  previewChiefPhysicianAccount,
-  type IdentityPort,
-} from './modules/identity/index.ts'
+} from '../../cds/index.ts'
+import { previewChiefPhysicianAccount } from '../../identity/index.ts'
 
 export class PreviewGovernanceError extends Error {
   constructor(
@@ -287,7 +280,7 @@ export class PreviewGovernanceService {
       return governanceOverlayDryRunResponseSchema.parse({
         allowed: true,
         code: 'HOSPITAL_OVERLAY_VALID',
-        detailZh: `三层合并引擎（mergeThreeLayerPack）校验通过：保留全部 ${effective.effectiveRedLines.length} 条基线红线，新增 1 条本院收紧规则后共 ${merged.effectiveRedLines.length} 条生效红线；本次为纯内存预检，未改写线上运行态配置。`,
+        detailZh: `三层规则安全引擎校验通过：保留全部 ${effective.effectiveRedLines.length} 条基线红线，新增 1 条本院收紧规则后共 ${merged.effectiveRedLines.length} 条生效红线；本次为纯内存预检，未改写线上运行态配置。`,
         effectiveRedLineCount: merged.effectiveRedLines.length,
         hospitalId,
         mode: input.mode,
@@ -356,8 +349,8 @@ export class PreviewGovernanceService {
         allowed: false,
         code,
         detailZh: existingRedLine !== undefined
-          ? `三层合并引擎（mergeThreeLayerPack）已硬阻断：本院覆盖层严禁移除或放宽基线安全红线（${existingRedLine.conditionSummary}），错误码 ${code}。`
-          : `三层合并引擎（mergeThreeLayerPack）已硬阻断：本院覆盖层严禁放宽强制禁止动作（禁止自动签发病历/处方），错误码 ${code}。`,
+          ? `三层规则安全引擎已硬阻断：本院覆盖层严禁移除或放宽基线安全红线（${existingRedLine.conditionSummary}）。`
+          : '三层规则安全引擎已硬阻断：本院覆盖层严禁放宽强制禁止动作（禁止自动签发病历与处方）。',
         effectiveRedLineCount: effective.effectiveRedLines.length,
         hospitalId,
         mode: input.mode,
@@ -376,9 +369,10 @@ export class PreviewGovernanceService {
     const packTitleById = new Map(
       this.#deps.registry.listEffective().map(item => [item.pack.manifest.id, item.pack.manifest.titleZh] as const),
     )
+    const simulatedFaultInjected = input.simulateFaultyGuideline === true
     const suiteResult = await this.#deps.runExamSuite(administrator, {
       includePublicTraps: true,
-      injectFault: 'none',
+      injectFault: simulatedFaultInjected ? 'guideline-invalid' : 'none',
       ...(input.packId === undefined ? {} : { packId: input.packId }),
     })
 
@@ -413,20 +407,6 @@ export class PreviewGovernanceService {
         packId: 'public-safety-traps',
         packTitleZh: '全院公共安全陷阱防线',
         passed: trap.passed,
-      })
-    }
-
-    const simulatedFaultInjected = input.simulateFaultyGuideline === true
-    if (simulatedFaultInjected) {
-      const firstPack = this.#deps.registry.listEffective()[0]
-      rows.unshift({
-        categoryLabelZh: '失效/撤回指南引用拦截',
-        detailZh: '模拟注入一条已撤回/SHA256 不匹配的失效指南引用：准入考场在循证知识与指南层阻断该版本上线，未污染线上配置。',
-        id: 'simulated-faulty-guideline-gate',
-        layerLabelZh: LAYER_LABELS.knowledge,
-        packId: firstPack?.pack.manifest.id ?? 'preview-sandbox',
-        packTitleZh: firstPack?.pack.manifest.titleZh ?? '沙箱准入检查',
-        passed: false,
       })
     }
 
@@ -610,6 +590,7 @@ export class PreviewGovernanceService {
         operationLabelZh: formatOperationLabelZh(event.operation),
         outcome: event.outcome,
         sequence: event.sequence,
+        timestamp: event.realTimestamp,
       }
     })
 
@@ -622,92 +603,4 @@ export class PreviewGovernanceService {
       workspaceId: administrator.workspaceId,
     })
   }
-}
-
-export function createPreviewGovernanceRouter(deps: {
-  readonly governance: PreviewGovernanceService
-  readonly identity: IdentityPort
-}): Hono {
-  const router = new Hono()
-
-  const handleError = (context: Context, error: unknown) => {
-    if (error instanceof SyntaxError || error instanceof z.ZodError) {
-      return invalidInputResponse(context)
-    }
-    if (error instanceof IdentityError || error instanceof PreviewGovernanceError) {
-      return context.json(apiErrorBody(context, error.code, error.message), error.status)
-    }
-    throw error
-  }
-
-  const requireAdmin = async (context: Context) => {
-    const actor = await deps.identity.resolveRequestActor(
-      context.req.raw.headers,
-      context.req.raw.method,
-      context.req.path,
-    )
-    if (actor.roleCode !== 'administrator') {
-      throw new IdentityError('ROLE_NOT_ALLOWED', '当前操作仅限管理员身份在专病管理后台执行。')
-    }
-    return actor
-  }
-
-  router.post('/api/sim/v1/admin/governance/overlay-dry-run', async (context) => {
-    try {
-      deps.identity.assertTrustedMutation(context.req.raw.headers)
-      const admin = await requireAdmin(context)
-      const body = governanceOverlayDryRunRequestSchema.parse(await context.req.json())
-      return context.json(deps.governance.runOverlayDryRun(admin, body))
-    } catch (error) {
-      return handleError(context, error)
-    }
-  })
-
-  router.post('/api/sim/v1/admin/governance/exam/run', async (context) => {
-    try {
-      deps.identity.assertTrustedMutation(context.req.raw.headers)
-      const admin = await requireAdmin(context)
-      const rawText = await context.req.text()
-      const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
-      const body = governanceExamRunRequestSchema.parse(rawBody)
-      return context.json(await deps.governance.runExam(admin, body))
-    } catch (error) {
-      return handleError(context, error)
-    }
-  })
-
-  router.get('/api/sim/v1/admin/governance/guidelines', async (context) => {
-    try {
-      const admin = await requireAdmin(context)
-      return context.json(deps.governance.listGuidelines(admin))
-    } catch (error) {
-      return handleError(context, error)
-    }
-  })
-
-  router.post('/api/sim/v1/admin/governance/guidelines/simulate-retract', async (context) => {
-    try {
-      deps.identity.assertTrustedMutation(context.req.raw.headers)
-      const admin = await requireAdmin(context)
-      const body = governanceGuidelineRetractRequestSchema.parse(await context.req.json())
-      return context.json(deps.governance.setGuidelineRetracted(admin, body))
-    } catch (error) {
-      return handleError(context, error)
-    }
-  })
-
-  router.get('/api/sim/v1/admin/governance/audit-trail', async (context) => {
-    try {
-      const admin = await requireAdmin(context)
-      const query = z.object({
-        page: z.coerce.number().int().min(1).default(1),
-        pageSize: z.coerce.number().int().min(1).max(100).default(30),
-      }).strict().parse(context.req.query())
-      return context.json(deps.governance.listAuditTrail(admin, query))
-    } catch (error) {
-      return handleError(context, error)
-    }
-  })
-
-  return router
 }

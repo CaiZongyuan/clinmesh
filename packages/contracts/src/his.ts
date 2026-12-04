@@ -141,6 +141,7 @@ export const sessionContextSchema = z.object({
     workspaceId: z.string().min(1),
   }),
   availableRoles: z.array(z.object({
+    activeCaseCount: z.number().int().nonnegative().optional(),
     code: roleCodeSchema,
     id: z.string().min(1),
     locationId: z.string().min(1),

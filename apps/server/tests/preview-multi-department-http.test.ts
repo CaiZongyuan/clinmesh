@@ -232,12 +232,34 @@ describe('Slice 1 (#671): Preview 多科室配置包、登录后选科与门诊�
       await (await runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: linhaiCookie } })).json(),
     )
     expect(cardioQueue.items.map(item => item.caseId)).toEqual([cardioCaseId])
+    expect(cardioCtx.availableRoles.find(r => r.id === 'practitioner-role-preview-cardio-opd')?.activeCaseCount).toBe(1)
+    expect(cardioCtx.availableRoles.find(r => r.id === 'practitioner-role-preview-endo-opd')?.activeCaseCount).toBe(1)
 
     const crossDeptRead = await runtime.app.request(`/api/his/v1/doctor/cases/${endoCaseId}`, {
       headers: { cookie: linhaiCookie },
     })
     expect(crossDeptRead.status).toBe(403)
     expect(apiErrorSchema.parse(await crossDeptRead.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
+    // 跨科写操作（如心内医生试图接诊内分泌科待诊患者）也必须返回 403 ROLE_NOT_ALLOWED
+    const crossDeptStartVisit = await runtime.app.request(
+      `/api/his/v1/encounters/${endoEncounterId}/actions/start-first-visit`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: linhaiCookie,
+          'idempotency-key': randomUUID(),
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${endoEncounterId}`]: '2' },
+          input: {},
+        }),
+      },
+    )
+    expect(crossDeptStartVisit.status).toBe(403)
+    expect(apiErrorSchema.parse(await crossDeptStartVisit.json()).error.code).toBe('ROLE_NOT_ALLOWED')
 
     // 4. 切换至内分泌科门诊 → 仅见内分泌科患者，跨科读心内病例返回 403
     const selectEndoRes = await runtime.app.request('/api/auth/role', {

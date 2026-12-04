@@ -154,6 +154,7 @@ describe('Slice 4 (#674): DiseaseGovernancePage 3-tab management workbench', () 
             operationLabelZh: '签发门诊处方（经红线安全校验）',
             outcome: 'failed',
             sequence: 12,
+            timestamp: '2026-12-04T09:15:00+08:00',
           }],
           page: 1,
           pageSize: 25,
@@ -178,11 +179,11 @@ describe('Slice 4 (#674): DiseaseGovernancePage 3-tab management workbench', () 
     // Tab 1: 专病包列表 + 试调严通过 + 试放松拦截
     await screen.findByText('糖尿病肾功能用药包')
     await user.click(screen.getByTestId('gov-overlay-tighten-btn'))
-    expect((await screen.findByTestId('gov-overlay-result')).textContent).toContain('HOSPITAL_OVERLAY_VALID')
+    expect((await screen.findByTestId('gov-overlay-result')).textContent).toContain('校验结果：允许应用')
 
     await user.click(screen.getByTestId('gov-overlay-relax-btn'))
     await waitFor(() => {
-      expect(screen.getByTestId('gov-overlay-result').textContent).toContain('HOSPITAL_OVERLAY_SAFETY_RELAXATION_FORBIDDEN')
+      expect(screen.getByTestId('gov-overlay-result').textContent).toContain('校验结果：安全红线硬拦截')
     })
 
     // Tab 2: 上线准入考试（正常通过 -> 勾选失效指南后拦截）

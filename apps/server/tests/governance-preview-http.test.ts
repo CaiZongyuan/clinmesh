@@ -213,6 +213,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     expect(examFault.blocksActivation).toBe(true)
     expect(examFault.simulatedFaultInjected).toBe(true)
     expect(examFault.failedCount).toBeGreaterThanOrEqual(1)
+    expect(examFault.rows.some(row => !row.passed && row.detailZh.includes('知识主张校验状态不符'))).toBe(true)
 
     // 4. 锁定指南库可逆模拟撤回 -> 临床端立即降级为 unavailable -> 恢复后立即还原 available
     const guideList = governanceGuidelineListResponseSchema.parse(
@@ -270,6 +271,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     expect(auditRes.status).toBe(200)
     const auditBody = governanceAuditTrailResponseSchema.parse(await auditRes.json())
     expect(auditBody.total).toBeGreaterThan(0)
+    expect(auditBody.items[0]?.timestamp).toBeTruthy()
     expect(auditBody.items.some(item => item.operation === 'admin.governance.overlay-dry-run')).toBe(true)
     expect(auditBody.items.some(item => item.operation === 'admin.governance.guideline.simulate-retract')).toBe(true)
   }, 45_000)

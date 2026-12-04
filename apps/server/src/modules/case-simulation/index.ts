@@ -338,12 +338,29 @@ export {
   type RunDsapGoldenBaselineOptions,
 } from './application/dsap-golden-baseline-runner.ts'
 
+export {
+  PreviewDemoError,
+  PreviewDemoService,
+  type PreviewDemoServiceDeps,
+} from './application/preview-demo-service.ts'
+export {
+  PreviewGovernanceError,
+  PreviewGovernanceService,
+  PreviewGuidelineCorpusOverlay,
+  wrapGuidelineCorpusWithPreviewOverlay,
+  type PreviewGovernanceServiceDeps,
+} from './application/preview-governance-service.ts'
+
 // ── HTTP Router & Module Registration ───────────────────────────────────────
 export {
   createCaseSimulationDsapRouter,
   type CaseSimulationDsapRouterDeps,
   type CaseSimulationDsapRouterPort,
 } from './http/dsap-routes.ts'
+export {
+  createCaseSimulationPreviewRouter,
+  type CaseSimulationPreviewRouterDeps,
+} from './http/preview-routes.ts'
 export {
   createCaseSimulationRouter,
   type CaseSimulationRouterDeps,

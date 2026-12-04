@@ -6,13 +6,6 @@ import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
 import { createApp } from './app.ts'
-import { createPreviewDemoRouter, PreviewDemoService } from './preview-demo-service.ts'
-import {
-  createPreviewGovernanceRouter,
-  PreviewGovernanceService,
-  PreviewGuidelineCorpusOverlay,
-  wrapGuidelineCorpusWithPreviewOverlay,
-} from './preview-governance-service.ts'
 import { createAgentScopeResolver } from './composition/agent-scope-resolver.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
@@ -110,11 +103,15 @@ import {
   ScenarioService,
   SyntheticCaseRepository,
   SyntheticCaseVisitService,
+  PreviewDemoService,
+  PreviewGovernanceService,
+  PreviewGuidelineCorpusOverlay,
   SyntheticPatientProfileRepository,
   createCaseSimulationModule,
   syntheticNhcMedicalServiceSnapshot,
   syntheticNhsaMedicationProductSnapshot,
   syntheticWstValueSetSnapshot,
+  wrapGuidelineCorpusWithPreviewOverlay,
   type CaseSimulationAiPort,
   type CaseSimulationDsapRouterPort,
   type ScenarioGenerationProvider,
@@ -1315,6 +1312,36 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         }
     const persistBootToAssemblyStore = options.enabledModules === undefined
       || options.dataGovernance?.runtimeAssemblyPath !== undefined
+    let runDispatchPending: () => Promise<void> = async () => {}
+    const previewDemo = new PreviewDemoService({
+      billing,
+      caseSimulation,
+      cds,
+      diagnostics,
+      dispatchPending: () => runDispatchPending(),
+      inpatient: inpatient.moduleService,
+      now: options.now ?? (() => new Date()),
+      onResetPreviewOverrides: () => previewGuidelineOverlay?.clear(),
+      outpatient,
+      pharmacy,
+      previewMode,
+      workspaceId: 'workspace-demo',
+    })
+    if (previewMode) {
+      identity.setRoleCaseCountReader(input => previewDemo.readRoleCaseCounts(input))
+    }
+    const previewGovernance = new PreviewGovernanceService({
+      commands,
+      database,
+      guidelineCorpus,
+      hospitalId: hospitalCatalog.getActivePack().packId,
+      now: options.now ?? (() => new Date()),
+      overlay: previewGuidelineOverlay,
+      previewMode,
+      registry: workflow.diseasePacks.registry,
+      runExamSuite: (administrator, input) => workflow.diseasePackExam.runExamSuite(administrator, input),
+    })
+
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -1347,6 +1374,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           diagnosticsRepo,
           dsap: dsapRouterPort,
           generationAbortSignal: generationAbort.signal,
+          previewDemo,
+          previewGovernance,
           processLisOrder: input => workflow.processLisOrder(input),
           workspaceRepo,
         }),
@@ -1436,6 +1465,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       }
       await dialogueRecovery
     }
+    runDispatchPending = dispatchPending
     const dispatchPatientPersonaJobs = (): Promise<void> => {
       if (closed) return Promise.resolve()
       if (patientPersonaCycle !== undefined) return patientPersonaCycle
@@ -1459,43 +1489,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       return laboratoryServicePublicationCycle
     }
 
-    const previewDemo = new PreviewDemoService({
-      billing,
-      caseSimulation,
-      cds,
-      diagnostics,
-      dispatchPending,
-      inpatient: inpatient.moduleService,
-      now: options.now ?? (() => new Date()),
-      onResetPreviewOverrides: () => previewGuidelineOverlay?.clear(),
-      outpatient,
-      pharmacy,
-      previewMode,
-      workspaceId: 'workspace-demo',
-    })
-    const previewDemoRouter = createPreviewDemoRouter({
-      identity,
-      previewDemo,
-    })
-    const previewGovernance = new PreviewGovernanceService({
-      commands,
-      database,
-      guidelineCorpus,
-      hospitalId: hospitalCatalog.getActivePack().packId,
-      now: options.now ?? (() => new Date()),
-      overlay: previewGuidelineOverlay,
-      previewMode,
-      registry: workflow.diseasePacks.registry,
-      runExamSuite: (administrator, input) => workflow.diseasePackExam.runExamSuite(administrator, input),
-    })
-    const previewGovernanceRouter = createPreviewGovernanceRouter({
-      governance: previewGovernance,
-      identity,
-    })
-
     const app = createApp({
       commands,
-      extraRouters: [previewDemoRouter, previewGovernanceRouter],
       identity,
       moduleHost,
       voice,

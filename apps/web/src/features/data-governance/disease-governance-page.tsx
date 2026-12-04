@@ -18,6 +18,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@clinmesh/ui/components/sheet'
+import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import {
   Table,
   TableBody,
@@ -64,6 +65,14 @@ function specialtyDisplayZh(specialty: string): string {
     'general-medicine': '全科医学',
   }
   return map[specialty] ?? specialty
+}
+
+function formatAuditTimestamp(raw: string): string {
+  const ms = Date.parse(raw)
+  if (!Number.isFinite(ms)) return raw
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
 function auditActorVariant(category: 'clinician' | 'assistant' | 'safety-gate' | 'admin') {
@@ -115,6 +124,8 @@ export function DiseaseGovernancePage({
   })
 
   const packs = catalogQuery.data?.items ?? []
+  const guidelineItems = guidelinesQuery.data?.items ?? []
+  const auditItems = auditQuery.data?.items ?? []
   const targetPack = packs.find(item => item.id === selectedPackId)
     ?? packs.find(item => item.packType === 'full')
     ?? packs[0]
@@ -141,8 +152,16 @@ export function DiseaseGovernancePage({
       simulateGovernanceGuidelineRetract(input),
     onSuccess: (updated) => {
       queryClient.setQueryData([...scope, 'guidelines'], updated)
-      // 同步失效所有专病/指南缓存，临床端返回后立即感知撤回或恢复
-      void queryClient.invalidateQueries({ queryKey: ['disease-pack'] })
+      // 同步失效所有门诊/住院专病与指南缓存，临床端返回后立即感知撤回或恢复
+      void queryClient.invalidateQueries({
+        predicate: (query) => {
+          const head = query.queryKey[0]
+          if (head === 'disease-pack') return true
+          return query.queryKey.some(part => (
+            typeof part === 'string' && (part.includes('guideline') || part.includes('disease-pack'))
+          ))
+        },
+      })
       void queryClient.invalidateQueries({ queryKey: [...scope, 'audit-trail'] })
     },
   })
@@ -161,9 +180,9 @@ export function DiseaseGovernancePage({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <ShieldCheckIcon aria-hidden="true" className="size-5 text-info" />
-            <h1 className="text-lg font-semibold text-foreground">
+            <h2 className="text-lg font-semibold text-foreground">
               {zh ? '专病管理与上线准入' : 'Disease Pack Governance & Admission'}
-            </h1>
+            </h2>
             {session.previewMode ? (
               <Badge variant="info">Preview</Badge>
             ) : null}
@@ -207,7 +226,20 @@ export function DiseaseGovernancePage({
           ) : null}
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3" data-testid="gov-pack-cards">
-            {packs.map(pack => {
+            {catalogQuery.isPending && packs.length === 0 ? (
+              Array.from({ length: 3 }, (_, idx) => (
+                <Card key={`pack-skeleton-${idx}`}>
+                  <CardHeader className="space-y-2">
+                    <Skeleton className="h-4 w-36" />
+                    <Skeleton className="h-3 w-48" />
+                  </CardHeader>
+                  <CardContent className="flex items-center justify-between pt-0">
+                    <Skeleton className="h-3 w-24" />
+                    <Skeleton className="h-6 w-20" />
+                  </CardContent>
+                </Card>
+              ))
+            ) : packs.map(pack => {
               const selected = targetPack?.id === pack.id
               return (
                 <Card
@@ -260,8 +292,8 @@ export function DiseaseGovernancePage({
               <CardDescription className="text-xs">
                 {targetPack !== undefined
                   ? (zh
-                      ? `当前预检对象：${targetPack.titleZh}。直接调用三层合并引擎（mergeThreeLayerPack）纯内存校验，绝不改写运行态规则。`
-                      : `Target pack: ${targetPack.titleEn}. Runs live in-memory mergeThreeLayerPack verification without mutating active config.`)
+                      ? `当前预检对象：${targetPack.titleZh}。纯内存校验本院规则配置（只允许收紧安全阈值、严禁放宽红线），不改写运行态规则。`
+                      : `Target pack: ${targetPack.titleEn}. Runs live in-memory safety overlay verification (tighten only) without mutating active config.`)
                   : (zh ? '暂无可预检的已注册专病包。' : 'No registered disease pack available.')}
               </CardDescription>
             </CardHeader>
@@ -317,8 +349,12 @@ export function DiseaseGovernancePage({
                   <AlertTitle>{overlayDryRunMutation.data.summaryZh}</AlertTitle>
                   <AlertDescription className="space-y-1 text-xs">
                     <p>{overlayDryRunMutation.data.detailZh}</p>
-                    <p className="font-mono text-[11px] opacity-80">
-                      {overlayDryRunMutation.data.code} · {zh ? `生效红线 ${overlayDryRunMutation.data.effectiveRedLineCount} 条` : `${overlayDryRunMutation.data.effectiveRedLineCount} active red lines`}
+                    <p className="text-[11px] opacity-80 tabular-nums">
+                      {overlayDryRunMutation.data.allowed
+                        ? (zh ? '校验结果：允许应用' : 'Result: Allowed')
+                        : (zh ? '校验结果：安全红线硬拦截' : 'Result: Blocked by safety floor')}
+                      {' · '}
+                      {zh ? `生效红线 ${overlayDryRunMutation.data.effectiveRedLineCount} 条` : `${overlayDryRunMutation.data.effectiveRedLineCount} active red lines`}
                     </p>
                   </AlertDescription>
                 </Alert>
@@ -471,7 +507,13 @@ export function DiseaseGovernancePage({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(guidelinesQuery.data?.items ?? []).map(item => (
+                    {guidelinesQuery.isPending ? (
+                      Array.from({ length: 3 }, (_, idx) => (
+                        <TableRow key={`guide-skeleton-${idx}`}>
+                          <TableCell colSpan={5}><Skeleton className="h-5 w-full" /></TableCell>
+                        </TableRow>
+                      ))
+                    ) : guidelineItems.map(item => (
                       <TableRow data-testid={`gov-guideline-row-${item.sourceId}`} key={item.sourceId}>
                         <TableCell className="font-medium">
                           <div>{item.title}</div>
@@ -580,22 +622,30 @@ export function DiseaseGovernancePage({
                 <Table className="tabular-nums">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-20">{zh ? '序号' : 'Seq'}</TableHead>
-                      <TableHead className="w-40">{zh ? '执行方' : 'Actor'}</TableHead>
+                      <TableHead className="w-36">{zh ? '时间' : 'Time'}</TableHead>
+                      <TableHead className="w-36">{zh ? '执行方' : 'Actor'}</TableHead>
                       <TableHead>{zh ? '业务操作' : 'Operation'}</TableHead>
                       <TableHead className="w-24">{zh ? '结果' : 'Outcome'}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(auditQuery.data?.items ?? []).length === 0 ? (
+                    {auditQuery.isPending ? (
+                      Array.from({ length: 4 }, (_, idx) => (
+                        <TableRow key={`audit-skeleton-${idx}`}>
+                          <TableCell colSpan={4}><Skeleton className="h-5 w-full" /></TableCell>
+                        </TableRow>
+                      ))
+                    ) : auditItems.length === 0 ? (
                       <TableRow>
                         <TableCell className="text-center text-xs text-muted-foreground" colSpan={4}>
                           {zh ? '当前数据世代暂无操作留痕。' : 'No audit events recorded in this epoch yet.'}
                         </TableCell>
                       </TableRow>
-                    ) : (auditQuery.data?.items ?? []).map(event => (
-                      <TableRow key={event.auditId}>
-                        <TableCell className="font-mono text-xs">#{event.sequence}</TableCell>
+                    ) : auditItems.map(event => (
+                      <TableRow data-audit-operation={event.operation} key={event.auditId}>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {formatAuditTimestamp(event.timestamp)}
+                        </TableCell>
                         <TableCell>
                           <Badge variant={auditActorVariant(event.actorCategory)}>
                             {event.actorLabelZh}
@@ -603,7 +653,6 @@ export function DiseaseGovernancePage({
                         </TableCell>
                         <TableCell>
                           <div className="text-xs font-medium text-foreground">{event.operationLabelZh}</div>
-                          <div className="font-mono text-[11px] text-muted-foreground">{event.operation}</div>
                         </TableCell>
                         <TableCell>
                           <Badge variant={event.outcome === 'success' ? 'success' : 'destructive'}>

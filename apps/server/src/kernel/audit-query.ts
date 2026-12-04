@@ -8,6 +8,7 @@ export interface AuditEventView {
   operation: string
   outcome: string
   previousHash: string
+  realTimestamp: string
   sequence: number
 }
 
@@ -20,7 +21,7 @@ export class AuditQuery {
 
   list(context: RepositoryContext): AuditEventView[] {
     const rows = this.#database.driver.prepare(`
-      SELECT audit_id, sequence, previous_hash, current_hash, actor_id, operation, outcome
+      SELECT audit_id, sequence, previous_hash, current_hash, real_timestamp, actor_id, operation, outcome
       FROM audit_log
       WHERE workspace_id = ? AND epoch = ?
       ORDER BY sequence
@@ -31,6 +32,7 @@ export class AuditQuery {
       operation: string
       outcome: string
       previous_hash: string
+      real_timestamp: string
       sequence: number
     }>
     return rows.map(row => ({
@@ -40,6 +42,7 @@ export class AuditQuery {
       operation: row.operation,
       outcome: row.outcome,
       previousHash: row.previous_hash,
+      realTimestamp: row.real_timestamp,
       sequence: row.sequence,
     }))
   }

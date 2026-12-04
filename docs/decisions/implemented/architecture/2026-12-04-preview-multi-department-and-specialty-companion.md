@@ -17,17 +17,17 @@ ClinMesh 默认单病区单账号种子（`cn-renhe-general`）与空候诊队�
 
 1. **多科室配置包与登录后选科隔离（`data/hospital-packs/cn-renhe-preview/`）**：
    - 新增独立配置包 `cn-renhe-preview`（复用 `ward-general` 作为“心内一病区”以维持住院单病区不变式，扩展心血管内科与内分泌科门诊及肾功能安全替代药 `medication-insulin-glargine`）。
-   - 仅在 Preview 模式初始化多执业身份自然人账号 `linhai@demo.clinmesh.local`（复用 `User -> Membership -> PractitionerRole` 模型），并在 `/api/auth/context` 扩展向后兼容可选字段（`previewMode`、`hospitalName`、`roleSelectedExplicitly`、`organizationName`）。
-   - 门诊候诊列表与单病例读取按执业 `PractitionerRole.organizationId`（`department-*`）实施 SQL 下推过滤与跨科 `403 ROLE_NOT_ALLOWED` 拒绝，保留院级默认账号 `organization-clinmesh` 的全院向后兼容。
-   - 前端提供登录后 `DepartmentPortal` 选科页、顶栏科室切换胶囊与左侧应用轨「换科室」入口，并在 Preview 模式下隐藏内部演示措辞。
-2. **开箱即用 4 剧本编排与顶栏「重置演示」（`apps/server/src/preview-demo-service.ts`）**：
-   - Preview 首次启动且当前 Epoch 无临床就诊记录时，经真实命令编排（零直写业务表、零外部模型调用）自动灌入 4 个作者编写病例：陈志远（心内门诊急性胸痛 + 预置问诊）、王淑芬（内分泌门诊已签病历与肌酐回报 `eGFR < 30`，就绪演练二甲双胍 L1 硬红线与甘精胰岛素安全替代）、周明远（心内门诊跨年度外院 LDL-C 与 FH 早筛）、周秀兰（心内一病区 `standby-pci` + `FFR = 0.86` 造影报告 + 心动过缓体征与在用他汀）。
-   - 提供 `/api/sim/v1/preview/reset` 与顶栏带二次确认的「重置演示」按钮，按 `clearPatientLibrary: true` 开启新 Epoch、清空内存态 Preview 治理覆盖并重建 4 剧本。
+   - 仅在 Preview 模式初始化多执业身份自然人账号 `linhai@demo.clinmesh.local`（复用 `User -> Membership -> PractitionerRole` 模型），并在 `/api/auth/context` 扩展向后兼容可选字段（`previewMode`、`hospitalName`、`roleSelectedExplicitly`、`organizationName`、`activeCaseCount`）。
+   - 门诊候诊列表、单病例读取与按就诊写操作（`requireDoctorCase` 与 `caseByEncounter`）按执业 `PractitionerRole.organizationId`（`department-*`）实施 SQL 下推过滤与跨科 `403 ROLE_NOT_ALLOWED` 拒绝，保留院级默认账号 `organization-clinmesh` 的全院向后兼容。
+   - 前端提供登录后 `DepartmentPortal` 选科页（展示科室名称、执业角色与实时候诊/在院人数）、顶栏科室切换胶囊与左侧应用轨「换科室」入口，并在 Preview 模式下隐藏内部演示措辞。
+2. **开箱即用 4 剧本编排与顶栏「重置演示」（`apps/server/src/modules/case-simulation/application/preview-demo-service.ts`、`http/preview-routes.ts`）**：
+   - Preview 首次启动且当前 Epoch 无临床就诊记录时，经真实命令编排（零直写业务表、零外部模型调用）自动灌入 4 个作者编写病例：陈志远（心内门诊急性胸痛 + 多轮预置问诊）、王淑芬（内分泌门诊已签病历与肌酐回报 `eGFR < 30`，就绪演练二甲双胍 L1 硬红线与甘精胰岛素安全替代）、周明远（心内门诊跨年度外院 LDL-C 与 FH 早筛）、周秀兰（心内一病区 `standby-pci` + `FFR = 0.86` 造影报告 + 心动过缓体征与在用他汀）。
+   - 路由经 `createCaseSimulationModule` 通过 `ModuleHost` 注册，提供 `/api/sim/v1/preview/reset` 与顶栏带二次确认（含 `data-agent-confirm`）的「重置演示」按钮，按 `clearPatientLibrary: true` 开启新 Epoch、清空内存态 Preview 治理覆盖并重建 4 剧本。
 3. **零主内容区侵入的右侧专病感知伴随模式（`apps/web/src/features/assistant/`）**：
    - 仅在 `ActiveEncounterContext` 补充非视觉元数据（`targetKind`、`queryScope`），主内容区 `outpatient` / `inpatient` 布局与中部 `DiseasePackPopover` 保持不变。
-   - 在 `clinician-assistant-sidebar.tsx` 48px 顶栏下方挂载可折叠 `AssistantSpecialtyDock`，与中部 `DiseasePackPopover` 共享完全一致的 `diseasePackKeys` TanStack Query 缓存实现双向同步，提供只读逐字指南原文抽屉（`Sheet`）与纯数据驱动的动态专病快捷指令（零硬编码专病包/专题 ID）。
-4. **管理层《专病管理与上线准入》三标签页与可逆演练覆盖层（`apps/server/src/preview-governance-service.ts`、`apps/web/src/features/data-governance/disease-governance-page.tsx`）**：
-   - 在 `/api/sim/v1/admin/governance/*` 提供强校验当前激活角色必须为 `administrator` 的 5 个接口（不污染临床 `/api/his/v1/*` 操作目录）：三层合并 `mergeThreeLayerPack` 纯内存安全底线预检、上线准入考场（含隔离沙箱失效指南注入）、锁定指南列表、Preview 内存态可逆模拟撤回覆盖层（`PreviewGuidelineCorpusOverlay` 代理 `readReferences`，绝不修改不可变 `.data/clinmesh-guidelines.sqlite`）以及基于 `AuditQuery` 的脱敏操作留痕。
+   - 在 `clinician-assistant-sidebar.tsx` 48px 顶栏下方挂载可折叠且持久化折叠状态的 `AssistantSpecialtyDock`，与中部 `DiseasePackPopover` 共享完全一致的 `diseasePackKeys` TanStack Query 缓存实现双向同步，提供只读逐字指南原文抽屉（`Sheet`）与纯数据驱动的动态专病快捷指令（零硬编码专病包/专题 ID）。
+4. **管理层《专病管理与上线准入》三标签页与可逆演练覆盖层（`apps/server/src/modules/case-simulation/application/preview-governance-service.ts`、`apps/web/src/features/data-governance/disease-governance-page.tsx`）**：
+   - 在 `/api/sim/v1/admin/governance/*` 提供强校验当前激活角色必须为 `administrator` 的 5 个接口（经 `ModuleHost` 挂载于 `case-simulation` 模块，不污染临床 `/api/his/v1/*` 操作目录）：三层合并 `mergeThreeLayerPack` 纯内存安全底线预检、上线准入考场（支持经真实 `DiseasePackExamService` 的 `injectFault: 'guideline-invalid'` 触发知识层阻断）、锁定指南列表、Preview 内存态可逆模拟撤回覆盖层（`PreviewGuidelineCorpusOverlay` 代理 `readReferences`，绝不修改不可变 `.data/clinmesh-guidelines.sqlite`）以及含时间戳的 `AuditQuery` 脱敏操作留痕。
    - 路由注册为 `/governance/disease-packs`，由选科门户底栏与左侧应用轨「专病管理」直达。
 
 ## Alternatives considered

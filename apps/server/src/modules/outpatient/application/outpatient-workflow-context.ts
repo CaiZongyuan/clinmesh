@@ -58,6 +58,10 @@ export interface OutpatientWorkflowContextOptions {
  * Contains ZERO raw SQL — delegates strictly to `modules/outpatient/infra/*`,
  * kernel `FhirRepository`, and L1/L2 dependency ports.
  */
+export function resolveClinicalDepartmentScope(organizationId: string | undefined): string | undefined {
+  return organizationId?.startsWith('department-') ? organizationId : undefined
+}
+
 export class OutpatientWorkflowContext {
   #billing: BillingPort
   readonly catalog: OutpatientCatalogPort
@@ -203,18 +207,23 @@ export class OutpatientWorkflowContext {
     return undefined
   }
 
+  assertDoctorDepartmentAccess(context: ActorContext, caseId: string): void {
+    if (context.roleCode !== 'outpatient-doctor') return
+    const departmentScope = resolveClinicalDepartmentScope(context.organizationId)
+    if (departmentScope === undefined) return
+    const deptRow = this.cases.findCaseDepartmentAndVisitDate(context, caseId)
+    if (deptRow.department_id !== departmentScope) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another department')
+    }
+  }
+
   requireDoctorCase(context: ActorContext, caseId: string): void {
     this.assertRole(context, ['outpatient-doctor'])
     const found = this.cases.findCaseById(context, caseId)
     if (found === undefined || found.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
-    if (context.organizationId?.startsWith('department-')) {
-      const deptRow = this.cases.findCaseDepartmentAndVisitDate(context, caseId)
-      if (deptRow.department_id !== context.organizationId) {
-        throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another department')
-      }
-    }
+    this.assertDoctorDepartmentAccess(context, caseId)
     const patients = this.fhir.readBatch(context, 'Patient', [found.patient_id])
     const encounters = this.fhir.readBatch(context, 'Encounter', [found.encounter_id])
     const tasks = this.fhir.readBatch(context, 'Task', [found.doctor_task_id])
@@ -230,6 +239,7 @@ export class OutpatientWorkflowContext {
   caseByEncounter(context: ActorContext, encounterId: string): OutpatientCaseRow {
     const row = this.cases.findCaseByEncounter(context, encounterId)
     if (row === undefined) throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter was not found')
+    this.assertDoctorDepartmentAccess(context, row.case_id)
     return row
   }
 

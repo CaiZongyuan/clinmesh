@@ -187,7 +187,7 @@ export type DsapStandardizedReport = z.infer<typeof dsapStandardizedReportSchema
 
 export const adminDiseasePackExamRunInputSchema = z.object({
   includePublicTraps: z.boolean().default(true),
-  injectFault: z.enum(['none', 'unit-conversion']).default('none'),
+  injectFault: z.enum(['none', 'unit-conversion', 'guideline-invalid']).default('none'),
   packDir: z.string().trim().min(1).max(500).optional(),
   packId: diseasePackSlugSchema.optional(),
 }).strict()
@@ -320,6 +320,7 @@ export const governanceAuditEventSchema = z.object({
   operationLabelZh: z.string().min(1),
   outcome: z.string().min(1),
   sequence: z.number().int().positive(),
+  timestamp: z.string().min(1),
 }).strict()
 export type GovernanceAuditEvent = z.infer<typeof governanceAuditEventSchema>
 

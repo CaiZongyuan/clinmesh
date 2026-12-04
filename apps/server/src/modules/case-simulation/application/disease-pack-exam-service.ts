@@ -941,7 +941,7 @@ export class DiseasePackExamService {
     harness: EphemeralExamHarness,
     registry: DiseasePackRegistry,
     effective: EffectiveDiseasePack,
-    options: { injectFault: 'none' | 'unit-conversion'; nowIso: string },
+    options: { injectFault: 'none' | 'unit-conversion' | 'guideline-invalid'; nowIso: string },
   ): { ledgers: ClinicalFactLedger[]; run: PackExamRunResult } {
     const candidateEffective = pickCandidatePackView(effective)
     const vocabulary = registry.resolvePackVocabulary(candidateEffective)
@@ -1031,7 +1031,14 @@ export class DiseasePackExamService {
         )
         const computedScoreFormulaIds = this.#evaluateScoresForExamCase(harness, subjectKind, subject.subjectId, examCase)
         const orderedItemCodes = this.#evaluateUnnecessaryOrderCodes(candidateEffective, examCase, ledger, evalOptions.encounterIdByRecordId, options.nowIso)
-        const knowledgeClaimsValid = this.#evaluateKnowledgeClaimsForExamCase(candidateEffective, examCase, ledger, vocabulary, options.nowIso)
+        const knowledgeClaimsValid = this.#evaluateKnowledgeClaimsForExamCase(
+          candidateEffective,
+          examCase,
+          ledger,
+          vocabulary,
+          options.nowIso,
+          options.injectFault === 'guideline-invalid',
+        )
         const ruleOutActive = this.#evaluateRuleOutForExamCase(candidateEffective, ledger, evalOptions)
 
         const result = evaluatePackExamCase({
@@ -1289,12 +1296,19 @@ export class DiseasePackExamService {
     ledger: ClinicalFactLedger,
     vocabulary: ReturnType<DiseasePackRegistry['resolvePackVocabulary']>,
     asOf: string,
+    injectGuidelineInvalid = false,
   ): boolean {
     if (examCase.expectedKnowledgeClaimValid === undefined) return true
     const snapshots = effective.pack.knowledgeSnapshots
     if (snapshots === undefined || snapshots.length === 0) return false
     const latestSnapshot = [...snapshots].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom)).at(-1)!
     const verifyPassage = (anchor: KnowledgeAnchorCitation) => {
+      if (injectGuidelineInvalid) {
+        return {
+          passageText: '',
+          valid: false,
+        }
+      }
       const matchedInTopic = latestSnapshot.topics.some(topic =>
         topic.references.some(ref => ref.sourceId === anchor.sourceId && ref.page === anchor.page && ref.sha256 === anchor.sha256),
       )
