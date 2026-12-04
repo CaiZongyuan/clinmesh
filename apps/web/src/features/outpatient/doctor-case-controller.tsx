@@ -206,8 +206,10 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       caseId: active.caseId,
       patientId: active.patient.id,
       patientName: active.patient.name,
+      targetKind: 'outpatient',
+      queryScope: pageScope,
     })
-  }, [clearActiveEncounter, detail.data, setActiveEncounter])
+  }, [clearActiveEncounter, detail.data, pageScope, setActiveEncounter])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
   const completionSignature = stableViewKey(completion.data ?? {})
   // The completion trigger remounts when the review bar closes; focus it once it is back.

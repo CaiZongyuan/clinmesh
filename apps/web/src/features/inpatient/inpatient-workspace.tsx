@@ -90,8 +90,17 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
       caseId: selected.id,
       patientId: selected.patientId,
       patientName: selected.patientName,
+      targetKind: 'inpatient',
+      queryScope: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId],
     })
-  }, [clearActiveEncounter, selected, setActiveEncounter])
+  }, [
+    clearActiveEncounter,
+    selected,
+    session.actor.epoch,
+    session.actor.practitionerRoleId,
+    session.actor.workspaceId,
+    setActiveEncounter,
+  ])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
   const issuedReferrals = (referrals.data?.items ?? []).filter(item => item.status === 'issued')
   const referral = referrals.data?.items.find(item => item.id === referralId) ?? (route === 'outpatient' ? issuedReferrals[0] : undefined)

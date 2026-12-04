@@ -45,6 +45,10 @@ import { AssistantHistoryMenu } from './assistant-history-menu.tsx'
 import { AssistantPreferencesMenu } from './assistant-preferences-menu.tsx'
 import { AssistantSideChat } from './assistant-side-chat.tsx'
 import {
+  AssistantSpecialtyDock,
+  useAssistantSpecialtyContext,
+} from './assistant-specialty-dock.tsx'
+import {
   AssistantTurnNav,
   AssistantTurnView,
   ClinicianApprovalCard,
@@ -528,6 +532,13 @@ export function ClinicianAssistantSidebar({
   })
   const onRunningChangeRef = useRef(onRunningChange)
   onRunningChangeRef.current = onRunningChange
+
+  const specialtyContext = useAssistantSpecialtyContext({
+    activeEncounter,
+    fallbackStarters: STARTER_PROMPTS,
+    open,
+    session,
+  })
 
   const controller = useClinicianChatController({
     locale,
@@ -1110,6 +1121,8 @@ export function ClinicianAssistantSidebar({
           </div>
         </header>
 
+        <AssistantSpecialtyDock context={specialtyContext} zh={zh} />
+
         {/* Continuous Claude Desktop-style conversation stream */}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <MessageScrollerProvider autoScroll={!firstProseAnchored}>
@@ -1138,7 +1151,7 @@ export function ClinicianAssistantSidebar({
                         </div>
 
                         <div className="flex w-full flex-col gap-1.5 pt-1">
-                          {STARTER_PROMPTS.map(item => (
+                          {specialtyContext.starterPrompts.map(item => (
                             <Button
                               className="h-auto justify-start rounded-xl border border-border/80 bg-background px-3 py-2 text-left text-xs font-normal text-foreground hover:bg-accent/50"
                               data-testid={`assistant-starter-${item.id}`}

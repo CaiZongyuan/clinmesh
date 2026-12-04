@@ -11,6 +11,7 @@ import {
   type ClinicalPromptReadQuery,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema, type DiseasePackToggleBody } from '@clinmesh/contracts/disease-pack'
+import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import { type ClinicalOverrideInput, type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import {
@@ -1139,6 +1140,19 @@ export function recordTriage(input: {
 
 export function getOutpatientClinicalScores(caseId: string, signal?: AbortSignal) {
   return apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/clinical-scores`, clinicalScoreBundleSchema, signal)
+}
+
+export function getClinicalScores(target: DiseasePackTarget, signal?: AbortSignal) {
+  return apiGet(`${diseasePackBase(target, 'doctor')}/clinical-scores`, clinicalScoreBundleSchema, signal)
+}
+
+export function getGuidelineTopics(
+  target: DiseasePackTarget,
+  options?: { topicId?: string | undefined },
+  signal?: AbortSignal,
+) {
+  const search = options?.topicId ? `?${new URLSearchParams({ topicId: options.topicId }).toString()}` : ''
+  return apiGet(`${diseasePackBase(target, 'doctor')}/guideline-topics${search}`, guidelineTopicBundleSchema, signal)
 }
 
 /** 专病包界面的读写目标：门诊病例或住院入院。 */
