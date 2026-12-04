@@ -62,6 +62,8 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
   CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  CLINMESH_HOSPITAL_PACK: z.string().trim().min(1).optional(),
+  CLINMESH_PREVIEW_MODE: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   CLINMESH_IMAGING_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
@@ -196,6 +198,8 @@ export interface ServerConfig {
   drgRulesDirectory?: string
   drgRulesReviewPath?: string
   hostname: string
+  hospitalPackId?: string
+  previewMode: boolean
   imagingAssetDirectory: string
   imagingCatalogDirectory: string
   pathologyAssetDirectory: string
@@ -368,6 +372,8 @@ export function readServerConfig(
       drgRulesReviewPath: parsed.CLINMESH_DRG_RULES_REVIEW_PATH!,
     }),
     hostname: parsed.CLINMESH_HOST,
+    ...(parsed.CLINMESH_HOSPITAL_PACK === undefined ? {} : { hospitalPackId: parsed.CLINMESH_HOSPITAL_PACK }),
+    previewMode: parsed.CLINMESH_PREVIEW_MODE,
     imagingAssetDirectory: parsed.CLINMESH_IMAGING_ASSET_DIRECTORY ?? defaultImagingAssetDirectory,
     imagingCatalogDirectory: parsed.CLINMESH_IMAGING_CATALOG_DIRECTORY ?? defaultImagingCatalogDirectory,
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,

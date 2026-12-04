@@ -79,6 +79,11 @@ import { AppRail } from './app-rail.tsx'
 import { useAppearance } from './appearance-context.tsx'
 import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
+import {
+  formatDepartmentRoleTitle,
+  getClinicalPortalRoles,
+  sanitizePreviewLabel,
+} from './department-portal.tsx'
 import { GlobalCommandPalette } from './command-palette.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
@@ -131,9 +136,11 @@ const DEVELOPER_SETTINGS_KEYS = new Set<string>(['uiComponents', 'devReflections
 interface WorkspaceShellProps {
   activeSection: AppSection
   children: ReactNode
+  headerExtraActions?: ReactNode
   session: SessionContext
   locale: WorkspaceLocale
   onLocaleChange: (locale: WorkspaceLocale) => void
+  onOpenDepartmentPortal?: (() => void) | undefined
   onRoleChange: (practitionerRoleId: string) => void
   onSignOut: () => void
   onThemeChange: (theme: WorkspaceTheme) => void
@@ -194,14 +201,20 @@ const roleGroupSections = [
 function actingPractitionerLabel(
   role: SessionContext['availableRoles'][number],
   messages: ReturnType<typeof getWorkspaceMessages>,
+  locale: WorkspaceLocale,
+  previewMode?: boolean,
 ): string {
   const roleLabel = messages[roleMessageKeys[role.code]]
-  const practitionerName = clinicalDisplayName(role.practitionerName)
+  if (previewMode === true) {
+    const deptTitle = formatDepartmentRoleTitle(role, locale, true)
+    return deptTitle === roleLabel ? roleLabel : `${roleLabel} · ${deptTitle}`
+  }
+  const practitionerName = clinicalDisplayName(role.practitionerName, previewMode)
   return practitionerName === roleLabel ? roleLabel : `${roleLabel} · ${practitionerName}`
 }
 
-function clinicalDisplayName(value: string): string {
-  return value.replace(/^合成/, '').replace(/^Synthetic\s+/i, '')
+function clinicalDisplayName(value: string, previewMode?: boolean): string {
+  return sanitizePreviewLabel(value, previewMode)
 }
 
 function firstValue<Value extends string>(values: Value[]): Value | undefined {
@@ -327,12 +340,14 @@ function UserMenu({
   const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
   const people = new Map<string, SessionContext['availableRoles'][number]>()
   for (const role of session.availableRoles) {
-    const key = `${role.practitionerId}/${role.code}`
+    const key = session.previewMode === true
+      ? role.id
+      : `${role.practitionerId}/${role.code}`
     if (!people.has(key) || role.id === session.actor.practitionerRoleId) people.set(key, role)
   }
   const activeRoleLabel = activeRole === undefined
     ? messages[roleMessageKeys[session.actor.roleCode]]
-    : actingPractitionerLabel(activeRole, messages)
+    : actingPractitionerLabel(activeRole, messages, locale, session.previewMode)
 
   return (
     <DropdownMenu>
@@ -358,7 +373,7 @@ function UserMenu({
       <DropdownMenuContent align="end" className="min-w-64">
         <DropdownMenuGroup>
           <DropdownMenuLabel>
-            <span className="block text-foreground">{clinicalDisplayName(session.user.name)}</span>
+            <span className="block text-foreground">{clinicalDisplayName(session.user.name, session.previewMode)}</span>
             <span className="block font-normal">{session.user.email}</span>
           </DropdownMenuLabel>
         </DropdownMenuGroup>
@@ -384,7 +399,7 @@ function UserMenu({
                       key={role.id}
                       value={role.id}
                     >
-                      {actingPractitionerLabel(role, messages)}
+                      {actingPractitionerLabel(role, messages, locale, session.previewMode)}
                     </DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
@@ -724,8 +739,10 @@ function CompactSpaceSheet({
 export function WorkspaceShell({
   activeSection,
   children,
+  headerExtraActions,
   locale,
   onLocaleChange: _onLocaleChange,
+  onOpenDepartmentPortal,
   onRoleChange,
   onSignOut,
   onThemeChange,
@@ -766,6 +783,12 @@ export function WorkspaceShell({
   const activeSpace = sectionToAppSpace(activeSection)
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
+  const clinicalPortalRoles = getClinicalPortalRoles(session)
+  const activeRoleEntry = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
+  const showDepartmentSwitcher = session.previewMode === true && clinicalPortalRoles.length > 1 && activeRoleEntry !== undefined
+  const activeDepartmentLabel = activeRoleEntry === undefined
+    ? ''
+    : formatDepartmentRoleTitle(activeRoleEntry, locale, session.previewMode)
 
   const headerTitle = activeSection === activeRoleSection ? workspaceTitle : messages[activeSection]
   const backToAppPath = lastNonSettingsPath ?? clinicalHomePath
@@ -845,12 +868,29 @@ export function WorkspaceShell({
           </Button>
         ) : null}
         <WorkspaceHeaderLeadSlot />
+        {showDepartmentSwitcher ? (
+          <Button
+            aria-label={zh ? `当前科室：${activeDepartmentLabel}，点击切换科室` : `Department: ${activeDepartmentLabel}, click to switch`}
+            className="h-7 shrink-0 gap-1.5 rounded-md border-info/30 bg-info/10 px-2.5 text-xs font-semibold text-info hover:bg-info/15"
+            data-cm="header-department-switcher"
+            disabled={roleChangePending}
+            onClick={() => onOpenDepartmentPortal?.()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-info" />
+            <span className="max-w-44 truncate">{activeDepartmentLabel}</span>
+            <ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
+          </Button>
+        ) : null}
         <h1 data-agent-page-title="" className="min-w-0 max-w-44 shrink-0 truncate text-[0.9375rem] font-semibold">
           {headerTitle}
         </h1>
         <WorkspaceHeaderPatientSlot />
         <WorkspaceHeaderFlowSlot />
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {headerExtraActions}
           <WorkspaceHeaderActionsSlot />
           {llmSettings.mockMode ? (
             <Link
@@ -909,7 +949,7 @@ export function WorkspaceShell({
         data-clinmesh-workspace-panel=""
         tabIndex={-1}
       >
-        {clinicalMode && workingRoles.length > 1 && activeSection !== 'inpatient' ? (
+        {clinicalMode && workingRoles.length > 1 && activeSection !== 'inpatient' && !showDepartmentSwitcher ? (
           <FieldSet className="shrink-0 border-b p-3" disabled={roleChangePending}>
             <FieldGroup className="max-w-sm">
               <Field>
@@ -970,6 +1010,7 @@ export function WorkspaceShell({
               assistantRunning={assistantRunning}
               locale={locale}
               onOpenCommandPalette={() => setCommandOpen(true)}
+              onOpenDepartmentPortal={showDepartmentSwitcher ? onOpenDepartmentPortal : undefined}
               onSelectSpace={handleSelectSpace}
             />
             <div
@@ -1024,6 +1065,7 @@ export function WorkspaceShell({
             assistantRunning={assistantRunning}
             locale={locale}
             onOpenCommandPalette={() => setCommandOpen(true)}
+            onOpenDepartmentPortal={showDepartmentSwitcher ? onOpenDepartmentPortal : undefined}
             onSelectSpace={handleSelectSpace}
           />
           <div

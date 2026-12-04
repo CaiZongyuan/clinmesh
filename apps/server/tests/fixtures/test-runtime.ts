@@ -182,6 +182,8 @@ function canUseSeededTemplate(options: CreateClinMeshRuntimeOptions): boolean {
     && options.hospitalOverlays === undefined
     && options.includeBuiltinDraftDiseasePacks === undefined
     && options.enabledModules === undefined
+    && options.previewMode !== true
+    && options.hospitalPackId === undefined
     && options.dataGovernance?.initialHospitalPack === undefined
     && options.dataGovernance?.initialHospitalPackDir === undefined
 }

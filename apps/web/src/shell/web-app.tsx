@@ -45,6 +45,7 @@ import {
 } from './api-client.ts'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { ComponentCatalog } from '../features/settings/index.ts'
+import { DepartmentPortal, shouldShowDepartmentPortal } from './department-portal.tsx'
 import { WebPreferencesProvider, useWebPreferences } from './preferences-context.tsx'
 import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
@@ -73,6 +74,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
+  const [departmentPortalOpen, setDepartmentPortalOpen] = useState(false)
+  const [departmentPortalDismissed, setDepartmentPortalDismissed] = useState(false)
 
   const session = useQuery({
     queryFn: ({ signal }) => getSession(signal),
@@ -86,6 +89,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
       queryClient.setQueryData(sessionQueryKey, nextSession)
+      setDepartmentPortalOpen(false)
+      setDepartmentPortalDismissed(true)
       const nextSection = roleSections[nextSession.actor.roleCode]
       const nextRoute = workspaceRoutes.find(route => route.key === nextSection)
       await navigate({ replace: true, to: nextRoute?.path ?? '/' })
@@ -97,6 +102,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
+      setDepartmentPortalOpen(false)
+      setDepartmentPortalDismissed(false)
       await navigate({ replace: true, to: '/' })
       await session.refetch()
     },
@@ -146,6 +153,24 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     )
   }
 
+  const showDepartmentPortal = departmentPortalOpen
+    || (!departmentPortalDismissed && shouldShowDepartmentPortal(session.data))
+
+  if (showDepartmentPortal) {
+    return (
+      <DepartmentPortal
+        error={roleChange.error}
+        locale={preferences.locale}
+        onCancel={departmentPortalOpen ? () => setDepartmentPortalOpen(false) : undefined}
+        onSelectRole={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
+        onSignOut={() => signOutRequest.mutate()}
+        pending={roleChange.isPending}
+        session={session.data}
+        signOutPending={signOutRequest.isPending}
+      />
+    )
+  }
+
   const roleSection = roleSections[session.data.actor.roleCode]
   const clinicalHomePath = workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
   const effectiveSection: AppSection = isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)
@@ -160,6 +185,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       locale={preferences.locale}
       onJumpToSettingsAnchor={handleJump}
       onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
+      onOpenDepartmentPortal={() => setDepartmentPortalOpen(true)}
       onRoleChange={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
       onSignOut={() => signOutRequest.mutate()}
       onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}

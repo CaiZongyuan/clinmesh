@@ -139,6 +139,7 @@ import {
   HospitalPackService,
   LaboratoryServicePublisher,
   ReferenceDataService,
+  resolveHospitalPackDir,
   SqliteReferenceProvider,
   type CompiledHospitalPack,
 } from './modules/hospital-catalog/index.ts'
@@ -221,6 +222,8 @@ export interface CreateClinMeshRuntimeOptions {
   guidelineDeploymentPolicy?: GuidelineDeploymentPolicy
   guidelineLocalEvaluation?: boolean
   demoPassword: string
+  hospitalPackId?: string
+  previewMode?: boolean
   imagingAssetDirectory?: string
   imagingCatalogDirectory?: string
   pathologyAssetDirectory?: string
@@ -334,6 +337,13 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(referenceDataReader === undefined ? {} : { reader: referenceDataReader }),
       ...(options.activeReferenceReleaseId === undefined ? {} : { defaultReleaseId: options.activeReferenceReleaseId }),
     })
+    const previewMode = options.previewMode === true
+    const resolvedInitialHospitalPackDir = options.dataGovernance?.initialHospitalPackDir
+      ?? (options.hospitalPackId !== undefined
+        ? resolveHospitalPackDir(options.hospitalPackId)
+        : previewMode
+          ? resolveHospitalPackDir('cn-renhe-preview')
+          : undefined)
     const hospitalCatalog = new HospitalPackService({
       referenceProvider,
       ...(referenceDataReader === undefined ? {} : { referenceDataReader }),
@@ -341,9 +351,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.dataGovernance?.initialHospitalPack === undefined
         ? {}
         : { initialPack: options.dataGovernance.initialHospitalPack }),
-      ...(options.dataGovernance?.initialHospitalPackDir === undefined
+      ...(resolvedInitialHospitalPackDir === undefined
         ? {}
-        : { initialPackDir: options.dataGovernance.initialHospitalPackDir }),
+        : { initialPackDir: resolvedInitialHospitalPackDir }),
       ...clockOptions,
     })
     const isMemoryDb = options.databasePath === ':memory:'
@@ -587,6 +597,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       syntheticWstValueSetSnapshot,
       {
         hospitalCatalog,
+        previewMode,
         workspaceRepository: workspaceRepo,
         ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
         replaySyntheticCases: (input) => {
@@ -794,6 +805,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       authBaseUrl: options.authBaseUrl,
       authSecret: options.authSecret,
       commands,
+      ...(previewMode ? { hospitalName: hospitalCatalog.getActivePack().raw.hospital.name, previewMode: true } : {}),
       ...clockOptions,
       ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
       trustedOrigins: options.trustedOrigins,

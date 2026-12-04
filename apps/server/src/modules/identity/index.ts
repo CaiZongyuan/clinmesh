@@ -12,10 +12,13 @@ export {
 export {
   IDENTITY_PORT,
   IdentityError,
+  previewChiefPhysicianAccount,
+  previewChiefPhysicianRoles,
   syntheticAccounts,
   type CreateAgentGrantInput,
   type IdentityErrorCode,
   type IdentityPort,
+  type PreviewChiefPhysicianRole,
   type ResolvedSessionContext,
   type SeedSyntheticAccountsInput,
   type SyntheticAccountDefinition,

@@ -25,7 +25,11 @@ import {
   type HospitalBaseline,
   type HospitalCatalogPort,
 } from '../../hospital-catalog/index.ts'
-import { syntheticAccounts } from '../../identity/ports.ts'
+import {
+  previewChiefPhysicianAccount,
+  previewChiefPhysicianRoles,
+  syntheticAccounts,
+} from '../../identity/ports.ts'
 import { seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
 import { PharmacyRepository } from '../../pharmacy/index.ts'
 import { ScenarioError } from '../domain/errors.ts'
@@ -294,6 +298,7 @@ export interface ScenarioServiceOptions {
   hospitalCatalogRepository?: HospitalCatalogRepository
   outboxRepository?: OutboxRepository
   pharmacyRepository?: PharmacyRepository
+  previewMode?: boolean
   referenceReleaseId?: string
   replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void
   scenarioRepository?: ScenarioRepository
@@ -326,6 +331,7 @@ export class ScenarioService {
   readonly #medicalServices: readonly ReferenceMedicalService[]
   readonly #outboxRepo: OutboxRepository
   readonly #pharmacyRepo: PharmacyRepository
+  readonly #previewMode: boolean
   readonly #scenarioRepo: ScenarioRepository
   readonly #valueSetEntries: readonly ReferenceValueSetEntry[]
   readonly #workspaceRepo: WorkspaceRepository
@@ -349,6 +355,7 @@ export class ScenarioService {
     this.#medicalServices = medicalServices
     this.#valueSetEntries = valueSetEntries
     this.#hospitalCatalog = options.hospitalCatalog
+    this.#previewMode = options.previewMode === true
     this.#referenceReleaseId = options.referenceReleaseId
     this.#scenarioRepo = options.scenarioRepository ?? new ScenarioRepository(database)
     this.#workspaceRepo = options.workspaceRepository ?? new WorkspaceRepository(database)
@@ -884,6 +891,66 @@ export class ScenarioService {
         wards: hospitalBaseline.organization.wards,
       },
     )
+    if (this.#previewMode) {
+      this.#seedPreviewFhirResources(input)
+    }
+  }
+
+  #seedPreviewFhirResources(input: { readonly epoch: string; readonly workspaceId: string }): void {
+    const context = { epoch: input.epoch, workspaceId: input.workspaceId }
+    const ensureResource = (resource: Record<string, unknown> & { resourceType: string; id: string }) => {
+      if (!this.#fhir.exists(context, resource.resourceType, resource.id, { includeDeleted: true })) {
+        this.#fhir.create(context, resource)
+      }
+    }
+    ensureResource({
+      resourceType: 'Practitioner',
+      id: previewChiefPhysicianAccount.practitionerId,
+      active: true,
+      identifier: [{
+        system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-practitioner',
+        value: 'CM-PREVIEW-0318',
+      }],
+      name: [{ text: previewChiefPhysicianAccount.practitionerName }],
+      qualification: [{ code: { text: previewChiefPhysicianAccount.qualificationTitle } }],
+    })
+    for (const role of previewChiefPhysicianRoles) {
+      if (role.organizationId !== 'organization-clinmesh') {
+        ensureResource({
+          resourceType: 'Organization',
+          id: role.organizationId,
+          active: true,
+          name: role.organizationNameZh,
+          alias: [role.organizationNameEn],
+          partOf: { reference: 'Organization/organization-clinmesh' },
+        })
+      }
+      if (role.locationId !== 'ward-general' && role.locationId !== 'location-administrator') {
+        ensureResource({
+          resourceType: 'Location',
+          id: role.locationId,
+          status: 'active',
+          name: role.locationNameZh,
+          alias: [role.locationNameEn],
+          managingOrganization: { reference: `Organization/${role.organizationId}` },
+          type: [{
+            coding: [{
+              code: 'outpatient-registration',
+              system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/location-purpose',
+            }],
+          }],
+        })
+      }
+      ensureResource({
+        resourceType: 'PractitionerRole',
+        id: role.roleId,
+        active: true,
+        practitioner: { reference: `Practitioner/${previewChiefPhysicianAccount.practitionerId}` },
+        organization: { reference: `Organization/${role.organizationId}` },
+        code: [{ text: role.roleCode }],
+        location: [{ reference: `Location/${role.locationId}` }],
+      })
+    }
   }
 
   #seedFhirResources(
@@ -904,8 +971,8 @@ export class ScenarioService {
         system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-organization',
         value: 'CM-SYN-HOSPITAL-001',
       }],
-      name: '安康市临床仿真医院',
-      alias: ['Ankang Clinical Simulation Hospital'],
+      name: this.#previewMode ? hospitalBaseline.hospital.name : '安康市临床仿真医院',
+      alias: [this.#previewMode ? 'Ankang Central Hospital' : 'Ankang Clinical Simulation Hospital'],
     })
     const locations: Array<readonly [string, string, string]> = [
       ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'] as const,

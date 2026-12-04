@@ -296,6 +296,7 @@ export class WorkspaceRepository {
       readonly practitionerRoleIds: readonly string[]
       readonly practitionerIds: readonly string[]
       readonly locationIds: readonly string[]
+      readonly organizationIds?: readonly string[]
     },
   ): {
     readonly epoch: string
@@ -305,6 +306,7 @@ export class WorkspaceRepository {
     const roleIds = [...new Set(input.practitionerRoleIds)]
     const practitionerIds = [...new Set(input.practitionerIds)]
     const locationIds = [...new Set(input.locationIds)]
+    const organizationIds = [...new Set(input.organizationIds ?? [])]
     if (roleIds.length === 0 || practitionerIds.length === 0) return undefined
 
     const predicates: string[] = []
@@ -322,6 +324,12 @@ export class WorkspaceRepository {
         `(fr.resource_type = 'Location' AND fr.resource_id IN (${locationIds.map(() => '?').join(', ')}))`,
       )
       params.push(...locationIds)
+    }
+    if (organizationIds.length > 0) {
+      predicates.push(
+        `(fr.resource_type = 'Organization' AND fr.resource_id IN (${organizationIds.map(() => '?').join(', ')}))`,
+      )
+      params.push(...organizationIds)
     }
 
     const rawRows = this.#database.driver.prepare(`

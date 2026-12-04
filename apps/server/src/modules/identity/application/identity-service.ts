@@ -28,6 +28,8 @@ import {
   evaluateAgentGrantStatus,
   hashAgentToken,
   parseBearerAgentToken,
+  previewChiefPhysicianAccount,
+  previewChiefPhysicianRoles,
   syntheticAccounts,
 } from '../domain/accounts.ts'
 import {
@@ -51,6 +53,8 @@ export interface IdentityServiceOptions {
   authSecret: string
   commands: CommandExecutor
   fhir?: FhirRepository
+  hospitalName?: string
+  previewMode?: boolean
   workspaces?: WorkspaceRepository
   now?: () => Date
   /** Test-only password hasher override; omitted in production and auth-security tests to preserve standard scrypt. */
@@ -65,6 +69,7 @@ interface ResolvedRoleEntry {
   readonly locationName: string | null
   readonly membershipId: string
   readonly organizationId: string
+  readonly organizationName: string | null
   readonly practitionerId: string
   readonly practitionerName: string
   readonly practitionerRoleId: string
@@ -90,12 +95,19 @@ function extractLocationName(resource: Record<string, unknown> | undefined): str
   return typeof resource.name === 'string' && resource.name.length > 0 ? resource.name : null
 }
 
+function extractOrganizationName(resource: Record<string, unknown> | undefined): string | null {
+  if (resource === undefined) return null
+  return typeof resource.name === 'string' && resource.name.length > 0 ? resource.name : null
+}
+
 export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
   readonly #fhir: FhirRepository
+  readonly #hospitalName: string | undefined
   readonly #now: () => Date
+  readonly #previewMode: boolean
   readonly #repository: IdentityRepository
   readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
@@ -107,7 +119,9 @@ export class IdentityService implements IdentityPort {
     this.#fhir = options.fhir ?? new FhirRepository(database, options.now === undefined ? {} : { now: options.now })
     this.#commands = options.commands
     this.#catalogHash = computeOperationCatalogHash()
+    this.#hospitalName = options.hospitalName
     this.#now = options.now ?? (() => new Date())
+    this.#previewMode = options.previewMode === true
     this.#trustedOrigin = options.trustedOrigins[0] ?? new URL(options.authBaseUrl).origin
     this.#trustedOrigins = new Set(options.trustedOrigins)
     this.auth = createBetterAuth(database, {
@@ -527,6 +541,45 @@ export class IdentityService implements IdentityPort {
         workspaceId: input.workspaceId,
       })
     }
+    if (this.#previewMode) {
+      if (this.#repository.findUserIdByEmail(previewChiefPhysicianAccount.email) === undefined) {
+        const response = await this.auth.handler(new Request(
+          new URL('/api/auth/sign-up/email', this.#trustedOrigin),
+          {
+            body: JSON.stringify({
+              email: previewChiefPhysicianAccount.email,
+              name: previewChiefPhysicianAccount.name,
+              password: input.password,
+            }),
+            headers: {
+              'content-type': 'application/json',
+              origin: this.#trustedOrigin,
+            },
+            method: 'POST',
+          },
+        ))
+        if (!response.ok) throw new Error('Preview chief physician account seed failed')
+      }
+      const previewUserId = this.#repository.findUserIdByEmail(previewChiefPhysicianAccount.email)
+      if (previewUserId === undefined) {
+        throw new Error('Preview chief physician account was not persisted')
+      }
+      const createdAt = new Date().toISOString()
+      for (const role of previewChiefPhysicianRoles) {
+        this.#repository.upsertSeededRoleAndMembership({
+          actorId: previewChiefPhysicianAccount.actorId,
+          createdAt,
+          locationId: role.locationId,
+          membershipId: previewChiefPhysicianAccount.membershipId,
+          organizationId: role.organizationId,
+          practitionerId: previewChiefPhysicianAccount.practitionerId,
+          roleCode: role.roleCode,
+          roleId: role.roleId,
+          userId: previewUserId,
+          workspaceId: input.workspaceId,
+        })
+      }
+    }
     this.#repository.grantAdministratorAllWorkspaceRoles(input.workspaceId)
   }
 
@@ -580,6 +633,7 @@ export class IdentityService implements IdentityPort {
     for (const [workspaceId, workspaceRows] of rowsByWorkspace.entries()) {
       const resolved = this.#workspaces.resolveWorkspaceRoleResources(workspaceId, {
         locationIds: workspaceRows.map(row => row.location_id),
+        ...(this.#previewMode ? { organizationIds: workspaceRows.map(row => row.organization_id) } : {}),
         practitionerIds: workspaceRows.map(row => row.practitioner_id),
         practitionerRoleIds: workspaceRows.map(row => row.practitioner_role_id),
       })
@@ -590,6 +644,9 @@ export class IdentityService implements IdentityPort {
         const practitionerName = extractPractitionerName(practitioner)
         if (practitionerName === undefined) continue
         const location = parseResourceJson(resolved.resources.get(`Location/${row.location_id}`))
+        const organization = this.#previewMode
+          ? parseResourceJson(resolved.resources.get(`Organization/${row.organization_id}`))
+          : undefined
         roles.push({
           actorId: row.actor_id,
           epoch: resolved.epoch,
@@ -598,6 +655,7 @@ export class IdentityService implements IdentityPort {
           locationName: extractLocationName(location),
           membershipId: row.membership_id,
           organizationId: row.organization_id,
+          organizationName: extractOrganizationName(organization),
           practitionerId: row.practitioner_id,
           practitionerName,
           practitionerRoleId: row.practitioner_role_id,
@@ -608,7 +666,10 @@ export class IdentityService implements IdentityPort {
       }
     }
 
-    const selectedRole = roles.find(role => role.isSelected) ?? roles[0]
+    const explicitSelectedRole = roles.find(role => role.isSelected)
+    const selectedRole = explicitSelectedRole
+      ?? (this.#previewMode ? roles.find(role => role.roleCode !== 'administrator') : undefined)
+      ?? roles[0]
     if (selectedRole === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The account has no active Workspace role')
     }
@@ -634,9 +695,17 @@ export class IdentityService implements IdentityPort {
           locationId: role.locationId,
           ...(role.locationName === null ? {} : { locationName: role.locationName }),
           organizationId: role.organizationId,
+          ...(this.#previewMode && role.organizationName !== null ? { organizationName: role.organizationName } : {}),
           practitionerId: role.practitionerId,
           practitionerName: role.practitionerName,
         })),
+      ...(this.#previewMode
+        ? {
+            ...(this.#hospitalName === undefined ? {} : { hospitalName: this.#hospitalName }),
+            previewMode: true,
+            roleSelectedExplicitly: explicitSelectedRole !== undefined,
+          }
+        : {}),
       user: {
         email: authSession.user.email,
         id: authSession.user.id,

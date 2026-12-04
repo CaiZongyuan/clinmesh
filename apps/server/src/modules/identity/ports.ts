@@ -12,8 +12,11 @@ import type { z } from 'zod'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import {
   IdentityError,
+  previewChiefPhysicianAccount,
+  previewChiefPhysicianRoles,
   syntheticAccounts,
   type IdentityErrorCode,
+  type PreviewChiefPhysicianRole,
   type SyntheticAccountDefinition,
 } from './domain/accounts.ts'
 
@@ -27,8 +30,11 @@ export type RevokedAgentCapabilityGrant = z.infer<typeof revokedAgentCapabilityG
 
 export {
   IdentityError,
+  previewChiefPhysicianAccount,
+  previewChiefPhysicianRoles,
   syntheticAccounts,
   type IdentityErrorCode,
+  type PreviewChiefPhysicianRole,
   type SyntheticAccountDefinition,
 }
 

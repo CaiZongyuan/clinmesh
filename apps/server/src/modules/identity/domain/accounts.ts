@@ -67,6 +67,65 @@ export const syntheticAccounts = [
 
 export type SyntheticAccountDefinition = (typeof syntheticAccounts)[number]
 
+/**
+ * Preview 演示模式专用的多科室主任医师自然人账号定义（仅在显式开启 `CLINMESH_PREVIEW_MODE=true` 时初始化）。
+ * 复用现有 `User -> 多 Membership -> 多 PractitionerRole` 鉴权模型，不改变默认单科种子。
+ */
+export const previewChiefPhysicianAccount = {
+  actorId: 'actor-preview-doctor',
+  email: 'linhai@demo.clinmesh.local',
+  membershipId: 'membership-preview-doctor',
+  name: '林海 主任医师',
+  practitionerId: 'practitioner-preview-doctor',
+  practitionerName: '林海',
+  qualificationTitle: '主任医师',
+} as const
+
+export const previewChiefPhysicianRoles = [
+  {
+    locationId: 'location-clinic-cardio-3',
+    locationNameEn: 'Cardiology Clinic Room 3',
+    locationNameZh: '门诊 3 诊室',
+    organizationId: 'department-cardiology',
+    organizationNameEn: 'Cardiology',
+    organizationNameZh: '心血管内科',
+    roleCode: 'outpatient-doctor' as const,
+    roleId: 'practitioner-role-preview-cardio-opd',
+  },
+  {
+    locationId: 'ward-general',
+    locationNameEn: 'Cardiology Ward 1',
+    locationNameZh: '心内一病区',
+    organizationId: 'organization-inpatient-medicine',
+    organizationNameEn: 'Cardiology',
+    organizationNameZh: '心血管内科',
+    roleCode: 'inpatient-doctor' as const,
+    roleId: 'practitioner-role-preview-cardio-ward',
+  },
+  {
+    locationId: 'location-clinic-endo-2',
+    locationNameEn: 'Endocrinology Clinic Room 2',
+    locationNameZh: '门诊 2 诊室',
+    organizationId: 'department-endocrinology',
+    organizationNameEn: 'Endocrinology',
+    organizationNameZh: '内分泌科',
+    roleCode: 'outpatient-doctor' as const,
+    roleId: 'practitioner-role-preview-endo-opd',
+  },
+  {
+    locationId: 'location-administrator',
+    locationNameEn: 'Governance Center',
+    locationNameZh: '专病管理后台',
+    organizationId: 'organization-clinmesh',
+    organizationNameEn: 'Hospital Administration',
+    organizationNameZh: '医务科 / 信息科',
+    roleCode: 'administrator' as const,
+    roleId: 'practitioner-role-preview-admin',
+  },
+] as const
+
+export type PreviewChiefPhysicianRole = (typeof previewChiefPhysicianRoles)[number]
+
 export type IdentityErrorCode =
   | 'AGENT_CLIENT_NOT_FOUND'
   | 'AGENT_GRANT_NOT_FOUND'

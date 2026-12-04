@@ -602,9 +602,20 @@ export class OutpatientCaseRepository {
     return { total, rows }
   }
 
-  listDoctorQueueCandidates(context: RepositoryContext, statuses: readonly string[]) {
+  listDoctorQueueCandidates(
+    context: RepositoryContext,
+    statuses: readonly string[],
+    departmentId?: string,
+  ) {
     if (statuses.length === 0) return []
     const placeholders = statuses.map(() => '?').join(', ')
+    const departmentClause = departmentId === undefined ? '' : 'AND outpatient_case.department_id = ?'
+    const params: string[] = [
+      context.workspaceId,
+      context.epoch,
+      ...statuses,
+      ...(departmentId === undefined ? [] : [departmentId]),
+    ]
     return z.array(doctorCaseJoinRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
@@ -624,8 +635,9 @@ export class OutpatientCaseRepository {
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ?
           AND outpatient_case.status IN (${placeholders})
           AND outpatient_case.doctor_task_id IS NOT NULL
+          ${departmentClause}
         ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
-      `).all(context.workspaceId, context.epoch, ...statuses),
+      `).all(...params),
     )
   }
 

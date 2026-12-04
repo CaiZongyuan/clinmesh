@@ -49,6 +49,8 @@ const runtime = await createClinMeshRuntime({
   localProviders: { enabled: config.localCliProvidersEnabled },
   llmAllowPrivateHosts: config.llmAllowPrivateHosts,
   migrationMode: 'verify',
+  ...(config.hospitalPackId === undefined ? {} : { hospitalPackId: config.hospitalPackId }),
+  previewMode: config.previewMode,
   ...(config.referenceDatabasePath === undefined
     ? {}
     : {

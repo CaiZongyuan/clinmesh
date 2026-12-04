@@ -209,6 +209,12 @@ export class OutpatientWorkflowContext {
     if (found === undefined || found.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
+    if (context.organizationId?.startsWith('department-')) {
+      const deptRow = this.cases.findCaseDepartmentAndVisitDate(context, caseId)
+      if (deptRow.department_id !== context.organizationId) {
+        throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another department')
+      }
+    }
     const patients = this.fhir.readBatch(context, 'Patient', [found.patient_id])
     const encounters = this.fhir.readBatch(context, 'Encounter', [found.encounter_id])
     const tasks = this.fhir.readBatch(context, 'Task', [found.doctor_task_id])

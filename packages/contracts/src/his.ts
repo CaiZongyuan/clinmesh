@@ -146,9 +146,13 @@ export const sessionContextSchema = z.object({
     locationId: z.string().min(1),
     locationName: z.string().min(1).optional(),
     organizationId: z.string().min(1),
+    organizationName: z.string().min(1).optional(),
     practitionerId: z.string().min(1),
     practitionerName: z.string().min(1),
   })),
+  hospitalName: z.string().min(1).optional(),
+  previewMode: z.boolean().optional(),
+  roleSelectedExplicitly: z.boolean().optional(),
   user: z.object({
     email: z.email(),
     id: z.string().min(1),

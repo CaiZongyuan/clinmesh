@@ -4,6 +4,7 @@ import { Kbd } from '@clinmesh/ui/components/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import {
   BotIcon,
+  LayoutGridIcon,
   MessageSquareIcon,
   MicroscopeIcon,
   MoonIcon,
@@ -73,12 +74,14 @@ export function AppRail({
   activeSpace,
   locale,
   assistantRunning = false,
+  onOpenDepartmentPortal,
   onSelectSpace,
   onOpenCommandPalette,
 }: {
   activeSpace: AppSpaceId
   locale: WorkspaceLocale
   assistantRunning?: boolean
+  onOpenDepartmentPortal?: (() => void) | undefined
   onSelectSpace: (space: AppSpaceId) => void
   onOpenCommandPalette: () => void
 }): React.JSX.Element | null {
@@ -215,8 +218,29 @@ export function AppRail({
 
       <div className="flex-1" />
 
-      {/* Footer: Settings + Color Mode + Expand/Collapse */}
+      {/* Footer: Department Switch + Settings + Color Mode + Expand/Collapse */}
       <div className={expanded ? 'flex w-full flex-col gap-1 border-t pt-2' : 'flex w-full flex-col items-center gap-1 border-t pt-2'}>
+        {onOpenDepartmentPortal !== undefined ? (
+          <Button
+            aria-label={zh ? '切换登录科室' : 'Switch department'}
+            className={expanded
+              ? 'h-9 w-full justify-start gap-2.5 px-2.5 font-normal text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground'
+              : 'h-12 w-12 flex-col gap-0.5 rounded-lg p-1 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground'}
+            data-cm="rail-switch-department"
+            onClick={onOpenDepartmentPortal}
+            size="sm"
+            title={zh ? '切换登录科室' : 'Switch department'}
+            type="button"
+            variant="ghost"
+          >
+            <LayoutGridIcon aria-hidden="true" className={expanded ? 'size-4 shrink-0' : 'size-[18px] shrink-0'} />
+            {expanded ? (
+              <span className="truncate text-xs">{zh ? '切换科室' : 'Departments'}</span>
+            ) : (
+              <span className="max-w-full truncate text-[10px] leading-3">{zh ? '换科室' : 'Dept'}</span>
+            )}
+          </Button>
+        ) : null}
         {safeMode ? (
           <Button
             aria-label={zh ? '退出主题安全模式' : 'Exit Theme Safe Mode'}

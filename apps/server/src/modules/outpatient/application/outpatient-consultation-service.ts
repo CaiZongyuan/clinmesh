@@ -360,7 +360,10 @@ export class OutpatientConsultationService {
     const statuses: readonly string[] = view === undefined
       ? [...doctorQueueViewStatusGroups.waiting, ...doctorQueueViewStatusGroups.active]
       : doctorQueueViewStatusGroups[view]
-    const candidates = this.#context.cases.listDoctorQueueCandidates(context, statuses)
+    const departmentFilter = context.organizationId?.startsWith('department-')
+      ? context.organizationId
+      : undefined
+    const candidates = this.#context.cases.listDoctorQueueCandidates(context, statuses, departmentFilter)
     const encounters = this.#context.fhir.readBatch(context, 'Encounter', candidates.map(row => row.encounter_id))
     const patients = this.#context.fhir.readBatch(context, 'Patient', candidates.map(row => row.patient_id))
     const taskIds = candidates.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
@@ -660,6 +663,9 @@ export class OutpatientConsultationService {
     const row = this.#context.cases.findDoctorCaseJoinRow(context, caseId)
     if (row === undefined || row.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    }
+    if (context.organizationId?.startsWith('department-') && row.department_id !== context.organizationId) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another department')
     }
     const patientResource = this.#context.fhir.readBatch(context, 'Patient', [row.patient_id]).get(row.patient_id)
     const encounter = this.#context.fhir.readBatch(context, 'Encounter', [row.encounter_id]).get(row.encounter_id)
