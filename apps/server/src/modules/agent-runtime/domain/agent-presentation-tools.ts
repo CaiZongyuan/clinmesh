@@ -62,6 +62,10 @@ export interface PresentationToolsBundle {
   readonly openUiExtension: Extension
   readonly openUiTools: readonly ToolRegistration[]
   readonly openUiSystemPromptGuidance: string
+  readonly buildSystemPromptGuidance: (options: {
+    genUiMode: GenUiMode
+    openArtifactEnabled: boolean
+  }) => string
 }
 
 export interface VerifiedArtifactReceipt {
@@ -133,21 +137,62 @@ const CLINICAL_VIZ_PLAYBOOK_MODULES: Record<UiGuidelineModule, string> = {
 }
 
 export const OPENUI_SYSTEM_PROMPT_GUIDANCE = [
-  `## OpenUI Lang 1.0 声明式原生小组件（已开启优先模式 · ${OPENUI_LIBRARY_VERSION}）`,
-  '- 当需要生成常规交互式趋势图、可筛选/排序检验对比表、病程/随访时间轴或本地情景推演滑块时，优先使用 `show_openui_widget({ title, program, sources })`（原生流式渲染、主题一致、零 iframe）；首次使用前先调用 `load_ui_guidelines({ modules: ["openui"] })` 获取精简组件签名。',
-  '- 当需要自由编写复杂 HTML/SVG/自定义脚本、或需要保存版本与离线单文件 HTML 导出时，继续使用 `show_widget` 或 `create_artifact`。',
-  '- OpenUI 小组件严禁声明 `Query`/`Mutation`/`@OpenUrl`/`@ToAssistant` 或外部 URL，严禁伪造缺失检验值，仅通过 `$var` + `@Set`/`@Reset` 做本地只读交互。',
+  `## 智能视图（Intelligence UI · 原生流式组件 · ${OPENUI_LIBRARY_VERSION}）与交互画布分工规则`,
+  '- **【主动触发原则】不需要等用户说“可视化”或“画图”！** 只要回答涉及以下结构化临床内容，请直接主动调用 `show_openui_widget({ title, program, sources })` 生成「智能视图」并配合 2–4 行核心结论，不要只输出冗长纯文本或大段 Markdown 表格：',
+  '  - 多指标检验／体征汇总与异常对比（≥ 3 项指标，含参考区间与异常标记 → `Metric` + `Table` + `Badge` + `Callout`）',
+  '  - 时序趋势与分组统计对比（检验演变、血压/血糖/肌酐趋势、队列分布 → `Chart` 折线/柱状/面积/饼图/散点/雷达）',
+  '  - 病程／诊疗／随访时间轴（多时间点事件演变 → `Timeline`）',
+  '  - 患者全景摘要卡片、风险评分拆解、鉴别诊断对比、本地参数筛选/推演（`Grid` + `Card` + `Select`/`Slider`/`Checkbox` + `@Set`/`@Reset`）',
+  '- 首次调用 `show_openui_widget` 前，先调用 `load_ui_guidelines({ modules: ["openui"] })` 获取精简白名单组件签名。',
+  '- **何时改用「交互画布」（`show_widget`）**：仅当需要自定义医学解剖/生理/机制 SVG 示意图、自定义几何决策流程图、依赖自定义 JS 实时公式+动态仪表盘的复杂评分/滴定模拟器，或需要一键离线导出单文件 HTML 时，主动选用 `show_widget`（常规 KPI、标准图表、数据表与时间轴一律优先走 `show_openui_widget`，切勿重复造轮子）。',
+  '- **只读安全红线与用语规范**：`show_openui_widget` 严禁声明 `Query`/`Mutation`/`@OpenUrl`/`@ToAssistant` 或外部 URL，严禁伪造缺失检验值，仅通过 `$var` + `@Set`/`@Reset` 做本地只读交互；面向医生的回复正文与选项中严禁出现 `OpenUI`、`OpenUI Lang`、`show_openui_widget` 等底层技术代号，统一称作「智能视图」。',
 ].join('\n')
 
 export const PRESENTATION_SYSTEM_PROMPT_GUIDANCE = [
-  '## 可视化小组件与独立产物工作区（当前会话已开启）',
-  '- 当医生需要查看检验趋势图、病程时间轴、多维指标对比、情景推演（如 DRG 权重/分组假设试算）或希望产出可保存、可迭代、可离线导出的报告/看板时，请合理选用以下工具：',
-  '  1. `load_ui_guidelines({ modules })`：首次生成可视化或不确定写法时按需加载对应模块规范（`chart` / `timeline` / `interactive` / `document` / `page`）。',
-  '  2. `show_widget({ title, html, sources })`：在对话流中直接内联渲染轻量交互图表或卡片（单次即看即用，无需落库；医生也可一键保存为产物）。',
-  '  3. `create_artifact({ kind, title, content, language?, sources? })`：生成需要沉淀到「产物工作区」、保留版本历史或离线导出的完整报告/看板/文档/代码。',
-  '  4. `read_artifact({ artifactId, versionId? })` 与 `update_artifact({ artifactId, expectedVersionId, title?, content, sources? })`：当消息附带【当前聚焦产物】或医生要求修改已有产物时，先读（若上下文尚无全文）再以最新 `expectedVersionId` 增量更新，保留完整线性修订历史。',
-  '- **边界红线**：小组件与产物仅为隔离沙箱内的只读临床分析投影，禁止模拟正式签发/开方/完诊按钮，禁止引用外部 CDN，必须如实标注临床数据来源（`sources`）并保留单位与参考范围。普通短问答无需强行生成小组件。',
+  '## 临床可视化与产物交付策略（当前会话已开启）',
+  '### 1. 何时保持纯文本（避免过度可视化）',
+  '- 1–3 句简短问答、单一数值确认、简单流程咨询或追问澄清 → 直接简洁文字回复，无需强行生成小组件或产物。',
+  '### 2. 何时主动生成对话内可视化（无需等待用户说“用可视化”）',
+  '- 当回答包含多指标检验/体征对比（≥ 3 项）、时序趋势、队列统计、病程时间轴、风险评分拆解、临床示意图或交互式推演计算时，**应主动配合 2–4 行核心结论直接调用内联视图工具**，让医生一眼看懂关键异常与趋势。',
+  '- 首次生成交互画布（`show_widget`）或不确定主题变量写法时，先调用 `load_ui_guidelines({ modules })` 按需加载规范（`chart` / `timeline` / `interactive` / `document` / `page`）。',
+  '- `show_widget({ title, html, sources })`：用于自定义医学 SVG 示意图、复杂实时 JS 临床计算器/滴定模拟器、自由排版分析卡，或需要离线单文件 HTML 导出的内联交互画布。',
+  '### 3. 何时触发「分析产物」（`create_artifact`）与「重型交付物」（主动提问先确认）',
+  '- **轻量独立分析产物（`create_artifact`）—— 适合沉淀/版本化/导出时主动触发**：当用户明确需要一份完整的临床病例总结报告、会诊纪要、出院指导、质控核查清单、多模块综合分析看板或可复用代码/SQL 时，主动调用 `create_artifact({ kind, title, content, language?, sources? })` 落入「产物工作区」（支持线性版本迭代与离线导出），不要把长篇正式报告堆在普通聊天气泡里。迭代已有产物时用 `read_artifact` + `update_artifact`（带最新 `expectedVersionId`）。',
+  '- **重型交付物（PPT 演示文稿 / 科会或科研长文档 Word·PDF / 多 Sheet 复杂数据表 Excel / 白板方案 / 短片）—— 任务重且形态未明时【主动先问后做】**：',
+  '  - 若用户的任务明显适合重型交付物但**尚未明确指定格式**（如“帮我准备明天科会病例讨论材料”、“把这批队列分析整理成汇报给主任看”、“做一个专病宣教方案”）：先给出精炼提纲（或先展示 1 张轻量核心数据视图），然后**主动向用户提问并提供清晰选项**让用户选择交付形态——例如：① 对话内「智能视图」速览要点、② 可保存版本与导出的独立「分析产物」报告、③ 完整「协作画布」重型交付物（PPT 演示文稿 / 协同文档 / 电子表格，同时确认受众与页数/重点），待用户选定后再投入生成。',
+  '  - 若用户**已明确点名具体重型类型**（如“帮我做一份 8 页科会 PPT”、“生成一个随访 Excel 表”）：若协作画布工具已挂载则按协作画布流程直接推进（目标模糊时可先一句话确认大纲）；若协作画布未启用，先明确告知当前未开启协作画布，询问用户是否改用「分析产物」生成可离线导出的 HTML 演示稿/文档，或先前往「设置 → 开发者 → 协作画布」开启。',
+  '### 4. 安全与表达规范',
+  '- **只读边界**：所有视图与产物均为隔离沙箱只读分析投影，严禁模拟正式签发/开方/完诊按钮，严禁引入外部 CDN，必须如实填写 `sources` 来源标注并保留单位与参考区间，缺失指标如实显示“暂无记录”。',
+  '- **自然产品用语（严禁泄露内部代号）**：面向医生的回复正文与提问选项中，严禁暴露内部工具名（如 `show_widget`、`create_artifact`）或底层开源框架名称，统一使用「智能视图」、「交互画布」、「分析产物」、「协作画布」等直观产品表述。',
 ].join('\n')
+
+function buildPresentationGuidanceForSession(options: {
+  genUiMode: GenUiMode
+  openArtifactEnabled: boolean
+}): string {
+  const sections: string[] = [PRESENTATION_SYSTEM_PROMPT_GUIDANCE]
+  if (options.genUiMode === 'auto') {
+    sections.push(OPENUI_SYSTEM_PROMPT_GUIDANCE)
+    sections.push(
+      '### 当前路由模式：自动智能调度（推荐）\n- 结构化数据、标准趋势/对比图表、检验表、时间轴与轻量本地筛选 → 主动默认使用 `show_openui_widget`（智能视图）；\n- 自定义 SVG 医学图解、复杂实时公式计算器/模拟器、需单文件 HTML 离线导出的自由交互视图 → 主动使用 `show_widget`（交互画布）。',
+    )
+  } else if (options.genUiMode === 'openui') {
+    sections.push(OPENUI_SYSTEM_PROMPT_GUIDANCE)
+    sections.push(
+      '### 当前路由模式：优先智能视图\n- 用户已显式偏好原生「智能视图」，所有行内可视化均优先使用 `show_openui_widget`，仅在遇到原生组件无法表达的自定义 SVG 解剖图或复杂 JS 模拟器时才回退 `show_widget`。',
+    )
+  } else {
+    sections.push(
+      '### 当前路由模式：交互画布（HTML 沙箱）\n- 当前会话已锁定使用交互画布（`show_widget`）与独立分析产物（`create_artifact`），遇到多指标对比、趋势图、时间轴或交互推演时直接主动调用 `show_widget`（首次前调 `load_ui_guidelines`）。',
+    )
+  }
+  if (!options.openArtifactEnabled) {
+    sections.push(
+      '- 提示：当前会话未启用「协作画布」重型编辑器（PPTX/Word/XLSX）；当任务适合 PPT/长文档/多表汇总时，仍应主动询问用户是先用「分析产物」生成可离线导出的独立报告/HTML 演示稿，还是前往「设置 → 开发者 → 协作画布」启用后再制作。',
+    )
+  }
+  return sections.join('\n\n')
+}
 
 const ARTIFACT_SOURCE_JSON_SCHEMA = {
   type: 'array',
@@ -272,8 +317,8 @@ export function createPresentationToolsBundle(options: {
         return asErrorResult(`参数校验失败：${formatZodValidationError(parsed.error)}`)
       }
       const uniqueModules: UiGuidelineModule[] = [...new Set(parsed.data.modules)]
-      if (uniqueModules.includes('openui') && ctx.genUiMode !== 'openui') {
-        return asErrorResult('当前会话未开启 OpenUI 声明式渲染模式，无法加载 openui 规范。请使用 HTML 小组件规范或先切换至 OpenUI 模式。')
+      if (uniqueModules.includes('openui') && ctx.genUiMode === 'html') {
+        return asErrorResult('当前会话已锁定为交互画布（HTML 沙箱）模式，无法加载智能视图原生组件规范。请使用 chart/timeline/interactive/document/page 规范或切换至自动/智能视图模式。')
       }
       const text = [
         CLINICAL_VIZ_PLAYBOOK_COMMON,
@@ -314,16 +359,16 @@ export function createPresentationToolsBundle(options: {
     execute: executeLoadUiGuidelines,
   })
 
-  // 6-module schema mounted ONLY when genUiMode === 'openui'
+  // 6-module schema mounted when genUiMode is 'auto' or 'openui'
   const loadUiGuidelinesOpenUiTool = defineTool({
     name: 'load_ui_guidelines',
-    description: '按需加载 ClinMesh 临床可视化规范（chart / timeline / interactive / document / page / openui）。在生成 OpenUI 原生组件或 HTML 沙箱图表前调用以获取组件签名与主题变量。',
+    description: '按需加载 ClinMesh 临床可视化规范（chart / timeline / interactive / document / page / openui）。首次生成智能视图（传 openui）或交互画布图表/示意图前调用以获取白名单组件签名与主题变量。',
     parameters: {
       type: 'object',
       properties: {
         modules: {
           type: 'array',
-          description: '需要加载的规范模块列表（生成 OpenUI 视图请传 openui）。',
+          description: '需要加载的规范模块列表（生成智能视图 show_openui_widget 请传 openui）。',
           items: {
             type: 'string',
             enum: ['chart', 'timeline', 'interactive', 'document', 'page', 'openui'],
@@ -342,7 +387,7 @@ export function createPresentationToolsBundle(options: {
 
   const showWidgetTool = defineTool({
     name: 'show_widget',
-    description: '在对话流中直接渲染一个隔离沙箱内的交互式临床小组件（HTML/SVG + 可选本地 Chart.js / @ui-sdk/web 脚本，上限 128 KiB）。严禁引入外部 CDN 或生成正式临床提交按钮。',
+    description: '【交互画布 · 定制图形/复杂模拟器专用】在隔离沙箱内渲染自定义 HTML/SVG + 本地 Chart.js/@ui-sdk/web 交互视图（上限 128 KiB）。适用于自定义解剖/生理 SVG 示意图、复杂实时公式计算器/滴定模拟器或需离线导出的自由排版视图；若当前会话同时提供原生智能视图工具，常规标准图表/检验表/时间轴优先用原生智能视图。严禁引入外部 CDN 或生成正式临床提交按钮。',
     parameters: {
       type: 'object',
       properties: {
@@ -393,17 +438,17 @@ export function createPresentationToolsBundle(options: {
 
   const showOpenUiWidgetTool = defineTool({
     name: 'show_openui_widget',
-    description: `在对话流中以 OpenUI Lang 1.0（${OPENUI_LIBRARY_VERSION}）声明式原生组件渲染交互式临床小组件（趋势图、可筛选对比表、随访时间轴与本地情景推演，上限 64 KiB）。严格只读，仅允许注册组件与 @Set/@Reset 本地交互。`,
+    description: `【智能视图 · 结构化临床数据主动首选】在对话流中以原生流式组件（${OPENUI_LIBRARY_VERSION}）渲染 KPI 指标卡、趋势/对比图表、可筛选排序检验表、病程时间轴与本地情景推演（上限 64 KiB）。遇到多指标汇总、趋势分析、队列分布或病程演变时应主动调用，无需等待用户要求可视化；严格只读，仅允许白名单组件与 @Set/@Reset 本地交互。`,
     parameters: {
       type: 'object',
       properties: {
         title: {
           type: 'string',
-          description: '简洁清晰的中文小组件标题（1–160 字符）。',
+          description: '简洁清晰的中文智能视图标题（1–160 字符）。',
         },
         program: {
           type: 'string',
-          description: `OpenUI Lang 1.0 声明式程序源码（必须包含 root = Col(...)，禁止外部 URL/脚本/Query/Mutation/OpenUrl，UTF-8 不超过 ${OPENUI_BUDGETS.maxProgramBytes} 字节）。`,
+          description: `声明式组件源码（必须包含 root = Col(...)，首次使用前调用 load_ui_guidelines({ modules: ["openui"] }) 获取组件签名；禁止外部 URL/脚本/Query/Mutation/OpenUrl，UTF-8 不超过 ${OPENUI_BUDGETS.maxProgramBytes} 字节）。`,
         },
         libraryVersion: {
           type: 'string',
@@ -419,8 +464,8 @@ export function createPresentationToolsBundle(options: {
     execute: async (raw, api) => {
       try {
         const ctx = await requirePresentationSession(api)
-        if (ctx.genUiMode !== 'openui') {
-          return asErrorResult('当前会话未开启 OpenUI 声明式渲染模式，无法调用 show_openui_widget。')
+        if (ctx.genUiMode === 'html') {
+          return asErrorResult('当前会话已锁定为交互画布（HTML 沙箱）模式，无法调用 show_openui_widget。')
         }
         const parsed = showOpenUiWidgetInputSchema.safeParse(raw ?? {})
         if (!parsed.success) {
@@ -459,7 +504,7 @@ export function createPresentationToolsBundle(options: {
 
   const createArtifactTool = defineTool({
     name: 'create_artifact',
-    description: '创建一个持久化、带线性版本历史且可离线导出的独立临床产物（html / svg / markdown / code，上限 128 KiB），并在对话流中展示产物卡片。',
+    description: '【分析产物 · 独立完整文档/报告/可导出成果】创建一个持久化、带线性版本历史且可离线导出的独立临床产物（html / svg / markdown / code，上限 128 KiB）。适合完整病例报告、会诊纪要、出院指导、质控清单、综合分析看板或代码脚本；若属于重型交付物（如 PPT 汇报/长篇科会文档）且用户尚未指定格式，应先主动询问用户选择形态后再创建。',
     parameters: {
       type: 'object',
       properties: {
@@ -754,6 +799,7 @@ export function createPresentationToolsBundle(options: {
     openUiExtension,
     openUiTools,
     openUiSystemPromptGuidance: OPENUI_SYSTEM_PROMPT_GUIDANCE,
+    buildSystemPromptGuidance: buildPresentationGuidanceForSession,
   }
 }
 

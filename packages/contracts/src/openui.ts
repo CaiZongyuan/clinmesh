@@ -10,7 +10,7 @@ export const SUPPORTED_OPENUI_LIBRARY_VERSIONS: readonly string[] = [
 export const widgetFormatSchema = z.enum(['html', 'openui'])
 export type WidgetFormat = z.infer<typeof widgetFormatSchema>
 
-export const genUiModeSchema = z.enum(['html', 'openui'])
+export const genUiModeSchema = z.enum(['auto', 'openui', 'html'])
 export type GenUiMode = z.infer<typeof genUiModeSchema>
 
 export const OPENUI_BUDGETS = {

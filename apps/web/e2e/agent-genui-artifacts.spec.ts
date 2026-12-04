@@ -471,15 +471,20 @@ test('verifies OpenUI Lang 1.0 opt-in/rollback, zero chunk overhead when disable
     await page.getByRole('button', { name: '登录', exact: true }).click()
     await expect(page.getByRole('button', { name: '新建对话' })).toBeVisible({ timeout: 15_000 })
 
-    // 1. Default opt-in check: /chat starts in HTML mode and has loaded ZERO OpenUI renderer chunks
-    const modeToggle = page.getByTestId('assistant-genui-mode-toggle')
-    await expect(modeToggle).toBeVisible()
-    await expect(modeToggle).toHaveAttribute('data-genui-mode', 'html')
+    // 1. Decluttered composer bar: visualization switches are inside the Thinking popover and /chat starts in 'auto' mode with ZERO lazy renderer chunks fetched yet
+    await expect(page.getByTestId('assistant-genui-mode-toggle')).toHaveCount(0)
     expect(openUiChunkRequests).toEqual([])
 
-    // 2. Opt into OpenUI mode with one click
-    await modeToggle.click()
-    await expect(modeToggle).toHaveAttribute('data-genui-mode', 'openui')
+    const thinkingTrigger = page.getByTestId('assistant-thinking-picker-trigger')
+    await thinkingTrigger.click()
+    const modeControl = page.getByTestId('assistant-genui-mode-toggle')
+    await expect(modeControl).toBeVisible()
+    await expect(modeControl).toHaveAttribute('data-genui-mode', 'auto')
+    await expect(modeControl).not.toContainText('OpenUI')
+    // Switch explicitly to Intelligence UI (智能视图) and close popover
+    await modeControl.getByRole('button', { name: '智能视图', exact: true }).click()
+    await expect(modeControl).toHaveAttribute('data-genui-mode', 'openui')
+    await page.keyboard.press('Escape')
 
     const composer = page.locator('#clinician-assistant-composer')
 
@@ -582,12 +587,15 @@ test('verifies OpenUI Lang 1.0 opt-in/rollback, zero chunk overhead when disable
     await expect(hostileCard.getByRole('button', { name: '让助手修复' })).toBeVisible()
     expect(externalRequests).toEqual([])
 
-    // 8. Instant rollback to HTML mode persists across reload while historical OpenUI cards stay readable
-    await modeToggle.click()
-    await expect(modeToggle).toHaveAttribute('data-genui-mode', 'html')
+    // 8. Instant rollback to Interactive Canvas (html) via Thinking popover persists across reload while historical Intelligence UI cards stay readable
+    await thinkingTrigger.click()
+    const modeControlBeforeReload = page.getByTestId('assistant-genui-mode-toggle')
+    await modeControlBeforeReload.getByRole('button', { name: '交互画布', exact: true }).click()
+    await expect(modeControlBeforeReload).toHaveAttribute('data-genui-mode', 'html')
     await page.reload()
-    await expect(page.getByTestId('assistant-genui-mode-toggle')).toHaveAttribute('data-genui-mode', 'html', { timeout: 15_000 })
     await expect(page.locator('[data-cm-widget-card="ready"][data-cm-widget-format="openui"]').first()).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('assistant-thinking-picker-trigger').click()
+    await expect(page.getByTestId('assistant-genui-mode-toggle')).toHaveAttribute('data-genui-mode', 'html', { timeout: 15_000 })
   } finally {
     await server.close()
   }

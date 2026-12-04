@@ -236,7 +236,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const [draftCustomInstructions, setDraftCustomInstructions] = useState<string | null>(null)
   const [draftAutoCompact, setDraftAutoCompact] = useState(true)
   const [draftPresentationEnabled, setDraftPresentationEnabled] = useState(defaultPresentationEnabled)
-  const [draftGenUiMode, setDraftGenUiMode] = useState<GenUiMode>('html')
+  const [draftGenUiMode, setDraftGenUiMode] = useState<GenUiMode>(assistantUx.defaultGenUiMode)
   const [pendingBranchEdit, setPendingBranchEdit] = useState<PendingBranchEdit | null>(null)
   const [composerText, setComposerText] = useState('')
   const [quotedText, setQuotedText] = useState<string | null>(null)
@@ -350,7 +350,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setDraftCustomInstructions(null)
     setDraftAutoCompact(true)
     setDraftPresentationEnabled(defaultPresentationEnabled)
-    setDraftGenUiMode('html')
+    setDraftGenUiMode(assistantUx.defaultGenUiMode)
     setPendingBranchEdit(null)
     setActionError(null)
     setStatusNotice(null)
@@ -358,7 +358,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setAttachedEntities([])
     setSelectedPassage(null)
     onScopeResetRef.current?.()
-  }, [defaultPresentationEnabled, scopeResetKey])
+  }, [assistantUx.defaultGenUiMode, defaultPresentationEnabled, scopeResetKey])
 
   // Poll session list every 3.5s ONLY when a non-selected background session is running.
   const backgroundPollInterval = useCallback(
@@ -507,7 +507,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setDraftCustomInstructions(null)
     setDraftAutoCompact(true)
     setDraftPresentationEnabled(defaultPresentationEnabled)
-    setDraftGenUiMode('html')
+    setDraftGenUiMode(assistantUx.defaultGenUiMode)
     setQuotedText(null)
     setAttachedEntities([])
     setSelectedPassage(null)
@@ -515,7 +515,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setStatusNotice(null)
     onStartNewDraftRef.current?.()
     focusComposer()
-  }, [defaultPresentationEnabled, focusComposer])
+  }, [assistantUx.defaultGenUiMode, defaultPresentationEnabled, focusComposer])
 
   const selectExistingSession = useCallback((sessionId: string) => {
     setComposingNewSession(false)
@@ -935,7 +935,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     ? (activeDetail?.session.presentationEnabled ?? defaultPresentationEnabled)
     : draftPresentationEnabled
   const effectiveGenUiMode: GenUiMode = selectedSessionId !== null
-    ? (activeDetail?.session.genUiMode ?? 'html')
+    ? (activeDetail?.session.genUiMode ?? 'auto')
     : draftGenUiMode
 
   useDocumentSleepAttribute()
@@ -1193,9 +1193,11 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     } else {
       setDraftGenUiMode(mode)
       flashNotice(
-        mode === 'openui'
-          ? (zh ? '已为新会话启用 OpenUI 声明式原生组件模式。' : 'Enabled OpenUI declarative native widgets for next session.')
-          : (zh ? '已切换回 HTML 沙箱小组件模式。' : 'Switched back to HTML sandbox widget mode.'),
+        mode === 'auto'
+          ? (zh ? '已为新会话设为自动智能可视化（按内容自动选用智能视图或交互画布）。' : 'Set auto visual routing for next session.')
+          : mode === 'openui'
+            ? (zh ? '已为新会话设为优先使用智能视图（Intelligence UI）。' : 'Enabled Intelligence UI preference for next session.')
+            : (zh ? '已为新会话切换为交互画布（HTML 沙箱）模式。' : 'Switched next session to Interactive Canvas mode.'),
       )
     }
   }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])

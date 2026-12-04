@@ -10,7 +10,6 @@ import {
 } from '@clinmesh/ui/components/popover'
 import { Switch } from '@clinmesh/ui/components/switch'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookMarkedIcon,
@@ -27,6 +26,7 @@ import {
   updateClinicianMemory,
 } from './agent-sessions-api.ts'
 import { agentQueryKeys } from './agent-query-keys.ts'
+import { AssistantSegmentedControl } from './assistant-segmented-control.tsx'
 import {
   setReasoningDisplayPreference,
   updateAssistantUxPreferences,
@@ -213,14 +213,14 @@ export function AssistantPreferencesMenu({
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-foreground">
-                    {zh ? '可视化与产物（GenUI & Artifacts）' : 'GenUI & Artifacts'}
+                    {zh ? '智能可视化与产物' : 'Smart visuals & artifacts'}
                   </div>
                   <div className="text-[0.6875rem] text-muted-foreground">
-                    {zh ? '关闭时零额外工具开销以保持门诊极速；开启后可生成图表与报告产物' : 'Zero overhead when off; enables charts, widgets, and versioned artifacts'}
+                    {zh ? '关闭时零额外工具开销以保持门诊极速；开启后按内容自动生成图表与报告产物' : 'Zero overhead when off; auto-generates charts, views, and versioned artifacts'}
                   </div>
                 </div>
                 <Switch
-                  aria-label={zh ? '切换当前会话可视化与产物能力' : 'Toggle session GenUI & Artifacts'}
+                  aria-label={zh ? '切换当前会话智能可视化与产物能力' : 'Toggle session smart visuals and artifacts'}
                   checked={presentationEnabled}
                   data-testid="assistant-pref-presentation-switch"
                   disabled={savePending}
@@ -228,33 +228,31 @@ export function AssistantPreferencesMenu({
                 />
               </div>
               {presentationEnabled && genUiMode !== undefined ? (
-                <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+                <div className="space-y-1.5 border-t border-border/60 pt-2">
                   <div className="min-w-0">
                     <div className="text-[0.6875rem] font-medium text-foreground">
-                      {zh ? '行内交互视图引擎' : 'Inline widget engine'}
+                      {zh ? '视图呈现方式' : 'Visual presentation mode'}
                     </div>
                     <div className="text-[0.625rem] text-muted-foreground">
                       {zh
-                        ? '默认 HTML 沙箱；可选 OpenUI 流式原生组件（随时一键回退）'
-                        : 'HTML sandbox by default; opt into OpenUI native components anytime'}
+                        ? '默认自动分流：结构化图表/表格走智能视图，定制示意图/推演走交互画布'
+                        : 'Auto by default: Intelligence UI for structured data, Canvas for custom diagrams'}
                     </div>
                   </div>
-                  <ToggleGroup
-                    aria-label={zh ? '行内交互视图引擎模式' : 'Inline widget engine mode'}
-                    data-testid="assistant-pref-genui-mode"
+                  <AssistantSegmentedControl<GenUiMode>
+                    ariaLabel={zh ? '视图呈现方式' : 'Visual presentation mode'}
+                    dataAttributes={{ 'data-genui-mode': genUiMode }}
                     disabled={savePending}
-                    onValueChange={(values) => {
-                      const next = (values as GenUiMode[])[0]
-                      if (next) onSaveSessionSettings({ genUiMode: next })
-                    }}
-                    size="sm"
-                    spacing={0}
-                    value={[genUiMode]}
-                    variant="outline"
-                  >
-                    <ToggleGroupItem value="html">{zh ? 'HTML' : 'HTML'}</ToggleGroupItem>
-                    <ToggleGroupItem value="openui">{zh ? 'OpenUI' : 'OpenUI'}</ToggleGroupItem>
-                  </ToggleGroup>
+                    fullWidth
+                    onValueChange={next => onSaveSessionSettings({ genUiMode: next })}
+                    options={[
+                      { value: 'auto', label: zh ? '自动' : 'Auto' },
+                      { value: 'openui', label: zh ? '智能视图' : 'Intelligence UI' },
+                      { value: 'html', label: zh ? '交互画布' : 'Canvas' },
+                    ]}
+                    testId="assistant-pref-genui-mode"
+                    value={genUiMode}
+                  />
                 </div>
               ) : null}
             </div>
@@ -266,41 +264,31 @@ export function AssistantPreferencesMenu({
               <span className="text-[0.6875rem] font-medium text-muted-foreground">
                 {zh ? '思考过程展示' : 'Reasoning view'}
               </span>
-              <ToggleGroup
-                aria-label={zh ? '思考过程展示模式' : 'Reasoning display mode'}
-                onValueChange={values => {
-                  const next = (values as AssistantReasoningDisplay[])[0]
-                  if (next) setReasoningDisplayPreference(next)
-                }}
-                size="sm"
-                spacing={0}
-                value={[effectiveReasoningDisplay]}
-                variant="outline"
-              >
-                <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>
-                <ToggleGroupItem value="continuous">{zh ? '展开' : 'Full'}</ToggleGroupItem>
-                <ToggleGroupItem value="collapsed">{zh ? '折叠' : 'Fold'}</ToggleGroupItem>
-              </ToggleGroup>
+              <AssistantSegmentedControl<AssistantReasoningDisplay>
+                ariaLabel={zh ? '思考过程展示模式' : 'Reasoning display mode'}
+                onValueChange={setReasoningDisplayPreference}
+                options={[
+                  { value: 'stepped', label: zh ? '两行步进' : 'Stepped' },
+                  { value: 'continuous', label: zh ? '展开' : 'Full' },
+                  { value: 'collapsed', label: zh ? '折叠' : 'Fold' },
+                ]}
+                value={effectiveReasoningDisplay}
+              />
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-[0.6875rem] font-medium text-muted-foreground">
                 {zh ? '柔和提示音' : 'Sound cues'}
               </span>
-              <ToggleGroup
-                aria-label={zh ? '柔和提示音模式' : 'Sound cue mode'}
-                onValueChange={values => {
-                  const next = (values as AssistantSoundCueMode[])[0]
-                  if (next) updateAssistantUxPreferences({ soundCueMode: next })
-                }}
-                size="sm"
-                spacing={0}
-                value={[ux.soundCueMode]}
-                variant="outline"
-              >
-                <ToggleGroupItem value="off">{zh ? '关' : 'Off'}</ToggleGroupItem>
-                <ToggleGroupItem value="background">{zh ? '后台' : 'Bg'}</ToggleGroupItem>
-                <ToggleGroupItem value="always">{zh ? '开' : 'On'}</ToggleGroupItem>
-              </ToggleGroup>
+              <AssistantSegmentedControl<AssistantSoundCueMode>
+                ariaLabel={zh ? '柔和提示音模式' : 'Sound cue mode'}
+                onValueChange={next => updateAssistantUxPreferences({ soundCueMode: next })}
+                options={[
+                  { value: 'off', label: zh ? '关' : 'Off' },
+                  { value: 'background', label: zh ? '后台' : 'Bg' },
+                  { value: 'always', label: zh ? '开' : 'On' },
+                ]}
+                value={ux.soundCueMode}
+              />
             </div>
           </div>
 

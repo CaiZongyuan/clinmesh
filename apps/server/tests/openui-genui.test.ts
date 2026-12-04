@@ -312,8 +312,8 @@ describe('OpenUI Lang 1.0 domain validator & security boundary matrix', () => {
   })
 })
 
-describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isolation & Q12 boundary', () => {
-  it('keeps genUiMode opt-in (default html = zero OpenUI tools/prompt), toggles cleanly to openui and rolls back', async () => {
+describe('OpenUI runtime gating, auto-routing/rollback, reference-only SSE, auth isolation & Q12 boundary', () => {
+  it('defaults /chat to auto routing (Intelligence UI + Canvas + proactive policy), supports openui/html overrides and zero-overhead html isolation', async () => {
     const observedCalls: Array<{
       systemPrompt: string
       toolNames: string[]
@@ -346,7 +346,7 @@ describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isola
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const started = await startConsultationCase(runtime, 'Synthetic-Demo-Password-2026!', origin)
 
-    // 1. Default /chat session has presentationEnabled=true, genUiMode='html' -> ZERO OpenUI tools or prompt
+    // 1. Default /chat session has presentationEnabled=true, genUiMode='auto' -> mounts BOTH Intelligence UI & Canvas + proactive guidance
     const createRes = await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
       headers: mockHeaders(doctorCookie),
@@ -355,32 +355,23 @@ describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isola
     expect(createRes.status).toBe(201)
     const created = agentSessionDetailSchema.parse(await createRes.json())
     expect(created.session.presentationEnabled).toBe(true)
-    expect(created.session.genUiMode).toBe('html')
+    expect(created.session.genUiMode).toBe('auto')
 
     await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
       method: 'POST',
       headers: mockHeaders(doctorCookie),
-      body: JSON.stringify({ content: '默认 HTML 模式验证' }),
+      body: JSON.stringify({ content: '默认自动可视化模式验证' }),
     })
     await waitForIdle(runtime, doctorCookie, created.session.sessionId)
 
     expect(observedCalls[0]!.toolNames).toContain('show_widget')
-    expect(observedCalls[0]!.toolNames).not.toContain('show_openui_widget')
-    expect(observedCalls[0]!.systemPrompt).not.toContain('show_openui_widget')
-    // Zero 'openui' schema/description overhead in default 'html' mode
-    const htmlGuidelineToolJson = JSON.stringify(observedCalls[0]!.tools.get('load_ui_guidelines'))
-    expect(htmlGuidelineToolJson.toLowerCase()).not.toContain('openui')
+    expect(observedCalls[0]!.toolNames).toContain('show_openui_widget')
+    expect(observedCalls[0]!.systemPrompt).toContain('show_openui_widget')
+    expect(observedCalls[0]!.systemPrompt).toContain('主动触发原则')
+    expect(observedCalls[0]!.systemPrompt).toContain('主动先问后做')
+    expect(JSON.stringify(observedCalls[0]!.tools.get('load_ui_guidelines'))).toContain('openui')
 
-    // Attempting load_ui_guidelines({ modules: ['openui'] }) while genUiMode === 'html' must be rejected
-    await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
-      method: 'POST',
-      headers: mockHeaders(doctorCookie),
-      body: JSON.stringify({ content: 'HTML模式下尝试读取OpenUI指南' }),
-    })
-    const afterBlockedGuide = await waitForIdle(runtime, doctorCookie, created.session.sessionId)
-    expect(JSON.stringify(afterBlockedGuide.messages)).toContain('toolIsError=true')
-
-    // 2. Opt in to OpenUI via PATCH -> mounts show_openui_widget + OpenUI guidance
+    // 2. Explicit 'openui' preference via PATCH propagates across fork, compact, and reset
     const optInRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}`, {
       method: 'PATCH',
       headers: mockHeaders(doctorCookie),
@@ -394,20 +385,18 @@ describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isola
     await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
       method: 'POST',
       headers: mockHeaders(doctorCookie),
-      body: JSON.stringify({ content: 'OpenUI 开启后验证' }),
+      body: JSON.stringify({ content: '智能视图优先模式验证' }),
     })
     await waitForIdle(runtime, doctorCookie, created.session.sessionId)
 
     expect(observedCalls[callIdxBeforeOpenUi]!.toolNames).toContain('show_openui_widget')
     expect(observedCalls[callIdxBeforeOpenUi]!.toolNames).toContain('show_widget')
-    expect(observedCalls[callIdxBeforeOpenUi]!.systemPrompt).toContain('show_openui_widget')
-    expect(JSON.stringify(observedCalls[callIdxBeforeOpenUi]!.tools.get('load_ui_guidelines'))).toContain('openui')
+    expect(observedCalls[callIdxBeforeOpenUi]!.systemPrompt).toContain('优先智能视图')
 
-    // 2b. Verify genUiMode: 'openui' propagates across fork, compact, and reset
     const forkRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/fork`, {
       method: 'POST',
       headers: mockHeaders(doctorCookie),
-      body: JSON.stringify({ title: 'OpenUI 分叉验证' }),
+      body: JSON.stringify({ title: '智能视图分叉验证' }),
     })
     expect(forkRes.status).toBe(201)
     const forked = agentSessionDetailSchema.parse(await forkRes.json())
@@ -425,13 +414,13 @@ describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isola
     const resetRes = await runtime.app.request(`/api/agents/sessions/${forked.session.sessionId}/reset`, {
       method: 'POST',
       headers: mockHeaders(doctorCookie),
-      body: JSON.stringify({ handoff: '重置保留 OpenUI 模式' }),
+      body: JSON.stringify({ handoff: '重置保留智能视图模式' }),
     })
     expect(resetRes.status).toBe(200)
     const resetDetail = agentSessionDetailSchema.parse(await resetRes.json())
     expect(resetDetail.session.genUiMode).toBe('openui')
 
-    // 3. Instant rollback to html -> zero OpenUI tools & prompt on subsequent turn
+    // 3. Instant rollback to html -> zero OpenUI tools, zero openui guideline schema & blocks openui guideline calls
     const rollbackRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}`, {
       method: 'PATCH',
       headers: mockHeaders(doctorCookie),
@@ -443,14 +432,25 @@ describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isola
     await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
       method: 'POST',
       headers: mockHeaders(doctorCookie),
-      body: JSON.stringify({ content: '回退 HTML 后验证' }),
+      body: JSON.stringify({ content: '回退交互画布后验证' }),
     })
     await waitForIdle(runtime, doctorCookie, created.session.sessionId)
 
     expect(observedCalls[callIdxBeforeRollback]!.toolNames).not.toContain('show_openui_widget')
     expect(observedCalls[callIdxBeforeRollback]!.systemPrompt).not.toContain('show_openui_widget')
+    const htmlGuidelineToolJson = JSON.stringify(observedCalls[callIdxBeforeRollback]!.tools.get('load_ui_guidelines'))
+    expect(htmlGuidelineToolJson.toLowerCase()).not.toContain('openui')
 
-    // 4. Outpatient clinical drawer defaults to presentationEnabled=false, genUiMode='html' (zero presentation tools)
+    // Attempting load_ui_guidelines({ modules: ['openui'] }) while genUiMode === 'html' must be rejected
+    await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ content: 'HTML模式下尝试读取OpenUI指南' }),
+    })
+    const afterBlockedGuide = await waitForIdle(runtime, doctorCookie, created.session.sessionId)
+    expect(JSON.stringify(afterBlockedGuide.messages)).toContain('toolIsError=true')
+
+    // 4. Outpatient clinical drawer defaults to presentationEnabled=false, genUiMode='auto' (zero presentation tools)
     const drawerRes = await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
       headers: mockHeaders(doctorCookie),
@@ -461,7 +461,7 @@ describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isola
     })
     const drawer = agentSessionDetailSchema.parse(await drawerRes.json())
     expect(drawer.session.presentationEnabled).toBe(false)
-    expect(drawer.session.genUiMode).toBe('html')
+    expect(drawer.session.genUiMode).toBe('auto')
 
     // 5. Patient Agent still receives zero tools
     const patientTurn = await runtime.agentSessions.executePatientAgentTurn({
@@ -607,7 +607,7 @@ describe('OpenUI runtime gating, opt-in/rollback, reference-only SSE, auth isola
     })
     expect(exportRes.status).toBe(200)
     const exported = await exportRes.json() as { markdown: string }
-    expect(exported.markdown).toContain('OpenUI 交互小组件')
+    expect(exported.markdown).toContain('智能视图')
 
     // 2. Hostile OpenUI program fails tool validation -> widget block marked status: 'error'
     await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {

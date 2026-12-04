@@ -254,7 +254,7 @@ describe('OpenUI frontend renderer, 3 clinical scenarios, state isolation & fail
         zh
       />,
     )
-    expect(screen.getByText(/OpenUI 安全与白名单校验未通过/)).toBeTruthy()
+    expect(screen.getByText(/智能视图安全与白名单校验未通过/)).toBeTruthy()
     expect(onRuntimeError).toHaveBeenCalled()
 
     // 2. Unsupported libraryVersion downgrades to plain-text summary without crashing
@@ -272,7 +272,7 @@ describe('OpenUI frontend renderer, 3 clinical scenarios, state isolation & fail
         zh
       />,
     )
-    expect(screen.getByText(/不兼容的 OpenUI 组件库版本/)).toBeTruthy()
+    expect(screen.getByText(/不兼容的智能视图组件库版本/)).toBeTruthy()
     expect(screen.getByText(/近期血压与代谢监测趋势/)).toBeTruthy()
 
     const guardRes = checkOpenUiClientGuard('root = Col([HtmlView("<b>x</b>")])', { mode: 'final' })
@@ -454,19 +454,21 @@ describe('OpenUI frontend renderer, 3 clinical scenarios, state isolation & fail
     expect(disabledFetchSpy).not.toHaveBeenCalled()
   })
 
-  it('registers show_openui_widget display labels, argument folding, non-readonly hint, and composer opt-in/rollback toggle', async () => {
+  it('registers show_openui_widget Intelligence UI labels, argument folding, and relocates visualization controls into the Thinking popover', async () => {
     expect(isPresentationToolName('show_openui_widget')).toBe(true)
     expect(isReadOnlyClinicalTool('show_openui_widget')).toBe(false)
-    expect(formatToolDisplayName('show_openui_widget', true)).toContain('OpenUI')
+    expect(formatToolDisplayName('show_openui_widget', true)).toBe('生成智能视图')
+    expect(formatToolDisplayName('show_openui_widget', false)).toBe('Render Intelligence UI')
 
     const bigProgram = `root = Col([Text("${'血压趋势'.repeat(400)}")])`
     const argsJson = JSON.stringify({ title: '血压趋势图', program: bigProgram })
-    expect(summarizeToolArguments('show_openui_widget', argsJson, true)).toContain('OpenUI')
+    expect(summarizeToolArguments('show_openui_widget', argsJson, true)).toContain('智能视图')
+    expect(summarizeToolArguments('show_openui_widget', argsJson, true)).not.toContain('OpenUI')
     const folded = formatToolArgumentsForDetail('show_openui_widget', argsJson, true)
     expect(folded).toContain('已折叠展示载荷')
     expect(folded.length).toBeLessThan(bigProgram.length)
 
-    // Composer opt-in & rollback toggle only appears when presentationEnabled is true
+    // Composer toolbar stays decluttered; visualization controls live inside the Thinking popover
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       stt: { available: false, provider: null, mode: 'browser' },
       tts: { available: false, provider: null },
@@ -484,7 +486,7 @@ describe('OpenUI frontend renderer, 3 clinical scenarios, state isolation & fail
           catalogFetching={false}
           clinicalEntities={[]}
           contextInspectorOpen={false}
-          genUiMode="html"
+          genUiMode="auto"
           isRunning={false}
           onAttachEntity={vi.fn()}
           onChange={vi.fn()}
@@ -514,12 +516,22 @@ describe('OpenUI frontend renderer, 3 clinical scenarios, state isolation & fail
       </QueryClientProvider>
     )
     const { rerender } = render(makeComposer(false))
+    // Neither presentation switch nor mode picker clutters the composer bar before opening the popover
+    expect(screen.queryByTestId('assistant-presentation-toggle')).toBeNull()
+    expect(screen.queryByTestId('assistant-genui-mode-toggle')).toBeNull()
+
+    await user.click(screen.getByTestId('assistant-thinking-picker-trigger'))
+    expect(screen.getByTestId('assistant-presentation-toggle')).toBeTruthy()
     expect(screen.queryByTestId('assistant-genui-mode-toggle')).toBeNull()
 
     rerender(makeComposer(true))
-    const toggle = screen.getByTestId('assistant-genui-mode-toggle')
-    expect(toggle.getAttribute('data-genui-mode')).toBe('html')
-    await user.click(toggle)
+    const modeControl = screen.getByTestId('assistant-genui-mode-toggle')
+    expect(modeControl.getAttribute('data-genui-mode')).toBe('auto')
+    // No technical "OpenUI" jargon exposed to users
+    expect(modeControl.textContent).not.toContain('OpenUI')
+    await user.click(screen.getByRole('button', { name: '智能视图' }))
     expect(onChangeGenUiMode).toHaveBeenCalledWith('openui')
+    await user.click(screen.getByRole('button', { name: '交互画布' }))
+    expect(onChangeGenUiMode).toHaveBeenCalledWith('html')
   })
 })

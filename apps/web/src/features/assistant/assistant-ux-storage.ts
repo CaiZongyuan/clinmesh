@@ -1,3 +1,4 @@
+import { genUiModeSchema } from '@clinmesh/contracts/openui'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import { updateLlmSettings, useLlmSettings } from '../../shell/llm-settings-storage.ts'
@@ -25,6 +26,7 @@ export const assistantUxPreferencesSchema = z.object({
   ongoingIndicator: assistantOngoingIndicatorSchema,
   showTurnNav: z.boolean(),
   soundCueMode: assistantSoundCueModeSchema,
+  defaultGenUiMode: genUiModeSchema,
 }).strict()
 
 export type AssistantUxPreferences = z.infer<typeof assistantUxPreferencesSchema>
@@ -38,6 +40,7 @@ export const DEFAULT_ASSISTANT_UX_PREFERENCES: AssistantUxPreferences = {
   ongoingIndicator: 'breathe',
   showTurnNav: true,
   soundCueMode: 'off',
+  defaultGenUiMode: 'auto',
 }
 
 let cachedPrefs: AssistantUxPreferences | null = null

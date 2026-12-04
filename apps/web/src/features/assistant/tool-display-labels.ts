@@ -50,13 +50,13 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
     phase: 'visualizing',
   },
   show_widget: {
-    zh: '生成对话内交互视图',
-    en: 'Render inline interactive widget',
+    zh: '生成交互画布视图',
+    en: 'Render Interactive Canvas',
     phase: 'visualizing',
   },
   show_openui_widget: {
-    zh: '生成 OpenUI 原生交互视图',
-    en: 'Render OpenUI native widget',
+    zh: '生成智能视图',
+    en: 'Render Intelligence UI',
     phase: 'visualizing',
   },
   create_artifact: {
@@ -211,7 +211,7 @@ export function summarizeToolArguments(
     ) {
       const title = typeof obj.title === 'string' && obj.title.trim().length > 0 ? obj.title.trim() : null
       const kind = toolName === 'show_openui_widget'
-        ? 'OpenUI'
+        ? (zh ? '智能视图' : 'Intelligence UI')
         : typeof obj.kind === 'string'
           ? obj.kind
           : null
@@ -224,7 +224,7 @@ export function summarizeToolArguments(
             : null
       const parts: string[] = []
       if (title) parts.push(title)
-      if (kind) parts.push(kind === 'OpenUI' ? kind : kind.toUpperCase())
+      if (kind) parts.push(toolName === 'show_openui_widget' ? kind : kind.toUpperCase())
       if (bodyStr !== null) {
         parts.push(formatByteSize(new TextEncoder().encode(bodyStr).byteLength))
       }

@@ -89,7 +89,7 @@ function inspectNode(
     if (!issues.some(i => i.code === 'ast-node-budget-exceeded')) {
       issues.push({
         code: 'ast-node-budget-exceeded',
-        message: `OpenUI AST 节点数量超过上限（${OPENUI_BUDGETS.maxAstNodes}）。`,
+        message: `智能视图结构节点数量超过上限（${OPENUI_BUDGETS.maxAstNodes}）。`,
         statementId,
       })
     }
@@ -99,7 +99,7 @@ function inspectNode(
     if (!issues.some(i => i.code === 'ast-depth-budget-exceeded')) {
       issues.push({
         code: 'ast-depth-budget-exceeded',
-        message: `OpenUI 嵌套深度超过上限（${OPENUI_BUDGETS.maxNestingDepth}）。`,
+        message: `智能视图嵌套深度超过上限（${OPENUI_BUDGETS.maxNestingDepth}）。`,
         statementId,
       })
     }
@@ -169,7 +169,7 @@ function inspectNode(
     case 'RuntimeRef': {
       issues.push({
         code: 'forbidden-runtime-ref',
-        message: `首期只读 OpenUI 禁止引用 Query/Mutation "${node.n}"。`,
+        message: `只读智能视图禁止引用 Query/Mutation "${node.n}"。`,
         statementId,
       })
       break
@@ -208,7 +208,7 @@ function inspectNode(
       ) {
         issues.push({
           code: node.fn ? 'disallowed-function' : 'unknown-component',
-          message: `未在 ClinMesh OpenUI 白名单中注册的调用 "${name}"。`,
+          message: `未在 ClinMesh 智能视图白名单中注册的调用 "${name}"。`,
           statementId,
         })
       }
@@ -278,7 +278,7 @@ export function checkOpenUiClientGuard(
       issues: [
         {
           code: 'unsupported-library-version',
-          message: `不支持的 OpenUI 组件库版本 "${libraryVersion}"（当前支持：${SUPPORTED_OPENUI_LIBRARY_VERSIONS.join(', ')}）。`,
+          message: `不支持的智能视图组件库版本 "${libraryVersion}"（当前支持：${SUPPORTED_OPENUI_LIBRARY_VERSIONS.join(', ')}）。`,
         },
       ],
     }
@@ -288,7 +288,7 @@ export function checkOpenUiClientGuard(
     return {
       ok: false,
       unsupportedVersion: false,
-      issues: [{ code: 'empty-program', message: 'OpenUI 程序正文为空。' }],
+      issues: [{ code: 'empty-program', message: '智能视图程序正文为空。' }],
     }
   }
 
@@ -300,7 +300,7 @@ export function checkOpenUiClientGuard(
       issues: [
         {
           code: 'program-bytes-exceeded',
-          message: `OpenUI 程序体积（${contentBytes} B）超过 ${OPENUI_BUDGETS.maxProgramBytes} B 上限。`,
+          message: `智能视图程序体积（${contentBytes} B）超过 ${OPENUI_BUDGETS.maxProgramBytes} B 上限。`,
         },
       ],
     }
@@ -330,7 +330,7 @@ export function checkOpenUiClientGuard(
     if (statements.length > OPENUI_BUDGETS.maxStatements) {
       issues.push({
         code: 'statement-budget-exceeded',
-        message: `OpenUI 语句数量（${statements.length}）超过上限（${OPENUI_BUDGETS.maxStatements}）。`,
+        message: `智能视图语句数量（${statements.length}）超过上限（${OPENUI_BUDGETS.maxStatements}）。`,
       })
     } else {
       const astById = new Map<string, ASTNode>()
@@ -354,7 +354,7 @@ export function checkOpenUiClientGuard(
         if (!rootAst || rootAst.k !== 'Comp' || rootAst.fn || rootAst.name !== 'Col') {
           issues.push({
             code: 'invalid-root-component',
-            message: 'OpenUI 根节点必须为 Col 组件。',
+            message: '智能视图根节点必须为 Col 组件。',
             ...(rootStmt ? { statementId: rootStmt.id } : {}),
           })
         }
@@ -522,8 +522,8 @@ export function extractOpenUiTextSummary(
   output.push('')
   output.push(
     zh
-      ? '说明：以上为对话内 OpenUI 只读分析视图摘要，仅供临床辅助分析，非正式医嘱或处方。'
-      : 'Note: Read-only OpenUI summary for clinical decision support only; not a formal order.',
+      ? '说明：以上为对话内智能视图只读摘要，仅供临床辅助分析，非正式医嘱或处方。'
+      : 'Note: Read-only Intelligence UI summary for clinical decision support only; not a formal order.',
   )
   return output.join('\n')
 }

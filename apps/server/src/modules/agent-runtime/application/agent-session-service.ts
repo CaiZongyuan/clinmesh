@@ -274,7 +274,7 @@ const ClinMeshSessionMetaDoc = defineDoc<StoredSessionMeta>({
     customInstructions: null,
     autoCompact: true,
     presentationEnabled: false,
-    genUiMode: 'html',
+    genUiMode: 'auto',
     deleted: false,
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
@@ -365,7 +365,10 @@ function isPresentationEnabled(meta: StoredSessionMeta): boolean {
 }
 
 function resolveGenUiMode(meta: StoredSessionMeta): GenUiMode {
-  return meta.genUiMode === 'openui' ? 'openui' : 'html'
+  if (meta.genUiMode === 'openui' || meta.genUiMode === 'html' || meta.genUiMode === 'auto') {
+    return meta.genUiMode
+  }
+  return 'auto'
 }
 
 function clinicianAssistantSystemPrompt(
@@ -555,7 +558,7 @@ function projectAssistantBlocks(
               type: 'widget',
               callId: part.id,
               format: widgetFormat,
-              title: rawTitle || (isOpenUi ? 'OpenUI 交互小组件' : '可视化小组件'),
+              title: rawTitle || (isOpenUi ? '智能视图' : '交互画布'),
               status: 'error',
               runtimeVersion: isOpenUi ? rawLibraryVersion : WIDGET_RUNTIME_VERSION,
               ...(isOpenUi ? { libraryVersion: rawLibraryVersion } : {}),
@@ -1764,7 +1767,8 @@ export class AgentSessionService {
         )
     const roleHisTools = this.#hisBundle.getRoleAllowedHisTools(meta.roleCode)
     const presentationActive = isPresentationEnabled(meta)
-    const openUiActive = presentationActive && resolveGenUiMode(meta) === 'openui'
+    const effectiveGenUiMode = resolveGenUiMode(meta)
+    const intelligenceUiActive = presentationActive && effectiveGenUiMode !== 'html'
     const openArtifactActive = this.#openArtifact.isEnabledForSession({
       presentationEnabled: presentationActive,
       isClinicalDrawer: meta.encounterId !== null,
@@ -1781,8 +1785,8 @@ export class AgentSessionService {
       ...this.#hisBundle.uiBridgeTools,
       ...(modelReflectionActive ? this.#devReflection.tools : []),
       ...(presentationActive ? this.#presentationBundle.tools : []),
-      ...(presentationActive && !openUiActive ? this.#presentationBundle.htmlGuidelinesTools : []),
-      ...(openUiActive ? this.#presentationBundle.openUiTools : []),
+      ...(presentationActive && !intelligenceUiActive ? this.#presentationBundle.htmlGuidelinesTools : []),
+      ...(intelligenceUiActive ? this.#presentationBundle.openUiTools : []),
       ...(openArtifactActive ? this.#openArtifactBundle.tools : []),
       ...(mirageActive ? this.#optionalExplorationBundle.mirageTools : []),
       ...(lakehouseActive ? this.#optionalExplorationBundle.lakehouseTools : []),
@@ -1792,8 +1796,8 @@ export class AgentSessionService {
     const extensions: readonly Extension[] = [
       ...this.#baseAssistantExtensions,
       ...(presentationActive ? [this.#presentationBundle.extension] : []),
-      ...(presentationActive && !openUiActive ? [this.#presentationBundle.htmlGuidelinesExtension] : []),
-      ...(openUiActive ? [this.#presentationBundle.openUiExtension] : []),
+      ...(presentationActive && !intelligenceUiActive ? [this.#presentationBundle.htmlGuidelinesExtension] : []),
+      ...(intelligenceUiActive ? [this.#presentationBundle.openUiExtension] : []),
       ...(openArtifactActive ? [this.#openArtifactBundle.extension] : []),
       ...(mirageActive ? [this.#optionalExplorationBundle.mirageExtension] : []),
       ...(lakehouseActive ? [this.#optionalExplorationBundle.lakehouseExtension] : []),
@@ -1801,8 +1805,10 @@ export class AgentSessionService {
     ]
     const combinedPresentationGuidance = presentationActive
       ? [
-          this.#presentationBundle.systemPromptGuidance,
-          ...(openUiActive ? [this.#presentationBundle.openUiSystemPromptGuidance] : []),
+          this.#presentationBundle.buildSystemPromptGuidance({
+            genUiMode: effectiveGenUiMode,
+            openArtifactEnabled: openArtifactActive,
+          }),
           ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
           ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
         ].join('\n\n')
@@ -2157,7 +2163,7 @@ export class AgentSessionService {
       customInstructions: input.customInstructions?.trim() || null,
       autoCompact: input.autoCompact ?? true,
       presentationEnabled: input.presentationEnabled ?? (scope.encounterId === null),
-      genUiMode: input.genUiMode ?? 'html',
+      genUiMode: input.genUiMode ?? 'auto',
       deleted: false,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -2949,7 +2955,7 @@ export class AgentSessionService {
         lines.push(`*调用工具：${tools.map(t => `\`${t.name}\``).join('、')}*`, '')
       }
       for (const widget of widgets) {
-        const label = widget.format === 'openui' ? 'OpenUI 交互小组件' : '可视化小组件'
+        const label = widget.format === 'openui' ? '智能视图' : '交互画布'
         lines.push(`> **[${label}]** ${widget.title}（状态：${widget.status}）`, '')
       }
       for (const artifact of artifacts) {
@@ -4340,7 +4346,7 @@ export class AgentSessionService {
     if (resolved.format === 'openui') {
       throw new ArtifactServiceError(
         'ARTIFACT_INVALID',
-        'OpenUI 声明式交互小组件不直接保存为 HTML 产物，请在对话中查看或复制结构化摘要。',
+        '智能视图不直接保存为 HTML 产物，请在对话中查看、钉选至自定义应用或复制结构化摘要。',
         400,
       )
     }
@@ -4421,7 +4427,7 @@ export class AgentSessionService {
     if (matchedToolName === 'show_openui_widget') {
       const program = typeof matchedArgs.program === 'string' ? matchedArgs.program : ''
       if (receipt === null || receipt.format !== 'openui' || program.trim().length === 0) {
-        throw new ArtifactServiceError('WIDGET_NOT_READY', '该 OpenUI 小组件内容缺失或校验未通过。', 409)
+        throw new ArtifactServiceError('WIDGET_NOT_READY', '该智能视图内容缺失或校验未通过。', 409)
       }
       const libraryVersion = receipt.libraryVersion ?? OPENUI_LIBRARY_VERSION
       return {

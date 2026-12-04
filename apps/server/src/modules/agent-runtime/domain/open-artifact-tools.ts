@@ -311,14 +311,16 @@ const artifactToolReceiptEnvelopeSchema = artifactReceiptFieldsSchema.extend({
 }).passthrough()
 
 export const OPEN_ARTIFACT_SYSTEM_PROMPT_GUIDANCE = [
-  '## 协作画布（已启用）',
-  '- 当用户要求使用协作画布制作可交互编辑、批注与多格式导出的 **演示文稿（Slides / PPTX）**、**电子表格（Sheets / XLSX）**、**分标签协同文档（Docs / Word / PDF）**、**实时数据看板（Data）**、**无限白板（Whiteboard）**、**界面画板（Design）**、**设计系统（Design System）**、**动态短片（Motion / MP4）**、**自由应用页（Page）**，或输入 `/canvas <type> ...`（兼容 `/open-artifact <type> ...`）时，优先使用协作画布工具链：',
+  '## 协作画布（重型可编辑交付物 · 已启用）',
+  '- **按任务轻重分流与主动确认**：',
+  '  - 当任务适合制作重型可编辑/多格式导出交付物——**演示文稿（Slides / PPTX）**、**电子表格（Sheets / XLSX）**、**分标签协同文档（Docs / Word / PDF）**、**实时数据看板（Data）**、**无限白板（Whiteboard）**、**界面画板（Design）**、**设计系统（Design System）**、**动态短片（Motion / MP4）**、**自由应用页（Page）**——但用户尚未明确选定形态（如“帮我准备科会病例讨论材料”、“整理课题汇报”）时，**先给出精炼提纲并主动向用户提问，让用户在「对话内智能视图速览 / 独立分析产物报告 / 完整协作画布（PPT·文档·表格）」中确认选择与受众重点，再启动生成**。',
+  '  - 当用户已明确要求具体重型交付物（如“做一份科会 PPT”、“生成可导出 Excel 表”）或输入 `/canvas <type> ...`（兼容 `/open-artifact <type> ...`）时，直接启动协作画布工具链：',
   '  1. 先调用 `Artifact({ action: "quickstart", intent: "<slides|document|diagram|design|other>" })` 获取当前可用类型与对应 `SKILL.md` 路径。',
   '  2. 若需要查阅类型文件格式规范，用 `oa_read_file({ path })` 读取 `quickstart` 返回的 `SKILL.md` 或 `reference/*.md`。',
   '  3. 调用 `Artifact({ action: "publish", type_url: "open-artifact://type/<type>", title: "<中文标题>" })` 创建画布文档，获得 `url`（`open-artifact://artifact/<id>`）与 `root`。',
   '  4. 按类型规范写入内容：Sheets / Docs 通过 `Artifact({ action: "call", url, name, args })`；Data / Whiteboard / Motion 通过 `ArtifactData`；Slides / Design / Design System / Page 通过 `oa_write_file({ path, content })`（严格限定于 `<root>` 目录内，写入后自动通知编辑器实时刷新）。',
   '  5. 完成后如需展示或响应用户页面批注，使用 `Artifact({ action: "open", url })` 与 `ArtifactComments`。',
-  '- **边界红线**：协作画布属于个人/科研交互文档工作区，严禁写入真实患者隐私或密钥，严禁模拟或替代 HIS 临床正式签发/开单流程。若用户只需轻量单页检验图表或短摘要，继续优先使用 `show_widget` / `create_artifact`。',
+  '- **边界红线**：协作画布属于个人/科研交互文档工作区，严禁写入真实患者隐私或密钥，严禁模拟或替代 HIS 临床正式签发/开单流程。若用户只需轻量检验图表、趋势或结构化对比卡片，优先直接用对话内「智能视图」（`show_openui_widget`）或「交互画布」（`show_widget`），无需启动重型协作画布。',
 ].join('\n')
 
 function asErrorResult(message: string) {

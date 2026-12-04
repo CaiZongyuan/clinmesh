@@ -377,7 +377,7 @@ export function AppHostView({
           <SheetHeader>
             <SheetTitle className="text-base">{zh ? '应用质量体检、影响面与运行观测' : 'App Health, Impact & Telemetry'}</SheetTitle>
             <SheetDescription className="text-xs">
-              {zh ? '零 PHI 技术观测指标 + 上游数据包/OpenUI 依赖影响面扫描' : 'Zero-PHI technical telemetry & upstream dependency impact scan'}
+              {zh ? '零 PHI 技术观测指标 + 上游数据包/智能视图依赖影响面扫描' : 'Zero-PHI technical telemetry & upstream dependency impact scan'}
             </SheetDescription>
           </SheetHeader>
           <div className="mt-4 space-y-4 text-xs">

@@ -65,11 +65,11 @@ export class OpenUiErrorBoundary extends Component<BoundaryProps, BoundaryState>
   override state: BoundaryState = { errorMessage: null }
 
   static getDerivedStateFromError(error: Error): BoundaryState {
-    return { errorMessage: error.message || 'OpenUI render exception' }
+    return { errorMessage: error.message || 'Intelligence UI render exception' }
   }
 
   override componentDidCatch(error: Error, _info: ErrorInfo): void {
-    this.props.onError(error.message || 'OpenUI render exception')
+    this.props.onError(error.message || 'Intelligence UI render exception')
   }
 
   override componentDidUpdate(prevProps: BoundaryProps): void {
@@ -85,7 +85,7 @@ export class OpenUiErrorBoundary extends Component<BoundaryProps, BoundaryState>
           <Alert variant="destructive">
             <AlertTriangleIcon aria-hidden="true" className="size-4" />
             <AlertTitle className="text-xs font-semibold">
-              {this.props.zh ? 'OpenUI 视图渲染异常（已安全隔离）' : 'OpenUI render error (isolated)'}
+              {this.props.zh ? '智能视图渲染异常（已安全隔离）' : 'Intelligence UI render error (isolated)'}
             </AlertTitle>
             <AlertDescription className="text-xs">
               {this.state.errorMessage}
@@ -140,7 +140,7 @@ export function OpenUiWidgetRenderer({
   const blockingErrorMessage = useMemo(() => {
     if (guard.unsupportedVersion) {
       return guard.issues[0]?.message
-        ?? (zh ? `不支持的 OpenUI 组件库版本 "${libraryVersion}"。` : `Unsupported OpenUI library version "${libraryVersion}".`)
+        ?? (zh ? `不支持的智能视图组件库版本 "${libraryVersion}"。` : `Unsupported Intelligence UI library version "${libraryVersion}".`)
     }
     if (hasHardViolation) {
       return guard.issues.slice(0, 2).map(item => item.message).join(' ')
@@ -183,8 +183,8 @@ export function OpenUiWidgetRenderer({
           <AlertTriangleIcon aria-hidden="true" className="size-4 text-warning" />
           <AlertTitle className="text-xs font-semibold">
             {zh
-              ? `不兼容的 OpenUI 组件库版本（${libraryVersion}）`
-              : `Unsupported OpenUI library version (${libraryVersion})`}
+              ? `不兼容的智能视图组件库版本（${libraryVersion}）`
+              : `Unsupported Intelligence UI library version (${libraryVersion})`}
           </AlertTitle>
           <AlertDescription className="text-xs">
             {zh
@@ -206,7 +206,7 @@ export function OpenUiWidgetRenderer({
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" className="size-4" />
           <AlertTitle className="text-xs font-semibold">
-            {zh ? 'OpenUI 安全与白名单校验未通过（已拦截渲染）' : 'OpenUI validation blocked (fail-closed)'}
+            {zh ? '智能视图安全与白名单校验未通过（已拦截渲染）' : 'Intelligence UI validation blocked (fail-closed)'}
           </AlertTitle>
           <AlertDescription className="text-xs leading-relaxed">
             {blockingErrorMessage}
@@ -221,7 +221,7 @@ export function OpenUiWidgetRenderer({
     return (
       <div className="flex items-center gap-2 px-3 py-6 text-xs text-muted-foreground" data-cm-openui-state="streaming-empty">
         <SparklesIcon aria-hidden="true" className="size-3.5 animate-pulse text-primary" />
-        <span>{zh ? '正在流式解析 OpenUI 临床原生组件…' : 'Streaming OpenUI clinical components…'}</span>
+        <span>{zh ? '正在流式构建智能视图…' : 'Streaming Intelligence UI…'}</span>
       </div>
     )
   }

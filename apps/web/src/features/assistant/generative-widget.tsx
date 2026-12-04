@@ -255,7 +255,7 @@ export function GenerativeWidgetCard({
 
   const pinMutation = useMutation({
     mutationFn: async (targetAppId: string | null) => {
-      if (!activeOpenUiProgram) throw new Error('当前 OpenUI 内容尚未就绪')
+      if (!activeOpenUiProgram) throw new Error('当前智能视图内容尚未就绪')
       let appId = targetAppId
       if (!appId) {
         const createRes = await fetch('/api/apps/v1/apps', {
@@ -373,8 +373,8 @@ export function GenerativeWidgetCard({
     if (isOpenUi) {
       onAskFix?.(
         zh
-          ? `刚才生成的 OpenUI 交互视图「${resolvedTitle}」校验或渲染报错：${errText}。请仅使用 ClinMesh OpenUI 白名单组件与只读局部状态重新生成。`
-          : `The OpenUI widget "${resolvedTitle}" failed validation/render: ${errText}. Please regenerate using only allowlisted ClinMesh OpenUI components and local read-only state.`,
+          ? `刚才生成的智能视图「${resolvedTitle}」校验或渲染报错：${errText}。请仅使用 ClinMesh 白名单原生组件与只读局部状态重新生成。`
+          : `The Intelligence UI view "${resolvedTitle}" failed validation/render: ${errText}. Please regenerate using only allowlisted ClinMesh native components and local read-only state.`,
       )
       return
     }
@@ -399,7 +399,7 @@ export function GenerativeWidgetCard({
             <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
             <span className="truncate">{resolvedTitle}</span>
             <Badge className="h-4 px-1.5 text-[10px]" variant="secondary">
-              {isOpenUi ? 'OpenUI' : (zh ? '交互小组件' : 'Widget')}
+              {isOpenUi ? (zh ? '智能视图' : 'Intelligence UI') : (zh ? '交互画布' : 'Canvas')}
             </Badge>
           </div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -431,8 +431,8 @@ export function GenerativeWidgetCard({
           <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
           <span className="truncate text-xs font-medium text-foreground">{resolvedTitle}</span>
           {isOpenUi ? (
-            <Badge className="h-4 px-1.5 font-mono text-[10px]" variant="outline">
-              OpenUI
+            <Badge className="h-4 px-1.5 text-[10px]" variant="outline">
+              {zh ? '智能视图' : 'Intelligence UI'}
             </Badge>
           ) : null}
           {block.status === 'streaming' ? (
@@ -477,7 +477,7 @@ export function GenerativeWidgetCard({
                 </PopoverTrigger>
                 <PopoverContent align="end" className="w-72 p-3 text-xs">
                   <div className="mb-2 font-medium text-foreground">
-                    {zh ? '将此 OpenUI 交互块钉选到自定义应用' : 'Pin OpenUI Block to Clinical App'}
+                    {zh ? '将此智能视图钉选到自定义应用' : 'Pin Intelligence UI to Clinical App'}
                   </div>
                   {pinStatus ? (
                     <div className="mb-2 rounded-md border bg-muted/40 px-2 py-1.5 text-[11px] text-foreground" data-testid="openui-pin-status">
@@ -616,7 +616,7 @@ export function GenerativeWidgetCard({
           fallback={(
             <div className="flex items-center gap-2 px-3 py-6 text-xs text-muted-foreground">
               <SparklesIcon aria-hidden="true" className="size-3.5 animate-pulse text-primary" />
-              <span>{zh ? '正在按需加载 OpenUI 原生组件引擎…' : 'Loading OpenUI native renderer…'}</span>
+              <span>{zh ? '正在按需加载智能视图引擎…' : 'Loading Intelligence UI renderer…'}</span>
             </div>
           )}
         >
@@ -645,7 +645,7 @@ export function GenerativeWidgetCard({
       ) : block.status === 'streaming' ? (
         <div className="flex items-center gap-2 px-3 py-6 text-xs text-muted-foreground">
           <SparklesIcon aria-hidden="true" className="size-3.5 animate-pulse text-primary" />
-          <span>{isOpenUi ? (zh ? '正在流式构建 OpenUI 声明式临床视图…' : 'Streaming OpenUI clinical components…') : (zh ? '正在接收并构建临床可视化结构…' : 'Streaming clinical visualization markup…')}</span>
+          <span>{isOpenUi ? (zh ? '正在流式构建智能视图…' : 'Streaming Intelligence UI…') : (zh ? '正在接收并构建交互画布…' : 'Streaming interactive canvas…')}</span>
         </div>
       ) : contentQuery.isError ? (
         <div className="flex items-center justify-between gap-2 px-3 py-3 text-xs text-destructive">
@@ -677,7 +677,7 @@ export function GenerativeWidgetCard({
         </div>
       ) : (
         <div className="px-3 py-6 text-center text-xs text-muted-foreground">
-          {isOpenUi ? (zh ? '正在加载 OpenUI 声明式视图…' : 'Loading OpenUI widget…') : (zh ? '正在加载安全沙箱视图…' : 'Loading sandboxed widget…')}
+          {isOpenUi ? (zh ? '正在加载智能视图…' : 'Loading Intelligence UI…') : (zh ? '正在加载交互画布…' : 'Loading interactive canvas…')}
         </div>
       )}
 

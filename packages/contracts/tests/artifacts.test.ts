@@ -171,6 +171,7 @@ describe('Artifacts & Presentation Contracts', () => {
     expect(content.format).toBe('openui')
     expect(content.program).toContain('Col')
 
+    expect(createAgentSessionRequestSchema.parse({ genUiMode: 'auto' }).genUiMode).toBe('auto')
     expect(createAgentSessionRequestSchema.parse({ genUiMode: 'openui' }).genUiMode).toBe('openui')
     expect(renameAgentSessionRequestSchema.parse({ genUiMode: 'html' }).genUiMode).toBe('html')
     expect(uiGuidelineModuleSchema.parse('openui')).toBe('openui')

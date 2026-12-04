@@ -80,7 +80,7 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     expect(label).not.toBe(toolName)
     expect(label.length).toBeGreaterThan(2)
 
-    expect(formatToolDisplayName('show_widget', true)).toBe('生成对话内交互视图')
+    expect(formatToolDisplayName('show_widget', true)).toBe('生成交互画布视图')
     const bigHtml = `<div>${'x'.repeat(2_048)}</div>`
     const argsJson = JSON.stringify({ title: '近三次肌酐趋势', html: bigHtml })
     const summary = summarizeToolArguments('show_widget', argsJson, true)

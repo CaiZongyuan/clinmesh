@@ -22,7 +22,6 @@ import {
   Minimize2Icon,
   RotateCcwIcon,
   SendHorizontalIcon,
-  SparklesIcon,
   SquareIcon,
   Undo2Icon,
   XIcon,
@@ -632,67 +631,13 @@ export function AssistantComposer({
             />
             <AssistantThinkingPicker
               catalog={catalog}
+              genUiMode={genUiMode}
+              onChangeGenUiMode={onChangeGenUiMode}
+              onTogglePresentation={onTogglePresentation}
+              presentationEnabled={presentationEnabled}
+              presentationToggleDisabled={presentationToggleDisabled}
               zh={zh}
             />
-            {onTogglePresentation !== undefined && presentationEnabled !== undefined ? (
-              <Button
-                aria-label={zh
-                  ? (presentationEnabled ? '关闭可视化与产物工具（切换为极速模式）' : '开启可视化与产物工具（GenUI & Artifacts）')
-                  : (presentationEnabled ? 'Disable GenUI & Artifacts (fast mode)' : 'Enable GenUI & Artifacts')}
-                aria-pressed={presentationEnabled}
-                className={presentationEnabled
-                  ? 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 text-[0.6875rem] text-info hover:text-info'
-                  : 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground'}
-                data-active={presentationEnabled ? 'true' : 'false'}
-                data-testid="assistant-presentation-toggle"
-                disabled={presentationToggleDisabled}
-                onClick={() => onTogglePresentation(!presentationEnabled)}
-                size="xs"
-                title={zh
-                  ? (presentationEnabled
-                      ? '可视化与产物已开启（点击关闭以保持门诊极速响应）'
-                      : '可视化与产物已关闭（零额外工具开销；点击临时开启）')
-                  : (presentationEnabled
-                      ? 'GenUI & Artifacts enabled (click to disable for faster clinical turns)'
-                      : 'GenUI & Artifacts disabled (zero tool overhead; click to enable)')}
-                type="button"
-                variant={presentationEnabled ? 'secondary' : 'ghost'}
-              >
-                <SparklesIcon aria-hidden="true" className="size-3 shrink-0" />
-                <span className="hidden whitespace-nowrap @[28rem]:inline">
-                  {zh ? (presentationEnabled ? '可视化:开' : '可视化:关') : (presentationEnabled ? 'GenUI: On' : 'GenUI: Off')}
-                </span>
-              </Button>
-            ) : null}
-            {presentationEnabled && genUiMode !== undefined && onChangeGenUiMode !== undefined ? (
-              <Button
-                aria-label={zh
-                  ? (genUiMode === 'openui' ? '当前 OpenUI 原生模式，点击切回 HTML 沙箱' : '当前 HTML 沙箱模式，点击开启 OpenUI 原生组件')
-                  : (genUiMode === 'openui' ? 'OpenUI native mode active; click to switch back to HTML sandbox' : 'HTML sandbox mode active; click to opt into OpenUI native mode')}
-                aria-pressed={genUiMode === 'openui'}
-                className={genUiMode === 'openui'
-                  ? 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 font-mono text-[0.6875rem] text-info hover:text-info'
-                  : 'h-6 shrink-0 gap-1 rounded-[7px] px-1.5 font-mono text-[0.6875rem] text-muted-foreground hover:text-foreground'}
-                data-genui-mode={genUiMode}
-                data-testid="assistant-genui-mode-toggle"
-                disabled={presentationToggleDisabled}
-                onClick={() => onChangeGenUiMode(genUiMode === 'openui' ? 'html' : 'openui')}
-                size="xs"
-                title={zh
-                  ? (genUiMode === 'openui'
-                      ? 'OpenUI 声明式原生组件模式已启用（点击随时回退至 HTML 沙箱）'
-                      : '当前为默认 HTML 沙箱模式（点击开启 OpenUI 声明式原生组件）')
-                  : (genUiMode === 'openui'
-                      ? 'OpenUI declarative mode enabled (click to roll back to HTML sandbox)'
-                      : 'Default HTML sandbox mode (click to opt into OpenUI declarative mode)')}
-                type="button"
-                variant={genUiMode === 'openui' ? 'secondary' : 'ghost'}
-              >
-                <span className="whitespace-nowrap">
-                  {genUiMode === 'openui' ? 'OpenUI' : 'HTML'}
-                </span>
-              </Button>
-            ) : null}
             {clinicalEntities.length > 0 ? (
               <Button
                 aria-label={zh ? '引用当前病例临床数据 (@)' : 'Attach clinical entity (@)'}

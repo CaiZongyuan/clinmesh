@@ -3,6 +3,7 @@ import type {
   LlmReasoningEffort,
   LlmThinkingMode,
 } from '@clinmesh/contracts/agent-sessions'
+import type { GenUiMode } from '@clinmesh/contracts/openui'
 import { Button } from '@clinmesh/ui/components/button'
 import {
   Popover,
@@ -10,17 +11,17 @@ import {
   PopoverTrigger,
 } from '@clinmesh/ui/components/popover'
 import { Switch } from '@clinmesh/ui/components/switch'
-import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import {
   BrainCircuitIcon,
-  CheckIcon,
   ChevronDownIcon,
   EyeIcon,
+  SparklesIcon,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { updateLlmSettings, useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { AssistantEffortSlider } from './assistant-effort-slider.tsx'
 import { resolveActiveModelSummary } from './assistant-model-picker.tsx'
+import { AssistantSegmentedControl } from './assistant-segmented-control.tsx'
 import {
   setReasoningDisplayPreference,
   setShowLiveThinkingPreference,
@@ -96,16 +97,41 @@ export function getThinkingModeLabel(mode: LlmThinkingMode, zh: boolean): string
 
 export interface AssistantThinkingPickerProps {
   catalog: LlmProviderCatalogResponse | undefined
+  presentationEnabled?: boolean | undefined
+  onTogglePresentation?: ((enabled: boolean) => void) | undefined
+  presentationToggleDisabled?: boolean | undefined
+  genUiMode?: GenUiMode | undefined
+  onChangeGenUiMode?: ((mode: GenUiMode) => void) | undefined
   zh: boolean
+}
+
+const GENUI_MODE_DESCRIPTIONS: Record<GenUiMode, { zh: string; en: string }> = {
+  auto: {
+    zh: '自动按内容选用智能视图（图表/检验表/时间轴）或交互画布（示意图/推演）',
+    en: 'Auto-picks Intelligence UI for structured data or Canvas for bespoke diagrams',
+  },
+  openui: {
+    zh: '优先使用原生流式智能视图，风格与医院工作台一致且支持钉选到应用',
+    en: 'Prefers native streaming Intelligence UI cards with pin-to-app support',
+  },
+  html: {
+    zh: '锁定隔离沙箱交互画布，适合自定义 SVG 示意图与离线 HTML 导出',
+    en: 'Uses sandboxed Interactive Canvas for custom diagrams and offline HTML export',
+  },
 }
 
 /**
  * Click-to-switch Thinking Effort (DSH-style luminous radiation capsule slider
- * + clickable ticks), Thinking Mode (Auto / Adaptive / Budget), and Reasoning
- * Display Mode popover.
+ * + clickable ticks), Thinking Mode (Auto / Adaptive / Budget), Reasoning
+ * Display Mode, and Intelligent Visualization preferences popover.
  */
 export function AssistantThinkingPicker({
   catalog,
+  presentationEnabled,
+  onTogglePresentation,
+  presentationToggleDisabled = false,
+  genUiMode,
+  onChangeGenUiMode,
   zh,
 }: AssistantThinkingPickerProps): React.JSX.Element {
   const settings = useLlmSettings()
@@ -140,6 +166,7 @@ export function AssistantThinkingPicker({
     effectiveLevels.findIndex(item => item.value === currentEffort),
   )
   const currentDef = effectiveLevels[currentIndex] ?? effectiveLevels[0]!
+  const currentModeDef = THINKING_MODES.find(item => item.value === currentMode) ?? THINKING_MODES[0]!
 
   const effortLabel = getThinkingEffortLabel(currentEffort, zh)
   const modeLabel = getThinkingModeLabel(currentMode, zh)
@@ -187,7 +214,7 @@ export function AssistantThinkingPicker({
 
       <PopoverContent
         align="start"
-        className="w-80 p-0"
+        className="cm-assistant-scroll max-h-[min(34rem,calc(100vh-5rem))] w-80 overflow-y-auto p-0"
         data-testid="assistant-thinking-picker-popover"
         side="top"
         sideOffset={8}
@@ -265,68 +292,53 @@ export function AssistantThinkingPicker({
         </div>
 
         {/* Thinking Mode */}
-        <div className="border-b border-border p-2">
-          <div className="mb-1.5 px-1 text-[0.6875rem] font-medium text-muted-foreground">
-            {zh ? '思考模式 (Mode)' : 'Thinking mode'}
+        <div className="space-y-1.5 border-b border-border px-3.5 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[0.6875rem] font-medium text-muted-foreground">
+              {zh ? '思考模式' : 'Thinking mode'}
+            </span>
+            <AssistantSegmentedControl<LlmThinkingMode>
+              ariaLabel={zh ? '思考模式' : 'Thinking mode'}
+              disabled={currentEffort === 'off'}
+              onValueChange={(nextMode) => {
+                updateLlmSettings(current => ({
+                  ...current,
+                  assistant: {
+                    ...current.assistant,
+                    thinkingMode: nextMode,
+                  },
+                }))
+              }}
+              options={THINKING_MODES.map(mode => ({
+                value: mode.value,
+                label: zh ? mode.shortZh : mode.shortEn,
+                title: zh ? mode.descZh : mode.descEn,
+                testId: `assistant-thinking-mode-${mode.value}`,
+              }))}
+              value={currentMode}
+            />
           </div>
-          <div className="space-y-0.5">
-            {THINKING_MODES.map((mode) => {
-              const selected = currentMode === mode.value
-              return (
-                <Button
-                  aria-label={zh ? `切换思考模式为 ${mode.labelZh}` : `Switch thinking mode to ${mode.labelEn}`}
-                  aria-pressed={selected}
-                  className="h-auto w-full flex-col items-start gap-0.5 px-2 py-1.5 text-left font-normal"
-                  data-testid={`assistant-thinking-mode-${mode.value}`}
-                  disabled={currentEffort === 'off'}
-                  key={mode.value}
-                  onClick={() => {
-                    updateLlmSettings(current => ({
-                      ...current,
-                      assistant: {
-                        ...current.assistant,
-                        thinkingMode: mode.value,
-                      },
-                    }))
-                  }}
-                  size="xs"
-                  type="button"
-                  variant={selected ? 'secondary' : 'ghost'}
-                >
-                  <span className="flex w-full items-center justify-between gap-2 text-xs font-medium text-foreground">
-                    <span>{zh ? mode.labelZh : mode.labelEn}</span>
-                    {selected ? <CheckIcon aria-hidden="true" className="size-3 text-primary" /> : null}
-                  </span>
-                  <span className="text-[0.6875rem] leading-snug text-muted-foreground">
-                    {zh ? mode.descZh : mode.descEn}
-                  </span>
-                </Button>
-              )
-            })}
-          </div>
+          <p className="text-[0.625rem] leading-snug text-muted-foreground">
+            {zh ? currentModeDef.descZh : currentModeDef.descEn}
+          </p>
         </div>
 
-        {/* Reasoning Display Mode + Legacy Live Thinking Switch */}
-        <div className="space-y-2 px-3 py-2.5">
+        {/* Reasoning Display Mode + Live Thinking Switch */}
+        <div className="space-y-2.5 px-3.5 py-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[0.6875rem] font-medium text-muted-foreground">
               {zh ? '思考过程呈现' : 'Reasoning view'}
             </span>
-            <ToggleGroup
-              aria-label={zh ? '思考过程呈现模式' : 'Reasoning display mode'}
-              onValueChange={values => {
-                const next = (values as AssistantReasoningDisplay[])[0]
-                if (next) setReasoningDisplayPreference(next)
-              }}
-              size="sm"
-              spacing={0}
-              value={[effectiveReasoningDisplay]}
-              variant="outline"
-            >
-              <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>
-              <ToggleGroupItem value="continuous">{zh ? '展开' : 'Full'}</ToggleGroupItem>
-              <ToggleGroupItem value="collapsed">{zh ? '折叠' : 'Fold'}</ToggleGroupItem>
-            </ToggleGroup>
+            <AssistantSegmentedControl<AssistantReasoningDisplay>
+              ariaLabel={zh ? '思考过程呈现模式' : 'Reasoning display mode'}
+              onValueChange={setReasoningDisplayPreference}
+              options={[
+                { value: 'stepped', label: zh ? '两行步进' : 'Stepped' },
+                { value: 'continuous', label: zh ? '展开' : 'Full' },
+                { value: 'collapsed', label: zh ? '折叠' : 'Fold' },
+              ]}
+              value={effectiveReasoningDisplay}
+            />
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -343,6 +355,72 @@ export function AssistantThinkingPicker({
             />
           </div>
         </div>
+
+        {/* Visualization & Artifacts controls (relocated from composer toolbar) */}
+        {presentationEnabled !== undefined && onTogglePresentation !== undefined ? (
+          <div className="space-y-2.5 border-t border-border px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <SparklesIcon
+                  aria-hidden="true"
+                  className={presentationEnabled ? 'size-3.5 shrink-0 text-info' : 'size-3.5 shrink-0 text-muted-foreground'}
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium text-foreground">
+                    {zh ? '智能可视化与产物' : 'Smart visuals & artifacts'}
+                  </div>
+                  <div className="truncate text-[0.625rem] text-muted-foreground">
+                    {presentationEnabled
+                      ? (zh ? '按内容自动生成图表、视图与分析产物' : 'Auto-generates charts, views & artifacts')
+                      : (zh ? '已关闭（门诊极速纯文本，零额外工具开销）' : 'Off (fast text mode, zero tool overhead)')}
+                  </div>
+                </div>
+              </div>
+              <Switch
+                aria-label={zh ? '开启或关闭智能可视化与产物' : 'Toggle smart visuals and artifacts'}
+                checked={presentationEnabled}
+                data-active={presentationEnabled ? 'true' : 'false'}
+                data-testid="assistant-presentation-toggle"
+                disabled={presentationToggleDisabled}
+                onCheckedChange={onTogglePresentation}
+              />
+            </div>
+
+            {presentationEnabled && genUiMode !== undefined && onChangeGenUiMode !== undefined ? (
+              <div className="space-y-1.5 pt-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[0.6875rem] font-medium text-muted-foreground">
+                    {zh ? '视图呈现方式' : 'Visual mode'}
+                  </span>
+                  <span className="text-[0.625rem] text-muted-foreground">
+                    {genUiMode === 'auto'
+                      ? (zh ? '推荐' : 'Recommended')
+                      : genUiMode === 'openui'
+                        ? (zh ? '原生组件' : 'Native')
+                        : (zh ? '沙箱画布' : 'Sandbox')}
+                  </span>
+                </div>
+                <AssistantSegmentedControl<GenUiMode>
+                  ariaLabel={zh ? '视图呈现方式' : 'Visual presentation mode'}
+                  dataAttributes={{ 'data-genui-mode': genUiMode }}
+                  disabled={presentationToggleDisabled}
+                  fullWidth
+                  onValueChange={onChangeGenUiMode}
+                  options={[
+                    { value: 'auto', label: zh ? '自动' : 'Auto' },
+                    { value: 'openui', label: zh ? '智能视图' : 'Intelligence UI' },
+                    { value: 'html', label: zh ? '交互画布' : 'Canvas' },
+                  ]}
+                  testId="assistant-genui-mode-toggle"
+                  value={genUiMode}
+                />
+                <p className="text-[0.625rem] leading-snug text-muted-foreground">
+                  {zh ? GENUI_MODE_DESCRIPTIONS[genUiMode].zh : GENUI_MODE_DESCRIPTIONS[genUiMode].en}
+                </p>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   )

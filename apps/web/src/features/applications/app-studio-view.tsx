@@ -497,7 +497,7 @@ export function AppStudioView({
                             void handleRunAiBuilder()
                           }
                         }}
-                        placeholder={zh ? '描述想要新增的页面、图表、OpenUI 块或 TSX 交互…' : 'Describe desired pages, charts, or TSX controls…'}
+                        placeholder={zh ? '描述想要新增的页面、图表、智能视图块或 TSX 交互…' : 'Describe desired pages, charts, Intelligence UI blocks, or TSX controls…'}
                         value={builderPrompt}
                       />
                       <Button

@@ -527,7 +527,7 @@ export function HostNativeAppBlock({
             <div className="flex items-center gap-2">
               <SparklesIcon aria-hidden="true" className="size-4 text-primary" />
               <CardTitle className="text-sm">{block.title}</CardTitle>
-              <Badge className="font-mono text-[10px]" variant="outline">OpenUI</Badge>
+              <Badge className="text-[10px]" variant="outline">{zh ? '智能视图' : 'Intelligence UI'}</Badge>
             </div>
             {block.pinnedFromSessionId ? (
               <Badge className="text-[10px]" variant="secondary">
@@ -539,7 +539,7 @@ export function HostNativeAppBlock({
             <Suspense
               fallback={
                 <div className="p-4 text-xs text-muted-foreground">
-                  {zh ? '正在按需加载 OpenUI 原生组件引擎…' : 'Loading OpenUI renderer…'}
+                  {zh ? '正在按需加载智能视图引擎…' : 'Loading Intelligence UI renderer…'}
                 </div>
               }
             >

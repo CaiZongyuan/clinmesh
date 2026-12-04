@@ -447,7 +447,7 @@ export function AppGalleryView({
                     <span>Host-Native React</span>
                   </div>
                   <span className="text-[11px] font-normal text-muted-foreground">
-                    {zh ? '零 iframe 多页原生组合 + DuckDB + OpenUI' : 'Native React pages + DuckDB + OpenUI'}
+                    {zh ? '零 iframe 多页原生组合 + DuckDB + 智能视图' : 'Native React pages + DuckDB + Intelligence UI'}
                   </span>
                 </Button>
                 <Button

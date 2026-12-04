@@ -1,3 +1,4 @@
+import type { GenUiMode } from '@clinmesh/contracts/openui'
 import {
   auditBuiltInTheme,
   exportThemeArchive,
@@ -741,6 +742,30 @@ export function AppearanceSettingsPage({
                 <ToggleGroupItem value="stepped">{zh ? '两行步进' : 'Stepped'}</ToggleGroupItem>
                 <ToggleGroupItem value="continuous">{zh ? '连续展开' : 'Continuous'}</ToggleGroupItem>
                 <ToggleGroupItem value="collapsed">{zh ? '默认折叠' : 'Collapsed'}</ToggleGroupItem>
+              </ToggleGroup>
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="assistant-visual-mode"
+              description={zh
+                ? '新建聊天会话的默认可视化方式：自动按内容在智能视图（图表/检验表/时间轴）与交互画布（示意图/推演）间分流。'
+                : 'Default visual mode for new chat sessions: auto-routes between Intelligence UI and Interactive Canvas.'}
+              label={zh ? '默认聊天可视化方式' : 'Default chat visualization mode'}
+            >
+              <ToggleGroup
+                aria-label={zh ? '默认聊天可视化方式' : 'Default chat visualization mode'}
+                onValueChange={values => {
+                  const next = (values as GenUiMode[])[0]
+                  if (next) updateAssistantUxPreferences({ defaultGenUiMode: next })
+                }}
+                size="sm"
+                spacing={0}
+                value={[assistantUx.defaultGenUiMode]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="auto">{zh ? '自动（推荐）' : 'Auto'}</ToggleGroupItem>
+                <ToggleGroupItem value="openui">{zh ? '智能视图' : 'Intelligence UI'}</ToggleGroupItem>
+                <ToggleGroupItem value="html">{zh ? '交互画布' : 'Canvas'}</ToggleGroupItem>
               </ToggleGroup>
             </SettingsRow>
 

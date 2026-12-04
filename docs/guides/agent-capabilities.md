@@ -6,7 +6,7 @@
 
 ## 业务会话与能力策略
 
-在临床工作台右侧抽屉、左侧 `AppRail` 的全屏聊天空间（`/chat`）或个人智能体空间（`/agents`）新建会话时，助手自动绑定当前登录人类的工作空间、Epoch、岗位与当前打开病例（如已选定）。用户可在输入栏通过 `@` 快速附带当前病例的结构化实体（体征、问诊、检验、影像、功能检查、病理、用药）、按会话开关「可视化与产物（`presentationEnabled`）」（临床抽屉默认关闭以保持门诊极速响应、`/chat` 与 `/agents` 默认开启）并在开启后一键切换生成式界面引擎（`genUiMode`：默认 `'html'` 沙箱，可 opt-in 切换为 `'openui'` 原生流式交互视图并随时即时回退），也可点击消息打开不污染主上下文的 Side Chat，或在标题栏打开 **Context Inspector** 实时查看 8 类降序 Token 构成（占比 `≥ 75%` 时一键触发 `/compact`）与每次模型调用耗时；对话支持按住／连续语音听写（由阿里云百炼 Paraformer 或浏览器 Web Speech 提供，仅填入草稿不自动发送）。个人智能体空间（`/agents`）同步展示当前岗位实时能力清单、“我的产物（Artifacts）”版本库及个人临床记忆（支持 `approved` / `disabled` / `dismissed` 状态切换）。
+在临床工作台右侧抽屉、左侧 `AppRail` 的全屏聊天空间（`/chat`）或个人智能体空间（`/agents`）新建会话时，助手自动绑定当前登录人类的工作空间、Epoch、岗位与当前打开病例（如已选定）。用户可在输入栏通过 `@` 快速附带当前病例的结构化实体（体征、问诊、检验、影像、功能检查、病理、用药），并在输入框「思考强度」弹层、会话偏好菜单或「设置 → 外观与助手体验」中按需调节「智能可视化与产物（`presentationEnabled`）」（临床抽屉默认关闭以保持门诊极速响应、`/chat` 与 `/agents` 默认开启）及视图呈现方式（`genUiMode`：默认 `'auto'` 自动按内容在「智能视图（Intelligence UI）」与「交互画布」间分流，亦可锁定「智能视图」或回退「交互画布」），也可点击消息打开不污染主上下文的 Side Chat，或在标题栏打开 **Context Inspector** 实时查看 8 类降序 Token 构成（占比 `≥ 75%` 时一键触发 `/compact`）与每次模型调用耗时；对话支持按住／连续语音听写（由阿里云百炼 Paraformer 或浏览器 Web Speech 提供，仅填入草稿不自动发送）。个人智能体空间（`/agents`）同步展示当前岗位实时能力清单、“我的产物（Artifacts）”版本库及个人临床记忆（支持 `approved` / `disabled` / `dismissed` 状态切换）。
 
 临床助手实行「**黑名单 + 高危确认红线，其余默认放行**」（`blacklist-default-allow`）策略，并在助手标题栏的“能力与边界”菜单动态呈现 `GET /api/agents/capabilities` 返回的当前岗位实时清单：
 
@@ -29,7 +29,7 @@
 | 预签与完诊核验（`verify`） | `macro_safety_completion_audit`、`encounter_clinical_document_sign_preview`、`encounter_completion_preview`、`encounter_clinical_quality_read` | 默认放行 | 核查首版病历签署前提、七项完诊阻断项、双层事中临床质控与风险评分 |
 | 高危正式提交（`approval`） | `batch_confirm_clinical_orders`、病历签署、诊断确诊、处方／医嘱签发、完诊、出院与收退款 | 一键确认 | 自动经 `pi-durable` Park 挂起并渲染结构化临床确认卡片（展示操作摘要、关键业务明细与参数预览），等待登录医生批准后提交共享 Command |
 | 撤销助手修改（`revert`） | `ui_undo_agent_edits` | 默认放行 | 一键撤销助手对当前前端表单的全部修改，完整保留医生自己的手工编辑内容 |
-| 可视化与产物展示（按会话开关） | `load_ui_guidelines`、`show_widget`、`show_openui_widget`（仅 `genUiMode === 'openui'`）、`create_artifact`、`read_artifact`、`update_artifact` | 开启后只读放行 | 仅在 `presentationEnabled` 开启时挂载；默认 `'html'` 模式在隔离沙箱 iframe 内呈现自由 HTML/SVG/JS 小组件与多版本文档产物（支持晋升保存、历史版本对比恢复与单文件离线 HTML 导出）；当会话显式切换为 `'openui'` 时挂载 `show_openui_widget`，在白名单原生 React 组件内流式渲染只读交互视图（仅允许本地 `$var` 状态、不晋升 HTML Artifact、关闭或回退 `'html'` 后零工具/零提示词/零 chunk 开销），两者均严禁反向写回草稿或 HIS Command |
+| 可视化与产物展示（按会话开关） | `load_ui_guidelines`、`show_widget`、`show_openui_widget`（`genUiMode` 为 `'auto'` 或 `'openui'` 时挂载）、`create_artifact`、`read_artifact`、`update_artifact` | 开启后只读放行 | 仅在 `presentationEnabled` 开启时挂载；默认 `'auto'` 模式下智能体自动按场景分流：多指标检验汇总、趋势图、队列统计与病程时间轴主动优先调用 `show_openui_widget`（「智能视图」，白名单原生 React 流式组件、仅允许本地 `$var` 状态、支持钉选应用与摘要复制）；自定义医学 SVG 示意图、复杂实时计算器或需单文件离线 HTML 导出时主动选用 `show_widget`（「交互画布」）；完整报告/清单主动落入 `create_artifact`（「分析产物」），PPT/长文档等重型交付物格式未明时先给提纲并主动提问确认；显式回退 `'html'` 后零智能视图工具与提示词开销，两者均严禁反向写回草稿或 HIS Command |
 | 协作画布（可选，默认关闭） | `Artifact`、`ArtifactData`、`ArtifactComments`、`oa_list_files`、`oa_read_file`、`oa_write_file` | 显式启用后放行（个人空间优先） | 在「设置 → 开发者 → 协作画布」或 `/agents` 显式开启后生效；提供演示文稿、电子表格、协同文档、数据看板、无限白板、界面画板、设计系统、动态短片与自由应用页共 9 类可交互编辑、批注双向回传与多格式导出文档；文件工具严格限定于本机独立存储目录，对 HIS 临床状态严格只读且严禁写入真实患者隐私 |
 
 关键运行时约束：
