@@ -19,6 +19,7 @@ import {
   PaletteIcon,
   PillIcon,
   ReceiptTextIcon,
+  ShieldCheckIcon,
   StethoscopeIcon,
 } from 'lucide-react'
 
@@ -27,6 +28,7 @@ export type WorkspaceTheme = 'system' | 'light' | 'dark'
 export const workspaceRoutes = [
   { key: 'overview', path: '/', icon: LayoutDashboardIcon },
   { key: 'scenarioData', path: '/scenario-data', icon: DatabaseIcon },
+  { key: 'diseaseGovernance', path: '/governance/disease-packs', icon: ShieldCheckIcon },
   { key: 'registration', path: '/registration', icon: ClipboardPlusIcon },
   { key: 'triage', path: '/triage', icon: HeartPulseIcon },
   { key: 'consultation', path: '/consultation', icon: StethoscopeIcon },

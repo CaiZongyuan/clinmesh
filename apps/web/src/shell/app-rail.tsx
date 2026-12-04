@@ -13,6 +13,7 @@ import {
   SearchIcon,
   SettingsIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   StethoscopeIcon,
   SunIcon,
 } from 'lucide-react'
@@ -74,14 +75,18 @@ export function AppRail({
   activeSpace,
   locale,
   assistantRunning = false,
+  governanceActive = false,
   onOpenDepartmentPortal,
+  onOpenGovernance,
   onSelectSpace,
   onOpenCommandPalette,
 }: {
   activeSpace: AppSpaceId
   locale: WorkspaceLocale
   assistantRunning?: boolean
+  governanceActive?: boolean
   onOpenDepartmentPortal?: (() => void) | undefined
+  onOpenGovernance?: (() => void) | undefined
   onSelectSpace: (space: AppSpaceId) => void
   onOpenCommandPalette: () => void
 }): React.JSX.Element | null {
@@ -157,7 +162,7 @@ export function AppRail({
       {/* Main 4 Top-Level Spaces */}
       <div className={expanded ? 'flex w-full flex-col gap-1' : 'flex w-full flex-col items-center gap-1'}>
         {MAIN_SPACE_ITEMS.map(item => {
-          const active = activeSpace === item.id
+          const active = activeSpace === item.id && !(item.id === 'clinical' && governanceActive)
           const fullLabel = zh ? item.fullZh : item.fullEn
           const shortLabel = zh ? item.shortZh : item.shortEn
           const Icon = item.icon
@@ -214,6 +219,32 @@ export function AppRail({
             </Tooltip>
           )
         })}
+        {onOpenGovernance !== undefined ? (
+          <Button
+            aria-current={governanceActive ? 'page' : undefined}
+            aria-label={zh ? '专病管理与上线准入' : 'Disease Pack Governance'}
+            className={expanded
+              ? (governanceActive
+                  ? 'h-9 w-full justify-start gap-2.5 bg-card px-2.5 font-medium text-foreground shadow-2xs ring-1 ring-border transition-colors'
+                  : 'h-9 w-full justify-start gap-2.5 px-2.5 font-normal text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground')
+              : (governanceActive
+                  ? 'h-12 w-12 flex-col gap-0.5 rounded-lg bg-card p-1 text-info shadow-2xs ring-1 ring-border transition-colors'
+                  : 'h-12 w-12 flex-col gap-0.5 rounded-lg p-1 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground')}
+            data-cm="rail-disease-governance"
+            onClick={onOpenGovernance}
+            size="sm"
+            title={zh ? '专病管理与上线准入' : 'Disease Pack Governance'}
+            type="button"
+            variant="ghost"
+          >
+            <ShieldCheckIcon aria-hidden="true" className={expanded ? 'size-4 shrink-0' : 'size-[18px] shrink-0'} />
+            {expanded ? (
+              <span className="truncate text-xs">{zh ? '专病管理' : 'Governance'}</span>
+            ) : (
+              <span className="max-w-full truncate text-[10px] leading-3">{zh ? '专病管理' : 'Gov'}</span>
+            )}
+          </Button>
+        ) : null}
       </div>
 
       <div className="flex-1" />

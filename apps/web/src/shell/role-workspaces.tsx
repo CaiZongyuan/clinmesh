@@ -9,6 +9,7 @@ import { DoctorWorkspace } from '../features/outpatient/index.ts'
 import { BillingWorkspace } from '../features/billing-drg/index.ts'
 import { PharmacyWorkspace } from '../features/pharmacy/index.ts'
 import { ScenarioDataWorkspace } from '../features/simulation/index.ts'
+import { DiseaseGovernancePage } from '../features/data-governance/index.ts'
 import { WorkspaceModeProvider, workspaceModeScope } from './workspace-mode.tsx'
 
 interface RoleWorkspaceProps {
@@ -34,6 +35,9 @@ export function RoleWorkspace({ activeSection, locale, session }: RoleWorkspaceP
   }
   if (session.actor.roleCode === 'administrator' && activeSection === 'scenarioData') {
     return <ScenarioDataWorkspace locale={locale} session={session} />
+  }
+  if (session.actor.roleCode === 'administrator' && activeSection === 'diseaseGovernance') {
+    return <DiseaseGovernancePage locale={locale} session={session} />
   }
   if (
     session.actor.roleCode === 'triage-nurse'

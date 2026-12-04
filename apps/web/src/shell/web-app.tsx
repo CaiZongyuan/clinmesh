@@ -90,6 +90,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const [departmentPortalOpen, setDepartmentPortalOpen] = useState(false)
   const [departmentPortalDismissed, setDepartmentPortalDismissed] = useState(false)
   const [resetDemoDialogOpen, setResetDemoDialogOpen] = useState(false)
+  const pendingPostRolePathRef = useRef<string | null>(null)
   const previewResetMutation = useMutation({
     mutationFn: () => resetPreviewDemo(newIdempotencyKey()),
     onSuccess: async () => {
@@ -121,6 +122,12 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       queryClient.setQueryData(sessionQueryKey, nextSession)
       setDepartmentPortalOpen(false)
       setDepartmentPortalDismissed(true)
+      const explicitTarget = pendingPostRolePathRef.current
+      pendingPostRolePathRef.current = null
+      if (explicitTarget !== null) {
+        await navigate({ replace: true, to: explicitTarget })
+        return
+      }
       const nextSection = roleSections[nextSession.actor.roleCode]
       const nextRoute = workspaceRoutes.find(route => route.key === nextSection)
       await navigate({ replace: true, to: nextRoute?.path ?? '/' })
@@ -143,6 +150,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   useEffect(() => {
     if (roleCode === undefined) return
     if (isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)) return
+    if (roleCode === 'administrator' && activeSection === 'diseaseGovernance') return
     const roleSection = roleSections[roleCode]
     if (activeSection === roleSection) return
     const roleRoute = workspaceRoutes.find(route => route.key === roleSection)
@@ -183,6 +191,21 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     )
   }
 
+  const adminRole = session.data.availableRoles.find(role => role.code === 'administrator')
+  const canOpenGovernance = session.data.actor.roleCode === 'administrator' || adminRole !== undefined
+  const handleEnterGovernance = () => {
+    if (session.data.actor.roleCode === 'administrator') {
+      setDepartmentPortalOpen(false)
+      setDepartmentPortalDismissed(true)
+      void navigate({ to: '/governance/disease-packs' })
+      return
+    }
+    if (adminRole !== undefined) {
+      pendingPostRolePathRef.current = '/governance/disease-packs'
+      roleChange.mutate(adminRole.id)
+    }
+  }
+
   const showDepartmentPortal = departmentPortalOpen
     || (!departmentPortalDismissed && shouldShowDepartmentPortal(session.data))
 
@@ -192,7 +215,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         error={roleChange.error}
         locale={preferences.locale}
         onCancel={departmentPortalOpen ? () => setDepartmentPortalOpen(false) : undefined}
-        onSelectRole={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
+        onEnterGovernance={canOpenGovernance ? handleEnterGovernance : undefined}
+        onSelectRole={practitionerRoleId => {
+          pendingPostRolePathRef.current = null
+          roleChange.mutate(practitionerRoleId)
+        }}
         onSignOut={() => signOutRequest.mutate()}
         pending={roleChange.isPending}
         session={session.data}
@@ -205,9 +232,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const clinicalHomePath = workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
   const effectiveSection: AppSection = isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)
     ? activeSection
-    : activeSection === roleSection
-      ? activeSection
-      : roleSection
+    : session.data.actor.roleCode === 'administrator' && activeSection === 'diseaseGovernance'
+      ? 'diseaseGovernance'
+      : activeSection === roleSection
+        ? activeSection
+        : roleSection
 
   const previewHeaderActions = session.data.previewMode === true ? (
     <>
@@ -269,7 +298,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       onJumpToSettingsAnchor={handleJump}
       onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
       onOpenDepartmentPortal={() => setDepartmentPortalOpen(true)}
-      onRoleChange={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
+      onOpenGovernance={canOpenGovernance ? handleEnterGovernance : undefined}
+      onRoleChange={practitionerRoleId => {
+        pendingPostRolePathRef.current = null
+        roleChange.mutate(practitionerRoleId)
+      }}
       onSignOut={() => signOutRequest.mutate()}
       onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}
       roleChangePending={roleChange.isPending}

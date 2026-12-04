@@ -7,6 +7,12 @@ import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
 import { createApp } from './app.ts'
 import { createPreviewDemoRouter, PreviewDemoService } from './preview-demo-service.ts'
+import {
+  createPreviewGovernanceRouter,
+  PreviewGovernanceService,
+  PreviewGuidelineCorpusOverlay,
+  wrapGuidelineCorpusWithPreviewOverlay,
+} from './preview-governance-service.ts'
 import { createAgentScopeResolver } from './composition/agent-scope-resolver.ts'
 import {
   createDrgAuxiliaryTaskAdapter,
@@ -341,6 +347,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.activeReferenceReleaseId === undefined ? {} : { defaultReleaseId: options.activeReferenceReleaseId }),
     })
     const previewMode = options.previewMode === true
+    const previewGuidelineOverlay = previewMode ? new PreviewGuidelineCorpusOverlay() : undefined
+    const effectiveGuidelineCorpus = wrapGuidelineCorpusWithPreviewOverlay(
+      guidelineCorpus,
+      previewGuidelineOverlay,
+    )
     const resolvedInitialHospitalPackDir = options.dataGovernance?.initialHospitalPackDir
       ?? (options.hospitalPackId !== undefined
         ? resolveHospitalPackDir(options.hospitalPackId)
@@ -541,7 +552,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.includeBuiltinDraftDiseasePacks === undefined ? {} : { includeBuiltinDraftDiseasePacks: options.includeBuiltinDraftDiseasePacks }),
       ...(options.registeredClinicianReviewers === undefined ? {} : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
       ...(options.skipStartupExamVerification === undefined ? {} : { skipStartupExamVerification: options.skipStartupExamVerification }),
-      ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
+      ...(effectiveGuidelineCorpus === undefined ? {} : { guidelines: effectiveGuidelineCorpus }),
       investigation,
       ...clockOptions,
       referenceData,
@@ -565,7 +576,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       drgRules,
       context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
       (context, operations) => identity.modelTaskContextStatus(context, operations),
-      guidelineCorpus,
+      effectiveGuidelineCorpus,
     )
     inpatientRef = inpatient
     const billing = inpatient.billingService
@@ -577,7 +588,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       clinicalScores: workflow.clinicalScores,
       fhir,
       guidelineAdvice: inpatient.guidelineAdvice,
-      ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
+      ...(effectiveGuidelineCorpus === undefined ? {} : { guidelines: effectiveGuidelineCorpus }),
       inpatientData: inpatient.cdsInpatientPort,
     })
     cds.setDiseasePacks(workflow.diseasePacks)
@@ -1456,6 +1467,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       dispatchPending,
       inpatient: inpatient.moduleService,
       now: options.now ?? (() => new Date()),
+      onResetPreviewOverrides: () => previewGuidelineOverlay?.clear(),
       outpatient,
       pharmacy,
       previewMode,
@@ -1465,10 +1477,25 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       identity,
       previewDemo,
     })
+    const previewGovernance = new PreviewGovernanceService({
+      commands,
+      database,
+      guidelineCorpus,
+      hospitalId: hospitalCatalog.getActivePack().packId,
+      now: options.now ?? (() => new Date()),
+      overlay: previewGuidelineOverlay,
+      previewMode,
+      registry: workflow.diseasePacks.registry,
+      runExamSuite: (administrator, input) => workflow.diseasePackExam.runExamSuite(administrator, input),
+    })
+    const previewGovernanceRouter = createPreviewGovernanceRouter({
+      governance: previewGovernance,
+      identity,
+    })
 
     const app = createApp({
       commands,
-      extraRouters: [previewDemoRouter],
+      extraRouters: [previewDemoRouter, previewGovernanceRouter],
       identity,
       moduleHost,
       voice,

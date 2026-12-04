@@ -10,7 +10,21 @@ import {
   type ClinicalPromptDismissBody,
   type ClinicalPromptReadQuery,
 } from '@clinmesh/contracts/clinical-prompt-cards'
-import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema, type DiseasePackToggleBody } from '@clinmesh/contracts/disease-pack'
+import {
+  diseasePackCatalogListSchema,
+  diseasePackRuntimeBundleSchema,
+  diseasePackToggleResponseSchema,
+  type DiseasePackToggleBody,
+} from '@clinmesh/contracts/disease-pack'
+import {
+  governanceAuditTrailResponseSchema,
+  governanceExamRunResponseSchema,
+  governanceGuidelineListResponseSchema,
+  governanceOverlayDryRunResponseSchema,
+  type GovernanceExamRunRequest,
+  type GovernanceGuidelineRetractRequest,
+  type GovernanceOverlayDryRunRequest,
+} from '@clinmesh/contracts/disease-pack-exam'
 import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import { type ClinicalOverrideInput, type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
@@ -2112,6 +2126,43 @@ export function resetPreviewDemo(idempotencyKey: string) {
     {},
     { idempotencyKey },
   )
+}
+
+export function getDiseasePackCatalog(signal?: AbortSignal) {
+  return apiGet('/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema, signal)
+}
+
+export function runGovernanceOverlayDryRun(body: GovernanceOverlayDryRunRequest) {
+  return apiMutation(
+    '/api/sim/v1/admin/governance/overlay-dry-run',
+    governanceOverlayDryRunResponseSchema,
+    body,
+  )
+}
+
+export function runGovernanceExam(body: GovernanceExamRunRequest) {
+  return apiMutation(
+    '/api/sim/v1/admin/governance/exam/run',
+    governanceExamRunResponseSchema,
+    body,
+  )
+}
+
+export function getGovernanceGuidelines(signal?: AbortSignal) {
+  return apiGet('/api/sim/v1/admin/governance/guidelines', governanceGuidelineListResponseSchema, signal)
+}
+
+export function simulateGovernanceGuidelineRetract(body: GovernanceGuidelineRetractRequest) {
+  return apiMutation(
+    '/api/sim/v1/admin/governance/guidelines/simulate-retract',
+    governanceGuidelineListResponseSchema,
+    body,
+  )
+}
+
+export function getGovernanceAuditTrail(page = 1, pageSize = 25, signal?: AbortSignal) {
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  return apiGet(`/api/sim/v1/admin/governance/audit-trail?${params.toString()}`, governanceAuditTrailResponseSchema, signal)
 }
 
 export function getInsuranceState(target: InsuranceTarget, signal?: AbortSignal) {

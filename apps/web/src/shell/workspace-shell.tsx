@@ -141,6 +141,7 @@ interface WorkspaceShellProps {
   locale: WorkspaceLocale
   onLocaleChange: (locale: WorkspaceLocale) => void
   onOpenDepartmentPortal?: (() => void) | undefined
+  onOpenGovernance?: (() => void) | undefined
   onRoleChange: (practitionerRoleId: string) => void
   onSignOut: () => void
   onThemeChange: (theme: WorkspaceTheme) => void
@@ -743,6 +744,7 @@ export function WorkspaceShell({
   locale,
   onLocaleChange: _onLocaleChange,
   onOpenDepartmentPortal,
+  onOpenGovernance,
   onRoleChange,
   onSignOut,
   onThemeChange,
@@ -1008,9 +1010,11 @@ export function WorkspaceShell({
             <AppRail
               activeSpace={activeSpace}
               assistantRunning={assistantRunning}
+              governanceActive={activeSection === 'diseaseGovernance'}
               locale={locale}
               onOpenCommandPalette={() => setCommandOpen(true)}
               onOpenDepartmentPortal={showDepartmentSwitcher ? onOpenDepartmentPortal : undefined}
+              onOpenGovernance={onOpenGovernance}
               onSelectSpace={handleSelectSpace}
             />
             <div
@@ -1063,9 +1067,11 @@ export function WorkspaceShell({
           <AppRail
             activeSpace={activeSpace}
             assistantRunning={assistantRunning}
+            governanceActive={false}
             locale={locale}
             onOpenCommandPalette={() => setCommandOpen(true)}
             onOpenDepartmentPortal={showDepartmentSwitcher ? onOpenDepartmentPortal : undefined}
+            onOpenGovernance={onOpenGovernance}
             onSelectSpace={handleSelectSpace}
           />
           <div

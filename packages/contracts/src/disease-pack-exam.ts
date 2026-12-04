@@ -231,3 +231,104 @@ export const diseasePackActivationGateResponseSchema = z.object({
   status: z.enum(['draft', 'active', 'retired']),
 }).strict()
 export type DiseasePackActivationGateResponse = z.infer<typeof diseasePackActivationGateResponseSchema>
+
+export const governanceOverlayDryRunRequestSchema = z.object({
+  mode: z.enum(['tighten', 'relax']),
+  packId: diseasePackSlugSchema,
+}).strict()
+export type GovernanceOverlayDryRunRequest = z.infer<typeof governanceOverlayDryRunRequestSchema>
+
+export const governanceOverlayDryRunResponseSchema = z.object({
+  allowed: z.boolean(),
+  code: z.string().min(1),
+  detailZh: z.string().min(1),
+  effectiveRedLineCount: z.number().int().nonnegative(),
+  hospitalId: z.string().min(1),
+  mode: z.enum(['tighten', 'relax']),
+  packId: diseasePackSlugSchema,
+  packTitleZh: z.string().min(1),
+  summaryZh: z.string().min(1),
+}).strict()
+export type GovernanceOverlayDryRunResponse = z.infer<typeof governanceOverlayDryRunResponseSchema>
+
+export const governanceExamRunRequestSchema = z.object({
+  packId: diseasePackSlugSchema.optional(),
+  simulateFaultyGuideline: z.boolean().optional(),
+}).strict()
+export type GovernanceExamRunRequest = z.infer<typeof governanceExamRunRequestSchema>
+
+export const governanceExamRowSchema = z.object({
+  categoryLabelZh: z.string().min(1),
+  detailZh: z.string().min(1),
+  id: z.string().min(1),
+  layerLabelZh: z.string().min(1),
+  packId: z.string().min(1),
+  packTitleZh: z.string().min(1),
+  passed: z.boolean(),
+}).strict()
+export type GovernanceExamRow = z.infer<typeof governanceExamRowSchema>
+
+export const governanceExamRunResponseSchema = z.object({
+  blocksActivation: z.boolean(),
+  executedAt: z.iso.datetime({ offset: true }),
+  failedCount: z.number().int().nonnegative(),
+  llmInvocationCount: z.literal(0),
+  passedCount: z.number().int().nonnegative(),
+  rows: z.array(governanceExamRowSchema),
+  simulatedFaultInjected: z.boolean(),
+  summaryZh: z.string().min(1),
+  totalCount: z.number().int().nonnegative(),
+}).strict()
+export type GovernanceExamRunResponse = z.infer<typeof governanceExamRunResponseSchema>
+
+export const governanceGuidelinePassageSchema = z.object({
+  locator: z.string().min(1),
+  text: z.string().min(1),
+}).strict()
+
+export const governanceGuidelineItemSchema = z.object({
+  locator: z.string().min(1),
+  packTitlesZh: z.array(z.string().min(1)),
+  passages: z.array(governanceGuidelinePassageSchema),
+  publisher: z.string().min(1),
+  retractedInPreview: z.boolean(),
+  sourceId: z.string().min(1),
+  status: z.enum(['active', 'retracted-preview', 'unavailable']),
+  title: z.string().min(1),
+  topicTitlesZh: z.array(z.string().min(1)),
+  version: z.string().min(1),
+}).strict()
+export type GovernanceGuidelineItem = z.infer<typeof governanceGuidelineItemSchema>
+
+export const governanceGuidelineListResponseSchema = z.object({
+  items: z.array(governanceGuidelineItemSchema),
+  previewRetractionSupported: z.boolean(),
+}).strict()
+export type GovernanceGuidelineListResponse = z.infer<typeof governanceGuidelineListResponseSchema>
+
+export const governanceGuidelineRetractRequestSchema = z.object({
+  retracted: z.boolean(),
+  sourceId: z.string().trim().min(1).max(256),
+}).strict()
+export type GovernanceGuidelineRetractRequest = z.infer<typeof governanceGuidelineRetractRequestSchema>
+
+export const governanceAuditEventSchema = z.object({
+  actorCategory: z.enum(['clinician', 'assistant', 'safety-gate', 'admin']),
+  actorLabelZh: z.string().min(1),
+  auditId: z.string().min(1),
+  operation: z.string().min(1),
+  operationLabelZh: z.string().min(1),
+  outcome: z.string().min(1),
+  sequence: z.number().int().positive(),
+}).strict()
+export type GovernanceAuditEvent = z.infer<typeof governanceAuditEventSchema>
+
+export const governanceAuditTrailResponseSchema = z.object({
+  epoch: z.string().min(1),
+  items: z.array(governanceAuditEventSchema),
+  page: z.number().int().positive(),
+  pageSize: z.number().int().positive().max(100),
+  total: z.number().int().nonnegative(),
+  workspaceId: z.string().min(1),
+}).strict()
+export type GovernanceAuditTrailResponse = z.infer<typeof governanceAuditTrailResponseSchema>
