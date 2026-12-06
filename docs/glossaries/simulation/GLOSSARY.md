@@ -24,6 +24,10 @@ _Avoid_: Session, chat, test
 **Scenario** 中业务事件发生所依据的医院时间。它与系统接收请求和执行安全控制所用的真实时间不同。
 _Avoid_: Server time, created time
 
+**Business Clock**:
+业务动作统一读取的医院时间来源：`sandbox` 世界取当前 **Epoch** 的 **Virtual Time**，`live` 世界取真实时间。随访、检查结果追踪等到期判定一律以它为准。
+_Avoid_: Server time, system clock, wall clock
+
 **Hidden Fact**:
 **Scenario** 预先定义、普通参与者必须通过合规观察才能发现的事实。
 _Avoid_: Secret, hidden field
@@ -35,8 +39,8 @@ _Avoid_: Scoring rule, direct hidden access
 ## 黄金病例与虚拟患者
 
 **Golden Case**:
-基于 **Case Source** 精制审核或人工编撰、版本锁定的可运行标准病例，封装 **External History**、分阶段私有 **Case Truth**、**Patient Persona**、可选素材绑定与评测要点。它在启动 **Case Run** 前不等同于本院患者身份或运行就诊。
-_Avoid_: Synthetic Case Instance, Synthetic Patient Profile, Case Source, local Encounter
+基于 **Case Source** 精制审核或人工编撰、版本锁定的可运行标准病例与专病评测基准，封装 **External History**、分阶段私有 **Case Truth**、**Patient Persona**、可选素材绑定与评测要点。它在启动 **Case Run** 前不等同于本院患者身份或运行就诊；用于专病包验证时，全部预期检验检查结果预先写入 **Case Truth** 并在开单后按阶段精确显现，未预置项目不兜底生成正常参考值或调用模型。
+_Avoid_: Synthetic Case Instance, Synthetic Patient Profile, Case Source, local Encounter, ad-hoc demo seed, mutable test patient, model-guessed fallback
 
 **Case Pack**:
 一组版本固定、经过校验且可经 **Artifact Remote** 跨环境分发的 **Golden Case** 集合。安装或准备只建立病例来源与就绪状态，不产生本院诊断、检查检验报告、医嘱、手术或费用。
@@ -53,10 +57,6 @@ _Avoid_: Visible Source History, Local FHIR record, Case Truth, imported Encount
 **Case Truth**:
 某项 **Golden Case** 绑定用于驱动仿真解析与复盘核对的客观临床依据集合（可按诊疗阶段分层）。它供仿真器使用并仅在受控管理员核对入口只读查看，绝不通过普通 HIS、FHIR、外部病史或智能体接口返回。
 _Avoid_: Clinical Record, answer key endpoint, External History
-
-**Golden Case**:
-用于验证专病包临床一致性和异常陷阱防线的版本冻结合成病例集合，全部预期检验检查结果预先写入 **Case Truth** 并在开单后按阶段精确显现；未预置项目不兜底生成正常参考值或调用模型。
-_Avoid_: Ad-hoc demo seed, mutable test patient, model-guessed fallback
 
 **Patient Persona**:
 扮演患者所依据的版本固定档案，包含性格、表达方式、健康素养、症状体验、主诉、开场陈述和自知病史。它描述患者知道的自身情况，不直接命名尚未获知的本次疾病。

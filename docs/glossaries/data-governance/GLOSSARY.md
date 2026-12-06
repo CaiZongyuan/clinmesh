@@ -66,6 +66,10 @@ _Avoid_: Monolithic zip, Data Pack, Scenario
 某个本地运行实例持久化保存的模块与资产装配状态，记录启用的功能模块、已激活的数据包版本与远端分发配置，与受版本控制的项目定义文件分离。
 _Avoid_: Git config, Hospital Configuration Pack, Workspace state
 
+**World Mode**:
+**Workspace** 建库时锁定且不可变的数据世界属性：`sandbox` 只承载合成病例与仿真运行，`live` 只承载真实诊疗事实。**Runtime Assembly Profile** 与之不一致时实例拒绝启动。
+_Avoid_: Environment, deployment stage, demo mode
+
 ## 病例来源、多模态素材与离仓分发
 
 **Case Source**:

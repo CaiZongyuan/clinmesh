@@ -18,6 +18,15 @@
 - [住院病案首页、编码目录与召回边界研究](2026-10-20-inpatient-record-coding-and-recall.md)
 - [中国 HIS 门诊与住院的支付共享边界](2026-10-29-his-outpatient-inpatient-payment-boundaries.md)
 
+## 目标架构基线对标（2026-12）
+
+- [FHIR 平台与开源 HIS/EMR 架构对标：Medplum、HAPI FHIR、OpenMRS 3、Bahmni、OpenEMR](2026-12-06-fhir-platforms-and-open-source-his-benchmark.md)
+- [临床互操作标准与院内集成方式：SMART App Launch、CDS Hooks、R5 Subscriptions、HL7 v2、IHE、WS/T 447/500](2026-12-06-clinical-interoperability-and-hospital-integration.md)
+- [持久化执行与细粒度授权：DBOS、Restate、Temporal、OpenFGA、SpiceDB、Cedar](2026-12-06-durable-execution-and-fine-grained-authorization.md)
+- [SQLite 生产化与可观测性：WAL 并发、Litestream、库内加密、OpenTelemetry 与 LLM 链路追踪](2026-12-06-sqlite-production-and-observability.md)
+- [AI 与语音私有化部署：vLLM、SGLang、Qwen3、PaddleOCR、FunASR、CosyVoice](2026-12-06-on-prem-ai-and-voice-deployment.md)
+- [临床智能体评测基准与患者端轻量前端：MedAgentBench、HealthBench、τ-bench、Preact](2026-12-06-clinical-agent-benchmarks-and-patient-frontend.md)
+
 ## 合成数据、模型来源与专病蓝图
 
 - [合成医院数据来源、病例真值揭示与参考映射研究](synthetic-hospital-data-sources.md)

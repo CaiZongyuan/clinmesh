@@ -28,6 +28,10 @@ _Avoid_: Tenant user, account role
 超级管理员在不改变登录身份的前提下选择的当前岗位和工作人员行动上下文。审计同时保留超级管理员 **Actor** 与被选择的工作人员。
 _Avoid_: Login identity, account switch, unrestricted impersonation
 
+**Patient Channel Session**:
+院外患者经一次性入口兑换得到的受限访问会话，作用域锁定到单一患者与单一任务态。它不是 **User Account**；患者经它发起的行为由代表该会话的系统 **Actor** 记录审计。
+_Avoid_: Patient account, patient login, patient user
+
 ## 行动与结果
 
 **Command**:

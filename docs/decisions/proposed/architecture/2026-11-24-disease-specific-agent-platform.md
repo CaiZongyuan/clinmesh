@@ -4,6 +4,8 @@ Status: proposed
 
 ## Problem
 
+> 注：本提案在 `Preview` 阶段的演进更新见同目录关联提案：[编译期可插拔临床算子注册表、纯数据专病包演进与双管线资料萃取架构](./2026-12-06-hybrid-verified-disease-pack-and-distillation-pipeline.md)（升级 `ClinicalOperatorRegistry`、院内手册离线萃取与无受控指南库锚点降级）及[纵向临床责任闭环状态机、`2+1` 黄金案例与后台事件前推双速架构](./2026-12-06-longitudinal-closure-and-event-predigestion-performance.md)（补充 `care-protocols.json`、跨日随访闭环与 `2+1` 案例矩阵）。
+
 ClinMesh 已有的专病能力，包括确定性评分、指南专题、医嘱组套、事中质控和床旁风险评估，见[临床决策支持](../../../architecture/clinical-decision-support.md)。它们都按心血管写在 TypeScript 代码里：
 - 指南专题靠病历文字匹配启用；
 - 专题、组套和科室的 ID 写成合同里的枚举；

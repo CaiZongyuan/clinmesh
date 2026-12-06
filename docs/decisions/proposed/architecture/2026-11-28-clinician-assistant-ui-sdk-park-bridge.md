@@ -4,7 +4,7 @@ Status: proposed
 
 ## Problem
 
-> 注：本提案中关于前后端审批边界与 `Clinical Risk Tier` 单一真源的分歧已收敛并部分由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；本提案继续保留前端三层渐进上下文工程与无感伴随模式（`Ambient Mode`）等后续演进讨论。
+> 注：本提案中关于前后端审批边界与 `Clinical Risk Tier` 单一真源的分歧已收敛并部分由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；面向跨时间纵向闭环的写路径收敛与后台事件预消化进一步由[统一后端 Clinical Changeset 提案流、多目标执行绑定与前端原位差异投影](./2026-12-06-unified-clinical-changeset-and-surface-projection.md)更新，本提案继续保留 `@ui-sdk/react` 只读上下文感知、导航与原位差异预览工程细则。
 
 ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 Step 3 用 `@earendil-works/pi-durable` 落地了持久化双智能体运行时（当前通过 SSE + POST 驱动）。在进入 Step 4 打通 `Clinician Assistant` 与临床工作台联动时，面临五个直接影响稳定性、医疗安全与部署兼容性的结构性矛盾：
 
