@@ -69,6 +69,7 @@ import type {
 import {
   AuthoredCasePackCompileError,
   AuthoredCasePackError,
+  ClinicalBenchmarkError,
   GoldenCaseCompileError,
   ImagingPreparationError,
   ImagingResultUnavailableError,
@@ -84,6 +85,7 @@ import {
   SyntheaIndexCaseReferenceError,
   SyntheticCaseVisitError,
   VirtualPatientError,
+  type ClinicalBenchmarkErrorCode,
   type ImagingPreparationErrorCode,
   type ImagingResultUnavailableReason,
   type InvestigationGenerationErrorCode,
@@ -99,6 +101,7 @@ import {
 export {
   AuthoredCasePackCompileError,
   AuthoredCasePackError,
+  ClinicalBenchmarkError,
   GoldenCaseCompileError,
   ImagingPreparationError,
   ImagingResultUnavailableError,
@@ -114,6 +117,7 @@ export {
   SyntheaIndexCaseReferenceError,
   SyntheticCaseVisitError,
   VirtualPatientError,
+  type ClinicalBenchmarkErrorCode,
   type ImagingPreparationErrorCode,
   type ImagingResultUnavailableReason,
   type InvestigationGenerationErrorCode,

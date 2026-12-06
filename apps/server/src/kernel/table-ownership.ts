@@ -287,6 +287,9 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile_batch: { owner: 'case-simulation' },
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
   virtual_patient_case: { owner: 'case-simulation' },
+  clinical_benchmark_run: { owner: 'case-simulation' },
+  clinical_benchmark_arm_result: { owner: 'case-simulation' },
+  skill_regression_patch: { owner: 'case-simulation' },
 
   // L3: clinical-data (Patient Record Snapshot v1 & Collaboration Trajectory v1 projections)
   clinical_export_snapshot: { owner: 'clinical-data' },
@@ -327,8 +330,11 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
 
   // L4: research (Research & Guideline Intelligence: workspace-scoped literature, topics, PICO evidence & LLM Wiki)
   research_evidence_record: { owner: 'research' },
+  research_experiment: { owner: 'research' },
+  research_model_registry: { owner: 'research' },
   research_paper: { owner: 'research' },
   research_paper_collection: { owner: 'research' },
+  research_project: { owner: 'research' },
   research_source_config: { owner: 'research' },
   research_topic: { owner: 'research' },
   research_wiki_page: { owner: 'research' },

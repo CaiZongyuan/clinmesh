@@ -73,7 +73,9 @@
     "./compute-job": "./src/compute-job.ts",
     "./data-sources": "./src/data-sources.ts",
     "./virtual-patient": "./src/virtual-patient.ts",
-    "./analytics": "./src/analytics.ts"
+    "./analytics": "./src/analytics.ts",
+    "./research-studio": "./src/research-studio.ts",
+    "./clinical-benchmark": "./src/clinical-benchmark.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

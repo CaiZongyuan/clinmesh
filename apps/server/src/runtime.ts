@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
+import { layer2VerifierVerdictSchema } from '@clinmesh/contracts/research-studio'
 import { z } from 'zod'
 import { createApp } from './app.ts'
 import { createAgentScopeResolver } from './composition/agent-scope-resolver.ts'
@@ -158,7 +159,11 @@ import {
   PharmacyService,
   createPharmacyModule,
 } from './modules/pharmacy/index.ts'
-import type { ResearchGuidelineReadPort, ResearchPort } from './modules/research/ports.ts'
+import type {
+  IsolatedResearchReviewerLlmPort,
+  ResearchGuidelineReadPort,
+  ResearchPort,
+} from './modules/research/ports.ts'
 import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
@@ -1209,15 +1214,85 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
             }))
           },
         }
+        const layer2ReviewOutputSchema = z.object({
+          verdict: layer2VerifierVerdictSchema,
+          methodologyLimitations: z.array(z.string().min(1)).max(12),
+          counterexamples: z.array(z.string().min(1)).max(12),
+          recommendations: z.array(z.string().min(1)).max(12),
+        }).strict()
+        const layer2Reviewer: IsolatedResearchReviewerLlmPort | undefined =
+          unaccountedChatCompletions !== undefined && recommendationModel !== undefined
+            ? {
+                modelId: recommendationModel,
+                async reviewIsolatedReadOnly(input) {
+                  const result = await unaccountedChatCompletions.completeJson({
+                    model: recommendationModel,
+                    schemaName: 'research_layer2_isolated_review',
+                    maxAttempts: 1,
+                    signal: AbortSignal.any([generationAbort.signal, AbortSignal.timeout(aiTimeoutMs)]),
+                    systemPrompt: [
+                      'You are an isolated, strictly read-only clinical epidemiology methodology reviewer.',
+                      'Inspect ONLY the provided frozen study protocol, locked dataset metadata, code summary, aggregate metrics, and Layer 1 deterministic checks.',
+                      'Return strict JSON with verdict ("pass" | "pass-with-limitations" | "needs-revision"), methodologyLimitations, counterexamples, and recommendations.',
+                      'Never request raw patient data, never propose writing to clinical rules or KnowledgeClaim, and never claim to override failed Layer 1 gates.',
+                    ].join('\n'),
+                    jsonSchema: {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['verdict', 'methodologyLimitations', 'counterexamples', 'recommendations'],
+                      properties: {
+                        verdict: { type: 'string', enum: ['pass', 'pass-with-limitations', 'needs-revision'] },
+                        methodologyLimitations: { type: 'array', items: { type: 'string' } },
+                        counterexamples: { type: 'array', items: { type: 'string' } },
+                        recommendations: { type: 'array', items: { type: 'string' } },
+                      },
+                    },
+                    userPayload: {
+                      protocol: input.protocol,
+                      datasetLock: input.datasetLock,
+                      analysisCodeSummary: input.analysisCodeSummary,
+                      sanitizedAggregateMetrics: input.sanitizedAggregateMetrics,
+                      subgroups: input.subgroups,
+                      layer1Checks: input.layer1Checks,
+                    },
+                  })
+                  return layer2ReviewOutputSchema.parse(JSON.parse(result.content))
+                },
+              }
+            : undefined
         return createResearchModule({
           database,
           runtimeDataDir: resolvedRuntimeDataDir,
           guidelineReadPort,
+          ...(layer2Reviewer === undefined ? {} : { layer2Reviewer }),
           onAttach: (port) => {
             research = port
+            agentRuntime.attachResearchStudioBridge({
+              searchLiterature: (actor, searchOptions) => port.unifiedSearch(actor, searchOptions),
+              listEvidence: (actor, filter) => port.listEvidence(actor, filter),
+              createEvidence: (actor, input) => port.createEvidence(actor, input),
+              listProjects: actor => port.listProjects(actor),
+              getProjectDetail: (actor, projectId) => port.getProjectDetail(actor, projectId),
+              checkProjectFeasibility: (actor, projectId, protocolOverride) => (
+                port.checkProjectFeasibility(
+                  actor,
+                  projectId,
+                  protocolOverride === undefined ? undefined : { protocolOverride },
+                )
+              ),
+              evaluateProtocolFeasibility: (actor, protocol) => port.evaluateProtocolFeasibility(actor, protocol),
+              createProject: (actor, input) => port.createProject(actor, input),
+              createExperiment: (actor, projectId, input) => port.createExperiment(actor, projectId, input),
+              verifyExperiment: (actor, experimentId, input) => (
+                port.verifyAndBundleExperiment(actor, experimentId, input)
+              ),
+              handoffAppDraft: (actor, experimentId) => port.handoffAppDraft(actor, experimentId),
+              handoffOpenArtifact: (actor, experimentId) => port.handoffOpenArtifact(actor, experimentId),
+            })
           },
           onDetach: () => {
             research = undefined
+            agentRuntime.attachResearchStudioBridge(undefined)
           },
         })
       }],
@@ -1414,6 +1489,34 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           dsap: dsapRouterPort,
           generationAbortSignal: generationAbort.signal,
           processLisOrder: input => workflow.processLisOrder(input),
+          trajectoryReader: {
+            verifyTrajectoryRef: (actor, trajectoryRef) => {
+              if (clinicalData === undefined) return false
+              const listed = clinicalData.listTrajectories({
+                actorId: 'system-benchmark-verifier',
+                workspaceId: actor.workspaceId,
+                epoch: 'epoch-1',
+                roleCode: 'administrator',
+              })
+              return listed.items.some(item => item.exportId === trajectoryRef)
+            },
+          },
+          scoreAgentOutput: ({ completedActions, requiredActions }) => {
+            if (requiredActions.length === 0) return 0
+            const requiredSet = new Set(requiredActions.map(a => a.trim().toLowerCase()).filter(a => a.length > 0))
+            if (requiredSet.size === 0) return 0
+            const completedSet = new Set(completedActions.map(a => a.trim().toLowerCase()).filter(a => a.length > 0))
+            let matched = 0
+            let extra = 0
+            for (const action of completedSet) {
+              if (requiredSet.has(action)) matched += 1
+              else extra += 1
+            }
+            const recall = matched / requiredSet.size
+            const precision = completedSet.size === 0 ? 0 : matched / (matched + extra)
+            const f1 = recall + precision === 0 ? 0 : (2 * recall * precision) / (recall + precision)
+            return Number((Math.max(0, Math.min(1, f1)) * 100).toFixed(2))
+          },
           workspaceRepo,
         }),
         createAnalyticsModule({
@@ -1481,6 +1584,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       agentMirage = undefined
       agentRuntime.attachMirageBridge(undefined)
       staleMirage.close()
+    }
+    if (!moduleHost.bootedModules.includes('research') && research !== undefined) {
+      const staleResearch = research
+      research = undefined
+      agentRuntime.attachResearchStudioBridge(undefined)
+      await staleResearch.close()
     }
     dataGovernance.syncActiveBootState({
       activeProfile: moduleHost.activeProfile,

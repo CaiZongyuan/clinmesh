@@ -9,6 +9,7 @@ import type {
   LlmWikiPage,
   LlmWikiSearchHit,
   OfflineKnowledgeCandidateDraft,
+  RESEARCH_CLINICAL_FIREWALL_NOTICE,
   ResearchPaper,
   ResearchReadingStatus,
   ResearchSourceConfig,
@@ -22,6 +23,29 @@ import type {
   UpdateResearchTopicRequest,
   UpsertLlmWikiPageRequest,
 } from '@clinmesh/contracts/research'
+import type {
+  CheckStudyFeasibilityRequest,
+  CreateResearchExperimentRequest,
+  CreateResearchProjectRequest,
+  ExperimentMetricItem,
+  ExperimentSubgroupRow,
+  Layer2VerifierVerdict,
+  LockedDatasetEntry,
+  RegisterResearchModelRequest,
+  ResearchAppDraftHandoffResponse,
+  ResearchBundleArchiveResponse,
+  ResearchExperiment,
+  ResearchModelRegistryEntry,
+  ResearchModelRegistryStatus,
+  ResearchOpenArtifactHandoffResponse,
+  ResearchProject,
+  StudyFeasibilityReport,
+  StudyProtocol,
+  UpdateResearchProjectRequest,
+  VerifierGateCheck,
+  VerifyAndBundleExperimentRequest,
+  VerifyAndBundleExperimentResponse,
+} from '@clinmesh/contracts/research-studio'
 import { createPortToken, type PortToken } from '../../kernel/index.ts'
 
 export interface ResearchActorContext {
@@ -47,6 +71,34 @@ export interface ResearchGuidelineReadPort {
   ): readonly GuidelineSearchItem[]
   sourceCount(): number
   isAvailable(): boolean
+}
+
+/**
+ * Strictly isolated, read-only input passed to the Layer 2 methodology reviewer.
+ * Contains ZERO conversation history, ZERO write tools, and ZERO raw patient rows.
+ */
+export interface IsolatedResearchReviewInput {
+  readonly protocol: StudyProtocol
+  readonly datasetLock: readonly LockedDatasetEntry[]
+  readonly analysisCodeSummary: string
+  readonly sanitizedAggregateMetrics: readonly ExperimentMetricItem[]
+  readonly subgroups: readonly ExperimentSubgroupRow[]
+  readonly layer1Checks: readonly VerifierGateCheck[]
+}
+
+export interface IsolatedResearchReviewOutput {
+  readonly verdict: Layer2VerifierVerdict
+  readonly methodologyLimitations: readonly string[]
+  readonly counterexamples: readonly string[]
+  readonly recommendations: readonly string[]
+}
+
+/**
+ * Injectable narrow port for Layer 2 isolated read-only LLM methodology review.
+ */
+export interface IsolatedResearchReviewerLlmPort {
+  readonly modelId: string
+  reviewIsolatedReadOnly(input: IsolatedResearchReviewInput): Promise<IsolatedResearchReviewOutput>
 }
 
 /**
@@ -92,6 +144,18 @@ export interface ListEvidenceFilter {
   readonly paperId?: string | undefined
   readonly reviewStatus?: 'draft' | 'reviewed' | 'rejected' | undefined
   readonly query?: string | undefined
+}
+
+export interface ListResearchModelsFilter {
+  readonly projectId?: string | undefined
+  readonly status?: ResearchModelRegistryStatus | undefined
+}
+
+export interface ResearchProjectDetailView {
+  readonly project: ResearchProject
+  readonly experiments: readonly ResearchExperiment[]
+  readonly models: readonly ResearchModelRegistryEntry[]
+  readonly clinicalFirewallNotice: typeof RESEARCH_CLINICAL_FIREWALL_NOTICE
 }
 
 export interface ResearchPort {
@@ -157,6 +221,62 @@ export interface ResearchPort {
   ): LlmWikiPage
   deleteWikiPage(actor: ResearchActorContext, slug: string): { readonly deleted: true; readonly slug: string }
 
+  // ── Phase 2: Research Studio, Research Bundles & Two-Layer Independent Verifier ──
+  listProjects(actor: ResearchActorContext): ResearchProject[]
+  getProjectDetail(actor: ResearchActorContext, projectId: string): ResearchProjectDetailView
+  createProject(actor: ResearchActorContext, input: CreateResearchProjectRequest): ResearchProject
+  updateProject(
+    actor: ResearchActorContext,
+    projectId: string,
+    patch: UpdateResearchProjectRequest,
+  ): ResearchProject
+  deleteProject(actor: ResearchActorContext, projectId: string): {
+    readonly deleted: true
+    readonly projectId: string
+    readonly clinicalFirewallNotice: typeof RESEARCH_CLINICAL_FIREWALL_NOTICE
+  }
+  evaluateProtocolFeasibility(
+    actor: ResearchActorContext,
+    protocol: StudyProtocol,
+  ): Promise<StudyFeasibilityReport>
+  checkProjectFeasibility(
+    actor: ResearchActorContext,
+    projectId: string,
+    input?: CheckStudyFeasibilityRequest,
+  ): Promise<StudyFeasibilityReport>
+  listExperiments(actor: ResearchActorContext, projectId: string): ResearchExperiment[]
+  getExperiment(actor: ResearchActorContext, experimentId: string): ResearchExperiment
+  createExperiment(
+    actor: ResearchActorContext,
+    projectId: string,
+    input: CreateResearchExperimentRequest,
+  ): ResearchExperiment
+  verifyAndBundleExperiment(
+    actor: ResearchActorContext,
+    experimentId: string,
+    input?: VerifyAndBundleExperimentRequest,
+  ): Promise<VerifyAndBundleExperimentResponse>
+  getExperimentBundle(
+    actor: ResearchActorContext,
+    experimentId: string,
+  ): Promise<ResearchBundleArchiveResponse>
+  handoffAppDraft(
+    actor: ResearchActorContext,
+    experimentId: string,
+  ): Promise<ResearchAppDraftHandoffResponse>
+  handoffOpenArtifact(
+    actor: ResearchActorContext,
+    experimentId: string,
+  ): Promise<ResearchOpenArtifactHandoffResponse>
+  listModels(
+    actor: ResearchActorContext,
+    filter?: ListResearchModelsFilter,
+  ): ResearchModelRegistryEntry[]
+  registerModel(
+    actor: ResearchActorContext,
+    input: RegisterResearchModelRequest,
+  ): ResearchModelRegistryEntry
+
   close(): Promise<void>
 }
 
@@ -164,6 +284,6 @@ export const RESEARCH_PORT: PortToken<ResearchPort> = createPortToken<ResearchPo
   'research',
   {
     owner: 'research',
-    description: 'Research & Guideline Intelligence (Unified Papers + Offline Guidelines, Evidence Records, LLM Wiki, Clinical Knowledge Firewall)',
+    description: 'Research & Guideline Intelligence, Research Studio, Research Bundles & Two-Layer Independent Verifier (Clinical Knowledge Firewall enforced)',
   },
 )

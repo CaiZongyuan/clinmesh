@@ -71,6 +71,25 @@ import type {
   DraftAssistRequest,
   DraftAssistResponse,
 } from '@clinmesh/contracts/virtual-patient'
+import type {
+  AcademicApiSourceKind,
+  CreateEvidenceRecordRequest,
+  EvidenceRecord,
+  UnifiedResearchSearchResult,
+} from '@clinmesh/contracts/research'
+import type {
+  CreateResearchExperimentRequest,
+  CreateResearchProjectRequest,
+  ResearchAppDraftHandoffResponse,
+  ResearchExperiment,
+  ResearchModelRegistryEntry,
+  ResearchOpenArtifactHandoffResponse,
+  ResearchProject,
+  StudyFeasibilityReport,
+  StudyProtocol,
+  VerifyAndBundleExperimentRequest,
+  VerifyAndBundleExperimentResponse,
+} from '@clinmesh/contracts/research-studio'
 import type { z } from 'zod'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import type { ChatCompletionsErrorCode } from '../../infrastructure/ai/openai-chat-completions.ts'
@@ -739,6 +758,89 @@ export interface AgentDataStudioToolBridgePort {
   ): Promise<DraftAssistResponse>
 }
 
+export interface AgentResearchStudioActor {
+  readonly actorId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly roleCode: string
+  readonly displayName?: string
+}
+
+export interface AgentResearchStudioToolBridgePort {
+  searchLiterature(
+    actor: AgentResearchStudioActor,
+    options: {
+      readonly query: string
+      readonly sources?: readonly AcademicApiSourceKind[] | undefined
+      readonly includeExternal?: boolean | undefined
+      readonly includeSaved?: boolean | undefined
+      readonly includeGuidelines?: boolean | undefined
+      readonly limitPerSource?: number | undefined
+      readonly population?: 'adult' | 'pediatric' | 'all-only' | undefined
+    },
+  ): Promise<UnifiedResearchSearchResult>
+  listEvidence(
+    actor: AgentResearchStudioActor,
+    filter?: {
+      readonly paperId?: string | undefined
+      readonly reviewStatus?: 'draft' | 'reviewed' | 'rejected' | undefined
+      readonly query?: string | undefined
+    },
+  ): EvidenceRecord[] | Promise<EvidenceRecord[]>
+  createEvidence(
+    actor: AgentResearchStudioActor,
+    input: CreateEvidenceRecordRequest,
+  ): EvidenceRecord | Promise<EvidenceRecord>
+  checkProjectFeasibility(
+    actor: AgentResearchStudioActor,
+    projectId: string,
+    protocolOverride?: StudyProtocol,
+  ): Promise<StudyFeasibilityReport>
+  evaluateProtocolFeasibility(
+    actor: AgentResearchStudioActor,
+    protocol: StudyProtocol,
+  ): Promise<StudyFeasibilityReport>
+  listProjects?(
+    actor: AgentResearchStudioActor,
+  ): ResearchProject[] | Promise<ResearchProject[]>
+  getProjectDetail?(
+    actor: AgentResearchStudioActor,
+    projectId: string,
+  ):
+    | {
+        readonly project: ResearchProject
+        readonly experiments: readonly ResearchExperiment[]
+        readonly models: readonly ResearchModelRegistryEntry[]
+      }
+    | Promise<{
+        readonly project: ResearchProject
+        readonly experiments: readonly ResearchExperiment[]
+        readonly models: readonly ResearchModelRegistryEntry[]
+      }>
+  createProject(
+    actor: AgentResearchStudioActor,
+    input: CreateResearchProjectRequest,
+  ): ResearchProject | Promise<ResearchProject>
+  createExperiment?(
+    actor: AgentResearchStudioActor,
+    projectId: string,
+    input: CreateResearchExperimentRequest,
+  ): ResearchExperiment | Promise<ResearchExperiment>
+  verifyExperiment(
+    actor: AgentResearchStudioActor,
+    experimentId: string,
+    input?: VerifyAndBundleExperimentRequest,
+  ): Promise<VerifyAndBundleExperimentResponse>
+  handoffAppDraft(
+    actor: AgentResearchStudioActor,
+    experimentId: string,
+  ): Promise<ResearchAppDraftHandoffResponse>
+  handoffOpenArtifact(
+    actor: AgentResearchStudioActor,
+    experimentId: string,
+  ): Promise<ResearchOpenArtifactHandoffResponse>
+}
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -806,6 +908,7 @@ export interface AgentSessionsRouterPort {
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
   attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
   attachDataStudioBridge?(bridge: AgentDataStudioToolBridgePort | undefined): void
+  attachResearchStudioBridge?(bridge: AgentResearchStudioToolBridgePort | undefined): void
   close(): Promise<void>
 }
 
@@ -925,6 +1028,7 @@ export interface AgentRuntimePort {
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
   attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
   attachDataStudioBridge?(bridge: AgentDataStudioToolBridgePort | undefined): void
+  attachResearchStudioBridge?(bridge: AgentResearchStudioToolBridgePort | undefined): void
   close(): Promise<void>
 }
 

@@ -19,7 +19,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookMarkedIcon, FolderKanbanIcon, SearchIcon, Settings2Icon, ShieldCheckIcon } from 'lucide-react'
+import { BookMarkedIcon, FlaskConicalIcon, FolderKanbanIcon, SearchIcon, Settings2Icon, ShieldCheckIcon } from 'lucide-react'
 import { useState } from 'react'
 import {
   acquireResearchWebDocument,
@@ -42,10 +42,11 @@ import {
 } from './api.ts'
 import { EvidenceWikiTab, type EvidencePrefill } from './evidence-wiki-tab.tsx'
 import { FeedLibraryTab } from './feed-library-tab.tsx'
+import { ProjectsStudioTab } from './projects-studio-tab.tsx'
 import { SourceConfigSheet, type ResearchLocale } from './source-config-sheet.tsx'
 import { TopicsTab } from './topics-tab.tsx'
 
-type ResearchTabValue = 'feed' | 'topics' | 'evidence-wiki'
+type ResearchTabValue = 'feed' | 'topics' | 'evidence-wiki' | 'projects'
 
 interface SubmittedSearchState {
   readonly query: string
@@ -61,6 +62,7 @@ export interface ResearchIntelligenceWorkspaceProps {
 export function ResearchIntelligenceWorkspace({
   locale,
   session,
+  onNavigate,
 }: ResearchIntelligenceWorkspaceProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
@@ -378,10 +380,10 @@ export function ResearchIntelligenceWorkspace({
         </Card>
       </div>
 
-      {/* Main 3 Tabs */}
+      {/* Main 4 Tabs */}
       <Tabs
         onValueChange={(val) => {
-          if (val === 'feed' || val === 'topics' || val === 'evidence-wiki') {
+          if (val === 'feed' || val === 'topics' || val === 'evidence-wiki' || val === 'projects') {
             setActiveTab(val)
           }
         }}
@@ -399,6 +401,10 @@ export function ResearchIntelligenceWorkspace({
           <TabsTrigger data-testid="research-tab-evidence-wiki" value="evidence-wiki">
             <BookMarkedIcon aria-hidden="true" className="size-4" />
             <span>{zh ? '证据库与 LLM Wiki' : 'Evidence & Wiki'}</span>
+          </TabsTrigger>
+          <TabsTrigger data-testid="research-tab-projects" value="projects">
+            <FlaskConicalIcon aria-hidden="true" className="size-4" />
+            <span>{zh ? '科研项目与复现包' : 'Projects & Bundles'}</span>
           </TabsTrigger>
         </TabsList>
 
@@ -476,6 +482,18 @@ export function ResearchIntelligenceWorkspace({
             wikiHits={wikiQuery.data?.hits}
             wikiPages={wikiPages}
           />
+        </TabsContent>
+
+        <TabsContent className="mt-3" value="projects">
+          {activeTab === 'projects' ? (
+            <ProjectsStudioTab
+              evidenceRecords={evidenceRecords}
+              locale={locale}
+              onNavigate={onNavigate}
+              savedPapers={savedPapers}
+              session={session}
+            />
+          ) : null}
         </TabsContent>
       </Tabs>
 

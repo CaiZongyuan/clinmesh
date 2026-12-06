@@ -3,6 +3,7 @@ export {
   AuthoredCasePackError,
   CASE_SIMULATION_DOMAIN_EVENTS,
   CASE_SIMULATION_PORT,
+  ClinicalBenchmarkError,
   GoldenCaseCompileError,
   ImagingPreparationError,
   ImagingResultUnavailableError,
@@ -26,6 +27,7 @@ export {
   syntheticCaseStartedPayloadSchema,
   type CaseSimulationAiPort,
   type CaseSimulationPort,
+  type ClinicalBenchmarkErrorCode,
   type DsapInpatientHost,
   type DsapInpatientOrderFact,
   type DsapOutpatientContext,
@@ -46,6 +48,23 @@ export {
 } from './ports.ts'
 
 // ── Domain Exports ──────────────────────────────────────────────────────────
+export {
+  DEFAULT_FROZEN_BENCHMARK_CASE_PACKS,
+  aggregateBenchmarkArmMetrics,
+  assertSkillPatchSafetyBoundaries,
+  computeBenchmarkComparisonSummary,
+  defaultScoreAgentOutput,
+  evaluateHeadlessCandidatePatch,
+  evaluateSkillRegressionGate,
+  scoreBenchmarkCase,
+  scoreThreeArmBenchmark,
+  synthesizeHeadlessThreeArmEvidence,
+  type ClinicalBenchmarkAgentOutputScorer,
+  type FrozenHeadlessCaseDescriptor,
+  type HeadlessCandidatePatchInput,
+  type HeadlessPatchEvaluationResult,
+  type SkillPatchBoundaryInput,
+} from './domain/clinical-benchmark-scorer.ts'
 export { canonicalJsonHash } from './domain/canonical-json.ts'
 export {
   CASE_TRUTH_STAGES,
@@ -251,6 +270,7 @@ export {
   VirtualPatientRepository,
   type ListVirtualPatientsFilter,
 } from './infra/virtual-patient-repository.ts'
+export { ClinicalBenchmarkRepository } from './infra/clinical-benchmark-repository.ts'
 
 // ── Application Services & Outbox Handlers ──────────────────────────────────
 export {
@@ -311,6 +331,12 @@ export {
   VirtualPatientService,
   type VirtualPatientServiceDeps,
 } from './application/virtual-patient-service.ts'
+export {
+  ClinicalBenchmarkService,
+  type ClinicalBenchmarkServiceDeps,
+  type ClinicalBenchmarkServiceOptions,
+  type ClinicalBenchmarkTrajectoryReader,
+} from './application/clinical-benchmark-service.ts'
 
 // ── DSAP Runtime, Fact Ledger, Ingestion, Knowledge & Exam Services ─────────
 export {
@@ -390,6 +416,10 @@ export {
   createVirtualPatientRouter,
   type VirtualPatientRouterDeps,
 } from './http/virtual-patient-routes.ts'
+export {
+  createClinicalBenchmarkRouter,
+  type ClinicalBenchmarkRouterDeps,
+} from './http/clinical-benchmark-routes.ts'
 export {
   caseSimulationModule,
   createCaseSimulationModule,

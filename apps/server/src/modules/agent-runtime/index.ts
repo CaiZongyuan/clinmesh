@@ -14,6 +14,8 @@ export {
   type AgentApplicationsToolBridgePort,
   type AgentDataStudioActor,
   type AgentDataStudioToolBridgePort,
+  type AgentResearchStudioActor,
+  type AgentResearchStudioToolBridgePort,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentOutputScorerRouterPort,
@@ -229,6 +231,14 @@ export {
   type DataStudioToolsActor,
   type DataStudioToolsBundle,
 } from './application/data-studio-tools.ts'
+export {
+  createResearchStudioToolsBundle,
+  RESEARCH_STUDIO_SYSTEM_PROMPT_GUIDANCE,
+  RESEARCH_TOOL_MUTATION_ROLES,
+  RESEARCH_TOOL_READ_ROLES,
+  type ResearchStudioToolsActor,
+  type ResearchStudioToolsBundle,
+} from './application/research-studio-tools.ts'
 export {
   assertAgentAssetEgressAllowed,
   evaluateAgentAssetEgress,

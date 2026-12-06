@@ -236,3 +236,52 @@ export class VirtualPatientError extends Error {
     }
   }
 }
+
+export type ClinicalBenchmarkErrorCode =
+  | 'BENCHMARK_RUN_NOT_FOUND'
+  | 'INVALID_PATCH_TARGET_KIND'
+  | 'INVALID_REGRESSION_EVIDENCE'
+  | 'INVALID_TRAJECTORY_REF'
+  | 'REGRESSION_EXAM_REQUIRED'
+  | 'ROLE_NOT_ALLOWED'
+  | 'SKILL_PATCH_ALREADY_DECIDED'
+  | 'SKILL_PATCH_IMMUTABLE_BOUNDARY'
+  | 'SKILL_PATCH_NOT_FOUND'
+  | 'VIRTUAL_PATIENT_NOT_FOUND'
+
+export class ClinicalBenchmarkError extends Error {
+  readonly code: ClinicalBenchmarkErrorCode
+  readonly status: 400 | 403 | 404 | 409
+  readonly details: Record<string, unknown> | undefined
+
+  constructor(
+    code: ClinicalBenchmarkErrorCode,
+    message: string,
+    status?: 400 | 403 | 404 | 409,
+    details?: Record<string, unknown>,
+  ) {
+    super(message)
+    this.name = 'ClinicalBenchmarkError'
+    this.code = code
+    this.details = details
+    if (status !== undefined) {
+      this.status = status
+    } else if (code === 'ROLE_NOT_ALLOWED' || code === 'SKILL_PATCH_IMMUTABLE_BOUNDARY') {
+      this.status = 403
+    } else if (
+      code === 'BENCHMARK_RUN_NOT_FOUND'
+      || code === 'SKILL_PATCH_NOT_FOUND'
+      || code === 'VIRTUAL_PATIENT_NOT_FOUND'
+    ) {
+      this.status = 404
+    } else if (
+      code === 'INVALID_PATCH_TARGET_KIND'
+      || code === 'INVALID_REGRESSION_EVIDENCE'
+      || code === 'INVALID_TRAJECTORY_REF'
+    ) {
+      this.status = 400
+    } else {
+      this.status = 409
+    }
+  }
+}

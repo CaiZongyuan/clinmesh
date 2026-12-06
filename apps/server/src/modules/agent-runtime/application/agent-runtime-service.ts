@@ -4,6 +4,7 @@ import type {
   AgentLakehouseToolBridgePort,
   AgentMirageToolBridgePort,
   AgentOutputScorerRouterPort,
+  AgentResearchStudioToolBridgePort,
   AgentRuntimePort,
   AgentSessionsRouterPort,
   ArtifactsRouterPort,
@@ -57,6 +58,10 @@ export class AgentRuntimeService implements AgentRuntimePort {
 
   attachDataStudioBridge(bridge: AgentDataStudioToolBridgePort | undefined): void {
     this.agentSessions.attachDataStudioBridge?.(bridge)
+  }
+
+  attachResearchStudioBridge(bridge: AgentResearchStudioToolBridgePort | undefined): void {
+    this.agentSessions.attachResearchStudioBridge?.(bridge)
   }
 
   async close(): Promise<void> {

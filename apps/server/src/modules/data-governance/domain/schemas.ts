@@ -232,9 +232,9 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     id: 'research',
     layer: 4,
     tier: 'optional',
-    dependsOn: ['identity', 'data-governance'],
+    dependsOn: ['identity', 'data-governance', 'analytics'],
     implementedInModuleHost: true,
-    summary: 'Optional Research & Guideline Intelligence (Free Academic APIs, Offline Guidelines, Firecrawl HTTP, Evidence & LLM Wiki)',
+    summary: 'Optional Research & Guideline Intelligence, Research Studio, Research Bundles & Two-Layer Independent Verifier',
   },
 ] as const
 

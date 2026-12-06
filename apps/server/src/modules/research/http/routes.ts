@@ -17,9 +17,10 @@ import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { z, ZodError } from 'zod'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
-import { ResearchError } from '../application/research-intelligence-service.ts'
+import { ResearchError } from '../domain/errors.ts'
 import { slugifyWikiTitle } from '../domain/wiki-search.ts'
 import type { ResearchActorContext, ResearchPort } from '../ports.ts'
+import { registerResearchStudioRoutes } from './studio-routes.ts'
 
 const booleanQueryFlagSchema = z.enum(['true', 'false']).transform(v => v === 'true')
 
@@ -468,6 +469,16 @@ export function createResearchRouter(options: {
     } catch (error) {
       return handleResearchError(context, error)
     }
+  })
+
+  // --- Phase 2: Research Studio, Research Bundles & Model Registry ---
+
+  registerResearchStudioRoutes({
+    router,
+    identity,
+    research,
+    resolveActor,
+    handleError: handleResearchError,
   })
 
   return router

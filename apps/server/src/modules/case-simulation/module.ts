@@ -12,10 +12,16 @@ import { INPATIENT_PORT } from '../inpatient/ports.ts'
 import { OUTPATIENT_PORT } from '../outpatient/ports.ts'
 import { PHARMACY_PORT } from '../pharmacy/ports.ts'
 import {
+  ClinicalBenchmarkService,
+  type ClinicalBenchmarkAgentOutputScorer,
+  type ClinicalBenchmarkTrajectoryReader,
+} from './application/clinical-benchmark-service.ts'
+import {
   registerSimulationOutboxHandlers,
   SIMULATION_OUTBOX_HANDLER_KINDS,
 } from './application/simulation-outbox-handlers.ts'
 import { VirtualPatientService } from './application/virtual-patient-service.ts'
+import { createClinicalBenchmarkRouter } from './http/clinical-benchmark-routes.ts'
 import {
   createCaseSimulationDsapRouter,
   type CaseSimulationDsapRouterPort,
@@ -36,11 +42,14 @@ export interface CreateCaseSimulationModuleOptions {
   readonly ai?: CaseSimulationAiPort | undefined
   readonly aiTimeoutMs?: number | undefined
   readonly caseSimulation: CaseSimulationPort
+  readonly clinicalBenchmarks?: ClinicalBenchmarkService | undefined
   readonly database?: ClinMeshDatabase | undefined
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly dsap?: CaseSimulationDsapRouterPort | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
   readonly processLisOrder?: Parameters<typeof registerSimulationOutboxHandlers>[1]['processLisOrder']
+  readonly scoreAgentOutput?: ClinicalBenchmarkAgentOutputScorer | undefined
+  readonly trajectoryReader?: ClinicalBenchmarkTrajectoryReader | undefined
   readonly virtualPatients?: VirtualPatientService | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
@@ -128,6 +137,21 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
           virtualPatients,
         }))
       }
+      const clinicalBenchmarks = options.clinicalBenchmarks
+        ?? (resolvedDatabase === undefined
+          ? undefined
+          : new ClinicalBenchmarkService({
+              database: resolvedDatabase,
+              catalogStore: dataGovernance.catalog,
+              trajectoryReader: options.trajectoryReader,
+              scoreAgentOutput: options.scoreAgentOutput,
+            }))
+      if (clinicalBenchmarks !== undefined) {
+        context.mountRoutes('/', createClinicalBenchmarkRouter({
+          identity,
+          benchmarks: clinicalBenchmarks,
+        }))
+      }
       if (options.dsap !== undefined) {
         context.mountRoutes('/', createCaseSimulationDsapRouter({
           identity,
@@ -203,6 +227,14 @@ export const caseSimulationModule: ModuleDefinition = {
       context.mountRoutes('/', createVirtualPatientRouter({
         identity,
         virtualPatients,
+      }))
+      const clinicalBenchmarks = new ClinicalBenchmarkService({
+        database: context.unitOfWork.database,
+        catalogStore: dataGovernance.catalog,
+      })
+      context.mountRoutes('/', createClinicalBenchmarkRouter({
+        identity,
+        benchmarks: clinicalBenchmarks,
       }))
     }
 

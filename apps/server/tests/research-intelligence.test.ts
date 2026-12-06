@@ -861,8 +861,11 @@ describe('Milestone M4: Research & Guideline Intelligence Module', () => {
     expect(RESEARCH_MODULE_METADATA.tier).toBe('optional')
     expect(RESEARCH_MODULE_METADATA.ownedTables).toEqual([
       'research_evidence_record',
+      'research_experiment',
+      'research_model_registry',
       'research_paper',
       'research_paper_collection',
+      'research_project',
       'research_source_config',
       'research_topic',
       'research_wiki_page',

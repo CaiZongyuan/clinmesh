@@ -6,14 +6,31 @@ export {
 export {
   RESEARCH_PORT,
   type ListEvidenceFilter,
+  type ListResearchModelsFilter,
   type ListResearchPapersFilter,
   type ResearchActorContext,
   type ResearchGuidelineReadPort,
   type ResearchPort,
+  type ResearchProjectDetailView,
   type ResearchSecretsPort,
   type ResearchSecretsUpdate,
   type UnifiedResearchSearchOptions,
 } from './ports.ts'
+export {
+  DefaultIsolatedMethodologyReviewer,
+  IndependentVerifierService,
+  type IndependentVerifierServiceOptions,
+  type IsolatedResearchReviewInput,
+  type IsolatedResearchReviewOutput,
+  type IsolatedResearchReviewerLlmPort,
+} from './application/independent-verifier-service.ts'
+export {
+  computeCanonicalBundleSha256,
+  deriveBundleClassificationAndNature,
+  ResearchBundleService,
+  type ExpectedBundleArchiveIdentity,
+  type ResearchBundleServiceOptions,
+} from './application/research-bundle-service.ts'
 export {
   ResearchError,
   ResearchIntelligenceService,
@@ -21,11 +38,35 @@ export {
   type ResearchIntelligenceServiceOptions,
 } from './application/research-intelligence-service.ts'
 export {
+  parseCsvTextToRows,
+  ResearchStudioService,
+  type ResearchStudioServiceOptions,
+} from './application/research-studio-service.ts'
+export {
+  StudyFeasibilityService,
+  type StudyFeasibilityServiceOptions,
+} from './application/study-feasibility-service.ts'
+export {
   buildOfflineKnowledgeCandidateDraft,
   detectEvidenceContradictions,
   verifyEvidenceLocator,
   type EvidenceLocatorCheckResult,
 } from './domain/evidence-firewall.ts'
+export {
+  buildDeterministicIsolatedMethodologyReview,
+  canonicalJsonStringify,
+  evaluateLayer1DeterministicGates,
+  inspectScriptForSurveyWeightUsage,
+  normalizeMetricsForReproducibilityHash,
+  requiresSurveyWeightGate,
+  scanPythonSource,
+  stripPythonLineComments,
+  type Layer1DeterministicVerificationResult,
+  type Layer1DeterministicVerifierInput,
+  type LockedDatasetPolicyContext,
+  type ScannedPythonSource,
+  type SurveyWeightScriptInspection,
+} from './domain/independent-verifier.ts'
 export {
   computePaperCanonicalKey,
   deduplicateExternalCandidates,
@@ -37,6 +78,14 @@ export {
   normalizePmid,
   resolveRetractionStatus,
 } from './domain/paper-dedup.ts'
+export {
+  buildPlaybookCNhanesProtocol,
+  DEFAULT_RESEARCH_PYPROJECT_TOML,
+  DEFAULT_RESEARCH_UV_LOCK,
+  PLAYBOOK_C_NHANES_ANALYSIS_SCRIPT,
+  PLAYBOOK_C_NHANES_PYPROJECT_TOML,
+  PLAYBOOK_C_NHANES_UV_LOCK,
+} from './domain/playbook-templates.ts'
 export {
   hostnameMatchesAllowedDomains,
   isLoopbackHost,
@@ -55,6 +104,7 @@ export {
   tokenizeWikiQuery,
 } from './domain/wiki-search.ts'
 export { createResearchRouter } from './http/routes.ts'
+export { registerResearchStudioRoutes } from './http/studio-routes.ts'
 export { ClinicalTrialsConnector } from './infra/connectors/clinicaltrials-connector.ts'
 export {
   EuropePmcConnector,
@@ -80,6 +130,13 @@ export {
   type CreateLocalResearchSecretsPortOptions,
 } from './infra/local-file-secrets-port.ts'
 export {
+  computeMetricsReproducibilityHash,
+  executeLockedResearchScriptTwice,
+  validateResearchUvProjectConfig,
+  type LocalPythonExecutionResult,
+} from './infra/local-python-runner.ts'
+export { readParquetBytesToRows } from './infra/parquet-row-reader.ts'
+export {
   FirecrawlAdapterError,
   FirecrawlHttpAdapter,
   splitMarkdownIntoSections,
@@ -95,3 +152,4 @@ export {
   ResearchRepository,
   type PersistedNonSecretSourceConfig,
 } from './infra/research-repository.ts'
+export { ResearchStudioRepository } from './infra/research-studio-repository.ts'

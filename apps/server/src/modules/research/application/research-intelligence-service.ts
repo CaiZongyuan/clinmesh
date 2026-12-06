@@ -26,7 +26,28 @@ import {
   type UpdateResearchTopicRequest,
   type UpsertLlmWikiPageRequest,
 } from '@clinmesh/contracts/research'
+import type {
+  CheckStudyFeasibilityRequest,
+  CreateResearchExperimentRequest,
+  CreateResearchProjectRequest,
+  RegisterResearchModelRequest,
+  ResearchAppDraftHandoffResponse,
+  ResearchBundleArchiveResponse,
+  ResearchExperiment,
+  ResearchModelRegistryEntry,
+  ResearchOpenArtifactHandoffResponse,
+  ResearchProject,
+  StudyFeasibilityReport,
+  StudyProtocol,
+  UpdateResearchProjectRequest,
+  VerifyAndBundleExperimentRequest,
+  VerifyAndBundleExperimentResponse,
+} from '@clinmesh/contracts/research-studio'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
+import type { AnalyticsPort } from '../../analytics/ports.ts'
+import type { ComputePort } from '../../compute/ports.ts'
+import type { DataGovernancePort } from '../../data-governance/ports.ts'
+import { ResearchError, type ResearchErrorStatus } from '../domain/errors.ts'
 import {
   buildOfflineKnowledgeCandidateDraft,
   detectEvidenceContradictions,
@@ -66,15 +87,19 @@ import {
 } from '../infra/research-repository.ts'
 import type {
   ListEvidenceFilter,
+  ListResearchModelsFilter,
   ListResearchPapersFilter,
   ResearchActorContext,
   ResearchGuidelineReadPort,
   ResearchPort,
+  ResearchProjectDetailView,
   ResearchSecretsPort,
   UnifiedResearchSearchOptions,
 } from '../ports.ts'
+import type { IsolatedResearchReviewerLlmPort } from './independent-verifier-service.ts'
+import { ResearchStudioService } from './research-studio-service.ts'
 
-export type ResearchErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 502 | 503
+export { ResearchError, type ResearchErrorStatus }
 
 const RESEARCH_MUTATION_ROLES: ReadonlySet<string> = new Set([
   'administrator',
@@ -103,22 +128,12 @@ function assertResearchMutationRole(actor: ResearchActorContext): void {
   }
 }
 
-export class ResearchError extends Error {
-  readonly code: string
-  readonly status: ResearchErrorStatus
-  readonly details?: unknown
-
-  constructor(code: string, message: string, status: ResearchErrorStatus, details?: unknown) {
-    super(message)
-    this.name = 'ResearchError'
-    this.code = code
-    this.status = status
-    this.details = details
-  }
-}
-
 export interface ResearchIntelligenceServiceOptions {
   readonly database: ClinMeshDatabase
+  readonly dataGovernance?: DataGovernancePort | undefined
+  readonly analytics?: AnalyticsPort | undefined
+  readonly compute?: ComputePort | undefined
+  readonly layer2Reviewer?: IsolatedResearchReviewerLlmPort | undefined
   readonly guidelineReadPort?: ResearchGuidelineReadPort | undefined
   readonly secretsPort?: ResearchSecretsPort | undefined
   readonly fetchImpl?: FetchLike | undefined
@@ -141,6 +156,7 @@ export class ResearchIntelligenceService implements ResearchPort {
   readonly #connectorMinIntervalMs: number | undefined
   readonly #connectors: ReadonlyMap<AcademicApiSourceKind, LiteratureConnector>
   readonly #firecrawlAdapter: FirecrawlHttpAdapter
+  readonly #studio: ResearchStudioService
 
   constructor(options: ResearchIntelligenceServiceOptions) {
     this.#repo = new ResearchRepository(options.database)
@@ -159,6 +175,13 @@ export class ResearchIntelligenceService implements ResearchPort {
     ]
     this.#connectors = new Map(connectorList.map(c => [c.sourceKind, c]))
     this.#firecrawlAdapter = new FirecrawlHttpAdapter(this.#fetchImpl, options.dnsLookup)
+    this.#studio = new ResearchStudioService({
+      database: options.database,
+      dataGovernance: options.dataGovernance,
+      analytics: options.analytics,
+      compute: options.compute,
+      layer2Reviewer: options.layer2Reviewer,
+    })
   }
 
   getSourceConfig(actor: ResearchActorContext): ResearchSourceConfig {
@@ -873,7 +896,114 @@ export class ResearchIntelligenceService implements ResearchPort {
     return { deleted: true, slug }
   }
 
+  // --- Phase 2: Research Studio, Research Bundles & Independent Verifier ---
+
+  listProjects(actor: ResearchActorContext): ResearchProject[] {
+    return this.#studio.listProjects(actor)
+  }
+
+  getProjectDetail(actor: ResearchActorContext, projectId: string): ResearchProjectDetailView {
+    return this.#studio.getProjectDetail(actor, projectId)
+  }
+
+  createProject(actor: ResearchActorContext, input: CreateResearchProjectRequest): ResearchProject {
+    return this.#studio.createProject(actor, input)
+  }
+
+  updateProject(
+    actor: ResearchActorContext,
+    projectId: string,
+    patch: UpdateResearchProjectRequest,
+  ): ResearchProject {
+    return this.#studio.updateProject(actor, projectId, patch)
+  }
+
+  deleteProject(
+    actor: ResearchActorContext,
+    projectId: string,
+  ): {
+    readonly deleted: true
+    readonly projectId: string
+    readonly clinicalFirewallNotice: typeof RESEARCH_CLINICAL_FIREWALL_NOTICE
+  } {
+    return this.#studio.deleteProject(actor, projectId)
+  }
+
+  evaluateProtocolFeasibility(
+    actor: ResearchActorContext,
+    protocol: StudyProtocol,
+  ): Promise<StudyFeasibilityReport> {
+    return this.#studio.evaluateProtocolFeasibility(actor, protocol)
+  }
+
+  checkProjectFeasibility(
+    actor: ResearchActorContext,
+    projectId: string,
+    input?: CheckStudyFeasibilityRequest,
+  ): Promise<StudyFeasibilityReport> {
+    return this.#studio.checkProjectFeasibility(actor, projectId, input)
+  }
+
+  listExperiments(actor: ResearchActorContext, projectId: string): ResearchExperiment[] {
+    return this.#studio.listExperiments(actor, projectId)
+  }
+
+  getExperiment(actor: ResearchActorContext, experimentId: string): ResearchExperiment {
+    return this.#studio.getExperiment(actor, experimentId)
+  }
+
+  createExperiment(
+    actor: ResearchActorContext,
+    projectId: string,
+    input: CreateResearchExperimentRequest,
+  ): ResearchExperiment {
+    return this.#studio.createExperiment(actor, projectId, input)
+  }
+
+  verifyAndBundleExperiment(
+    actor: ResearchActorContext,
+    experimentId: string,
+    input?: VerifyAndBundleExperimentRequest,
+  ): Promise<VerifyAndBundleExperimentResponse> {
+    return this.#studio.verifyAndBundleExperiment(actor, experimentId, input)
+  }
+
+  getExperimentBundle(
+    actor: ResearchActorContext,
+    experimentId: string,
+  ): Promise<ResearchBundleArchiveResponse> {
+    return this.#studio.getExperimentBundle(actor, experimentId)
+  }
+
+  handoffAppDraft(
+    actor: ResearchActorContext,
+    experimentId: string,
+  ): Promise<ResearchAppDraftHandoffResponse> {
+    return this.#studio.handoffAppDraft(actor, experimentId)
+  }
+
+  handoffOpenArtifact(
+    actor: ResearchActorContext,
+    experimentId: string,
+  ): Promise<ResearchOpenArtifactHandoffResponse> {
+    return this.#studio.handoffOpenArtifact(actor, experimentId)
+  }
+
+  listModels(
+    actor: ResearchActorContext,
+    filter?: ListResearchModelsFilter,
+  ): ResearchModelRegistryEntry[] {
+    return this.#studio.listModels(actor, filter)
+  }
+
+  registerModel(
+    actor: ResearchActorContext,
+    input: RegisterResearchModelRequest,
+  ): ResearchModelRegistryEntry {
+    return this.#studio.registerModel(actor, input)
+  }
+
   async close(): Promise<void> {
-    // No long-lived external pool to close in Phase 1
+    // No long-lived external pool to close
   }
 }
