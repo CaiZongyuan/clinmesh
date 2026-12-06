@@ -290,10 +290,10 @@ export function BundleInspectorDrawer({
                 }}
                 value={selectedFile}
               >
-                <TabsList className="flex h-auto! w-full flex-wrap justify-start gap-1">
+                <TabsList className="flex h-auto! w-full flex-wrap justify-start gap-1 p-1.5">
                   {availableFiles.map(filePath => (
                     <TabsTrigger
-                      className="text-xs"
+                      className="h-auto! flex-none px-2 py-1 text-xs"
                       data-testid={`bundle-file-tab-${filePath.replace(/[^a-zA-Z0-9]+/g, '-')}`}
                       key={filePath}
                       value={filePath}
