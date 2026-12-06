@@ -66,6 +66,10 @@ _Avoid_: Editable prompt output, Case revision, overwrite
 由版本固定的 **Patient Persona** 驱动、可供参与者完成诊疗流程的患者表现。**Virtual Patient** 不是真实患者，也不等同于 **Scenario** 或医院患者身份。
 _Avoid_: Real patient, chatbot, Scenario
 
+**Virtual Patient Case**:
+按“真实开源临床骨架 + 中文本土化身份与 `990000` 合成身份证包装 + **Patient Persona** 与冻结 **Case Truth** 及可选素材绑定”三段式构建的跨 **Epoch** 虚拟患者病例定义；显式标记 **Data Nature** 为 `mixed` 或 `simulated`，可一键编译物化为当前 **Epoch** 的 **Case Run** 或导出为 **Case Pack**，严禁静默混入真实观测科研统计或模型训练。
+_Avoid_: Observed cohort patient, real EHR record, physiological simulator
+
 ## 结果解析、素材绑定与评测主体
 
 **Investigation Generation Capability**:

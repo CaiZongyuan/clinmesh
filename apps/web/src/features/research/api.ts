@@ -35,6 +35,7 @@ import {
   type UpsertLlmWikiPageRequest,
 } from '@clinmesh/contracts/research'
 import { z } from 'zod'
+import { resolveApiPath } from '../../shell/api-client.ts'
 
 export class ResearchApiError extends Error {
   readonly code: string
@@ -58,12 +59,12 @@ const apiErrorEnvelopeSchema = z.object({
   }).optional(),
 })
 
-async function requestJson<T>(
+export async function requestResearchJson<T>(
   input: string,
   init: RequestInit | undefined,
   schema: z.ZodType<T>,
 ): Promise<T> {
-  const response = await fetch(input, {
+  const response = await fetch(resolveApiPath(input), {
     credentials: 'same-origin',
     ...init,
     headers: {
@@ -122,7 +123,7 @@ export function searchUnifiedResearch(
   if (params.includeSaved === false) qs.set('includeSaved', 'false')
   if (params.includeGuidelines === false) qs.set('includeGuidelines', 'false')
   if (params.limit !== undefined) qs.set('limit', String(params.limit))
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/search?${qs.toString()}`,
     { method: 'GET', ...(signal ? { signal } : {}) },
     unifiedResearchSearchResultSchema,
@@ -130,7 +131,7 @@ export function searchUnifiedResearch(
 }
 
 export function listResearchTopics(signal?: AbortSignal): Promise<{ topics: ResearchTopic[] }> {
-  return requestJson(
+  return requestResearchJson(
     '/api/research/v1/topics',
     { method: 'GET', ...(signal ? { signal } : {}) },
     listResearchTopicsResponseSchema,
@@ -138,7 +139,7 @@ export function listResearchTopics(signal?: AbortSignal): Promise<{ topics: Rese
 }
 
 export function createResearchTopic(input: CreateResearchTopicRequest): Promise<ResearchTopic> {
-  return requestJson(
+  return requestResearchJson(
     '/api/research/v1/topics',
     { method: 'POST', body: JSON.stringify(input) },
     researchTopicSchema,
@@ -149,7 +150,7 @@ export function updateResearchTopic(
   topicId: string,
   input: UpdateResearchTopicRequest,
 ): Promise<ResearchTopic> {
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/topics/${encodeURIComponent(topicId)}`,
     { method: 'PATCH', body: JSON.stringify(input) },
     researchTopicSchema,
@@ -157,7 +158,7 @@ export function updateResearchTopic(
 }
 
 export function deleteResearchTopic(topicId: string): Promise<{ deleted: true; topicId: string }> {
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/topics/${encodeURIComponent(topicId)}`,
     { method: 'DELETE' },
     z.object({ deleted: z.literal(true), topicId: z.string() }),
@@ -165,7 +166,7 @@ export function deleteResearchTopic(topicId: string): Promise<{ deleted: true; t
 }
 
 export function syncResearchTopic(topicId: string): Promise<SyncResearchTopicResponse> {
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/topics/${encodeURIComponent(topicId)}/sync`,
     { method: 'POST', body: JSON.stringify({}) },
     syncResearchTopicResponseSchema,
@@ -187,7 +188,7 @@ export function listResearchPapers(
   if (filter?.q) qs.set('q', filter.q)
   if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/papers${suffix}`,
     { method: 'GET', ...(signal ? { signal } : {}) },
     listResearchPapersResponseSchema,
@@ -197,7 +198,7 @@ export function listResearchPapers(
 export function saveResearchPaper(
   input: SaveResearchPaperRequest,
 ): Promise<{ paper: ResearchPaper; action: 'inserted' | 'updated' | 'deduplicated' }> {
-  return requestJson(
+  return requestResearchJson(
     '/api/research/v1/papers',
     { method: 'POST', body: JSON.stringify(input) },
     z.object({
@@ -211,7 +212,7 @@ export function updateResearchPaperStatus(
   paperId: string,
   input: UpdatePaperStatusRequest,
 ): Promise<ResearchPaper> {
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/papers/${encodeURIComponent(paperId)}/status`,
     { method: 'PATCH', body: JSON.stringify(input) },
     researchPaperSchema,
@@ -219,7 +220,7 @@ export function updateResearchPaperStatus(
 }
 
 export function acquireResearchWebDocument(input: AcquireWebRequest): Promise<AcquireWebResponse> {
-  return requestJson(
+  return requestResearchJson(
     '/api/research/v1/acquire/web',
     { method: 'POST', body: JSON.stringify(input) },
     acquireWebResponseSchema,
@@ -239,7 +240,7 @@ export function listEvidenceRecords(
   if (filter?.reviewStatus) qs.set('reviewStatus', filter.reviewStatus)
   if (filter?.q) qs.set('q', filter.q)
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/evidence${suffix}`,
     { method: 'GET', ...(signal ? { signal } : {}) },
     listEvidenceRecordsResponseSchema,
@@ -247,7 +248,7 @@ export function listEvidenceRecords(
 }
 
 export function createEvidenceRecord(input: CreateEvidenceRecordRequest): Promise<EvidenceRecord> {
-  return requestJson(
+  return requestResearchJson(
     '/api/research/v1/evidence',
     { method: 'POST', body: JSON.stringify(input) },
     evidenceRecordSchema,
@@ -258,7 +259,7 @@ export function updateEvidenceRecord(
   evidenceId: string,
   input: UpdateEvidenceRecordRequest,
 ): Promise<EvidenceRecord> {
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/evidence/${encodeURIComponent(evidenceId)}`,
     { method: 'PATCH', body: JSON.stringify(input) },
     evidenceRecordSchema,
@@ -268,7 +269,7 @@ export function updateEvidenceRecord(
 export function exportOfflineKnowledgeCandidateDraft(
   evidenceId: string,
 ): Promise<OfflineKnowledgeCandidateDraft> {
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/evidence/${encodeURIComponent(evidenceId)}/offline-candidate-draft`,
     { method: 'GET' },
     offlineKnowledgeCandidateDraftSchema,
@@ -284,7 +285,7 @@ export function listLlmWikiPages(
   clinicalFirewallNotice: 'exploratory-research-only'
 }> {
   const qs = query && query.trim().length > 0 ? `?q=${encodeURIComponent(query.trim())}` : ''
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/wiki${qs}`,
     { method: 'GET', ...(signal ? { signal } : {}) },
     listLlmWikiResponseSchema,
@@ -295,7 +296,7 @@ export function upsertLlmWikiPage(
   slug: string,
   input: UpsertLlmWikiPageRequest,
 ): Promise<LlmWikiPage> {
-  return requestJson(
+  return requestResearchJson(
     `/api/research/v1/wiki/${encodeURIComponent(slug)}`,
     { method: 'PUT', body: JSON.stringify(input) },
     llmWikiPageSchema,
@@ -303,7 +304,7 @@ export function upsertLlmWikiPage(
 }
 
 export function getResearchSourceConfig(signal?: AbortSignal): Promise<ResearchSourceConfig> {
-  return requestJson(
+  return requestResearchJson(
     '/api/research/v1/sources/config',
     { method: 'GET', ...(signal ? { signal } : {}) },
     researchSourceConfigSchema,
@@ -313,7 +314,7 @@ export function getResearchSourceConfig(signal?: AbortSignal): Promise<ResearchS
 export function updateResearchSourceConfig(
   input: UpdateResearchSourceConfigRequest,
 ): Promise<ResearchSourceConfig> {
-  return requestJson(
+  return requestResearchJson(
     '/api/research/v1/sources/config',
     { method: 'PUT', body: JSON.stringify(input) },
     researchSourceConfigSchema,

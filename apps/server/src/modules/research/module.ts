@@ -1,6 +1,5 @@
 import type { ClinMeshDatabase, ModuleDefinition } from '../../kernel/index.ts'
 import { ANALYTICS_PORT } from '../analytics/ports.ts'
-import { COMPUTE_PORT } from '../compute/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import type { IsolatedResearchReviewerLlmPort } from './application/independent-verifier-service.ts'
@@ -59,9 +58,6 @@ export function createResearchModule(options: CreateResearchModuleOptions): Modu
       const analytics = context.ports.has(ANALYTICS_PORT)
         ? context.ports.resolve(ANALYTICS_PORT)
         : undefined
-      const compute = context.ports.has(COMPUTE_PORT)
-        ? context.ports.resolve(COMPUTE_PORT)
-        : undefined
       const secretsPort = options.secretsPort
         ?? (options.runtimeDataDir
           ? createLocalResearchSecretsPort({ runtimeDataDir: options.runtimeDataDir })
@@ -70,7 +66,6 @@ export function createResearchModule(options: CreateResearchModuleOptions): Modu
         database: options.database,
         dataGovernance,
         analytics,
-        compute,
         layer2Reviewer: options.layer2Reviewer,
         guidelineReadPort: options.guidelineReadPort,
         secretsPort,

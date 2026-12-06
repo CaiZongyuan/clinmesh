@@ -36,6 +36,18 @@ _Avoid_: Sensitivity tag, file permission, encryption flag
 随去标识临床或科研 **Data Asset** 一同登记的来源合规与去标识声明，证明该资产不含可直接识别自然人的原始受保护健康信息。
 _Avoid_: Privacy policy, consent form, raw PHI waiver
 
+**Data Nature**:
+描述 **Data Asset** 观测真实性属性的正交分类，区分真实观测数据（`observed`）、纯合成或模拟数据（`simulated`）、真实骨架与本土化或仿真混合数据（`mixed`）以及标准参考字典（`reference`）；它与来源合规分级 **Data Classification** 独立，严禁将 `simulated` 或 `mixed` 资产静默混入真实观测科研或模型训练。
+_Avoid_: Data Classification, Provenance, Data Lineage
+
+**Field Derivation**:
+描述数据字段生成方式的列级真实性元数据，区分原始观测（`observed`）、标准化归一（`normalized`）、公式派生（`derived`）、统计插补（`imputed`）、人工标注（`annotated`）与合成生成（`synthetic`）；用于在 **Data Contract** 与分析前拦截含合成列或派生标签的字段进入真实观测统计。
+_Avoid_: Column type, Data Lineage, Provenance
+
+**Data Usage Policy**:
+绑定于 **Data Asset** 的声明式用途权限策略，分别约束读取、分析、模型外发（`llmEgress`）、远端计算、模型训练、导出与再分发七类操作；经务实 Policy Gateway 结合四项永久硬红线与工作区级 `advisory` / `strict` 外发模式及模型 `egressZone` 统一执行。
+_Avoid_: RBAC role, file permission, license text
+
 ## 分层数据包与医院装配
 
 **Reference Data Release**:
@@ -65,6 +77,14 @@ _Avoid_: Monolithic zip, Data Pack, Scenario
 **App Package**:
 按内容寻址打包的不可变应用便携包（`app-package`），封装 **App Manifest**、页面与可选沙箱源码、**Analytical Query** 定义与版本依赖声明，严禁包含患者临床记录、`Case Truth` 或凭据；导入后一律落为当前用户个人草稿。
 _Avoid_: Operational backup, Patient data export, Disease Pack
+
+**Patient Record Snapshot**:
+按内容寻址冻结且跨 **Epoch** 不可变的患者纵向只读投影包（`clinmesh.patient-record.v1`），按七阶段临床时间轴与 `occurredAt` / `recordedAt` / `availableAt` 三时间戳封装 FHIR 资源、问诊记录、字段来源清单与媒体哈希引用，强制剥离 **Case Truth** 与凭据；用于科研与归档投影，不作为第二套可写病历库。
+_Avoid_: Live EHR, operational backup, Case Pack
+
+**Research Bundle**:
+经两层 **Independent Verifier** 校验通过后按内容寻址发布的跨 **Epoch** 不可变科研复现包（`packKind: 'research-bundle'`、`clinmesh.research-bundle.v1`），封装研究方案、锁定数据集哈希、分析脚本、锁环境清单、规范化指标产物与验证报告；永久标为探索性科研域（`exploratory-research-only`），严禁自动写入临床 **Knowledge Package** 或诊疗规则。
+_Avoid_: Knowledge Package, Clinical Document, Disease Pack, unverified notebook
 
 **Analytical Query**:
 绑定受权临床读模型或 **Clinical Lakehouse** 视图、带显式 **Data Lineage**、统计比率口径与参数契约的可复现声明式查询定义，永不暴露 `Case Truth` 或 `Hidden Fact`。
@@ -103,3 +123,17 @@ _Avoid_: Diagnostic report, report version, draft
 **Slide Asset**:
 病理素材清单登记的一张去标识真实 H&E 数字切片及其来源、许可、层级参数、完整性哈希、来源临床字段与 **Report Content Revision**，独立于 **Imaging Asset** 安装与维护。
 _Avoid_: Whole slide file, label image, pathology report, Imaging Asset
+
+## 科研情报与独立校验
+
+**Evidence Record**:
+从外部学术论文或离线医学指南中抽取、绑定原文定位锚点（`sourceLocator`）与 PICO 要素的结构化探索性科研证据条目；强制标记 `exploratory-research-only`，与临床 **Knowledge Package**、临床质控或诊疗决策规则保持物理与权限硬隔离。
+_Avoid_: Knowledge Claim, Clinical Guideline, Disease Pack rule
+
+**LLM Wiki**:
+科研工作室面向特定研究专题按需维护的探索性知识索引与综合笔记页面集合，支持全文检索与 **Evidence Record** 反链；归属探索性科研层（`exploratory-research-only`），不作为临床决策真源或权威医学指南。
+_Avoid_: Authoritative guideline, Clinical Document, Disease Pack
+
+**Independent Verifier**:
+面向临床科研实验的两层独立校验门禁：Layer 1 为 100% 纯程序确定性硬门禁（核验连接膨胀、单位编码、未来时间泄漏、患者级划分交叉、抽样权重、数据用途策略、观测数据真实性与固定快照复跑哈希），Layer 2 为隔离只读方法学审稿且永不覆写 Layer 1 失败；仅通过校验的实验可发布为不可变 **Research Bundle**。
+_Avoid_: Self-grading prompt, subjective LLM judge, Activation Gate

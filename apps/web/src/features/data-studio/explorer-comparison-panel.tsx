@@ -18,7 +18,6 @@ interface EngineSummaryRow {
   readonly latestRowCount: number | null
   readonly latestHeapMb: number | null
   readonly latestTransport: string | null
-  readonly latestDatasetKey: string | null
 }
 
 function percentile(values: readonly number[], pct: number): number | null {
@@ -73,7 +72,6 @@ export function ExplorerComparisonPanel({
         latestRowCount: latest ? latest.rowCount : null,
         latestHeapMb: latest ? latest.heapUsedMb : null,
         latestTransport: latest ? latest.transport : null,
-        latestDatasetKey: latest ? latest.datasetKey : null,
       }
     })
   }, [samples, zh])

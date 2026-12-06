@@ -28,7 +28,6 @@ import { inferEffectiveDataNature } from '@clinmesh/data-foundation/policy-evalu
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 import type { AnalyticsPort } from '../../analytics/ports.ts'
-import type { ComputePort } from '../../compute/ports.ts'
 import type { DataGovernancePort } from '../../data-governance/ports.ts'
 import { ResearchError } from '../domain/errors.ts'
 import type { LockedDatasetPolicyContext } from '../domain/independent-verifier.ts'
@@ -187,14 +186,12 @@ export interface ResearchStudioServiceOptions {
   readonly database: ClinMeshDatabase
   readonly dataGovernance?: DataGovernancePort | undefined
   readonly analytics?: AnalyticsPort | undefined
-  readonly compute?: ComputePort | undefined
   readonly layer2Reviewer?: IsolatedResearchReviewerLlmPort | undefined
 }
 
 export class ResearchStudioService {
   readonly #repo: ResearchStudioRepository
   readonly #dataGovernance: DataGovernancePort | undefined
-  readonly #compute: ComputePort | undefined
   readonly #feasibilityService: StudyFeasibilityService
   readonly #verifierService: IndependentVerifierService
   readonly #bundleService: ResearchBundleService
@@ -202,7 +199,6 @@ export class ResearchStudioService {
   constructor(options: ResearchStudioServiceOptions) {
     this.#repo = new ResearchStudioRepository(options.database)
     this.#dataGovernance = options.dataGovernance
-    this.#compute = options.compute
     this.#feasibilityService = new StudyFeasibilityService({
       dataGovernance: options.dataGovernance,
       analytics: options.analytics,
@@ -224,10 +220,6 @@ export class ResearchStudioService {
         }
       },
     })
-  }
-
-  get hasComputeRuntime(): boolean {
-    return this.#compute !== undefined
   }
 
   // ── Projects ──────────────────────────────────────────────────────────────

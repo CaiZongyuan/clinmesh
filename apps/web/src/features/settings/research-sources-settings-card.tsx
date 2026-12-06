@@ -93,6 +93,10 @@ export function ResearchSourcesSettingsCard({
     setFirecrawlEnabled(config.firecrawl.enabled)
     setFirecrawlBaseUrl(config.firecrawl.baseUrl ?? 'http://127.0.0.1:3002')
     setFirecrawlDomains(config.firecrawl.allowedDomains.join(', '))
+    setPubmedApiKey('')
+    setClearPubmedKey(false)
+    setFirecrawlApiKey('')
+    setClearFirecrawlKey(false)
   }, [config])
 
   const saveMutation = useMutation({

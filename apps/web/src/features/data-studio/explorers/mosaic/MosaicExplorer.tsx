@@ -360,7 +360,26 @@ export default function MosaicExplorer({
       dataset.columns,
       handleConnectorQueryCompleted,
     )
+    let tornDown = false
     const coordinator = new Coordinator(connector, {
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        log: () => undefined,
+        warn: (...args) => {
+          if (!tornDown) console.warn(...args)
+        },
+        error: (...args) => {
+          if (tornDown) return
+          const first = args[0]
+          const message = first instanceof Error ? first.message : String(first ?? '')
+          if (message.includes('Cleared')) return
+          console.error(...args)
+        },
+        group: () => undefined,
+        groupCollapsed: () => undefined,
+        groupEnd: () => undefined,
+      },
       cache: true,
       consolidate: true,
       preagg: { enabled: false },
@@ -422,6 +441,7 @@ export default function MosaicExplorer({
     }
 
     return () => {
+      tornDown = true
       coordinator.clear({ clients: true, cache: true })
       host.replaceChildren()
     }

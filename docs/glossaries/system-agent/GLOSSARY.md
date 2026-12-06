@@ -50,6 +50,10 @@ _Avoid_: Timeout, retryable failure
 一次场景运行中按顺序保存的观察动作、**Command** 尝试、结果和 **Effect** 引用。它用于回放和过程分析，不等同于 **Audit Event**、**Provenance** 或应用日志。
 _Avoid_: Audit Event, Provenance, application log, chain-of-thought
 
+**Collaboration Trajectory**:
+按内容寻址冻结且跨 **Epoch** 不可变的轻量人机协作轨迹投影（`clinmesh.trajectory.v1`），按需归并 **Action Trace**、智能体会话与用量指标、问诊记录、审批决策及 **Staged Draft** 人工字段改写 Diff，显式记录 `initiatorRef` / `executorRef` / `approverRef` 并永久剥离模型私有思维链与未揭示 **Case Truth**。
+_Avoid_: Raw clickstream, model chain-of-thought log, Audit Event
+
 ## 互操作与审计
 
 **FHIR Projection**:
@@ -133,6 +137,10 @@ _Avoid_: Plugin, Disease Pack, Generative Widget, Mini-HIS
 **App Manifest**:
 经 schema 校验的 **Clinical Application** 唯一声明式定义，描述导航、页面、原生与沙箱区块、数据绑定、所需权限声明与白名单 **Operation Surface** 动作；实际运行权限由服务端按当前 **Actor** 裁决。
 _Avoid_: Source code bundle, RBAC policy, Disease Pack manifest
+
+**Compute Job**:
+由统一计算运行时持久管理、带租约恢复、可取消且将执行退出码与产物校验发布解耦的按需计算作业（`clinmesh.job.v1`）；当前支持受控 SQL、本地锁定 `uv`/Python 与容器隔离 Provider，计算子进程零直连主业务 SQLite，产出须经校验后方可发布为受治理 **Data Asset**。
+_Avoid_: Ad-hoc shell script, interactive notebook server, synchronous HIS Command
 
 ## 本体与文档投影建模
 

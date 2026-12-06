@@ -436,7 +436,7 @@ export function SourceConfigSheet({
           <Button
             data-agent-confirm=""
             data-testid="save-source-config-btn"
-            disabled={saving}
+            disabled={saving || !isAdmin}
             onClick={handleSubmit}
             type="button"
           >

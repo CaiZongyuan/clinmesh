@@ -45,7 +45,6 @@ import type {
 } from '@clinmesh/contracts/research-studio'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 import type { AnalyticsPort } from '../../analytics/ports.ts'
-import type { ComputePort } from '../../compute/ports.ts'
 import type { DataGovernancePort } from '../../data-governance/ports.ts'
 import { ResearchError, type ResearchErrorStatus } from '../domain/errors.ts'
 import {
@@ -132,7 +131,6 @@ export interface ResearchIntelligenceServiceOptions {
   readonly database: ClinMeshDatabase
   readonly dataGovernance?: DataGovernancePort | undefined
   readonly analytics?: AnalyticsPort | undefined
-  readonly compute?: ComputePort | undefined
   readonly layer2Reviewer?: IsolatedResearchReviewerLlmPort | undefined
   readonly guidelineReadPort?: ResearchGuidelineReadPort | undefined
   readonly secretsPort?: ResearchSecretsPort | undefined
@@ -179,7 +177,6 @@ export class ResearchIntelligenceService implements ResearchPort {
       database: options.database,
       dataGovernance: options.dataGovernance,
       analytics: options.analytics,
-      compute: options.compute,
       layer2Reviewer: options.layer2Reviewer,
     })
   }
