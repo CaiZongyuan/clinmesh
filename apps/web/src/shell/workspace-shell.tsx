@@ -52,6 +52,7 @@ import {
   BlocksIcon,
   BotIcon,
   ChevronDownIcon,
+  DatabaseIcon,
   FlaskConicalIcon,
   LayoutDashboardIcon,
   LogOutIcon,
@@ -410,6 +411,9 @@ function UserMenu({
           <DropdownMenuItem render={<Link to="/apps" />}>
             <BlocksIcon aria-hidden="true" />{messages.appsSpace}
           </DropdownMenuItem>
+          <DropdownMenuItem render={<Link to="/data" />}>
+            <DatabaseIcon aria-hidden="true" />{messages.dataSpace}
+          </DropdownMenuItem>
           <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
           <NotificationsMenu messages={messages} />
@@ -674,6 +678,7 @@ function CompactSpaceSheet({
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
     { id: 'research', label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon },
     { id: 'apps', label: zh ? '自定义应用' : 'Clinical Apps', icon: BlocksIcon },
+    { id: 'data', label: zh ? '数据工作室' : 'Data Studio', icon: DatabaseIcon },
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
   return (
@@ -682,7 +687,7 @@ function CompactSpaceSheet({
         <SheetHeader className="border-b px-4 py-3 text-left">
           <SheetTitle className="text-sm">{zh ? '应用空间导航' : 'App Spaces'}</SheetTitle>
           <SheetDescription className="text-xs">
-            {zh ? '在临床工作台、聊天、智能体、科研与设置间快速切换。' : 'Switch between Clinical, Chat, Agents, Research, and Settings.'}
+            {zh ? '在临床工作台、聊天、智能体、科研、应用、数据工作室与设置间快速切换。' : 'Switch between Clinical, Chat, Agents, Research, Apps, Data Studio, and Settings.'}
           </SheetDescription>
         </SheetHeader>
         <div className="flex flex-col gap-1 p-3">
@@ -806,7 +811,9 @@ export function WorkspaceShell({
               ? '/research'
               : space === 'apps'
                 ? '/apps'
-                : '/settings'
+                : space === 'data'
+                  ? '/data'
+                  : '/settings'
     // Clicking another space restores its last visited path; clicking active space returns to its home.
     const target = space === activeSpace ? home : (spaceLastUrls[space] ?? home)
     handleNavigate(target)

@@ -24,6 +24,7 @@ import type { ArtifactSource } from '@clinmesh/contracts/artifacts'
 import { OPENUI_LIBRARY_VERSION } from '@clinmesh/contracts/openui'
 import type { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
+import { AnalyticsError, type AnalyticsPort } from '../../analytics/ports.ts'
 import { validateClinicalApp } from '../domain/app-validator.ts'
 import { BUILT_IN_APP_TEMPLATES, type BuiltInAppTemplate } from '../domain/built-in-apps.ts'
 import { SemanticCompileError } from '../domain/semantic-compiler.ts'
@@ -288,7 +289,8 @@ export default function CustomClinicalApp() {
 
 export class ApplicationsService implements ApplicationsPort {
   readonly #repo: ApplicationsRepository
-  readonly #engine: AnalyticalQueryEngine
+  readonly #analytics: AnalyticsPort | undefined
+  readonly #fallbackEngine: AnalyticalQueryEngine | undefined
   readonly #readPort: ApplicationsReadPort
   readonly #builtInById: ReadonlyMap<string, BuiltInAppTemplate>
   readonly #builtInCompiledCache = new Map<string, string>()
@@ -298,13 +300,17 @@ export class ApplicationsService implements ApplicationsPort {
     readonly runtimeDataDir: string
     readonly catalogStore?: DataCatalogStore | undefined
     readonly readPort: ApplicationsReadPort
+    readonly analytics?: AnalyticsPort | undefined
   }) {
     this.#repo = new ApplicationsRepository(options.database)
-    this.#engine = new AnalyticalQueryEngine({
-      runtimeDataDir: options.runtimeDataDir,
-      catalogStore: options.catalogStore,
-      readPort: options.readPort,
-    })
+    this.#analytics = options.analytics
+    this.#fallbackEngine = options.analytics === undefined
+      ? new AnalyticalQueryEngine({
+          runtimeDataDir: options.runtimeDataDir,
+          catalogStore: options.catalogStore,
+          readPort: options.readPort,
+        })
+      : undefined
     this.#readPort = options.readPort
     this.#builtInById = new Map(BUILT_IN_APP_TEMPLATES.map(t => [t.appId, t]))
   }
@@ -365,7 +371,7 @@ export class ApplicationsService implements ApplicationsPort {
       publishedManifest: published?.manifest ?? null,
       publishedSourceFiles: published?.sourceFiles ?? null,
       actorRoleCode: actor.roleCode,
-      availableModelIds: this.#engine.getAvailableModelIds(),
+      availableModelIds: this.#analytics?.getAvailableModelIds() ?? this.#fallbackEngine!.getAvailableModelIds(),
       availablePlaybookIds: playbooks,
       installedDiseasePackSpecialties: installedSpecialties,
       activeHospitalPackVersion: this.#readPort.getHospitalPackVersion({
@@ -442,7 +448,14 @@ export class ApplicationsService implements ApplicationsPort {
       .listByWorkspace(actor.workspaceId)
       .filter(summary => this.#canReadStoredApp(actor, summary))
     const builtIns = BUILT_IN_APP_TEMPLATES.map(tpl => this.#builtInSummary(tpl, actor.workspaceId))
-    const models = await this.#engine.listModels(actor)
+    let models: readonly AnalyticalModelDescriptor[] = []
+    try {
+      models = await this.listModels(actor)
+    } catch (error) {
+      if (!(error instanceof AnalyticsError && error.code === 'ANALYTICS_FORBIDDEN')) {
+        throw error
+      }
+    }
     const playbooks = this.#readPort.listPlaybooks()
     return {
       apps: [...stored, ...builtIns],
@@ -936,7 +949,12 @@ export class ApplicationsService implements ApplicationsPort {
       }
     }
     try {
-      const response = await this.#engine.executeBatch(actor, input.queries, input.includeProfile ?? false)
+      const response = this.#analytics !== undefined
+        ? await this.#analytics.executeBatch(actor, {
+            queries: input.queries,
+            includeProfile: input.includeProfile ?? false,
+          })
+        : await this.#fallbackEngine!.executeBatch(actor, input.queries, input.includeProfile ?? false)
       if (input.appId && canRecordAppTelemetry) {
         this.#repo.recordTelemetry(actor.workspaceId, input.appId, {
           eventKind: 'query_ok',
@@ -948,18 +966,30 @@ export class ApplicationsService implements ApplicationsPort {
       if (input.appId && canRecordAppTelemetry) {
         this.#repo.recordTelemetry(actor.workspaceId, input.appId, {
           eventKind: 'query_error',
-          errorCode: error instanceof SemanticCompileError ? error.code : 'QUERY_FAILED',
+          errorCode: error instanceof SemanticCompileError || error instanceof AnalyticsError
+            ? error.code
+            : 'QUERY_FAILED',
         })
       }
       if (error instanceof SemanticCompileError) {
         throw new ApplicationsError(error.code, error.message, 400)
+      }
+      if (error instanceof AnalyticsError) {
+        const mappedStatus: 400 | 403 | 404 | 409 | 422 =
+          error.status === 403 || error.status === 404 || error.status === 409 || error.status === 422
+            ? error.status
+            : 400
+        throw new ApplicationsError(error.code, error.message, mappedStatus, error.details)
       }
       throw error
     }
   }
 
   async listModels(actor: ApplicationsActorContext): Promise<readonly AnalyticalModelDescriptor[]> {
-    return this.#engine.listModels(actor)
+    if (this.#analytics !== undefined) {
+      return this.#analytics.listModels(actor)
+    }
+    return this.#fallbackEngine!.listModels(actor)
   }
 
   listPlaybooks(): readonly ClinicalPlaybookSummary[] {
@@ -1219,8 +1249,11 @@ export class ApplicationsService implements ApplicationsPort {
   }
 
   async ensureSpecialtyCohortsReady(options?: { readonly allowNetworkFetch?: boolean }): Promise<readonly AnalyticalModelDescriptor[]> {
-    await this.#engine.ensureSpecialtyCohortsReady(options)
-    return this.#engine.listModels({
+    if (this.#analytics !== undefined) {
+      return this.#analytics.ensureSpecialtyCohortsReady(options)
+    }
+    await this.#fallbackEngine!.ensureSpecialtyCohortsReady(options)
+    return this.#fallbackEngine!.listModels({
       actorId: 'system:prepare',
       workspaceId: 'workspace-demo',
       epoch: 'epoch-1',
@@ -1229,6 +1262,8 @@ export class ApplicationsService implements ApplicationsPort {
   }
 
   async close(): Promise<void> {
-    await this.#engine.close()
+    if (this.#fallbackEngine !== undefined) {
+      await this.#fallbackEngine.close()
+    }
   }
 }

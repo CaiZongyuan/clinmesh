@@ -134,6 +134,10 @@ import {
   type AppBuilderToolsBundle,
 } from './app-builder-tools.ts'
 import {
+  createDataStudioToolsBundle,
+  type DataStudioToolsBundle,
+} from './data-studio-tools.ts'
+import {
   createPresentationToolsBundle,
   foldPresentationToolArgumentsForTrace,
   parseVerifiedArtifactReceipt,
@@ -143,6 +147,7 @@ import {
 import { ArtifactService } from './artifact-service.ts'
 import { ArtifactRepository } from '../infra/artifact-repository.ts'
 import { assertAgentAssetEgressAllowed } from './agent-egress-policy.ts'
+import { ANALYTICS_ALLOWED_ROLES } from '../../analytics/ports.ts'
 import type { DataGovernancePort } from '../../data-governance/ports.ts'
 import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
@@ -175,6 +180,7 @@ import {
   AgentSessionError,
   ArtifactServiceError,
   type AgentApplicationsToolBridgePort,
+  type AgentDataStudioToolBridgePort,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentScopeResolverPort,
@@ -1128,11 +1134,13 @@ export class AgentSessionService {
   readonly #openArtifactBundle: OpenArtifactToolsBundle
   readonly #optionalExplorationBundle: OptionalExplorationToolsBundle
   readonly #appBuilderBundle: AppBuilderToolsBundle
+  readonly #dataStudioBundle: DataStudioToolsBundle
   readonly #devReflection: DevReflectionRuntime
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
   readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
   readonly #applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined }
+  readonly #dataStudioBridgeRef: { current?: AgentDataStudioToolBridgePort | undefined }
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
@@ -1165,11 +1173,13 @@ export class AgentSessionService {
     openArtifactBundle: OpenArtifactToolsBundle,
     optionalExplorationBundle: OptionalExplorationToolsBundle,
     appBuilderBundle: AppBuilderToolsBundle,
+    dataStudioBundle: DataStudioToolsBundle,
     devReflection: DevReflectionRuntime,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
     lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
     applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined },
+    dataStudioBridgeRef: { current?: AgentDataStudioToolBridgePort | undefined },
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
@@ -1194,11 +1204,13 @@ export class AgentSessionService {
     this.#openArtifactBundle = openArtifactBundle
     this.#optionalExplorationBundle = optionalExplorationBundle
     this.#appBuilderBundle = appBuilderBundle
+    this.#dataStudioBundle = dataStudioBundle
     this.#devReflection = devReflection
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
     this.#lakehouseBridgeRef = lakehouseBridgeRef
     this.#applicationsBridgeRef = applicationsBridgeRef
+    this.#dataStudioBridgeRef = dataStudioBridgeRef
     this.#hisAuthByConversation = hisAuthByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
@@ -1221,6 +1233,7 @@ export class AgentSessionService {
       const mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined } = {}
       const lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined } = {}
       const applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined } = {}
+      const dataStudioBridgeRef: { current?: AgentDataStudioToolBridgePort | undefined } = {}
       const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
       const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
       const activeActorByConversation = new Map<number, string>()
@@ -1264,9 +1277,30 @@ export class AgentSessionService {
           if (harnessRef === undefined) {
             throw new Error('AGENT_SESSION_NOT_READY')
           }
-          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId as ConversationId, BACKGROUND_CONTEXT)
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
           if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
             throw new Error('APP_BUILDER_FORBIDDEN: 仅临床助手会话可调用应用构建工具。')
+          }
+          const liveActor = activeActorContextByConversation.get(conversationId)
+          const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
+          return {
+            actorId: actorId || 'unknown',
+            workspaceId: liveActor?.workspaceId ?? meta.workspaceId,
+            epoch: liveActor?.epoch ?? meta.epoch,
+            roleCode: liveActor?.roleCode ?? meta.roleCode,
+          }
+        },
+      })
+
+      const dataStudioBundle = createDataStudioToolsBundle({
+        bridgeRef: dataStudioBridgeRef,
+        resolveActor: async (conversationId) => {
+          if (harnessRef === undefined) {
+            throw new Error('AGENT_SESSION_NOT_READY')
+          }
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
+          if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
+            throw new Error('DATA_STUDIO_FORBIDDEN: 仅临床助手会话可调用数据工作室工具。')
           }
           const liveActor = activeActorContextByConversation.get(conversationId)
           const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
@@ -1647,6 +1681,7 @@ export class AgentSessionService {
       optionalExplorationBundle.mirageExtension,
       optionalExplorationBundle.lakehouseExtension,
       appBuilderBundle.extension,
+      dataStudioBundle.extension,
     ]) {
       registry.install(ext)
     }
@@ -1710,11 +1745,13 @@ export class AgentSessionService {
         openArtifactBundle,
         optionalExplorationBundle,
         appBuilderBundle,
+        dataStudioBundle,
         devReflection,
         httpDispatcherRef,
         mirageBridgeRef,
         lakehouseBridgeRef,
         applicationsBridgeRef,
+        dataStudioBridgeRef,
         hisAuthByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
@@ -1748,6 +1785,10 @@ export class AgentSessionService {
     this.#applicationsBridgeRef.current = bridge
   }
 
+  attachDataStudioBridge(bridge: AgentDataStudioToolBridgePort | undefined): void {
+    this.#dataStudioBridgeRef.current = bridge
+  }
+
   #clinicianAgentConfig(
     meta: StoredSessionMeta,
     approvedMemories: readonly StoredClinicianMemoryItem[],
@@ -1771,6 +1812,14 @@ export class AgentSessionService {
     const mirageActive = this.#mirageBridgeRef.current !== undefined
     const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
     const appBuilderActive = presentationActive && this.#applicationsBridgeRef.current !== undefined
+    const dataStudioActive = presentationActive
+      && this.#dataStudioBridgeRef.current !== undefined
+      && ANALYTICS_ALLOWED_ROLES.has(meta.roleCode)
+    const dataStudioTools = dataStudioActive
+      ? this.#dataStudioBundle.tools.filter(
+          tool => tool.name !== 'virtual_patient_draft' || meta.roleCode === 'administrator',
+        )
+      : []
     const allowedTools: ToolRegistration[] = [
       ...this.#baseAssistantTools,
       ...this.#toolSearchTools,
@@ -1785,6 +1834,7 @@ export class AgentSessionService {
       ...(mirageActive ? this.#optionalExplorationBundle.mirageTools : []),
       ...(lakehouseActive ? this.#optionalExplorationBundle.lakehouseTools : []),
       ...(appBuilderActive ? this.#appBuilderBundle.tools : []),
+      ...dataStudioTools,
       ...roleHisTools,
     ]
     const extensions: readonly Extension[] = [
@@ -1796,6 +1846,7 @@ export class AgentSessionService {
       ...(mirageActive ? [this.#optionalExplorationBundle.mirageExtension] : []),
       ...(lakehouseActive ? [this.#optionalExplorationBundle.lakehouseExtension] : []),
       ...(appBuilderActive ? [this.#appBuilderBundle.extension] : []),
+      ...(dataStudioActive ? [this.#dataStudioBundle.extension] : []),
     ]
     const combinedPresentationGuidance = presentationActive
       ? [
@@ -1805,6 +1856,9 @@ export class AgentSessionService {
           }),
           ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
           ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
+          ...(dataStudioActive
+            ? [this.#dataStudioBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]
+            : []),
         ].join('\n\n')
       : undefined
     const optionalExplorationGuidance = buildOptionalExplorationGuidance({

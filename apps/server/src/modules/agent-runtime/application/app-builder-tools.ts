@@ -5,7 +5,13 @@ import {
   appRuntimeModeSchema,
   appSourceFilesSchema,
 } from '@clinmesh/contracts/applications'
-import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable'
+import {
+  defineExtension,
+  defineTool,
+  type ConversationId,
+  type Extension,
+  type ToolRegistration,
+} from '@earendil-works/pi-durable'
 import { z } from 'zod'
 import type { AgentApplicationsActor, AgentApplicationsToolBridgePort } from '../ports.ts'
 
@@ -68,7 +74,7 @@ function formatJsonOutput(value: unknown, maxChars = 16_000): string {
 
 export function createAppBuilderToolsBundle(options: {
   readonly bridgeRef: { current?: AgentApplicationsToolBridgePort | undefined }
-  readonly resolveActor: (conversationId: number) => Promise<AppBuilderToolsActor>
+  readonly resolveActor: (conversationId: ConversationId) => Promise<AppBuilderToolsActor>
 }): AppBuilderToolsBundle {
   const requireBridge = (): AgentApplicationsToolBridgePort => {
     const bridge = options.bridgeRef.current

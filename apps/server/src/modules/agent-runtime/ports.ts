@@ -67,6 +67,10 @@ import type {
   retryConsultationReplyResponseSchema,
   sendConsultationMessageResponseSchema,
 } from '@clinmesh/contracts/his'
+import type {
+  DraftAssistRequest,
+  DraftAssistResponse,
+} from '@clinmesh/contracts/virtual-patient'
 import type { z } from 'zod'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import type { ChatCompletionsErrorCode } from '../../infrastructure/ai/openai-chat-completions.ts'
@@ -653,6 +657,88 @@ export interface AgentApplicationsToolBridgePort {
   }>
 }
 
+export interface AgentDataStudioActor {
+  readonly actorId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly roleCode: string
+  readonly displayName?: string
+}
+
+export interface AgentDataStudioToolBridgePort {
+  searchDatasets(
+    actor: AgentDataStudioActor,
+    input: {
+      readonly query?: string | undefined
+      readonly category?: string | undefined
+      readonly nature?: string | undefined
+      readonly classification?: string | undefined
+      readonly limit?: number | undefined
+    },
+  ): Promise<{
+    readonly assets: readonly {
+      readonly assetId: string
+      readonly version: string
+      readonly title: string
+      readonly description?: string | undefined
+      readonly category: string
+      readonly packKind: string
+      readonly classification: string
+      readonly nature: string
+      readonly storageFormat: string
+    }[]
+    readonly datasets: readonly {
+      readonly datasetKey: string
+      readonly sourceKind: string
+      readonly title: string
+      readonly nature: string
+      readonly classification: string
+      readonly rowCountEstimate?: number | undefined
+      readonly format?: string | undefined
+      readonly columnCount: number
+    }[]
+  }>
+  inspectDataset(
+    actor: AgentDataStudioActor,
+    input: {
+      readonly datasetKey?: string | undefined
+      readonly assetId?: string | undefined
+      readonly version?: string | undefined
+      readonly modelId?: string | undefined
+    },
+  ): Promise<{
+    readonly kind: 'catalog-asset' | 'semantic-model'
+    readonly datasetKey: string
+    readonly title: string
+    readonly description?: string | undefined
+    readonly nature: string
+    readonly classification: string
+    readonly license?: string | undefined
+    readonly attribution?: string | undefined
+    readonly storageFormat?: string | undefined
+    readonly usagePolicy?: unknown
+    readonly columns: readonly {
+      readonly name: string
+      readonly type: string
+      readonly label?: string | undefined
+    }[]
+    readonly upstreamLineage?: readonly string[] | undefined
+    readonly downstreamLineage?: readonly string[] | undefined
+  }>
+  profileAsset(
+    actor: AgentDataStudioActor,
+    input: {
+      readonly assetId: string
+      readonly version?: string | undefined
+      readonly forceRefresh?: boolean | undefined
+    },
+  ): Promise<unknown>
+  draftVirtualPatient?(
+    actor: AgentDataStudioActor,
+    input: DraftAssistRequest,
+  ): Promise<DraftAssistResponse>
+}
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -719,6 +805,7 @@ export interface AgentSessionsRouterPort {
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
   attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
+  attachDataStudioBridge?(bridge: AgentDataStudioToolBridgePort | undefined): void
   close(): Promise<void>
 }
 
@@ -837,6 +924,7 @@ export interface AgentRuntimePort {
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
   attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
+  attachDataStudioBridge?(bridge: AgentDataStudioToolBridgePort | undefined): void
   close(): Promise<void>
 }
 

@@ -5,6 +5,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@clinmesh/ui/components
 import {
   BlocksIcon,
   BotIcon,
+  DatabaseIcon,
   MessageSquareIcon,
   MicroscopeIcon,
   MoonIcon,
@@ -76,6 +77,15 @@ const MAIN_SPACE_ITEMS: readonly RailItemDef[] = [
     fullEn: 'Clinical Apps',
     shortcut: 'Alt+5',
     icon: BlocksIcon,
+  },
+  {
+    id: 'data',
+    shortZh: '数据',
+    shortEn: 'Data',
+    fullZh: '数据工作室',
+    fullEn: 'Data Studio',
+    shortcut: 'Alt+6',
+    icon: DatabaseIcon,
   },
 ]
 
@@ -161,7 +171,7 @@ export function AppRail({
         </div>
       ) : null}
 
-      {/* Main 4 Top-Level Spaces */}
+      {/* Main 6 Top-Level Spaces */}
       <div className={expanded ? 'flex w-full flex-col gap-1' : 'flex w-full flex-col items-center gap-1'}>
         {MAIN_SPACE_ITEMS.map(item => {
           const active = activeSpace === item.id

@@ -645,6 +645,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'pharmacy',
       'outpatient',
       'inpatient',
+      'analytics',
       'case-simulation',
       'clinical-data',
       'agent-runtime',

@@ -22,6 +22,7 @@ export const clinMeshModuleIdSchema = z.enum([
   'outpatient',
   'inpatient',
   'case-simulation',
+  'analytics',
   'clinical-data',
   'agent-runtime',
   'voice',

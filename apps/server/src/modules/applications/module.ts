@@ -1,5 +1,6 @@
 import type { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import type { ClinMeshDatabase, ModuleDefinition } from '../../kernel/index.ts'
+import { ANALYTICS_PORT, type AnalyticsPort } from '../analytics/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { ApplicationsService } from './application/applications-service.ts'
@@ -10,10 +11,10 @@ export const APPLICATIONS_MODULE_METADATA = {
   id: 'applications',
   layer: 4,
   tier: 'optional',
-  dependsOn: ['identity', 'data-governance'],
+  dependsOn: ['identity', 'data-governance', 'analytics'],
   ownedTables: ['app_definition', 'app_version', 'app_telemetry_event'],
   providesPorts: [APPLICATIONS_PORT],
-  consumesPorts: [IDENTITY_PORT, DATA_GOVERNANCE_PORT],
+  consumesPorts: [IDENTITY_PORT, DATA_GOVERNANCE_PORT, ANALYTICS_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 export interface CreateApplicationsModuleOptions {
@@ -21,6 +22,7 @@ export interface CreateApplicationsModuleOptions {
   readonly runtimeDataDir: string
   readonly catalogStore?: DataCatalogStore | undefined
   readonly readPort: ApplicationsReadPort
+  readonly analytics?: AnalyticsPort | undefined
   readonly onAttach?: (port: ApplicationsPort) => void
   readonly onDetach?: () => void
 }
@@ -30,11 +32,14 @@ export function createApplicationsModule(options: CreateApplicationsModuleOption
     ...APPLICATIONS_MODULE_METADATA,
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
+      const analytics = options.analytics
+        ?? (context.ports.has(ANALYTICS_PORT) ? context.ports.resolve(ANALYTICS_PORT) : undefined)
       const service = new ApplicationsService({
         database: options.database,
         runtimeDataDir: options.runtimeDataDir,
         catalogStore: options.catalogStore,
         readPort: options.readPort,
+        analytics,
       })
       context.ports.register(APPLICATIONS_PORT, service, { providerModuleId: 'applications' })
       const router = createApplicationsRouter({ identity, applications: service })
@@ -43,7 +48,7 @@ export function createApplicationsModule(options: CreateApplicationsModuleOption
       return {
         healthCheck: () => ({
           ok: true,
-          message: 'Agent-native Application Platform (Host-Native + DuckDB Semantic Analytics + esbuild TSX Sandbox)',
+          message: 'Agent-native Application Platform (Host-Native + Shared Analytics Gateway + esbuild TSX Sandbox)',
         }),
         shutdown: async () => {
           try {

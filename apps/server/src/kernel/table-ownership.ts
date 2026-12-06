@@ -16,6 +16,7 @@ export const MODULE_OWNER_IDS = [
   'outpatient',
   'inpatient',
   'case-simulation',
+  'analytics',
   'clinical-data',
   'agent-runtime',
   'voice',

@@ -534,6 +534,7 @@ describe('M3.5 Outpatient module', () => {
       'pharmacy',
       'outpatient',
       'inpatient',
+      'analytics',
       'case-simulation',
       'clinical-data',
       'agent-runtime',

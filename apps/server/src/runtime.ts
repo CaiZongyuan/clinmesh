@@ -13,6 +13,7 @@ import {
   createDrgModelExecutionOptions,
   createDrgRuntimeContextAdapter,
 } from './composition/billing-context-adapter.ts'
+import { createAnalyticsReadAdapter } from './composition/analytics-read-adapter.ts'
 import { createClinicalDataReadAdapter } from './composition/clinical-data-adapter.ts'
 import { createDiagnosticsExternalResolversAdapter } from './composition/diagnostics-context-adapter.ts'
 import { InpatientInsuranceSource } from './composition/inpatient-insurance-source.ts'
@@ -78,6 +79,10 @@ import {
   type ModelUsageScopeReadPort,
   type OpenArtifactServiceOptions,
 } from './modules/agent-runtime/index.ts'
+import {
+  createAnalyticsModule,
+  type AnalyticsPort,
+} from './modules/analytics/index.ts'
 import {
   createBillingModule,
   type BillingService,
@@ -261,6 +266,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let billingRef: BillingService | undefined
   let drgCn: DrgCnService | undefined
   let voice: VoicePort | undefined
+  let analytics: AnalyticsPort | undefined
   let applications: ApplicationsPort | undefined
   let clinicalData: ClinicalDataPort | undefined
   let compute: ComputePort | undefined
@@ -421,6 +427,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'outpatient',
       'inpatient',
       ...(drgCnEnabled ? (['drg-cn'] as const) : []),
+      'analytics',
       'case-simulation',
       'clinical-data',
       'agent-runtime',
@@ -1409,6 +1416,28 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           processLisOrder: input => workflow.processLisOrder(input),
           workspaceRepo,
         }),
+        createAnalyticsModule({
+          runtimeDataDir: resolvedRuntimeDataDir,
+          ...(options.dataGovernance?.dataDir === undefined ? {} : { dataDir: options.dataGovernance.dataDir }),
+          readPort: createAnalyticsReadAdapter({ database }),
+          protectedPaths: [
+            ...(isMemoryDb ? [] : [resolve(options.databasePath)]),
+            ...(resolvedCatalogDatabasePath === ':memory:' ? [] : [resolve(resolvedCatalogDatabasePath)]),
+            resolve(options.dataGovernance?.remoteCredentialsPath ?? join(resolvedRuntimeDataDir, 'remote-credentials.json')),
+            resolve(options.dataGovernance?.runtimeAssemblyPath ?? join(resolvedRuntimeDataDir, 'runtime-assembly.json')),
+            resolve(join(resolvedRuntimeDataDir, 'research-secrets.json')),
+            ...(options.referenceDatabasePath === undefined ? [] : [resolve(options.referenceDatabasePath)]),
+            ...(options.guidelineDatabasePath === undefined ? [] : [resolve(options.guidelineDatabasePath)]),
+          ],
+          onAttach: (port) => {
+            analytics = port
+            agentRuntime.attachDataStudioBridge(port)
+          },
+          onDetach: () => {
+            analytics = undefined
+            agentRuntime.attachDataStudioBridge(undefined)
+          },
+        }),
         createClinicalDataModule({
           database,
           readPort: createClinicalDataReadAdapter({ database }),
@@ -1679,6 +1708,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         return closePromise
       },
       billing,
+      analytics,
       applications,
       caseSimulation,
       cds,

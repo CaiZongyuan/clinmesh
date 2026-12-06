@@ -42,6 +42,7 @@ export const platformSpaceRoutes = [
   { key: 'agentsSpace', path: '/agents', icon: BotIcon },
   { key: 'researchSpace', path: '/research', icon: MicroscopeIcon },
   { key: 'appsSpace', path: '/apps', icon: BlocksIcon },
+  { key: 'dataSpace', path: '/data', icon: DatabaseIcon },
 ] as const
 
 export type PlatformSpaceSection = (typeof platformSpaceRoutes)[number]['key']
@@ -75,6 +76,7 @@ export function sectionToAppSpace(section: AppSection): AppSpaceId {
   if (section === 'agentsSpace') return 'agents'
   if (section === 'researchSpace') return 'research'
   if (section === 'appsSpace') return 'apps'
+  if (section === 'dataSpace') return 'data'
   return 'clinical'
 }
 

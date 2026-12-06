@@ -157,6 +157,14 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     summary: 'Golden Case / Case Pack materialization, Case Truth isolation, Patient Persona, Epoch reset, and simulators',
   },
   {
+    id: 'analytics',
+    layer: 3,
+    tier: 'domain',
+    dependsOn: ['identity', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Shared DuckDB Neo Analytics Gateway (read/write split, watermark cache, Semantic Compiler, Perspective Virtual Server, sandboxed Mosaic)',
+  },
+  {
     id: 'clinical-data',
     layer: 3,
     tier: 'domain',
@@ -208,7 +216,7 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     id: 'applications',
     layer: 4,
     tier: 'optional',
-    dependsOn: ['identity', 'data-governance'],
+    dependsOn: ['identity', 'data-governance', 'analytics'],
     implementedInModuleHost: true,
     summary: 'Agent-native Clinical Application Platform (Host-Native React, DuckDB Semantic Analytics, esbuild TSX Sandbox, App Package)',
   },

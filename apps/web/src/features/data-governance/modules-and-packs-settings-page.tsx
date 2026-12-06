@@ -98,6 +98,7 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   outpatient: { zh: '门诊全流程工作台', en: 'Outpatient Workflows' },
   inpatient: { zh: '住院与手术工作台', en: 'Inpatient & Surgery Workflows' },
   'case-simulation': { zh: '病例仿真与患者代理引擎', en: 'Case Simulation & Personas' },
+  analytics: { zh: '统一 DuckDB 语义分析网关', en: 'Shared DuckDB Analytics Gateway' },
   'clinical-data': { zh: '跨世代病历快照与轨迹投影', en: 'Patient Record & Trajectory Projector' },
   'agent-runtime': { zh: '临床助手与持久化智能体', en: 'Clinician Agent Runtime' },
   voice: { zh: '实时语音听写与播报', en: 'Realtime Voice STT/TTS' },

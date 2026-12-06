@@ -19,6 +19,7 @@ import {
   BotIcon,
   CheckIcon,
   ClockIcon,
+  DatabaseIcon,
   MessageSquareIcon,
   MicroscopeIcon,
   MoonIcon,
@@ -122,6 +123,10 @@ export function GlobalCommandPalette({
     event.preventDefault()
     onNavigate('/apps')
   })
+  useShortcut('alt+6', event => {
+    event.preventDefault()
+    onNavigate('/data')
+  })
 
   return (
     <CommandDialog
@@ -160,7 +165,7 @@ export function GlobalCommandPalette({
               }}
               placeholder={subpage === 'themes'
                 ? (zh ? '方向键或悬停可实时预览主题，回车应用…' : 'Use arrows or hover to preview theme live…')
-                : (zh ? '输入命令：工作台、聊天、智能体、科研、主题、设置…' : 'Jump to space, preview theme, toggle mode, or search settings…')}
+                : (zh ? '输入命令：工作台、聊天、智能体、科研、应用、数据工作室、主题、设置…' : 'Jump to space, Data Studio, preview theme, toggle mode, or search settings…')}
             />
           </div>
         </div>
@@ -270,6 +275,16 @@ export function GlobalCommandPalette({
                   <BlocksIcon aria-hidden="true" className="size-4 text-muted-foreground" />
                   <CommandItemText>{zh ? '前往自定义临床应用空间' : 'Go to Clinical Apps'}</CommandItemText>
                   <CommandShortcut shortcut="alt+5" />
+                </CommandItem>
+                <CommandItem
+                  keywords={['data', 'studio', 'catalog', 'sources', 'explorer', 'vega', 'perspective', 'mosaic', '数据', '工作室', '目录', '探索', '虚拟患者']}
+                  label={zh ? '前往数据工作室' : 'Go to Data Studio'}
+                  onSelect={() => { onNavigate('/data'); closePalette() }}
+                  value="space:data"
+                >
+                  <DatabaseIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                  <CommandItemText>{zh ? '前往数据工作室' : 'Go to Data Studio'}</CommandItemText>
+                  <CommandShortcut shortcut="alt+6" />
                 </CommandItem>
               </CommandGroup>
 

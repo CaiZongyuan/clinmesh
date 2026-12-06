@@ -146,6 +146,18 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     howToUseZh: '标准运行域（锁定开启）。所有隐藏真值与未揭示事实在此层严格隔离，绝不泄漏给医生或助手。',
     howToUseEn: 'Required runtime domain (locked ON). Strictly isolates Case Truth from clinical views and assistants.',
   },
+  analytics: {
+    titleZh: '共享分析网关与多引擎探索（L3 Domain）',
+    titleEn: 'Shared Analytics Gateway & Multi-Engine Explorer (L3 Domain)',
+    summaryZh: '提供 DuckDB Neo 读写分离查询、Watermark 缓存、语义编译、Perspective Virtual Server 与单快照隔离只读 Mosaic 网关。',
+    summaryEn: 'Provides read/write-separated DuckDB Neo queries, watermark caching, Semantic Compiler, Perspective Virtual Server, and sandboxed Mosaic gateway.',
+    exampleLabelZh: '查询通道',
+    exampleLabelEn: 'Channels',
+    exampleCodeZh: 'POST /api/analytics/v1/{semantic/batch, perspective/virtual, mosaic/query}',
+    exampleCodeEn: 'POST /api/analytics/v1/{semantic/batch, perspective/virtual, mosaic/query}',
+    howToUseZh: '标准运行域（锁定开启），由 /data 数据工作室与 /apps 临床应用共享消费。',
+    howToUseEn: 'Required runtime domain (locked ON), shared by /data Data Studio and /apps Clinical Applications.',
+  },
   'clinical-data': {
     titleZh: '临床纵向数据与协作轨迹投影（L3 Domain）',
     titleEn: 'Clinical Patient Record & Collaboration Trajectory Projections (L3 Domain)',

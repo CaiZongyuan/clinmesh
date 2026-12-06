@@ -31,7 +31,7 @@ import {
   useRouterState,
 } from '@tanstack/react-router'
 import { CircleAlertIcon, LogInIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import {
@@ -56,6 +56,8 @@ import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
 import { ResearchSpace } from './spaces/research-space.tsx'
 import { WebRuntimeProvider, type WebRuntimeOptions } from './web-runtime.tsx'
+
+const LazyDataSpace = lazy(() => import('./spaces/data-space.tsx'))
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
 import { getWorkspaceMessages } from './workspace-i18n.ts'
 import {
@@ -223,6 +225,21 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
           onNavigate={path => handleJump(path)}
           session={session.data}
         />
+      ) : effectiveSection === 'dataSpace' ? (
+        <Suspense
+          fallback={(
+            <div className="flex flex-1 flex-col gap-3 p-6">
+              <Skeleton className="h-9 w-80" />
+              <Skeleton className="h-64 w-full" />
+            </div>
+          )}
+        >
+          <LazyDataSpace
+            locale={preferences.locale}
+            onNavigate={path => handleJump(path)}
+            session={session.data}
+          />
+        </Suspense>
       ) : (
         <RoleWorkspace
           activeSection={effectiveSection}

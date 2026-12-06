@@ -39,6 +39,7 @@ export const SERVER_MODULE_LAYER_MAP: Readonly<Record<string, ServerModuleLayer>
   outpatient: 2,
   inpatient: 2,
   'case-simulation': 3,
+  analytics: 3,
   'clinical-data': 3,
   'agent-runtime': 4,
   voice: 4,
@@ -62,6 +63,7 @@ export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
   'voice',
   'settings',
   'data-governance',
+  'data-studio',
   'research',
   'applications',
 ])

@@ -10,7 +10,10 @@ export {
   createOperationClient,
   modelTaskOutcomeUnknown,
   modelUsageControlFailure,
+  type AgentApplicationsActor,
   type AgentApplicationsToolBridgePort,
+  type AgentDataStudioActor,
+  type AgentDataStudioToolBridgePort,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentOutputScorerRouterPort,
@@ -219,6 +222,13 @@ export {
   AgentRuntimeService,
   type AgentRuntimeServiceOptions,
 } from './application/agent-runtime-service.ts'
+export {
+  buildValidatedExplorerViewSpec,
+  createDataStudioToolsBundle,
+  DATA_STUDIO_SYSTEM_PROMPT_GUIDANCE,
+  type DataStudioToolsActor,
+  type DataStudioToolsBundle,
+} from './application/data-studio-tools.ts'
 export {
   assertAgentAssetEgressAllowed,
   evaluateAgentAssetEgress,
