@@ -99,6 +99,7 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
       '0133_clinical-data-projections.sql',
       '0134_research-intelligence.sql',
       '0135_compute-runtime.sql',
+      '0136_virtual-patient-cases.sql',
     ])
     preservedTables.forEach((table, index) => expect(database.driver.prepare(`SELECT * FROM ${table}`).all()).toEqual(
       table === 'charge_record'

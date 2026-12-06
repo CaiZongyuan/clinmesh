@@ -39,11 +39,14 @@ import {
   ScenarioError,
   SyntheticCaseVisitError,
 } from '../domain/errors.ts'
+import type { VirtualPatientService } from '../application/virtual-patient-service.ts'
 import type { CaseSimulationPort } from '../ports.ts'
+import { createVirtualPatientRouter } from './virtual-patient-routes.ts'
 
 export interface CaseSimulationRouterDeps {
   readonly caseSimulation: CaseSimulationPort
   readonly identity: IdentityPort
+  readonly virtualPatients?: VirtualPatientService | undefined
 }
 
 function caseSimulationErrorResponse(
@@ -539,6 +542,13 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       return caseSimulationErrorResponse(context, error)
     }
   })
+
+  if (deps.virtualPatients !== undefined) {
+    router.route('/', createVirtualPatientRouter({
+      identity,
+      virtualPatients: deps.virtualPatients,
+    }))
+  }
 
   return router
 }

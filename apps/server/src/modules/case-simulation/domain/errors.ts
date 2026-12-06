@@ -195,3 +195,44 @@ export class PathologyResultUnavailableError extends Error {
     this.reason = reason
   }
 }
+
+export type VirtualPatientErrorCode =
+  | 'DEIDENTIFICATION_ATTESTATION_REQUIRED'
+  | 'INVESTIGATION_UNSUPPORTED'
+  | 'PERSONA_DIAGNOSIS_LEAK'
+  | 'ROLE_NOT_ALLOWED'
+  | 'VIRTUAL_PATIENT_ALREADY_EXISTS'
+  | 'VIRTUAL_PATIENT_COMPILE_FAILED'
+  | 'VIRTUAL_PATIENT_EXPORT_UNAVAILABLE'
+  | 'VIRTUAL_PATIENT_NOT_FOUND'
+  | 'VIRTUAL_PATIENT_PACK_EXISTS'
+  | 'VIRTUAL_PATIENT_RESEARCH_COHORT_FORBIDDEN'
+  | 'VIRTUAL_PATIENT_VERSION_CONFLICT'
+
+export class VirtualPatientError extends Error {
+  readonly code: VirtualPatientErrorCode
+  readonly status: 400 | 403 | 404 | 409 | 503
+
+  constructor(
+    code: VirtualPatientErrorCode,
+    message: string,
+    status?: 400 | 403 | 404 | 409 | 503,
+  ) {
+    super(message)
+    this.name = 'VirtualPatientError'
+    this.code = code
+    if (status !== undefined) {
+      this.status = status
+    } else if (code === 'ROLE_NOT_ALLOWED' || code === 'VIRTUAL_PATIENT_RESEARCH_COHORT_FORBIDDEN') {
+      this.status = 403
+    } else if (code === 'VIRTUAL_PATIENT_NOT_FOUND') {
+      this.status = 404
+    } else if (code === 'DEIDENTIFICATION_ATTESTATION_REQUIRED') {
+      this.status = 400
+    } else if (code === 'VIRTUAL_PATIENT_EXPORT_UNAVAILABLE') {
+      this.status = 503
+    } else {
+      this.status = 409
+    }
+  }
+}

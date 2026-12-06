@@ -9,6 +9,15 @@ import {
   policyEvaluationRequestSchema,
   updateWorkspacePolicyRequestSchema,
 } from '@clinmesh/contracts/data-policy'
+import {
+  dataSourceKindSchema,
+  dataSourceSyncRequestSchema,
+  profileAssetRequestSchema,
+  upsertDataSourceRequestSchema,
+  type DataSourceSyncRequest,
+  type ProfileAssetRequest,
+  type UpsertDataSourceRequest,
+} from '@clinmesh/contracts/data-sources'
 import { z } from 'zod'
 import {
   CLINMESH_MODULE_IDS,
@@ -347,12 +356,27 @@ export const policyAuditQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
 }).strict()
 
+export const dataSourceListQuerySchema = z.object({
+  kind: dataSourceKindSchema.optional(),
+}).strict()
+
+export const profileAssetQuerySchema = z.object({
+  version: z.string().trim().min(1).max(128).optional(),
+}).strict()
+
 export {
+  dataSourceKindSchema,
+  dataSourceSyncRequestSchema,
   policyEvaluationRequestSchema,
+  profileAssetRequestSchema,
   updateWorkspacePolicyRequestSchema,
+  upsertDataSourceRequestSchema,
 }
 
 export type CatalogAssetsQuery = z.infer<typeof catalogAssetsQuerySchema>
+export type DataSourceListQuery = z.infer<typeof dataSourceListQuerySchema>
+export type ProfileAssetQuery = z.infer<typeof profileAssetQuerySchema>
+export type { DataSourceSyncRequest, ProfileAssetRequest, UpsertDataSourceRequest }
 export type PackListQuery = z.infer<typeof packListQuerySchema>
 export type PackVerifyRequest = z.infer<typeof packVerifyRequestSchema>
 export type PackActivateRequest = z.infer<typeof packActivateRequestSchema>

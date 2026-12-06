@@ -21,6 +21,7 @@ import {
   selectStageBucket,
   type CaseTruthStage,
 } from '../domain/truth-stage.ts'
+import { readUnconfiguredExamPolicy } from '../domain/virtual-patient-compiler.ts'
 import { InvestigationResultRepository } from '../infra/preparation-repository.ts'
 import { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
@@ -396,6 +397,7 @@ export class ExaminationResultResolver {
       .map(item => ({ resource: item, stage: readTruthStage(item) }))
     const conclusionBucket = selectStageBucket(conclusionCandidates, entry => entry.stage, stagePriority)
     const resolvedStage = selectedMetricStage ?? conclusionBucket?.stage
+    const unconfiguredExamPolicy = readUnconfiguredExamPolicy(profile.source.raw)
     const inputHash = canonicalJsonHash({
       policy: 'functional-examination-v1',
       service,
@@ -406,6 +408,9 @@ export class ExaminationResultResolver {
       history: semanticEvidence(history),
       evidence: semanticEvidence(formal),
       ...(resolvedStage === undefined ? {} : { truthStage: resolvedStage }),
+      ...(unconfiguredExamPolicy === 'adult-reference-baseline'
+        ? { unconfiguredExamPolicy }
+        : {}),
     })
     const existing = this.#snapshots.getByEvidence(workspaceId, sourceCtx.syntheticCaseId, service.id, inputHash)
     if (existing !== undefined) return { snapshotId: existing.snapshotId, content: existing.content }
@@ -494,7 +499,10 @@ export class ExaminationResultResolver {
       exactConclusion = texts[0]
     }
     if (!hasExact) {
-      if (profile.source.providerId !== 'synthea') {
+      const explicitAdultBaseline =
+        profile.source.providerId !== 'synthea'
+        && unconfiguredExamPolicy === 'adult-reference-baseline'
+      if (profile.source.providerId !== 'synthea' && !explicitAdultBaseline) {
         throw new InvestigationGenerationError(
           'INVESTIGATION_UNSUPPORTED',
           '本病例未预置该检查',
@@ -504,23 +512,25 @@ export class ExaminationResultResolver {
       if (age < 18 || age > 120 || !Number.isFinite(age)) {
         throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查成人正常基线不适用于该患者')
       }
-      if ([...hidden, ...history, ...formal].some(incompatibleBaselineMeasurement)) {
-        throw new InvestigationGenerationError(
-          'INVESTIGATION_TRUTH_INCOMPATIBLE',
-          '病例已有功能指标异常或其数值、单位与标记无法判定，不能生成正常功能检查基线',
-        )
-      }
-      if ([...hidden, ...history, ...formal].some(cardiovascular)) {
-        throw new InvestigationGenerationError(
-          'INVESTIGATION_TRUTH_INCOMPATIBLE',
-          '患者存在心血管阳性事实且无完整精确检查真值，不能生成正常报告',
-        )
-      }
-      if ([...hidden, ...history, ...formal].some(unclassifiedClinicalHistory)) {
-        throw new InvestigationGenerationError(
-          'INVESTIGATION_UNSUPPORTED',
-          '病例含尚未分类的诊断或操作证据，不能仅凭显示文字推定无心血管冲突并生成正常报告',
-        )
+      if (!explicitAdultBaseline) {
+        if ([...hidden, ...history, ...formal].some(incompatibleBaselineMeasurement)) {
+          throw new InvestigationGenerationError(
+            'INVESTIGATION_TRUTH_INCOMPATIBLE',
+            '病例已有功能指标异常或其数值、单位与标记无法判定，不能生成正常功能检查基线',
+          )
+        }
+        if ([...hidden, ...history, ...formal].some(cardiovascular)) {
+          throw new InvestigationGenerationError(
+            'INVESTIGATION_TRUTH_INCOMPATIBLE',
+            '患者存在心血管阳性事实且无完整精确检查真值，不能生成正常报告',
+          )
+        }
+        if ([...hidden, ...history, ...formal].some(unclassifiedClinicalHistory)) {
+          throw new InvestigationGenerationError(
+            'INVESTIGATION_UNSUPPORTED',
+            '病例含尚未分类的诊断或操作证据，不能仅凭显示文字推定无心血管冲突并生成正常报告',
+          )
+        }
       }
     }
     const content: InvestigationResultContent = investigationResultContentSchema.parse({

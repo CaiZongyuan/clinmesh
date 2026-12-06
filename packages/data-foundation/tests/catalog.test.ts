@@ -94,6 +94,7 @@ describe('DataCatalogStore (SQLite)', () => {
     expect(store.getAppliedMigrations()).toEqual([
       '0001_initial_data_catalog',
       '0002_data_policy_and_asset_nature',
+      '0003_data_sources_and_profiles',
     ])
 
     // Register layered Bronze -> Silver -> Gold assets with lineage

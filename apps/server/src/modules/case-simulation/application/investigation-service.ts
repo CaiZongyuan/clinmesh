@@ -47,6 +47,7 @@ import {
   selectStageBucket,
   type CaseTruthStage,
 } from '../domain/truth-stage.ts'
+import { readUnconfiguredExamPolicy } from '../domain/virtual-patient-compiler.ts'
 import type { InvestigationResultRepository } from '../infra/preparation-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
@@ -546,6 +547,32 @@ function exactObservationForDefinition(
   return selectExactObservation(hiddenResources, [definition.referenceConcept, ...definition.alternateCodings], stagePriority)
 }
 
+function isAdultAtTime(birthDate: string, authoredAt: string): boolean {
+  const age = (Date.parse(authoredAt) - Date.parse(birthDate)) / (365.2425 * 86_400_000)
+  return Number.isFinite(age) && age >= 18 && age <= 120
+}
+
+function deterministicBaselineValueInRange(
+  seedHex: string,
+  range: { readonly low?: number | undefined; readonly high?: number | undefined },
+): number | undefined {
+  const hashFraction = (Number.parseInt(seedHex.slice(0, 8), 16) >>> 0) / 0xffffffff
+  if (range.low !== undefined && range.high !== undefined && range.high >= range.low) {
+    const span = range.high - range.low
+    const raw = range.low + span * (0.3 + hashFraction * 0.4)
+    return Number(raw.toFixed(span < 5 ? 2 : 1))
+  }
+  if (range.high !== undefined && range.high > 0) {
+    const raw = range.high * (0.25 + hashFraction * 0.45)
+    return Number(raw.toFixed(range.high < 5 ? 2 : 1))
+  }
+  if (range.low !== undefined) {
+    const raw = range.low * (1.1 + hashFraction * 0.15)
+    return Number(raw.toFixed(1))
+  }
+  return undefined
+}
+
 function agentLaboratoryMetadata(
   concept: RequestedConcept,
 ): AgentLaboratoryMetadata | undefined {
@@ -653,6 +680,12 @@ export class InvestigationService {
       }
     }
     if (profile?.source.providerId === 'clinmesh-authored') {
+      if (
+        readUnconfiguredExamPolicy(profile.source.raw) === 'adult-reference-baseline'
+        && agentLaboratoryMetadata(concept) !== undefined
+      ) {
+        return { source: 'case-truth-exact', supported: true }
+      }
       return { reason: 'no-case-source', supported: false }
     }
     return this.#agentGenerationPlan(concept).capability
@@ -784,8 +817,57 @@ export class InvestigationService {
         workspaceId,
       })
     }
+    const unconfiguredExamPolicy = readUnconfiguredExamPolicy(profile.source.raw)
     if (profile.source.providerId === 'clinmesh-authored') {
-      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+      if (unconfiguredExamPolicy !== 'adult-reference-baseline') {
+        throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+      }
+      if (!isAdultAtTime(profile.demographics.birthDate, materializedRow.authored_at)) {
+        throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '检验成人参考基线不适用于该患者')
+      }
+      const baselineMetadata = agentLaboratoryMetadata(requestedConcept)
+      if (baselineMetadata === undefined) {
+        throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '该检验缺少成人参考区间，无法生成确定性基线')
+      }
+      const baselineInputHash = canonicalJsonHash({
+        ...baseInput,
+        unconfiguredExamPolicy,
+      })
+      const existingBaseline = this.#results.getByEvidence(
+        workspaceId,
+        materializedRow.synthetic_case_id,
+        materializedRow.catalog_item_id,
+        baselineInputHash,
+      )
+      if (existingBaseline !== undefined) return existingBaseline
+      const baselineValue = deterministicBaselineValueInRange(baselineInputHash, baselineMetadata.referenceRange)
+      if (baselineValue === undefined) {
+        throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '该检验缺少有效成人参考区间')
+      }
+      const content = investigationResultContentSchema.parse({
+        conclusion: '检验结果处于成人参考区间内（确定性合成成人基线）。',
+        results: [{
+          code: requestedConcept.code,
+          display: requestedConcept.display,
+          interpretation: interpretationFor(baselineValue, baselineMetadata.referenceRange),
+          referenceRange: baselineMetadata.referenceRange,
+          source: 'adult-reference-baseline',
+          unit: baselineMetadata.unit,
+          value: baselineValue,
+        }],
+      })
+      return this.#freeze({
+        caseId: materializedRow.synthetic_case_id,
+        catalogItemId: materializedRow.catalog_item_id,
+        content,
+        inputHash: baselineInputHash,
+        model: null,
+        promptHash: null,
+        promptVersion: null,
+        requestedConcept,
+        source: 'adult-reference-baseline',
+        workspaceId,
+      })
     }
     const agentPlan = this.#agentGenerationPlan(requestedConcept)
     if (!('metadata' in agentPlan) || this.#provider === undefined || this.#model === undefined) {
@@ -951,11 +1033,17 @@ export class InvestigationService {
       row.patient_id,
       row.encounter_id,
     )
+    const unconfiguredExamPolicy = readUnconfiguredExamPolicy(profile.source.raw)
     const missing = service.reportDefinition.results.filter(
       definition => !exactResults.has(definition.referenceConcept.code),
     )
     if (profile.source.providerId === 'clinmesh-authored' && missing.length > 0) {
-      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+      if (unconfiguredExamPolicy !== 'adult-reference-baseline') {
+        throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+      }
+      if (!isAdultAtTime(profile.demographics.birthDate, row.authored_at)) {
+        throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '检验成人参考基线不适用于该患者')
+      }
     }
     if (adultRuleError !== undefined) {
       throw new InvestigationGenerationError('INVESTIGATION_OUTPUT_INVALID', adultRuleError.message)
@@ -972,11 +1060,87 @@ export class InvestigationService {
       requestedService: service,
       selectedAdultRules: [...adultRules.entries()],
       ...(selectedTruthStages.length === 0 ? {} : { selectedTruthStages }),
+      ...(unconfiguredExamPolicy === 'adult-reference-baseline'
+        ? { unconfiguredExamPolicy }
+        : {}),
       sourceHash: syntheticCase.sourceHash,
     }
     const agentMissing = missing.filter(
       definition => !adultRules.has(definition.referenceConcept.id),
     )
+    if (
+      profile.source.providerId === 'clinmesh-authored'
+      && unconfiguredExamPolicy === 'adult-reference-baseline'
+      && agentMissing.length > 0
+    ) {
+      const inputHash = canonicalJsonHash(basePayload)
+      const existing = this.#results.getByEvidence(
+        workspaceId,
+        row.synthetic_case_id,
+        row.catalog_item_id,
+        inputHash,
+      )
+      if (existing !== undefined) return existing
+      const synthesizedResults = new Map<string, InvestigationResultContent['results'][number]>()
+      for (const definition of missing) {
+        const rule = adultRules.get(definition.referenceConcept.id)
+        if (rule !== undefined) {
+          synthesizedResults.set(
+            definition.referenceConcept.code,
+            generateAdultReferenceResult({
+              definition,
+              inputHash,
+              rule,
+              serviceVersion: service.version,
+            }),
+          )
+          continue
+        }
+        const range = definition.referenceRange
+          ?? (definition.unit === undefined
+            ? undefined
+            : syntheticInvestigationReferenceRange({
+                code: definition.referenceConcept.code,
+                system: definition.referenceConcept.system,
+                unitCode: definition.unit.code,
+                unitDisplay: definition.unit.display,
+                version: definition.referenceConcept.version,
+              }))
+        const seedHex = canonicalJsonHash({ inputHash, code: definition.referenceConcept.code })
+        const value = range === undefined ? undefined : deterministicBaselineValueInRange(seedHex, range)
+        if (range === undefined || value === undefined) {
+          throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查且缺少成人参考区间')
+        }
+        synthesizedResults.set(definition.referenceConcept.code, {
+          code: definition.referenceConcept.code,
+          display: definition.referenceConcept.display,
+          interpretation: interpretationFor(value, range),
+          referenceRange: range,
+          source: 'adult-reference-baseline',
+          ...(definition.unit === undefined ? {} : { unit: definition.unit }),
+          value,
+        })
+      }
+      const exactCount = exactResults.size
+      return this.#freeze({
+        caseId: row.synthetic_case_id,
+        catalogItemId: row.catalog_item_id,
+        content: investigationResultContentSchema.parse({
+          conclusion: service.reportDefinition.conclusionTemplate,
+          results: service.reportDefinition.results.map(definition => (
+            exactResults.get(definition.referenceConcept.code)
+            ?? synthesizedResults.get(definition.referenceConcept.code)!
+          )),
+        }),
+        inputHash,
+        model: null,
+        promptHash: null,
+        promptVersion: null,
+        requestedConcept: service.referenceConcept,
+        source: exactCount === 0 ? 'adult-reference-baseline' : 'mixed',
+        workspaceId,
+      })
+    }
     if (agentMissing.length === 0) {
       const inputHash = canonicalJsonHash(basePayload)
       const existing = this.#results.getByEvidence(

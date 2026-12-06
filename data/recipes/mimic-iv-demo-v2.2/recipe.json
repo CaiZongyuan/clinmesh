@@ -1,0 +1,86 @@
+{
+  "schemaVersion": "clinmesh.recipe.v1",
+  "id": "mimic-iv-demo-v2.2",
+  "version": "1.0.0",
+  "title": "PhysioNet MIMIC-IV Clinical Database Demo 2.2 Multi-Table EHR Ingest",
+  "description": "Converts PhysioNet MIMIC-IV Demo v2.2 multi-table CSV/CSV.GZ exports (patients, admissions, diagnoses_icd, labevents, d_labitems, prescriptions) into a Bronze provenance manifest, Silver normalized Parquet tables, and Gold clinmesh.patient-record.v1 longitudinal patient archives with strict observed-only Field Derivation and NULL preservation.",
+  "runtime": "python",
+  "command": "uv",
+  "args": [
+    "run",
+    "--locked",
+    "--project",
+    "data/recipes/mimic-iv-demo-v2.2",
+    "python",
+    "data/recipes/mimic-iv-demo-v2.2/convert_mimic_demo.py"
+  ],
+  "entryPoint": "convert_mimic_demo.py",
+  "timeoutMs": 180000,
+  "envAllowlist": [
+    "MIMIC_IV_DEMO_VERSION"
+  ],
+  "inputs": [
+    {
+      "name": "patients",
+      "format": "csv.gz",
+      "required": true,
+      "columns": ["subject_id", "gender", "anchor_age", "anchor_year", "anchor_year_group", "dod"],
+      "description": "MIMIC-IV hosp/patients table (unique subject_id grain)"
+    },
+    {
+      "name": "admissions",
+      "format": "csv.gz",
+      "required": true,
+      "columns": ["subject_id", "hadm_id", "admittime", "dischtime", "deathtime", "admission_type", "discharge_location", "insurance", "race", "hospital_expire_flag"],
+      "description": "MIMIC-IV hosp/admissions table (unique hadm_id grain)"
+    },
+    {
+      "name": "diagnoses_icd",
+      "format": "csv.gz",
+      "required": false,
+      "columns": ["subject_id", "hadm_id", "seq_num", "icd_code", "icd_version"],
+      "description": "MIMIC-IV hosp/diagnoses_icd ICD-9/ICD-10 diagnosis codes"
+    },
+    {
+      "name": "labevents",
+      "format": "csv.gz",
+      "required": false,
+      "columns": ["labevent_id", "subject_id", "hadm_id", "itemid", "charttime", "storetime", "value", "valuenum", "valueuom", "ref_range_lower", "ref_range_upper", "flag"],
+      "description": "MIMIC-IV hosp/labevents laboratory observations"
+    },
+    {
+      "name": "d_labitems",
+      "format": "csv.gz",
+      "required": false,
+      "columns": ["itemid", "label", "fluid", "category"],
+      "description": "MIMIC-IV hosp/d_labitems dictionary lookup table"
+    },
+    {
+      "name": "prescriptions",
+      "format": "csv.gz",
+      "required": false,
+      "columns": ["subject_id", "hadm_id", "pharmacy_id", "starttime", "stoptime", "drug_type", "drug", "dose_val_rx", "dose_unit_rx", "route"],
+      "description": "MIMIC-IV hosp/prescriptions inpatient medication orders"
+    }
+  ],
+  "outputs": [
+    {
+      "layer": "bronze",
+      "packKind": "dataset-package",
+      "format": "json",
+      "description": "Bronze provenance manifest recording input file SHA-256 digests, byte sizes, and raw row counts"
+    },
+    {
+      "layer": "silver",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "Silver normalized multi-table Parquet snapshots preserving exact observed columns and NULL values"
+    },
+    {
+      "layer": "gold",
+      "packKind": "patient-record-snapshot",
+      "format": "ndjson",
+      "description": "Gold clinmesh.patient-record.v1-compatible observed longitudinal patient archives (zero fabricated fields)"
+    }
+  ]
+}

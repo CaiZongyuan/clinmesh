@@ -29,6 +29,16 @@ import {
   type ProviderEgressZone,
   type WorkspacePolicyConfig,
 } from '@clinmesh/contracts/data-policy'
+import {
+  dataSourceConfigInputSchema,
+  dataSourceConfigSchema,
+  dataSourceKindSchema,
+  datasetProfileReportSchema,
+  type DataSourceConfig,
+  type DataSourceConfigInput,
+  type DataSourceKind,
+  type DatasetProfileReport,
+} from '@clinmesh/contracts/data-sources'
 import type { ContractValidationIssue, ContractValidationResult } from './schemas.ts'
 
 export interface CatalogAssetRecord {
@@ -316,6 +326,35 @@ const CATALOG_MIGRATIONS: readonly CatalogMigration[] = [
       `)
     },
   },
+  {
+    id: '0003_data_sources_and_profiles',
+    sql: `
+      CREATE TABLE IF NOT EXISTS data_source_config (
+        source_id TEXT PRIMARY KEY CHECK (length(trim(source_id)) > 0),
+        kind TEXT NOT NULL CHECK (kind IN ('local', 'http', 's3', 'huggingface', 'physionet-local')),
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+        has_credentials INTEGER NOT NULL CHECK (has_credentials IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_data_source_config_kind
+        ON data_source_config (kind, source_id);
+
+      CREATE TABLE IF NOT EXISTS dataset_profile_snapshot (
+        asset_id TEXT NOT NULL CHECK (length(trim(asset_id)) > 0),
+        version TEXT NOT NULL CHECK (length(trim(version)) > 0),
+        sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+        profile_json TEXT NOT NULL CHECK (json_valid(profile_json)),
+        profiled_at TEXT NOT NULL,
+        PRIMARY KEY (asset_id, version, sha256)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_dataset_profile_snapshot_lookup
+        ON dataset_profile_snapshot (asset_id, version, profiled_at DESC);
+    `,
+  },
 ]
 
 interface AssetRow {
@@ -399,6 +438,47 @@ interface PolicyAuditEventRow {
   readonly message: string
   readonly advisory_warnings_json: string
   readonly recorded_at: string
+}
+
+const dataSourceRowSchema = z.object({
+  source_id: z.string(),
+  kind: dataSourceKindSchema,
+  title: z.string(),
+  config_json: z.string(),
+  has_credentials: z.number().int(),
+  created_at: z.string(),
+  updated_at: z.string(),
+})
+
+const datasetProfileRowSchema = z.object({
+  asset_id: z.string(),
+  version: z.string(),
+  sha256: z.string(),
+  profile_json: z.string(),
+  profiled_at: z.string(),
+})
+
+function mapDataSourceRow(rawRow: unknown): DataSourceConfig {
+  const row = dataSourceRowSchema.parse(rawRow)
+  const parsedJson: unknown = JSON.parse(row.config_json)
+  if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
+    throw new Error(`CORRUPT_DATA_SOURCE_CONFIG: config_json for "${row.source_id}" must be a JSON object`)
+  }
+  return dataSourceConfigSchema.parse({
+    ...parsedJson,
+    sourceId: row.source_id,
+    kind: row.kind,
+    title: row.title,
+    hasCredentials: row.has_credentials === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  })
+}
+
+function mapDatasetProfileRow(rawRow: unknown): DatasetProfileReport {
+  const row = datasetProfileRowSchema.parse(rawRow)
+  const parsedJson: unknown = JSON.parse(row.profile_json)
+  return datasetProfileReportSchema.parse(parsedJson)
 }
 
 function mapWorkspacePolicyConfigRow(row: WorkspacePolicyConfigRow): WorkspacePolicyConfig {
@@ -1614,6 +1694,164 @@ export class DataCatalogStore {
       .all(workspaceId, boundedLimit) as PolicyAuditEventRow[]
 
     return rows.map(mapPolicyAuditEventRow)
+  }
+
+  // ── Data Sources (Non-Secret Config) ──────────────────────────────────────
+
+  upsertDataSource(
+    configInput: DataSourceConfigInput,
+    options?: {
+      readonly hasCredentials?: boolean
+      readonly now?: string
+    },
+  ): DataSourceConfig {
+    const validatedInput = dataSourceConfigInputSchema.parse(configInput)
+    const existing = this.getDataSource(validatedInput.sourceId)
+    const now = options?.now ?? new Date().toISOString()
+    const createdAt = existing?.createdAt ?? now
+    const hasCredentials = options?.hasCredentials ?? existing?.hasCredentials ?? false
+
+    // Strict schema validation BEFORE write ensures zero raw credentials can ever enter SQLite.
+    const config = dataSourceConfigSchema.parse({
+      ...validatedInput,
+      hasCredentials,
+      createdAt,
+      updatedAt: now,
+    })
+
+    this.#db
+      .prepare(
+        `
+        INSERT INTO data_source_config (
+          source_id, kind, title, config_json, has_credentials, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (source_id) DO UPDATE SET
+          kind = excluded.kind,
+          title = excluded.title,
+          config_json = excluded.config_json,
+          has_credentials = excluded.has_credentials,
+          updated_at = excluded.updated_at
+        `,
+      )
+      .run(
+        config.sourceId,
+        config.kind,
+        config.title,
+        JSON.stringify(config),
+        config.hasCredentials ? 1 : 0,
+        config.createdAt,
+        config.updatedAt,
+      )
+
+    return config
+  }
+
+  getDataSource(sourceId: string): DataSourceConfig | undefined {
+    const row: unknown = this.#db
+      .prepare(
+        `SELECT source_id, kind, title, config_json, has_credentials, created_at, updated_at
+         FROM data_source_config
+         WHERE source_id = ?`,
+      )
+      .get(sourceId)
+    return row !== undefined ? mapDataSourceRow(row) : undefined
+  }
+
+  listDataSources(filter?: { readonly kind?: DataSourceKind }): DataSourceConfig[] {
+    if (filter?.kind !== undefined) {
+      const kind = dataSourceKindSchema.parse(filter.kind)
+      const rows: unknown[] = this.#db
+        .prepare(
+          `SELECT source_id, kind, title, config_json, has_credentials, created_at, updated_at
+           FROM data_source_config
+           WHERE kind = ?
+           ORDER BY source_id ASC`,
+        )
+        .all(kind)
+      return rows.map(mapDataSourceRow)
+    }
+
+    const rows: unknown[] = this.#db
+      .prepare(
+        `SELECT source_id, kind, title, config_json, has_credentials, created_at, updated_at
+         FROM data_source_config
+         ORDER BY source_id ASC`,
+      )
+      .all()
+    return rows.map(mapDataSourceRow)
+  }
+
+  deleteDataSource(sourceId: string): boolean {
+    const result = this.#db
+      .prepare('DELETE FROM data_source_config WHERE source_id = ?')
+      .run(sourceId)
+    return result.changes > 0
+  }
+
+  // ── Dataset Profile Snapshots ─────────────────────────────────────────────
+
+  upsertDatasetProfile(reportInput: DatasetProfileReport): DatasetProfileReport {
+    const parsed = datasetProfileReportSchema.parse(reportInput)
+    const { cached: _cached, ...normalized } = parsed
+    const report = datasetProfileReportSchema.parse(normalized)
+
+    this.#db
+      .prepare(
+        `
+        INSERT INTO dataset_profile_snapshot (
+          asset_id, version, sha256, profile_json, profiled_at
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (asset_id, version, sha256) DO UPDATE SET
+          profile_json = excluded.profile_json,
+          profiled_at = excluded.profiled_at
+        `,
+      )
+      .run(
+        report.assetId,
+        report.version,
+        report.sha256,
+        JSON.stringify(report),
+        report.profiledAt,
+      )
+
+    return report
+  }
+
+  getDatasetProfile(
+    assetId: string,
+    version: string,
+    sha256?: string,
+  ): DatasetProfileReport | undefined {
+    const row: unknown = sha256 !== undefined
+      ? this.#db
+          .prepare(
+            `SELECT asset_id, version, sha256, profile_json, profiled_at
+             FROM dataset_profile_snapshot
+             WHERE asset_id = ? AND version = ? AND sha256 = ?`,
+          )
+          .get(assetId, version, sha256.toLowerCase())
+      : this.#db
+          .prepare(
+            `SELECT asset_id, version, sha256, profile_json, profiled_at
+             FROM dataset_profile_snapshot
+             WHERE asset_id = ? AND version = ?
+             ORDER BY profiled_at DESC
+             LIMIT 1`,
+          )
+          .get(assetId, version)
+
+    return row !== undefined ? mapDatasetProfileRow(row) : undefined
+  }
+
+  deleteDatasetProfiles(assetId: string, version?: string): number {
+    const result = version !== undefined
+      ? this.#db
+          .prepare('DELETE FROM dataset_profile_snapshot WHERE asset_id = ? AND version = ?')
+          .run(assetId, version)
+      : this.#db
+          .prepare('DELETE FROM dataset_profile_snapshot WHERE asset_id = ?')
+          .run(assetId)
+    return result.changes
   }
 
   close(): void {

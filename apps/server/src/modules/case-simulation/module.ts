@@ -1,6 +1,7 @@
 import {
   getTablesByOwner,
   WorkspaceRepository,
+  type ClinMeshDatabase,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
@@ -14,11 +15,13 @@ import {
   registerSimulationOutboxHandlers,
   SIMULATION_OUTBOX_HANDLER_KINDS,
 } from './application/simulation-outbox-handlers.ts'
+import { VirtualPatientService } from './application/virtual-patient-service.ts'
 import {
   createCaseSimulationDsapRouter,
   type CaseSimulationDsapRouterPort,
 } from './http/dsap-routes.ts'
 import { createCaseSimulationRouter } from './http/routes.ts'
+import { createVirtualPatientRouter } from './http/virtual-patient-routes.ts'
 import {
   CASE_SIMULATION_DOMAIN_EVENTS,
   CASE_SIMULATION_PORT,
@@ -33,10 +36,12 @@ export interface CreateCaseSimulationModuleOptions {
   readonly ai?: CaseSimulationAiPort | undefined
   readonly aiTimeoutMs?: number | undefined
   readonly caseSimulation: CaseSimulationPort
+  readonly database?: ClinMeshDatabase | undefined
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly dsap?: CaseSimulationDsapRouterPort | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
   readonly processLisOrder?: Parameters<typeof registerSimulationOutboxHandlers>[1]['processLisOrder']
+  readonly virtualPatients?: VirtualPatientService | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
 
@@ -95,7 +100,7 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
 
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
-      context.ports.resolve(DATA_GOVERNANCE_PORT)
+      const dataGovernance = context.ports.resolve(DATA_GOVERNANCE_PORT)
       const diagnostics = context.ports.resolve(DIAGNOSTICS_PORT)
       context.ports.resolve(PHARMACY_PORT)
       context.ports.resolve(OUTPATIENT_PORT)
@@ -107,6 +112,22 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
         identity,
         caseSimulation: options.caseSimulation,
       }))
+      const resolvedDatabase = options.database ?? context.unitOfWork?.database
+      const virtualPatients = options.virtualPatients
+        ?? (resolvedDatabase === undefined
+          ? undefined
+          : new VirtualPatientService({
+              database: resolvedDatabase,
+              commands: context.unitOfWork?.commands,
+              blobStore: dataGovernance.blobStore,
+              catalogStore: dataGovernance.catalog,
+            }))
+      if (virtualPatients !== undefined) {
+        context.mountRoutes('/', createVirtualPatientRouter({
+          identity,
+          virtualPatients,
+        }))
+      }
       if (options.dsap !== undefined) {
         context.mountRoutes('/', createCaseSimulationDsapRouter({
           identity,
@@ -159,7 +180,7 @@ export const caseSimulationModule: ModuleDefinition = {
     }
     const identity = context.ports.resolve(IDENTITY_PORT)
     context.ports.resolve(HOSPITAL_CATALOG_PORT)
-    context.ports.resolve(DATA_GOVERNANCE_PORT)
+    const dataGovernance = context.ports.resolve(DATA_GOVERNANCE_PORT)
     const diagnostics = context.ports.resolve(DIAGNOSTICS_PORT)
     context.ports.resolve(PHARMACY_PORT)
     context.ports.resolve(OUTPATIENT_PORT)
@@ -172,6 +193,18 @@ export const caseSimulationModule: ModuleDefinition = {
       identity,
       caseSimulation,
     }))
+    if (context.unitOfWork !== undefined) {
+      const virtualPatients = new VirtualPatientService({
+        database: context.unitOfWork.database,
+        commands: context.unitOfWork.commands,
+        blobStore: dataGovernance.blobStore,
+        catalogStore: dataGovernance.catalog,
+      })
+      context.mountRoutes('/', createVirtualPatientRouter({
+        identity,
+        virtualPatients,
+      }))
+    }
 
     const diagnosticsRepo = context.unitOfWork === undefined
       ? undefined

@@ -390,6 +390,15 @@ export class SyntheticCaseRepository {
     return restored
   }
 
+  retireSuperseded(workspaceId: string, caseIdValue: string, now: string): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE synthetic_case_instance
+      SET status = 'retired', revision = revision + 1, updated_at = ?
+      WHERE workspace_id = ? AND case_id = ? AND status IN ('brief-pending', 'brief-ready')
+    `).run(now, workspaceId, caseIdValue)
+    return result.changes === 1
+  }
+
   hasMaterialization(workspaceId: string, epoch: string, caseIdValue: string): boolean {
     return this.#database.driver.prepare(`
       SELECT 1 AS present

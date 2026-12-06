@@ -291,6 +291,27 @@ export function getWorkspaceErrorMessage(
   if (error.code === 'LABORATORY_REQUEST_VERSION_CONFLICT') {
     return messages.laboratoryRequestVersionConflictDescription
   }
+  const isZh = messages === getWorkspaceMessages('zh-CN')
+  if (error.code === 'PERSONA_DIAGNOSIS_LEAK') {
+    return isZh
+      ? (error.message || '患者画像包含隐藏诊断词汇，已阻断编译与投放，请改写为患者视角症状描述。')
+      : 'Patient Persona leaks a hidden diagnosis term. Rewrite in lay symptom language before compiling.'
+  }
+  if (error.code === 'DEIDENTIFICATION_ATTESTATION_REQUIRED') {
+    return isZh
+      ? (error.message || '去标识化真实病例必须提供去标识化证明引用（deidentificationAttestationRef）。')
+      : 'De-identified real cases require a deidentificationAttestationRef.'
+  }
+  if (error.code === 'VIRTUAL_PATIENT_VERSION_CONFLICT') {
+    return isZh
+      ? (error.message || '虚拟患者版本已变更，请刷新最新内容后重试。')
+      : 'The virtual patient was modified concurrently. Refresh and try again.'
+  }
+  if (error.code === 'VIRTUAL_PATIENT_PACK_EXISTS') {
+    return isZh
+      ? (error.message || '该版本的不可变数据包已存在，请更新病例或指定新版本号后重试。')
+      : 'An immutable pack with this packId and version already exists.'
+  }
   if (error.status === 409 || error.code === 'WORKFLOW_CONFLICT') {
     return messages.operationConflictDescription
   }

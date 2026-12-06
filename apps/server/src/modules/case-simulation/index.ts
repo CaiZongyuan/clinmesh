@@ -20,6 +20,7 @@ export {
   SyntheaIndexCaseError,
   SyntheaIndexCaseReferenceError,
   SyntheticCaseVisitError,
+  VirtualPatientError,
   scenarioEpochResetPayloadSchema,
   scenarioInstalledPayloadSchema,
   syntheticCaseStartedPayloadSchema,
@@ -41,6 +42,7 @@ export {
   type ScenarioState,
   type SyntheticCaseStartedPayload,
   type SyntheticCaseVisitErrorCode,
+  type VirtualPatientErrorCode,
 } from './ports.ts'
 
 // ── Domain Exports ──────────────────────────────────────────────────────────
@@ -71,6 +73,34 @@ export {
   hasValidResidentIdChecksum,
   withResidentIdChecksum,
 } from './domain/synthetic-resident-id.ts'
+export {
+  CLINICAL_TERM_ZH_DICTIONARY,
+  CN_REGION_TEMPLATES,
+  buildLocalizedDisplayOverrides,
+  generateSyntheticResidentId,
+  isValidSyntheticResidentId,
+  localizeClinicalLabel,
+  localizeVirtualPatientIdentity,
+  type CnRegionTemplate,
+  type LocalizeVirtualPatientIdentityInput,
+} from './domain/cn-identity-localizer.ts'
+export {
+  FIELD_DERIVATION_EXTENSION_URL,
+  UNCONFIGURED_EXAM_POLICY_EXTENSION_URL,
+  VIRTUAL_PATIENT_NATURE_EXTENSION_URL,
+  assertNotUsableAsObservedResearchCohort,
+  buildVirtualPatientFhirBundle,
+  checkVirtualPatientExamSupport,
+  checkVirtualPatientPersonaLeaks,
+  compileVirtualPatientCase,
+  computeVirtualPatientCoverage,
+  deriveVirtualPatientNature,
+  draftVirtualPatientOverlay,
+  readUnconfiguredExamPolicy,
+  redactVirtualPatientForRole,
+  type CompiledVirtualPatientBundle,
+  type CompiledVirtualPatientResult,
+} from './domain/virtual-patient-compiler.ts'
 export {
   SyntheaLocalizationValidationError,
   localizedSyntheaPatientIdentity,
@@ -217,6 +247,10 @@ export {
   type ClaimedScenarioGenerationJob,
 } from './infra/scenario-generation-job-repository.ts'
 export { DsapRepository } from './infra/dsap-repository.ts'
+export {
+  VirtualPatientRepository,
+  type ListVirtualPatientsFilter,
+} from './infra/virtual-patient-repository.ts'
 
 // ── Application Services & Outbox Handlers ──────────────────────────────────
 export {
@@ -273,6 +307,10 @@ export {
   CaseSimulationService,
   type CaseSimulationServiceDeps,
 } from './application/case-simulation-service.ts'
+export {
+  VirtualPatientService,
+  type VirtualPatientServiceDeps,
+} from './application/virtual-patient-service.ts'
 
 // ── DSAP Runtime, Fact Ledger, Ingestion, Knowledge & Exam Services ─────────
 export {
@@ -348,6 +386,10 @@ export {
   createCaseSimulationRouter,
   type CaseSimulationRouterDeps,
 } from './http/routes.ts'
+export {
+  createVirtualPatientRouter,
+  type VirtualPatientRouterDeps,
+} from './http/virtual-patient-routes.ts'
 export {
   caseSimulationModule,
   createCaseSimulationModule,

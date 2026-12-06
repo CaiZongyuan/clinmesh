@@ -10,6 +10,8 @@ import {
   assemblyProfileUpdateRequestSchema,
   assetInspectQuerySchema,
   catalogAssetsQuerySchema,
+  dataSourceListQuerySchema,
+  dataSourceSyncRequestSchema,
   packActivateRequestSchema,
   packExportRequestSchema,
   packImportRequestSchema,
@@ -19,10 +21,13 @@ import {
   packVerifyRequestSchema,
   policyAuditQuerySchema,
   policyEvaluationRequestSchema,
+  profileAssetQuerySchema,
+  profileAssetRequestSchema,
   remotePullRequestSchema,
   remotePushRequestSchema,
   remoteUpsertRequestSchema,
   updateWorkspacePolicyRequestSchema,
+  upsertDataSourceRequestSchema,
 } from '../domain/schemas.ts'
 import { DataGovernanceError, type DataGovernancePort } from '../ports.ts'
 
@@ -82,6 +87,22 @@ export interface DataGovernanceRouterDeps {
 export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono {
   const router = new Hono()
   const { identity, dataGovernance } = deps
+
+  router.use('/api/data/v1/*', async (context, next) => {
+    const path = context.req.path
+    const isSensitiveDataRoute =
+      path === '/api/data/v1/sources'
+      || path.startsWith('/api/data/v1/sources/')
+      || path === '/api/data/v1/profile'
+      || path.startsWith('/api/data/v1/profile/')
+    if (isSensitiveDataRoute) {
+      context.header('Cache-Control', 'private, no-store')
+    }
+    await next()
+    if (isSensitiveDataRoute) {
+      context.header('Cache-Control', 'private, no-store')
+    }
+  })
 
   // ── Catalog APIs ────────────────────────────────────────────────────────────
 
@@ -334,6 +355,80 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
       return context.json(dataGovernance.evaluatePolicy(actor, body))
     } catch (error) {
       return dataGovernanceErrorResponse(context, error, 'The policy evaluation request is invalid')
+    }
+  })
+
+  // ── Data Sources APIs ───────────────────────────────────────────────────────
+
+  router.get('/api/data/v1/sources', async (context) => {
+    try {
+      await requireAdministrator(identity, context)
+      const query = dataSourceListQuerySchema.parse(context.req.query())
+      const items = await dataGovernance.listDataSources(query)
+      return context.json({ items, total: items.length })
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/data/v1/sources', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      await requireAdministrator(identity, context)
+      const body = upsertDataSourceRequestSchema.parse(await context.req.json())
+      return context.json(await dataGovernance.upsertDataSource(body), 201)
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The data source configuration is invalid')
+    }
+  })
+
+  router.delete('/api/data/v1/sources/:sourceId', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      await requireAdministrator(identity, context)
+      const sourceId = safeSingleSegmentIdSchema.parse(context.req.param('sourceId'))
+      return context.json(await dataGovernance.deleteDataSource(sourceId))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/data/v1/sources/:sourceId/sync', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await requireAdministrator(identity, context)
+      const sourceId = safeSingleSegmentIdSchema.parse(context.req.param('sourceId'))
+      const body = dataSourceSyncRequestSchema.parse(await context.req.json())
+      return context.json(await dataGovernance.syncDataSource(actor, sourceId, body))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The data source sync request is invalid')
+    }
+  })
+
+  // ── Dataset Profiler APIs ───────────────────────────────────────────────────
+
+  router.get('/api/data/v1/profile/:assetId', async (context) => {
+    try {
+      await requireAdministrator(identity, context)
+      const assetId = safeSingleSegmentIdSchema.parse(context.req.param('assetId'))
+      const query = profileAssetQuerySchema.parse(context.req.query())
+      return context.json(dataGovernance.getAssetProfile(assetId, query.version))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/data/v1/profile/:assetId', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      await requireAdministrator(identity, context)
+      const assetId = safeSingleSegmentIdSchema.parse(context.req.param('assetId'))
+      const rawText = await context.req.text()
+      const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
+      const body = profileAssetRequestSchema.parse(rawBody)
+      return context.json(await dataGovernance.profileAsset(assetId, body))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The dataset profile request is invalid')
     }
   })
 

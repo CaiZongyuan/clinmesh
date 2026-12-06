@@ -15,7 +15,9 @@
     "./sql-on-fhir": "./src/sql-on-fhir.ts",
     "./fhir-pipeline": "./src/fhir-pipeline/index.ts",
     "./recipe-runner": "./src/recipe-runner.ts",
-    "./policy-evaluator": "./src/policy-evaluator.ts"
+    "./policy-evaluator": "./src/policy-evaluator.ts",
+    "./source-connector": "./src/source-connector.ts",
+    "./data-profiler": "./src/data-profiler.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

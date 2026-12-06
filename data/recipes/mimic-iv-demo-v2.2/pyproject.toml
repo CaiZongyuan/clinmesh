@@ -1,0 +1,11 @@
+[project]
+name = "clinmesh-mimic-iv-demo-v2-2"
+version = "1.0.0"
+description = "ClinMesh uv/Python recipe converting PhysioNet MIMIC-IV Demo 2.2 CSV/CSV.GZ tables into Bronze/Silver Parquet and Gold longitudinal patient records"
+requires-python = ">=3.10"
+dependencies = [
+  "pyarrow==19.0.1",
+]
+
+[tool.uv]
+package = false

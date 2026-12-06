@@ -14,6 +14,20 @@ import {
   type WorkspacePolicyResponse,
 } from '@clinmesh/contracts/data-policy'
 import {
+  dataSourceConfigSchema,
+  dataSourceSyncRequestSchema,
+  datasetProfileReportSchema,
+  profileAssetRequestSchema,
+  upsertDataSourceRequestSchema,
+  type DataSourceConfig,
+  type DataSourceSyncRequest,
+  type DataSourceSyncResult,
+  type DatasetProfileReport,
+  type DeleteDataSourceResponse,
+  type ProfileAssetRequest,
+  type UpsertDataSourceRequest,
+} from '@clinmesh/contracts/data-sources'
+import {
   assetManifestToPolicyDescriptor,
   evaluateDataPolicy,
 } from '@clinmesh/data-foundation/policy-evaluator'
@@ -37,6 +51,7 @@ import {
   assertScopeMutable,
   type AssemblyProfileUpdateRequest,
   type CatalogAssetsQuery,
+  type DataSourceListQuery,
   type PackActivateRequest,
   type PackExportRequest,
   type PackImportRequest,
@@ -50,7 +65,10 @@ import {
 } from '../domain/schemas.ts'
 import {
   DataFoundationAdapter,
+  DataProfilerError,
+  DataSourceConnectorError,
   RemoteVisibilityViolationError,
+  dataSourceCredentialKey,
   redactCredential,
   type DataFoundationAdapterOptions,
 } from '../infra/data-foundation-adapter.ts'
@@ -89,6 +107,17 @@ function workspaceIdFromScope(scope: string): string {
   return 'workspace-demo'
 }
 
+function sanitizeSourceFetchError(error: DataSourceConnectorError): string {
+  const httpStatusMatch = /failed with HTTP (\d{3})\b/.exec(error.message)
+  if (httpStatusMatch !== null) {
+    return `Remote data source returned HTTP ${httpStatusMatch[1]}`
+  }
+  if (/timed out|timeout|aborted/i.test(error.message)) {
+    return 'Remote data source request timed out'
+  }
+  return 'Failed to fetch payload from remote data source'
+}
+
 function mapKnownAdapterError(error: unknown): DataGovernanceError | undefined {
   if (error instanceof DataGovernanceError) return error
   if (error instanceof z.ZodError) {
@@ -104,6 +133,44 @@ function mapKnownAdapterError(error: unknown): DataGovernanceError | undefined {
       remoteId: error.remoteId,
       reasons: [...error.reasons],
     })
+  }
+  if (error instanceof DataSourceConnectorError) {
+    if (error.code === 'SOURCE_NOT_FOUND' || error.code === 'SOURCE_FILE_NOT_FOUND') {
+      return new DataGovernanceError(error.code, error.message, 404)
+    }
+    if (error.code === 'SOURCE_CONFIG_INVALID' || error.code === 'SOURCE_MAX_SIZE_EXCEEDED') {
+      return new DataGovernanceError(error.code, error.message, 400)
+    }
+    if (error.code === 'SOURCE_SHA256_MISMATCH') {
+      return new DataGovernanceError(error.code, error.message, 409)
+    }
+    if (error.code === 'SOURCE_FETCH_FAILED') {
+      return new DataGovernanceError(error.code, sanitizeSourceFetchError(error), 502)
+    }
+    return new DataGovernanceError(
+      error.code,
+      error.message,
+      403,
+      error.policyResult === undefined
+        ? undefined
+        : {
+            reasonCode: error.policyResult.reasonCode,
+            decision: error.policyResult.decision,
+            permanentGuardTriggered: error.policyResult.permanentGuardTriggered,
+          },
+    )
+  }
+  if (error instanceof DataProfilerError) {
+    if (error.code === 'PROFILE_FILE_NOT_FOUND') {
+      return new DataGovernanceError(error.code, 'Dataset file was not found', 404)
+    }
+    if (error.code === 'PROFILE_PATH_ESCAPE') {
+      return new DataGovernanceError(error.code, 'Dataset file path is not allowed', 403)
+    }
+    if (error.code === 'PROFILE_UNSUPPORTED_FORMAT') {
+      return new DataGovernanceError(error.code, error.message, 400)
+    }
+    return new DataGovernanceError(error.code, 'Dataset profiling failed', 500)
   }
   if (error instanceof ModuleGraphError) {
     return new DataGovernanceError(error.code, error.message, 409, {
@@ -1488,6 +1555,226 @@ export class DataGovernanceService implements DataGovernancePort {
     }
 
     return evaluated
+  }
+
+  // ── Data Sources & DuckDB Data Profiler ───────────────────────────────────
+
+  async listDataSources(filter?: DataSourceListQuery): Promise<DataSourceConfig[]> {
+    const sources = this.#adapter.catalog.listDataSources(
+      filter?.kind === undefined ? undefined : { kind: filter.kind },
+    )
+    const hydrated: DataSourceConfig[] = []
+    for (const src of sources) {
+      const hasCredentials = src.kind === 's3' || src.kind === 'huggingface'
+        ? await this.#adapter.credentialStore.has(dataSourceCredentialKey(src.sourceId), src.kind)
+        : false
+      hydrated.push(
+        dataSourceConfigSchema.parse({
+          ...src,
+          hasCredentials,
+        }),
+      )
+    }
+    return hydrated
+  }
+
+  async upsertDataSource(rawInput: UpsertDataSourceRequest): Promise<DataSourceConfig> {
+    const parsed = upsertDataSourceRequestSchema.parse(rawInput)
+    const { source, credentials } = parsed
+    const secretKey = dataSourceCredentialKey(source.sourceId)
+
+    try {
+      const existing = this.#adapter.catalog.getDataSource(source.sourceId)
+      const shouldPurgeExistingSecret = existing !== undefined && credentials === undefined && (
+        existing.kind !== source.kind
+        || (existing.kind === 's3' && source.kind === 's3' && existing.endpoint !== source.endpoint)
+        || (existing.kind === 'huggingface' && source.kind === 'huggingface' && existing.hubBaseUrl !== source.hubBaseUrl)
+      )
+      const hadSecret = !shouldPurgeExistingSecret && (source.kind === 's3' || source.kind === 'huggingface')
+        ? await this.#adapter.credentialStore.has(secretKey, source.kind)
+        : false
+      const nextHasCredentials = credentials !== undefined || hadSecret
+
+      const saved = this.#adapter.catalog.upsertDataSource(source, {
+        hasCredentials: nextHasCredentials,
+        now: this.#now().toISOString(),
+      })
+
+      const rollbackCatalog = (): void => {
+        if (existing === undefined) {
+          this.#adapter.catalog.deleteDataSource(saved.sourceId)
+        } else {
+          const {
+            hasCredentials: prevHasCredentials,
+            createdAt: _prevCreatedAt,
+            updatedAt: prevUpdatedAt,
+            ...prevInput
+          } = existing
+          this.#adapter.catalog.upsertDataSource(prevInput, {
+            hasCredentials: prevHasCredentials,
+            now: prevUpdatedAt,
+          })
+        }
+      }
+
+      if (credentials !== undefined) {
+        try {
+          await this.#adapter.credentialStore.set(secretKey, credentials)
+        } catch (credError) {
+          rollbackCatalog()
+          throw credError
+        }
+      } else if (shouldPurgeExistingSecret) {
+        try {
+          await this.#adapter.credentialStore.delete(secretKey)
+        } catch (credError) {
+          rollbackCatalog()
+          throw credError
+        }
+      }
+
+      const verifiedHasCredentials = saved.kind === 's3' || saved.kind === 'huggingface'
+        ? await this.#adapter.credentialStore.has(secretKey, saved.kind)
+        : false
+
+      return dataSourceConfigSchema.parse({
+        ...saved,
+        hasCredentials: verifiedHasCredentials,
+      })
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  async deleteDataSource(sourceId: string): Promise<DeleteDataSourceResponse> {
+    const deletedConfig = this.#adapter.catalog.deleteDataSource(sourceId)
+    const deletedSecret = await this.#adapter.credentialStore.delete(dataSourceCredentialKey(sourceId))
+    return {
+      deleted: deletedConfig || deletedSecret,
+      sourceId,
+    }
+  }
+
+  async syncDataSource(
+    actor: { readonly workspaceId: string; readonly actorId?: string },
+    sourceId: string,
+    rawInput: DataSourceSyncRequest,
+  ): Promise<DataSourceSyncResult> {
+    const source = this.#adapter.catalog.getDataSource(sourceId)
+    if (source === undefined) {
+      throw new DataGovernanceError(
+        'SOURCE_NOT_FOUND',
+        `Data source "${sourceId}" was not found`,
+        404,
+      )
+    }
+
+    const request = dataSourceSyncRequestSchema.parse(rawInput)
+    const workspaceConfig = this.#adapter.catalog.getWorkspacePolicyConfig(actor.workspaceId)
+    const connector = this.#adapter.createDataSourceConnector(workspaceConfig.enforcementMode)
+
+    try {
+      const result = await connector.syncSource(source, request, {
+        enforcementMode: workspaceConfig.enforcementMode,
+      })
+
+      if (result.policyDecision.decision === 'advisory') {
+        this.#adapter.catalog.recordPolicyAuditEvent({
+          workspaceId: actor.workspaceId,
+          assetId: result.assetId,
+          assetVersion: result.version,
+          operation: result.policyDecision.operation,
+          enforcementMode: result.policyDecision.enforcementMode,
+          decision: result.policyDecision.decision,
+          reasonCode: result.policyDecision.reasonCode,
+          permanentGuardTriggered: result.policyDecision.permanentGuardTriggered,
+          ...(actor.actorId === undefined ? {} : { actorId: actor.actorId }),
+          message: result.policyDecision.message,
+          advisoryWarnings: result.policyDecision.advisoryWarnings,
+          recordedAt: result.policyDecision.evaluatedAt,
+        })
+      }
+
+      return result
+    } catch (error) {
+      if (error instanceof DataSourceConnectorError && error.policyResult !== undefined) {
+        this.#adapter.catalog.recordPolicyAuditEvent({
+          workspaceId: actor.workspaceId,
+          assetId: request.assetId,
+          assetVersion: request.version,
+          operation: error.policyResult.operation,
+          enforcementMode: error.policyResult.enforcementMode,
+          decision: error.policyResult.decision,
+          reasonCode: error.policyResult.reasonCode,
+          permanentGuardTriggered: error.policyResult.permanentGuardTriggered,
+          ...(actor.actorId === undefined ? {} : { actorId: actor.actorId }),
+          message: error.policyResult.message,
+          advisoryWarnings: error.policyResult.advisoryWarnings,
+          recordedAt: error.policyResult.evaluatedAt,
+        })
+      }
+      rethrowMappedAdapterError(error)
+    }
+  }
+
+  getAssetProfile(assetId: string, version?: string): DatasetProfileReport {
+    const asset = this.#adapter.catalog.getAsset(assetId, version)
+    if (asset === undefined) {
+      throw new DataGovernanceError(
+        'CATALOG_ASSET_NOT_FOUND',
+        `Catalog asset "${assetId}"${version === undefined ? '' : `@${version}`} was not found`,
+        404,
+      )
+    }
+
+    const cached = this.#adapter.catalog.getDatasetProfile(
+      asset.assetId,
+      asset.version,
+      asset.manifest.storage.sha256,
+    )
+    if (cached === undefined) {
+      throw new DataGovernanceError(
+        'DATASET_PROFILE_NOT_FOUND',
+        `No cached dataset profile exists for "${asset.assetId}@${asset.version}"`,
+        404,
+      )
+    }
+
+    return datasetProfileReportSchema.parse({
+      ...cached,
+      cached: true,
+    })
+  }
+
+  async profileAsset(
+    assetId: string,
+    rawInput?: ProfileAssetRequest,
+  ): Promise<DatasetProfileReport> {
+    const request = profileAssetRequestSchema.parse(rawInput ?? {})
+    const asset = this.#adapter.catalog.getAsset(assetId, request.version)
+    if (asset === undefined) {
+      throw new DataGovernanceError(
+        'CATALOG_ASSET_NOT_FOUND',
+        `Catalog asset "${assetId}"${request.version === undefined ? '' : `@${request.version}`} was not found`,
+        404,
+      )
+    }
+
+    try {
+      const target = this.#adapter.resolveAssetFileForProfiling(asset)
+      const effectiveFormat = request.format ?? target.format
+      return await this.#adapter.profileAssetFile({
+        assetId: asset.assetId,
+        version: asset.version,
+        filePath: target.filePath,
+        allowedLocalRoots: target.allowedLocalRoots,
+        ...(effectiveFormat === undefined ? {} : { format: effectiveFormat }),
+        ...(asset.manifest.storage.sha256 === undefined ? {} : { sha256: asset.manifest.storage.sha256 }),
+        forceRefresh: request.forceRefresh,
+      })
+    } catch (error) {
+      rethrowMappedAdapterError(error)
+    }
   }
 
   #assertAssemblyPackReferenceValid(

@@ -10,7 +10,17 @@ import {
   type ClinMeshAssetManifest,
   type ClinMeshPackManifest,
 } from '@clinmesh/contracts/data-foundation'
-import { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
+import type { PolicyEnforcementMode } from '@clinmesh/contracts/data-policy'
+import {
+  profileableDatasetFormatSchema,
+  type DatasetProfileReport,
+  type ProfileableDatasetFormat,
+} from '@clinmesh/contracts/data-sources'
+import { DataCatalogStore, type CatalogAssetRecord } from '@clinmesh/data-foundation/catalog'
+import {
+  DataProfilerError,
+  profileDatasetFile,
+} from '@clinmesh/data-foundation/data-profiler'
 import {
   RemoteVisibilityViolationError,
   createArtifactDistributionAdapter,
@@ -28,11 +38,23 @@ import {
   type RedactedRemoteCredential,
   type RemoteCredential,
 } from '@clinmesh/data-foundation/secrets'
-import { LocalFsBlobStore } from '@clinmesh/data-foundation/storage'
+import {
+  DataSourceConnector,
+  DataSourceConnectorError,
+  dataSourceCredentialKey,
+  type DnsLookupFn,
+} from '@clinmesh/data-foundation/source-connector'
+import { LocalFsBlobStore, assertSafeStorageKey } from '@clinmesh/data-foundation/storage'
 import { RuntimeAssemblyStore } from '../../../kernel/index.ts'
 
-export { RemoteVisibilityViolationError, redactCredential }
-export type { RedactedRemoteCredential, RemoteCredential }
+export {
+  DataProfilerError,
+  DataSourceConnectorError,
+  RemoteVisibilityViolationError,
+  dataSourceCredentialKey,
+  redactCredential,
+}
+export type { DnsLookupFn, RedactedRemoteCredential, RemoteCredential }
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 
@@ -62,6 +84,7 @@ export interface DataFoundationAdapterOptions {
   readonly runtimeDataDir?: string
   readonly allowedLocalRemoteRoots?: readonly string[]
   readonly fetchImpl?: typeof fetch
+  readonly dnsLookup?: DnsLookupFn
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly now?: () => Date
 }
@@ -135,12 +158,16 @@ export class DataFoundationAdapter {
   readonly #runtimeAssemblyPath: string
   readonly #allowedLocalRemoteRoots: readonly string[]
   readonly #fetchImpl: typeof fetch | undefined
+  readonly #dnsLookup: DnsLookupFn | undefined
+  readonly #now: (() => Date) | undefined
 
   constructor(options: DataFoundationAdapterOptions = {}) {
     this.repoRoot = resolve(options.repoRoot ?? resolveWorkspaceRepoRoot())
     this.dataDir = resolve(options.dataDir ?? join(this.repoRoot, 'data'))
     this.runtimeDataDir = resolve(options.runtimeDataDir ?? join(this.repoRoot, '.data'))
     this.#fetchImpl = options.fetchImpl
+    this.#dnsLookup = options.dnsLookup
+    this.#now = options.now
 
     const envSource = options.env ?? process.env
     const envAllowedRoots = (envSource.CLINMESH_LOCAL_REMOTE_ALLOWED_ROOTS ?? '')
@@ -543,6 +570,107 @@ export class DataFoundationAdapter {
       packKind: input.assetManifest.packKind,
       assetManifest: input.assetManifest,
       mediaBlobStore: this.blobStore,
+    })
+  }
+
+  getAllowedLocalSourceRoots(): readonly string[] {
+    return [
+      this.runtimeDataDir,
+      this.dataDir,
+      this.blobStore.rootDir,
+      ...this.#allowedLocalRemoteRoots,
+    ]
+  }
+
+  getProtectedSourcePaths(): readonly string[] {
+    return [
+      this.#remoteCredentialsPath,
+      this.#runtimeAssemblyPath,
+      ...(this.#catalogDatabasePath === ':memory:' ? [] : [this.#catalogDatabasePath]),
+      ...(this.#operationalDatabasePath === undefined ? [] : [this.#operationalDatabasePath]),
+    ]
+  }
+
+  createDataSourceConnector(enforcementMode?: PolicyEnforcementMode): DataSourceConnector {
+    return new DataSourceConnector({
+      blobStore: this.blobStore,
+      catalog: this.catalog,
+      allowedLocalRoots: this.getAllowedLocalSourceRoots(),
+      protectedPaths: this.getProtectedSourcePaths(),
+      credentialStore: this.credentialStore,
+      ...(this.#fetchImpl === undefined ? {} : { fetchImpl: this.#fetchImpl }),
+      ...(this.#dnsLookup === undefined ? {} : { dnsLookup: this.#dnsLookup }),
+      ...(enforcementMode === undefined ? {} : { enforcementMode }),
+      ...(this.#now === undefined ? {} : { now: this.#now }),
+    })
+  }
+
+  resolveAssetFileForProfiling(asset: CatalogAssetRecord): {
+    readonly filePath: string
+    readonly allowedLocalRoots: readonly string[]
+    readonly format?: ProfileableDatasetFormat
+  } {
+    const uri = asset.manifest.storage.uri.trim()
+    const formatParsed = profileableDatasetFormatSchema.safeParse(asset.manifest.storage.format.toLowerCase())
+    const format = formatParsed.success ? formatParsed.data : undefined
+
+    if (uri.startsWith('blob://')) {
+      const blobKey = assertSafeStorageKey(uri.slice('blob://'.length))
+      const filePath = resolve(this.blobStore.rootDir, ...blobKey.split('/'))
+      return {
+        filePath,
+        allowedLocalRoots: [this.blobStore.rootDir],
+        ...(format === undefined ? {} : { format }),
+      }
+    }
+
+    if (uri.startsWith('file://')) {
+      return {
+        filePath: fileURLToPath(uri),
+        allowedLocalRoots: this.getAllowedLocalSourceRoots(),
+        ...(format === undefined ? {} : { format }),
+      }
+    }
+
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(uri)) {
+      throw new DataProfilerError(
+        'PROFILE_UNSUPPORTED_FORMAT',
+        `Asset "${asset.assetId}@${asset.version}" uses non-local storage URI "${uri}" and must be synced to BlobStore before profiling`,
+      )
+    }
+
+    const repoCandidate = isAbsolute(uri) ? resolve(uri) : resolve(this.repoRoot, uri)
+    const filePath = !isAbsolute(uri) && !existsSync(repoCandidate)
+      ? resolve(this.runtimeDataDir, uri)
+      : repoCandidate
+
+    return {
+      filePath,
+      allowedLocalRoots: this.getAllowedLocalSourceRoots(),
+      ...(format === undefined ? {} : { format }),
+    }
+  }
+
+  async profileAssetFile(input: {
+    readonly assetId: string
+    readonly version: string
+    readonly filePath: string
+    readonly allowedLocalRoots: readonly string[]
+    readonly format?: ProfileableDatasetFormat
+    readonly sha256?: string
+    readonly forceRefresh?: boolean
+  }): Promise<DatasetProfileReport> {
+    return profileDatasetFile({
+      assetId: input.assetId,
+      version: input.version,
+      filePath: input.filePath,
+      allowedLocalRoots: input.allowedLocalRoots,
+      protectedPaths: this.getProtectedSourcePaths(),
+      ...(input.format === undefined ? {} : { format: input.format }),
+      ...(input.sha256 === undefined ? {} : { sha256: input.sha256 }),
+      catalog: this.catalog,
+      ...(input.forceRefresh === undefined ? {} : { forceRefresh: input.forceRefresh }),
+      ...(this.#now === undefined ? {} : { now: this.#now }),
     })
   }
 

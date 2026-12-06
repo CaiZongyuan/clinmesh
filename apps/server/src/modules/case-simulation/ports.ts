@@ -83,6 +83,7 @@ import {
   SyntheaIndexCaseError,
   SyntheaIndexCaseReferenceError,
   SyntheticCaseVisitError,
+  VirtualPatientError,
   type ImagingPreparationErrorCode,
   type ImagingResultUnavailableReason,
   type InvestigationGenerationErrorCode,
@@ -92,6 +93,7 @@ import {
   type ScenarioDataErrorCode,
   type ScenarioErrorCode,
   type SyntheticCaseVisitErrorCode,
+  type VirtualPatientErrorCode,
 } from './domain/errors.ts'
 
 export {
@@ -111,6 +113,7 @@ export {
   SyntheaIndexCaseError,
   SyntheaIndexCaseReferenceError,
   SyntheticCaseVisitError,
+  VirtualPatientError,
   type ImagingPreparationErrorCode,
   type ImagingResultUnavailableReason,
   type InvestigationGenerationErrorCode,
@@ -120,6 +123,7 @@ export {
   type ScenarioDataErrorCode,
   type ScenarioErrorCode,
   type SyntheticCaseVisitErrorCode,
+  type VirtualPatientErrorCode,
   type InstalledCasePackResolver,
   type MaterializeCasePackRequest,
   type MaterializedCasePackResult,

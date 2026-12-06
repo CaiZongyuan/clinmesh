@@ -70,7 +70,9 @@
     "./patient-record": "./src/patient-record.ts",
     "./clinical-trajectory": "./src/clinical-trajectory.ts",
     "./research": "./src/research.ts",
-    "./compute-job": "./src/compute-job.ts"
+    "./compute-job": "./src/compute-job.ts",
+    "./data-sources": "./src/data-sources.ts",
+    "./virtual-patient": "./src/virtual-patient.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

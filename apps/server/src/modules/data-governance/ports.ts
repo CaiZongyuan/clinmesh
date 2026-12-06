@@ -7,6 +7,15 @@ import type {
   WorkspacePolicyResponse,
 } from '@clinmesh/contracts/data-policy'
 import type {
+  DataSourceConfig,
+  DataSourceSyncRequest,
+  DataSourceSyncResult,
+  DatasetProfileReport,
+  DeleteDataSourceResponse,
+  ProfileAssetRequest,
+  UpsertDataSourceRequest,
+} from '@clinmesh/contracts/data-sources'
+import type {
   CatalogAssetRecord,
   CatalogContractRecord,
   CatalogPackActivationRecord,
@@ -36,6 +45,7 @@ import {
   type AssemblyProfileUpdateRequest,
   type CanonicalModuleDescriptor,
   type CatalogAssetsQuery,
+  type DataSourceListQuery,
   type PackActivateRequest,
   type PackExportRequest,
   type PackImportRequest,
@@ -241,6 +251,16 @@ export interface DataGovernancePort {
     actor: { readonly workspaceId: string; readonly actorId?: string },
     input: PolicyEvaluationRequest,
   ): PolicyEvaluationResult
+  listDataSources(filter?: DataSourceListQuery): Promise<DataSourceConfig[]>
+  upsertDataSource(input: UpsertDataSourceRequest): Promise<DataSourceConfig>
+  deleteDataSource(sourceId: string): Promise<DeleteDataSourceResponse>
+  syncDataSource(
+    actor: { readonly workspaceId: string; readonly actorId?: string },
+    sourceId: string,
+    input: DataSourceSyncRequest,
+  ): Promise<DataSourceSyncResult>
+  getAssetProfile(assetId: string, version?: string): DatasetProfileReport
+  profileAsset(assetId: string, input?: ProfileAssetRequest): Promise<DatasetProfileReport>
   close(): void
 }
 

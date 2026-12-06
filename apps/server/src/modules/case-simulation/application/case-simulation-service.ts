@@ -25,6 +25,7 @@ import type { PatientPersonaService } from './patient-persona-service.ts'
 import type { ScenarioDataService } from './scenario-data-service.ts'
 import type { ScenarioService } from './scenario-service.ts'
 import type { SyntheticCaseVisitService } from './synthetic-case-visit-service.ts'
+import type { VirtualPatientService } from './virtual-patient-service.ts'
 
 export interface CaseSimulationServiceDeps {
   readonly caseVisits: SyntheticCaseVisitService
@@ -38,6 +39,7 @@ export interface CaseSimulationServiceDeps {
   readonly patientPersona: PatientPersonaService
   readonly scenario: ScenarioService
   readonly scenarioData: ScenarioDataService
+  readonly virtualPatients?: VirtualPatientService | undefined
 }
 
 export class CaseSimulationService implements CaseSimulationPort {
@@ -51,6 +53,7 @@ export class CaseSimulationService implements CaseSimulationPort {
   readonly pathologyResults: PathologyResultResolver
   readonly investigation: InvestigationService
   readonly examinationResults: ExaminationResultResolver
+  readonly virtualPatients: VirtualPatientService | undefined
   readonly #inpatient: Pick<InpatientPort, 'advanceTime'>
 
   constructor(deps: CaseSimulationServiceDeps) {
@@ -64,6 +67,7 @@ export class CaseSimulationService implements CaseSimulationPort {
     this.pathologyResults = deps.pathologyResults
     this.investigation = deps.investigation
     this.examinationResults = deps.examinationResults
+    this.virtualPatients = deps.virtualPatients
     this.#inpatient = deps.inpatient
   }
 

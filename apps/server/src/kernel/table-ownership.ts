@@ -285,6 +285,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile: { owner: 'case-simulation' },
   synthetic_patient_profile_batch: { owner: 'case-simulation' },
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
+  virtual_patient_case: { owner: 'case-simulation' },
 
   // L3: clinical-data (Patient Record Snapshot v1 & Collaboration Trajectory v1 projections)
   clinical_export_snapshot: { owner: 'clinical-data' },

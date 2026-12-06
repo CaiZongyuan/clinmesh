@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "clinmesh.recipe.v1",
+  "id": "pmc-patients-subset",
+  "version": "1.0.0",
+  "title": "PMC-Patients Cardiology / Endocrinology / Nephrology Case Source Curation",
+  "description": "Curates open-access PMC-Patients case report summaries across Cardiology, Endocrinology, and Nephrology into read-only Case Source JSON bundles and a Silver Parquet index, preserving PMID/PMC provenance, demographics, and verbatim clinical narratives without fabricating laboratory values.",
+  "runtime": "python",
+  "command": "uv",
+  "args": [
+    "run",
+    "--locked",
+    "--project",
+    "data/recipes/pmc-patients-subset",
+    "python",
+    "data/recipes/pmc-patients-subset/convert_pmc_patients.py"
+  ],
+  "entryPoint": "convert_pmc_patients.py",
+  "timeoutMs": 180000,
+  "envAllowlist": [
+    "PMC_PATIENTS_SPECIALTIES",
+    "PMC_PATIENTS_MAX_CASES"
+  ],
+  "inputs": [
+    {
+      "name": "pmc_patients",
+      "format": "json|jsonl|csv|csv.gz",
+      "required": true,
+      "columns": ["patient_id", "patient_uid", "PMID", "file_path", "title", "patient", "age", "gender"],
+      "description": "PMC-Patients open-access case summaries dataset (JSON, JSONL/NDJSON, CSV, or CSV.GZ)"
+    }
+  ],
+  "outputs": [
+    {
+      "layer": "bronze",
+      "packKind": "dataset-package",
+      "format": "json",
+      "description": "Bronze provenance manifest recording source file SHA-256 digest and specialty curation counts"
+    },
+    {
+      "layer": "silver",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "Silver Parquet index of curated Cardiology/Endocrinology/Nephrology cases with PMID/PMC provenance"
+    },
+    {
+      "layer": "gold",
+      "packKind": "case-pack",
+      "format": "json",
+      "description": "Gold read-only Case Source JSON bundle preserving verbatim observed narratives and zero fabricated labs"
+    }
+  ]
+}
