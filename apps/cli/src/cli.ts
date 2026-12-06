@@ -27,6 +27,9 @@ import {
   transportError,
 } from './http-executor.ts'
 import { registerDataCommands } from './data-commands.ts'
+import { registerClinicalDataCommands } from './clinical-data-cli.ts'
+import { registerComputeCommands } from './compute-cli.ts'
+import { registerResearchCommands } from './research-cli.ts'
 
 interface WritableStream {
   write(chunk: string): unknown
@@ -355,7 +358,7 @@ async function humanRequest<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
   dependencies: CliDependencies | undefined,
-  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST' },
+  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST' | 'DELETE' },
 ): Promise<z.infer<Schema>> {
   assertHumanMode(dependencies)
   const profile = await profileStore(dependencies).load(profileName)
@@ -363,17 +366,18 @@ async function humanRequest<Schema extends z.ZodType>(
     throw configProblem('profile_not_found', `Human profile not found: ${profileName}`)
   }
   const request = dependencies?.fetch ?? globalThis.fetch
-  const mutation = options.method === 'POST'
+  const mutation = options.method !== 'GET'
+  const hasBody = options.method === 'POST' && options.body !== undefined
   const execution = options.idempotencyKey === undefined
     ? undefined
     : { idempotencyKey: options.idempotencyKey }
   let response: Response
   try {
     response = await request(new URL(path, profile.serverUrl), {
-      ...(mutation ? { body: JSON.stringify(options.body) } : {}),
+      ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
       headers: {
         accept: 'application/json',
-        ...(mutation ? { 'content-type': 'application/json' } : {}),
+        ...(hasBody ? { 'content-type': 'application/json' } : {}),
         cookie: profile.cookie,
         ...(options.idempotencyKey === undefined
           ? {}
@@ -402,6 +406,16 @@ async function humanMutation<Schema extends z.ZodType>(
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     method: 'POST',
   })
+}
+
+async function humanDelete<Schema extends z.ZodType>(
+  profileName: string,
+  operationId: string,
+  path: string,
+  schema: Schema,
+  dependencies: CliDependencies | undefined,
+): Promise<z.infer<Schema>> {
+  return humanRequest(profileName, operationId, path, schema, dependencies, { method: 'DELETE' })
 }
 
 async function humanQuery<Schema extends z.ZodType>(
@@ -912,15 +926,26 @@ export function createCliProgram(
       writeSuccess({ operation: operationSchema(getHisOperation(operationId)) })
     })
 
-  registerDataCommands(program, {
-    humanQuery: (profileName, operationId, path, schema) => humanQuery(
+  const governanceBridge = {
+    humanQuery: <Schema extends z.ZodType>(
+      profileName: string,
+      operationId: string,
+      path: string,
+      schema: Schema,
+    ) => humanQuery(
       profileName,
       operationId,
       path,
       schema,
       dependencies,
     ),
-    humanMutation: (profileName, operationId, path, body, schema) => humanMutation(
+    humanMutation: <Schema extends z.ZodType>(
+      profileName: string,
+      operationId: string,
+      path: string,
+      body: unknown,
+      schema: Schema,
+    ) => humanMutation(
       profileName,
       operationId,
       path,
@@ -928,8 +953,27 @@ export function createCliProgram(
       schema,
       dependencies,
     ),
+    humanDelete: <Schema extends z.ZodType>(
+      profileName: string,
+      operationId: string,
+      path: string,
+      schema: Schema,
+    ) => humanDelete(
+      profileName,
+      operationId,
+      path,
+      schema,
+      dependencies,
+    ),
+    ...(dependencies?.cwd === undefined ? {} : { cwd: dependencies.cwd }),
+    ...(dependencies?.readStdin === undefined ? {} : { readStdin: dependencies.readStdin }),
     writeSuccess,
-  })
+  }
+
+  registerDataCommands(program, governanceBridge)
+  registerClinicalDataCommands(program, governanceBridge)
+  registerComputeCommands(program, governanceBridge)
+  registerResearchCommands(program, governanceBridge)
 
   for (const operation of listHisOperations()) {
     registerOperation(program, operation, writeSuccess, dependencies)

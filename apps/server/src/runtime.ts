@@ -13,6 +13,7 @@ import {
   createDrgModelExecutionOptions,
   createDrgRuntimeContextAdapter,
 } from './composition/billing-context-adapter.ts'
+import { createClinicalDataReadAdapter } from './composition/clinical-data-adapter.ts'
 import { createDiagnosticsExternalResolversAdapter } from './composition/diagnostics-context-adapter.ts'
 import { InpatientInsuranceSource } from './composition/inpatient-insurance-source.ts'
 import { InpatientService } from './composition/inpatient-service.ts'
@@ -115,6 +116,11 @@ import {
   type GuidelineDeploymentPolicy,
 } from './modules/cds/index.ts'
 import {
+  createClinicalDataModule,
+  type ClinicalDataPort,
+} from './modules/clinical-data/index.ts'
+import type { ComputePort } from './modules/compute/ports.ts'
+import {
   createDataGovernanceModule,
   DataGovernanceService,
   DEFAULT_ENABLED_MODULE_IDS,
@@ -147,6 +153,7 @@ import {
   PharmacyService,
   createPharmacyModule,
 } from './modules/pharmacy/index.ts'
+import type { ResearchGuidelineReadPort, ResearchPort } from './modules/research/ports.ts'
 import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
@@ -192,7 +199,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** 显式覆盖本运行时启用的模块集合（用于控制如 `drg-cn` 等可选模块开关）。 */
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
-  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' | 'applications', OptionalModuleLoaderFn>>
+  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' | 'applications' | 'compute' | 'research', OptionalModuleLoaderFn>>
   diseasePackDirs?: readonly string[]
   diseasePacks?: readonly unknown[]
   diseasePackVerifyFingerprint?: boolean
@@ -255,6 +262,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let drgCn: DrgCnService | undefined
   let voice: VoicePort | undefined
   let applications: ApplicationsPort | undefined
+  let clinicalData: ClinicalDataPort | undefined
+  let compute: ComputePort | undefined
+  let research: ResearchPort | undefined
   let fhirInterop: FhirInteropPort | undefined
   let lakehouse: LakehousePort | undefined
   let agentMirage: AgentMiragePort | undefined
@@ -343,19 +353,23 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'voice',
       'fhir-interop',
       'applications',
+      'compute',
+      'research',
     ]
     const initialEnabledModules: ClinMeshModuleId[] = options.enabledModules === undefined
       ? defaultSeedModules
       : [
           ...DEFAULT_ENABLED_MODULE_IDS,
           ...options.enabledModules.filter(
-            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' | 'applications' => (
+            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' | 'applications' | 'compute' | 'research' => (
               id === 'drg-cn'
               || id === 'voice'
               || id === 'fhir-interop'
               || id === 'lakehouse'
               || id === 'agent-mirage'
               || id === 'applications'
+              || id === 'compute'
+              || id === 'research'
             ),
           ),
         ]
@@ -394,6 +408,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const lakehouseEnabled = activeEnabledModules.includes('lakehouse')
     const agentMirageEnabled = activeEnabledModules.includes('agent-mirage')
     const applicationsEnabled = activeEnabledModules.includes('applications')
+    const computeEnabled = activeEnabledModules.includes('compute')
+    const researchEnabled = activeEnabledModules.includes('research')
     const enabledModuleHostModules: ClinMeshModuleId[] = [
       'identity',
       'hospital-catalog',
@@ -406,12 +422,15 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'inpatient',
       ...(drgCnEnabled ? (['drg-cn'] as const) : []),
       'case-simulation',
+      'clinical-data',
       'agent-runtime',
       ...(voiceEnabled ? (['voice'] as const) : []),
       ...(fhirInteropEnabled ? (['fhir-interop'] as const) : []),
       ...(lakehouseEnabled ? (['lakehouse'] as const) : []),
       ...(agentMirageEnabled ? (['agent-mirage'] as const) : []),
       ...(applicationsEnabled ? (['applications'] as const) : []),
+      ...(computeEnabled ? (['compute'] as const) : []),
+      ...(researchEnabled ? (['research'] as const) : []),
     ]
     dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
 
@@ -1140,9 +1159,64 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           },
         })
       }],
+      ['compute', async () => {
+        const { createComputeModule } = await import('./modules/compute/index.ts')
+        return createComputeModule({
+          database,
+          runtimeDataDir: resolvedRuntimeDataDir,
+          ...(options.dataGovernance?.dataDir === undefined ? {} : { dataDir: options.dataGovernance.dataDir }),
+          onAttach: (port) => {
+            compute = port
+          },
+          onDetach: () => {
+            compute = undefined
+          },
+        })
+      }],
+      ['research', async () => {
+        const { createResearchModule } = await import('./modules/research/index.ts')
+        const guidelineReadPort: ResearchGuidelineReadPort = {
+          isAvailable: () => guidelineCorpus !== undefined,
+          sourceCount: () => guidelineCorpus?.sources().length ?? 0,
+          search: (query, searchOptions) => {
+            if (guidelineCorpus === undefined) return []
+            const limit = searchOptions?.limit ?? 8
+            const result = guidelineCorpus.search(
+              query,
+              searchOptions?.population === undefined ? undefined : { population: searchOptions.population },
+            )
+            return result.guidelines.slice(0, limit).map(entry => ({
+              id: entry.id,
+              title: entry.title,
+              publisher: entry.publisher,
+              documentType: entry.documentType,
+              version: entry.version,
+              ...(entry.publishedAt === undefined ? {} : { publishedAt: entry.publishedAt }),
+              ...(entry.effectiveAt === undefined ? {} : { effectiveAt: entry.effectiveAt }),
+              url: entry.url,
+              locator: entry.locator,
+              scope: entry.scope,
+              text: entry.text,
+              sourceHash: entry.sourceHash,
+              isOfflineGuideline: true as const,
+            }))
+          },
+        }
+        return createResearchModule({
+          database,
+          runtimeDataDir: resolvedRuntimeDataDir,
+          guidelineReadPort,
+          onAttach: (port) => {
+            research = port
+          },
+          onDetach: () => {
+            research = undefined
+          },
+        })
+      }],
     ])
     if (options.optionalModuleLoaders !== undefined) {
-      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse', 'agent-mirage', 'applications'] as const) {
+      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse', 'agent-mirage', 'applications', 'compute', 'research'] as const) {
         const override = options.optionalModuleLoaders[moduleId]
         if (override !== undefined) {
           optionalLoader.register(moduleId, override)
@@ -1334,6 +1408,17 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           generationAbortSignal: generationAbort.signal,
           processLisOrder: input => workflow.processLisOrder(input),
           workspaceRepo,
+        }),
+        createClinicalDataModule({
+          database,
+          readPort: createClinicalDataReadAdapter({ database }),
+          ...clockOptions,
+          onAttach: (port) => {
+            clinicalData = port
+          },
+          onDetach: () => {
+            clinicalData = undefined
+          },
         }),
         createAgentRuntimeModule({
           agentRuntime,
@@ -1597,6 +1682,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       applications,
       caseSimulation,
       cds,
+      clinicalData,
+      compute,
       dataGovernance,
       database,
       diagnostics,
@@ -1622,6 +1709,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       patientPersona,
       pharmacy,
       referenceData,
+      research,
       scenario,
       scenarioData,
       voice,

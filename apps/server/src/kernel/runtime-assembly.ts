@@ -25,12 +25,15 @@ export const CLINMESH_MODULE_IDS = [
   'outpatient',
   'inpatient',
   'case-simulation',
+  'clinical-data',
   'agent-runtime',
   'voice',
   'fhir-interop',
   'lakehouse',
   'agent-mirage',
   'applications',
+  'compute',
+  'research',
 ] as const
 
 export type ClinMeshModuleId = (typeof CLINMESH_MODULE_IDS)[number]
@@ -58,12 +61,15 @@ export const MODULE_LAYER_MAP: Readonly<Record<ClinMeshModuleId, ModuleLayer>> =
   outpatient: 2,
   inpatient: 2,
   'case-simulation': 3,
+  'clinical-data': 3,
   'agent-runtime': 4,
   voice: 4,
   'fhir-interop': 4,
   lakehouse: 4,
   'agent-mirage': 4,
   applications: 4,
+  compute: 4,
+  research: 4,
 } as const
 
 const nonBlankStringSchema = z.string().trim().min(1)

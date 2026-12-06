@@ -10,10 +10,11 @@ import {
   updateWorkspacePolicyRequestSchema,
 } from '@clinmesh/contracts/data-policy'
 import { z } from 'zod'
-import type {
-  ClinMeshModuleId,
-  ModuleLayer,
-  ModuleTier,
+import {
+  CLINMESH_MODULE_IDS,
+  type ClinMeshModuleId,
+  type ModuleLayer,
+  type ModuleTier,
 } from '../../../kernel/runtime-assembly.ts'
 
 export type DataGovernanceErrorStatus = 400 | 403 | 404 | 409 | 500 | 502 | 503
@@ -147,6 +148,14 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     summary: 'Golden Case / Case Pack materialization, Case Truth isolation, Patient Persona, Epoch reset, and simulators',
   },
   {
+    id: 'clinical-data',
+    layer: 3,
+    tier: 'domain',
+    dependsOn: ['identity', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Cross-Epoch Patient Record Snapshot v1 & lightweight Collaboration Trajectory v1 on-demand projectors',
+  },
+  {
     id: 'agent-runtime',
     layer: 4,
     tier: 'domain',
@@ -193,6 +202,22 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     dependsOn: ['identity', 'data-governance'],
     implementedInModuleHost: true,
     summary: 'Agent-native Clinical Application Platform (Host-Native React, DuckDB Semantic Analytics, esbuild TSX Sandbox, App Package)',
+  },
+  {
+    id: 'compute',
+    layer: 4,
+    tier: 'optional',
+    dependsOn: ['identity', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Optional Unified Compute Job Runtime (Trusted SQL, Local uv/Python, Isolated Container & Docling PDF parsing)',
+  },
+  {
+    id: 'research',
+    layer: 4,
+    tier: 'optional',
+    dependsOn: ['identity', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Optional Research & Guideline Intelligence (Free Academic APIs, Offline Guidelines, Firecrawl HTTP, Evidence & LLM Wiki)',
   },
 ] as const
 
@@ -306,25 +331,7 @@ export const remotePullRequestSchema = z.object({
 }).strict()
 
 export const assemblyProfileUpdateRequestSchema = z.object({
-  enabledModules: z.array(z.enum([
-    'identity',
-    'hospital-catalog',
-    'data-governance',
-    'cds',
-    'diagnostics',
-    'pharmacy',
-    'billing',
-    'drg-cn',
-    'outpatient',
-    'inpatient',
-    'case-simulation',
-    'agent-runtime',
-    'voice',
-    'fhir-interop',
-    'lakehouse',
-    'agent-mirage',
-    'applications',
-  ])).min(1),
+  enabledModules: z.array(z.enum(CLINMESH_MODULE_IDS)).min(1),
   activatedPacks: z.object({
     environmentBundle: nonBlankString.optional(),
     hospitalConfig: nonBlankString.optional(),

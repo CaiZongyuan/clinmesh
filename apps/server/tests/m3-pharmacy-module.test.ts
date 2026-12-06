@@ -646,8 +646,12 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'outpatient',
       'inpatient',
       'case-simulation',
+      'clinical-data',
       'agent-runtime',
+      'applications',
+      'compute',
       'fhir-interop',
+      'research',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(PHARMACY_PORT)).toBe(runtime.pharmacy)

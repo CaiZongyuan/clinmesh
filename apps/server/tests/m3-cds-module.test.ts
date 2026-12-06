@@ -348,8 +348,12 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'outpatient',
       'inpatient',
       'case-simulation',
+      'clinical-data',
       'agent-runtime',
+      'applications',
+      'compute',
       'fhir-interop',
+      'research',
       'voice',
     ])
     expect(fixture.runtime.moduleHost.ports.resolve(CDS_PORT)).toBe(fixture.runtime.cds)
@@ -379,8 +383,12 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'outpatient',
       'inpatient',
       'case-simulation',
+      'clinical-data',
       'agent-runtime',
+      'applications',
+      'compute',
       'fhir-interop',
+      'research',
       'voice',
     ])
     expect(assembly.availableModules.find(m => m.id === 'cds')?.implementedInModuleHost).toBe(true)

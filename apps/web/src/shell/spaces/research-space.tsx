@@ -10,12 +10,14 @@ import { TruncatedTooltip } from '@clinmesh/ui/components/truncated-tooltip'
 import { useQuery } from '@tanstack/react-query'
 import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { ResearchIntelligenceWorkspace } from '../../features/research/index.ts'
 import { getCurrentScenario, getSyntheticPatientProfiles, searchPatients } from '../api-client.ts'
 import { getWorkspaceErrorMessage } from '../workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
 
 type GenderFilter = 'all' | 'male' | 'female'
+export type ResearchSpaceSection = 'intelligence' | 'cohort'
 
 interface CohortRow {
   id: string
@@ -51,6 +53,66 @@ function escapeCsvCell(value: string): string {
 }
 
 export function ResearchSpace({
+  locale,
+  session,
+  onNavigate,
+  initialSection = 'intelligence',
+}: {
+  locale: WorkspaceLocale
+  session: SessionContext
+  onNavigate: (path: string) => void
+  initialSection?: ResearchSpaceSection
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const [section, setSection] = useState<ResearchSpaceSection>(initialSection)
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-4 py-2 sm:px-6">
+        <SegmentedControl
+          aria-label={zh ? '科研空间视图切换' : 'Research workspace view'}
+          data-testid="research-space-section-switch"
+          onValueChange={val => {
+            if (val === 'intelligence' || val === 'cohort') {
+              setSection(val)
+            }
+          }}
+          value={section}
+        >
+          <SegmentedControlItem data-testid="research-section-intelligence" value="intelligence">
+            {zh ? '论文与指南情报' : 'Literature & Guidelines'}
+          </SegmentedControlItem>
+          <SegmentedControlItem data-testid="research-section-cohort" value="cohort">
+            {zh ? '院内合成队列' : 'Synthetic Cohort'}
+          </SegmentedControlItem>
+        </SegmentedControl>
+        <Badge className="text-[11px]" variant="outline">
+          {zh ? '科研探索域 · 严禁直写临床诊疗' : 'Exploratory Research · Clinical Firewall On'}
+        </Badge>
+      </div>
+
+      {section === 'intelligence' ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="mx-auto max-w-6xl pb-12">
+            <ResearchIntelligenceWorkspace
+              locale={locale}
+              onNavigate={onNavigate}
+              session={session}
+            />
+          </div>
+        </div>
+      ) : (
+        <SyntheticCohortSection
+          locale={locale}
+          onNavigate={onNavigate}
+          session={session}
+        />
+      )}
+    </div>
+  )
+}
+
+function SyntheticCohortSection({
   locale,
   session,
   onNavigate,

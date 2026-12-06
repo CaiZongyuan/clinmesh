@@ -1,5 +1,199 @@
+import type {
+  StagedDraftEditDiffInput,
+  StagedDraftFieldDiff,
+} from '@clinmesh/contracts/clinical-trajectory'
 import { createAgent, registerTools, type AgentAction, type AgentComponent } from '@ui-sdk/react/agent'
 import { createHistory, stageChanges, type ObservedChange } from '@clinmesh/ui/lib/ui-sdk-bridge'
+
+export type { StagedDraftEditDiffInput, StagedDraftFieldDiff }
+
+export interface StagedDraftDiffSummary {
+  readonly fieldDiffs: StagedDraftFieldDiff[]
+  readonly totalProposedFields: number
+  readonly changedFieldCount: number
+  readonly editDiffRatio: number
+}
+
+export interface ReportStagedDraftEditDiffOptions {
+  readonly endpoint?: string | undefined
+  readonly fetchImpl?: typeof globalThis.fetch | undefined
+  readonly reportUnchanged?: boolean | undefined
+  readonly onReported?: ((payload: StagedDraftEditDiffInput) => void) | undefined
+}
+
+export interface StagedDraftContext {
+  readonly surfaceId?: string | undefined
+  readonly targetKind?: string | undefined
+  readonly sessionId?: string | undefined
+  readonly encounterId?: string | undefined
+  readonly patientId?: string | undefined
+  readonly initiatorId?: string | undefined
+  readonly commandId?: string | undefined
+  readonly reportOptions?: ReportStagedDraftEditDiffOptions | undefined
+}
+
+interface ActiveStagedDraft {
+  readonly surfaceId: string
+  readonly targetKind: string
+  readonly sessionId?: string | undefined
+  readonly encounterId?: string | undefined
+  readonly patientId?: string | undefined
+  readonly initiatorId?: string | undefined
+  readonly commandId?: string | undefined
+  readonly reportOptions?: ReportStagedDraftEditDiffOptions | undefined
+  readonly refToFieldKey: Map<string, string>
+  readonly fieldKeyToRef: Map<string, string>
+  readonly agentProposed: Record<string, unknown>
+  readonly humanEdited: Record<string, unknown>
+}
+
+export interface ActiveStagedDraftSnapshot {
+  readonly surfaceId: string
+  readonly targetKind: string
+  readonly agentProposed: Readonly<Record<string, unknown>>
+  readonly humanEdited: Readonly<Record<string, unknown>>
+}
+
+function stableSerializeForDiff(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableSerializeForDiff).join(',')}]`
+  }
+  if (typeof value === 'object' && value !== null) {
+    const entries = Object.entries(value)
+      .filter(([, entryValue]) => entryValue !== undefined)
+      .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, entryValue]) => `${JSON.stringify(key)}:${stableSerializeForDiff(entryValue)}`)
+    return `{${entries.join(',')}}`
+  }
+  return JSON.stringify(value ?? null)
+}
+
+function calculateEditDiffRatio(totalProposedFields: number, changedFieldCount: number): number {
+  if (totalProposedFields === 0) return 0
+  return Math.min(1, Number((changedFieldCount / totalProposedFields).toFixed(4)))
+}
+
+/**
+ * Pure field-level diff between an Agent-proposed Staged Draft and the clinician's edited/committed values.
+ * Zero keystroke logging, deterministic key ordering, and returns only fields actually changed alongside ratio metrics.
+ */
+export function computeStagedDraftFieldDiffs(
+  agentProposed: Readonly<Record<string, unknown>>,
+  humanEdited: Readonly<Record<string, unknown>>,
+  finalCommitted?: Readonly<Record<string, unknown>>,
+): StagedDraftDiffSummary {
+  const keys = new Set<string>([
+    ...Object.keys(agentProposed),
+    ...Object.keys(humanEdited),
+    ...(finalCommitted ? Object.keys(finalCommitted) : []),
+  ])
+  const sortedKeys = [...keys].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const diffs: StagedDraftFieldDiff[] = []
+
+  for (const field of sortedKeys) {
+    const proposedValue = agentProposed[field]
+    const editedValue = humanEdited[field]
+    const committedValue = finalCommitted?.[field]
+
+    const proposedNorm = stableSerializeForDiff(proposedValue ?? null)
+    const editedNorm = stableSerializeForDiff(editedValue ?? null)
+    const committedNorm = finalCommitted !== undefined
+      ? stableSerializeForDiff(committedValue ?? null)
+      : undefined
+
+    if (proposedNorm !== editedNorm || (committedNorm !== undefined && proposedNorm !== committedNorm)) {
+      diffs.push({
+        field,
+        agentProposed: proposedValue ?? null,
+        humanEdited: editedValue ?? null,
+        ...(finalCommitted !== undefined ? { finalCommitted: committedValue ?? null } : {}),
+      })
+    }
+  }
+
+  const totalProposedFields = Object.keys(agentProposed).length
+  const changedFieldCount = diffs.length
+  const editDiffRatio = calculateEditDiffRatio(totalProposedFields, changedFieldCount)
+
+  return {
+    fieldDiffs: diffs,
+    totalProposedFields,
+    changedFieldCount,
+    editDiffRatio,
+  }
+}
+
+/**
+ * Fire-and-forget reporter for structured Staged Draft human edits submitted at commit time.
+ * Never throws or blocks clinical UI; skips network I/O when no fields changed unless `reportUnchanged` is true.
+ */
+export function reportStagedDraftEditDiff(
+  input: Omit<
+    StagedDraftEditDiffInput,
+    'fieldDiffs' | 'totalProposedFields' | 'changedFieldCount' | 'editDiffRatio'
+  > & {
+    readonly fieldDiffs?: StagedDraftFieldDiff[] | undefined
+    readonly totalProposedFields?: number | undefined
+    readonly changedFieldCount?: number | undefined
+    readonly editDiffRatio?: number | undefined
+  },
+  options: ReportStagedDraftEditDiffOptions = {},
+): Promise<boolean> {
+  const computed = computeStagedDraftFieldDiffs(
+    input.agentProposed,
+    input.humanEdited,
+    input.finalCommitted,
+  )
+  const fieldDiffs = input.fieldDiffs ?? computed.fieldDiffs
+  const totalProposedFields = input.totalProposedFields ?? Object.keys(input.agentProposed).length
+  const changedFieldCount = input.changedFieldCount ?? fieldDiffs.length
+  const editDiffRatio = input.editDiffRatio ?? calculateEditDiffRatio(totalProposedFields, changedFieldCount)
+
+  if (fieldDiffs.length === 0 && options.reportUnchanged !== true) {
+    return Promise.resolve(false)
+  }
+
+  const payload: StagedDraftEditDiffInput = {
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+    ...(input.encounterId !== undefined ? { encounterId: input.encounterId } : {}),
+    ...(input.patientId !== undefined ? { patientId: input.patientId } : {}),
+    targetKind: input.targetKind,
+    ...(input.initiatorId !== undefined ? { initiatorId: input.initiatorId } : {}),
+    ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
+    fieldDiffs,
+    totalProposedFields,
+    changedFieldCount,
+    editDiffRatio,
+    agentProposed: input.agentProposed,
+    humanEdited: input.humanEdited,
+    ...(input.finalCommitted !== undefined ? { finalCommitted: input.finalCommitted } : {}),
+  }
+
+  try {
+    options.onReported?.(payload)
+  } catch {
+    // Non-blocking observer hook
+  }
+
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return Promise.resolve(false)
+  }
+
+  const endpoint = options.endpoint ?? '/api/clinical-data/v1/draft-edits'
+  return Promise.resolve()
+    .then(() => fetchImpl(endpoint, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+    }))
+    .then(response => response.ok)
+    .catch(() => false)
+}
 
 export interface PendingUiConfirmation {
   id: string
@@ -35,7 +229,12 @@ export interface ClinMeshUiAgentBridge {
   findTargetElement(ref: string, itemLabel?: string): HTMLElement | null
   act(
     input: Parameters<ReturnType<typeof createAgent>['act']>[0],
-    options?: { protectHumanEdits?: boolean; signal?: AbortSignal },
+    options?: {
+      protectHumanEdits?: boolean
+      signal?: AbortSignal
+      commitSurfaceId?: string
+      commitContext?: StagedDraftContext
+    },
   ): Promise<{
     result: Awaited<ReturnType<ReturnType<typeof createAgent>['act']>>
     blockedHumanEdits: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }>
@@ -43,12 +242,31 @@ export interface ClinMeshUiAgentBridge {
   }>
   stage(
     changes: Array<{ ref: string; key?: string; value: unknown }>,
-    options?: { protectHumanEdits?: boolean },
+    options?: {
+      protectHumanEdits?: boolean
+      surfaceId?: string
+      targetKind?: string
+      sessionId?: string
+      encounterId?: string
+      patientId?: string
+      initiatorId?: string
+      commandId?: string
+      reportOptions?: ReportStagedDraftEditDiffOptions
+    },
   ): Promise<{
     applied: ReadonlyArray<{ ref: string; key: string; before: unknown; value: unknown }>
     skippedHumanEdited: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }>
     revert: () => Promise<unknown>
   }>
+  commitStagedDraft(
+    surfaceId?: string,
+    committedValues?: Readonly<Record<string, unknown>>,
+    context?: StagedDraftContext,
+  ): Promise<boolean>
+  recordHumanDraftChange(change: ObservedChange): void
+  getActiveStagedDraft(surfaceId?: string): ActiveStagedDraftSnapshot | undefined
+  clearStagedDrafts(): void
+  configureStagedDraftReporting(options?: ReportStagedDraftEditDiffOptions): void
   undoAgent(): Promise<unknown>
   drainHumanChanges(): ObservedChange[]
   getHumanEditedLabels(): string[]
@@ -57,14 +275,34 @@ export interface ClinMeshUiAgentBridge {
   getConfirmLog(): Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }>
   getPendingConfirmations(): Array<Omit<PendingUiConfirmation, 'resolve'>>
   resolveConfirmation(id: string, approved: boolean): boolean
+  computeStagedDraftFieldDiffs: typeof computeStagedDraftFieldDiffs
+  reportStagedDraftEditDiff: typeof reportStagedDraftEditDiff
 }
 
 let confirmPolicy: ConfirmPolicyMode = 'deny'
+let defaultStagedDraftReportOptions: ReportStagedDraftEditDiffOptions | undefined
 const confirmLog: Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }> = []
 const pendingConfirmations = new Map<string, PendingUiConfirmation>()
 const recentHumanChanges: ObservedChange[] = []
 const humanEditedByLabel = new Map<string, { ref: string; value: unknown }>()
 const humanEditedByRef = new Map<string, { label: string; value: unknown }>()
+const activeStagedDrafts = new Map<string, ActiveStagedDraft>()
+
+const COMMIT_ACTION_KEYWORDS = [
+  'submit',
+  'commit',
+  'save',
+  'sign',
+  'confirm',
+  'finalize',
+  'order',
+  '提交',
+  '保存',
+  '签署',
+  '确认',
+  '开立',
+  '下达',
+]
 
 const SECTION_SYNONYM_GROUPS: ReadonlyArray<readonly string[]> = [
   ['consultation', '问诊记录', '问诊对话', '患者对话', '患者问诊', '问诊', '对话', '接诊对话'],
@@ -134,10 +372,11 @@ function extractTabItems(entry: AgentComponent): Array<{ value: string; label: s
   for (const raw of items) {
     if (typeof raw === 'string') {
       parsed.push({ value: raw, label: raw })
-    } else if (raw && typeof raw === 'object') {
-      const rec = raw as { value?: unknown; label?: unknown }
-      const value = typeof rec.value === 'string' ? rec.value : String(rec.value ?? '')
-      const label = typeof rec.label === 'string' && rec.label.trim().length > 0 ? rec.label.trim() : value
+    } else if (raw !== null && typeof raw === 'object') {
+      const rawValue = 'value' in raw ? raw.value : undefined
+      const rawLabel = 'label' in raw ? raw.label : undefined
+      const value = typeof rawValue === 'string' ? rawValue : String(rawValue ?? '')
+      const label = typeof rawLabel === 'string' && rawLabel.trim().length > 0 ? rawLabel.trim() : value
       if (value || label) parsed.push({ value: value || label, label })
     }
   }
@@ -245,6 +484,19 @@ function findMatchingTabStep(
   return best && best.score >= 60 ? best : null
 }
 
+function updateActiveStagedDraftsOnHumanChange(change: ObservedChange): void {
+  if (change.key !== 'value' && change.key !== 'checked') return
+  const labelKey = change.label?.trim().toLowerCase()
+  for (const draft of activeStagedDrafts.values()) {
+    const matchedField =
+      draft.refToFieldKey.get(change.ref)
+      ?? (labelKey !== undefined ? draft.refToFieldKey.get(labelKey) : undefined)
+    if (matchedField !== undefined) {
+      draft.humanEdited[matchedField] = change.value
+    }
+  }
+}
+
 function recordHumanChange(change: ObservedChange): void {
   if (change.source === 'agent' || change.source === 'programmatic') return
   recentHumanChanges.push(change)
@@ -253,7 +505,43 @@ function recordHumanChange(change: ObservedChange): void {
     const label = change.label ?? change.ref
     humanEditedByLabel.set(label.toLowerCase(), { ref: change.ref, value: change.value })
     humanEditedByRef.set(change.ref, { label, value: change.value })
+    updateActiveStagedDraftsOnHumanChange(change)
   }
+}
+
+function isCommitSubmitStep(
+  step: { readonly ref: string; readonly action: string },
+  snapshot: readonly AgentComponent[],
+): boolean {
+  if (step.action !== 'press' && step.action !== 'click' && step.action !== 'submit') {
+    return false
+  }
+  const matched = snapshot.find(
+    c => c.ref === step.ref || c.label?.toLowerCase() === step.ref.trim().toLowerCase(),
+  )
+  if (matched !== undefined && 'confirm' in matched && typeof matched.confirm === 'string' && matched.confirm.length > 0) {
+    return true
+  }
+  const haystack = `${step.ref} ${matched?.label ?? ''}`.toLowerCase()
+  return COMMIT_ACTION_KEYWORDS.some(keyword => haystack.includes(keyword))
+}
+
+function collectCurrentDraftValuesFromSnapshot(
+  draft: ActiveStagedDraft,
+  snapshot: readonly AgentComponent[],
+): Record<string, unknown> {
+  const collected: Record<string, unknown> = { ...draft.humanEdited }
+  for (const [fieldKey, ref] of draft.fieldKeyToRef.entries()) {
+    const humanEdit = humanEditedByRef.get(ref)
+    if (humanEdit !== undefined) {
+      collected[fieldKey] = humanEdit.value
+    }
+    const comp = snapshot.find(entry => entry.ref === ref)
+    if (comp !== undefined && 'value' in comp && comp.value !== undefined) {
+      collected[fieldKey] = comp.value
+    }
+  }
+  return collected
 }
 
 function isStepTargetingHumanEdit(ref: string, snapshot: AgentComponent[]): { label: string; preservedValue: unknown } | null {
@@ -321,6 +609,66 @@ if (import.meta.hot) {
     unregisterWebMcp()
     history.destroy()
   })
+}
+
+async function commitStagedDraftInternal(
+  surfaceId = 'default',
+  committedValues?: Readonly<Record<string, unknown>>,
+  context?: StagedDraftContext,
+): Promise<boolean> {
+  const draft = activeStagedDrafts.get(surfaceId)
+  if (draft === undefined) {
+    return false
+  }
+  activeStagedDrafts.delete(surfaceId)
+
+  const snap = agent.snapshot().filter(entry => !entry.offPage)
+  const mergedHumanEdited = collectCurrentDraftValuesFromSnapshot(draft, snap)
+  if (committedValues !== undefined) {
+    for (const [key, value] of Object.entries(committedValues)) {
+      if (
+        !(key in mergedHumanEdited)
+        || stableSerializeForDiff(mergedHumanEdited[key] ?? null) === stableSerializeForDiff(draft.agentProposed[key] ?? null)
+      ) {
+        mergedHumanEdited[key] = value
+      }
+    }
+  }
+
+  const finalCommitted = committedValues !== undefined
+    ? { ...committedValues }
+    : { ...mergedHumanEdited }
+
+  const diffSummary = computeStagedDraftFieldDiffs(
+    draft.agentProposed,
+    mergedHumanEdited,
+    finalCommitted,
+  )
+
+  const mergedReportOptions: ReportStagedDraftEditDiffOptions = {
+    ...defaultStagedDraftReportOptions,
+    ...draft.reportOptions,
+    ...context?.reportOptions,
+  }
+
+  return reportStagedDraftEditDiff(
+    {
+      sessionId: context?.sessionId ?? draft.sessionId,
+      encounterId: context?.encounterId ?? draft.encounterId,
+      patientId: context?.patientId ?? draft.patientId,
+      targetKind: context?.targetKind ?? draft.targetKind,
+      initiatorId: context?.initiatorId ?? draft.initiatorId,
+      commandId: context?.commandId ?? draft.commandId,
+      fieldDiffs: diffSummary.fieldDiffs,
+      totalProposedFields: diffSummary.totalProposedFields,
+      changedFieldCount: diffSummary.changedFieldCount,
+      editDiffRatio: diffSummary.editDiffRatio,
+      agentProposed: { ...draft.agentProposed },
+      humanEdited: mergedHumanEdited,
+      finalCommitted,
+    },
+    mergedReportOptions,
+  )
 }
 
 export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
@@ -485,6 +833,26 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     const newDeniedConfirm = !result.ok
       ? confirmLog.slice(confirmBeforeCount).find(item => !item.approved)
       : undefined
+
+    // Live capture: if a commit/submit action succeeded while staged drafts exist, report diffs non-blockingly
+    if (result.ok && activeStagedDrafts.size > 0) {
+      const triggeredCommit =
+        options?.commitSurfaceId !== undefined
+        || normalizedSteps.some(step => isCommitSubmitStep(step, snap))
+      if (triggeredCommit) {
+        const surfaceIds = options?.commitSurfaceId !== undefined
+          ? [options.commitSurfaceId]
+          : [...activeStagedDrafts.keys()]
+        const postSnap = agent.snapshot().filter(entry => !entry.offPage)
+        for (const sid of surfaceIds) {
+          const active = activeStagedDrafts.get(sid)
+          if (active === undefined) continue
+          const committedValues = collectCurrentDraftValuesFromSnapshot(active, postSnap)
+          void commitStagedDraftInternal(sid, committedValues, options?.commitContext)
+        }
+      }
+    }
+
     return {
       result,
       blockedHumanEdits,
@@ -520,11 +888,81 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
       safeChanges.push(item)
     }
     const staged = await stageChanges(agent, safeChanges)
+
+    // Snapshot agent-proposed values on the surface for live staged_draft_edit_diff capture on commit
+    const entriesToRecord: ReadonlyArray<{ readonly ref: string; readonly value: unknown }> =
+      staged.applied.length > 0 ? staged.applied : safeChanges
+    if (entriesToRecord.length > 0) {
+      const surfaceId = options?.surfaceId ?? 'default'
+      const existing = activeStagedDrafts.get(surfaceId)
+      const refToFieldKey = existing ? new Map(existing.refToFieldKey) : new Map<string, string>()
+      const fieldKeyToRef = existing ? new Map(existing.fieldKeyToRef) : new Map<string, string>()
+      const agentProposed: Record<string, unknown> = existing ? { ...existing.agentProposed } : {}
+      const humanEdited: Record<string, unknown> = existing ? { ...existing.humanEdited } : {}
+
+      for (const item of entriesToRecord) {
+        const matchedComp = snap.find(c => c.ref === item.ref || c.label === item.ref)
+        const fieldKey = item.ref
+        refToFieldKey.set(item.ref, fieldKey)
+        fieldKeyToRef.set(fieldKey, matchedComp?.ref ?? item.ref)
+        if (matchedComp !== undefined) {
+          refToFieldKey.set(matchedComp.ref, fieldKey)
+          if (matchedComp.label !== undefined && matchedComp.label.trim().length > 0) {
+            refToFieldKey.set(matchedComp.label.trim().toLowerCase(), fieldKey)
+          }
+        }
+        agentProposed[fieldKey] = item.value
+        humanEdited[fieldKey] = item.value
+      }
+
+      activeStagedDrafts.set(surfaceId, {
+        surfaceId,
+        targetKind: options?.targetKind ?? existing?.targetKind ?? surfaceId,
+        sessionId: options?.sessionId ?? existing?.sessionId,
+        encounterId: options?.encounterId ?? existing?.encounterId,
+        patientId: options?.patientId ?? existing?.patientId,
+        initiatorId: options?.initiatorId ?? existing?.initiatorId,
+        commandId: options?.commandId ?? existing?.commandId,
+        reportOptions: options?.reportOptions ?? existing?.reportOptions,
+        refToFieldKey,
+        fieldKeyToRef,
+        agentProposed,
+        humanEdited,
+      })
+    }
+
     return {
       applied: staged.applied,
       skippedHumanEdited,
-      revert: () => staged.revert(),
+      revert: () => {
+        if (options?.surfaceId !== undefined) {
+          activeStagedDrafts.delete(options.surfaceId)
+        }
+        return staged.revert()
+      },
     }
+  },
+  commitStagedDraft(surfaceId, committedValues, context) {
+    return commitStagedDraftInternal(surfaceId, committedValues, context)
+  },
+  recordHumanDraftChange(change: ObservedChange) {
+    recordHumanChange(change)
+  },
+  getActiveStagedDraft(surfaceId = 'default'): ActiveStagedDraftSnapshot | undefined {
+    const draft = activeStagedDrafts.get(surfaceId)
+    if (draft === undefined) return undefined
+    return {
+      surfaceId: draft.surfaceId,
+      targetKind: draft.targetKind,
+      agentProposed: { ...draft.agentProposed },
+      humanEdited: { ...draft.humanEdited },
+    }
+  },
+  clearStagedDrafts() {
+    activeStagedDrafts.clear()
+  },
+  configureStagedDraftReporting(options?: ReportStagedDraftEditDiffOptions) {
+    defaultStagedDraftReportOptions = options
   },
   undoAgent() {
     return history.undoSource('agent')
@@ -555,6 +993,8 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     pending.resolve(approved)
     return true
   },
+  computeStagedDraftFieldDiffs,
+  reportStagedDraftEditDiff,
 }
 
 declare global {

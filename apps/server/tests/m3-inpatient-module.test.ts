@@ -468,8 +468,12 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'outpatient',
       'inpatient',
       'case-simulation',
+      'clinical-data',
       'agent-runtime',
+      'applications',
+      'compute',
       'fhir-interop',
+      'research',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(INPATIENT_PORT)).toBe(runtime.inpatient)
@@ -956,6 +960,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'outpatient',
       'inpatient',
       'case-simulation',
+      'clinical-data',
       'agent-runtime',
     ])
     expect(runtime.drgCn).toBeUndefined()

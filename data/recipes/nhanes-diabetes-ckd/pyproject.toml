@@ -1,0 +1,13 @@
+[project]
+name = "clinmesh-nhanes-diabetes-ckd"
+version = "1.0.0"
+description = "ClinMesh uv/Python recipe converting CDC NHANES SAS .xpt files into survey-weighted Silver/Gold Parquet cohorts"
+requires-python = ">=3.10"
+dependencies = [
+  "pyreadstat==1.2.8",
+  "polars==1.24.0",
+  "pyarrow==19.0.1",
+]
+
+[tool.uv]
+package = false

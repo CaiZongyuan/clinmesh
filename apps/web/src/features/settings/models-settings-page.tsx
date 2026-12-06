@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import type {
   LlmLocalProviderSummary,
   LlmReasoningEffort,
@@ -48,6 +49,7 @@ import { WorkspaceCard, WorkspaceCardLayout } from '../../shell/workspace-card-l
 import { VoiceSettingsCard } from '../voice/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
+import { ResearchSourcesSettingsCard } from './research-sources-settings-card.tsx'
 
 const PROVIDER_ITEMS: Array<{ value: LiveLlmProviderKind; labelZh: string; labelEn: string }> = [
   { value: 'openai-compatible', labelZh: 'OpenAI 兼容接口（自定义 Base URL）', labelEn: 'OpenAI-compatible (custom Base URL)' },
@@ -71,7 +73,13 @@ const THINKING_MODE_ITEMS: Array<{ value: LlmThinkingMode; labelZh: string; labe
   { value: 'budget', labelZh: '固定预算 (budget)', labelEn: 'Token budget' },
 ]
 
-export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): React.JSX.Element {
+export function ModelsSettingsPage({
+  locale,
+  session,
+}: {
+  locale: WorkspaceLocale
+  session?: SessionContext | undefined
+}): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const settings = useLlmSettings()
@@ -766,6 +774,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
         </WorkspaceCard>
 
         <VoiceSettingsCard locale={locale} />
+        <ResearchSourcesSettingsCard locale={locale} session={session} />
       </section>
     </WorkspaceCardLayout>
   )

@@ -98,12 +98,15 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   outpatient: { zh: '门诊全流程工作台', en: 'Outpatient Workflows' },
   inpatient: { zh: '住院与手术工作台', en: 'Inpatient & Surgery Workflows' },
   'case-simulation': { zh: '病例仿真与患者代理引擎', en: 'Case Simulation & Personas' },
+  'clinical-data': { zh: '跨世代病历快照与轨迹投影', en: 'Patient Record & Trajectory Projector' },
   'agent-runtime': { zh: '临床助手与持久化智能体', en: 'Clinician Agent Runtime' },
   voice: { zh: '实时语音听写与播报', en: 'Realtime Voice STT/TTS' },
   'fhir-interop': { zh: 'FHIR R5 互操作门面', en: 'FHIR R5 Interoperability' },
   lakehouse: { zh: 'DuckLake 科研湖仓分析', en: 'DuckLake Analytical Lakehouse' },
   'agent-mirage': { zh: 'Mirage 虚拟文件系统投影', en: 'Mirage VFS Projection' },
   applications: { zh: '智能体原生临床应用平台', en: 'Agent-Native Clinical Applications' },
+  compute: { zh: '统一计算作业运行时', en: 'Unified Compute Job Runtime' },
+  research: { zh: '科研文献与指南情报台', en: 'Research & Guideline Intelligence' },
 }
 
 const TIER_META: readonly {

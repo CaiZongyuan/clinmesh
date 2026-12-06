@@ -22,12 +22,15 @@ export const clinMeshModuleIdSchema = z.enum([
   'outpatient',
   'inpatient',
   'case-simulation',
+  'clinical-data',
   'agent-runtime',
   'voice',
   'fhir-interop',
   'lakehouse',
   'agent-mirage',
   'applications',
+  'compute',
+  'research',
 ])
 
 export type ClinMeshModuleId = z.infer<typeof clinMeshModuleIdSchema>

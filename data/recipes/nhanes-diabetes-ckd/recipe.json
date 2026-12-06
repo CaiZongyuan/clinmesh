@@ -1,0 +1,80 @@
+{
+  "schemaVersion": "clinmesh.recipe.v1",
+  "id": "nhanes-diabetes-ckd",
+  "version": "1.0.0",
+  "title": "CDC NHANES Complex Survey Diabetes & CKD Cohort Ingest (.xpt -> Parquet)",
+  "description": "Converts CDC NHANES SAS Transport (.xpt) component files (or CSV fixtures for offline validation) into Silver and Gold Parquet tables preserving mandatory complex survey design variables (SEQN, WTMEC2YR, WTINT2YR, SDMVPSU, SDMVSTRA), demographics, HbA1c (LBXGH), fasting glucose (LBXGLU), serum creatinine (LBXSCR), BMI (BMXBMI), blood pressure, and explicit Field Derivation metadata with strict zero-row-inflation join verification.",
+  "runtime": "python",
+  "command": "uv",
+  "args": [
+    "run",
+    "--locked",
+    "--project",
+    "data/recipes/nhanes-diabetes-ckd",
+    "python",
+    "data/recipes/nhanes-diabetes-ckd/convert_nhanes.py"
+  ],
+  "entryPoint": "convert_nhanes.py",
+  "timeoutMs": 120000,
+  "envAllowlist": [
+    "NHANES_CYCLE"
+  ],
+  "inputs": [
+    {
+      "name": "DEMO",
+      "format": "xpt",
+      "required": true,
+      "columns": ["SEQN", "WTMEC2YR", "WTINT2YR", "SDMVPSU", "SDMVSTRA", "RIDAGEYR", "RIAGENDR", "RIDRETH3", "INDFMPIR"],
+      "description": "NHANES Demographic Variables & Sample Weights (must contain unique SEQN and survey design columns)"
+    },
+    {
+      "name": "GHB",
+      "format": "xpt",
+      "required": false,
+      "columns": ["SEQN", "LBXGH"],
+      "description": "NHANES Glycohemoglobin (HbA1c %)"
+    },
+    {
+      "name": "GLU",
+      "format": "xpt",
+      "required": false,
+      "columns": ["SEQN", "LBXGLU"],
+      "description": "NHANES Plasma Fasting Glucose (mg/dL)"
+    },
+    {
+      "name": "BIOPRO",
+      "format": "xpt",
+      "required": false,
+      "columns": ["SEQN", "LBXSCR"],
+      "description": "NHANES Standard Biochemistry Profile (Serum Creatinine mg/dL)"
+    },
+    {
+      "name": "BMX",
+      "format": "xpt",
+      "required": false,
+      "columns": ["SEQN", "BMXBMI"],
+      "description": "NHANES Body Measures (BMI kg/m2)"
+    },
+    {
+      "name": "BPX",
+      "format": "xpt",
+      "required": false,
+      "columns": ["SEQN", "BPXSY1", "BPXSY2", "BPXSY3", "BPXDI1", "BPXDI2", "BPXDI3"],
+      "description": "NHANES Blood Pressure Oscillometric / Auscultatory Readings (mmHg)"
+    }
+  ],
+  "outputs": [
+    {
+      "layer": "silver",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "Observed-only participant-level Silver Parquet preserving exact SEQN grain and complex survey design weights (WTMEC2YR, WTINT2YR, SDMVPSU, SDMVSTRA)"
+    },
+    {
+      "layer": "gold",
+      "packKind": "dataset-package",
+      "format": "parquet",
+      "description": "Diabetes & CKD analytic Gold Parquet with observed measures plus explicitly annotated derived fields (BPXSY_MEAN, BPXDI_MEAN, egfr_ckd_epi_2021)"
+    }
+  ]
+}

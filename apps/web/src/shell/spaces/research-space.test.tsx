@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useChatHandoffStore } from './chat-handoff.ts'
-import { ResearchSpace } from './research-space.tsx'
+import { ResearchSpace, type ResearchSpaceSection } from './research-space.tsx'
 
 function buildSession(roleCode: SessionContext['actor']['roleCode']): SessionContext {
   return {
@@ -28,6 +28,7 @@ function buildSession(roleCode: SessionContext['actor']['roleCode']): SessionCon
 function renderResearchSpace(
   roleCode: SessionContext['actor']['roleCode'],
   onNavigate = vi.fn(),
+  initialSection: ResearchSpaceSection = 'cohort',
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -35,6 +36,7 @@ function renderResearchSpace(
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ResearchSpace
+        initialSection={initialSection}
         locale="zh-CN"
         onNavigate={onNavigate}
         session={buildSession(roleCode)}
@@ -197,6 +199,50 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
       fireEvent.click(screen.getByTestId('research-analyze-in-chat-btn'))
       expect(onNavigate).toHaveBeenCalledWith('/chat')
       expect(useChatHandoffStore.getState().pendingDraft).toContain('共 1 例')
+    } finally {
+      unmount()
+      queryClient.clear()
+    }
+  })
+
+  it('defaults to Literature & Guidelines intelligence view without firing patient cohort queries until switched', async () => {
+    const requestedUrls: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      requestedUrls.push(url)
+      if (url.includes('/api/research/v1/sources/config')) {
+        return new Response(JSON.stringify({
+          pubmed: { enabled: true, hasApiKey: false },
+          europePmc: { enabled: true, preferFullTextXml: true },
+          openalex: { enabled: true },
+          clinicalTrials: { enabled: true },
+          preprints: { enabled: true, includeArxiv: true, includeBiorxiv: true, includeMedrxiv: true },
+          zoteroLocal: { enabled: false, baseUrl: 'http://127.0.0.1:23119' },
+          firecrawl: { enabled: false, allowedDomains: [], hasApiKey: false },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/api/research/v1/topics')) {
+        return new Response(JSON.stringify({ topics: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/api/research/v1/papers')) {
+        return new Response(JSON.stringify({ papers: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/api/research/v1/evidence')) {
+        return new Response(JSON.stringify({ evidence: [], clinicalFirewallNotice: 'exploratory-research-only' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/api/research/v1/wiki')) {
+        return new Response(JSON.stringify({ pages: [], clinicalFirewallNotice: 'exploratory-research-only' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+
+    const { queryClient, unmount } = renderResearchSpace('outpatient-doctor', vi.fn(), 'intelligence')
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('research-intelligence-workspace')).toBeTruthy()
+      })
+      expect(requestedUrls.some(url => url.includes('/api/his/v1/patients'))).toBe(false)
+      expect(requestedUrls.some(url => url.includes('/api/research/v1/sources/config'))).toBe(true)
     } finally {
       unmount()
       queryClient.clear()

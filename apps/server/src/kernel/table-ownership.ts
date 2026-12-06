@@ -16,9 +16,12 @@ export const MODULE_OWNER_IDS = [
   'outpatient',
   'inpatient',
   'case-simulation',
+  'clinical-data',
   'agent-runtime',
   'voice',
   'applications',
+  'compute',
+  'research',
 ] as const
 
 export type ModuleOwnerId = (typeof MODULE_OWNER_IDS)[number]
@@ -283,6 +286,10 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile_batch: { owner: 'case-simulation' },
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
 
+  // L3: clinical-data (Patient Record Snapshot v1 & Collaboration Trajectory v1 projections)
+  clinical_export_snapshot: { owner: 'clinical-data' },
+  staged_draft_edit_diff: { owner: 'clinical-data' },
+
   // L4: agent-runtime (artifacts, agent workflow proposals/calls, model bindings, usage & task recovery)
   agent_artifact_versions: { owner: 'agent-runtime' },
   agent_artifacts: { owner: 'agent-runtime' },
@@ -309,6 +316,20 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   app_definition: { owner: 'applications' },
   app_telemetry_event: { owner: 'applications' },
   app_version: { owner: 'applications' },
+
+  // L4: compute (Unified Compute Job Runtime: workspace-scoped jobs, attempts, leases & provider trust config)
+  compute_job: { owner: 'compute' },
+  compute_job_attempt: { owner: 'compute' },
+  compute_job_lease: { owner: 'compute' },
+  compute_provider_config: { owner: 'compute' },
+
+  // L4: research (Research & Guideline Intelligence: workspace-scoped literature, topics, PICO evidence & LLM Wiki)
+  research_evidence_record: { owner: 'research' },
+  research_paper: { owner: 'research' },
+  research_paper_collection: { owner: 'research' },
+  research_source_config: { owner: 'research' },
+  research_topic: { owner: 'research' },
+  research_wiki_page: { owner: 'research' },
 } as const
 
 export function getTableOwnership(tableName: string): TableOwnershipEntry | undefined {
