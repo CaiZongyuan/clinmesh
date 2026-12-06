@@ -120,7 +120,7 @@ export function BundleInspectorDrawer({
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent
-        className="flex w-full flex-col overflow-y-auto sm:max-w-2xl"
+        className="flex w-full flex-col overflow-y-auto sm:max-w-2xl!"
         data-testid="bundle-inspector-drawer"
         side="right"
       >
@@ -290,7 +290,7 @@ export function BundleInspectorDrawer({
                 }}
                 value={selectedFile}
               >
-                <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+                <TabsList className="flex h-auto! w-full flex-wrap justify-start gap-1">
                   {availableFiles.map(filePath => (
                     <TabsTrigger
                       className="text-xs"
