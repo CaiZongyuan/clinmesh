@@ -7,6 +7,7 @@ import {
 } from './artifacts.ts'
 import { openArtifactPendingWakeSchema } from './open-artifact.ts'
 import { genUiModeSchema, widgetFormatSchema } from './openui.ts'
+import { providerEgressZoneSchema } from './data-policy.ts'
 
 export const LLM_RUNTIME_HEADERS = {
   mode: 'x-clinmesh-llm-mode',
@@ -95,6 +96,7 @@ export const llmProviderStatusResponseSchema = z.object({
   serverDefaultConfigured: z.boolean(),
   serverDefaultProvider: llmProviderKindSchema.nullable(),
   serverDefaultModel: z.string().nullable(),
+  serverDefaultEgressZone: providerEgressZoneSchema.nullable().optional(),
 }).strict()
 export type LlmProviderStatusResponse = z.infer<typeof llmProviderStatusResponseSchema>
 
@@ -119,6 +121,7 @@ export const llmLocalProviderSummarySchema = z.object({
   displayName: z.string().min(1),
   api: llmCatalogApiSchema,
   baseUrlHost: z.string().nullable(),
+  egressZone: providerEgressZoneSchema.optional(),
   originPath: z.string().min(1),
   authReady: z.boolean(),
   authKind: z.enum(['api-key', 'bearer-token', 'oauth', 'env-var', 'none']),
@@ -654,6 +657,7 @@ export const sendAgentMessageRequestSchema = z.object({
   requestId: z.string().min(1).max(128).optional(),
   whenBusy: z.enum(['reject', 'steer', 'followUp']).optional(),
   focusedArtifact: focusedArtifactContextSchema.nullable().optional(),
+  referencedAssetIds: z.array(z.string().trim().min(1).max(256)).max(32).optional(),
 }).strict()
 export type SendAgentMessageRequest = z.infer<typeof sendAgentMessageRequestSchema>
 
@@ -678,6 +682,7 @@ export const sideChatRequestSchema = z.object({
   history: z.array(sideChatHistoryTurnSchema).max(16).optional(),
   encounterId: z.string().min(1).nullable().optional(),
   caseId: z.string().min(1).nullable().optional(),
+  referencedAssetIds: z.array(z.string().trim().min(1).max(256)).max(32).optional(),
 }).strict()
 export type SideChatRequest = z.infer<typeof sideChatRequestSchema>
 

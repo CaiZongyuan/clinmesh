@@ -14,8 +14,21 @@ import {
   type ClinMeshAssetManifest,
   type ClinMeshDataContract,
   type DataClassification,
+  type DataNature,
   type PackKind,
 } from '@clinmesh/contracts/data-foundation'
+import {
+  DEFAULT_POLICY_ENFORCEMENT_MODE,
+  policyAuditEventSchema,
+  workspacePolicyConfigSchema,
+  type PolicyAuditEvent,
+  type PolicyDecision,
+  type PolicyEnforcementMode,
+  type PolicyOperationKind,
+  type PolicyReasonCode,
+  type ProviderEgressZone,
+  type WorkspacePolicyConfig,
+} from '@clinmesh/contracts/data-policy'
 import type { ContractValidationIssue, ContractValidationResult } from './schemas.ts'
 
 export interface CatalogAssetRecord {
@@ -85,8 +98,27 @@ export interface AssetListFilter {
   readonly assetId?: string
   readonly category?: AssetCategory
   readonly classification?: DataClassification
+  readonly nature?: DataNature
   readonly packKind?: PackKind
   readonly query?: string
+}
+
+export interface RecordPolicyAuditEventInput {
+  readonly eventId?: string
+  readonly workspaceId: string
+  readonly assetId?: string
+  readonly assetVersion?: string
+  readonly operation: PolicyOperationKind
+  readonly enforcementMode: PolicyEnforcementMode
+  readonly decision: PolicyDecision
+  readonly reasonCode: PolicyReasonCode
+  readonly permanentGuardTriggered: boolean
+  readonly targetEgressZone?: ProviderEgressZone
+  readonly providerId?: string
+  readonly actorId?: string
+  readonly message: string
+  readonly advisoryWarnings?: readonly string[]
+  readonly recordedAt?: string
 }
 
 export interface ContractListFilter {
@@ -125,7 +157,8 @@ function escapeSqlLikePattern(value: string): string {
 
 interface CatalogMigration {
   readonly id: string
-  readonly sql: string
+  readonly sql?: string
+  readonly apply?: (db: Database.Database) => void
 }
 
 const CATALOG_MIGRATIONS: readonly CatalogMigration[] = [
@@ -231,6 +264,58 @@ const CATALOG_MIGRATIONS: readonly CatalogMigration[] = [
       ) STRICT;
     `,
   },
+  {
+    id: '0002_data_policy_and_asset_nature',
+    apply(db) {
+      const columns = db
+        .prepare('PRAGMA table_info(catalog_asset)')
+        .all() as Array<{ readonly name: string }>
+      const columnNames = new Set(columns.map(col => col.name))
+      if (!columnNames.has('nature')) {
+        db.exec(
+          `ALTER TABLE catalog_asset ADD COLUMN nature TEXT CHECK (nature IS NULL OR nature IN ('observed', 'simulated', 'mixed', 'reference'))`,
+        )
+      }
+      if (!columnNames.has('usage_policy_json')) {
+        db.exec(
+          `ALTER TABLE catalog_asset ADD COLUMN usage_policy_json TEXT CHECK (usage_policy_json IS NULL OR json_valid(usage_policy_json))`,
+        )
+      }
+
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_catalog_asset_nature ON catalog_asset (nature);
+
+        CREATE TABLE IF NOT EXISTS workspace_policy_config (
+          workspace_id TEXT PRIMARY KEY CHECK (length(trim(workspace_id)) > 0),
+          enforcement_mode TEXT NOT NULL CHECK (enforcement_mode IN ('advisory', 'strict')),
+          updated_by TEXT,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS policy_audit_events (
+          event_id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL CHECK (length(trim(workspace_id)) > 0),
+          asset_id TEXT,
+          asset_version TEXT,
+          operation TEXT NOT NULL,
+          enforcement_mode TEXT NOT NULL CHECK (enforcement_mode IN ('advisory', 'strict')),
+          decision TEXT NOT NULL CHECK (decision IN ('allow', 'advisory', 'deny')),
+          allowed INTEGER NOT NULL CHECK (allowed IN (0, 1)),
+          reason_code TEXT NOT NULL,
+          permanent_guard_triggered INTEGER NOT NULL CHECK (permanent_guard_triggered IN (0, 1)),
+          target_egress_zone TEXT CHECK (target_egress_zone IS NULL OR target_egress_zone IN ('self-hosted', 'cloud')),
+          provider_id TEXT,
+          actor_id TEXT,
+          message TEXT NOT NULL,
+          advisory_warnings_json TEXT NOT NULL CHECK (json_valid(advisory_warnings_json)),
+          recorded_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE INDEX IF NOT EXISTS idx_policy_audit_events_workspace
+          ON policy_audit_events (workspace_id, recorded_at DESC);
+      `)
+    },
+  },
 ]
 
 interface AssetRow {
@@ -289,6 +374,60 @@ interface ActivationRow {
 
 interface RemoteRow {
   readonly config_json: string
+}
+
+interface WorkspacePolicyConfigRow {
+  readonly workspace_id: string
+  readonly enforcement_mode: string
+  readonly updated_by: string | null
+  readonly updated_at: string
+}
+
+interface PolicyAuditEventRow {
+  readonly event_id: string
+  readonly workspace_id: string
+  readonly asset_id: string | null
+  readonly asset_version: string | null
+  readonly operation: string
+  readonly enforcement_mode: string
+  readonly decision: string
+  readonly reason_code: string
+  readonly permanent_guard_triggered: number
+  readonly target_egress_zone: string | null
+  readonly provider_id: string | null
+  readonly actor_id: string | null
+  readonly message: string
+  readonly advisory_warnings_json: string
+  readonly recorded_at: string
+}
+
+function mapWorkspacePolicyConfigRow(row: WorkspacePolicyConfigRow): WorkspacePolicyConfig {
+  return workspacePolicyConfigSchema.parse({
+    workspaceId: row.workspace_id,
+    enforcementMode: row.enforcement_mode,
+    ...(row.updated_by !== null ? { updatedBy: row.updated_by } : {}),
+    updatedAt: row.updated_at,
+  })
+}
+
+function mapPolicyAuditEventRow(row: PolicyAuditEventRow): PolicyAuditEvent {
+  return policyAuditEventSchema.parse({
+    eventId: row.event_id,
+    workspaceId: row.workspace_id,
+    ...(row.asset_id !== null ? { assetId: row.asset_id } : {}),
+    ...(row.asset_version !== null ? { assetVersion: row.asset_version } : {}),
+    operation: row.operation,
+    enforcementMode: row.enforcement_mode,
+    decision: row.decision,
+    reasonCode: row.reason_code,
+    permanentGuardTriggered: row.permanent_guard_triggered === 1,
+    ...(row.target_egress_zone !== null ? { targetEgressZone: row.target_egress_zone } : {}),
+    ...(row.provider_id !== null ? { providerId: row.provider_id } : {}),
+    ...(row.actor_id !== null ? { actorId: row.actor_id } : {}),
+    message: row.message,
+    advisoryWarnings: JSON.parse(row.advisory_warnings_json),
+    recordedAt: row.recorded_at,
+  })
 }
 
 function mapAssetRow(row: AssetRow): CatalogAssetRecord {
@@ -418,7 +557,12 @@ export class DataCatalogStore {
     for (const migration of CATALOG_MIGRATIONS) {
       const runTx = this.#db.transaction(() => {
         if (lookup.get(migration.id) !== undefined) return
-        this.#db.exec(migration.sql)
+        if (migration.sql !== undefined) {
+          this.#db.exec(migration.sql)
+        }
+        if (migration.apply !== undefined) {
+          migration.apply(this.#db)
+        }
         insert.run(migration.id, new Date().toISOString())
       })
       runTx.immediate()
@@ -449,9 +593,10 @@ export class DataCatalogStore {
           `
           INSERT INTO catalog_asset (
             asset_id, version, category, pack_kind, title, description,
-            classification, origin, storage_format, storage_uri, storage_sha256,
+            classification, origin, nature, usage_policy_json,
+            storage_format, storage_uri, storage_sha256,
             storage_byte_length, contract_ref, manifest_json, created_at, registered_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (asset_id, version) DO UPDATE SET
             category = excluded.category,
             pack_kind = excluded.pack_kind,
@@ -459,6 +604,8 @@ export class DataCatalogStore {
             description = excluded.description,
             classification = excluded.classification,
             origin = excluded.origin,
+            nature = excluded.nature,
+            usage_policy_json = excluded.usage_policy_json,
             storage_format = excluded.storage_format,
             storage_uri = excluded.storage_uri,
             storage_sha256 = excluded.storage_sha256,
@@ -478,6 +625,8 @@ export class DataCatalogStore {
           manifest.description ?? null,
           manifest.classification,
           manifest.origin ?? null,
+          manifest.nature ?? null,
+          manifest.usagePolicy !== undefined ? JSON.stringify(manifest.usagePolicy) : null,
           manifest.storage.format,
           manifest.storage.uri,
           manifest.storage.sha256 ?? null,
@@ -558,6 +707,10 @@ export class DataCatalogStore {
     if (filter?.classification !== undefined) {
       conditions.push('classification = ?')
       params.push(filter.classification)
+    }
+    if (filter?.nature !== undefined) {
+      conditions.push('nature = ?')
+      params.push(filter.nature)
     }
     if (filter?.packKind !== undefined) {
       conditions.push('pack_kind = ?')
@@ -1340,6 +1493,127 @@ export class DataCatalogStore {
       .prepare('DELETE FROM catalog_remote WHERE remote_id = ?')
       .run(remoteId)
     return result.changes > 0
+  }
+
+  // ── Workspace Policy Config & Audit Events ────────────────────────────────
+
+  getWorkspacePolicyConfig(workspaceId: string): WorkspacePolicyConfig {
+    const row = this.#db
+      .prepare(
+        `SELECT workspace_id, enforcement_mode, updated_by, updated_at
+         FROM workspace_policy_config
+         WHERE workspace_id = ?`,
+      )
+      .get(workspaceId) as WorkspacePolicyConfigRow | undefined
+    if (row !== undefined) {
+      return mapWorkspacePolicyConfigRow(row)
+    }
+    return workspacePolicyConfigSchema.parse({
+      workspaceId,
+      enforcementMode: DEFAULT_POLICY_ENFORCEMENT_MODE,
+    })
+  }
+
+  setWorkspacePolicyConfig(
+    workspaceId: string,
+    mode: PolicyEnforcementMode,
+    updatedBy?: string,
+  ): WorkspacePolicyConfig {
+    const now = new Date().toISOString()
+    // Validate full config object with Zod BEFORE any SQLite write.
+    const config = workspacePolicyConfigSchema.parse({
+      workspaceId,
+      enforcementMode: mode,
+      ...(updatedBy !== undefined ? { updatedBy } : {}),
+      updatedAt: now,
+    })
+
+    this.#db
+      .prepare(
+        `
+        INSERT INTO workspace_policy_config (
+          workspace_id, enforcement_mode, updated_by, updated_at
+        ) VALUES (?, ?, ?, ?)
+        ON CONFLICT (workspace_id) DO UPDATE SET
+          enforcement_mode = excluded.enforcement_mode,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at
+        `,
+      )
+      .run(config.workspaceId, config.enforcementMode, config.updatedBy ?? null, config.updatedAt)
+
+    return config
+  }
+
+  recordPolicyAuditEvent(input: RecordPolicyAuditEventInput): PolicyAuditEvent {
+    // Validate full audit event with Zod BEFORE any SQLite write.
+    const event = policyAuditEventSchema.parse({
+      eventId: input.eventId ?? randomUUID(),
+      workspaceId: input.workspaceId,
+      ...(input.assetId !== undefined ? { assetId: input.assetId } : {}),
+      ...(input.assetVersion !== undefined ? { assetVersion: input.assetVersion } : {}),
+      operation: input.operation,
+      enforcementMode: input.enforcementMode,
+      decision: input.decision,
+      reasonCode: input.reasonCode,
+      permanentGuardTriggered: input.permanentGuardTriggered,
+      ...(input.targetEgressZone !== undefined ? { targetEgressZone: input.targetEgressZone } : {}),
+      ...(input.providerId !== undefined ? { providerId: input.providerId } : {}),
+      ...(input.actorId !== undefined ? { actorId: input.actorId } : {}),
+      message: input.message,
+      advisoryWarnings: [...(input.advisoryWarnings ?? [])],
+      recordedAt: input.recordedAt ?? new Date().toISOString(),
+    })
+
+    this.#db
+      .prepare(
+        `
+        INSERT INTO policy_audit_events (
+          event_id, workspace_id, asset_id, asset_version, operation,
+          enforcement_mode, decision, allowed, reason_code, permanent_guard_triggered,
+          target_egress_zone, provider_id, actor_id, message,
+          advisory_warnings_json, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+      )
+      .run(
+        event.eventId,
+        event.workspaceId,
+        event.assetId ?? null,
+        event.assetVersion ?? null,
+        event.operation,
+        event.enforcementMode,
+        event.decision,
+        event.decision === 'deny' ? 0 : 1,
+        event.reasonCode,
+        event.permanentGuardTriggered ? 1 : 0,
+        event.targetEgressZone ?? null,
+        event.providerId ?? null,
+        event.actorId ?? null,
+        event.message,
+        JSON.stringify(event.advisoryWarnings),
+        event.recordedAt,
+      )
+
+    return event
+  }
+
+  listPolicyAuditEvents(workspaceId: string, limit = 50): PolicyAuditEvent[] {
+    const boundedLimit = Math.max(1, Math.min(500, Number.isFinite(limit) ? Math.trunc(limit) : 50))
+    const rows = this.#db
+      .prepare(
+        `SELECT event_id, workspace_id, asset_id, asset_version, operation,
+                enforcement_mode, decision, reason_code, permanent_guard_triggered,
+                target_egress_zone, provider_id, actor_id, message,
+                advisory_warnings_json, recorded_at
+         FROM policy_audit_events
+         WHERE workspace_id = ?
+         ORDER BY recorded_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(workspaceId, boundedLimit) as PolicyAuditEventRow[]
+
+    return rows.map(mapPolicyAuditEventRow)
   }
 
   close(): void {

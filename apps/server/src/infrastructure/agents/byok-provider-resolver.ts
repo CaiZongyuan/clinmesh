@@ -40,12 +40,17 @@ import {
   type TestLlmProviderRequest,
   type TestLlmProviderResponse,
 } from '@clinmesh/contracts/agent-sessions'
+import type { ProviderEgressZone } from '@clinmesh/contracts/data-policy'
 import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../ai/openai-chat-completions.ts'
 import {
   LocalCliProviderStore,
   type LocalCliProviderDiscoveryOptions,
   type ResolvedLocalModelRuntime,
 } from './local-cli-providers.ts'
+import {
+  classifyProviderEgressZone,
+  resolveEndpointEgressZoneOverride,
+} from './provider-egress-zone.ts'
 import {
   ByokSsrfError,
   createByokSsrfGuard,
@@ -87,6 +92,7 @@ export interface ParsedLlmHeaders {
 export interface ResolvedTurnConfig {
   internalProviderId: InternalProviderId
   publicProvider: string
+  egressZone: ProviderEgressZone
   modelId: string
   thinkingLevel: ModelThinkingLevel
   thinkingMode: LlmThinkingMode
@@ -522,6 +528,7 @@ export class ClinMeshProviderRegistry {
   readonly #injectedChatCompletions: JsonChatCompletionsProvider | undefined
   readonly #localProviders: LocalCliProviderStore
   readonly #ssrfGuard: ByokSsrfGuard
+  readonly #egressZoneOverrides: Readonly<Record<string, ProviderEgressZone>> | undefined
   readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #selectedTokenBySession = new Map<string, string | null>()
@@ -539,12 +546,27 @@ export class ClinMeshProviderRegistry {
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
     allowPrivateHosts?: readonly string[]
+    egressZoneOverrides?: Readonly<Record<string, ProviderEgressZone>>
     ephemeralBindingTtlMs?: number
   } = {}) {
     this.#serverDefault = options.serverDefault
     this.#injectedChatCompletions = options.injectedChatCompletions
     this.#customMockResponder = options.mockResponder
-    this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
+    this.#egressZoneOverrides = options.egressZoneOverrides
+    const localOptions: LocalCliProviderDiscoveryOptions = options.localProviders !== undefined
+      ? {
+          ...options.localProviders,
+          ...(options.egressZoneOverrides === undefined && options.localProviders.egressZoneOverrides === undefined
+            ? {}
+            : {
+                egressZoneOverrides: {
+                  ...options.egressZoneOverrides,
+                  ...options.localProviders.egressZoneOverrides,
+                },
+              }),
+        }
+      : { enabled: false }
+    this.#localProviders = new LocalCliProviderStore(localOptions)
     this.#ssrfGuard = createByokSsrfGuard({
       allowPrivateHosts: options.allowPrivateHosts ?? parseAllowPrivateHostsEnv(process.env.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     })
@@ -639,12 +661,22 @@ export class ClinMeshProviderRegistry {
         serverDefaultConfigured: false,
         serverDefaultProvider: null,
         serverDefaultModel: null,
+        serverDefaultEgressZone: null,
       }
     }
     return {
       serverDefaultConfigured: true,
       serverDefaultProvider: this.#serverDefault.provider,
       serverDefaultModel: this.#serverDefault.defaultModel,
+      serverDefaultEgressZone: classifyProviderEgressZone({
+        provider: this.#serverDefault.provider,
+        baseUrl: this.#serverDefault.baseUrl,
+        override: resolveEndpointEgressZoneOverride(
+          this.#egressZoneOverrides,
+          this.#serverDefault.provider,
+          this.#serverDefault.baseUrl,
+        ),
+      }),
     }
   }
 
@@ -700,6 +732,11 @@ export class ClinMeshProviderRegistry {
       return {
         internalProviderId: INTERNAL_PROVIDER_IDS.mock,
         publicProvider: 'mock',
+        egressZone: classifyProviderEgressZone({
+          provider: 'mock',
+          isMock: true,
+          override: resolveEndpointEgressZoneOverride(this.#egressZoneOverrides, 'mock', undefined),
+        }),
         modelId: parsed.modelId ?? 'mock-clinmesh-v1',
         thinkingLevel,
         thinkingMode,
@@ -722,6 +759,7 @@ export class ClinMeshProviderRegistry {
       return {
         internalProviderId: INTERNAL_PROVIDER_IDS.local,
         publicProvider: runtime.providerId,
+        egressZone: runtime.egressZone,
         modelId: runtime.model.id,
         thinkingLevel,
         thinkingMode,
@@ -736,6 +774,7 @@ export class ClinMeshProviderRegistry {
 
     if (parsed.apiKey !== undefined) {
       const publicProvider: Exclude<LlmProviderKind, 'mock'> = parsed.provider ?? 'openai-compatible'
+      const resolvedBaseUrl = parsed.baseUrl ?? defaultBaseUrlForProvider(publicProvider)
       const modelId = parsed.modelId ?? (
         publicProvider === 'anthropic'
           ? 'claude-sonnet-4-5'
@@ -746,10 +785,19 @@ export class ClinMeshProviderRegistry {
       return {
         internalProviderId: internalProviderIdFor(publicProvider),
         publicProvider,
+        egressZone: classifyProviderEgressZone({
+          provider: publicProvider,
+          baseUrl: resolvedBaseUrl,
+          override: resolveEndpointEgressZoneOverride(
+            this.#egressZoneOverrides,
+            publicProvider,
+            resolvedBaseUrl,
+          ),
+        }),
         modelId,
         thinkingLevel,
         thinkingMode,
-        baseUrl: parsed.baseUrl ?? defaultBaseUrlForProvider(publicProvider),
+        baseUrl: resolvedBaseUrl,
         apiKey: parsed.apiKey,
         isMock: false,
         isInjected: false,
@@ -761,6 +809,11 @@ export class ClinMeshProviderRegistry {
       return {
         internalProviderId: INTERNAL_PROVIDER_IDS.injected,
         publicProvider: 'openai-compatible',
+        egressZone: classifyProviderEgressZone({
+          provider: 'openai-compatible',
+          isInjected: true,
+          override: resolveEndpointEgressZoneOverride(this.#egressZoneOverrides, 'injected', undefined),
+        }),
         modelId: parsed.modelId ?? options.defaultModelOverride ?? 'injected-consultation-model',
         thinkingLevel,
         thinkingMode,
@@ -780,6 +833,15 @@ export class ClinMeshProviderRegistry {
         return {
           internalProviderId: internalProviderIdFor(publicProvider),
           publicProvider,
+          egressZone: classifyProviderEgressZone({
+            provider: publicProvider,
+            baseUrl: this.#serverDefault.baseUrl,
+            override: resolveEndpointEgressZoneOverride(
+              this.#egressZoneOverrides,
+              publicProvider,
+              this.#serverDefault.baseUrl,
+            ),
+          }),
           modelId: parsed.modelId
             ?? (role === 'patient' ? this.#serverDefault.patientModel : undefined)
             ?? options.defaultModelOverride
@@ -1092,6 +1154,7 @@ export class ClinMeshProviderRegistry {
       const config: ResolvedTurnConfig = {
         internalProviderId: INTERNAL_PROVIDER_IDS.local,
         publicProvider: runtime.providerId,
+        egressZone: runtime.egressZone,
         modelId: runtime.model.id,
         thinkingLevel: request.reasoningEffort ?? 'off',
         thinkingMode,
@@ -1227,6 +1290,11 @@ export class ClinMeshProviderRegistry {
     const config: ResolvedTurnConfig = {
       internalProviderId: internalProviderIdFor(liveProvider),
       publicProvider: liveProvider,
+      egressZone: classifyProviderEgressZone({
+        provider: liveProvider,
+        baseUrl,
+        override: resolveEndpointEgressZoneOverride(this.#egressZoneOverrides, liveProvider, baseUrl),
+      }),
       modelId: request.modelId,
       thinkingLevel: request.reasoningEffort ?? 'off',
       thinkingMode,

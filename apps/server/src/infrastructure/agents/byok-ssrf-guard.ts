@@ -50,16 +50,16 @@ const BLOCKED_LOCAL_HOSTNAMES = new Set([
   'metadata.goog',
 ])
 
-function stripIpv6Brackets(host: string): string {
+export function stripIpv6Brackets(host: string): string {
   return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
 }
 
-function stripIpv6Zone(ip: string): string {
+export function stripIpv6Zone(ip: string): string {
   const idx = ip.indexOf('%')
   return idx >= 0 ? ip.slice(0, idx) : ip
 }
 
-function parseIpv4ToUint32(ip: string): number | null {
+export function parseIpv4ToUint32(ip: string): number | null {
   const parts = ip.split('.')
   if (parts.length !== 4) return null
   let value = 0
@@ -72,7 +72,7 @@ function parseIpv4ToUint32(ip: string): number | null {
   return value >>> 0
 }
 
-function parseIpv6ToBigInt(rawIp: string): bigint | null {
+export function parseIpv6ToBigInt(rawIp: string): bigint | null {
   const ip = stripIpv6Zone(stripIpv6Brackets(rawIp.trim().toLowerCase()))
   if (ip.length === 0) return null
 
@@ -164,7 +164,7 @@ export function isPrivateOrNonPublicIpv4(ip: string): boolean {
   return BLOCKED_IPV4_CIDRS.some(([base, prefix]) => isIpv4InCidr(num, base, prefix))
 }
 
-function extractEmbeddedIpv4FromIpv6(v6: bigint): number | null {
+export function extractEmbeddedIpv4FromIpv6(v6: bigint): number | null {
   // ::ffff:0:0/96 (IPv4-mapped IPv6)
   if ((v6 >> 32n) === 0xffffn) {
     return Number(v6 & 0xffffffffn) >>> 0

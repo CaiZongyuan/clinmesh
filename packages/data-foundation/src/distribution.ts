@@ -25,6 +25,7 @@ import {
   type S3RemoteConfig,
 } from '@clinmesh/contracts/data-foundation'
 import type { HuggingFaceCredential, RemoteCredentialStore, S3Credential } from './secrets.ts'
+import { findPublicRemoteRedistributionViolations } from './policy-evaluator.ts'
 import {
   S3BlobStore,
   assertSafeStorageKey,
@@ -59,16 +60,7 @@ export function assertRemoteVisibilityAllowed(
   const manifest = clinMeshAssetManifestSchema.parse(manifestInput)
   const remote = artifactRemoteConfigSchema.parse(remoteInput)
 
-  const reasons: string[] = []
-  if (manifest.origin === 'deidentified-real') {
-    reasons.push('asset origin is "deidentified-real" and requires a private remote')
-  }
-  if (manifest.classification === 'controlled-deidentified') {
-    reasons.push('asset classification is "controlled-deidentified" and requires a private remote')
-  }
-  if (!manifest.license.redistribution) {
-    reasons.push(`asset license "${manifest.license.id}" forbids redistribution (redistribution: false)`)
-  }
+  const reasons = findPublicRemoteRedistributionViolations(manifest)
 
   // Fail closed: any restricted asset is blocked unless the validated remote is explicitly private.
   if (reasons.length > 0 && remote.visibility !== 'private') {

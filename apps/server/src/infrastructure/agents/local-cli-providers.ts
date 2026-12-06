@@ -14,17 +14,24 @@ import {
   type LlmLocalProviderSummary,
   type LlmReasoningEffort,
 } from '@clinmesh/contracts/agent-sessions'
+import type { ProviderEgressZone } from '@clinmesh/contracts/data-policy'
+import {
+  classifyProviderEgressZone,
+  resolveEndpointEgressZoneOverride,
+} from './provider-egress-zone.ts'
 
 export interface LocalCliProviderDiscoveryOptions {
   enabled: boolean
   homeDir?: string
   env?: NodeJS.ProcessEnv
+  egressZoneOverrides?: Readonly<Record<string, ProviderEgressZone>>
 }
 
 export interface ResolvedLocalModelRuntime {
   providerId: string
   providerDisplayName: string
   source: 'pi' | 'claude' | 'codex'
+  egressZone: ProviderEgressZone
   api: Exclude<LlmCatalogApi, 'mock'>
   baseUrl: string
   apiKey?: string
@@ -282,6 +289,7 @@ function loadBuiltinModelsForProvider(providerKey: string): InternalLocalModelEn
 function discoverPiProviders(
   homeDir: string,
   env: NodeJS.ProcessEnv,
+  egressZoneOverrides?: Readonly<Record<string, ProviderEgressZone>>,
 ): InternalLocalProviderEntry[] {
   const agentDir = join(homeDir, '.pi', 'agent')
   if (!existsSync(agentDir)) return []
@@ -388,14 +396,21 @@ function discoverPiProviders(
       ...[...modelsById.values()].flatMap(m => collectHeaderSecrets(m.headers)),
     ]
 
+    const id = `pi:${providerKey}`
     entries.push({
       summary: {
-        id: `pi:${providerKey}`,
+        id,
         source: 'pi',
         providerKey,
         displayName,
         api: models[0]?.api ?? defaultApi,
         baseUrlHost: sanitizeBaseUrlHost(baseUrl),
+        egressZone: classifyProviderEgressZone({
+          provider: providerKey,
+          source: 'pi',
+          baseUrl,
+          override: resolveEndpointEgressZoneOverride(egressZoneOverrides, id, baseUrl),
+        }),
         originPath: '~/.pi/agent/models.json',
         authReady,
         authKind,
@@ -437,14 +452,21 @@ function discoverPiProviders(
       ? defaultModelIdFromSettings
       : (models[0]?.id ?? null)
 
+    const id = `pi:${providerKey}`
     entries.push({
       summary: {
-        id: `pi:${providerKey}`,
+        id,
         source: 'pi',
         providerKey,
         displayName: providerKey,
         api: models[0]!.api,
         baseUrlHost: sanitizeBaseUrlHost(baseUrl),
+        egressZone: classifyProviderEgressZone({
+          provider: providerKey,
+          source: 'pi',
+          baseUrl,
+          override: resolveEndpointEgressZoneOverride(egressZoneOverrides, id, baseUrl),
+        }),
         originPath: '~/.pi/agent/auth.json',
         authReady: true,
         authKind: resolvedAuth.authKind,
@@ -490,7 +512,10 @@ function parseClaudeModelSpec(
   }
 }
 
-function discoverClaudeProviders(homeDir: string): InternalLocalProviderEntry[] {
+function discoverClaudeProviders(
+  homeDir: string,
+  egressZoneOverrides?: Readonly<Record<string, ProviderEgressZone>>,
+): InternalLocalProviderEntry[] {
   const claudeDir = join(homeDir, '.claude')
   if (!existsSync(claudeDir)) return []
 
@@ -617,6 +642,12 @@ function discoverClaudeProviders(homeDir: string): InternalLocalProviderEntry[] 
       displayName,
       api: 'anthropic-messages',
       baseUrlHost: host,
+      egressZone: classifyProviderEgressZone({
+        provider: 'anthropic',
+        source: 'claude',
+        baseUrl,
+        override: resolveEndpointEgressZoneOverride(egressZoneOverrides, 'claude:local', baseUrl),
+      }),
       originPath,
       authReady: apiKey !== undefined,
       authKind,
@@ -803,6 +834,7 @@ function parseCodexCatalogFile(
 function discoverCodexProviders(
   homeDir: string,
   env: NodeJS.ProcessEnv,
+  egressZoneOverrides?: Readonly<Record<string, ProviderEgressZone>>,
 ): InternalLocalProviderEntry[] {
   const codexDir = join(homeDir, '.codex')
   if (!existsSync(codexDir)) return []
@@ -908,14 +940,21 @@ function discoverCodexProviders(
       ? `Codex · ${section.name.trim()}`
       : `Codex · ${providerKey}`
 
+    const id = `codex:${providerKey}`
     entries.push({
       summary: {
-        id: `codex:${providerKey}`,
+        id,
         source: 'codex',
         providerKey,
         displayName,
         api,
         baseUrlHost: sanitizeBaseUrlHost(baseUrl),
+        egressZone: classifyProviderEgressZone({
+          provider: providerKey,
+          source: 'codex',
+          baseUrl,
+          override: resolveEndpointEgressZoneOverride(egressZoneOverrides, id, baseUrl),
+        }),
         originPath: '~/.codex/config.toml',
         authReady: apiKey !== undefined,
         authKind,
@@ -969,14 +1008,21 @@ function discoverCodexProviders(
     }
     const models = [...modelsById.values()].map(m => m.summary)
     if (models.length > 0) {
+      const id = isOAuth ? 'codex:chatgpt' : 'codex:openai'
       entries.push({
         summary: {
-          id: isOAuth ? 'codex:chatgpt' : 'codex:openai',
+          id,
           source: 'codex',
           providerKey: isOAuth ? 'openai-codex' : 'openai',
           displayName: isOAuth ? 'Codex (ChatGPT OAuth)' : 'Codex (OpenAI)',
           api,
           baseUrlHost: sanitizeBaseUrlHost(baseUrl),
+          egressZone: classifyProviderEgressZone({
+            provider: isOAuth ? 'openai-codex' : 'openai',
+            source: 'codex',
+            baseUrl,
+            override: resolveEndpointEgressZoneOverride(egressZoneOverrides, id, baseUrl),
+          }),
           originPath: '~/.codex/auth.json',
           authReady: true,
           authKind: isOAuth ? 'oauth' : 'api-key',
@@ -1009,6 +1055,7 @@ export class LocalCliProviderStore {
   readonly #enabled: boolean
   readonly #homeDir: string
   readonly #env: NodeJS.ProcessEnv
+  readonly #egressZoneOverrides: Readonly<Record<string, ProviderEgressZone>> | undefined
   #cache: {
     scannedAt: string
     expiresAtMs: number
@@ -1020,6 +1067,7 @@ export class LocalCliProviderStore {
     this.#enabled = options.enabled
     this.#homeDir = options.homeDir ?? homedir()
     this.#env = options.env ?? process.env
+    this.#egressZoneOverrides = options.egressZoneOverrides
   }
 
   get enabled(): boolean {
@@ -1080,6 +1128,12 @@ export class LocalCliProviderStore {
       providerId: entry.summary.id,
       providerDisplayName: entry.summary.displayName,
       source: entry.summary.source,
+      egressZone: entry.summary.egressZone ?? classifyProviderEgressZone({
+        provider: entry.summary.providerKey,
+        source: entry.summary.source,
+        baseUrl: entry.baseUrl,
+        override: resolveEndpointEgressZoneOverride(this.#egressZoneOverrides, entry.summary.id, entry.baseUrl),
+      }),
       api,
       baseUrl: entry.baseUrl,
       ...(entry.apiKey === undefined ? {} : { apiKey: entry.apiKey }),
@@ -1099,9 +1153,9 @@ export class LocalCliProviderStore {
     }
     const entries: InternalLocalProviderEntry[] = this.#enabled
       ? [
-          ...discoverPiProviders(this.#homeDir, this.#env),
-          ...discoverClaudeProviders(this.#homeDir),
-          ...discoverCodexProviders(this.#homeDir, this.#env),
+          ...discoverPiProviders(this.#homeDir, this.#env, this.#egressZoneOverrides),
+          ...discoverClaudeProviders(this.#homeDir, this.#egressZoneOverrides),
+          ...discoverCodexProviders(this.#homeDir, this.#env, this.#egressZoneOverrides),
         ]
       : []
     const byId = new Map<string, InternalLocalProviderEntry>()

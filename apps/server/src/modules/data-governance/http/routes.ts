@@ -17,9 +17,12 @@ import {
   packRollbackRequestSchema,
   packSwitchRequestSchema,
   packVerifyRequestSchema,
+  policyAuditQuerySchema,
+  policyEvaluationRequestSchema,
   remotePullRequestSchema,
   remotePushRequestSchema,
   remoteUpsertRequestSchema,
+  updateWorkspacePolicyRequestSchema,
 } from '../domain/schemas.ts'
 import { DataGovernanceError, type DataGovernancePort } from '../ports.ts'
 
@@ -285,6 +288,52 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
       return context.json(await dataGovernance.pullPack(remoteId, body))
     } catch (error) {
       return dataGovernanceErrorResponse(context, error, 'The pack pull request is invalid')
+    }
+  })
+
+  // ── Data Policy Gateway APIs ────────────────────────────────────────────────
+
+  router.get('/api/data/v1/policy', async (context) => {
+    try {
+      const actor = await identity.resolveRequestActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+      )
+      const query = policyAuditQuerySchema.parse(context.req.query())
+      const isAdministrator = actor.roleCode === 'administrator'
+      return context.json(
+        dataGovernance.getWorkspacePolicy(actor.workspaceId, {
+          includeAuditEvents: isAdministrator,
+          ...(query.limit === undefined ? {} : { auditLimit: query.limit }),
+        }),
+      )
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.put('/api/data/v1/policy', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await requireAdministrator(identity, context)
+      const body = updateWorkspacePolicyRequestSchema.parse(await context.req.json())
+      return context.json(
+        dataGovernance.updateWorkspacePolicy(actor.workspaceId, body.enforcementMode, actor.actorId),
+      )
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The workspace policy update is invalid')
+    }
+  })
+
+  router.post('/api/data/v1/policy/evaluate', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await requireAdministrator(identity, context)
+      const body = policyEvaluationRequestSchema.parse(await context.req.json())
+      return context.json(dataGovernance.evaluatePolicy(actor, body))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The policy evaluation request is invalid')
     }
   })
 

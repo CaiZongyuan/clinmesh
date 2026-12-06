@@ -14,6 +14,8 @@ import {
   type AssetOrigin,
   type ClinMeshAssetManifest,
   type DataClassification,
+  type DataNature,
+  type DataUsagePolicy,
   type DeidentificationAttestation,
 } from '@clinmesh/contracts/data-foundation'
 import type { DataCatalogStore } from '../catalog.ts'
@@ -120,6 +122,8 @@ export interface WriteLakehouseSnapshotOptions {
   readonly parentAssetIds?: readonly string[]
   readonly classification?: DataClassification
   readonly origin?: AssetOrigin
+  readonly nature?: DataNature
+  readonly usagePolicy?: DataUsagePolicy
   readonly deidentification?: DeidentificationAttestation
   readonly category?: AssetCategory
   readonly notes?: string
@@ -943,6 +947,10 @@ export class ClinicalLakehouseStore {
     }
   }
 
+  get dataCatalog(): DataCatalogStore | undefined {
+    return this.#dataCatalog
+  }
+
   #assertOpen(): void {
     if (this.#closed || !this.#db.open) {
       throw new LakehouseError('LAKEHOUSE_CLOSED', 'ClinicalLakehouseStore has been closed')
@@ -1282,6 +1290,8 @@ export class ClinicalLakehouseStore {
           ...(options.description !== undefined ? { description: options.description } : {}),
           classification,
           origin,
+          ...(options.nature !== undefined ? { nature: options.nature } : {}),
+          ...(options.usagePolicy !== undefined ? { usagePolicy: options.usagePolicy } : {}),
           source: {
             publisher: 'ClinMesh Lakehouse',
             sourceId: `${tableName}@v${nextVersion}`,

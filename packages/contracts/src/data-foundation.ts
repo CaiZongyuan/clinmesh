@@ -1,4 +1,12 @@
 import { z } from 'zod'
+import {
+  dataNatureSchema,
+  dataUsagePolicySchema,
+  fieldDerivationSchema,
+  type DataNature,
+  type DataUsagePolicy,
+  type FieldDerivation,
+} from './data-policy.ts'
 
 export const sha256HexSchema = z.string().regex(/^[a-f0-9]{64}$/, 'Expected lowercase 64-character SHA-256 hex digest')
 
@@ -133,6 +141,10 @@ export const packKindSchema = z.enum([
   'dataset-package',
   'environment-bundle',
   'app-package',
+  'patient-record-snapshot',
+  'collaboration-trajectory',
+  'model-asset',
+  'research-bundle',
 ])
 
 export const assetOriginSchema = z.enum([
@@ -230,6 +242,8 @@ export const clinMeshAssetManifestSchema = z.object({
   description: z.string().max(4_000).optional(),
   classification: dataClassificationSchema,
   origin: assetOriginSchema.optional(),
+  nature: dataNatureSchema.optional(),
+  usagePolicy: dataUsagePolicySchema.optional(),
   source: assetSourceSchema,
   license: assetLicenseSchema,
   deidentification: deidentificationAttestationSchema.optional(),
@@ -263,6 +277,7 @@ export const dataContractFieldSchema = z.object({
   allowedValues: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
   min: z.number().finite().optional(),
   max: z.number().finite().optional(),
+  derivation: fieldDerivationSchema.optional(),
   description: z.string().max(2_000).optional(),
 }).strict().superRefine((field, ctx) => {
   if (field.min !== undefined && field.max !== undefined && field.min > field.max) {
@@ -677,3 +692,4 @@ export type KnowledgePackage = z.infer<typeof knowledgePackageSchema>
 export type CasePack = z.infer<typeof casePackSchema>
 export type DatasetPackage = z.infer<typeof datasetPackageSchema>
 export type EnvironmentBundle = z.infer<typeof environmentBundleSchema>
+export type { DataNature, DataUsagePolicy, FieldDerivation }

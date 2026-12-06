@@ -107,6 +107,7 @@ export class AnalyticalQueryEngine {
   async ensureSpecialtyCohortsReady(options?: {
     readonly allowNetworkFetch?: boolean
     readonly forceRefresh?: boolean
+    readonly fetchImpl?: typeof fetch
   }): Promise<void> {
     if (!options?.forceRefresh && !options?.allowNetworkFetch && this.#cohortsReadyPromise !== null) {
       return this.#cohortsReadyPromise
@@ -117,6 +118,7 @@ export class AnalyticalQueryEngine {
         sourcesCacheDir: this.#sourcesCacheDir,
         ...(options?.allowNetworkFetch !== undefined ? { allowNetworkFetch: options.allowNetworkFetch } : {}),
         ...(options?.forceRefresh !== undefined ? { forceRefresh: options.forceRefresh } : {}),
+        ...(options?.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
       })
       for (const item of materialized) {
         this.#snapshotSourceModes.set(item.tableName, item.sourceMode)
@@ -322,10 +324,22 @@ export class AnalyticalQueryEngine {
       }
     }
     const mode = this.#snapshotSourceModes.get(spec.tableName)
-    const catalogAsset = this.#catalogStore?.getAsset(`lakehouse:${spec.tableName}`)
-    const isSyntheticFallback = mode === 'calibrated-synthetic'
-      || catalogAsset?.manifest.classification === 'synthetic'
-    if (isSyntheticFallback) {
+    const catalogAsset = this.#catalogStore?.getAsset(`lakehouse.${spec.tableName}`)
+    const nature = catalogAsset?.manifest.nature
+
+    // Pima-backed mixed demo cohort: preserve upstream NIDDK attribution while marking synthetic demo covariates honestly.
+    if (nature === 'mixed' && mode !== 'calibrated-synthetic') {
+      return {
+        classification: 'synthetic',
+        license: spec.license,
+        attribution: spec.attribution,
+      }
+    }
+
+    const isOfflineSynthetic = mode === 'calibrated-synthetic'
+      || nature === 'simulated'
+      || (nature === undefined && catalogAsset?.manifest.classification === 'synthetic')
+    if (isOfflineSynthetic) {
       return {
         classification: 'synthetic',
         license: 'CC0-1.0 / ClinMesh Calibrated Offline Synthetic Cohort',

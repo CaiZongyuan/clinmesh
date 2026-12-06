@@ -1,7 +1,9 @@
+import Database from 'better-sqlite3'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { ZodError } from 'zod'
 import { openDataCatalogStore, type DataCatalogStore } from '../src/catalog.ts'
 import {
   validateRecordsAgainstContract,
@@ -89,7 +91,10 @@ describe('DataCatalogStore (SQLite)', () => {
     const dbPath = createTempDbPath()
     const store = trackStore(openDataCatalogStore({ databasePath: dbPath }))
 
-    expect(store.getAppliedMigrations()).toEqual(['0001_initial_data_catalog'])
+    expect(store.getAppliedMigrations()).toEqual([
+      '0001_initial_data_catalog',
+      '0002_data_policy_and_asset_nature',
+    ])
 
     // Register layered Bronze -> Silver -> Gold assets with lineage
     const bronze = makeManifest('asset.bronze.fhir', '1.0.0', {
@@ -363,5 +368,98 @@ describe('DataCatalogStore (SQLite)', () => {
     expect(store.listActivePacks({ scope: 'ws', packKind: 'hospital-config-pack' }).map(item => item.packId)).toEqual([
       'hospital-b',
     ])
+  })
+
+  it('validates policy config & audit writes before SQLite INSERT and enforces SQLite CHECK constraints', () => {
+    const dbPath = createTempDbPath()
+    const store = trackStore(openDataCatalogStore({ databasePath: dbPath }))
+
+    // Validate-before-write on setWorkspacePolicyConfig
+    expect(() =>
+      store.setWorkspacePolicyConfig('', 'strict', 'admin-1'),
+    ).toThrow(ZodError)
+    expect(() =>
+      store.setWorkspacePolicyConfig(
+        'ws-invalid',
+        // @ts-expect-error testing invalid runtime enforcement mode
+        'permissive',
+        'admin-1',
+      ),
+    ).toThrow(ZodError)
+
+    // Validate-before-write on recordPolicyAuditEvent (writes zero rows on failure)
+    expect(() =>
+      store.recordPolicyAuditEvent({
+        workspaceId: 'ws-check',
+        operation: 'llm-egress',
+        enforcementMode: 'strict',
+        // @ts-expect-error testing invalid runtime decision
+        decision: 'maybe',
+        reasonCode: 'POLICY_LLM_EGRESS_BLOCKED',
+        permanentGuardTriggered: false,
+        message: 'Invalid decision test',
+      }),
+    ).toThrow(ZodError)
+    expect(() =>
+      store.recordPolicyAuditEvent({
+        workspaceId: 'ws-check',
+        operation: 'llm-egress',
+        enforcementMode: 'strict',
+        decision: 'deny',
+        reasonCode: 'POLICY_LLM_EGRESS_BLOCKED',
+        permanentGuardTriggered: false,
+        message: '',
+      }),
+    ).toThrow(ZodError)
+    expect(store.listPolicyAuditEvents('ws-check')).toEqual([])
+
+    // Verify SQLite-level CHECK constraints directly on migration 0002 tables
+    const rawDb = new Database(dbPath)
+    try {
+      expect(() =>
+        rawDb.prepare(
+          `INSERT INTO workspace_policy_config (workspace_id, enforcement_mode, updated_by, updated_at)
+           VALUES ('ws-raw', 'permissive', 'admin', '2026-12-06T00:00:00Z')`,
+        ).run(),
+      ).toThrow(/CHECK constraint failed/)
+
+      expect(() =>
+        rawDb.prepare(
+          `INSERT INTO policy_audit_events (
+            event_id, workspace_id, operation, enforcement_mode, decision, allowed,
+            reason_code, permanent_guard_triggered, message, advisory_warnings_json, recorded_at
+          ) VALUES (
+            'evt-bad-allowed', 'ws-raw', 'llm-egress', 'strict', 'deny', 2,
+            'POLICY_LLM_EGRESS_BLOCKED', 0, 'bad allowed', '[]', '2026-12-06T00:00:00Z'
+          )`,
+        ).run(),
+      ).toThrow(/CHECK constraint failed/)
+
+      expect(() =>
+        rawDb.prepare(
+          `INSERT INTO policy_audit_events (
+            event_id, workspace_id, operation, enforcement_mode, decision, allowed,
+            reason_code, permanent_guard_triggered, message, advisory_warnings_json, recorded_at
+          ) VALUES (
+            'evt-bad-guard', 'ws-raw', 'llm-egress', 'strict', 'deny', 0,
+            'POLICY_LLM_EGRESS_BLOCKED', 9, 'bad guard', '[]', '2026-12-06T00:00:00Z'
+          )`,
+        ).run(),
+      ).toThrow(/CHECK constraint failed/)
+
+      expect(() =>
+        rawDb.prepare(
+          `INSERT INTO policy_audit_events (
+            event_id, workspace_id, operation, enforcement_mode, decision, allowed,
+            reason_code, permanent_guard_triggered, message, advisory_warnings_json, recorded_at
+          ) VALUES (
+            'evt-bad-json', 'ws-raw', 'llm-egress', 'strict', 'deny', 0,
+            'POLICY_LLM_EGRESS_BLOCKED', 0, 'bad json', 'not-valid-json', '2026-12-06T00:00:00Z'
+          )`,
+        ).run(),
+      ).toThrow(/CHECK constraint failed/)
+    } finally {
+      rawDb.close()
+    }
   })
 })

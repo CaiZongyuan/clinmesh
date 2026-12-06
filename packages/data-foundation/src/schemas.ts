@@ -87,6 +87,7 @@ export interface FrictionlessField {
   readonly description?: string
   readonly constraints?: Readonly<Record<string, unknown>>
   readonly 'x-codeSystem'?: string
+  readonly 'x-derivation'?: string
 }
 
 export interface FrictionlessDataPackage {
@@ -141,6 +142,7 @@ function toFrictionlessField(field: DataContractField): FrictionlessField {
     ...(field.description !== undefined ? { description: field.description } : {}),
     ...(Object.keys(constraints).length > 0 ? { constraints } : {}),
     ...(field.codeSystem !== undefined ? { 'x-codeSystem': field.codeSystem } : {}),
+    ...(field.derivation !== undefined ? { 'x-derivation': field.derivation } : {}),
   }
 }
 
@@ -195,6 +197,8 @@ export function toFrictionlessDataPackage(
       packKind: manifest.packKind,
       classification: manifest.classification,
       ...(manifest.origin !== undefined ? { origin: manifest.origin } : {}),
+      ...(manifest.nature !== undefined ? { nature: manifest.nature } : {}),
+      ...(manifest.usagePolicy !== undefined ? { usagePolicy: manifest.usagePolicy } : {}),
       redistribution: manifest.license.redistribution,
       ...(manifest.deidentification !== undefined ? { deidentification: manifest.deidentification } : {}),
       ...(manifest.dependencies !== undefined ? { dependencies: manifest.dependencies } : {}),
@@ -278,6 +282,9 @@ export function toOdcs32Contract(
     if (field.codeSystem !== undefined) {
       customProperties.push({ property: 'clinmesh.codeSystem', value: field.codeSystem })
     }
+    if (field.derivation !== undefined) {
+      customProperties.push({ property: 'clinmesh.derivation', value: field.derivation })
+    }
 
     return {
       name: field.name,
@@ -313,6 +320,12 @@ export function toOdcs32Contract(
   ]
   if (manifest.origin !== undefined) {
     customProperties.push({ property: 'clinmesh.origin', value: manifest.origin })
+  }
+  if (manifest.nature !== undefined) {
+    customProperties.push({ property: 'clinmesh.nature', value: manifest.nature })
+  }
+  if (manifest.usagePolicy !== undefined) {
+    customProperties.push({ property: 'clinmesh.usagePolicy', value: manifest.usagePolicy })
   }
   if (manifest.deidentification !== undefined) {
     customProperties.push({ property: 'clinmesh.deidentification', value: manifest.deidentification })

@@ -1,5 +1,12 @@
 import type { ArtifactRemoteConfig, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
 import type {
+  PolicyEnforcementMode,
+  PolicyEvaluationRequest,
+  PolicyEvaluationResult,
+  WorkspacePolicyConfig,
+  WorkspacePolicyResponse,
+} from '@clinmesh/contracts/data-policy'
+import type {
   CatalogAssetRecord,
   CatalogContractRecord,
   CatalogPackActivationRecord,
@@ -175,6 +182,11 @@ export interface VerifiedInstalledPackView {
   readonly manifest: ClinMeshPackManifest
 }
 
+export interface WorkspacePolicyQueryOptions {
+  readonly includeAuditEvents?: boolean
+  readonly auditLimit?: number
+}
+
 export interface DataGovernancePort {
   readonly catalog: DataCatalogStore
   readonly blobStore: BlobStorePort
@@ -219,6 +231,16 @@ export interface DataGovernancePort {
   getAssemblyProfile(): AssemblyProfileView
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult
   requestRestart(actorId: string): Promise<AssemblyRestartResult>
+  getWorkspacePolicy(workspaceId: string, options?: WorkspacePolicyQueryOptions): WorkspacePolicyResponse
+  updateWorkspacePolicy(
+    workspaceId: string,
+    enforcementMode: PolicyEnforcementMode,
+    actorId: string,
+  ): WorkspacePolicyConfig
+  evaluatePolicy(
+    actor: { readonly workspaceId: string; readonly actorId?: string },
+    input: PolicyEvaluationRequest,
+  ): PolicyEvaluationResult
   close(): void
 }
 

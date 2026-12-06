@@ -3,6 +3,20 @@ import {
   safeSingleSegmentIdSchema,
   type PackKind,
 } from '@clinmesh/contracts/data-foundation'
+import {
+  policyEvaluationRequestSchema,
+  workspacePolicyResponseSchema,
+  type PolicyEnforcementMode,
+  type PolicyEvaluationAssetDescriptor,
+  type PolicyEvaluationRequest,
+  type PolicyEvaluationResult,
+  type WorkspacePolicyConfig,
+  type WorkspacePolicyResponse,
+} from '@clinmesh/contracts/data-policy'
+import {
+  assetManifestToPolicyDescriptor,
+  evaluateDataPolicy,
+} from '@clinmesh/data-foundation/policy-evaluator'
 import { z } from 'zod'
 import {
   ModuleGraphError,
@@ -53,6 +67,7 @@ import type {
   RedactedRemoteView,
   RemoteTestResult,
   SupervisedRestartHandler,
+  WorkspacePolicyQueryOptions,
 } from '../ports.ts'
 
 const CANONICAL_MODULE_DEFINITIONS: readonly ModuleDefinition[] = CANONICAL_MODULE_CATALOG.map(entry => ({
@@ -215,6 +230,12 @@ function updateActivatedPackSlot(
       const existing = (current.appPackages ?? []).filter(entry => !entry.startsWith(`${packId}@`))
       return { ...current, appPackages: [...existing, ref].toSorted() }
     }
+    case 'patient-record-snapshot':
+    case 'collaboration-trajectory':
+    case 'model-asset':
+    case 'research-bundle':
+      // Cross-Epoch catalog assets are not bound to Epoch-scoped RuntimeAssemblyProfile slots.
+      return current
   }
 }
 
@@ -1339,6 +1360,134 @@ export class DataGovernanceService implements DataGovernancePort {
       accepted: true,
       mode: 'supervised',
     }
+  }
+
+  // ── Policy Gateway ────────────────────────────────────────────────────────
+
+  getWorkspacePolicy(
+    workspaceId: string,
+    options?: WorkspacePolicyQueryOptions,
+  ): WorkspacePolicyResponse {
+    const config = this.#adapter.catalog.getWorkspacePolicyConfig(workspaceId)
+    if (options?.includeAuditEvents !== true) {
+      return workspacePolicyResponseSchema.parse({
+        workspaceId: config.workspaceId,
+        enforcementMode: config.enforcementMode,
+        ...(config.updatedAt === undefined ? {} : { updatedAt: config.updatedAt }),
+      })
+    }
+    const auditEvents = this.#adapter.catalog.listPolicyAuditEvents(
+      workspaceId,
+      options.auditLimit ?? 50,
+    )
+    return workspacePolicyResponseSchema.parse({
+      workspaceId: config.workspaceId,
+      enforcementMode: config.enforcementMode,
+      ...(config.updatedBy === undefined ? {} : { updatedBy: config.updatedBy }),
+      ...(config.updatedAt === undefined ? {} : { updatedAt: config.updatedAt }),
+      auditEvents,
+    })
+  }
+
+  updateWorkspacePolicy(
+    workspaceId: string,
+    enforcementMode: PolicyEnforcementMode,
+    actorId: string,
+  ): WorkspacePolicyConfig {
+    return this.#adapter.catalog.runInTransaction(() => {
+      const previous = this.#adapter.catalog.getWorkspacePolicyConfig(workspaceId)
+      const updated = this.#adapter.catalog.setWorkspacePolicyConfig(workspaceId, enforcementMode, actorId)
+      const isDowngrade = previous.enforcementMode === 'strict' && enforcementMode === 'advisory'
+      const message = isDowngrade
+        ? `Workspace policy enforcement downgraded from "strict" to "advisory" by ${actorId}.`
+        : `Workspace policy enforcement mode set to "${enforcementMode}" (previous: "${previous.enforcementMode}") by ${actorId}.`
+      this.#adapter.catalog.recordPolicyAuditEvent({
+        workspaceId,
+        operation: 'policy-mode-update',
+        enforcementMode,
+        decision: isDowngrade ? 'advisory' : 'allow',
+        reasonCode: isDowngrade ? 'POLICY_MODE_DOWNGRADED_TO_ADVISORY' : 'POLICY_MODE_UPDATED',
+        permanentGuardTriggered: false,
+        actorId,
+        message,
+        advisoryWarnings: isDowngrade
+          ? ['Workspace policy enforcement downgraded from strict to advisory; egress checks are now advisory-only.']
+          : [],
+        ...(updated.updatedAt === undefined ? {} : { recordedAt: updated.updatedAt }),
+      })
+      return updated
+    })
+  }
+
+  evaluatePolicy(
+    actor: { readonly workspaceId: string; readonly actorId?: string },
+    rawInput: PolicyEvaluationRequest,
+  ): PolicyEvaluationResult {
+    const request = policyEvaluationRequestSchema.parse(rawInput)
+    const workspaceId = actor.workspaceId
+    const workspaceConfig = this.#adapter.catalog.getWorkspacePolicyConfig(workspaceId)
+    // Authoritative workspace policy mode from Data Catalog SQLite cannot be downgraded by callers.
+    const enforcementMode = workspaceConfig.enforcementMode
+
+    let descriptor: PolicyEvaluationAssetDescriptor
+    let resolvedAssetId: string | undefined = request.asset?.assetId ?? request.assetId
+    let resolvedAssetVersion: string | undefined = request.asset?.assetVersion ?? request.assetVersion
+
+    if (request.asset !== undefined) {
+      descriptor = request.asset
+    } else {
+      const assetId = request.assetId!
+      const record = this.#adapter.catalog.getAsset(assetId, request.assetVersion)
+      if (record === undefined) {
+        throw new DataGovernanceError(
+          'CATALOG_ASSET_NOT_FOUND',
+          `Catalog asset "${assetId}"${request.assetVersion === undefined ? '' : `@${request.assetVersion}`} was not found`,
+          404,
+        )
+      }
+      const contracts = this.#adapter.catalog
+        .listContracts({ assetId: record.assetId })
+        .map(item => item.contract)
+      descriptor = assetManifestToPolicyDescriptor(record.manifest, contracts)
+      resolvedAssetId = record.assetId
+      resolvedAssetVersion = record.version
+    }
+
+    const evaluated = evaluateDataPolicy({
+      asset: descriptor,
+      operation: request.operation,
+      enforcementMode,
+      ...(request.targetEgressZone === undefined ? {} : { targetEgressZone: request.targetEgressZone }),
+      ...(request.includesRowData === undefined ? {} : { includesRowData: request.includesRowData }),
+      ...(request.containsCaseTruth === undefined ? {} : { containsCaseTruth: request.containsCaseTruth }),
+      ...(request.containsRawPhi === undefined ? {} : { containsRawPhi: request.containsRawPhi }),
+      ...(request.fieldDerivations === undefined ? {} : { fieldDerivations: request.fieldDerivations }),
+    })
+
+    if (evaluated.decision === 'deny' || evaluated.decision === 'advisory') {
+      const auditEvent = this.#adapter.catalog.recordPolicyAuditEvent({
+        workspaceId,
+        ...(resolvedAssetId === undefined ? {} : { assetId: resolvedAssetId }),
+        ...(resolvedAssetVersion === undefined ? {} : { assetVersion: resolvedAssetVersion }),
+        operation: evaluated.operation,
+        enforcementMode: evaluated.enforcementMode,
+        decision: evaluated.decision,
+        reasonCode: evaluated.reasonCode,
+        permanentGuardTriggered: evaluated.permanentGuardTriggered,
+        ...(request.targetEgressZone === undefined ? {} : { targetEgressZone: request.targetEgressZone }),
+        ...(request.providerId === undefined ? {} : { providerId: request.providerId }),
+        ...(actor.actorId === undefined ? {} : { actorId: actor.actorId }),
+        message: evaluated.message,
+        advisoryWarnings: evaluated.advisoryWarnings,
+        recordedAt: evaluated.evaluatedAt,
+      })
+      return {
+        ...evaluated,
+        auditEventId: auditEvent.eventId,
+      }
+    }
+
+    return evaluated
   }
 
   #assertAssemblyPackReferenceValid(

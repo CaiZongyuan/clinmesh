@@ -737,6 +737,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       openArtifact,
       visibleCaseReader,
       scopeResolver,
+      policyGateway: dataGovernance,
       ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
     })

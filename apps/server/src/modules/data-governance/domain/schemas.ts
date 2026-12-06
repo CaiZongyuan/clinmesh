@@ -5,6 +5,10 @@ import {
   packKindSchema,
   safeSingleSegmentIdSchema,
 } from '@clinmesh/contracts/data-foundation'
+import {
+  policyEvaluationRequestSchema,
+  updateWorkspacePolicyRequestSchema,
+} from '@clinmesh/contracts/data-policy'
 import { z } from 'zod'
 import type {
   ClinMeshModuleId,
@@ -331,6 +335,15 @@ export const assemblyProfileUpdateRequestSchema = z.object({
     appPackages: z.array(nonBlankString).optional(),
   }).strict().optional(),
 }).strict()
+
+export const policyAuditQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+}).strict()
+
+export {
+  policyEvaluationRequestSchema,
+  updateWorkspacePolicyRequestSchema,
+}
 
 export type CatalogAssetsQuery = z.infer<typeof catalogAssetsQuerySchema>
 export type PackListQuery = z.infer<typeof packListQuerySchema>

@@ -1648,6 +1648,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const token = registry.bindTurn(sid, {
         internalProviderId: defaultCfg!.internalProviderId,
         publicProvider: 'openai-compatible',
+        egressZone: 'cloud',
         modelId: 'gpt-4o-mini',
         thinkingLevel: 'off',
         thinkingMode: 'auto',
@@ -2093,6 +2094,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     registry.bindTurn(sessionKey, {
       internalProviderId: INTERNAL_PROVIDER_IDS.openaiCompatible,
       publicProvider: 'openai-compatible',
+      egressZone: 'cloud',
       modelId: 'gpt-4.1-mini',
       thinkingLevel: 'off',
       thinkingMode: 'auto',
@@ -2131,6 +2133,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const freshToken = registry.bindTurn(sessionKey, {
       internalProviderId: INTERNAL_PROVIDER_IDS.openaiCompatible,
       publicProvider: 'openai-compatible',
+      egressZone: 'cloud',
       modelId: 'gpt-4.1-mini',
       thinkingLevel: 'off',
       thinkingMode: 'auto',

@@ -142,6 +142,8 @@ import {
 } from '../domain/agent-presentation-tools.ts'
 import { ArtifactService } from './artifact-service.ts'
 import { ArtifactRepository } from '../infra/artifact-repository.ts'
+import { assertAgentAssetEgressAllowed } from './agent-egress-policy.ts'
+import type { DataGovernancePort } from '../../data-governance/ports.ts'
 import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
 import {
@@ -1052,6 +1054,7 @@ export interface AgentSessionServiceOptions {
   openArtifact?: OpenArtifactService
   visibleCaseReader?: VisibleCaseSummaryReader
   scopeResolver?: AgentScopeResolverPort
+  policyGateway?: Pick<DataGovernancePort, 'evaluatePolicy'>
   devReflection?: DevReflectionConfig
   hisAuthTtlMs?: number
   onReport?: (message: string, error: unknown) => void
@@ -1140,6 +1143,7 @@ export class AgentSessionService {
   readonly #compactingConversations = new Set<ConversationId>()
   readonly #submittingCounts = new Map<ConversationId, number>()
   readonly #visibleCaseReader: VisibleCaseReader | undefined
+  readonly #policyGateway: Pick<DataGovernancePort, 'evaluatePolicy'> | undefined
   readonly #shutdown = new AbortController()
   readonly #activeWatchers = new Set<AbortController>()
   #closed = false
@@ -1172,6 +1176,7 @@ export class AgentSessionService {
     activeActorContextByConversation: Map<number, ActorContext>,
     activeActorRolesByConversation: Map<number, readonly string[]>,
     visibleCaseReader: VisibleCaseReader | undefined,
+    policyGateway: Pick<DataGovernancePort, 'evaluatePolicy'> | undefined,
   ) {
     this.#scopeResolver = scopeResolver
     this.#harness = harness
@@ -1200,6 +1205,7 @@ export class AgentSessionService {
     this.#activeActorContextByConversation = activeActorContextByConversation
     this.#activeActorRolesByConversation = activeActorRolesByConversation
     this.#visibleCaseReader = visibleCaseReader
+    this.#policyGateway = policyGateway
   }
 
   static async open(options: AgentSessionServiceOptions): Promise<AgentSessionService> {
@@ -1715,6 +1721,7 @@ export class AgentSessionService {
         activeActorContextByConversation,
         activeActorRolesByConversation,
         options.visibleCaseReader,
+        options.policyGateway,
       )
       openArtifact.setWakeHandler(params => service.handleOpenArtifactWake(params))
       return service
@@ -1864,6 +1871,32 @@ export class AgentSessionService {
         throw new AgentSessionError('LLM_SSRF_BLOCKED', error.message, 400)
       }
       throw error
+    }
+  }
+
+  #assertTurnAssetEgressAllowed(
+    actor: Pick<ActorContext, 'workspaceId' | 'actorId'>,
+    resolved: ResolvedTurnConfig,
+    referencedAssetIds: readonly string[] | undefined,
+  ): void {
+    if (referencedAssetIds === undefined || referencedAssetIds.length === 0) {
+      return
+    }
+    if (this.#policyGateway === undefined) {
+      throw new AgentSessionError(
+        'POLICY_LLM_EGRESS_BLOCKED',
+        'Data policy gateway is unavailable; cannot verify governed asset egress.',
+        403,
+      )
+    }
+    for (const assetId of new Set(referencedAssetIds)) {
+      assertAgentAssetEgressAllowed({
+        workspaceId: actor.workspaceId,
+        actorId: actor.actorId,
+        provider: resolved,
+        asset: { assetId },
+        policyGateway: this.#policyGateway,
+      })
     }
   }
 
@@ -2370,6 +2403,7 @@ export class AgentSessionService {
       )
     }
     this.#assertSafeByokConfig(resolved)
+    this.#assertTurnAssetEgressAllowed(actor, resolved, input.referencedAssetIds)
 
     let verifiedFocusedArtifact: VerifiedFocusedArtifactPrompt | undefined
     if (
@@ -2663,6 +2697,7 @@ export class AgentSessionService {
       )
     }
     this.#assertSafeByokConfig(resolved)
+    this.#assertTurnAssetEgressAllowed(actor, resolved, input.referencedAssetIds)
 
     const visibleSummary = this.#visibleCaseReader?.readVisibleCaseSummary({
       workspaceId: meta.workspaceId,
@@ -2739,6 +2774,7 @@ export class AgentSessionService {
       )
     }
     this.#assertSafeByokConfig(resolved)
+    this.#assertTurnAssetEgressAllowed(actor, resolved, input.referencedAssetIds)
 
     const visibleSummary = this.#visibleCaseReader?.readVisibleCaseSummary({
       workspaceId: actor.workspaceId,

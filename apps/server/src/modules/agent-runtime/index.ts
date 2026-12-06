@@ -219,6 +219,18 @@ export {
   AgentRuntimeService,
   type AgentRuntimeServiceOptions,
 } from './application/agent-runtime-service.ts'
+export {
+  assertAgentAssetEgressAllowed,
+  evaluateAgentAssetEgress,
+  type AgentEgressAssetInput,
+  type AgentEgressProviderDescriptor,
+  type EvaluateAgentAssetEgressInput,
+} from './application/agent-egress-policy.ts'
+export {
+  classifyProviderEgressZone,
+  resolveEndpointEgressZoneOverride,
+  type ClassifyProviderEgressZoneInput,
+} from '../../infrastructure/agents/provider-egress-zone.ts'
 
 // ── HTTP & Module Exports ───────────────────────────────────────────────────
 export {

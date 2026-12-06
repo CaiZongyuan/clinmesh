@@ -224,6 +224,7 @@ export type AgentSessionErrorCode =
   | 'AGENT_SESSION_RETRY_UNAVAILABLE'
   | 'AGENT_SESSION_INVALID'
   | 'AGENT_APPROVAL_NOT_FOUND'
+  | 'POLICY_LLM_EGRESS_BLOCKED'
 
 export class AgentSessionError extends Error {
   readonly code: AgentSessionErrorCode
@@ -240,7 +241,7 @@ export class AgentSessionError extends Error {
           ? 503
           : code === 'AGENT_SESSION_NOT_FOUND'
             ? 404
-            : code === 'AGENT_SESSION_FORBIDDEN'
+            : code === 'AGENT_SESSION_FORBIDDEN' || code === 'POLICY_LLM_EGRESS_BLOCKED'
               ? 403
               : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE'
                 ? 409
