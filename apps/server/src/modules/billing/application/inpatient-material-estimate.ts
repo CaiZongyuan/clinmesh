@@ -1,3 +1,4 @@
+import { actorKindSchema } from '@clinmesh/contracts/his'
 import { inpatientDrgAgentAnalysisSchema } from '@clinmesh/contracts/inpatient-drg-agent'
 import {
   inpatientMaterialEstimateConfirmInputSchema,
@@ -43,14 +44,16 @@ const contextSchema = z.object({
   epoch: z.string(),
   scenarioRunId: z.string(),
   actorId: z.string(),
+  actorKind: actorKindSchema.optional(),
   practitionerId: z.string(),
   practitionerRoleId: z.string(),
   roleCode: z.literal('inpatient-doctor'),
   organizationId: z.string(),
   locationId: z.string(),
   agentGrantId: z.string().optional(),
-}).strict().transform(({ agentGrantId, ...context }) => ({
+}).strict().transform(({ actorKind, agentGrantId, ...context }) => ({
   ...context,
+  ...(actorKind === undefined ? {} : { actorKind }),
   ...(agentGrantId === undefined ? {} : { agentGrantId }),
 }))
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import { clinicalQualityReceiptSchema, type ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import type { ActorKind } from '@clinmesh/contracts/his'
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
 import { isSupportedResourceType } from '../fhir/capabilities.ts'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -15,6 +16,7 @@ import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from '.
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
+  actorKind?: ActorKind
   agentGrantId?: string
   locationId?: string
   organizationId?: string
@@ -24,10 +26,15 @@ export interface ActorContext extends RepositoryContext {
   scenarioRunId: string
 }
 
+export function resolveActorKind(context: Pick<ActorContext, 'actorKind'>): ActorKind {
+  return context.actorKind ?? 'human'
+}
+
 const actorIdentifierSystem = 'https://caizongyuan.github.io/clinmesh/identifier/actor'
 const agentGrantExtensionUrl = 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/agent-grant-id'
 const practitionerIdentifierSystem = 'https://caizongyuan.github.io/clinmesh/identifier/practitioner'
 const practitionerRoleSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/practitioner-role'
+const systemRoleSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/system-role'
 
 function authenticatedActorAgent(context: ActorContext) {
   return {
@@ -64,17 +71,38 @@ function actingPractitionerRole(context: ActorContext) {
   }
 }
 
+function systemActorRole(context: ActorContext) {
+  return {
+    coding: [{
+      code: context.roleCode,
+      display: context.roleCode,
+      system: systemRoleSystem,
+    }],
+    text: context.roleCode,
+  }
+}
+
 export function provenanceAgents(context: ActorContext, responsibility: string) {
-  return [authenticatedActorAgent(context), ...(context.practitionerId === undefined
-    ? []
-    : [{
-        type: { text: 'Acting practitioner' },
-        role: [actingPractitionerRole(context), { text: responsibility }],
-        who: { reference: `Practitioner/${context.practitionerId}` },
-        ...(context.organizationId === undefined
-          ? {}
-          : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
-      }])]
+  if (context.practitionerId === undefined) {
+    return [{
+      ...authenticatedActorAgent(context),
+      role: [systemActorRole(context), { text: responsibility }],
+      ...(context.organizationId === undefined
+        ? {}
+        : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
+    }]
+  }
+  return [
+    authenticatedActorAgent(context),
+    {
+      type: { text: 'Acting practitioner' },
+      role: [actingPractitionerRole(context), { text: responsibility }],
+      who: { reference: `Practitioner/${context.practitionerId}` },
+      ...(context.organizationId === undefined
+        ? {}
+        : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
+    },
+  ]
 }
 
 export interface CommandEffect {
@@ -827,12 +855,16 @@ export class CommandExecutor {
           display: outcome === 'success' ? 'Success' : 'Serious failure',
         },
       },
-      agent: [{
-        ...authenticatedActorAgent(context),
-        requestor: true,
-      }, ...(context.practitionerId === undefined
-        ? []
+      agent: context.practitionerId === undefined
+        ? [{
+            ...authenticatedActorAgent(context),
+            role: [systemActorRole(context)],
+            requestor: true,
+          }]
         : [{
+            ...authenticatedActorAgent(context),
+            requestor: true,
+          }, {
             type: { text: 'Acting practitioner' },
             role: [actingPractitionerRole(context)],
             who: {
@@ -842,7 +874,7 @@ export class CommandExecutor {
               },
             },
             requestor: false,
-          }])],
+          }],
       source: {
         observer: {
           identifier: {

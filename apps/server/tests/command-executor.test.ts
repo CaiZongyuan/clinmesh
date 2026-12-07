@@ -8,6 +8,7 @@ import {
   CommandExecutor,
   CommandReceiptNotFoundError,
   provenanceAgents,
+  resolveActorKind,
 } from '../src/kernel/index.ts'
 import { AuditQuery } from '../src/kernel/index.ts'
 import { OutboxRepository } from '../src/infrastructure/sqlite/outbox-repository.ts'
@@ -621,7 +622,10 @@ describe('CommandExecutor', () => {
       operation: 'patient.create-synthetic',
     }, () => ({ data: { ok: true }, effects: [] }))).toThrow(/audit attempt could not be persisted/)
 
-    expect(applyMigrations(database).applied).toEqual(['0133_agent-grant-purpose.sql'])
+    expect(applyMigrations(database).applied).toEqual([
+      '0133_agent-grant-purpose.sql',
+      '0134_diagnostic-system-actors.sql',
+    ])
 
     const upgradedResult = executor.execute({
       context: agentContext,
@@ -643,6 +647,131 @@ describe('CommandExecutor', () => {
       { actorId: 'actor-registrar', operation: 'patient.create-synthetic', outcome: 'success' },
       { actorId: 'agent-actor-pre-0133', agentGrantId: grantId, operation: 'patient.create-synthetic', outcome: 'success' },
     ])
+
+    database.close()
+  })
+
+  it('defaults omitted ActorContext.actorKind to human and records system actor and system role in AuditEvent, AuditQuery, and Provenance', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-command-system-actor-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({
+      busyTimeoutMs: 5_000,
+      databasePath: join(directory, 'clinmesh.sqlite'),
+    })
+    applyMigrations(database)
+    const repositoryContext = { epoch: 'epoch-001', workspaceId: 'workspace-001' }
+    new WorkspaceRepository(database).install({
+      ...repositoryContext,
+      scenarioId: 'outpatient-fever-001',
+      scenarioRunId: 'run-001',
+      workspaceName: '合成医院工作区',
+    })
+    const fhirRepository = new FhirRepository(database)
+    fhirRepository.create(repositoryContext, {
+      resourceType: 'Organization',
+      id: 'organization-clinmesh',
+      name: '合成市立医院',
+    })
+    fhirRepository.create(repositoryContext, {
+      resourceType: 'DiagnosticReport',
+      id: 'dr-001',
+      status: 'final',
+      code: { text: '血常规' },
+    })
+    const executor = new CommandExecutor(database, fhirRepository, {
+      now: () => new Date('2026-12-07T03:00:00.000Z'),
+    })
+
+    expect(resolveActorKind({})).toBe('human')
+    expect(resolveActorKind({ actorKind: 'agent' })).toBe('agent')
+    expect(resolveActorKind({ actorKind: 'system' })).toBe('system')
+
+    const systemContext = {
+      ...repositoryContext,
+      actorId: 'actor-lis-system',
+      actorKind: 'system' as const,
+      organizationId: 'organization-clinmesh',
+      roleCode: 'lis-system',
+      scenarioRunId: 'run-001',
+    }
+
+    const result = executor.execute({
+      context: systemContext,
+      dataSchema: z.object({ provenanceId: z.string().min(1) }),
+      expectedVersions: {},
+      idempotencyKey: 'system-lis-report-001',
+      input: { requestId: 'lab-req-001' },
+      operation: 'laboratory-request.report',
+    }, (transaction) => {
+      const provenance = transaction.fhir.createImmutable(systemContext, {
+        resourceType: 'Provenance',
+        id: 'prov-system-lis-1',
+        recorded: '2026-12-07T03:00:00.000Z',
+        target: [{ reference: 'DiagnosticReport/dr-001' }],
+        agent: provenanceAgents(systemContext, 'Laboratory report issuer'),
+      })
+      return {
+        data: { provenanceId: provenance.id },
+        effects: [{
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        }],
+      }
+    })
+
+    expect(new AuditQuery(database).list(repositoryContext)).toMatchObject([{
+      actorId: 'actor-lis-system',
+      auditId: result.auditId,
+      operation: 'laboratory-request.report',
+      outcome: 'success',
+      roleCode: 'lis-system',
+    }])
+
+    expect(fhirRepository.read(repositoryContext, 'AuditEvent', result.auditId)).toMatchObject({
+      agent: [{
+        requestor: true,
+        role: [{
+          coding: [{
+            code: 'lis-system',
+            display: 'lis-system',
+            system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/system-role',
+          }],
+          text: 'lis-system',
+        }],
+        type: { text: 'Authenticated actor' },
+        who: {
+          identifier: {
+            system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+            value: 'actor-lis-system',
+          },
+        },
+      }],
+    })
+
+    expect(fhirRepository.read(repositoryContext, 'Provenance', 'prov-system-lis-1')).toMatchObject({
+      agent: [{
+        onBehalfOf: { reference: 'Organization/organization-clinmesh' },
+        role: [
+          {
+            coding: [{
+              code: 'lis-system',
+              display: 'lis-system',
+              system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/system-role',
+            }],
+            text: 'lis-system',
+          },
+          { text: 'Laboratory report issuer' },
+        ],
+        type: { text: 'Authenticated actor' },
+        who: {
+          identifier: {
+            system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+            value: 'actor-lis-system',
+          },
+        },
+      }],
+    })
 
     database.close()
   })

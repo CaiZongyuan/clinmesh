@@ -834,7 +834,7 @@ aggregates:
     name: DiagnosticReport
     alias: 门诊诊断报告
     aggregateType: AGGREGATE_ROOT
-    description: 由受控系统执行者（如 lis-system）原子签发的不可变 FHIR DiagnosticReport 与关联 Observation/Specimen。已阅事实独立保存于 Report Acknowledgement，更正通过新 logical ID 与 Provenance.entity.role=revision 实现。
+    description: 由受控系统执行者（如 lis-system）原子签发的不可变 FHIR DiagnosticReport 与关联 Observation/Specimen。已阅事实独立保存于 Report Acknowledgement，管理员更正以 administrator 角色通过新 logical ID 与 Provenance.entity.role=revision 实现。
     lifecycle:
       - final
       - acknowledged

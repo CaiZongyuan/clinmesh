@@ -1,3 +1,4 @@
+import { actorKindSchema } from '@clinmesh/contracts/his'
 import { inpatientAngiographyReportSchema } from '@clinmesh/contracts/inpatient-angiography'
 import { inpatientDiagnosisSchema } from '@clinmesh/contracts/inpatient-clinical'
 import {
@@ -19,12 +20,17 @@ const contextSchema = z.object({
   epoch: z.string(),
   scenarioRunId: z.string(),
   actorId: z.string(),
+  actorKind: actorKindSchema.optional(),
   practitionerId: z.string(),
   practitionerRoleId: z.string(),
   roleCode: z.literal('inpatient-doctor'),
   organizationId: z.string(),
   locationId: z.string(),
 }).strict()
+  .transform(({ actorKind, ...context }) => ({
+    ...context,
+    ...(actorKind === undefined ? {} : { actorKind }),
+  }))
 
 const inputSchema = z.object({
   kind: z.literal('surgery-request-reason'),

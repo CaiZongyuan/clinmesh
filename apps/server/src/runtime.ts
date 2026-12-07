@@ -148,6 +148,7 @@ import {
 import {
   createIdentityModule,
   IdentityService,
+  provisionWorkspaceDiagnosticSystemActors,
   type BetterAuthPasswordHasher,
 } from './modules/identity/index.ts'
 import { createInpatientModule, InpatientAdmissionRepository } from './modules/inpatient/index.ts'
@@ -294,6 +295,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     if (options.migrationMode === 'apply') applyMigrations(database)
     else verifyMigrations(database)
     const workspaceRepo = new WorkspaceRepository(database)
+    const clockOptions = options.now === undefined ? {} : { now: options.now }
     if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
       workspaceRepo.install({
         epoch: 'epoch-1',
@@ -302,8 +304,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         workspaceId: 'workspace-demo',
         workspaceName: '合成市立医院演示空间',
       })
+      provisionWorkspaceDiagnosticSystemActors(
+        database,
+        { workspaceId: 'workspace-demo' },
+        { workspaces: workspaceRepo, ...clockOptions },
+      )
     }
-    const clockOptions = options.now === undefined ? {} : { now: options.now }
     const businessClock = createBusinessClock({ mode: 'virtual', database })
     const fhir = new FhirRepository(database, {
       cursorSecret: options.cursorSecret,

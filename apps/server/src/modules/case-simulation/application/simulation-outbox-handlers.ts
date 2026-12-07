@@ -5,6 +5,7 @@ import type {
   WorkspaceRepository,
 } from '../../../kernel/index.ts'
 import type { DiagnosticsPort, DiagnosticsRepository } from '../../diagnostics/index.ts'
+import type { IdentityPort } from '../../identity/ports.ts'
 import {
   ImagingResultUnavailableError,
   PathologyResultUnavailableError,
@@ -49,51 +50,6 @@ const pharmacyPayloadSchema = z.object({
   prescriptionId: z.string().min(1),
 })
 
-function lisActorContext(event: {
-  epoch: string
-  scenarioRunId: string
-  workspaceId: string
-}): ActorContext {
-  return {
-    actorId: 'actor-lis-system',
-    epoch: event.epoch,
-    organizationId: 'organization-clinmesh',
-    roleCode: 'lis-system',
-    scenarioRunId: event.scenarioRunId,
-    workspaceId: event.workspaceId,
-  }
-}
-
-function risActorContext(event: {
-  epoch: string
-  scenarioRunId: string
-  workspaceId: string
-}): ActorContext {
-  return {
-    actorId: 'actor-ris-system',
-    epoch: event.epoch,
-    organizationId: 'organization-clinmesh',
-    roleCode: 'ris-system',
-    scenarioRunId: event.scenarioRunId,
-    workspaceId: event.workspaceId,
-  }
-}
-
-function pathologyActorContext(event: {
-  epoch: string
-  scenarioRunId: string
-  workspaceId: string
-}): ActorContext {
-  return {
-    actorId: 'actor-pathology-system',
-    epoch: event.epoch,
-    organizationId: 'organization-clinmesh',
-    roleCode: 'pathology-system',
-    scenarioRunId: event.scenarioRunId,
-    workspaceId: event.workspaceId,
-  }
-}
-
 export interface SimulationOutboxHandlerDeps {
   readonly ai?: CaseSimulationAiPort | undefined
   readonly aiTimeoutMs?: number | undefined
@@ -101,6 +57,7 @@ export interface SimulationOutboxHandlerDeps {
   readonly diagnostics: DiagnosticsPort
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
+  readonly identity: IdentityPort
   readonly processLisOrder?: DiagnosticsPort['processLisOrder'] | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
@@ -116,6 +73,20 @@ export function registerSimulationOutboxHandlers(
   const aiTimeoutMs = deps.aiTimeoutMs ?? 60_000
   const ownerModuleId = 'case-simulation'
 
+  const resolveSystemActor = (
+    event: { readonly epoch: string; readonly scenarioRunId: string; readonly workspaceId: string },
+    actorId: 'actor-lis-system' | 'actor-ris-system' | 'actor-pathology-system',
+    operation: string,
+    resource: string,
+  ): ActorContext => deps.identity.resolveSystemActor({
+    actorId,
+    epoch: event.epoch,
+    operation,
+    resource,
+    scenarioRunId: event.scenarioRunId,
+    workspaceId: event.workspaceId,
+  })
+
   const isLabRequestCurrent = (workspaceId: string, epoch: string, requestId: string): boolean => {
     if (deps.workspaceRepo === undefined || deps.diagnosticsRepo === undefined) return true
     return deps.workspaceRepo.isEpochActive(workspaceId, epoch)
@@ -127,7 +98,10 @@ export function registerSimulationOutboxHandlers(
       kind: 'inpatient.angiography.report',
       schema: z.unknown(),
       ownerModuleId,
-      handler: event => deps.diagnostics.processInpatientAngiographyEvent(event, lisActorContext(event)),
+      handler: event => deps.diagnostics.processInpatientAngiographyEvent(
+        event,
+        resolveSystemActor(event, 'actor-lis-system', 'inpatient.angiography.publish', 'inpatient-angiography'),
+      ),
     }),
     registry.register({
       kind: 'laboratory.accept-request',
@@ -135,7 +109,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.acceptLaboratoryRequest({
-          context: lisActorContext(event),
+          context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.accept', 'laboratory-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -148,7 +122,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.startLaboratoryRequest({
-          context: lisActorContext(event),
+          context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.start', 'laboratory-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -160,9 +134,9 @@ export function registerSimulationOutboxHandlers(
       schema: laboratoryRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        const context = lisActorContext(event)
         const current = () => isLabRequestCurrent(event.workspaceId, event.epoch, event.payload.requestId)
         if (!current()) return { status: 'completed' }
+        const context = resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
         const signal = deps.generationAbortSignal === undefined
           ? AbortSignal.timeout(aiTimeoutMs)
           : AbortSignal.any([deps.generationAbortSignal, AbortSignal.timeout(aiTimeoutMs)])
@@ -195,7 +169,7 @@ export function registerSimulationOutboxHandlers(
           const deferred = deps.ai?.deferOutboxOnError?.(event, error)
           if (deferred?.status === 'ambiguous') {
             deps.diagnostics.failLaboratoryResultGeneration({
-              context,
+              context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
               eventId: event.eventId,
               requestId: event.payload.requestId,
               error: { code: 'MODEL_OUTCOME_UNKNOWN', message: '模型请求结果未知，已停止自动重发。' },
@@ -214,7 +188,7 @@ export function registerSimulationOutboxHandlers(
             return { status: 'retryable-failed' }
           }
           deps.diagnostics.failLaboratoryResultGeneration({
-            context,
+            context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
             error: failure,
             eventId: event.eventId,
             requestId: event.payload.requestId,
@@ -229,7 +203,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.acceptExaminationRequest({
-          context: risActorContext(event),
+          context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.accept', 'examination-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -242,7 +216,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.startExaminationRequest({
-          context: risActorContext(event),
+          context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.start', 'examination-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -254,7 +228,7 @@ export function registerSimulationOutboxHandlers(
       schema: laboratoryRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        const context = risActorContext(event)
+        const context = resolveSystemActor(event, 'actor-ris-system', 'examination-request.report', 'examination-request')
         const requestId = event.payload.requestId
         try {
           const result = deps.caseSimulation.resolveExaminationRequest(event.workspaceId, event.epoch, requestId)
@@ -267,7 +241,12 @@ export function registerSimulationOutboxHandlers(
           ) {
             return { status: 'retryable-failed' }
           }
-          deps.diagnostics.failExaminationRequest({ context, eventId: event.eventId, requestId, error: failure })
+          deps.diagnostics.failExaminationRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.fail', 'examination-request'),
+            eventId: event.eventId,
+            requestId,
+            error: failure,
+          })
         }
         return { status: 'completed' }
       },
@@ -278,7 +257,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.acceptImagingRequest({
-          context: risActorContext(event),
+          context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.accept', 'imaging-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -291,7 +270,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.startImagingRequest({
-          context: risActorContext(event),
+          context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.start', 'imaging-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -303,7 +282,7 @@ export function registerSimulationOutboxHandlers(
       schema: laboratoryRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        const context = risActorContext(event)
+        const context = resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
         try {
           const result = await deps.caseSimulation.resolveImagingRequest(
             event.workspaceId,
@@ -321,7 +300,7 @@ export function registerSimulationOutboxHandlers(
           const unavailable = error instanceof ImagingResultUnavailableError
           if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }
           deps.diagnostics.failImagingRequest({
-            context,
+            context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.fail', 'imaging-request'),
             error: unavailable
               ? { code: 'IMAGING_RESULT_UNAVAILABLE', message: 'The imaging result is not available for this examination' }
               : { code: 'IMAGING_RESULT_FAILED', message: 'The imaging result could not be produced' },
@@ -338,7 +317,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.acceptPathologyRequest({
-          context: pathologyActorContext(event),
+          context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.accept', 'pathology-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -351,7 +330,7 @@ export function registerSimulationOutboxHandlers(
       ownerModuleId,
       handler: async (event) => {
         deps.diagnostics.startPathologyRequest({
-          context: pathologyActorContext(event),
+          context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.start', 'pathology-request'),
           eventId: event.eventId,
           requestId: event.payload.requestId,
         })
@@ -363,7 +342,7 @@ export function registerSimulationOutboxHandlers(
       schema: laboratoryRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        const context = pathologyActorContext(event)
+        const context = resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
         try {
           const result = await deps.caseSimulation.resolvePathologyRequest(
             event.workspaceId,
@@ -381,7 +360,7 @@ export function registerSimulationOutboxHandlers(
           const unavailable = error instanceof PathologyResultUnavailableError
           if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }
           deps.diagnostics.failPathologyRequest({
-            context,
+            context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.fail', 'pathology-request'),
             error: unavailable
               ? { code: 'PATHOLOGY_RESULT_UNAVAILABLE', message: 'The pathology result is not available for this consultation' }
               : { code: 'PATHOLOGY_RESULT_FAILED', message: 'The pathology result could not be produced' },
@@ -399,7 +378,7 @@ export function registerSimulationOutboxHandlers(
       handler: async (event) => {
         const handleLisOrder = deps.processLisOrder ?? (input => deps.diagnostics.processLisOrder(input))
         handleLisOrder({
-          context: lisActorContext(event),
+          context: resolveSystemActor(event, 'actor-lis-system', 'lis.process-order', 'service-request'),
           eventId: event.eventId,
           payload: event.payload,
         })

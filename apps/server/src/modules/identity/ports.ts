@@ -19,6 +19,11 @@ import {
   type SyntheticAccountDefinition,
   type SyntheticAccountEmail,
 } from './domain/accounts.ts'
+import {
+  DIAGNOSTIC_SYSTEM_PRINCIPALS,
+  type DiagnosticSystemActorId,
+  type SystemPrincipalDefinition,
+} from './domain/system-principals.ts'
 
 export type AgentCapabilityContext = z.infer<typeof agentCapabilityContextSchema>
 export type AgentCapabilityGrant = z.infer<typeof agentCapabilityGrantSchema>
@@ -30,11 +35,14 @@ export type RevokedAgentCapabilityGrant = z.infer<typeof revokedAgentCapabilityG
 
 export {
   DEFAULT_DEMO_PASSWORD,
+  DIAGNOSTIC_SYSTEM_PRINCIPALS,
   IdentityError,
   syntheticAccounts,
+  type DiagnosticSystemActorId,
   type IdentityErrorCode,
   type SyntheticAccountDefinition,
   type SyntheticAccountEmail,
+  type SystemPrincipalDefinition,
 }
 
 export type ResolvedSessionContext = Omit<SessionContext, 'actor'> & { actor: ActorContext }
@@ -42,6 +50,20 @@ export type ResolvedSessionContext = Omit<SessionContext, 'actor'> & { actor: Ac
 export interface SeedSyntheticAccountsInput {
   password: string
   workspaceId: string
+}
+
+export interface ProvisionDiagnosticSystemActorsInput {
+  readonly createdAt?: string
+  readonly workspaceId: string
+}
+
+export interface ResolveSystemActorInput {
+  readonly actorId: string
+  readonly epoch: string
+  readonly operation: string
+  readonly resource: string
+  readonly scenarioRunId: string
+  readonly workspaceId: string
 }
 
 export interface CreateAgentGrantInput {
@@ -74,7 +96,9 @@ export interface IdentityPort {
     targetOperationId: string,
   ): Promise<ActorContext>
   resolveAdministratorActor(headers: Headers, method: string, pathname: string): Promise<ActorContext>
+  resolveSystemActor(input: ResolveSystemActorInput): ActorContext
   resolveAgentCapabilityContext(headers: Headers): Promise<AgentCapabilityContext>
+  provisionDiagnosticSystemActors(input: ProvisionDiagnosticSystemActorsInput): void
   seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void>
   selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext>
   resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>

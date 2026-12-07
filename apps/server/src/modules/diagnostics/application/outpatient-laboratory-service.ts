@@ -1790,7 +1790,7 @@ export class OutpatientLaboratoryService {
   }> {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute({
-      authorize: () => this.#outpatientHost.assertRole(input.context, ['lis-system']),
+      authorize: () => this.#outpatientHost.assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctLaboratoryReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

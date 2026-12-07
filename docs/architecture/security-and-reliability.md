@@ -35,9 +35,9 @@ AND workflow state and target references
 
 当前没有 SMART/resource scope、标准 Patient compartment 或通用字段策略引擎。Agent Capability Grant 是 ClinMesh task authority，不等同于通用 delegation grant；未来引入标准 scope 或字段策略时只能继续收窄以上权限。
 
-典型角色包括 `registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance`、`administrator` 与 `lis-system`（及放射、病理受控系统执行者）。
+人类医院岗位由 `RoleCode` 定义，典型角色包括 `registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance` 与 `administrator`。非人类系统主体使用与 `RoleCode` 分立的系统角色枚举（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），通过 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`，省略时默认为 `'human'`）区分主体类别；当前工作区安装与迁移回填为每个工作区落库检验、放射与病理三个 `workspace_actor(kind = 'system')` 主体（`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`）。
 
-只有 `administrator` 能 reset Scenario 或管理 Agent Client/Grant。`lis-system` 及放射、病理受控系统执行者不具有交互式登录或任意患者搜索能力；允许的检查结果 Command 只能由受控 outbox context 调用，报告更正还可由窄 HTTP adapter 在验证 administrator 后由服务端绑定对应系统 context。请求正文不能声明系统角色或提交任意 FHIR 内容。内置 `Clinician Assistant` 继承当前已登录人类岗位并受硬黑名单与高危确认红线约束，任务 Agent 通过一个 Grant 承担现有单一 Practitioner Role；两者都不新增医院岗位代码。住院医生、病区护士、病案人员与医保办按[住院与手术流程](inpatient-workflows.md)参与当前闭环；完整库存、财务交账和独立审计员等尚未实现的岗位不进入 seed、导航或授权矩阵。
+只有 `administrator` 能 reset Scenario、管理 Agent Client/Grant 或发起检验、放射与病理报告更正；报告更正直接以管理员本人及 `administrator` 角色执行并落库 `Provenance`、审计记录与命令回执（管理员可按本人身份查询该回执），不再改写为系统角色。`lis-system`、`ris-system` 与 `pathology-system` 等受控系统执行者不具有交互式登录、`PractitionerRole` 绑定或任意患者搜索能力；后台自动医技回报等允许的系统操作必须经身份层显式系统主体入口校验 `workspace_actor` 中存在且满足 `kind = 'system'`、`status = 'active'` 及进程内操作与资源白名单，越权或未激活主体确定性拒绝。请求正文不能声明系统角色或提交任意 FHIR 内容。内置 `Clinician Assistant` 继承当前已登录人类岗位并受硬黑名单与高危确认红线约束，任务 Agent 通过一个 Grant 承担现有单一 Practitioner Role；两者都不新增医院岗位代码。住院医生、病区护士、病案人员与医保办按[住院与手术流程](inpatient-workflows.md)参与当前闭环；完整库存、财务交账和独立审计员等尚未实现的岗位不进入 seed、导航或授权矩阵。
 
 查询授权必须下推 SQL。不能先查 100 个患者，再在 JavaScript 中删掉 90 个；否则 total、排序、include 和时间差都可能泄漏信息。
 

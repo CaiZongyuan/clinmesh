@@ -758,7 +758,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(ackReplay.status).toBe(200)
     expect(acknowledgedEvents).toHaveLength(1)
 
-    // Admin report correction (uses lis-system override)
+    // Admin report correction (executes directly under administrator role)
     const statusCountBeforeCorrection = statusEvents.length
     const correctRes = await runtime.app.request(
       `/api/his/v1/laboratory-requests/${reportedLab.id}/reports/${labReport.diagnosticReportId}/actions/correct`,

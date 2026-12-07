@@ -777,7 +777,7 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'encounter.laboratory-request.issue': '正式开立当前草稿检验申请并冻结价目计费。',
   'laboratory-request.cancel': '取消未受理的门诊检验申请并冲减原费用。',
   'laboratory-report.acknowledge': '由接诊医生确认已阅当前版本门诊检验正式报告并记录审阅责任。',
-  'laboratory-report.correct': '通过受控 LIS 执行者更正已签发检验正式报告。',
+  'laboratory-report.correct': '以管理员身份更正已签发检验正式报告并同步留痕。',
   'encounter.examination-request.issue': '正式开立当前草稿功能检查申请并冻结价目计费。',
   'examination-request.cancel': '取消未受理的功能检查申请并冲减原费用。',
   'examination-report.acknowledge': '由接诊医生确认已阅当前版本门诊功能检查报告及冻结结构化结果。',

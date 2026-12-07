@@ -2,7 +2,7 @@ import {
   agentCapabilityGrantPurposeSchema,
   type AgentCapabilityGrantPurpose,
 } from '@clinmesh/contracts/agent'
-import { roleCodeSchema } from '@clinmesh/contracts/his'
+import { actorKindSchema, roleCodeSchema } from '@clinmesh/contracts/his'
 import {
   hisOperationIdSchema,
   type HisOperationDefinition,
@@ -15,6 +15,7 @@ import {
   isOperationAuthorizedForActor,
   resolveIndexedOperation,
 } from '../domain/accounts.ts'
+import { DIAGNOSTIC_SYSTEM_PRINCIPALS } from '../domain/system-principals.ts'
 
 const agentClientRowSchema = z.object({
   actor_id: z.string().min(1),
@@ -67,8 +68,15 @@ const activeAgentTokenRowSchema = z.object({
 export type ActiveAgentTokenRow = z.infer<typeof activeAgentTokenRowSchema>
 
 const actorKindRowSchema = z.object({
-  kind: z.enum(['agent', 'human', 'system']),
+  kind: actorKindSchema,
 })
+
+const workspaceActorStatusRowSchema = z.object({
+  kind: actorKindSchema,
+  status: z.enum(['active', 'disabled', 'suspended']),
+})
+
+export type WorkspaceActorStatusRow = z.infer<typeof workspaceActorStatusRowSchema>
 
 const authorizedAgentGrantOperationRowSchema = z.object({
   operation_id: z.string().min(1),
@@ -119,6 +127,30 @@ export class IdentityRepository {
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
+  }
+
+  findWorkspaceActor(workspaceId: string, actorId: string): WorkspaceActorStatusRow | undefined {
+    return workspaceActorStatusRowSchema.optional().parse(this.#database.driver.prepare(`
+      SELECT kind, status
+      FROM workspace_actor
+      WHERE workspace_id = ? AND actor_id = ?
+    `).get(workspaceId, actorId))
+  }
+
+  ensureDiagnosticSystemActors(input: {
+    readonly createdAt: string
+    readonly workspaceId: string
+  }): void {
+    this.#inWriteTransaction(() => {
+      const insertActor = this.#database.driver.prepare(`
+        INSERT OR IGNORE INTO workspace_actor (
+          workspace_id, actor_id, kind, status, created_at
+        ) VALUES (?, ?, 'system', 'active', ?)
+      `)
+      for (const principal of DIAGNOSTIC_SYSTEM_PRINCIPALS) {
+        insertActor.run(input.workspaceId, principal.actorId, input.createdAt)
+      }
+    })
   }
 
   isActorContextAuthorized(input: {

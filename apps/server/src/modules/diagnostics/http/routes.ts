@@ -302,25 +302,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
         )
         return context.json(diagnostics.correctLaboratoryReport({
           conclusion: body.input.conclusion,
-          context: {
-            actorId: authenticatedContext.actorId,
-            epoch: authenticatedContext.epoch,
-            ...(authenticatedContext.organizationId === undefined
-              ? {}
-              : { organizationId: authenticatedContext.organizationId }),
-            ...(authenticatedContext.locationId === undefined
-              ? {}
-              : { locationId: authenticatedContext.locationId }),
-            ...(authenticatedContext.practitionerId === undefined
-              ? {}
-              : { practitionerId: authenticatedContext.practitionerId }),
-            ...(authenticatedContext.practitionerRoleId === undefined
-              ? {}
-              : { practitionerRoleId: authenticatedContext.practitionerRoleId }),
-            roleCode: 'lis-system',
-            scenarioRunId: authenticatedContext.scenarioRunId,
-            workspaceId: authenticatedContext.workspaceId,
-          },
+          context: authenticatedContext,
           diagnosticReportId: context.req.param('diagnosticReportId'),
           expectedRequestVersion: body.input.expectedRequestVersion,
           expectedVersions: body.expectedVersions,
@@ -633,8 +615,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
         )
         const requestId = context.req.param('requestId')
         return context.json(await diagnostics.correctImagingReport({
-          // 更正由管理员发起，以放射系统执行者的身份签发，与检验更正一致。
-          context: { ...administrator, roleCode: 'ris-system' },
+          context: administrator,
           diagnosticReportId: context.req.param('diagnosticReportId'),
           expectedRequestVersion: body.input.expectedRequestVersion,
           expectedVersions: body.expectedVersions,
@@ -823,8 +804,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
         )
         const requestId = context.req.param('requestId')
         return context.json(await diagnostics.correctPathologyReport({
-          // 更正由管理员发起，以病理系统执行者的身份签发，与检验、放射更正一致。
-          context: { ...administrator, roleCode: 'pathology-system' },
+          context: administrator,
           diagnosticReportId: context.req.param('diagnosticReportId'),
           expectedRequestVersion: body.input.expectedRequestVersion,
           expectedVersions: body.expectedVersions,

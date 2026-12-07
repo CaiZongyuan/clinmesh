@@ -127,6 +127,7 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
         diagnostics,
         diagnosticsRepo,
         generationAbortSignal: options.generationAbortSignal,
+        identity,
         processLisOrder: options.processLisOrder,
         workspaceRepo,
       })
@@ -183,6 +184,7 @@ export const caseSimulationModule: ModuleDefinition = {
       caseSimulation,
       diagnostics,
       diagnosticsRepo,
+      identity,
       workspaceRepo,
     })
 

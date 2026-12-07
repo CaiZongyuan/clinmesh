@@ -1028,7 +1028,7 @@ export class PathologyRequestService {
   }) {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute({
-      authorize: () => this.#assertRole(input.context, ['pathology-system']),
+      authorize: () => this.#assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctPathologyReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

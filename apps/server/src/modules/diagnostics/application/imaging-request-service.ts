@@ -994,7 +994,7 @@ export class ImagingRequestService {
   }) {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute({
-      authorize: () => this.#assertRole(input.context, ['ris-system']),
+      authorize: () => this.#assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctImagingReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

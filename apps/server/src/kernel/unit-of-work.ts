@@ -42,6 +42,7 @@ export {
   commandRequestHash,
   provenanceAgents,
   readHisCommandReceipt,
+  resolveActorKind,
   type ActorContext,
   type CommandEffect,
   type CommandHandlerResult,

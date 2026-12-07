@@ -654,7 +654,7 @@ behaviors:
     ownerEntity: AGG-DIAGNOSTIC-REPORT
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 具备 administrator 能力的会话经受信入口绑定 lis-system 上下文签发全新 logical ID 报告及 Provenance revision，并将申请回退至 reported 要求重新已阅。
+    description: 具备 administrator 能力的会话经受信入口以管理员本人及 administrator 角色直接签发全新 logical ID 报告及 Provenance revision（按管理员本人留痕审计与命令回执），并将申请回退至 reported 要求重新已阅。
     inputParameters:
       - name: requestId
         label: 检验申请标识
