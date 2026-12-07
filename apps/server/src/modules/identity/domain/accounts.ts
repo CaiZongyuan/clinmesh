@@ -7,6 +7,12 @@ import {
 } from '@clinmesh/contracts/his-operations'
 import { z } from 'zod'
 
+/**
+ * Default local/sandbox demonstration password shared by all 10 synthetic accounts.
+ * Must stay synchronized with `.env.example` (`CLINMESH_DEMO_PASSWORD`) and `docs/guides/deployment.md`.
+ */
+export const DEFAULT_DEMO_PASSWORD = 'ClinMesh-demo-password-2026!'
+
 export const DOCTOR_TASK_CONTEXT_OPERATIONS = [
   'encounter.consultation.ask',
   'encounter.consultation.reply.retry',
@@ -49,18 +55,34 @@ export const syntheticAccounts = [
     practitionerId: 'practitioner-pharmacist',
     roleCode: 'pharmacist',
   },
-  ...(['inpatient-doctor', 'ward-nurse', 'medical-records', 'medical-insurance'] as const).map(roleCode => ({
-    actorId: `actor-${roleCode}`,
-    email: `${roleCode}@demo.clinmesh.local`,
-    name: ({
-      'inpatient-doctor': '合成住院医生',
-      'ward-nurse': '合成病区护士',
-      'medical-records': '合成病案人员',
-      'medical-insurance': '合成医保办人员',
-    })[roleCode],
-    practitionerId: `practitioner-${roleCode}`,
-    roleCode,
-  })),
+  {
+    actorId: 'actor-inpatient-doctor',
+    email: 'inpatient-doctor@demo.clinmesh.local',
+    name: '合成住院医生',
+    practitionerId: 'practitioner-inpatient-doctor',
+    roleCode: 'inpatient-doctor',
+  },
+  {
+    actorId: 'actor-ward-nurse',
+    email: 'ward-nurse@demo.clinmesh.local',
+    name: '合成病区护士',
+    practitionerId: 'practitioner-ward-nurse',
+    roleCode: 'ward-nurse',
+  },
+  {
+    actorId: 'actor-medical-records',
+    email: 'medical-records@demo.clinmesh.local',
+    name: '合成病案人员',
+    practitionerId: 'practitioner-medical-records',
+    roleCode: 'medical-records',
+  },
+  {
+    actorId: 'actor-medical-insurance',
+    email: 'medical-insurance@demo.clinmesh.local',
+    name: '合成医保办人员',
+    practitionerId: 'practitioner-medical-insurance',
+    roleCode: 'medical-insurance',
+  },
   {
     actorId: 'actor-administrator',
     email: 'admin@demo.clinmesh.local',
@@ -71,6 +93,7 @@ export const syntheticAccounts = [
 ] as const
 
 export type SyntheticAccountDefinition = (typeof syntheticAccounts)[number]
+export type SyntheticAccountEmail = SyntheticAccountDefinition['email']
 
 export type IdentityErrorCode =
   | 'AGENT_CLIENT_NOT_FOUND'

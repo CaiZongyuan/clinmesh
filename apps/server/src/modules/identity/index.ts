@@ -14,6 +14,7 @@ export {
   type CreateIdentityModuleOptions,
 } from './module.ts'
 export {
+  DEFAULT_DEMO_PASSWORD,
   IDENTITY_PORT,
   IdentityError,
   syntheticAccounts,
@@ -23,4 +24,5 @@ export {
   type ResolvedSessionContext,
   type SeedSyntheticAccountsInput,
   type SyntheticAccountDefinition,
+  type SyntheticAccountEmail,
 } from './ports.ts'
