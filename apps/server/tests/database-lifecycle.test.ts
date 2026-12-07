@@ -2200,15 +2200,17 @@ describe('SQLite lifecycle', () => {
     const context = { epoch: 'epoch-0043-drop', workspaceId: 'workspace-0043-drop' }
     const fixedTimestamp = '2026-12-07T00:00:00.000Z'
 
+    const schemaObjectRowsSchema = z.array(z.object({ name: z.string() }))
+
     const querySchemaObjects = (
       database: ReturnType<typeof openClinMeshDatabase>,
       type: 'table' | 'index',
       names: readonly string[],
-    ) => database.driver.prepare(`
+    ) => schemaObjectRowsSchema.parse(database.driver.prepare(`
       SELECT name FROM sqlite_schema
       WHERE type = ? AND name IN (${names.map(() => '?').join(', ')})
       ORDER BY name
-    `).all(type, ...names) as Array<{ name: string }>
+    `).all(type, ...names))
 
     const seedDeterministicFacts = (database: ReturnType<typeof openClinMeshDatabase>) => {
       database.driver.prepare(
