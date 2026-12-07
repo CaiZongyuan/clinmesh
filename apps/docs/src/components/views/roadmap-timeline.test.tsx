@@ -84,10 +84,10 @@ describe('extractRoadmapTimelineProjection', () => {
     expect(roadmapProjection.stats.implementedAdrCount).toBe(decisionsProjection.stats.total)
     expect(roadmapProjection.stats.keyMilestoneCount).toBeGreaterThanOrEqual(15)
 
-    // Strictly parses all 8 planned tracks from docs/ROADMAP.md
-    expect(roadmapProjection.plannedTracks).toHaveLength(8)
-    expect(roadmapProjection.stats.plannedTrackCount).toBe(8)
-    expect(roadmapProjection.stats.plannedNextCount).toBe(6)
+    // Strictly parses all 9 planned tracks from docs/ROADMAP.md
+    expect(roadmapProjection.plannedTracks).toHaveLength(9)
+    expect(roadmapProjection.stats.plannedTrackCount).toBe(9)
+    expect(roadmapProjection.stats.plannedNextCount).toBe(7)
     expect(roadmapProjection.stats.plannedLaterCount).toBe(2)
 
     // Parses ROADMAP boundaries & PRODUCT baseline summary
