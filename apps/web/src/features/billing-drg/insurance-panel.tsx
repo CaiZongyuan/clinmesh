@@ -130,7 +130,7 @@ export function InsurancePanel({
         <AlertTitle>{t('原操作结果待确认', 'Original result unconfirmed')}</AlertTitle>
         <AlertDescription>
           {ownPending ? (
-            <Button disabled={write.mutation.isPending} onClick={() => write.mutation.mutate(undefined)} variant="outline">
+            <Button data-agent-confirm={t('恢复原医保操作', 'Recover original benefits operation')} disabled={write.mutation.isPending} onClick={() => write.mutation.mutate(undefined)} variant="outline">
               {t('恢复原医保操作', 'Recover original benefits operation')}
             </Button>
           ) : <p>{t('请回到原患者及岗位恢复待确认操作。', 'Return to the original patient and workspace to recover the pending operation.')}</p>}
@@ -252,6 +252,7 @@ export function InsurancePanel({
               <AlertDialogFooter>
                 <AlertDialogCancel>{t('返回核对', 'Back')}</AlertDialogCancel>
                 <Button
+                  data-agent-confirm={review === 'cancel' ? t('提交撤销', 'Submit cancellation') : t('提交医保结算', 'Submit benefits settlement')}
                   disabled={write.mutation.isPending || write.pending !== null || write.storageFailure !== null}
                   onClick={() => {
                     if (review === 'confirm' && preview.data !== undefined) {

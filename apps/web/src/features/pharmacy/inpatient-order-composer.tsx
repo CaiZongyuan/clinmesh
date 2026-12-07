@@ -254,7 +254,7 @@ export function InpatientOrderComposer(props: Props) {
                     ? t('结果待确认，请恢复原操作', 'Result unconfirmed; recover the original operation')
                     : t('请核对信息后重试', 'Review before retrying')}
                 </>}</p> : null}
-                {row.attempt ? <Button size="sm" disabled={running} onClick={() => void run(row)}>{t(`恢复原开立：${row.pick.item.display}`, `Recover original order: ${row.pick.item.display}`)}</Button> : null}
+                {row.attempt ? <Button size="sm" data-agent-confirm={t(`恢复原开立：${row.pick.item.display}`, `Recover original order: ${row.pick.item.display}`)} disabled={running} onClick={() => void run(row)}>{t(`恢复原开立：${row.pick.item.display}`, `Recover original order: ${row.pick.item.display}`)}</Button> : null}
               </section>
             })}
             {draft.rows.length === 0 ? <p className="text-sm text-muted-foreground">{t('暂无待开医嘱，请从目录连续添加', 'No draft orders; add items from the catalog')}</p> : null}

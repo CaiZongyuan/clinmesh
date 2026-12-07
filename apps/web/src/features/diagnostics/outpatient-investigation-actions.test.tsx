@@ -109,7 +109,9 @@ it('意图落盘后发送前转为只读，未发送项保留输入并解除原�
   }
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
-  await user.click(within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' }))
+  const cancelConfirmBtn = within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' })
+  expect(cancelConfirmBtn.getAttribute('data-agent-confirm')).toBe('确认取消申请')
+  await user.click(cancelConfirmBtn)
   await waitFor(() => expect(held).toBe(true))
   await act(async () => {
     api.update({ ...api.facts(), encounter: { ...api.facts().encounter, status: 'completed' } })

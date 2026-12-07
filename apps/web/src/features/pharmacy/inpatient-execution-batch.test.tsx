@@ -390,14 +390,18 @@ async function selectExecution(user: ReturnType<typeof userEvent.setup>, item: (
     if (item.action !== 'request-prn') await user.click(dialog.getByRole('checkbox', { name: `已核实实际${item.label}：${order.display}` }))
     await user.click(dialog.getByRole('checkbox', { name: `选择${item.label}：${order.display}` }))
   }
-  await user.click(dialog.getByRole('button', { name: item.action === 'request-prn' ? '核对 PRN 发起 (2)' : `核对${item.label}记录 (2)` }))
+  const reviewBtn = dialog.getByRole('button', { name: item.action === 'request-prn' ? '核对 PRN 发起 (2)' : `核对${item.label}记录 (2)` })
+  expect(reviewBtn.hasAttribute('data-agent-confirm')).toBe(false)
+  await user.click(reviewBtn)
   return dialog
 }
 
 it.each(recoveryCases.flatMap(item => [false, true].map(global => ({ ...item, global }))))('原$action回执404且$status/$recordStatus时不重发，保留原尝试，全局入口=$global', async item => {
   const original = mount(item.initial, { afterMutation: () => { throw new TypeError('合成响应丢失') } }), user = userEvent.setup()
   let dialog = await selectExecution(user, item)
-  await user.click(dialog.getByRole('button', { name: item.action === 'request-prn' ? '确认发起 PRN' : `确认保存${item.label}记录` }))
+  const confirmExecBtn = dialog.getByRole('button', { name: item.action === 'request-prn' ? '确认发起 PRN' : `确认保存${item.label}记录` })
+  expect(confirmExecBtn.getAttribute('data-agent-confirm')).toBe(item.action === 'request-prn' ? '确认发起 PRN' : `确认保存${item.label}记录`)
+  await user.click(confirmExecBtn)
   await dialog.findByText(/原结果待查明/)
   const intentKey = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.inpatient-intent:'))!, intent = sessionStorage.getItem(intentKey)
   const draftKey = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.execution-batch:'))!, draft = sessionStorage.getItem(draftKey)

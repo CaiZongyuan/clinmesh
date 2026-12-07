@@ -75,7 +75,7 @@ export function InpatientDispenseBatch({ data, session, locale, loading, refresh
     reason={t('已发药记录保留，由病区护士按时给药。', 'Dispensing records remain; the ward nurse administers as scheduled.')} action={completionAction} />
     : <WorkspaceActionBar tone={disabled || !selected.length ? 'blocked' : 'normal'} summary={t(`已选 ${selected.length} 条发药执行单`, `${selected.length} executions selected`)}
     reason={unknown ? t('先恢复原发药，余项重新核对；发药不等于已给药。', 'Recover original dispensing, then review remaining items. Dispensing does not record administration.') : t('逐单核对药品、批次、完整数量和执行时点；仅办理当前患者。', 'Check each medication, lot, full quantity and scheduled time for this patient.')}
-    action={unknown ? <Button disabled={batch.busy || batch.failed || !guard()} onClick={() => { void batch.recover(guard) }}>{t('恢复原发药', 'Recover original dispensing')}</Button>
+    action={unknown ? <Button data-agent-confirm={t('恢复原发药', 'Recover original dispensing')} disabled={batch.busy || batch.failed || !guard()} onClick={() => { void batch.recover(guard) }}>{t('恢复原发药', 'Recover original dispensing')}</Button>
       : <Button disabled={disabled || !selected.length} onClick={() => { setNotice(''); setReview(selected.map(row => row.snapshot)) }}>{t('集中发药', 'Review dispensing')}</Button>} />
   const content = <section aria-label={t('同患者集中发药', 'Patient dispensing')} className="flex min-w-0 flex-col gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t('本次住院执行单', 'Admission executions')} · {entries.length}</h3><span className="text-xs text-muted-foreground">{t('每次最多20条 · 每单发足既定数量，发药后由护士给药', 'Up to 20 · Dispense each full dose; the nurse administers later')}</span></div>

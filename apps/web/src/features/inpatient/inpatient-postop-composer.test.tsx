@@ -630,6 +630,7 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
     // 3 项 ready（心电监护、血常规、心电图）默认勾选，1 项 needs-review（水化）默认未勾选
     const submitBtn = within(dialog).getByRole('button', { name: '提交术后医嘱与检查（3）' })
     expect(submitBtn.hasAttribute('disabled')).toBe(false)
+    expect(submitBtn.getAttribute('data-agent-confirm')).toBe('提交术后医嘱与检查')
 
     // 2. 首次提交：心电监护命中 409 CLINICAL_QUALITY_ALERT，暂停在该行等待行内越权，血常规收到 503 前不会先发（先执行完医嘱再执行检查；若医嘱 409 失败不阻碍检查，血常规遇 503 立即暂停心电图！）
     await user.click(submitBtn)
@@ -641,6 +642,7 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
     expect(await within(dialog).findByText(/已暂停后续提交/)).toBeDefined()
     const recoverBtn = await within(dialog).findByRole('button', { name: '恢复原开立：术后血常规（五分类）' })
     expect(recoverBtn).toBeDefined()
+    expect(recoverBtn.getAttribute('data-agent-confirm')).toBe('恢复原开立：术后血常规（五分类）')
 
     // 3. 点击「恢复原开立」查询原幂等键回执并结清血常规
     await user.click(recoverBtn)
@@ -656,7 +658,9 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
     await user.keyboard('{Enter}')
     await user.click(await screen.findByRole('option', { name: '已核对外院或床旁近期检查结果' }))
     await user.type(within(dialog).getByLabelText('医学说明（至少 4 字）'), '已核实床旁肌酐与容量状态')
-    await user.click(within(dialog).getByRole('button', { name: '登记说明并重新提交' }))
+    const overrideSubmitBtn = within(dialog).getByRole('button', { name: '登记说明并重新提交' })
+    expect(overrideSubmitBtn.getAttribute('data-agent-confirm')).toBe('登记说明并重新提交')
+    await user.click(overrideSubmitBtn)
     await waitFor(() => expect(orderPosts).toHaveLength(2))
     expect(orderPosts[1]!.input).toMatchObject({
       clinicalOverride: {

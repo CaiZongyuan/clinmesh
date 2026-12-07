@@ -62,6 +62,7 @@ export interface ClinMeshUiAgentBridge {
 let confirmPolicy: ConfirmPolicyMode = 'deny'
 const confirmLog: Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }> = []
 const pendingConfirmations = new Map<string, PendingUiConfirmation>()
+const stepAllowDecisions = new WeakMap<AgentAction, boolean>()
 const recentHumanChanges: ObservedChange[] = []
 const humanEditedByLabel = new Map<string, { ref: string; value: unknown }>()
 const humanEditedByRef = new Map<string, { label: string; value: unknown }>()
@@ -278,22 +279,31 @@ function isStepTargetingHumanEdit(ref: string, snapshot: AgentComponent[]): { la
 async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
   // Blacklist-first default-allow: ONLY controls explicitly marked data-agent-confirm require gating
   if (!step.confirm) return true
+  const cached = stepAllowDecisions.get(step)
+  if (cached !== undefined) return cached
+  if (signal.aborted) return false
   if (confirmPolicy === 'allow') {
+    stepAllowDecisions.set(step, true)
     confirmLog.push({ confirm: step.confirm, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: true })
     return true
   }
   if (confirmPolicy === 'deny') {
+    stepAllowDecisions.set(step, false)
     confirmLog.push({ confirm: step.confirm, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: false })
     return false
   }
   return new Promise<boolean>((resolve) => {
     const id = `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    let settled = false
     const cleanup = () => {
       pendingConfirmations.delete(id)
       signal.removeEventListener('abort', onAbort)
     }
     const finish = (approved: boolean) => {
+      if (settled) return
+      settled = true
       cleanup()
+      stepAllowDecisions.set(step, approved)
       confirmLog.push({ confirm: step.confirm!, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved })
       resolve(approved)
     }
@@ -315,7 +325,7 @@ const agent = createAgent({ allow: handleAllow })
 const history = createHistory(agent)
 agent.subscribe(recordHumanChange)
 
-const unregisterWebMcp = registerTools(agent, { allow: () => true })
+const unregisterWebMcp = registerTools(agent, { allow: handleAllow })
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     unregisterWebMcp()

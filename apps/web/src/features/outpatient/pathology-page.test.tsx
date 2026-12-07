@@ -674,7 +674,9 @@ describe('doctor pathology consultation page', () => {
     await user.click(within(acknowledged).getByText('更正报告（管理员）'))
     await user.type(within(acknowledged).getByLabelText('报告内容修订号'), '2')
     await user.type(within(acknowledged).getByLabelText('更正原因'), '更正镜下所见措辞')
-    await user.click(within(acknowledged).getByRole('button', { name: '提交更正' }))
+    const submitCorrectionBtn = within(acknowledged).getByRole('button', { name: '提交更正' })
+    expect(submitCorrectionBtn.getAttribute('data-agent-confirm')).toBe('提交更正')
+    await user.click(submitCorrectionBtn)
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(activeRoleCode).toBe('outpatient-doctor')
     expect(calls.filter(call => call.method === 'POST').slice(postCountBeforeCorrection)).toEqual([

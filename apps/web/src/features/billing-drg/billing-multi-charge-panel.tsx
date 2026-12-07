@@ -170,7 +170,7 @@ function BillingMultiChargeDraftPanel({ bill, session, locale, blocked, onRefres
         {write.storageFailure !== null ? <Alert variant="destructive"><AlertTitle>{zh ? '原操作存储不可用' : 'Original intent storage unavailable'}</AlertTitle><AlertDescription>{zh ? '请恢复浏览器存储并重新打开，保留原操作意图。' : 'Restore browser storage and reopen to preserve the original intent.'}</AlertDescription></Alert> : null}
         {ownPending ? <Alert><AlertTitle>{pendingPreview ? (zh ? '原预览结果待查' : 'Original preview needs recovery') : (zh ? '原合并收款操作结果待查' : 'Original payment command needs recovery')}</AlertTitle><AlertDescription>
           <p>{zh ? '保留原选择、原费用版本及幂等键；先查询原预览结果，未找到回执时只按原键重放。' : 'Query the original receipt first; replay only the same intent and key if no receipt exists.'}</p>
-          <Button disabled={preview.isPending || write.storageFailure !== null} variant="outline" onClick={() => {
+          <Button data-agent-confirm={pendingPreview ? undefined : (zh ? '查询原合并收款操作' : 'Recover original payment command')} disabled={preview.isPending || write.storageFailure !== null} variant="outline" onClick={() => {
             attempt.current = { signature: current.current, revision: revision.current }
             preview.mutate(undefined)
           }}>{pendingPreview ? (zh ? '查询原预览结果' : 'Recover original preview') : (zh ? '查询原合并收款操作' : 'Recover original payment command')}</Button>

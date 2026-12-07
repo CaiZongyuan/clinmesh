@@ -529,6 +529,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
               <Button
                 type="button"
                 size="sm"
+                data-agent-confirm={t(`确认 ${selectedCompletedExecution.actualProcedure.coding.code} 为在院主操作`, `Confirm ${selectedCompletedExecution.actualProcedure.coding.code} as primary procedure`)}
                 disabled={blocked || inStayRecord.isPending || !inStayRecord.data || write.mutation.isPending}
                 onClick={() => {
                   if (!inStayRecord.data) return
@@ -686,10 +687,10 @@ function StandbyPciDecisionCard({ admission, doctor, row, cagExecution, report, 
     ? write.mutation.error
     : null
   const actionButtons = <>
-    <Button type="button" variant="outline" disabled={blocked || write.mutation.isPending} onClick={finalizeStandby}>
+    <Button type="button" variant="outline" data-agent-confirm={t('仅完成造影，结束本台手术', 'Angiography only, close surgery')} disabled={blocked || write.mutation.isPending} onClick={finalizeStandby}>
       {t('仅完成造影，结束本台手术', 'Angiography only, close surgery')}
     </Button>
-    <Button type="button" disabled={blocked || !reportUsable || !targetPci || write.mutation.isPending} onClick={() => convert()}>
+    <Button type="button" data-agent-confirm={t('同台转行 PCI', 'Convert to Ad-hoc PCI')} disabled={blocked || !reportUsable || !targetPci || write.mutation.isPending} onClick={() => convert()}>
       {t('同台转行 PCI', 'Convert to Ad-hoc PCI')}
     </Button>
   </>
@@ -924,7 +925,7 @@ function PciStepOneCard({ admission, plan, selectionData, draft, confirmed, repo
     </section>
   }
   const hasPrefilledMeasurements = Boolean(draft && (draft.parameters.targetSite !== null || draft.parameters.measurements.length > 0))
-  const primaryButton = <Button disabled={blocked || !valid || write.mutation.isPending} onClick={() => { void saveAndConfirmStepOne() }}>{t('确认选型参数', 'Confirm selection parameters')}</Button>
+  const primaryButton = <Button data-agent-confirm={t('确认选型参数', 'Confirm selection parameters')} disabled={blocked || !valid || write.mutation.isPending} onClick={() => { void saveAndConfirmStepOne() }}>{t('确认选型参数', 'Confirm selection parameters')}</Button>
   return <section role="region" aria-label={t('选型参数', 'Selection parameters')} className="flex flex-col gap-3 rounded-lg border bg-card p-3.5">
     <div className="flex flex-wrap items-center gap-2">
       <span className="inline-grid size-5 place-items-center rounded-full border border-info text-[11px] font-semibold text-info">1</span>
@@ -1148,7 +1149,7 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
     {body}
   </div>
   const confirmLabel = t('确认手术耗材', 'Confirm surgical materials')
-  const confirmBtn = <Button disabled={blocked || loading || !estimate || !encounterVersion || !reservationFingerprint || nonZeroItems.length === 0 || hasIneligibleItems || write.mutation.isPending} onClick={() => { void saveAndConfirm() }}>{confirmLabel}</Button>
+  const confirmBtn = <Button data-agent-confirm={confirmLabel} disabled={blocked || loading || !estimate || !encounterVersion || !reservationFingerprint || nonZeroItems.length === 0 || hasIneligibleItems || write.mutation.isPending} onClick={() => { void saveAndConfirm() }}>{confirmLabel}</Button>
   return <section role="region" aria-label={t('手术耗材', 'Surgical materials')} className="flex flex-col gap-3 rounded-lg border bg-card p-3.5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -1316,7 +1317,7 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
       ? (cancelNote.trim() ? t('放弃后将释放同台 PCI 预留并仅保留已完成造影记录', 'Abandoning releases Ad-hoc PCI reservations and closes with angiography only') : t('还差：放弃同台 PCI 理由', 'Enter the reason for abandoning Ad-hoc PCI'))
       : (cancelNote.trim() ? t('取消后这份申请不能再开始手术', 'A cancelled request cannot start surgery') : t('还差：取消理由', 'Enter the cancellation reason')),
     action: <><Button variant="ghost" disabled={write.mutation.isPending} onClick={() => setPanel(null)}>{t('返回', 'Back')}</Button>
-      <Button variant="destructive" disabled={blocked || !cancelNote.trim()} onClick={() => write.mutation.mutate(
+      <Button variant="destructive" data-agent-confirm={adHocConverted ? t('确认放弃同台 PCI，仅保留造影结束本台', 'Abandon Ad-hoc PCI and close angiography') : t('确认取消手术申请', 'Cancel surgery request')} disabled={blocked || !cancelNote.trim()} onClick={() => write.mutation.mutate(
         adHocConverted
           ? { operation: 'inpatient.surgery.finalize-standby', input: { ...common, note: cancelNote.trim() } }
           : { operation: 'inpatient.surgery.cancel', input: { ...common, note: cancelNote.trim() } },
@@ -1340,7 +1341,7 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
   const actualField = <Field><FieldLabel htmlFor={`surgery-actual-${row.id}`}>{t('实际术式', 'Performed procedure')}</FieldLabel><WorkspaceSelect id={`surgery-actual-${row.id}`} value={actual?.id ?? null} items={procedureItems} onValueChange={setActualId} />
     <FieldDescription>{actual && !isSamePlannedProcedure(actual, effectiveProcedure) ? `${t('与计划不同（计划：', 'Differs from plan (')}${effectiveProcedure.coding.display}${t('）；DRG 预分组按实际术式重算', '); DRG is recalculated with the performed procedure')}` : t('默认与计划术式相同', 'Defaults to the planned procedure')}</FieldDescription></Field>
   const preopBusy = pending('inpatient.surgery.check-preop')
-  const preopBtn = (cls?: string) => <Button className={cls} aria-busy={preopBusy || undefined} data-busy={preopBusy || undefined} data-unavailable={!write.mutation.isPending && (blocked || !preopNote.trim()) || undefined} disabled={blocked || !preopNote.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.surgery.check-preop', input: { ...common, note: preopNote.trim() } })}>{preopBusy ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{preopBusy ? t('正在术前核对', 'Recording preoperative checks') : t('术前核对', 'Record preoperative checks')}</Button>
+  const preopBtn = (cls?: string) => <Button className={cls} data-agent-confirm={t('术前核对', 'Record preoperative checks')} aria-busy={preopBusy || undefined} data-busy={preopBusy || undefined} data-unavailable={!write.mutation.isPending && (blocked || !preopNote.trim()) || undefined} disabled={blocked || !preopNote.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.surgery.check-preop', input: { ...common, note: preopNote.trim() } })}>{preopBusy ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{preopBusy ? t('正在术前核对', 'Recording preoperative checks') : t('术前核对', 'Record preoperative checks')}</Button>
   const presetBtns = (items: Array<[string, string]>, pick: (v: string) => void) => <div className="flex flex-wrap gap-2">{items.map(([cn, en]) => { const v = t(cn, en); return <Button key={v} type="button" variant="outline" size="sm" disabled={blocked} onClick={() => pick(v)}>{v}</Button> })}</div>
   const extraNoticeItems: NoticeSummaryItem[] = nurse
     ? [{ label: t('申请医生', 'Requesting doctor'), value: t('住院医生', 'Inpatient doctor') }]
@@ -1384,7 +1385,7 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
         </div>
         <OrderComposerFooter hint={startDeviated && !startNote.trim() ? t('还差：术式变更原因', 'Enter the procedure change reason') : undefined}>
           <Button type="button" variant="outline" disabled={write.mutation.isPending} onClick={() => setPanel(null)}>{t('取消', 'Cancel')}</Button>
-          <Button type="submit" aria-busy={pending('inpatient.surgery.start') || undefined} disabled={blocked || !ready || !actual || (startDeviated && !startNote.trim())}>{pending('inpatient.surgery.start') ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{t('开始手术', 'Start surgery')}</Button>
+          <Button type="submit" data-agent-confirm={t('开始手术', 'Start surgery')} aria-busy={pending('inpatient.surgery.start') || undefined} disabled={blocked || !ready || !actual || (startDeviated && !startNote.trim())}>{pending('inpatient.surgery.start') ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{t('开始手术', 'Start surgery')}</Button>
         </OrderComposerFooter>
       </form>
     </DialogContent></Dialog> : null}

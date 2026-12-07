@@ -268,7 +268,9 @@ it('整台补录支持一键套用台内用药套餐、查看说明书、校验�
 
   // 无需填写常规备注即可提交整台补录
   expect(screen.queryByLabelText('补录依据')).toBeNull()
-  await user.click(screen.getByRole('button', { name: '记录实际手术' }))
+  const executeBtn = screen.getByRole('button', { name: '记录实际手术' })
+  expect(executeBtn.getAttribute('data-agent-confirm')).toBe('记录实际手术')
+  await user.click(executeBtn)
 
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toEqual({
@@ -408,7 +410,9 @@ it('分步术中登记台内基数药、完术预览展示联动护理费，且�
   const user = userEvent.setup()
 
   await user.click(screen.getByRole('button', { name: '带入：碘海醇注射液 50 mL' }))
-  await user.click(screen.getByRole('button', { name: '登记台内药' }))
+  const recordMedicationBtn = screen.getByRole('button', { name: '登记台内药' })
+  expect(recordMedicationBtn.getAttribute('data-agent-confirm')).toBe('登记台内药')
+  await user.click(recordMedicationBtn)
   await waitFor(() =>
     expect(posts).toContainEqual({
       path: `/api/his/v1/inpatient/admissions/${admission.id}/surgeries/record-medication`,
@@ -606,7 +610,9 @@ it('套餐含未安装品规时显示不可用原因且不阻断其余可用项�
   expect(screen.queryByLabelText('碘海醇注射液剂量')).toBeNull()
   expect(screen.getByLabelText('肝素钠注射液剂量')).toBeDefined()
 
-  await user.click(screen.getByRole('button', { name: '记录实际手术' }))
+  const executeBtn = screen.getByRole('button', { name: '记录实际手术' })
+  expect(executeBtn.getAttribute('data-agent-confirm')).toBe('记录实际手术')
+  await user.click(executeBtn)
   expect(await screen.findByText('药事安全红线拦截（不可越权）')).toBeDefined()
   expect(screen.getByText(/患者对肝素钠注射液存在已确认有效药物过敏/)).toBeDefined()
   expect(posts).toHaveLength(1)

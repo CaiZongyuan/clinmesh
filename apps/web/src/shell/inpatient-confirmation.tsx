@@ -22,7 +22,7 @@ export function InpatientConfirmation({ title, description, confirmLabel, locale
     {children}
     <div className="flex flex-wrap justify-end gap-2">
       <Button variant="outline" disabled={pending} onClick={onCancel}>{locale === 'zh-CN' ? '取消' : 'Cancel'}</Button>
-      <Button ref={confirm} disabled={disabled} onClick={onConfirm}>{confirmLabel}</Button>
+      <Button ref={confirm} data-agent-confirm={confirmLabel || title} disabled={disabled} onClick={onConfirm}>{confirmLabel}</Button>
     </div>
   </section>
 }

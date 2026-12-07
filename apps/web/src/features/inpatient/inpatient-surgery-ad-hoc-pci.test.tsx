@@ -424,8 +424,12 @@ describe('同台造影转 PCI（Ad-hoc PCI）工作台交互', () => {
     const decisionCard = await screen.findByRole('region', { name: '待同台决策' })
     expect(within(decisionCard).getByText(/冠脉造影报告正在生成/)).toBeDefined()
     const actionBar = screen.getByRole('region', { name: '当前操作' })
-    expect(within(actionBar).getByRole('button', { name: '同台转行 PCI' }).hasAttribute('disabled')).toBe(true)
-    expect(within(actionBar).getByRole('button', { name: '仅完成造影，结束本台手术' }).hasAttribute('disabled')).toBe(false)
+    const convertBtn = within(actionBar).getByRole('button', { name: '同台转行 PCI' })
+    const finalizeBtn = within(actionBar).getByRole('button', { name: '仅完成造影，结束本台手术' })
+    expect(convertBtn.getAttribute('data-agent-confirm')).toBe('同台转行 PCI')
+    expect(finalizeBtn.getAttribute('data-agent-confirm')).toBe('仅完成造影，结束本台手术')
+    expect(convertBtn.hasAttribute('disabled')).toBe(true)
+    expect(finalizeBtn.hasAttribute('disabled')).toBe(false)
 
     // 报告不可用（unavailable）时仍禁转 PCI 并提示仅完成造影结束本台手术
     reportMode = 'unavailable'
@@ -685,6 +689,7 @@ describe('同台造影转 PCI（Ad-hoc PCI）工作台交互', () => {
     const finalCard = await screen.findByRole('region', { name: '最终耗材' })
     expect(within(finalCard).getByText('已包含于同台造影阶段，不重复计收')).toBeDefined()
     const primaryCta = await within(finalCard).findByRole('button', { name: '确认 36.0700 为在院主操作' })
+    expect(primaryCta.getAttribute('data-agent-confirm')).toBe('确认 36.0700 为在院主操作')
     const user = userEvent.setup()
     await user.click(primaryCta)
     await waitFor(() => expect(recordSubmits).toHaveLength(1))

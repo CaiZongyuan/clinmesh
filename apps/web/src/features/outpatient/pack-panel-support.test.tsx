@@ -78,7 +78,9 @@ describe('usePackPanelSupport', () => {
     const calls = stub(() => Response.json({ error: { code: 'X', message: 'x' } }, { status: 500 }))
     wrap(<Probe />)
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '核实外院结果' }))
+    const verifyBtn = await screen.findByRole('button', { name: '核实外院结果' })
+    expect(verifyBtn.getAttribute('data-agent-confirm')).toBe('核实外院结果')
+    await user.click(verifyBtn)
     await waitFor(() => expect(calls.some(call => call === 'POST /api/his/v1/outpatient/cases/case-1/clinical-fact-verifications')).toBe(true))
     // 超过 128 字的事实 ID 直接取自提示卡，不读总账。
     expect(bodies[0]!.body).toEqual({ input: { expectedSourceVersion: '3', factId: fullFactId } })

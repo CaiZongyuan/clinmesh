@@ -195,7 +195,7 @@ export function SurgeryExecuteComposer({ admission, session, request, catalog, r
           </FieldGroup></FieldSet>
         </div>
         <OrderComposerFooter hint={valid ? t('已核实整台清单，提交后计入耗材与术式费并完成手术', 'Submit the reviewed list to post fees and complete surgery') : noteRequired && !trimmedNote ? t('请填写补录依据并修正清单中标明的问题；整台手术一次提交', 'Complete the basis and resolve marked issues; the entire surgery is submitted once') : t('请修正清单中标明的问题；整台手术一次提交', 'Resolve marked issues; the entire surgery is submitted once')}>
-          <DialogClose render={<Button type="button" variant="outline" />}>{t('取消', 'Cancel')}</DialogClose><Button type="submit" disabled={blocked || !valid}>{t('记录实际手术', 'Record performed surgery')}</Button>
+          <DialogClose render={<Button type="button" variant="outline" />}>{t('取消', 'Cancel')}</DialogClose><Button type="submit" data-agent-confirm={t('记录实际手术', 'Record performed surgery')} disabled={blocked || !valid}>{t('记录实际手术', 'Record performed surgery')}</Button>
         </OrderComposerFooter>
       </form>
       <AlertDialog pending={false} open={discard !== null} onOpenChange={next => { if (!next) setDiscard(null) }}><AlertDialogContent>

@@ -167,6 +167,7 @@ function PathologyReportCorrection({ locale, onChanged, report, request, session
         </div>
         <div>
           <Button
+            data-agent-confirm={zh ? '提交更正' : 'Submit correction'}
             disabled={!/^[1-9]\d*$/.test(reportRevision) || reason.trim().length < 2 || correction.isPending}
             onClick={() => correction.mutate()}
             size="sm"

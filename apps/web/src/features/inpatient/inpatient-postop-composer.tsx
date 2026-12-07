@@ -981,7 +981,7 @@ export function InpatientPostopComposer(props: InpatientPostopComposerProps): Re
                       </p>
                     ) : null}
                     {row.attempt ? (
-                      <Button type="button" size="sm" disabled={running} onClick={() => void runSubmit({ recoverOrder: row })}>
+                      <Button type="button" size="sm" data-agent-confirm={t(`恢复原开立：${row.pick.item.display}`, `Recover original order: ${row.pick.item.display}`)} disabled={running} onClick={() => void runSubmit({ recoverOrder: row })}>
                         {t(`恢复原开立：${row.pick.item.display}`, `Recover original order: ${row.pick.item.display}`)}
                       </Button>
                     ) : null}
@@ -1073,7 +1073,7 @@ export function InpatientPostopComposer(props: InpatientPostopComposerProps): Re
                       </p>
                     ) : null}
                     {row.attempt ? (
-                      <Button type="button" size="sm" disabled={running} onClick={() => void runSubmit({ recoverInvestigation: row })}>
+                      <Button type="button" size="sm" data-agent-confirm={t(`恢复原开立：${row.item.display}`, `Recover original request: ${row.item.display}`)} disabled={running} onClick={() => void runSubmit({ recoverInvestigation: row })}>
                         {t(`恢复原开立：${row.item.display}`, `Recover original request: ${row.item.display}`)}
                       </Button>
                     ) : null}
@@ -1122,6 +1122,7 @@ export function InpatientPostopComposer(props: InpatientPostopComposerProps): Re
               type="button"
               aria-busy={running || undefined}
               data-busy={running || undefined}
+              data-agent-confirm={t('提交术后医嘱与检查', 'Submit postoperative orders and investigations')}
               disabled={locked || !catalogsReady || totalSelected === 0 || anySelectedInvalid}
               onClick={() => void runSubmit()}
             >
