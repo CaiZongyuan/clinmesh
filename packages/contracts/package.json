@@ -75,7 +75,9 @@
     "./virtual-patient": "./src/virtual-patient.ts",
     "./analytics": "./src/analytics.ts",
     "./research-studio": "./src/research-studio.ts",
-    "./clinical-benchmark": "./src/clinical-benchmark.ts"
+    "./clinical-benchmark": "./src/clinical-benchmark.ts",
+    "./retrieval": "./src/retrieval.ts",
+    "./automation": "./src/automation.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

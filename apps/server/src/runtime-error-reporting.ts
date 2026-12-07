@@ -1,5 +1,6 @@
 type RuntimeErrorScope =
   | 'agent-runtime'
+  | 'automation-scheduler'
   | 'http'
   | 'laboratory-service-publication-dispatch'
   | 'model-usage-retention'

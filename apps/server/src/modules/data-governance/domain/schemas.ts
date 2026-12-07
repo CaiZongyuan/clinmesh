@@ -173,6 +173,22 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = [
     summary: 'Cross-Epoch Patient Record Snapshot v1 & lightweight Collaboration Trajectory v1 on-demand projectors',
   },
   {
+    id: 'retrieval',
+    layer: 3,
+    tier: 'domain',
+    dependsOn: ['identity', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Unified medical retrieval engine host, ContentRights Policy Gateway enforcement, FTS5 derived index & shared Radar sources',
+  },
+  {
+    id: 'automation',
+    layer: 3,
+    tier: 'domain',
+    dependsOn: ['identity', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Unified durable schedules, coordinated approval tasks, per-actor inbox & external webhook push dispatcher',
+  },
+  {
     id: 'agent-runtime',
     layer: 4,
     tier: 'domain',

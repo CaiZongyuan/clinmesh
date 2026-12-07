@@ -85,6 +85,11 @@ import {
   type AnalyticsPort,
 } from './modules/analytics/index.ts'
 import {
+  createAutomationModule,
+  type AutomationPort,
+  type WebhookFetchLike,
+} from './modules/automation/index.ts'
+import {
   createBillingModule,
   type BillingService,
 } from './modules/billing/index.ts'
@@ -164,6 +169,11 @@ import type {
   ResearchGuidelineReadPort,
   ResearchPort,
 } from './modules/research/ports.ts'
+import {
+  createRetrievalModule,
+  type RetrievalPort,
+} from './modules/retrieval/index.ts'
+import type { FetchLike as RetrievalFetchLike, GuidelineCorpusAdapter } from '@clinmesh/retrieval'
 import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
@@ -246,6 +256,10 @@ export interface CreateClinMeshRuntimeOptions {
   referencePerformanceObserver?: SqlitePerformanceObserver
   /** Test-only case-source provider override; omitted in production (Synthea dynamic generation retired). */
   syntheaProvider?: ScenarioGenerationProvider
+  retrievalFetchImpl?: RetrievalFetchLike
+  retrievalIndexDatabasePath?: string
+  automationFetchImpl?: WebhookFetchLike
+  automationAllowLoopbackWebhooks?: boolean
   trustedOrigins: string[]
   voice?: ServerVoiceConfig
   voiceLimits?: Partial<VoiceRateLimitConfig>
@@ -273,9 +287,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let voice: VoicePort | undefined
   let analytics: AnalyticsPort | undefined
   let applications: ApplicationsPort | undefined
+  let automation: AutomationPort | undefined
   let clinicalData: ClinicalDataPort | undefined
   let compute: ComputePort | undefined
   let research: ResearchPort | undefined
+  let retrieval: RetrievalPort | undefined
   let fhirInterop: FhirInteropPort | undefined
   let lakehouse: LakehousePort | undefined
   let agentMirage: AgentMiragePort | undefined
@@ -435,6 +451,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'analytics',
       'case-simulation',
       'clinical-data',
+      'retrieval',
+      'automation',
       'agent-runtime',
       ...(voiceEnabled ? (['voice'] as const) : []),
       ...(fhirInteropEnabled ? (['fhir-interop'] as const) : []),
@@ -1529,6 +1547,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
             resolve(options.dataGovernance?.remoteCredentialsPath ?? join(resolvedRuntimeDataDir, 'remote-credentials.json')),
             resolve(options.dataGovernance?.runtimeAssemblyPath ?? join(resolvedRuntimeDataDir, 'runtime-assembly.json')),
             resolve(join(resolvedRuntimeDataDir, 'research-secrets.json')),
+            resolve(join(resolvedRuntimeDataDir, 'retrieval-secrets.json')),
+            resolve(join(resolvedRuntimeDataDir, 'automation-webhooks.json')),
             ...(options.referenceDatabasePath === undefined ? [] : [resolve(options.referenceDatabasePath)]),
             ...(options.guidelineDatabasePath === undefined ? [] : [resolve(options.guidelineDatabasePath)]),
           ],
@@ -1550,6 +1570,56 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           },
           onDetach: () => {
             clinicalData = undefined
+          },
+        }),
+        createRetrievalModule({
+          database,
+          indexDatabasePath: options.retrievalIndexDatabasePath,
+          fetchImpl: options.retrievalFetchImpl,
+          guidelineCorpus: guidelineCorpus === undefined
+            ? undefined
+            : ({
+                isAvailable: () => guidelineCorpus !== undefined,
+                sourceCount: () => guidelineCorpus?.sources().length ?? 0,
+                search: (query, searchOpts) => {
+                  if (guidelineCorpus === undefined) return []
+                  const limit = searchOpts?.limit ?? 8
+                  const sourcesById = new Map(guidelineCorpus.sources().map(s => [s.source.id, s.source]))
+                  return guidelineCorpus.search(query).guidelines.slice(0, limit).map((entry) => {
+                    const src = sourcesById.get(entry.id)
+                    return {
+                      id: entry.id,
+                      title: entry.title,
+                      publisher: entry.publisher,
+                      version: entry.version,
+                      locator: entry.locator,
+                      text: entry.text,
+                      ...(src?.downloadUrl ? { url: src.downloadUrl } : {}),
+                      ...(src?.license.id ? { licenseId: src.license.id } : {}),
+                      ...(src?.license.usage ? { licenseUsage: src.license.usage } : {}),
+                      ...(src?.publishedAt ? { publishedAt: src.publishedAt } : {}),
+                    }
+                  })
+                },
+              } satisfies GuidelineCorpusAdapter),
+          ...clockOptions,
+          onAttach: (port) => {
+            retrieval = port
+          },
+          onDetach: () => {
+            retrieval = undefined
+          },
+        }),
+        createAutomationModule({
+          database,
+          fetchImpl: options.automationFetchImpl,
+          allowLoopbackWebhooks: options.automationAllowLoopbackWebhooks,
+          ...clockOptions,
+          onAttach: (port) => {
+            automation = port
+          },
+          onDetach: () => {
+            automation = undefined
           },
         }),
         createAgentRuntimeModule({
@@ -1693,6 +1763,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           reportRuntimeError({ error, scope: 'outbox-dispatch' })
         }
         void consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
+        void automation?.tickDueSchedules().catch(error => reportRuntimeError({ error, scope: 'automation-scheduler' }))
         for (const lane of lanes) {
           for (let slot = 0; slot < lane.concurrency; slot++) {
             if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
@@ -1723,6 +1794,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       agentRuntime,
       agentSessions,
       artifacts,
+      automation,
       openArtifact,
       app,
       close: (): Promise<void> => {
@@ -1849,6 +1921,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       pharmacy,
       referenceData,
       research,
+      retrieval,
       scenario,
       scenarioData,
       voice,

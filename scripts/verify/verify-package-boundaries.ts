@@ -41,6 +41,8 @@ export const SERVER_MODULE_LAYER_MAP: Readonly<Record<string, ServerModuleLayer>
   'case-simulation': 3,
   analytics: 3,
   'clinical-data': 3,
+  retrieval: 3,
+  automation: 3,
   'agent-runtime': 4,
   voice: 4,
   'fhir-interop': 4,
@@ -1481,6 +1483,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     'packages/ontology/**/*.{ts,tsx}',
     'packages/ui/**/*.{ts,tsx}',
     'packages/data-foundation/**/*.{ts,tsx}',
+    'packages/retrieval/**/*.{ts,tsx}',
     'packages/agent-mirage/**/*.{ts,tsx}',
     'apps/server/src/**/*.{ts,tsx}',
     'apps/web/src/**/*.{ts,tsx}',
@@ -1544,6 +1547,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     const isOntology = relPath.startsWith('packages/ontology/')
     const isUi = relPath.startsWith('packages/ui/')
     const isDataFoundation = relPath.startsWith('packages/data-foundation/')
+    const isRetrieval = relPath.startsWith('packages/retrieval/')
     const isAgentMirage = relPath.startsWith('packages/agent-mirage/')
     const isLegacyServerDomain = relPath.startsWith('apps/server/src/domain/')
     const isServerKernel = relPath.startsWith('apps/server/src/kernel/')
@@ -1562,6 +1566,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
       && !isOntology
       && !isUi
       && !isDataFoundation
+      && !isRetrieval
       && !isAgentMirage
       && !isLegacyServerDomain
       && !isServerKernel
@@ -1611,6 +1616,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           || isWorkspacePackageSpecifier(imp.specifier, 'ontology')
           || isWorkspacePackageSpecifier(imp.specifier, 'ui')
           || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'retrieval')
           || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
           || isWorkspacePackageSpecifier(imp.specifier, 'server')
           || resolved?.startsWith('apps/') === true
@@ -1639,6 +1645,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           || isWorkspacePackageSpecifier(imp.specifier, 'ontology')
           || isWorkspacePackageSpecifier(imp.specifier, 'ui')
           || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'retrieval')
           || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
           || isWorkspacePackageSpecifier(imp.specifier, 'server')
           || resolved?.startsWith('apps/') === true
@@ -1666,6 +1673,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           || isWorkspacePackageSpecifier(imp.specifier, 'core')
           || isWorkspacePackageSpecifier(imp.specifier, 'ui')
           || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'retrieval')
           || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
           || isWorkspacePackageSpecifier(imp.specifier, 'server')
           || resolved?.startsWith('apps/') === true
@@ -1691,6 +1699,7 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           isWorkspacePackageSpecifier(imp.specifier, 'core')
           || isWorkspacePackageSpecifier(imp.specifier, 'ontology')
           || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'retrieval')
           || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
           || isWorkspacePackageSpecifier(imp.specifier, 'server')
           || resolved?.startsWith('apps/server/') === true
@@ -1716,6 +1725,25 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
         ) {
           errors.push(
             `${relPath}:${imp.line}: data-foundation may depend on contracts but must not import React, Hono, UI, agent-mirage, @struktoai/mirage-*, or server internals ("${imp.specifier}")`,
+          )
+        }
+      }
+    }
+
+    if (isRetrieval) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isReactSpecifier(imp.specifier)
+          || isHonoSpecifier(imp.specifier)
+          || isWorkspacePackageSpecifier(imp.specifier, 'ui')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isMirageSpecifier(imp.specifier)
+          || resolved?.startsWith('apps/server/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: retrieval may depend on contracts and Node/SQLite libraries but must not import React, Hono, UI, agent-mirage, @struktoai/mirage-*, or server internals ("${imp.specifier}")`,
           )
         }
       }

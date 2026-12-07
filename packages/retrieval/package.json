@@ -1,0 +1,32 @@
+{
+  "name": "@clinmesh/retrieval",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./engine": "./src/engine.ts",
+    "./index-sqlite": "./src/index/sqlite-fts-index.ts",
+    "./cache": "./src/cache.ts",
+    "./fusion": "./src/fusion.ts",
+    "./rss": "./src/rss-parser.ts",
+    "./providers": "./src/providers/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@clinmesh/contracts": "workspace:*",
+    "better-sqlite3": "13.0.3",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

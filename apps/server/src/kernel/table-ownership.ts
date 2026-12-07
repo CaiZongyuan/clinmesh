@@ -18,6 +18,8 @@ export const MODULE_OWNER_IDS = [
   'case-simulation',
   'analytics',
   'clinical-data',
+  'retrieval',
+  'automation',
   'agent-runtime',
   'voice',
   'applications',
@@ -295,6 +297,19 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_export_snapshot: { owner: 'clinical-data' },
   staged_draft_edit_diff: { owner: 'clinical-data' },
 
+  // L3: retrieval (Unified search source settings, normalized retrieval items & shared Radar sources)
+  retrieval_item_record: { owner: 'retrieval' },
+  retrieval_provider_setting: { owner: 'retrieval' },
+  retrieval_source: { owner: 'retrieval' },
+
+  // L3: automation (Durable schedules, idempotent runs, coordinated tasks, per-actor inbox & webhooks)
+  automation_inbox_item: { owner: 'automation' },
+  automation_notification_delivery: { owner: 'automation' },
+  automation_schedule: { owner: 'automation' },
+  automation_schedule_run: { owner: 'automation' },
+  automation_task: { owner: 'automation' },
+  automation_webhook_channel: { owner: 'automation' },
+
   // L4: agent-runtime (artifacts, agent workflow proposals/calls, model bindings, usage & task recovery)
   agent_artifact_versions: { owner: 'agent-runtime' },
   agent_artifacts: { owner: 'agent-runtime' },
@@ -329,6 +344,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   compute_provider_config: { owner: 'compute' },
 
   // L4: research (Research & Guideline Intelligence: workspace-scoped literature, topics, PICO evidence & LLM Wiki)
+  research_actor_feed_item: { owner: 'research' },
+  research_digest: { owner: 'research' },
   research_evidence_record: { owner: 'research' },
   research_experiment: { owner: 'research' },
   research_model_registry: { owner: 'research' },
@@ -336,6 +353,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   research_paper_collection: { owner: 'research' },
   research_project: { owner: 'research' },
   research_source_config: { owner: 'research' },
+  research_subscription: { owner: 'research' },
   research_topic: { owner: 'research' },
   research_wiki_page: { owner: 'research' },
 } as const
