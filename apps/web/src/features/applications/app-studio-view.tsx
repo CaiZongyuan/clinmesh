@@ -659,6 +659,8 @@ export function AppStudioView({
                     roleCode: session.actor.roleCode,
                     locale,
                     compiledBundleHtml: effectivePreviewBundleHtml,
+                    capabilities: parsedManifest?.capabilities ?? activeDetail.manifest.capabilities,
+                    platformAvailability: activeDetail.platformAvailability,
                     effectiveAllowedOperations: activeDetail.validation.effectiveAllowedOperations,
                     queryResults: previewBatchQuery.data?.results ?? {},
                     queriesLoading: previewBatchQuery.isLoading,

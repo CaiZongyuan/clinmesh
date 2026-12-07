@@ -52,7 +52,6 @@ async function createRuntime(mockResponder: CustomMockResponder) {
     consultationModel: 'synthetic-consultation',
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: join(dir, 'clinmesh.sqlite'),
-    dataDir: dir,
     demoPassword: 'Synthetic-Demo-Password-2026!',
     migrationMode: 'apply',
     mockResponder,
@@ -284,7 +283,8 @@ describe('Pillar 2: Platform Backend Tools, Domain-Aware tool_search & Security 
           },
           async inspectTrajectory() {
             return {
-              summary: { exportId: 'traj-1', patientId: 'pat-1' },
+              exportId: 'traj-1',
+              manifest: { trajectoryId: 'traj-1', patientId: 'pat-1' },
               events: [{ kind: 'tool-call', thinking: 'LEAKED_THINKING', hiddenTruth: 'SECRET' }],
             } as never
           },

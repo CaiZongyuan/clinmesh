@@ -21,7 +21,12 @@ export {
 } from './domain/errors.ts'
 export { ANALYTICS_ALLOWED_ROLES } from './domain/roles.ts'
 export {
+  isBuiltInSemanticModelId,
+  resolveDatasetKeyToTarget,
+} from './domain/dataset-key.ts'
+export {
   compileAnalyticalQueryToDuckDbSql,
+  compileAnalyticalQueryToDuckDbSqlForSpec,
   computeConsolidationKey,
   evaluateAnalyticalQueryInMemory,
   HIS_LIVE_MODEL_IDS,
@@ -30,6 +35,7 @@ export {
   SemanticCompileError,
   sortAnalyticalRows,
   type CompiledSemanticQuery,
+  type DynamicSemanticModelSpec,
   type HisLiveModelId,
   type SemanticModelSpec,
 } from './domain/semantic-compiler.ts'

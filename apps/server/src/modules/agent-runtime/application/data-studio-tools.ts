@@ -14,12 +14,13 @@ import {
   draftAssistRequestSchema,
   draftAssistResponseSchema,
 } from '@clinmesh/contracts/virtual-patient'
+import type { JsonValue } from '@earendil-works/chord/json'
 import {
   defineExtension,
   defineTool,
   type ConversationId,
   type Extension,
-  type JsonValue,
+  type ToolExecutionApi,
   type ToolPark,
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
@@ -27,6 +28,7 @@ import { z } from 'zod'
 import {
   ANALYTICS_ALLOWED_ROLES,
   compilePerspectiveViewToDuckDbSql,
+  resolveDatasetKeyToTarget,
   validateMosaicSandboxSql,
 } from '../../analytics/ports.ts'
 import { draftVirtualPatientOverlay } from '../../case-simulation/index.ts'
@@ -456,7 +458,7 @@ export function createDataStudioToolsBundle(options: {
     viewSpec: JsonValue
   }
 
-  const explorerGenerateViewTool = defineTool<Record<string, unknown>, ExplorerPushCheckpoint>({
+  const explorerGenerateViewTool = defineTool<Record<string, unknown>, JsonValue, ExplorerPushCheckpoint>({
     name: 'explorer_generate_view',
     description: '基于指定数据集的真实字段 schema 生成并校验多引擎探索视图规范（chartjs / vegalite / perspective / mosaic）。设置 pushToExplorer: true 可一键跳转到数据工作室前端探索区并应用视图。',
     parameters: {
@@ -480,7 +482,7 @@ export function createDataStudioToolsBundle(options: {
     deferred: true,
     callers: ['model'],
     replay: 'safe',
-    execute: async (raw, api, context) => {
+    execute: async (raw, api: ToolExecutionApi<JsonValue, ExplorerPushCheckpoint>, context) => {
       const bridge = requireBridge()
       const actor = await options.resolveActor(api.conversationId)
       assertAnalyticsActorAllowed(actor)
@@ -543,25 +545,27 @@ export function createDataStudioToolsBundle(options: {
             explorerViewSpec: viewSpec,
           },
         })
+        const nowMs = Date.now()
+        const expiresAtMs = nowMs + EXPLORER_PUSH_TIMEOUT_MS
         await api.commit(async (tx) => {
           const doc = await tx.doc(ClinMeshUiBridgeDoc, api.conversationId)
           doc.requests = [
             ...doc.requests.filter(r => r.requestId !== requestId),
             {
               requestId,
-              turnId: api.turnId,
-              toolCallId: api.toolCallId,
-              toolName: 'explorer_generate_view',
+              taskId: api.taskId,
+              callId: api.callId,
               action: 'openSpace',
               payloadJson,
-              createdAt: new Date().toISOString(),
+              createdAt: new Date(nowMs).toISOString(),
+              expiresAt: new Date(expiresAtMs).toISOString(),
             },
           ]
         }, context)
         const park: ToolPark<ExplorerPushCheckpoint> = {
           kind: 'sleep',
           signals: [UiBridgeResultSignal.key(requestId)],
-          until: Date.now() + EXPLORER_PUSH_TIMEOUT_MS,
+          until: expiresAtMs,
           checkpoint: {
             requestId,
             viewSpec: viewSpec as unknown as JsonValue,
@@ -602,13 +606,7 @@ export function createDataStudioToolsBundle(options: {
       const inspected = await bridge.inspectDataset(actor, { datasetKey: args.datasetKey })
       await options.assertLlmEgressAllowed?.(api.conversationId, inspected.datasetKey, inspected.classification)
 
-      const atIdx = inspected.datasetKey.indexOf('@')
-      const target = inspected.kind === 'catalog-asset' && atIdx > 0
-        ? {
-            assetId: inspected.datasetKey.slice(0, atIdx),
-            version: inspected.datasetKey.slice(atIdx + 1),
-          }
-        : { modelId: inspected.datasetKey }
+      const target = resolveDatasetKeyToTarget(inspected.datasetKey)
 
       if (args.mode === 'mosaic') {
         if (!bridge.executeMosaicQuery) {
@@ -619,10 +617,10 @@ export function createDataStudioToolsBundle(options: {
           target,
           sql: validated.safeSql,
           format: 'json',
-          limit: args.limit,
+          maxRows: args.limit,
         })
         return {
-          output: [{ type: 'text', text: formatJsonOutput(res, 12_000) }],
+          output: [{ type: 'text', text: formatJsonOutput(res.response, 12_000) }],
         }
       }
 
@@ -636,11 +634,11 @@ export function createDataStudioToolsBundle(options: {
       })
       const res = await bridge.executePerspectiveVirtual(actor, {
         target,
-        view: viewConfig,
-        format: 'json',
+        viewConfig,
+        format: 'columnar-json',
       })
       return {
-        output: [{ type: 'text', text: formatJsonOutput(res, 12_000) }],
+        output: [{ type: 'text', text: formatJsonOutput(res.response, 12_000) }],
       }
     },
   })

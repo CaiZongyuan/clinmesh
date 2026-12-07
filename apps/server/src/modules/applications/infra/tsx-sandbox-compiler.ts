@@ -142,7 +142,7 @@ function applyThemeVars(vars, themeMode) {
 
 export function useAppContext() {
   const bridge = useContext(AppBridgeContext);
-  return bridge ? bridge.ctx : { workspaceId: '', epoch: '', roleCode: '', locale: 'zh-CN', themeMode: 'light', appId: '' };
+  return bridge ? bridge.ctx : { workspaceId: '', epoch: '', roleCode: '', locale: 'zh-CN', themeMode: 'light', appId: '', capabilities: null, platformAvailability: null };
 }
 
 export function useAppAction() {
@@ -152,9 +152,16 @@ export function useAppAction() {
       if (!bridge) return;
       bridge.rpc.notify('clinmesh/navigate', { path: String(path || '/') });
     },
-    openAssistant: (prompt) => {
+    openSpace: (target) => {
       if (!bridge) return;
-      bridge.rpc.notify('clinmesh/openAssistant', { prompt: String(prompt || '') });
+      bridge.rpc.notify('clinmesh/openSpace', typeof target === 'string' ? { path: target } : (target || {}));
+    },
+    openAssistant: (prompt, extraContext) => {
+      if (!bridge) return;
+      bridge.rpc.notify('clinmesh/openAssistant', {
+        prompt: String(prompt || ''),
+        ...(extraContext !== undefined ? { context: extraContext } : {}),
+      });
     },
     readPlaybook: (playbookId) => {
       if (!bridge) return;
@@ -163,19 +170,21 @@ export function useAppAction() {
   }), [bridge]);
 }
 
-export function useAppQuery(queryDef) {
+function useBridgeRequest(method, params, enabled = true) {
   const bridge = useContext(AppBridgeContext);
-  const [state, setState] = useState({ data: null, loading: true, error: null });
+  const [state, setState] = useState({ data: null, loading: Boolean(enabled), error: null });
   const [nonce, setNonce] = useState(0);
-  const serialized = JSON.stringify(queryDef);
-
+  const serialized = JSON.stringify(params);
   const reload = useCallback(() => setNonce(n => n + 1), []);
 
   useEffect(() => {
-    if (!bridge) return;
+    if (!bridge || !enabled) {
+      if (!enabled) setState(prev => ({ ...prev, loading: false }));
+      return;
+    }
     let cancelled = false;
     setState(prev => ({ ...prev, loading: true, error: null }));
-    bridge.rpc.request('clinmesh/query', { query: JSON.parse(serialized), includeProfile: true })
+    bridge.rpc.request(method, JSON.parse(serialized))
       .then((result) => {
         if (!cancelled) setState({ data: result, loading: false, error: null });
       })
@@ -183,9 +192,29 @@ export function useAppQuery(queryDef) {
         if (!cancelled) setState({ data: null, loading: false, error: err instanceof Error ? err.message : String(err) });
       });
     return () => { cancelled = true; };
-  }, [bridge, serialized, nonce]);
+  }, [bridge, enabled, method, serialized, nonce]);
 
   return { ...state, reload };
+}
+
+export function useAppQuery(queryDef) {
+  return useBridgeRequest('clinmesh/query', { query: queryDef, includeProfile: true }, Boolean(queryDef));
+}
+
+export function useDatasetQuery(operation, enabled = true) {
+  return useBridgeRequest('clinmesh/datasetQuery', { operation }, enabled && Boolean(operation));
+}
+
+export function useResearchData(operation, enabled = true) {
+  return useBridgeRequest('clinmesh/researchRead', { operation }, enabled && Boolean(operation));
+}
+
+export function useRetrievalSearch(operation, enabled = true) {
+  return useBridgeRequest('clinmesh/retrievalSearch', { operation }, enabled && Boolean(operation));
+}
+
+export function useComputeJobs(operation, enabled = true) {
+  return useBridgeRequest('clinmesh/computeRead', { operation }, enabled && Boolean(operation));
 }
 
 export function AppCard({ title, subtitle, badge, children }) {
@@ -419,6 +448,125 @@ export function AppTable({ columns = [], rows = [] }) {
             )),
       ),
     ),
+  );
+}
+
+export function AppDataNatureBadge({ nature = 'simulated' }) {
+  const map = {
+    observed: { tone: 'success', text: '真实脱敏观测 (observed)' },
+    reference: { tone: 'info', text: '公开参考数据 (reference)' },
+    mixed: { tone: 'warning', text: '混合演示数据 (mixed)' },
+    simulated: { tone: 'default', text: '仿真教学数据 (simulated)' },
+  };
+  const item = map[nature] || map.simulated;
+  return React.createElement(AppBadge, { tone: item.tone }, item.text);
+}
+
+export function AppTabs({ tabs = [], activeId, onChange }) {
+  return React.createElement(
+    'div',
+    { role: 'tablist', style: { display: 'flex', flexWrap: 'wrap', gap: 6, borderBottom: '1px solid var(--border, #e2e8f0)', paddingBottom: 8 } },
+    tabs.map((tab) => {
+      const selected = tab.id === activeId;
+      return React.createElement(
+        'button',
+        {
+          key: tab.id,
+          type: 'button',
+          role: 'tab',
+          'aria-selected': selected,
+          onClick: () => onChange && onChange(tab.id),
+          style: {
+            borderRadius: 7,
+            padding: '5px 10px',
+            fontSize: 12,
+            fontWeight: selected ? 600 : 500,
+            cursor: 'pointer',
+            border: selected ? '1px solid var(--primary, #0f766e)' : '1px solid var(--border, #e2e8f0)',
+            background: selected ? 'var(--primary, #0f766e)' : 'transparent',
+            color: selected ? 'var(--primary-foreground, #ffffff)' : 'var(--foreground, #0f172a)',
+          },
+        },
+        tab.label,
+      );
+    }),
+  );
+}
+
+export function AppMetricGrid({ items = [] }) {
+  return React.createElement(
+    'div',
+    { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 } },
+    items.map((item, idx) => React.createElement(AppStat, {
+      key: (item.label || 'm') + '-' + idx,
+      label: item.label,
+      value: item.value,
+      unit: item.unit,
+      tone: item.tone,
+    })),
+  );
+}
+
+export function AppLineChart({ points = [], unit = '' }) {
+  if (!points || points.length === 0) {
+    return React.createElement('div', { style: { fontSize: 12, color: 'var(--muted-foreground, #64748b)', padding: 12 } }, '暂无趋势数据');
+  }
+  const vals = points.map(p => Number(p.value) || 0);
+  const minVal = Math.min(...vals);
+  const maxVal = Math.max(...vals, minVal + 1);
+  const w = 420;
+  const h = 140;
+  const pad = 18;
+  const coords = points.map((p, i) => {
+    const x = pad + (points.length === 1 ? (w - pad * 2) / 2 : (i / (points.length - 1)) * (w - pad * 2));
+    const y = h - pad - (((Number(p.value) || 0) - minVal) / (maxVal - minVal || 1)) * (h - pad * 2);
+    return { x, y, label: p.label, value: p.value };
+  });
+  const pathD = coords.map((c, i) => (i === 0 ? 'M' : 'L') + c.x.toFixed(1) + ' ' + c.y.toFixed(1)).join(' ');
+  return React.createElement(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+    React.createElement(
+      'svg',
+      { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 140, display: 'block' } },
+      React.createElement('path', { d: pathD, fill: 'none', stroke: 'var(--primary, #0f766e)', strokeWidth: 2 }),
+      coords.map((c, idx) => React.createElement('circle', { key: idx, cx: c.x, cy: c.y, r: 3.2, fill: 'var(--primary, #0f766e)' })),
+    ),
+    React.createElement(
+      'div',
+      { style: { display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--muted-foreground, #64748b)' } },
+      React.createElement('span', null, coords[0].label + ': ' + coords[0].value + (unit ? ' ' + unit : '')),
+      React.createElement('span', null, coords[coords.length - 1].label + ': ' + coords[coords.length - 1].value + (unit ? ' ' + unit : '')),
+    ),
+  );
+}
+
+export function AppEvidenceList({ items = [], firewallNotice = '探索性科研与文献证据（与临床规则隔离）' }) {
+  return React.createElement(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+    React.createElement('div', { style: { fontSize: 11, color: 'var(--warning, #d97706)', fontWeight: 500 } }, firewallNotice),
+    items.length === 0
+      ? React.createElement('div', { style: { fontSize: 12, color: 'var(--muted-foreground, #64748b)', padding: 10 } }, '暂无证据记录')
+      : items.map((item, idx) => React.createElement(
+          'div',
+          {
+            key: item.id || String(idx),
+            style: { border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 },
+          },
+          React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: 'var(--foreground, #0f172a)' } }, item.title || item.claim || '未命名条目'),
+          item.summary ? React.createElement('div', { style: { fontSize: 11, color: 'var(--muted-foreground, #64748b)' } }, item.summary) : null,
+          item.source ? React.createElement('div', { style: { fontSize: 10, color: 'var(--muted-foreground, #64748b)' } }, item.source) : null,
+        )),
+  );
+}
+
+export function AppEmptyState({ title = '暂无数据', description = '' }) {
+  return React.createElement(
+    'div',
+    { style: { padding: 20, textAlign: 'center', borderRadius: 8, border: '1px dashed var(--border, #cbd5e1)', color: 'var(--muted-foreground, #64748b)' } },
+    React.createElement('div', { style: { fontSize: 13, fontWeight: 600, color: 'var(--foreground, #0f172a)' } }, title),
+    description ? React.createElement('div', { style: { marginTop: 4, fontSize: 11 } }, description) : null,
   );
 }
 

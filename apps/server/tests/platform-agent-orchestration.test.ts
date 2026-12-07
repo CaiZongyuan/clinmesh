@@ -47,7 +47,6 @@ async function createRuntime(mockResponder: CustomMockResponder) {
     consultationModel: 'synthetic-consultation',
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: join(dir, 'clinmesh.sqlite'),
-    dataDir: dir,
     demoPassword: 'Synthetic-Demo-Password-2026!',
     migrationMode: 'apply',
     mockResponder,
@@ -217,9 +216,9 @@ describe('Pillar 1: Full-Platform UI Control Bus & Decoupled Domain Tools', () =
       runtime,
       cookie,
       sessionId,
-      d => d.pendingUiRequests.some(r => r.action === 'getPlatformState'),
+      d => (d.pendingUiRequests ?? []).some(r => r.action === 'getPlatformState'),
     )
-    const req1 = parked1.pendingUiRequests.find(r => r.action === 'getPlatformState')!
+    const req1 = (parked1.pendingUiRequests ?? []).find(r => r.action === 'getPlatformState')!
     const submit1 = await runtime.app.request(`/api/agents/sessions/${sessionId}/ui-bridge/${req1.requestId}`, {
       method: 'POST',
       headers: mockHeaders(cookie),
@@ -235,9 +234,9 @@ describe('Pillar 1: Full-Platform UI Control Bus & Decoupled Domain Tools', () =
       runtime,
       cookie,
       sessionId,
-      d => d.pendingUiRequests.some(r => r.action === 'openSpace'),
+      d => (d.pendingUiRequests ?? []).some(r => r.action === 'openSpace'),
     )
-    const req2 = parked2.pendingUiRequests.find(r => r.action === 'openSpace')!
+    const req2 = (parked2.pendingUiRequests ?? []).find(r => r.action === 'openSpace')!
     expect(JSON.parse(req2.payloadJson)).toMatchObject({
       space: 'data',
       openAssistantDrawer: true,

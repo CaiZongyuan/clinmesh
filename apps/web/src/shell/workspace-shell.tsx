@@ -952,7 +952,7 @@ export function WorkspaceShell({
                 : (assistantOpen ? `Hide ${assistantNounEn}` : `Show ${assistantNounEn}`)}
               className="relative"
               data-testid="workspace-assistant-toggle"
-              onClick={() => setAssistantOpen(open => !open)}
+              onClick={() => setAssistantOpen(!assistantOpen)}
               size="icon"
               title={locale === 'zh-CN'
                 ? (assistantOpen ? `收起${assistantNounZh}` : `展开${assistantNounZh}`)

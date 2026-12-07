@@ -3,6 +3,7 @@ import type { ClinMeshDatabase, ModuleDefinition } from '../../kernel/index.ts'
 import { ANALYTICS_PORT, type AnalyticsPort } from '../analytics/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
+import { RETRIEVAL_PORT } from '../retrieval/ports.ts'
 import { ApplicationsService } from './application/applications-service.ts'
 import { createApplicationsRouter } from './http/routes.ts'
 import { APPLICATIONS_PORT, type ApplicationsPort, type ApplicationsReadPort } from './ports.ts'
@@ -41,6 +42,13 @@ export function createApplicationsModule(options: CreateApplicationsModuleOption
         readPort: options.readPort,
         analytics,
       })
+      if (context.ports.has(RETRIEVAL_PORT)) {
+        const retrieval = context.ports.resolve(RETRIEVAL_PORT)
+        service.attachRetrievalBridge({
+          search: (actor, input) => retrieval.search(actor, input as never),
+          getItemSection: (actor, itemId, locator) => retrieval.getItemSection(actor, itemId, locator),
+        })
+      }
       context.ports.register(APPLICATIONS_PORT, service, { providerModuleId: 'applications' })
       const router = createApplicationsRouter({ identity, applications: service })
       context.mountRoutes('/', router)

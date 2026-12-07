@@ -2,13 +2,27 @@ import {
   APP_BRIDGE_CHANNEL,
   APP_BRIDGE_PROTOCOL_VERSION,
   analyticalQueryDefinitionSchema,
+  appPlatformAnalyticsRequestSchema,
+  appPlatformComputeRequestSchema,
+  appPlatformResearchRequestSchema,
+  appPlatformRetrievalRequestSchema,
+  type AppPlatformAvailability,
+  type AppPlatformCapabilities,
 } from '@clinmesh/contracts/applications'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { AlertTriangleIcon, ShieldCheckIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { applySafeDeepLinkQuery } from '../../shell/space-navigation-store.ts'
 import { readHostWidgetThemeSnapshot } from '../../shell/widget-runtime-protocol.ts'
-import { runBatchAnalyticalQueries } from './applications-api.ts'
+import {
+  ApplicationsApiError,
+  executeAppPlatformAnalytics,
+  executeAppPlatformCompute,
+  executeAppPlatformResearch,
+  executeAppPlatformRetrieval,
+  runBatchAnalyticalQueries,
+} from './applications-api.ts'
 
 export interface SandboxTsxAppFrameProps {
   readonly appId: string
@@ -19,6 +33,8 @@ export interface SandboxTsxAppFrameProps {
   readonly epoch: string
   readonly roleCode: string
   readonly locale: 'zh-CN' | 'en-US'
+  readonly capabilities?: AppPlatformCapabilities | undefined
+  readonly platformAvailability?: AppPlatformAvailability | undefined
   readonly onNavigateWorkspace?: ((path: string) => void) | undefined
   readonly onOpenAssistant?: ((prompt: string) => void) | undefined
   readonly onReadPlaybook?: ((playbookId: string) => void) | undefined
@@ -46,6 +62,8 @@ export function SandboxTsxAppFrame({
   epoch,
   roleCode,
   locale,
+  capabilities,
+  platformAvailability,
   onNavigateWorkspace,
   onOpenAssistant,
   onReadPlaybook,
@@ -69,8 +87,8 @@ export function SandboxTsxAppFrame({
   const callbacksRef = useRef({ onNavigateWorkspace, onOpenAssistant, onReadPlaybook, onRuntimeError })
   callbacksRef.current = { onNavigateWorkspace, onOpenAssistant, onReadPlaybook, onRuntimeError }
 
-  const contextRef = useRef({ workspaceId, epoch, roleCode, locale, appId })
-  contextRef.current = { workspaceId, epoch, roleCode, locale, appId }
+  const contextRef = useRef({ workspaceId, epoch, roleCode, locale, appId, capabilities, platformAvailability })
+  contextRef.current = { workspaceId, epoch, roleCode, locale, appId, capabilities, platformAvailability }
 
   // Push live context updates (e.g. Epoch reset, role switch, locale change) over existing MessagePort without tearing down the iframe
   useEffect(() => {
@@ -88,6 +106,36 @@ export function SandboxTsxAppFrame({
     setRuntimeError(null)
     setHeightPx(minHeightPx)
     if (!srcDocWithNonce) return
+
+    const abortController = new AbortController()
+    let inFlightCount = 0
+    const MAX_IN_FLIGHT = 8
+
+    const runBoundedRpc = async (
+      replyOk: (result: unknown) => void,
+      replyErr: (code: number, message: string) => void,
+      task: () => Promise<unknown>,
+    ) => {
+      if (inFlightCount >= MAX_IN_FLIGHT) {
+        replyErr(-32029, '应用桥接并发请求超过上限（8），请稍后重试。')
+        return
+      }
+      inFlightCount += 1
+      try {
+        const result = await task()
+        if (!abortController.signal.aborted) replyOk(result)
+      } catch (error) {
+        if (abortController.signal.aborted) return
+        if (error instanceof ApplicationsApiError) {
+          const rpcCode = error.status === 503 ? -32053 : error.status === 403 ? -32003 : -32001
+          replyErr(rpcCode, error.message)
+          return
+        }
+        replyErr(-32001, error instanceof Error ? error.message : String(error))
+      } finally {
+        inFlightCount -= 1
+      }
+    }
 
     const handleWindowMessage = (event: MessageEvent) => {
       const frameWindow = iframeRef.current?.contentWindow
@@ -143,43 +191,96 @@ export function SandboxTsxAppFrame({
               locale: currentCtx.locale,
               themeMode: snapshot.dark ? 'dark' : 'light',
               appId: currentCtx.appId,
+              capabilities: currentCtx.capabilities ?? null,
+              platformAvailability: currentCtx.platformAvailability ?? null,
             },
           })
           return
         }
 
         if (msg.method === 'clinmesh/query') {
-          try {
+          await runBoundedRpc(replyOk, replyErr, async () => {
             const parsedQuery = analyticalQueryDefinitionSchema.parse(msg.params?.query)
             const includeProfile = Boolean(msg.params?.includeProfile)
-            const batch = await runBatchAnalyticalQueries({
-              queries: [parsedQuery],
-              includeProfile,
-              appId,
-            })
+            const batch = await runBatchAnalyticalQueries(
+              { queries: [parsedQuery], includeProfile, appId },
+              abortController.signal,
+            )
             const result = batch.results[parsedQuery.id]
-            if (!result) {
-              replyErr(-32000, '查询未返回结果')
-              return
-            }
-            replyOk(result)
-          } catch (error) {
-            replyErr(-32001, error instanceof Error ? error.message : String(error))
-          }
+            if (!result) throw new Error('查询未返回结果')
+            return result
+          })
           return
         }
 
-        if (msg.method === 'clinmesh/navigate') {
-          const path = typeof msg.params?.path === 'string' ? msg.params.path : ''
-          if (path.startsWith('/') && !path.startsWith('//') && !/https?:/i.test(path)) {
-            callbacksRef.current.onNavigateWorkspace?.(path)
+        if (msg.method === 'clinmesh/datasetQuery') {
+          await runBoundedRpc(replyOk, replyErr, async () => {
+            const caps = contextRef.current.capabilities
+            if (caps && !caps.analytics.enabled) {
+              throw new ApplicationsApiError('APP_CAPABILITY_DENIED', '该应用未声明 analytics 能力。', 403)
+            }
+            const parsed = appPlatformAnalyticsRequestSchema.parse({ operation: msg.params?.operation })
+            return executeAppPlatformAnalytics(appId, parsed, abortController.signal)
+          })
+          return
+        }
+
+        if (msg.method === 'clinmesh/researchRead') {
+          await runBoundedRpc(replyOk, replyErr, async () => {
+            const caps = contextRef.current.capabilities
+            if (caps && !caps.research.enabled) {
+              throw new ApplicationsApiError('APP_CAPABILITY_DENIED', '该应用未声明 research 能力。', 403)
+            }
+            const parsed = appPlatformResearchRequestSchema.parse({ operation: msg.params?.operation })
+            return executeAppPlatformResearch(appId, parsed, abortController.signal)
+          })
+          return
+        }
+
+        if (msg.method === 'clinmesh/retrievalSearch') {
+          await runBoundedRpc(replyOk, replyErr, async () => {
+            const caps = contextRef.current.capabilities
+            if (caps && !caps.retrieval.enabled) {
+              throw new ApplicationsApiError('APP_CAPABILITY_DENIED', '该应用未声明 retrieval 能力。', 403)
+            }
+            const parsed = appPlatformRetrievalRequestSchema.parse({ operation: msg.params?.operation })
+            return executeAppPlatformRetrieval(appId, parsed, abortController.signal)
+          })
+          return
+        }
+
+        if (msg.method === 'clinmesh/computeRead') {
+          await runBoundedRpc(replyOk, replyErr, async () => {
+            const caps = contextRef.current.capabilities
+            if (caps && !caps.compute.enabled) {
+              throw new ApplicationsApiError('APP_CAPABILITY_DENIED', '该应用未声明 compute 能力。', 403)
+            }
+            const parsed = appPlatformComputeRequestSchema.parse({ operation: msg.params?.operation })
+            return executeAppPlatformCompute(appId, parsed, abortController.signal)
+          })
+          return
+        }
+
+        if (msg.method === 'clinmesh/navigate' || msg.method === 'clinmesh/openSpace') {
+          const rawPath = typeof msg.params?.path === 'string'
+            ? msg.params.path
+            : typeof msg.params?.space === 'string'
+              ? `/${msg.params.space}`
+              : ''
+          if (rawPath.startsWith('/') && !rawPath.startsWith('//') && !/https?:/i.test(rawPath) && !rawPath.includes('..')) {
+            const clean = applySafeDeepLinkQuery(rawPath)
+            callbacksRef.current.onNavigateWorkspace?.(clean)
           }
           return
         }
 
         if (msg.method === 'clinmesh/openAssistant') {
-          const prompt = typeof msg.params?.prompt === 'string' ? msg.params.prompt.slice(0, 2_000) : ''
-          if (prompt.length > 0) callbacksRef.current.onOpenAssistant?.(prompt)
+          const basePrompt = typeof msg.params?.prompt === 'string' ? msg.params.prompt.slice(0, 2_000) : ''
+          const extraCtx = msg.params?.context !== undefined
+            ? `\n\n[应用上下文参考] ${JSON.stringify(msg.params.context).slice(0, 800)}`
+            : ''
+          const fullPrompt = `${basePrompt}${extraCtx}`.trim()
+          if (fullPrompt.length > 0) callbacksRef.current.onOpenAssistant?.(fullPrompt)
           return
         }
 
@@ -228,6 +329,7 @@ export function SandboxTsxAppFrame({
     })
 
     return () => {
+      abortController.abort()
       window.removeEventListener('message', handleWindowMessage)
       observer.disconnect()
       portRef.current?.close()

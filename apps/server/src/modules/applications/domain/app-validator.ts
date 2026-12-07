@@ -1,5 +1,7 @@
 import {
   APP_BUDGETS,
+  appPlatformCapabilitiesSchema,
+  resolveAnalyticalQueryDatasetKey,
   type AppImpactWarning,
   type AppManifest,
   type AppValidationIssue,
@@ -7,7 +9,15 @@ import {
   type AppVersionDiffItem,
 } from '@clinmesh/contracts/applications'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
-import { OPENUI_LIBRARY_VERSION, SUPPORTED_OPENUI_LIBRARY_VERSIONS } from '@clinmesh/contracts/openui'
+import {
+  isSupportedOpenUiLibraryVersion,
+  OPENUI_LIBRARY_VERSION,
+  SUPPORTED_OPENUI_LIBRARY_VERSIONS,
+} from '@clinmesh/contracts/openui'
+import {
+  isBuiltInSemanticModelId,
+  validateMosaicSandboxSql,
+} from '../../analytics/ports.ts'
 import type { OpenUiValidationResultLike } from '../ports.ts'
 import { compileAnalyticalQueryToDuckDbSql, SEMANTIC_MODEL_SPECS, SemanticCompileError } from './semantic-compiler.ts'
 
@@ -156,9 +166,10 @@ export function diffAppManifests(
   const nextQueries = new Map(candidateManifest.queries.map(q => [q.id, q]))
   for (const [id, q] of nextQueries) {
     const prev = prevQueries.get(id)
-    if (!prev) diffs.push({ section: 'queries', kind: 'added', summary: `新增分析查询「${q.title}」(${q.model})` })
+    const dsKey = resolveAnalyticalQueryDatasetKey(q)
+    if (!prev) diffs.push({ section: 'queries', kind: 'added', summary: `新增分析查询「${q.title}」(${dsKey})` })
     else if (JSON.stringify(prev) !== JSON.stringify(q)) {
-      diffs.push({ section: 'queries', kind: 'changed', summary: `更新分析查询「${q.title}」(${q.model})` })
+      diffs.push({ section: 'queries', kind: 'changed', summary: `更新分析查询「${q.title}」(${dsKey})` })
     }
   }
   for (const [id, q] of prevQueries) {
@@ -219,6 +230,8 @@ export function validateClinicalApp(input: ValidateAppInput): AppValidationRepor
   const issues: AppValidationIssue[] = []
   const impact: AppImpactWarning[] = []
 
+  const capabilities = appPlatformCapabilitiesSchema.parse(manifest.capabilities ?? {})
+
   // 1. Query validation & unique IDs
   const queryById = new Map<string, AppManifest['queries'][number]>()
   for (const q of manifest.queries) {
@@ -233,26 +246,48 @@ export function validateClinicalApp(input: ValidateAppInput): AppValidationRepor
       continue
     }
     queryById.set(q.id, q)
-    try {
-      compileAnalyticalQueryToDuckDbSql(q)
-    } catch (error) {
-      issues.push({
-        severity: 'error',
-        category: 'query',
-        code: error instanceof SemanticCompileError ? error.code : 'query-compile-error',
-        message: error instanceof Error ? error.message : String(error),
-        path: `queries.${q.id}`,
+    const datasetKey = resolveAnalyticalQueryDatasetKey(q)
+    if (isBuiltInSemanticModelId(datasetKey)) {
+      try {
+        compileAnalyticalQueryToDuckDbSql(q)
+      } catch (error) {
+        issues.push({
+          severity: 'error',
+          category: 'query',
+          code: error instanceof SemanticCompileError ? error.code : 'query-compile-error',
+          message: error instanceof Error ? error.message : String(error),
+          path: `queries.${q.id}`,
+        })
+      }
+      const modelAvailable = input.availableModelIds.has(datasetKey)
+      impact.push({
+        dependencyKind: 'dataset-model',
+        dependencyId: datasetKey,
+        status: modelAvailable ? 'ok' : 'degraded',
+        message: modelAvailable
+          ? `数据模型 "${datasetKey}" (${SEMANTIC_MODEL_SPECS[datasetKey].title}) 可用。`
+          : `数据模型 "${datasetKey}" 尚未物化，运行期将按需自动初始化或返回空集。`,
+      })
+    } else {
+      if (
+        capabilities.analytics.allowedDatasetKeys.length > 0
+        && !capabilities.analytics.allowedDatasetKeys.includes(datasetKey)
+      ) {
+        issues.push({
+          severity: 'error',
+          category: 'permissions',
+          code: 'dataset-outside-allowed-keys',
+          message: `查询 "${q.id}" 引用的 Data Catalog 资产 "${datasetKey}" 不在 capabilities.analytics.allowedDatasetKeys 白名单内。`,
+          path: `queries.${q.id}`,
+        })
+      }
+      impact.push({
+        dependencyKind: 'dataset-model',
+        dependencyId: datasetKey,
+        status: 'ok',
+        message: `Data Catalog 数据集 "${datasetKey}" 将在运行期经 Policy Gateway 校验后动态编译。`,
       })
     }
-    const modelAvailable = input.availableModelIds.has(q.model)
-    impact.push({
-      dependencyKind: 'dataset-model',
-      dependencyId: q.model,
-      status: modelAvailable ? 'ok' : 'degraded',
-      message: modelAvailable
-        ? `数据模型 "${q.model}" (${SEMANTIC_MODEL_SPECS[q.model].title}) 可用。`
-        : `数据模型 "${q.model}" 尚未物化，运行期将按需自动初始化或返回空集。`,
-    })
   }
 
   // 2. Declared operations allowlist intersection (App declared ∩ hisOperationCatalog ∩ Actor role)
@@ -338,18 +373,78 @@ export function validateClinicalApp(input: ValidateAppInput): AppValidationRepor
           })
         }
       } else if (block.type === 'pivot') {
-        const model = SEMANTIC_MODEL_SPECS[block.model]
-        const colNames = new Set(model.columns.map(c => c.name))
-        for (const d of [block.defaultRowDimension, ...(block.defaultColDimension ? [block.defaultColDimension] : []), ...block.allowedDimensions]) {
-          if (!colNames.has(d)) {
+        const pivotDatasetKey = block.datasetKey ?? block.model
+        if (pivotDatasetKey && isBuiltInSemanticModelId(pivotDatasetKey)) {
+          const model = SEMANTIC_MODEL_SPECS[pivotDatasetKey]
+          const colNames = new Set(model.columns.map(c => c.name))
+          for (const d of [block.defaultRowDimension, ...(block.defaultColDimension ? [block.defaultColDimension] : []), ...block.allowedDimensions]) {
+            if (!colNames.has(d)) {
+              issues.push({
+                severity: 'error',
+                category: 'query',
+                code: 'invalid-pivot-dimension',
+                message: `透视表 "${block.title}" 的维度 "${d}" 不存在于模型 "${pivotDatasetKey}" 中。`,
+                path: `pages.${page.id}.blocks.${block.id}`,
+              })
+            }
+          }
+        }
+      } else if (block.type === 'dataset-explorer') {
+        if (!capabilities.analytics.enabled) {
+          issues.push({
+            severity: 'error',
+            category: 'permissions',
+            code: 'analytics-capability-required',
+            message: `数据集探索区块 "${block.title}" 需声明 capabilities.analytics.enabled = true。`,
+            path: `pages.${page.id}.blocks.${block.id}`,
+          })
+        }
+        const usesMosaic = block.defaultView === 'mosaic'
+          || block.allowedViews.includes('mosaic')
+          || block.mosaicSql !== undefined
+        if (usesMosaic) {
+          if (!capabilities.analytics.allowMosaicSql) {
             issues.push({
               severity: 'error',
-              category: 'query',
-              code: 'invalid-pivot-dimension',
-              message: `透视表 "${block.title}" 的维度 "${d}" 不存在于模型 "${block.model}" 中。`,
+              category: 'permissions',
+              code: 'mosaic-capability-required',
+              message: `Mosaic SQL 探索区块 "${block.title}" 需显式声明 capabilities.analytics.allowMosaicSql = true。`,
               path: `pages.${page.id}.blocks.${block.id}`,
             })
           }
+          if (block.mosaicSql) {
+            try {
+              validateMosaicSandboxSql(block.mosaicSql)
+            } catch (error) {
+              issues.push({
+                severity: 'error',
+                category: 'security',
+                code: 'invalid-mosaic-sql',
+                message: error instanceof Error ? error.message : String(error),
+                path: `pages.${page.id}.blocks.${block.id}`,
+              })
+            }
+          }
+        }
+      } else if (block.type === 'research-evidence') {
+        if (!capabilities.research.enabled) {
+          issues.push({
+            severity: 'error',
+            category: 'permissions',
+            code: 'research-capability-required',
+            message: `科研证据区块 "${block.title}" 需显式声明 capabilities.research.enabled = true。`,
+            path: `pages.${page.id}.blocks.${block.id}`,
+          })
+        }
+      } else if (block.type === 'retrieval-feed') {
+        if (!capabilities.retrieval.enabled) {
+          issues.push({
+            severity: 'error',
+            category: 'permissions',
+            code: 'retrieval-capability-required',
+            message: `医学检索区块 "${block.title}" 需显式声明 capabilities.retrieval.enabled = true。`,
+            path: `pages.${page.id}.blocks.${block.id}`,
+          })
         }
       } else if (block.type === 'openui') {
         const openUiRes = input.validateOpenUiProgram(block.program, {
@@ -423,7 +518,7 @@ export function validateClinicalApp(input: ValidateAppInput): AppValidationRepor
 
   // 5. Upstream impact analysis
   const openUiVer = manifest.dependencies.openUiLibraryVersion
-  const openUiSupported = SUPPORTED_OPENUI_LIBRARY_VERSIONS.includes(openUiVer)
+  const openUiSupported = isSupportedOpenUiLibraryVersion(openUiVer)
   impact.push({
     dependencyKind: 'openui-library',
     dependencyId: openUiVer,

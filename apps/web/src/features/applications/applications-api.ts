@@ -3,6 +3,10 @@ import {
   appDetailResponseSchema,
   appPackageImportPreflightResponseSchema,
   appPackagePayloadSchema,
+  appPlatformAnalyticsResponseSchema,
+  appPlatformComputeResponseSchema,
+  appPlatformResearchResponseSchema,
+  appPlatformRetrievalResponseSchema,
   appSourceExportResponseSchema,
   appTelemetrySummarySchema,
   appValidationReportSchema,
@@ -15,6 +19,14 @@ import {
   type AppManifest,
   type AppPackageImportPreflightResponse,
   type AppPackagePayload,
+  type AppPlatformAnalyticsRequest,
+  type AppPlatformAnalyticsResponse,
+  type AppPlatformComputeRequest,
+  type AppPlatformComputeResponse,
+  type AppPlatformResearchRequest,
+  type AppPlatformResearchResponse,
+  type AppPlatformRetrievalRequest,
+  type AppPlatformRetrievalResponse,
   type AppSourceExportResponse,
   type AppSummary,
   type AppTelemetryEventRequest,
@@ -224,6 +236,54 @@ export function runBatchAnalyticalQueries(
     '/api/apps/v1/query/batch',
     { method: 'POST', body: JSON.stringify(input), ...(signal ? { signal } : {}) },
     analyticalBatchQueryResponseSchema,
+  )
+}
+
+export function executeAppPlatformAnalytics(
+  appId: string,
+  input: AppPlatformAnalyticsRequest,
+  signal?: AbortSignal,
+): Promise<AppPlatformAnalyticsResponse> {
+  return requestJson(
+    `/api/apps/v1/apps/${encodeURIComponent(appId)}/platform/analytics`,
+    { method: 'POST', body: JSON.stringify(input), ...(signal ? { signal } : {}) },
+    appPlatformAnalyticsResponseSchema,
+  )
+}
+
+export function executeAppPlatformResearch(
+  appId: string,
+  input: AppPlatformResearchRequest,
+  signal?: AbortSignal,
+): Promise<AppPlatformResearchResponse> {
+  return requestJson(
+    `/api/apps/v1/apps/${encodeURIComponent(appId)}/platform/research`,
+    { method: 'POST', body: JSON.stringify(input), ...(signal ? { signal } : {}) },
+    appPlatformResearchResponseSchema,
+  )
+}
+
+export function executeAppPlatformRetrieval(
+  appId: string,
+  input: AppPlatformRetrievalRequest,
+  signal?: AbortSignal,
+): Promise<AppPlatformRetrievalResponse> {
+  return requestJson(
+    `/api/apps/v1/apps/${encodeURIComponent(appId)}/platform/retrieval`,
+    { method: 'POST', body: JSON.stringify(input), ...(signal ? { signal } : {}) },
+    appPlatformRetrievalResponseSchema,
+  )
+}
+
+export function executeAppPlatformCompute(
+  appId: string,
+  input: AppPlatformComputeRequest,
+  signal?: AbortSignal,
+): Promise<AppPlatformComputeResponse> {
+  return requestJson(
+    `/api/apps/v1/apps/${encodeURIComponent(appId)}/platform/compute`,
+    { method: 'POST', body: JSON.stringify(input), ...(signal ? { signal } : {}) },
+    appPlatformComputeResponseSchema,
   )
 }
 

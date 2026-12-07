@@ -808,11 +808,11 @@ export interface AgentDataStudioToolBridgePort {
   executePerspectiveVirtual?(
     actor: AgentDataStudioActor,
     input: PerspectiveVirtualRequest,
-  ): Promise<PerspectiveVirtualResponse>
+  ): Promise<{ readonly response: PerspectiveVirtualResponse; readonly arrowIpcBytes?: Uint8Array }>
   executeMosaicQuery?(
     actor: AgentDataStudioActor,
     input: MosaicQueryRequest,
-  ): Promise<MosaicQueryResponse>
+  ): Promise<{ readonly response: MosaicQueryResponse; readonly arrowIpcBytes?: Uint8Array }>
   listDataSources?(
     actor: AgentDataStudioActor,
   ): Promise<unknown> | unknown

@@ -10,6 +10,7 @@ import {
   CLINMESH_OPENUI_FORBIDDEN_MEMBER_FIELDS,
   CLINMESH_OPENUI_FORBIDDEN_RAW_RULES,
   CLINMESH_OPENUI_FORBIDDEN_STRING_RULES,
+  isSupportedOpenUiLibraryVersion,
   OPENUI_BUDGETS,
   OPENUI_LIBRARY_VERSION,
   SUPPORTED_OPENUI_LIBRARY_VERSIONS,
@@ -486,7 +487,7 @@ export function validateClinMeshOpenUiProgram(
   const issues: OpenUiValidationIssue[] = []
   const counters: AstWalkCounters = { astNodeCount: 0, maxDepth: 0, eachCallCount: 0 }
 
-  if (!SUPPORTED_OPENUI_LIBRARY_VERSIONS.includes(libraryVersion)) {
+  if (!isSupportedOpenUiLibraryVersion(libraryVersion)) {
     issues.push({
       code: 'unsupported-library-version',
       message: `不支持的 OpenUI 组件库版本 "${libraryVersion}"（当前支持：${SUPPORTED_OPENUI_LIBRARY_VERSIONS.join(', ')}）。`,

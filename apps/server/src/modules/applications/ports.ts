@@ -7,6 +7,15 @@ import type {
   AppManifest,
   AppPackageImportPreflightResponse,
   AppPackagePayload,
+  AppPlatformAnalyticsRequest,
+  AppPlatformAnalyticsResponse,
+  AppPlatformAvailability,
+  AppPlatformComputeRequest,
+  AppPlatformComputeResponse,
+  AppPlatformResearchRequest,
+  AppPlatformResearchResponse,
+  AppPlatformRetrievalRequest,
+  AppPlatformRetrievalResponse,
   AppShareScope,
   AppSourceExportResponse,
   AppSummary,
@@ -63,6 +72,67 @@ export interface ApplicationsReadPort {
   ): OpenUiValidationResultLike
   listPlaybooks(): readonly ClinicalPlaybookSummary[]
   getHospitalPackVersion(scope: { readonly workspaceId: string; readonly epoch: string }): string | undefined
+}
+
+export interface ApplicationsResearchReadBridge {
+  listProjects(actor: ApplicationsActorContext): Promise<readonly unknown[]> | readonly unknown[]
+  getProjectDetail(actor: ApplicationsActorContext, projectId: string): Promise<unknown> | unknown
+  getExperimentBundle(actor: ApplicationsActorContext, experimentId: string): Promise<unknown> | unknown
+  listEvidence(
+    actor: ApplicationsActorContext,
+    filter?: {
+      readonly paperId?: string | undefined
+      readonly reviewStatus?: 'draft' | 'reviewed' | 'rejected' | undefined
+      readonly query?: string | undefined
+    },
+  ): Promise<readonly unknown[]> | readonly unknown[]
+  listWikiPages(
+    actor: ApplicationsActorContext,
+    query?: string,
+  ): Promise<{ readonly pages: readonly unknown[]; readonly hits?: readonly unknown[] | undefined }> | { readonly pages: readonly unknown[]; readonly hits?: readonly unknown[] | undefined }
+  getWikiPage(actor: ApplicationsActorContext, slug: string): Promise<unknown> | unknown
+  listRadarFeed?(
+    actor: ApplicationsActorContext,
+    options?: { readonly status?: 'all' | 'unread' | 'read' | 'starred' | 'dismissed' | undefined; readonly limit?: number | undefined },
+  ): Promise<readonly unknown[]> | readonly unknown[]
+  listRadarDigests?(actor: ApplicationsActorContext): Promise<readonly unknown[]> | readonly unknown[]
+}
+
+export interface ApplicationsRetrievalReadBridge {
+  search(
+    actor: ApplicationsActorContext,
+    input: {
+      readonly query: string
+      readonly mode: 'fast' | 'balanced' | 'deep'
+      readonly scenario: 'clinical' | 'research' | 'subscribe'
+      readonly providers?: readonly string[] | undefined
+      readonly kinds?: readonly string[] | undefined
+      readonly limit?: number | undefined
+    },
+  ): Promise<unknown>
+  getItemSection(
+    actor: ApplicationsActorContext,
+    itemId: string,
+    locator?: string,
+  ): unknown
+}
+
+export interface ApplicationsComputeReadBridge {
+  listJobs(
+    actor: ApplicationsActorContext,
+    query?: {
+      readonly status?: string | undefined
+      readonly kind?: string | undefined
+      readonly providerKind?: string | undefined
+      readonly limit?: number | undefined
+    },
+  ): unknown
+  getJob(actor: ApplicationsActorContext, jobId: string): unknown
+  getJobLogs(
+    actor: ApplicationsActorContext,
+    jobId: string,
+    options?: { readonly cursor?: number | undefined; readonly limit?: number | undefined; readonly stream?: 'stdout' | 'stderr' | 'combined' | undefined },
+  ): Promise<unknown>
 }
 
 export interface ApplicationsPort {
@@ -182,6 +252,30 @@ export interface ApplicationsPort {
     versionNumber?: number,
   ): Promise<AppSourceExportResponse>
   ensureSpecialtyCohortsReady(options?: { readonly allowNetworkFetch?: boolean }): Promise<readonly AnalyticalModelDescriptor[]>
+  attachResearchBridge?(bridge: ApplicationsResearchReadBridge | undefined): void
+  attachRetrievalBridge?(bridge: ApplicationsRetrievalReadBridge | undefined): void
+  attachComputeBridge?(bridge: ApplicationsComputeReadBridge | undefined): void
+  getPlatformAvailability(): AppPlatformAvailability
+  executePlatformAnalytics(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformAnalyticsRequest,
+  ): Promise<AppPlatformAnalyticsResponse>
+  executePlatformResearch(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformResearchRequest,
+  ): Promise<AppPlatformResearchResponse>
+  executePlatformRetrieval(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformRetrievalRequest,
+  ): Promise<AppPlatformRetrievalResponse>
+  executePlatformCompute(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformComputeRequest,
+  ): Promise<AppPlatformComputeResponse>
   close(): Promise<void>
 }
 

@@ -85,6 +85,11 @@ import {
   type AnalyticsPort,
 } from './modules/analytics/index.ts'
 import {
+  createApplicationsComputeReadBridge,
+  createApplicationsResearchReadBridge,
+  createApplicationsRetrievalReadBridge,
+} from './composition/applications-platform-bridges.ts'
+import {
   createAutomationModule,
   type AutomationPort,
   type WebhookFetchLike,
@@ -1181,6 +1186,15 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           readPort,
           onAttach: (port) => {
             applications = port
+            if (research !== undefined) {
+              port.attachResearchBridge?.(createApplicationsResearchReadBridge(research))
+            }
+            if (compute !== undefined) {
+              port.attachComputeBridge?.(createApplicationsComputeReadBridge(compute))
+            }
+            if (retrieval !== undefined) {
+              port.attachRetrievalBridge?.(createApplicationsRetrievalReadBridge(retrieval))
+            }
             agentRuntime.attachApplicationsBridge(port)
           },
           onDetach: () => {
@@ -1198,10 +1212,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           onAttach: (port) => {
             compute = port
             agentRuntime.attachComputeBridge?.(port)
+            applications?.attachComputeBridge?.(createApplicationsComputeReadBridge(port))
           },
           onDetach: () => {
             compute = undefined
             agentRuntime.attachComputeBridge?.(undefined)
+            applications?.attachComputeBridge?.(undefined)
           },
         })
       }],
@@ -1287,6 +1303,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           ...(layer2Reviewer === undefined ? {} : { layer2Reviewer }),
           onAttach: (port) => {
             research = port
+            applications?.attachResearchBridge?.(createApplicationsResearchReadBridge(port))
             agentRuntime.attachResearchStudioBridge({
               searchLiterature: (actor, searchOptions) => port.unifiedSearch(actor, searchOptions),
               listEvidence: (actor, filter) => port.listEvidence(actor, filter),
@@ -1326,6 +1343,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           },
           onDetach: () => {
             research = undefined
+            applications?.attachResearchBridge?.(undefined)
             agentRuntime.attachResearchStudioBridge(undefined)
           },
         })
@@ -1576,10 +1594,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
               profileAsset: (actor, input) => port.profileAsset(actor, input),
               executePerspectiveVirtual: (actor, input) => port.executePerspectiveVirtual(actor, input),
               executeMosaicQuery: (actor, input) => port.executeMosaicQuery(actor, input),
-              listDataSources: () => dataGovernance.listDataSources(),
-              getWorkspacePolicy: actor => dataGovernance.getWorkspacePolicy(actor.workspaceId, {
-                includeAuditEvents: actor.roleCode === 'administrator',
-              }),
+              ...(dataGovernance === undefined
+                ? {}
+                : {
+                    listDataSources: () => dataGovernance!.listDataSources(),
+                    getWorkspacePolicy: actor => dataGovernance!.getWorkspacePolicy(actor.workspaceId, {
+                      includeAuditEvents: actor.roleCode === 'administrator',
+                    }),
+                  }),
             })
           },
           onDetach: () => {
@@ -1633,10 +1655,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           ...clockOptions,
           onAttach: (port) => {
             retrieval = port
+            applications?.attachRetrievalBridge?.(createApplicationsRetrievalReadBridge(port))
             agentRuntime.attachRetrievalBridge(port)
           },
           onDetach: () => {
             retrieval = undefined
+            applications?.attachRetrievalBridge?.(undefined)
             agentRuntime.attachRetrievalBridge(undefined)
           },
         }),
@@ -1695,12 +1719,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       const staleCompute = compute
       compute = undefined
       agentRuntime.attachComputeBridge?.(undefined)
+      applications?.attachComputeBridge?.(undefined)
       await staleCompute.close()
     }
     if (!moduleHost.bootedModules.includes('research') && research !== undefined) {
       const staleResearch = research
       research = undefined
       agentRuntime.attachResearchStudioBridge(undefined)
+      applications?.attachResearchBridge?.(undefined)
       await staleResearch.close()
     }
     dataGovernance.syncActiveBootState({

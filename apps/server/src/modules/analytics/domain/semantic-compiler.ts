@@ -1,10 +1,13 @@
-import type {
-  AnalyticalColumnMeta,
-  AnalyticalFilter,
-  AnalyticalMeasure,
-  AnalyticalModelId,
-  AnalyticalQueryDefinition,
-} from '@clinmesh/contracts/applications'
+import {
+  resolveAnalyticalQueryDatasetKey,
+  type AnalyticalColumnMeta,
+  type AnalyticalFilter,
+  type AnalyticalMeasure,
+  type AnalyticalModelId,
+  type AnalyticalQueryDefinition,
+} from '@clinmesh/contracts/analytics'
+import type { DataClassification } from '@clinmesh/contracts/data-foundation'
+import type { DataNature } from '@clinmesh/contracts/data-policy'
 
 export type HisLiveModelId =
   | 'his_encounters'
@@ -204,11 +207,25 @@ export const SEMANTIC_MODEL_SPECS: Readonly<Record<AnalyticalModelId, SemanticMo
   },
 }
 
+export interface DynamicSemanticModelSpec {
+  readonly id: string
+  readonly title: string
+  readonly description?: string | undefined
+  readonly sourceKind: 'his-live-view' | 'duckdb-lakehouse-cohort' | 'catalog-asset'
+  readonly tableName: string
+  readonly grain?: string | undefined
+  readonly classification: DataClassification
+  readonly nature?: DataNature | undefined
+  readonly license: string
+  readonly attribution: string
+  readonly columns: readonly AnalyticalColumnMeta[]
+}
+
 export interface CompiledSemanticQuery {
   readonly sql: string
   readonly params: readonly (string | number | boolean)[]
   readonly outputColumns: readonly string[]
-  readonly model: SemanticModelSpec
+  readonly model: DynamicSemanticModelSpec
   readonly canonicalKey: string
 }
 
@@ -221,19 +238,22 @@ export class SemanticCompileError extends Error {
   }
 }
 
-function quoteIdent(name: string): string {
-  if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) {
+function quoteIdent(name: string, allowExtendedColumnChars = false): string {
+  const valid = allowExtendedColumnChars
+    ? /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/.test(name)
+    : /^[a-z][a-z0-9_]{0,63}$/.test(name)
+  if (!valid) {
     throw new SemanticCompileError('INVALID_IDENTIFIER', `非法标识符 "${name}"。`)
   }
-  return `"${name}"`
+  return `"${name.replaceAll('"', '""')}"`
 }
 
-function assertAllowedColumn(model: SemanticModelSpec, colName: string): AnalyticalColumnMeta {
+function assertAllowedColumn(model: DynamicSemanticModelSpec, colName: string): AnalyticalColumnMeta {
   const found = model.columns.find(c => c.name === colName)
   if (!found) {
     throw new SemanticCompileError(
       'UNKNOWN_COLUMN',
-      `模型 "${model.id}" 不包含字段 "${colName}"（可用字段：${model.columns.map(c => c.name).join(', ')}）。`,
+      `数据集 "${model.id}" 不包含字段 "${colName}"（可用字段：${model.columns.map(c => c.name).slice(0, 24).join(', ')}）。`,
     )
   }
   return found
@@ -241,11 +261,12 @@ function assertAllowedColumn(model: SemanticModelSpec, colName: string): Analyti
 
 function compileFilterClause(
   filter: AnalyticalFilter,
-  model: SemanticModelSpec,
+  model: DynamicSemanticModelSpec,
   params: (string | number | boolean)[],
+  allowExtendedColumnChars: boolean,
 ): string {
   assertAllowedColumn(model, filter.field)
-  const ident = quoteIdent(filter.field)
+  const ident = quoteIdent(filter.field, allowExtendedColumnChars)
   const nextPlaceholder = (val: string | number | boolean): string => {
     params.push(val)
     return `$${params.length}`
@@ -294,10 +315,11 @@ function compileFilterClause(
 
 function compileMeasureExpr(
   measure: AnalyticalMeasure,
-  model: SemanticModelSpec,
+  model: DynamicSemanticModelSpec,
   params: (string | number | boolean)[],
+  allowExtendedColumnChars: boolean,
 ): string {
-  const alias = quoteIdent(measure.id)
+  const alias = quoteIdent(measure.id, allowExtendedColumnChars)
   const precision = measure.precision ?? 2
   const round = (expr: string) => `ROUND(CAST(${expr} AS DOUBLE), ${precision})`
 
@@ -305,7 +327,7 @@ function compileMeasureExpr(
     case 'count':
       if (measure.field) {
         assertAllowedColumn(model, measure.field)
-        return `CAST(COUNT(${quoteIdent(measure.field)}) AS BIGINT) AS ${alias}`
+        return `CAST(COUNT(${quoteIdent(measure.field, allowExtendedColumnChars)}) AS BIGINT) AS ${alias}`
       }
       return `CAST(COUNT(*) AS BIGINT) AS ${alias}`
     case 'count_distinct': {
@@ -313,7 +335,7 @@ function compileMeasureExpr(
         throw new SemanticCompileError('MISSING_MEASURE_FIELD', `指标 "${measure.id}" (count_distinct) 必须指定 field。`)
       }
       assertAllowedColumn(model, measure.field)
-      return `CAST(COUNT(DISTINCT ${quoteIdent(measure.field)}) AS BIGINT) AS ${alias}`
+      return `CAST(COUNT(DISTINCT ${quoteIdent(measure.field, allowExtendedColumnChars)}) AS BIGINT) AS ${alias}`
     }
     case 'sum':
     case 'avg':
@@ -327,7 +349,7 @@ function compileMeasureExpr(
         throw new SemanticCompileError('NON_NUMERIC_MEASURE', `指标 "${measure.id}" 的字段 "${measure.field}" 不是数值列，不能执行 ${measure.agg}。`)
       }
       const fn = measure.agg.toUpperCase()
-      return `${round(`${fn}(${quoteIdent(measure.field)})`)} AS ${alias}`
+      return `${round(`${fn}(${quoteIdent(measure.field, allowExtendedColumnChars)})`)} AS ${alias}`
     }
     case 'ratio': {
       // Prevents average-of-averages bug by computing SUM(numerator) / NULLIF(SUM(denominator), 0)
@@ -337,13 +359,13 @@ function compileMeasureExpr(
         if (numCol.type !== 'number' || denCol.type !== 'number') {
           throw new SemanticCompileError('NON_NUMERIC_RATIO', `比率指标 "${measure.id}" 的分子/分母字段必须为数值型。`)
         }
-        return `${round(`SUM(${quoteIdent(measure.numeratorField)}) * 100.0 / NULLIF(SUM(${quoteIdent(measure.denominatorField)}), 0)`)} AS ${alias}`
+        return `${round(`SUM(${quoteIdent(measure.numeratorField, allowExtendedColumnChars)}) * 100.0 / NULLIF(SUM(${quoteIdent(measure.denominatorField, allowExtendedColumnChars)}), 0)`)} AS ${alias}`
       }
       if (!measure.field) {
         throw new SemanticCompileError('MISSING_RATIO_FIELD', `比率指标 "${measure.id}" 必须提供 field 或 numeratorField+denominatorField。`)
       }
       assertAllowedColumn(model, measure.field)
-      const colIdent = quoteIdent(measure.field)
+      const colIdent = quoteIdent(measure.field, allowExtendedColumnChars)
       if (measure.numeratorEquals !== undefined) {
         params.push(measure.numeratorEquals)
         const p = `$${params.length}`
@@ -372,13 +394,15 @@ function compileMeasureExpr(
 /**
  * Deterministic semantic compiler converting declarative `AnalyticalQueryDefinition` into
  * strictly parameterized DuckDB SQL against a single verified source table (`__cm_source`).
- * Rejects arbitrary SQL, unknown columns, and unsafe aggregations.
+ * Supports both built-in semantic models and arbitrary schema-whitelisted Data Catalog assets
+ * (including uppercase NHANES columns like `LBXGH`, `WTMEC2YR`, `SEQN`).
  */
-export function compileAnalyticalQueryToDuckDbSql(
+export function compileAnalyticalQueryToDuckDbSqlForSpec(
   query: AnalyticalQueryDefinition,
+  model: DynamicSemanticModelSpec,
   sourceTableIdentifier = '__cm_source',
 ): CompiledSemanticQuery {
-  const model = SEMANTIC_MODEL_SPECS[query.model]
+  const allowExtended = model.sourceKind === 'catalog-asset'
   const params: (string | number | boolean)[] = []
 
   const isAggregated = query.measures.length > 0 || query.dimensions.length > 0
@@ -391,7 +415,7 @@ export function compileAnalyticalQueryToDuckDbSql(
       assertAllowedColumn(model, dim)
       if (seenIds.has(dim)) continue
       seenIds.add(dim)
-      selectParts.push(quoteIdent(dim))
+      selectParts.push(quoteIdent(dim, allowExtended))
       outputColumns.push(dim)
     }
     const effectiveMeasures: readonly AnalyticalMeasure[] = query.measures.length > 0
@@ -402,7 +426,7 @@ export function compileAnalyticalQueryToDuckDbSql(
         throw new SemanticCompileError('DUPLICATE_OUTPUT_COLUMN', `查询 "${query.id}" 输出列 "${measure.id}" 重复。`)
       }
       seenIds.add(measure.id)
-      selectParts.push(compileMeasureExpr(measure, model, params))
+      selectParts.push(compileMeasureExpr(measure, model, params, allowExtended))
       outputColumns.push(measure.id)
     }
   } else {
@@ -411,15 +435,15 @@ export function compileAnalyticalQueryToDuckDbSql(
       : model.columns.map(c => c.name)
     for (const field of requested) {
       assertAllowedColumn(model, field)
-      selectParts.push(quoteIdent(field))
+      selectParts.push(quoteIdent(field, allowExtended))
       outputColumns.push(field)
     }
   }
 
-  const whereParts = query.filters.map(f => compileFilterClause(f, model, params))
+  const whereParts = query.filters.map(f => compileFilterClause(f, model, params, allowExtended))
   const whereSql = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : ''
   const groupBySql = isAggregated && query.dimensions.length > 0
-    ? ` GROUP BY ${query.dimensions.map(quoteIdent).join(', ')}`
+    ? ` GROUP BY ${query.dimensions.map(d => quoteIdent(d, allowExtended)).join(', ')}`
     : ''
 
   const allowedOrderFields = new Set(outputColumns)
@@ -430,14 +454,15 @@ export function compileAnalyticalQueryToDuckDbSql(
         `排序字段 "${item.field}" 不在查询 "${query.id}" 的输出列中。`,
       )
     }
-    return `${quoteIdent(item.field)} ${item.direction === 'asc' ? 'ASC' : 'DESC'} NULLS LAST`
+    return `${quoteIdent(item.field, allowExtended)} ${item.direction === 'asc' ? 'ASC' : 'DESC'} NULLS LAST`
   })
   const orderBySql = orderParts.length > 0 ? ` ORDER BY ${orderParts.join(', ')}` : ''
   const limitSql = ` LIMIT ${Math.max(1, Math.min(500, query.limit))}`
 
+  const datasetKey = resolveAnalyticalQueryDatasetKey(query)
   const sql = `SELECT ${selectParts.join(', ')} FROM ${sourceTableIdentifier}${whereSql}${groupBySql}${orderBySql}${limitSql}`
   const canonicalKey = JSON.stringify({
-    model: query.model,
+    datasetKey,
     dimensions: query.dimensions,
     measures: query.measures,
     selectFields: query.selectFields ?? null,
@@ -455,14 +480,29 @@ export function compileAnalyticalQueryToDuckDbSql(
   }
 }
 
+export function compileAnalyticalQueryToDuckDbSql(
+  query: AnalyticalQueryDefinition,
+  sourceTableIdentifier = '__cm_source',
+): CompiledSemanticQuery {
+  const key = resolveAnalyticalQueryDatasetKey(query)
+  const model = (SEMANTIC_MODEL_SPECS as Record<string, SemanticModelSpec | undefined>)[key]
+  if (model === undefined) {
+    throw new SemanticCompileError(
+      'DYNAMIC_DATASET_REQUIRES_SCHEMA',
+      `数据集 "${key}" 不是内置语义模型，需要从 Data Catalog 运行时解析字段 Schema 后编译。`,
+    )
+  }
+  return compileAnalyticalQueryToDuckDbSqlForSpec(query, model, sourceTableIdentifier)
+}
+
 /**
  * Computes a consolidation group key so multiple queries sharing the exact same
- * `(model, dimensions, filters)` can be merged into ONE physical DuckDB scan.
+ * `(datasetKey, dimensions, filters)` can be merged into ONE physical DuckDB scan.
  */
 export function computeConsolidationKey(query: AnalyticalQueryDefinition): string | null {
   if (query.measures.length === 0) return null
   return JSON.stringify({
-    model: query.model,
+    datasetKey: resolveAnalyticalQueryDatasetKey(query),
     dimensions: [...query.dimensions].sort(),
     filters: query.filters,
   })

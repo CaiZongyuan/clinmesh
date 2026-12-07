@@ -111,12 +111,12 @@ describe('ui-bridge-runner full-platform control & cross-space handoff', () => {
     const res = await executeBrowserUiBridgeRequest(
       {
         requestId: 'req-state-1',
-        turnId: 'turn-1',
-        toolCallId: 'tc-1',
-        toolName: 'ui_get_platform_state',
+        taskId: 1,
+        callId: 'tc-1',
         action: 'getPlatformState',
         payloadJson: JSON.stringify({ includeControlsSummary: false }),
         createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
       },
       { sessionId: 'sess-1', surface: 'sidebar' },
     )
@@ -161,9 +161,8 @@ describe('ui-bridge-runner full-platform control & cross-space handoff', () => {
     const res = await executeBrowserUiBridgeRequest(
       {
         requestId: 'req-open-1',
-        turnId: 'turn-1',
-        toolCallId: 'tc-open-1',
-        toolName: 'ui_open_space',
+        taskId: 1,
+        callId: 'tc-open-1',
         action: 'openSpace',
         payloadJson: JSON.stringify({
           space: 'data',
@@ -175,6 +174,7 @@ describe('ui-bridge-runner full-platform control & cross-space handoff', () => {
           },
         }),
         createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
       },
       { sessionId: 'sess-chat-99', surface: 'chat' },
     )
@@ -200,12 +200,12 @@ describe('ui-bridge-runner full-platform control & cross-space handoff', () => {
     const submitResult = vi.fn(async () => ({}))
     const req = {
       requestId: 'req-dedup-1',
-      turnId: 'turn-1',
-      toolCallId: 'tc-dedup-1',
-      toolName: 'ui_get_platform_state',
+      taskId: 1,
+      callId: 'tc-dedup-1',
       action: 'getPlatformState' as const,
       payloadJson: JSON.stringify({ includeControlsSummary: false }),
       createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
     }
 
     dispatchPendingUiBridgeRequests({
@@ -236,12 +236,12 @@ describe('ui-bridge-runner full-platform control & cross-space handoff', () => {
     const res = await executeBrowserUiBridgeRequest(
       {
         requestId: 'req-chat-fill-1',
-        turnId: 'turn-1',
-        toolCallId: 'tc-chat-fill-1',
-        toolName: 'ui_stage_draft',
+        taskId: 1,
+        callId: 'tc-chat-fill-1',
         action: 'stage',
         payloadJson: JSON.stringify({ changes: [{ ref: 'chiefComplaint', value: '胸闷' }] }),
         createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
       },
       { sessionId: 'sess-chat-1', surface: 'chat' },
     )

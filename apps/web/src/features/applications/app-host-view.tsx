@@ -371,6 +371,8 @@ export function AppHostView({
                 roleCode: session.actor.roleCode,
                 locale,
                 compiledBundleHtml: detail.compiledBundleHtml,
+                capabilities: detail.manifest.capabilities,
+                platformAvailability: detail.platformAvailability,
                 effectiveAllowedOperations: detail.validation.effectiveAllowedOperations,
                 queryResults: batchQuery.data?.results ?? {},
                 queriesLoading: batchQuery.isLoading,

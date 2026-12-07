@@ -10,12 +10,13 @@ import {
   computeJobSpecSchema,
   type ComputeJobSpecInput,
 } from '@clinmesh/contracts/compute-job'
+import type { JsonValue } from '@earendil-works/chord/json'
 import {
   defineExtension,
   defineTool,
   type ConversationId,
   type Extension,
-  type JsonValue,
+  type ToolExecutionApi,
   type ToolPark,
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
@@ -277,7 +278,7 @@ export function createComputeToolsBundle(options: {
     },
   })
 
-  const submitJobTool = defineTool<Record<string, unknown>, ComputeApprovalCheckpoint>({
+  const submitJobTool = defineTool<Record<string, unknown>, JsonValue, ComputeApprovalCheckpoint>({
     name: 'compute_submit_job',
     description: '提交受控计算作业（强制 allowPublishOnVerify=false 且自动生成确定性幂等键）。trusted-sql 可短时同步等待（<=30s）；local-uv 仅管理员可用且需经确认卡人工批准。',
     parameters: {
@@ -322,7 +323,7 @@ export function createComputeToolsBundle(options: {
     deferred: true,
     callers: ['model'],
     replay: 'unsafe',
-    execute: async (raw, api, context) => {
+    execute: async (raw, api: ToolExecutionApi<JsonValue, ComputeApprovalCheckpoint>, context) => {
       const bridge = requireBridge()
       const actor = await options.resolveActor(api.conversationId)
       assertComputeActorAllowed(actor)
@@ -371,17 +372,17 @@ export function createComputeToolsBundle(options: {
               ...doc.items.filter(item => item.approvalId !== approvalId),
               {
                 approvalId,
-                turnId: api.turnId,
-                toolCallId: api.toolCallId,
+                taskId: api.taskId,
+                callId: api.callId,
                 operationId: 'compute.job.submit.local-uv',
                 toolName: 'compute_submit_job',
                 title: `确认提交本地 Python 计算作业：${specInput.title}`,
                 summary: `将通过 local-uv 引擎执行脚本「${specInput.program.entrypoint}」（强制禁止自动发布至 Catalog，只读访问授权数据根）。`,
                 risk: 'high-risk-write',
                 details: [
-                  { label: '引擎', value: 'local-uv' },
-                  { label: '入口', value: specInput.program.entrypoint },
-                  { label: '自动发布', value: '已强制关闭 (false)' },
+                  { label: '引擎', value: 'local-uv', badge: 'admin-only' },
+                  { label: '入口', value: specInput.program.entrypoint, badge: null },
+                  { label: '自动发布', value: '已强制关闭 (false)', badge: 'locked' },
                 ],
                 argumentsPreview: preview.slice(0, 400),
                 createdAt: new Date(nowMs).toISOString(),
@@ -412,6 +413,12 @@ export function createComputeToolsBundle(options: {
 
       // Woken from local-uv approval park
       const checkpoint = api.checkpoint
+      if (checkpoint === undefined) {
+        return {
+          isError: true,
+          output: [{ type: 'text', text: JSON.stringify({ approved: false, reason: 'MISSING_CHECKPOINT' }) }],
+        }
+      }
       const approvalId = checkpoint.approvalId
       await api.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)

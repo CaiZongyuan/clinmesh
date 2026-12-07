@@ -5,6 +5,8 @@ import {
   APP_PACKAGE_SCHEMA_VERSION,
   appManifestSchema,
   appPackagePayloadSchema,
+  appPlatformCapabilitiesSchema,
+  resolveAnalyticalQueryDatasetKey,
   type AnalyticalBatchQueryResponse,
   type AnalyticalModelDescriptor,
   type AnalyticalQueryDefinition,
@@ -12,6 +14,16 @@ import {
   type AppManifest,
   type AppPackageImportPreflightResponse,
   type AppPackagePayload,
+  type AppPlatformAnalyticsRequest,
+  type AppPlatformAnalyticsResponse,
+  type AppPlatformAvailability,
+  type AppPlatformCapabilities,
+  type AppPlatformComputeRequest,
+  type AppPlatformComputeResponse,
+  type AppPlatformResearchRequest,
+  type AppPlatformResearchResponse,
+  type AppPlatformRetrievalRequest,
+  type AppPlatformRetrievalResponse,
   type AppSourceExportResponse,
   type AppSummary,
   type AppTelemetryEventRequest,
@@ -21,30 +33,103 @@ import {
   type CompileAppTsxResponse,
 } from '@clinmesh/contracts/applications'
 import type { ArtifactSource } from '@clinmesh/contracts/artifacts'
+import { AUTHORIZED_COMPUTE_ROLE_CODES } from '@clinmesh/contracts/compute-job'
 import { OPENUI_LIBRARY_VERSION } from '@clinmesh/contracts/openui'
 import type { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
-import { AnalyticsError, type AnalyticsPort } from '../../analytics/ports.ts'
+import {
+  AnalyticsError,
+  isBuiltInSemanticModelId,
+  resolveDatasetKeyToTarget,
+  validateMosaicSandboxSql,
+  type AnalyticsPort,
+} from '../../analytics/ports.ts'
 import { validateClinicalApp } from '../domain/app-validator.ts'
 import { BUILT_IN_APP_TEMPLATES, type BuiltInAppTemplate } from '../domain/built-in-apps.ts'
 import { SemanticCompileError } from '../domain/semantic-compiler.ts'
 import { AnalyticalQueryEngine } from '../infra/analytical-query-engine.ts'
 import { ApplicationsRepository, computeAppContentHash } from '../infra/applications-repository.ts'
 import { compileSandboxTsxApp } from '../infra/tsx-sandbox-compiler.ts'
-import type { ApplicationsActorContext, ApplicationsPort, ApplicationsReadPort } from '../ports.ts'
+import type {
+  ApplicationsActorContext,
+  ApplicationsComputeReadBridge,
+  ApplicationsPort,
+  ApplicationsReadPort,
+  ApplicationsResearchReadBridge,
+  ApplicationsRetrievalReadBridge,
+} from '../ports.ts'
 
 export class ApplicationsError extends Error {
   readonly code: string
-  readonly status: 400 | 403 | 404 | 409 | 422
+  readonly status: 400 | 401 | 403 | 404 | 408 | 409 | 422 | 500 | 503
   readonly details?: unknown
 
-  constructor(code: string, message: string, status: 400 | 403 | 404 | 409 | 422 = 400, details?: unknown) {
+  constructor(
+    code: string,
+    message: string,
+    status: 400 | 401 | 403 | 404 | 408 | 409 | 422 | 500 | 503 = 400,
+    details?: unknown,
+  ) {
     super(message)
     this.name = 'ApplicationsError'
     this.code = code
     this.status = status
     this.details = details
   }
+}
+
+const AUTHORIZED_COMPUTE_ROLES = new Set<string>(AUTHORIZED_COMPUTE_ROLE_CODES)
+const RESEARCH_READ_ROLES = new Set<string>([
+  'administrator',
+  'outpatient-doctor',
+  'inpatient-doctor',
+  'medical-records',
+  'triage-nurse',
+  'ward-nurse',
+  'pharmacist',
+  'lab-technician',
+  'radiologist',
+])
+
+const COMPUTE_REDACTED_PATH_KEYS = new Set([
+  'workDir',
+  'stdoutPath',
+  'stderrPath',
+  'lockedEnvDir',
+  'resolvedDataRoots',
+  'allowedDataRoots',
+  'artifactRoot',
+])
+
+function redactComputePaths(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactComputePaths)
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (COMPUTE_REDACTED_PATH_KEYS.has(k)) continue
+      out[k] = redactComputePaths(v)
+    }
+    return out
+  }
+  return value
+}
+
+function sanitizeRetrievalQueryForPhi(rawQuery: string): string {
+  return rawQuery
+    // Chinese 18-digit national ID
+    .replaceAll(/\b\d{17}[\dXx]\b/g, ' ')
+    // Mainland Chinese mobile phone
+    .replaceAll(/(?<!\d)1[3-9]\d{9}(?!\d)/g, ' ')
+    // Email addresses
+    .replaceAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ')
+    // MRN / patient / encounter synthetic identifiers
+    .replaceAll(/\b(?:MRN|PAT|ENC|CASE|ADM)[-_]?\d{3,16}\b/gi, ' ')
+    .replaceAll(/\s+/g, ' ')
+    .trim()
+}
+
+function resolveEffectiveCapabilities(manifest: AppManifest): AppPlatformCapabilities {
+  return appPlatformCapabilitiesSchema.parse(manifest.capabilities ?? {})
 }
 
 function slugifyTitle(title: string): string {
@@ -175,10 +260,12 @@ export default function CustomClinicalApp() {
         runtimeMode: 'sandbox-tsx',
         allowedRoles: [],
         declaredOperations: [],
+        capabilities: appPlatformCapabilitiesSchema.parse({}),
         clinicalDisclaimer: '本临床分析应用仅用于仿真教学与辅助决策分析，不替代正式临床诊断、医嘱签发或生产医疗软件。',
         dependencies: {
           openUiLibraryVersion: OPENUI_LIBRARY_VERSION,
           datasetModels: ['specialty_diabetes_cohort'],
+          catalogDatasets: [],
           diseasePackSpecialties: [],
           playbookIds: ['app-builder-sandbox-tsx'],
         },
@@ -216,10 +303,12 @@ export default function CustomClinicalApp() {
       runtimeMode: 'host-native',
       allowedRoles: [],
       declaredOperations: [],
+      capabilities: appPlatformCapabilitiesSchema.parse({}),
       clinicalDisclaimer: '本临床分析应用仅用于仿真教学与辅助决策分析，不替代正式临床诊断、医嘱签发或生产医疗软件。',
       dependencies: {
         openUiLibraryVersion: OPENUI_LIBRARY_VERSION,
         datasetModels: ['his_encounters', 'specialty_diabetes_cohort'],
+        catalogDatasets: [],
         diseasePackSpecialties: [],
         playbookIds: ['app-builder-manifest-authoring'],
       },
@@ -294,6 +383,9 @@ export class ApplicationsService implements ApplicationsPort {
   readonly #readPort: ApplicationsReadPort
   readonly #builtInById: ReadonlyMap<string, BuiltInAppTemplate>
   readonly #builtInCompiledCache = new Map<string, string>()
+  #researchBridge: ApplicationsResearchReadBridge | undefined
+  #retrievalBridge: ApplicationsRetrievalReadBridge | undefined
+  #computeBridge: ApplicationsComputeReadBridge | undefined
 
   constructor(options: {
     readonly database: ClinMeshDatabase
@@ -500,6 +592,7 @@ export class ApplicationsService implements ApplicationsPort {
         }),
         telemetry: this.#repo.getTelemetrySummary(actor.workspaceId, builtIn.appId),
         matchedDiseasePacks: this.#matchDiseasePacksForManifest(builtIn.manifest),
+        platformAvailability: this.getPlatformAvailability(),
         canEdit: false,
         canPublishPersonal: false,
         canPublishWorkspace: false,
@@ -531,6 +624,7 @@ export class ApplicationsService implements ApplicationsPort {
       ),
       telemetry: this.#repo.getTelemetrySummary(actor.workspaceId, appId),
       matchedDiseasePacks: this.#matchDiseasePacksForManifest(record.manifest),
+      platformAvailability: this.getPlatformAvailability(),
       canEdit,
       canPublishPersonal: canEdit,
       canPublishWorkspace: canEdit && actor.roleCode === 'administrator',
@@ -1259,6 +1353,434 @@ export class ApplicationsService implements ApplicationsPort {
       epoch: 'epoch-1',
       roleCode: 'administrator',
     })
+  }
+
+  attachResearchBridge(bridge: ApplicationsResearchReadBridge | undefined): void {
+    this.#researchBridge = bridge
+  }
+
+  attachRetrievalBridge(bridge: ApplicationsRetrievalReadBridge | undefined): void {
+    this.#retrievalBridge = bridge
+  }
+
+  attachComputeBridge(bridge: ApplicationsComputeReadBridge | undefined): void {
+    this.#computeBridge = bridge
+  }
+
+  getPlatformAvailability(): AppPlatformAvailability {
+    return {
+      analytics: this.#analytics !== undefined || this.#fallbackEngine !== undefined,
+      research: this.#researchBridge !== undefined,
+      retrieval: this.#retrievalBridge !== undefined,
+      compute: this.#computeBridge !== undefined,
+    }
+  }
+
+  #resolveReadableAppManifest(
+    actor: ApplicationsActorContext,
+    appId: string,
+    versionNumber?: number,
+  ): { readonly manifest: AppManifest; readonly capabilities: AppPlatformCapabilities } {
+    const builtIn = this.#builtInById.get(appId)
+    if (builtIn) {
+      return {
+        manifest: builtIn.manifest,
+        capabilities: resolveEffectiveCapabilities(builtIn.manifest),
+      }
+    }
+    const record = this.#repo.getVersionRecord(actor.workspaceId, appId, versionNumber)
+    if (!record) {
+      throw new ApplicationsError('APP_NOT_FOUND', `未找到应用 "${appId}"。`, 404)
+    }
+    if (!this.#canReadStoredApp(actor, record.summary)) {
+      throw new ApplicationsError('APP_FORBIDDEN', '当前账号无权访问该应用。', 403)
+    }
+    return {
+      manifest: record.manifest,
+      capabilities: resolveEffectiveCapabilities(record.manifest),
+    }
+  }
+
+  async executePlatformAnalytics(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformAnalyticsRequest,
+  ): Promise<AppPlatformAnalyticsResponse> {
+    const { capabilities } = this.#resolveReadableAppManifest(actor, appId, input.versionNumber)
+    if (!capabilities.analytics.enabled) {
+      throw new ApplicationsError(
+        'APP_CAPABILITY_DENIED',
+        `应用 "${appId}" 未声明 capabilities.analytics.enabled 权限。`,
+        403,
+      )
+    }
+    const analytics = this.#analytics
+    if (analytics === undefined && input.operation.kind !== 'semantic') {
+      throw new ApplicationsError(
+        'PLATFORM_MODULE_UNAVAILABLE',
+        '共享分析网关（analytics）当前未启用，无法执行 Data Catalog / Perspective / Mosaic 查询。',
+        503,
+      )
+    }
+
+    const op = input.operation
+    const allowedSet = capabilities.analytics.allowedDatasetKeys.length > 0
+      ? new Set(capabilities.analytics.allowedDatasetKeys)
+      : null
+    const assertDatasetAllowed = (datasetKey: string) => {
+      if (allowedSet !== null && !allowedSet.has(datasetKey)) {
+        throw new ApplicationsError(
+          'APP_CAPABILITY_DENIED',
+          `数据集 "${datasetKey}" 不在应用 "${appId}" 的 allowedDatasetKeys 白名单内。`,
+          403,
+        )
+      }
+    }
+
+    try {
+      if (op.kind === 'list-datasets') {
+        const listed = await analytics!.listDatasets(actor)
+        const queryLower = op.query?.toLowerCase()
+        const filtered = listed.datasets.filter((ds) => {
+          if (capabilities.analytics.requireObservedOnly && ds.nature !== 'observed') return false
+          if (allowedSet !== null && !allowedSet.has(ds.datasetKey)) return false
+          if (op.nature && ds.nature !== op.nature) return false
+          if (queryLower && !`${ds.datasetKey} ${ds.title} ${ds.description ?? ''}`.toLowerCase().includes(queryLower)) {
+            return false
+          }
+          return true
+        })
+        return { kind: 'list-datasets', datasets: filtered }
+      }
+
+      if (op.kind === 'inspect-dataset') {
+        assertDatasetAllowed(op.datasetKey)
+        const inspected = await analytics!.inspectDataset(actor, { datasetKey: op.datasetKey })
+        if (capabilities.analytics.requireObservedOnly && inspected.nature !== 'observed') {
+          throw new ApplicationsError(
+            'OBSERVED_ONLY_REQUIRED',
+            `应用 "${appId}" 要求仅使用真实观测数据（requireObservedOnly），数据集 "${op.datasetKey}" 的 nature 为 "${inspected.nature}"。`,
+            403,
+          )
+        }
+        return {
+          kind: 'inspect-dataset',
+          dataset: {
+            datasetKey: inspected.datasetKey,
+            sourceKind: inspected.kind === 'catalog-asset' ? 'catalog-asset' : 'semantic-model',
+            title: inspected.title,
+            description: inspected.description ?? '',
+            nature: inspected.nature as 'observed' | 'simulated' | 'mixed' | 'reference',
+            classification: inspected.classification as 'synthetic' | 'public-deidentified' | 'controlled-deidentified' | 'reference-licensed',
+            license: inspected.license,
+            attribution: inspected.attribution,
+            columns: inspected.columns.map(c => ({
+              name: c.name,
+              type: (c.type === 'number' || c.type === 'boolean' || c.type === 'date') ? c.type : 'string',
+              ...(c.label ? { label: c.label } : {}),
+            })),
+          },
+        }
+      }
+
+      if (op.kind === 'semantic') {
+        for (const q of op.queries) {
+          assertDatasetAllowed(resolveAnalyticalQueryDatasetKey(q))
+        }
+        const batch = await this.runBatchQueries(actor, {
+          queries: op.queries,
+          includeProfile: op.includeProfile,
+          appId,
+        })
+        if (capabilities.analytics.requireObservedOnly) {
+          for (const res of Object.values(batch.results)) {
+            if (res.lineage.nature && res.lineage.nature !== 'observed') {
+              throw new ApplicationsError(
+                'OBSERVED_ONLY_REQUIRED',
+                `应用 "${appId}" 仅允许真实观测数据，查询 "${res.queryId}" 命中非观测数据集（${res.lineage.nature}）。`,
+                403,
+              )
+            }
+          }
+        }
+        return { kind: 'semantic', batch }
+      }
+
+      if (op.kind === 'perspective') {
+        assertDatasetAllowed(op.datasetKey)
+        const target = resolveDatasetKeyToTarget(op.datasetKey)
+        const res = await analytics!.executePerspectiveVirtual(actor, {
+          target,
+          viewConfig: op.viewConfig,
+          format: 'columnar-json',
+        })
+        if (capabilities.analytics.requireObservedOnly && res.response.nature !== 'observed') {
+          throw new ApplicationsError(
+            'OBSERVED_ONLY_REQUIRED',
+            `应用 "${appId}" 要求仅使用真实观测数据，数据集 "${op.datasetKey}" 为 "${res.response.nature}"。`,
+            403,
+          )
+        }
+        return { kind: 'perspective', result: res.response }
+      }
+
+      // op.kind === 'mosaic'
+      if (!capabilities.analytics.allowMosaicSql) {
+        throw new ApplicationsError(
+          'APP_CAPABILITY_DENIED',
+          `应用 "${appId}" 未声明 capabilities.analytics.allowMosaicSql 权限（默认关闭）。`,
+          403,
+        )
+      }
+      assertDatasetAllowed(op.datasetKey)
+      const validated = validateMosaicSandboxSql(op.sql)
+      const target = resolveDatasetKeyToTarget(op.datasetKey)
+      const res = await analytics!.executeMosaicQuery(actor, {
+        target,
+        sql: validated.safeSql,
+        format: 'json',
+        maxRows: op.maxRows,
+      })
+      if (capabilities.analytics.requireObservedOnly && res.response.nature !== 'observed') {
+        throw new ApplicationsError(
+          'OBSERVED_ONLY_REQUIRED',
+          `应用 "${appId}" 要求仅使用真实观测数据，数据集 "${op.datasetKey}" 为 "${res.response.nature}"。`,
+          403,
+        )
+      }
+      return { kind: 'mosaic', result: res.response }
+    } catch (error) {
+      if (error instanceof ApplicationsError) throw error
+      if (error instanceof AnalyticsError) {
+        throw new ApplicationsError(error.code, error.message, error.status)
+      }
+      if (error instanceof SemanticCompileError) {
+        throw new ApplicationsError(error.code, error.message, 400)
+      }
+      throw new ApplicationsError(
+        'APP_PLATFORM_ANALYTICS_FAILED',
+        error instanceof Error ? error.message : String(error),
+        400,
+      )
+    }
+  }
+
+  async executePlatformResearch(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformResearchRequest,
+  ): Promise<AppPlatformResearchResponse> {
+    const { capabilities } = this.#resolveReadableAppManifest(actor, appId, input.versionNumber)
+    if (!capabilities.research.enabled) {
+      throw new ApplicationsError(
+        'APP_CAPABILITY_DENIED',
+        `应用 "${appId}" 未声明 capabilities.research.enabled 权限。`,
+        403,
+      )
+    }
+    if (!RESEARCH_READ_ROLES.has(actor.roleCode)) {
+      throw new ApplicationsError('RESEARCH_FORBIDDEN', `当前岗位 "${actor.roleCode}" 无权读取科研数据。`, 403)
+    }
+    const bridge = this.#researchBridge
+    if (bridge === undefined) {
+      throw new ApplicationsError('PLATFORM_MODULE_UNAVAILABLE', '科研模块（research）当前未启用。', 503)
+    }
+
+    const op = input.operation
+    const scopes = new Set(capabilities.research.scopes)
+    if ((op.kind === 'projects.list' || op.kind === 'projects.detail') && !scopes.has('projects')) {
+      throw new ApplicationsError('APP_CAPABILITY_DENIED', `应用 "${appId}" 未声明 research.scopes 包含 "projects"。`, 403)
+    }
+    if (op.kind === 'bundles.summary' && !scopes.has('bundles') && !scopes.has('projects')) {
+      throw new ApplicationsError('APP_CAPABILITY_DENIED', `应用 "${appId}" 未声明 research.scopes 包含 "bundles"。`, 403)
+    }
+    if (op.kind === 'evidence.list' && !scopes.has('evidence')) {
+      throw new ApplicationsError('APP_CAPABILITY_DENIED', `应用 "${appId}" 未声明 research.scopes 包含 "evidence"。`, 403)
+    }
+    if ((op.kind === 'wiki.list' || op.kind === 'wiki.get') && !scopes.has('wiki')) {
+      throw new ApplicationsError('APP_CAPABILITY_DENIED', `应用 "${appId}" 未声明 research.scopes 包含 "wiki"。`, 403)
+    }
+    if ((op.kind === 'radar.feed' || op.kind === 'radar.digests') && !scopes.has('radar')) {
+      throw new ApplicationsError('APP_CAPABILITY_DENIED', `应用 "${appId}" 未声明 research.scopes 包含 "radar"。`, 403)
+    }
+
+    const allowedProjects = capabilities.research.allowedProjectIds.length > 0
+      ? new Set(capabilities.research.allowedProjectIds)
+      : null
+
+    let data: unknown
+    if (op.kind === 'projects.list') {
+      const projects = await bridge.listProjects(actor)
+      data = allowedProjects
+        ? projects.filter(p => allowedProjects.has(String((p as { id?: string }).id ?? '')))
+        : projects
+    } else if (op.kind === 'projects.detail') {
+      if (allowedProjects && !allowedProjects.has(op.projectId)) {
+        throw new ApplicationsError('APP_CAPABILITY_DENIED', `科研项目 "${op.projectId}" 不在应用白名单内。`, 403)
+      }
+      const detail = await bridge.getProjectDetail(actor, op.projectId) as {
+        project?: unknown
+        experiments?: Array<Record<string, unknown>>
+        models?: unknown
+      }
+      // Trim large analysis scripts from sandbox app responses
+      data = {
+        ...detail,
+        ...(Array.isArray(detail?.experiments)
+          ? {
+              experiments: detail.experiments.map(exp => {
+                const { analysisScript, ...rest } = exp
+                return {
+                  ...rest,
+                  analysisScriptChars: typeof analysisScript === 'string' ? analysisScript.length : 0,
+                }
+              }),
+            }
+          : {}),
+      }
+    } else if (op.kind === 'bundles.summary') {
+      data = await bridge.getExperimentBundle(actor, op.experimentId)
+    } else if (op.kind === 'evidence.list') {
+      const rows = await bridge.listEvidence(actor, {
+        ...(op.paperId ? { paperId: op.paperId } : {}),
+        ...(op.reviewStatus ? { reviewStatus: op.reviewStatus } : {}),
+        ...(op.query ? { query: op.query } : {}),
+      })
+      data = rows.slice(0, op.limit)
+    } else if (op.kind === 'wiki.list') {
+      const res = await bridge.listWikiPages(actor, op.query)
+      data = {
+        pages: res.pages.slice(0, op.limit),
+        ...(res.hits ? { hits: res.hits.slice(0, op.limit) } : {}),
+      }
+    } else if (op.kind === 'wiki.get') {
+      data = await bridge.getWikiPage(actor, op.slug)
+    } else if (op.kind === 'radar.feed') {
+      if (!bridge.listRadarFeed) {
+        throw new ApplicationsError('PLATFORM_MODULE_UNAVAILABLE', '前沿雷达推送服务未启用。', 503)
+      }
+      data = await bridge.listRadarFeed(actor, { status: op.status, limit: op.limit })
+    } else {
+      if (!bridge.listRadarDigests) {
+        throw new ApplicationsError('PLATFORM_MODULE_UNAVAILABLE', '前沿简报服务未启用。', 503)
+      }
+      const digests = await bridge.listRadarDigests(actor)
+      data = digests.slice(0, op.limit)
+    }
+
+    return {
+      kind: op.kind,
+      clinicalFirewallNotice: 'exploratory-research-only',
+      data,
+    }
+  }
+
+  async executePlatformRetrieval(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformRetrievalRequest,
+  ): Promise<AppPlatformRetrievalResponse> {
+    const { capabilities } = this.#resolveReadableAppManifest(actor, appId, input.versionNumber)
+    if (!capabilities.retrieval.enabled) {
+      throw new ApplicationsError(
+        'APP_CAPABILITY_DENIED',
+        `应用 "${appId}" 未声明 capabilities.retrieval.enabled 权限。`,
+        403,
+      )
+    }
+    const bridge = this.#retrievalBridge
+    if (bridge === undefined) {
+      throw new ApplicationsError('PLATFORM_MODULE_UNAVAILABLE', '医学检索模块（retrieval）当前未启用。', 503)
+    }
+
+    const op = input.operation
+    if (op.kind === 'get-section') {
+      const section = bridge.getItemSection(actor, op.itemId, op.locator)
+      if (!section) {
+        throw new ApplicationsError('RETRIEVAL_ITEM_NOT_FOUND', `未找到文献条目 "${op.itemId}"。`, 404)
+      }
+      return { kind: 'get-section', data: section }
+    }
+
+    if (!capabilities.retrieval.allowedModes.includes(op.mode)) {
+      throw new ApplicationsError(
+        'APP_CAPABILITY_DENIED',
+        `应用 "${appId}" 仅允许检索模式 [${capabilities.retrieval.allowedModes.join(', ')}]，不允许 "${op.mode}"。`,
+        403,
+      )
+    }
+    const sanitizedQuery = sanitizeRetrievalQueryForPhi(op.query)
+    if (sanitizedQuery.length === 0) {
+      throw new ApplicationsError('INVALID_RETRIEVAL_QUERY', '去标识化清洗后检索词为空，请输入有效的医学或疾病关键词。', 400)
+    }
+    // Enforce allowExternalProviders: when false, restrict to local fast mode
+    const effectiveMode = !capabilities.retrieval.allowExternalProviders && op.mode !== 'fast'
+      ? 'fast'
+      : op.mode
+    const result = await bridge.search(actor, {
+      query: sanitizedQuery,
+      mode: effectiveMode,
+      scenario: op.scenario,
+      ...(op.providers ? { providers: op.providers } : {}),
+      ...(op.kinds ? { kinds: op.kinds } : {}),
+      limit: op.limit,
+    })
+    return {
+      kind: 'search',
+      sanitizedQuery,
+      data: result,
+    }
+  }
+
+  async executePlatformCompute(
+    actor: ApplicationsActorContext,
+    appId: string,
+    input: AppPlatformComputeRequest,
+  ): Promise<AppPlatformComputeResponse> {
+    const { capabilities } = this.#resolveReadableAppManifest(actor, appId, input.versionNumber)
+    if (!capabilities.compute.enabled) {
+      throw new ApplicationsError(
+        'APP_CAPABILITY_DENIED',
+        `应用 "${appId}" 未声明 capabilities.compute.enabled 权限。`,
+        403,
+      )
+    }
+    if (!AUTHORIZED_COMPUTE_ROLES.has(actor.roleCode)) {
+      throw new ApplicationsError('COMPUTE_FORBIDDEN', `当前岗位 "${actor.roleCode}" 无权读取计算作业状态。`, 403)
+    }
+    const bridge = this.#computeBridge
+    if (bridge === undefined) {
+      throw new ApplicationsError('PLATFORM_MODULE_UNAVAILABLE', '计算引擎模块（compute）当前未启用。', 503)
+    }
+
+    const op = input.operation
+    const computeScopes = new Set(capabilities.compute.scopes)
+    if ((op.kind === 'jobs.list' || op.kind === 'jobs.detail') && !computeScopes.has('jobs')) {
+      throw new ApplicationsError('APP_CAPABILITY_DENIED', `应用 "${appId}" 未声明 compute.scopes 包含 "jobs"。`, 403)
+    }
+    if (op.kind === 'jobs.list') {
+      const res = bridge.listJobs(actor, {
+        ...(op.status ? { status: op.status } : {}),
+        ...(op.kindFilter ? { kind: op.kindFilter } : {}),
+        ...(op.providerKind ? { providerKind: op.providerKind } : {}),
+        limit: op.limit,
+      })
+      return { kind: 'jobs.list', data: redactComputePaths(res) }
+    }
+    if (op.kind === 'jobs.detail') {
+      const res = bridge.getJob(actor, op.jobId)
+      return { kind: 'jobs.detail', data: redactComputePaths(res) }
+    }
+    if (!computeScopes.has('logs')) {
+      throw new ApplicationsError('APP_CAPABILITY_DENIED', `应用 "${appId}" 未声明 compute.scopes 包含 "logs"。`, 403)
+    }
+    const stream = op.stream === 'stdout' || op.stream === 'stderr' ? op.stream : undefined
+    const logs = await bridge.getJobLogs(actor, op.jobId, {
+      cursor: op.cursor,
+      limit: op.limit,
+      ...(stream ? { stream } : {}),
+    })
+    return { kind: 'jobs.logs', data: redactComputePaths(logs) }
   }
 
   async close(): Promise<void> {

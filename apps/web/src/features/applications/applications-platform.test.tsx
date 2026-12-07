@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   APP_MANIFEST_SCHEMA_VERSION,
+  appPlatformCapabilitiesSchema,
   type AnalyticalBatchQueryResponse,
   type AnalyticalModelDescriptor,
   type AppDetailResponse,
@@ -170,10 +171,12 @@ const SAMPLE_APP_DETAIL: AppDetailResponse = {
     runtimeMode: 'host-native',
     allowedRoles: [],
     declaredOperations: [],
+    capabilities: appPlatformCapabilitiesSchema.parse({}),
     clinicalDisclaimer: '仅用于临床仿真分析，不替代正式临床决策。',
     dependencies: {
       openUiLibraryVersion: OPENUI_LIBRARY_VERSION,
       datasetModels: ['specialty_diabetes_cohort'],
+      catalogDatasets: [],
       diseasePackSpecialties: ['cardiology'],
       playbookIds: ['specialty-diabetes-metabolic-panel'],
     },

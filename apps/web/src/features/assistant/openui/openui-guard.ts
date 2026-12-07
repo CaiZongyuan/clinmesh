@@ -9,6 +9,7 @@ import {
   CLINMESH_OPENUI_FORBIDDEN_MEMBER_FIELDS,
   CLINMESH_OPENUI_FORBIDDEN_RAW_RULES,
   CLINMESH_OPENUI_FORBIDDEN_STRING_RULES,
+  isSupportedOpenUiLibraryVersion,
   OPENUI_BUDGETS,
   OPENUI_LIBRARY_VERSION,
   SUPPORTED_OPENUI_LIBRARY_VERSIONS,
@@ -271,7 +272,7 @@ export function checkOpenUiClientGuard(
   const libraryVersion = options.libraryVersion ?? OPENUI_LIBRARY_VERSION
   const issues: OpenUiClientGuardIssue[] = []
 
-  if (!SUPPORTED_OPENUI_LIBRARY_VERSIONS.includes(libraryVersion)) {
+  if (!isSupportedOpenUiLibraryVersion(libraryVersion)) {
     return {
       ok: false,
       unsupportedVersion: true,

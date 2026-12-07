@@ -2,6 +2,10 @@ import {
   analyticalBatchQueryRequestSchema,
   appPackageImportConfirmRequestSchema,
   appPackageImportPreflightRequestSchema,
+  appPlatformAnalyticsRequestSchema,
+  appPlatformComputeRequestSchema,
+  appPlatformResearchRequestSchema,
+  appPlatformRetrievalRequestSchema,
   appTelemetryEventRequestSchema,
   compileAppTsxRequestSchema,
   createAppRequestSchema,
@@ -274,6 +278,58 @@ export function createApplicationsRouter(options: {
       const actor = await resolveActor(context)
       const body = analyticalBatchQueryRequestSchema.parse(await parseJsonBody(context))
       const result = await applications.runBatchQueries(actor, body)
+      return context.json(result)
+    } catch (error) {
+      return handleApplicationsError(context, error)
+    }
+  })
+
+  router.post('/api/apps/v1/apps/:appId/platform/analytics', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = appPlatformAnalyticsRequestSchema.parse(await parseJsonBody(context))
+      const result = await applications.executePlatformAnalytics(actor, context.req.param('appId'), body)
+      return context.json(result)
+    } catch (error) {
+      return handleApplicationsError(context, error)
+    }
+  })
+
+  router.post('/api/apps/v1/apps/:appId/platform/research', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = appPlatformResearchRequestSchema.parse(await parseJsonBody(context))
+      const result = await applications.executePlatformResearch(actor, context.req.param('appId'), body)
+      return context.json(result)
+    } catch (error) {
+      return handleApplicationsError(context, error)
+    }
+  })
+
+  router.post('/api/apps/v1/apps/:appId/platform/retrieval', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = appPlatformRetrievalRequestSchema.parse(await parseJsonBody(context))
+      const result = await applications.executePlatformRetrieval(actor, context.req.param('appId'), body)
+      return context.json(result)
+    } catch (error) {
+      return handleApplicationsError(context, error)
+    }
+  })
+
+  router.post('/api/apps/v1/apps/:appId/platform/compute', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = appPlatformComputeRequestSchema.parse(await parseJsonBody(context))
+      const result = await applications.executePlatformCompute(actor, context.req.param('appId'), body)
       return context.json(result)
     } catch (error) {
       return handleApplicationsError(context, error)

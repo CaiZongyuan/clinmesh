@@ -47,7 +47,7 @@ export function AppsSpace({
       entities: {
         appRouteMode: route.mode,
         appId: route.mode === 'gallery' ? null : route.appId,
-        ...(route.mode === 'gallery' ? { appPageId: null, studioTab: null } : {}),
+        ...(route.mode === 'gallery' ? { appPageId: null } : {}),
       },
     })
   }, [reportSpaceView, route.mode, route.mode === 'gallery' ? '' : route.appId])

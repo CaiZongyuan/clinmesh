@@ -17,6 +17,7 @@ import {
   materializeSyntheticBenchmarkResponseSchema,
   mosaicQueryResponseSchema,
   perspectiveVirtualResponseSchema,
+  resolveAnalyticalQueryDatasetKey,
   type AnalyticsColumn,
   type AnalyticsDatasetTarget,
   type MaterializeSyntheticBenchmarkRequest,
@@ -71,6 +72,10 @@ import {
 } from '@clinmesh/data-foundation/storage'
 import { z } from 'zod'
 import type { DataGovernancePort } from '../../data-governance/ports.ts'
+import {
+  isBuiltInSemanticModelId,
+  resolveDatasetKeyToTarget,
+} from '../domain/dataset-key.ts'
 import { AnalyticsError } from '../domain/errors.ts'
 import { MosaicSqlGuardError, validateMosaicSandboxSql } from '../domain/mosaic-sql-guard.ts'
 import {
@@ -80,11 +85,13 @@ import {
 } from '../domain/perspective-view-compiler.ts'
 import {
   compileAnalyticalQueryToDuckDbSql,
+  compileAnalyticalQueryToDuckDbSqlForSpec,
   computeConsolidationKey,
   evaluateAnalyticalQueryInMemory,
   isHisLiveModelId,
   SEMANTIC_MODEL_SPECS,
   sortAnalyticalRows,
+  type DynamicSemanticModelSpec,
   type HisLiveModelId,
   type SemanticModelSpec,
 } from '../domain/semantic-compiler.ts'
@@ -733,17 +740,84 @@ export class AnalyticsQueryEngine {
     includeProfile = false,
   ): Promise<AnalyticalBatchQueryResponse> {
     const batchStarted = performance.now()
-    const needsDuckDb = queries.some(q => SEMANTIC_MODEL_SPECS[q.model].sourceKind === 'duckdb-lakehouse-cohort')
+    const resolvedKeys = queries.map(q => resolveAnalyticalQueryDatasetKey(q))
+    const needsDuckDb = resolvedKeys.some(
+      key => isBuiltInSemanticModelId(key) && SEMANTIC_MODEL_SPECS[key].sourceKind === 'duckdb-lakehouse-cohort',
+    )
     if (needsDuckDb) {
       await this.ensureSpecialtyCohortsReady()
     }
 
-    // Enforce Data Usage Policy Gateway for every distinct model BEFORE cache lookup or scan
-    const checkedModels = new Set<string>()
-    for (const query of queries) {
-      if (!checkedModels.has(query.model)) {
-        checkedModels.add(query.model)
-        this.#assertSemanticModelPolicyAllowed(actor, SEMANTIC_MODEL_SPECS[query.model])
+    // Resolve each distinct dataset key (built-in model or Data Catalog asset) + enforce Policy Gateway BEFORE cache/scan
+    interface ResolvedBatchSource {
+      readonly datasetKey: string
+      readonly spec: DynamicSemanticModelSpec
+      readonly snapshotId: string
+      readonly localFile?: { readonly filePath: string; readonly format: ProfileableDatasetFormat } | undefined
+    }
+    const sourceByKey = new Map<string, ResolvedBatchSource>()
+    for (const key of new Set(resolvedKeys)) {
+      if (isBuiltInSemanticModelId(key)) {
+        const spec = SEMANTIC_MODEL_SPECS[key]
+        this.#assertSemanticModelPolicyAllowed(actor, spec)
+        sourceByKey.set(key, {
+          datasetKey: key,
+          spec,
+          snapshotId: this.#resolveSnapshotId(actor, spec),
+        })
+      } else {
+        const target = resolveDatasetKeyToTarget(key)
+        const resolvedTarget = await this.#resolveDatasetTarget(actor, target)
+        if (resolvedTarget.kind === 'his-live-view') {
+          sourceByKey.set(key, {
+            datasetKey: resolvedTarget.datasetKey,
+            spec: resolvedTarget.spec,
+            snapshotId: resolvedTarget.snapshotKey,
+          })
+        } else {
+          const schema = resolvedTarget.knownSchema
+            ?? (await this.#inspectLocalFileSchema(
+              resolvedTarget.filePath,
+              resolvedTarget.format,
+              resolvedTarget.snapshotKey,
+            ))
+          const catalogAsset = target.assetId
+            ? this.#catalogStore?.getAsset(target.assetId, target.version)
+            : undefined
+          const rawLicense = catalogAsset?.manifest.license
+          const resolvedLicense = typeof rawLicense === 'string'
+            ? rawLicense
+            : (rawLicense?.id ?? 'ClinMesh Zone 2 Catalog Asset')
+          const resolvedAttribution = (typeof rawLicense === 'object' && rawLicense !== null && rawLicense.attribution)
+            ? rawLicense.attribution
+            : resolvedTarget.datasetKey
+          const dynamicSpec: DynamicSemanticModelSpec = {
+            id: resolvedTarget.datasetKey,
+            title: catalogAsset?.manifest.title ?? resolvedTarget.datasetKey,
+            sourceKind: 'catalog-asset',
+            tableName: resolvedTarget.datasetKey,
+            classification: resolvedTarget.classification,
+            nature: resolvedTarget.nature,
+            license: resolvedLicense,
+            attribution: resolvedAttribution,
+            columns: schema.map(c => ({
+              name: c.name,
+              type: c.type,
+              label: c.label ?? c.name,
+              isDimension: c.type !== 'number',
+              isMetric: c.type === 'number',
+            })),
+          }
+          sourceByKey.set(key, {
+            datasetKey: resolvedTarget.datasetKey,
+            spec: dynamicSpec,
+            snapshotId: resolvedTarget.snapshotKey,
+            localFile: {
+              filePath: resolvedTarget.filePath,
+              format: resolvedTarget.format,
+            },
+          })
+        }
       }
     }
 
@@ -753,18 +827,21 @@ export class AnalyticsQueryEngine {
 
     interface PendingQuery {
       readonly query: AnalyticalQueryDefinition
-      readonly spec: SemanticModelSpec
+      readonly datasetKey: string
+      readonly spec: DynamicSemanticModelSpec
       readonly snapshotId: string
       readonly cacheKey: string
       readonly canonicalKey: string
+      readonly localFile?: { readonly filePath: string; readonly format: ProfileableDatasetFormat } | undefined
     }
     const misses: PendingQuery[] = []
 
-    for (const query of queries) {
-      const spec = SEMANTIC_MODEL_SPECS[query.model]
-      const compiled = compileAnalyticalQueryToDuckDbSql(query)
-      const snapshotId = this.#resolveSnapshotId(actor, spec)
-      const cacheKey = this.#buildCacheKey(actor, snapshotId, compiled.canonicalKey, includeProfile)
+    for (let i = 0; i < queries.length; i += 1) {
+      const query = queries[i]!
+      const key = resolvedKeys[i]!
+      const resolved = sourceByKey.get(key)!
+      const compiled = compileAnalyticalQueryToDuckDbSqlForSpec(query, resolved.spec)
+      const cacheKey = this.#buildCacheKey(actor, resolved.snapshotId, compiled.canonicalKey, includeProfile)
       const cached = this.#cache.get(cacheKey)
       if (cached !== undefined) {
         cacheHits += 1
@@ -779,10 +856,12 @@ export class AnalyticsQueryEngine {
       } else {
         misses.push({
           query,
-          spec,
-          snapshotId,
+          datasetKey: resolved.datasetKey,
+          spec: resolved.spec,
+          snapshotId: resolved.snapshotId,
           cacheKey,
           canonicalKey: compiled.canonicalKey,
+          localFile: resolved.localFile,
         })
       }
     }
@@ -790,7 +869,7 @@ export class AnalyticsQueryEngine {
     const consolidationGroups = new Map<string, PendingQuery[]>()
     const standalone: PendingQuery[] = []
     for (const item of misses) {
-      const key = item.spec.sourceKind === 'duckdb-lakehouse-cohort'
+      const key = item.spec.sourceKind === 'duckdb-lakehouse-cohort' || item.spec.sourceKind === 'catalog-asset'
         ? computeConsolidationKey(item.query)
         : null
       if (key === null) {
@@ -806,7 +885,14 @@ export class AnalyticsQueryEngine {
     const standaloneTasks = standalone.map(async (item) => {
       physicalScans += 1
       if (item.spec.sourceKind === 'his-live-view') {
-        const single = this.#executeHisLiveQuery(actor, item.query, item.spec, item.snapshotId, item.cacheKey, includeProfile)
+        const single = this.#executeHisLiveQuery(
+          actor,
+          item.query,
+          item.spec as SemanticModelSpec,
+          item.snapshotId,
+          item.cacheKey,
+          includeProfile,
+        )
         results[item.query.id] = single
         this.#putCache(item.cacheKey, single)
         return
@@ -961,24 +1047,32 @@ export class AnalyticsQueryEngine {
     actor: AnalyticsActorContext,
     group: readonly {
       readonly query: AnalyticalQueryDefinition
-      readonly spec: SemanticModelSpec
+      readonly datasetKey: string
+      readonly spec: DynamicSemanticModelSpec
       readonly snapshotId: string
       readonly cacheKey: string
+      readonly localFile?: { readonly filePath: string; readonly format: ProfileableDatasetFormat } | undefined
     }[],
     includeProfile: boolean,
   ): Promise<AnalyticalQueryResult[]> {
     const first = group[0]!
     const spec = first.spec
-    const store = this.#ensureStore()
-    const snapshot = store.getSnapshot(spec.tableName)
-    if (snapshot === undefined) {
-      throw new AnalyticsError(
-        'DATASET_UNAVAILABLE',
-        `DuckLake specialty cohort snapshot "${spec.tableName}" is unavailable.`,
-        404,
-      )
+    let sourceReaderSql: string
+    if (first.localFile !== undefined) {
+      sourceReaderSql = buildDuckDbReaderSql(first.localFile.format, first.localFile.filePath)
+    } else {
+      const store = this.#ensureStore()
+      const snapshot = store.getSnapshot(spec.tableName)
+      if (snapshot === undefined) {
+        throw new AnalyticsError(
+          'DATASET_UNAVAILABLE',
+          `DuckLake specialty cohort snapshot "${spec.tableName}" is unavailable.`,
+          404,
+        )
+      }
+      const parquetPath = await store.resolveVerifiedParquetPath(snapshot)
+      sourceReaderSql = `read_parquet(${escapeSqlStringLiteral(toDuckDbPath(parquetPath))})`
     }
-    const parquetPath = await store.resolveVerifiedParquetPath(snapshot)
 
     return this.#readPool.run(async () => {
       const started = performance.now()
@@ -989,25 +1083,36 @@ export class AnalyticsQueryEngine {
           'ANALYTICS_QUERY_TIMEOUT',
           'Semantic analytical query',
           async () => {
-            const escapedPath = escapeSqlStringLiteral(toDuckDbPath(parquetPath))
-            await connection.run(`CREATE TEMP TABLE __cm_source AS SELECT * FROM read_parquet(${escapedPath})`)
+            await connection.run(`CREATE TEMP TABLE __cm_source AS SELECT * FROM ${sourceReaderSql}`)
             await connection.run('SET enable_external_access = false')
             await connection.run('SET lock_configuration = true')
 
-            const firstCompiled = compileAnalyticalQueryToDuckDbSql(first.query)
+            const firstCompiled = compileAnalyticalQueryToDuckDbSqlForSpec(first.query, spec)
             const countReader = await connection.runAndReadAll('SELECT COUNT(*) AS n FROM __cm_source')
             const totalN = Number(countReader.getRowObjectsJson()[0]?.n ?? 0)
 
             const missingCounts: Record<string, number> = {}
-            const nullExprs = spec.columns
-              .map(c => `SUM(CASE WHEN "${c.name}" IS NULL THEN 1 ELSE 0 END) AS "${c.name}"`)
-              .join(', ')
-            const nullReader = await connection.runAndReadAll(`SELECT ${nullExprs} FROM __cm_source`)
-            const nullRow = nullReader.getRowObjectsJson()[0] ?? {}
-            for (const col of spec.columns) {
-              const cnt = Number(nullRow[col.name] ?? 0)
-              if (cnt > 0) missingCounts[col.name] = cnt
+            const nullColumns = spec.columns.slice(0, 64)
+            if (nullColumns.length > 0) {
+              const nullExprs = nullColumns
+                .map(c => `SUM(CASE WHEN "${c.name.replaceAll('"', '""')}" IS NULL THEN 1 ELSE 0 END) AS "${c.name.replaceAll('"', '""')}"`)
+                .join(', ')
+              const nullReader = await connection.runAndReadAll(`SELECT ${nullExprs} FROM __cm_source`)
+              const nullRow = nullReader.getRowObjectsJson()[0] ?? {}
+              for (const col of nullColumns) {
+                const cnt = Number(nullRow[col.name] ?? 0)
+                if (cnt > 0) missingCounts[col.name] = cnt
+              }
             }
+
+            const lineageMeta = spec.sourceKind === 'catalog-asset'
+              ? {
+                  classification: spec.classification,
+                  nature: spec.nature ?? 'observed',
+                  license: spec.license,
+                  attribution: spec.attribution,
+                }
+              : this.#resolveLineageMetadata(spec as SemanticModelSpec)
 
             if (group.length > 1) {
               const measureAliases = new Map<string, { alias: string; measure: AnalyticalQueryDefinition['measures'][number] }>()
@@ -1035,14 +1140,15 @@ export class AnalyticsQueryEngine {
               const mergedQuery: AnalyticalQueryDefinition = {
                 id: 'consolidated_scan',
                 title: 'Consolidated Scan',
-                model: first.query.model,
+                ...(first.query.model ? { model: first.query.model } : {}),
+                ...(first.query.datasetKey ? { datasetKey: first.query.datasetKey } : {}),
                 dimensions: first.query.dimensions,
                 measures: mergedMeasures,
                 filters: first.query.filters,
                 orderBy: [],
                 limit: 500,
               }
-              const mergedCompiled = compileAnalyticalQueryToDuckDbSql(mergedQuery)
+              const mergedCompiled = compileAnalyticalQueryToDuckDbSqlForSpec(mergedQuery, spec)
               const mergedParams: readonly DuckDbParamValue[] = mergedCompiled.params
               const reader = await connection.runAndReadAll(mergedCompiled.sql, mergedParams)
               const scannedRows = reader.getRowObjectsJson().map((raw) => {
@@ -1061,11 +1167,10 @@ export class AnalyticsQueryEngine {
               }
               const durationMs = Number((performance.now() - started).toFixed(2))
               const executedAt = new Date().toISOString()
-              const lineageMeta = this.#resolveLineageMetadata(spec)
 
               return group.map((item, idx) => {
                 const localMap = queryMeasureMap[idx]!
-                const compiled = compileAnalyticalQueryToDuckDbSql(item.query)
+                const compiled = compileAnalyticalQueryToDuckDbSqlForSpec(item.query, spec)
                 const projected = scannedRows.map((row) => {
                   const out: Record<string, string | number | boolean | null> = {}
                   for (const dim of item.query.dimensions) out[dim] = row[dim] ?? null
@@ -1083,12 +1188,14 @@ export class AnalyticsQueryEngine {
                   rows: sliced,
                   lineage: {
                     model: spec.id,
-                    sourceKind: spec.sourceKind,
+                    datasetKey: item.datasetKey,
+                    sourceKind: spec.sourceKind === 'catalog-asset' ? 'duckdb-lakehouse-cohort' : spec.sourceKind,
                     tableName: spec.tableName,
                     workspaceId: actor.workspaceId,
                     epoch: actor.epoch,
                     snapshotId: item.snapshotId,
                     classification: lineageMeta.classification,
+                    nature: lineageMeta.nature,
                     license: lineageMeta.license,
                     attribution: lineageMeta.attribution,
                     executedAt,
@@ -1124,19 +1231,20 @@ export class AnalyticsQueryEngine {
                 .slice(0, 2_000)
             }
             const durationMs = Number((performance.now() - started).toFixed(2))
-            const lineageMeta = this.#resolveLineageMetadata(spec)
             return [{
               queryId: first.query.id,
               columns: [...firstCompiled.outputColumns],
               rows,
               lineage: {
                 model: spec.id,
-                sourceKind: spec.sourceKind,
+                datasetKey: first.datasetKey,
+                sourceKind: spec.sourceKind === 'catalog-asset' ? 'duckdb-lakehouse-cohort' : spec.sourceKind,
                 tableName: spec.tableName,
                 workspaceId: actor.workspaceId,
                 epoch: actor.epoch,
                 snapshotId: first.snapshotId,
                 classification: lineageMeta.classification,
+                nature: lineageMeta.nature,
                 license: lineageMeta.license,
                 attribution: lineageMeta.attribution,
                 executedAt: new Date().toISOString(),

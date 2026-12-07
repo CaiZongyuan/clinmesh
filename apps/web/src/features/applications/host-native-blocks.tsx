@@ -1,6 +1,8 @@
 import type {
   AnalyticalQueryResult,
   AppBlock,
+  AppPlatformAvailability,
+  AppPlatformCapabilities,
 } from '@clinmesh/contracts/applications'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -14,10 +16,13 @@ import { useQuery } from '@tanstack/react-query'
 import {
   ActivityIcon,
   BookOpenIcon,
+  DatabaseIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  FlaskConicalIcon,
   InfoIcon,
   MessageSquareIcon,
+  RefreshCwIcon,
   SearchIcon,
   ShieldAlertIcon,
   SparklesIcon,
@@ -25,7 +30,12 @@ import {
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { LazyOpenUiWidgetRenderer } from '../assistant/index.ts'
 import { buildVegaLiteSpec, exportRowsToCsv, triggerLocalDownload } from './app-offline-export.ts'
-import { runBatchAnalyticalQueries } from './applications-api.ts'
+import {
+  executeAppPlatformAnalytics,
+  executeAppPlatformResearch,
+  executeAppPlatformRetrieval,
+  runBatchAnalyticalQueries,
+} from './applications-api.ts'
 import { SandboxTsxAppFrame } from './sandbox-tsx-frame.tsx'
 
 const LazyAppChartCanvas = lazy(() => import('./app-chart-canvas.tsx'))
@@ -37,6 +47,8 @@ export interface HostNativeBlockContext {
   readonly roleCode: string
   readonly locale: 'zh-CN' | 'en-US'
   readonly compiledBundleHtml: string | null
+  readonly capabilities?: AppPlatformCapabilities | undefined
+  readonly platformAvailability?: AppPlatformAvailability | undefined
   readonly effectiveAllowedOperations: readonly string[]
   readonly queryResults: Readonly<Record<string, AnalyticalQueryResult>>
   readonly queriesLoading: boolean
@@ -136,8 +148,9 @@ function PivotBlockCard({
     return dims
   }, [colDim, rowDim])
 
+  const pivotDatasetKey = block.datasetKey ?? block.model ?? 'specialty_diabetes_cohort'
   const pivotQuery = useQuery({
-    queryKey: ['app-pivot', ctx.appId, ctx.workspaceId, ctx.epoch, block.id, block.model, dimensions, activeMeasure],
+    queryKey: ['app-pivot', ctx.appId, ctx.workspaceId, ctx.epoch, block.id, pivotDatasetKey, dimensions, activeMeasure],
     queryFn: ({ signal }) => runBatchAnalyticalQueries(
       {
         appId: ctx.appId,
@@ -145,7 +158,7 @@ function PivotBlockCard({
         queries: [{
           id: `pivot_${block.id}`,
           title: block.title,
-          model: block.model,
+          ...(block.datasetKey ? { datasetKey: block.datasetKey } : { model: block.model ?? 'specialty_diabetes_cohort' }),
           dimensions,
           measures: [activeMeasure],
           filters: [],
@@ -386,6 +399,461 @@ function DataTableBlockCard({
   )
 }
 
+function DatasetExplorerBlockCard({
+  block,
+  ctx,
+}: {
+  readonly block: Extract<AppBlock, { type: 'dataset-explorer' }>
+  readonly ctx: HostNativeBlockContext
+}): React.JSX.Element {
+  const zh = ctx.locale === 'zh-CN'
+  const [selectedDatasetKey, setSelectedDatasetKey] = useState(block.datasetKey)
+
+  const canSwitchDataset = block.switchableDatasetKeys.length > 0
+  const datasetsQuery = useQuery({
+    queryKey: ['app-platform-datasets', ctx.appId, ctx.workspaceId, ctx.epoch],
+    enabled: canSwitchDataset,
+    queryFn: ({ signal }) => executeAppPlatformAnalytics(
+      ctx.appId,
+      { operation: { kind: 'list-datasets' } },
+      signal,
+    ),
+    retry: false,
+  })
+
+  const explorerQuery = useQuery({
+    queryKey: ['app-dataset-explorer', ctx.appId, ctx.workspaceId, ctx.epoch, block.id, selectedDatasetKey, block.defaultView],
+    queryFn: ({ signal }) => {
+      if (block.defaultView === 'mosaic' && block.mosaicSql) {
+        return executeAppPlatformAnalytics(
+          ctx.appId,
+          {
+            operation: {
+              kind: 'mosaic',
+              datasetKey: selectedDatasetKey,
+              sql: block.mosaicSql,
+              maxRows: 100,
+            },
+          },
+          signal,
+        )
+      }
+      return executeAppPlatformAnalytics(
+        ctx.appId,
+        {
+          operation: {
+            kind: 'perspective',
+            datasetKey: selectedDatasetKey,
+            viewConfig: block.perspectiveConfig ?? {
+              groupBy: [],
+              splitBy: [],
+              columns: [],
+              aggregates: {},
+              filters: [],
+              sort: [],
+              limit: 50,
+              offset: 0,
+            },
+          },
+        },
+        signal,
+      )
+    },
+    retry: false,
+  })
+
+  const availableDatasets = datasetsQuery.data?.kind === 'list-datasets' ? datasetsQuery.data.datasets : []
+  const switchOptions = useMemo(() => {
+    const allowed = new Set([block.datasetKey, ...block.switchableDatasetKeys])
+    const filtered = availableDatasets.filter(ds => allowed.has(ds.datasetKey))
+    if (filtered.length > 0) return filtered
+    return [...allowed].map(key => ({ datasetKey: key, title: key, nature: 'reference' }))
+  }, [availableDatasets, block.datasetKey, block.switchableDatasetKeys])
+  const tableData = useMemo(() => {
+    const res = explorerQuery.data
+    if (!res) return { columns: [] as string[], rows: [] as Record<string, unknown>[], nature: undefined as string | undefined, totalRows: 0 }
+    if (res.kind === 'mosaic') {
+      return {
+        columns: res.result.schema.map(c => c.name),
+        rows: res.result.rows,
+        nature: res.result.nature,
+        totalRows: res.result.rowCount,
+      }
+    }
+    if (res.kind === 'perspective') {
+      const colNames = res.result.schema.map(c => c.name)
+      const colMap = res.result.columns ?? {}
+      const count = res.result.rowCount
+      const rows: Record<string, unknown>[] = []
+      for (let i = 0; i < Math.min(count, 50); i += 1) {
+        const row: Record<string, unknown> = {}
+        for (const col of colNames) {
+          row[col] = colMap[col]?.[i] ?? null
+        }
+        rows.push(row)
+      }
+      return {
+        columns: colNames,
+        rows,
+        nature: res.result.nature,
+        totalRows: res.result.totalRowsEstimate,
+      }
+    }
+    return { columns: [], rows: [], nature: undefined, totalRows: 0 }
+  }, [explorerQuery.data])
+
+  return (
+    <Card data-cm-app-block={block.id} data-testid={`app-block-dataset-explorer-${block.id}`}>
+      <CardHeader className="pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <DatabaseIcon aria-hidden="true" className="size-4 text-info" />
+            <div>
+              <CardTitle className="text-sm">{block.title}</CardTitle>
+              {block.description ? <CardDescription className="text-xs">{block.description}</CardDescription> : null}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tableData.nature ? (
+              <Badge className="font-mono text-[10px]" variant={tableData.nature === 'observed' ? 'default' : 'outline'}>
+                {tableData.nature}
+              </Badge>
+            ) : null}
+            <Badge className="font-mono text-[10px]" variant="secondary">
+              {selectedDatasetKey}
+            </Badge>
+            <Button onClick={() => void explorerQuery.refetch()} size="xs" type="button" variant="ghost">
+              <RefreshCwIcon aria-hidden="true" className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+        {canSwitchDataset && switchOptions.length > 1 ? (
+          <div className="mt-2 flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">{zh ? '切换数据集' : 'Dataset'}</span>
+            <Select onValueChange={v => { if (v) setSelectedDatasetKey(v) }} value={selectedDatasetKey}>
+              <SelectTrigger className="h-7 w-72 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {switchOptions.map(ds => (
+                  <SelectItem key={ds.datasetKey} value={ds.datasetKey}>
+                    {ds.title} ({ds.nature})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        ) : null}
+      </CardHeader>
+      <CardContent>
+        {explorerQuery.isError ? (
+          <Alert variant="destructive">
+            <ShieldAlertIcon aria-hidden="true" className="size-4" />
+            <AlertTitle className="text-xs">{zh ? '数据集探索查询受限或失败' : 'Dataset query failed'}</AlertTitle>
+            <AlertDescription className="text-xs">
+              {explorerQuery.error instanceof Error ? explorerQuery.error.message : String(explorerQuery.error)}
+            </AlertDescription>
+          </Alert>
+        ) : explorerQuery.isLoading ? (
+          <div className="py-6 text-center text-xs text-muted-foreground">
+            {zh ? '正在经共享分析网关加载队列探索视图…' : 'Loading dataset explorer via shared analytics gateway…'}
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border" style={{ maxHeight: block.heightPx }}>
+            <Table className="text-xs">
+              <TableHeader>
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  {tableData.columns.map(col => (
+                    <TableHead className="font-semibold" key={col}>{col}</TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {tableData.rows.length === 0 ? (
+                  <TableRow>
+                    <TableCell className="py-6 text-center text-muted-foreground" colSpan={Math.max(1, tableData.columns.length)}>
+                      {zh ? '暂无记录' : 'No records'}
+                    </TableCell>
+                  </TableRow>
+                ) : tableData.rows.map((row, idx) => (
+                  <TableRow key={String(idx)}>
+                    {tableData.columns.map(col => (
+                      <TableCell className="font-mono tabular-nums" key={col}>
+                        {formatCellValue(row[col])}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function ResearchEvidenceBlockCard({
+  block,
+  ctx,
+}: {
+  readonly block: Extract<AppBlock, { type: 'research-evidence' }>
+  readonly ctx: HostNativeBlockContext
+}): React.JSX.Element {
+  const zh = ctx.locale === 'zh-CN'
+  const researchQuery = useQuery({
+    queryKey: ['app-research-evidence', ctx.appId, ctx.workspaceId, block.id, block.mode, block.projectId, block.experimentId, block.query],
+    queryFn: ({ signal }) => {
+      if (block.mode === 'project-overview') {
+        return executeAppPlatformResearch(
+          ctx.appId,
+          block.projectId
+            ? { operation: { kind: 'projects.detail', projectId: block.projectId } }
+            : { operation: { kind: 'projects.list' } },
+          signal,
+        )
+      }
+      if (block.mode === 'bundle-summary' && block.experimentId) {
+        return executeAppPlatformResearch(
+          ctx.appId,
+          { operation: { kind: 'bundles.summary', experimentId: block.experimentId } },
+          signal,
+        )
+      }
+      if (block.mode === 'wiki-notes') {
+        return executeAppPlatformResearch(
+          ctx.appId,
+          { operation: { kind: 'wiki.list', ...(block.query ? { query: block.query } : {}), limit: block.limit } },
+          signal,
+        )
+      }
+      return executeAppPlatformResearch(
+        ctx.appId,
+        {
+          operation: {
+            kind: 'evidence.list',
+            ...(block.query ? { query: block.query } : {}),
+            ...(block.reviewStatus ? { reviewStatus: block.reviewStatus } : {}),
+            limit: block.limit,
+          },
+        },
+        signal,
+      )
+    },
+    retry: false,
+  })
+
+  const items = useMemo<Array<{ id: string; title: string; subtitle: string; badge?: string }>>(() => {
+    const raw = researchQuery.data?.data
+    if (!raw) return []
+    const list = Array.isArray(raw)
+      ? raw
+      : (raw && typeof raw === 'object' && Array.isArray((raw as { pages?: unknown[] }).pages))
+          ? (raw as { pages: unknown[] }).pages
+          : (raw && typeof raw === 'object' && 'project' in (raw as Record<string, unknown>))
+              ? [(raw as { project: unknown }).project]
+              : []
+    return list.slice(0, block.limit).map((entry, idx) => {
+      const rec = entry as Record<string, unknown>
+      return {
+        id: String(rec.id ?? rec.slug ?? idx),
+        title: String(rec.title ?? rec.claim ?? rec.slug ?? '未命名科研记录'),
+        subtitle: String(rec.summary ?? rec.description ?? rec.population ?? rec.sourceLocator ?? '').slice(0, 180),
+        ...(rec.status || rec.reviewStatus ? { badge: String(rec.status ?? rec.reviewStatus) } : {}),
+      }
+    })
+  }, [block.limit, researchQuery.data?.data])
+
+  return (
+    <Card data-cm-app-block={block.id} data-testid={`app-block-research-evidence-${block.id}`}>
+      <CardHeader className="pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FlaskConicalIcon aria-hidden="true" className="size-4 text-primary" />
+            <div>
+              <CardTitle className="text-sm">{block.title}</CardTitle>
+              {block.description ? <CardDescription className="text-xs">{block.description}</CardDescription> : null}
+            </div>
+          </div>
+          <Badge className="text-[10px]" variant="outline">
+            {zh ? '探索性科研层 · 与临床规则隔离' : 'Exploratory Research Only'}
+          </Badge>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-2.5">
+        <Alert>
+          <InfoIcon aria-hidden="true" className="size-4" />
+          <AlertDescription className="text-[11px]">
+            {zh
+              ? '临床知识防火墙：本区块内容来自工作区探索性科研库（exploratory-research-only），仅供科研复盘与循证参考，不自动写入临床规则。'
+              : 'Clinical Knowledge Firewall: Content is exploratory-research-only and never mutates clinical CDS rules.'}
+          </AlertDescription>
+        </Alert>
+        {researchQuery.isError ? (
+          <Alert variant="destructive">
+            <ShieldAlertIcon aria-hidden="true" className="size-4" />
+            <AlertDescription className="text-xs">
+              {researchQuery.error instanceof Error ? researchQuery.error.message : String(researchQuery.error)}
+            </AlertDescription>
+          </Alert>
+        ) : researchQuery.isLoading ? (
+          <div className="py-4 text-center text-xs text-muted-foreground">
+            {zh ? '正在加载科研工作室数据…' : 'Loading research data…'}
+          </div>
+        ) : items.length === 0 ? (
+          <div className="rounded-lg border border-dashed py-6 text-center text-xs text-muted-foreground">
+            {zh ? '当前工作区暂无匹配科研记录，可在 /research 创建课题或沉淀 PICO 证据。' : 'No research items yet.'}
+          </div>
+        ) : (
+          <div className="divide-y rounded-lg border">
+            {items.map(item => (
+              <div className="space-y-1 p-3" key={item.id}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">{item.title}</span>
+                  {item.badge ? <Badge className="text-[10px]" variant="secondary">{item.badge}</Badge> : null}
+                </div>
+                {item.subtitle ? <p className="text-[11px] text-muted-foreground">{item.subtitle}</p> : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function RetrievalFeedBlockCard({
+  block,
+  ctx,
+}: {
+  readonly block: Extract<AppBlock, { type: 'retrieval-feed' }>
+  readonly ctx: HostNativeBlockContext
+}): React.JSX.Element {
+  const zh = ctx.locale === 'zh-CN'
+  const [queryInput, setQueryInput] = useState(block.defaultQuery ?? '')
+  const [activeQuery, setActiveQuery] = useState(block.defaultQuery ?? '')
+
+  const retrievalQuery = useQuery<{ readonly data: unknown }>({
+    queryKey: ['app-retrieval-feed', ctx.appId, ctx.workspaceId, block.id, block.source, activeQuery, block.mode, block.scenario, block.radarStatus],
+    enabled: block.source !== 'search' || activeQuery.trim().length > 0,
+    queryFn: async ({ signal }) => {
+      if (block.source === 'radar-feed') {
+        return executeAppPlatformResearch(
+          ctx.appId,
+          { operation: { kind: 'radar.feed', status: block.radarStatus, limit: block.limit } },
+          signal,
+        )
+      }
+      if (block.source === 'radar-digests') {
+        return executeAppPlatformResearch(
+          ctx.appId,
+          { operation: { kind: 'radar.digests', limit: block.limit } },
+          signal,
+        )
+      }
+      return executeAppPlatformRetrieval(
+        ctx.appId,
+        {
+          operation: {
+            kind: 'search',
+            query: activeQuery.trim(),
+            mode: block.mode,
+            scenario: block.scenario,
+            ...(block.providers ? { providers: block.providers } : {}),
+            ...(block.kinds ? { kinds: block.kinds } : {}),
+            limit: block.limit,
+          },
+        },
+        signal,
+      )
+    },
+    retry: false,
+  })
+
+  const hits = useMemo(() => {
+    const raw = retrievalQuery.data?.data
+    if (Array.isArray(raw)) return raw as Array<Record<string, unknown>>
+    const data = raw as { hits?: Array<Record<string, unknown>> } | undefined
+    return Array.isArray(data?.hits) ? data.hits : []
+  }, [retrievalQuery.data?.data])
+
+  return (
+    <Card data-cm-app-block={block.id} data-testid={`app-block-retrieval-feed-${block.id}`}>
+      <CardHeader className="pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BookOpenIcon aria-hidden="true" className="size-4 text-info" />
+            <div>
+              <CardTitle className="text-sm">{block.title}</CardTitle>
+              {block.description ? <CardDescription className="text-xs">{block.description}</CardDescription> : null}
+            </div>
+          </div>
+          <Badge className="font-mono text-[10px]" variant="outline">
+            {block.mode} · {block.scenario}
+          </Badge>
+        </div>
+        {block.allowUserQuery ? (
+          <div className="mt-2 flex items-center gap-2">
+            <Input
+              aria-label={zh ? '去标识化医学检索关键词' : 'De-identified medical search query'}
+              className="h-8 flex-1 text-xs"
+              onChange={e => setQueryInput(e.currentTarget.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && queryInput.trim()) setActiveQuery(queryInput.trim())
+              }}
+              placeholder={zh ? '输入疾病/药品/指南关键词（严禁包含患者姓名/身份证/手机号）…' : 'Enter de-identified clinical query…'}
+              value={queryInput}
+            />
+            <Button
+              disabled={!queryInput.trim() || retrievalQuery.isFetching}
+              onClick={() => setActiveQuery(queryInput.trim())}
+              size="xs"
+              type="button"
+              variant="secondary"
+            >
+              <SearchIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '检索' : 'Search'}</span>
+            </Button>
+          </div>
+        ) : null}
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {retrievalQuery.isError ? (
+          <Alert variant="destructive">
+            <ShieldAlertIcon aria-hidden="true" className="size-4" />
+            <AlertDescription className="text-xs">
+              {retrievalQuery.error instanceof Error ? retrievalQuery.error.message : String(retrievalQuery.error)}
+            </AlertDescription>
+          </Alert>
+        ) : retrievalQuery.isLoading ? (
+          <div className="py-4 text-center text-xs text-muted-foreground">
+            {zh ? '正在检索本地指南库与授权医学文献…' : 'Searching medical guidelines & literature…'}
+          </div>
+        ) : hits.length === 0 ? (
+          <div className="rounded-lg border border-dashed py-6 text-center text-xs text-muted-foreground">
+            {zh ? '暂未命中相关指南或文献，请调整关键词后重试。' : 'No matching medical guidelines or papers found.'}
+          </div>
+        ) : (
+          <div className="divide-y rounded-lg border">
+            {hits.slice(0, block.limit).map((hit, idx) => (
+              <div className="space-y-1 p-3" key={String(hit.itemId ?? idx)}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">{String(hit.title ?? '未命名文献')}</span>
+                  <div className="flex items-center gap-1">
+                    {hit.jurisdiction ? <Badge className="text-[10px]" variant="outline">{String(hit.jurisdiction)}</Badge> : null}
+                    {hit.sourceName ? <Badge className="text-[10px]" variant="secondary">{String(hit.sourceName)}</Badge> : null}
+                  </div>
+                </div>
+                {hit.snippet ? <p className="line-clamp-2 text-[11px] text-muted-foreground">{String(hit.snippet)}</p> : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 export function HostNativeAppBlock({
   block,
   ctx,
@@ -520,6 +988,15 @@ export function HostNativeAppBlock({
     case 'pivot':
       return <PivotBlockCard block={block} ctx={ctx} />
 
+    case 'dataset-explorer':
+      return <DatasetExplorerBlockCard block={block} ctx={ctx} />
+
+    case 'research-evidence':
+      return <ResearchEvidenceBlockCard block={block} ctx={ctx} />
+
+    case 'retrieval-feed':
+      return <RetrievalFeedBlockCard block={block} ctx={ctx} />
+
     case 'openui':
       return (
         <Card data-cm-app-block={block.id} data-cm-app-openui-block="true">
@@ -625,6 +1102,7 @@ export function HostNativeAppBlock({
         <SandboxTsxAppFrame
           appId={ctx.appId}
           bundleHtml={ctx.compiledBundleHtml}
+          capabilities={ctx.capabilities}
           epoch={ctx.epoch}
           locale={ctx.locale}
           minHeightPx={block.minHeightPx}
@@ -632,6 +1110,7 @@ export function HostNativeAppBlock({
           onOpenAssistant={ctx.onOpenAssistant}
           onReadPlaybook={ctx.onReadPlaybook}
           onRuntimeError={ctx.onSandboxError}
+          platformAvailability={ctx.platformAvailability}
           roleCode={ctx.roleCode}
           title={block.title}
           workspaceId={ctx.workspaceId}
