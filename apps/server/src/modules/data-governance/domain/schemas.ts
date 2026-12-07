@@ -13,7 +13,7 @@ import {
   type ModuleLayer,
   type ModuleTier,
   type ModuleWorld,
-} from '../../../kernel/runtime-assembly.ts'
+} from '../../../kernel/module-catalog.ts'
 
 export type DataGovernanceErrorStatus = 400 | 403 | 404 | 409 | 500 | 502 | 503
 

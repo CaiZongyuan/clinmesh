@@ -6,17 +6,19 @@ import {
   CLINMESH_MODULE_IDS,
   MODULE_LAYER_MAP,
   clinMeshModuleIdSchema,
-  createDefaultRuntimeAssemblyProfile,
   getClinMeshModuleCatalogEntry,
   isClinMeshModuleId,
-  runtimeAssemblyProfileSchema,
-  type BootRollbackRecord,
   type ClinMeshModuleCatalogEntry,
   type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type ModuleLayer,
   type ModuleTier,
   type ModuleWorld,
+} from './module-catalog.ts'
+import {
+  createDefaultRuntimeAssemblyProfile,
+  runtimeAssemblyProfileSchema,
+  type BootRollbackRecord,
   type RuntimeAssemblyProfile,
   type RuntimeAssemblyStore,
 } from './runtime-assembly.ts'

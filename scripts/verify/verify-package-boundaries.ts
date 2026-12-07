@@ -6,7 +6,7 @@ import ts from 'typescript'
 import {
   CLINMESH_MODULE_CATALOG,
   type ModuleLayer,
-} from '../../apps/server/src/kernel/runtime-assembly.ts'
+} from '../../apps/server/src/kernel/module-catalog.ts'
 import {
   TABLE_OWNERSHIP_MANIFEST,
   TABLE_PREFIX_OWNERSHIP,
@@ -81,6 +81,7 @@ export interface SourceSignals {
 export interface ParsedOwnershipManifest {
   readonly tables: Readonly<Record<string, TableOwnershipEntry>>
   readonly prefixes: readonly TablePrefixOwnershipEntry[]
+  readonly parseErrors: readonly string[]
 }
 
 export interface BoundaryVerificationResult {
@@ -492,25 +493,49 @@ export function parseTableOwnershipManifestSource(
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const tables: Record<string, TableOwnershipEntry> = {}
   const prefixes: TablePrefixOwnershipEntry[] = []
+  const parseErrors: string[] = []
 
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
       const init = unwrapExpression(node.initializer)
       if (node.name.text === 'TABLE_OWNERSHIP_MANIFEST' && ts.isObjectLiteralExpression(init)) {
         for (const prop of init.properties) {
-          if (!ts.isPropertyAssignment(prop)) continue
+          if (!ts.isPropertyAssignment(prop)) {
+            const line = getLineNumber(sourceFile, prop.getStart(sourceFile))
+            parseErrors.push(
+              `apps/server/src/kernel/table-ownership.ts:${line}: TABLE_OWNERSHIP_MANIFEST entry must be a static property assignment with a constant string owner`,
+            )
+            continue
+          }
           const tableName = getPropertyKeyName(prop.name)
           const value = unwrapExpression(prop.initializer)
-          if (tableName === undefined || !ts.isObjectLiteralExpression(value)) continue
+          if (tableName === undefined || !ts.isObjectLiteralExpression(value)) {
+            const line = getLineNumber(sourceFile, prop.getStart(sourceFile))
+            parseErrors.push(
+              `apps/server/src/kernel/table-ownership.ts:${line}: TABLE_OWNERSHIP_MANIFEST entry "${tableName ?? '<dynamic>'}" must be an object literal with a constant string owner`,
+            )
+            continue
+          }
           const entry = parseObjectOwnershipEntry(value)
           if (entry !== undefined) {
             tables[tableName.toLowerCase()] = entry
+          } else {
+            const line = getLineNumber(sourceFile, value.getStart(sourceFile))
+            parseErrors.push(
+              `apps/server/src/kernel/table-ownership.ts:${line}: table "${tableName.toLowerCase()}" has missing or non-constant owner (must be a string literal in CLINMESH_MODULE_CATALOG or "kernel")`,
+            )
           }
         }
       } else if (node.name.text === 'TABLE_PREFIX_OWNERSHIP' && ts.isArrayLiteralExpression(init)) {
         for (const element of init.elements) {
           const obj = unwrapExpression(element)
-          if (!ts.isObjectLiteralExpression(obj)) continue
+          if (!ts.isObjectLiteralExpression(obj)) {
+            const line = getLineNumber(sourceFile, element.getStart(sourceFile))
+            parseErrors.push(
+              `apps/server/src/kernel/table-ownership.ts:${line}: TABLE_PREFIX_OWNERSHIP entry must be an object literal with constant prefix and owner`,
+            )
+            continue
+          }
           let prefix: string | undefined
           let owner: string | undefined
           let subModule: string | undefined
@@ -529,6 +554,11 @@ export function parseTableOwnershipManifestSource(
               ...(subModule === undefined ? {} : { subModule }),
               runtimeCreated: true,
             })
+          } else {
+            const line = getLineNumber(sourceFile, obj.getStart(sourceFile))
+            parseErrors.push(
+              `apps/server/src/kernel/table-ownership.ts:${line}: table prefix "${prefix ?? '<dynamic>'}" has missing or non-constant owner (must be a string literal in CLINMESH_MODULE_CATALOG or "kernel")`,
+            )
           }
         }
       }
@@ -537,7 +567,7 @@ export function parseTableOwnershipManifestSource(
   }
 
   visit(sourceFile)
-  return { tables, prefixes }
+  return { tables, prefixes, parseErrors }
 }
 
 function lookupManifestOwner(
@@ -1442,6 +1472,53 @@ function isTestFile(relPath: string): boolean {
   return /\.(?:test|spec|test-fixture|test-support|browser\.fixture)\.[cm]?tsx?$/.test(relPath)
 }
 
+const PACKAGE_JSON_DEPENDENCY_SECTIONS = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+] as const
+
+function verifyPackageJsonDependencies(
+  rootDir: string,
+  relPath: string,
+  forbiddenMatchers: ReadonlyArray<{
+    readonly matches: (depName: string) => boolean
+    readonly message: (section: string, depName: string) => string
+  }>,
+  errors: string[],
+): void {
+  const absPath = resolve(rootDir, relPath)
+  if (!existsSync(absPath)) return
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(absPath, 'utf8'))
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    errors.push(`${relPath}: failed to parse package.json (${detail})`)
+    return
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    errors.push(`${relPath}: package.json root must be a JSON object`)
+    return
+  }
+
+  const manifest = parsed as Record<string, unknown>
+  for (const section of PACKAGE_JSON_DEPENDENCY_SECTIONS) {
+    const deps = manifest[section]
+    if (typeof deps !== 'object' || deps === null || Array.isArray(deps)) continue
+    for (const depName of Object.keys(deps as Record<string, unknown>)) {
+      for (const rule of forbiddenMatchers) {
+        if (rule.matches(depName)) {
+          errors.push(`${relPath}: ${rule.message(section, depName)}`)
+        }
+      }
+    }
+  }
+}
+
 export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationResult {
   const errors: string[] = []
 
@@ -1473,6 +1550,32 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
   ])
   const knownFiles = new Set(allFiles)
 
+  // 0. Enforce workspace package.json dependency boundaries (prevent ghost dependency re-introduction).
+  verifyPackageJsonDependencies(
+    rootDir,
+    'packages/agent-mirage/package.json',
+    [
+      {
+        matches: dep => isWorkspacePackageSpecifier(dep, 'data-foundation'),
+        message: (section, dep) =>
+          `agent-mirage must not declare "${dep}" in ${section} (ghost dependency removed; agent-mirage only depends on @clinmesh/contracts)`,
+      },
+    ],
+    errors,
+  )
+  verifyPackageJsonDependencies(
+    rootDir,
+    'packages/data-foundation/package.json',
+    [
+      {
+        matches: dep => isWorkspacePackageSpecifier(dep, 'agent-mirage') || isMirageSpecifier(dep),
+        message: (section, dep) =>
+          `data-foundation must not declare "${dep}" in ${section} (zero Mirage dependency boundary)`,
+      },
+    ],
+    errors,
+  )
+
   // 1. Resolve table ownership manifest (from rootDir if present, else canonical manifest).
   const manifestPath = resolve(rootDir, 'apps/server/src/kernel/table-ownership.ts')
   const drizzleDir = resolve(rootDir, 'apps/server/drizzle')
@@ -1482,11 +1585,13 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
   let ownershipManifest: ParsedOwnershipManifest = {
     tables: TABLE_OWNERSHIP_MANIFEST,
     prefixes: TABLE_PREFIX_OWNERSHIP,
+    parseErrors: [],
   }
 
   if (hasLocalManifest) {
     const manifestSource = readFileSync(manifestPath, 'utf8')
     ownershipManifest = parseTableOwnershipManifestSource(manifestPath, manifestSource)
+    errors.push(...ownershipManifest.parseErrors)
     for (const [table, entry] of Object.entries(ownershipManifest.tables)) {
       if (!ALLOWED_TABLE_OWNER_IDS.has(entry.owner)) {
         errors.push(

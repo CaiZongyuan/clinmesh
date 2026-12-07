@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CLINMESH_MODULE_IDS, type ClinMeshModuleId } from './runtime-assembly.ts'
+import { CLINMESH_MODULE_IDS, type ClinMeshModuleId } from './module-catalog.ts'
 
 const MIGRATION_FILE_PATTERN = /^\d{4}_[a-z0-9-]+\.sql$/
 

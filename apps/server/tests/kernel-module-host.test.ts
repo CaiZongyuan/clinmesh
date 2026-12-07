@@ -1363,6 +1363,31 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
 
     const byId = new Map(CLINMESH_MODULE_CATALOG.map(entry => [entry.id, entry]))
 
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 1).map(entry => entry.id)).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 2).map(entry => entry.id)).toEqual([
+      'cds',
+      'diagnostics',
+      'pharmacy',
+      'billing',
+      'drg-cn',
+      'outpatient',
+      'inpatient',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 3).map(entry => entry.id)).toEqual([
+      'case-simulation',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 4).map(entry => entry.id)).toEqual([
+      'agent-runtime',
+      'voice',
+      'fhir-interop',
+      'lakehouse',
+      'agent-mirage',
+    ])
+
     expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.tier === 'core').map(entry => entry.id)).toEqual([
       'identity',
       'hospital-catalog',
@@ -1387,6 +1412,12 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     ).toEqual(['case-simulation', 'agent-mirage'])
     for (const entry of CLINMESH_MODULE_CATALOG) {
       expect(entry.worlds).toContain('sandbox')
+    }
+
+    const nonOptionalModules = CLINMESH_MODULE_CATALOG.filter(entry => entry.tier !== 'optional')
+    expect(nonOptionalModules).toHaveLength(11)
+    for (const entry of nonOptionalModules) {
+      expect(entry.disabledRoutePrefixes, entry.id).toEqual([])
     }
 
     expect(byId.get('drg-cn')?.disabledRoutePrefixes).toEqual([

@@ -458,7 +458,7 @@ export const TABLE_OWNERSHIP_MANIFEST = {
     expect(result.errors.some(e => e.includes('schema_migration'))).toBe(false)
   })
 
-  it('rejects table-ownership.ts owners outside CLINMESH_MODULE_CATALOG + kernel', () => {
+  it('rejects table-ownership.ts owners outside CLINMESH_MODULE_CATALOG + kernel and non-constant owners', () => {
     const fixture = createFixture({
       'apps/server/drizzle/0000_init.sql': [
         'CREATE TABLE valid_kernel_table (id TEXT PRIMARY KEY) STRICT;',
@@ -479,10 +479,27 @@ export const TABLE_OWNERSHIP_MANIFEST = {
     })
 
     const result = verifyPackageBoundaries(fixture)
+    expect(result.errors).toHaveLength(2)
     expect(result.errors.some(e => e.includes('typo_owner_table') && e.includes('"billings"'))).toBe(true)
     expect(result.errors.some(e => e.includes('orphan_') && e.includes('"ghost-module"'))).toBe(true)
     expect(result.errors.some(e => e.includes('valid_kernel_table'))).toBe(false)
     expect(result.errors.some(e => e.includes('valid_module_table'))).toBe(false)
+
+    const nonConstantFixture = createFixture({
+      'apps/server/src/kernel/table-ownership.ts': `
+const dynamicOwner = 'billing'
+export const TABLE_PREFIX_OWNERSHIP = [
+  { prefix: 'dyn_', owner: dynamicOwner, runtimeCreated: true },
+] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  dynamic_table: { owner: dynamicOwner },
+} as const
+`,
+    })
+    const nonConstantResult = verifyPackageBoundaries(nonConstantFixture)
+    expect(nonConstantResult.errors).toHaveLength(2)
+    expect(nonConstantResult.errors.some(e => e.includes('dynamic_table') && e.includes('non-constant owner'))).toBe(true)
+    expect(nonConstantResult.errors.some(e => e.includes('dyn_') && e.includes('non-constant owner'))).toBe(true)
   })
 
   it('extracts SQL table references for CTEs, comma-joins, aliased UPDATEs, and DDL while ignoring prose strings', () => {
@@ -697,5 +714,60 @@ export async function loadMirage() {
     expect(errors.some(e => e.startsWith('apps/server/src/domain/order.ts:'))).toBe(true)
     expect(errors.some(e => e.includes('packages/ontology/src/node.ts'))).toBe(false)
     expect(errors.some(e => e.includes('tests/'))).toBe(false)
+  })
+
+  it('rejects ghost @clinmesh/data-foundation declaration in packages/agent-mirage/package.json even without TS imports', () => {
+    const badDepsFixture = createFixture({
+      'packages/agent-mirage/package.json': JSON.stringify({
+        name: '@clinmesh/agent-mirage',
+        dependencies: {
+          '@clinmesh/contracts': 'workspace:*',
+          '@clinmesh/data-foundation': 'workspace:*',
+        },
+      }, null, 2),
+    })
+    const badDepsResult = verifyPackageBoundaries(badDepsFixture)
+    expect(badDepsResult.errors).toHaveLength(1)
+    expect(badDepsResult.errors[0]).toContain('packages/agent-mirage/package.json')
+    expect(badDepsResult.errors[0]).toContain('@clinmesh/data-foundation')
+    expect(badDepsResult.errors[0]).toContain('dependencies')
+
+    const badAllSectionsFixture = createFixture({
+      'packages/agent-mirage/package.json': JSON.stringify({
+        name: '@clinmesh/agent-mirage',
+        devDependencies: { '@clinmesh/data-foundation': 'workspace:*' },
+        peerDependencies: { '@clinmesh/data-foundation': 'workspace:*' },
+        optionalDependencies: { '@clinmesh/data-foundation': 'workspace:*' },
+      }, null, 2),
+      'packages/data-foundation/package.json': JSON.stringify({
+        name: '@clinmesh/data-foundation',
+        dependencies: {
+          '@clinmesh/contracts': 'workspace:*',
+          '@clinmesh/agent-mirage': 'workspace:*',
+        },
+        optionalDependencies: {
+          '@struktoai/mirage-node': '0.1.0-alpha.4',
+        },
+      }, null, 2),
+    })
+    const badAllSectionsResult = verifyPackageBoundaries(badAllSectionsFixture)
+    expect(badAllSectionsResult.errors).toHaveLength(5)
+    expect(badAllSectionsResult.errors.some(e => e.includes('packages/agent-mirage/package.json') && e.includes('devDependencies'))).toBe(true)
+    expect(badAllSectionsResult.errors.some(e => e.includes('packages/agent-mirage/package.json') && e.includes('peerDependencies'))).toBe(true)
+    expect(badAllSectionsResult.errors.some(e => e.includes('packages/agent-mirage/package.json') && e.includes('optionalDependencies'))).toBe(true)
+    expect(badAllSectionsResult.errors.some(e => e.includes('packages/data-foundation/package.json') && e.includes('@clinmesh/agent-mirage'))).toBe(true)
+    expect(badAllSectionsResult.errors.some(e => e.includes('packages/data-foundation/package.json') && e.includes('@struktoai/mirage-node'))).toBe(true)
+
+    const cleanFixture = createFixture({
+      'packages/agent-mirage/package.json': JSON.stringify({
+        name: '@clinmesh/agent-mirage',
+        dependencies: { '@clinmesh/contracts': 'workspace:*' },
+      }, null, 2),
+      'packages/data-foundation/package.json': JSON.stringify({
+        name: '@clinmesh/data-foundation',
+        dependencies: { '@clinmesh/contracts': 'workspace:*' },
+      }, null, 2),
+    })
+    expect(verifyPackageBoundaries(cleanFixture).errors).toEqual([])
   })
 })
