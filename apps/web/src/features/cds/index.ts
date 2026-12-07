@@ -1,7 +1,7 @@
 export { ClinicalOverrideFields, ClinicalQualityBanner, extractClinicalQualityError, InpatientClinicalQualityBanner } from './clinical-quality-banner.tsx'
 export { buildInpatientClinicalScoreRevision, buildOutpatientClinicalScoreRevision, doctorClinicalScoresKey, InpatientVitalsAndScoresDisclosure, OutpatientClinicalScoresDisclosure } from './clinical-scores-panel.tsx'
 export { conditionText, DiseasePackPopover } from './disease-pack-popover.tsx'
-export { diseasePackKeys, invalidateDiseasePackQueries, useClinicalPrompts, useDiseasePacks, useDismissClinicalPrompt, useRefetchDiseasePacksOnChange, useToggleDiseasePack } from './disease-pack-queries.ts'
+export { diseasePackKeys, invalidateDiseasePackQueries, invalidateDiseasePackSubjectQueries, useClinicalPrompts, useDiseasePacks, useDismissClinicalPrompt, useRefetchDiseasePacksOnChange, useToggleDiseasePack } from './disease-pack-queries.ts'
 export { PackDismissedLine, PackDismissForm, PackRowDismissForm, PackSourceTag, packSourceLabel, type PackDismissTarget } from './disease-pack-view.tsx'
 export { InpatientGuidelineTopicsPanel } from './inpatient-guideline-topics.tsx'
 export { PendingIndicationLine } from './pending-indication-line.tsx'

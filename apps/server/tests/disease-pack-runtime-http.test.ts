@@ -450,7 +450,30 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const disabledParsed = diseasePackToggleResponseSchema.parse(await disabledRes.json())
     expect(disabledParsed.data.activationStatus).toBe('inactive')
     expect(disabledParsed.data.manualOverride).toBe('disabled')
+    expect(disabledParsed.data.manualOverrideNote).toBe('临床人工关闭核对')
     expect(disabledParsed.data.manualOverrideVersion).toBe(1)
+
+    const bundleWhileDisabled = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
+    expect(bundleWhileDisabled.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideNote).toBe('临床人工关闭核对')
+
+    // Nurse & medical-records can read inpatient disease packs (200) but cannot toggle (403)
+    const nurseBundle = await fixture.read('ward-nurse', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
+    expect(nurseBundle.packs.some(p => p.packId === 'synthetic-test-syndrome')).toBe(true)
+    const nurseToggle = await fixture.request(
+      'ward-nurse',
+      `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
+      { expectedVersion: 1, overrideMode: 'auto' },
+    )
+    expect(nurseToggle.status).toBe(403)
+
+    const mrBundle = await fixture.read('medical-records', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
+    expect(mrBundle.packs.some(p => p.packId === 'synthetic-test-syndrome')).toBe(true)
+    const mrToggle = await fixture.request(
+      'medical-records',
+      `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
+      { expectedVersion: 1, overrideMode: 'auto' },
+    )
+    expect(mrToggle.status).toBe(403)
 
     // Same-key replay succeeds cleanly without re-executing
     const replayRes = await fixture.request(
@@ -462,14 +485,16 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(replayRes.status).toBe(200)
     expect(diseasePackToggleResponseSchema.parse(await replayRes.json()).data.manualOverrideVersion).toBe(1)
 
-    // Enable again -> version increments to 2 and records stage transition audit
+    // Enable again without note -> version increments to 2, manualOverrideNote omitted, and records stage transition audit
     const enabledRes = await fixture.request(
       'inpatient-doctor',
       `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
       { expectedVersion: 1, overrideMode: 'enabled' },
     )
     expect(enabledRes.status).toBe(200)
-    expect(diseasePackToggleResponseSchema.parse(await enabledRes.json()).data.activationStatus).toBe('active')
+    const enabledParsed = diseasePackToggleResponseSchema.parse(await enabledRes.json())
+    expect(enabledParsed.data.activationStatus).toBe('active')
+    expect(enabledParsed.data.manualOverrideNote).toBeUndefined()
 
     // Stale expectedVersion fails 409
     const staleRes = await fixture.request(
@@ -482,7 +507,22 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     await fixture.restart()
     const afterRestart = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverride).toBe('enabled')
+    expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideNote).toBeUndefined()
     expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideVersion).toBe(2)
+
+    // Restore auto clears manual override, note and resets version to 0
+    const autoRes = await fixture.request(
+      'inpatient-doctor',
+      `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
+      { expectedVersion: 2, overrideMode: 'auto' },
+    )
+    expect(autoRes.status).toBe(200)
+    const autoParsed = diseasePackToggleResponseSchema.parse(await autoRes.json())
+    expect(autoParsed.data.manualOverride).toBeNull()
+    expect(autoParsed.data.manualOverrideNote).toBeUndefined()
+    expect(autoParsed.data.manualOverrideVersion).toBe(0)
+    expect(autoParsed.data.activationStatus).toBe('active')
+    expect(autoParsed.data.activationReason).toBe('trigger-matched')
 
     const auditCount = fixture.runtime.database.driver.prepare(`
       SELECT COUNT(*) AS cnt FROM disease_pack_stage_audit

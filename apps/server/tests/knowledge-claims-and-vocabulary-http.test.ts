@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { conceptVocabularyCatalogResponseSchema } from '@clinmesh/contracts/concept-vocabulary'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import {
@@ -802,5 +802,52 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       diseasePackKnowledgeEvaluationSchema,
     )
     expect(current.claims.some(c => c.anchorValid && c.active)).toBe(true)
+  })
+
+  it('deduplicates guideline readReferences per request in KnowledgeSemanticService and honors in-memory proxy retractions on the next request', async () => {
+    const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
+    const stay = await fixture.preparePciAdmission([])
+    const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
+
+    const originalReadReferences = GuidelineCorpus.prototype.readReferences
+    const seenKeys: string[] = []
+    let simulateRetracted = false
+    const spy = vi.spyOn(GuidelineCorpus.prototype, 'readReferences').mockImplementation(function (this: GuidelineCorpus, references, options) {
+      for (const ref of references) {
+        seenKeys.push(JSON.stringify([options?.population ?? null, ref.sourceId, ref.version, ref.sha256, ref.page]))
+      }
+      if (simulateRetracted) {
+        return {
+          guidelines: [],
+          missing: references.map(ref => ({ page: ref.page, reason: 'simulated-in-memory-retraction', sourceId: ref.sourceId, status: 'withheld' as const })),
+          revision: 'simulated-retracted',
+        }
+      }
+      return originalReadReferences.call(this, references, options)
+    })
+
+    try {
+      const first = await fixture.read(
+        'inpatient-doctor',
+        `${stay.path}/disease-packs/synthetic-test-syndrome/knowledge?asOf=${encodeURIComponent(scenario.virtualTime)}&recheckLatest=true`,
+        diseasePackKnowledgeEvaluationSchema,
+      )
+      expect(first.claims.some(c => c.anchorValid && c.active)).toBe(true)
+      expect(seenKeys.length).toBeGreaterThan(0)
+      // baselineEval + latestEval share the same adult population and request-scoped read cache -> zero duplicate reads
+      expect(seenKeys.length).toBe(new Set(seenKeys).size)
+
+      // Flip in-memory retraction between requests -> next request must immediately reject all anchored claims
+      simulateRetracted = true
+      const second = await fixture.read(
+        'inpatient-doctor',
+        `${stay.path}/disease-packs/synthetic-test-syndrome/knowledge`,
+        diseasePackKnowledgeEvaluationSchema,
+      )
+      expect(second.claims.length).toBeGreaterThan(0)
+      expect(second.claims.every(c => c.anchorValid === false && c.active === false)).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

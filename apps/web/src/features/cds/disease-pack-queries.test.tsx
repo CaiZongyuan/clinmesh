@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   diseasePackKeys,
   invalidateDiseasePackQueries,
+  invalidateDiseasePackSubjectQueries,
   useClinicalPrompts,
   useDiseasePacks,
   useDismissClinicalPrompt,
@@ -134,48 +135,171 @@ describe('disease pack write hooks', () => {
     client.setQueryData(['unrelated'], 1)
   }
 
-  it('toggle posts with an idempotency key and invalidates only this subject on success', async () => {
-    const entry = {
-      activationReason: 'manual-disabled', activationStatus: 'inactive', allowedTools: [], currentStageId: null, forbiddenActions: [], localizations: {},
-      manualOverride: 'disabled', manualOverrideVersion: 2, matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: [], matchedTriggers: [],
-      packId: 'p-1', packType: 'full', readinessTasks: [], recognitionCard: null, specialty: 'cardiology', stages: [], status: 'active', titleEn: 'T', titleZh: '某专病包', version: '1',
+  it('toggle posts with an idempotency key, immediately patches packs without blocking on slow refetches, and invalidates ripple queries for this subject only', async () => {
+    const initialEntry = {
+      activationReason: 'trigger-matched' as const, activationStatus: 'active' as const, allowedTools: [], currentStageId: null, forbiddenActions: [], localizations: {},
+      manualOverride: null, manualOverrideVersion: 1, matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: ['t-1'], matchedTriggers: [],
+      packId: 'p-1', packType: 'full' as const, readinessTasks: [], recognitionCard: null, specialty: 'cardiology', stages: [], status: 'active' as const, titleEn: 'T', titleZh: '某专病包', version: '1',
     }
-    const { client, urls, wrapper } = setup(url => url.endsWith('/toggle') ? { auditId: 'a', data: entry, effects: [], requestId: 'r', warnings: [] } : undefined)
-    seed(client)
+    const updatedEntry = {
+      ...initialEntry,
+      activationReason: 'manual-disabled' as const,
+      activationStatus: 'inactive' as const,
+      manualOverride: 'disabled' as const,
+      manualOverrideNote: '本次不需要',
+      manualOverrideVersion: 2,
+    }
+    let releaseSlowRefetch!: () => void
+    const slowRefetch = new Promise<void>(resolve => { releaseSlowRefetch = resolve })
+    const { client, urls, wrapper } = setup()
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push({ body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers as Record<string, string>, method: init?.method ?? 'GET', url })
+      if (url.endsWith('/toggle')) {
+        return Response.json({ auditId: 'a', data: updatedEntry, effects: [], requestId: 'r', warnings: [] })
+      }
+      await slowRefetch
+      if (url.includes('/clinical-prompts')) return Response.json(prompts)
+      if (url.endsWith('/disease-packs')) return Response.json({ ...runtime, packs: [updatedEntry] })
+      return Response.json({})
+    }))
+    client.setQueryData(diseasePackKeys.packs(scope, target), { ...runtime, packs: [initialEntry] })
+    client.setQueryData(diseasePackKeys.prompts(scope, target, {}), prompts)
+    client.setQueryData([...scope, target.admissionId, 'clinical-scores'], { scores: [] })
+    client.setQueryData([...scope, target.admissionId, 'guideline-topics'], { items: [] })
+    client.setQueryData(diseasePackKeys.packs(scope, other), runtime)
+    client.setQueryData([...scope, other.admissionId, 'clinical-scores'], { scores: [] })
+    client.setQueryData(['unrelated'], 1)
+
     const { result } = renderHook(() => useToggleDiseasePack(target, scope), { wrapper })
-    await act(async () => { await result.current.mutateAsync({ expectedVersion: 1, overrideMode: 'disabled', packId: 'p-1' }).catch(() => undefined) })
+    // Must resolve IMMEDIATELY even while slowRefetch is still pending!
+    await act(async () => {
+      await result.current.mutateAsync({ expectedVersion: 1, note: '本次不需要', overrideMode: 'disabled', packId: 'p-1' })
+    })
+    expect(result.current.isPending).toBe(false)
     const post = urls.find(u => u.method === 'POST')
     expect(post?.url).toBe('/api/his/v1/inpatient/admissions/adm-1/disease-packs/p-1/toggle')
     expect(post?.headers?.['idempotency-key']).toMatch(/.{8,}/)
-    expect(post?.body).toEqual({ input: { expectedVersion: 1, overrideMode: 'disabled' } })
+    expect(post?.body).toEqual({ input: { expectedVersion: 1, note: '本次不需要', overrideMode: 'disabled' } })
+    const patched = client.getQueryData<{ packs: Array<typeof updatedEntry> }>(diseasePackKeys.packs(scope, target))
+    expect(patched?.packs[0]).toMatchObject({ activationStatus: 'inactive', manualOverride: 'disabled', manualOverrideNote: '本次不需要', manualOverrideVersion: 2 })
     expect(client.getQueryState(diseasePackKeys.packs(scope, target))?.isInvalidated).toBe(true)
+    expect(client.getQueryState([...scope, target.admissionId, 'clinical-scores'])?.isInvalidated).toBe(true)
+    expect(client.getQueryState([...scope, target.admissionId, 'guideline-topics'])?.isInvalidated).toBe(true)
     expect(client.getQueryState(diseasePackKeys.packs(scope, other))?.isInvalidated).toBe(false)
+    expect(client.getQueryState([...scope, other.admissionId, 'clinical-scores'])?.isInvalidated).toBe(false)
+    expect(client.getQueryState(['unrelated'])?.isInvalidated).toBe(false)
+    releaseSlowRefetch()
   })
 
-  it('invalidateDiseasePackQueries touches this subject only', () => {
+  it('invalidateDiseasePackQueries touches this subject (plus clinical-scores and guideline-topics) only', () => {
     const { client } = setup()
     seed(client)
+    client.setQueryData([...scope, target.admissionId, 'clinical-scores'], { scores: [] })
+    client.setQueryData([...scope, target.admissionId, 'guideline-topics'], { items: [] })
+    client.setQueryData([...scope, other.admissionId, 'clinical-scores'], { scores: [] })
+    const opScope = 'outpatient-page-scope'
+    const opTarget = { caseId: 'case-1', kind: 'outpatient' } as const
+    client.setQueryData(['doctor-clinical-scores', opScope, 'case-1', '1', ''], { scores: [] })
+    client.setQueryData(['doctor-clinical-scores', opScope, 'case-2', '1', ''], { scores: [] })
+
     invalidateDiseasePackQueries(client, scope, target)
-    const invalidated = client.getQueryCache().getAll().filter(q => q.state.isInvalidated).map(q => JSON.stringify(q.queryKey))
-    expect(invalidated).toHaveLength(2)
-    expect(invalidated.every(k => k.includes('adm-1'))).toBe(true)
+    expect(client.getQueryState(diseasePackKeys.packs(scope, target))?.isInvalidated).toBe(true)
+    expect(client.getQueryState(diseasePackKeys.prompts(scope, target, {}))?.isInvalidated).toBe(true)
+    expect(client.getQueryState([...scope, target.admissionId, 'clinical-scores'])?.isInvalidated).toBe(true)
+    expect(client.getQueryState([...scope, target.admissionId, 'guideline-topics'])?.isInvalidated).toBe(true)
+    expect(client.getQueryState(diseasePackKeys.packs(scope, other))?.isInvalidated).toBe(false)
+    expect(client.getQueryState([...scope, other.admissionId, 'clinical-scores'])?.isInvalidated).toBe(false)
     expect(client.getQueryState(['unrelated'])?.isInvalidated).toBe(false)
+
+    invalidateDiseasePackQueries(client, opScope, opTarget)
+    expect(client.getQueryState(['doctor-clinical-scores', opScope, 'case-1', '1', ''])?.isInvalidated).toBe(true)
+    expect(client.getQueryState(['doctor-clinical-scores', opScope, 'case-2', '1', ''])?.isInvalidated).toBe(false)
   })
 
-  it('dismiss posts reason and note then invalidates this subject', async () => {
-    const card = {
-      cardId: 'c-1', category: 'rule-out-checklist', detail: 'd', indicator: 'info', knowledgeSnapshotVersion: null, knowledgeStatus: 'auto-verified', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
-      packId: null, packVersion: null, source: { label: 'l' }, summary: 's', timing: 'encounter-open',
+  it('invalidateDiseasePackSubjectQueries invalidates matching subjects regardless of scope representation', () => {
+    const { client } = setup()
+    const op1 = { caseId: 'case-1', kind: 'outpatient' } as const
+    const op2 = { caseId: 'case-2', kind: 'outpatient' } as const
+    client.setQueryData(diseasePackKeys.packs('serialized-page-scope-1', op1), runtime)
+    client.setQueryData(diseasePackKeys.packs(['array-scope'], op1), runtime)
+    client.setQueryData(diseasePackKeys.packs('serialized-page-scope-2', op2), runtime)
+    client.setQueryData(diseasePackKeys.packs(scope, target), runtime)
+
+    invalidateDiseasePackSubjectQueries(client, { caseId: 'case-1', kind: 'outpatient' })
+    expect(client.getQueryState(diseasePackKeys.packs('serialized-page-scope-1', op1))?.isInvalidated).toBe(true)
+    expect(client.getQueryState(diseasePackKeys.packs(['array-scope'], op1))?.isInvalidated).toBe(true)
+    expect(client.getQueryState(diseasePackKeys.packs('serialized-page-scope-2', op2))?.isInvalidated).toBe(false)
+    expect(client.getQueryState(diseasePackKeys.packs(scope, target))?.isInvalidated).toBe(false)
+  })
+
+  it('dismiss posts reason and note, patches prompt cache without blocking on slow refetches, and invalidates this subject', async () => {
+    const activeCard = {
+      cardId: 'c-1', category: 'rule-out-checklist' as const, detail: 'd', indicator: 'info' as const, knowledgeSnapshotVersion: null, knowledgeStatus: 'auto-verified' as const,
+      trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
+      packId: null, packVersion: null, ruleOutItems: [], source: { label: 'l' }, status: 'active' as const, summary: 's', timing: 'encounter-open' as const,
     }
-    const { client, urls, wrapper } = setup(url => url.endsWith('/dismiss') ? { auditId: 'a', data: card, effects: [], requestId: 'r', warnings: [] } : undefined)
-    seed(client)
+    const dismissedCard = {
+      ...activeCard,
+      dismissal: { auditId: 'a', dismissedAt: at, dismissedByActorId: 'doc-1', note: '临床判断不需要', reasonCode: 'clinical-judgement' as const },
+      status: 'dismissed' as const,
+    }
+    let releaseSlowRefetch!: () => void
+    const slowRefetch = new Promise<void>(resolve => { releaseSlowRefetch = resolve })
+    const { client, urls, wrapper } = setup()
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push({ body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers as Record<string, string>, method: init?.method ?? 'GET', url })
+      if (url.endsWith('/dismiss')) return Response.json({ auditId: 'a', data: dismissedCard, effects: [], requestId: 'r', warnings: [] })
+      await slowRefetch
+      return Response.json(prompts)
+    }))
+    client.setQueryData(diseasePackKeys.prompts(scope, target, {}), { ...prompts, cards: [activeCard] })
+    client.setQueryData(diseasePackKeys.prompts(scope, target, { includeDismissed: true }), { ...prompts, cards: [activeCard] })
+    client.setQueryData([...scope, target.admissionId, 'clinical-scores'], { scores: [] })
     const { result } = renderHook(() => useDismissClinicalPrompt(target, scope), { wrapper })
-    await act(async () => { await result.current.mutateAsync({ cardId: 'c-1', note: '临床判断不需要', reasonCode: 'clinical-judgement' }).catch(() => undefined) })
+    await act(async () => {
+      await result.current.mutateAsync({ cardId: 'c-1', note: '临床判断不需要', reasonCode: 'clinical-judgement' })
+    })
+    expect(result.current.isPending).toBe(false)
     const post = urls.find(u => u.method === 'POST')
     expect(post?.url).toBe('/api/his/v1/inpatient/admissions/adm-1/clinical-prompts/c-1/dismiss')
     expect(post?.body).toEqual({ input: { note: '临床判断不需要', reasonCode: 'clinical-judgement' } })
     expect(post?.headers?.['idempotency-key']).toMatch(/.{8,}/)
+    // Default prompt cache hides dismissed card immediately; includeDismissed cache retains updated dismissal metadata
+    expect(client.getQueryData<{ cards: unknown[] }>(diseasePackKeys.prompts(scope, target, {}))?.cards).toEqual([])
+    expect(client.getQueryData<{ cards: Array<{ status?: string }> }>(diseasePackKeys.prompts(scope, target, { includeDismissed: true }))?.cards[0]?.status).toBe('dismissed')
     expect(client.getQueryState(diseasePackKeys.prompts(scope, target, {}))?.isInvalidated).toBe(true)
+    expect(client.getQueryState([...scope, target.admissionId, 'clinical-scores'])?.isInvalidated).toBe(true)
+    releaseSlowRefetch()
+  })
+
+  it('dismiss with ruleOutItemId retains items whose dismissal is null and drops dismissed item from default cache', async () => {
+    const activeRuleOutCard = {
+      cardId: 'c-ro', category: 'rule-out-checklist' as const, detail: 'd', indicator: 'warning' as const, knowledgeSnapshotVersion: null, knowledgeStatus: 'auto-verified' as const,
+      trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
+      packId: 'p-1', packVersion: '1', source: { label: 'l' }, status: 'active' as const, summary: 's', timing: 'encounter-open' as const,
+      ruleOutItems: [
+        { dismissal: null, id: 'ro-1', itemCodes: ['ecg'], labelZh: '心电图', purposeZh: '排查缺血', status: 'not-ordered' as const },
+        { dismissal: null, id: 'ro-2', itemCodes: ['d-dimer'], labelZh: 'D-二聚体', purposeZh: '排查肺栓塞', status: 'not-ordered' as const },
+      ],
+    }
+    const updatedCard = {
+      ...activeRuleOutCard,
+      ruleOutItems: [
+        activeRuleOutCard.ruleOutItems[0]!,
+        {
+          ...activeRuleOutCard.ruleOutItems[1]!,
+          dismissal: { auditId: 'a', dismissedAt: at, dismissedByActorId: 'doc-1', note: '暂不需要', reasonCode: 'clinical-judgement' as const },
+        },
+      ],
+    }
+    const { client, wrapper } = setup(url => url.endsWith('/dismiss') ? { auditId: 'a', data: updatedCard, effects: [], requestId: 'r', warnings: [] } : undefined)
+    client.setQueryData(diseasePackKeys.prompts(scope, target, {}), { ...prompts, cards: [activeRuleOutCard] })
+    const { result } = renderHook(() => useDismissClinicalPrompt(target, scope), { wrapper })
+    await act(async () => {
+      await result.current.mutateAsync({ cardId: 'c-ro', note: '暂不需要', reasonCode: 'clinical-judgement', ruleOutItemId: 'ro-2' })
+    })
+    const remaining = client.getQueryData<{ cards: Array<{ ruleOutItems: Array<{ id: string }> }> }>(diseasePackKeys.prompts(scope, target, {}))
+    expect(remaining?.cards[0]?.ruleOutItems.map(item => item.id)).toEqual(['ro-1'])
   })
 
   it('does not invalidate when the write fails', async () => {
