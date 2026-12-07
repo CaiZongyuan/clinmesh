@@ -577,20 +577,8 @@ describe('trusted session and Scenario HTTP contract', () => {
       },
       method: 'POST',
     })
-    expect((await selectRole('practitioner-role-registrar')).status).toBe(200)
-
-    const idempotencyKey = randomUUID()
-    const body = JSON.stringify({
-      expectedVersions: {},
-      input: {
-        birthDate: '1990-06-15',
-        gender: 'female',
-        identifier: `CM-REPLAY-${randomUUID()}`,
-        name: '合成重放患者',
-      },
-    })
-    const createPatient = () => runtime.app.request('/api/his/v1/patients', {
-      body,
+    const postCommand = (path: string, body: unknown, idempotencyKey = randomUUID()) => runtime.app.request(path, {
+      body: JSON.stringify(body),
       headers: {
         'content-type': 'application/json',
         cookie,
@@ -599,10 +587,71 @@ describe('trusted session and Scenario HTTP contract', () => {
       },
       method: 'POST',
     })
-    expect((await createPatient()).status).toBe(200)
 
-    expect((await selectRole('practitioner-role-outpatient-doctor')).status).toBe(200)
-    const replayResponse = await createPatient()
+    // Setup patient and active inpatient stay in ward-general
+    expect((await selectRole('practitioner-role-registrar')).status).toBe(200)
+    const createdPatient = await postCommand('/api/his/v1/patients', {
+      expectedVersions: {},
+      input: {
+        birthDate: '1990-06-15',
+        gender: 'female',
+        identifier: `CM-REPLAY-${randomUUID()}`,
+        name: '合成重放患者',
+      },
+    })
+    expect(createdPatient.status).toBe(200)
+    const patient = createPatientResponseSchema.parse(await createdPatient.json()).data.patient
+
+    const registered = await postCommand('/api/his/v1/inpatient/admissions', {
+      input: {
+        admissionRoute: 'direct',
+        depositFen: 100_000,
+        expectedEpoch: 'epoch-1',
+        patientId: patient.id,
+        patientVersion: patient.versionId,
+        wardId: 'ward-general',
+      },
+    })
+    expect(registered.status).toBe(200)
+    const admission = z.object({
+      data: z.object({
+        admission: z.object({ id: z.string(), versionId: z.string() }),
+      }),
+    }).parse(await registered.json()).data.admission
+
+    // Receive admission and record vital signs as ward-nurse (allowed by inpatient.vital-signs.record)
+    expect((await selectRole('practitioner-role-ward-nurse')).status).toBe(200)
+    const received = await postCommand(`/api/his/v1/inpatient/admissions/${admission.id}/receive`, {
+      input: { bedId: 'bed-general-1', encounterVersion: admission.versionId },
+    })
+    expect(received.status).toBe(200)
+    const receivedAdmission = z.object({
+      data: z.object({
+        admission: z.object({ id: z.string(), versionId: z.string() }),
+      }),
+    }).parse(await received.json()).data.admission
+
+    const idempotencyKey = randomUUID()
+    const recordVitals = () => postCommand(
+      `/api/his/v1/inpatient/admissions/${receivedAdmission.id}/vital-signs`,
+      {
+        input: {
+          bloodPressure: { diastolicMmHg: 78, systolicMmHg: 122 },
+          encounterVersion: receivedAdmission.versionId,
+          expectedRevision: 0,
+          oxygenSaturationPct: 98,
+          pulseBpm: 76,
+          respirationBpm: 18,
+          temperatureC: 36.6,
+        },
+      },
+      idempotencyKey,
+    )
+    expect((await recordVitals()).status).toBe(200)
+
+    // Switch to inpatient-doctor (also allowed by inpatient.vital-signs.record) and replay with the same key
+    expect((await selectRole('practitioner-role-inpatient-doctor')).status).toBe(200)
+    const replayResponse = await recordVitals()
 
     expect(replayResponse.status).toBe(409)
     expect(apiErrorSchema.parse(await replayResponse.json())).toMatchObject({

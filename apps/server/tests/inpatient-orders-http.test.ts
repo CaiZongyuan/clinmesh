@@ -1,6 +1,6 @@
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { isRetiredCapturedPaymentTable, prePaymentCutoverMigrations } from './fixtures/historical-payment-schema.ts'
-import { serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { apiErrorSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
 import type { ReferenceConcept } from '@clinmesh/contracts/reference-data'
 import { applyMigrations, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { dispenseResponseSchema, issuePrescriptionResponseSchema, prescriptionDraftItemSchema, prescriptionReviewResponseSchema, pharmacyQueueSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
@@ -785,7 +785,9 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
     expect((await (await s.request(s.cashier, `${s.path}/charges`)).json()).charges).toMatchObject([{ kind: 'medication', label: '苯磺酸氨氯地平片 1片', amountFen: medication.priceFen }])
     const receipt = await (await s.request(s.pharmacist, `/api/his/v1/command-receipts?operationId=inpatient.execution.dispense&idempotencyKey=${key}`)).json()
     expect(inpatientPharmacyResponseSchema.parse(receipt.response)).toEqual(dispensed)
-    expect((await s.request(s.cashier, `/api/his/v1/command-receipts?operationId=inpatient.execution.dispense&idempotencyKey=${key}`)).status).toBe(404)
+    const cashierReceiptRes = await s.request(s.cashier, `/api/his/v1/command-receipts?operationId=inpatient.execution.dispense&idempotencyKey=${key}`)
+    expect(cashierReceiptRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await cashierReceiptRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     const inventory = fhirResourceSchema.parse(await (await s.request(s.pharmacist, `/fhir/R5/InventoryItem/${lot.id}`)).json())
     expect(inventory).toMatchObject({ meta: { versionId: String(lot.version + 1) }, netContent: { value: lot.quantityOnHand - 1 } })
     expect((await s.request(s.pharmacist, `${s.path}/executions/dispense`, input)).status).toBe(409)
@@ -841,7 +843,9 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
     expect(result.data).not.toHaveProperty('orders')
     const receipt = await (await s.request(s.cashier, `/api/his/v1/command-receipts?operationId=inpatient.charge.reverse&idempotencyKey=${key}`)).json()
     expect(inpatientChargesResponseSchema.parse(receipt.response)).toEqual(result)
-    expect((await s.request(s.pharmacist, `/api/his/v1/command-receipts?operationId=inpatient.charge.reverse&idempotencyKey=${key}`)).status).toBe(404)
+    const pharmacistReceiptRes = await s.request(s.pharmacist, `/api/his/v1/command-receipts?operationId=inpatient.charge.reverse&idempotencyKey=${key}`)
+    expect(pharmacistReceiptRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await pharmacistReceiptRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     expect(result.data.chargesFen).toBe(0)
     expect(result.data.charges).toHaveLength(2)
     expect(result.data.charges.find((c: { id: string }) => c.id === charge.id)).toEqual(charge)

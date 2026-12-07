@@ -24,10 +24,10 @@ import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
 const reads = [
-  { suffix: 'pregroup', operation: 'inpatient.drg.pregroup' },
-  { suffix: 'simulation', operation: 'inpatient.drg.simulate', input: { medications: [], services: [] } },
-  { suffix: 'reservations', operation: 'inpatient.drg.reservations.read' },
-  { suffix: 'payer-reviews', operation: 'inpatient.drg.payer-reviews.read' },
+  { suffix: 'pregroup', operation: 'inpatient.drg.pregroup', catalogOperation: 'inpatient.drg.pregroup' },
+  { suffix: 'simulation', operation: 'inpatient.drg.simulate', catalogOperation: 'inpatient.drg.simulate', input: { medications: [], services: [] } },
+  { suffix: 'reservations', operation: 'inpatient.drg.reservations.read', catalogOperation: 'inpatient.drg.reservation.read' },
+  { suffix: 'payer-reviews', operation: 'inpatient.drg.payer-reviews.read', catalogOperation: 'inpatient.drg.payer.reviews' },
 ]
 
 async function setup() {
@@ -157,18 +157,18 @@ describe('DRG 读取公共 HTTP 审计', () => {
 
   it('四类读取的越岗拒绝均有失败审计，医保办不能读取医生推演或耗材预留', async () => {
     const s = await setup(), insurance = await s.login('medical-insurance')
-    for (const { suffix, operation, input } of reads) {
+    for (const { suffix, catalogOperation, input } of reads) {
       const response = await s.request(s.registrar, `${s.path}/drg/${suffix}`, input)
       expect(response.status).toBe(403)
-      expect(apiErrorSchema.parse(await response.json()).error.code).toBe('INPATIENT_ROLE_FORBIDDEN')
-      expect(await s.audits(operation)).toEqual([expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } })])
+      expect(apiErrorSchema.parse(await response.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+      expect(await s.audits(catalogOperation)).toEqual([expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } })])
     }
-    for (const { suffix, operation, input } of reads.filter(read => ['simulation', 'reservations'].includes(read.suffix))) {
-      const previous = await s.audits(operation)
+    for (const { suffix, catalogOperation, input } of reads.filter(read => ['simulation', 'reservations'].includes(read.suffix))) {
+      const previous = await s.audits(catalogOperation)
       const response = await s.request(insurance, `${s.path}/drg/${suffix}`, input)
       expect(response.status).toBe(403)
-      expect(apiErrorSchema.parse(await response.json()).error.code).toBe('INPATIENT_ROLE_FORBIDDEN')
-      expect(await s.audits(operation)).toEqual([...previous, expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } })])
+      expect(apiErrorSchema.parse(await response.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+      expect(await s.audits(catalogOperation)).toEqual([...previous, expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } })])
     }
   })
 
@@ -177,7 +177,7 @@ describe('DRG 读取公共 HTTP 审计', () => {
     await submitRecord(s)
     // 仅向临时 SQLite 的审计存储注入故障，认证、领域查询与 HTTP 映射均为真实实现。
     s.runtime.database.driver.exec(`CREATE TEMP TRIGGER reject_drg_read_audit BEFORE INSERT ON audit_log
-      WHEN NEW.operation IN ('inpatient.drg.pregroup','inpatient.drg.simulate','inpatient.drg.reservations.read','inpatient.drg.payer-reviews.read')
+      WHEN NEW.operation IN ('inpatient.drg.pregroup','inpatient.drg.simulate','inpatient.drg.reservations.read','inpatient.drg.payer-reviews.read','inpatient.drg.reservation.read','inpatient.drg.payer.reviews')
       BEGIN SELECT RAISE(ABORT,'synthetic read audit unavailable'); END`)
     for (const { suffix, operation, input } of reads) {
       const cookie = suffix === 'payer-reviews' ? insurance : s.doctor
@@ -188,7 +188,7 @@ describe('DRG 读取公共 HTTP 审计', () => {
       expect(await s.audits(operation)).toEqual([])
       const denied = await s.request(s.registrar, `${s.path}/drg/${suffix}`, input)
       expect(denied.status).toBe(403)
-      expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('INPATIENT_ROLE_FORBIDDEN')
+      expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     }
   })
 
