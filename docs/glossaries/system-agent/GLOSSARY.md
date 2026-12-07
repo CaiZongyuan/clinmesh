@@ -20,6 +20,10 @@ _Avoid_: User Account, Practitioner, Agent Capability Grant
 把一个 **Agent Client** 在单次任务中约束到特定工作空间、数据世代、场景运行、单一医院岗位和允许行动集合的短期授权。它不等同于岗位、浏览器会话或人类确认。
 _Avoid_: Agent Client, Practitioner Role, User Session, confirmation
 
+**Evaluation Grant**:
+只能在 `sandbox` **World Mode** 的工作空间发放的 **Agent Capability Grant**，允许评测智能体在单次评测中代替被测医生执行原本只允许人类主体的行动；这些行动仍以该 **Agent Client** 的 **Actor** 留痕，不冒用医生身份。
+_Avoid_: test mode, impersonation, password sharing
+
 **Workspace Membership**:
 **Actor** 参与特定工作空间的资格及其可承担岗位范围。**Workspace Membership** 不表示 **Actor** 当前正以哪个岗位行动。
 _Avoid_: Tenant user, account role
