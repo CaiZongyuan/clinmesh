@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import type { AssistantMessage, Message, ModelThinkingLevel, ToolResultMessage } from '@earendil-works/pi-ai'
+import type {
+  AssistantMessage,
+  ImageContent,
+  Message,
+  ModelThinkingLevel,
+  TextContent,
+  ToolResultMessage,
+} from '@earendil-works/pi-ai'
 import {
   AgentDoc,
   AssistantEntry,
@@ -58,8 +65,10 @@ import { getDefaultPlatformSkillRegistry } from '../infra/platform-skill-loader.
 import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import {
+  AGENT_ATTACHMENT_IMAGE_MIME_TYPES,
   LLM_RUNTIME_HEADERS,
   deriveAgentSessionCareSetting,
+  type AgentAttachment,
   type AgentCompactionState,
   type AgentContentBlock,
   type AgentQueuedInput,
@@ -174,6 +183,10 @@ import {
   type PresentationToolsBundle,
 } from '../domain/agent-presentation-tools.ts'
 import { ArtifactService } from './artifact-service.ts'
+import {
+  AgentAttachmentService,
+  extractAttachmentBlocksFromUserText,
+} from './agent-attachment-service.ts'
 import { ArtifactRepository } from '../infra/artifact-repository.ts'
 import { assertAgentAssetEgressAllowed } from './agent-egress-policy.ts'
 import { ANALYTICS_ALLOWED_ROLES } from '../../analytics/ports.ts'
@@ -182,6 +195,7 @@ import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
 import {
   classifyLlmError,
+  inferModelSupportsImageInput,
   INTERNAL_PROVIDER_IDS,
   parseLlmHeaders,
   type ClinMeshProviderRegistry,
@@ -559,14 +573,23 @@ function clinicianAssistantSystemPrompt(
   ].join('\n')
 }
 
-function deriveSessionTitle(content: string): string {
+function deriveSessionTitle(
+  content: string,
+  attachments?: readonly { readonly kind: string; readonly name: string }[],
+): string {
   const withoutRefs = content.replace(/\[临床引用:[^\]]*\][\s\S]*?(?=\n\n|$)/g, '')
   const lines = withoutRefs
     .split('\n')
     .map(line => line.trim())
     .filter(line => line.length > 0 && !line.startsWith('>'))
   const candidate = (lines.join(' ') || content).replace(/\s+/g, ' ').trim()
-  return candidate.slice(0, 32) || '临床助手对话'
+  if (candidate.length > 0) return candidate.slice(0, 32)
+  const firstAttachment = attachments?.[0]
+  if (firstAttachment !== undefined) {
+    const prefix = firstAttachment.kind === 'image' ? '查看图片：' : '分析文件：'
+    return `${prefix}${firstAttachment.name}`.slice(0, 32)
+  }
+  return '临床助手对话'
 }
 
 function deriveForkTitle(baseTitle: string): string {
@@ -577,11 +600,16 @@ function deriveForkTitle(baseTitle: string): string {
 function extractUserText(model: readonly Message[] | undefined): string {
   const userMsg = model?.find(m => m.role === 'user')
   if (userMsg === undefined || userMsg.role !== 'user') return ''
-  if (typeof userMsg.content === 'string') return userMsg.content
-  return userMsg.content
-    .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
-    .map(part => part.text)
-    .join('\n')
+  const raw = typeof userMsg.content === 'string'
+    ? userMsg.content
+    : userMsg.content
+        .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+        .map(part => part.text)
+        .join('\n')
+  const { cleanText, attachments } = extractAttachmentBlocksFromUserText(raw)
+  if (attachments.length === 0) return cleanText
+  const tag = `[附件: ${attachments.map(a => a.name).join(', ')}]`
+  return cleanText.length > 0 ? `${tag} ${cleanText}` : tag
 }
 
 function extractToolResultText(message: ToolResultMessage): string {
@@ -970,7 +998,27 @@ function projectCommittedEntries(
       continue
     }
     if (UserEntry.is(entry)) {
-      const text = extractUserText(entry.model)
+      const userMsg = entry.model?.find(m => m.role === 'user')
+      const rawText = userMsg !== undefined && userMsg.role === 'user'
+        ? (typeof userMsg.content === 'string'
+            ? userMsg.content
+            : userMsg.content
+                .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+                .map(part => part.text)
+                .join('\n'))
+        : ''
+      const inlineImageCount = userMsg !== undefined && userMsg.role === 'user' && Array.isArray(userMsg.content)
+        ? userMsg.content.filter(part => part.type === 'image').length
+        : 0
+      const { cleanText, attachments } = extractAttachmentBlocksFromUserText(rawText, {
+        sessionId,
+        entryId: entry.id,
+        inlineImageCount,
+      })
+      const userBlocks: AgentContentBlock[] = [
+        ...attachments,
+        ...(cleanText.length > 0 || attachments.length === 0 ? [{ type: 'text' as const, text: cleanText }] : []),
+      ]
       const ts = entry.model?.[0]?.timestamp ?? Date.now()
       hasUserMessage = true
       committedMessages.push({
@@ -978,7 +1026,7 @@ function projectCommittedEntries(
         entryId: entry.id,
         role: 'user',
         createdAt: new Date(ts).toISOString(),
-        blocks: [{ type: 'text', text }],
+        blocks: userBlocks,
         stopReason: null,
         errorMessage: null,
         streaming: false,
@@ -1119,17 +1167,21 @@ function summarizeMeta(
 }
 
 function extractInboxContentText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    return content
-      .filter((part): part is { type: 'text'; text: string } => (
-        typeof part === 'object' && part !== null && 'type' in part && (part as { type?: unknown }).type === 'text'
-        && 'text' in part && typeof (part as { text?: unknown }).text === 'string'
-      ))
-      .map(part => part.text)
-      .join('\n')
-  }
-  return ''
+  const raw = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content
+          .filter((part): part is { type: 'text'; text: string } => (
+            typeof part === 'object' && part !== null && 'type' in part && (part as { type?: unknown }).type === 'text'
+            && 'text' in part && typeof (part as { text?: unknown }).text === 'string'
+          ))
+          .map(part => part.text)
+          .join('\n')
+      : ''
+  const { cleanText, attachments } = extractAttachmentBlocksFromUserText(raw)
+  if (attachments.length === 0) return cleanText
+  const summary = `[${attachments.length} 个附件: ${attachments.map(a => a.name).join('、')}]`
+  return cleanText.length > 0 ? `${summary} ${cleanText}` : summary
 }
 
 function projectQueuedInputs(inbox: InboxState | undefined): AgentQueuedInput[] {
@@ -1187,6 +1239,8 @@ export interface AgentSessionServiceOptions {
   database: ClinMeshDatabase
   providers: ClinMeshProviderRegistry
   artifacts?: ArtifactService
+  attachments?: AgentAttachmentService
+  attachmentStorageDir?: string
   openArtifact?: OpenArtifactService
   visibleCaseReader?: VisibleCaseSummaryReader
   scopeResolver?: AgentScopeResolverPort
@@ -1253,6 +1307,7 @@ export class AgentSessionService {
   readonly #adapter: BetterSqliteAdapter
   readonly #providers: ClinMeshProviderRegistry
   readonly #artifacts: ArtifactService
+  readonly #attachments: AgentAttachmentService
   readonly #openArtifact: OpenArtifactService
   readonly #assistantExtension: Extension
   readonly #baseAssistantExtensions: readonly Extension[]
@@ -1304,6 +1359,7 @@ export class AgentSessionService {
     adapter: BetterSqliteAdapter,
     providers: ClinMeshProviderRegistry,
     artifacts: ArtifactService,
+    attachments: AgentAttachmentService,
     openArtifact: OpenArtifactService,
     assistantExtension: Extension,
     baseAssistantExtensions: readonly Extension[],
@@ -1346,6 +1402,7 @@ export class AgentSessionService {
     this.#adapter = adapter
     this.#providers = providers
     this.#artifacts = artifacts
+    this.#attachments = attachments
     this.#openArtifact = openArtifact
     this.#assistantExtension = assistantExtension
     this.#baseAssistantExtensions = baseAssistantExtensions
@@ -1391,6 +1448,9 @@ export class AgentSessionService {
       const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
       const registry = createRegistry()
       const artifacts = options.artifacts ?? new ArtifactService(new ArtifactRepository(options.database))
+      const attachments = options.attachments ?? new AgentAttachmentService({
+        storageDir: options.attachmentStorageDir,
+      })
       const openArtifact = options.openArtifact ?? new OpenArtifactService({ onReport: options.onReport })
 
       const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
@@ -2044,6 +2104,7 @@ export class AgentSessionService {
         adapter,
         options.providers,
         artifacts,
+        attachments,
         openArtifact,
         assistantExtension,
         baseAssistantExtensions,
@@ -2542,6 +2603,7 @@ export class AgentSessionService {
     this.#latestPlatformViewByConversation.clear()
     this.#queuedBindingBySubmission.clear()
     await this.#providers.close()
+    this.#attachments.close()
     this.#openArtifact.close()
     await this.#harness.close(BACKGROUND_CONTEXT)
     await this.#adapter.close()
@@ -2941,6 +3003,21 @@ export class AgentSessionService {
       }
       const activePlatformView = this.#latestPlatformViewByConversation.get(conversation.id)
 
+      const modelSupportsImages = resolved.isMock
+        ? true
+        : inferModelSupportsImageInput(
+            resolved.modelId,
+            resolved.localRuntime?.model.supportsImageInput,
+          )
+      const preparedAttachments = input.attachmentIds !== undefined && input.attachmentIds.length > 0
+        ? await this.#attachments.prepareAttachmentsForTurn({
+            workspaceId: actor.workspaceId,
+            actorId: actor.actorId,
+            attachmentIds: input.attachmentIds,
+            modelSupportsImages,
+          })
+        : []
+
       try {
         if (!isBusy) {
           await conversation.configure({
@@ -2956,14 +3033,35 @@ export class AgentSessionService {
             throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权向缺少归属或属于其他账号的助手会话发送消息。', 403)
           }
           if (doc.title === '新临床助手对话' || doc.title === '新对话') {
-            doc.title = deriveSessionTitle(input.content)
+            doc.title = deriveSessionTitle(
+              input.content,
+              preparedAttachments.map(item => ({ kind: item.record.kind, name: item.record.name })),
+            )
           }
           doc.updatedAt = new Date().toISOString()
         }, BACKGROUND_CONTEXT)
 
+        let submissionContent: string | (TextContent | ImageContent)[] = input.content
+        if (preparedAttachments.length > 0) {
+          const textSections: string[] = []
+          if (input.content.length > 0) {
+            textSections.push(input.content)
+          }
+          for (const item of preparedAttachments) {
+            textSections.push(item.promptBlock)
+          }
+          const combinedText = textSections.join('\n\n')
+          const imageParts: ImageContent[] = preparedAttachments
+            .map(item => item.imageContent)
+            .filter((img): img is ImageContent => img !== undefined)
+          submissionContent = imageParts.length > 0
+            ? [{ type: 'text', text: combinedText }, ...imageParts]
+            : combinedText
+        }
+
         const submission = await conversation.submit({
           type: 'input',
-          content: input.content,
+          content: submissionContent,
           whenBusy,
           ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
         }, BACKGROUND_CONTEXT)
@@ -3390,6 +3488,82 @@ export class AgentSessionService {
     return { query, matches }
   }
 
+  async uploadClinicianAttachment(
+    actor: AgentSessionActor,
+    input: {
+      readonly fileName: string
+      readonly declaredMimeType?: string | undefined
+      readonly bytes: Uint8Array
+    },
+  ): Promise<AgentAttachment> {
+    return this.#attachments.uploadAttachment({
+      workspaceId: actor.workspaceId,
+      actorId: actor.actorId,
+      fileName: input.fileName,
+      declaredMimeType: input.declaredMimeType,
+      bytes: input.bytes,
+    })
+  }
+
+  readClinicianAttachment(
+    actor: AgentSessionActor,
+    attachmentId: string,
+  ): {
+    readonly name: string
+    readonly mimeType: string
+    readonly kind: AgentAttachment['kind']
+    readonly bytes: Uint8Array
+  } {
+    const { record, bytes } = this.#attachments.readOwnedAttachmentContent({
+      workspaceId: actor.workspaceId,
+      actorId: actor.actorId,
+      attachmentId,
+    })
+    return {
+      name: record.name,
+      mimeType: record.mimeType,
+      kind: record.kind,
+      bytes,
+    }
+  }
+
+  async readSessionEntryImage(
+    actor: AgentSessionActor,
+    sessionId: string,
+    entryId: number,
+    imageIndex: number,
+  ): Promise<{ readonly mimeType: string; readonly bytes: Uint8Array }> {
+    const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    const entries = await this.#loadLatestEntries(conversation)
+    const entry = entries.find(item => item.id === entryId)
+    if (entry === undefined) {
+      throw new AgentSessionError('ATTACHMENT_NOT_FOUND', '未找到对应消息记录或图片。', 404)
+    }
+    const imageParts: ImageContent[] = []
+    if (UserEntry.is(entry) || ToolResultEntry.is(entry)) {
+      const msg = entry.model?.[0]
+      if (msg !== undefined && Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (part.type === 'image') {
+            imageParts.push(part)
+          }
+        }
+      }
+    }
+    const target = imageParts[imageIndex]
+    if (target === undefined) {
+      throw new AgentSessionError('ATTACHMENT_NOT_FOUND', '未找到对应索引的图片附件。', 404)
+    }
+    const allowedMimes = new Set<string>(AGENT_ATTACHMENT_IMAGE_MIME_TYPES)
+    if (!allowedMimes.has(target.mimeType)) {
+      throw new AgentSessionError('ATTACHMENT_UNSUPPORTED_TYPE', '不允许直接预览该图片类型。', 400)
+    }
+    return {
+      mimeType: target.mimeType,
+      bytes: new Uint8Array(Buffer.from(target.data, 'base64')),
+    }
+  }
+
   async exportClinicianSessionMarkdown(
     actor: ActorContext,
     sessionId: string,
@@ -3423,7 +3597,28 @@ export class AgentSessionService {
           .filter((b): b is Extract<AgentContentBlock, { type: 'text' }> => b.type === 'text')
           .map(b => b.text)
           .join('\n')
-        lines.push(`## 医生提问`, '', text, '')
+        const attachments = msg.blocks
+          .filter((b): b is Extract<AgentContentBlock, { type: 'attachment' }> => b.type === 'attachment')
+        lines.push('## 医生提问', '')
+        if (attachments.length > 0) {
+          const attDesc = attachments
+            .map((att) => {
+              const kb = Math.max(1, Math.round(att.sizeBytes / 1024))
+              const meta = att.pageCount !== undefined
+                ? `, ${att.pageCount} 页`
+                : att.rowCount !== undefined
+                  ? `, ${att.rowCount} 行`
+                  : ''
+              return `\`${att.name}\` (${kb} KB${meta})`
+            })
+            .join('、')
+          lines.push(`> **附件**：${attDesc}`, '')
+        }
+        if (text.trim().length > 0) {
+          lines.push(text, '')
+        } else if (attachments.length > 0) {
+          lines.push('*(仅附带附件)*', '')
+        }
         continue
       }
       const text = msg.blocks

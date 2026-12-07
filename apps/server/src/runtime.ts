@@ -788,6 +788,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       database,
       providers: providerRegistry,
       artifacts,
+      ...(isMemoryDb ? {} : { attachmentStorageDir: join(resolvedRuntimeDataDir, 'agent-attachments') }),
       openArtifact,
       visibleCaseReader,
       scopeResolver,

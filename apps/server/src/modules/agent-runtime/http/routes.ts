@@ -1,5 +1,7 @@
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
 import {
+  AGENT_ATTACHMENT_IMAGE_MIME_TYPES,
+  AGENT_ATTACHMENT_LIMITS,
   compactAgentSessionRequestSchema,
   createAgentSessionRequestSchema,
   createClinicianMemoryRequestSchema,
@@ -461,6 +463,150 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       const actor = await resolveAgentActor(context)
       const items = await agentSessions.deleteClinicianMemory(actor, context.req.param('memoryId'))
       return context.json({ items })
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error)
+    }
+  })
+
+const ATTACHMENT_ALLOWED_INLINE_MIMES = new Set<string>(AGENT_ATTACHMENT_IMAGE_MIME_TYPES)
+const MAX_UPLOAD_WIRE_BYTES = AGENT_ATTACHMENT_LIMITS.maxDocumentBytes + 512 * 1024
+
+async function readStreamWithinLimit(
+  stream: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  if (stream === null) return new Uint8Array(0)
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new AgentSessionError(
+          'ATTACHMENT_TOO_LARGE',
+          `上传体积超出上限（最大 ${Math.round(AGENT_ATTACHMENT_LIMITS.maxDocumentBytes / (1024 * 1024))} MB）。`,
+          413,
+        )
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return merged
+}
+
+function encodeContentDispositionFilename(name: string): string {
+  const asciiFallback = name.replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) || 'attachment'
+  const utf8Encoded = encodeURIComponent(name)
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`
+}
+
+  router.post('/api/agents/attachments', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveAgentActor(context)
+      const rawContentLength = Number(context.req.header('content-length') ?? '')
+      if (Number.isFinite(rawContentLength) && rawContentLength > MAX_UPLOAD_WIRE_BYTES) {
+        throw new AgentSessionError(
+          'ATTACHMENT_TOO_LARGE',
+          `上传体积超出上限（最大 ${Math.round(AGENT_ATTACHMENT_LIMITS.maxDocumentBytes / (1024 * 1024))} MB）。`,
+          413,
+        )
+      }
+      const contentType = (context.req.header('content-type') ?? '').toLowerCase()
+      let fileName = context.req.query('name')?.trim() || ''
+      let declaredMimeType: string | undefined
+      let bytes: Uint8Array
+
+      if (contentType.includes('multipart/form-data')) {
+        const rawBytes = await readStreamWithinLimit(context.req.raw.body, MAX_UPLOAD_WIRE_BYTES)
+        const syntheticReq = new Request(context.req.url, {
+          method: 'POST',
+          headers: { 'content-type': context.req.header('content-type') ?? '' },
+          body: Buffer.from(rawBytes),
+        })
+        const form = await syntheticReq.formData()
+        const entry = form.get('file')
+        if (!(entry instanceof File)) {
+          return invalidInputResponse(context, 'Missing file field in multipart upload')
+        }
+        fileName = fileName || entry.name || 'attachment'
+        declaredMimeType = entry.type || undefined
+        bytes = new Uint8Array(await entry.arrayBuffer())
+      } else {
+        bytes = await readStreamWithinLimit(context.req.raw.body, MAX_UPLOAD_WIRE_BYTES)
+        declaredMimeType = contentType.split(';')[0]?.trim() || undefined
+        fileName = fileName || 'attachment'
+      }
+
+      const attachment = await agentSessions.uploadClinicianAttachment(actor, {
+        fileName,
+        declaredMimeType,
+        bytes,
+      })
+      return context.json({ attachment }, 201)
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error, 'The attachment upload is invalid')
+    }
+  })
+
+  router.get('/api/agents/attachments/:attachmentId', async (context) => {
+    try {
+      const actor = await resolveAgentActor(context)
+      const attachment = agentSessions.readClinicianAttachment(actor, context.req.param('attachmentId'))
+      const forceDownload = context.req.query('download') === '1'
+      const allowInlineImage = !forceDownload && attachment.kind === 'image' && ATTACHMENT_ALLOWED_INLINE_MIMES.has(attachment.mimeType)
+      const headers = new Headers({
+        'Content-Type': allowInlineImage ? attachment.mimeType : 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+        'Cache-Control': 'private, max-age=3600',
+      })
+      if (!allowInlineImage) {
+        headers.set('Content-Disposition', encodeContentDispositionFilename(attachment.name))
+      }
+      return new Response(Buffer.from(attachment.bytes), { status: 200, headers })
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/agents/sessions/:sessionId/entries/:entryId/images/:index', async (context) => {
+    try {
+      const actor = await resolveAgentActor(context)
+      const entryId = Number(context.req.param('entryId'))
+      const imageIndex = Number(context.req.param('index'))
+      if (!Number.isInteger(entryId) || entryId <= 0 || !Number.isInteger(imageIndex) || imageIndex < 0) {
+        return invalidInputResponse(context, 'Invalid entry image coordinates')
+      }
+      const image = await agentSessions.readSessionEntryImage(
+        actor,
+        context.req.param('sessionId'),
+        entryId,
+        imageIndex,
+      )
+      return new Response(Buffer.from(image.bytes), {
+        status: 200,
+        headers: {
+          'Content-Type': image.mimeType,
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "sandbox; default-src 'none'",
+          'Cache-Control': 'private, max-age=31536000, immutable',
+        },
+      })
     } catch (error) {
       return agentRuntimeErrorResponse(context, error)
     }

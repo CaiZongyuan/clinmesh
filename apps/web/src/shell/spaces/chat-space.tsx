@@ -766,6 +766,8 @@ export function ChatSpace({
   const renderComposer = (composerVariant: 'inline' | 'hero') => (
     <AssistantComposer
       attachedEntities={attachedEntities}
+      attachmentError={controller.attachmentError}
+      attachments={controller.attachments}
       catalog={catalogQuery.data}
       catalogFetching={catalogFetching}
       clinicalEntities={clinicalEntities}
@@ -777,17 +779,19 @@ export function ChatSpace({
           <span className="truncate">
             {draftScope?.encounterId
               ? (zh ? '已绑定病例上下文 · 仅读取医生可见临床视图' : 'Encounter context bound · clinician-visible views only')
-              : (zh ? 'pi-durable 持久化会话 · 支持 GFM 表格、可视化视图与多版本分析产物' : 'pi-durable session · GFM tables, interactive visuals & versioned artifacts')}
+              : (zh ? 'pi-durable 持久化会话 · 支持图片与文档上传、可视化视图与多版本分析产物' : 'pi-durable session · images, documents, interactive visuals & versioned artifacts')}
           </span>
           <span className="shrink-0 font-mono text-[0.6875rem]">Enter ↵</span>
         </>
       ) : undefined}
       isRunning={isRunning}
       latestContextCall={activeDetail?.latestContextCall ?? null}
+      onAddFiles={controller.addAttachmentFiles}
       onAttachEntity={entity => setAttachedEntities(curr => [...curr.filter(e => e.id !== entity.id), entity])}
       onCancelBranchEdit={handleCancelBranchEdit}
       onChange={setComposerText}
       onChangeGenUiMode={handleChangeGenUiMode}
+      onClearAttachmentError={controller.clearAttachmentError}
       onClearFocusedArtifact={() => setFocusedArtifact(null)}
       onClearQuote={() => setQuotedText(null)}
       onCompact={requestCompact}
@@ -805,6 +809,8 @@ export function ChatSpace({
       }}
       onRecallQueuedInput={submissionId => recallQueueMutation.mutate(submissionId)}
       onRefreshCatalog={refreshCatalog}
+      onRejectFiles={controller.rejectAttachmentFiles}
+      onRemoveAttachment={controller.removeAttachment}
       onRemoveEntity={id => setAttachedEntities(curr => curr.filter(e => e.id !== id))}
       onReset={requestReset}
       onSend={handleSend}
@@ -816,6 +822,7 @@ export function ChatSpace({
       queuedInputs={queuedInputs}
       quotedText={quotedText}
       recallPending={recallQueueMutation.isPending}
+      selectedModelSupportsImages={controller.selectedModelSupportsImages}
       sendPending={sendMutation.isPending}
       stopPending={stopMutation.isPending}
       textareaRef={composerTextareaRef}

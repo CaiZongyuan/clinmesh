@@ -249,6 +249,19 @@ function resolvePiConfigKey(
   return { authKind: 'none', useBearerHeader: authHeader }
 }
 
+function inferImageInputSupport(modelId: string, explicitInput?: unknown): boolean {
+  if (Array.isArray(explicitInput)) {
+    return explicitInput.some(item => String(item).toLowerCase() === 'image')
+  }
+  const lower = modelId.toLowerCase()
+  if (
+    /deepseek-(?:chat|reasoner|coder|r1)|^o1-mini|^gpt-3\.5|text-embedding|whisper|tts-|dall-e|qwen-?(?:coder|math)|codellama|starcoder/i.test(lower)
+  ) {
+    return false
+  }
+  return true
+}
+
 function loadBuiltinModelsForProvider(providerKey: string): InternalLocalModelEntry[] {
   const builtins = new Set<string>(getBuiltinProviders())
   if (!builtins.has(providerKey)) return []
@@ -263,6 +276,7 @@ function loadBuiltinModelsForProvider(providerKey: string): InternalLocalModelEn
     const compat = isPlainRecord(model.compat) ? (model.compat as Record<string, unknown>) : undefined
     const supportsAdaptiveThinking = api === 'anthropic-messages'
       && (compat?.forceAdaptiveThinking === true || looksLikeAdaptiveAnthropicModel(model.id, api))
+    const supportsImageInput = inferImageInputSupport(model.id, model.input)
     const summary: LlmCatalogModel = {
       id: model.id,
       name: model.name || model.id,
@@ -276,6 +290,7 @@ function loadBuiltinModelsForProvider(providerKey: string): InternalLocalModelEn
         thinkingLevelMap,
       }),
       supportsAdaptiveThinking,
+      supportsImageInput,
     }
     out.push({
       summary,
@@ -350,6 +365,7 @@ function discoverPiProviders(
       const reasoning = rawModel.reasoning === undefined ? true : Boolean(rawModel.reasoning)
       const supportsAdaptiveThinking = modelApi === 'anthropic-messages'
         && (modelCompat?.forceAdaptiveThinking === true || looksLikeAdaptiveAnthropicModel(modelId, modelApi))
+      const supportsImageInput = inferImageInputSupport(modelId, rawModel.input)
       const isDefault = defaultProviderKey === providerKey && defaultModelIdFromSettings === modelId
       const summary: LlmCatalogModel = {
         id: modelId,
@@ -360,6 +376,7 @@ function discoverPiProviders(
         reasoning,
         supportedThinkingLevels: deriveSupportedLevels({ reasoning, api: modelApi, thinkingLevelMap }),
         supportsAdaptiveThinking,
+        supportsImageInput,
         ...(isDefault ? { isDefault: true } : {}),
       }
       modelsById.set(modelId, {
@@ -621,6 +638,7 @@ function discoverClaudeProviders(
       reasoning: true,
       supportedThinkingLevels: deriveSupportedLevels({ reasoning: true, api: 'anthropic-messages' }),
       supportsAdaptiveThinking,
+      supportsImageInput: inferImageInputSupport(parsed.modelId),
       ...(isDefault ? { isDefault: true } : {}),
     }
     modelsById.set(parsed.modelId, { summary })
@@ -809,6 +827,7 @@ function parseCodexCatalogFile(
     const reasoning = explicitLevels.some(l => l !== 'off') || item.supports_reasoning_summaries === true || defaultLevel !== undefined
     const contextWindow = asPositiveInt(item.context_window ?? item.contextWindow, fallbackContextWindow)
     const maxTokens = asPositiveInt(item.max_output_tokens ?? item.maxTokens, 16_384)
+    const supportsImageInput = inferImageInputSupport(id, item.input_modalities ?? item.input)
     out.push({
       summary: {
         id,
@@ -823,6 +842,7 @@ function parseCodexCatalogFile(
           explicitLevels: explicitLevels.length > 0 ? explicitLevels : undefined,
         }),
         supportsAdaptiveThinking: false,
+        supportsImageInput,
         ...(defaultLevel === undefined ? {} : { defaultThinkingLevel: defaultLevel }),
         ...(defaultModelId === id ? { isDefault: true } : {}),
       },

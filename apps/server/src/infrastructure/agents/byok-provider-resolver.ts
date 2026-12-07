@@ -240,6 +240,20 @@ export function classifyLlmError(message: string): { code: string; message: stri
   return { code: 'LLM_REQUEST_FAILED', message }
 }
 
+export function inferModelSupportsImageInput(
+  modelId: string,
+  explicitSupportsImage?: boolean | undefined,
+): boolean {
+  if (explicitSupportsImage !== undefined) return explicitSupportsImage
+  const lower = modelId.toLowerCase()
+  if (
+    /deepseek-(?:chat|reasoner|coder|r1)|^o1-mini|^gpt-3\.5|text-embedding|whisper|tts-|dall-e|qwen-?(?:coder|math)|codellama|starcoder/i.test(lower)
+  ) {
+    return false
+  }
+  return true
+}
+
 interface DynamicModelOverrides {
   api?: Api
   baseUrl?: string
@@ -248,6 +262,7 @@ interface DynamicModelOverrides {
   reasoning?: boolean
   thinkingMode?: LlmThinkingMode
   supportsAdaptiveThinking?: boolean
+  supportsImageInput?: boolean
   compat?: Record<string, unknown>
   thinkingLevelMap?: Record<string, string | null>
   headers?: Record<string, string>
@@ -305,6 +320,9 @@ function buildDynamicModel(
     ?? (isZaiReasonableGlm
       ? { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' }
       : undefined)
+  const supportsImageInput = provider === INTERNAL_PROVIDER_IDS.mock
+    ? true
+    : inferModelSupportsImageInput(modelId, overrides.supportsImageInput)
   return {
     id: modelId,
     name: modelId,
@@ -312,7 +330,7 @@ function buildDynamicModel(
     provider,
     baseUrl: resolvedBaseUrl,
     reasoning: overrides.reasoning ?? true,
-    input: ['text'],
+    input: supportsImageInput ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: overrides.contextWindow ?? 128_000,
     maxTokens: overrides.maxTokens ?? 8_192,
@@ -384,12 +402,29 @@ function extractLatestDoctorQuestion(userPayloadText: string): string {
   return userPayloadText
 }
 
+function countLastUserImages(context: TranscriptContext): number {
+  for (let i = context.messages.length - 1; i >= 0; i -= 1) {
+    const message = context.messages[i]
+    if (message?.role !== 'user') continue
+    if (typeof message.content === 'string') return 0
+    return message.content.filter(part => part.type === 'image').length
+  }
+  return 0
+}
+
 function defaultMockAssistantMessage(
   context: TranscriptContext,
   options: SimpleStreamOptions | undefined,
   model: Model<string>,
 ): AssistantMessage {
   const userText = extractLastUserText(context).trim()
+  const userImageCount = countLastUserImages(context)
+  const attachmentNames = [...userText.matchAll(/<clinmesh-attachment[^>]*\bname="([^"]+)"/g)]
+    .map(m => m[1]!)
+    .filter(Boolean)
+  const visibleUserPrompt = userText
+    .replaceAll(/<clinmesh-attachment\s+[^>]+>[\s\S]*?<\/clinmesh-attachment>/g, '')
+    .trim()
   const isPatientAgent = systemPromptContains(context, '扮演患者本人')
   if (isPatientAgent) {
     const doctorQuestion = extractLatestDoctorQuestion(userText)
@@ -495,12 +530,31 @@ function defaultMockAssistantMessage(
     ])
   }
 
+  if (userImageCount > 0 || attachmentNames.length > 0) {
+    const attachmentSummary = attachmentNames.length > 0
+      ? attachmentNames.map(n => `\`${n}\``).join('、')
+      : `${userImageCount} 张图片`
+    return fauxAssistantMessage([
+      fauxThinking(thinkingNote),
+      fauxText([
+        '### 已接收上传附件（Mock 模式）',
+        '',
+        `- **附件清单**：${attachmentSummary}${userImageCount > 0 ? `（含 ${userImageCount} 张图像已通过多模态通道送入模型）` : ''}`,
+        ...(visibleUserPrompt.length > 0 ? [`- **关联提问**：${visibleUserPrompt.slice(0, 120)}`] : []),
+        '',
+        '#### 下一步建议',
+        '- 若为去标识化检查单/图表截图，可切换至真实多模态模型（如 Claude / Gemini / GPT-4o）获取逐项数值解读。',
+        '- 若为 CSV/TSV 研究数据表，也可在 `/data` 数据工作室导入后执行 DuckDB / Perspective 多维分析。',
+      ].join('\n')),
+    ])
+  }
+
   return fauxAssistantMessage([
     fauxThinking(thinkingNote),
     fauxText([
       '### 临床助手回复（Mock 模式）',
       '',
-      `已收到你的问题：**${userText.slice(0, 120) || '请提供临床协助'}**`,
+      `已收到你的问题：**${visibleUserPrompt.slice(0, 120) || '请提供临床协助'}**`,
       '',
       '- **问诊要点**：可继续核实症状持续时间、诱因、缓解因素与既往用药史。',
       '- **排查思路**：结合当前可见体征与检验/检查结果综合评估，避免过早锚定单一诊断。',
@@ -873,6 +927,9 @@ export class ClinMeshProviderRegistry {
         reasoning: config.localRuntime.model.reasoning,
         thinkingMode: config.thinkingMode,
         supportsAdaptiveThinking: config.localRuntime.model.supportsAdaptiveThinking,
+        ...(config.localRuntime.model.supportsImageInput === undefined
+          ? {}
+          : { supportsImageInput: config.localRuntime.model.supportsImageInput }),
         ...(config.localRuntime.compat === undefined ? {} : { compat: config.localRuntime.compat }),
         ...(config.localRuntime.thinkingLevelMap === undefined ? {} : { thinkingLevelMap: config.localRuntime.thinkingLevelMap }),
       })
@@ -1178,6 +1235,7 @@ export class ClinMeshProviderRegistry {
           reasoning: runtime.model.reasoning,
           thinkingMode,
           supportsAdaptiveThinking: runtime.model.supportsAdaptiveThinking,
+          ...(runtime.model.supportsImageInput === undefined ? {} : { supportsImageInput: runtime.model.supportsImageInput }),
           ...(runtime.compat === undefined ? {} : { compat: runtime.compat }),
           ...(runtime.thinkingLevelMap === undefined ? {} : { thinkingLevelMap: runtime.thinkingLevelMap }),
         })
@@ -1626,6 +1684,7 @@ export class ClinMeshProviderRegistry {
         contextWindow: runtime.model.contextWindow,
         maxTokens: runtime.model.maxTokens,
         reasoning: runtime.model.reasoning,
+        ...(runtime.model.supportsImageInput === undefined ? {} : { supportsImageInput: runtime.model.supportsImageInput }),
         thinkingMode: binding?.config.thinkingMode ?? 'auto',
         supportsAdaptiveThinking: runtime.model.supportsAdaptiveThinking,
         ...(runtime.compat === undefined ? {} : { compat: runtime.compat }),

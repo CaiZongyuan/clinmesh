@@ -110,6 +110,7 @@ export const llmCatalogModelSchema = z.object({
   reasoning: z.boolean(),
   supportedThinkingLevels: z.array(llmReasoningEffortSchema),
   supportsAdaptiveThinking: z.boolean(),
+  supportsImageInput: z.boolean().optional(),
   defaultThinkingLevel: llmReasoningEffortSchema.optional(),
   isDefault: z.boolean().optional(),
 }).strict()
@@ -156,7 +157,93 @@ export const agentSessionScopeSchema = z.object({
 }).strict()
 export type AgentSessionScope = z.infer<typeof agentSessionScopeSchema>
 
+export const AGENT_ATTACHMENT_LIMITS = {
+  maxFilesPerMessage: 6,
+  maxImageBytes: 10 * 1024 * 1024,
+  maxDocumentBytes: 15 * 1024 * 1024,
+  maxExtractedCharsPerFile: 60_000,
+  maxExtractedCharsPerMessage: 120_000,
+} as const
+
+export const AGENT_ATTACHMENT_IMAGE_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+] as const
+
+export const AGENT_ATTACHMENT_ACCEPT = [
+  ...AGENT_ATTACHMENT_IMAGE_MIME_TYPES,
+  '.pdf',
+  '.csv',
+  '.tsv',
+  '.json',
+  '.jsonl',
+  '.md',
+  '.markdown',
+  '.txt',
+  '.xml',
+  '.yaml',
+  '.yml',
+  '.hl7',
+  '.fhir',
+  '.log',
+  '.sql',
+  '.py',
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+].join(',')
+
+export const agentAttachmentKindSchema = z.enum([
+  'image',
+  'document',
+  'table',
+  'text',
+])
+export type AgentAttachmentKind = z.infer<typeof agentAttachmentKindSchema>
+
+export const agentAttachmentSchema = z.object({
+  attachmentId: z.string().min(1).max(128),
+  name: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(128),
+  sizeBytes: z.number().int().nonnegative(),
+  kind: agentAttachmentKindSchema,
+  url: z.string().min(1).max(512),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  pageCount: z.number().int().positive().optional(),
+  rowCount: z.number().int().nonnegative().optional(),
+  columnCount: z.number().int().nonnegative().optional(),
+  extractedChars: z.number().int().nonnegative().optional(),
+  truncated: z.boolean().optional(),
+  previewSnippet: z.string().max(320).optional(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict()
+export type AgentAttachment = z.infer<typeof agentAttachmentSchema>
+
+export const uploadAgentAttachmentResponseSchema = z.object({
+  attachment: agentAttachmentSchema,
+}).strict()
+export type UploadAgentAttachmentResponse = z.infer<typeof uploadAgentAttachmentResponseSchema>
+
 export const agentContentBlockSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('attachment'),
+    attachmentId: z.string().min(1).max(128),
+    name: z.string().min(1).max(255),
+    mimeType: z.string().min(1).max(128),
+    sizeBytes: z.number().int().nonnegative(),
+    kind: agentAttachmentKindSchema,
+    url: z.string().min(1).max(512),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+    pageCount: z.number().int().positive().optional(),
+    rowCount: z.number().int().nonnegative().optional(),
+    columnCount: z.number().int().nonnegative().optional(),
+    truncated: z.boolean().optional(),
+  }).strict(),
   z.object({
     type: z.literal('text'),
     text: z.string(),
@@ -787,13 +874,22 @@ export const renameAgentSessionRequestSchema = z.object({
 export type RenameAgentSessionRequest = z.infer<typeof renameAgentSessionRequestSchema>
 
 export const sendAgentMessageRequestSchema = z.object({
-  content: z.string().trim().min(1).max(16_000),
+  content: z.string().trim().max(16_000),
+  attachmentIds: z.array(z.string().trim().min(1).max(128)).max(AGENT_ATTACHMENT_LIMITS.maxFilesPerMessage).optional(),
   requestId: z.string().min(1).max(128).optional(),
   whenBusy: z.enum(['reject', 'steer', 'followUp']).optional(),
   focusedArtifact: focusedArtifactContextSchema.nullable().optional(),
   referencedAssetIds: z.array(z.string().trim().min(1).max(256)).max(32).optional(),
   platformView: platformViewContextSchema.nullable().optional(),
-}).strict()
+}).strict().superRefine((val, ctx) => {
+  if (val.content.length === 0 && (val.attachmentIds === undefined || val.attachmentIds.length === 0)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['content'],
+      message: '请填写消息内容或至少附带一个图片/文件附件。',
+    })
+  }
+})
 export type SendAgentMessageRequest = z.infer<typeof sendAgentMessageRequestSchema>
 
 export const compactAgentSessionRequestSchema = z.object({

@@ -20,6 +20,8 @@ import {
   sessionContextResponseSchema,
   sideChatResponseSchema,
   testLlmProviderResponseSchema,
+  uploadAgentAttachmentResponseSchema,
+  type AgentAttachment,
   type AgentSessionDetail,
   type AgentSessionSseEvent,
   type CompactAgentSessionRequest,
@@ -38,7 +40,7 @@ import {
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
-import { apiGet, apiMutation, resolveApiPath } from '../../shell/api-client.ts'
+import { ApiClientError, apiGet, apiMutation, resolveApiPath } from '../../shell/api-client.ts'
 import { buildLlmRequestHeaders } from '../../shell/llm-settings-storage.ts'
 
 const renameResponseSchema = z.object({ session: agentSessionSummarySchema }).strict()
@@ -160,6 +162,43 @@ export function forkAgentSession(sessionId: string, input: ForkAgentSessionReque
     agentSessionDetailSchema,
     input,
   )
+}
+
+export async function uploadAgentAttachment(
+  file: File,
+  signal?: AbortSignal,
+): Promise<AgentAttachment> {
+  const url = resolveApiPath(`/api/agents/attachments?name=${encodeURIComponent(file.name || 'attachment')}`)
+  const response = await fetch(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': file.type || 'application/octet-stream',
+    },
+    body: file,
+    ...(signal === undefined ? {} : { signal }),
+  })
+  const rawText = await response.text()
+  let parsedJson: unknown = null
+  if (rawText.length > 0) {
+    try {
+      parsedJson = JSON.parse(rawText)
+    } catch {
+      parsedJson = null
+    }
+  }
+  if (!response.ok) {
+    const errRec = (parsedJson && typeof parsedJson === 'object' ? parsedJson : {}) as {
+      error?: { code?: string; message?: string }
+      code?: string
+      message?: string
+    }
+    const code = errRec.error?.code ?? errRec.code ?? 'ATTACHMENT_UPLOAD_FAILED'
+    const message = errRec.error?.message ?? errRec.message ?? `附件上传失败 (${response.status})`
+    throw new ApiClientError(response.status, code, message)
+  }
+  const validated = uploadAgentAttachmentResponseSchema.parse(parsedJson)
+  return validated.attachment
 }
 
 export function sendAgentMessage(sessionId: string, input: SendAgentMessageRequest) {

@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import {
+  createFileInputController,
   FileInput as FileInputPrimitive,
   FileInputDropzone as FileInputDropzonePrimitive,
   FileInputItem as FileInputItemPrimitive,
@@ -9,6 +10,9 @@ import {
   FileInputList as FileInputListPrimitive,
   FileInputTrigger as FileInputTriggerPrimitive,
   formatFileSize,
+  type FileInputController,
+  type FileRejection,
+  type FileRejectionReason,
 } from "@ui-sdk/react/file-input"
 import { FileTextIcon, UploadCloudIcon, XIcon } from "lucide-react"
 
@@ -71,4 +75,18 @@ function FileDropzone({
   )
 }
 
-export { FileDropzone, formatFileSize, type FileDropzoneProps }
+export {
+  createFileInputController,
+  FileDropzone,
+  FileInputPrimitive as FileInput,
+  FileInputDropzonePrimitive as FileInputDropzone,
+  FileInputItemPrimitive as FileInputItem,
+  FileInputItemRemovePrimitive as FileInputItemRemove,
+  FileInputListPrimitive as FileInputList,
+  FileInputTriggerPrimitive as FileInputTrigger,
+  formatFileSize,
+  type FileDropzoneProps,
+  type FileInputController,
+  type FileRejection,
+  type FileRejectionReason,
+}

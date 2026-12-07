@@ -33,6 +33,7 @@ import {
   updateAgentSession,
 } from './agent-sessions-api.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -57,6 +58,7 @@ import {
   resolveBranchEditPoint,
 } from './assistant-turn-components.tsx'
 import { useAssistantUxPreferences } from './assistant-ux-storage.ts'
+import { useChatAttachments } from './use-chat-attachments.ts'
 
 export const PROVIDER_CONFIG_ERROR_CODES = new Set([
   'LLM_PROVIDER_UNCONFIGURED',
@@ -184,6 +186,7 @@ export function composeOutgoingAgentMessage(input: {
 
 interface SendMutationVariables {
   readonly content: string
+  readonly attachmentIds?: readonly string[] | undefined
   readonly titleCandidate?: string | undefined
   readonly whenBusy?: ComposerSendMode | undefined
   readonly branchEdit: PendingBranchEdit | null
@@ -249,6 +252,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const [quotedText, setQuotedText] = useState<string | null>(null)
   const [attachedEntities, setAttachedEntities] = useState<ClinicalEntityMention[]>([])
   const [selectedPassage, setSelectedPassage] = useState<string | null>(null)
+  const chatAttachments = useChatAttachments({ zh })
+  const llmSettings = useLlmSettings()
   const [actionError, setActionError] = useState<{ code: string; message: string } | null>(null)
   const [statusNotice, setStatusNotice] = useState<string | null>(null)
   const [recentSentUserId, setRecentSentUserId] = useState<string | null>(null)
@@ -376,9 +381,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setStatusNotice(null)
     setQuotedText(null)
     setAttachedEntities([])
+    chatAttachments.clearAttachments()
     setSelectedPassage(null)
     onScopeResetRef.current?.()
-  }, [assistantUx.defaultGenUiMode, defaultPresentationEnabled, scopeResetKey])
+  }, [assistantUx.defaultGenUiMode, chatAttachments.clearAttachments, defaultPresentationEnabled, scopeResetKey])
 
   // Poll session list every 3.5s ONLY when a non-selected background session is running.
   const backgroundPollInterval = useCallback(
@@ -424,6 +430,25 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   }, [refreshCatalogMutation])
 
   const sessions = sessionsQuery.data?.sessions ?? []
+
+  const selectedModelSupportsImages = useMemo(() => {
+    if (llmSettings.mockMode) return true
+    const modelId = llmSettings.assistant.modelId.trim()
+    const localProviderId = llmSettings.assistant.localProviderId
+    if (localProviderId && catalogQuery.data?.localProviders) {
+      const provider = catalogQuery.data.localProviders.find(p => p.id === localProviderId)
+      const matched = provider?.models.find(m => m.id === modelId)
+      if (matched?.supportsImageInput !== undefined) {
+        return matched.supportsImageInput
+      }
+    }
+    if (
+      /deepseek-(?:chat|reasoner|coder|r1)|^o1-mini|^gpt-3\.5|text-embedding|whisper|tts-|dall-e|qwen-?(?:coder|math)|codellama|starcoder/i.test(modelId)
+    ) {
+      return false
+    }
+    return true
+  }, [catalogQuery.data?.localProviders, llmSettings.assistant.localProviderId, llmSettings.assistant.modelId, llmSettings.mockMode])
 
   // Sidebar scope-list auto-selection
   useEffect(() => {
@@ -531,12 +556,13 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setDraftGenUiMode(assistantUx.defaultGenUiMode)
     setQuotedText(null)
     setAttachedEntities([])
+    chatAttachments.clearAttachments()
     setSelectedPassage(null)
     setActionError(null)
     setStatusNotice(null)
     onStartNewDraftRef.current?.()
     focusComposer()
-  }, [assistantUx.defaultGenUiMode, defaultPresentationEnabled, focusComposer])
+  }, [assistantUx.defaultGenUiMode, chatAttachments.clearAttachments, defaultPresentationEnabled, focusComposer])
 
   const selectExistingSession = useCallback((sessionId: string) => {
     setComposingNewSession(false)
@@ -544,17 +570,19 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setPendingBranchEdit(null)
     setQuotedText(null)
     setAttachedEntities([])
+    chatAttachments.clearAttachments()
     setSelectedPassage(null)
     setActionError(null)
     setStatusNotice(null)
     onSessionSelectedRef.current?.(sessionId)
-  }, [])
+  }, [chatAttachments.clearAttachments])
 
   // ── Shared Mutations (zero setState inside mutationFn; all errors surfaced via setActionError) ──
 
   const sendMutation = useMutation({
     mutationFn: async ({
       content,
+      attachmentIds,
       titleCandidate,
       whenBusy,
       branchEdit,
@@ -615,6 +643,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       try {
         return await sendAgentMessage(targetSessionId, {
           content,
+          ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds: [...attachmentIds] } : {}),
           ...(whenBusy ? { whenBusy } : {}),
           ...(focusedArtifact !== null ? { focusedArtifact } : {}),
           platformView,
@@ -663,6 +692,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
         setComposerText('')
         setQuotedText(null)
         setAttachedEntities([])
+        chatAttachments.clearAttachments()
         setSelectedPassage(null)
       }
       setSelectedSessionId(updated.session.sessionId)
@@ -1081,22 +1111,38 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   }, [isRunning, sendMutation])
 
   const handleSend = useCallback((mode?: ComposerSendMode) => {
+    if (chatAttachments.hasUploading || sendMutation.isPending) return
     const composed = composeOutgoingAgentMessage({
       rawText: composerText,
       quotedText,
       attachedEntities,
     })
-    if (composed.length === 0 || sendMutation.isPending) return
+    const attachmentIds = chatAttachments.readyAttachmentIds
+    if (composed.length === 0 && attachmentIds.length === 0) return
     const effectiveMode = mode ?? (isRunning ? 'followUp' : 'reject')
     if (isRunning && effectiveMode === 'reject') return
+    const fallbackTitle = composerText.trim().length > 0
+      ? composerText
+      : chatAttachments.readyAttachments[0]?.name
     sendMutation.mutate({
       content: composed,
-      titleCandidate: composerText,
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      ...(fallbackTitle ? { titleCandidate: fallbackTitle } : {}),
       whenBusy: effectiveMode,
       branchEdit: pendingBranchEdit,
       clearDraftOnSuccess: true,
     })
-  }, [attachedEntities, composerText, isRunning, pendingBranchEdit, quotedText, sendMutation])
+  }, [
+    attachedEntities,
+    chatAttachments.hasUploading,
+    chatAttachments.readyAttachmentIds,
+    chatAttachments.readyAttachments,
+    composerText,
+    isRunning,
+    pendingBranchEdit,
+    quotedText,
+    sendMutation,
+  ])
 
   const handleEditAndBranch = useCallback((userMessage: AgentSessionMessage) => {
     if (selectedSessionId === null) return
@@ -1284,6 +1330,14 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     setQuotedText,
     attachedEntities,
     setAttachedEntities,
+    attachments: chatAttachments.attachments,
+    attachmentError: chatAttachments.attachmentError,
+    clearAttachmentError: chatAttachments.clearAttachmentError,
+    addAttachmentFiles: chatAttachments.addFiles,
+    rejectAttachmentFiles: chatAttachments.handleRejections,
+    removeAttachment: chatAttachments.removeAttachment,
+    clearAttachments: chatAttachments.clearAttachments,
+    selectedModelSupportsImages,
     selectedPassage,
     setSelectedPassage,
     // Feedback & derived view model

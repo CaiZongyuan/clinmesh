@@ -9,6 +9,7 @@ import type {
 } from '@clinmesh/contracts/agent-sessions'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { formatFileSize } from '@clinmesh/ui/components/file-input'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import {
   ArrowUpRightIcon,
@@ -17,7 +18,11 @@ import {
   ChevronRightIcon,
   ChevronUpIcon,
   CopyIcon,
+  DownloadIcon,
+  FileSpreadsheetIcon,
+  FileTextIcon,
   GitForkIcon,
+  ImageIcon,
   LayersIcon,
   MessageSquareQuoteIcon,
   Minimize2Icon,
@@ -33,6 +38,11 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MarkdownRenderer } from './markdown-renderer.tsx'
 import { AgentContentRenderer } from './agent-content-renderer.tsx'
+import {
+  AttachmentLightboxDialog,
+  type LightboxImageTarget,
+} from './attachment-lightbox-dialog.tsx'
+import { resolveApiPath } from '../../shell/api-client.ts'
 import {
   AssistantWaitingLine,
   type AssistantWaitingPhase,
@@ -583,10 +593,17 @@ export function AssistantTurnView({
   const [userExceedsHeight, setUserExceedsHeight] = useState(false)
   const [inlineEditing, setInlineEditing] = useState(false)
   const [inlineDraft, setInlineDraft] = useState('')
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null)
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({})
   const userBubbleRef = useRef<HTMLDivElement | null>(null)
   const ux = useAssistantUxPreferences()
 
   const userText = message.role === 'user' ? extractMessagePlainText(message) : ''
+  const userAttachments = message.role === 'user'
+    ? message.blocks.filter(
+        (b): b is Extract<AgentContentBlock, { type: 'attachment' }> => b.type === 'attachment',
+      )
+    : []
   const heuristicLongUser = message.role === 'user' && isLongUserText(userText)
 
   useEffect(() => {
@@ -691,7 +708,84 @@ export function AssistantTurnView({
             data-clamped={isClamped ? 'true' : 'false'}
             ref={userBubbleRef}
           >
-            <p className="whitespace-pre-wrap break-words">{userText}</p>
+            {userAttachments.length > 0 ? (
+              <div className="mb-2 flex flex-wrap gap-2" data-testid="assistant-user-attachments">
+                {userAttachments.map((att) => {
+                  const resolvedUrl = resolveApiPath(att.url)
+                  const isImage = att.kind === 'image'
+                  const showImg = isImage && !brokenImages[att.attachmentId]
+                  const downloadUrl = `${resolvedUrl}${resolvedUrl.includes('?') ? '&' : '?'}download=1`
+                  const extraMeta = att.pageCount !== undefined
+                    ? (zh ? `${att.pageCount} 页` : `${att.pageCount}p`)
+                    : att.rowCount !== undefined
+                      ? (zh ? `${att.rowCount} 行` : `${att.rowCount} rows`)
+                      : null
+                  if (showImg) {
+                    return (
+                      <Button
+                        aria-label={zh ? `放大查看图片 ${att.name}` : `View image ${att.name}`}
+                        className="group/thumb relative h-auto overflow-hidden rounded-lg border border-border/70 bg-background/60 p-0"
+                        data-testid={`assistant-user-image-${att.attachmentId}`}
+                        key={att.attachmentId}
+                        onClick={() => setLightboxImage({
+                          name: att.name,
+                          url: resolvedUrl,
+                          sizeBytes: att.sizeBytes,
+                          width: att.width,
+                          height: att.height,
+                        })}
+                        type="button"
+                        variant="ghost"
+                      >
+                        <img
+                          alt={att.name}
+                          className="max-h-40 max-w-52 object-cover transition-transform group-hover/thumb:scale-[1.02]"
+                          decoding="async"
+                          loading="lazy"
+                          onError={() => setBrokenImages(prev => ({ ...prev, [att.attachmentId]: true }))}
+                          src={resolvedUrl}
+                        />
+                      </Button>
+                    )
+                  }
+                  return (
+                    <div
+                      className="inline-flex max-w-full items-center gap-2 rounded-lg border border-border/80 bg-background/80 px-2.5 py-1.5 text-xs text-foreground"
+                      data-testid={`assistant-user-file-${att.attachmentId}`}
+                      key={att.attachmentId}
+                    >
+                      {isImage ? (
+                        <ImageIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                      ) : att.kind === 'table' ? (
+                        <FileSpreadsheetIcon aria-hidden="true" className="size-3.5 shrink-0 text-success" />
+                      ) : (
+                        <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="truncate font-medium leading-tight">{att.name}</div>
+                        <div className="flex items-center gap-1 text-[0.65rem] text-muted-foreground tabular-nums">
+                          <span>{formatFileSize(att.sizeBytes)}</span>
+                          {extraMeta !== null ? <span>· {extraMeta}</span> : null}
+                          {att.truncated ? <span>· {zh ? '已节选' : 'Truncated'}</span> : null}
+                        </div>
+                      </div>
+                      <Button
+                        aria-label={zh ? `下载附件 ${att.name}` : `Download ${att.name}`}
+                        className="size-6 shrink-0 p-0 text-muted-foreground hover:text-foreground"
+                        render={<a download={att.name} href={downloadUrl} />}
+                        size="icon-xs"
+                        variant="ghost"
+                      >
+                        <DownloadIcon aria-hidden="true" className="size-3" />
+                      </Button>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : null}
+            {userText.length > 0 ? (
+              <p className="whitespace-pre-wrap break-words">{userText}</p>
+            ) : null}
             {isClamped ? (
               <div className="cm-user-bubble-fade">
                 <Button
@@ -750,6 +844,11 @@ export function AssistantTurnView({
             ) : null}
           </div>
         ) : null}
+        <AttachmentLightboxDialog
+          image={lightboxImage}
+          onClose={() => setLightboxImage(null)}
+          zh={zh}
+        />
       </div>
     )
   }

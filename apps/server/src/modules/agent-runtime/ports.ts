@@ -1,4 +1,5 @@
 import type {
+  AgentAttachment,
   AgentDevReflectionSettings,
   ClinicalEntitiesResponse,
   ClinicalEntityMention,
@@ -297,12 +298,19 @@ export type AgentSessionErrorCode =
   | 'AGENT_SESSION_INVALID'
   | 'AGENT_APPROVAL_NOT_FOUND'
   | 'POLICY_LLM_EGRESS_BLOCKED'
+  | 'ATTACHMENT_EMPTY'
+  | 'ATTACHMENT_TOO_LARGE'
+  | 'ATTACHMENT_UNSUPPORTED_TYPE'
+  | 'ATTACHMENT_INVALID_FORMAT'
+  | 'ATTACHMENT_PARSE_FAILED'
+  | 'ATTACHMENT_LIMIT_EXCEEDED'
+  | 'ATTACHMENT_NOT_FOUND'
 
 export class AgentSessionError extends Error {
   readonly code: AgentSessionErrorCode
-  readonly status: 400 | 401 | 403 | 404 | 409 | 503
+  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 503
 
-  constructor(code: AgentSessionErrorCode, message: string, status?: 400 | 401 | 403 | 404 | 409 | 503) {
+  constructor(code: AgentSessionErrorCode, message: string, status?: 400 | 401 | 403 | 404 | 409 | 413 | 503) {
     super(message)
     this.name = 'AgentSessionError'
     this.code = code
@@ -311,13 +319,15 @@ export class AgentSessionError extends Error {
         ? 401
         : code === 'LLM_PROVIDER_UNCONFIGURED' || code === 'LLM_TIMEOUT' || code === 'LLM_REQUEST_FAILED' || code === 'LLM_RATE_LIMITED' || code === 'LLM_AUTH_FAILED'
           ? 503
-          : code === 'AGENT_SESSION_NOT_FOUND'
+          : code === 'AGENT_SESSION_NOT_FOUND' || code === 'ATTACHMENT_NOT_FOUND'
             ? 404
-            : code === 'AGENT_SESSION_FORBIDDEN' || code === 'POLICY_LLM_EGRESS_BLOCKED'
-              ? 403
-              : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE'
-                ? 409
-                : 400
+            : code === 'ATTACHMENT_TOO_LARGE'
+              ? 413
+              : code === 'AGENT_SESSION_FORBIDDEN' || code === 'POLICY_LLM_EGRESS_BLOCKED'
+                ? 403
+                : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE'
+                  ? 409
+                  : 400
     )
   }
 }
@@ -1054,6 +1064,25 @@ export interface AgentSessionsRouterPort {
   updateClinicianSession(actor: AgentSessionActor, sessionId: string, body: RenameAgentSessionRequest): Promise<AgentSessionSummary>
   deleteClinicianSession(actor: AgentSessionActor, sessionId: string): Promise<void>
   sendClinicianMessage(actor: AgentSessionActor, sessionId: string, body: SendAgentMessageRequest, headers: Headers): Promise<AgentSessionDetail>
+  uploadClinicianAttachment(
+    actor: AgentSessionActor,
+    input: { readonly fileName: string; readonly declaredMimeType?: string | undefined; readonly bytes: Uint8Array },
+  ): Promise<AgentAttachment>
+  readClinicianAttachment(
+    actor: AgentSessionActor,
+    attachmentId: string,
+  ): {
+    readonly name: string
+    readonly mimeType: string
+    readonly kind: AgentAttachment['kind']
+    readonly bytes: Uint8Array
+  }
+  readSessionEntryImage(
+    actor: AgentSessionActor,
+    sessionId: string,
+    entryId: number,
+    imageIndex: number,
+  ): Promise<{ readonly mimeType: string; readonly bytes: Uint8Array }>
   recallQueuedClinicianInput(actor: AgentSessionActor, sessionId: string, submissionId: number): Promise<unknown>
   compactClinicianSession(actor: AgentSessionActor, sessionId: string, body: CompactAgentSessionRequest, headers: Headers): Promise<AgentSessionDetail>
   resetClinicianSession(actor: AgentSessionActor, sessionId: string, body: ResetAgentSessionRequest): Promise<AgentSessionDetail>

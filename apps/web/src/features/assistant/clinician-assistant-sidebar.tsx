@@ -1133,6 +1133,8 @@ export function ClinicianAssistantSidebar({
 
           <AssistantComposer
             attachedEntities={attachedEntities}
+            attachmentError={controller.attachmentError}
+            attachments={controller.attachments}
             catalog={catalogQuery.data}
             catalogFetching={catalogFetching}
             clinicalEntities={clinicalEntities}
@@ -1141,12 +1143,14 @@ export function ClinicianAssistantSidebar({
             genUiMode={effectiveGenUiMode}
             isRunning={isRunning}
             latestContextCall={activeDetail?.latestContextCall ?? null}
+            onAddFiles={controller.addAttachmentFiles}
             onAttachEntity={(entity) => {
               setAttachedEntities(prev => (prev.some(item => item.id === entity.id) ? prev : [...prev, entity]))
             }}
             onCancelBranchEdit={handleCancelBranchEdit}
             onChange={setComposerText}
             onChangeGenUiMode={handleChangeGenUiMode}
+            onClearAttachmentError={controller.clearAttachmentError}
             onClearFocusedArtifact={() => setFocusedArtifact(null)}
             onClearQuote={() => setQuotedText(null)}
             onCompact={requestCompact}
@@ -1168,6 +1172,8 @@ export function ClinicianAssistantSidebar({
             onOpenSideChat={(question) => openSideChatOverlay({ question: question ?? null })}
             onRecallQueuedInput={submissionId => recallQueueMutation.mutate(submissionId)}
             onRefreshCatalog={refreshCatalog}
+            onRejectFiles={controller.rejectAttachmentFiles}
+            onRemoveAttachment={controller.removeAttachment}
             onRemoveEntity={entityId => setAttachedEntities(prev => prev.filter(item => item.id !== entityId))}
             onReset={requestReset}
             onSend={handleSend}
@@ -1179,6 +1185,7 @@ export function ClinicianAssistantSidebar({
             queuedInputs={queuedInputs}
             quotedText={quotedText}
             recallPending={recallQueueMutation.isPending}
+            selectedModelSupportsImages={controller.selectedModelSupportsImages}
             sendPending={sendMutation.isPending}
             stopPending={stopMutation.isPending}
             textareaRef={composerTextareaRef}
