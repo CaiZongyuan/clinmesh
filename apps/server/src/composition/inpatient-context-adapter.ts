@@ -153,7 +153,7 @@ export function createInpatientExternalContextAdapter(
       })
     },
 
-    advanceVirtualTimeClock(context, targetIso, changed) {
+    advanceVirtualTimeClock(context, targetIso, _changed) {
       const scenarioRunId = 'scenarioRunId' in context && typeof context.scenarioRunId === 'string'
         ? context.scenarioRunId
         : undefined
@@ -164,7 +164,6 @@ export function createInpatientExternalContextAdapter(
           ...(scenarioRunId === undefined ? {} : { scenarioRunId }),
         },
         targetIso,
-        { changed },
       ).clockRevision
     },
 

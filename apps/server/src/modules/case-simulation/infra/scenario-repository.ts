@@ -17,13 +17,7 @@ export interface ScenarioDefinitionRecord {
   readonly version: string
 }
 
-export interface ScenarioDefinitionSeedRow {
-  readonly clinicalReviewJson: string | null
-  readonly kind: 'candidate' | 'density' | 'golden'
-  readonly scenarioId: string
-  readonly schemaVersion: string
-  readonly version: string
-}
+export type ScenarioDefinitionSeedRow = ScenarioDefinitionRecord
 
 /**
  * Infrastructure SQLite repository strictly scoped to `case-simulation`-owned

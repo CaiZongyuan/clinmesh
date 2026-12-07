@@ -391,10 +391,11 @@ export function createDiagnosticsBillingAdapter(
   fhir: FhirRepository,
   outpatientBilling?: OutpatientInvestigationBilling,
   resolveBillingPort?: () => BillingInvestigationPort | undefined,
+  businessClock?: BusinessClock,
 ): BillingInvestigationPort {
   const billingRepository = new BillingRepository(database)
   const inpatientBillingRepository = new InpatientBillingRepository(database)
-  const standaloneInpatientContext = createStandaloneBillingInpatientContextAdapter(database, fhir)
+  const standaloneInpatientContext = createStandaloneBillingInpatientContextAdapter(database, fhir, businessClock)
   const fallbackOutpatientBilling = outpatientBilling ?? new OutpatientInvestigationBilling({
     repository: billingRepository,
     outpatientContext: createBillingOutpatientContextAdapter(database),

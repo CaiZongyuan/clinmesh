@@ -1,7 +1,7 @@
 import { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
-import { createBusinessClock, type BusinessClock } from './business-clock.ts'
+import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from './business-clock.ts'
 import { CommandExecutor } from './command-executor.ts'
 
 export {
@@ -126,37 +126,67 @@ export class SqliteUnitOfWork implements UnitOfWork {
   }
 
   runInTransaction<T>(work: () => SyncTransactionResult<T>): T {
+    const virtualClock = this.businessClock instanceof VirtualBusinessClock
+      ? this.businessClock
+      : undefined
+
     if (this.database.driver.inTransaction) {
       this.#savepointSequence += 1
       const savepointName = `clinmesh_uow_sp_${this.#savepointSequence}`
       this.database.driver.exec(`SAVEPOINT ${savepointName}`)
+      let tickScopeOpen = false
+      if (virtualClock !== undefined) {
+        virtualClock.beginTransactionTickScope()
+        tickScopeOpen = true
+      }
       try {
         const result = work()
         if (isThenable(result)) {
           throw new Error(ASYNC_TRANSACTION_ERROR_MESSAGE)
         }
         this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        if (tickScopeOpen) {
+          tickScopeOpen = false
+          virtualClock!.commitTransactionTickScope()
+        }
         return result
       } catch (error) {
         if (this.database.driver.inTransaction) {
           this.database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
           this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
         }
+        if (tickScopeOpen) {
+          tickScopeOpen = false
+          virtualClock!.rollbackTransactionTickScope()
+        }
         throw error
       }
     }
 
     this.database.driver.exec('BEGIN IMMEDIATE')
+    let tickScopeOpen = false
+    if (virtualClock !== undefined) {
+      virtualClock.beginTransactionTickScope()
+      tickScopeOpen = true
+    }
     try {
       const result = work()
       if (isThenable(result)) {
         throw new Error(ASYNC_TRANSACTION_ERROR_MESSAGE)
       }
       this.database.driver.exec('COMMIT')
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.commitTransactionTickScope()
+      }
       return result
     } catch (error) {
       if (this.database.driver.inTransaction) {
         this.database.driver.exec('ROLLBACK')
+      }
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.rollbackTransactionTickScope()
       }
       throw error
     }

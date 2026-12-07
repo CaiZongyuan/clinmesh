@@ -239,6 +239,7 @@ export class WorkflowService {
       fhir,
       this.#outpatientBilling,
       () => this.#billingInvestigationPort,
+      this.businessClock,
     )
     this.#requests = new ClinicalRequestKernel({
       repository: this.diagnosticsRepository,
@@ -449,6 +450,7 @@ export class WorkflowService {
       database,
       fhir,
       () => this.#billingPharmacyPort,
+      this.businessClock,
     )
     const pharmacyOutpatientContext = createPharmacyOutpatientContextAdapter(
       database,

@@ -11,7 +11,7 @@ import {
   type RepositoryContext,
 } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
-import { createBusinessClock, type BusinessClock } from './business-clock.ts'
+import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from './business-clock.ts'
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
@@ -432,7 +432,15 @@ export class CommandExecutor {
     ] as const
     const now = this.#now().toISOString()
 
+    const virtualClock = this.#businessClock instanceof VirtualBusinessClock
+      ? this.#businessClock
+      : undefined
+    let tickScopeOpen = false
     this.#database.driver.exec('BEGIN IMMEDIATE')
+    if (virtualClock !== undefined) {
+      virtualClock.beginTransactionTickScope()
+      tickScopeOpen = true
+    }
     try {
       const existing = invocation.idempotencyScope === 'workspace'
         ? this.#database.driver.prepare(`
@@ -468,6 +476,10 @@ export class CommandExecutor {
           data: invocation.dataSchema,
         }).parse(JSON.parse(existing.response_json))
         this.#database.driver.exec('COMMIT')
+        if (tickScopeOpen) {
+          tickScopeOpen = false
+          virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+        }
         return response
       }
 
@@ -581,6 +593,10 @@ export class CommandExecutor {
         ...receiptKey,
       )
       this.#database.driver.exec('COMMIT')
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+      }
       for (const callback of onCommitCallbacks) {
         // Best-effort post-commit hooks cannot turn a committed Command into a failure.
         try {
@@ -596,6 +612,10 @@ export class CommandExecutor {
       return response
     } catch (error) {
       if (this.#database.driver.inTransaction) this.#database.driver.exec('ROLLBACK')
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.rollbackTransactionTickScope()
+      }
       this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
       if (
         error instanceof ExpectedVersionConflictError

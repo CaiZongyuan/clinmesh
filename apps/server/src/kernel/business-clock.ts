@@ -53,16 +53,6 @@ export interface DueScanner {
   scanDue(input: DueScanInput): void
 }
 
-export interface BusinessClockAdvanceOptions {
-  /**
-   * Optional pre-computed change flag (and previous timestamp) for callers such as
-   * `InpatientAdmissionService.advanceTime` that have already read and validated monotonicity
-   * in the same transaction, avoiding a redundant `SELECT` on hot paths.
-   */
-  readonly changed?: boolean
-  readonly previousNow?: string
-}
-
 export interface BusinessClockAdvanceResult {
   readonly virtualTime: string
   readonly clockRevision: number
@@ -102,10 +92,19 @@ export interface BusinessClock {
   advanceTo(
     context: BusinessClockContext,
     targetIso: string,
-    options?: BusinessClockAdvanceOptions,
   ): BusinessClockAdvanceResult
   onTick(listener: BusinessClockTickListener): () => void
   registerDueScanner(scanner: DueScanner): () => void
+}
+
+interface PreparedStatement {
+  get(...params: unknown[]): unknown
+  run(...params: unknown[]): unknown
+}
+
+interface AdvanceTransactionOutcome {
+  readonly result: BusinessClockAdvanceResult
+  readonly tickEvent: BusinessClockTickEvent | undefined
 }
 
 const isoDatetimeWithOffsetSchema = z.iso.datetime({ offset: true })
@@ -136,48 +135,68 @@ const epochStateRowSchema = z.object({
 
 export class SqliteEpochClockStateStore implements BusinessClockStateStore {
   readonly #database: ClinMeshDatabase
+  #hasEpochStateStmt: PreparedStatement | undefined
+  #readEpochStateByEpochStmt: PreparedStatement | undefined
+  #readEpochStateByRunStmt: PreparedStatement | undefined
+  #readVirtualTimeByEpochStmt: PreparedStatement | undefined
+  #readVirtualTimeByRunStmt: PreparedStatement | undefined
+  #readClockRevisionByEpochStmt: PreparedStatement | undefined
+  #readClockRevisionByRunStmt: PreparedStatement | undefined
+  #seedEpochStateStmt: PreparedStatement | undefined
+  #updateVirtualTimeByEpochStmt: PreparedStatement | undefined
+  #updateVirtualTimeByRunStmt: PreparedStatement | undefined
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
   }
 
   hasEpochState(workspaceId: string, epoch: string): boolean {
-    return this.#database.driver.prepare(`
+    this.#hasEpochStateStmt ??= this.#database.driver.prepare(`
       SELECT 1
       FROM scenario_epoch_state
       WHERE workspace_id = ? AND epoch = ?
       LIMIT 1
-    `).get(workspaceId, epoch) !== undefined
+    `)
+    return this.#hasEpochStateStmt.get(workspaceId, epoch) !== undefined
   }
 
   readEpochState(context: BusinessClockContext): EpochClockState | undefined {
-    const rawRow = context.scenarioRunId === undefined
-      ? this.#database.driver.prepare(`
-          SELECT
-            workspace_id,
-            epoch,
-            scenario_run_id,
-            scenario_id,
-            deterministic_seed,
-            virtual_time,
-            clock_revision,
-            initial_state_hash
-          FROM scenario_epoch_state
-          WHERE workspace_id = ? AND epoch = ?
-        `).get(context.workspaceId, context.epoch)
-      : this.#database.driver.prepare(`
-          SELECT
-            workspace_id,
-            epoch,
-            scenario_run_id,
-            scenario_id,
-            deterministic_seed,
-            virtual_time,
-            clock_revision,
-            initial_state_hash
-          FROM scenario_epoch_state
-          WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
-        `).get(context.workspaceId, context.epoch, context.scenarioRunId)
+    let rawRow: unknown
+    if (context.scenarioRunId === undefined) {
+      this.#readEpochStateByEpochStmt ??= this.#database.driver.prepare(`
+        SELECT
+          workspace_id,
+          epoch,
+          scenario_run_id,
+          scenario_id,
+          deterministic_seed,
+          virtual_time,
+          clock_revision,
+          initial_state_hash
+        FROM scenario_epoch_state
+        WHERE workspace_id = ? AND epoch = ?
+      `)
+      rawRow = this.#readEpochStateByEpochStmt.get(context.workspaceId, context.epoch)
+    } else {
+      this.#readEpochStateByRunStmt ??= this.#database.driver.prepare(`
+        SELECT
+          workspace_id,
+          epoch,
+          scenario_run_id,
+          scenario_id,
+          deterministic_seed,
+          virtual_time,
+          clock_revision,
+          initial_state_hash
+        FROM scenario_epoch_state
+        WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+      `)
+      rawRow = this.#readEpochStateByRunStmt.get(
+        context.workspaceId,
+        context.epoch,
+        context.scenarioRunId,
+      )
+    }
     if (rawRow === undefined) return undefined
     const row = epochStateRowSchema.parse(rawRow)
     return {
@@ -193,32 +212,50 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
   }
 
   readVirtualTime(context: BusinessClockContext): string | undefined {
-    const rawRow = context.scenarioRunId === undefined
-      ? this.#database.driver.prepare(`
-          SELECT virtual_time
-          FROM scenario_epoch_state
-          WHERE workspace_id = ? AND epoch = ?
-        `).get(context.workspaceId, context.epoch)
-      : this.#database.driver.prepare(`
-          SELECT virtual_time
-          FROM scenario_epoch_state
-          WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
-        `).get(context.workspaceId, context.epoch, context.scenarioRunId)
+    let rawRow: unknown
+    if (context.scenarioRunId === undefined) {
+      this.#readVirtualTimeByEpochStmt ??= this.#database.driver.prepare(`
+        SELECT virtual_time
+        FROM scenario_epoch_state
+        WHERE workspace_id = ? AND epoch = ?
+      `)
+      rawRow = this.#readVirtualTimeByEpochStmt.get(context.workspaceId, context.epoch)
+    } else {
+      this.#readVirtualTimeByRunStmt ??= this.#database.driver.prepare(`
+        SELECT virtual_time
+        FROM scenario_epoch_state
+        WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+      `)
+      rawRow = this.#readVirtualTimeByRunStmt.get(
+        context.workspaceId,
+        context.epoch,
+        context.scenarioRunId,
+      )
+    }
     return virtualTimeRowSchema.optional().parse(rawRow)?.virtual_time
   }
 
   readClockRevision(context: BusinessClockContext): number | undefined {
-    const rawRow = context.scenarioRunId === undefined
-      ? this.#database.driver.prepare(`
-          SELECT clock_revision
-          FROM scenario_epoch_state
-          WHERE workspace_id = ? AND epoch = ?
-        `).get(context.workspaceId, context.epoch)
-      : this.#database.driver.prepare(`
-          SELECT clock_revision
-          FROM scenario_epoch_state
-          WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
-        `).get(context.workspaceId, context.epoch, context.scenarioRunId)
+    let rawRow: unknown
+    if (context.scenarioRunId === undefined) {
+      this.#readClockRevisionByEpochStmt ??= this.#database.driver.prepare(`
+        SELECT clock_revision
+        FROM scenario_epoch_state
+        WHERE workspace_id = ? AND epoch = ?
+      `)
+      rawRow = this.#readClockRevisionByEpochStmt.get(context.workspaceId, context.epoch)
+    } else {
+      this.#readClockRevisionByRunStmt ??= this.#database.driver.prepare(`
+        SELECT clock_revision
+        FROM scenario_epoch_state
+        WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+      `)
+      rawRow = this.#readClockRevisionByRunStmt.get(
+        context.workspaceId,
+        context.epoch,
+        context.scenarioRunId,
+      )
+    }
     return clockRevisionRowSchema.optional().parse(rawRow)?.clock_revision
   }
 
@@ -237,12 +274,13 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
         `Invalid initial clockRevision "${String(clockRevision)}": must be a positive integer`,
       )
     }
-    this.#database.driver.prepare(`
+    this.#seedEpochStateStmt ??= this.#database.driver.prepare(`
       INSERT INTO scenario_epoch_state (
         workspace_id, epoch, scenario_run_id, scenario_id, deterministic_seed,
         virtual_time, clock_revision, initial_state_hash
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    `)
+    this.#seedEpochStateStmt.run(
       input.workspaceId,
       input.epoch,
       input.scenarioRunId,
@@ -259,19 +297,35 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
     targetIso: string,
     changed: boolean,
   ): { readonly virtualTime: string; readonly clockRevision: number } | undefined {
-    const rawRow = context.scenarioRunId === undefined
-      ? this.#database.driver.prepare(`
-          UPDATE scenario_epoch_state
-          SET virtual_time = ?, clock_revision = clock_revision + ?
-          WHERE workspace_id = ? AND epoch = ?
-          RETURNING virtual_time, clock_revision
-        `).get(targetIso, changed ? 1 : 0, context.workspaceId, context.epoch)
-      : this.#database.driver.prepare(`
-          UPDATE scenario_epoch_state
-          SET virtual_time = ?, clock_revision = clock_revision + ?
-          WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
-          RETURNING virtual_time, clock_revision
-        `).get(targetIso, changed ? 1 : 0, context.workspaceId, context.epoch, context.scenarioRunId)
+    let rawRow: unknown
+    if (context.scenarioRunId === undefined) {
+      this.#updateVirtualTimeByEpochStmt ??= this.#database.driver.prepare(`
+        UPDATE scenario_epoch_state
+        SET virtual_time = ?, clock_revision = clock_revision + ?
+        WHERE workspace_id = ? AND epoch = ?
+        RETURNING virtual_time, clock_revision
+      `)
+      rawRow = this.#updateVirtualTimeByEpochStmt.get(
+        targetIso,
+        changed ? 1 : 0,
+        context.workspaceId,
+        context.epoch,
+      )
+    } else {
+      this.#updateVirtualTimeByRunStmt ??= this.#database.driver.prepare(`
+        UPDATE scenario_epoch_state
+        SET virtual_time = ?, clock_revision = clock_revision + ?
+        WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+        RETURNING virtual_time, clock_revision
+      `)
+      rawRow = this.#updateVirtualTimeByRunStmt.get(
+        targetIso,
+        changed ? 1 : 0,
+        context.workspaceId,
+        context.epoch,
+        context.scenarioRunId,
+      )
+    }
     if (rawRow === undefined) return undefined
     const parsed = updatedClockRowSchema.parse(rawRow)
     return {
@@ -281,7 +335,7 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
   }
 }
 
-export function createEpochClockStateStore(database: ClinMeshDatabase): SqliteEpochClockStateStore {
+export function createEpochClockStateStore(database: ClinMeshDatabase): BusinessClockStateStore {
   return new SqliteEpochClockStateStore(database)
 }
 
@@ -321,23 +375,34 @@ class BusinessClockTickHub {
     }
     this.#scannerIds.add(id)
     const lastScannedRevisionByScope = new Map<string, number>()
+    const inFlightScopes = new Set<string>()
+    let active = true
 
     const unsubscribe = this.onTick((event) => {
+      if (!active) return
       const key = scopeKey(event.context)
+      if (inFlightScopes.has(key)) return
       const lastRevision = lastScannedRevisionByScope.get(key)
       if (lastRevision !== undefined && event.revision <= lastRevision) {
         return
       }
-      scanner.scanDue({
-        businessTime: event.now,
-        clockRevision: event.revision,
-        context: event.context,
-        mode: event.mode,
-      })
-      lastScannedRevisionByScope.set(key, event.revision)
+      inFlightScopes.add(key)
+      try {
+        scanner.scanDue({
+          businessTime: event.now,
+          clockRevision: event.revision,
+          context: event.context,
+          mode: event.mode,
+        })
+        if (active) {
+          const currentWatermark = lastScannedRevisionByScope.get(key) ?? Number.NEGATIVE_INFINITY
+          lastScannedRevisionByScope.set(key, Math.max(currentWatermark, event.revision))
+        }
+      } finally {
+        inFlightScopes.delete(key)
+      }
     })
 
-    let active = true
     return () => {
       if (!active) return
       active = false
@@ -347,21 +412,42 @@ class BusinessClockTickHub {
     }
   }
 
-  notify(event: BusinessClockTickEvent): void {
+  notify(
+    event: BusinessClockTickEvent,
+    options: { readonly isolateErrors?: boolean } = {},
+  ): void {
     const snapshot = Array.from(this.#tickListeners)
     for (const listener of snapshot) {
-      listener(event)
+      if (!this.#tickListeners.has(listener)) continue
+      if (options.isolateErrors === true) {
+        try {
+          listener(event)
+        } catch {
+          // Isolate post-commit tick failures so committed commands and subsequent listeners proceed.
+        }
+      } else {
+        listener(event)
+      }
     }
   }
 }
 
 export class VirtualBusinessClock implements BusinessClock {
   readonly mode = 'virtual' as const
-  readonly state: SqliteEpochClockStateStore
+  readonly state: BusinessClockStateStore
+  readonly #database: ClinMeshDatabase
+  readonly #state: SqliteEpochClockStateStore
   readonly #hub = new BusinessClockTickHub()
+  readonly #pendingTickStack: BusinessClockTickEvent[][] = []
 
   constructor(database: ClinMeshDatabase) {
-    this.state = new SqliteEpochClockStateStore(database)
+    this.#database = database
+    this.#state = new SqliteEpochClockStateStore(database)
+    this.state = {
+      hasEpochState: (workspaceId, epoch) => this.#state.hasEpochState(workspaceId, epoch),
+      readEpochState: context => this.#state.readEpochState(context),
+      seedEpochState: input => this.#state.seedEpochState(input),
+    }
   }
 
   now(context: BusinessClockContext): string {
@@ -376,11 +462,11 @@ export class VirtualBusinessClock implements BusinessClock {
   }
 
   tryNow(context: BusinessClockContext): string | undefined {
-    return this.state.readVirtualTime(context)
+    return this.#state.readVirtualTime(context)
   }
 
   revision(context: BusinessClockContext): number {
-    const rev = this.state.readClockRevision(context)
+    const rev = this.#state.readClockRevision(context)
     if (rev === undefined) {
       throw new BusinessClockError(
         'CLOCK_STATE_MISSING',
@@ -390,10 +476,87 @@ export class VirtualBusinessClock implements BusinessClock {
     return rev
   }
 
+  /**
+   * Kernel-internal: opens a transaction or savepoint scope so `onTick` / `DueScanner`
+   * notifications emitted inside the transaction are deferred until outermost `COMMIT`.
+   */
+  beginTransactionTickScope(): void {
+    this.#pendingTickStack.push([])
+  }
+
+  /**
+   * Kernel-internal: merges a released savepoint's queued ticks into the parent scope, or
+   * flushes queued ticks synchronously after the outermost transaction has committed.
+   */
+  commitTransactionTickScope(options: { readonly isolateErrors?: boolean } = {}): void {
+    const frame = this.#pendingTickStack.pop()
+    if (frame === undefined || frame.length === 0) return
+    const parent = this.#pendingTickStack[this.#pendingTickStack.length - 1]
+    if (parent !== undefined) {
+      parent.push(...frame)
+      return
+    }
+    for (const event of frame) {
+      this.#hub.notify(event, options)
+    }
+  }
+
+  /**
+   * Kernel-internal: discards queued tick notifications from a rolled-back transaction or savepoint.
+   */
+  rollbackTransactionTickScope(): void {
+    this.#pendingTickStack.pop()
+  }
+
+  #applyAdvanceInTransaction(
+    context: BusinessClockContext,
+    targetIso: string,
+    targetMs: number,
+  ): AdvanceTransactionOutcome {
+    const current = this.#state.readVirtualTime(context)
+    if (current === undefined) {
+      throw new BusinessClockError(
+        'CLOCK_STATE_MISSING',
+        `Business clock state not found for workspace "${context.workspaceId}" epoch "${context.epoch}"`,
+      )
+    }
+    const currentMs = Date.parse(current)
+    if (targetMs < currentMs) {
+      throw new BusinessClockError(
+        'CLOCK_BACKWARD_ADVANCE',
+        `Cannot advance virtual business clock backwards from "${current}" to "${targetIso}"`,
+      )
+    }
+    const changed = targetMs !== currentMs
+    const updated = this.#state.updateVirtualTime(context, targetIso, changed)
+    if (updated === undefined) {
+      throw new BusinessClockError(
+        'CLOCK_STATE_MISSING',
+        `Business clock state not found for workspace "${context.workspaceId}" epoch "${context.epoch}"`,
+      )
+    }
+    const tickEvent: BusinessClockTickEvent | undefined = changed
+      ? {
+          mode: this.mode,
+          context,
+          now: updated.virtualTime,
+          revision: updated.clockRevision,
+          previousNow: current,
+        }
+      : undefined
+    return {
+      result: {
+        virtualTime: updated.virtualTime,
+        clockRevision: updated.clockRevision,
+        changed,
+      },
+      tickEvent,
+    }
+  }
+
   advanceTo(
     context: BusinessClockContext,
     targetIso: string,
-    options: BusinessClockAdvanceOptions = {},
   ): BusinessClockAdvanceResult {
     const parsedTarget = isoDatetimeWithOffsetSchema.safeParse(targetIso)
     if (!parsedTarget.success) {
@@ -403,51 +566,35 @@ export class VirtualBusinessClock implements BusinessClock {
       )
     }
     const targetMs = Date.parse(parsedTarget.data)
-    let changed = options.changed
-    let previousNow = options.previousNow
 
-    if (changed === undefined) {
-      const current = this.tryNow(context)
-      if (current === undefined) {
-        throw new BusinessClockError(
-          'CLOCK_STATE_MISSING',
-          `Business clock state not found for workspace "${context.workspaceId}" epoch "${context.epoch}"`,
-        )
+    if (!this.#database.driver.inTransaction) {
+      this.#database.driver.exec('BEGIN IMMEDIATE')
+      let outcome: AdvanceTransactionOutcome
+      try {
+        outcome = this.#applyAdvanceInTransaction(context, parsedTarget.data, targetMs)
+        this.#database.driver.exec('COMMIT')
+      } catch (error) {
+        if (this.#database.driver.inTransaction) {
+          this.#database.driver.exec('ROLLBACK')
+        }
+        throw error
       }
-      const currentMs = Date.parse(current)
-      if (targetMs < currentMs) {
-        throw new BusinessClockError(
-          'CLOCK_BACKWARD_ADVANCE',
-          `Cannot advance virtual business clock backwards from "${current}" to "${parsedTarget.data}"`,
-        )
+      if (outcome.tickEvent !== undefined) {
+        this.#hub.notify(outcome.tickEvent)
       }
-      changed = targetMs !== currentMs
-      previousNow = current
+      return outcome.result
     }
 
-    const updated = this.state.updateVirtualTime(context, parsedTarget.data, changed)
-    if (updated === undefined) {
-      throw new BusinessClockError(
-        'CLOCK_STATE_MISSING',
-        `Business clock state not found for workspace "${context.workspaceId}" epoch "${context.epoch}"`,
-      )
+    const outcome = this.#applyAdvanceInTransaction(context, parsedTarget.data, targetMs)
+    if (outcome.tickEvent !== undefined) {
+      const currentFrame = this.#pendingTickStack[this.#pendingTickStack.length - 1]
+      if (currentFrame !== undefined) {
+        currentFrame.push(outcome.tickEvent)
+      } else {
+        this.#hub.notify(outcome.tickEvent)
+      }
     }
-
-    if (changed) {
-      this.#hub.notify({
-        mode: this.mode,
-        context,
-        now: updated.virtualTime,
-        revision: updated.clockRevision,
-        ...(previousNow === undefined ? {} : { previousNow }),
-      })
-    }
-
-    return {
-      virtualTime: updated.virtualTime,
-      clockRevision: updated.clockRevision,
-      changed,
-    }
+    return outcome.result
   }
 
   onTick(listener: BusinessClockTickListener): () => void {
@@ -516,7 +663,6 @@ export class WallBusinessClock implements BusinessClock {
   advanceTo(
     _context: BusinessClockContext,
     _targetIso: string,
-    _options?: BusinessClockAdvanceOptions,
   ): BusinessClockAdvanceResult {
     throw new BusinessClockError(
       'CLOCK_ADVANCE_NOT_SUPPORTED',
@@ -541,7 +687,6 @@ export class WallBusinessClock implements BusinessClock {
     const revision = Math.floor(ms / this.tickIntervalMs)
     const key = scopeKey(context)
     const previousNow = this.#lastTickNowByScope.get(key)
-    this.#lastTickNowByScope.set(key, iso)
 
     const event: BusinessClockTickEvent = {
       mode: this.mode,
@@ -551,6 +696,7 @@ export class WallBusinessClock implements BusinessClock {
       ...(previousNow === undefined ? {} : { previousNow }),
     }
     this.#hub.notify(event)
+    this.#lastTickNowByScope.set(key, iso)
     return event
   }
 }

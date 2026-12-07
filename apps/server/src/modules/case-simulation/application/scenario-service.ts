@@ -672,7 +672,13 @@ export class ScenarioService {
       scenarioRunId,
       seed: blueprint.seed,
       status: 'active',
-      virtualTime: blueprint.virtualTime,
+      virtualTime: this.#businessClock.mode === 'virtual'
+        ? blueprint.virtualTime
+        : this.#businessClock.now({
+            workspaceId: context.workspaceId,
+            epoch,
+            scenarioRunId,
+          }),
       workspaceId: context.workspaceId,
     }
     return {

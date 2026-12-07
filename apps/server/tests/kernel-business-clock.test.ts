@@ -1,12 +1,15 @@
+import { randomUUID } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
   BusinessClockError,
   CommandExecutor,
   FhirRepository,
+  SqliteUnitOfWork,
   WorkspaceRepository,
   applyMigrations,
   canonicalStateHash,
@@ -19,6 +22,7 @@ import {
   type DueScanInput,
   type DueScanner,
 } from '../src/kernel/index.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
 
 class RecordingDueScanner implements DueScanner {
   readonly id: string
@@ -56,6 +60,7 @@ function expectBusinessClockErrorCode(fn: () => unknown, expectedCode: BusinessC
 }
 
 const openDatabases: ClinMeshDatabase[] = []
+const openRuntimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
 const tempDirs: string[] = []
 
 function createSeededClockDatabase(): ClinMeshDatabase {
@@ -79,7 +84,11 @@ function createSeededClockDatabase(): ClinMeshDatabase {
   return database
 }
 
-afterEach(() => {
+afterEach(async () => {
+  while (openRuntimes.length > 0) {
+    const runtime = openRuntimes.pop()!
+    await runtime.close()
+  }
   while (openDatabases.length > 0) {
     const db = openDatabases.pop()!
     if (db.driver.open) db.close()
@@ -516,7 +525,7 @@ describe('DueScanner registration and revision deduplication', () => {
     const legacyMigrationDir = join(dir, 'pre-latest-migrations')
     mkdirSync(legacyMigrationDir)
 
-    const drizzleDir = join(process.cwd(), 'drizzle')
+    const drizzleDir = fileURLToPath(new URL('../drizzle', import.meta.url))
     const allMigrations = readdirSync(drizzleDir)
       .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file))
       .toSorted()
@@ -586,5 +595,436 @@ describe('DueScanner registration and revision deduplication', () => {
     const restoredDb = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: backupPath })
     openDatabases.push(restoredDb)
     expect(canonicalStateHash(restoredDb)).toBe(freshHash)
+  })
+})
+
+describe('BusinessClock transaction safety, post-commit deferral, and runtime E2E', () => {
+  it('suppresses ticks and preserves DueScanner watermark on CommandExecutor rollback, then delivers cleanly on commit with post-commit error isolation', () => {
+    const database = createSeededClockDatabase()
+    const clock = createBusinessClock({ mode: 'virtual', database })
+    const commands = new CommandExecutor(database, new FhirRepository(database), {
+      businessClock: clock,
+      now: () => new Date('2026-08-24T01:00:00.000Z'),
+    })
+    const context: ActorContext = {
+      actorId: 'actor-admin',
+      epoch: 'epoch-1',
+      roleCode: 'administrator',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'ws-clock',
+    }
+    clock.state.seedEpochState({
+      workspaceId: 'ws-clock',
+      epoch: 'epoch-1',
+      scenarioRunId: 'scenario-run-1',
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 11,
+      virtualTime: '2026-08-24T09:00:00+08:00',
+      initialStateHash: 'f'.repeat(64),
+    })
+
+    // VirtualBusinessClock.state narrows public surface and hides updateVirtualTime.
+    expect('updateVirtualTime' in clock.state).toBe(false)
+
+    const ticks: BusinessClockTickEvent[] = []
+    const scanner = new RecordingDueScanner('rollback-guard-scanner')
+    const failingScanner = new RecordingDueScanner('failing-post-commit-scanner')
+    const afterFailureTicks: number[] = []
+
+    clock.onTick(event => ticks.push(event))
+    clock.registerDueScanner(failingScanner)
+    clock.registerDueScanner(scanner)
+    clock.onTick(event => afterFailureTicks.push(event.revision))
+
+    // 1. Command advances the clock then throws -> transaction rolls back; zero ticks & clean watermark.
+    expect(() => commands.execute({
+      context,
+      dataSchema: z.object({ revision: z.number() }),
+      expectedVersions: {},
+      idempotencyKey: 'advance-rollback-1',
+      input: { step: 'rollback' },
+      operation: 'test.advance-rollback',
+    }, () => {
+      clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+      throw new Error('abort after advanceTo')
+    })).toThrow('abort after advanceTo')
+
+    expect(clock.now(context)).toBe('2026-08-24T09:00:00+08:00')
+    expect(clock.revision(context)).toBe(1)
+    expect(ticks).toHaveLength(0)
+    expect(scanner.scans).toHaveLength(0)
+
+    // 2. Subsequent committed advance to revision 2 fires post-commit ticks.
+    //    Even if failingScanner throws post-commit, the command succeeds, scanner & afterFailureTicks still run,
+    //    and failingScanner's watermark is NOT advanced.
+    failingScanner.failNextWith(new Error('transient post-commit scanner error'))
+    const committed = commands.execute({
+      context,
+      dataSchema: z.object({ revision: z.number() }),
+      expectedVersions: {},
+      idempotencyKey: 'advance-commit-1',
+      input: { step: 'commit' },
+      operation: 'test.advance-commit',
+    }, () => {
+      const advanced = clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+      // Deferred until COMMIT: no listener has been invoked yet inside the handler.
+      expect(ticks).toHaveLength(0)
+      expect(scanner.scans).toHaveLength(0)
+      return { data: { revision: advanced.clockRevision }, effects: [] }
+    })
+
+    expect(committed.data.revision).toBe(2)
+    expect(ticks).toEqual([{
+      mode: 'virtual',
+      context,
+      now: '2026-08-25T09:00:00+08:00',
+      revision: 2,
+      previousNow: '2026-08-24T09:00:00+08:00',
+    }])
+    expect(scanner.scans).toEqual([{
+      businessTime: '2026-08-25T09:00:00+08:00',
+      clockRevision: 2,
+      context,
+      mode: 'virtual',
+    }])
+    expect(afterFailureTicks).toEqual([2])
+    expect(failingScanner.scans).toHaveLength(0)
+
+    // 3. Next advance to revision 3 invokes failingScanner (watermark stayed un-advanced).
+    clock.advanceTo(context, '2026-08-26T09:00:00+08:00')
+    expect(failingScanner.scans).toEqual([{
+      businessTime: '2026-08-26T09:00:00+08:00',
+      clockRevision: 3,
+      context,
+      mode: 'virtual',
+    }])
+  })
+
+  it('defers ticks across SqliteUnitOfWork outer transactions and nested SAVEPOINT rollbacks without phantom ticks', () => {
+    // Also verifies lazy statement caching works when clock is created BEFORE applyMigrations.
+    const database = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    openDatabases.push(database)
+    const clock = createBusinessClock({ mode: 'virtual', database })
+    applyMigrations(database)
+    database.driver.prepare(`
+      INSERT INTO scenario_definition (scenario_id, version, kind, schema_version)
+      VALUES ('clock-test-scenario', '1.0.0', 'candidate', '3')
+    `).run()
+    new WorkspaceRepository(database).install({
+      epoch: 'epoch-1',
+      scenarioId: 'clock-test-scenario',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'ws-clock',
+      workspaceName: '工作单元时钟空间',
+    })
+    clock.state.seedEpochState({
+      workspaceId: 'ws-clock',
+      epoch: 'epoch-1',
+      scenarioRunId: 'scenario-run-1',
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 12,
+      virtualTime: '2026-08-24T09:00:00+08:00',
+      initialStateHash: '1'.repeat(64),
+    })
+
+    const uow = new SqliteUnitOfWork({ database, businessClock: clock })
+    const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+    const scanner = new RecordingDueScanner('uow-scanner')
+    const inTransactionAtTick: boolean[] = []
+    clock.onTick(() => inTransactionAtTick.push(uow.inTransaction()))
+    clock.registerDueScanner(scanner)
+
+    // 1. Outer transaction rollback -> discarded.
+    expect(() => uow.runInTransaction(() => {
+      clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+      throw new Error('outer rollback')
+    })).toThrow('outer rollback')
+    expect(clock.revision(context)).toBe(1)
+    expect(scanner.scans).toHaveLength(0)
+
+    // 2. Nested SAVEPOINT rolls back while outer commits -> zero phantom ticks.
+    uow.runInTransaction(() => {
+      expect(() => uow.runInTransaction(() => {
+        clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+        throw new Error('inner savepoint rollback')
+      })).toThrow('inner savepoint rollback')
+    })
+    expect(clock.revision(context)).toBe(1)
+    expect(scanner.scans).toHaveLength(0)
+
+    // 3. Nested SAVEPOINT releases, then outer rolls back -> still zero phantom ticks.
+    expect(() => uow.runInTransaction(() => {
+      uow.runInTransaction(() => {
+        clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+      })
+      expect(scanner.scans).toHaveLength(0)
+      throw new Error('outer fails after savepoint release')
+    })).toThrow('outer fails after savepoint release')
+    expect(clock.revision(context)).toBe(1)
+    expect(scanner.scans).toHaveLength(0)
+
+    // 4. Nested SAVEPOINT releases and outer commits -> flushes synchronously AFTER commit.
+    uow.runInTransaction(() => {
+      uow.runInTransaction(() => {
+        clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+      })
+      expect(scanner.scans).toHaveLength(0)
+    })
+    expect(clock.revision(context)).toBe(2)
+    expect(inTransactionAtTick).toEqual([false])
+    expect(scanner.scans).toEqual([{
+      businessTime: '2026-08-25T09:00:00+08:00',
+      clockRevision: 2,
+      context,
+      mode: 'virtual',
+    }])
+  })
+
+  it('allows a DueScanner to execute CommandExecutor.execute() post-commit during standalone and CommandExecutor-wrapped advanceTo without nested-transaction errors or reentrancy', () => {
+    const database = createSeededClockDatabase()
+    const clock = createBusinessClock({ mode: 'virtual', database })
+    const commands = new CommandExecutor(database, new FhirRepository(database), {
+      businessClock: clock,
+      now: () => new Date('2026-08-24T01:00:00.000Z'),
+    })
+    const context: ActorContext = {
+      actorId: 'actor-admin',
+      epoch: 'epoch-1',
+      roleCode: 'administrator',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'ws-clock',
+    }
+    clock.state.seedEpochState({
+      workspaceId: 'ws-clock',
+      epoch: 'epoch-1',
+      scenarioRunId: 'scenario-run-1',
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 13,
+      virtualTime: '2026-08-24T09:00:00+08:00',
+      initialStateHash: '2'.repeat(64),
+    })
+
+    const executedRevisions: number[] = []
+    const scanner: DueScanner = {
+      id: 'command-executing-scanner',
+      scanDue(input) {
+        expect(database.driver.inTransaction).toBe(false)
+        executedRevisions.push(input.clockRevision)
+        commands.execute({
+          context,
+          dataSchema: z.object({ scannedAt: z.string(), rev: z.number() }),
+          expectedVersions: {},
+          idempotencyKey: `due-scan-rev-${input.clockRevision}`,
+          input: { rev: input.clockRevision },
+          operation: 'test.due-scan-command',
+        }, () => ({
+          data: { scannedAt: input.businessTime, rev: input.clockRevision },
+          effects: [],
+        }))
+      },
+    }
+    clock.registerDueScanner(scanner)
+
+    // 1. Standalone clock.advanceTo() commits its own transaction before notifying scanner.
+    clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+    expect(executedRevisions).toEqual([2])
+
+    // 2. CommandExecutor-wrapped advanceTo() defers scanner until outer COMMIT so inner CommandExecutor.execute() succeeds.
+    commands.execute({
+      context,
+      dataSchema: z.object({ rev: z.number() }),
+      expectedVersions: {},
+      idempotencyKey: 'outer-advance-cmd',
+      input: { target: '2026-08-26T09:00:00+08:00' },
+      operation: 'test.outer-advance',
+    }, () => {
+      const advanced = clock.advanceTo(context, '2026-08-26T09:00:00+08:00')
+      return { data: { rev: advanced.clockRevision }, effects: [] }
+    })
+    expect(executedRevisions).toEqual([2, 3])
+
+    const receiptCount = z.object({ count: z.number() }).parse(
+      database.driver.prepare(
+        "SELECT COUNT(*) AS count FROM command_receipt WHERE operation = 'test.due-scan-command' AND status = 'completed'",
+      ).get(),
+    ).count
+    expect(receiptCount).toBe(2)
+
+    // 3. Same-scope reentrancy guard prevents recursive scanDue when scanner triggers another tick.
+    const reentrantWall = createBusinessClock({
+      mode: 'wall',
+      now: () => new Date('2026-08-25T09:00:00.000Z'),
+      tickIntervalMs: 60_000,
+    })
+    let calls = 0
+    reentrantWall.registerDueScanner({
+      id: 'reentrant-guard-scanner',
+      scanDue(input) {
+        calls += 1
+        if (calls === 1) {
+          reentrantWall.triggerTick(input.context)
+        }
+      },
+    })
+    reentrantWall.triggerTick({ workspaceId: 'ws-re', epoch: 'epoch-1' })
+    expect(calls).toBe(1)
+  })
+
+  it('delivers post-commit tick with previousNow and incremented clockRevision on HTTP advance-time through runtime.workflow.businessClock', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-clock-e2e-'))
+    tempDirs.push(dir)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    openRuntimes.push(runtime)
+
+    const signIn = await runtime.app.request('/api/auth/sign-in/email', {
+      body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost',
+      },
+      method: 'POST',
+    })
+    expect(signIn.status).toBe(200)
+    const cookie = signIn.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+
+    const currentRes = await runtime.app.request('/api/sim/v1/scenario-runs/current', {
+      headers: { cookie },
+      method: 'GET',
+    })
+    expect(currentRes.status).toBe(200)
+    const initialScenario = z.object({
+      epoch: z.string(),
+      scenarioRunId: z.string(),
+      virtualTime: z.string(),
+      workspaceId: z.string(),
+    }).parse(await currentRes.json())
+
+    const scanner = new RecordingDueScanner('runtime-e2e-due-scanner')
+    const observedEvents: Array<{ readonly event: BusinessClockTickEvent; readonly inTx: boolean }> = []
+    runtime.workflow.businessClock.onTick((event) => {
+      observedEvents.push({ event, inTx: runtime.database.driver.inTransaction })
+    })
+    runtime.workflow.businessClock.registerDueScanner(scanner)
+
+    const targetIso = '2026-08-25T09:00:00+08:00'
+    const advanceRes = await runtime.app.request(
+      `/api/sim/v1/scenario-runs/${initialScenario.scenarioRunId}/actions/advance-time`,
+      {
+        body: JSON.stringify({
+          input: {
+            expectedVirtualTime: initialScenario.virtualTime,
+            targetVirtualTime: targetIso,
+          },
+        }),
+        headers: {
+          'content-type': 'application/json',
+          cookie,
+          'idempotency-key': `clock-e2e-${randomUUID()}`,
+          origin: 'http://localhost',
+        },
+        method: 'POST',
+      },
+    )
+    expect(advanceRes.status).toBe(200)
+    const advanceBody = z.object({
+      data: z.object({
+        clockRevision: z.number(),
+        virtualTime: z.string(),
+      }),
+    }).parse(await advanceRes.json())
+    expect(advanceBody.data.clockRevision).toBe(2)
+
+    expect(observedEvents).toHaveLength(1)
+    expect(observedEvents[0]!.inTx).toBe(false)
+    expect(observedEvents[0]!.event).toEqual({
+      mode: 'virtual',
+      context: {
+        workspaceId: initialScenario.workspaceId,
+        epoch: initialScenario.epoch,
+        scenarioRunId: initialScenario.scenarioRunId,
+      },
+      now: advanceBody.data.virtualTime,
+      revision: 2,
+      previousNow: initialScenario.virtualTime,
+    })
+    expect(scanner.scans).toEqual([{
+      businessTime: advanceBody.data.virtualTime,
+      clockRevision: 2,
+      context: {
+        workspaceId: initialScenario.workspaceId,
+        epoch: initialScenario.epoch,
+        scenarioRunId: initialScenario.scenarioRunId,
+      },
+      mode: 'virtual',
+    }])
+  })
+
+  it('preserves WallBusinessClock previousNow across transient scanner failure retries and skips listeners unsubscribed mid-notify', () => {
+    let injectedMs = Date.parse('2026-08-25T09:00:00.000Z')
+    const wallClock = createBusinessClock({
+      mode: 'wall',
+      now: () => new Date(injectedMs),
+      tickIntervalMs: 60_000,
+    })
+    const context = { workspaceId: 'ws-wall', epoch: 'epoch-1' }
+
+    const scanner = new RecordingDueScanner('wall-retry-scanner')
+    const seenPreviousNow: Array<string | undefined> = []
+    wallClock.onTick(event => seenPreviousNow.push(event.previousNow))
+    wallClock.registerDueScanner(scanner)
+
+    // 1. Successful first tick establishes lastTickNow = 09:00:00Z.
+    wallClock.triggerTick(context)
+    expect(seenPreviousNow).toEqual([undefined])
+
+    // 2. Next bucket fails inside scanner -> #lastTickNowByScope must NOT advance to 09:01:05Z.
+    injectedMs = Date.parse('2026-08-25T09:01:05.000Z')
+    scanner.failNextWith(new Error('transient wall scan error'))
+    expect(() => wallClock.triggerTick(context)).toThrow('transient wall scan error')
+
+    // 3. Retry at 09:01:20Z still sees previousNow = 09:00:00Z (last successful tick!).
+    injectedMs = Date.parse('2026-08-25T09:01:20.000Z')
+    const retried = wallClock.triggerTick(context)
+    expect(retried.previousNow).toBe('2026-08-25T09:00:00.000Z')
+    expect(seenPreviousNow).toEqual([
+      undefined,
+      '2026-08-25T09:00:00.000Z',
+      '2026-08-25T09:00:00.000Z',
+    ])
+
+    // 4. Subsequent tick sees 09:01:20Z as previousNow.
+    injectedMs = Date.parse('2026-08-25T09:02:00.000Z')
+    const next = wallClock.triggerTick(context)
+    expect(next.previousNow).toBe('2026-08-25T09:01:20.000Z')
+
+    // 5. Mid-notify unsubscribe skips listener B immediately within the same tick.
+    const midClock = createBusinessClock({
+      mode: 'wall',
+      now: () => new Date('2026-08-25T10:00:00.000Z'),
+      tickIntervalMs: 60_000,
+    })
+    const invoked: string[] = []
+    let unsubscribeB: (() => void) | undefined
+    midClock.onTick(() => {
+      invoked.push('A')
+      unsubscribeB?.()
+    })
+    unsubscribeB = midClock.onTick(() => {
+      invoked.push('B')
+    })
+    midClock.onTick(() => {
+      invoked.push('C')
+    })
+    midClock.triggerTick(context)
+    expect(invoked).toEqual(['A', 'C'])
   })
 })

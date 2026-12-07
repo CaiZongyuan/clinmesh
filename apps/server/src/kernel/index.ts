@@ -12,7 +12,6 @@ export {
   createBusinessClock,
   createEpochClockStateStore,
   type BusinessClock,
-  type BusinessClockAdvanceOptions,
   type BusinessClockAdvanceResult,
   type BusinessClockContext,
   type BusinessClockErrorCode,

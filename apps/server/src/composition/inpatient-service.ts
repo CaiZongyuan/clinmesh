@@ -165,7 +165,7 @@ export class InpatientService {
 
     const hospitalCatalogRepository = new HospitalCatalogRepository(database)
     const pharmacyInpatientContext = createPharmacyInpatientContextAdapter(this)
-    const pharmacyBilling = createPharmacyBillingAdapter(database, fhir, () => this.billingService)
+    const pharmacyBilling = createPharmacyBillingAdapter(database, fhir, () => this.billingService, workflow.businessClock)
     const inpatientOrdersCds = createInpatientOrdersCdsAdapter({
       clinicalQuality: workflow.clinicalQuality,
       clinicalScores: workflow.clinicalScores,

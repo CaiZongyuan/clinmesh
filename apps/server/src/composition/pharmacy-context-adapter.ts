@@ -402,10 +402,11 @@ export function createPharmacyBillingAdapter(
   database: ClinMeshDatabase,
   fhir: FhirRepository,
   resolveBillingPort?: () => BillingPharmacyPort | undefined,
+  businessClock?: BusinessClock,
 ): BillingPharmacyPort {
   const billingRepository = new BillingRepository(database)
   const inpatientBillingRepository = new InpatientBillingRepository(database)
-  const standaloneInpatientContext = createStandaloneBillingInpatientContextAdapter(database, fhir)
+  const standaloneInpatientContext = createStandaloneBillingInpatientContextAdapter(database, fhir, businessClock)
   const fallbackInpatientBilling = new InpatientBilling({
     repository: inpatientBillingRepository,
     inpatientContext: standaloneInpatientContext,
