@@ -204,10 +204,11 @@ pnpm pathology:repair
 ```sh
 pnpm build
 pnpm --filter @clinmesh/server db:migrate
+pnpm init:reference-data   # 可选：首次部署或更新离线资料时显式执行 DRG 离线参考同步与指南准备（等价于 pnpm --filter @clinmesh/server init:reference-data）
 pnpm --filter @clinmesh/server start
 ```
 
-Server `start` 只校验 schema 版本而不隐式执行迁移，可用 `CLINMESH_HOST`、`CLINMESH_PORT`、`CLINMESH_WEB_ROOT` 覆盖监听与静态资源目录。升级前须使用在线备份 API 保存快照，恢复旧备份时必须停止旧库进程并传入最新权威库合并按日门诊号高水位（细则见[数据库运维](../architecture/storage.md#database-operations)）：
+Server `start` 仅启动编译后的服务端进程（`node dist/index.js`），只校验 schema 版本而不隐式执行迁移，也不在启动前执行 DRG 离线参考同步或指南准备，使离线／断网环境在参考数据就绪（或未配置参考库进入合成 fixture 模式）后可直接启动；需要基于构建产物显式初始化离线 DRG 参考与临床指南时单独执行 `pnpm init:reference-data`（转发至 `pnpm --filter @clinmesh/server init:reference-data`，依次运行 `node dist/drg-reference-sync.js` 与 `node dist/guideline-prepare.js`）。启动时可用 `CLINMESH_HOST`、`CLINMESH_PORT`、`CLINMESH_WEB_ROOT` 覆盖监听与静态资源目录。升级前须使用在线备份 API 保存快照，恢复旧备份时必须停止旧库进程并传入最新权威库合并按日门诊号高水位（细则见[数据库运维](../architecture/storage.md#database-operations)）：
 
 ```sh
 pnpm --filter @clinmesh/server db:verify
