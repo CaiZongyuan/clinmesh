@@ -15,6 +15,7 @@
     "perf:full-import": "pnpm --filter @clinmesh/server performance --profile full-import",
     "perf:saturation": "pnpm --filter @clinmesh/server performance --profile saturation",
     "perf:trajectory": "pnpm --filter @clinmesh/server performance --profile trajectory",
+    "bench:retrieval": "tsx packages/retrieval/benchmarks/run-retrieval-benchmark.ts",
     "imaging:annotate": "pnpm --filter @clinmesh/server imaging annotate",
     "imaging:check": "pnpm --filter @clinmesh/server imaging check",
     "imaging:record": "pnpm --filter @clinmesh/server imaging record",

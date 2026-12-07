@@ -1,6 +1,6 @@
 # 系统架构
 
-ClinMesh 是面向 Agent 的中国公立医院仿真 HIS，采用单进程 TypeScript 模块化单体架构：共享 6 个单向 DAG 工作区包（`contracts`、`core`、`ontology`、`ui`、`data-foundation` 与可选 `agent-mirage`），后端收敛为薄 `kernel/` 与 L1–L4 共 21 个规范模块（含 L3 共享 `analytics`、`clinical-data` 及 L4 可选 `compute`、`research` 等 8 个可选模块，由 `ModuleHost` 装配、全表单主所有权门禁守卫），前端交付单实例多空间 Web 工作台（`shell/` + 14 个按域对齐的 `features/*`，`AppRail` 六大主空间含 `/research` 科研工作室、`/apps` 临床应用平台与第 6 空间 `/data` 数据工作室 `Alt+6`，配内置 `pi-durable` 临床助手、`@ui-sdk/react` 原位协作、语音交互与模块/数据包设置）及 `clinmesh` Agent CLI（含 `data` / `clinical` / `compute` / `research` 命令组）。人类岗位、内置临床助手、可选 Mirage 只读探索与任务 Agent 复用同一业务内核，当前范围与边界见[系统范围与拓扑](architecture/system.md#1-背景与目标)及[当前实现状态](architecture/system.md#15-首期实现状态)。
+ClinMesh 是面向 Agent 的中国公立医院仿真 HIS，采用单进程 TypeScript 模块化单体架构：共享 7 个单向 DAG 工作区包（`contracts`、`core`、`ontology`、`ui`、`data-foundation`、`retrieval` 与可选 `agent-mirage`），后端收敛为薄 `kernel/` 与 L1–L4 共 23 个规范模块（含 L3 共享 `analytics`、`clinical-data`、`retrieval`、`automation` 及 L4 可选 `compute`、`research` 等 8 个可选模块，由 `ModuleHost` 装配、全表单主所有权门禁守卫），前端交付单实例多空间 Web 工作台（`shell/` + 14 个按域对齐的 `features/*`，`AppRail` 六大主空间含 Nature 头版风格 `/research` 医学前沿与科研工作台、`/apps` 临床应用平台、`/data` 数据工作室 `Alt+6`、统一 `/settings/search-sources` 检索源管理与 `/settings/reminders` 定时简报，配顶栏提醒信箱、内置 `pi-durable` 临床助手、`@ui-sdk/react` 原位协作、语音交互与模块/数据包设置）及 `clinmesh` Agent CLI（含 `data` / `clinical` / `compute` / `research` / `retrieval` / `radar` 命令组）。人类岗位、内置临床助手、可选 Mirage 只读探索与任务 Agent 复用同一业务内核，当前范围与边界见[系统范围与拓扑](architecture/system.md#1-背景与目标)及[当前实现状态](architecture/system.md#15-首期实现状态)。
 
 ## 按任务查找合同
 
@@ -9,6 +9,7 @@ ClinMesh 是面向 Agent 的中国公立医院仿真 HIS，采用单进程 TypeS
 | 确认系统定位、双层模块化单体边界、21 个服务端模块、`ModuleHost` 装配与跨领域保证 | [系统范围与拓扑](architecture/system.md) |
 | 修改自定义临床应用平台（`/apps`、`applications` 模块、DuckDB 语义编译、esbuild React 19 TSX SEP-1865 沙箱与 `app-package`） | [智能体原生应用平台决策](decisions/implemented/architecture/2026-12-03-agent-native-application-platform.md) |
 | 修改数据工作室（`/data`）、务实 Policy Gateway、L3 `analytics` 四引擎探索与 `clinical-data` 投影、虚拟患者管理台、科研工作室（`/research`）、本地 `compute` 运行时或协作三组评测 | [数据工作室、虚拟患者与科研平台决策](decisions/implemented/architecture/2026-12-06-data-research-platform-architecture.md) |
+| 修改统一医学检索引擎（`@clinmesh/retrieval`）、`ContentRights` 双模治理、Research Radar 订阅雷达、L3 `automation` 持久化定时调度与 `Actor Inbox` | [检索引擎、科研雷达与自动化调度决策](decisions/implemented/architecture/2026-12-07-retrieval-radar-and-automation-engine.md) |
 | 修改 FHIR 能力、资源映射、术语、Search 或 HIS Command 接口 | [FHIR 与 Command 合同](architecture/fhir-and-commands.md) |
 | 修改内置 `pi-durable` 临床助手、能力策略、UI 桥接、审批门禁、可选 Mirage 探索或 Agent CLI | [Agent 接入与能力边界](architecture/agent-integration.md) |
 | 查看临床闭环总览、跨岗位交接路由或集中办理私稿与逐项原回执恢复 | [临床业务流程](architecture/clinical-workflows.md) |

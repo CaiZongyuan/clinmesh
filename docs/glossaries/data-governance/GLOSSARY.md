@@ -137,3 +137,19 @@ _Avoid_: Authoritative guideline, Clinical Document, Disease Pack
 **Independent Verifier**:
 面向临床科研实验的两层独立校验门禁：Layer 1 为 100% 纯程序确定性硬门禁（核验连接膨胀、单位编码、未来时间泄漏、患者级划分交叉、抽样权重、数据用途策略、观测数据真实性与固定快照复跑哈希），Layer 2 为隔离只读方法学审稿且永不覆写 Layer 1 失败；仅通过校验的实验可发布为不可变 **Research Bundle**。
 _Avoid_: Self-grading prompt, subjective LLM judge, Activation Gate
+
+**ContentRights**:
+描述文献、指南或公开药品说明书来源许可、国家或地区法域及元数据索引、全文留存、商业使用、AI 推理与再分发权边界的版权治理契约；与患者隐私策略 **Data Usage Policy** 正交，并由工作区 `advisory` / `strict` 策略门禁统一裁决。
+_Avoid_: Data Usage Policy, license string, copyright disclaimer
+
+**Retrieval Item**:
+经统一检索引擎归一化管理并具备规范去重键的单条文献、指南、药品说明书或临床试验记录，按 `reference-only`、`cached` 与 `retained` 三态演进；区别于发布态不可变的 **Data Asset** 与临床 FHIR 资源。
+_Avoid_: Data Asset, raw web scrape, FHIR Resource
+
+**Retrieval Provider**:
+实现统一检索、拉取或增量同步契约的外部或本地医学信息源适配器（如离线指南库、PubMed、Europe PMC、Crossref、openFDA 或 RSS）。
+_Avoid_: Hardcoded scraper, ad-hoc connector, Data Source
+
+**Retrieval Source**:
+工作区共享维护的具体期刊、专题查询或 RSS 采集源实例，独立记录游标、条件请求指纹与最后成功水位，供多名医生按个人关键词订阅消费。
+_Avoid_: Research Topic, user bookmark, subscription row

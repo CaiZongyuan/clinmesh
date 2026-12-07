@@ -49,7 +49,7 @@ function createStubIdentity(): IdentityPort {
   return {
     assertTrustedMutation(headers: Headers) {
       if (headers.get('origin') !== TRUSTED_ORIGIN) {
-        throw new IdentityError('FORBIDDEN', 'Untrusted origin')
+        throw new IdentityError('CSRF_REJECTED', 'Untrusted origin')
       }
     },
     resolveRequestActor: resolve,

@@ -746,7 +746,7 @@ export class PreprintsProvider implements RetrievalProvider {
           journal: 'arXiv (Preprint)',
           ...(publishedAt ? { publishedAt } : {}),
           ...(rawId ? { url: rawId } : {}),
-          identifiers: { ...(arxivId ? { arxivId } : {}) },
+          identifiers: arxivId ? { arxivId } : {},
           jurisdiction: 'Global',
           isPreprint: true,
           rights: buildDefaultContentRights({ license: 'arXiv-Per-Article-License', jurisdiction: 'Global' }),

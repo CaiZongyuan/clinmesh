@@ -64,7 +64,7 @@ export class OpenFdaProvider implements RetrievalProvider {
       journal: 'openFDA Drug Labeling',
       ...(effective ? { publishedAt: effective } : {}),
       ...(setId ? { url: `https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=${encodeURIComponent(setId)}` } : {}),
-      identifiers: { ...(setId ? { setId } : {}) },
+      identifiers: setId ? { setId } : {},
       jurisdiction: 'US-FDA（非中国 NMPA 获批文本）',
       fullTextSections: sections,
       rights: buildDefaultContentRights({ license: 'CC0-1.0 (openFDA)', jurisdiction: 'US-FDA', isCc0: true }),
@@ -126,7 +126,7 @@ export class DailyMedProvider implements RetrievalProvider {
           journal: 'DailyMed SPL',
           ...(d.published_date ? { publishedAt: d.published_date } : {}),
           ...(d.setid ? { url: `https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=${encodeURIComponent(d.setid)}` } : {}),
-          identifiers: { ...(d.setid ? { setId: d.setid } : {}) },
+          identifiers: d.setid ? { setId: d.setid } : {},
           jurisdiction: 'US-FDA（非中国 NMPA 获批文本）',
           rights: buildDefaultContentRights({ license: 'NLM-DailyMed-Public', jurisdiction: 'US-FDA', isOpenAccessCcBy: true }),
         }))

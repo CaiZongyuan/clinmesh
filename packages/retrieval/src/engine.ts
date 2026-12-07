@@ -168,7 +168,7 @@ function mergeCandidateIntoItem(
   sourceId?: string,
 ): RetrievalItem {
   const normalizedIds = normalizeIdentifiers({
-    ...(existing?.identifiers ?? {}),
+    ...existing?.identifiers,
     ...candidate.identifiers,
   })
   const canonicalKey = computeCanonicalKey({
@@ -229,8 +229,8 @@ function mergeCandidateIntoItem(
       : {}),
     rights: candidate.rights ?? existing?.rights ?? buildDefaultContentRights({}),
     metadata: {
-      ...(existing?.metadata ?? {}),
-      ...(candidate.metadata ?? {}),
+      ...existing?.metadata,
+      ...candidate.metadata,
     },
     createdAt: existing?.createdAt ?? nowIso,
     updatedAt: nowIso,
@@ -599,8 +599,8 @@ export class RetrievalEngine {
     })
 
     const identifiers = normalizeIdentifiers({
-      ...(existing?.identifiers ?? {}),
-      ...(request.identifiers ?? {}),
+      ...existing?.identifiers,
+      ...request.identifiers,
     })
     const targetUrl = request.url ?? existing?.url
 

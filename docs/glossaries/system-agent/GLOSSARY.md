@@ -142,6 +142,18 @@ _Avoid_: Source code bundle, RBAC policy, Disease Pack manifest
 由统一计算运行时持久管理、带租约恢复、可取消且将执行退出码与产物校验发布解耦的按需计算作业（`clinmesh.job.v1`）；当前支持受控 SQL、本地锁定 `uv`/Python 与容器隔离 Provider，计算子进程零直连主业务 SQLite，产出须经校验后方可发布为受治理 **Data Asset**。
 _Avoid_: Ad-hoc shell script, interactive notebook server, synchronous HIS Command
 
+**Schedule**:
+跨进程重启持久存续的定时触发定义，支持单次、固定间隔与标准 Cron 周期、幂等执行键与触发前权限复核；既可驱动确定性系统同步与简报生成，也可发起高风险写回自动挂起待审的受控智能体回合。
+_Avoid_: In-memory timer, setTimeout job, cron shell entry
+
+**Coordinated Task**:
+具有前置依赖关系、带世代号租约认领与人工确认阻塞态的持久化协作工作单元，用于串联多步骤自动化流与必须由人类医生批准的高影响写入操作。
+_Avoid_: Fire-and-forget job, background thread, HIS Command
+
+**Actor Inbox**:
+按工作空间与个人 **Actor** 严格隔离的统一提醒与简报信箱，承接前沿早报、文献撤稿警示、待确认事项与定时提醒，并支持已读、稍后提醒自动重现及外部 Webhook 联动投递。
+_Avoid_: Global log feed, email queue, broadcast banner
+
 ## 本体与文档投影建模
 
 **Ontology Suite**:
