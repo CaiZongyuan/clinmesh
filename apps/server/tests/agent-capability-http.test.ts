@@ -42,7 +42,11 @@ afterEach(async () => {
 
 async function createRuntime(
   now?: () => Date,
-  options: { readonly currentWorld?: HisOperationWorld; readonly databasePath?: string } = {},
+  options: {
+    readonly autoCleanup?: boolean
+    readonly currentWorld?: HisOperationWorld
+    readonly databasePath?: string
+  } = {},
 ) {
   const ownedDirectory = options.databasePath === undefined
     ? await mkdtemp(join(tmpdir(), 'clinmesh-agent-capability-'))
@@ -60,12 +64,14 @@ async function createRuntime(
     ...(now === undefined ? {} : { now }),
     trustedOrigins: ['http://localhost'],
   })
-  cleanups.push(async () => {
-    await runtime.close()
-    if (ownedDirectory !== undefined) {
-      await rm(ownedDirectory, { force: true, recursive: true })
-    }
-  })
+  if (options.autoCleanup !== false) {
+    cleanups.push(async () => {
+      await runtime.close()
+      if (ownedDirectory !== undefined) {
+        await rm(ownedDirectory, { force: true, recursive: true })
+      }
+    })
+  }
   return { databasePath, password, runtime }
 }
 
@@ -1025,14 +1031,16 @@ describe('Agent Capability Grant HTTP authentication', () => {
   it('enforces the four-step gateway order (world -> allowlist -> identity/evaluation -> role) across sandbox and injected live worlds', async () => {
     const sharedDir = await mkdtemp(join(tmpdir(), 'clinmesh-gateway-4step-'))
     const sharedDbPath = join(sharedDir, 'clinmesh.sqlite')
-    cleanups.push(async () => {
-      await rm(sharedDir, { force: true, recursive: true })
-    })
-
-    const { password, runtime: sandboxRuntime } = await createRuntime(undefined, {
+    let sandboxRuntime: Awaited<ReturnType<typeof createRuntime>>['runtime'] | undefined
+    let liveRuntime: Awaited<ReturnType<typeof createRuntime>>['runtime'] | undefined
+    try {
+    const sandboxHandle = await createRuntime(undefined, {
+      autoCleanup: false,
       currentWorld: 'sandbox',
       databasePath: sharedDbPath,
     })
+    sandboxRuntime = sandboxHandle.runtime
+    const { password } = sandboxHandle
     const [adminCookie, doctorCookie] = await Promise.all([
       signIn(sandboxRuntime, password, 'admin@demo.clinmesh.local'),
       signIn(sandboxRuntime, password, 'doctor@demo.clinmesh.local'),
@@ -1335,10 +1343,13 @@ describe('Agent Capability Grant HTTP authentication', () => {
 
     // Close sandbox runtime and reopen the SAME SQLite database in injected 'live' world
     await sandboxRuntime.close()
-    const { runtime: liveRuntime } = await createRuntime(undefined, {
+    sandboxRuntime = undefined
+    const liveHandle = await createRuntime(undefined, {
+      autoCleanup: false,
       currentWorld: 'live',
       databasePath: sharedDbPath,
     })
+    liveRuntime = liveHandle.runtime
     const [liveAdminCookie, liveDoctorCookie, liveRegistrarCookie] = await Promise.all([
       signIn(liveRuntime, password, 'admin@demo.clinmesh.local'),
       signIn(liveRuntime, password, 'doctor@demo.clinmesh.local'),
@@ -1415,7 +1426,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       roleCode: 'outpatient-doctor',
     })
 
-    // In live, assist grant with allowlisted command/draft write is rejected at Step 3 with 403 OPERATION_IDENTITY_NOT_ALLOWED
+    // In live, assist grant with allowlisted command & draft writes are rejected at Step 3 with 403 OPERATION_IDENTITY_NOT_ALLOWED
     const liveAssistCmdDenied = await liveRuntime.app.request('/api/his/v1/patients', {
       body: samplePatientPayload,
       headers: {
@@ -1428,6 +1439,71 @@ describe('Agent Capability Grant HTTP authentication', () => {
     expect(liveAssistCmdDenied.status).toBe(403)
     expect(await parseApiError(liveAssistCmdDenied)).toMatchObject({
       error: { code: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+    })
+
+    const liveAssistDraftDenied = await liveRuntime.app.request('/api/his/v1/encounters/enc-1/diagnosis/draft', {
+      body: sampleDiagnosisDraftPayload,
+      headers: {
+        authorization: `Bearer ${assistRegistrarGrant.token}`,
+        'content-type': 'application/json',
+        'idempotency-key': 'gw4-live-assist-draft-1',
+      },
+      method: 'PUT',
+    })
+    expect(liveAssistDraftDenied.status).toBe(403)
+    expect(await parseApiError(liveAssistDraftDenied)).toMatchObject({
+      error: { code: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+    })
+
+    // In live, Bearer resolveReceiptActor checks target operation world before command.receipt.get allowlist,
+    // then enforces allowlist, identity, and invalidated evaluation token consistently
+    const liveBearerReceiptWorldDeniedNoReceiptOp = await liveRuntime.app.request(
+      `/api/his/v1/command-receipts?operationId=admin.authored-case-pack.prepare&idempotencyKey=${evalCreateKey}`,
+      { headers: { authorization: `Bearer ${assistRegistrarGrant.token}` } },
+    )
+    expect(liveBearerReceiptWorldDeniedNoReceiptOp.status).toBe(403)
+    expect(await parseApiError(liveBearerReceiptWorldDeniedNoReceiptOp)).toMatchObject({
+      error: { code: 'OPERATION_WORLD_NOT_ALLOWED' },
+    })
+
+    const liveBearerReceiptWorldDenied = await liveRuntime.app.request(
+      `/api/his/v1/command-receipts?operationId=admin.authored-case-pack.prepare&idempotencyKey=${evalCreateKey}`,
+      { headers: { authorization: `Bearer ${liveCancelGrant.token}` } },
+    )
+    expect(liveBearerReceiptWorldDenied.status).toBe(403)
+    expect(await parseApiError(liveBearerReceiptWorldDenied)).toMatchObject({
+      error: { code: 'OPERATION_WORLD_NOT_ALLOWED' },
+    })
+
+    const liveBearerReceiptAllowlistDenied = await liveRuntime.app.request(
+      `/api/his/v1/command-receipts?operationId=patient.create&idempotencyKey=${evalCreateKey}`,
+      { headers: { authorization: `Bearer ${liveCancelGrant.token}` } },
+    )
+    expect(liveBearerReceiptAllowlistDenied.status).toBe(403)
+    expect(await parseApiError(liveBearerReceiptAllowlistDenied)).toMatchObject({
+      error: { code: 'OPERATION_NOT_ALLOWED' },
+    })
+
+    liveRuntime.database.driver.prepare(`
+      INSERT INTO agent_grant_operation (workspace_id, epoch, grant_id, operation_id)
+      VALUES ('workspace-demo', 'epoch-1', ?, 'patient.create')
+    `).run(liveCancelGrant.grantId)
+    const liveBearerReceiptIdentityDenied = await liveRuntime.app.request(
+      `/api/his/v1/command-receipts?operationId=patient.create&idempotencyKey=${evalCreateKey}`,
+      { headers: { authorization: `Bearer ${liveCancelGrant.token}` } },
+    )
+    expect(liveBearerReceiptIdentityDenied.status).toBe(403)
+    expect(await parseApiError(liveBearerReceiptIdentityDenied)).toMatchObject({
+      error: { code: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+    })
+
+    const liveEvalReceiptDenied = await liveRuntime.app.request(
+      `/api/his/v1/command-receipts?operationId=patient.create&idempotencyKey=${evalCreateKey}`,
+      { headers: { authorization: `Bearer ${evalRegistrarGrant.token}` } },
+    )
+    expect(liveEvalReceiptDenied.status).toBe(401)
+    expect(await parseApiError(liveEvalReceiptDenied)).toMatchObject({
+      error: { code: 'AGENT_TOKEN_INVALID' },
     })
 
     // In live, assist grant with allowlisted cross-role read is rejected at Step 4 with 403 ROLE_NOT_ALLOWED
@@ -1482,5 +1558,10 @@ describe('Agent Capability Grant HTTP authentication', () => {
       method: 'POST',
     })
     expect(liveHumanCreate.status).toBe(200)
+    } finally {
+      await liveRuntime?.close()
+      await sandboxRuntime?.close()
+      await rm(sharedDir, { force: true, recursive: true })
+    }
   }, 30_000)
 })

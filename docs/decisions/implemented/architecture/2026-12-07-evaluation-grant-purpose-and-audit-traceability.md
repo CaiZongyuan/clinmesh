@@ -33,6 +33,6 @@ Status: implemented
 
 ## Consequences
 
-- `assist` 与 `evaluation` 两类智能体授权在 SQLite schema、HTTP 控制面、CLI、Command 回执与 FHIR R5 审计投影上具备完整的持久化语义与溯源链，为后续 W0-3c 收紧临床操作 `identities` 与请求网关四步拦截提供了向后兼容的数据与契约底座，同时不破坏现有 `['agent', 'human']` 测试、存量数据库升级路径与历史审计哈希链。
-- `apps/server/src/runtime.ts` 在 W0 阶段默认注入 `currentWorld = 'sandbox'`（测试可通过 `IdentityService` / `IdentityRepository` 选项覆写为 `'live'`），因此在 W0-3c 与 W1-6 落地前，既有 `['agent', 'human']` 操作尚未在请求网关按世界或仅 `human` 身份阻断。
+- `assist` 与 `evaluation` 两类智能体授权在 SQLite schema、HTTP 控制面、CLI、Command 回执与 FHIR R5 审计投影上具备完整的持久化语义与溯源链，并与随后落地的[写操作身份收紧、四步请求网关拦截与评测授权迁移](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)共同构成闭环，同时保持存量数据库升级路径与历史审计哈希链向后兼容。
+- `apps/server/src/runtime.ts` 在 W0 阶段默认注入 `currentWorld = 'sandbox'`（可通过 `currentWorld` 覆写为 `'live'` 触发四步网关与评测授权的世界边界校验），持久化 `workspace.world_mode` 切窗归后续 W1-6 交付。
 - 后续新增任何支持智能体授权执行的命令或回执／审计查询投影，均须经由共享 `CommandExecutor` 透传 `ActorContext.agentGrantId`，避免绕过追溯列与 FHIR `agent-grant-id` 扩展。

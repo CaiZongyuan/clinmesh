@@ -424,8 +424,22 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('OPERATION_NOT_ALLOWED', 'The request is not an allowed Agent operation')
     }
     const row = this.#resolveValidatedAgentToken(token)
-    this.#assertAgentOperationAllowed(row, requestOperation.id)
-    this.#assertAgentOperationAllowed(row, canonicalTargetOperationId)
+    const resolvedRequestOperation = this.#requireOperation(requestOperation.id)
+    if (!resolvedRequestOperation.worlds.includes(this.#currentWorld)) {
+      throw new IdentityError(
+        'OPERATION_WORLD_NOT_ALLOWED',
+        `Operation ${resolvedRequestOperation.id} is not available in the ${this.#currentWorld} world`,
+      )
+    }
+    const targetOperation = this.#requireOperation(canonicalTargetOperationId)
+    if (!targetOperation.worlds.includes(this.#currentWorld)) {
+      throw new IdentityError(
+        'OPERATION_WORLD_NOT_ALLOWED',
+        `Operation ${targetOperation.id} is not available in the ${this.#currentWorld} world`,
+      )
+    }
+    this.#assertAgentOperationAllowed(row, resolvedRequestOperation.id)
+    this.#assertAgentOperationAllowed(row, targetOperation.id)
     return this.#agentActorContext(row)
   }
 

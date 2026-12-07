@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  getHisOperation,
   listHisOperations,
   type HisOperationDefinition,
   type HisOperationWorld,
@@ -11,6 +12,7 @@ import { CommandExecutor } from '../src/kernel/index.ts'
 import {
   IdentityError,
   IdentityService,
+  assertOperationGatewayPolicy,
 } from '../src/modules/identity/index.ts'
 import {
   FAST_TEST_PASSWORD_HASHER,
@@ -408,5 +410,25 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
         'patient.create',
       ),
     ).rejects.toSatisfy(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403))
+  })
+
+  it('rejects evaluation purpose in live world directly inside assertOperationGatewayPolicy for defense in depth', () => {
+    for (const operationId of ['patient.create', 'patient.search'] as const) {
+      const operation = getHisOperation(operationId)
+      let caught: unknown
+      try {
+        assertOperationGatewayPolicy({
+          actorKind: 'agent',
+          currentWorld: 'live',
+          grantPurpose: 'evaluation',
+          isAllowlisted: () => true,
+          operation,
+          roleCode: 'registrar',
+        })
+      } catch (error) {
+        caught = error
+      }
+      expect(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403)(caught), operationId).toBe(true)
+    }
   })
 })

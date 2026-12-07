@@ -1467,14 +1467,22 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     expect(content, `${skillName} must mention evaluation Grant`).toContain('evaluation')
     expect(content, `${skillName} must mention sandbox world`).toContain('sandbox')
     expect(content, `${skillName} must mention OPERATION_IDENTITY_NOT_ALLOWED`).toContain('OPERATION_IDENTITY_NOT_ALLOWED')
+    expect(content, `${skillName} must mention OPERATION_NOT_ALLOWED`).toContain('OPERATION_NOT_ALLOWED')
+    expect(content, `${skillName} must mention AGENT_TOKEN_INVALID`).toContain('AGENT_TOKEN_INVALID')
+  }
+
+  for (const sandboxSkill of ['clinmesh-shared', 'clinmesh-administrator', 'clinmesh-registration', 'clinmesh-doctor'] as const) {
+    const content = await readFile(resolve(import.meta.dirname, `../skills/${sandboxSkill}/SKILL.md`), 'utf8')
+    expect(content, `${sandboxSkill} must mention OPERATION_WORLD_NOT_ALLOWED`).toContain('OPERATION_WORLD_NOT_ALLOWED')
   }
 
   const sharedSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8')
   const doctorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   const fhirSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-fhir/SKILL.md'), 'utf8')
-  expect(sharedSkill).toContain('OPERATION_WORLD_NOT_ALLOWED')
   expect(sharedSkill).toContain('encounter.clinical-document.sign.cancel')
   expect(doctorSkill).toContain('encounter.clinical-document.sign.cancel')
+  expect(doctorSkill).toContain('administrator `evaluation` Grant in `sandbox`')
+  expect(doctorSkill).toContain('管理员在 `sandbox` 下的 `evaluation` Grant')
   expect(fhirSkill).not.toContain('OPERATION_IDENTITY_NOT_ALLOWED')
 
   // Verify tightened catalog invariants align with documented Skill rules

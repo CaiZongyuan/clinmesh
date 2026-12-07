@@ -237,7 +237,10 @@ export function assertOperationGatewayPolicy(input: {
     }
   } else {
     const purpose = input.grantPurpose ?? 'assist'
-    if (!isAgentGrantOperationIdentityAllowed(input.operation, purpose, input.currentWorld)) {
+    if (
+      (purpose === 'evaluation' && input.currentWorld !== 'sandbox')
+      || !isAgentGrantOperationIdentityAllowed(input.operation, purpose, input.currentWorld)
+    ) {
       throw new IdentityError(
         'OPERATION_IDENTITY_NOT_ALLOWED',
         `Operation ${input.operation.id} is not allowed for ${purpose} Agent Grants`,
