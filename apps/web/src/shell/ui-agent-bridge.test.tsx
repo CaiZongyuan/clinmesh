@@ -244,4 +244,94 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     const clockRecover = screen.getByRole('button', { name: '恢复原时间推进' })
     expect(clockRecover.hasAttribute('data-agent-confirm')).toBe(false)
   })
+
+  it('allows opting out of data-agent-confirm on InpatientConfirmation for non-high-risk writes', async () => {
+    const onConfirm = vi.fn()
+    render(
+      <InpatientConfirmation
+        agentConfirm={false}
+        title="确认新增预留清单"
+        description="非高危预留操作不误标高危确认。"
+        confirmLabel="确认新增所选预留"
+        locale="zh-CN"
+        pending={false}
+        disabled={false}
+        onCancel={() => undefined}
+        onConfirm={onConfirm}
+      />,
+    )
+
+    const confirmButton = screen.getByRole('button', { name: '确认新增所选预留' })
+    expect(confirmButton.hasAttribute('data-agent-confirm')).toBe(false)
+
+    const actTool = captured.tools.get('act')!
+    bridge.setConfirmPolicy('deny')
+    const result = await actTool.execute({
+      steps: [{ ref: '确认新增所选预留', action: 'press' }],
+    }) as { ok: boolean }
+    expect(result.ok).toBe(true)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not log denial or report needsClinicianConfirm when interactive confirmation aborts, and invalidates approval cache on policy switch or abort', async () => {
+    const onHighRisk = vi.fn()
+    render(
+      <Button type="button" data-agent-confirm="确认住院高危操作" onClick={onHighRisk}>确认住院高危操作</Button>,
+    )
+
+    // 1. Mid-flight abort in interactive mode must clean up pending state without writing confirmLog
+    bridge.setConfirmPolicy('interactive')
+    const logBeforeAbort = bridge.getConfirmLog().length
+    const abortController = new AbortController()
+    const step: AgentAction = {
+      component: 'button',
+      ref: '确认住院高危操作',
+      action: 'press',
+      args: [],
+      label: '确认住院高危操作',
+      confirm: '确认住院高危操作',
+    }
+    const pendingDecision = captured.allow!(step, { signal: abortController.signal })
+    expect(bridge.getPendingConfirmations()).toHaveLength(1)
+    abortController.abort()
+    expect(await pendingDecision).toBe(false)
+    expect(bridge.getPendingConfirmations()).toHaveLength(0)
+    expect(bridge.getConfirmLog()).toHaveLength(logBeforeAbort)
+
+    // 2. Mid-flight abort through bridge.act must not misreport needsClinicianConfirm
+    const actAbort = new AbortController()
+    const logBeforeActAbort = bridge.getConfirmLog().length
+    const actPromise = bridge.act(
+      { steps: [{ ref: '确认住院高危操作', action: 'press' }] },
+      { signal: actAbort.signal },
+    )
+    await waitFor(() => expect(bridge.getPendingConfirmations()).toHaveLength(1))
+    actAbort.abort()
+    const actOutcome = await actPromise.catch((error: unknown) => ({ error }))
+    expect(bridge.getPendingConfirmations()).toHaveLength(0)
+    expect(bridge.getConfirmLog()).toHaveLength(logBeforeActAbort)
+    expect(onHighRisk).not.toHaveBeenCalled()
+    if (!('error' in actOutcome)) {
+      expect(actOutcome.needsClinicianConfirm).toBeUndefined()
+    }
+
+    // 3. Cached approval must still respect an already-aborted signal and clear on setConfirmPolicy
+    const cachedStep: AgentAction = {
+      component: 'button',
+      ref: '确认高危提交',
+      action: 'press',
+      args: [],
+      label: '确认高危提交',
+      confirm: '确认高危提交',
+    }
+    bridge.setConfirmPolicy('allow')
+    expect(await captured.allow!(cachedStep, { signal: new AbortController().signal })).toBe(true)
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    expect(await captured.allow!(cachedStep, { signal: preAborted.signal })).toBe(false)
+
+    bridge.setConfirmPolicy('deny')
+    expect(await captured.allow!(cachedStep, { signal: new AbortController().signal })).toBe(false)
+  })
 })

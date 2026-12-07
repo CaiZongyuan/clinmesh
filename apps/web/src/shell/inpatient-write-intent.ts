@@ -21,7 +21,7 @@ import { z } from 'zod'
 import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema, getHisOperation, multiChargePaymentPreviewOperationInputSchema, multiChargePaymentConfirmOperationInputSchema,
-  multiChargePaymentRecoverOperationInputSchema, refundAllocationPreviewOperationInputSchema } from '@clinmesh/contracts/his-operations-runtime'
+  multiChargePaymentRecoverOperationInputSchema, refundAllocationPreviewOperationInputSchema } from '@clinmesh/contracts/his-operations'
 import { advanceVirtualTimeInputSchema, advanceVirtualTimeResponseSchema, inpatientBedInputSchema,
   inpatientRegistrationInputSchema, inpatientSwapInputSchema, inpatientReferralInputSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { useMutation } from '@tanstack/react-query'
@@ -39,6 +39,11 @@ import {
 } from './write-intent-settlement.ts'
 
 export { CollectedMultiChargeDraftUnreadable, OriginalContinuationUnreadable }
+
+/** 以 hisOperationCatalog 为单一真源判定挂起命令是否属于高危写入。 */
+export function isHighRiskWriteOperation(operation: string): boolean {
+  return operation !== 'scenario.advance-time' && getHisOperation(operation).risk === 'high-risk-write'
+}
 
 const cmd = <O extends string, I extends z.ZodTypeAny>(operation: O, input: I) => z.object({ operation: z.literal(operation), input }).strict()
 const commandSchema = z.discriminatedUnion('operation', [

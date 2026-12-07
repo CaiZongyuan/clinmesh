@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import type { z } from 'zod'
 import type { billingCaseSchema, paymentSimulatorRuleSchema, SessionContext } from '@clinmesh/contracts/his'
-import { getHisOperation } from '@clinmesh/contracts/his-operations'
 import { refundPreviewResponseSchema } from '@clinmesh/contracts/refunds'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -12,7 +11,7 @@ import { Field, FieldGroup, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { getRefundCase } from '../../shell/api-client.ts'
-import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { isHighRiskWriteOperation, useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { formatFen, stableViewKey } from '../../shell/workspace-format.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -104,7 +103,7 @@ export function BillingRefundPanel({ bill, session, locale, onChanged, disabled,
   const pendingCommand = write.pending?.command
   const ownPending = pendingCommand?.operation === 'billing.charge.adjust' ? pendingCommand.input.caseId === bill.caseId
     : (pendingCommand?.operation === 'refund.preview' || pendingCommand?.operation === 'refund.allocation.preview' || pendingCommand?.operation === 'refund.confirm' || pendingCommand?.operation === 'refund.recover') && pendingCommand.caseId === bill.caseId
-  const ownPendingHighRisk = ownPending && pendingCommand !== undefined && pendingCommand.operation !== 'scenario.advance-time' && getHisOperation(pendingCommand.operation).risk === 'high-risk-write'
+  const ownPendingHighRisk = ownPending && pendingCommand !== undefined && isHighRiskWriteOperation(pendingCommand.operation)
   const feedback = <>
     {write.pending === null ? null : <Alert><AlertTitle>{text('原操作结果待确认', 'Original operation awaiting confirmation')}</AlertTitle><AlertDescription>
       {ownPending ? text('已保留原操作、幂等键及完整输入。恢复时先查询原回执，再按原意图恢复。', 'The original command, key and input are saved. Recovery checks its receipt first.') : text('当前岗位有其他待确认操作，请返回原患者或操作入口恢复。', 'Return to the original patient or operation to resolve the pending command.')}

@@ -112,6 +112,7 @@ it('在院已有实际操作时可保存主操作供预分组使用，来源冲�
   expect(submit.hasAttribute('disabled')).toBe(true)
   const inStaySection = screen.getByRole('region', { name: '在院主操作与预分组' })
   const save = within(inStaySection).getByRole('button', { name: '保存主操作，更新预分组' })
+  expect(save.getAttribute('data-agent-confirm')).toBe('保存主操作，更新预分组')
   expect(save.hasAttribute('disabled')).toBe(true)
   const pciRadio = within(inStaySection).getByRole('radio', { name: '36.0700 合成支架置入' })
   await user.click(pciRadio)
@@ -337,7 +338,9 @@ it('结算后按需发起更正，收起保留输入且审阅后仍绑定原费�
   expect(screen.getByRole('textbox', { name: '更正金额（元）' })).toHaveProperty('value', '10')
   await user.click(screen.getByRole('button', { name: '审阅财务更正' }))
   expect(writes).toEqual([])
-  await user.click(screen.getByRole('button', { name: '提交财务更正' }))
+  const submitAdjust = screen.getByRole('button', { name: '提交财务更正' })
+  expect(submitAdjust.getAttribute('data-agent-confirm')).toBe('提交财务更正')
+  await user.click(submitAdjust)
   await waitFor(() => expect(writes).toEqual([{ input: { chargeId: 'charge-1', direction: 'decrease', amountFen: 1000, expectedFingerprint: bill.fingerprint, reason: '合成重复计费更正' } }]))
 })
 
@@ -356,12 +359,41 @@ it('未知后续退款不藏入历史，并按原退款版本查询', async () =
   }))
   mount(write => <InpatientFinancialAdjustments admission={settledAdmission} session={cashier} locale="zh-CN" write={write} />, cashier)
   const recover = await screen.findByRole('button', { name: '查询原后续退款结果' })
+  expect(recover.getAttribute('data-agent-confirm')).toBe('查询原后续退款结果')
   expect(recover.closest('details')).toBeNull()
   expect(screen.getByRole('region', { name: '财务更正状态' }).textContent).toContain('资金结果未知')
   expect(screen.getByText('查看更正与收退款记录', { selector: 'summary' }).closest('details')?.open).toBe(false)
   expect(screen.queryByText('当前无待收退金额，可按需发起财务更正。')).toBeNull()
   await userEvent.setup().click(recover)
   await waitFor(() => expect(writes).toEqual([{ input: { refundId: 'refund-1', expectedRefundVersion: 3 } }]))
+})
+
+it('未知后续补收的恢复按钮标记 data-agent-confirm', async () => {
+  const unknownPaymentBill = inpatientFinancialSchema.parse({
+    ...bill,
+    payments: [{
+      paymentId: 'pay-adj-1',
+      admissionId: admission.id,
+      adjustmentId: 'adjustment-1',
+      kind: 'supplement',
+      amountFen: 1000,
+      tenders: [{ method: 'cash', amountFen: 1000 }],
+      initialOutcome: 'ambiguous',
+      outcome: 'ambiguous',
+      correlationId: 'synthetic-pay-correlation',
+      createdAt: '2026-11-03T10:05:00+08:00',
+      resolvedAt: null,
+      version: 2,
+    }],
+  })
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path.endsWith('/api/auth/context')) return Response.json(cashier)
+    if (path.endsWith('/financial-adjustments')) return Response.json(unknownPaymentBill)
+    throw new Error(`Unexpected recovery read ${path}`)
+  }))
+  mount(write => <InpatientFinancialAdjustments admission={settledAdmission} session={cashier} locale="zh-CN" write={write} />, cashier)
+  const recoverPayment = await screen.findByRole('button', { name: '查询原补收结果' })
+  expect(recoverPayment.getAttribute('data-agent-confirm')).toBe('查询原补收结果')
 })
 
 it('无须补交时只展示实际结算步骤，不重复提示或把收款标为完成', async () => {

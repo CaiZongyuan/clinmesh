@@ -121,7 +121,7 @@ export function ClinicalQualityBanner({ check, code, error, initialOverride, loc
       <ClinicalOverrideFields disabled={pending} id={id} locale={locale} note={note} reason={reason} setNote={setNote} setReason={setReason} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">{zh ? '登记的原因与医学说明将记入正式审计留痕。' : 'Reason and clinical note are recorded in the audit trail.'}</span>
-        <Button data-agent-confirm={submitLabel ?? (zh ? '登记说明并重新提交' : 'Record override and resubmit')} disabled={pending || !parsed.success} onClick={() => { if (parsed.success) onSubmitOverride(parsed.data) }} size="sm" type="button">
+        <Button data-agent-confirm={submitLabel?.trim() || (zh ? '登记说明并重新提交' : 'Record override and resubmit')} disabled={pending || !parsed.success} onClick={() => { if (parsed.success) onSubmitOverride(parsed.data) }} size="sm" type="button">
           {submitLabel ?? (zh ? '登记说明并重新提交' : 'Record override and resubmit')}
         </Button>
       </div>

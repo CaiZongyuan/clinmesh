@@ -1,6 +1,5 @@
 import { InsurancePanel } from './insurance-panel.tsx'
 import { multiChargePaymentResponseSchema, type BillingQueueItem, type SessionContext } from '@clinmesh/contracts/his'
-import { getHisOperation } from '@clinmesh/contracts/his-operations'
 import { refundPreviewResponseSchema } from '@clinmesh/contracts/refunds'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -19,7 +18,7 @@ import { BillingCasePanel, BillingPaymentHistory, outpatientBillTotals, paymentM
 import { BillingMultiChargePanel } from './billing-multi-charge-panel.tsx'
 import { parseTenderAmounts } from './billing-payment-input.ts'
 import { BillingRefundPanel, type FrozenRefund } from './billing-refund-panel.tsx'
-import { CollectedMultiChargeDraftUnreadable, useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { CollectedMultiChargeDraftUnreadable, isHighRiskWriteOperation, useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { PaginationControls } from '../../shell/pagination-controls.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -583,7 +582,7 @@ export function BillingWorkspace({ locale, session }: BillingWorkspaceProps): Re
           <Button data-agent-confirm={messages.submitPayment} ref={paymentFocus.confirmRef} disabled={paymentCollectionBlocked} onClick={() => confirm.mutate(activeConfirmation)}>{messages.submitPayment}</Button></>} /></section>}>
       {refundWrite.pending === null ? null : <Alert className="xl:col-span-2"><AlertTitle>{locale === 'zh-CN' ? '原操作结果待确认' : 'Original operation awaiting confirmation'}</AlertTitle><AlertDescription>
         <p>{locale === 'zh-CN' ? '已保留原输入和幂等键；先恢复原操作，再办理新的收退款。' : 'The original input and key are saved. Resolve the original operation before another collection or refund.'}</p>
-        {pendingRefund ? <Button data-agent-confirm={refundWrite.pending.command.operation !== 'scenario.advance-time' && getHisOperation(refundWrite.pending.command.operation).risk === 'high-risk-write' ? (locale === 'zh-CN' ? '恢复原费用操作' : 'Recover original billing operation') : undefined} disabled={refundWrite.mutation.isPending} onClick={() => refundWrite.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '恢复原费用操作' : 'Recover original billing operation'}</Button> : null}
+        {pendingRefund ? <Button data-agent-confirm={isHighRiskWriteOperation(refundWrite.pending.command.operation) ? (locale === 'zh-CN' ? '恢复原费用操作' : 'Recover original billing operation') : undefined} disabled={refundWrite.mutation.isPending} onClick={() => refundWrite.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '恢复原费用操作' : 'Recover original billing operation'}</Button> : null}
         {refundWrite.pending.command.operation === 'payment.multi-charge.confirm' || refundWrite.pending.command.operation === 'payment.multi-charge.recover'
           ? <Button data-agent-confirm={locale === 'zh-CN' ? '查询原合并收款操作' : 'Recover original payment command'} disabled={refundWrite.mutation.isPending || refundWrite.storageFailure !== null} onClick={() => refundWrite.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '查询原合并收款操作' : 'Recover original payment command'}</Button> : null}
         {!unreadableCollectedDraft ? null : <div className="flex flex-col gap-2">

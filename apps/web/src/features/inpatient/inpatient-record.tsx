@@ -314,7 +314,7 @@ export function InpatientRecord({ admission, session, locale, write, catalog, on
               <p className="text-xs text-muted-foreground">{t('保存后按当前实际操作更新预分组；出院结算后仍需核对并提交完整首页。', 'Saving updates pre-grouping from performed procedures. Review and submit the complete record after settlement.')}</p>
               <div className="flex flex-wrap items-center gap-2">
                 {discardDraftButton}
-                <Button data-unavailable={!submittingRecord && savePrimaryBlocked || undefined} disabled={savePrimaryBlocked} onClick={() => submitAction()}>{t('保存主操作，更新预分组', 'Save primary procedure and update grouping')}</Button>
+                <Button data-agent-confirm={t('保存主操作，更新预分组', 'Save primary procedure and update grouping')} data-unavailable={!submittingRecord && savePrimaryBlocked || undefined} disabled={savePrimaryBlocked} onClick={() => submitAction()}>{t('保存主操作，更新预分组', 'Save primary procedure and update grouping')}</Button>
               </div>
             </div>
           </section> : null}

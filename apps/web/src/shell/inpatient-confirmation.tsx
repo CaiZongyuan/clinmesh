@@ -2,11 +2,16 @@ import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Button } from '@clinmesh/ui/components/button'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
-export function InpatientConfirmation({ title, description, confirmLabel, locale, children, pending, disabled, onCancel, onConfirm }: {
+export function InpatientConfirmation({ title, description, confirmLabel, locale, children, pending, disabled, agentConfirm = true, onCancel, onConfirm }: {
   title: string; description: string; confirmLabel: string; locale: WorkspaceLocale; children?: ReactNode
-  pending: boolean | undefined; disabled: boolean | undefined; onCancel(): void; onConfirm(): void
+  pending: boolean | undefined; disabled: boolean | undefined; agentConfirm?: boolean | string | undefined; onCancel(): void; onConfirm(): void
 }) {
   const confirm = useRef<HTMLButtonElement>(null)
+  const confirmAttr = agentConfirm === false
+    ? undefined
+    : typeof agentConfirm === 'string'
+      ? agentConfirm.trim() || confirmLabel || title
+      : confirmLabel || title
   useLayoutEffect(() => {
     let active = document.activeElement
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
@@ -22,7 +27,7 @@ export function InpatientConfirmation({ title, description, confirmLabel, locale
     {children}
     <div className="flex flex-wrap justify-end gap-2">
       <Button variant="outline" disabled={pending} onClick={onCancel}>{locale === 'zh-CN' ? '取消' : 'Cancel'}</Button>
-      <Button ref={confirm} data-agent-confirm={confirmLabel || title} disabled={disabled} onClick={onConfirm}>{confirmLabel}</Button>
+      <Button ref={confirm} data-agent-confirm={confirmAttr} disabled={disabled} onClick={onConfirm}>{confirmLabel}</Button>
     </div>
   </section>
 }

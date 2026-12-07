@@ -62,7 +62,7 @@ export interface ClinMeshUiAgentBridge {
 let confirmPolicy: ConfirmPolicyMode = 'deny'
 const confirmLog: Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }> = []
 const pendingConfirmations = new Map<string, PendingUiConfirmation>()
-const stepAllowDecisions = new WeakMap<AgentAction, boolean>()
+let approvedStepDecisions = new WeakSet<AgentAction>()
 const recentHumanChanges: ObservedChange[] = []
 const humanEditedByLabel = new Map<string, { ref: string; value: unknown }>()
 const humanEditedByRef = new Map<string, { label: string; value: unknown }>()
@@ -279,16 +279,14 @@ function isStepTargetingHumanEdit(ref: string, snapshot: AgentComponent[]): { la
 async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
   // Blacklist-first default-allow: ONLY controls explicitly marked data-agent-confirm require gating
   if (!step.confirm) return true
-  const cached = stepAllowDecisions.get(step)
-  if (cached !== undefined) return cached
   if (signal.aborted) return false
+  if (approvedStepDecisions.has(step)) return true
   if (confirmPolicy === 'allow') {
-    stepAllowDecisions.set(step, true)
+    approvedStepDecisions.add(step)
     confirmLog.push({ confirm: step.confirm, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: true })
     return true
   }
   if (confirmPolicy === 'deny') {
-    stepAllowDecisions.set(step, false)
     confirmLog.push({ confirm: step.confirm, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: false })
     return false
   }
@@ -303,11 +301,16 @@ async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal 
       if (settled) return
       settled = true
       cleanup()
-      stepAllowDecisions.set(step, approved)
+      if (approved) approvedStepDecisions.add(step)
       confirmLog.push({ confirm: step.confirm!, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved })
       resolve(approved)
     }
-    const onAbort = () => finish(false)
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(false)
+    }
     signal.addEventListener('abort', onAbort, { once: true })
     pendingConfirmations.set(id, {
       id,
@@ -552,6 +555,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
   },
   setConfirmPolicy(mode: ConfirmPolicyMode) {
     confirmPolicy = mode
+    approvedStepDecisions = new WeakSet<AgentAction>()
   },
   getConfirmLog() {
     return [...confirmLog]
