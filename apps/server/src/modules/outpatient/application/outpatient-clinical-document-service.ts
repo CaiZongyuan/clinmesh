@@ -139,6 +139,7 @@ export class OutpatientClinicalDocumentService {
 
   encounterCompletionPolicy(context: ActorContext, encounterId: string): EncounterCompletionPreview {
     const outpatientCase = this.#context.caseByEncounter(context, encounterId)
+    this.#context.assertCaseResponsibility(context, outpatientCase.case_id)
     if (!this.#context.hasConsultation(context, outpatientCase.case_id)) {
       throw new WorkflowError(
         'WORKFLOW_CONFLICT',
@@ -210,19 +211,23 @@ export class OutpatientClinicalDocumentService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
     const expectedReference = `Encounter/${input.encounterId}`
-    if (
-      Object.keys(input.expectedVersions).length !== 1
-      || input.expectedVersions[expectedReference] === undefined
-    ) {
-      throw new WorkflowError(
-        'WORKFLOW_CONFLICT',
-        `Expected versions must contain only ${expectedReference}`,
-      )
-    }
     let eventPayload: OutpatientEncounterCompletedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        if (
+          Object.keys(input.expectedVersions).length !== 1
+          || input.expectedVersions[expectedReference] === undefined
+        ) {
+          throw new WorkflowError(
+            'WORKFLOW_CONFLICT',
+            `Expected versions must contain only ${expectedReference}`,
+          )
+        }
+      },
       context: input.context,
       dataSchema: encounterCompletionResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -330,6 +335,11 @@ export class OutpatientClinicalDocumentService {
     revisitDraftVersion: number
   }> {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: revisitDraftResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -622,6 +632,11 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: clinicalSignPreviewResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -735,6 +750,11 @@ export class OutpatientClinicalDocumentService {
   }) {
     let eventPayload: OutpatientDocumentSignedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: clinicalSignResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1232,6 +1252,11 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: firstVisitDraftResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1285,6 +1310,14 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        if (input.context.agentGrantId !== undefined) {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', 'Clinical visit classification requires the responsible doctor')
+        }
+        const clinicalCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, clinicalCase.case_id)
+      },
       context: input.context,
       operation: 'clinical-document.confirm-visit-kind',
       dataSchema: confirmClinicalVisitKindResponseSchema.shape.data,
@@ -1352,6 +1385,11 @@ export class OutpatientClinicalDocumentService {
     agentFacts?: z.infer<typeof clinicalDocumentAgentFactSchema>[]
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: clinicalDocumentDraftResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1367,13 +1405,11 @@ export class OutpatientClinicalDocumentService {
     }, transaction => {
       this.#context.assertRole(input.context, ['outpatient-doctor'])
       const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+      this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
       this.#context.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
       const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
       if (outpatientCase.status === 'completed' || encounter.status !== 'in-progress') {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Clinical Document is not editable')
-      }
-      if (this.hasSignedRoot(input.context, outpatientCase.case_id)) {
-        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
       }
       const current = this.#context.documents.findStructuredDocumentDraft(input.context, outpatientCase.case_id)
       const currentVersion = current?.version ?? 0
@@ -1414,6 +1450,11 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       operation: 'clinical-document.cancel-sign',
       dataSchema: cancelClinicalDocumentSignResponseSchema.shape.data,
@@ -1465,6 +1506,11 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: clinicalDocumentSignPreviewResponseSchema.shape.data.extend({
         consultationReview: z.object({
@@ -1550,6 +1596,11 @@ export class OutpatientClinicalDocumentService {
   }) {
     let eventPayload: OutpatientDocumentSignedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: clinicalDocumentSignResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

@@ -170,6 +170,7 @@ import {
   type ArtifactSessionScope,
   type InProcessHisDispatcher,
   type VisibleCaseReader,
+  type VisibleClinicalScope,
 } from '../ports.ts'
 import {
   buildOptionalExplorationGuidance,
@@ -195,6 +196,9 @@ type StoredSessionMeta = {
   epoch: string
   roleCode: string
   actorId?: string | null
+  practitionerId?: string | null
+  practitionerRoleId?: string | null
+  scenarioRunId?: string | null
   encounterId: string | null
   caseId: string | null
   patientId: string | null
@@ -254,6 +258,9 @@ const ClinMeshSessionMetaDoc = defineDoc<StoredSessionMeta>({
     epoch: 'epoch-1',
     roleCode: 'doctor',
     actorId: null,
+    practitionerId: null,
+    practitionerRoleId: null,
+    scenarioRunId: null,
     encounterId: null,
     caseId: null,
     patientId: null,
@@ -1277,7 +1284,7 @@ export class AgentSessionService {
     const makeVisibleClinicalTool = (
       name: string,
       description: string,
-      reader: (scope: { workspaceId: string; epoch: string; roleCode: string; encounterId: string | null; caseId: string | null }) => string,
+      reader: (scope: VisibleClinicalScope) => string,
     ) => defineTool({
       name,
       description,
@@ -1294,12 +1301,17 @@ export class AgentSessionService {
             isError: true,
           }
         }
+        const activeActor = activeActorContextByConversation.get(api.conversationId)
         const text = reader({
           workspaceId: meta.workspaceId,
           epoch: meta.epoch,
           roleCode: meta.roleCode,
           encounterId: meta.encounterId,
           caseId: meta.caseId,
+          actorId: activeActor?.actorId ?? meta.actorId ?? null,
+          practitionerId: activeActor?.practitionerId ?? meta.practitionerId ?? null,
+          practitionerRoleId: activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? null,
+          scenarioRunId: activeActor?.scenarioRunId ?? meta.scenarioRunId ?? null,
         })
         return {
           output: [{ type: 'text', text }],
@@ -2042,7 +2054,13 @@ export class AgentSessionService {
     }
     const resolvedPatientName = scope.encounterId === null
       ? null
-      : (input.patientName?.trim() || this.#resolveVisiblePatientName(scope))
+      : (input.patientName?.trim() || this.#resolveVisiblePatientName({
+          ...scope,
+          actorId: actor.actorId,
+          practitionerId: actor.practitionerId ?? null,
+          practitionerRoleId: actor.practitionerRoleId ?? null,
+          scenarioRunId: actor.scenarioRunId,
+        }))
     const meta: StoredSessionMeta = {
       sessionId,
       kind: 'clinician-assistant',
@@ -2051,6 +2069,9 @@ export class AgentSessionService {
       epoch: scope.epoch,
       roleCode: scope.roleCode,
       actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
       encounterId: scope.encounterId,
       caseId: scope.caseId,
       patientId: scope.patientId,
@@ -2221,6 +2242,9 @@ export class AgentSessionService {
       ...meta,
       sessionId: newSessionId,
       actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? meta.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? meta.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
       presentationEnabled: isPresentationEnabled(meta),
       title: input.title ?? deriveForkTitle(meta.title),
       forkedFromSessionId: meta.sessionId,
@@ -2304,6 +2328,9 @@ export class AgentSessionService {
     const metaWithActor: StoredSessionMeta = {
       ...meta,
       actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? meta.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? meta.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
     }
     const whenBusy = input.whenBusy ?? 'reject'
     if (this.#compactingConversations.has(conversation.id)) {
@@ -2359,6 +2386,9 @@ export class AgentSessionService {
           if (doc.title === '新临床助手对话' || doc.title === '新对话') {
             doc.title = deriveSessionTitle(input.content)
           }
+          doc.practitionerId = actor.practitionerId ?? null
+          doc.practitionerRoleId = actor.practitionerRoleId ?? null
+          doc.scenarioRunId = actor.scenarioRunId
           doc.updatedAt = new Date().toISOString()
         }, BACKGROUND_CONTEXT)
 
@@ -2574,6 +2604,10 @@ export class AgentSessionService {
       roleCode: meta.roleCode,
       encounterId: meta.encounterId,
       caseId: meta.caseId,
+      actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
     })
     const recentPage = await conversation.entries({ order: 'descending' }, 6, undefined, BACKGROUND_CONTEXT)
     const recentExcerpts = recentPage.items
@@ -2650,6 +2684,10 @@ export class AgentSessionService {
       roleCode: actor.roleCode,
       encounterId: input.encounterId ?? null,
       caseId: input.caseId ?? null,
+      actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
     })
 
     const systemPrompt = [
@@ -2694,6 +2732,10 @@ export class AgentSessionService {
       roleCode: actor.roleCode,
       encounterId: scope.encounterId,
       caseId: scope.caseId,
+      actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
     }) ?? []
     return {
       encounterId: scope.encounterId,
@@ -2713,6 +2755,10 @@ export class AgentSessionService {
       roleCode: meta.roleCode,
       encounterId: meta.encounterId,
       caseId: meta.caseId,
+      actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
     }) ?? []
     return {
       encounterId: meta.encounterId,
@@ -3492,6 +3538,9 @@ export class AgentSessionService {
 
         await conversation.commit(async (tx) => {
           const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
+          doc.practitionerId = actor.practitionerId ?? null
+          doc.practitionerRoleId = actor.practitionerRoleId ?? null
+          doc.scenarioRunId = actor.scenarioRunId
           doc.updatedAt = new Date().toISOString()
         }, BACKGROUND_CONTEXT)
 
@@ -4138,13 +4187,7 @@ export class AgentSessionService {
     }, BACKGROUND_CONTEXT)
   }
 
-  #resolveVisiblePatientName(scope: {
-    workspaceId: string
-    epoch: string
-    roleCode: string
-    encounterId: string | null
-    caseId: string | null
-  }): string | null {
+  #resolveVisiblePatientName(scope: VisibleClinicalScope): string | null {
     if (scope.encounterId === null || scope.caseId === null) return null
     return this.#visibleCaseReader?.readVisiblePatientName?.(scope) ?? null
   }

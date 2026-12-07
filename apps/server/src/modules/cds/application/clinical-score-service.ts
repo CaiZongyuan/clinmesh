@@ -359,6 +359,11 @@ export class ClinicalScoreService {
   }) {
     const parsedInput = input.payload
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatientData.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientData.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientData.assertCaseResponsibility(input.context, outpatientCase.caseId)
+      },
       context: input.context,
       dataSchema: outpatientRiskAssessmentResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

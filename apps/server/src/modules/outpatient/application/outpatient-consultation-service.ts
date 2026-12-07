@@ -158,6 +158,11 @@ export class OutpatientConsultationService {
     serviceId: string
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: orderHospitalServiceResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -300,6 +305,24 @@ export class OutpatientConsultationService {
     const taskId = `task-hospital-service-${input.serviceRequestId}`
     const chargeItemId = `charge-hospital-service-${input.serviceRequestId}`
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const serviceRequest = this.#context.fhir.readBatch(
+          input.context,
+          'ServiceRequest',
+          [input.serviceRequestId],
+        ).get(input.serviceRequestId)
+        if (serviceRequest === undefined) return
+        const encounterRef = z.object({
+          encounter: z.object({ reference: z.string().regex(/^Encounter\/[A-Za-z0-9.-]+$/) }),
+        }).passthrough().safeParse(serviceRequest)
+        if (!encounterRef.success) return
+        const outpatientCase = this.#context.caseByEncounter(
+          input.context,
+          encounterRef.data.encounter.reference.slice('Encounter/'.length),
+        )
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: completeHospitalServiceResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -661,6 +684,7 @@ export class OutpatientConsultationService {
     if (row === undefined || row.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
+    this.#context.assertCaseResponsibilityIfAssigned(context, row.case_id)
     const patientResource = this.#context.fhir.readBatch(context, 'Patient', [row.patient_id]).get(row.patient_id)
     const encounter = this.#context.fhir.readBatch(context, 'Encounter', [row.encounter_id]).get(row.encounter_id)
     const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [row.doctor_task_id]).get(row.doctor_task_id)
@@ -755,6 +779,7 @@ export class OutpatientConsultationService {
   }): CommandResponse<{ encounterVersion: string; status: 'first-visit'; taskVersion: string }> {
     let eventPayload: OutpatientConsultationStartedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => this.#context.assertRole(input.context, ['outpatient-doctor']),
       context: input.context,
       dataSchema: startVisitResponseSchema.shape.data.extend({ status: z.literal('first-visit') }),
       expectedVersions: input.expectedVersions,
@@ -803,6 +828,11 @@ export class OutpatientConsultationService {
   }): CommandResponse<{ encounterVersion: string; status: 'revisit-draft'; taskVersion: string }> {
     let eventPayload: OutpatientConsultationStartedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: startVisitResponseSchema.shape.data.extend({ status: z.literal('revisit-draft') }),
       expectedVersions: input.expectedVersions,
@@ -878,9 +908,15 @@ export class OutpatientConsultationService {
     idempotencyKey: string
     message: string
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
     let startedEvent: OutpatientConsultationStartedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        if (outpatientCase.status !== 'awaiting-doctor') {
+          this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        }
+      },
       context: input.context,
       dataSchema: appendConsultationTurnResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -966,8 +1002,14 @@ export class OutpatientConsultationService {
     message: string
     personaRevision: number
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        if (outpatientCase.status !== 'awaiting-doctor') {
+          this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        }
+      },
       context: input.context,
       dataSchema: appendConsultationTurnResponseSchema.shape.data,
       expectedVersions: {},

@@ -50,16 +50,16 @@ export function createVisibleCaseReader(
   const loadVisibleDetail = (scope: VisibleClinicalScope): ReadableDoctorCaseDetail | null => {
     if (scope.caseId === null) return null
     try {
-      return readDoctorCaseDetail(
-        {
-          actorId: 'clinician-assistant-read',
-          workspaceId: scope.workspaceId,
-          epoch: scope.epoch,
-          scenarioRunId: 'scenario-run-1',
-          roleCode: scope.roleCode,
-        },
-        scope.caseId,
-      )
+      const actor: ActorContext = {
+        actorId: scope.actorId ?? 'clinician-assistant-read',
+        workspaceId: scope.workspaceId,
+        epoch: scope.epoch,
+        scenarioRunId: scope.scenarioRunId ?? 'scenario-run-1',
+        roleCode: scope.roleCode,
+        ...(scope.practitionerId ? { practitionerId: scope.practitionerId } : {}),
+        ...(scope.practitionerRoleId ? { practitionerRoleId: scope.practitionerRoleId } : {}),
+      }
+      return readDoctorCaseDetail(actor, scope.caseId)
     } catch {
       return null
     }

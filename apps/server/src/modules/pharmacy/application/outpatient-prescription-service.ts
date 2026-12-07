@@ -506,6 +506,11 @@ export class OutpatientPrescriptionService {
     items: PrescriptionDraftItem[]
   }): CommandResponse<z.infer<typeof prescriptionDraftResponseSchema.shape.data>> {
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: prescriptionDraftResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -530,6 +535,7 @@ export class OutpatientPrescriptionService {
     this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
     this.assertPrescriptionConclusionSupported(input.context)
     const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+    this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
     const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw this.#workflowError(
@@ -734,6 +740,11 @@ export class OutpatientPrescriptionService {
   }): CommandResponse<z.infer<typeof issuePrescriptionResponseSchema.shape.data>> {
     const pendingEvents: PendingPharmacyEvent[] = []
     const response = this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: issuePrescriptionResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -768,6 +779,7 @@ export class OutpatientPrescriptionService {
       throw this.#workflowError('ROLE_NOT_ALLOWED', 'A Practitioner Role is required to issue a prescription')
     }
     const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+    this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
     const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw this.#workflowError(
@@ -1149,6 +1161,11 @@ export class OutpatientPrescriptionService {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof confirmNoMedicationResponseSchema.shape.data>> {
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: confirmNoMedicationResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
