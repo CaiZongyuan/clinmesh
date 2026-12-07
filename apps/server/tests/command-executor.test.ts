@@ -773,6 +773,75 @@ describe('CommandExecutor', () => {
       }],
     })
 
+    // Non-system actor without practitionerId (e.g., background publisher running as administrator)
+    // must NOT be tagged under CodeSystem/system-role.
+    const adminNoPractitionerContext = {
+      ...repositoryContext,
+      actorId: 'actor-administrator',
+      organizationId: 'organization-clinmesh',
+      roleCode: 'administrator',
+      scenarioRunId: 'run-001',
+    }
+    const adminResult = executor.execute({
+      context: adminNoPractitionerContext,
+      dataSchema: z.object({ provenanceId: z.string().min(1) }),
+      expectedVersions: {},
+      idempotencyKey: 'admin-no-practitioner-001',
+      input: { jobId: 'pub-001' },
+      operation: 'laboratory-service.publish',
+    }, (transaction) => {
+      const provenance = transaction.fhir.createImmutable(adminNoPractitionerContext, {
+        resourceType: 'Provenance',
+        id: 'prov-admin-no-practitioner-1',
+        recorded: '2026-12-07T03:00:00.000Z',
+        target: [{ reference: 'DiagnosticReport/dr-001' }],
+        agent: provenanceAgents(adminNoPractitionerContext, 'Laboratory catalog publisher'),
+      })
+      return {
+        data: { provenanceId: provenance.id },
+        effects: [{
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        }],
+      }
+    })
+
+    const adminAuditEvent = fhirRepository.read(repositoryContext, 'AuditEvent', adminResult.auditId)
+    expect(adminAuditEvent).toMatchObject({
+      agent: [{
+        requestor: true,
+        role: [{ text: 'administrator' }],
+        type: { text: 'Authenticated actor' },
+        who: {
+          identifier: {
+            system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+            value: 'actor-administrator',
+          },
+        },
+      }],
+    })
+    expect(JSON.stringify(adminAuditEvent)).not.toContain('CodeSystem/system-role')
+
+    const adminProvenance = fhirRepository.read(repositoryContext, 'Provenance', 'prov-admin-no-practitioner-1')
+    expect(adminProvenance).toMatchObject({
+      agent: [{
+        onBehalfOf: { reference: 'Organization/organization-clinmesh' },
+        role: [
+          { text: 'administrator' },
+          { text: 'Laboratory catalog publisher' },
+        ],
+        type: { text: 'Authenticated actor' },
+        who: {
+          identifier: {
+            system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+            value: 'actor-administrator',
+          },
+        },
+      }],
+    })
+    expect(JSON.stringify(adminProvenance)).not.toContain('CodeSystem/system-role')
+
     database.close()
   })
 })

@@ -5,7 +5,7 @@ import type {
   WorkspaceRepository,
 } from '../../../kernel/index.ts'
 import type { DiagnosticsPort, DiagnosticsRepository } from '../../diagnostics/index.ts'
-import type { IdentityPort } from '../../identity/ports.ts'
+import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import {
   ImagingResultUnavailableError,
   PathologyResultUnavailableError,
@@ -136,7 +136,7 @@ export function registerSimulationOutboxHandlers(
       handler: async (event) => {
         const current = () => isLabRequestCurrent(event.workspaceId, event.epoch, event.payload.requestId)
         if (!current()) return { status: 'completed' }
-        const context = resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
+        resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
         const signal = deps.generationAbortSignal === undefined
           ? AbortSignal.timeout(aiTimeoutMs)
           : AbortSignal.any([deps.generationAbortSignal, AbortSignal.timeout(aiTimeoutMs)])
@@ -148,6 +148,7 @@ export function registerSimulationOutboxHandlers(
             signal,
             event.payload.generationAttempt,
           )
+          const context = resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
           deps.diagnostics.reportLaboratoryRequest({
             context,
             eventId: event.eventId,
@@ -165,15 +166,20 @@ export function registerSimulationOutboxHandlers(
                 }),
           })
         } catch (error) {
+          if (error instanceof IdentityError) throw error
           if (!current()) return { status: 'completed' }
           const deferred = deps.ai?.deferOutboxOnError?.(event, error)
           if (deferred?.status === 'ambiguous') {
-            deps.diagnostics.failLaboratoryResultGeneration({
-              context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
-              eventId: event.eventId,
-              requestId: event.payload.requestId,
-              error: { code: 'MODEL_OUTCOME_UNKNOWN', message: '模型请求结果未知，已停止自动重发。' },
-            })
+            try {
+              deps.diagnostics.failLaboratoryResultGeneration({
+                context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
+                eventId: event.eventId,
+                requestId: event.payload.requestId,
+                error: { code: 'MODEL_OUTCOME_UNKNOWN', message: '模型请求结果未知，已停止自动重发。' },
+              })
+            } catch (failError) {
+              if (!(failError instanceof IdentityError)) throw failError
+            }
           }
           if (deferred !== undefined) return deferred
           const failure = investigationFailure(error)
@@ -282,13 +288,14 @@ export function registerSimulationOutboxHandlers(
       schema: laboratoryRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        const context = resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
+        resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
         try {
           const result = await deps.caseSimulation.resolveImagingRequest(
             event.workspaceId,
             event.epoch,
             event.payload.requestId,
           )
+          const context = resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
           deps.diagnostics.reportImagingRequest({
             context,
             eventId: event.eventId,
@@ -296,6 +303,7 @@ export function registerSimulationOutboxHandlers(
             result,
           })
         } catch (error) {
+          if (error instanceof IdentityError) throw error
           // 未准备、未覆盖或素材不可用属于确定性失败，直接落为未取得结果；其他故障最多自动尝试三次。
           const unavailable = error instanceof ImagingResultUnavailableError
           if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }
@@ -342,13 +350,14 @@ export function registerSimulationOutboxHandlers(
       schema: laboratoryRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        const context = resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
+        resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
         try {
           const result = await deps.caseSimulation.resolvePathologyRequest(
             event.workspaceId,
             event.epoch,
             event.payload.requestId,
           )
+          const context = resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
           deps.diagnostics.reportPathologyRequest({
             context,
             eventId: event.eventId,
@@ -356,6 +365,7 @@ export function registerSimulationOutboxHandlers(
             result,
           })
         } catch (error) {
+          if (error instanceof IdentityError) throw error
           // 与放射相同：未准备、未覆盖或切片不可用直接落为未取得结果；其他故障最多自动尝试三次。
           const unavailable = error instanceof PathologyResultUnavailableError
           if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }

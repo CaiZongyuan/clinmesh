@@ -64,7 +64,8 @@ export class WorkspaceRepository {
 
   install(input: InstallWorkspaceInput): void {
     const now = input.createdAt ?? new Date().toISOString()
-    this.#database.driver.exec('BEGIN IMMEDIATE')
+    const ownsTransaction = !this.#database.driver.inTransaction
+    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
     try {
       this.#database.driver.prepare(`
         INSERT INTO workspace (workspace_id, name, active_epoch, created_at)
@@ -87,9 +88,11 @@ export class WorkspaceRepository {
         INSERT INTO audit_head (workspace_id, epoch, sequence, hash)
         VALUES (?, ?, 0, ?)
       `).run(input.workspaceId, input.epoch, '0'.repeat(64))
-      this.#database.driver.exec('COMMIT')
+      if (ownsTransaction) this.#database.driver.exec('COMMIT')
     } catch (error) {
-      this.#database.driver.exec('ROLLBACK')
+      if (ownsTransaction && this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
       throw error
     }
   }

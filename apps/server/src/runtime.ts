@@ -297,18 +297,21 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const workspaceRepo = new WorkspaceRepository(database)
     const clockOptions = options.now === undefined ? {} : { now: options.now }
     if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
-      workspaceRepo.install({
-        epoch: 'epoch-1',
-        scenarioId: 'candidate-fever-outpatient-v3',
-        scenarioRunId: 'scenario-run-1',
-        workspaceId: 'workspace-demo',
-        workspaceName: '合成市立医院演示空间',
-      })
-      provisionWorkspaceDiagnosticSystemActors(
-        database,
-        { workspaceId: 'workspace-demo' },
-        { workspaces: workspaceRepo, ...clockOptions },
-      )
+      database.driver.transaction(() => {
+        workspaceRepo.install({
+          ...(options.now === undefined ? {} : { createdAt: options.now().toISOString() }),
+          epoch: 'epoch-1',
+          scenarioId: 'candidate-fever-outpatient-v3',
+          scenarioRunId: 'scenario-run-1',
+          workspaceId: 'workspace-demo',
+          workspaceName: '合成市立医院演示空间',
+        })
+        provisionWorkspaceDiagnosticSystemActors(
+          database,
+          { workspaceId: 'workspace-demo' },
+          { workspaces: workspaceRepo, ...clockOptions },
+        )
+      }).immediate()
     }
     const businessClock = createBusinessClock({ mode: 'virtual', database })
     const fhir = new FhirRepository(database, {

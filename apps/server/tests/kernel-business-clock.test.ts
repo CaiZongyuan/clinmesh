@@ -23,6 +23,7 @@ import {
   type DueScanner,
 } from '../src/kernel/index.ts'
 import { WorkflowService } from '../src/composition/workflow-service.ts'
+import { provisionWorkspaceDiagnosticSystemActors } from '../src/modules/identity/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
 class RecordingDueScanner implements DueScanner {
@@ -581,6 +582,7 @@ describe('DueScanner registration and revision deduplication', () => {
     openDatabases.push(freshDb)
     applyMigrations(freshDb)
     seedDeterministicWorkspace(freshDb)
+    provisionWorkspaceDiagnosticSystemActors(freshDb, { workspaceId: 'ws-clock' })
     const freshHash = canonicalStateHash(freshDb)
 
     // Path 2: Legacy database upgraded to latest migrations
@@ -588,6 +590,9 @@ describe('DueScanner registration and revision deduplication', () => {
     openDatabases.push(upgradedDb)
     applyMigrations(upgradedDb, legacyMigrationDir)
     seedDeterministicWorkspace(upgradedDb)
+    if (preLatestMigrations.includes('0134_diagnostic-system-actors.sql')) {
+      provisionWorkspaceDiagnosticSystemActors(upgradedDb, { workspaceId: 'ws-clock' })
+    }
     applyMigrations(upgradedDb)
     expect(canonicalStateHash(upgradedDb)).toBe(freshHash)
 

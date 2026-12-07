@@ -143,6 +143,7 @@ const paginationShape = {
 export const sessionContextSchema = z.object({
   actor: z.object({
     actorId: z.string().min(1),
+    actorKind: actorKindSchema.optional(),
     epoch: z.string().min(1),
     locationId: z.string().min(1).optional(),
     organizationId: z.string().min(1).optional(),

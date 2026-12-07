@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   correctImagingReportResponseSchema,
   correctLaboratoryReportResponseSchema,
@@ -13,11 +15,16 @@ import {
 } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AuditQuery } from '../src/kernel/index.ts'
-import { IdentityError } from '../src/modules/identity/index.ts'
+import { AuditQuery, WorkspaceRepository } from '../src/kernel/index.ts'
+import { ModelTaskOutcomeUnknownError } from '../src/modules/agent-runtime/index.ts'
+import {
+  IdentityError,
+  provisionWorkspaceDiagnosticSystemActors,
+} from '../src/modules/identity/index.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
+import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import {
   caseBundle,
@@ -297,6 +304,16 @@ describe('System principals, background auto-reporting, and administrator report
       .toThrow(expect.toSatisfy(expectIdentityError('OPERATION_NOT_ALLOWED', 403)))
     expect(callSystem('actor-pathology-system', 'pathology-request.accept', 'laboratory-request'))
       .toThrow(expect.toSatisfy(expectIdentityError('OPERATION_NOT_ALLOWED', 403)))
+    // Prototype-key operations must deterministically fail with IdentityError (not TypeError)
+    expect(callSystem('actor-lis-system', 'toString', 'laboratory-request'))
+      .toThrow(expect.toSatisfy(expectIdentityError('OPERATION_NOT_ALLOWED', 403)))
+    expect(callSystem('actor-ris-system', 'constructor', 'imaging-request'))
+      .toThrow(expect.toSatisfy(expectIdentityError('OPERATION_NOT_ALLOWED', 403)))
+
+    // Provisioning for a non-existent workspace must fail loudly with an SQLite FK error
+    expect(() => provisionWorkspaceDiagnosticSystemActors(runtime.database, {
+      workspaceId: 'workspace-does-not-exist',
+    })).toThrow(/FOREIGN KEY/i)
 
     // 4. Deterministic rejections for missing, non-system, unregistered, disabled, or suspended principals
     expect(callSystem('actor-missing-system', 'laboratory-request.accept', 'laboratory-request'))
@@ -317,6 +334,12 @@ describe('System principals, background auto-reporting, and administrator report
     `).run()
     expect(callSystem('actor-lis-system', 'laboratory-request.accept', 'laboratory-request'))
       .toThrow(expect.toSatisfy(expectIdentityError('SYSTEM_ACTOR_NOT_ACTIVE', 403)))
+    // Re-running provisioning is idempotent and never re-enables a disabled system actor
+    provisionWorkspaceDiagnosticSystemActors(runtime.database, { workspaceId: 'workspace-demo' })
+    expect(z.object({ status: z.string() }).parse(runtime.database.driver.prepare(`
+      SELECT status FROM workspace_actor
+      WHERE workspace_id = 'workspace-demo' AND actor_id = 'actor-lis-system'
+    `).get()).status).toBe('disabled')
 
     runtime.database.driver.prepare(`
       UPDATE workspace_actor SET status = 'suspended'
@@ -526,6 +549,20 @@ describe('System principals, background auto-reporting, and administrator report
       ['imaging-request.start', 'actor-ris-system', 'ris-system', 'success'],
       ['imaging-request.report', 'actor-ris-system', 'ris-system', 'success'],
     ])
+    const imgReportReceipt = z.object({
+      actor_id: z.string(),
+      practitioner_role_id: z.string().nullable(),
+      status: z.string(),
+    }).parse(imagingCreated.runtime.database.driver.prepare(`
+      SELECT actor_id, practitioner_role_id, status
+      FROM command_receipt
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND operation = 'imaging-request.report'
+    `).get())
+    expect(imgReportReceipt).toEqual({
+      actor_id: 'actor-ris-system',
+      practitioner_role_id: null,
+      status: 'completed',
+    })
     const imgProvenance = fhirBundleSchema.parse(await (await imagingCreated.runtime.app.request(
       `/fhir/R5/Provenance?target=${encodeURIComponent(`DiagnosticReport/${imgReported.report!.diagnosticReportId}`)}`,
       { headers: { cookie: imgVisit.doctor } },
@@ -614,6 +651,20 @@ describe('System principals, background auto-reporting, and administrator report
       ['pathology-request.start', 'actor-pathology-system', 'pathology-system', 'success'],
       ['pathology-request.report', 'actor-pathology-system', 'pathology-system', 'success'],
     ])
+    const pathReportReceipt = z.object({
+      actor_id: z.string(),
+      practitioner_role_id: z.string().nullable(),
+      status: z.string(),
+    }).parse(pathCreated.runtime.database.driver.prepare(`
+      SELECT actor_id, practitioner_role_id, status
+      FROM command_receipt
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND operation = 'pathology-request.report'
+    `).get())
+    expect(pathReportReceipt).toEqual({
+      actor_id: 'actor-pathology-system',
+      practitioner_role_id: null,
+      status: 'completed',
+    })
     const pathProvenance = fhirBundleSchema.parse(await (await pathCreated.runtime.app.request(
       `/fhir/R5/Provenance?target=${encodeURIComponent(`DiagnosticReport/${pathReported.report!.diagnosticReportId}`)}`,
       { headers: { cookie: pathVisit.doctor } },
@@ -950,6 +1001,25 @@ describe('System principals, background auto-reporting, and administrator report
       response: imgCorrection,
       status: 'completed',
     })
+    // Service-level imaging report correction rejects ris-system directly (accepts administrator only)
+    await expect(created.runtime.diagnostics.correctImagingReport({
+      context: {
+        actorId: 'actor-ris-system',
+        actorKind: 'system',
+        epoch: 'epoch-1',
+        organizationId: 'organization-clinmesh',
+        roleCode: 'ris-system',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      diagnosticReportId: imgCorrection.data.diagnosticReportId,
+      expectedRequestVersion: imgCorrection.data.requestVersion,
+      expectedVersions: { [`DiagnosticReport/${imgCorrection.data.diagnosticReportId}`]: '1' },
+      idempotencyKey: `sys-ris-correct-denied-${randomUUID()}`,
+      reason: '系统角色越权影像更正测试',
+      reportRevision: 1,
+      requestId: imgReq.id,
+    })).rejects.toThrow(/cannot perform this action|ROLE_NOT_ALLOWED/)
 
     // 2. Pathology correction in its dedicated breast-case runtime
     const pathCreated = await createImagingRuntime([breastCaseBundle({ name: '病理管理员更正患者' })], { persona: true })
@@ -1090,5 +1160,273 @@ describe('System principals, background auto-reporting, and administrator report
       response: pathCorrection,
       status: 'completed',
     })
+    // Service-level pathology report correction rejects pathology-system directly (accepts administrator only)
+    await expect(pathCreated.runtime.diagnostics.correctPathologyReport({
+      context: {
+        actorId: 'actor-pathology-system',
+        actorKind: 'system',
+        epoch: 'epoch-1',
+        organizationId: 'organization-clinmesh',
+        roleCode: 'pathology-system',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      diagnosticReportId: pathCorrection.data.diagnosticReportId,
+      expectedRequestVersion: pathCorrection.data.requestVersion,
+      expectedVersions: { [`DiagnosticReport/${pathCorrection.data.diagnosticReportId}`]: '1' },
+      idempotencyKey: `sys-path-correct-denied-${randomUUID()}`,
+      reason: '系统角色越权病理更正测试',
+      reportRevision: 1,
+      requestId: pathReq.id,
+    })).rejects.toThrow(/cannot perform this action|ROLE_NOT_ALLOWED/)
+  }, 30_000)
+
+  it('fails closed on mid-flight system principal disable in async report handlers, preserves ambiguous outbox status, and composes WorkspaceRepository.install with options.now', async () => {
+    // 1. Fresh runtime honors options.now for workspace.created_at & provisioned diagnostic system actors,
+    //    and WorkspaceRepository.install composes cleanly inside an outer transaction.
+    const fixedNow = '2026-12-08T01:23:45.000Z'
+    const fixedDir = await mkdtemp(join(tmpdir(), 'clinmesh-sys-fixed-now-'))
+    temporaryDirectories.push(fixedDir)
+    const fixedRuntime = await createTestClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(fixedDir, 'clinmesh.sqlite'),
+      demoPassword: 'Synthetic-Demo-Password-2026!',
+      migrationMode: 'apply',
+      now: () => new Date(fixedNow),
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(fixedRuntime)
+    const demoWorkspace = new WorkspaceRepository(fixedRuntime.database).getWorkspaceState('workspace-demo')
+    expect(demoWorkspace?.createdAt).toBe(fixedNow)
+    const demoActorCreatedAts = z.array(z.object({ created_at: z.string() })).parse(fixedRuntime.database.driver.prepare(`
+      SELECT created_at FROM workspace_actor
+      WHERE workspace_id = 'workspace-demo' AND kind = 'system'
+      ORDER BY actor_id
+    `).all())
+    expect(demoActorCreatedAts).toEqual([
+      { created_at: fixedNow },
+      { created_at: fixedNow },
+      { created_at: fixedNow },
+    ])
+
+    // Outer atomic transaction wrapping install + provisionWorkspaceDiagnosticSystemActors
+    const atomicCreatedAt = '2026-12-08T02:34:56.000Z'
+    const workspaces = new WorkspaceRepository(fixedRuntime.database)
+    fixedRuntime.database.driver.transaction(() => {
+      workspaces.install({
+        createdAt: atomicCreatedAt,
+        epoch: 'epoch-1',
+        scenarioId: 'live-bootstrap-v1',
+        scenarioRunId: 'run-live-1',
+        workspaceId: 'workspace-atomic-tx',
+        workspaceName: '原子事务测试工作区',
+      })
+      provisionWorkspaceDiagnosticSystemActors(
+        fixedRuntime.database,
+        { workspaceId: 'workspace-atomic-tx' },
+        { workspaces },
+      )
+    }).immediate()
+    expect(z.array(z.object({ actor_id: z.string(), created_at: z.string() })).parse(fixedRuntime.database.driver.prepare(`
+      SELECT actor_id, created_at FROM workspace_actor
+      WHERE workspace_id = 'workspace-atomic-tx' AND kind = 'system'
+      ORDER BY actor_id
+    `).all())).toEqual([
+      { actor_id: 'actor-lis-system', created_at: atomicCreatedAt },
+      { actor_id: 'actor-pathology-system', created_at: atomicCreatedAt },
+      { actor_id: 'actor-ris-system', created_at: atomicCreatedAt },
+    ])
+
+    // 2. Mid-flight disable TOCTOU check for laboratory.report-request + ambiguous outcome preservation
+    const created = await createImagingRuntime([caseBundleWithWbc('在途停用检验影像患者')], { persona: true })
+    temporaryDirectories.push(created.directory)
+    runtimes.push(created.runtime)
+    await installSyntheticImagingAssets({
+      assetDirectory: created.assetDirectory,
+      assets: [
+        { assetId: massCt, examCode: 'chest-ct-plain' },
+        { assetId: massRadiograph, examCode: 'chest-radiograph' },
+      ],
+      catalogDirectory: created.catalogDirectory,
+      matching: imagingMatching,
+    })
+    const adminCookie = await signIn(created.runtime)
+    const caseId = await generateCase(created.runtime, adminCookie)
+    await prepareImaging(created.runtime, adminCookie, [caseId])
+    const visit = await startConsultation(created.runtime, adminCookie, caseId)
+    const gate = await satisfyOutpatientOrderPrerequisites(created.runtime, visit.doctor, visit.outpatientCaseId)
+    await dispatchAll(created.runtime)
+
+    // Issue and pay laboratory request, then advance to laboratory.report-request
+    const labServiceId = seedOutpatientWbcLabService(created.runtime)
+    const labDraftRes = await created.runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/draft`,
+      mutation(visit.doctor, {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: gate.encounterVersion },
+        input: { catalogItemId: labServiceId, expectedDraftVersion: 0, indicationCode: 'clinical-assessment' },
+      }, 'PUT'),
+    )
+    expect(labDraftRes.status).toBe(200)
+    const labDraft = laboratoryRequestDraftResponseSchema.parse(await labDraftRes.json()).data
+    const labIssued = issueLaboratoryRequestResponseSchema.parse(await (await created.runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/actions/issue`,
+      mutation(visit.doctor, {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: gate.encounterVersion },
+        input: { expectedDraftVersion: labDraft.draftVersion },
+      }),
+    )).json()).data.request
+    await payOutpatientInvestigation(created.runtime, {
+      caseId: visit.outpatientCaseId,
+      category: 'laboratory',
+      chargeItemId: labIssued.billing!.chargeItemId,
+    })
+    await created.runtime.dispatcher.dispatchOnce({ kinds: ['laboratory.accept-request'] })
+    await created.runtime.dispatcher.dispatchOnce({ kinds: ['laboratory.start-request'] })
+
+    // 2a. Disable actor-lis-system mid-flight during resolveLaboratoryRequest -> must NOT commit report or mark failed
+    const origResolveLab = created.runtime.caseSimulation.resolveLaboratoryRequest.bind(created.runtime.caseSimulation)
+    const labSpy = vi.spyOn(created.runtime.caseSimulation, 'resolveLaboratoryRequest')
+      .mockImplementationOnce(async (...args) => {
+        const result = await origResolveLab(...args)
+        created.runtime.database.driver.prepare(`
+          UPDATE workspace_actor SET status = 'disabled'
+          WHERE workspace_id = 'workspace-demo' AND actor_id = 'actor-lis-system'
+        `).run()
+        return result
+      })
+    const toctouLabEvent = await created.runtime.dispatcher.dispatchOnce({ kinds: ['laboratory.report-request'] })
+    expect(toctouLabEvent?.status).toBe('failed')
+    expect(z.object({ next_attempt_at: z.string() }).parse(created.runtime.database.driver.prepare(
+      'SELECT next_attempt_at FROM outbox_event WHERE event_id = ?',
+    ).get(toctouLabEvent!.eventId)).next_attempt_at).not.toBe('9999-12-31T23:59:59.999Z')
+    expect((await doctorCaseDetail(created.runtime, visit.doctor, visit.outpatientCaseId))
+      .laboratoryRequests!.requests[0]!.status).toBe('in-progress')
+
+    // 2b. Re-enable actor-lis-system, then during the next attempt disable it AND throw ModelTaskOutcomeUnknownError
+    //     -> handler must catch IdentityError on failLaboratoryResultGeneration and return { status: 'ambiguous' } cleanly!
+    created.runtime.database.driver.prepare(`
+      UPDATE workspace_actor SET status = 'active'
+      WHERE workspace_id = 'workspace-demo' AND actor_id = 'actor-lis-system'
+    `).run()
+    created.runtime.database.driver.prepare(`
+      UPDATE outbox_event SET next_attempt_at = '2000-01-01T00:00:00.000Z'
+      WHERE workspace_id = 'workspace-demo' AND kind = 'laboratory.report-request'
+    `).run()
+    labSpy.mockImplementationOnce(async () => {
+      created.runtime.database.driver.prepare(`
+        UPDATE workspace_actor SET status = 'disabled'
+        WHERE workspace_id = 'workspace-demo' AND actor_id = 'actor-lis-system'
+      `).run()
+      throw new ModelTaskOutcomeUnknownError('simulated ambiguous outcome')
+    })
+    const ambiguousLabEvent = await created.runtime.dispatcher.dispatchOnce({ kinds: ['laboratory.report-request'] })
+    expect(ambiguousLabEvent?.status).toBe('ambiguous')
+    labSpy.mockRestore()
+
+    // 3. Mid-flight disable TOCTOU check for imaging.report-request
+    expect((await created.runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/imaging-request/draft`,
+      mutation(visit.doctor, {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: gate.encounterVersion },
+        input: { expectedDraftVersion: 0, indication: '影像 TOCTOU 测试', serviceId: 'imaging-chest-radiograph' },
+      }, 'PUT'),
+    )).status).toBe(200)
+    const imgIssued = issueImagingRequestResponseSchema.parse(await (await created.runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/imaging-request/actions/issue`,
+      mutation(visit.doctor, {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: gate.encounterVersion },
+        input: { expectedDraftVersion: 1 },
+      }),
+    )).json()).data.request
+    await payOutpatientInvestigation(created.runtime, {
+      caseId: visit.outpatientCaseId,
+      category: 'imaging',
+      chargeItemId: imgIssued.billing!.chargeItemId,
+    })
+    await created.runtime.dispatcher.dispatchOnce({ kinds: ['imaging.accept-request'] })
+    await created.runtime.dispatcher.dispatchOnce({ kinds: ['imaging.start-request'] })
+
+    const origResolveImg = created.runtime.caseSimulation.resolveImagingRequest.bind(created.runtime.caseSimulation)
+    const imgSpy = vi.spyOn(created.runtime.caseSimulation, 'resolveImagingRequest')
+      .mockImplementationOnce(async (...args) => {
+        const result = await origResolveImg(...args)
+        created.runtime.database.driver.prepare(`
+          UPDATE workspace_actor SET status = 'disabled'
+          WHERE workspace_id = 'workspace-demo' AND actor_id = 'actor-ris-system'
+        `).run()
+        return result
+      })
+    const toctouImgEvent = await created.runtime.dispatcher.dispatchOnce({ kinds: ['imaging.report-request'] })
+    expect(toctouImgEvent?.status).toBe('failed')
+    expect(z.object({ next_attempt_at: z.string() }).parse(created.runtime.database.driver.prepare(
+      'SELECT next_attempt_at FROM outbox_event WHERE event_id = ?',
+    ).get(toctouImgEvent!.eventId)).next_attempt_at).not.toBe('9999-12-31T23:59:59.999Z')
+    expect((await doctorCaseDetail(created.runtime, visit.doctor, visit.outpatientCaseId))
+      .imagingRequests!.requests[0]!.status).toBe('in-progress')
+    imgSpy.mockRestore()
+
+    // 4. Mid-flight disable TOCTOU check for pathology.report-request
+    const pathCreated = await createImagingRuntime([breastCaseBundle({ name: '在途停用病理患者' })], { persona: true })
+    temporaryDirectories.push(pathCreated.directory)
+    runtimes.push(pathCreated.runtime)
+    await installSyntheticPathologySlides({
+      assetDirectory: pathCreated.pathologyAssetDirectory,
+      catalogDirectory: pathCreated.pathologyCatalogDirectory,
+      slides: [{ assetId: luminalSlide }],
+    })
+    const pathAdmin = await signIn(pathCreated.runtime)
+    const pathCaseId = await generateCase(pathCreated.runtime, pathAdmin)
+    await preparePathology(pathCreated.runtime, pathAdmin, [pathCaseId])
+    const pathVisit = await startConsultation(pathCreated.runtime, pathAdmin, pathCaseId)
+    const pathGate = await satisfyOutpatientOrderPrerequisites(pathCreated.runtime, pathVisit.doctor, pathVisit.outpatientCaseId)
+    await dispatchAll(pathCreated.runtime)
+
+    expect((await pathCreated.runtime.app.request(
+      `/api/his/v1/encounters/${pathVisit.encounterId}/pathology-request/draft`,
+      mutation(pathVisit.doctor, {
+        expectedVersions: { [`Encounter/${pathVisit.encounterId}`]: pathGate.encounterVersion },
+        input: {
+          expectedDraftVersion: 0,
+          purpose: '病理 TOCTOU 测试',
+          serviceId: 'pathology-breast-slide-consultation',
+          sourceProcedureReference: 'urn:uuid:procedure-0',
+        },
+      }, 'PUT'),
+    )).status).toBe(200)
+    const pathIssued = issuePathologyRequestResponseSchema.parse(await (await pathCreated.runtime.app.request(
+      `/api/his/v1/encounters/${pathVisit.encounterId}/pathology-request/actions/issue`,
+      mutation(pathVisit.doctor, {
+        expectedVersions: { [`Encounter/${pathVisit.encounterId}`]: pathGate.encounterVersion },
+        input: { expectedDraftVersion: 1 },
+      }),
+    )).json()).data.request
+    await payOutpatientInvestigation(pathCreated.runtime, {
+      caseId: pathVisit.outpatientCaseId,
+      category: 'pathology',
+      chargeItemId: pathIssued.billing!.chargeItemId,
+    })
+    await pathCreated.runtime.dispatcher.dispatchOnce({ kinds: ['pathology.accept-request'] })
+    await pathCreated.runtime.dispatcher.dispatchOnce({ kinds: ['pathology.start-request'] })
+
+    const origResolvePath = pathCreated.runtime.caseSimulation.resolvePathologyRequest.bind(pathCreated.runtime.caseSimulation)
+    const pathSpy = vi.spyOn(pathCreated.runtime.caseSimulation, 'resolvePathologyRequest')
+      .mockImplementationOnce(async (...args) => {
+        const result = await origResolvePath(...args)
+        pathCreated.runtime.database.driver.prepare(`
+          UPDATE workspace_actor SET status = 'disabled'
+          WHERE workspace_id = 'workspace-demo' AND actor_id = 'actor-pathology-system'
+        `).run()
+        return result
+      })
+    const toctouPathEvent = await pathCreated.runtime.dispatcher.dispatchOnce({ kinds: ['pathology.report-request'] })
+    expect(toctouPathEvent?.status).toBe('failed')
+    expect(z.object({ next_attempt_at: z.string() }).parse(pathCreated.runtime.database.driver.prepare(
+      'SELECT next_attempt_at FROM outbox_event WHERE event_id = ?',
+    ).get(toctouPathEvent!.eventId)).next_attempt_at).not.toBe('9999-12-31T23:59:59.999Z')
+    expect((await doctorCaseDetail(pathCreated.runtime, pathVisit.doctor, pathVisit.outpatientCaseId))
+      .pathologyRequests!.requests[0]!.status).toBe('in-progress')
+    pathSpy.mockRestore()
   }, 30_000)
 })

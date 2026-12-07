@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import { clinicalQualityReceiptSchema, type ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
-import type { ActorKind } from '@clinmesh/contracts/his'
+import { systemRoleCodeSchema, type ActorKind } from '@clinmesh/contracts/his'
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
 import { isSupportedResourceType } from '../fhir/capabilities.ts'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -16,7 +16,7 @@ import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from '.
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
-  actorKind?: ActorKind
+  actorKind?: ActorKind | undefined
   agentGrantId?: string
   locationId?: string
   organizationId?: string
@@ -71,22 +71,25 @@ function actingPractitionerRole(context: ActorContext) {
   }
 }
 
-function systemActorRole(context: ActorContext) {
-  return {
-    coding: [{
-      code: context.roleCode,
-      display: context.roleCode,
-      system: systemRoleSystem,
-    }],
-    text: context.roleCode,
+function nonPractitionerActorRole(context: ActorContext) {
+  if (resolveActorKind(context) === 'system' || systemRoleCodeSchema.safeParse(context.roleCode).success) {
+    return {
+      coding: [{
+        code: context.roleCode,
+        display: context.roleCode,
+        system: systemRoleSystem,
+      }],
+      text: context.roleCode,
+    }
   }
+  return { text: context.roleCode }
 }
 
 export function provenanceAgents(context: ActorContext, responsibility: string) {
   if (context.practitionerId === undefined) {
     return [{
       ...authenticatedActorAgent(context),
-      role: [systemActorRole(context), { text: responsibility }],
+      role: [nonPractitionerActorRole(context), { text: responsibility }],
       ...(context.organizationId === undefined
         ? {}
         : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
@@ -858,7 +861,7 @@ export class CommandExecutor {
       agent: context.practitionerId === undefined
         ? [{
             ...authenticatedActorAgent(context),
-            role: [systemActorRole(context)],
+            role: [nonPractitionerActorRole(context)],
             requestor: true,
           }]
         : [{

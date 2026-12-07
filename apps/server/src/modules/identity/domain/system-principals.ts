@@ -81,7 +81,9 @@ export function assertSystemPrincipalOperationAllowed(input: {
       `System principal ${input.actorId} is not registered`,
     )
   }
-  const allowedResources = definition.allowedOperationResources[input.operation]
+  const allowedResources = Object.hasOwn(definition.allowedOperationResources, input.operation)
+    ? definition.allowedOperationResources[input.operation]
+    : undefined
   if (allowedResources === undefined || !allowedResources.includes(input.resource)) {
     throw new IdentityError(
       'OPERATION_NOT_ALLOWED',

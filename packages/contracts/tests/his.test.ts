@@ -21,6 +21,7 @@ import {
   prescriptionDraftContentSchema,
   publishLaboratoryServicesRequestSchema,
   roleCodeSchema,
+  sessionContextSchema,
   systemRoleCodeSchema,
 } from '../src/his.ts'
 import { investigationResultContentSchema } from '../src/scenario.ts'
@@ -817,5 +818,25 @@ describe('HIS contracts', () => {
     for (const humanRole of roleCodeSchema.options) {
       expect(systemRoleCodeSchema.safeParse(humanRole).success, humanRole).toBe(false)
     }
+    const baseSession = {
+      actor: {
+        actorId: 'actor-administrator',
+        epoch: 'epoch-1',
+        roleCode: 'administrator' as const,
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: [],
+      user: {
+        email: 'admin@example.com',
+        id: 'user-admin',
+        name: '管理员',
+      },
+    }
+    expect(sessionContextSchema.parse(baseSession).actor.actorKind).toBeUndefined()
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      actor: { ...baseSession.actor, actorKind: 'human' as const },
+    }).actor.actorKind).toBe('human')
   })
 })

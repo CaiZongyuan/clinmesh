@@ -143,9 +143,10 @@ export class IdentityRepository {
   }): void {
     this.#inWriteTransaction(() => {
       const insertActor = this.#database.driver.prepare(`
-        INSERT OR IGNORE INTO workspace_actor (
+        INSERT INTO workspace_actor (
           workspace_id, actor_id, kind, status, created_at
         ) VALUES (?, ?, 'system', 'active', ?)
+        ON CONFLICT (workspace_id, actor_id) DO NOTHING
       `)
       for (const principal of DIAGNOSTIC_SYSTEM_PRINCIPALS) {
         insertActor.run(input.workspaceId, principal.actorId, input.createdAt)
