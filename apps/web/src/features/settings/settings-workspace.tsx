@@ -38,7 +38,7 @@ export function SettingsWorkspace({
   }
 
   if (activeSection === 'modelsProvider') {
-    return <ModelsSettingsPage locale={locale} />
+    return <ModelsSettingsPage locale={locale} session={session} />
   }
 
   if (activeSection === 'modelUsage') {

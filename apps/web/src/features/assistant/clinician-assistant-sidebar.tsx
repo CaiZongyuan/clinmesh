@@ -356,7 +356,7 @@ async function executeBrowserUiBridgeRequest(request: AgentUiBridgeRequest): Pro
   }
 }
 
-function describeToolPresence(toolName: string, zh: boolean): {
+export function describeToolPresence(toolName: string, zh: boolean): {
   phase: AgentActivityEventCategory
   headline: string
   sectionHint?: string
@@ -438,8 +438,11 @@ function describeToolPresence(toolName: string, zh: boolean): {
   if (toolName.includes('audit') || toolName.includes('preview') || toolName.includes('quality')) {
     return { phase: 'verify', headline: zh ? '正在执行临床安全与完诊质控核验' : 'Running clinical safety audit', scanning: true }
   }
-  if (toolName === 'codemode' || toolName === 'tool_search' || toolName === 'read_clinical_playbook' || toolName === 'list_agent_capabilities') {
-    return { phase: 'compute', headline: zh ? '正在沙箱并行检索与编排临床操作' : 'Running parallel HIS orchestration' }
+  if (toolName === 'codemode') {
+    return { phase: 'compute', headline: zh ? '正在执行只读查询编排' : 'Running read-only query script' }
+  }
+  if (toolName === 'tool_search' || toolName === 'read_clinical_playbook' || toolName === 'list_agent_capabilities') {
+    return { phase: 'compute', headline: zh ? '正在按需检索临床工具与指引' : 'Discovering clinical tools & playbooks' }
   }
   return { phase: 'perceive', headline: zh ? '正在读取当前病例临床资料' : 'Reading visible clinical case', scanning: true }
 }

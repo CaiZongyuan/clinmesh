@@ -8,7 +8,11 @@ import {
   fauxText,
   fauxToolCall,
 } from '@earendil-works/pi-ai'
-import { agentCapabilitiesManifestSchema, requiresClinicianConfirmation } from '@clinmesh/contracts/agent-capabilities'
+import {
+  agentCapabilitiesManifestSchema,
+  isHisOperationCallableFromCodeExecution,
+  requiresClinicianConfirmation,
+} from '@clinmesh/contracts/agent-capabilities'
 import {
   agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
@@ -349,7 +353,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(finalDetail.clinicalDocument?.signed[0]?.content.chiefComplaint).toBe('反复头晕一周')
   })
 
-  it('executes parallel HIS reads inside QuickJS codemode while physically excluding high-risk commits from sandbox', async () => {
+  it('executes parallel HIS reads inside QuickJS codemode when admin enables it while physically excluding non-query/write tools from sandbox', async () => {
     let step = 0
     let targetCaseId = ''
     let codemodeOutput = ''
@@ -366,6 +370,9 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
               return {
                 patient: c.patient?.name,
                 diagCount: cat.diagnoses?.length ?? 0,
+                draftDocExposedInSandbox: 'encounter_clinical_document_draft_set' in tools,
+                previewCompletionExposedInSandbox: 'encounter_completion_preview' in tools,
+                consultationMacroExposedInSandbox: 'macro_consultation_ask' in tools,
                 highRiskSignExposedInSandbox: 'encounter_clinical_document_sign' in tools,
                 highRiskCompleteExposedInSandbox: 'encounter_complete' in tools,
               };
@@ -381,6 +388,14 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     })
 
     const { doctorCookie, outpatientCaseId, encounterId } = await startDoctorVisit(runtime)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', 'Synthetic-Demo-Password-2026!', origin)
+    const enableRes = await runtime.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(enableRes.status).toBe(200)
+
     targetCaseId = outpatientCaseId
     const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
@@ -401,6 +416,9 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
 
     await waitForCondition(runtime, doctorCookie, created.session.sessionId, d => d.session.status !== 'running')
     expect(codemodeOutput).toContain('张琴')
+    expect(codemodeOutput).toContain('"draftDocExposedInSandbox":false')
+    expect(codemodeOutput).toContain('"previewCompletionExposedInSandbox":false')
+    expect(codemodeOutput).toContain('"consultationMacroExposedInSandbox":false')
     expect(codemodeOutput).toContain('"highRiskSignExposedInSandbox":false')
     expect(codemodeOutput).toContain('"highRiskCompleteExposedInSandbox":false')
   })
@@ -565,6 +583,8 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     let caseSnapshotText = ''
     let consultReplyText = ''
     let batchReceiptText = ''
+    let firstDiagId = ''
+    let latestEncounterVersion = ''
 
     const runtime = await createRuntime((context) => {
       step += 1
@@ -575,69 +595,89 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
 
       if (step === 1) {
         return fauxAssistantMessage([
-          fauxToolCall('codemode', {
-            code: `
-              const c = await tools.doctor_case_get({ caseId: ${JSON.stringify(targetCaseId)} });
-              const cat = await tools.catalog_clinical_read({});
-              return {
-                consultationVersion: c.consultation?.version,
-                labDraftVersion: c.laboratoryDraftVersion,
-                encounterVersion: c.encounter?.versionId,
-                firstDiag: cat.diagnoses?.[0],
-              };
-            `,
-          }),
+          fauxToolCall('tool_search', { query: 'doctor_case_get' }),
+          fauxToolCall('tool_search', { query: 'catalog_clinical_read' }),
+          fauxToolCall('tool_search', { query: 'encounter_clinical_document_draft_set' }),
+          fauxToolCall('tool_search', { query: 'encounter_diagnosis_draft_set' }),
+          fauxToolCall('tool_search', { query: 'doctor_case_examination_services_list' }),
         ], { stopReason: 'toolUse' })
       }
       if (step === 2) {
-        caseSnapshotText = lastToolText
+        return fauxAssistantMessage([
+          fauxToolCall('doctor_case_get', { caseId: targetCaseId }),
+          fauxToolCall('catalog_clinical_read', {}),
+        ], { stopReason: 'toolUse' })
+      }
+      if (step === 3) {
+        const recentToolResults = context.messages.filter(m => m.role === 'toolResult').slice(-2)
+        const caseMsg = recentToolResults.find(m => m.role === 'toolResult' && m.toolName === 'doctor_case_get')
+        const catMsg = recentToolResults.find(m => m.role === 'toolResult' && m.toolName === 'catalog_clinical_read')
+        const caseJson = caseMsg?.role === 'toolResult'
+          ? JSON.parse(caseMsg.content.filter((p): p is { type: 'text'; text: string } => p.type === 'text').map(p => p.text).join('\n')) as {
+              consultation?: { version?: number }
+              laboratoryDraftVersion?: number
+              encounter?: { versionId?: string }
+            }
+          : {}
+        const catJson = catMsg?.role === 'toolResult'
+          ? JSON.parse(catMsg.content.filter((p): p is { type: 'text'; text: string } => p.type === 'text').map(p => p.text).join('\n')) as {
+              diagnoses?: Array<{ id: string }>
+            }
+          : {}
+        firstDiagId = catJson.diagnoses?.[0]?.id ?? ''
+        caseSnapshotText = JSON.stringify({
+          consultationVersion: caseJson.consultation?.version,
+          labDraftVersion: caseJson.laboratoryDraftVersion,
+          encounterVersion: caseJson.encounter?.versionId,
+        })
         return fauxAssistantMessage([
           fauxToolCall('macro_consultation_ask', {
             message: '请问这种头晕是一阵一阵的，还是持续性的？',
           }),
         ], { stopReason: 'toolUse' })
       }
-      if (step === 3) {
+      if (step === 4) {
         consultReplyText = lastToolText
-        // Save clinical doc + diagnosis drafts inside codemode, then batch-confirm everything in ONE approval card!
         return fauxAssistantMessage([
-          fauxToolCall('codemode', {
-            code: `
-              const fresh = await tools.doctor_case_get({ caseId: ${JSON.stringify(targetCaseId)} });
-              const cat = await tools.catalog_clinical_read({});
-              await tools.encounter_clinical_document_draft_set({
-                encounterId: ${JSON.stringify(targetEncounterId)},
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: 0,
-                document: {
-                  chiefComplaint: '反复头晕一周',
-                  historyOfPresentIllness: '患者近一周反复头晕，无意识障碍。',
-                  priorMedicalHistory: '既往高血压病史5年。',
-                  allergyHistory: '否认药物过敏史。',
-                  familyHistory: '否认特殊家族病史。',
-                  menstrualHistory: '已绝经。',
-                  obstetricHistory: '孕2产2。',
-                  physicalExamination: '神志清，生命体征平稳。',
-                  auxiliaryExamination: '待完善心电图检查。',
-                  assessment: '高血压伴头晕。',
-                  disposition: '完善检查并监测血压。',
-                  followUp: '一周后复诊。',
-                },
-              });
-              const diag = cat.diagnoses[0];
-              await tools.encounter_diagnosis_draft_set({
-                encounterId: ${JSON.stringify(targetEncounterId)},
-                encounterVersion: fresh.encounter.versionId,
-                expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 0,
-                entries: [{ catalogItemId: diag.id, role: 'primary' }],
-              });
-              const exams = await tools.doctor_case_examination_services_list({ caseId: ${JSON.stringify(targetCaseId)} });
-              return { exam: exams.items?.[0] ?? null };
-            `,
-          }),
+          fauxToolCall('doctor_case_get', { caseId: targetCaseId }),
         ], { stopReason: 'toolUse' })
       }
-      if (step === 4) {
+      if (step === 5) {
+        const fresh = JSON.parse(lastToolText) as {
+          encounter: { versionId: string }
+          diagnosis?: { draftVersion?: number }
+        }
+        latestEncounterVersion = fresh.encounter.versionId
+        return fauxAssistantMessage([
+          fauxToolCall('encounter_clinical_document_draft_set', {
+            encounterId: targetEncounterId,
+            encounterVersion: latestEncounterVersion,
+            expectedDraftVersion: 0,
+            document: {
+              chiefComplaint: '反复头晕一周',
+              historyOfPresentIllness: '患者近一周反复头晕，无意识障碍。',
+              priorMedicalHistory: '既往高血压病史5年。',
+              allergyHistory: '否认药物过敏史。',
+              familyHistory: '否认特殊家族病史。',
+              menstrualHistory: '已绝经。',
+              obstetricHistory: '孕2产2。',
+              physicalExamination: '神志清，生命体征平稳。',
+              auxiliaryExamination: '待完善心电图检查。',
+              assessment: '高血压伴头晕。',
+              disposition: '完善检查并监测血压。',
+              followUp: '一周后复诊。',
+            },
+          }),
+          fauxToolCall('encounter_diagnosis_draft_set', {
+            encounterId: targetEncounterId,
+            encounterVersion: latestEncounterVersion,
+            expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 0,
+            entries: [{ catalogItemId: firstDiagId, role: 'primary' }],
+          }),
+          fauxToolCall('doctor_case_examination_services_list', { caseId: targetCaseId }),
+        ], { stopReason: 'toolUse' })
+      }
+      if (step === 6) {
         const examMatch = lastToolText.match(/"id":"([^"]+)"/)
         const examServiceId = examMatch?.[1] ?? 'examination-ecg-12-lead'
         return fauxAssistantMessage([
@@ -732,22 +772,17 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
 
       if (step === 1) {
         return fauxAssistantMessage([
-          fauxToolCall('codemode', {
-            code: `
-              const errs = [];
-              for (let i = 0; i < 3; i++) {
-                try {
-                  await tools.doctor_case_get({ caseId: 'missing-case-id-' + i });
-                } catch (e) {
-                  errs.push(String(e));
-                }
-              }
-              return errs;
-            `,
-          }),
+          fauxToolCall('tool_search', { query: 'doctor_case_get' }),
         ], { stopReason: 'toolUse' })
       }
       if (step === 2) {
+        return fauxAssistantMessage([
+          fauxToolCall('doctor_case_get', { caseId: 'missing-case-id-0' }),
+          fauxToolCall('doctor_case_get', { caseId: 'missing-case-id-1' }),
+          fauxToolCall('doctor_case_get', { caseId: 'missing-case-id-2' }),
+        ], { stopReason: 'toolUse' })
+      }
+      if (step === 3) {
         watchdogObserved = lastText
         return fauxAssistantMessage([
           fauxToolCall('dev_reflect_friction', {
@@ -1048,7 +1083,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(seenKeys[2]).not.toBe(seenKeys[0])
   })
 
-  it('keeps zero ghost operation IDs in agent-his-tools approval maps and excludes all high-risk-write ops from codemode', () => {
+  it('keeps zero ghost operation IDs in agent-his-tools approval maps and restricts codemode callers strictly to read-only query ops', () => {
     const catalogById = new Map(hisOperationCatalog.map(op => [op.id, op]))
 
     for (const opId of Object.keys(APPROVAL_TITLE_MAP)) {
@@ -1073,11 +1108,13 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
         expect(APPROVAL_SUMMARY_MAP[op.id], `missing explicit approval summary for ${op.id}`).toBeTruthy()
         expect(formatApprovalTitle(op)).not.toContain('确认执行高危临床操作：')
         expect(formatApprovalSummary(op).length).toBeGreaterThan(4)
-        expect(tool!.callers, `high-risk tool must be excluded from codemode: ${op.id}`).toEqual(['model'])
-      } else {
-        expect(tool!.callers, `allow tool should be callable from codemode: ${op.id}`).toEqual(['model', 'tools'])
       }
+      const expectedCallers = isHisOperationCallableFromCodeExecution(op) ? ['model', 'tools'] : ['model']
+      expect(tool!.callers, `callers mismatch for ${op.id} (${op.mode}/${op.risk})`).toEqual(expectedCallers)
     }
+
+    const consultationMacro = bundle.macroTools.find(tool => tool.name === 'macro_consultation_ask')
+    expect(consultationMacro?.callers).toEqual(['model'])
   })
 
   it('requires approval to switch a disease pack off for a patient, while running the exam stays read-only', () => {
@@ -1209,6 +1246,13 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     const pharmacistCookie = await signIn(runtime, 'pharmacist@demo.clinmesh.local', password, origin)
     const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local', password, origin)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password, origin)
+
+    const enableCodeExecRes = await runtime.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(enableCodeExecRes.status).toBe(200)
 
     const postHis = async (cookie: string, path: string, body: unknown, key: string) => {
       const res = await runtime.app.request(path, {

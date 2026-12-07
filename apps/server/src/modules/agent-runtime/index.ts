@@ -172,8 +172,14 @@ export {
 export {
   AgentDoc,
   AgentSessionService,
+  ClinMeshExecutionPolicyConfigDoc,
   SESSION_HISTORY_WINDOW_LIMIT,
+  loadDefaultCodemodeRuntime,
   type AgentSessionServiceOptions,
+  type CodemodeRuntimeLoader,
+  type LoadedCodemodeRuntime,
+  type StoredExecutionPolicyConfigDoc,
+  type StoredWorkspaceExecutionPolicy,
 } from './application/agent-session-service.ts'
 export { ArtifactService } from './application/artifact-service.ts'
 export {

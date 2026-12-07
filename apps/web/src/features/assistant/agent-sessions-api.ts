@@ -3,6 +3,7 @@ import {
 } from '@clinmesh/contracts/agent-capabilities'
 import {
   agentDevReflectionSettingsSchema,
+  agentExecutionPolicyResponseSchema,
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
   agentSessionSummarySchema,
@@ -35,6 +36,7 @@ import {
   type SubmitAgentUiBridgeResultRequest,
   type TestLlmProviderRequest,
   type UpdateAgentDevReflectionSettingsRequest,
+  type UpdateAgentExecutionPolicyRequest,
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
@@ -51,6 +53,19 @@ const recallQueueResponseSchema = z.object({
 
 export function getAgentCapabilities(signal?: AbortSignal) {
   return apiGet('/api/agents/capabilities', agentCapabilitiesManifestSchema, signal)
+}
+
+export function getAgentExecutionPolicy(signal?: AbortSignal) {
+  return apiGet('/api/agents/execution-policy', agentExecutionPolicyResponseSchema, signal)
+}
+
+export function updateAgentExecutionPolicy(input: UpdateAgentExecutionPolicyRequest) {
+  return apiMutation(
+    '/api/agents/execution-policy',
+    agentExecutionPolicyResponseSchema,
+    input,
+    { method: 'PATCH' },
+  )
 }
 
 export function getLlmProviderStatus(signal?: AbortSignal) {

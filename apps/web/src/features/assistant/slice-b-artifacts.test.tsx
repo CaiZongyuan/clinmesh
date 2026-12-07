@@ -438,6 +438,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
         return new Response(JSON.stringify({
           policyMode: 'blacklist-default-allow',
           roleCode: 'outpatient-doctor',
+          codeExecutionEnabled: false,
           summaryZh: '门诊医生黑名单默认放行策略',
           summaryEn: 'Outpatient doctor policy',
           blacklist: [{

@@ -37,14 +37,13 @@ import {
   type ToolSlot,
 } from '@earendil-works/pi-durable'
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search'
-import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
-import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import {
   LLM_RUNTIME_HEADERS,
   deriveAgentSessionCareSetting,
   type AgentCompactionState,
   type AgentContentBlock,
+  type AgentExecutionPolicy,
   type AgentQueuedInput,
   type AgentRetryState,
   type AgentSessionDetail,
@@ -79,6 +78,7 @@ import {
   type SideChatResponse,
   type SubmitAgentUiBridgeResultRequest,
   type UpdateAgentDevReflectionSettingsRequest,
+  type UpdateAgentExecutionPolicyRequest,
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import {
@@ -295,6 +295,53 @@ const ClinMeshSessionIndexDoc = defineDoc<StoredSessionIndex>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
 })
 
+export type StoredWorkspaceExecutionPolicy = {
+  codeExecutionEnabled: boolean
+  updatedAt: string | null
+}
+
+export type StoredExecutionPolicyConfigDoc = {
+  byWorkspace: Record<string, StoredWorkspaceExecutionPolicy>
+}
+
+export const ClinMeshExecutionPolicyConfigDoc = defineDoc<StoredExecutionPolicyConfigDoc>({
+  kind: 'clinmesh.execution_policy_config',
+  version: 1,
+  scope: 'session',
+  initial: () => ({
+    byWorkspace: {},
+  }),
+  checkpointWhen: () => true,
+})
+
+export interface LoadedCodemodeRuntime {
+  readonly extension: Extension
+  readonly tools: readonly ToolRegistration[]
+  readonly close: () => Promise<void>
+}
+
+export type CodemodeRuntimeLoader = () => Promise<LoadedCodemodeRuntime>
+
+export async function loadDefaultCodemodeRuntime(): Promise<LoadedCodemodeRuntime> {
+  const [{ createCodemodeExtension }, { CodemodeSandbox }] = await Promise.all([
+    import('@earendil-works/pi-durable/codemode'),
+    import('@earendil-works/pi-codemode'),
+  ])
+  const sandbox = new CodemodeSandbox()
+  const extension = createCodemodeExtension({
+    sandbox,
+    models: false,
+    inlineBudget: 2_400,
+  })
+  return {
+    extension,
+    tools: extension.tools ?? [],
+    close: async () => {
+      await sandbox.close()
+    },
+  }
+}
+
 const ClinMeshContextSnapshotsDoc = defineDoc<StoredContextSnapshotsDoc>({
   kind: 'clinmesh.context_snapshots',
   version: 1,
@@ -365,6 +412,7 @@ function clinicianAssistantSystemPrompt(
   presentationGuidance?: string,
   focusedArtifact?: VerifiedFocusedArtifactPrompt,
   optionalExplorationGuidance?: string,
+  codeExecutionEnabled = false,
 ): string {
   const scopeLines = [
     CLINICAL_CONTEXT_MARKER,
@@ -380,15 +428,19 @@ function clinicianAssistantSystemPrompt(
     '',
     '## 权限原则：黑名单与确认红线之外，默认全部放行',
     '- **硬黑名单（仅禁止）**：`auth.*` 身份切换、`agent.*` 密钥与会话管理、`[data-agent-hidden]` 隐藏病例真值、`[data-agent-secret]` 明文口令。',
-    '- **医生一键确认红线（高危正式提交）**：正式签署病历（`encounter_clinical_document_sign`）、确认诊断（`encounter_diagnosis_confirm`）、开立处方（`encounter_prescription_issue`）、确认无需用药（`encounter_medication_conclusion_confirm_none`）、完诊（`encounter_complete`）、开立检查检验申请、分诊提交、住院医嘱/出院、收费退款等。此类操作已物理禁止在 `codemode` 中执行，请用 `tool_search` 加载后由模型直接调用，系统会自动弹出【医生确认卡片】待医生一键确认；医生点拒绝后严禁擅自重试。',
+    codeExecutionEnabled
+      ? '- **医生一键确认红线（高危正式提交）**：正式签署病历（`encounter_clinical_document_sign`）、确认诊断（`encounter_diagnosis_confirm`）、开立处方（`encounter_prescription_issue`）、确认无需用药（`encounter_medication_conclusion_confirm_none`）、完诊（`encounter_complete`）、开立检查检验申请、分诊提交、住院医嘱/出院、收费退款等。此类操作已物理禁止在 `codemode` 中执行，请用 `tool_search` 加载后由模型直接调用，系统会自动弹出【医生确认卡片】待医生一键确认；医生点拒绝后严禁擅自重试。'
+      : '- **医生一键确认红线（高危正式提交）**：正式签署病历（`encounter_clinical_document_sign`）、确认诊断（`encounter_diagnosis_confirm`）、开立处方（`encounter_prescription_issue`）、确认无需用药（`encounter_medication_conclusion_confirm_none`）、完诊（`encounter_complete`）、开立检查检验申请、分诊提交、住院医嘱/出院、收费退款等。请用 `tool_search` 加载后由模型直接调用，系统会自动弹出【医生确认卡片】待医生一键确认；医生点拒绝后严禁擅自重试。',
     '- **默认全部放行（自主执行）**：除上述黑名单与确认红线外，所有读取、检索、**切换界面栏位/页签**、展开/筛选面板、表单预填草稿、病历/诊断/处方/检验草稿保存、预签预览、安全质控审计均可直接自主执行！不确定当前可执行事件清单时可调 `list_agent_capabilities`。',
     '',
     '## 工具体系与高效工作准则（严禁低效盲猜与反复弹窗）',
-    '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，**严禁在 `codemode` 中循环试探版本号**！',
+    '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，严禁循环试探版本号！',
     '2. **多项检验/检查/签署/确诊一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立多项检查时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！（提示：检验/检查草稿接口每次仅保存单条草稿，多项检验务必直接走 `batch_confirm_clinical_orders`。）',
     '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
     '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；不确定流程调 `read_clinical_playbook`。',
-    '5. **全量角色授权 HIS 操作（渐进按需）**：可用 `codemode`（QuickJS 沙箱）并行执行只读/草稿/预览接口，或用 `tool_search` 加载单个工具。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。',
+    codeExecutionEnabled
+      ? '5. **全量角色授权 HIS 操作（渐进按需）**：优先用 `tool_search` 加载并由模型直接调用工具；当前工作区已开启可选只读代码执行，仅允许在 `codemode` 中并行编排只读查询（`mode: "query"`），所有草稿（`draft`）、预检（`preview`）、命令写入（`command`）、问诊宏与偏好记忆提议均仅允许模型直接调用。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。'
+      : '5. **全量角色授权 HIS 操作（渐进按需）**：使用 `tool_search` 按需加载当前角色授权的查询、草稿、预检与写入工具并由模型直接调用；版本号直接从 `doctor_case_get` 读取，不要盲目试探。',
     '6. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
     '7. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
     ...(devReflectionEnabled ? [
@@ -1021,6 +1073,7 @@ export interface AgentSessionServiceOptions {
   visibleCaseReader?: VisibleCaseSummaryReader
   scopeResolver?: AgentScopeResolverPort
   devReflection?: DevReflectionConfig
+  codemodeRuntimeLoader?: CodemodeRuntimeLoader
   hisAuthTtlMs?: number
   onReport?: (message: string, error: unknown) => void
 }
@@ -1078,6 +1131,7 @@ function toNonSecretTurnMetadata(
 
 export class AgentSessionService {
   readonly #scopeResolver: AgentScopeResolverPort | undefined
+  readonly #registry: ReturnType<typeof createRegistry>
   readonly #harness: Harness
   readonly #adapter: BetterSqliteAdapter
   readonly #providers: ClinMeshProviderRegistry
@@ -1087,7 +1141,10 @@ export class AgentSessionService {
   readonly #baseAssistantExtensions: readonly Extension[]
   readonly #baseAssistantTools: readonly ToolRegistration[]
   readonly #toolSearchTools: readonly ToolRegistration[]
-  readonly #codemodeTools: readonly ToolRegistration[]
+  readonly #codemodeRuntimeLoader: CodemodeRuntimeLoader
+  readonly #executionPolicyByWorkspace: Map<string, StoredWorkspaceExecutionPolicy>
+  #codemodeRuntime: LoadedCodemodeRuntime | undefined
+  #codemodeLoadPromise: Promise<LoadedCodemodeRuntime> | undefined
   readonly #hisBundle: ProductionHisToolsBundle
   readonly #presentationBundle: PresentationToolsBundle
   readonly #openArtifactBundle: OpenArtifactToolsBundle
@@ -1112,6 +1169,7 @@ export class AgentSessionService {
 
   private constructor(
     scopeResolver: AgentScopeResolverPort | undefined,
+    registry: ReturnType<typeof createRegistry>,
     harness: Harness,
     adapter: BetterSqliteAdapter,
     providers: ClinMeshProviderRegistry,
@@ -1121,7 +1179,9 @@ export class AgentSessionService {
     baseAssistantExtensions: readonly Extension[],
     baseAssistantTools: readonly ToolRegistration[],
     toolSearchTools: readonly ToolRegistration[],
-    codemodeTools: readonly ToolRegistration[],
+    codemodeRuntimeLoader: CodemodeRuntimeLoader,
+    executionPolicyByWorkspace: Map<string, StoredWorkspaceExecutionPolicy>,
+    initialCodemodeRuntime: LoadedCodemodeRuntime | undefined,
     hisBundle: ProductionHisToolsBundle,
     presentationBundle: PresentationToolsBundle,
     openArtifactBundle: OpenArtifactToolsBundle,
@@ -1138,6 +1198,7 @@ export class AgentSessionService {
     visibleCaseReader: VisibleCaseReader | undefined,
   ) {
     this.#scopeResolver = scopeResolver
+    this.#registry = registry
     this.#harness = harness
     this.#adapter = adapter
     this.#providers = providers
@@ -1147,7 +1208,9 @@ export class AgentSessionService {
     this.#baseAssistantExtensions = baseAssistantExtensions
     this.#baseAssistantTools = baseAssistantTools
     this.#toolSearchTools = toolSearchTools
-    this.#codemodeTools = codemodeTools
+    this.#codemodeRuntimeLoader = codemodeRuntimeLoader
+    this.#executionPolicyByWorkspace = executionPolicyByWorkspace
+    this.#codemodeRuntime = initialCodemodeRuntime
     this.#hisBundle = hisBundle
     this.#presentationBundle = presentationBundle
     this.#openArtifactBundle = openArtifactBundle
@@ -1181,6 +1244,8 @@ export class AgentSessionService {
       const activeActorByConversation = new Map<number, string>()
       const activeActorContextByConversation = new Map<number, ActorContext>()
       const activeActorRolesByConversation = new Map<number, readonly string[]>()
+      const executionPolicyByWorkspace = new Map<string, StoredWorkspaceExecutionPolicy>()
+      const codemodeRuntimeLoader = options.codemodeRuntimeLoader ?? loadDefaultCodemodeRuntime
       const devReflection = createDevReflectionRuntime(options.devReflection)
 
       const optionalExplorationBundle = createOptionalExplorationToolsBundle({
@@ -1269,6 +1334,7 @@ export class AgentSessionService {
           }
           return entry.context
         },
+        isCodeExecutionEnabled: workspaceId => executionPolicyByWorkspace.get(workspaceId)?.codeExecutionEnabled === true,
         devReflection,
         onMutationCommitted: async (conversationId) => {
           if (harnessRef === undefined) return
@@ -1288,6 +1354,7 @@ export class AgentSessionService {
     ) => defineTool({
       name,
       description,
+      callers: ['model', 'tools'],
       parameters: {
         type: 'object',
         properties: {},
@@ -1352,6 +1419,7 @@ export class AgentSessionService {
     const proposeClinicianPreferenceTool = defineTool({
       name: 'propose_clinician_preference',
       description: '提议一条通用医生工作/输出格式偏好（如“病历整理优先采用 SOAP 结构”）。仅创建待审核提案，必须经医生手动批准后才生效，严禁包含任何患者个人信息。',
+      callers: ['model'],
       parameters: {
         type: 'object',
         properties: {
@@ -1561,16 +1629,9 @@ export class AgentSessionService {
       proposeClinicianPreferenceTool,
     ]
     const toolSearchExtension = createToolSearchExtension()
-    const codemodeSandbox = new CodemodeSandbox()
-    const codemodeExtension = createCodemodeExtension({
-      sandbox: codemodeSandbox,
-      models: false,
-      inlineBudget: 2_400,
-    })
     const baseAssistantExtensions: readonly Extension[] = [
       assistantExtension,
       toolSearchExtension,
-      codemodeExtension,
       hisBundle.macroExtension,
       hisBundle.uiBridgeExtension,
       devReflection.extension,
@@ -1626,10 +1687,25 @@ export class AgentSessionService {
     if (savedOpenArtifactConfig?.overrides !== null && savedOpenArtifactConfig?.overrides !== undefined) {
       openArtifact.applyConfig(savedOpenArtifactConfig.overrides)
     }
+    const savedExecutionPolicy = await harness.snapshot(ClinMeshExecutionPolicyConfigDoc, BACKGROUND_CONTEXT)
+    if (savedExecutionPolicy?.byWorkspace !== undefined) {
+      for (const [workspaceId, policy] of Object.entries(savedExecutionPolicy.byWorkspace)) {
+        executionPolicyByWorkspace.set(workspaceId, {
+          codeExecutionEnabled: policy.codeExecutionEnabled === true,
+          updatedAt: policy.updatedAt ?? null,
+        })
+      }
+    }
+    let initialCodemodeRuntime: LoadedCodemodeRuntime | undefined
+    if ([...executionPolicyByWorkspace.values()].some(policy => policy.codeExecutionEnabled)) {
+      initialCodemodeRuntime = await codemodeRuntimeLoader()
+      registry.install(initialCodemodeRuntime.extension)
+    }
     harness.resume()
 
       const service = new AgentSessionService(
         options.scopeResolver,
+        registry,
         harness,
         adapter,
         options.providers,
@@ -1639,7 +1715,9 @@ export class AgentSessionService {
         baseAssistantExtensions,
         baseAssistantTools,
         toolSearchExtension.tools ?? [],
-        codemodeExtension.tools ?? [],
+        codemodeRuntimeLoader,
+        executionPolicyByWorkspace,
+        initialCodemodeRuntime,
         hisBundle,
         presentationBundle,
         openArtifactBundle,
@@ -1696,10 +1774,11 @@ export class AgentSessionService {
     const modelReflectionActive = this.#devReflection.isModelSelfReflectionActive()
     const mirageActive = this.#mirageBridgeRef.current !== undefined
     const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
+    const codeExecutionActive = this.isCodeExecutionEnabled(meta.workspaceId) && this.#codemodeRuntime !== undefined
     const allowedTools: ToolRegistration[] = [
       ...this.#baseAssistantTools,
       ...this.#toolSearchTools,
-      ...this.#codemodeTools,
+      ...(codeExecutionActive ? this.#codemodeRuntime!.tools : []),
       ...roleMacros,
       ...this.#hisBundle.uiBridgeTools,
       ...(modelReflectionActive ? this.#devReflection.tools : []),
@@ -1711,6 +1790,7 @@ export class AgentSessionService {
     ]
     const extensions: readonly Extension[] = [
       ...this.#baseAssistantExtensions,
+      ...(codeExecutionActive ? [this.#codemodeRuntime!.extension] : []),
       ...(presentationActive ? [this.#presentationBundle.extension] : []),
       ...(openArtifactActive ? [this.#openArtifactBundle.extension] : []),
       ...(mirageActive ? [this.#optionalExplorationBundle.mirageExtension] : []),
@@ -1737,6 +1817,7 @@ export class AgentSessionService {
         combinedPresentationGuidance,
         presentationActive ? focusedArtifact : undefined,
         optionalExplorationGuidance,
+        codeExecutionActive,
       ),
       compaction: { enabled: meta.autoCompact ?? true },
     }
@@ -1972,6 +2053,7 @@ export class AgentSessionService {
     this.#queuedBindingBySubmission.clear()
     await this.#providers.close()
     this.#openArtifact.close()
+    await this.#codemodeRuntime?.close().catch(() => undefined)
     await this.#harness.close(BACKGROUND_CONTEXT)
     await this.#adapter.close()
   }
@@ -3154,6 +3236,55 @@ export class AgentSessionService {
     if (actor.roleCode !== 'administrator') {
       throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', message, 403)
     }
+  }
+
+  isCodeExecutionEnabled(workspaceId: string): boolean {
+    return this.#executionPolicyByWorkspace.get(workspaceId)?.codeExecutionEnabled === true
+  }
+
+  getExecutionPolicy(actor: AgentSessionActor): AgentExecutionPolicy {
+    const existing = this.#executionPolicyByWorkspace.get(actor.workspaceId)
+    return {
+      codeExecutionEnabled: existing?.codeExecutionEnabled === true,
+      updatedAt: existing?.updatedAt ?? null,
+    }
+  }
+
+  async #ensureCodemodeRuntimeLoaded(): Promise<LoadedCodemodeRuntime> {
+    if (this.#codemodeRuntime !== undefined) {
+      return this.#codemodeRuntime
+    }
+    if (this.#codemodeLoadPromise === undefined) {
+      this.#codemodeLoadPromise = this.#codemodeRuntimeLoader().then((loaded) => {
+        this.#registry.install(loaded.extension)
+        this.#codemodeRuntime = loaded
+        return loaded
+      }).catch((error) => {
+        this.#codemodeLoadPromise = undefined
+        throw error
+      })
+    }
+    return this.#codemodeLoadPromise
+  }
+
+  async updateExecutionPolicy(
+    actor: AgentSessionActor,
+    body: UpdateAgentExecutionPolicyRequest,
+  ): Promise<AgentExecutionPolicy> {
+    this.#assertAdministrator(actor, '仅管理员可修改工作区代码执行策略。')
+    if (body.codeExecutionEnabled) {
+      await this.#ensureCodemodeRuntimeLoaded()
+    }
+    const next: StoredWorkspaceExecutionPolicy = {
+      codeExecutionEnabled: body.codeExecutionEnabled,
+      updatedAt: new Date().toISOString(),
+    }
+    await this.#harness.commit(async (tx) => {
+      const doc = await tx.doc(ClinMeshExecutionPolicyConfigDoc)
+      doc.byWorkspace[actor.workspaceId] = { ...next }
+    }, BACKGROUND_CONTEXT)
+    this.#executionPolicyByWorkspace.set(actor.workspaceId, next)
+    return { ...next }
   }
 
   async updateDevReflectionSettings(

@@ -4,7 +4,7 @@ Status: proposed
 
 ## Problem
 
-> 注：本提案中关于前后端审批边界与 `Clinical Risk Tier` 单一真源的分歧已收敛并部分由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；面向跨时间纵向闭环的写路径收敛与后台事件预消化进一步由[统一后端 Clinical Changeset 提案流、多目标执行绑定与前端原位差异投影](./2026-12-06-unified-clinical-changeset-and-surface-projection.md)更新，本提案继续保留 `@ui-sdk/react` 只读上下文感知、导航与原位差异预览工程细则。
+> 注：本提案中关于前后端审批边界与 `Clinical Risk Tier` 单一真源的分歧已收敛并部分由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；关于 `codemode` 默认关闭与仅允许只读查询（`mode: 'query'`）的边界由[pi-codemode 收敛为默认关闭的可选只读执行策略](../../implemented/architecture/2026-12-07-codemode-optional-readonly-policy.md)正式落地取代；面向跨时间纵向闭环的写路径收敛与后台事件预消化进一步由[统一后端 Clinical Changeset 提案流、多目标执行绑定与前端原位差异投影](./2026-12-06-unified-clinical-changeset-and-surface-projection.md)更新，本提案继续保留 `@ui-sdk/react` 只读上下文感知、导航与原位差异预览工程细则。
 
 ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 Step 3 用 `@earendil-works/pi-durable` 落地了持久化双智能体运行时（当前通过 SSE + POST 驱动）。在进入 Step 4 打通 `Clinician Assistant` 与临床工作台联动时，面临五个直接影响稳定性、医疗安全与部署兼容性的结构性矛盾：
 
@@ -12,7 +12,7 @@ ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 S
 2. **前后端工具职责不清**：若全靠前端读屏，助手会漏掉未打开页签/历史就诊的临床事实；若放任内置助手绕过前端直接写后端状态，医生在界面上看不见、改不了、难信任，且丢失未保存的本地草稿上下文。
 3. **100 组件快照上限与跨页签抖动**：`@ui-sdk/react` 的 `snapshot()` 上限为 100 个组件；门诊与住院工作台控件密集，若无渐进式读取且不隔离侧栏自身按钮，不仅挤爆快照预算，还会因盲目 `reveals: true` 触发频繁切页闪烁或组件卸载。
 4. **草稿覆盖与盲点确认风险**：纯手写字段锁和建议条会与 React 表单态双写；而在右侧聊天框里直接提供一键批准高风险医疗操作，容易诱发医生不核对左侧病历/处方内容便盲目点击同意。
-5. **编程脚本与高风险确认的冲突**：`codemode` 嵌套调用采用同步等待，一旦脚本内部触及可挂起数分钟的人工确认动作，会长期锁死沙箱且在重启时引发重放失真。
+5. **编程脚本与状态写入/人工确认的冲突**：若在可选 `codemode` 沙箱内允许调用草稿写入、预检或可挂起数分钟的人工确认动作，会长期锁死沙箱、隐藏副作用并在重启时引发重放失真（现已收紧为默认关闭且开启后仅允许 `mode: 'query'` 只读查询）。
 
 ## Proposal
 
@@ -32,7 +32,7 @@ ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 S
    - **草稿暂存与手改保护**：复用 `stageChanges` + `createHistory(agent)` / `history.undoSource("agent")` 实现一键撤回助手修改且保留医生后续手改；对正在聚焦或已由医生手改（`source !== "agent"`）的冲突字段，在回调中 `details.cancel()` 拦截静默覆写并仅对冲突字段展示采纳/忽略建议条。
 4. **防盲点原位确认与脚本安全红线**：
    - 命中 `data-agent-confirm` 的高风险动作严格执行“拒绝可双端点，高风险批准必须左侧临床目标控件原位核对后点击”；右侧侧栏同步展示静态等待卡片与一键定位滚动按钮，不提供聊天框内直接提交批准。
-   - 可能触发 `data-agent-confirm` 的工具通过 `callers: ["model"]` 禁止在 `codemode` 脚本内部嵌套调用，必须由模型在顶层显式发起。
+   - 可选 `codemode` 默认关闭；即便由管理员开启，也仅允许编排 `mode: 'query'` 只读查询，所有草稿、预检、前端 UI 桥接工具与高危确认操作均通过 `callers: ["model"]` 强制由模型在顶层显式发起。
 5. **无感伴随模式（`Ambient Mode`）严格降权**：
    - 默认关闭；开启后仅由高价值临床事件（新问诊终态轮次、新报告签发）触发 `Ambient Trigger`，不监听敲键输入。
    - 通过 `pi-durable` `whenBusy: "followUp"` 投递，绝不打断医生正在进行的主动对话；通过会话级 `beforeTool` 钩子硬禁在 Ambient 回合触发任何高风险 `UI Confirmation`。
@@ -49,7 +49,7 @@ ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 S
 - 侧栏容器标有 `data-agent-hidden`，`agent.snapshot()` 不包含任何助手侧栏控件。
 - `ui_act` 触发 `data-agent-confirm` 后，服务端工具任务进入 `sleeping` 挂起状态，在左侧目标控件原位点击确认后唤醒 `pi-durable` 并完成正式提交；刷新页面、切换患者或点击停止均干净终止且后端零写入、零重放。
 - 医生手改某字段后，助手再尝试修改该字段不会静默覆写；点击撤回助手草稿调用 `history.undoSource("agent")` 只回退助手改动并保留医生手改。
-- `codemode` 脚本尝试调用高风险确认动作时被 `callers` / `beforeTool` 硬性拒绝。
+- 默认关闭代码执行；管理员开启可选只读 `codemode` 时，脚本尝试调用任何草稿、预检、UI 桥接或高风险确认动作均被 `callers` 硬性拒绝。
 - Ambient Mode 开启时仅在问诊终态轮次或新报告签发后经 `followUp` 触发草稿更新，且严禁弹出 `data-agent-confirm` 确认条。
 
 ## Risks

@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录中关于 QuickJS `codemode` 默认常开及允许在 `codemode` 内执行草稿（`draft`）、预览（`preview`）与非高危写入操作的条款，已由[pi-codemode 收敛为默认关闭的可选只读执行策略](./2026-12-07-codemode-optional-readonly-policy.md)部分取代（现行策略下代码执行默认关闭且仅限管理员开启后编排 `mode: 'query'` 只读查询）；本记录关于单一 `Clinical Risk Tier` 真源与前后端双轨互补审批的决策继续有效。
+
 在 ClinMesh 转向 `@ui-sdk/react` + `@earendil-works/pi-durable` 新主干后，高风险临床与财务操作的审批边界出现了三类架构分歧与安全漂移：
 
 1. **提案分歧**：[Clinician Assistant 前后端双轨协作提案](../../proposed/architecture/2026-11-28-clinician-assistant-ui-sdk-park-bridge.md)主张内置助手只走前端 `data-agent-confirm` 原位确认而不挂载后端写工具，而实际落地实现及[后端操作面提案](../../proposed/architecture/2026-11-28-backend-operation-projections-and-progressive-guidance.md)需要后端全量 HIS Operation 投影、批量确认与统一风险分级。

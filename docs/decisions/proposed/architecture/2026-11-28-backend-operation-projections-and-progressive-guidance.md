@@ -4,7 +4,7 @@ Status: proposed
 
 ## Problem
 
-> 注：本提案中关于单一 `Clinical Risk Tier` 真源与住院/门诊高危操作确认红线的决策已由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；本提案继续保留四层渐进指导、Agent-First CLI 扩展旗标与 2026 Stateless MCP 门面等后续演进规划。
+> 注：本提案中关于单一 `Clinical Risk Tier` 真源与住院/门诊高危操作确认红线的决策已由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；关于 `codemode` 的启用与只读边界已由[pi-codemode 收敛为默认关闭的可选只读执行策略](../../implemented/architecture/2026-12-07-codemode-optional-readonly-policy.md)正式落地取代（默认关闭、开启后仅编排 `mode: 'query'` 只读查询，不执行草稿或写入）。本提案继续保留四层渐进指导、Agent-First CLI 扩展旗标与 2026 Stateless MCP 门面等后续演进规划。
 
 基于对仓库 [HIS Operation Catalog](../../../../packages/contracts/src/his-operations.ts) 与 `apps/cli/skills/*/SKILL.md` 的实测分析，ClinMesh 后端操作面面临五个结构性问题：
 
@@ -30,7 +30,7 @@ Status: proposed
    - **L3 自纠错诊断与 `prepareArguments`**；**L4 确定性 `beforeTool` / `afterTool` 硬护栏**（覆盖直调与 `codemode` 嵌套调用）。
 4. **高频固化宏工作流 + `codemode` 双档能力**：
    - 3–5 个高频固定多步只读核查沉淀为确定性 `Clinical Workflow Macro` 并登记于只读目录，供内置助手、CLI 与 MCP 共享。
-   - 基线启用 `@earendil-works/pi-durable/tool-search` + 宏工作流（~`1,000–1,500` tokens）；增强档位叠加 `@earendil-works/pi-durable/codemode`（Node 用 `CodemodeSandbox`，边缘可选 `RemoteCodemodeSandbox`，无沙箱自动回退基线）。
+   - 基线启用 `@earendil-works/pi-durable/tool-search` + 宏工作流（~`1,000–1,500` tokens）；可选增强档位仅在工作区管理员显式开启后动态加载 `@earendil-works/pi-durable/codemode`（仅编排 `mode: 'query'` 只读查询，默认关闭且不执行草稿/预检/写入，未开启时零加载零暴露）。
 5. **一等门面 A：Agent-First CLI**：
    - 省 Token 有界读取旗标（`--summary`、`--compact`、`--fields`、`--tail`、`--since`）；`stdout` 纯 JSON / `stderr` 放游标与警告；宏读命令 + 局部精准补丁（带 `--base-revision`）+ `--dry-run` + 工作区内 `--*-file`；Agent 运行内自动确定性幂等键；分组 `--help` 与缺参自动回显 Help；`<3 KB` 瘦身 `apps/cli/skills/` 路由卡。
 6. **一等门面 B：2026 Stateless Progressive MCP（独立模块 `mod-mcp`）**：
@@ -50,7 +50,7 @@ Status: proposed
 
 - 全部 225 个操作完成统一 `Clinical Risk Tier` 审计并补齐住院医生高风险操作分级。
 - 内置 `Clinician Assistant` 首轮静态提示词与工具声明总开销 `< 2,500` tokens（降幅 > 90%），动态上下文严格尾置以保持 Prompt Cache 命中。
-- 5 个领域只读 `Extension` 面向 `OperationClient` 并校验 `structuredOutputSchema`，在基线与 `codemode` 模式下均通过真实基准测试与权限隔离测试。
+- 5 个领域只读 `Extension` 面向 `OperationClient` 并校验 `structuredOutputSchema`，在默认关闭直调模式与管理员开启后的可选只读 `codemode` 模式下均通过基准测试与权限隔离校验。
 - CLI 补齐省 Token 旗标、`stdout`/`stderr` 分离、自动确定性幂等键、分组 `--help` 与 `<3 KB` Skill 索引；`mod-mcp` 通过 2026 Stateless 3 元工具渐进协议测试。
 - `Evaluation Run` 能够无头稳定跑完固定病例闭环且零 `Case Truth` 泄漏。
 

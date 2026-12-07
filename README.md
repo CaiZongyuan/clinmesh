@@ -202,7 +202,7 @@ ClinMesh 采用 pnpm workspace 与 Turborepo 组织 TypeScript monorepo：
 ### 内置 `Clinician Assistant`（原位协同与高危确认）
 
 - **持久化与黑名单默认放行**：运行在服务端 `pi-durable` 持久化运行时中，采用「黑名单 + 高危确认红线，其余默认放行」策略（`GET /api/agents/capabilities`），硬禁 `auth.*`、`agent.*`、`data-agent-hidden` 与 `data-agent-secret`。
-- **原位感知、起草与视觉反馈**：通过 `hisOperationCatalog` 延迟发现、QuickJS `codemode`、临床工作流宏与 `@ui-sdk/react` UI 桥接协同读屏、导航与非破坏起草，并配非阻塞 **Agent Presence** 动效与一键撤销（保留医生手改内容）。
+- **原位感知、起草与视觉反馈**：通过 `hisOperationCatalog` 延迟发现（`tool_search`）、临床工作流宏与 `@ui-sdk/react` UI 桥接协同读屏、导航与非破坏起草（可选只读代码执行默认关闭，管理员开启后仅编排只读查询 `mode: 'query'`），并配非阻塞 **Agent Presence** 动效与一键撤销（保留医生手改内容）。
 - **高危正式提交一键把关**：病历签署、诊断确诊、处方／医嘱签发、完诊、出院与收退款等高风险写入一律经 `pi-durable` Park 挂起，等待登录人类医生审阅卡片并一键确认后，以登录人类身份执行共享 Command。
 - **实时语音交互与透明可观测**：内置阿里云百炼 Paraformer 实时 STT 与 Sambert 患者 TTS（未配置密钥时自动降级浏览器 Web Speech API），并提供 **Context Inspector**、Side Chat、`@` 实体引用与本地 CLI 模型发现（`pi` / `claude` / `codex`），详见 [临床助手能力与协作指南](docs/guides/agent-capabilities.md)。
 

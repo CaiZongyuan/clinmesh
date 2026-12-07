@@ -17,9 +17,9 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   read_vital_trends: { zh: '读取生命体征与问诊', en: 'Read vitals & consultation' },
   propose_clinician_preference: { zh: '提议医生偏好记忆', en: 'Propose clinician preference' },
 
-  // Discovery, sandbox & playbooks
+  // Discovery, playbooks & optional read-only code execution
   tool_search: { zh: '按需检索临床能力目录', en: 'Search clinical tool catalog' },
-  codemode: { zh: '沙箱并行核查与计算', en: 'Sandboxed parallel query' },
+  codemode: { zh: '只读代码执行', en: 'Read-only code execution' },
   read_clinical_playbook: { zh: '查阅临床操作指引', en: 'Read clinical playbook' },
   list_agent_capabilities: { zh: '核查当前岗位能力清单', en: 'List role capabilities' },
   dev_reflect_friction: { zh: '记录开发期摩擦反思', en: 'Record dev friction reflection' },

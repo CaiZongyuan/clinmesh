@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import type {
   LlmLocalProviderSummary,
   LlmReasoningEffort,
@@ -32,10 +33,12 @@ import {
 import { useState } from 'react'
 import {
   agentQueryKeys,
+  getAgentExecutionPolicy,
   getLlmProviderCatalog,
   getLlmProviderStatus,
   setShowLiveThinkingPreference,
   testLlmProvider,
+  updateAgentExecutionPolicy,
 } from '../assistant/index.ts'
 import {
   DEFAULT_PROVIDER_BASE_URLS,
@@ -71,13 +74,47 @@ const THINKING_MODE_ITEMS: Array<{ value: LlmThinkingMode; labelZh: string; labe
   { value: 'budget', labelZh: '固定预算 (budget)', labelEn: 'Token budget' },
 ]
 
-export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): React.JSX.Element {
+export function ModelsSettingsPage({
+  locale,
+  session,
+}: {
+  locale: WorkspaceLocale
+  session?: SessionContext
+}): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const settings = useLlmSettings()
+  const isAdministrator = session?.actor.roleCode === 'administrator'
+  const workspaceId = session?.actor.workspaceId
   const [showApiKey, setShowApiKey] = useState(false)
   const [testResult, setTestResult] = useState<TestLlmProviderResponse | null>(null)
   const [savedNotice, setSavedNotice] = useState(false)
+  const [executionPolicyError, setExecutionPolicyError] = useState<string | null>(null)
+
+  const executionPolicyQuery = useQuery({
+    queryKey: agentQueryKeys.executionPolicy(workspaceId),
+    queryFn: ({ signal }) => getAgentExecutionPolicy(signal),
+    enabled: isAdministrator,
+    retry: false,
+  })
+
+  const updateExecutionPolicyMutation = useMutation({
+    mutationFn: (codeExecutionEnabled: boolean) => updateAgentExecutionPolicy({ codeExecutionEnabled }),
+    onMutate: () => {
+      setExecutionPolicyError(null)
+    },
+    onSuccess: (response) => {
+      queryClient.setQueryData(agentQueryKeys.executionPolicy(workspaceId), response)
+      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.capabilitiesRoot() })
+    },
+    onError: (error) => {
+      setExecutionPolicyError(
+        error instanceof Error
+          ? error.message
+          : (zh ? '更新代码执行策略失败，请稍后重试。' : 'Failed to update code execution policy.'),
+      )
+    },
+  })
 
   const serverStatus = useQuery({
     queryKey: agentQueryKeys.llmProviderStatus(),
@@ -764,6 +801,60 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
             ) : null}
           </form>
         </WorkspaceCard>
+
+        {isAdministrator ? (
+          <WorkspaceCard
+            actions={
+              <Badge variant={executionPolicyQuery.data?.policy.codeExecutionEnabled ? 'default' : 'secondary'}>
+                {executionPolicyQuery.data?.policy.codeExecutionEnabled
+                  ? (zh ? '已开启 · 仅只读查询' : 'Enabled · Read-only queries')
+                  : (zh ? '默认关闭' : 'Off by default')}
+              </Badge>
+            }
+            description={
+              zh
+                ? '工作区级智能体执行策略（仅管理员可配置）。默认关闭且运行期不加载代码执行模块。'
+                : 'Workspace-level agent execution policy (administrator only). Off by default and unloaded while disabled.'
+            }
+            title={zh ? '智能体执行策略' : 'Agent Execution Policy'}
+          >
+            <div className="space-y-3">
+              <FieldSet className="rounded-md border bg-muted/20 p-3">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <FieldLabel htmlFor="agent-code-execution-switch">
+                      {zh ? '代码执行' : 'Code execution'}
+                    </FieldLabel>
+                    <FieldDescription>
+                      {zh
+                        ? '可选只读执行策略（默认关闭）。关闭时助手会话不挂载代码执行工具且不注入相关提示词；开启后仅允许编排只读查询（mode: query），所有草稿、预检、命令写入、问诊宏与偏好记忆提议均只允许模型直接调用。'
+                        : 'Optional read-only execution policy (off by default). When disabled, no code execution tool or prompt instructions are exposed. When enabled, scripts may only orchestrate read-only queries (mode: query); drafts, previews, commands, consultation macros, and preference proposals remain model-direct only.'}
+                    </FieldDescription>
+                  </div>
+                  <Switch
+                    aria-label={zh ? '代码执行' : 'Code execution'}
+                    checked={executionPolicyQuery.data?.policy.codeExecutionEnabled === true}
+                    disabled={executionPolicyQuery.isLoading || updateExecutionPolicyMutation.isPending}
+                    id="agent-code-execution-switch"
+                    onCheckedChange={(checked) => {
+                      updateExecutionPolicyMutation.mutate(checked)
+                    }}
+                  />
+                </div>
+              </FieldSet>
+
+              {executionPolicyError !== null ? (
+                <div aria-live="polite" role="alert">
+                  <Alert variant="destructive">
+                    <CircleAlertIcon aria-hidden="true" />
+                    <AlertTitle>{zh ? '执行策略更新失败' : 'Failed to update execution policy'}</AlertTitle>
+                    <AlertDescription>{executionPolicyError}</AlertDescription>
+                  </Alert>
+                </div>
+              ) : null}
+            </div>
+          </WorkspaceCard>
+        ) : null}
 
         <VoiceSettingsCard locale={locale} />
       </section>

@@ -1,5 +1,6 @@
 import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
 import {
+  agentExecutionPolicyResponseSchema,
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
   clinicalEntitiesResponseSchema,
@@ -65,6 +66,7 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     const payloads = [
       sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context')),
       agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities')),
+      agentExecutionPolicyResponseSchema.parse(await fetchJson(runtime, '/api/agents/execution-policy')),
       llmProviderStatusResponseSchema.parse(await fetchJson(runtime, '/api/agents/providers/status')),
       llmProviderCatalogResponseSchema.parse(await fetchJson(runtime, '/api/agents/providers/catalog')),
       listAgentSessionsResponseSchema.parse(await fetchJson(runtime, '/api/agents/sessions')),
@@ -93,6 +95,16 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
       expect(rule.pattern.test(serialized), `Forbidden pattern matched: ${rule.label}`).toBe(false)
     }
+
+    const capabilities = agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities'))
+    expect(capabilities.codeExecutionEnabled).toBe(false)
+    expect(capabilities.events.flatMap(ev => ev.tools)).not.toContain('codemode')
+
+    const nonAdminPatch = await runtime.handleFetch('/api/agents/execution-policy', {
+      method: 'PATCH',
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(nonAdminPatch?.status).toBe(403)
   })
 
   it('streams interactive messages, triggers high-risk approval, approves cleanly, and supports mid-turn stop', async () => {

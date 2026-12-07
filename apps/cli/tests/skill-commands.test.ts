@@ -1496,3 +1496,23 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     }
   }
 })
+
+it('documents optional default-off read-only code execution policy across all 6 clinical/shared Skills', async () => {
+  const skillsWithExecutionPolicy = [
+    'clinmesh-shared',
+    'clinmesh-administrator',
+    'clinmesh-doctor',
+    'clinmesh-inpatient',
+    'clinmesh-registration',
+    'clinmesh-triage',
+  ] as const
+
+  for (const skillName of skillsWithExecutionPolicy) {
+    const content = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    expect(content, `${skillName} should state read-only mode: 'query' boundary`).toContain("mode: 'query'")
+    expect(content, `${skillName} should state default-off optional code execution`).toMatch(
+      /disabled by default|默认关闭/,
+    )
+    expect(content, `${skillName} should not claim codemode sandbox is always-on`).not.toContain('codemode` 沙箱内嵌套调用')
+  }
+})

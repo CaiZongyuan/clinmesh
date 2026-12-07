@@ -53,6 +53,7 @@ export type AgentOperationPolicyItem = z.infer<typeof agentOperationPolicyItemSc
 export const agentCapabilitiesManifestSchema = z.object({
   policyMode: z.literal('blacklist-default-allow'),
   roleCode: z.string().min(1),
+  codeExecutionEnabled: z.boolean(),
   summaryZh: z.string().min(1),
   summaryEn: z.string().min(1),
   blacklist: z.array(agentBlacklistRuleSchema),
@@ -149,12 +150,12 @@ export const AGENT_ACTIVITY_EVENT_CATALOG: readonly AgentEventDefinition[] = [
     category: 'compute',
     surface: 'backend',
     permission: 'allow',
-    titleZh: '沙箱并行检索与流程编排',
-    titleEn: 'Sandboxed parallel queries & tool discovery',
-    descriptionZh: '在 QuickJS 沙箱中并行调用只读/草稿/预览接口、按需检索全量角色授权 HIS 操作、查阅临床 Playbook 与能力清单。',
-    descriptionEn: 'Batch parallel read/draft/preview calls in QuickJS codemode, discover deferred HIS operations, and consult clinical playbooks.',
+    titleZh: '按需工具发现与临床流程指引',
+    titleEn: 'On-demand tool discovery & clinical playbooks',
+    descriptionZh: '按需检索全量角色授权 HIS 操作、查阅临床 Playbook、执行门诊写前预检与目录检索。',
+    descriptionEn: 'Discover deferred role-authorized HIS operations, consult clinical playbooks, and run preflight or catalog lookups.',
     visualMode: 'region-glow',
-    tools: ['codemode', 'tool_search', 'read_clinical_playbook', 'list_agent_capabilities', 'macro_outpatient_write_preflight', 'macro_search_clinical_catalog'],
+    tools: ['tool_search', 'read_clinical_playbook', 'list_agent_capabilities', 'macro_outpatient_write_preflight', 'macro_search_clinical_catalog'],
   },
   {
     id: 'event.verify',
@@ -199,6 +200,16 @@ export function isHardBlacklistedHisOperation(op: Pick<HisOperationDefinition, '
 }
 
 /**
+ * Optional code execution is strictly limited to non-blacklisted read-only catalog queries (`mode: 'query'`).
+ * Drafts, previews, commands, and non-catalog write tools remain model-direct only.
+ */
+export function isHisOperationCallableFromCodeExecution(
+  op: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk'>,
+): boolean {
+  return !isHardBlacklistedHisOperation(op) && op.mode === 'query' && op.risk === 'read'
+}
+
+/**
  * `hisOperationCatalog` (`risk: 'high-risk-write'`) is the sole source of truth for
  * Clinical Risk Tier confirmation gating across CLI (`--yes`), MCP annotations, and
  * Clinician Assistant Park+Signal approval cards.
@@ -217,7 +228,28 @@ export function toAgentHisToolName(opId: string): string {
   return opId.replaceAll(/[^A-Za-z0-9_]/g, '_')
 }
 
-export function buildRoleAgentCapabilitiesManifest(roleCode: string): AgentCapabilitiesManifest {
+export interface BuildRoleAgentCapabilitiesOptions {
+  readonly codeExecutionEnabled?: boolean
+}
+
+const CODE_EXECUTION_ENABLED_COMPUTE_EVENT: AgentEventDefinition = {
+  id: 'event.compute',
+  category: 'compute',
+  surface: 'backend',
+  permission: 'allow',
+  titleZh: '按需工具发现与只读代码执行',
+  titleEn: 'Tool discovery & optional read-only code execution',
+  descriptionZh: '按需检索全量角色授权 HIS 操作、查阅临床 Playbook；已开启工作区可选只读代码执行，仅允许并行编排只读查询（mode: query），草稿、预检与高危写入均仅由模型直接调用。',
+  descriptionEn: 'Discover deferred role-authorized HIS operations and consult clinical playbooks; optional read-only code execution is enabled for parallel query (mode: query) orchestration only, while drafts, previews, and writes remain model-direct.',
+  visualMode: 'region-glow',
+  tools: ['codemode', 'tool_search', 'read_clinical_playbook', 'list_agent_capabilities', 'macro_outpatient_write_preflight', 'macro_search_clinical_catalog'],
+}
+
+export function buildRoleAgentCapabilitiesManifest(
+  roleCode: string,
+  options: BuildRoleAgentCapabilitiesOptions = {},
+): AgentCapabilitiesManifest {
+  const codeExecutionEnabled = options.codeExecutionEnabled === true
   const blacklistedOps = hisOperationCatalog.filter(op => isHardBlacklistedHisOperation(op))
   const roleOps = hisOperationCatalog.filter(
     op => !isHardBlacklistedHisOperation(op) && (op.roles.length === 0 || (op.roles as readonly string[]).includes(roleCode)),
@@ -242,13 +274,20 @@ export function buildRoleAgentCapabilitiesManifest(roleCode: string): AgentCapab
     }
   }
 
+  const events = AGENT_ACTIVITY_EVENT_CATALOG.map(event => (
+    codeExecutionEnabled && event.id === 'event.compute'
+      ? CODE_EXECUTION_ENABLED_COMPUTE_EVENT
+      : event
+  ))
+
   return {
     policyMode: 'blacklist-default-allow',
     roleCode,
+    codeExecutionEnabled,
     summaryZh: '采用「黑名单 + 高危确认红线，其余默认放行」策略：助手可自由切换工作区栏位、读取病例与页面未保存内容、起草病历/诊断/处方/检查草稿及预签核验；仅黑名单操作禁止调用，正式签署/确诊/开方/完诊/出院/收退款需医生一键确认。',
     summaryEn: 'Blacklist-first default-allow policy: the assistant can freely switch workspace tabs, read clinical & unsaved form state, draft records/orders, and run safety previews. Only blacklisted boundaries are denied, and formal clinical/financial commits park for 1-click clinician approval.',
     blacklist: [...AGENT_HARD_BLACKLIST_RULES],
-    events: [...AGENT_ACTIVITY_EVENT_CATALOG],
+    events,
     counts: {
       totalRoleOperations: roleOps.length,
       defaultAllowedOperations: defaultAllowedOps.length,

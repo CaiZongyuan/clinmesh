@@ -3,6 +3,7 @@ import type {
   AgentContentBlock,
   AgentDevReflectionListItem,
   AgentDevReflectionSettings,
+  AgentExecutionPolicy,
   AgentPendingApproval,
   AgentSessionDetail,
   AgentSessionMessage,
@@ -732,6 +733,7 @@ interface DemoState {
   memories: ClinicianMemoryItem[]
   devReflections: AgentDevReflectionListItem[]
   devReflectionSettings: AgentDevReflectionSettings
+  executionPolicy: AgentExecutionPolicy
   doctorCase: DoctorCaseDetail
   nextSeq: number
   pendingApprovalContexts: Map<string, {
@@ -1107,6 +1109,10 @@ function createInitialState(): DemoState {
     memories: createSeededMemories(),
     devReflections: createSeededDevReflections(),
     devReflectionSettings: createDefaultDevReflectionSettings(),
+    executionPolicy: {
+      codeExecutionEnabled: false,
+      updatedAt: null,
+    },
     doctorCase,
     nextSeq: 10,
     pendingApprovalContexts: new Map(),
@@ -1239,11 +1245,11 @@ function buildTurnPlan(userText: string): TurnPlan {
       '- **建议复查**：1 小时后复测 `hs-cTnI` 并对比 12 导联心电图动态演变。',
     ].join('\n')
     return {
-      thinking: '调用 codemode 并行计算 GRACE/TIMI 危险分层，并将更新后的版本写入持久化临床简报（v2）。',
-      toolName: 'codemode',
-      toolArgs: { task: 'compute_grace_timi_and_update_brief', caseId: 'case-landing-001' },
+      thinking: '调用 doctor_case_clinical_scores_read 计算 GRACE/TIMI 危险分层，并将更新后的版本写入持久化临床简报（v2）。',
+      toolName: 'doctor_case_clinical_scores_read',
+      toolArgs: { caseId: 'case-landing-001' },
       toolOutput: { grace: 118, graceTier: 'intermediate', timi: 3, artifactRevision: 2 },
-      replyText: '已并行完成 **GRACE（118 分 · 中危）** 与 **TIMI（3 分 · 中危）** 分层计算，并将临床简报更新至 **v2**，可点击下方卡片查看版本对比。',
+      replyText: '已完成 **GRACE（118 分 · 中危）** 与 **TIMI（3 分 · 中危）** 分层计算，并将临床简报更新至 **v2**，可点击下方卡片查看版本对比。',
       createUpdatedArtifact: {
         title: '林建国 · NSTE-ACS 胸痛评估与开单简报',
         markdown: updatedMd,
@@ -1562,9 +1568,28 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       return jsonResponse({ ok: true })
     }
 
-    // ── Capabilities, Providers & Voice ──
+    // ── Capabilities, Execution Policy, Providers & Voice ──
     if (pathname === '/api/agents/capabilities' && method === 'GET') {
-      return jsonResponse(buildRoleAgentCapabilitiesManifest(state.session.actor.roleCode))
+      return jsonResponse(buildRoleAgentCapabilitiesManifest(state.session.actor.roleCode, {
+        codeExecutionEnabled: state.executionPolicy.codeExecutionEnabled,
+      }))
+    }
+    if (pathname === '/api/agents/execution-policy' && method === 'GET') {
+      return jsonResponse({ policy: state.executionPolicy })
+    }
+    if (pathname === '/api/agents/execution-policy' && method === 'PATCH') {
+      if (state.session.actor.roleCode !== 'administrator') {
+        return errorResponse(403, 'AGENT_SESSION_FORBIDDEN', '仅管理员可修改工作区代码执行策略。')
+      }
+      const body = parseJsonBody(init)
+      if (typeof body.codeExecutionEnabled !== 'boolean') {
+        return errorResponse(400, 'INVALID_INPUT', 'codeExecutionEnabled must be a boolean')
+      }
+      state.executionPolicy = {
+        codeExecutionEnabled: body.codeExecutionEnabled,
+        updatedAt: nowIso(),
+      }
+      return jsonResponse({ policy: state.executionPolicy })
     }
     if (pathname === '/api/agents/providers/status' && method === 'GET') {
       return jsonResponse(createProviderCatalog().serverDefault)

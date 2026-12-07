@@ -148,6 +148,7 @@ export function createOptionalExplorationToolsBundle(
   const mirageStatusTool = defineTool({
     name: 'mirage_status',
     description: '查看已启用的 Mirage 只读虚拟文件系统（VFS）挂载点、当前角色可访问目录及 Lakehouse 挂载状态。',
+    callers: ['model'],
     parameters: {
       type: 'object',
       properties: {},
@@ -190,6 +191,7 @@ export function createOptionalExplorationToolsBundle(
   const mirageExecTool = defineTool({
     name: 'mirage_exec',
     description: '在 Mirage 只读虚拟文件系统中执行受控探索命令（如 ls /data/guidelines、grep、cat、find 或 clinmesh ops list），严格遵守只读、角色 RBAC 与 Case Truth 硬隐藏规则。',
+    callers: ['model'],
     parameters: {
       type: 'object',
       properties: {
@@ -283,6 +285,7 @@ export function createOptionalExplorationToolsBundle(
   const lakehouseStatusTool = defineTool({
     name: 'lakehouse_status',
     description: '查看 DuckLake 科研湖仓运行状态（DuckDB 版本、引擎模式、宽表数量与快照总数）。仅管理员角色可用。',
+    callers: ['model'],
     parameters: {
       type: 'object',
       properties: {},
@@ -326,6 +329,7 @@ export function createOptionalExplorationToolsBundle(
   const lakehouseListTablesTool = defineTool({
     name: 'lakehouse_list_tables',
     description: '列出 DuckLake 湖仓中全部 Parquet 分析表及列定义；传入 tableName 时额外返回该表的历史快照版本列表（用于时间旅行查询）。仅管理员角色可用。',
+    callers: ['model'],
     parameters: {
       type: 'object',
       properties: {
@@ -401,6 +405,7 @@ export function createOptionalExplorationToolsBundle(
   const lakehouseQueryTableTool = defineTool({
     name: 'lakehouse_query_table',
     description: '对 DuckLake Parquet 分析宽表执行只读查询，支持按 snapshotVersion 时间旅行（AT VERSION）、列投影、安全白名单条件筛选（whereSql）与分页。仅管理员角色可用。',
+    callers: ['model'],
     parameters: {
       type: 'object',
       properties: {
