@@ -401,9 +401,19 @@ export function selectRole(practitionerRoleId: string): Promise<SessionContext> 
   )
 }
 
+let administratorRoleQueue: Promise<void> = Promise.resolve()
+
+function enqueueAdministratorRoleSwitch<Result>(task: () => Promise<Result>): Promise<Result> {
+  const result = administratorRoleQueue.then(task, task)
+  administratorRoleQueue = result.then(() => undefined, () => undefined)
+  return result
+}
+
 /**
  * Temporarily switch an administrator-capable doctor session to the administrator role
  * for an explicit administrator-only action, then restore the original role before returning.
+ * Serializes concurrent switch-action-restore flows so one restore cannot revoke the
+ * administrator role while another correction request is still in flight.
  * Keeps `sessionQueryKey` untouched on the happy path so the active workspace stays mounted;
  * invalidates `sessionQueryKey` via `onRestoreFailed` if restoring the original role fails.
  */
@@ -423,36 +433,38 @@ export async function runWithAdministratorRole<Result>(
   if (typeof previousRoleId !== 'string' || previousRoleId.length === 0) {
     throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'Unable to restore the active Practitioner Role')
   }
-  const switched = await selectRole(administratorRole.id)
-  if (switched.actor.roleCode !== 'administrator') {
-    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required')
-  }
-  let actionResult: Result
-  let actionError: unknown
-  let hasActionError = false
-  try {
-    actionResult = await action()
-  } catch (error) {
-    actionError = error
-    hasActionError = true
-  }
-  try {
-    await selectRole(previousRoleId)
-  } catch (restoreError) {
+  return enqueueAdministratorRoleSwitch(async () => {
+    const switched = await selectRole(administratorRole.id)
+    if (switched.actor.roleCode !== 'administrator') {
+      throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required')
+    }
+    let outcome: { ok: true, value: Result } | { ok: false, error: unknown }
     try {
-      await onRestoreFailed?.()
-    } catch {
-      // Preserve the restore or action error if session invalidation throws.
+      outcome = { ok: true, value: await action() }
+    } catch (error) {
+      outcome = { ok: false, error }
     }
-    if (hasActionError) {
-      throw actionError
+    try {
+      const restored = await selectRole(previousRoleId)
+      if (restored.actor.practitionerRoleId !== previousRoleId) {
+        throw new ApiClientError(409, 'ROLE_RESTORE_FAILED', 'Unable to restore the active Practitioner Role')
+      }
+    } catch (restoreError) {
+      try {
+        await onRestoreFailed?.()
+      } catch {
+        // Preserve the restore or action error if session invalidation throws.
+      }
+      if (!outcome.ok) {
+        throw outcome.error
+      }
+      throw restoreError
     }
-    throw restoreError
-  }
-  if (hasActionError) {
-    throw actionError
-  }
-  return actionResult!
+    if (!outcome.ok) {
+      throw outcome.error
+    }
+    return outcome.value
+  })
 }
 
 export function getCurrentScenario(signal?: AbortSignal): Promise<ScenarioState> {

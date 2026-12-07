@@ -213,4 +213,69 @@ describe('runWithAdministratorRole', () => {
     ).rejects.toBe(businessError)
     expect(onRestoreFailed).toHaveBeenCalledTimes(1)
   })
+
+  it('serializes concurrent administrator role switches so one restore never revokes another in-flight action', async () => {
+    let activeRole: 'administrator' | 'outpatient-doctor' = 'outpatient-doctor'
+    const events: string[] = []
+    stubRoleFetch((call) => {
+      const roleId = (call.body as { practitionerRoleId: string }).practitionerRoleId
+      activeRole = roleId === 'practitioner-role-administrator' ? 'administrator' : 'outpatient-doctor'
+      events.push(`role:${activeRole}`)
+      return Response.json(sessionFor(activeRole))
+    })
+
+    let releaseFirstAction: (() => void) | undefined
+    const firstActionGate = new Promise<void>((resolve) => {
+      releaseFirstAction = resolve
+    })
+
+    const first = runWithAdministratorRole(sessionFor('outpatient-doctor'), async () => {
+      events.push(`action1:start:${activeRole}`)
+      await firstActionGate
+      events.push(`action1:end:${activeRole}`)
+      return 'first'
+    })
+    const second = runWithAdministratorRole(sessionFor('outpatient-doctor'), async () => {
+      events.push(`action2:${activeRole}`)
+      return 'second'
+    })
+
+    // Flush microtasks so first enters action1 while second waits in the queue.
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    releaseFirstAction?.()
+
+    await expect(Promise.all([first, second])).resolves.toEqual(['first', 'second'])
+    expect(events).toEqual([
+      'role:administrator',
+      'action1:start:administrator',
+      'action1:end:administrator',
+      'role:outpatient-doctor',
+      'role:administrator',
+      'action2:administrator',
+      'role:outpatient-doctor',
+    ])
+  })
+
+  it('continues running queued calls after a previous call fails', async () => {
+    let activeRole: 'administrator' | 'outpatient-doctor' = 'outpatient-doctor'
+    stubRoleFetch((call) => {
+      const roleId = (call.body as { practitionerRoleId: string }).practitionerRoleId
+      activeRole = roleId === 'practitioner-role-administrator' ? 'administrator' : 'outpatient-doctor'
+      return Response.json(sessionFor(activeRole))
+    })
+
+    const first = runWithAdministratorRole(sessionFor('outpatient-doctor'), async () => {
+      throw new ApiClientError(409, 'REPORT_CONFLICT', 'First failed')
+    })
+    const second = runWithAdministratorRole(sessionFor('outpatient-doctor'), async () => {
+      expect(activeRole).toBe('administrator')
+      return 'second-ok'
+    })
+
+    await expect(first).rejects.toMatchObject({ code: 'REPORT_CONFLICT', status: 409 })
+    await expect(second).resolves.toBe('second-ok')
+    expect(activeRole).toBe('outpatient-doctor')
+  })
 })
