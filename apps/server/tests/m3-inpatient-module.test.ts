@@ -253,14 +253,13 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     const legacyFacade = readFileSync(resolve(SERVER_SRC_DIR, 'composition/inpatient-service.ts'), 'utf8')
     expect(legacyFacade).not.toMatch(/new\s+Inpatient\w+\(\s*this\s*[,)]/)
 
-    // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only /api/his/v1/command-receipts and disabled drg/* guard)
+    // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only /api/his/v1/command-receipts; disabled drg/* guard is derived from CLINMESH_MODULE_CATALOG)
     const appSource = readFileSync(resolve(SERVER_SRC_DIR, 'app.ts'), 'utf8')
     const appHisRoutes = [...appSource.matchAll(/app\.(?:get|post|put|delete|all)\(\s*['"](\/api\/his\/v1\/[^'"]+)['"]/g)]
       .map(match => match[1]!)
       .sort()
     expect(appHisRoutes).toEqual([
       '/api/his/v1/command-receipts',
-      '/api/his/v1/inpatient/admissions/:admissionId/drg/*',
     ])
 
     // 7. CANONICAL_MODULE_CATALOG reflects inpatient implementedInModuleHost: true & consistent dependsOn

@@ -492,9 +492,6 @@ importers:
       '@clinmesh/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@clinmesh/data-foundation':
-        specifier: workspace:*
-        version: link:../data-foundation
       '@earendil-works/chord':
         specifier: 1.7.0
         version: 1.7.0(esbuild@0.28.2)(react@19.3.1)(ws@8.23.0)

@@ -23,7 +23,7 @@ apps/docs   (Rspress 交互式文档门户) ────────────
 packages/core            ──> packages/contracts
 packages/ontology        ──> packages/contracts
 packages/data-foundation ──> packages/contracts (零 Mirage / Hono / React 依赖)
-packages/agent-mirage    ──> packages/contracts + packages/data-foundation
+packages/agent-mirage    ──> packages/contracts
 ```
 
 依赖约束由基于 TypeScript AST 的 `pnpm verify:boundaries` 强制检查：
@@ -33,7 +33,7 @@ packages/agent-mirage    ──> packages/contracts + packages/data-foundation
 - `packages/ui`：基于 `@ui-sdk/react` 与 `@ui-sdk/core` 的通用交互原语（24+ 项高密度临床与科研组件）、语义 Token 与外观主题引擎（`packages/ui/src/appearance/`）。不导入 `core`、`ontology`、`data-foundation` 或 `agent-mirage`，也不出现 Patient、Encounter、Medication 等医院业务概念。
 - `packages/ontology`：自包含的业务本体解析、跨模型引用校验与只读图谱查询包，供 `pnpm verify:ontology` 与 `apps/docs` 使用，不依赖服务端或数据库运行时。
 - `packages/data-foundation`：独立数据治理底座（`clinmesh.asset.v1`/`contract.v1`/`pack.v1`、Data Catalog SQLite、`BlobStorePort`、Local/S3/R2/HF/HTTPS 分发、SQL on FHIR v2、可选 DuckLake 与外部 Recipe Runner 协议），仅依赖 `contracts` 与 Node 基础设施库，禁止导入 React、Hono、`ui`、`agent-mirage` 或 `apps/server`。
-- `packages/agent-mirage`：可选 Mirage 只读 VFS 探索与虚拟 `clinmesh` CLI 适配包，建立在 `contracts` 与 `data-foundation` 之上，不反向侵入核心包或 Web 工作台。
+- `packages/agent-mirage`：可选 Mirage 只读 VFS 探索与虚拟 `clinmesh` CLI 适配包，仅依赖 `contracts` 与 Mirage / `pi-durable` 包，禁依赖 `data-foundation`，不反向侵入核心包或 Web 工作台。
 
 ## 应用职责
 

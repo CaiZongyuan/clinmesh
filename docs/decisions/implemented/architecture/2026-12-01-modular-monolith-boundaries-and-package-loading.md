@@ -20,7 +20,7 @@ Status: implemented
 - **跨应用共享与独立平台引擎（`packages/*`，6 个包，严格单向 DAG）**：
   - 既有 `@clinmesh/contracts`（按业务与平台域拆分子路径入口，含 `hisOperationCatalog` 与数据治理契约）、`@clinmesh/core`（无平台依赖领域纯函数）、`@clinmesh/ontology`（11 模型本体内核）与 `@clinmesh/ui`（独立视觉原语与 `@ui-sdk/react` 桥接）。
   - 新增 **`@clinmesh/data-foundation`**：独立的数据目录、契约、存储抽象、Pack 生命周期、SQL on FHIR v2 与按需 DuckLake 湖仓治理引擎（仅依赖 `@clinmesh/contracts` 与 Node 基础设施库，不依赖 HIS 服务端、Web、Hono 或 Mirage）。
-  - 新增可选 **`@clinmesh/agent-mirage`**：建立在 `@clinmesh/data-foundation` 与 `OperationClient` 之上的可选 Mirage 只读 VFS 与虚拟 `clinmesh` CLI 投影适配包，仅在启用 `agent-mirage` 模块时经 `ModuleHost` 懒加载。
+  - 新增可选 **`@clinmesh/agent-mirage`**：仅依赖 `@clinmesh/contracts` 与 Mirage / `pi-durable` 包（不依赖 `@clinmesh/data-foundation`），经 `OperationClient` 提供的可选 Mirage 只读 VFS 与虚拟 `clinmesh` CLI 投影适配包，仅在启用 `agent-mirage` 模块时经 `ModuleHost` 懒加载。
 - **后端薄技术内核（`apps/server/src/kernel/`，零临床规则）**：收敛 SQLite 连接与共享 `SqliteUnitOfWork`、`CommandExecutor`、`FhirRepository`、`OutboxDispatcher`、`DomainEventBus`、`PortRegistry`、`WorkspaceRepository`、`table-ownership.ts`、`RuntimeAssemblyStore` 与 `ModuleHost`。
 - **后端 16 个规范垂域与可选模块（`apps/server/src/modules/<id>/`，L1–L4 严格单向分层）**：原平铺目录 `apps/server/src/application/` 已彻底退役并由边界门禁禁止回流，[app.ts](../../../../apps/server/src/app.ts) 收敛为极薄路由挂载与未启用可选模块 `503 MODULE_DISABLED` 兜底入口。每个模块自包含 `index.ts`（唯一公开门面）、`ports.ts`（显式跨模块端口）、`domain/`（纯规则与状态机）、`application/`（用例编排）、`infra/`（私有表仓储）、`http/`（子路由注册）与 `module.ts`（`ModuleDefinition` 清单与装配入口）：
   - **L1 基础与配置层**：`identity`（认证、十岗位、Membership、Agent Capability Grant）、`hospital-catalog`（声明式 **Hospital Configuration Pack** 加载与本院目录/组织/床位/价目，消费 `ReferenceProviderPort`）、`data-governance`（挂载 `@clinmesh/data-foundation`、资产目录与 Pack API、装配配置与远端分发控制面）。

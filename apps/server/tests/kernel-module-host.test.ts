@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { createApp } from '../src/app.ts'
 import {
+  CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_IDS,
   DomainEventBus,
   DomainEventBusError,
@@ -38,6 +40,10 @@ import {
   type ModuleDefinition,
   type RuntimeAssemblyProfile,
 } from '../src/kernel/index.ts'
+import {
+  CANONICAL_MODULE_CATALOG,
+  assemblyProfileUpdateRequestSchema,
+} from '../src/modules/data-governance/index.ts'
 import { SERVER_MODULE_LAYER_MAP } from '../../../scripts/verify/verify-package-boundaries.ts'
 
 const tempDirs: string[] = []
@@ -1330,5 +1336,175 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     ]
 
     await expect(ModuleHost.boot({ modules })).rejects.toThrow('Core identity store failed')
+  })
+})
+
+describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
+  it('declares all 16 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(16)
+    expect(CLINMESH_MODULE_CATALOG.map(entry => entry.id)).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'cds',
+      'diagnostics',
+      'pharmacy',
+      'billing',
+      'drg-cn',
+      'outpatient',
+      'inpatient',
+      'case-simulation',
+      'agent-runtime',
+      'voice',
+      'fhir-interop',
+      'lakehouse',
+      'agent-mirage',
+    ])
+
+    const byId = new Map(CLINMESH_MODULE_CATALOG.map(entry => [entry.id, entry]))
+
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 1).map(entry => entry.id)).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 2).map(entry => entry.id)).toEqual([
+      'cds',
+      'diagnostics',
+      'pharmacy',
+      'billing',
+      'drg-cn',
+      'outpatient',
+      'inpatient',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 3).map(entry => entry.id)).toEqual([
+      'case-simulation',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 4).map(entry => entry.id)).toEqual([
+      'agent-runtime',
+      'voice',
+      'fhir-interop',
+      'lakehouse',
+      'agent-mirage',
+    ])
+
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.tier === 'core').map(entry => entry.id)).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.tier === 'optional').map(entry => entry.id)).toEqual([
+      'drg-cn',
+      'voice',
+      'fhir-interop',
+      'lakehouse',
+      'agent-mirage',
+    ])
+    expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.experimental === true).map(entry => entry.id)).toEqual([
+      'agent-mirage',
+    ])
+
+    // Only case-simulation and agent-mirage are sandbox-only; the remaining 14 support sandbox + live.
+    expect(
+      CLINMESH_MODULE_CATALOG
+        .filter(entry => !entry.worlds.includes('live'))
+        .map(entry => entry.id),
+    ).toEqual(['case-simulation', 'agent-mirage'])
+    for (const entry of CLINMESH_MODULE_CATALOG) {
+      expect(entry.worlds).toContain('sandbox')
+    }
+
+    const nonOptionalModules = CLINMESH_MODULE_CATALOG.filter(entry => entry.tier !== 'optional')
+    expect(nonOptionalModules).toHaveLength(11)
+    for (const entry of nonOptionalModules) {
+      expect(entry.disabledRoutePrefixes, entry.id).toEqual([])
+    }
+
+    expect(byId.get('drg-cn')?.disabledRoutePrefixes).toEqual([
+      '/api/his/v1/inpatient/admissions/:admissionId/drg/*',
+    ])
+    expect(byId.get('voice')?.disabledRoutePrefixes).toEqual(['/api/voice/*'])
+    expect(byId.get('fhir-interop')?.disabledRoutePrefixes).toEqual(['/fhir/R5/*'])
+    expect(byId.get('lakehouse')?.disabledRoutePrefixes).toEqual(['/api/data/v1/lakehouse/*'])
+    expect(byId.get('agent-mirage')?.disabledRoutePrefixes).toEqual(['/api/agent/mirage/*'])
+
+    // Consumers derive directly from CLINMESH_MODULE_CATALOG
+    expect([...CLINMESH_MODULE_IDS]).toEqual(CLINMESH_MODULE_CATALOG.map(entry => entry.id))
+    expect(CANONICAL_MODULE_CATALOG.map(entry => ({
+      id: entry.id,
+      layer: entry.layer,
+      tier: entry.tier,
+      worlds: entry.worlds,
+      disabledRoutePrefixes: entry.disabledRoutePrefixes,
+      experimental: entry.experimental,
+    }))).toEqual(CLINMESH_MODULE_CATALOG.map(entry => ({
+      id: entry.id,
+      layer: entry.layer,
+      tier: entry.tier,
+      worlds: entry.worlds,
+      disabledRoutePrefixes: entry.disabledRoutePrefixes,
+      experimental: entry.experimental,
+    })))
+
+    expect(assemblyProfileUpdateRequestSchema.safeParse({
+      enabledModules: CLINMESH_MODULE_CATALOG.map(entry => entry.id),
+    }).success).toBe(true)
+    expect(assemblyProfileUpdateRequestSchema.safeParse({
+      enabledModules: ['nonexistent-module'],
+    }).success).toBe(false)
+  })
+
+  it('derives all 5 disabled optional module 503 guards in createApp from CLINMESH_MODULE_CATALOG', async () => {
+    const hostWithoutOptional = await ModuleHost.boot({
+      modules: [stubModule('identity', { tier: 'core' })],
+    })
+    try {
+      const app = createApp({ moduleHost: hostWithoutOptional })
+      const disabledSamples: ReadonlyArray<readonly [ClinMeshModuleId, string]> = [
+        ['drg-cn', '/api/his/v1/inpatient/admissions/adm-1/drg/review'],
+        ['voice', '/api/voice/config'],
+        ['fhir-interop', '/fhir/R5/metadata'],
+        ['lakehouse', '/api/data/v1/lakehouse/status'],
+        ['agent-mirage', '/api/agent/mirage/v1/status'],
+      ]
+      for (const [moduleId, path] of disabledSamples) {
+        const response = await app.request(path)
+        expect(response.status, `${moduleId} ${path}`).toBe(503)
+        expect(await response.json()).toMatchObject({
+          error: {
+            code: 'MODULE_DISABLED',
+            message: expect.stringContaining(`"${moduleId}"`),
+          },
+        })
+      }
+    } finally {
+      await hostWithoutOptional.shutdown()
+    }
+
+    const hostWithVoice = await ModuleHost.boot({
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('voice', {
+          tier: 'optional',
+          dependsOn: ['identity'],
+          register(context) {
+            const router = new Hono()
+            router.get('/api/voice/config', c => c.json({ ok: true }))
+            context.mountRoutes('/', router)
+          },
+        }),
+      ],
+    })
+    try {
+      const app = createApp({ moduleHost: hostWithVoice })
+      const voiceResponse = await app.request('/api/voice/config')
+      expect(voiceResponse.status).toBe(200)
+      expect(await voiceResponse.json()).toEqual({ ok: true })
+
+      const mirageResponse = await app.request('/api/agent/mirage/v1/status')
+      expect(mirageResponse.status).toBe(503)
+    } finally {
+      await hostWithVoice.shutdown()
+    }
   })
 })

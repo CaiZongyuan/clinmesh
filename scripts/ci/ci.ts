@@ -39,7 +39,7 @@ const backendPackageSpecs = [
   {
     directory: 'packages/data-foundation',
     name: '@clinmesh/data-foundation',
-    dependents: ['@clinmesh/agent-mirage'],
+    dependents: [],
     e2eTests: ['apps/web/e2e/settings-data-governance.spec.ts'],
   },
   {

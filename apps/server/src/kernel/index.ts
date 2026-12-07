@@ -121,6 +121,8 @@ export {
 } from './runtime-assembly.ts'
 
 export {
+  CLINMESH_MODULE_CATALOG,
+  CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
   MODULE_LAYER_MAP,
   ModuleGraphError,
@@ -128,9 +130,12 @@ export {
   ModuleLoaderError,
   OptionalModuleLoader,
   clinMeshModuleIdSchema,
+  getClinMeshModuleCatalogEntry,
   isClinMeshModuleId,
   validateAndSortModules,
   validateToggleOff,
+  type ClinMeshModuleCatalogEntry,
+  type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type ModuleDefinition,
   type ModuleGraphErrorCode,
@@ -143,6 +148,7 @@ export {
   type ModuleLoaderErrorCode,
   type ModuleRegistrationContext,
   type ModuleTier,
+  type ModuleWorld,
   type OptionalModuleLoaderFn,
   type RouteMount,
   type ToggleOffValidationResult,

@@ -1,16 +1,24 @@
 import { Hono } from 'hono'
 import { DomainEventBus, OutboxHandlerRegistry } from './event-bus.ts'
 import {
+  CLINMESH_MODULE_CATALOG,
+  CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
   MODULE_LAYER_MAP,
   clinMeshModuleIdSchema,
-  createDefaultRuntimeAssemblyProfile,
+  getClinMeshModuleCatalogEntry,
   isClinMeshModuleId,
-  runtimeAssemblyProfileSchema,
-  type BootRollbackRecord,
+  type ClinMeshModuleCatalogEntry,
+  type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type ModuleLayer,
   type ModuleTier,
+  type ModuleWorld,
+} from './module-catalog.ts'
+import {
+  createDefaultRuntimeAssemblyProfile,
+  runtimeAssemblyProfileSchema,
+  type BootRollbackRecord,
   type RuntimeAssemblyProfile,
   type RuntimeAssemblyStore,
 } from './runtime-assembly.ts'
@@ -23,13 +31,19 @@ import {
 } from './unit-of-work.ts'
 
 export {
+  CLINMESH_MODULE_CATALOG,
+  CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
   MODULE_LAYER_MAP,
   clinMeshModuleIdSchema,
+  getClinMeshModuleCatalogEntry,
   isClinMeshModuleId,
+  type ClinMeshModuleCatalogEntry,
+  type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type ModuleLayer,
   type ModuleTier,
+  type ModuleWorld,
 }
 
 export interface ModuleHealthStatus {
@@ -291,7 +305,7 @@ export function validateAndSortModules(
 
   for (const id of uniqueEnabledIds) {
     const mod = byId.get(id)!
-    const expectedLayer = MODULE_LAYER_MAP[mod.id]
+    const expectedLayer = getClinMeshModuleCatalogEntry(mod.id).layer
     if (mod.layer !== expectedLayer) {
       throw new ModuleGraphError(
         'LAYER_VIOLATION',
