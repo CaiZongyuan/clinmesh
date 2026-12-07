@@ -2,7 +2,6 @@ import { utf8ByteLength } from '@clinmesh/contracts/artifacts'
 import {
   CLINMESH_OPENUI_ALLOWED_ACTION_SET,
   CLINMESH_OPENUI_ALLOWED_ACTION_STEP_SET,
-  CLINMESH_OPENUI_ALLOWED_COMPONENT_SET,
   CLINMESH_OPENUI_ALLOWED_FUNCTION_SET,
   CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS,
   CLINMESH_OPENUI_FORBIDDEN_CALL_SET,
@@ -10,12 +9,17 @@ import {
   CLINMESH_OPENUI_FORBIDDEN_MEMBER_FIELDS,
   CLINMESH_OPENUI_FORBIDDEN_RAW_RULES,
   CLINMESH_OPENUI_FORBIDDEN_STRING_RULES,
-  isSupportedOpenUiLibraryVersion,
+  CLINMESH_OPENUI_SAFE_ACTION_COMPONENT_SET,
   OPENUI_BUDGETS,
+  OPENUI_LIBRARY_V1,
   OPENUI_LIBRARY_VERSION,
   SUPPORTED_OPENUI_LIBRARY_VERSIONS,
   createClinMeshOpenUiContainerSchemas,
   createClinMeshOpenUiLeafSchemas,
+  getOpenUiAllowedComponentsForVersion,
+  isSafeOpenUiNavPath,
+  isSupportedOpenUiLibraryVersion,
+  type OpenUiLibraryVersion,
   type OpenUiValidationIssue,
 } from '@clinmesh/contracts/openui'
 import {
@@ -48,6 +52,7 @@ export interface OpenUiValidationMetrics {
   readonly astNodeCount: number
   readonly maxDepth: number
   readonly eachCallCount: number
+  readonly safeActionCount?: number
 }
 
 export interface OpenUiValidationResult {
@@ -58,20 +63,65 @@ export interface OpenUiValidationResult {
   readonly parseResult: ParseResult | null
 }
 
-function buildClinMeshServerOpenUiLibrary(): Required<Library<() => null>> {
+const COMPONENT_REPLACEMENT_HINTS: Readonly<Record<string, string>> = {
+  Stat: 'Metric',
+  Kpi: 'Metric',
+  KPI: 'Metric',
+  StatCard: 'Metric',
+  Heading: 'Title',
+  Header: 'Title',
+  H1: 'Title',
+  H2: 'Title',
+  SectionTitle: 'Title',
+  Paragraph: 'Text',
+  Label: 'Text',
+  Span: 'Text',
+  Tab: 'TabItem',
+  TabPanel: 'TabItem',
+  Collapse: 'Accordion',
+  CollapseItem: 'AccordionItem',
+  Alert: 'Callout',
+  Banner: 'Callout',
+  Notice: 'Callout',
+  Stack: 'Col',
+  VStack: 'Col',
+  Box: 'Col',
+  Container: 'Col',
+  HStack: 'Row',
+  Flex: 'Row',
+  ProgressBar: 'Progress',
+  Bar: 'Progress',
+  DescriptionList: 'KeyValue',
+  InfoGrid: 'KeyValue',
+  KV: 'KeyValue',
+  LinkButton: 'NavButton',
+}
+
+function buildClinMeshServerOpenUiLibrary(version: OpenUiLibraryVersion): Required<Library<() => null>> {
   const noop = () => null
+  const reactiveHelper = <T extends z.ZodType>(schema: T): T => {
+    markReactive(schema)
+    return schema
+  }
   const leafSchemas = createClinMeshOpenUiLeafSchemas({
-    markReactive: <T extends z.ZodType>(schema: T): T => {
-      markReactive(schema)
-      return schema
-    },
+    markReactive: reactiveHelper,
     actionSchema: action(),
+    version,
   })
   const childNodeSchema = z.any()
   tagSchemaId(childNodeSchema, 'Component')
-  const containerSchemas = createClinMeshOpenUiContainerSchemas(childNodeSchema)
+  const tabItemRefSchema = z.any()
+  tagSchemaId(tabItemRefSchema, 'TabItem')
+  const accordionItemRefSchema = z.any()
+  tagSchemaId(accordionItemRefSchema, 'AccordionItem')
+  const containerSchemas = createClinMeshOpenUiContainerSchemas({
+    childRef: childNodeSchema,
+    tabItemRef: tabItemRefSchema,
+    accordionItemRef: accordionItemRefSchema,
+    markReactive: reactiveHelper,
+  })
 
-  const components = [
+  const v1Components = [
     defineComponent({ name: 'Col', props: containerSchemas.Col, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Col, component: noop }),
     defineComponent({ name: 'Row', props: containerSchemas.Row, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Row, component: noop }),
     defineComponent({ name: 'Grid', props: containerSchemas.Grid, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Grid, component: noop }),
@@ -92,56 +142,114 @@ function buildClinMeshServerOpenUiLibrary(): Required<Library<() => null>> {
     defineComponent({ name: 'Button', props: leafSchemas.Button, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Button, component: noop }),
   ]
 
+  if (version === OPENUI_LIBRARY_V1) {
+    return createLibrary({
+      id: OPENUI_LIBRARY_V1,
+      root: 'Col',
+      components: v1Components,
+      componentGroups: [
+        { name: 'Layout & Typography', components: ['Col', 'Row', 'Grid', 'Card', 'Title', 'Text', 'Caption', 'Badge', 'Divider', 'Callout', 'Metric'] },
+        { name: 'Clinical Data Display', components: ['Chart', 'Table', 'Timeline'] },
+        { name: 'Local Read-Only Controls', components: ['Select', 'Slider', 'Checkbox', 'Button'] },
+      ],
+    })
+  }
+
+  const v2Components = [
+    ...v1Components,
+    defineComponent({ name: 'Tabs', props: containerSchemas.Tabs, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Tabs, component: noop }),
+    defineComponent({ name: 'TabItem', props: containerSchemas.TabItem, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.TabItem, component: noop }),
+    defineComponent({ name: 'Accordion', props: containerSchemas.Accordion, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Accordion, component: noop }),
+    defineComponent({ name: 'AccordionItem', props: containerSchemas.AccordionItem, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.AccordionItem, component: noop }),
+    defineComponent({ name: 'Progress', props: leafSchemas.Progress, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Progress, component: noop }),
+    defineComponent({ name: 'KeyValue', props: leafSchemas.KeyValue, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.KeyValue, component: noop }),
+    defineComponent({ name: 'List', props: leafSchemas.List, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.List, component: noop }),
+    defineComponent({ name: 'EvidenceCard', props: leafSchemas.EvidenceCard, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.EvidenceCard, component: noop }),
+    defineComponent({ name: 'NavButton', props: leafSchemas.NavButton, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.NavButton, component: noop }),
+    defineComponent({ name: 'AskAssistantButton', props: leafSchemas.AskAssistantButton, description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.AskAssistantButton, component: noop }),
+  ]
+
   return createLibrary({
-    id: OPENUI_LIBRARY_VERSION,
+    id: version,
     root: 'Col',
-    components,
+    components: v2Components,
     componentGroups: [
       { name: 'Layout & Typography', components: ['Col', 'Row', 'Grid', 'Card', 'Title', 'Text', 'Caption', 'Badge', 'Divider', 'Callout', 'Metric'] },
-      { name: 'Clinical Data Display', components: ['Chart', 'Table', 'Timeline'] },
-      { name: 'Local Read-Only Controls', components: ['Select', 'Slider', 'Checkbox', 'Button'] },
+      { name: 'Clinical Data Display', components: ['Chart', 'Table', 'Timeline', 'Progress', 'KeyValue', 'List', 'EvidenceCard'] },
+      { name: 'Structured Containers (v2)', components: ['Tabs', 'TabItem', 'Accordion', 'AccordionItem'] },
+      { name: 'Local Read-Only & Safe Navigation Controls', components: ['Select', 'Slider', 'Checkbox', 'Button', 'NavButton', 'AskAssistantButton'] },
     ],
   })
 }
 
-let cachedLibrary: Required<Library<() => null>> | undefined
-let cachedSchema: ReturnType<Required<Library<() => null>>['toJSONSchema']> | undefined
-let cachedParser: ReturnType<typeof createParser> | undefined
-let cachedGuideline: string | undefined
+const libraryCache = new Map<OpenUiLibraryVersion, Required<Library<() => null>>>()
+const schemaCache = new Map<OpenUiLibraryVersion, ReturnType<Required<Library<() => null>>['toJSONSchema']>>()
+const parserCache = new Map<OpenUiLibraryVersion, ReturnType<typeof createParser>>()
+const signatureCache = new Map<OpenUiLibraryVersion, Readonly<Record<string, string>>>()
+const guidelineCache = new Map<OpenUiLibraryVersion, string>()
 
-export function getClinMeshServerOpenUiLibrary(): Required<Library<() => null>> {
-  if (cachedLibrary === undefined) {
-    cachedLibrary = buildClinMeshServerOpenUiLibrary()
+export function getClinMeshServerOpenUiLibrary(
+  version: OpenUiLibraryVersion = OPENUI_LIBRARY_VERSION,
+): Required<Library<() => null>> {
+  let cached = libraryCache.get(version)
+  if (cached === undefined) {
+    cached = buildClinMeshServerOpenUiLibrary(version)
+    libraryCache.set(version, cached)
   }
-  return cachedLibrary
+  return cached
 }
 
-function getServerOpenUiSchema() {
-  if (cachedSchema === undefined) {
-    cachedSchema = getClinMeshServerOpenUiLibrary().toJSONSchema()
+function getServerOpenUiSchema(version: OpenUiLibraryVersion) {
+  let cached = schemaCache.get(version)
+  if (cached === undefined) {
+    cached = getClinMeshServerOpenUiLibrary(version).toJSONSchema()
+    schemaCache.set(version, cached)
   }
-  return cachedSchema
+  return cached
 }
 
-function getServerOpenUiParser() {
-  if (cachedParser === undefined) {
-    cachedParser = createParser(getServerOpenUiSchema(), 'Col')
+function getServerOpenUiParser(version: OpenUiLibraryVersion) {
+  let cached = parserCache.get(version)
+  if (cached === undefined) {
+    cached = createParser(getServerOpenUiSchema(version), 'Col')
+    parserCache.set(version, cached)
   }
-  return cachedParser
+  return cached
 }
 
-export function buildClinMeshOpenUiGuideline(): string {
-  if (cachedGuideline !== undefined) {
-    return cachedGuideline
+function getServerOpenUiSignatures(version: OpenUiLibraryVersion): Readonly<Record<string, string>> {
+  let cached = signatureCache.get(version)
+  if (cached === undefined) {
+    const spec = getClinMeshServerOpenUiLibrary(version).toSpec()
+    const map: Record<string, string> = {}
+    for (const [name, def] of Object.entries(spec.components)) {
+      map[name] = def.signature
+    }
+    signatureCache.set(version, map)
+    cached = map
   }
-  const spec = getClinMeshServerOpenUiLibrary().toSpec()
+  return cached
+}
+
+export function buildClinMeshOpenUiGuideline(
+  version: OpenUiLibraryVersion = OPENUI_LIBRARY_VERSION,
+): string {
+  const cached = guidelineCache.get(version)
+  if (cached !== undefined) return cached
+
+  const spec = getClinMeshServerOpenUiLibrary(version).toSpec()
   const signatureLines = Object.values(spec.components).map(
     def => `- \`${def.signature}\`${def.description ? ` — ${def.description}` : ''}`,
   )
-  cachedGuideline = [
-    `## 模块：ClinMesh OpenUI Lang 1.0 声明式原生小组件规范（${OPENUI_LIBRARY_VERSION}）`,
-    '- **适用场景**：优先用于临床生命体征/检验趋势图、可筛选对比表、病程/随访时间轴与本地情景推演；复杂自由 HTML/SVG/单文件导出仍使用 `show_widget` 或 `create_artifact`。',
-    '- **语法规则**：每行一条 `id = Expression` 语句，入口必须定义 `root = Col([...])`；组件参数严格按位置传参；响应变量使用 `$var = 默认值`，本地控件（`Select` / `Slider` / `Checkbox`）直接绑定 `$var`，按钮仅允许使用 `@Set($var, expr)` / `@Reset($var)` / `Action([...])` 修改局部展示态。',
+  const v2Note = version === OPENUI_LIBRARY_V1
+    ? '- 当前为 `cm-openui-v1` 兼容版本（18 个基础组件，Chart 仅支持 `line` / `bar`）。'
+    : '- **v2 增强能力**：支持 `Tabs`/`TabItem`、`Accordion`/`AccordionItem`、`Progress`、`KeyValue`、`List`、`EvidenceCard`（自动附探索性科研防火墙标注）、`NavButton`（仅站内白名单路径）、`AskAssistantButton`（仅预填助手输入框，绝不自动提交）以及 `Chart` 的 `pie`/`doughnut`、双 Y 轴（`y1`）与参考带；更多已验证模板可调用 `read_platform_skill({ skillId: "clinmesh-openui", referencePath: "references/templates.md" })`。'
+
+  const guideline = [
+    `## 模块：ClinMesh OpenUI Lang 声明式原生小组件规范（${version}）`,
+    '- **适用场景**：优先用于临床生命体征/检验趋势图、多页签对比表、循证证据卡、病程/随访时间轴与本地情景推演；复杂自由 HTML/SVG/单文件导出仍使用 `show_widget` 或 `create_artifact`。',
+    '- **语法规则**：每行一条 `id = Expression` 语句，入口必须定义 `root = Col([...])`；组件参数严格按位置传参；响应变量使用 `$var = 默认值`，本地控件（`Select` / `Slider` / `Checkbox` / `Tabs`）直接绑定 `$var`，`Button` 仅允许 `@Set($var, expr)` / `@Reset($var)` / `Action([...])`。',
+    v2Note,
     '- **允许纯函数**：`@Count`, `@First`, `@Last`, `@Sum`, `@Avg`, `@Min`, `@Max`, `@Sort`, `@Filter`, `@Round`, `@Abs`, `@Floor`, `@Ceil`, `@Each`。',
     '- **临床安全与真实性红线**：严禁使用 `Query`、`Mutation`、`@Run`、`@OpenUrl`、`@ToAssistant`、未注册组件、外部 `http(s)://` URL 或内联 HTML/脚本；严禁编造缺失数值（缺失请填 `null` 或明确标“暂无记录”）；必须完整保留单位、参考区间、时间与 `sources` 出处；情景推演必须附 `Callout(..., "warning")` 标明“情景推演/假设参数，非正式医嘱或预约”。',
     '',
@@ -158,18 +266,34 @@ export function buildClinMeshOpenUiGuideline(): string {
     'notice = Callout("数据说明", "以上仅作只读趋势展示，不自动写入病历或医嘱。", "info")',
     '```',
   ].join('\n')
-  return cachedGuideline
+  guidelineCache.set(version, guideline)
+  return guideline
 }
 
 interface AstWalkCounters {
   astNodeCount: number
   maxDepth: number
   eachCallCount: number
+  safeActionCount: number
+}
+
+function buildStatementLineMap(source: string): ReadonlyMap<string, number> {
+  const map = new Map<string, number>()
+  const lines = source.replaceAll('\r\n', '\n').split('\n')
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const match = /^\s*(\$?[A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(lines[idx] ?? '')
+    if (match && !map.has(match[1]!)) {
+      map.set(match[1]!, idx + 1)
+    }
+  }
+  return map
 }
 
 function validateButtonActionAst(
   actionNode: ASTNode,
   statementId: string,
+  line: number | undefined,
+  signatures: Readonly<Record<string, string>>,
   issues: OpenUiValidationIssue[],
 ): void {
   if (actionNode.k !== 'Comp' || !CLINMESH_OPENUI_ALLOWED_ACTION_SET.has(actionNode.name)) {
@@ -178,6 +302,11 @@ function validateButtonActionAst(
       message: 'Button 动作仅允许使用 Action([...])、@Set(...) 或 @Reset(...)，禁止传入对象字面量或其它动作。',
       component: 'Button',
       statementId,
+      ...(line !== undefined ? { line } : {}),
+      argIndex: 2,
+      argName: 'action',
+      ...(signatures.Button ? { expectedSignature: signatures.Button } : {}),
+      suggestion: '将 Button 第 2 个参数改为 @Set($var, value) 或 Action([@Set(...), @Reset(...)])。',
     })
     return
   }
@@ -189,6 +318,9 @@ function validateButtonActionAst(
         message: 'Action(...) 仅允许传入由 @Set / @Reset 组成的步骤数组。',
         component: 'Button',
         statementId,
+        ...(line !== undefined ? { line } : {}),
+        argIndex: 2,
+        argName: 'action',
       })
       return
     }
@@ -199,15 +331,117 @@ function validateButtonActionAst(
           message: 'Action([...]) 中仅允许包含 @Set 或 @Reset 局部只读动作步骤。',
           component: 'Button',
           statementId,
+          ...(line !== undefined ? { line } : {}),
+          argIndex: 2,
+          argName: 'action',
         })
       }
     }
   }
 }
 
+function validateNavPathNode(
+  pathNode: ASTNode | undefined,
+  statementId: string,
+  line: number | undefined,
+  signatures: Readonly<Record<string, string>>,
+  issues: OpenUiValidationIssue[],
+): void {
+  if (!pathNode) {
+    issues.push({
+      code: 'invalid-nav-path',
+      message: 'NavButton 缺少第 2 个必填参数 path（站内白名单路径）。',
+      component: 'NavButton',
+      statementId,
+      ...(line !== undefined ? { line } : {}),
+      argIndex: 2,
+      argName: 'path',
+      ...(signatures.NavButton ? { expectedSignature: signatures.NavButton } : {}),
+      suggestion: '请传入站内白名单路径，如 "/data"、"/research"、"/apps/app-builtin-cardiorenal-evidence-hub"。',
+    })
+    return
+  }
+  if (pathNode.k === 'Str') {
+    if (!isSafeOpenUiNavPath(pathNode.v)) {
+      issues.push({
+        code: 'invalid-nav-path',
+        message: `NavButton 路径 "${pathNode.v}" 不在站内安全路径白名单内（禁止外部 URL、/api/*、/fhir/* 或路径穿越）。`,
+        component: 'NavButton',
+        statementId,
+        ...(line !== undefined ? { line } : {}),
+        argIndex: 2,
+        argName: 'path',
+        ...(signatures.NavButton ? { expectedSignature: signatures.NavButton } : {}),
+        suggestion: '请改用受控站内空间路径，如 "/data"、"/research"、"/apps/<appId>"、"/consultation" 或 "/settings"。',
+      })
+    }
+    return
+  }
+  if (pathNode.k === 'Ternary') {
+    validateNavPathNode(pathNode.then, statementId, line, signatures, issues)
+    validateNavPathNode(pathNode.else, statementId, line, signatures, issues)
+    return
+  }
+  issues.push({
+    code: 'invalid-nav-path',
+    message: 'NavButton 的 path 参数必须为静态字符串字面量或由静态安全路径组成的三元表达式。',
+    component: 'NavButton',
+    statementId,
+    ...(line !== undefined ? { line } : {}),
+    argIndex: 2,
+    argName: 'path',
+    ...(signatures.NavButton ? { expectedSignature: signatures.NavButton } : {}),
+  })
+}
+
+function validateAssistantPromptNode(
+  promptNode: ASTNode | undefined,
+  statementId: string,
+  line: number | undefined,
+  signatures: Readonly<Record<string, string>>,
+  issues: OpenUiValidationIssue[],
+): void {
+  if (!promptNode) {
+    issues.push({
+      code: 'invalid-assistant-prompt',
+      message: 'AskAssistantButton 缺少第 2 个必填参数 prompt。',
+      component: 'AskAssistantButton',
+      statementId,
+      ...(line !== undefined ? { line } : {}),
+      argIndex: 2,
+      argName: 'prompt',
+      ...(signatures.AskAssistantButton ? { expectedSignature: signatures.AskAssistantButton } : {}),
+    })
+    return
+  }
+  if (promptNode.k === 'Str') {
+    const text = promptNode.v.trim()
+    if (text.length === 0 || text.length > OPENUI_BUDGETS.maxAssistantPromptChars) {
+      issues.push({
+        code: 'invalid-assistant-prompt',
+        message: `AskAssistantButton 的 prompt 长度必须在 1–${OPENUI_BUDGETS.maxAssistantPromptChars} 字符之间（当前 ${text.length}）。`,
+        component: 'AskAssistantButton',
+        statementId,
+        ...(line !== undefined ? { line } : {}),
+        argIndex: 2,
+        argName: 'prompt',
+        ...(signatures.AskAssistantButton ? { expectedSignature: signatures.AskAssistantButton } : {}),
+      })
+    }
+    return
+  }
+  if (promptNode.k === 'Ternary') {
+    validateAssistantPromptNode(promptNode.then, statementId, line, signatures, issues)
+    validateAssistantPromptNode(promptNode.else, statementId, line, signatures, issues)
+  }
+}
+
 function inspectAstNode(
   node: ASTNode,
   statementId: string,
+  line: number | undefined,
+  allowedComponents: ReadonlySet<string>,
+  signatures: Readonly<Record<string, string>>,
   depth: number,
   eachDepth: number,
   counters: AstWalkCounters,
@@ -223,6 +457,7 @@ function inspectAstNode(
         code: 'ast-node-budget-exceeded',
         message: `OpenUI AST 节点数量超过上限（${OPENUI_BUDGETS.maxAstNodes}）。`,
         statementId,
+        ...(line !== undefined ? { line } : {}),
       })
     }
     return
@@ -233,6 +468,7 @@ function inspectAstNode(
         code: 'ast-depth-budget-exceeded',
         message: `OpenUI 表达式嵌套深度超过上限（${OPENUI_BUDGETS.maxNestingDepth}）。`,
         statementId,
+        ...(line !== undefined ? { line } : {}),
       })
     }
     return
@@ -245,6 +481,7 @@ function inspectAstNode(
           code: 'string-length-exceeded',
           message: `字符串字面量超过上限（${OPENUI_BUDGETS.maxStringLength} 字符）。`,
           statementId,
+          ...(line !== undefined ? { line } : {}),
         })
       }
       for (const rule of CLINMESH_OPENUI_FORBIDDEN_STRING_RULES) {
@@ -253,6 +490,7 @@ function inspectAstNode(
             code: rule.code,
             message: `OpenUI 程序包含被禁止的${rule.label}。`,
             statementId,
+            ...(line !== undefined ? { line } : {}),
           })
         }
       }
@@ -264,6 +502,7 @@ function inspectAstNode(
           code: 'non-finite-number',
           message: 'OpenUI 程序包含非有限数值（NaN/Infinity）。',
           statementId,
+          ...(line !== undefined ? { line } : {}),
         })
       }
       break
@@ -274,10 +513,11 @@ function inspectAstNode(
           code: 'array-size-exceeded',
           message: `数组长度（${node.els.length}）超过上限（${OPENUI_BUDGETS.maxArrayItems}）。`,
           statementId,
+          ...(line !== undefined ? { line } : {}),
         })
       }
       for (const el of node.els) {
-        inspectAstNode(el, statementId, depth + 1, eachDepth, counters, issues)
+        inspectAstNode(el, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
       }
       break
     }
@@ -292,17 +532,19 @@ function inspectAstNode(
             code: 'forbidden-action-object',
             message: `不允许使用受禁动作对象类型 "${val.v}"。`,
             statementId,
+            ...(line !== undefined ? { line } : {}),
           })
         }
-        inspectAstNode(val, statementId, depth + 1, eachDepth, counters, issues)
+        inspectAstNode(val, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
       }
       break
     }
     case 'RuntimeRef': {
       issues.push({
         code: 'forbidden-runtime-ref',
-        message: `不允许在首期只读 OpenUI 中引用 Query/Mutation "${node.n}"。`,
+        message: `不允许在只读 OpenUI 中引用 Query/Mutation "${node.n}"。`,
         statementId,
+        ...(line !== undefined ? { line } : {}),
       })
       break
     }
@@ -315,6 +557,12 @@ function inspectAstNode(
           message: `禁止调用受限组件或动作 "${name}"。`,
           component: name,
           statementId,
+          ...(line !== undefined ? { line } : {}),
+          suggestion: name === 'OpenUrl'
+            ? '禁止打开外部链接；站内跳转请改用 cm-openui-v2 的 NavButton(label, "/data")。'
+            : name === 'ToAssistant'
+              ? '禁止自动向助手发送消息；请改用 cm-openui-v2 的 AskAssistantButton(label, prompt)（仅预填待医生审阅）。'
+              : '请移除该受限调用，改用白名单只读展示组件。',
         })
       } else if (CLINMESH_OPENUI_ALLOWED_FUNCTION_SET.has(name)) {
         if (name === 'Each') {
@@ -324,6 +572,7 @@ function inspectAstNode(
               message: '禁止嵌套调用 @Each，以防止组合级渲染膨胀。',
               component: name,
               statementId,
+              ...(line !== undefined ? { line } : {}),
             })
           }
           nextEachDepth = eachDepth + 1
@@ -334,41 +583,68 @@ function inspectAstNode(
               message: `@Each 调用次数超过上限（${OPENUI_BUDGETS.maxEachCalls}）。`,
               component: name,
               statementId,
+              ...(line !== undefined ? { line } : {}),
             })
           }
         }
       } else if (
-        !CLINMESH_OPENUI_ALLOWED_COMPONENT_SET.has(name)
+        !allowedComponents.has(name)
         && !CLINMESH_OPENUI_ALLOWED_ACTION_SET.has(name)
       ) {
+        const hintTarget = COMPONENT_REPLACEMENT_HINTS[name]
+        const suggestion = hintTarget && allowedComponents.has(hintTarget)
+          ? `请改用已注册组件 "${hintTarget}"（签名：${signatures[hintTarget] ?? hintTarget}）。`
+          : '请调用 read_platform_skill({ skillId: "clinmesh-openui" }) 确认白名单组件名与签名。'
         issues.push({
           code: node.fn ? 'disallowed-function' : 'unknown-component',
-          message: `未在 ClinMesh OpenUI 白名单中注册的调用 "${name}"。`,
+          message: `未在当前 OpenUI 组件库白名单中注册的调用 "${name}"。`,
           component: name,
           statementId,
+          ...(line !== undefined ? { line } : {}),
+          suggestion,
         })
       }
+
       if (name === 'Button' && node.args.length >= 2 && node.args[1] !== undefined) {
-        validateButtonActionAst(node.args[1], statementId, issues)
+        validateButtonActionAst(node.args[1], statementId, line, signatures, issues)
+      }
+      if (CLINMESH_OPENUI_SAFE_ACTION_COMPONENT_SET.has(name) && allowedComponents.has(name)) {
+        counters.safeActionCount += 1
+        if (counters.safeActionCount > OPENUI_BUDGETS.maxSafeActionButtons) {
+          if (!issues.some(i => i.code === 'safe-action-budget-exceeded')) {
+            issues.push({
+              code: 'safe-action-budget-exceeded',
+              message: `NavButton 与 AskAssistantButton 总数超过上限（${OPENUI_BUDGETS.maxSafeActionButtons}）。`,
+              component: name,
+              statementId,
+              ...(line !== undefined ? { line } : {}),
+            })
+          }
+        }
+        if (name === 'NavButton') {
+          validateNavPathNode(node.args[1], statementId, line, signatures, issues)
+        } else if (name === 'AskAssistantButton') {
+          validateAssistantPromptNode(node.args[1], statementId, line, signatures, issues)
+        }
       }
       for (const arg of node.args) {
-        inspectAstNode(arg, statementId, depth + 1, nextEachDepth, counters, issues)
+        inspectAstNode(arg, statementId, line, allowedComponents, signatures, depth + 1, nextEachDepth, counters, issues)
       }
       break
     }
     case 'BinOp': {
-      inspectAstNode(node.left, statementId, depth + 1, eachDepth, counters, issues)
-      inspectAstNode(node.right, statementId, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.left, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.right, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
       break
     }
     case 'UnaryOp': {
-      inspectAstNode(node.operand, statementId, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.operand, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
       break
     }
     case 'Ternary': {
-      inspectAstNode(node.cond, statementId, depth + 1, eachDepth, counters, issues)
-      inspectAstNode(node.then, statementId, depth + 1, eachDepth, counters, issues)
-      inspectAstNode(node.else, statementId, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.cond, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.then, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.else, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
       break
     }
     case 'Member': {
@@ -377,36 +653,55 @@ function inspectAstNode(
           code: 'forbidden-member-access',
           message: `禁止访问原型链属性 "${node.field}"。`,
           statementId,
+          ...(line !== undefined ? { line } : {}),
         })
       }
-      inspectAstNode(node.obj, statementId, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.obj, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
       break
     }
     case 'Index': {
-      inspectAstNode(node.obj, statementId, depth + 1, eachDepth, counters, issues)
-      inspectAstNode(node.index, statementId, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.obj, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.index, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
       break
     }
     case 'Assign': {
-      inspectAstNode(node.value, statementId, depth + 1, eachDepth, counters, issues)
+      inspectAstNode(node.value, statementId, line, allowedComponents, signatures, depth + 1, eachDepth, counters, issues)
+      break
+    }
+    case 'Ref': {
+      if (CLINMESH_OPENUI_FORBIDDEN_CALL_SET.has(node.n)) {
+        issues.push({
+          code: 'forbidden-call',
+          message: `禁止调用受限组件或动作 "${node.n}"。`,
+          component: node.n,
+          statementId,
+          ...(line !== undefined ? { line } : {}),
+        })
+      }
       break
     }
     case 'Bool':
     case 'Null':
-    case 'Ref':
     case 'Ph':
     case 'StateRef':
       break
   }
 }
 
-function inspectElementDataBudgets(node: ElementNode, issues: OpenUiValidationIssue[], depth = 0): void {
+function inspectElementDataBudgets(
+  node: ElementNode,
+  statementLineById: ReadonlyMap<string, number>,
+  issues: OpenUiValidationIssue[],
+  depth = 0,
+): void {
+  const line = node.statementId ? statementLineById.get(node.statementId) : undefined
   if (depth > OPENUI_BUDGETS.maxNestingDepth) {
     issues.push({
       code: 'element-depth-exceeded',
       message: `组件树深度超过上限（${OPENUI_BUDGETS.maxNestingDepth}）。`,
       component: node.typeName,
       ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+      ...(line !== undefined ? { line } : {}),
     })
     return
   }
@@ -420,6 +715,7 @@ function inspectElementDataBudgets(node: ElementNode, issues: OpenUiValidationIs
           message: `图表序列数量（${series.length}）超过上限（${OPENUI_BUDGETS.maxSeriesCount}）。`,
           component: 'Chart',
           ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+          ...(line !== undefined ? { line } : {}),
         })
       }
       for (const item of series) {
@@ -431,6 +727,7 @@ function inspectElementDataBudgets(node: ElementNode, issues: OpenUiValidationIs
               message: `图表数据点数量（${values.length}）超过上限（${OPENUI_BUDGETS.maxSeriesPoints}）。`,
               component: 'Chart',
               ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+              ...(line !== undefined ? { line } : {}),
             })
           }
         }
@@ -445,6 +742,7 @@ function inspectElementDataBudgets(node: ElementNode, issues: OpenUiValidationIs
         message: `表格列数（${columns.length}）超过上限（${OPENUI_BUDGETS.maxTableColumns}）。`,
         component: 'Table',
         ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+        ...(line !== undefined ? { line } : {}),
       })
     }
     if (Array.isArray(rows) && rows.length > OPENUI_BUDGETS.maxTableRows) {
@@ -453,6 +751,7 @@ function inspectElementDataBudgets(node: ElementNode, issues: OpenUiValidationIs
         message: `表格行数（${rows.length}）超过上限（${OPENUI_BUDGETS.maxTableRows}）。`,
         component: 'Table',
         ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+        ...(line !== undefined ? { line } : {}),
       })
     }
   } else if (node.typeName === 'Timeline') {
@@ -463,18 +762,77 @@ function inspectElementDataBudgets(node: ElementNode, issues: OpenUiValidationIs
         message: `时间轴事件数量（${items.length}）超过上限（${OPENUI_BUDGETS.maxTimelineItems}）。`,
         component: 'Timeline',
         ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+        ...(line !== undefined ? { line } : {}),
+      })
+    }
+  } else if (node.typeName === 'Tabs') {
+    const items = node.props.items
+    if (Array.isArray(items) && items.length > OPENUI_BUDGETS.maxTabItems) {
+      issues.push({
+        code: 'tabs-items-exceeded',
+        message: `Tabs 页签数量（${items.length}）超过上限（${OPENUI_BUDGETS.maxTabItems}）。`,
+        component: 'Tabs',
+        ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+        ...(line !== undefined ? { line } : {}),
+      })
+    }
+  } else if (node.typeName === 'Accordion') {
+    const items = node.props.items
+    if (Array.isArray(items) && items.length > OPENUI_BUDGETS.maxAccordionItems) {
+      issues.push({
+        code: 'accordion-items-exceeded',
+        message: `Accordion 折叠项数量（${items.length}）超过上限（${OPENUI_BUDGETS.maxAccordionItems}）。`,
+        component: 'Accordion',
+        ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+        ...(line !== undefined ? { line } : {}),
+      })
+    }
+  } else if (node.typeName === 'KeyValue') {
+    const items = node.props.items
+    if (Array.isArray(items) && items.length > OPENUI_BUDGETS.maxKeyValueItems) {
+      issues.push({
+        code: 'keyvalue-items-exceeded',
+        message: `KeyValue 条目数量（${items.length}）超过上限（${OPENUI_BUDGETS.maxKeyValueItems}）。`,
+        component: 'KeyValue',
+        ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+        ...(line !== undefined ? { line } : {}),
+      })
+    }
+  } else if (node.typeName === 'List') {
+    const items = node.props.items
+    if (Array.isArray(items) && items.length > OPENUI_BUDGETS.maxListItems) {
+      issues.push({
+        code: 'list-items-exceeded',
+        message: `List 列表项数量（${items.length}）超过上限（${OPENUI_BUDGETS.maxListItems}）。`,
+        component: 'List',
+        ...(node.statementId !== undefined ? { statementId: node.statementId } : {}),
+        ...(line !== undefined ? { line } : {}),
       })
     }
   }
 
-  const children = node.props.children
-  if (Array.isArray(children)) {
-    for (const child of children) {
-      if (typeof child === 'object' && child !== null && (child as { type?: unknown }).type === 'element') {
-        inspectElementDataBudgets(child as ElementNode, issues, depth + 1)
+  for (const childPropKey of ['children', 'items'] as const) {
+    const childList = node.props[childPropKey]
+    if (Array.isArray(childList)) {
+      for (const child of childList) {
+        if (typeof child === 'object' && child !== null && (child as { type?: unknown }).type === 'element') {
+          inspectElementDataBudgets(child as ElementNode, statementLineById, issues, depth + 1)
+        }
       }
     }
   }
+}
+
+function deduplicateIssues(issues: readonly OpenUiValidationIssue[]): OpenUiValidationIssue[] {
+  const seen = new Set<string>()
+  const out: OpenUiValidationIssue[] = []
+  for (const issue of issues) {
+    const key = `${issue.code}::${issue.statementId ?? ''}::${issue.component ?? ''}::${issue.message}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(issue)
+  }
+  return out
 }
 
 export function validateClinMeshOpenUiProgram(
@@ -485,7 +843,7 @@ export function validateClinMeshOpenUiProgram(
   const libraryVersion = options.libraryVersion ?? OPENUI_LIBRARY_VERSION
   const contentBytes = utf8ByteLength(program)
   const issues: OpenUiValidationIssue[] = []
-  const counters: AstWalkCounters = { astNodeCount: 0, maxDepth: 0, eachCallCount: 0 }
+  const counters: AstWalkCounters = { astNodeCount: 0, maxDepth: 0, eachCallCount: 0, safeActionCount: 0 }
 
   if (!isSupportedOpenUiLibraryVersion(libraryVersion)) {
     issues.push({
@@ -517,16 +875,19 @@ export function validateClinMeshOpenUiProgram(
     }
   }
 
-  if (issues.length > 0) {
+  if (issues.length > 0 || !isSupportedOpenUiLibraryVersion(libraryVersion)) {
     return {
       ok: false,
       libraryVersion,
-      issues,
-      metrics: { contentBytes, statementCount: 0, astNodeCount: 0, maxDepth: 0, eachCallCount: 0 },
+      issues: deduplicateIssues(issues),
+      metrics: { contentBytes, statementCount: 0, astNodeCount: 0, maxDepth: 0, eachCallCount: 0, safeActionCount: 0 },
       parseResult: null,
     }
   }
 
+  const allowedComponents = getOpenUiAllowedComponentsForVersion(libraryVersion)
+  const signatures = getServerOpenUiSignatures(libraryVersion)
+  const statementLineById = buildStatementLineMap(program)
   const normalizedSource = mode === 'partial' ? autoClose(program).text : program
   let statementCount = 0
   try {
@@ -540,8 +901,34 @@ export function validateClinMeshOpenUiProgram(
       })
     } else {
       for (const stmt of statements) {
+        const line = statementLineById.get(stmt.id)
+        // Defense-in-depth token scan: prevents parser-differential bypasses where trailing tokens
+        // after an unparsed PascalCase/builtin token (e.g. `OpenUrl("https://...")`) are dropped.
+        for (const tok of stmt.tokens) {
+          if (typeof tok.v !== 'string') continue
+          if ((tok.t === 17 || tok.t === 35) && CLINMESH_OPENUI_FORBIDDEN_CALL_SET.has(tok.v)) {
+            issues.push({
+              code: 'forbidden-call',
+              message: `禁止调用受限组件或动作 "${tok.v}"。`,
+              component: tok.v,
+              statementId: stmt.id,
+              ...(line !== undefined ? { line } : {}),
+            })
+          } else if (tok.t === 14) {
+            for (const rule of CLINMESH_OPENUI_FORBIDDEN_STRING_RULES) {
+              if (rule.regex.test(tok.v)) {
+                issues.push({
+                  code: rule.code,
+                  message: `OpenUI 程序包含被禁止的${rule.label}。`,
+                  statementId: stmt.id,
+                  ...(line !== undefined ? { line } : {}),
+                })
+              }
+            }
+          }
+        }
         const ast = parseExpression(stmt.tokens)
-        inspectAstNode(ast, stmt.id, 1, 0, counters, issues)
+        inspectAstNode(ast, stmt.id, line, allowedComponents, signatures, 1, 0, counters, issues)
       }
     }
   } catch (error) {
@@ -554,10 +941,10 @@ export function validateClinMeshOpenUiProgram(
   let parseResult: ParseResult | null = null
   try {
     if (mode === 'partial') {
-      const sp = createStreamingParser(getServerOpenUiSchema(), 'Col')
+      const sp = createStreamingParser(getServerOpenUiSchema(libraryVersion), 'Col')
       parseResult = sp.set(program, false)
     } else {
-      parseResult = getServerOpenUiParser().parse(program)
+      parseResult = getServerOpenUiParser(libraryVersion).parse(program)
     }
   } catch (error) {
     issues.push({
@@ -570,7 +957,7 @@ export function validateClinMeshOpenUiProgram(
     if (parseResult.queryStatements.length > 0 || parseResult.mutationStatements.length > 0) {
       issues.push({
         code: 'forbidden-tool-statement',
-        message: '首期只读 OpenUI 禁止声明 Query() 或 Mutation() 服务端调用。',
+        message: '只读 OpenUI 禁止声明 Query() 或 Mutation() 服务端调用。',
       })
     }
     if (mode === 'final') {
@@ -586,38 +973,50 @@ export function validateClinMeshOpenUiProgram(
           message: 'OpenUI 程序缺少有效的 root = Col(...) 根节点。',
         })
       } else if (parseResult.root.typeName !== 'Col') {
+        const rootLine = parseResult.root.statementId ? statementLineById.get(parseResult.root.statementId) : undefined
         issues.push({
           code: 'invalid-root-component',
           message: `OpenUI 根节点必须为 Col(...)，当前为 "${parseResult.root.typeName}"。`,
           component: parseResult.root.typeName,
           ...(parseResult.root.statementId !== undefined ? { statementId: parseResult.root.statementId } : {}),
+          ...(rootLine !== undefined ? { line: rootLine } : {}),
+          ...(signatures.Col ? { expectedSignature: signatures.Col } : {}),
         })
       }
       for (const err of parseResult.meta.errors) {
         if (err.severity === 'warning') continue
+        const errLine = err.statementId ? statementLineById.get(err.statementId) : undefined
+        const expectedSig = err.component ? signatures[err.component] : undefined
+        const argMatch = /\bargument\s+#?(\d+)\b|\barg\s+(\d+)\b/i.exec(err.message)
+        const parsedArgIndex = argMatch ? Number.parseInt(argMatch[1] ?? argMatch[2] ?? '', 10) : undefined
         issues.push({
           code: err.code,
           message: err.message,
-          component: err.component,
+          ...(err.component !== undefined ? { component: err.component } : {}),
           ...(err.statementId !== undefined ? { statementId: err.statementId } : {}),
+          ...(errLine !== undefined ? { line: errLine } : {}),
+          ...(parsedArgIndex !== undefined && Number.isFinite(parsedArgIndex) && parsedArgIndex > 0 ? { argIndex: parsedArgIndex } : {}),
+          ...(expectedSig !== undefined ? { expectedSignature: expectedSig } : {}),
         })
       }
       if (parseResult.root !== null) {
-        inspectElementDataBudgets(parseResult.root, issues)
+        inspectElementDataBudgets(parseResult.root, statementLineById, issues)
       }
     }
   }
 
+  const finalIssues = deduplicateIssues(issues)
   return {
-    ok: issues.length === 0,
+    ok: finalIssues.length === 0,
     libraryVersion,
-    issues,
+    issues: finalIssues,
     metrics: {
       contentBytes,
       statementCount,
       astNodeCount: counters.astNodeCount,
       maxDepth: counters.maxDepth,
       eachCallCount: counters.eachCallCount,
+      safeActionCount: counters.safeActionCount,
     },
     parseResult,
   }

@@ -114,7 +114,8 @@ export const UiBridgeResultSignal = defineSignal({
   }),
 })
 
-import { CLINICAL_PLAYBOOK_CATALOG, getClinicalPlaybookById } from '../domain/clinical-playbooks.ts'
+import { CLINICAL_PLAYBOOK_IDS } from '../domain/clinical-playbooks.ts'
+import { getRuntimeClinicalPlaybookById } from '../infra/platform-skill-loader.ts'
 const APPROVAL_TIMEOUT_MS = 10 * 60 * 1_000
 const UI_BRIDGE_TIMEOUT_MS = 12_000
 
@@ -1680,7 +1681,7 @@ export function createProductionHisToolsBundle(
         properties: {
           name: {
             type: 'string',
-            enum: CLINICAL_PLAYBOOK_CATALOG.map(p => p.id),
+            enum: [...CLINICAL_PLAYBOOK_IDS],
           },
         },
         required: ['name'],
@@ -1690,7 +1691,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw) => {
         const { name } = raw as { name: string }
-        const playbook = getClinicalPlaybookById(name)
+        const playbook = getRuntimeClinicalPlaybookById(name)
         return { output: [{ type: 'text', text: playbook?.content ?? 'Unknown playbook' }] }
       },
     }),

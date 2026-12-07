@@ -1,6 +1,31 @@
 ---
 name: clinmesh-doctor
 description: ClinMesh outpatient doctor CLI workflows for consultation, diagnosis, Hospital Services, laboratory, imaging and pixel-free functional examination requests, medication conclusions, structured clinical documents, automatic recording controls and patient/doctor/report source attribution, report acknowledgement, correction navigation, and Encounter completion.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles:
+  - outpatient-doctor
+  - administrator
+spaces:
+  - clinical
+  - chat
+cliGroups:
+  - doctor
+  - encounter
+  - prescription
+  - clinical-document
+  - catalog
+  - reference
+agentTools:
+  - macro_clinical_briefing
+  - macro_safety_completion_audit
+  - macro_consultation_ask
+  - macro_outpatient_write_preflight
+  - macro_search_clinical_catalog
+  - batch_confirm_clinical_orders
 ---
 
 # ClinMesh Doctor
@@ -281,3 +306,26 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
   }
 }
 ```
+
+<!-- surface:builtin-only -->
+## 门诊病例综合简报
+
+1. 首选调用 `macro_clinical_briefing({ caseId, encounterId })` 一次性并行获取可见病例、分诊生命体征、既往史、全部已发布检验报告、临床评分与完诊预览。
+2. 明确区分异常指标（H/L）与正常指标，并标出参考范围与待确认已阅状态。
+3. 红线：严格遵守 Reveal Policy，严禁臆造或推测未向医生公开的隐藏诊断。
+
+## 完诊前安全与质控预检
+
+1. 调用 `macro_safety_completion_audit({ caseId, encounterId })` 一次核查完诊阻断项、临床质控、专病评分、指南主题与医嘱组草稿。
+2. 纯审计任务禁止执行写操作，逐条列出待补齐项与优先级。
+
+## 门诊自动化问诊与一次确认闭环
+
+核心原则：**自主完成全部准备工作，所有正式临床提交合并为 1 张确认卡片由医生一次确认**，严禁逐项反复弹窗打扰医生。
+
+1. **主动向患者问诊**：直接调用 `macro_consultation_ask({ message })`（内置自动获取最新 `consultation.version`，一步拿到患者回复，严禁手猜或循环试探版本号）。
+2. **查目录与版本号**：调用 `macro_outpatient_write_preflight({})` 获取最新病例版本与常用目录；查检验/检查/影像/诊断/药品目录优先用 `macro_search_clinical_catalog({ kind, queries })`（支持任意长度中文关键词）。
+3. **自主保存草稿**：`encounter_clinical_document_draft_set`、`encounter_diagnosis_draft_set`、`encounter_prescription_draft_set` 均可直接自主落库（也可配合 `ui_navigate_workspace` 切到对应栏位供医生直观查看）。
+4. **多项正式提交一次确认（强烈推荐）**：如需同时签署病历、确认诊断、开立多项检验/心电图/影像或签发处方，**直接调用 1 次 `batch_confirm_clinical_orders`** 把所有待签发/待确认项打包成 1 张清晰清单让医生一键确认；仅单项确认时才调用单独的 `*_sign` / `*_confirm` / `*_issue`。
+5. **完诊**：确认前置门禁满足后，可在 `batch_confirm_clinical_orders` 中一并勾选 `completeEncounter: true` 或单独调用 `encounter_complete`。
+<!-- /surface:builtin-only -->

@@ -1,16 +1,24 @@
-import type { OpenUiChartColor, OpenUiChartSeriesItem } from '@clinmesh/contracts/openui'
+import type {
+  OpenUiChartColor,
+  OpenUiChartKind,
+  OpenUiChartOptionsV2,
+  OpenUiChartSeriesItem,
+} from '@clinmesh/contracts/openui'
 import { OPENUI_BUDGETS } from '@clinmesh/contracts/openui'
 import { Badge } from '@clinmesh/ui/components/badge'
 import {
+  ArcElement,
   BarController,
   BarElement,
   CategoryScale,
   Chart as ChartJs,
+  DoughnutController,
   Filler,
   Legend,
   LinearScale,
   LineController,
   LineElement,
+  PieController,
   PointElement,
   Tooltip,
   type ChartConfiguration,
@@ -19,12 +27,15 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 ChartJs.register(
+  ArcElement,
   BarController,
   BarElement,
   CategoryScale,
+  DoughnutController,
   LinearScale,
   LineController,
   LineElement,
+  PieController,
   PointElement,
   Tooltip,
   Legend,
@@ -33,12 +44,13 @@ ChartJs.register(
 
 export interface OpenUiClinicalChartProps {
   readonly title: string
-  readonly kind: 'line' | 'bar'
+  readonly kind: OpenUiChartKind
   readonly labels: readonly string[]
   readonly series: readonly OpenUiChartSeriesItem[]
   readonly unit?: string | undefined
   readonly referenceLow?: number | undefined
   readonly referenceHigh?: number | undefined
+  readonly options?: OpenUiChartOptionsV2 | undefined
   readonly isStreaming: boolean
 }
 
@@ -92,12 +104,40 @@ interface ReferenceLinesOptions {
   high?: number | undefined
   unit?: string | undefined
   strokeColor: string
+  bandColor: string
   textColor: string
+  showReferenceBand?: boolean | undefined
+  referenceBandLabel?: string | undefined
 }
 
 function createReferenceLinesPlugin(opts: ReferenceLinesOptions): Plugin<'line' | 'bar'> {
   return {
     id: 'clinmeshReferenceLines',
+    beforeDatasetsDraw(chart) {
+      if (!opts.showReferenceBand) return
+      if (typeof opts.low !== 'number' || !Number.isFinite(opts.low)) return
+      if (typeof opts.high !== 'number' || !Number.isFinite(opts.high)) return
+      const yScale = chart.scales.y
+      const area = chart.chartArea
+      if (!yScale || !area) return
+      const yTop = Math.max(area.top, Math.min(area.bottom, yScale.getPixelForValue(opts.high)))
+      const yBottom = Math.max(area.top, Math.min(area.bottom, yScale.getPixelForValue(opts.low)))
+      if (!Number.isFinite(yTop) || !Number.isFinite(yBottom) || yBottom <= yTop) return
+      const ctx = chart.ctx
+      ctx.save()
+      ctx.globalAlpha = 0.12
+      ctx.fillStyle = opts.bandColor
+      ctx.fillRect(area.left, yTop, area.right - area.left, yBottom - yTop)
+      ctx.globalAlpha = 1
+      if (opts.referenceBandLabel) {
+        ctx.fillStyle = opts.textColor
+        ctx.font = '10px ui-sans-serif, system-ui, -apple-system, sans-serif'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'top'
+        ctx.fillText(opts.referenceBandLabel, area.left + 6, yTop + 4)
+      }
+      ctx.restore()
+    },
     afterDatasetsDraw(chart) {
       const yScale = chart.scales.y
       const area = chart.chartArea
@@ -141,6 +181,7 @@ export function OpenUiClinicalChart({
   unit,
   referenceLow,
   referenceHigh,
+  options,
   isStreaming,
 }: OpenUiClinicalChartProps): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -148,7 +189,9 @@ export function OpenUiClinicalChart({
   const [themeRevision, setThemeRevision] = useState(0)
   const [canvasUnavailable, setCanvasUnavailable] = useState(false)
 
-  const safeKind: 'line' | 'bar' = kind === 'bar' ? 'bar' : 'line'
+  const safeKind: OpenUiChartKind =
+    kind === 'bar' || kind === 'pie' || kind === 'doughnut' ? kind : 'line'
+  const isRadial = safeKind === 'pie' || safeKind === 'doughnut'
   const safeTitle = typeof title === 'string' && title.trim().length > 0 ? title : '临床趋势图'
   const safeLabels = useMemo<string[]>(
     () => (Array.isArray(labels)
@@ -159,6 +202,8 @@ export function OpenUiClinicalChart({
   const safeSeries = useMemo<Array<{
     readonly name: string
     readonly colorToken: OpenUiChartColor | undefined
+    readonly yAxisId: 'y' | 'y1'
+    readonly seriesType: 'line' | 'bar' | undefined
     readonly values: Array<number | null>
   }>>(
     () => (Array.isArray(series) ? series.slice(0, OPENUI_BUDGETS.maxSeriesCount) : [])
@@ -166,6 +211,8 @@ export function OpenUiClinicalChart({
       .map((item: OpenUiChartSeriesItem, idx) => ({
         name: typeof item.name === 'string' && item.name.trim().length > 0 ? item.name : `序列 ${idx + 1}`,
         colorToken: item.colorToken,
+        yAxisId: item.yAxisId === 'y1' ? 'y1' : 'y',
+        seriesType: item.seriesType === 'line' || item.seriesType === 'bar' ? item.seriesType : undefined,
         values: Array.isArray(item.values)
           ? item.values
               .slice(0, OPENUI_BUDGETS.maxSeriesPoints)
@@ -175,7 +222,8 @@ export function OpenUiClinicalChart({
     [series],
   )
 
-  // Track light/dark theme, palette option, and motion toggles on documentElement to re-resolve CSS semantic tokens
+  const hasSecondaryAxis = !isRadial && safeSeries.some(s => s.yAxisId === 'y1')
+
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
     const observer = new MutationObserver(() => {
@@ -213,130 +261,210 @@ export function OpenUiClinicalChart({
     const border = readCssVar('--border', 'oklch(0.88 0.01 250 / 0.6)')
     const destructive = readCssVar('--destructive', 'oklch(0.56 0.21 25)')
     const warning = readCssVar('--warning', 'oklch(0.56 0.12 75)')
+    const success = readCssVar('--success', 'oklch(0.55 0.14 155)')
+    const cardBg = readCssVar('--card', 'oklch(0.99 0.002 250)')
 
-    const isAbnormalPoint = (val: number | null): boolean => {
-      if (val === null) return false
-      if (typeof referenceHigh === 'number' && Number.isFinite(referenceHigh) && val > referenceHigh) return true
-      if (typeof referenceLow === 'number' && Number.isFinite(referenceLow) && val < referenceLow) return true
-      return false
-    }
+    let config: ChartConfiguration
 
-    const datasets = safeSeries.map((s, idx) => {
-      const color = resolveChartColor(s.colorToken, idx)
-      if (safeKind === 'bar') {
-        return {
-          label: s.name,
-          data: s.values,
-          backgroundColor: s.values.map(v => (isAbnormalPoint(v) ? destructive : color)),
-          borderColor: s.values.map(v => (isAbnormalPoint(v) ? destructive : color)),
-          borderWidth: 1,
-          borderRadius: 4,
-          maxBarThickness: 32,
-        }
-      }
-      return {
-        label: s.name,
-        data: s.values,
-        borderColor: color,
-        backgroundColor: color,
-        borderWidth: 2,
-        tension: 0.25,
-        spanGaps: false,
-        pointRadius: s.values.map(v => (isAbnormalPoint(v) ? 5 : 3.5)),
-        pointHoverRadius: 6,
-        pointBackgroundColor: s.values.map(v => (isAbnormalPoint(v) ? destructive : color)),
-        pointBorderColor: s.values.map(v => (isAbnormalPoint(v) ? destructive : color)),
-      }
-    })
-
-    const numericVals: number[] = []
-    for (const s of safeSeries) {
-      for (const v of s.values) {
-        if (v !== null) numericVals.push(v)
-      }
-    }
-    if (typeof referenceLow === 'number' && Number.isFinite(referenceLow)) numericVals.push(referenceLow)
-    if (typeof referenceHigh === 'number' && Number.isFinite(referenceHigh)) numericVals.push(referenceHigh)
-
-    const suggestedMin = numericVals.length > 0 ? Math.min(...numericVals) : undefined
-    const suggestedMax = numericVals.length > 0 ? Math.max(...numericVals) : undefined
-    const pad = suggestedMin !== undefined && suggestedMax !== undefined
-      ? Math.max(1, (suggestedMax - suggestedMin) * 0.12)
-      : undefined
-
-    const config: ChartConfiguration<'line' | 'bar'> = {
-      type: safeKind,
-      data: {
-        labels: safeLabels,
-        datasets,
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: isStreaming || isReducedMotion() ? false : { duration: 220 },
-        interaction: {
-          mode: 'index',
-          intersect: false,
+    if (isRadial) {
+      const primarySeries = safeSeries[0]
+      const sliceColors = safeLabels.map((_, idx) => resolveChartColor(undefined, idx))
+      config = {
+        type: safeKind,
+        data: {
+          labels: safeLabels,
+          datasets: primarySeries
+            ? [{
+                label: primarySeries.name,
+                data: primarySeries.values.map(v => (v === null ? 0 : Math.max(0, v))),
+                backgroundColor: sliceColors,
+                borderColor: cardBg,
+                borderWidth: 2,
+              }]
+            : [],
         },
-        plugins: {
-          legend: {
-            display: safeSeries.length > 1,
-            position: 'top',
-            labels: {
-              color: fg,
-              boxWidth: 10,
-              boxHeight: 10,
-              font: { size: 11 },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: isStreaming || isReducedMotion() ? false : { duration: 220 },
+          plugins: {
+            legend: {
+              display: true,
+              position: 'right',
+              labels: {
+                color: fg,
+                boxWidth: 10,
+                boxHeight: 10,
+                font: { size: 11 },
+              },
             },
-          },
-          tooltip: {
-            callbacks: {
-              label(context) {
-                const raw = context.parsed.y
-                if (raw === null || raw === undefined || !Number.isFinite(raw)) {
-                  return `${context.dataset.label ?? ''}: 暂无记录`
-                }
-                const suffix = unit ? ` ${unit}` : ''
-                const flag = isAbnormalPoint(raw) ? ' (超参考区间)' : ''
-                return `${context.dataset.label ?? ''}: ${raw}${suffix}${flag}`
+            tooltip: {
+              callbacks: {
+                label(context) {
+                  const val = typeof context.parsed === 'number' ? context.parsed : null
+                  if (val === null || !Number.isFinite(val)) return `${context.label}: 暂无记录`
+                  const suffix = unit ? ` ${unit}` : ''
+                  return `${context.label}: ${val}${suffix}`
+                },
               },
             },
           },
         },
-        scales: {
-          x: {
-            ticks: {
-              color: mutedFg,
-              font: { size: 11 },
-              maxRotation: 0,
-              autoSkip: true,
+      }
+    } else {
+      const isAbnormalPoint = (val: number | null, yAxisId: 'y' | 'y1'): boolean => {
+        if (val === null || yAxisId === 'y1') return false
+        if (typeof referenceHigh === 'number' && Number.isFinite(referenceHigh) && val > referenceHigh) return true
+        if (typeof referenceLow === 'number' && Number.isFinite(referenceLow) && val < referenceLow) return true
+        return false
+      }
+
+      const datasets = safeSeries.map((s, idx) => {
+        const color = resolveChartColor(s.colorToken, idx)
+        const effectiveType = s.seriesType ?? safeKind
+        if (effectiveType === 'bar') {
+          return {
+            type: 'bar' as const,
+            label: s.name,
+            yAxisID: s.yAxisId,
+            data: s.values,
+            backgroundColor: s.values.map(v => (isAbnormalPoint(v, s.yAxisId) ? destructive : color)),
+            borderColor: s.values.map(v => (isAbnormalPoint(v, s.yAxisId) ? destructive : color)),
+            borderWidth: 1,
+            borderRadius: 4,
+            maxBarThickness: 32,
+          }
+        }
+        return {
+          type: 'line' as const,
+          label: s.name,
+          yAxisID: s.yAxisId,
+          data: s.values,
+          borderColor: color,
+          backgroundColor: color,
+          borderWidth: 2,
+          tension: 0.25,
+          spanGaps: false,
+          pointRadius: s.values.map(v => (isAbnormalPoint(v, s.yAxisId) ? 5 : 3.5)),
+          pointHoverRadius: 6,
+          pointBackgroundColor: s.values.map(v => (isAbnormalPoint(v, s.yAxisId) ? destructive : color)),
+          pointBorderColor: s.values.map(v => (isAbnormalPoint(v, s.yAxisId) ? destructive : color)),
+        }
+      })
+
+      const numericVals: number[] = []
+      for (const s of safeSeries) {
+        if (s.yAxisId !== 'y') continue
+        for (const v of s.values) {
+          if (v !== null) numericVals.push(v)
+        }
+      }
+      if (typeof referenceLow === 'number' && Number.isFinite(referenceLow)) numericVals.push(referenceLow)
+      if (typeof referenceHigh === 'number' && Number.isFinite(referenceHigh)) numericVals.push(referenceHigh)
+
+      const suggestedMin = numericVals.length > 0 ? Math.min(...numericVals) : undefined
+      const suggestedMax = numericVals.length > 0 ? Math.max(...numericVals) : undefined
+      const pad = suggestedMin !== undefined && suggestedMax !== undefined
+        ? Math.max(1, (suggestedMax - suggestedMin) * 0.12)
+        : undefined
+      const stacked = Boolean(options?.stacked)
+
+      config = {
+        type: safeKind,
+        data: {
+          labels: safeLabels,
+          datasets,
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: isStreaming || isReducedMotion() ? false : { duration: 220 },
+          interaction: {
+            mode: 'index',
+            intersect: false,
+          },
+          plugins: {
+            legend: {
+              display: safeSeries.length > 1,
+              position: 'top',
+              labels: {
+                color: fg,
+                boxWidth: 10,
+                boxHeight: 10,
+                font: { size: 11 },
+              },
             },
-            grid: {
-              display: false,
+            tooltip: {
+              callbacks: {
+                label(context) {
+                  const raw = context.parsed.y
+                  if (raw === null || raw === undefined || !Number.isFinite(raw)) {
+                    return `${context.dataset.label ?? ''}: 暂无记录`
+                  }
+                  const dsAxis = (context.dataset as { yAxisID?: string }).yAxisID === 'y1' ? 'y1' : 'y'
+                  const axisUnit = dsAxis === 'y1' ? options?.secondaryUnit : unit
+                  const suffix = axisUnit ? ` ${axisUnit}` : ''
+                  const flag = isAbnormalPoint(raw, dsAxis) ? ' (超参考区间)' : ''
+                  return `${context.dataset.label ?? ''}: ${raw}${suffix}${flag}`
+                },
+              },
             },
           },
-          y: {
-            ...(suggestedMin !== undefined && pad !== undefined ? { suggestedMin: Math.floor(suggestedMin - pad) } : {}),
-            ...(suggestedMax !== undefined && pad !== undefined ? { suggestedMax: Math.ceil(suggestedMax + pad) } : {}),
-            ticks: {
-              color: mutedFg,
-              font: { size: 11 },
+          scales: {
+            x: {
+              stacked,
+              ticks: {
+                color: mutedFg,
+                font: { size: 11 },
+                maxRotation: 0,
+                autoSkip: true,
+              },
+              grid: {
+                display: false,
+              },
             },
-            grid: {
-              color: border,
+            y: {
+              position: 'left',
+              stacked,
+              ...(suggestedMin !== undefined && pad !== undefined ? { suggestedMin: Math.floor(suggestedMin - pad) } : {}),
+              ...(suggestedMax !== undefined && pad !== undefined ? { suggestedMax: Math.ceil(suggestedMax + pad) } : {}),
+              ticks: {
+                color: mutedFg,
+                font: { size: 11 },
+              },
+              grid: {
+                color: border,
+              },
             },
+            ...(hasSecondaryAxis
+              ? {
+                  y1: {
+                    position: 'right' as const,
+                    ticks: {
+                      color: mutedFg,
+                      font: { size: 11 },
+                    },
+                    grid: {
+                      drawOnChartArea: false,
+                    },
+                  },
+                }
+              : {}),
           },
         },
-      },
-      plugins: [
-        createReferenceLinesPlugin({
-          low: referenceLow,
-          high: referenceHigh,
-          unit,
-          strokeColor: warning,
-          textColor: mutedFg,
-        }),
-      ],
+        plugins: [
+          createReferenceLinesPlugin({
+            low: referenceLow,
+            high: referenceHigh,
+            unit,
+            strokeColor: warning,
+            bandColor: success,
+            textColor: mutedFg,
+            showReferenceBand: options?.showReferenceBand,
+            referenceBandLabel: options?.referenceBandLabel,
+          }),
+        ],
+      }
     }
 
     try {
@@ -352,10 +480,12 @@ export function OpenUiClinicalChart({
         chartInstanceRef.current = null
       }
     }
-  }, [isStreaming, referenceHigh, referenceLow, safeKind, safeLabels, safeSeries, themeRevision, unit])
+  }, [hasSecondaryAxis, isRadial, isStreaming, options, referenceHigh, referenceLow, safeKind, safeLabels, safeSeries, themeRevision, unit])
 
-  const hasRefRange = (typeof referenceLow === 'number' && Number.isFinite(referenceLow))
+  const hasRefRange = !isRadial && (
+    (typeof referenceLow === 'number' && Number.isFinite(referenceLow))
     || (typeof referenceHigh === 'number' && Number.isFinite(referenceHigh))
+  )
   const refText = useMemo(() => {
     if (!hasRefRange) return null
     const suffix = unit ? ` ${unit}` : ''
@@ -376,6 +506,11 @@ export function OpenUiClinicalChart({
           {unit ? (
             <Badge className="h-4 px-1.5 font-mono text-[10px]" variant="outline">
               {unit}
+            </Badge>
+          ) : null}
+          {hasSecondaryAxis && options?.secondaryUnit ? (
+            <Badge className="h-4 px-1.5 font-mono text-[10px]" variant="secondary">
+              右轴 {options.secondaryUnit}
             </Badge>
           ) : null}
           {refText ? (

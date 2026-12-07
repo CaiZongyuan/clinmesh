@@ -1,6 +1,26 @@
 ---
 name: clinmesh-inpatient
 description: ClinMesh 住院登记、诊断、医嘱校对执行、发药给药、检查检验、转科交接、手术、出院结算和病案审核归档 CLI 与 DSH 页面工作流。用于登记员、负责门诊医生、住院医生、病区护士及病案、药师与收费岗位的住院事实读取与已授权操作。
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles:
+  - inpatient-doctor
+  - ward-nurse
+  - medical-records
+  - pharmacist
+  - cashier
+  - registrar
+  - administrator
+spaces:
+  - clinical
+  - chat
+cliGroups:
+  - inpatient
+agentTools:
+  - tool_search
 ---
 
 # ClinMesh 住院
@@ -931,3 +951,10 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 术后语义解释沿现有生成及独立核验两个模型步骤，逐项引用核查原问题与来源；只有核验支持的解释才作为当前结果发布。规则与待办不依赖模型成功；控制拒绝、核验否决、未知请求及历史已发布结果分别表达。未知请求不自动重发，同依据成功步骤复用；原任务重新开启不重建身份或重置用量。用量的阶段、选型版本、实际使用／更正及分组费用依据触发引用来自服务端真实输入差异。
 
 归档、停止或失权后不再发起新临床分析，当前有效病例岗位通过 `drg-review-handoff` 提交 `admissionId/expectedVersion/note` 收拢已有结果及未解决责任。交接不自动解决待办、不增加出院门禁，不延长旧权限；归档后的财务或核定不能重启临床分析。重新开启同任务会清除旧轮交接标记，历史仍保留。`INPATIENT_DRG_REVIEW_STALE` 要求刷新后重新审阅，`INPATIENT_DRG_TODO_UNRESOLVED` 表示正式事实仍未消除问题；`INPATIENT_DRG_TODO_FORBIDDEN` 拒绝越岗处置。
+
+<!-- surface:builtin-only -->
+## 住院内置助手执行边界
+
+1. 使用 `tool_search` 或 `codemode`（`searchTools("inpatient ...")`）按需检索住院查询、草稿与医嘱工具。
+2. 只读查询、草稿保存与费用推演/准备工具可自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，禁止在 `codemode` 中嵌套调用，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。
+<!-- /surface:builtin-only -->

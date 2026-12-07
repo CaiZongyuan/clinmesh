@@ -1024,6 +1024,8 @@ export function HostNativeAppBlock({
                 callId={`app-${ctx.appId}-${block.id}`}
                 isStreaming={false}
                 libraryVersion={block.libraryVersion}
+                onAskAssistant={ctx.onOpenAssistant}
+                onNavigate={ctx.onNavigateWorkspace}
                 program={block.program}
                 sessionId={`app-host-${ctx.appId}`}
                 sources={block.sources}

@@ -1,11 +1,20 @@
 import type { ArtifactSource } from '@clinmesh/contracts/artifacts'
-import { OPENUI_LIBRARY_VERSION } from '@clinmesh/contracts/openui'
+import {
+  isSafeOpenUiNavPath,
+  isSupportedOpenUiLibraryVersion,
+  OPENUI_LIBRARY_VERSION,
+  type OpenUiLibraryVersion,
+} from '@clinmesh/contracts/openui'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Renderer, type OpenUIError } from '@openuidev/react-lang'
 import { AlertTriangleIcon, SparklesIcon } from 'lucide-react'
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
-import { checkOpenUiClientGuard, extractOpenUiTextSummary } from './openui-guard.ts'
-import { getClinMeshWebOpenUiLibrary } from './openui-library.tsx'
+import {
+  checkOpenUiClientGuard,
+  extractOpenUiTextSummary,
+  isSafeOpenUiAssistantPrompt,
+} from './openui-guard.ts'
+import { getClinMeshWebOpenUiLibrary, OpenUiHostActionContext } from './openui-library.tsx'
 
 export interface OpenUiWidgetRendererProps {
   readonly sessionId: string
@@ -17,6 +26,8 @@ export interface OpenUiWidgetRendererProps {
   readonly isStreaming: boolean
   readonly zh: boolean
   readonly onRuntimeError?: ((message: string | null) => void) | undefined
+  readonly onNavigate?: ((path: string) => void) | undefined
+  readonly onAskAssistant?: ((prompt: string) => void) | undefined
 }
 
 const HARD_SECURITY_CODES = new Set([
@@ -29,6 +40,9 @@ const HARD_SECURITY_CODES = new Set([
   'string-length-exceeded',
   'each-budget-exceeded',
   'nested-each-forbidden',
+  'safe-action-budget-exceeded',
+  'invalid-nav-path',
+  'invalid-assistant-prompt',
   'forbidden-markdown-fence',
   'forbidden-framing-marker',
   'forbidden-call',
@@ -47,7 +61,7 @@ const HARD_SECURITY_CODES = new Set([
 ])
 
 const BLOCK_ALL_HOST_ACTIONS = (): void => {
-  // Defense-in-depth: read-only OpenUI widgets never invoke host callbacks, URLs, or HIS writes.
+  // Defense-in-depth: read-only OpenUI widgets never invoke OpenUI engine host actions, URLs, or HIS writes.
 }
 
 interface BoundaryProps {
@@ -108,12 +122,16 @@ export function OpenUiWidgetRenderer({
   isStreaming,
   zh,
   onRuntimeError,
+  onNavigate,
+  onAskAssistant,
 }: OpenUiWidgetRendererProps): React.JSX.Element {
-  const library = useMemo(() => getClinMeshWebOpenUiLibrary(), [])
+  const effectiveVersion: OpenUiLibraryVersion = isSupportedOpenUiLibraryVersion(libraryVersion)
+    ? libraryVersion
+    : OPENUI_LIBRARY_VERSION
+  const library = useMemo(() => getClinMeshWebOpenUiLibrary(effectiveVersion), [effectiveVersion])
   const lastValidProgramRef = useRef<string>('')
   const instanceKey = `${sessionId}:${callId}`
 
-  // Reset cached preview if widget identity changes
   const prevInstanceKeyRef = useRef(instanceKey)
   if (prevInstanceKeyRef.current !== instanceKey) {
     prevInstanceKeyRef.current = instanceKey
@@ -174,6 +192,23 @@ export function OpenUiWidgetRenderer({
     onRuntimeError?.(msg)
   }, [onRuntimeError])
 
+  const hostActions = useMemo(() => ({
+    onNavigate: onNavigate
+      ? (path: string) => {
+          if (isSafeOpenUiNavPath(path)) {
+            onNavigate(path)
+          }
+        }
+      : undefined,
+    onAskAssistant: onAskAssistant
+      ? (prompt: string) => {
+          if (isSafeOpenUiAssistantPrompt(prompt)) {
+            onAskAssistant(prompt)
+          }
+        }
+      : undefined,
+  }), [onAskAssistant, onNavigate])
+
   // Unsupported libraryVersion: downgrade safely to plain-text structured summary
   if (guard.unsupportedVersion) {
     const fallbackSummary = extractOpenUiTextSummary(program, title, sources, zh)
@@ -233,18 +268,20 @@ export function OpenUiWidgetRenderer({
       data-cm-openui-root={instanceKey}
       data-cm-openui-state={isStreaming ? 'streaming' : 'ready'}
     >
-      <OpenUiErrorBoundary onError={handleBoundaryError} resetKey={`${instanceKey}:${effectiveProgram.length}`} zh={zh}>
-        <Renderer
-          isStreaming={isStreaming}
-          key={instanceKey}
-          library={library}
-          onAction={BLOCK_ALL_HOST_ACTIONS}
-          onError={handleRendererErrors}
-          publishObservability={false}
-          response={effectiveProgram}
-          toolProvider={null}
-        />
-      </OpenUiErrorBoundary>
+      <OpenUiHostActionContext.Provider value={hostActions}>
+        <OpenUiErrorBoundary onError={handleBoundaryError} resetKey={`${instanceKey}:${effectiveProgram.length}`} zh={zh}>
+          <Renderer
+            isStreaming={isStreaming}
+            key={instanceKey}
+            library={library}
+            onAction={BLOCK_ALL_HOST_ACTIONS}
+            onError={handleRendererErrors}
+            publishObservability={false}
+            response={effectiveProgram}
+            toolProvider={null}
+          />
+        </OpenUiErrorBoundary>
+      </OpenUiHostActionContext.Provider>
     </div>
   )
 }

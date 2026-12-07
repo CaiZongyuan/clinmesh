@@ -1,6 +1,21 @@
 ---
 name: clinmesh-registration
 description: ClinMesh registrar CLI workflows for finding or creating synthetic patients, registering outpatient visits, and starting a ready Synthetic Case Instance. Use for registrar work and the registration-to-triage handoff.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles:
+  - registrar
+  - administrator
+spaces:
+  - clinical
+cliGroups:
+  - patient
+  - registration
+  - identity-quarantine
+agentTools: []
 ---
 
 # ClinMesh Registration

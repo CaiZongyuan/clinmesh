@@ -1286,10 +1286,15 @@ export function ChatSpace({
                               return (
                                 <GenerativeWidgetCard
                                   block={block}
+                                  onAskAssistant={(prompt) => {
+                                    setComposerText(prompt)
+                                    focusComposer()
+                                  }}
                                   onAskFix={(prompt) => {
                                     setComposerText(prompt)
                                     focusComposer()
                                   }}
+                                  onNavigate={onNavigate}
                                   onOpenArtifact={handleOpenArtifact}
                                   presentationEnabled={effectivePresentationEnabled}
                                   sessionId={selectedSessionId}

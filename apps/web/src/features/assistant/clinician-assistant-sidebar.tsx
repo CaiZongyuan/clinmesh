@@ -889,10 +889,15 @@ export function ClinicianAssistantSidebar({
                             return (
                               <GenerativeWidgetCard
                                 block={block}
+                                onAskAssistant={(prompt) => {
+                                  setComposerText(prompt)
+                                  focusComposer()
+                                }}
                                 onAskFix={(prompt) => {
                                   setComposerText(prompt)
                                   focusComposer()
                                 }}
+                                onNavigate={path => { void navigate({ to: path }) }}
                                 onOpenArtifact={handleOpenArtifact}
                                 onOpenInFullChat={() => handleOpenInFullChat()}
                                 presentationEnabled={effectivePresentationEnabled}

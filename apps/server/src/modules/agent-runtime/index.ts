@@ -81,12 +81,27 @@ export {
   type VerifiedArtifactReceipt,
   type VerifiedWidgetReceipt,
 } from './domain/agent-presentation-tools.ts'
+export { CLINICAL_PLAYBOOK_IDS } from './domain/clinical-playbooks.ts'
 export {
-  CLINICAL_PLAYBOOK_BY_ID,
-  CLINICAL_PLAYBOOK_CATALOG,
-  getClinicalPlaybookById,
-  listClinicalPlaybooks,
-} from './domain/clinical-playbooks.ts'
+  filterSkillMarkdownBySurface,
+  parsePlatformSkillDocument,
+  parsePlatformSkillFrontmatter,
+  PlatformSkillRegistry,
+  splitMarkdownH2Sections,
+  type ParsedPlatformSkill,
+  type RawPlatformSkillInput,
+} from './domain/platform-skill-parser.ts'
+export {
+  getDefaultPlatformSkillRegistry,
+  getRuntimeClinicalPlaybookById as getClinicalPlaybookById,
+  listRuntimeClinicalPlaybooks as listClinicalPlaybooks,
+  loadPlatformSkillRegistryFromDir,
+  resetPlatformSkillRegistryCache,
+} from './infra/platform-skill-loader.ts'
+export {
+  createPlatformSkillToolsBundle,
+  type PlatformSkillToolsBundle,
+} from './application/platform-skill-tools.ts'
 export {
   buildClinMeshOpenUiGuideline,
   getClinMeshServerOpenUiLibrary,

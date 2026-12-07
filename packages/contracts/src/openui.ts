@@ -299,7 +299,7 @@ export type OpenUiSelectOption = z.infer<typeof openUiSelectOptionSchema>
 
 export const openUiKeyValueItemSchema = z.object({
   label: z.string(),
-  value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+  value: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
   unit: z.string().optional(),
   tone: openUiToneSchema.optional(),
   mono: z.boolean().optional(),

@@ -2,17 +2,19 @@ import { utf8ByteLength, type ArtifactSource } from '@clinmesh/contracts/artifac
 import {
   CLINMESH_OPENUI_ALLOWED_ACTION_SET,
   CLINMESH_OPENUI_ALLOWED_ACTION_STEP_SET,
-  CLINMESH_OPENUI_ALLOWED_COMPONENT_SET,
   CLINMESH_OPENUI_ALLOWED_FUNCTION_SET,
   CLINMESH_OPENUI_FORBIDDEN_CALL_SET,
   CLINMESH_OPENUI_FORBIDDEN_LEGACY_ACTION_TYPES,
   CLINMESH_OPENUI_FORBIDDEN_MEMBER_FIELDS,
   CLINMESH_OPENUI_FORBIDDEN_RAW_RULES,
   CLINMESH_OPENUI_FORBIDDEN_STRING_RULES,
-  isSupportedOpenUiLibraryVersion,
+  CLINMESH_OPENUI_SAFE_ACTION_COMPONENT_SET,
   OPENUI_BUDGETS,
   OPENUI_LIBRARY_VERSION,
   SUPPORTED_OPENUI_LIBRARY_VERSIONS,
+  getOpenUiAllowedComponentsForVersion,
+  isSafeOpenUiNavPath,
+  isSupportedOpenUiLibraryVersion,
 } from '@clinmesh/contracts/openui'
 import {
   autoClose,
@@ -40,6 +42,7 @@ const ALLOWED_LOCAL_ACTION_STEP_TYPES = new Set(['set', 'reset'])
 interface GuardCounters {
   astNodeCount: number
   eachCallCount: number
+  safeActionCount: number
 }
 
 function validateButtonActionNode(
@@ -77,9 +80,75 @@ function validateButtonActionNode(
   }
 }
 
+function validateNavPathNode(
+  pathNode: ASTNode | undefined,
+  statementId: string,
+  issues: OpenUiClientGuardIssue[],
+): void {
+  if (!pathNode) {
+    issues.push({
+      code: 'invalid-nav-path',
+      message: 'NavButton 缺少安全站内路径参数。',
+      statementId,
+    })
+    return
+  }
+  if (pathNode.k === 'Str') {
+    if (!isSafeOpenUiNavPath(pathNode.v)) {
+      issues.push({
+        code: 'invalid-nav-path',
+        message: `NavButton 路径 "${pathNode.v}" 不在站内安全白名单内。`,
+        statementId,
+      })
+    }
+    return
+  }
+  if (pathNode.k === 'Ternary') {
+    validateNavPathNode(pathNode.then, statementId, issues)
+    validateNavPathNode(pathNode.else, statementId, issues)
+    return
+  }
+  issues.push({
+    code: 'invalid-nav-path',
+    message: 'NavButton 路径必须为静态安全站内路径字符串。',
+    statementId,
+  })
+}
+
+function validateAssistantPromptNode(
+  promptNode: ASTNode | undefined,
+  statementId: string,
+  issues: OpenUiClientGuardIssue[],
+): void {
+  if (!promptNode) {
+    issues.push({
+      code: 'invalid-assistant-prompt',
+      message: 'AskAssistantButton 缺少提示文本参数。',
+      statementId,
+    })
+    return
+  }
+  if (promptNode.k === 'Str') {
+    const text = promptNode.v.trim()
+    if (text.length === 0 || text.length > OPENUI_BUDGETS.maxAssistantPromptChars) {
+      issues.push({
+        code: 'invalid-assistant-prompt',
+        message: `AskAssistantButton 提示词长度需在 1–${OPENUI_BUDGETS.maxAssistantPromptChars} 字符内。`,
+        statementId,
+      })
+    }
+    return
+  }
+  if (promptNode.k === 'Ternary') {
+    validateAssistantPromptNode(promptNode.then, statementId, issues)
+    validateAssistantPromptNode(promptNode.else, statementId, issues)
+  }
+}
+
 function inspectNode(
   node: ASTNode,
   statementId: string,
+  allowedComponents: ReadonlySet<string>,
   depth: number,
   eachDepth: number,
   counters: GuardCounters,
@@ -146,7 +215,7 @@ function inspectNode(
         })
       }
       for (const el of node.els) {
-        inspectNode(el, statementId, depth + 1, eachDepth, counters, issues)
+        inspectNode(el, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
       }
       break
     }
@@ -163,7 +232,7 @@ function inspectNode(
             statementId,
           })
         }
-        inspectNode(val, statementId, depth + 1, eachDepth, counters, issues)
+        inspectNode(val, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
       }
       break
     }
@@ -204,34 +273,51 @@ function inspectNode(
           }
         }
       } else if (
-        !CLINMESH_OPENUI_ALLOWED_COMPONENT_SET.has(name)
+        !allowedComponents.has(name)
         && !CLINMESH_OPENUI_ALLOWED_ACTION_SET.has(name)
       ) {
         issues.push({
           code: node.fn ? 'disallowed-function' : 'unknown-component',
-          message: `未在 ClinMesh 智能视图白名单中注册的调用 "${name}"。`,
+          message: `未在当前智能视图白名单中注册的调用 "${name}"。`,
           statementId,
         })
       }
       if (name === 'Button' && node.args.length >= 2 && node.args[1] !== undefined) {
         validateButtonActionNode(node.args[1], statementId, issues)
       }
+      if (CLINMESH_OPENUI_SAFE_ACTION_COMPONENT_SET.has(name) && allowedComponents.has(name)) {
+        counters.safeActionCount += 1
+        if (counters.safeActionCount > OPENUI_BUDGETS.maxSafeActionButtons) {
+          if (!issues.some(i => i.code === 'safe-action-budget-exceeded')) {
+            issues.push({
+              code: 'safe-action-budget-exceeded',
+              message: `NavButton 与 AskAssistantButton 总数超过上限（${OPENUI_BUDGETS.maxSafeActionButtons}）。`,
+              statementId,
+            })
+          }
+        }
+        if (name === 'NavButton') {
+          validateNavPathNode(node.args[1], statementId, issues)
+        } else if (name === 'AskAssistantButton') {
+          validateAssistantPromptNode(node.args[1], statementId, issues)
+        }
+      }
       for (const arg of node.args) {
-        inspectNode(arg, statementId, depth + 1, nextEachDepth, counters, issues)
+        inspectNode(arg, statementId, allowedComponents, depth + 1, nextEachDepth, counters, issues)
       }
       break
     }
     case 'BinOp':
-      inspectNode(node.left, statementId, depth + 1, eachDepth, counters, issues)
-      inspectNode(node.right, statementId, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.left, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.right, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
       break
     case 'UnaryOp':
-      inspectNode(node.operand, statementId, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.operand, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
       break
     case 'Ternary':
-      inspectNode(node.cond, statementId, depth + 1, eachDepth, counters, issues)
-      inspectNode(node.then, statementId, depth + 1, eachDepth, counters, issues)
-      inspectNode(node.else, statementId, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.cond, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.then, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.else, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
       break
     case 'Member':
       if (CLINMESH_OPENUI_FORBIDDEN_MEMBER_FIELDS.has(node.field)) {
@@ -241,18 +327,26 @@ function inspectNode(
           statementId,
         })
       }
-      inspectNode(node.obj, statementId, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.obj, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
       break
     case 'Index':
-      inspectNode(node.obj, statementId, depth + 1, eachDepth, counters, issues)
-      inspectNode(node.index, statementId, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.obj, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.index, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
       break
     case 'Assign':
-      inspectNode(node.value, statementId, depth + 1, eachDepth, counters, issues)
+      inspectNode(node.value, statementId, allowedComponents, depth + 1, eachDepth, counters, issues)
+      break
+    case 'Ref':
+      if (CLINMESH_OPENUI_FORBIDDEN_CALL_SET.has(node.n)) {
+        issues.push({
+          code: 'forbidden-call',
+          message: `禁止调用受限组件或动作 "${node.n}"。`,
+          statementId,
+        })
+      }
       break
     case 'Bool':
     case 'Null':
-    case 'Ref':
     case 'Ph':
     case 'StateRef':
       break
@@ -261,8 +355,8 @@ function inspectNode(
 
 /**
  * Defense-in-depth client-side AST/allowlist/budget guard before mounting `@openuidev/react-lang`.
- * Ensures replayed or partially streamed programs never invoke disallowed components,
- * network actions, HTML/URI payloads, or oversized AST trees.
+ * Enforces version-scoped component allowlists, safe NavButton/AskAssistantButton bounds,
+ * and rejects disallowed network actions, HTML/URI payloads, or oversized AST trees.
  */
 export function checkOpenUiClientGuard(
   program: string,
@@ -323,8 +417,9 @@ export function checkOpenUiClientGuard(
     }
   }
 
+  const allowedComponents = getOpenUiAllowedComponentsForVersion(libraryVersion)
   const source = mode === 'partial' ? autoClose(program).text : program
-  const counters: GuardCounters = { astNodeCount: 0, eachCallCount: 0 }
+  const counters: GuardCounters = { astNodeCount: 0, eachCallCount: 0, safeActionCount: 0 }
   try {
     const tokens = tokenize(source)
     const statements = split(tokens)
@@ -336,9 +431,29 @@ export function checkOpenUiClientGuard(
     } else {
       const astById = new Map<string, ASTNode>()
       for (const stmt of statements) {
+        for (const tok of stmt.tokens) {
+          if (typeof tok.v !== 'string') continue
+          if ((tok.t === 17 || tok.t === 35) && CLINMESH_OPENUI_FORBIDDEN_CALL_SET.has(tok.v)) {
+            issues.push({
+              code: 'forbidden-call',
+              message: `禁止调用受限组件或动作 "${tok.v}"。`,
+              statementId: stmt.id,
+            })
+          } else if (tok.t === 14) {
+            for (const rule of CLINMESH_OPENUI_FORBIDDEN_STRING_RULES) {
+              if (rule.regex.test(tok.v)) {
+                issues.push({
+                  code: rule.code,
+                  message: `检测到受禁内容：${rule.label}。`,
+                  statementId: stmt.id,
+                })
+              }
+            }
+          }
+        }
         const ast = parseExpression(stmt.tokens)
         astById.set(stmt.id, ast)
-        inspectNode(ast, stmt.id, 1, 0, counters, issues)
+        inspectNode(ast, stmt.id, allowedComponents, 1, 0, counters, issues)
       }
       if (mode === 'final') {
         const rootStmt = statements.find(s => s.id === 'root') ?? statements.find(s => !s.id.startsWith('$'))
@@ -400,6 +515,13 @@ export function isSafeOpenUiActionPlan(value: unknown): value is ActionPlan {
   })
 }
 
+export function isSafeOpenUiAssistantPrompt(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false
+  const text = raw.trim()
+  if (text.length === 0 || text.length > OPENUI_BUDGETS.maxAssistantPromptChars) return false
+  return !CLINMESH_OPENUI_FORBIDDEN_STRING_RULES.some(rule => rule.regex.test(text))
+}
+
 function readAstString(node: ASTNode | undefined): string | null {
   if (!node) return null
   if (node.k === 'Str') return node.v
@@ -413,7 +535,7 @@ function collectSummaryLines(
   depth: number,
   budget: { nodes: number },
 ): void {
-  if (lines.length >= 40 || depth > OPENUI_BUDGETS.maxNestingDepth) return
+  if (lines.length >= 48 || depth > OPENUI_BUDGETS.maxNestingDepth) return
   budget.nodes += 1
   if (budget.nodes > OPENUI_BUDGETS.maxAstNodes) return
   if (node.k === 'Comp') {
@@ -433,6 +555,43 @@ function collectSummaryLines(
       const unit = readAstString(node.args[2])
       if (label && value) {
         lines.push(`${label}: ${value}${unit ? ` ${unit}` : ''}`)
+      }
+    } else if (name === 'Progress') {
+      const label = readAstString(node.args[0])
+      const value = readAstString(node.args[1])
+      const display = readAstString(node.args[3])
+      if (label) {
+        lines.push(`[进度] ${label}: ${display ?? value ?? ''}`)
+      }
+    } else if (name === 'EvidenceCard') {
+      const title = readAstString(node.args[0])
+      const source = readAstString(node.args[1])
+      const summary = readAstString(node.args[2])
+      if (title) {
+        lines.push(`[循证证据] ${title}${source ? ` (${source})` : ''}${summary ? ` — ${summary}` : ''}`)
+      }
+    } else if (name === 'TabItem' || name === 'AccordionItem') {
+      const label = readAstString(node.args[1])
+      if (label) lines.push(`## ${label}`)
+    } else if (name === 'KeyValue') {
+      const itemsNode = node.args[0]
+      if (itemsNode?.k === 'Arr') {
+        for (const item of itemsNode.els.slice(0, 12)) {
+          if (item.k !== 'Obj') continue
+          const lbl = readAstString(item.entries.find(([k]) => k === 'label')?.[1])
+          const valNode = item.entries.find(([k]) => k === 'value')?.[1]
+          const val = valNode?.k === 'Null' ? '暂无记录' : readAstString(valNode)
+          if (lbl) lines.push(`${lbl}: ${val ?? '暂无记录'}`)
+        }
+      }
+    } else if (name === 'List') {
+      const itemsNode = node.args[0]
+      if (itemsNode?.k === 'Arr') {
+        for (const item of itemsNode.els.slice(0, 12)) {
+          if (item.k !== 'Obj') continue
+          const ttl = readAstString(item.entries.find(([k]) => k === 'title')?.[1])
+          if (ttl) lines.push(`- ${ttl}`)
+        }
       }
     } else if (name === 'Chart') {
       const title = readAstString(node.args[0])

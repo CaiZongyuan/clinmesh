@@ -1,6 +1,7 @@
 import { readdir, readFile as readTextFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ALL_PLATFORM_SKILL_IDS, HIS_SKILL_IDS, PLATFORM_DOMAIN_SKILL_IDS, platformSkillFrontmatterSchema } from '@clinmesh/contracts/platform-skills'
 import { prescriptionConflictReasonSchema } from '@clinmesh/contracts/his'
 import { excludedHisRoutes, getHisOperation, hisOperationErrorSchema, listHisOperations } from '@clinmesh/contracts/his-operations'
 import { type Command, type Option } from 'commander'
@@ -688,8 +689,39 @@ function commandLines(markdown: string): string[] {
   return commands
 }
 
+function splitShellWords(line: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current)
+        current = ''
+      }
+      continue
+    }
+    current += ch
+  }
+  if (current.length > 0) tokens.push(current)
+  return tokens
+}
+
 function inspectExample(program: Command, line: string) {
-  const words = line.split(/\s+/).slice(1)
+  const words = splitShellWords(line).slice(1)
   const path: string[] = []
   let command = program
   let index = 0
@@ -936,10 +968,12 @@ describe('ClinMesh CLI Agent Skills', () => {
 
   it('keeps every documented clinical command on a real Catalog path', async () => {
     const skillsRoot = resolve(import.meta.dirname, '../skills')
-    const skillNames = (await readdir(skillsRoot, { withFileTypes: true }))
+    const allSkillNames = (await readdir(skillsRoot, { withFileTypes: true }))
       .filter(entry => entry.isDirectory() && entry.name.startsWith('clinmesh-'))
       .map(entry => entry.name)
       .toSorted()
+    expect(allSkillNames).toEqual([...ALL_PLATFORM_SKILL_IDS].toSorted())
+    const skillNames = allSkillNames.filter(name => (HIS_SKILL_IDS as readonly string[]).includes(name))
     expect(skillNames).toEqual(expectedSkills)
 
     const sharedPaths = ['auth login', 'auth logout', 'auth role use', 'auth status', 'context show', 'operations list', 'operations schema']
@@ -1405,5 +1439,82 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
     'inpatient.surgery.execute',
   ]) {
     expect(getHisOperation(opId).risk, opId).toBe('high-risk-write')
+  }
+})
+
+function parseSkillFrontmatterMinimal(markdown: string): Record<string, unknown> {
+  const match = /^---\n([\s\S]*?)\n---\n?/.exec(markdown)
+  if (!match) throw new Error('Missing YAML frontmatter')
+  const raw: Record<string, unknown> = {}
+  let currentKey: string | null = null
+  let currentObj: Record<string, string> | null = null
+  const unquote = (s: string) => {
+    const t = s.trim()
+    return (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")) ? t.slice(1, -1) : t
+  }
+  for (const line of (match[1] ?? '').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('#')) continue
+    const nested = /^ {4}([a-zA-Z0-9_-]+):\s*(.*)$/.exec(line)
+    if (nested && currentKey && currentObj) {
+      currentObj[nested[1]!] = unquote(nested[2] ?? '')
+      continue
+    }
+    const item = /^ {2}-\s+(.*)$/.exec(line)
+    if (item && currentKey) {
+      const arr = Array.isArray(raw[currentKey]) ? (raw[currentKey] as unknown[]) : []
+      raw[currentKey] = arr
+      const kv = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(item[1]!.trim())
+      if (kv && currentKey === 'references') {
+        const obj: Record<string, string> = { [kv[1]!]: unquote(kv[2] ?? '') }
+        arr.push(obj)
+        currentObj = obj
+      } else {
+        currentObj = null
+        arr.push(unquote(item[1]!))
+      }
+      continue
+    }
+    const top = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(line)
+    if (top) {
+      currentKey = top[1]!
+      currentObj = null
+      const v = top[2]!.trim()
+      raw[currentKey] = v === '' || v === '[]'
+        ? []
+        : currentKey === 'version' && /^\d+$/.test(v)
+          ? Number.parseInt(v, 10)
+          : unquote(v)
+    }
+  }
+  return raw
+}
+
+it('validates extended frontmatter, reference files, and CLI command drift across all 15 Platform Skills', async () => {
+  const skillsRoot = resolve(import.meta.dirname, '../skills')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+
+  // 1. Validate extended frontmatter + referenced docs on ALL 15 skills
+  const coveredPlatformCliGroups = new Set<string>()
+  for (const skillId of ALL_PLATFORM_SKILL_IDS) {
+    const markdown = await readFile(resolve(skillsRoot, skillId, 'SKILL.md'), 'utf8')
+    const fm = platformSkillFrontmatterSchema.parse(parseSkillFrontmatterMinimal(markdown))
+    expect(fm.name).toBe(skillId)
+    for (const ref of fm.references) {
+      const refText = await readFile(resolve(skillsRoot, skillId, ref.path), 'utf8')
+      expect(refText.trim().length, `${skillId}/${ref.path} must not be empty`).toBeGreaterThan(20)
+    }
+    if ((PLATFORM_DOMAIN_SKILL_IDS as readonly string[]).includes(skillId)) {
+      const commands = commandLines(markdown)
+      for (const line of commands) {
+        const inspected = inspectExample(program, line)
+        const group = inspected.commandPath.split(' ')[0]
+        if (group) coveredPlatformCliGroups.add(group)
+      }
+    }
+  }
+
+  // 2. Reverse coverage: all 9 platform CLI groups must be covered by the 6 new Platform Domain skills
+  for (const requiredGroup of ['data', 'clinical', 'analytics', 'research', 'retrieval', 'radar', 'compute', 'apps', 'automation']) {
+    expect(coveredPlatformCliGroups.has(requiredGroup), `Platform CLI group "${requiredGroup}" missing from Platform Skills`).toBe(true)
   }
 })

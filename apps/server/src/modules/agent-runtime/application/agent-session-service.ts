@@ -50,6 +50,11 @@ import {
   createResearchRadarWikiToolsBundle,
   type ResearchRadarWikiToolsBundle,
 } from './research-radar-wiki-tools.ts'
+import {
+  createPlatformSkillToolsBundle,
+  type PlatformSkillToolsBundle,
+} from './platform-skill-tools.ts'
+import { getDefaultPlatformSkillRegistry } from '../infra/platform-skill-loader.ts'
 import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import {
@@ -1264,6 +1269,7 @@ export class AgentSessionService {
   readonly #retrievalAutomationBundle: RetrievalAutomationToolsBundle
   readonly #computeBundle: ComputeToolsBundle
   readonly #clinicalDataBundle: ClinicalDataToolsBundle
+  readonly #platformSkillBundle: PlatformSkillToolsBundle
   readonly #devReflection: DevReflectionRuntime
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
@@ -1314,6 +1320,7 @@ export class AgentSessionService {
     retrievalAutomationBundle: RetrievalAutomationToolsBundle,
     computeBundle: ComputeToolsBundle,
     clinicalDataBundle: ClinicalDataToolsBundle,
+    platformSkillBundle: PlatformSkillToolsBundle,
     devReflection: DevReflectionRuntime,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
@@ -1355,6 +1362,7 @@ export class AgentSessionService {
     this.#retrievalAutomationBundle = retrievalAutomationBundle
     this.#computeBundle = computeBundle
     this.#clinicalDataBundle = clinicalDataBundle
+    this.#platformSkillBundle = platformSkillBundle
     this.#devReflection = devReflection
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
@@ -1560,6 +1568,17 @@ export class AgentSessionService {
             patientId: meta.patientId,
             encounterId: meta.encounterId,
           }
+        },
+      })
+
+      const platformSkillBundle = createPlatformSkillToolsBundle({
+        registry: getDefaultPlatformSkillRegistry(),
+        resolveRoleCode: async (conversationId) => {
+          const liveActor = activeActorContextByConversation.get(conversationId)
+          if (liveActor?.roleCode) return liveActor.roleCode
+          if (harnessRef === undefined) return undefined
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
+          return meta?.roleCode
         },
       })
 
@@ -1961,6 +1980,7 @@ export class AgentSessionService {
       retrievalAutomationBundle.extension,
       computeBundle.extension,
       clinicalDataBundle.extension,
+      platformSkillBundle.extension,
     ]) {
       registry.install(ext)
     }
@@ -2030,6 +2050,7 @@ export class AgentSessionService {
         retrievalAutomationBundle,
         computeBundle,
         clinicalDataBundle,
+        platformSkillBundle,
         devReflection,
         httpDispatcherRef,
         mirageBridgeRef,
@@ -2177,6 +2198,7 @@ export class AgentSessionService {
       ...(automationActive ? this.#retrievalAutomationBundle.automationTools : []),
       ...(computeActive ? this.#computeBundle.tools : []),
       ...(clinicalDataActive ? this.#clinicalDataBundle.tools : []),
+      ...this.#platformSkillBundle.tools,
       ...roleHisTools,
     ]
     const extensions: readonly Extension[] = [
@@ -2193,6 +2215,7 @@ export class AgentSessionService {
       ...(retrievalActive || automationActive ? [this.#retrievalAutomationBundle.extension] : []),
       ...(computeActive ? [this.#computeBundle.extension] : []),
       ...(clinicalDataActive ? [this.#clinicalDataBundle.extension] : []),
+      this.#platformSkillBundle.extension,
     ]
     const presentationGuidance = presentationActive
       ? [
@@ -2207,6 +2230,10 @@ export class AgentSessionService {
       ? this.#retrievalAutomationBundle.buildSystemPromptGuidance({ retrievalActive, automationActive })
       : ''
     const domainGuidanceParts = [
+      this.#platformSkillBundle.buildSystemPromptGuidance({
+        roleCode: meta.roleCode,
+        currentSpace: platformView?.space,
+      }),
       ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
       ...(dataStudioActive
         ? [this.#dataStudioBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]

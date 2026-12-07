@@ -1,18 +1,30 @@
 import {
   CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS,
   OPENUI_BUDGETS,
+  OPENUI_LIBRARY_V1,
   OPENUI_LIBRARY_VERSION,
   createClinMeshOpenUiContainerSchemas,
   createClinMeshOpenUiLeafSchemas,
+  isSafeOpenUiNavPath,
   type OpenUiCalloutTone,
+  type OpenUiChartKind,
+  type OpenUiChartOptionsV2,
   type OpenUiGap,
+  type OpenUiLibraryVersion,
   type OpenUiTone,
 } from '@clinmesh/contracts/openui'
+import {
+  Accordion,
+  AccordionItem,
+  AccordionPanel,
+  AccordionTrigger,
+} from '@clinmesh/ui/components/accordion'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
+import { Progress } from '@clinmesh/ui/components/progress'
 import {
   Select,
   SelectContent,
@@ -30,6 +42,7 @@ import {
   TableHeader,
   TableRow,
 } from '@clinmesh/ui/components/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import {
   action,
   createLibrary,
@@ -43,14 +56,24 @@ import {
 } from '@openuidev/react-lang'
 import {
   AlertTriangleIcon,
+  ArrowUpRightIcon,
+  BookOpenIcon,
   CheckCircle2Icon,
   CircleAlertIcon,
   InfoIcon,
+  MessageSquarePlusIcon,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { createContext, useContext, useMemo, useState } from 'react'
 import { z } from 'zod'
 import { OpenUiClinicalChart } from './openui-chart.tsx'
-import { isSafeOpenUiActionPlan } from './openui-guard.ts'
+import { isSafeOpenUiActionPlan, isSafeOpenUiAssistantPrompt } from './openui-guard.ts'
+
+export interface OpenUiHostActionHandlers {
+  readonly onNavigate?: ((path: string) => void) | undefined
+  readonly onAskAssistant?: ((prompt: string) => void) | undefined
+}
+
+export const OpenUiHostActionContext = createContext<OpenUiHostActionHandlers>({})
 
 const GAP_CLASS: Readonly<Record<OpenUiGap, string>> = {
   xs: 'gap-1.5',
@@ -91,6 +114,22 @@ const TIMELINE_DOT_CLASS: Readonly<Record<OpenUiTone, string>> = {
   success: 'border-success bg-success',
   warning: 'border-warning bg-warning',
   destructive: 'border-destructive bg-destructive',
+}
+
+const JURISDICTION_LABELS: Readonly<Record<string, string>> = {
+  'cn-guideline': '中国指南',
+  'intl-guideline': '国际指南',
+  pubmed: 'PubMed',
+  preprint: '预印本',
+  'fda-label': '药品说明书',
+  'clinical-trial': '临床试验',
+  'local-wiki': '工作区 Wiki',
+}
+
+const FIREWALL_LABELS: Readonly<Record<string, { label: string; tone: OpenUiTone }>> = {
+  'exploratory-research': { label: '探索性科研层 · 不改写临床规则', tone: 'warning' },
+  'verified-guideline': { label: '已核验指南参考 · 需结合个体病情', tone: 'info' },
+  'reference-only': { label: '仅供教学与辅助参考', tone: 'muted' },
 }
 
 const ABNORMAL_FLAG_HIGH_RE = /^(?:偏高|升高|高于上限|异常偏高|危急|危急高|高|↑|H|HH|High|Critical|Abnormal)$/i
@@ -180,14 +219,43 @@ function renderTableCellValue(
   return <span className={numeric ? 'font-mono tabular-nums' : undefined}>{text}</span>
 }
 
-function buildClinMeshWebOpenUiLibrary(): Required<Library> {
+interface ParsedElementLike {
+  readonly type?: string
+  readonly typeName?: string
+  readonly props?: Record<string, unknown>
+}
+
+function asElementList(raw: unknown, expectedType: string, limit: number): ParsedElementLike[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .slice(0, limit)
+    .filter((entry): entry is ParsedElementLike => (
+      typeof entry === 'object'
+      && entry !== null
+      && (entry as ParsedElementLike).type === 'element'
+      && (entry as ParsedElementLike).typeName === expectedType
+    ))
+}
+
+function buildClinMeshWebOpenUiLibrary(version: OpenUiLibraryVersion): Required<Library> {
+  const reactiveHelper = <T extends z.ZodType>(schema: T): T => reactive(schema) as unknown as T
   const leafSchemas = createClinMeshOpenUiLeafSchemas({
-    markReactive: <T extends z.ZodType>(schema: T): T => reactive(schema) as unknown as T,
+    markReactive: reactiveHelper,
     actionSchema: action(),
+    version,
   })
   const childNodeSchema = z.any()
   tagSchemaId(childNodeSchema, 'Component')
-  const containerSchemas = createClinMeshOpenUiContainerSchemas(childNodeSchema)
+  const tabItemRefSchema = z.any()
+  tagSchemaId(tabItemRefSchema, 'TabItem')
+  const accordionItemRefSchema = z.any()
+  tagSchemaId(accordionItemRefSchema, 'AccordionItem')
+  const containerSchemas = createClinMeshOpenUiContainerSchemas({
+    childRef: childNodeSchema,
+    tabItemRef: tabItemRefSchema,
+    accordionItemRef: accordionItemRefSchema,
+    markReactive: reactiveHelper,
+  })
 
   const Col = defineComponent({
     name: 'Col',
@@ -396,11 +464,13 @@ function buildClinMeshWebOpenUiLibrary(): Required<Library> {
     description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Chart,
     component: ({ props }) => {
       const isStreaming = useIsStreaming()
+      const chartOptions = ('options' in props ? (props as { options?: OpenUiChartOptionsV2 }).options : undefined)
       return (
         <OpenUiClinicalChart
           isStreaming={isStreaming}
-          kind={props.kind}
+          kind={props.kind as OpenUiChartKind}
           labels={props.labels}
+          options={chartOptions}
           referenceHigh={props.referenceHigh}
           referenceLow={props.referenceLow}
           series={props.series}
@@ -706,45 +776,423 @@ function buildClinMeshWebOpenUiLibrary(): Required<Library> {
     },
   })
 
+  const v1Components = [
+    Col,
+    Row,
+    Grid,
+    CardComp,
+    Title,
+    Text,
+    Caption,
+    BadgeComp,
+    Divider,
+    Callout,
+    Metric,
+    Chart,
+    TableComp,
+    Timeline,
+    SelectComp,
+    SliderComp,
+    CheckboxComp,
+    ButtonComp,
+  ]
+
+  if (version === OPENUI_LIBRARY_V1) {
+    return createLibrary({
+      id: OPENUI_LIBRARY_V1,
+      root: 'Col',
+      components: v1Components,
+      componentGroups: [
+        {
+          name: 'Layout & Typography',
+          components: ['Col', 'Row', 'Grid', 'Card', 'Title', 'Text', 'Caption', 'Badge', 'Divider', 'Callout', 'Metric'],
+        },
+        { name: 'Clinical Data Display', components: ['Chart', 'Table', 'Timeline'] },
+        { name: 'Local Read-Only Controls', components: ['Select', 'Slider', 'Checkbox', 'Button'] },
+      ],
+    })
+  }
+
+  // ── cm-openui-v2 Components ───────────────────────────────────────────────
+
+  const TabItemComp = defineComponent({
+    name: 'TabItem',
+    props: containerSchemas.TabItem,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.TabItem,
+    component: ({ props, renderNode }) => (
+      <div className="space-y-2.5" data-cm-openui-node="TabItem" data-tab-value={props.value}>
+        {renderNode(props.children)}
+      </div>
+    ),
+  })
+
+  const TabsComp = defineComponent({
+    name: 'Tabs',
+    props: containerSchemas.Tabs,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Tabs,
+    component: ({ props, renderNode, statementId }) => {
+      const items = asElementList(props.items, 'TabItem', OPENUI_BUDGETS.maxTabItems)
+      const tabEntries = items.map((el, idx) => {
+        const p = el.props ?? {}
+        const value = typeof p.value === 'string' && p.value.length > 0 ? p.value : `tab-${idx}`
+        const label = typeof p.label === 'string' && p.label.length > 0 ? p.label : value
+        const badge = typeof p.badge === 'string' && p.badge.length > 0 ? p.badge : undefined
+        return { value, label, badge, children: p.children }
+      })
+      const firstValue = tabEntries[0]?.value ?? ''
+      const reactiveBound = props.value !== undefined
+      const field = useStateField(statementId ?? 'tabs', props.value ?? firstValue)
+      const [localTab, setLocalTab] = useState(firstValue)
+      const activeValue = reactiveBound
+        ? (typeof field.value === 'string' && tabEntries.some(t => t.value === field.value) ? field.value : firstValue)
+        : (tabEntries.some(t => t.value === localTab) ? localTab : firstValue)
+      const variant = props.variant === 'line' ? 'line' : 'default'
+
+      if (tabEntries.length === 0) return null
+
+      return (
+        <Tabs
+          className="min-w-0"
+          data-cm-openui-node="Tabs"
+          onValueChange={(next) => {
+            if (typeof next !== 'string') return
+            if (reactiveBound) {
+              field.setValue(next)
+            } else {
+              setLocalTab(next)
+            }
+          }}
+          value={activeValue}
+        >
+          <TabsList className="max-w-full overflow-x-auto" variant={variant}>
+            {tabEntries.map(tab => (
+              <TabsTrigger className="gap-1.5 text-xs" key={tab.value} value={tab.value}>
+                <span>{tab.label}</span>
+                {tab.badge ? (
+                  <Badge className="h-4 px-1 text-[10px]" variant="secondary">
+                    {tab.badge}
+                  </Badge>
+                ) : null}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {tabEntries.map(tab => (
+            <TabsContent className="space-y-2.5 pt-2" key={tab.value} value={tab.value}>
+              {renderNode(tab.children)}
+            </TabsContent>
+          ))}
+        </Tabs>
+      )
+    },
+  })
+
+  const AccordionItemComp = defineComponent({
+    name: 'AccordionItem',
+    props: containerSchemas.AccordionItem,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.AccordionItem,
+    component: ({ props, renderNode }) => (
+      <div className="space-y-2" data-cm-openui-node="AccordionItem">
+        {renderNode(props.children)}
+      </div>
+    ),
+  })
+
+  const AccordionComp = defineComponent({
+    name: 'Accordion',
+    props: containerSchemas.Accordion,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Accordion,
+    component: ({ props, renderNode }) => {
+      const items = asElementList(props.items, 'AccordionItem', OPENUI_BUDGETS.maxAccordionItems)
+      const entries = items.map((el, idx) => {
+        const p = el.props ?? {}
+        const value = typeof p.value === 'string' && p.value.length > 0 ? p.value : `acc-${idx}`
+        const title = typeof p.title === 'string' && p.title.length > 0 ? p.title : value
+        const subtitle = typeof p.subtitle === 'string' && p.subtitle.length > 0 ? p.subtitle : undefined
+        const badge = typeof p.badge === 'string' && p.badge.length > 0 ? p.badge : undefined
+        return { value, title, subtitle, badge, children: p.children }
+      })
+      if (entries.length === 0) return null
+
+      const defaultOpen = Array.isArray(props.defaultOpen)
+        ? props.defaultOpen.filter((v): v is string => typeof v === 'string')
+        : []
+
+      return (
+        <Accordion
+          data-cm-openui-node="Accordion"
+          defaultValue={defaultOpen}
+          multiple={Boolean(props.multiple)}
+        >
+          {entries.map(item => (
+            <AccordionItem key={item.value} value={item.value}>
+              <AccordionTrigger className="px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-foreground">{item.title}</span>
+                  {item.subtitle ? (
+                    <span className="text-[11px] font-normal text-muted-foreground">{item.subtitle}</span>
+                  ) : null}
+                  {item.badge ? (
+                    <Badge className="h-4 px-1.5 text-[10px]" variant="outline">
+                      {item.badge}
+                    </Badge>
+                  ) : null}
+                </div>
+              </AccordionTrigger>
+              <AccordionPanel className="space-y-2 px-3 pb-3">
+                {renderNode(item.children)}
+              </AccordionPanel>
+            </AccordionItem>
+          ))}
+        </Accordion>
+      )
+    },
+  })
+
+  const ProgressComp = defineComponent({
+    name: 'Progress',
+    props: leafSchemas.Progress,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Progress,
+    component: ({ props }) => {
+      const max = typeof props.max === 'number' && Number.isFinite(props.max) && props.max > 0 ? props.max : 100
+      const rawVal = typeof props.value === 'number' && Number.isFinite(props.value) ? props.value : 0
+      const pct = Math.max(0, Math.min(100, Math.round((rawVal / max) * 100)))
+      const display = props.displayValue ?? `${pct}%`
+      return (
+        <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 px-3 py-2" data-cm-openui-node="Progress">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-foreground">{props.label}</span>
+            <span className={`font-mono font-semibold tabular-nums ${safeTextToneClass(props.tone)}`}>
+              {display}
+            </span>
+          </div>
+          <Progress aria-label={props.label} max={max} value={Math.max(0, Math.min(max, rawVal))} />
+          {props.helperText ? (
+            <p className="text-[11px] text-muted-foreground">{props.helperText}</p>
+          ) : null}
+        </div>
+      )
+    },
+  })
+
+  const KeyValueComp = defineComponent({
+    name: 'KeyValue',
+    props: leafSchemas.KeyValue,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.KeyValue,
+    component: ({ props }) => {
+      const items = Array.isArray(props.items) ? props.items.slice(0, OPENUI_BUDGETS.maxKeyValueItems) : []
+      const cols = props.columns === 1 ? 'grid-cols-1' : props.columns === 3 ? 'grid-cols-1 @[24rem]:grid-cols-2 @[38rem]:grid-cols-3' : 'grid-cols-1 @[24rem]:grid-cols-2'
+      const padClass = props.compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
+      return (
+        <dl className={`grid gap-2 ${cols}`} data-cm-openui-node="KeyValue">
+          {items.map((item, idx) => (
+            <div className={`rounded-md border border-border bg-card/70 ${padClass}`} key={`${item.label}-${idx}`}>
+              <dt className="text-[11px] font-medium text-muted-foreground">{item.label}</dt>
+              <dd className={`mt-0.5 text-xs font-medium ${item.mono ? 'font-mono tabular-nums' : ''} ${safeTextToneClass(item.tone)}`}>
+                {item.value === null || item.value === undefined ? (
+                  <span className="text-muted-foreground italic">暂无记录</span>
+                ) : typeof item.value === 'boolean' ? (
+                  item.value ? '是' : '否'
+                ) : (
+                  <>
+                    <span>{String(item.value)}</span>
+                    {item.unit ? <span className="ml-1 font-mono text-[11px] text-muted-foreground">{item.unit}</span> : null}
+                  </>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )
+    },
+  })
+
+  const ListComp = defineComponent({
+    name: 'List',
+    props: leafSchemas.List,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.List,
+    component: ({ props }) => {
+      const items = Array.isArray(props.items) ? props.items.slice(0, OPENUI_BUDGETS.maxListItems) : []
+      if (items.length === 0) {
+        return (
+          <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground" data-cm-openui-node="List">
+            {props.emptyText ?? '暂无列表条目'}
+          </div>
+        )
+      }
+      const Tag = props.ordered ? 'ol' : 'ul'
+      return (
+        <Tag className="divide-y rounded-lg border border-border bg-card" data-cm-openui-node="List">
+          {items.map((item, idx) => {
+            const badgeCfg = safeBadgeToneConfig(item.tone)
+            return (
+              <li className="flex items-start justify-between gap-2 px-3 py-2" key={`${item.title}-${idx}`}>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-medium text-foreground">
+                    {props.ordered ? `${idx + 1}. ` : ''}{item.title}
+                  </div>
+                  {item.subtitle ? <p className="text-[11px] text-muted-foreground">{item.subtitle}</p> : null}
+                  {item.meta ? <p className="font-mono text-[10px] text-muted-foreground">{item.meta}</p> : null}
+                </div>
+                {item.badge ? (
+                  <Badge className={`shrink-0 text-[10px] ${badgeCfg.className}`} variant={badgeCfg.variant}>
+                    {item.badge}
+                  </Badge>
+                ) : null}
+              </li>
+            )
+          })}
+        </Tag>
+      )
+    },
+  })
+
+  const EvidenceCardComp = defineComponent({
+    name: 'EvidenceCard',
+    props: leafSchemas.EvidenceCard,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.EvidenceCard,
+    component: ({ props }) => {
+      const jurisdictionText = props.jurisdiction ? (JURISDICTION_LABELS[props.jurisdiction] ?? props.jurisdiction) : null
+      const firewallKey = props.firewallTag ?? 'exploratory-research'
+      const firewallInfo = FIREWALL_LABELS[firewallKey] ?? FIREWALL_LABELS['exploratory-research']!
+      const firewallBadge = safeBadgeToneConfig(firewallInfo.tone)
+      const pico = props.pico
+      return (
+        <Card className="min-w-0 border-border bg-card" data-cm-openui-node="EvidenceCard" size="sm">
+          <CardHeader className="pb-1.5">
+            <div className="flex flex-wrap items-start justify-between gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+                <CardTitle className="text-xs font-semibold">{props.title}</CardTitle>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {jurisdictionText ? <Badge className="h-4 px-1.5 text-[10px]" variant="secondary">{jurisdictionText}</Badge> : null}
+                {props.evidenceLevel ? <Badge className="h-4 px-1.5 font-mono text-[10px]" variant="outline">{props.evidenceLevel}</Badge> : null}
+              </div>
+            </div>
+            <CardDescription className="text-[11px]">
+              {props.source}{props.locator ? ` · ${props.locator}` : ''}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-xs leading-relaxed text-foreground">{props.summary}</p>
+            {pico && (pico.population || pico.intervention || pico.comparator || pico.outcome) ? (
+              <div className="grid grid-cols-1 gap-1.5 rounded-md border border-border/70 bg-muted/25 p-2 text-[11px] @[24rem]:grid-cols-2">
+                {pico.population ? <div><span className="font-semibold text-muted-foreground">P: </span>{pico.population}</div> : null}
+                {pico.intervention ? <div><span className="font-semibold text-muted-foreground">I: </span>{pico.intervention}</div> : null}
+                {pico.comparator ? <div><span className="font-semibold text-muted-foreground">C: </span>{pico.comparator}</div> : null}
+                {pico.outcome ? <div><span className="font-semibold text-muted-foreground">O: </span>{pico.outcome}</div> : null}
+              </div>
+            ) : null}
+            <div className="flex items-center">
+              <Badge className={`h-4 px-1.5 text-[10px] ${firewallBadge.className}`} variant={firewallBadge.variant}>
+                {firewallInfo.label}
+              </Badge>
+            </div>
+          </CardContent>
+        </Card>
+      )
+    },
+  })
+
+  const NavButtonComp = defineComponent({
+    name: 'NavButton',
+    props: leafSchemas.NavButton,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.NavButton,
+    component: ({ props }) => {
+      const isStreaming = useIsStreaming()
+      const hostActions = useContext(OpenUiHostActionContext)
+      const validPath = typeof props.path === 'string' && isSafeOpenUiNavPath(props.path)
+      const safeVariant = typeof props.variant === 'string' && ALLOWED_BUTTON_VARIANTS.has(props.variant)
+        ? props.variant
+        : 'outline'
+      return (
+        <Button
+          data-cm-openui-control="nav-button"
+          data-cm-openui-nav-path={validPath ? props.path : ''}
+          disabled={isStreaming || !validPath || !hostActions.onNavigate}
+          onClick={() => {
+            if (!validPath || !hostActions.onNavigate) return
+            hostActions.onNavigate(props.path)
+          }}
+          size="xs"
+          type="button"
+          variant={safeVariant}
+        >
+          <span>{props.label}</span>
+          <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+        </Button>
+      )
+    },
+  })
+
+  const AskAssistantButtonComp = defineComponent({
+    name: 'AskAssistantButton',
+    props: leafSchemas.AskAssistantButton,
+    description: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.AskAssistantButton,
+    component: ({ props }) => {
+      const isStreaming = useIsStreaming()
+      const hostActions = useContext(OpenUiHostActionContext)
+      const validPrompt = isSafeOpenUiAssistantPrompt(props.prompt)
+      const safeVariant = typeof props.variant === 'string' && ALLOWED_BUTTON_VARIANTS.has(props.variant)
+        ? props.variant
+        : 'secondary'
+      return (
+        <Button
+          data-cm-openui-control="ask-assistant-button"
+          disabled={isStreaming || !validPrompt || !hostActions.onAskAssistant}
+          onClick={() => {
+            if (!validPrompt || !hostActions.onAskAssistant) return
+            // Prefill-only: populates composer for clinician review; never auto-submits writes.
+            hostActions.onAskAssistant(props.prompt.trim())
+          }}
+          size="xs"
+          type="button"
+          variant={safeVariant}
+        >
+          <MessageSquarePlusIcon aria-hidden="true" className="size-3" />
+          <span>{props.label}</span>
+        </Button>
+      )
+    },
+  })
+
   return createLibrary({
-    id: OPENUI_LIBRARY_VERSION,
+    id: version,
     root: 'Col',
     components: [
-      Col,
-      Row,
-      Grid,
-      CardComp,
-      Title,
-      Text,
-      Caption,
-      BadgeComp,
-      Divider,
-      Callout,
-      Metric,
-      Chart,
-      TableComp,
-      Timeline,
-      SelectComp,
-      SliderComp,
-      CheckboxComp,
-      ButtonComp,
+      ...v1Components,
+      TabsComp,
+      TabItemComp,
+      AccordionComp,
+      AccordionItemComp,
+      ProgressComp,
+      KeyValueComp,
+      ListComp,
+      EvidenceCardComp,
+      NavButtonComp,
+      AskAssistantButtonComp,
     ],
     componentGroups: [
       {
         name: 'Layout & Typography',
         components: ['Col', 'Row', 'Grid', 'Card', 'Title', 'Text', 'Caption', 'Badge', 'Divider', 'Callout', 'Metric'],
       },
-      { name: 'Clinical Data Display', components: ['Chart', 'Table', 'Timeline'] },
-      { name: 'Local Read-Only Controls', components: ['Select', 'Slider', 'Checkbox', 'Button'] },
+      { name: 'Clinical Data Display', components: ['Chart', 'Table', 'Timeline', 'Progress', 'KeyValue', 'List', 'EvidenceCard'] },
+      { name: 'Structured Containers (v2)', components: ['Tabs', 'TabItem', 'Accordion', 'AccordionItem'] },
+      { name: 'Local Read-Only & Safe Navigation Controls', components: ['Select', 'Slider', 'Checkbox', 'Button', 'NavButton', 'AskAssistantButton'] },
     ],
   })
 }
 
-let cachedWebLibrary: Required<Library> | undefined
+const cachedWebLibraries = new Map<OpenUiLibraryVersion, Required<Library>>()
 
-export function getClinMeshWebOpenUiLibrary(): Required<Library> {
-  if (cachedWebLibrary === undefined) {
-    cachedWebLibrary = buildClinMeshWebOpenUiLibrary()
+export function getClinMeshWebOpenUiLibrary(
+  version: OpenUiLibraryVersion = OPENUI_LIBRARY_VERSION,
+): Required<Library> {
+  let cached = cachedWebLibraries.get(version)
+  if (cached === undefined) {
+    cached = buildClinMeshWebOpenUiLibrary(version)
+    cachedWebLibraries.set(version, cached)
   }
-  return cachedWebLibrary
+  return cached
 }

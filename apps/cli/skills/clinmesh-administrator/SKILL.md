@@ -1,6 +1,21 @@
 ---
 name: clinmesh-administrator
 description: ClinMesh administrator CLI workflows for laboratory publication, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles:
+  - administrator
+spaces:
+  - clinical
+  - data
+  - settings
+cliGroups:
+  - admin
+  - data
+agentTools: []
 ---
 
 # ClinMesh Administrator

@@ -1,6 +1,22 @@
 ---
 name: clinmesh-billing
 description: ClinMesh cashier CLI workflow for reading bills, reviewing synthetic patient insurance benefits, collecting combined or partial payments, correcting fees, refunding original transactions, and recovering unknown payment or refund attempts.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles:
+  - cashier
+  - administrator
+spaces:
+  - clinical
+cliGroups:
+  - billing
+  - payment
+  - insurance
+  - refund
+agentTools: []
 ---
 
 # ClinMesh Billing

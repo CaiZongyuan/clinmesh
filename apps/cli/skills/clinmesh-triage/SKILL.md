@@ -1,6 +1,19 @@
 ---
 name: clinmesh-triage
 description: ClinMesh triage CLI workflow for reading the triage queue and recording structured acuity, complaint, and vital signs before handing an Encounter to the doctor queue.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles:
+  - triage-nurse
+  - administrator
+spaces:
+  - clinical
+cliGroups:
+  - triage
+agentTools: []
 ---
 
 # ClinMesh Triage

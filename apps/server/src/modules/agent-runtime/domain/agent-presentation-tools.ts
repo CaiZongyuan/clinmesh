@@ -468,11 +468,22 @@ export function createPresentationToolsBundle(options: {
           ...(parsed.data.libraryVersion !== undefined ? { libraryVersion: parsed.data.libraryVersion } : {}),
         })
         if (!validation.ok) {
-          const detail = validation.issues
-            .slice(0, 5)
-            .map(item => `[${item.code}] ${item.message}`)
+          const topIssues = validation.issues.slice(0, 6)
+          const detail = topIssues
+            .map(item => `[${item.code}${item.line ? `:L${item.line}` : ''}${item.component ? `:${item.component}` : ''}] ${item.message}${item.expectedSignature ? ` (期望签名: ${item.expectedSignature})` : ''}${item.suggestion ? ` 建议: ${item.suggestion}` : ''}`)
             .join('; ')
-          return asErrorResult(`OpenUI 安全或语法校验未通过：${detail}`)
+          return {
+            output: [{
+              type: 'text' as const,
+              text: JSON.stringify({
+                ok: false,
+                error: `OpenUI 安全或语法校验未通过：${detail}`,
+                issues: topIssues,
+                hint: '请按上述 line / expectedSignature / suggestion 修复后重新调用 show_openui_widget，或先调用 read_platform_skill({ skillId: "clinmesh-openui", referencePath: "references/templates.md" }) 查阅已验证模板。',
+              }),
+            }],
+            isError: true,
+          }
         }
         const receipt: VerifiedWidgetReceipt = {
           ok: true,

@@ -1,6 +1,19 @@
 ---
 name: clinmesh-pharmacy
 description: ClinMesh pharmacist CLI workflow for reading the pharmacy queue, reviewing signed and paid prescriptions, selecting versioned inventory lots, and recording Dispense facts.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles:
+  - pharmacist
+  - administrator
+spaces:
+  - clinical
+cliGroups:
+  - pharmacy
+agentTools: []
 ---
 
 # ClinMesh Pharmacy

@@ -1,6 +1,22 @@
 ---
 name: clinmesh-shared
 description: ClinMesh CLI shared routing for authentication, trusted context, operation discovery, structured errors, idempotency, and ambiguous Command recovery. Use before any other clinmesh-* skill or whenever a ClinMesh CLI call fails.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles: []
+spaces:
+  - clinical
+  - chat
+cliGroups:
+  - auth
+  - context
+  - operations
+  - command
+agentTools:
+  - list_agent_capabilities
 ---
 
 # ClinMesh CLI Shared

@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   fauxAssistantMessage,
@@ -15,10 +15,18 @@ import { widgetContentResponseSchema } from '@clinmesh/contracts/artifacts'
 import {
   CLINMESH_OPENUI_ALLOWED_COMPONENTS,
   OPENUI_BUDGETS,
+  OPENUI_LIBRARY_V1,
+  OPENUI_LIBRARY_V2,
   OPENUI_LIBRARY_VERSION,
 } from '@clinmesh/contracts/openui'
 import {
+  ALL_PLATFORM_SKILL_IDS,
+  LEGACY_PLAYBOOK_SKILL_PROJECTIONS,
+} from '@clinmesh/contracts/platform-skills'
+import {
   buildClinMeshOpenUiGuideline,
+  getDefaultPlatformSkillRegistry,
+  listClinicalPlaybooks,
   validateClinMeshOpenUiProgram,
 } from '../src/modules/agent-runtime/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
@@ -629,5 +637,110 @@ describe('OpenUI runtime gating, auto-routing/rollback, reference-only SSE, auth
       expect(hostileBlock.status).toBe('error')
       expect(hostileBlock.format).toBe('openui')
     }
+  })
+
+  it('compiles all cm-openui-v2 positive templates and rejects all openui-invalid examples in clinmesh-openui skill', async () => {
+    const templatesPath = resolve(import.meta.dirname, '../../cli/skills/clinmesh-openui/references/templates.md')
+    const markdown = (await readFile(templatesPath, 'utf8')).replaceAll('\r\n', '\n')
+
+    const validBlocks = [...markdown.matchAll(/```openui\n([\s\S]*?)\n```/g)].map(m => m[1]!)
+    const invalidBlocks = [...markdown.matchAll(/```openui-invalid\n([\s\S]*?)\n```/g)].map(m => m[1]!)
+
+    expect(validBlocks.length).toBeGreaterThanOrEqual(2)
+    expect(invalidBlocks.length).toBeGreaterThanOrEqual(3)
+
+    for (const [idx, block] of validBlocks.entries()) {
+      const res = validateClinMeshOpenUiProgram(block, { mode: 'final', libraryVersion: OPENUI_LIBRARY_V2 })
+      expect(res.ok, `Positive openui template #${idx + 1} failed: ${JSON.stringify(res.issues)}`).toBe(true)
+    }
+    for (const [idx, block] of invalidBlocks.entries()) {
+      const res = validateClinMeshOpenUiProgram(block, { mode: 'final', libraryVersion: OPENUI_LIBRARY_V2 })
+      expect(res.ok, `Negative openui-invalid example #${idx + 1} unexpectedly passed`).toBe(false)
+    }
+  })
+
+  it('enforces cm-openui-v1 vs cm-openui-v2 version scoping, self-healing line/signature diagnostics, and safe-action budgets', () => {
+    const v2Program = [
+      'root = Col([tabs, nav, ask], "md")',
+      'tabs = Tabs([t1], "a", "line")',
+      't1 = TabItem("a", "指标", [Text("正常")])',
+      'nav = NavButton("看数据", "/data", "outline")',
+      'ask = AskAssistantButton("生成随访建议", "请帮我起草随访沟通要点", "secondary")',
+    ].join('\n')
+
+    expect(validateClinMeshOpenUiProgram(v2Program, { libraryVersion: OPENUI_LIBRARY_V2 }).ok).toBe(true)
+    const v1Rejected = validateClinMeshOpenUiProgram(v2Program, { libraryVersion: OPENUI_LIBRARY_V1 })
+    expect(v1Rejected.ok).toBe(false)
+    expect(v1Rejected.issues.some(i => i.code === 'unknown-component')).toBe(true)
+
+    const pieProgram = 'root = Col([Chart("构成", "pie", ["A", "B"], [{name: "例数", values: [10, 20]}])])'
+    expect(validateClinMeshOpenUiProgram(pieProgram, { libraryVersion: OPENUI_LIBRARY_V2 }).ok).toBe(true)
+    expect(validateClinMeshOpenUiProgram(pieProgram, { libraryVersion: OPENUI_LIBRARY_V1 }).ok).toBe(false)
+
+    const typoProgram = 'root = Col([s])\ns = Stat("HbA1c", 6.8)'
+    const typoRes = validateClinMeshOpenUiProgram(typoProgram, { libraryVersion: OPENUI_LIBRARY_V2 })
+    expect(typoRes.ok).toBe(false)
+    const typoIssue = typoRes.issues.find(i => i.code === 'unknown-component')
+    expect(typoIssue?.line).toBe(2)
+    expect(typoIssue?.suggestion).toContain('Metric')
+
+    const hostileNav = 'root = Col([NavButton("跳", $ok ? "/data" : "/api/admin/secrets")])\n$ok = true'
+    expect(validateClinMeshOpenUiProgram(hostileNav, { libraryVersion: OPENUI_LIBRARY_V2 }).issues.some(i => i.code === 'invalid-nav-path')).toBe(true)
+
+    const tooManySafeActions = [
+      'root = Col([b1, b2, b3, b4, b5, b6, b7, b8, b9])',
+      ...Array.from({ length: 9 }, (_, i) => `b${i + 1} = NavButton("入口${i + 1}", "/data")`),
+    ].join('\n')
+    expect(validateClinMeshOpenUiProgram(tooManySafeActions, { libraryVersion: OPENUI_LIBRARY_V2 }).issues.some(i => i.code === 'safe-action-budget-exceeded')).toBe(true)
+  })
+
+  it('loads all 15 Platform Skills as single source of truth, projects all 11 legacy playbooks, enforces role scoping, and mounts list_platform_skills/read_platform_skill', async () => {
+    const registry = getDefaultPlatformSkillRegistry()
+    expect(registry.size).toBe(ALL_PLATFORM_SKILL_IDS.length)
+
+    const playbooks = listClinicalPlaybooks()
+    expect(playbooks).toHaveLength(LEGACY_PLAYBOOK_SKILL_PROJECTIONS.length)
+    for (const proj of LEGACY_PLAYBOOK_SKILL_PROJECTIONS) {
+      const found = playbooks.find(p => p.id === proj.playbookId)
+      expect(found, `Missing projected playbook ${proj.playbookId}`).toBeDefined()
+      expect(found!.content.length).toBeGreaterThan(40)
+    }
+
+    const builtinRead = registry.readSkill({ skillId: 'clinmesh-compute', roleCode: 'outpatient-doctor' })
+    expect(builtinRead.content).not.toContain('clinmesh compute submit')
+    const cliRead = registry.readSkill({ skillId: 'clinmesh-compute', roleCode: 'outpatient-doctor', includeCliExamples: true })
+    expect(cliRead.content).toContain('clinmesh compute submit')
+
+    expect(() => registry.readSkill({ skillId: 'clinmesh-administrator', roleCode: 'outpatient-doctor' })).toThrow(/PLATFORM_SKILL_FORBIDDEN/)
+
+    let observedTools: string[] = []
+    let observedPrompt = ''
+    const runtime = await createRuntime((context) => {
+      const tools = extractExposedToolNames(context)
+      if (tools.length > 0 && observedTools.length === 0) {
+        observedTools = tools
+        observedPrompt = extractActiveSystemPrompt(context)
+      }
+      return fauxAssistantMessage([fauxText('已检索平台技能目录。')])
+    })
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const createRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ encounterId: null }),
+    })
+    const sessionId = agentSessionDetailSchema.parse(await createRes.json()).session.sessionId
+    await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: mockHeaders(doctorCookie),
+      body: JSON.stringify({ content: '列出当前可用的平台技能' }),
+    })
+    await waitForIdle(runtime, doctorCookie, sessionId)
+
+    expect(observedTools).toContain('list_platform_skills')
+    expect(observedTools).toContain('read_platform_skill')
+    expect(observedPrompt).toContain('clinmesh-openui')
+    expect(observedPrompt).toContain('clinmesh-app-builder')
+    expect(observedPrompt).toContain('clinmesh-data-studio')
   })
 })

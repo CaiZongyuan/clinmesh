@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { WIDGET_RUNTIME_VERSION } from '@clinmesh/contracts/artifacts'
-import { OPENUI_LIBRARY_VERSION } from '@clinmesh/contracts/openui'
+import { OPENUI_LIBRARY_V1, OPENUI_LIBRARY_V2, OPENUI_LIBRARY_VERSION } from '@clinmesh/contracts/openui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OPENUI_CLINICAL_SCENARIOS } from '../../../../server/tests/fixtures/openui-scenarios.ts'
 import { AssistantComposer } from './assistant-composer.tsx'
@@ -294,9 +294,9 @@ describe('OpenUI frontend renderer, 3 clinical scenarios, state isolation & fail
         onRuntimeError={onRuntimeError}
         program={[
           '$tone = "badtone"',
-          '$kind = "pie"',
+          '$kind = "unknown-chart-kind"',
           'rows = [{item: {nested: 1}, val: 12}]',
-          'root = Col([Callout("提示", "内容", $tone), Badge("标签", $tone), Chart($kind, ["A"], [{name: "S", values: [1]}]), Table([{key: "item", label: "项目"}, {key: "val", label: "值"}], rows)])',
+          'root = Col([Callout("提示", "内容", $tone), Badge("标签", $tone), Chart("未知图表", $kind, ["A"], [{name: "S", values: [1]}]), Table([{key: "item", label: "项目"}, {key: "val", label: "值"}], rows)])',
         ].join('\n')}
         sessionId="sess-sec"
         sources={[]}
@@ -533,5 +533,86 @@ describe('OpenUI frontend renderer, 3 clinical scenarios, state isolation & fail
     expect(onChangeGenUiMode).toHaveBeenCalledWith('openui')
     await user.click(screen.getByRole('button', { name: '交互画布' }))
     expect(onChangeGenUiMode).toHaveBeenCalledWith('html')
+  })
+
+  it('renders all cm-openui-v2 components (Tabs, Accordion, Progress, KeyValue, List, EvidenceCard, Pie/Doughnut Chart, NavButton, prefill-only AskAssistantButton) and rejects v2 nodes under cm-openui-v1', async () => {
+    const user = userEvent.setup()
+    const onNavigate = vi.fn()
+    const onAskAssistant = vi.fn()
+
+    const v2Program = [
+      'root = Col([tabs, acc, prog, kv, list, ev, pieChart, actions], "md")',
+      '$tab = "one"',
+      'tabs = Tabs([t1, t2], $tab, "line")',
+      't1 = TabItem("one", "概览页", [Text("第一页内容")], "主")',
+      't2 = TabItem("two", "详情页", [Text("第二页内容")])',
+      'acc = Accordion([a1], ["k1"], false)',
+      'a1 = AccordionItem("k1", "临床监测要点", [Text("每 3 个月复查")], "G3a", "重点")',
+      'prog = Progress("HbA1c 达标率", 72, 100, "72%", "success", "n = 100")',
+      'kv = KeyValue([{label: "随访方案", value: "3 个月复诊"}, {label: "UACR", value: null, unit: "mg/g"}], 2, true)',
+      'list = List([{title: "核对血钾", subtitle: "警惕 > 5.0", badge: "必查", tone: "warning"}], "空", true)',
+      'ev = EvidenceCard("KDIGO 2024 建议", "KDIGO 2024", "建议评估 SGLT2i 心肾保护获益。", "intl-guideline", "1A", {population: "T2DM+CKD", intervention: "SGLT2i"}, "Ch.4", "exploratory-research")',
+      'pieChart = Chart("分层构成", "doughnut", ["低危", "高危"], [{name: "例数", values: [60, 40]}], "例")',
+      'actions = Row([nav, ask], "sm", true)',
+      'nav = NavButton("打开数据工作室", "/data", "outline")',
+      'ask = AskAssistantButton("预填随访问题", "请为我总结复诊要点", "secondary")',
+    ].join('\n')
+
+    const { container, rerender } = render(
+      <OpenUiWidgetRenderer
+        callId="call-v2-full"
+        isStreaming={false}
+        libraryVersion={OPENUI_LIBRARY_V2}
+        onAskAssistant={onAskAssistant}
+        onNavigate={onNavigate}
+        program={v2Program}
+        sessionId="sess-v2"
+        sources={[]}
+        title="OpenUI v2 全量组件验证"
+        zh
+      />,
+    )
+
+    expect(container.querySelector('[data-cm-openui-node="Tabs"]')).not.toBeNull()
+    expect(container.querySelector('[data-cm-openui-node="Accordion"]')).not.toBeNull()
+    expect(container.querySelector('[data-cm-openui-node="Progress"]')).not.toBeNull()
+    expect(container.querySelector('[data-cm-openui-node="KeyValue"]')).not.toBeNull()
+    expect(container.querySelector('[data-cm-openui-node="List"]')).not.toBeNull()
+    expect(container.querySelector('[data-cm-openui-node="EvidenceCard"]')).not.toBeNull()
+    expect(container.querySelector('[data-cm-openui-chart="doughnut"]')).not.toBeNull()
+    expect(screen.getByText('第一页内容')).toBeTruthy()
+    expect(screen.getByText('暂无记录')).toBeTruthy()
+    expect(screen.getByText('探索性科研层 · 不改写临床规则')).toBeTruthy()
+
+    // Safe NavButton triggers onNavigate with allowlisted internal path
+    await user.click(screen.getByRole('button', { name: /打开数据工作室/ }))
+    expect(onNavigate).toHaveBeenCalledWith('/data')
+
+    // Safe AskAssistantButton triggers prefill callback with validated prompt
+    await user.click(screen.getByRole('button', { name: /预填随访问题/ }))
+    expect(onAskAssistant).toHaveBeenCalledWith('请为我总结复诊要点')
+
+    // Same v2 program is blocked fail-closed when rendered under cm-openui-v1
+    rerender(
+      <OpenUiWidgetRenderer
+        callId="call-v1-rejects-v2"
+        isStreaming={false}
+        libraryVersion={OPENUI_LIBRARY_V1}
+        program={v2Program}
+        sessionId="sess-v2"
+        sources={[]}
+        title="v1 版本隔离校验"
+        zh
+      />,
+    )
+    expect(container.querySelector('[data-cm-openui-state="guard-rejected"]')).not.toBeNull()
+
+    // Client guard rejects hostile NavButton /api/* path even in v2
+    expect(
+      checkOpenUiClientGuard('root = Col([NavButton("越权", "/api/his/orders")])', {
+        mode: 'final',
+        libraryVersion: OPENUI_LIBRARY_V2,
+      }).issues.some(i => i.code === 'invalid-nav-path'),
+    ).toBe(true)
   })
 })

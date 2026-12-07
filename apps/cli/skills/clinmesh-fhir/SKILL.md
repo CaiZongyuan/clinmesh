@@ -1,6 +1,18 @@
 ---
 name: clinmesh-fhir
 description: Read-only ClinMesh FHIR R5 CLI access for CapabilityStatement, current resource reads, version reads, resource history, and server-declared searches. Use for standards-based inspection, never for business writes.
+domain: his
+version: 1
+audiences:
+  - builtin-agent
+  - cli-agent
+roles: []
+spaces:
+  - clinical
+  - data
+cliGroups:
+  - fhir
+agentTools: []
 ---
 
 # ClinMesh FHIR R5

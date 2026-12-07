@@ -98,6 +98,8 @@ export interface GenerativeWidgetCardProps {
   onOpenArtifact?: (artifact: { artifactId: string; versionId: string; title: string }) => void
   onOpenInFullChat?: () => void
   onAskFix?: (prompt: string) => void
+  onNavigate?: (path: string) => void
+  onAskAssistant?: (prompt: string) => void
 }
 
 export function GenerativeWidgetCard({
@@ -108,6 +110,8 @@ export function GenerativeWidgetCard({
   onOpenArtifact,
   onOpenInFullChat,
   onAskFix,
+  onNavigate,
+  onAskAssistant,
 }: GenerativeWidgetCardProps): React.JSX.Element {
   const queryClient = useQueryClient()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -624,6 +628,8 @@ export function GenerativeWidgetCard({
             callId={block.callId}
             isStreaming={block.status === 'streaming' || !finalProgram}
             libraryVersion={resolvedLibraryVersion}
+            onAskAssistant={onAskAssistant ?? onAskFix}
+            onNavigate={onNavigate}
             onRuntimeError={handleOpenUiRuntimeError}
             program={activeOpenUiProgram}
             sessionId={sessionId}
