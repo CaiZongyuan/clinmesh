@@ -1,26 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CLINMESH_MODULE_IDS, type ClinMeshModuleId } from './runtime-assembly.ts'
 
 const MIGRATION_FILE_PATTERN = /^\d{4}_[a-z0-9-]+\.sql$/
 
-export const MODULE_OWNER_IDS = [
-  'kernel',
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'diagnostics',
-  'pharmacy',
-  'billing',
-  'cds',
-  'outpatient',
-  'inpatient',
-  'case-simulation',
-  'agent-runtime',
-  'voice',
-] as const
+export const MODULE_OWNER_IDS = ['kernel', ...CLINMESH_MODULE_IDS] as const
 
-export type ModuleOwnerId = (typeof MODULE_OWNER_IDS)[number]
+export type ModuleOwnerId = 'kernel' | ClinMeshModuleId
 
 export interface TableOwnershipEntry {
   readonly owner: ModuleOwnerId

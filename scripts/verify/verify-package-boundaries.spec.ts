@@ -145,8 +145,7 @@ export type CatalogEntry = SomeContract
 `,
       'packages/agent-mirage/src/vfs.ts': `
 import type { SomeContract } from '@clinmesh/contracts/his'
-import type { CatalogEntry } from '@clinmesh/data-foundation'
-export type VfsNode = { contract: SomeContract; entry: CatalogEntry }
+export type VfsNode = { contract: SomeContract }
 `,
     })
 
@@ -351,8 +350,11 @@ export const bad = [React, Hono, runtime]
 import { Hono } from 'hono'
 import Database from 'better-sqlite3'
 import { Button } from '@clinmesh/ui'
+import { DataCatalogStore } from '@clinmesh/data-foundation'
+import type { CatalogAssetRecord } from '@clinmesh/data-foundation/catalog'
 import { runtime } from '../../../apps/server/src/runtime.ts'
-export const bad = [Hono, Database, Button, runtime]
+export const bad = [Hono, Database, Button, DataCatalogStore, runtime]
+export type BadCatalog = CatalogAssetRecord
 `,
     })
 
@@ -366,8 +368,10 @@ export const bad = [Hono, Database, Button, runtime]
     expect(result.errors.some(e => e.startsWith('packages/ontology/src/bad.ts') && e.includes('"@clinmesh/server"'))).toBe(true)
     expect(result.errors.some(e => e.startsWith('packages/ui/src/bad.ts') && e.includes('@clinmesh/core'))).toBe(true)
     expect(result.errors.filter(e => e.startsWith('packages/data-foundation/src/bad.ts')).length).toBe(3)
-    expect(result.errors.filter(e => e.startsWith('packages/agent-mirage/src/bad.ts')).length).toBe(4)
+    expect(result.errors.filter(e => e.startsWith('packages/agent-mirage/src/bad.ts')).length).toBe(6)
     expect(result.errors.some(e => e.startsWith('packages/agent-mirage/src/bad.ts') && e.includes('"better-sqlite3"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/agent-mirage/src/bad.ts') && e.includes('"@clinmesh/data-foundation"'))).toBe(true)
+    expect(result.errors.some(e => e.startsWith('packages/agent-mirage/src/bad.ts') && e.includes('"@clinmesh/data-foundation/catalog"'))).toBe(true)
   })
 
   it('rejects cross-module SQL (including concat, comma-joins, aliased UPDATE, DDL) and SQL outside infra/', () => {
@@ -452,6 +456,33 @@ export const TABLE_OWNERSHIP_MANIFEST = {
     expect(result.errors.some(e => e.includes('active migration table "mystery_table" has no registered owner'))).toBe(true)
     expect(result.errors.some(e => e.includes('manifest table "phantom_table" does not exist in active migrations'))).toBe(true)
     expect(result.errors.some(e => e.includes('schema_migration'))).toBe(false)
+  })
+
+  it('rejects table-ownership.ts owners outside CLINMESH_MODULE_CATALOG + kernel', () => {
+    const fixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE valid_kernel_table (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE valid_module_table (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE typo_owner_table (id TEXT PRIMARY KEY) STRICT;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [
+  { prefix: 'orphan_', owner: 'ghost-module', runtimeCreated: true },
+] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  valid_kernel_table: { owner: 'kernel' },
+  valid_module_table: { owner: 'billing' },
+  typo_owner_table: { owner: 'billings' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+    })
+
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e => e.includes('typo_owner_table') && e.includes('"billings"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('orphan_') && e.includes('"ghost-module"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('valid_kernel_table'))).toBe(false)
+    expect(result.errors.some(e => e.includes('valid_module_table'))).toBe(false)
   })
 
   it('extracts SQL table references for CTEs, comma-joins, aliased UPDATEs, and DDL while ignoring prose strings', () => {

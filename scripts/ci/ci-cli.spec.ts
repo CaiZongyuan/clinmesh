@@ -165,7 +165,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env))
     expect(plan).toMatchObject({
       mode: 'backend-packages',
-      packages: ['@clinmesh/data-foundation', '@clinmesh/agent-mirage'],
+      packages: ['@clinmesh/data-foundation'],
       docs: true,
     })
     const outputs = readFileSync(fixture.outputPath, 'utf8')

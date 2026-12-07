@@ -4,6 +4,10 @@ import { posix, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import {
+  CLINMESH_MODULE_CATALOG,
+  type ModuleLayer,
+} from '../../apps/server/src/kernel/runtime-assembly.ts'
+import {
   TABLE_OWNERSHIP_MANIFEST,
   TABLE_PREFIX_OWNERSHIP,
   parseActiveMigrationTables,
@@ -25,26 +29,16 @@ function isNodeBuiltinSpecifier(specifier: string): boolean {
   return BARE_NODE_BUILTINS.has(rootSegment)
 }
 
-export type ServerModuleLayer = 1 | 2 | 3 | 4
+export type ServerModuleLayer = ModuleLayer
 
-export const SERVER_MODULE_LAYER_MAP: Readonly<Record<string, ServerModuleLayer>> = {
-  identity: 1,
-  'hospital-catalog': 1,
-  'data-governance': 1,
-  cds: 2,
-  diagnostics: 2,
-  pharmacy: 2,
-  billing: 2,
-  'drg-cn': 2,
-  outpatient: 2,
-  inpatient: 2,
-  'case-simulation': 3,
-  'agent-runtime': 4,
-  voice: 4,
-  'fhir-interop': 4,
-  lakehouse: 4,
-  'agent-mirage': 4,
-} as const
+export const SERVER_MODULE_LAYER_MAP: Readonly<Record<string, ServerModuleLayer>> = Object.fromEntries(
+  CLINMESH_MODULE_CATALOG.map(entry => [entry.id, entry.layer]),
+)
+
+const ALLOWED_TABLE_OWNER_IDS: ReadonlySet<string> = new Set<string>([
+  'kernel',
+  ...CLINMESH_MODULE_CATALOG.map(entry => entry.id),
+])
 
 export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
   'outpatient',
@@ -1493,6 +1487,20 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
   if (hasLocalManifest) {
     const manifestSource = readFileSync(manifestPath, 'utf8')
     ownershipManifest = parseTableOwnershipManifestSource(manifestPath, manifestSource)
+    for (const [table, entry] of Object.entries(ownershipManifest.tables)) {
+      if (!ALLOWED_TABLE_OWNER_IDS.has(entry.owner)) {
+        errors.push(
+          `apps/server/src/kernel/table-ownership.ts: table "${table}" has unknown owner "${entry.owner}" (must be "kernel" or a module ID in CLINMESH_MODULE_CATALOG)`,
+        )
+      }
+    }
+    for (const rule of ownershipManifest.prefixes) {
+      if (!ALLOWED_TABLE_OWNER_IDS.has(rule.owner)) {
+        errors.push(
+          `apps/server/src/kernel/table-ownership.ts: table prefix "${rule.prefix}" has unknown owner "${rule.owner}" (must be "kernel" or a module ID in CLINMESH_MODULE_CATALOG)`,
+        )
+      }
+    }
   }
 
   if (hasDrizzleDir) {
@@ -1720,12 +1728,14 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           isReactSpecifier(imp.specifier)
           || isHonoSpecifier(imp.specifier)
           || isSqliteOrDrizzleDriverSpecifier(imp.specifier)
+          || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
           || isWorkspacePackageSpecifier(imp.specifier, 'ui')
           || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || resolved?.startsWith('packages/data-foundation/') === true
           || resolved?.startsWith('apps/server/') === true
         ) {
           errors.push(
-            `${relPath}:${imp.line}: agent-mirage may depend on contracts and data-foundation but must not import React, Hono, SQLite/Drizzle drivers, UI, or server internals ("${imp.specifier}")`,
+            `${relPath}:${imp.line}: agent-mirage may depend on contracts but must not import data-foundation, React, Hono, SQLite/Drizzle drivers, UI, or server internals ("${imp.specifier}")`,
           )
         }
       }
