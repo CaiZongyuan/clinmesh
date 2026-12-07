@@ -127,6 +127,26 @@ describe('Cookie session role enforcement and active administrator check', () =>
       headers: { cookie: cashierCookie },
     })
     expect(cashierScenario.status).toBe(200)
+
+    // Regression: medical-insurance role can access inpatient admission list and catalog (allowed by INPATIENT_READERS)
+    const medicalInsuranceCookie = await signIn(runtime, password, 'medical-insurance@demo.clinmesh.local')
+    const insuranceAdmissions = await runtime.app.request('/api/his/v1/inpatient/admissions', {
+      headers: { cookie: medicalInsuranceCookie },
+    })
+    expect(insuranceAdmissions.status).toBe(200)
+
+    const insuranceInpatientCatalog = await runtime.app.request('/api/his/v1/inpatient/catalog', {
+      headers: { cookie: medicalInsuranceCookie },
+    })
+    expect(insuranceInpatientCatalog.status).toBe(200)
+
+    const insuranceDoctorQueue = await runtime.app.request('/api/his/v1/doctor/queue', {
+      headers: { cookie: medicalInsuranceCookie },
+    })
+    expect(insuranceDoctorQueue.status).toBe(403)
+    expect(apiErrorSchema.parse(await insuranceDoctorQueue.json())).toMatchObject({
+      error: { code: 'ROLE_NOT_ALLOWED' },
+    })
   })
 
   it('rejects Cookie command-receipt lookups when active role is not allowed for targetOperationId and allows the owning role', async () => {
