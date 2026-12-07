@@ -9,7 +9,14 @@ import {
   openClinMeshDatabase,
 } from '../../apps/server/src/infrastructure/sqlite/database.ts'
 import {
+  findSameLayerHookCycles,
+  validateInTransactionHookDirection,
+  type InTransactionHookEdge,
+} from '../../apps/server/src/kernel/in-transaction-hooks.ts'
+import {
   CLINMESH_MODULE_CATALOG,
+  isClinMeshModuleId,
+  type ClinMeshModuleId,
   type ModuleLayer,
 } from '../../apps/server/src/kernel/module-catalog.ts'
 import {
@@ -308,7 +315,13 @@ export function extractSourceSignals(
 ): SourceSignals {
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind)
+  return extractSourceSignalsFromAst(sourceFile, options)
+}
 
+function extractSourceSignalsFromAst(
+  sourceFile: ts.SourceFile,
+  options: { collectStrings?: boolean } = {},
+): SourceSignals {
   const imports: ExtractedImport[] = []
   const accesses: SourceAccessSignal[] = []
   const stringLiterals: SourceStringLiteral[] = []
@@ -1857,6 +1870,740 @@ function checkWorldImportBoundary(
   )
 }
 
+interface ParsedInTransactionHookToken {
+  readonly id: string
+  readonly publisherModuleId: ClinMeshModuleId
+  readonly filePath: string
+  readonly line: number
+}
+
+interface ParsedFileHookSymbols {
+  readonly filePath: string
+  readonly sourceFile: ts.SourceFile
+  readonly imports: ReadonlyMap<string, { readonly targetFile: string; readonly exportedName: string }>
+  readonly namedReExports: ReadonlyMap<string, { readonly targetFile: string; readonly originalName: string }>
+  readonly localExports: ReadonlyMap<string, string>
+  readonly starReExports: readonly string[]
+  readonly localTokens: ReadonlyMap<string, ParsedInTransactionHookToken>
+  readonly tokensByCallNode: ReadonlyMap<ts.CallExpression, ParsedInTransactionHookToken>
+  readonly localVarInitializers: ReadonlyMap<string, ts.Expression>
+}
+
+interface DeclaredModuleHookEntry {
+  readonly token: ParsedInTransactionHookToken
+  readonly filePath: string
+  readonly line: number
+}
+
+function isCreateInTransactionHookTokenCallee(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpression(expr)
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text === 'createInTransactionHookToken'
+  }
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return unwrapped.name.text === 'createInTransactionHookToken'
+  }
+  return false
+}
+
+function parseCreateInTransactionHookTokenCall(
+  relPath: string,
+  sourceFile: ts.SourceFile,
+  call: ts.CallExpression,
+  errors: string[],
+): ParsedInTransactionHookToken | undefined {
+  const line = getLineNumber(sourceFile, call.getStart(sourceFile))
+  const idArg = call.arguments[0]
+  const id = idArg === undefined ? undefined : extractStringFromExpression(unwrapExpression(idArg))
+  if (id === undefined || id.trim().length === 0) {
+    errors.push(
+      `${relPath}:${line}: createInTransactionHookToken must use a non-empty static string literal id`,
+    )
+    return undefined
+  }
+  const trimmedId = id.trim()
+
+  const optionsArg = call.arguments[1]
+  const optionsObj = optionsArg === undefined ? undefined : unwrapExpression(optionsArg)
+  if (optionsObj === undefined || !ts.isObjectLiteralExpression(optionsObj)) {
+    errors.push(
+      `${relPath}:${line}: createInTransactionHookToken("${trimmedId}") must pass an object literal with a static publisherModuleId`,
+    )
+    return undefined
+  }
+
+  let publisherModuleId: string | undefined
+  for (const prop of optionsObj.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue
+    if (getPropertyKeyName(prop.name) !== 'publisherModuleId') continue
+    publisherModuleId = extractStringFromExpression(unwrapExpression(prop.initializer))
+  }
+
+  if (publisherModuleId === undefined) {
+    errors.push(
+      `${relPath}:${line}: createInTransactionHookToken("${trimmedId}") must declare a static string literal publisherModuleId`,
+    )
+    return undefined
+  }
+
+  if (!isClinMeshModuleId(publisherModuleId)) {
+    errors.push(
+      `${relPath}:${line}: createInTransactionHookToken("${trimmedId}") has unknown publisherModuleId "${publisherModuleId}" (must be a module ID in CLINMESH_MODULE_CATALOG)`,
+    )
+    return undefined
+  }
+
+  const ownerModule = parseServerModulePath(relPath)
+  if (ownerModule === undefined) {
+    errors.push(
+      `${relPath}:${line}: in-transaction hook token "${trimmedId}" must be defined inside its publisher module "apps/server/src/modules/${publisherModuleId}/"`,
+    )
+  } else if (ownerModule.moduleId !== publisherModuleId) {
+    errors.push(
+      `${relPath}:${line}: in-transaction hook token "${trimmedId}" defined in module "${ownerModule.moduleId}" must declare publisherModuleId "${ownerModule.moduleId}" (got "${publisherModuleId}")`,
+    )
+  }
+
+  return {
+    id: trimmedId,
+    publisherModuleId,
+    filePath: relPath,
+    line,
+  }
+}
+
+function indexServerFileHookSymbols(
+  relPath: string,
+  sourceFile: ts.SourceFile,
+  knownFiles: ReadonlySet<string>,
+  tokensById: Map<string, ParsedInTransactionHookToken>,
+  errors: string[],
+): ParsedFileHookSymbols {
+  const imports = new Map<string, { readonly targetFile: string; readonly exportedName: string }>()
+  const namedReExports = new Map<string, { readonly targetFile: string; readonly originalName: string }>()
+  const localExports = new Map<string, string>()
+  const starReExports: string[] = []
+  const localTokens = new Map<string, ParsedInTransactionHookToken>()
+  const tokensByCallNode = new Map<ts.CallExpression, ParsedInTransactionHookToken>()
+  const localVarInitializers = new Map<string, ts.Expression>()
+
+  const isHookDefinitionKernelFile = relPath === 'apps/server/src/kernel/in-transaction-hooks.ts'
+
+  // 先收录顶层变量声明，避免被函数局部同名变量遮蔽。
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.initializer !== undefined) {
+        localVarInitializers.set(declaration.name.text, declaration.initializer)
+      }
+    }
+  }
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) {
+      const specifier = extractStringFromExpression(node.moduleSpecifier)
+      const targetFile = specifier === undefined
+        ? undefined
+        : resolveRelativeTarget(relPath, specifier, knownFiles)
+      const bindings = node.importClause?.namedBindings
+      if (targetFile !== undefined && bindings !== undefined) {
+        if (ts.isNamedImports(bindings)) {
+          for (const element of bindings.elements) {
+            if (element.isTypeOnly) continue
+            imports.set(element.name.text, {
+              targetFile,
+              exportedName: element.propertyName?.text ?? element.name.text,
+            })
+          }
+        } else if (ts.isNamespaceImport(bindings)) {
+          imports.set(bindings.name.text, {
+            targetFile,
+            exportedName: '*',
+          })
+        }
+      }
+      return
+    }
+
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly) {
+      const specifier = node.moduleSpecifier === undefined
+        ? undefined
+        : extractStringFromExpression(node.moduleSpecifier)
+      if (specifier !== undefined) {
+        const targetFile = resolveRelativeTarget(relPath, specifier, knownFiles)
+        if (targetFile !== undefined) {
+          if (node.exportClause === undefined) {
+            starReExports.push(targetFile)
+          } else if (ts.isNamedExports(node.exportClause)) {
+            for (const element of node.exportClause.elements) {
+              if (element.isTypeOnly) continue
+              namedReExports.set(element.name.text, {
+                targetFile,
+                originalName: element.propertyName?.text ?? element.name.text,
+              })
+            }
+          }
+        }
+      } else if (node.exportClause !== undefined && ts.isNamedExports(node.exportClause)) {
+        for (const element of node.exportClause.elements) {
+          if (element.isTypeOnly) continue
+          localExports.set(element.name.text, element.propertyName?.text ?? element.name.text)
+        }
+      }
+      return
+    }
+
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+      if (!localVarInitializers.has(node.name.text)) {
+        localVarInitializers.set(node.name.text, node.initializer)
+      }
+      const unwrapped = unwrapExpression(node.initializer)
+      if (
+        !isHookDefinitionKernelFile
+        && ts.isCallExpression(unwrapped)
+        && isCreateInTransactionHookTokenCallee(unwrapped.expression)
+      ) {
+        const parsed = parseCreateInTransactionHookTokenCall(relPath, sourceFile, unwrapped, errors)
+        if (parsed !== undefined) {
+          const existing = tokensById.get(parsed.id)
+          if (existing !== undefined) {
+            errors.push(
+              `${relPath}:${parsed.line}: duplicate in-transaction hook token id "${parsed.id}" (already defined at ${existing.filePath}:${existing.line})`,
+            )
+          } else {
+            tokensById.set(parsed.id, parsed)
+          }
+          localTokens.set(node.name.text, parsed)
+          tokensByCallNode.set(unwrapped, parsed)
+        }
+        return
+      }
+    }
+
+    if (
+      !isHookDefinitionKernelFile
+      && ts.isCallExpression(node)
+      && isCreateInTransactionHookTokenCallee(node.expression)
+      && !tokensByCallNode.has(node)
+    ) {
+      const parsed = parseCreateInTransactionHookTokenCall(relPath, sourceFile, node, errors)
+      if (parsed !== undefined) {
+        const existing = tokensById.get(parsed.id)
+        if (existing !== undefined) {
+          errors.push(
+            `${relPath}:${parsed.line}: duplicate in-transaction hook token id "${parsed.id}" (already defined at ${existing.filePath}:${existing.line})`,
+          )
+        } else {
+          tokensById.set(parsed.id, parsed)
+        }
+        tokensByCallNode.set(node, parsed)
+      }
+    }
+
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sourceFile)
+
+  return {
+    filePath: relPath,
+    sourceFile,
+    imports,
+    namedReExports,
+    localExports,
+    starReExports,
+    localTokens,
+    tokensByCallNode,
+    localVarInitializers,
+  }
+}
+
+function isHookRegistryReceiverExpression(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpression(expr)
+  const name = ts.isIdentifier(unwrapped)
+    ? unwrapped.text
+    : ts.isPropertyAccessExpression(unwrapped)
+      ? unwrapped.name.text
+      : undefined
+  if (name === undefined) return false
+  return name === 'inTransactionHooks' || name.endsWith('InTransactionHooks') || name === 'hookRegistry'
+}
+
+function hasSubscriberModuleIdOption(arg: ts.Expression | undefined): boolean {
+  if (arg === undefined) return false
+  const unwrapped = unwrapExpression(arg)
+  if (!ts.isObjectLiteralExpression(unwrapped)) return false
+  return unwrapped.properties.some(
+    prop => (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop))
+      && getPropertyKeyName(prop.name) === 'subscriberModuleId',
+  )
+}
+
+/**
+ * Statically parses `createInTransactionHookToken`, module `publishesHooks` /
+ * `subscribesHooks` declarations, and hook registration / publication call sites
+ * to enforce identical direction (lower -> higher or same-layer), same-layer
+ * acyclicity, and declaration completeness rules as the runtime registry.
+ */
+function verifyInTransactionHookBoundaries(
+  serverSourceFiles: ReadonlyMap<string, ts.SourceFile>,
+  knownFiles: ReadonlySet<string>,
+  errors: string[],
+): void {
+  const tokensById = new Map<string, ParsedInTransactionHookToken>()
+  const filesByPath = new Map<string, ParsedFileHookSymbols>()
+
+  for (const [relPath, sourceFile] of [...serverSourceFiles.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+    filesByPath.set(
+      relPath,
+      indexServerFileHookSymbols(relPath, sourceFile, knownFiles, tokensById, errors),
+    )
+  }
+
+  const resolveStaticString = (
+    filePath: string,
+    expr: ts.Expression,
+    visited = new Set<string>(),
+  ): string | undefined => {
+    const unwrapped = unwrapExpression(expr)
+    const direct = extractStringFromExpression(unwrapped)
+    if (direct !== undefined) return direct
+    if (ts.isIdentifier(unwrapped)) {
+      const visitKey = `str:${filePath}::${unwrapped.text}`
+      if (visited.has(visitKey)) return undefined
+      visited.add(visitKey)
+      const fileInfo = filesByPath.get(filePath)
+      const localInit = fileInfo?.localVarInitializers.get(unwrapped.text)
+      if (localInit !== undefined) {
+        return resolveStaticString(filePath, localInit, visited)
+      }
+    }
+    return undefined
+  }
+
+  const resolveExportedHookToken = (
+    filePath: string,
+    exportName: string,
+    visited: Set<string>,
+  ): ParsedInTransactionHookToken | undefined => {
+    const visitKey = `export:${filePath}::${exportName}`
+    if (visited.has(visitKey)) return undefined
+    visited.add(visitKey)
+
+    const fileInfo = filesByPath.get(filePath)
+    if (fileInfo === undefined) return undefined
+
+    const direct = fileInfo.localTokens.get(exportName)
+    if (direct !== undefined) return direct
+
+    const localExportTarget = fileInfo.localExports.get(exportName)
+    if (localExportTarget !== undefined) {
+      const resolvedLocal = resolveLocalSymbolHookToken(filePath, localExportTarget, visited)
+      if (resolvedLocal !== undefined) return resolvedLocal
+    }
+
+    const localInit = fileInfo.localVarInitializers.get(exportName)
+    if (localInit !== undefined) {
+      const resolvedInit = resolveHookTokenExpression(filePath, localInit, visited)
+      if (resolvedInit !== undefined) return resolvedInit
+    }
+
+    const reExport = fileInfo.namedReExports.get(exportName)
+    if (reExport !== undefined) {
+      return resolveExportedHookToken(reExport.targetFile, reExport.originalName, visited)
+    }
+
+    for (const starTarget of fileInfo.starReExports) {
+      const found = resolveExportedHookToken(starTarget, exportName, visited)
+      if (found !== undefined) return found
+    }
+
+    return undefined
+  }
+
+  const resolveLocalSymbolHookToken = (
+    filePath: string,
+    localName: string,
+    visited: Set<string>,
+  ): ParsedInTransactionHookToken | undefined => {
+    const visitKey = `local:${filePath}::${localName}`
+    if (visited.has(visitKey)) return undefined
+    visited.add(visitKey)
+
+    const fileInfo = filesByPath.get(filePath)
+    if (fileInfo === undefined) return undefined
+
+    const direct = fileInfo.localTokens.get(localName)
+    if (direct !== undefined) return direct
+
+    const localInit = fileInfo.localVarInitializers.get(localName)
+    if (localInit !== undefined) {
+      const resolvedInit = resolveHookTokenExpression(filePath, localInit, visited)
+      if (resolvedInit !== undefined) return resolvedInit
+    }
+
+    const imported = fileInfo.imports.get(localName)
+    if (imported !== undefined && imported.exportedName !== '*') {
+      return resolveExportedHookToken(imported.targetFile, imported.exportedName, visited)
+    }
+
+    return undefined
+  }
+
+  const resolveHookTokenExpression = (
+    filePath: string,
+    expr: ts.Expression,
+    visited: Set<string>,
+  ): ParsedInTransactionHookToken | undefined => {
+    const unwrapped = unwrapExpression(expr)
+    const fileInfo = filesByPath.get(filePath)
+    if (fileInfo === undefined) return undefined
+
+    if (ts.isCallExpression(unwrapped)) {
+      return fileInfo.tokensByCallNode.get(unwrapped)
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      return resolveLocalSymbolHookToken(filePath, unwrapped.text, visited)
+    }
+    if (ts.isPropertyAccessExpression(unwrapped)) {
+      const receiver = unwrapExpression(unwrapped.expression)
+      if (ts.isIdentifier(receiver)) {
+        const imported = fileInfo.imports.get(receiver.text)
+        if (imported !== undefined && imported.exportedName === '*') {
+          return resolveExportedHookToken(imported.targetFile, unwrapped.name.text, visited)
+        }
+        const localObjInit = fileInfo.localVarInitializers.get(receiver.text)
+        if (localObjInit !== undefined) {
+          const obj = unwrapExpression(localObjInit)
+          if (ts.isObjectLiteralExpression(obj)) {
+            for (const prop of obj.properties) {
+              if (ts.isPropertyAssignment(prop) && getPropertyKeyName(prop.name) === unwrapped.name.text) {
+                return resolveHookTokenExpression(filePath, prop.initializer, visited)
+              }
+              if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === unwrapped.name.text) {
+                return resolveLocalSymbolHookToken(filePath, prop.name.text, visited)
+              }
+            }
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
+  const resolveExportedExpression = (
+    filePath: string,
+    exportName: string,
+    visited: Set<string>,
+  ): { readonly filePath: string; readonly expr: ts.Expression } | undefined => {
+    const visitKey = `expr:${filePath}::${exportName}`
+    if (visited.has(visitKey)) return undefined
+    visited.add(visitKey)
+
+    const fileInfo = filesByPath.get(filePath)
+    if (fileInfo === undefined) return undefined
+
+    const localInit = fileInfo.localVarInitializers.get(exportName)
+    if (localInit !== undefined) {
+      return { filePath, expr: localInit }
+    }
+    const localExportTarget = fileInfo.localExports.get(exportName)
+    if (localExportTarget !== undefined) {
+      const targetInit = fileInfo.localVarInitializers.get(localExportTarget)
+      if (targetInit !== undefined) return { filePath, expr: targetInit }
+    }
+    const reExport = fileInfo.namedReExports.get(exportName)
+    if (reExport !== undefined) {
+      return resolveExportedExpression(reExport.targetFile, reExport.originalName, visited)
+    }
+    for (const starTarget of fileInfo.starReExports) {
+      const found = resolveExportedExpression(starTarget, exportName, visited)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+
+  const resolveHookTokenArray = (
+    filePath: string,
+    expr: ts.Expression,
+    label: string,
+    fallbackLine: number,
+    visited = new Set<string>(),
+  ): DeclaredModuleHookEntry[] => {
+    const fileInfo = filesByPath.get(filePath)
+    if (fileInfo === undefined) return []
+    const unwrapped = unwrapExpression(expr)
+
+    if (ts.isArrayLiteralExpression(unwrapped)) {
+      const entries: DeclaredModuleHookEntry[] = []
+      for (const element of unwrapped.elements) {
+        const elementLine = getLineNumber(fileInfo.sourceFile, element.getStart(fileInfo.sourceFile))
+        if (ts.isSpreadElement(element)) {
+          entries.push(
+            ...resolveHookTokenArray(filePath, element.expression, label, elementLine, visited),
+          )
+          continue
+        }
+        const token = resolveHookTokenExpression(filePath, element, new Set())
+        if (token === undefined) {
+          errors.push(
+            `${filePath}:${elementLine}: ${label} entry must be a statically analyzable InTransactionHookToken reference`,
+          )
+          continue
+        }
+        entries.push({ token, filePath, line: elementLine })
+      }
+      return entries
+    }
+
+    if (ts.isIdentifier(unwrapped)) {
+      const visitKey = `arr:${filePath}::${unwrapped.text}`
+      if (!visited.has(visitKey)) {
+        visited.add(visitKey)
+        const localInit = fileInfo.localVarInitializers.get(unwrapped.text)
+        if (localInit !== undefined) {
+          return resolveHookTokenArray(filePath, localInit, label, fallbackLine, visited)
+        }
+        const imported = fileInfo.imports.get(unwrapped.text)
+        if (imported !== undefined && imported.exportedName !== '*') {
+          const exported = resolveExportedExpression(imported.targetFile, imported.exportedName, visited)
+          if (exported !== undefined) {
+            return resolveHookTokenArray(exported.filePath, exported.expr, label, fallbackLine, visited)
+          }
+        }
+      }
+    }
+
+    errors.push(
+      `${filePath}:${fallbackLine}: ${label} must be a statically analyzable array of InTransactionHookToken references`,
+    )
+    return []
+  }
+
+  // Pass 2: Parse publishesHooks and subscribesHooks in apps/server/src/modules/<id>/module.ts.
+  const declaredPublishesByModule = new Map<ClinMeshModuleId, Map<string, DeclaredModuleHookEntry>>()
+  const declaredSubscribesByModule = new Map<ClinMeshModuleId, Map<string, DeclaredModuleHookEntry>>()
+
+  const getOrCreateModuleHookMap = (
+    outer: Map<ClinMeshModuleId, Map<string, DeclaredModuleHookEntry>>,
+    moduleId: ClinMeshModuleId,
+  ): Map<string, DeclaredModuleHookEntry> => {
+    const existing = outer.get(moduleId)
+    if (existing !== undefined) return existing
+    const created = new Map<string, DeclaredModuleHookEntry>()
+    outer.set(moduleId, created)
+    return created
+  }
+
+  for (const [relPath, fileInfo] of filesByPath) {
+    const serverModule = parseServerModulePath(relPath)
+    if (serverModule === undefined || serverModule.rest !== 'module.ts') continue
+    if (!isClinMeshModuleId(serverModule.moduleId)) continue
+    const moduleId = serverModule.moduleId
+
+    const visitModule = (node: ts.Node): void => {
+      if (ts.isObjectLiteralExpression(node)) {
+        let declaredId: string | undefined
+        for (const prop of node.properties) {
+          if (ts.isPropertyAssignment(prop) && getPropertyKeyName(prop.name) === 'id') {
+            declaredId = resolveStaticString(relPath, prop.initializer)
+          }
+        }
+        for (const prop of node.properties) {
+          if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue
+          const key = getPropertyKeyName(prop.name)
+          if (key !== 'publishesHooks' && key !== 'subscribesHooks') continue
+          const propLine = getLineNumber(fileInfo.sourceFile, prop.getStart(fileInfo.sourceFile))
+          if (declaredId !== undefined && declaredId !== moduleId) {
+            errors.push(
+              `${relPath}:${propLine}: module definition id "${declaredId}" does not match directory module "${moduleId}"`,
+            )
+          }
+          const valueExpr = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
+          const entries = resolveHookTokenArray(relPath, valueExpr, key, propLine)
+          const seenInArray = new Set<string>()
+          for (const entry of entries) {
+            if (seenInArray.has(entry.token.id)) {
+              errors.push(
+                `${relPath}:${entry.line}: duplicate hook "${entry.token.id}" in ${key} of module "${moduleId}"`,
+              )
+              continue
+            }
+            seenInArray.add(entry.token.id)
+            if (key === 'publishesHooks') {
+              if (entry.token.publisherModuleId !== moduleId) {
+                errors.push(
+                  `${relPath}:${entry.line}: module "${moduleId}" declares publishesHooks for "${entry.token.id}", but its token publisherModuleId is "${entry.token.publisherModuleId}"`,
+                )
+                continue
+              }
+              getOrCreateModuleHookMap(declaredPublishesByModule, moduleId).set(entry.token.id, {
+                token: entry.token,
+                filePath: relPath,
+                line: entry.line,
+              })
+            } else {
+              getOrCreateModuleHookMap(declaredSubscribesByModule, moduleId).set(entry.token.id, {
+                token: entry.token,
+                filePath: relPath,
+                line: entry.line,
+              })
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visitModule)
+    }
+
+    visitModule(fileInfo.sourceFile)
+  }
+
+  // Pass 3: Validate declared subscribesHooks direction, publisher declaration, and collect same-layer edges.
+  const sameLayerEdges: InTransactionHookEdge[] = []
+  for (const [subscriberModuleId, subscribedMap] of [...declaredSubscribesByModule.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+    for (const entry of [...subscribedMap.values()].toSorted((a, b) => a.token.id.localeCompare(b.token.id))) {
+      const publisherModuleId = entry.token.publisherModuleId
+      const direction = validateInTransactionHookDirection(publisherModuleId, subscriberModuleId)
+      if (!direction.ok) {
+        errors.push(
+          `${entry.filePath}:${entry.line}: forbidden higher-to-lower in-transaction hook subscription: module "${subscriberModuleId}" (L${direction.subscriberLayer}) cannot subscribe to hook "${entry.token.id}" published by "${publisherModuleId}" (L${direction.publisherLayer})`,
+        )
+      }
+      if (!declaredPublishesByModule.get(publisherModuleId)?.has(entry.token.id)) {
+        errors.push(
+          `${entry.filePath}:${entry.line}: undeclared in-transaction hook publisher: module "${subscriberModuleId}" declares subscribesHooks for "${entry.token.id}", but "${publisherModuleId}" does not declare it in publishesHooks`,
+        )
+      }
+      if (direction.ok && direction.subscriberLayer === direction.publisherLayer) {
+        sameLayerEdges.push({ publisherModuleId, subscriberModuleId })
+      }
+    }
+  }
+
+  // Pass 4: Validate hook registration and publication call sites outside kernel/.
+  for (const [relPath, fileInfo] of filesByPath) {
+    if (relPath.startsWith('apps/server/src/kernel/')) continue
+    const callerModule = parseServerModulePath(relPath)
+
+    const visitCalls = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const callee = unwrapExpression(node.expression)
+        const methodName = ts.isPropertyAccessExpression(callee)
+          ? callee.name.text
+          : ts.isIdentifier(callee)
+            ? callee.text
+            : undefined
+
+        if (methodName === 'publishHook' || methodName === 'publish') {
+          const line = getLineNumber(fileInfo.sourceFile, node.getStart(fileInfo.sourceFile))
+          const arg0 = node.arguments[0]
+          const token = arg0 === undefined ? undefined : resolveHookTokenExpression(relPath, arg0, new Set())
+          if (token === undefined) {
+            const isHookRegistryReceiver = ts.isPropertyAccessExpression(callee)
+              && isHookRegistryReceiverExpression(callee.expression)
+            if (methodName === 'publishHook' || (methodName === 'publish' && isHookRegistryReceiver)) {
+              errors.push(
+                `${relPath}:${line}: ${methodName}() must pass a statically analyzable InTransactionHookToken`,
+              )
+            }
+          } else {
+            if (!declaredPublishesByModule.get(token.publisherModuleId)?.has(token.id)) {
+              errors.push(
+                `${relPath}:${line}: undeclared in-transaction hook publication "${token.id}": module "${token.publisherModuleId}" must declare it in publishesHooks`,
+              )
+            }
+            if (callerModule !== undefined && callerModule.moduleId !== token.publisherModuleId) {
+              errors.push(
+                `${relPath}:${line}: module "${callerModule.moduleId}" cannot publish in-transaction hook "${token.id}" owned by "${token.publisherModuleId}"`,
+              )
+            }
+          }
+        } else if (methodName === 'register' || methodName === 'subscribe') {
+          const line = getLineNumber(fileInfo.sourceFile, node.getStart(fileInfo.sourceFile))
+          const arg0 = node.arguments[0]
+          const arg1 = node.arguments[1]
+          const token = arg0 === undefined ? undefined : resolveHookTokenExpression(relPath, arg0, new Set())
+          if (token === undefined) {
+            const isHookRegistryReceiver = ts.isPropertyAccessExpression(callee)
+              && isHookRegistryReceiverExpression(callee.expression)
+            if (
+              (hasSubscriberModuleIdOption(arg1) && (methodName === 'register' || isHookRegistryReceiver))
+              || (methodName === 'register' && isHookRegistryReceiver)
+            ) {
+              errors.push(
+                `${relPath}:${line}: in-transaction hook registration must pass a statically analyzable InTransactionHookToken`,
+              )
+            }
+          } else {
+            let subscriberModuleId: string | undefined
+            if (arg1 !== undefined) {
+              const unwrappedArg1 = unwrapExpression(arg1)
+              if (ts.isObjectLiteralExpression(unwrappedArg1)) {
+                for (const prop of unwrappedArg1.properties) {
+                  if (ts.isPropertyAssignment(prop) && getPropertyKeyName(prop.name) === 'subscriberModuleId') {
+                    subscriberModuleId = resolveStaticString(relPath, prop.initializer)
+                  } else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'subscriberModuleId') {
+                    subscriberModuleId = resolveStaticString(relPath, prop.name)
+                  }
+                }
+              } else {
+                subscriberModuleId = resolveStaticString(relPath, unwrappedArg1)
+              }
+            }
+            if (subscriberModuleId === undefined) {
+              errors.push(
+                `${relPath}:${line}: in-transaction hook registration for "${token.id}" must specify a statically analyzable subscriberModuleId`,
+              )
+            } else if (!isClinMeshModuleId(subscriberModuleId)) {
+              errors.push(
+                `${relPath}:${line}: in-transaction hook registration for "${token.id}" has unknown subscriberModuleId "${subscriberModuleId}" (must be a module ID in CLINMESH_MODULE_CATALOG)`,
+              )
+            } else {
+              if (callerModule !== undefined && callerModule.moduleId !== subscriberModuleId) {
+                errors.push(
+                  `${relPath}:${line}: module "${callerModule.moduleId}" cannot register in-transaction hook "${token.id}" on behalf of "${subscriberModuleId}"`,
+                )
+              }
+              const direction = validateInTransactionHookDirection(token.publisherModuleId, subscriberModuleId)
+              if (!direction.ok) {
+                errors.push(
+                  `${relPath}:${line}: forbidden higher-to-lower in-transaction hook registration: module "${subscriberModuleId}" (L${direction.subscriberLayer}) cannot subscribe to hook "${token.id}" published by "${token.publisherModuleId}" (L${direction.publisherLayer})`,
+                )
+              }
+              if (!declaredPublishesByModule.get(token.publisherModuleId)?.has(token.id)) {
+                errors.push(
+                  `${relPath}:${line}: undeclared in-transaction hook registration for "${token.id}": publisher "${token.publisherModuleId}" must declare it in publishesHooks`,
+                )
+              }
+              if (!declaredSubscribesByModule.get(subscriberModuleId)?.has(token.id)) {
+                errors.push(
+                  `${relPath}:${line}: undeclared in-transaction hook registration for "${token.id}": subscriber "${subscriberModuleId}" must declare it in subscribesHooks`,
+                )
+              }
+              if (direction.ok && direction.subscriberLayer === direction.publisherLayer) {
+                sameLayerEdges.push({
+                  publisherModuleId: token.publisherModuleId,
+                  subscriberModuleId,
+                })
+              }
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visitCalls)
+    }
+
+    visitCalls(fileInfo.sourceFile)
+  }
+
+  // Pass 5: Same-layer cycle detection across all declared & registered edges.
+  for (const { layer, cycle } of findSameLayerHookCycles(sameLayerEdges)) {
+    errors.push(
+      `apps/server/src/modules: same-layer L${layer} in-transaction hook cycle detected: ${cycle.join(' -> ')}`,
+    )
+  }
+}
+
 export function verifyPackageBoundaries(
   rootDir: string,
   options: VerifyPackageBoundariesOptions = {},
@@ -2004,6 +2751,7 @@ export function verifyPackageBoundaries(
   const kernelFileGraph = new Map<string, Set<string>>()
   const webFeatureGraph = new Map<string, Set<string>>()
   const webShellFeatureGraph = new Map<string, Set<string>>()
+  const serverSourceFiles = new Map<string, ts.SourceFile>()
 
   let checkedFiles = 0
 
@@ -2045,7 +2793,12 @@ export function verifyPackageBoundaries(
     const absPath = resolve(rootDir, relPath)
     const content = readFileSync(absPath, 'utf8')
     const collectStrings = (serverModule !== undefined || isServerComposition) && !isTestFile(relPath)
-    const signals = extractSourceSignals(relPath, content, { collectStrings })
+    const scriptKind = relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind)
+    if (relPath.startsWith('apps/server/src/') && !isTestFile(relPath)) {
+      serverSourceFiles.set(relPath, sourceFile)
+    }
+    const signals = extractSourceSignalsFromAst(sourceFile, { collectStrings })
 
     // 2. Shared workspace packages rules (aligned with packages/AGENTS.md)
     const isPlatformAgnosticCoreSrc = (
@@ -2526,7 +3279,10 @@ export function verifyPackageBoundaries(
     }
   }
 
-  // 8b. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
+  // 8b. In-transaction hook declaration, direction, and same-layer acyclicity verification.
+  verifyInTransactionHookBoundaries(serverSourceFiles, knownFiles, errors)
+
+  // 8c. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
   worldImportRatchet.reportStaleEntries(errors)
 
   // 9. Enforce zero hardcoded disease pack or pack-owned topic/order-set IDs in production sources.

@@ -58,6 +58,7 @@ import type { referenceConceptSnapshotSchema } from '@clinmesh/contracts/referen
 import type { InvestigationResultContent } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
 import {
+  createInTransactionHookToken,
   createPortToken,
   defineDomainEvent,
   type ActorContext,
@@ -213,6 +214,24 @@ export const DIAGNOSTICS_DOMAIN_EVENTS = [
   DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
   DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
 ] as const
+
+// ── In-Transaction Hooks ────────────────────────────────────────────────────
+
+export interface DiagnosticsReportPublishedHookPayload {
+  readonly kind: ClinicalRequestKind
+  readonly context: ActorContext
+  readonly caseId: string
+  readonly reportReference: string
+  readonly reportName?: string
+}
+
+export const DIAGNOSTICS_REPORT_PUBLISHED_HOOK = createInTransactionHookToken<DiagnosticsReportPublishedHookPayload>(
+  'diagnostics.report.published',
+  {
+    publisherModuleId: 'diagnostics',
+    description: '医技检查/检验/放射/病理报告在命令事务内发布完成时同步触发的同事务钩子',
+  },
+)
 
 // ── Shared Kernel / Result / Study Reader Contracts ─────────────────────────
 
@@ -383,13 +402,6 @@ export interface DiagnosticsOutpatientHostPort {
   hasConsultation(context: ActorContext, caseId: string): boolean
   patientAllergyCodes(context: ActorContext, patientId: string): ReadonlySet<string>
   catalogItem(context: ActorContext, itemId: string, kind: 'laboratory'): DiagnosticsCatalogRow
-  reportPublished(
-    transaction: CommandTransaction,
-    context: ActorContext,
-    caseId: string,
-    reportReference: string,
-    reportName?: string,
-  ): void
   expectedVersionWorkflowError(
     error: ExpectedVersionConflictError,
     details: {

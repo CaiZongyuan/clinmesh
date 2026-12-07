@@ -53,6 +53,7 @@ import type {
   ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   DIAGNOSTICS_REQUEST_CREATED_EVENT,
   type DiagnosticsCatalogRow,
   type DiagnosticsContextPort,
@@ -269,13 +270,6 @@ export interface OutpatientLaboratoryHost {
     patientId: string
     subjectReference: string
   }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
-  reportPublished(
-    transaction: CommandTransaction,
-    context: ActorContext,
-    caseId: string,
-    reportReference: string,
-    reportName: string,
-  ): void
 }
 
 export interface OutpatientLaboratoryServiceOptions {
@@ -1477,13 +1471,13 @@ export class OutpatientLaboratoryService {
         },
         pendingEvents,
       )
-      this.#host.reportPublished(
-        transaction,
-        input.context,
-        request.case_id,
-        `DiagnosticReport/${diagnosticReportId}/_history/1`,
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        kind: 'laboratory',
+        context: input.context,
+        caseId: request.case_id,
+        reportReference: `DiagnosticReport/${diagnosticReportId}/_history/1`,
         reportName,
-      )
+      })
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
         id: provenanceId,
@@ -2001,13 +1995,13 @@ export class OutpatientLaboratoryService {
           reference: `Observation/${observation.id}`,
         })),
       })
-      this.#host.reportPublished(
-        transaction,
-        input.context,
-        request.case_id,
-        `DiagnosticReport/${diagnosticReportId}/_history/1`,
-        input.reason.length > 0 ? '检验报告（已更正）' : '检验报告',
-      )
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        kind: 'laboratory',
+        context: input.context,
+        caseId: request.case_id,
+        reportReference: `DiagnosticReport/${diagnosticReportId}/_history/1`,
+        reportName: input.reason.length > 0 ? '检验报告（已更正）' : '检验报告',
+      })
       const provenanceId = uuidv7()
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
@@ -2409,13 +2403,13 @@ export class OutpatientLaboratoryService {
           valueReference: { reference: `DiagnosticReport/${diagnosticReportId}` },
         }],
       })
-      this.#host.reportPublished(
-        transaction,
-        input.context,
-        input.payload.caseId,
-        `DiagnosticReport/${diagnosticReportId}/_history/1`,
-        '呼吸道病原体检验报告',
-      )
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        kind: 'laboratory',
+        context: input.context,
+        caseId: input.payload.caseId,
+        reportReference: `DiagnosticReport/${diagnosticReportId}/_history/1`,
+        reportName: '呼吸道病原体检验报告',
+      })
       this.#outpatientHost.markOutpatientCaseAwaitingRevisit(
         input.context,
         input.payload.caseId,

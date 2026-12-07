@@ -39,6 +39,7 @@ import type {
   ExaminationRequestRow,
 } from '../infra/diagnostics-repository.ts'
 import {
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   DIAGNOSTICS_REQUEST_CREATED_EVENT,
   type DiagnosticsContextPort,
   type ExaminationResult,
@@ -94,7 +95,6 @@ export interface ExaminationRequestHost {
     subjectReference: string
   }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
   hasConsultation(context: ActorContext, caseId: string): boolean
-  reportPublished(transaction: CommandTransaction, context: ActorContext, caseId: string, reportReference: string): void
   virtualTime(context: ActorContext): string
 }
 
@@ -821,12 +821,12 @@ export class ExaminationRequestService {
           },
           pendingEvents,
         )
-        this.#host.reportPublished(
-          transaction,
-          input.context,
-          request.case_id,
-          `DiagnosticReport/${report.id}/_history/${report.meta!.versionId}`,
-        )
+        transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+          kind: 'examination',
+          context: input.context,
+          caseId: request.case_id,
+          reportReference: `DiagnosticReport/${report.id}/_history/${report.meta!.versionId}`,
+        })
         const provenance = transaction.fhir.createImmutable(input.context, {
           resourceType: 'Provenance',
           id: uuidv7(),

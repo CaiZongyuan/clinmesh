@@ -1106,4 +1106,303 @@ export const relVfs = vfs
       LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/composition/')),
     ).toHaveLength(5)
   })
+
+  it('enforces W1-2 in-transaction hook rules: allows lower->higher and same-layer acyclic hooks, rejects higher->lower, same-layer cycles, and undeclared registrations', () => {
+    const kernelStub = `
+export function createInTransactionHookToken<Payload>(
+  id: string,
+  options: { readonly publisherModuleId: string },
+) {
+  return { id, publisherModuleId: options.publisherModuleId } as { readonly id: string; readonly publisherModuleId: string; readonly __p?: Payload }
+}
+`
+
+    // (a) Valid lower->higher (L1 -> L2, L1 -> L4) AND same-layer acyclic chain (L2 diagnostics -> outpatient -> inpatient) pass cleanly.
+    const validFixture = createFixture({
+      'apps/server/src/kernel/index.ts': kernelStub,
+      'apps/server/src/modules/identity/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const IDENTITY_USER_UPDATED_HOOK = createInTransactionHookToken<{ userId: string }>('identity.user.updated', {
+  publisherModuleId: 'identity',
+})
+`,
+      'apps/server/src/modules/identity/index.ts': `export { IDENTITY_USER_UPDATED_HOOK } from './ports.ts'\n`,
+      'apps/server/src/modules/identity/module.ts': `
+import { IDENTITY_USER_UPDATED_HOOK } from './ports.ts'
+const META = {
+  id: 'identity',
+  publishesHooks: [IDENTITY_USER_UPDATED_HOOK],
+} as const
+export const identityModule = { ...META }
+`,
+      'apps/server/src/modules/identity/application/svc.ts': `
+import { IDENTITY_USER_UPDATED_HOOK } from '../ports.ts'
+export function update(tx: { publishHook(token: unknown, payload: unknown): void }) {
+  tx.publishHook(IDENTITY_USER_UPDATED_HOOK, { userId: 'u-1' })
+}
+`,
+      'apps/server/src/modules/diagnostics/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const DIAG_REPORT_HOOK = createInTransactionHookToken<{ reportId: string }>('diagnostics.report.published', {
+  publisherModuleId: 'diagnostics',
+})
+`,
+      'apps/server/src/modules/diagnostics/index.ts': `export { DIAG_REPORT_HOOK } from './ports.ts'\n`,
+      'apps/server/src/modules/diagnostics/module.ts': `
+import { DIAG_REPORT_HOOK } from './ports.ts'
+export const diagnosticsModule = {
+  id: 'diagnostics',
+  publishesHooks: [DIAG_REPORT_HOOK],
+} as const
+`,
+      'apps/server/src/modules/diagnostics/application/lab.ts': `
+import { DIAG_REPORT_HOOK } from '../ports.ts'
+export function publishReport(tx: { publishHook(token: unknown, payload: unknown): void }) {
+  tx.publishHook(DIAG_REPORT_HOOK, { reportId: 'r-1' })
+}
+`,
+      'apps/server/src/modules/outpatient/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const OUTPATIENT_CASE_HOOK = createInTransactionHookToken<{ caseId: string }>('outpatient.case.updated', {
+  publisherModuleId: 'outpatient',
+})
+`,
+      'apps/server/src/modules/outpatient/index.ts': `export { OUTPATIENT_CASE_HOOK } from './ports.ts'\n`,
+      'apps/server/src/modules/outpatient/module.ts': `
+import { DIAG_REPORT_HOOK } from '../diagnostics/ports.ts'
+import { IDENTITY_USER_UPDATED_HOOK } from '../identity/ports.ts'
+import { OUTPATIENT_CASE_HOOK } from './ports.ts'
+export const outpatientModule = {
+  id: 'outpatient',
+  publishesHooks: [OUTPATIENT_CASE_HOOK],
+  subscribesHooks: [IDENTITY_USER_UPDATED_HOOK, DIAG_REPORT_HOOK],
+} as const
+`,
+      'apps/server/src/modules/inpatient/module.ts': `
+import { OUTPATIENT_CASE_HOOK } from '../outpatient/ports.ts'
+export const inpatientModule = {
+  id: 'inpatient',
+  subscribesHooks: [OUTPATIENT_CASE_HOOK],
+} as const
+`,
+      'apps/server/src/modules/agent-runtime/module.ts': `
+import { IDENTITY_USER_UPDATED_HOOK } from '../identity/ports.ts'
+export const agentRuntimeModule = {
+  id: 'agent-runtime',
+  subscribesHooks: [IDENTITY_USER_UPDATED_HOOK],
+} as const
+`,
+      'apps/server/src/composition/wiring.ts': `
+import { DIAG_REPORT_HOOK } from '../modules/diagnostics/index.ts'
+import { IDENTITY_USER_UPDATED_HOOK } from '../modules/identity/index.ts'
+import { OUTPATIENT_CASE_HOOK } from '../modules/outpatient/index.ts'
+export function wire(inTransactionHooks: { register(token: unknown, opts: unknown): void }) {
+  inTransactionHooks.register(IDENTITY_USER_UPDATED_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
+  inTransactionHooks.register(IDENTITY_USER_UPDATED_HOOK, { subscriberModuleId: 'agent-runtime', handler: () => {} })
+  inTransactionHooks.register(DIAG_REPORT_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
+  inTransactionHooks.register(OUTPATIENT_CASE_HOOK, { subscriberModuleId: 'inpatient', handler: () => {} })
+}
+`,
+    })
+    expect(verifyPackageBoundaries(validFixture).errors).toEqual([])
+
+    // (b) Higher -> lower hook violation (L2 billing -> L1 identity, and L4 agent-runtime -> L2 outpatient via composition/).
+    const higherToLowerFixture = createFixture({
+      'apps/server/src/kernel/index.ts': kernelStub,
+      'apps/server/src/modules/billing/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const BILLING_PAID_HOOK = createInTransactionHookToken<{ chargeId: string }>('billing.paid', {
+  publisherModuleId: 'billing',
+})
+`,
+      'apps/server/src/modules/billing/module.ts': `
+import { BILLING_PAID_HOOK } from './ports.ts'
+export const billingModule = { id: 'billing', publishesHooks: [BILLING_PAID_HOOK] } as const
+`,
+      'apps/server/src/modules/agent-runtime/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const AGENT_DONE_HOOK = createInTransactionHookToken<{ runId: string }>('agent.done', {
+  publisherModuleId: 'agent-runtime',
+})
+`,
+      'apps/server/src/modules/agent-runtime/module.ts': `
+import { AGENT_DONE_HOOK } from './ports.ts'
+export const agentRuntimeModule = { id: 'agent-runtime', publishesHooks: [AGENT_DONE_HOOK] } as const
+`,
+      'apps/server/src/modules/identity/module.ts': `
+import { BILLING_PAID_HOOK } from '../billing/ports.ts'
+export const identityModule = { id: 'identity', subscribesHooks: [BILLING_PAID_HOOK] } as const
+`,
+      'apps/server/src/composition/bad-direction.ts': `
+import { AGENT_DONE_HOOK } from '../modules/agent-runtime/ports.ts'
+export function wire(inTransactionHooks: { register(token: unknown, opts: unknown): void }) {
+  inTransactionHooks.register(AGENT_DONE_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
+}
+`,
+    })
+    const higherToLowerResult = verifyPackageBoundaries(higherToLowerFixture)
+    expect(higherToLowerResult.errors.some(e =>
+      e.includes('modules/identity/module.ts')
+      && e.includes('forbidden higher-to-lower in-transaction hook subscription')
+      && e.includes('"identity" (L1)')
+      && e.includes('"billing" (L2)'),
+    )).toBe(true)
+    expect(higherToLowerResult.errors.some(e =>
+      e.includes('composition/bad-direction.ts')
+      && e.includes('forbidden higher-to-lower in-transaction hook registration')
+      && e.includes('"outpatient" (L2)')
+      && e.includes('"agent-runtime" (L4)'),
+    )).toBe(true)
+
+    // (c) Same-layer hook cycles: self-loop (zero import cycle) and 3-node same-layer cycle via composition/ (zero import cycle).
+    const selfLoopFixture = createFixture({
+      'apps/server/src/kernel/index.ts': kernelStub,
+      'apps/server/src/modules/diagnostics/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const DIAG_SELF_HOOK = createInTransactionHookToken<{ id: string }>('diagnostics.self', {
+  publisherModuleId: 'diagnostics',
+})
+`,
+      'apps/server/src/modules/diagnostics/module.ts': `
+import { DIAG_SELF_HOOK } from './ports.ts'
+export const diagnosticsModule = {
+  id: 'diagnostics',
+  publishesHooks: [DIAG_SELF_HOOK],
+  subscribesHooks: [DIAG_SELF_HOOK],
+} as const
+`,
+    })
+    const selfLoopResult = verifyPackageBoundaries(selfLoopFixture)
+    expect(selfLoopResult.errors).toHaveLength(1)
+    expect(selfLoopResult.errors[0]).toContain('same-layer L2 in-transaction hook cycle detected: diagnostics -> diagnostics')
+
+    const multiNodeCycleFixture = createFixture({
+      'apps/server/src/kernel/index.ts': kernelStub,
+      'apps/server/src/modules/billing/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const BILLING_HOOK = createInTransactionHookToken<{ id: string }>('billing.hook', { publisherModuleId: 'billing' })
+`,
+      'apps/server/src/modules/billing/module.ts': `
+import { BILLING_HOOK } from './ports.ts'
+import { OUTPATIENT_HOOK } from '../outpatient/ports.ts'
+export const billingModule = { id: 'billing', publishesHooks: [BILLING_HOOK], subscribesHooks: [OUTPATIENT_HOOK] } as const
+`,
+      'apps/server/src/modules/diagnostics/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const DIAG_HOOK = createInTransactionHookToken<{ id: string }>('diagnostics.hook', { publisherModuleId: 'diagnostics' })
+`,
+      'apps/server/src/modules/diagnostics/module.ts': `
+import { BILLING_HOOK } from '../billing/ports.ts'
+import { DIAG_HOOK } from './ports.ts'
+export const diagnosticsModule = { id: 'diagnostics', publishesHooks: [DIAG_HOOK], subscribesHooks: [BILLING_HOOK] } as const
+`,
+      'apps/server/src/modules/outpatient/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const OUTPATIENT_HOOK = createInTransactionHookToken<{ id: string }>('outpatient.hook', { publisherModuleId: 'outpatient' })
+`,
+      'apps/server/src/modules/outpatient/module.ts': `
+import { DIAG_HOOK } from '../diagnostics/ports.ts'
+import { OUTPATIENT_HOOK } from './ports.ts'
+export const outpatientModule = { id: 'outpatient', publishesHooks: [OUTPATIENT_HOOK], subscribesHooks: [DIAG_HOOK] } as const
+`,
+    })
+    const multiNodeCycleResult = verifyPackageBoundaries(multiNodeCycleFixture)
+    expect(multiNodeCycleResult.errors.some(e =>
+      e.includes('same-layer L2 in-transaction hook cycle detected: billing -> diagnostics -> outpatient -> billing'),
+    )).toBe(true)
+
+    // (d) Undeclared hook registration & publication: missing publishesHooks, missing subscribesHooks, and publisher mismatch.
+    const undeclaredFixture = createFixture({
+      'apps/server/src/kernel/index.ts': kernelStub,
+      'apps/server/src/modules/diagnostics/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const DECLARED_PUB_HOOK = createInTransactionHookToken<{ id: string }>('diagnostics.declared', {
+  publisherModuleId: 'diagnostics',
+})
+export const UNDECLARED_PUB_HOOK = createInTransactionHookToken<{ id: string }>('diagnostics.undeclared', {
+  publisherModuleId: 'diagnostics',
+})
+`,
+      'apps/server/src/modules/diagnostics/module.ts': `
+import { DECLARED_PUB_HOOK } from './ports.ts'
+export const diagnosticsModule = {
+  id: 'diagnostics',
+  publishesHooks: [DECLARED_PUB_HOOK],
+} as const
+`,
+      'apps/server/src/modules/diagnostics/application/svc.ts': `
+import { UNDECLARED_PUB_HOOK } from '../ports.ts'
+export function fire(tx: { publishHook(token: unknown, payload: unknown): void }) {
+  tx.publishHook(UNDECLARED_PUB_HOOK, { id: '1' })
+}
+`,
+      'apps/server/src/modules/outpatient/module.ts': `
+import { UNDECLARED_PUB_HOOK } from '../diagnostics/ports.ts'
+export const outpatientModule = {
+  id: 'outpatient',
+  subscribesHooks: [UNDECLARED_PUB_HOOK],
+} as const
+`,
+      'apps/server/src/modules/inpatient/module.ts': `
+import { DECLARED_PUB_HOOK } from '../diagnostics/ports.ts'
+export const inpatientModule = {
+  id: 'inpatient',
+  publishesHooks: [DECLARED_PUB_HOOK],
+} as const
+`,
+      'apps/server/src/composition/undeclared-wiring.ts': `
+import { createInTransactionHookToken } from '../kernel/index.ts'
+import { DECLARED_PUB_HOOK, UNDECLARED_PUB_HOOK } from '../modules/diagnostics/ports.ts'
+export const SPOOFED_OUTSIDE_MODULE_HOOK = createInTransactionHookToken<{ id: string }>('diagnostics.spoofed', {
+  publisherModuleId: 'diagnostics',
+})
+export function wire(
+  inTransactionHooks: { register(token: unknown, opts: unknown): void; publish(token: unknown, payload: unknown): void },
+  dynamicToken: unknown,
+) {
+  inTransactionHooks.register(DECLARED_PUB_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
+  inTransactionHooks.register(UNDECLARED_PUB_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
+  inTransactionHooks.register(dynamicToken, {})
+  inTransactionHooks.publish(dynamicToken, {})
+}
+`,
+    })
+    const undeclaredResult = verifyPackageBoundaries(undeclaredFixture)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('modules/diagnostics/application/svc.ts')
+      && e.includes('undeclared in-transaction hook publication "diagnostics.undeclared"'),
+    )).toBe(true)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('modules/outpatient/module.ts')
+      && e.includes('undeclared in-transaction hook publisher')
+      && e.includes('"diagnostics.undeclared"'),
+    )).toBe(true)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('modules/inpatient/module.ts')
+      && e.includes('declares publishesHooks for "diagnostics.declared"')
+      && e.includes('publisherModuleId is "diagnostics"'),
+    )).toBe(true)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('composition/undeclared-wiring.ts')
+      && e.includes('must be defined inside its publisher module "apps/server/src/modules/diagnostics/"'),
+    )).toBe(true)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('composition/undeclared-wiring.ts')
+      && e.includes('undeclared in-transaction hook registration for "diagnostics.declared"')
+      && e.includes('subscriber "outpatient" must declare it in subscribesHooks'),
+    )).toBe(true)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('composition/undeclared-wiring.ts')
+      && e.includes('undeclared in-transaction hook registration for "diagnostics.undeclared"')
+      && e.includes('publisher "diagnostics" must declare it in publishesHooks'),
+    )).toBe(true)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('composition/undeclared-wiring.ts')
+      && e.includes('in-transaction hook registration must pass a statically analyzable InTransactionHookToken'),
+    )).toBe(true)
+    expect(undeclaredResult.errors.some(e =>
+      e.includes('composition/undeclared-wiring.ts')
+      && e.includes('publish() must pass a statically analyzable InTransactionHookToken'),
+    )).toBe(true)
+  })
 })

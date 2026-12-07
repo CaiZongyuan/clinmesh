@@ -105,6 +105,32 @@ export {
 } from './unit-of-work.ts'
 
 export {
+  InTransactionHookError,
+  InTransactionHookRegistry,
+  assertNotReenteringFromInTransactionHook,
+  createInTransactionHookToken,
+  findSameLayerHookCycles,
+  isInTransactionHookExecuting,
+  validateInTransactionHookDirection,
+  type CreateInTransactionHookTokenOptions,
+  type HookDirectionValidationResult,
+  type InTransactionHookContext,
+  type InTransactionHookEdge,
+  type InTransactionHookErrorCode,
+  type InTransactionHookErrorDetails,
+  type InTransactionHookHandler,
+  type InTransactionHookOutboxInput,
+  type InTransactionHookRegistrationMetadata,
+  type InTransactionHookRegistryOptions,
+  type InTransactionHookToken,
+  type InTransactionHookTransactionView,
+  type ModuleHookDeclaration,
+  type PublishInTransactionHookOptions,
+  type RegisterInTransactionHookOptions,
+  type SameLayerHookCycle,
+} from './in-transaction-hooks.ts'
+
+export {
   DomainEventBus,
   DomainEventBusError,
   OutboxHandlerRegistry,
