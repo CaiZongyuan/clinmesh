@@ -70,7 +70,7 @@ cp .env.example .env
 | **前端开发（热更新联调）** | 终端 1 `pnpm dev:server`（或 `pnpm dev:server:fast`）<br>终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 运行 Vite HMR 并将 `/api`、`/fhir` 代理至 `51868`，**不能脱离后端服务独立启动** |
 | **局域网体验（一体化）** | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端同时拉起后端与 Vite（`0.0.0.0:51888`）并注入 `CLINMESH_TRUSTED_ORIGINS`，多网卡/WSL 可设 `CLINMESH_LAN_IP`；**勿与 `dev:server` 同时运行** |
 | **二次快速重启后端（无 watch）** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），供 `dev:lan` 或无需热重载的受控重启复用 |
-| **生产构建直跑** | `pnpm build`<br>`pnpm --filter @clinmesh/server db:migrate`<br>`pnpm --filter @clinmesh/server start` | `http://127.0.0.1:51868/` | `start` 仅校验 schema 不自动迁移，必须先执行 `db:migrate` |
+| **生产构建直跑** | `pnpm build`<br>`pnpm --filter @clinmesh/server db:migrate`<br>`pnpm init:reference-data`（按需）<br>`pnpm --filter @clinmesh/server start` | `http://127.0.0.1:51868/` | `start` 仅启动 `node dist/index.js`（只校验 schema、不自动迁移也不同步离线资料，断网可直跑）；首次或更新离线 DRG 参考与指南时先显式运行 `pnpm init:reference-data` |
 | **本地文档门户预览** | `pnpm docs:dev` | 终端打印地址 | 本地预览 Rspress 交互式产品与文档门户（线上版见 [caizongyuan.github.io/clinmesh](https://caizongyuan.github.io/clinmesh/)） |
 
 > [!NOTE]
@@ -110,10 +110,11 @@ curl http://127.0.0.1:51868/api/health
 **按需同步参考库与影像／病理素材**（未安装素材时系统照常启动，放射／病理仅显示“本院当前未开展”）：
 
 ```sh
-pnpm reference:sync -- --check   # 只读核对 ICD-10 / 药品 / 检验参考库
+pnpm init:reference-data            # 基于构建产物显式执行 DRG 离线参考同步与 58 份临床指南准备
+pnpm reference:sync -- --check      # 只读核对 ICD-10 / 药品 / 检验参考库
 pnpm guidelines:prepare -- --check  # 核对 58 份临床指南库
-pnpm imaging:sync                # 拉取公开去标识胸片 / 胸部 CT DICOM（代理加 NODE_USE_ENV_PROXY=1）
-pnpm pathology:sync              # 拉取公开去标识乳腺病理切片（约 1.2 GB）
+pnpm imaging:sync                   # 拉取公开去标识胸片 / 胸部 CT DICOM（代理加 NODE_USE_ENV_PROXY=1）
+pnpm pathology:sync                 # 拉取公开去标识乳腺病理切片（约 1.2 GB）
 ```
 
 **常见启动排障**：
@@ -122,7 +123,7 @@ pnpm pathology:sync              # 拉取公开去标识乳腺病理切片（约
 - **首次 `pnpm dev:server` 卡在下载或报网络超时**：首次需下载约 300–400 MB 参考与指南数据；使用代理时请运行 `NODE_USE_ENV_PROXY=1 pnpm dev:server`。
 - **接入本地 Ollama / LM Studio 报 `LLM_SSRF_BLOCKED`**：在 `.env` 配置 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434`（按实际主机与端口调整）并重启后端。
 - **端口 `51868` 或 `51888` 被占用**：勿同时运行 `pnpm dev:server` 与 `pnpm dev:lan`（`dev:lan` 已自带后端与前端）；仅独立运行 `dev:server` 或生产 `start` 时可通过 `.env` 中的 `CLINMESH_PORT` 更换后端端口（`dev:web` / `dev:lan` 的 Vite 代理固定指向 `127.0.0.1:51868` 且前端端口固定为 `51888`）。
-- **生产 `pnpm --filter @clinmesh/server start` 启动即报错退出**：生产入口只校验 schema 而不隐式迁移，须先执行 `pnpm --filter @clinmesh/server db:migrate`。
+- **生产 `pnpm --filter @clinmesh/server start` 启动即报错退出**：生产入口仅启动 `node dist/index.js`，只校验 schema 而不隐式迁移或同步离线资料，须先执行 `pnpm --filter @clinmesh/server db:migrate`（需要初始化离线 DRG 参考与临床指南时另行执行 `pnpm init:reference-data`）。
 
 </details>
 

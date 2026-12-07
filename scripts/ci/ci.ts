@@ -16,7 +16,65 @@ export interface CiPlan {
   tests: string[]
   packages?: string[]
   docs: boolean
+  docsPortal: boolean
   reason: string
+}
+
+/** 与 `.github/workflows/docs.yml` `on.pull_request.paths` 保持单一口径（由 `scripts/ci/ci.spec.ts` 严格校验一致）。 */
+export const DOCS_PORTAL_TRIGGER_PATHS = [
+  'README.md',
+  'AGENTS.md',
+  'GLOSSARY-MAP.md',
+  'docs/**',
+  'packages/ontology/**',
+  'packages/contracts/src/his-operations*.ts',
+  'packages/ui/**',
+  'apps/docs/**',
+  'apps/docs/scripts/**',
+  'apps/web/package.json',
+  'apps/web/src/features/outpatient/**',
+  'apps/web/src/shell/workspace-i18n.ts',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'scripts/verify/verify-docs.ts',
+  'scripts/verify/verify-ontology.ts',
+  'scripts/verify/verify-agent-note-format.ts',
+  'scripts/verify/agent-note-tree.ts',
+  '.github/workflows/docs.yml',
+] as const
+
+function globToRegExp(pattern: string): RegExp {
+  let source = '^'
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern.startsWith('/**/', i)) {
+      source += '(?:/|/.+/)'
+      i += 3
+    } else if (i === 0 && pattern.startsWith('**/', i)) {
+      source += '(?:.+/)?'
+      i += 2
+    } else if (pattern.startsWith('/**', i) && i + 3 === pattern.length) {
+      source += '/.+'
+      i += 2
+    } else if (pattern.startsWith('**', i)) {
+      source += '.*'
+      i += 1
+    } else if (pattern[i] === '*') {
+      source += '[^/]*'
+    } else if (pattern[i] === '?') {
+      source += '[^/]'
+    } else {
+      source += pattern[i]!.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  return new RegExp(`${source}$`)
+}
+
+const docsPortalTriggerMatchers = DOCS_PORTAL_TRIGGER_PATHS.map(globToRegExp)
+
+function matchesDocsPortalTriggerPath(path: string): boolean {
+  if (!isSafePath(path)) return true
+  return docsPortalTriggerMatchers.some(matcher => matcher.test(path))
 }
 
 const stages = ['checks', 'unit-server', 'unit', 'browser', 'e2e'] as const
@@ -116,6 +174,9 @@ function backendE2eTests(packages: readonly string[] | undefined): string[] {
 
 export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
   if (event === 'pull_request' && changes?.length) {
+    const docsPortal = changes.some(
+      file => !['A', 'M', 'D'].includes(file.status) || matchesDocsPortalTriggerPath(file.path),
+    )
     const tests: string[] = []
     const backendPackages = new Set<BackendPackageName>()
     let docs = false
@@ -124,7 +185,7 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
       const backendOwner = ['A', 'M'].includes(file.status) ? backendPackageOwner(file.path) : undefined
       if (isSafePath(file.path) && ['A', 'M', 'D'].includes(file.status) && isDocumentation(file.path)) docs = true
       else if (testStage(file.path)) {
-        if (file.status !== 'M') return { mode: 'full', tests: [], docs: true, reason: '测试入口新增、删除或重命名' }
+        if (file.status !== 'M') return { mode: 'full', tests: [], docs: true, docsPortal, reason: '测试入口新增、删除或重命名' }
         tests.push(file.path)
       }
       else if (['A', 'M'].includes(file.status) && isFrontendSource(file.path)) frontend = true
@@ -132,23 +193,23 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
         backendPackages.add(backendOwner.name)
         for (const dep of backendOwner.dependents) backendPackages.add(dep)
       }
-      else return { mode: 'full', tests: [], docs: true, reason: '包含关键、共享或未知改动' }
+      else return { mode: 'full', tests: [], docs: true, docsPortal, reason: '包含关键、共享或未知改动' }
     }
     if (frontend && backendPackages.size > 0) {
-      return { mode: 'full', tests: [], docs: true, reason: '混合前端与后端包改动' }
+      return { mode: 'full', tests: [], docs: true, docsPortal, reason: '混合前端与后端包改动' }
     }
     if (frontend) {
       if (tests.some(path => !/^(apps\/web|packages\/ui)\//.test(path))) {
-        return { mode: 'full', tests: [], docs: true, reason: '前端与非前端测试的混合改动' }
+        return { mode: 'full', tests: [], docs: true, docsPortal, reason: '前端与非前端测试的混合改动' }
       }
-      return { mode: 'frontend', tests: [], docs: true, reason: '普通前端代码变化，保留全部浏览器合同及 Web E2E' }
+      return { mode: 'frontend', tests: [], docs: true, docsPortal, reason: '普通前端代码变化，保留全部浏览器合同及 Web E2E' }
     }
     if (backendPackages.size > 0) {
       for (const path of tests) {
         if (path.startsWith('apps/server/')) continue
         const matchingSpec = backendPackageSpecs.find(spec => path.startsWith(`${spec.directory}/`))
         if (matchingSpec === undefined) {
-          return { mode: 'full', tests: [], docs: true, reason: '后端包与非相关测试的混合改动' }
+          return { mode: 'full', tests: [], docs: true, docsPortal, reason: '后端包与非相关测试的混合改动' }
         }
         backendPackages.add(matchingSpec.name)
         for (const dep of matchingSpec.dependents) backendPackages.add(dep)
@@ -161,13 +222,14 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
         tests: [],
         packages,
         docs: true,
+        docsPortal,
         reason: '纯后端数据或探索包变化，运行全局检查、受影响包、服务端单测及关联 E2E',
       }
     }
-    if (tests.length) return { mode: 'tests', tests: [...new Set(tests)], docs, reason: '只有已有独立测试及普通文档变化' }
-    return { mode: 'docs', tests: [], docs: true, reason: '只有普通说明文档变化' }
+    if (tests.length) return { mode: 'tests', tests: [...new Set(tests)], docs, docsPortal, reason: '只有已有独立测试及普通文档变化' }
+    return { mode: 'docs', tests: [], docs: true, docsPortal: true, reason: '只有普通说明文档变化' }
   }
-  return { mode: 'full', tests: [], docs: true, reason: '无法可靠缩小检查范围' }
+  return { mode: 'full', tests: [], docs: true, docsPortal: true, reason: '无法可靠缩小检查范围' }
 }
 
 export function requiredStages(plan: CiPlan): CiStage[] {
@@ -220,8 +282,11 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (plan.docs) commands.push(['doc-sync'])
       return commands
     }
+    const buildCommand = plan.docsPortal
+      ? ['build']
+      : ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology']
     return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
-      ['doc-sync'], ['build']]
+      ['doc-sync'], buildCommand]
   }
   if (stage === 'unit-server') {
     if (plan.mode === 'tests') return plan.tests.filter(path => testStage(path) === 'unit-server').map(path => {
@@ -237,12 +302,27 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (!owner) throw new Error('测试所属包不明')
       return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
     })
-    if (plan.mode === 'frontend') return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui',
-      '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', ...shardArgs]]
-    if (plan.mode === 'backend-packages') {
-      return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...(plan.packages ?? []).map(name => `--filter=${name}`)]]
+    if (plan.mode === 'frontend') {
+      const filters = ['--filter=@clinmesh/ui', '--filter=@clinmesh/web',
+        ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : [])]
+      return [
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs],
+        ...(plan.docsPortal && (shard === '1/1' || shard.startsWith('1/')) ? [['test:scripts:docs']] : []),
+      ]
     }
-    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', ...shardArgs], ['test:scripts', ...shardArgs]]
+    if (plan.mode === 'backend-packages') {
+      const filters = [
+        ...(plan.packages ?? []).map(name => `--filter=${name}`),
+        ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : []),
+      ]
+      return [
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters],
+        ...(plan.docsPortal ? [['test:scripts:docs']] : []),
+      ]
+    }
+    const filters = ['--filter=!@clinmesh/server', ...(plan.docsPortal ? [] : ['--filter=!@clinmesh/docs'])]
+    const scriptsTask = plan.docsPortal ? 'test:scripts' : 'test:scripts:core'
+    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs], [scriptsTask, ...shardArgs]]
   }
   if (plan.mode === 'tests') return [
     [...PLAYWRIGHT_INSTALL_ARGS],
@@ -336,12 +416,15 @@ export function verifyResults(plan: CiPlan, results: unknown): void {
 function parsePlan(encoded: string | undefined): CiPlan {
   if (!encoded || Buffer.byteLength(encoded) > 60_000) throw new Error('缺少或过大的 CI 计划')
   const value: unknown = JSON.parse(encoded)
-  if (!isObject(value) || typeof value.docs !== 'boolean' || typeof value.reason !== 'string'
-    || value.reason.length > 512 || !Array.isArray(value.tests)) throw new Error('无效的 CI 计划')
+  if (!isObject(value) || typeof value.docs !== 'boolean' || typeof value.docsPortal !== 'boolean'
+    || typeof value.reason !== 'string' || value.reason.length > 512 || !Array.isArray(value.tests)) {
+    throw new Error('无效的 CI 计划')
+  }
   const mode = (['full', 'docs', 'tests', 'frontend', 'backend-packages'] as const).find(mode => mode === value.mode)
   const tests: unknown[] = value.tests
   if (!mode || !tests.every((path): path is string => typeof path === 'string' && testStage(path) !== undefined)
     || (mode === 'tests' ? tests.length === 0 : tests.length !== 0 || !value.docs)
+    || (mode === 'docs' && !value.docsPortal)
     || new Set(tests).size !== tests.length) throw new Error('无效的 CI 计划范围')
   if (mode === 'backend-packages') {
     const packages: unknown = value.packages
@@ -350,10 +433,10 @@ function parsePlan(encoded: string | undefined): CiPlan {
       || new Set(packages).size !== packages.length) {
       throw new Error('无效的 CI 后端包范围')
     }
-    return { mode, tests, packages, docs: value.docs, reason: value.reason }
+    return { mode, tests, packages, docs: value.docs, docsPortal: value.docsPortal, reason: value.reason }
   }
   if (value.packages !== undefined) throw new Error('无效的 CI 后端包范围')
-  return { mode, tests, docs: value.docs, reason: value.reason }
+  return { mode, tests, docs: value.docs, docsPortal: value.docsPortal, reason: value.reason }
 }
 
 function git(args: string[]): string {
@@ -419,12 +502,12 @@ export function planFromCheckout(environment: NodeJS.ProcessEnv = process.env): 
     const plan = createCiPlan('pull_request', changes)
     const entries = changes.map(file => file.path).filter(path => testStage(path) !== undefined)
     if (plan.mode !== 'full' && entries.length && !independentEntries(entries)) {
-      return { mode: 'full', tests: [], docs: true, reason: '测试入口被共享或无法证明独立' }
+      return { mode: 'full', tests: [], docs: true, docsPortal: true, reason: '测试入口被共享或无法证明独立' }
     }
     if (Buffer.byteLength(JSON.stringify(plan)) > 60_000) throw new Error('计划过大')
     return plan
   } catch {
-    return { mode: 'full', tests: [], docs: true, reason: 'PR 事件、完整差异或检出快照无法核验' }
+    return { mode: 'full', tests: [], docs: true, docsPortal: true, reason: 'PR 事件、完整差异或检出快照无法核验' }
   }
 }
 

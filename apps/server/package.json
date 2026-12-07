@@ -31,8 +31,9 @@
     "guidelines:prepare": "tsx src/guideline-prepare.ts",
     "guidelines:package": "tsx src/guideline-package.ts",
     "guidelines:local-sync": "tsx src/guideline-local-sync.ts",
+    "init:reference-data": "node dist/drg-reference-sync.js && node dist/guideline-prepare.js",
     "performance": "tsx src/performance-cli.ts",
-    "start": "node dist/drg-reference-sync.js && node dist/guideline-prepare.js && node dist/index.js",
+    "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "clean": "rm -rf dist coverage"
