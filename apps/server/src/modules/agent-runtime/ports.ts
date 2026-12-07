@@ -147,6 +147,10 @@ export interface VisibleClinicalScope {
   roleCode: string
   encounterId: string | null
   caseId: string | null
+  actorId?: string | null | undefined
+  practitionerId?: string | null | undefined
+  practitionerRoleId?: string | null | undefined
+  scenarioRunId?: string | null | undefined
 }
 
 /**

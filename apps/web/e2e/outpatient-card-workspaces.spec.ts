@@ -69,8 +69,23 @@ test('分诊体征在原位说明范围并阻止错误提交，完成后流程�
   expect((await currentPatient.boundingBox())!.width).toBeGreaterThan(patientBox!.width)
   await page.getByRole('button', { name: '展开队列', exact: true }).click()
   await expect(triageQueue).toBeVisible()
-  await expect(page.getByText('默认值不是测量结果', { exact: true })).toBeVisible()
+  await expect(page.getByText('默认值不是测量结果')).toHaveCount(0)
   const temperature = page.getByLabel('体温（°C）', { exact: true })
+  const pulse = page.getByLabel('脉搏（次/分）', { exact: true })
+  const respiration = page.getByLabel('呼吸（次/分）', { exact: true })
+  const systolic = page.getByLabel('收缩压（mmHg）', { exact: true })
+  const diastolic = page.getByLabel('舒张压（mmHg）', { exact: true })
+  const oxygen = page.getByLabel('血氧饱和度（%）', { exact: true })
+  const weight = page.getByLabel('体重 (kg，选填)', { exact: true })
+  const height = page.getByLabel('身高 (cm，选填)', { exact: true })
+  const requiredVitals = [temperature, pulse, respiration, systolic, diastolic, oxygen]
+  for (const field of [...requiredVitals, weight, height]) {
+    await expect(field).toHaveValue('')
+  }
+  for (const field of requiredVitals) {
+    await expect(field).not.toHaveAttribute('aria-invalid', 'true')
+  }
+  await expect(page.getByText(/请输入\d+–\d+范围内的有效数值/)).toHaveCount(0)
   await temperature.fill('46')
   await expect(temperature).toHaveAttribute('aria-invalid', 'true')
   await expect(temperature).toHaveAccessibleDescription(/请输入30–45范围内的有效数值/)
@@ -78,6 +93,13 @@ test('分诊体征在原位说明范围并阻止错误提交，完成后流程�
   await expect(complete).toBeDisabled()
   await temperature.fill('37.2')
   await expect(temperature).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(page.getByText('请输入30–45范围内的有效数值', { exact: true })).toHaveCount(0)
+  await expect(complete).toBeDisabled()
+  await pulse.fill('86')
+  await respiration.fill('19')
+  await systolic.fill('126')
+  await diastolic.fill('82')
+  await oxygen.fill('97')
   await expect(page.getByText('还差：主诉、分诊级别', { exact: true })).toBeVisible()
   const acuity = page.getByRole('group', { name: '分诊级别', exact: true })
   await expect(acuity.getByRole('button')).toHaveCount(4)
@@ -89,10 +111,21 @@ test('分诊体征在原位说明范围并阻止错误提交，完成后流程�
   await expect(complete).toBeEnabled()
   const triageRequest = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/actions/record-triage'))
   await complete.click()
-  expect((await triageRequest).postDataJSON()).toMatchObject({ input: { acuityCode: 'level-2', temperatureC: 37.2 } })
+  expect((await triageRequest).postDataJSON()).toMatchObject({
+    input: {
+      acuityCode: 'level-2',
+      bloodPressure: { diastolicMmHg: 82, systolicMmHg: 126 },
+      oxygenSaturationPct: 97,
+      pulseBpm: 86,
+      respirationBpm: 19,
+      temperatureC: 37.2,
+    },
+  })
   await expect(page.getByText('分诊完成', { exact: true })).toBeVisible()
   await page.getByRole('tab', { name: '已分诊', exact: true }).click()
   await page.getByRole('button', { name: '选择病例 卡片分诊患者', exact: true }).click()
+  await expect(page.getByText('37.2 °C · 86 次/分 · 19 次/分', { exact: true })).toBeVisible()
+  await expect(page.getByText('126/82 mmHg · 97%', { exact: true })).toBeVisible()
   const flow = page.getByRole('list', { name: '办理流程', exact: true })
   await expect(flow.getByRole('listitem').filter({ hasText: '接诊' })).toHaveAttribute('aria-current', 'step')
   await expect(flow.getByRole('listitem').filter({ hasText: '分诊' })).not.toHaveAttribute('aria-current', 'step')

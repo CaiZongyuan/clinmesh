@@ -632,7 +632,7 @@ rules:
   - ontologyId: RULE-DOCTOR-RESPONSIBILITY-BINDING
     errorCodes:
       - FORBIDDEN
-      - OUTPATIENT_RESPONSIBILITY_CONFLICT
+      - ROLE_NOT_ALLOWED
     status: implemented
     visibility: public
     docRef:
@@ -640,8 +640,10 @@ rules:
       anchor: "主接诊责任与七项完诊门禁"
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-workflow-context.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/outpatient-responsibility-http.test.ts
 
   - ontologyId: RULE-DOC-DYNAMIC-HISTORY-V2
     errorCodes:

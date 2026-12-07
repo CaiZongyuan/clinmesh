@@ -200,7 +200,7 @@ describe('ObjectExplorer', () => {
 })
 
 describe('ActionPlayground', () => {
-  it('renders all 8 fixtures and exercises happy-path, CLINICAL_DOCUMENT_UNSIGNED gate block, authorization rejection, and reset', async () => {
+  it('renders all 9 fixtures and exercises happy-path, CLINICAL_DOCUMENT_UNSIGNED gate block, authorization rejection, and reset', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter initialEntries={['/ontology/actions']}>
@@ -208,9 +208,9 @@ describe('ActionPlayground', () => {
       </MemoryRouter>,
     )
 
-    expect(outpatientProjection.actionPlayground.fixtures).toHaveLength(8)
+    expect(outpatientProjection.actionPlayground.fixtures).toHaveLength(9)
     expect(screen.getByText('合同验证样例 · 静态确定性演示（不连接后端、不执行真实写入）')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '全部（8）' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '全部（9）' })).toBeTruthy()
 
     // 1. Happy-path execution & reset
     await user.click(screen.getByRole('button', { name: /现场挂号成功/ }))
@@ -239,7 +239,7 @@ describe('ActionPlayground', () => {
     await user.click(screen.getByRole('button', { name: '运行推演' }))
 
     expect(screen.getAllByText('FORBIDDEN').length).toBeGreaterThan(0)
-    expect(screen.getByText('ROLE_NOT_ALLOWED')).toBeTruthy()
+    expect(screen.getAllByText('ROLE_NOT_ALLOWED').length).toBeGreaterThan(0)
     expect(screen.getByText('Before / After 状态变化对照表')).toBeTruthy()
   })
 

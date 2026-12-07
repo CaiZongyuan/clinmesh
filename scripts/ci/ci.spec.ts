@@ -57,20 +57,20 @@ describe('CI checks selected for a pull request', () => {
     expect(requiredStages(plan)).toEqual(['checks', 'unit', 'browser', 'e2e'])
   })
 
-  it('routes pure data-foundation changes to checks, server unit shards, affected packages, and targeted data-governance E2E', () => {
+  it('routes pure data-foundation changes to checks, server unit shards, data-foundation tests, and targeted data-governance E2E without agent-mirage', () => {
     const plan = createCiPlan('pull_request', [
       { status: 'M', path: 'packages/data-foundation/src/catalog.ts' },
       { status: 'M', path: 'packages/data-foundation/tests/catalog.test.ts' },
     ])
 
     expect(plan.mode).toBe('backend-packages')
-    expect(plan.packages).toEqual(['@clinmesh/data-foundation', '@clinmesh/agent-mirage'])
+    expect(plan.packages).toEqual(['@clinmesh/data-foundation'])
     expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit', 'e2e'])
     expect(stageShards(plan, 'unit-server')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(plan, 'unit')).toEqual(['1/1'])
     expect(stageShards(plan, 'e2e')).toEqual(['1/1'])
     expect(ciCommands(plan, 'unit')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/data-foundation', '--filter=@clinmesh/agent-mirage'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/data-foundation'],
     ])
     expect(ciCommands(plan, 'e2e')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],

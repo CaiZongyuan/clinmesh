@@ -451,7 +451,11 @@ export class OutpatientLaboratoryService {
         indicationCode: input.indicationCode,
       },
       operation: 'laboratory-request.save-draft',
-      authorize: () => this.#outpatientHost.assertRole(input.context, ['outpatient-doctor']),
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientHost.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applySaveLaboratoryRequestDraft(transaction, input))
   }
 
@@ -688,7 +692,11 @@ export class OutpatientLaboratoryService {
         expectedDraftVersion: input.expectedDraftVersion,
       },
       operation: 'laboratory-request.issue',
-      authorize: () => this.#outpatientHost.assertRole(input.context, ['outpatient-doctor']),
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientHost.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applyIssueLaboratoryRequest(transaction, input, pendingEvents))
     this.#events.flush(pendingEvents)
     return response
@@ -977,10 +985,7 @@ export class OutpatientLaboratoryService {
       authorize: () => {
         this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-        if (
-          request === undefined
-          || request.authored_by !== (input.context.practitionerId ?? input.context.actorId)
-        ) {
+        if (request === undefined) {
           throw createDiagnosticsWorkflowError(
             this.#contextPort,
             'WORKFLOW_CONFLICT',
@@ -988,6 +993,13 @@ export class OutpatientLaboratoryService {
           )
         }
         this.#outpatientHost.assertCaseResponsibility(input.context, request.case_id)
+        if (request.authored_by !== (input.context.practitionerId ?? input.context.actorId)) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'The laboratory request was not found',
+          )
+        }
       },
       context: input.context,
       dataSchema: laboratoryRequestActionResponseSchema.shape.data,
@@ -1600,6 +1612,13 @@ export class OutpatientLaboratoryService {
   }) {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute({
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
+        if (request !== undefined) {
+          this.#outpatientHost.assertCaseResponsibility(input.context, request.case_id)
+        }
+      },
       context: input.context,
       dataSchema: laboratoryRequestActionResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1684,6 +1703,13 @@ export class OutpatientLaboratoryService {
   }> {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute({
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
+        if (request !== undefined) {
+          this.#outpatientHost.assertCaseResponsibility(input.context, request.case_id)
+        }
+      },
       context: input.context,
       dataSchema: acknowledgeLaboratoryReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -2059,6 +2085,11 @@ export class OutpatientLaboratoryService {
     totalFen: number
   }> {
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientHost.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: laboratoryOrderResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

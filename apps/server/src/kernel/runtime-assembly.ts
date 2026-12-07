@@ -10,59 +10,39 @@ import {
 } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { z } from 'zod'
+import {
+  CLINMESH_MODULE_CATALOG,
+  CLINMESH_MODULE_CATALOG_BY_ID,
+  CLINMESH_MODULE_IDS,
+  MODULE_LAYER_MAP,
+  clinMeshModuleIdSchema,
+  getClinMeshModuleCatalogEntry,
+  isClinMeshModuleId,
+  type ClinMeshModuleCatalogEntry,
+  type ClinMeshModuleCatalogItem,
+  type ClinMeshModuleId,
+  type ModuleLayer,
+  type ModuleTier,
+  type ModuleWorld,
+} from './module-catalog.ts'
 
-export const DEFAULT_RUNTIME_ASSEMBLY_RELATIVE_PATH = '.data/runtime-assembly.json'
-
-export const CLINMESH_MODULE_IDS = [
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'cds',
-  'diagnostics',
-  'pharmacy',
-  'billing',
-  'drg-cn',
-  'outpatient',
-  'inpatient',
-  'case-simulation',
-  'agent-runtime',
-  'voice',
-  'fhir-interop',
-  'lakehouse',
-  'agent-mirage',
-] as const
-
-export type ClinMeshModuleId = (typeof CLINMESH_MODULE_IDS)[number]
-
-export const clinMeshModuleIdSchema = z.enum(CLINMESH_MODULE_IDS)
-
-const MODULE_ID_SET = new Set<string>(CLINMESH_MODULE_IDS)
-
-export function isClinMeshModuleId(value: string): value is ClinMeshModuleId {
-  return MODULE_ID_SET.has(value)
+export {
+  CLINMESH_MODULE_CATALOG,
+  CLINMESH_MODULE_CATALOG_BY_ID,
+  CLINMESH_MODULE_IDS,
+  MODULE_LAYER_MAP,
+  clinMeshModuleIdSchema,
+  getClinMeshModuleCatalogEntry,
+  isClinMeshModuleId,
+  type ClinMeshModuleCatalogEntry,
+  type ClinMeshModuleCatalogItem,
+  type ClinMeshModuleId,
+  type ModuleLayer,
+  type ModuleTier,
+  type ModuleWorld,
 }
 
-export type ModuleLayer = 1 | 2 | 3 | 4
-export type ModuleTier = 'core' | 'domain' | 'optional'
-
-export const MODULE_LAYER_MAP: Readonly<Record<ClinMeshModuleId, ModuleLayer>> = {
-  identity: 1,
-  'hospital-catalog': 1,
-  'data-governance': 1,
-  cds: 2,
-  diagnostics: 2,
-  pharmacy: 2,
-  billing: 2,
-  'drg-cn': 2,
-  outpatient: 2,
-  inpatient: 2,
-  'case-simulation': 3,
-  'agent-runtime': 4,
-  voice: 4,
-  'fhir-interop': 4,
-  lakehouse: 4,
-  'agent-mirage': 4,
-} as const
+export const DEFAULT_RUNTIME_ASSEMBLY_RELATIVE_PATH = '.data/runtime-assembly.json'
 
 const nonBlankStringSchema = z.string().trim().min(1)
 
