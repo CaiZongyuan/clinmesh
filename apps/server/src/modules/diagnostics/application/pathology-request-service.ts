@@ -255,6 +255,11 @@ export class PathologyRequestService {
         sourceProcedureReference: input.sourceProcedureReference,
       },
       operation: 'pathology-request.save-draft',
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+        this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applySaveDraft(transaction, input))
   }
 
@@ -312,6 +317,11 @@ export class PathologyRequestService {
       idempotencyKey: input.idempotencyKey,
       input: { encounterId: input.encounterId, expectedDraftVersion: input.expectedDraftVersion },
       operation: 'pathology-request.delete-draft',
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+        this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applyDeleteDraft(transaction, input))
   }
 
@@ -372,6 +382,11 @@ export class PathologyRequestService {
         ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
       },
       operation: 'pathology-request.issue',
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+        this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applyIssue(transaction, input, pendingEvents))
     this.#events.flush(pendingEvents)
     return response
@@ -572,10 +587,7 @@ export class PathologyRequestService {
         authorize: () => {
           this.#assertRole(input.context, ['outpatient-doctor'])
           const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
-          if (
-            request === undefined
-            || request.authored_by !== (input.context.practitionerId ?? input.context.actorId)
-          ) {
+          if (request === undefined) {
             throw createDiagnosticsWorkflowError(
               this.#contextPort,
               'WORKFLOW_CONFLICT',
@@ -583,6 +595,13 @@ export class PathologyRequestService {
             )
           }
           this.#host.assertCaseResponsibility(input.context, request.case_id)
+          if (request.authored_by !== (input.context.practitionerId ?? input.context.actorId)) {
+            throw createDiagnosticsWorkflowError(
+              this.#contextPort,
+              'WORKFLOW_CONFLICT',
+              'The pathology request was not found',
+            )
+          }
         },
         context: input.context,
         dataSchema: pathologyRequestActionResponseSchema.shape.data,
@@ -877,6 +896,13 @@ export class PathologyRequestService {
   }) {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute({
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
+        if (request !== undefined) {
+          this.#host.assertCaseResponsibility(input.context, request.case_id)
+        }
+      },
       context: input.context,
       dataSchema: pathologyRequestActionResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -917,6 +943,13 @@ export class PathologyRequestService {
   }) {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute({
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
+        if (request !== undefined) {
+          this.#host.assertCaseResponsibility(input.context, request.case_id)
+        }
+      },
       context: input.context,
       dataSchema: acknowledgePathologyReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

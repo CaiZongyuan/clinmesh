@@ -240,7 +240,11 @@ export class ExaminationRequestService {
           serviceId: input.serviceId,
         },
         operation: 'examination-request.save-draft',
-        authorize: () => this.#assertRole(input.context, ['outpatient-doctor']),
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+          this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        },
       },
       transaction => this.applySaveDraft(transaction, input),
     )
@@ -300,7 +304,11 @@ export class ExaminationRequestService {
         idempotencyKey: input.idempotencyKey,
         input: { encounterId: input.encounterId, expectedDraftVersion: input.expectedDraftVersion },
         operation: 'examination-request.delete-draft',
-        authorize: () => this.#assertRole(input.context, ['outpatient-doctor']),
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+          this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        },
       },
       transaction => this.applyDeleteDraft(transaction, input),
     )
@@ -367,7 +375,11 @@ export class ExaminationRequestService {
           expectedDraftVersion: input.expectedDraftVersion,
         },
         operation: 'examination-request.issue',
-        authorize: () => this.#assertRole(input.context, ['outpatient-doctor']),
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+          this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        },
       },
       transaction => this.applyIssue(transaction, input, pendingEvents),
     )
@@ -564,10 +576,7 @@ export class ExaminationRequestService {
           authorize: () => {
             this.#assertRole(input.context, ['outpatient-doctor'])
             const request = this.#repository.findExaminationRequestRow(input.context, input.requestId)
-            if (
-              request === undefined
-              || request.authored_by !== (input.context.practitionerId ?? input.context.actorId)
-            ) {
+            if (request === undefined) {
               throw createDiagnosticsWorkflowError(
                 this.#contextPort,
                 'WORKFLOW_CONFLICT',
@@ -575,6 +584,13 @@ export class ExaminationRequestService {
               )
             }
             this.#host.assertCaseResponsibility(input.context, request.case_id)
+            if (request.authored_by !== (input.context.practitionerId ?? input.context.actorId)) {
+              throw createDiagnosticsWorkflowError(
+                this.#contextPort,
+                'WORKFLOW_CONFLICT',
+                'The examination request was not found',
+              )
+            }
           },
           context: input.context,
           dataSchema: examinationRequestActionResponseSchema.shape.data,
@@ -878,6 +894,13 @@ export class ExaminationRequestService {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute(
       {
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const request = this.#repository.findExaminationRequestRow(input.context, input.requestId)
+          if (request !== undefined) {
+            this.#host.assertCaseResponsibility(input.context, request.case_id)
+          }
+        },
         context: input.context,
         dataSchema: examinationRequestActionResponseSchema.shape.data,
         expectedVersions: input.expectedVersions,
@@ -929,6 +952,13 @@ export class ExaminationRequestService {
     const pendingEvents: PendingDiagnosticsEvent[] = []
     const response = this.#commands.execute(
       {
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const request = this.#repository.findExaminationRequestRow(input.context, input.requestId)
+          if (request !== undefined) {
+            this.#host.assertCaseResponsibility(input.context, request.case_id)
+          }
+        },
         context: input.context,
         dataSchema: acknowledgeExaminationReportResponseSchema.shape.data,
         expectedVersions: input.expectedVersions,

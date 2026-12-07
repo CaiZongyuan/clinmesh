@@ -246,10 +246,49 @@ fixtures:
       - RULE-DOCTOR-RESPONSIBILITY-BINDING
     sourceTestRef: apps/server/tests/his-operation-catalog.test.ts
 
+  - id: FIX-CASE-DETAIL-AWAITING-DOCTOR-READ
+    titleZh: 候诊未接诊病例同岗位门诊医生只读打开（200 OK）
+    titleEn: Same-role outpatient doctor reads awaiting-doctor case detail before acceptance
+    descriptionZh: 门诊病例处于 awaiting-doctor 候诊状态且尚未写入 outpatient_case_responsibility 时，同岗位门诊医生（outpatient-doctor）可只读打开病例详情，以支持核对主诉体征并发起首诊接诊；一旦首次接诊绑定主接诊医生，非责任同岗位医生读取将被以 403 ROLE_NOT_ALLOWED 拒绝。
+    behaviorId: BEH-QRY-DOCTOR-QUEUE
+    operationId: doctor.case.get
+    scenarioKind: happy-path
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 顾明轩（合成候诊接诊门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 病例 case-op-demo-001 已完成分诊并处于 awaiting-doctor 候诊状态
+      - outpatient_case_responsibility 尚未为 case-op-demo-001 绑定主接诊责任医生
+    request:
+      idempotencyKey: demo-case-awaiting-read-20260915-009
+      input:
+        caseId: case-op-demo-001
+    expectedOutcome:
+      httpStatus: 200
+      status: succeeded
+      outcome: committed
+      retryable: false
+      summaryZh: 候诊未接诊阶段允许同岗位门诊医生只读读取病例详情并准备发起首诊接诊，不产生任何状态写入。
+      effects: []
+      sampleResponse:
+        caseId: case-op-demo-001
+        status: awaiting-doctor
+        encounter:
+          id: enc-demo-001
+          status: in-progress
+          versionId: "2"
+    relatedRuleIds:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    sourceTestRef: apps/server/tests/outpatient-responsibility-http.test.ts
+
   - id: FIX-COMPLETE-NON-RESPONSIBLE-DOCTOR
-    titleZh: 非主接诊责任医生越权完诊拒绝（403 OUTPATIENT_RESPONSIBILITY_CONFLICT）
+    titleZh: 非主接诊责任医生越权完诊拒绝（403 ROLE_NOT_ALLOWED）
     titleEn: Non-responsible doctor rejected from completing another doctor's encounter
-    descriptionZh: 另一名门诊医生（虽同属 outpatient-doctor 岗位）尝试对已绑定给主接诊医生的病例调用 encounter.complete，被单主接诊医生责任绑定规则拦截。
+    descriptionZh: 另一名门诊医生（虽同属 outpatient-doctor 岗位）尝试对已绑定给主接诊医生的病例调用 encounter.complete，被单主接诊医生责任绑定规则拦截并返回 403 ROLE_NOT_ALLOWED。
     behaviorId: BEH-ENCOUNTER-COMPLETE
     operationId: encounter.complete
     scenarioKind: authorization-rejection
@@ -274,21 +313,21 @@ fixtures:
     expectedOutcome:
       httpStatus: 403
       status: rejected
-      errorCode: OUTPATIENT_RESPONSIBILITY_CONFLICT
+      errorCode: ROLE_NOT_ALLOWED
       outcome: definitely_not_sent
       retryable: false
-      summaryZh: 依据 ABAC 主接诊责任绑定规则拦截非责任医生操作，保护病例临床责任归属唯一性。
+      summaryZh: 依据 ABAC 主接诊责任绑定规则拦截非责任医生操作，返回 403 ROLE_NOT_ALLOWED，保护病例临床责任归属唯一性。
       effects: []
       recoveryGuidanceZh: 请由首次接诊绑定的主接诊医生完成临床提交或完诊操作。
       sampleResponse:
         error:
-          code: OUTPATIENT_RESPONSIBILITY_CONFLICT
+          code: ROLE_NOT_ALLOWED
           outcome: definitely_not_sent
           retryable: false
-          message: 当前就诊已由其他主接诊医生负责，禁止非责任医生接管或提交完诊。
+          message: The outpatient case belongs to another doctor
     relatedRuleIds:
       - RULE-DOCTOR-RESPONSIBILITY-BINDING
-    sourceTestRef: apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+    sourceTestRef: apps/server/tests/outpatient-responsibility-http.test.ts
 
   - id: FIX-PAY-CONFIRM-AMBIGUOUS
     titleZh: 门诊收款返回未知结果（阻断重收，进入待恢复态）

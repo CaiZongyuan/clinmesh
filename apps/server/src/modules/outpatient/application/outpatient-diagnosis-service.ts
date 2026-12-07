@@ -45,6 +45,11 @@ export class OutpatientDiagnosisService {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof diagnosisDraftResponseSchema.shape.data>> {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: diagnosisDraftResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -68,6 +73,7 @@ export class OutpatientDiagnosisService {
   }) {
     this.#context.assertRole(input.context, ['outpatient-doctor'])
     const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+    this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
     const encounter = this.#context.fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for diagnosis editing')
@@ -128,6 +134,11 @@ export class OutpatientDiagnosisService {
   }): CommandResponse<z.infer<typeof confirmDiagnosisResponseSchema.shape.data>> {
     let eventPayload: OutpatientDiagnosisConfirmedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: confirmDiagnosisResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -160,6 +171,7 @@ export class OutpatientDiagnosisService {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'A Practitioner Role is required to confirm diagnosis')
     }
     const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+    this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
     const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for diagnosis confirmation')

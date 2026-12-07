@@ -209,6 +209,7 @@ export class OutpatientWorkflowContext {
     if (found === undefined || found.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
+    this.assertCaseResponsibilityIfAssigned(context, found.case_id)
     const patients = this.fhir.readBatch(context, 'Patient', [found.patient_id])
     const encounters = this.fhir.readBatch(context, 'Encounter', [found.encounter_id])
     const tasks = this.fhir.readBatch(context, 'Task', [found.doctor_task_id])
@@ -253,6 +254,15 @@ export class OutpatientWorkflowContext {
     const practitionerRoleId = this.requiredPractitionerRoleId(context)
     const owner = this.cases.findCaseResponsibility(context, caseId)
     if (owner?.practitioner_role_id !== practitionerRoleId) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
+    }
+  }
+
+  assertCaseResponsibilityIfAssigned(context: ActorContext, caseId: string): void {
+    const owner = this.cases.findCaseResponsibility(context, caseId)
+    if (owner === undefined) return
+    const practitionerRoleId = this.requiredPractitionerRoleId(context)
+    if (owner.practitioner_role_id !== practitionerRoleId) {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
     }
   }
