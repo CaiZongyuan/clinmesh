@@ -294,6 +294,10 @@ export class CommandExecutor {
     this.#workspaces = new WorkspaceRepository(database)
   }
 
+  get businessClock(): BusinessClock {
+    return this.#businessClock
+  }
+
   auditRead(context: ActorContext, operation: string, input: unknown, outcome: 'failed' | 'success'): void {
     this.#database.driver.transaction(() => {
       this.#appendAudit(context, operation, hashJson(input), uuidv7(), this.#now().toISOString(), outcome, [], 'R')

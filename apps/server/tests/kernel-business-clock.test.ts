@@ -22,6 +22,7 @@ import {
   type DueScanInput,
   type DueScanner,
 } from '../src/kernel/index.ts'
+import { WorkflowService } from '../src/composition/workflow-service.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
 class RecordingDueScanner implements DueScanner {
@@ -1026,5 +1027,73 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
     })
     midClock.triggerTick(context)
     expect(invoked).toEqual(['A', 'C'])
+  })
+
+  it('reuses CommandExecutor.businessClock by default in standalone WorkflowService and SqliteUnitOfWork assembly', () => {
+    const db = createSeededClockDatabase()
+    const fhir = new FhirRepository(db)
+    const commands = new CommandExecutor(db, fhir)
+    const uow = new SqliteUnitOfWork({ database: db, fhir, commands })
+    const workflow = new WorkflowService(db, fhir, commands, { tokenSecret: 'clock-share-test-secret' })
+
+    expect(uow.businessClock).toBe(commands.businessClock)
+    expect(workflow.businessClock).toBe(commands.businessClock)
+
+    const clockContext = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+    const actor: ActorContext = {
+      actorId: 'actor-admin',
+      epoch: 'epoch-1',
+      roleCode: 'administrator',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'ws-clock',
+    }
+    const clock = createBusinessClock({ mode: 'virtual', database: db })
+    clock.state.seedEpochState({
+      workspaceId: 'ws-clock',
+      epoch: 'epoch-1',
+      scenarioRunId: 'scenario-run-1',
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 29,
+      virtualTime: '2026-08-24T09:00:00+08:00',
+      initialStateHash: 'b'.repeat(64),
+    })
+
+    const scanner = new RecordingDueScanner('default-shared-clock-scanner')
+    const observedInTx: boolean[] = []
+    workflow.businessClock.onTick(() => {
+      observedInTx.push(db.driver.inTransaction)
+    })
+    workflow.businessClock.registerDueScanner(scanner)
+
+    // Rollback inside commands.execute must discard workflow.businessClock ticks cleanly.
+    expect(() => commands.execute({
+      context: actor,
+      dataSchema: z.object({ clockRevision: z.number() }),
+      expectedVersions: {},
+      idempotencyKey: 'shared-clock-rollback-1',
+      input: { target: '2026-08-25T10:00:00.000Z' },
+      operation: 'scenario.advance-time',
+    }, () => {
+      workflow.businessClock.advanceTo(clockContext, '2026-08-25T10:00:00.000Z')
+      throw new Error('force rollback')
+    })).toThrow('force rollback')
+    expect(observedInTx).toEqual([])
+    expect(scanner.scans).toEqual([])
+
+    // Committed command delivers post-commit tick on the shared clock outside any SQLite transaction.
+    commands.execute({
+      context: actor,
+      dataSchema: z.object({ clockRevision: z.number() }),
+      expectedVersions: {},
+      idempotencyKey: 'shared-clock-commit-1',
+      input: { target: '2026-08-25T10:00:00.000Z' },
+      operation: 'scenario.advance-time',
+    }, () => {
+      const advanced = workflow.businessClock.advanceTo(clockContext, '2026-08-25T10:00:00.000Z')
+      return { data: { clockRevision: advanced.clockRevision }, effects: [] }
+    })
+    expect(observedInTx).toEqual([false])
+    expect(scanner.scans).toHaveLength(1)
+    expect(scanner.scans[0]!.clockRevision).toBe(2)
   })
 })

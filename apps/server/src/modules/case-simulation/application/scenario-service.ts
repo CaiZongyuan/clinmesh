@@ -11,7 +11,6 @@ import {
   OutboxRepository,
   VirtualBusinessClock,
   WorkspaceRepository,
-  createBusinessClock,
   createEpochClockStateStore,
   type ActorContext,
   type BusinessClock,
@@ -355,7 +354,7 @@ export class ScenarioService {
     this.#commands = commands
     this.#database = database
     this.#fhir = fhir
-    const defaultClock = options.businessClock ?? createBusinessClock({ mode: 'virtual', database })
+    const defaultClock = options.businessClock ?? commands.businessClock
     this.#businessClock = defaultClock
     this.#clockState = options.clockState
       ?? (defaultClock instanceof VirtualBusinessClock

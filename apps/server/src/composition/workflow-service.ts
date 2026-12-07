@@ -6,7 +6,6 @@ import type { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts
 import type { GuidelineCorpus } from '../infrastructure/sqlite/guideline-corpus.ts'
 import {
   CommandReceiptNotFoundError,
-  createBusinessClock,
   type ActorContext,
   type BusinessClock,
   type CommandEffect,
@@ -212,7 +211,7 @@ export class WorkflowService {
   ) {
     this.#commands = commands
     this.#now = options.now ?? (() => new Date())
-    this.businessClock = options.businessClock ?? createBusinessClock({ mode: 'virtual', database })
+    this.businessClock = options.businessClock ?? commands.businessClock
     const billingRepository = new BillingRepository(database)
     const billingContextPort = createBillingContextAdapter(database, this.businessClock)
     const billingOutpatientContext = createBillingOutpatientContextAdapter(database)

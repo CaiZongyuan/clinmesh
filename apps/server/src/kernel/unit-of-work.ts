@@ -104,7 +104,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
 
   constructor(options: CreateSqliteUnitOfWorkOptions) {
     this.database = options.database
-    this.businessClock = options.businessClock ?? createBusinessClock({
+    this.businessClock = options.businessClock ?? options.commands?.businessClock ?? createBusinessClock({
       mode: 'virtual',
       database: options.database,
     })
