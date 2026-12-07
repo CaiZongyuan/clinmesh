@@ -1096,4 +1096,56 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
     expect(scanner.scans).toHaveLength(1)
     expect(scanner.scans[0]!.clockRevision).toBe(2)
   })
+
+  it('rejects advanceTo inside unmanaged ambient SQLite transactions (including nested savepoints) and drains higher-revision reentrant DueScanner ticks', () => {
+    const db = createSeededClockDatabase()
+    const clock = createBusinessClock({ mode: 'virtual', database: db })
+    const uow = new SqliteUnitOfWork({ database: db, businessClock: clock })
+    const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+    clock.state.seedEpochState({
+      workspaceId: 'ws-clock',
+      epoch: 'epoch-1',
+      scenarioRunId: 'scenario-run-1',
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 31,
+      virtualTime: '2026-08-24T09:00:00+08:00',
+      initialStateHash: 'c'.repeat(64),
+    })
+
+    const ambientTicks: number[] = []
+    clock.onTick(event => ambientTicks.push(event.revision))
+
+    // 1. Direct ambient BEGIN IMMEDIATE transaction rejects advanceTo without DB mutation or tick emission.
+    db.driver.exec('BEGIN IMMEDIATE')
+    try {
+      expectBusinessClockErrorCode(
+        () => clock.advanceTo(context, '2026-08-25T09:00:00+08:00'),
+        'UNMANAGED_CLOCK_TRANSACTION',
+      )
+      // Nested uow.runInTransaction inside an ambient raw transaction must also reject rather than flushing on RELEASE SAVEPOINT.
+      expectBusinessClockErrorCode(
+        () => uow.runInTransaction(() => clock.advanceTo(context, '2026-08-25T09:00:00+08:00')),
+        'UNMANAGED_CLOCK_TRANSACTION',
+      )
+    } finally {
+      db.driver.exec('ROLLBACK')
+    }
+    expect(clock.revision(context)).toBe(1)
+    expect(ambientTicks).toEqual([])
+
+    // 2. Reentrant higher-revision advance during scanDue is queued and drained iteratively after the current scan finishes.
+    const scannedRevisions: number[] = []
+    clock.registerDueScanner({
+      id: 'reentrant-higher-revision-scanner',
+      scanDue(input) {
+        scannedRevisions.push(input.clockRevision)
+        if (input.clockRevision === 2) {
+          clock.advanceTo(context, '2026-08-26T09:00:00+08:00')
+        }
+      },
+    })
+    clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+    expect(clock.revision(context)).toBe(3)
+    expect(scannedRevisions).toEqual([2, 3])
+  })
 })

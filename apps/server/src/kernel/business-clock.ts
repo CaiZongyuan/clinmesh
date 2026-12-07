@@ -73,6 +73,7 @@ export type BusinessClockErrorCode =
   | 'INVALID_CLOCK_CONFIG'
   | 'INVALID_CLOCK_TIME'
   | 'INVALID_DUE_SCANNER'
+  | 'UNMANAGED_CLOCK_TRANSACTION'
 
 export class BusinessClockError extends Error {
   readonly code: BusinessClockErrorCode
@@ -375,31 +376,50 @@ class BusinessClockTickHub {
     }
     this.#scannerIds.add(id)
     const lastScannedRevisionByScope = new Map<string, number>()
-    const inFlightScopes = new Set<string>()
+    const inFlightRevisionByScope = new Map<string, number>()
+    const pendingEventByScope = new Map<string, BusinessClockTickEvent>()
     let active = true
 
     const unsubscribe = this.onTick((event) => {
       if (!active) return
       const key = scopeKey(event.context)
-      if (inFlightScopes.has(key)) return
-      const lastRevision = lastScannedRevisionByScope.get(key)
-      if (lastRevision !== undefined && event.revision <= lastRevision) {
+      const inFlightRevision = inFlightRevisionByScope.get(key)
+      if (inFlightRevision !== undefined) {
+        if (event.revision > inFlightRevision) {
+          const existingPending = pendingEventByScope.get(key)
+          if (existingPending === undefined || event.revision > existingPending.revision) {
+            pendingEventByScope.set(key, event)
+          }
+        }
         return
       }
-      inFlightScopes.add(key)
+
+      let currentEvent: BusinessClockTickEvent | undefined = event
       try {
-        scanner.scanDue({
-          businessTime: event.now,
-          clockRevision: event.revision,
-          context: event.context,
-          mode: event.mode,
-        })
-        if (active) {
+        while (active && currentEvent !== undefined) {
+          const lastRevision = lastScannedRevisionByScope.get(key)
+          if (lastRevision !== undefined && currentEvent.revision <= lastRevision) {
+            break
+          }
+          inFlightRevisionByScope.set(key, currentEvent.revision)
+          scanner.scanDue({
+            businessTime: currentEvent.now,
+            clockRevision: currentEvent.revision,
+            context: currentEvent.context,
+            mode: currentEvent.mode,
+          })
+          if (!active) break
           const currentWatermark = lastScannedRevisionByScope.get(key) ?? Number.NEGATIVE_INFINITY
-          lastScannedRevisionByScope.set(key, Math.max(currentWatermark, event.revision))
+          lastScannedRevisionByScope.set(key, Math.max(currentWatermark, currentEvent.revision))
+          const queued = pendingEventByScope.get(key)
+          pendingEventByScope.delete(key)
+          currentEvent = queued !== undefined && queued.revision > currentEvent.revision
+            ? queued
+            : undefined
         }
       } finally {
-        inFlightScopes.delete(key)
+        inFlightRevisionByScope.delete(key)
+        pendingEventByScope.delete(key)
       }
     })
 
@@ -409,6 +429,8 @@ class BusinessClockTickHub {
       unsubscribe()
       this.#scannerIds.delete(id)
       lastScannedRevisionByScope.clear()
+      inFlightRevisionByScope.clear()
+      pendingEventByScope.clear()
     }
   }
 
@@ -502,6 +524,14 @@ export class VirtualBusinessClock implements BusinessClock {
   }
 
   /**
+   * Kernel-internal: reports whether the clock is inside a managed transaction tick scope
+   * opened by `CommandExecutor.execute` or `SqliteUnitOfWork.runInTransaction`.
+   */
+  hasActiveTransactionTickScope(): boolean {
+    return this.#pendingTickStack.length > 0
+  }
+
+  /**
    * Kernel-internal: discards queued tick notifications from a rolled-back transaction or savepoint.
    */
   rollbackTransactionTickScope(): void {
@@ -585,14 +615,17 @@ export class VirtualBusinessClock implements BusinessClock {
       return outcome.result
     }
 
+    const currentFrame = this.#pendingTickStack[this.#pendingTickStack.length - 1]
+    if (currentFrame === undefined) {
+      throw new BusinessClockError(
+        'UNMANAGED_CLOCK_TRANSACTION',
+        'VirtualBusinessClock.advanceTo inside an active SQLite transaction must run through CommandExecutor.execute or SqliteUnitOfWork.runInTransaction so tick notifications remain post-commit',
+      )
+    }
+
     const outcome = this.#applyAdvanceInTransaction(context, parsedTarget.data, targetMs)
     if (outcome.tickEvent !== undefined) {
-      const currentFrame = this.#pendingTickStack[this.#pendingTickStack.length - 1]
-      if (currentFrame !== undefined) {
-        currentFrame.push(outcome.tickEvent)
-      } else {
-        this.#hub.notify(outcome.tickEvent)
-      }
+      currentFrame.push(outcome.tickEvent)
     }
     return outcome.result
   }

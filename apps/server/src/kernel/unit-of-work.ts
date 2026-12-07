@@ -135,7 +135,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
       const savepointName = `clinmesh_uow_sp_${this.#savepointSequence}`
       this.database.driver.exec(`SAVEPOINT ${savepointName}`)
       let tickScopeOpen = false
-      if (virtualClock !== undefined) {
+      if (virtualClock !== undefined && virtualClock.hasActiveTransactionTickScope()) {
         virtualClock.beginTransactionTickScope()
         tickScopeOpen = true
       }
