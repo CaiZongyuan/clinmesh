@@ -785,21 +785,63 @@ function extractActiveMigrationForeignKeys(drizzleDir: string): ActiveForeignKey
   }
 }
 
+interface AllowlistRatchetOptions {
+  readonly allowlist: readonly string[]
+  readonly mode: 'one-to-one' | 'per-key'
+  readonly formatDuplicateError: (entry: string) => string
+  readonly formatStaleError: (entry: string) => string
+}
+
+class AllowlistRatchet {
+  private readonly allowed = new Set<string>()
+  private readonly matched = new Set<string>()
+  private readonly mode: 'one-to-one' | 'per-key'
+  private readonly formatStaleError: (entry: string) => string
+
+  constructor(options: AllowlistRatchetOptions, errors: string[]) {
+    this.mode = options.mode
+    this.formatStaleError = options.formatStaleError
+    for (const entry of options.allowlist) {
+      if (this.allowed.has(entry)) {
+        errors.push(options.formatDuplicateError(entry))
+      }
+      this.allowed.add(entry)
+    }
+  }
+
+  match(key: string): boolean {
+    if (!this.allowed.has(key)) return false
+    if (this.mode === 'one-to-one' && this.matched.has(key)) return false
+    this.matched.add(key)
+    return true
+  }
+
+  reportStaleEntries(errors: string[]): void {
+    for (const entry of [...this.allowed].toSorted()) {
+      if (!this.matched.has(entry)) {
+        errors.push(this.formatStaleError(entry))
+      }
+    }
+  }
+}
+
 function verifyCrossModuleForeignKeys(
   drizzleDir: string,
   ownershipManifest: ParsedOwnershipManifest,
   allowlist: readonly string[],
   errors: string[],
 ): void {
-  const allowedSet = new Set<string>()
-  for (const entry of allowlist) {
-    if (allowedSet.has(entry)) {
-      errors.push(
+  const fkRatchet = new AllowlistRatchet(
+    {
+      allowlist,
+      mode: 'one-to-one',
+      formatDuplicateError: entry =>
         `apps/server/drizzle: duplicate cross-module foreign key allowlist entry "${entry}"`,
-      )
-    }
-    allowedSet.add(entry)
-  }
+      formatStaleError: entry =>
+        `apps/server/drizzle: stale cross-module foreign key allowlist entry "${entry}" is no longer an active cross-module business foreign key; remove it from LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST`,
+    },
+    errors,
+  )
 
   let activeForeignKeys: ActiveForeignKeyConstraint[]
   try {
@@ -812,7 +854,6 @@ function verifyCrossModuleForeignKeys(
     return
   }
 
-  const matchedAllowlist = new Set<string>()
   for (const fk of activeForeignKeys) {
     const sourceEntry = lookupManifestOwner(ownershipManifest, fk.sourceTable)
     if (sourceEntry === undefined) continue
@@ -830,22 +871,14 @@ function verifyCrossModuleForeignKeys(
     if (sourceOwner === targetOwner) continue
     if (ALLOWED_CROSS_MODULE_FOREIGN_KEY_TARGET_OWNERS.has(targetOwner)) continue
 
-    if (allowedSet.has(fk.key) && !matchedAllowlist.has(fk.key)) {
-      matchedAllowlist.add(fk.key)
-    } else {
+    if (!fkRatchet.match(fk.key)) {
       errors.push(
         `apps/server/drizzle: forbidden cross-module foreign key "${fk.key}" ("${sourceOwner}" -> "${targetOwner}"); only L0 (kernel) and L1 (identity, hospital-catalog, data-governance) tables may be referenced across modules`,
       )
     }
   }
 
-  for (const entry of [...allowedSet].toSorted()) {
-    if (!matchedAllowlist.has(entry)) {
-      errors.push(
-        `apps/server/drizzle: stale cross-module foreign key allowlist entry "${entry}" is no longer an active cross-module business foreign key; remove it from LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST`,
-      )
-    }
-  }
+  fkRatchet.reportStaleEntries(errors)
 }
 
 type SqlTokenKind = 'word' | 'quoted' | 'string' | 'punct' | 'number'
@@ -1778,6 +1811,11 @@ function verifyPackageJsonDependencies(
   }
 }
 
+function parseWorkspacePackageId(relPath: string): string | undefined {
+  const match = /^packages\/([^/]+)(?:\/|$)/.exec(relPath)
+  return match?.[1]
+}
+
 function resolveSandboxOnlyTargetModule(
   specifier: string,
   resolvedTarget: string | undefined,
@@ -1786,6 +1824,10 @@ function resolveSandboxOnlyTargetModule(
     const targetModule = parseServerModulePath(resolvedTarget)
     if (targetModule !== undefined && SANDBOX_ONLY_SERVER_MODULES.has(targetModule.moduleId)) {
       return targetModule.moduleId
+    }
+    const targetPackageId = parseWorkspacePackageId(resolvedTarget)
+    if (targetPackageId !== undefined && SANDBOX_ONLY_SERVER_MODULES.has(targetPackageId)) {
+      return targetPackageId
     }
   }
   for (const sandboxModuleId of SANDBOX_ONLY_SERVER_MODULES) {
@@ -1796,22 +1838,22 @@ function resolveSandboxOnlyTargetModule(
   return undefined
 }
 
+interface WorldImportCheckInput {
+  readonly relPath: string
+  readonly sourceLabel: string
+  readonly imp: ExtractedImport
+  readonly targetSandboxModule: string
+}
+
 function checkWorldImportBoundary(
-  relPath: string,
-  sourceLabel: string,
-  imp: ExtractedImport,
-  targetSandboxModule: string,
-  worldImportAllowedSet: ReadonlySet<string>,
-  matchedWorldImportAllowlist: Set<string>,
+  input: WorldImportCheckInput,
+  ratchet: AllowlistRatchet,
   errors: string[],
 ): void {
-  const allowlistKey = `${relPath} -> ${targetSandboxModule}`
-  if (worldImportAllowedSet.has(allowlistKey)) {
-    matchedWorldImportAllowlist.add(allowlistKey)
-    return
-  }
+  const allowlistKey = `${input.relPath} -> ${input.targetSandboxModule}`
+  if (ratchet.match(allowlistKey)) return
   errors.push(
-    `${relPath}:${imp.line}: world boundary violation: ${sourceLabel} must not import sandbox-only module "${targetSandboxModule}" ("${imp.specifier}")`,
+    `${input.relPath}:${input.imp.line}: world boundary violation: ${input.sourceLabel} must not import sandbox-only module "${input.targetSandboxModule}" ("${input.imp.specifier}")`,
   )
 }
 
@@ -1826,16 +1868,17 @@ export function verifyPackageBoundaries(
   const worldImportAllowlist = options.worldImportAllowlist
     ?? (isDefaultRepoRoot ? LEGACY_WORLD_IMPORT_ALLOWLIST : [])
 
-  const worldImportAllowedSet = new Set<string>()
-  for (const entry of worldImportAllowlist) {
-    if (worldImportAllowedSet.has(entry)) {
-      errors.push(
+  const worldImportRatchet = new AllowlistRatchet(
+    {
+      allowlist: worldImportAllowlist,
+      mode: 'per-key',
+      formatDuplicateError: entry =>
         `apps/server/src: duplicate world import allowlist entry "${entry}"`,
-      )
-    }
-    worldImportAllowedSet.add(entry)
-  }
-  const matchedWorldImportAllowlist = new Set<string>()
+      formatStaleError: entry =>
+        `apps/server/src: stale world import allowlist entry "${entry}" no longer exists; remove it from LEGACY_WORLD_IMPORT_ALLOWLIST`,
+    },
+    errors,
+  )
 
   // Retired flat apps/server/src/application/ directory must not exist (catches empty dirs and non-TS files).
   const retiredApplicationDir = resolve(rootDir, 'apps/server/src/application')
@@ -2254,12 +2297,8 @@ export function verifyPackageBoundaries(
           const sandboxTarget = resolveSandboxOnlyTargetModule(imp.specifier, resolved)
           if (sandboxTarget !== undefined) {
             checkWorldImportBoundary(
-              relPath,
-              'composition/',
-              imp,
-              sandboxTarget,
-              worldImportAllowedSet,
-              matchedWorldImportAllowlist,
+              { relPath, sourceLabel: 'composition/', imp, targetSandboxModule: sandboxTarget },
+              worldImportRatchet,
               errors,
             )
           }
@@ -2323,12 +2362,8 @@ export function verifyPackageBoundaries(
           const sandboxTarget = resolveSandboxOnlyTargetModule(imp.specifier, resolved)
           if (sandboxTarget !== undefined && sandboxTarget !== modA) {
             checkWorldImportBoundary(
-              relPath,
-              `live-capable module "${modA}"`,
-              imp,
-              sandboxTarget,
-              worldImportAllowedSet,
-              matchedWorldImportAllowlist,
+              { relPath, sourceLabel: `live-capable module "${modA}"`, imp, targetSandboxModule: sandboxTarget },
+              worldImportRatchet,
               errors,
             )
           }
@@ -2492,13 +2527,7 @@ export function verifyPackageBoundaries(
   }
 
   // 8b. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
-  for (const entry of [...worldImportAllowedSet].toSorted()) {
-    if (!matchedWorldImportAllowlist.has(entry)) {
-      errors.push(
-        `apps/server/src: stale world import allowlist entry "${entry}" no longer exists; remove it from LEGACY_WORLD_IMPORT_ALLOWLIST`,
-      )
-    }
-  }
+  worldImportRatchet.reportStaleEntries(errors)
 
   // 9. Enforce zero hardcoded disease pack or pack-owned topic/order-set IDs in production sources.
   for (const violation of findHardcodedPackIdViolations(rootDir)) {

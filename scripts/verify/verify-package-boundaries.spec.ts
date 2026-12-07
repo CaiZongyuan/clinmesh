@@ -1015,7 +1015,8 @@ export const wired = sim
     expect(staleWorldResult.errors.some(e => e.includes('stale') && e.includes('clean.ts -> case-simulation'))).toBe(true)
     expect(staleWorldResult.errors.some(e => e.includes('stale') && e.includes('removed-adapter.ts -> case-simulation'))).toBe(true)
 
-    // (d) Type-only import of @clinmesh/agent-mirage workspace package from live module or composition/ also fails,
+    // (d) Direct relative-path and workspace-package imports of sandbox-only packages (packages/agent-mirage/**,
+    //     @clinmesh/agent-mirage/*) from live modules or composition/ also fail,
     //     and duplicate allowlist entries are rejected for both ratchets.
     const workspacePkgWorldFixture = createFixture({
       'apps/server/drizzle/0000_init.sql': [
@@ -1030,13 +1031,22 @@ export const TABLE_OWNERSHIP_MANIFEST = {
   schema_migration: { owner: 'kernel', runtimeCreated: true },
 } as const
 `,
+      'packages/agent-mirage/src/vfs.ts': 'export interface MirageWorkspace { close(): void }\nexport const vfs = 1\n',
       'apps/server/src/modules/agent-runtime/application/mirage-pkg-type.ts': `
 import type { VirtualCliResult } from '@clinmesh/agent-mirage/cli'
 export type Res = VirtualCliResult
 `,
+      'apps/server/src/modules/agent-runtime/application/mirage-rel-leak.ts': `
+import type { MirageWorkspace } from '../../../../../../packages/agent-mirage/src/vfs.ts'
+export type RelWs = MirageWorkspace
+`,
       'apps/server/src/composition/mirage-pkg-type.ts': `
 import type { MirageWorkspace } from '@clinmesh/agent-mirage/vfs'
 export type Ws = MirageWorkspace
+`,
+      'apps/server/src/composition/mirage-rel-leak.ts': `
+import { vfs } from '../../../../packages/agent-mirage/src/vfs.ts'
+export const relVfs = vfs
 `,
     })
     const pkgWorldResult = verifyPackageBoundaries(workspacePkgWorldFixture, {
@@ -1052,6 +1062,8 @@ export type Ws = MirageWorkspace
     expect(pkgWorldResult.errors.some(e => e.includes('duplicate cross-module foreign key allowlist entry'))).toBe(true)
     expect(pkgWorldResult.errors.some(e => e.includes('duplicate world import allowlist entry'))).toBe(true)
     expect(pkgWorldResult.errors.some(e => e.startsWith('apps/server/src/composition/mirage-pkg-type.ts:') && e.includes('agent-mirage'))).toBe(true)
+    expect(pkgWorldResult.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/mirage-rel-leak.ts:') && e.includes('agent-mirage'))).toBe(true)
+    expect(pkgWorldResult.errors.some(e => e.startsWith('apps/server/src/composition/mirage-rel-leak.ts:') && e.includes('agent-mirage'))).toBe(true)
     expect(pkgWorldResult.errors.some(e => e.includes('stale'))).toBe(false)
   })
 
