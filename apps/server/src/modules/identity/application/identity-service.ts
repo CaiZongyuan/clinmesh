@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
 import {
   getHisOperation,
+  listHisOperations,
   matchHisOperation,
+  type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
 import {
   agentCapabilityContextSchema,
@@ -72,6 +74,10 @@ interface ResolvedRoleEntry {
   readonly scenarioRunId: string
   readonly workspaceId: string
 }
+
+const hisOperationsById: ReadonlyMap<string, HisOperationDefinition> = new Map(
+  listHisOperations().map(operation => [operation.id, operation]),
+)
 
 function parseResourceJson(raw: string | undefined): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined
@@ -339,20 +345,7 @@ export class IdentityService implements IdentityPort {
     const token = parseBearerAgentToken(headers.get('authorization'))
     if (token === undefined) {
       const { actor } = await this.resolveSessionContext(headers)
-      const operation = getHisOperation(operationId)
-      if (!operation.roles.some(role => role === actor.roleCode)) {
-        if (operation.risk === 'read') {
-          try {
-            this.#commands.auditRead(actor, operation.id, { roleCode: actor.roleCode }, 'failed')
-          } catch {
-            // Preserve the original ROLE_NOT_ALLOWED rejection if audit storage is unavailable.
-          }
-        }
-        throw new IdentityError(
-          'ROLE_NOT_ALLOWED',
-          `Operation ${operationId} is not available to Practitioner Role ${actor.roleCode}`,
-        )
-      }
+      this.#assertHumanOperationAllowed(actor, operationId, { auditDeniedRead: true })
       return actor
     }
     const row = this.#repository.findActiveAgentTokenGrant(hashAgentToken(token))
@@ -420,7 +413,11 @@ export class IdentityService implements IdentityPort {
     const canonicalTargetOperationId = targetOperationId === 'synthetic-case.authored-pack.prepare'
       ? 'admin.authored-case-pack.prepare'
       : targetOperationId
-    await this.resolveActorContext(headers, canonicalTargetOperationId)
+    if (parseBearerAgentToken(headers.get('authorization')) !== undefined) {
+      await this.resolveActorContext(headers, canonicalTargetOperationId)
+    } else {
+      this.#assertHumanOperationAllowed(actor, canonicalTargetOperationId, { auditDeniedRead: false })
+    }
     return actor
   }
 
@@ -695,6 +692,30 @@ export class IdentityService implements IdentityPort {
       revokedAt: row.revoked_at,
       status,
     })
+  }
+
+  #assertHumanOperationAllowed(
+    actor: ActorContext,
+    operationId: string,
+    options: { readonly auditDeniedRead: boolean },
+  ): void {
+    const operation = hisOperationsById.get(operationId)
+    if (operation === undefined) {
+      throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not a recognized HIS operation`)
+    }
+    if (!operation.roles.some(role => role === actor.roleCode)) {
+      if (options.auditDeniedRead && operation.risk === 'read') {
+        try {
+          this.#commands.auditRead(actor, operation.id, { roleCode: actor.roleCode }, 'failed')
+        } catch {
+          // Preserve the original ROLE_NOT_ALLOWED rejection if audit storage is unavailable.
+        }
+      }
+      throw new IdentityError(
+        'ROLE_NOT_ALLOWED',
+        `Operation ${operationId} is not available to Practitioner Role ${actor.roleCode}`,
+      )
+    }
   }
 
   async #administratorSession(

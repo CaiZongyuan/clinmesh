@@ -222,6 +222,7 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       router.post(`/api/model-usage/requests/:attemptId/${operation}`, async (context) => {
         try {
           identity.assertTrustedMutation(context.req.raw.headers)
+          // Preserve the non-catalog model-usage dual-permission contract: administrator membership + active inpatient clinical read role.
           const session = await identity.resolveSessionContext(context.req.raw.headers)
           if (!session.availableRoles.some(role => role.code === 'administrator')) {
             throw new IdentityError('ROLE_NOT_ALLOWED', 'An administrator account is required')

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { afterEach, describe, expect, it } from 'vitest'
+import { AuditQuery } from '../src/kernel/index.ts'
 import { IdentityError } from '../src/modules/identity/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
@@ -185,6 +186,44 @@ describe('Cookie session role enforcement and active administrator check', () =>
     expect(apiErrorSchema.parse(await doctorLegacyAliasLookup.json())).toMatchObject({
       error: { code: 'ROLE_NOT_ALLOWED' },
     })
+
+    // Unknown or non-catalog internal operationId returns 403 OPERATION_NOT_ALLOWED (never 500)
+    for (const invalidOperationId of ['unknown.operation', 'patient.create-synthetic']) {
+      const invalidOpLookup = await runtime.app.request(
+        `/api/his/v1/command-receipts?${new URLSearchParams({ idempotencyKey: createKey, operationId: invalidOperationId })}`,
+        { headers: { cookie: registrarCookie } },
+      )
+      expect(invalidOpLookup.status).toBe(403)
+      expect(apiErrorSchema.parse(await invalidOpLookup.json())).toMatchObject({
+        error: { code: 'OPERATION_NOT_ALLOWED' },
+      })
+    }
+    await expect(
+      runtime.identity.resolveActorContext(new Headers({ cookie: registrarCookie }), 'unknown.operation'),
+    ).rejects.toSatisfy((error: unknown) => (
+      error instanceof IdentityError
+      && error.code === 'OPERATION_NOT_ALLOWED'
+      && error.status === 403
+    ))
+
+    // Cross-role receipt lookup targeting read operations returns 403 ROLE_NOT_ALLOWED without polluting target read audits
+    for (const readTargetOp of ['doctor.queue.list', 'inpatient.drg.pregroup']) {
+      const deniedReadReceipt = await runtime.app.request(
+        `/api/his/v1/command-receipts?${new URLSearchParams({ idempotencyKey: createKey, operationId: readTargetOp })}`,
+        { headers: { cookie: cashierCookie } },
+      )
+      expect(deniedReadReceipt.status).toBe(403)
+      expect(apiErrorSchema.parse(await deniedReadReceipt.json())).toMatchObject({
+        error: { code: 'ROLE_NOT_ALLOWED' },
+      })
+    }
+    const audits = new AuditQuery(runtime.database).list({
+      epoch: 'epoch-1',
+      workspaceId: 'workspace-demo',
+    })
+    expect(
+      audits.filter(event => event.operation === 'doctor.queue.list' || event.operation === 'inpatient.drg.pregroup'),
+    ).toEqual([])
 
     // Owning registrar role succeeds
     const registrarLookup = await runtime.app.request(
