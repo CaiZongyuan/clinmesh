@@ -12,10 +12,12 @@ import type {
 import type { z } from 'zod'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import {
+  DEFAULT_DEMO_PASSWORD,
   IdentityError,
   syntheticAccounts,
   type IdentityErrorCode,
   type SyntheticAccountDefinition,
+  type SyntheticAccountEmail,
 } from './domain/accounts.ts'
 
 export type AgentCapabilityContext = z.infer<typeof agentCapabilityContextSchema>
@@ -27,10 +29,12 @@ export type AgentClientList = z.infer<typeof agentClientListSchema>
 export type RevokedAgentCapabilityGrant = z.infer<typeof revokedAgentCapabilityGrantSchema>
 
 export {
+  DEFAULT_DEMO_PASSWORD,
   IdentityError,
   syntheticAccounts,
   type IdentityErrorCode,
   type SyntheticAccountDefinition,
+  type SyntheticAccountEmail,
 }
 
 export type ResolvedSessionContext = Omit<SessionContext, 'actor'> & { actor: ActorContext }

@@ -101,6 +101,14 @@ const selectedRoleRowSchema = z.object({
 
 export type SelectedRoleRow = z.infer<typeof selectedRoleRowSchema>
 
+const userIdRowSchema = z.object({
+  id: z.string().min(1),
+})
+
+const countRowSchema = z.object({
+  count: z.number().int().nonnegative(),
+})
+
 /**
  * Infrastructure SQLite repository for `identity`-owned tables ONLY.
  * Cross-owner tables (`workspace`, `scenario_run`, `fhir_resource`) are never
@@ -410,48 +418,142 @@ export class IdentityRepository {
     return result.changes === 1
   }
 
+  countUsers(): number {
+    return countRowSchema.parse(
+      this.#database.driver.prepare('SELECT COUNT(*) AS count FROM user').get(),
+    ).count
+  }
+
   findUserIdByEmail(email: string): string | undefined {
-    const row = this.#database.driver.prepare(
-      'SELECT id FROM user WHERE email = ?',
-    ).get(email) as { id: string } | undefined
+    const row = userIdRowSchema.optional().parse(
+      this.#database.driver.prepare(
+        'SELECT id FROM user WHERE email = ?',
+      ).get(email),
+    )
     return row?.id
   }
 
-  upsertSeededRoleAndMembership(input: {
+  seedPrehashedSyntheticAccounts(input: {
+    readonly accounts: ReadonlyArray<{
+      readonly accountRowId: string
+      readonly email: string
+      readonly name: string
+      readonly passwordHash: string
+      readonly userId: string
+    }>
+    readonly issuer: string
+    readonly nowMs: number
+    readonly providerId: string
+  }): boolean {
+    const ownsTransaction = !this.#database.driver.inTransaction
+    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
+    try {
+      if (this.countUsers() > 0) {
+        if (ownsTransaction) this.#database.driver.exec('COMMIT')
+        return false
+      }
+      const insertUser = this.#database.driver.prepare(`
+        INSERT INTO user (
+          id, name, email, email_verified, image, created_at, updated_at
+        ) VALUES (?, ?, ?, 0, NULL, ?, ?)
+      `)
+      const insertAccount = this.#database.driver.prepare(`
+        INSERT INTO account (
+          id, issuer, account_id, provider_id, user_id, password, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      for (const account of input.accounts) {
+        insertUser.run(
+          account.userId,
+          account.name,
+          account.email,
+          input.nowMs,
+          input.nowMs,
+        )
+        insertAccount.run(
+          account.accountRowId,
+          input.issuer,
+          account.userId,
+          input.providerId,
+          account.userId,
+          account.passwordHash,
+          input.nowMs,
+          input.nowMs,
+        )
+      }
+      if (ownsTransaction) this.#database.driver.exec('COMMIT')
+      return true
+    } catch (error) {
+      if (ownsTransaction && this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      throw error
+    }
+  }
+
+  upsertSeededRolesAndMemberships(input: {
+    readonly accounts: ReadonlyArray<{
+      readonly actorId: string
+      readonly createdAt: string
+      readonly locationId: string
+      readonly membershipId: string
+      readonly organizationId: string
+      readonly practitionerId: string
+      readonly roleCode: string
+      readonly roleId: string
+      readonly userId: string
+    }>
     readonly workspaceId: string
-    readonly roleId: string
-    readonly practitionerId: string
-    readonly roleCode: string
-    readonly organizationId: string
-    readonly locationId: string
-    readonly membershipId: string
-    readonly userId: string
-    readonly actorId: string
-    readonly createdAt: string
   }): void {
-    this.#database.driver.prepare(`
-      INSERT OR IGNORE INTO practitioner_role_binding (
-        workspace_id, practitioner_role_id, practitioner_id, role_code,
-        organization_id, location_id, active
-      ) VALUES (?, ?, ?, ?, ?, ?, 1)
-    `).run(
-      input.workspaceId,
-      input.roleId,
-      input.practitionerId,
-      input.roleCode,
-      input.organizationId,
-      input.locationId,
-    )
-    this.#database.driver.prepare(`
-      INSERT OR IGNORE INTO workspace_membership (
-        membership_id, workspace_id, user_id, actor_id, status, created_at
-      ) VALUES (?, ?, ?, ?, 'active', ?)
-    `).run(input.membershipId, input.workspaceId, input.userId, input.actorId, input.createdAt)
-    this.#database.driver.prepare(`
-      INSERT OR IGNORE INTO membership_practitioner_role (
-        membership_id, workspace_id, practitioner_role_id
-      ) VALUES (?, ?, ?)
-    `).run(input.membershipId, input.workspaceId, input.roleId)
+    const ownsTransaction = !this.#database.driver.inTransaction
+    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
+    try {
+      const insertRoleBinding = this.#database.driver.prepare(`
+        INSERT OR IGNORE INTO practitioner_role_binding (
+          workspace_id, practitioner_role_id, practitioner_id, role_code,
+          organization_id, location_id, active
+        ) VALUES (?, ?, ?, ?, ?, ?, 1)
+      `)
+      const insertMembership = this.#database.driver.prepare(`
+        INSERT OR IGNORE INTO workspace_membership (
+          membership_id, workspace_id, user_id, actor_id, status, created_at
+        ) VALUES (?, ?, ?, ?, 'active', ?)
+      `)
+      const insertMembershipRole = this.#database.driver.prepare(`
+        INSERT OR IGNORE INTO membership_practitioner_role (
+          membership_id, workspace_id, practitioner_role_id
+        ) VALUES (?, ?, ?)
+      `)
+      for (const account of input.accounts) {
+        insertRoleBinding.run(
+          input.workspaceId,
+          account.roleId,
+          account.practitionerId,
+          account.roleCode,
+          account.organizationId,
+          account.locationId,
+        )
+        insertMembership.run(
+          account.membershipId,
+          input.workspaceId,
+          account.userId,
+          account.actorId,
+          account.createdAt,
+        )
+        insertMembershipRole.run(
+          account.membershipId,
+          input.workspaceId,
+          account.roleId,
+        )
+      }
+      this.grantAdministratorAllWorkspaceRoles(input.workspaceId)
+      if (ownsTransaction) this.#database.driver.exec('COMMIT')
+    } catch (error) {
+      if (ownsTransaction && this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      throw error
+    }
   }
 
   grantAdministratorAllWorkspaceRoles(workspaceId: string): void {

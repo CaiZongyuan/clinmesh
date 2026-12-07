@@ -23,6 +23,7 @@ import {
   type CommandExecutor,
 } from '../../../kernel/index.ts'
 import {
+  DEFAULT_DEMO_PASSWORD,
   DOCTOR_TASK_CONTEXT_OPERATIONS,
   IdentityError,
   assertOperationGatewayPolicy,
@@ -44,6 +45,11 @@ import {
   type AgentClientRow,
   type AgentGrantBaseRow,
 } from '../infra/identity-repository.ts'
+import {
+  BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
+  BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
+  DEFAULT_DEMO_ACCOUNT_SCRYPT_HASHES,
+} from '../infra/prehashed-demo-accounts.ts'
 import type {
   CreateAgentGrantInput,
   IdentityPort,
@@ -105,6 +111,7 @@ export class IdentityService implements IdentityPort {
   readonly #commands: CommandExecutor
   readonly #currentWorld: HisOperationWorld
   readonly #fhir: FhirRepository
+  readonly #hasCustomPasswordHasher: boolean
   readonly #now: () => Date
   readonly #operations: readonly HisOperationDefinition[] | undefined
   readonly #operationsById: ReadonlyMap<string, HisOperationDefinition>
@@ -119,6 +126,7 @@ export class IdentityService implements IdentityPort {
     this.#fhir = options.fhir ?? new FhirRepository(database, options.now === undefined ? {} : { now: options.now })
     this.#commands = options.commands
     this.#currentWorld = options.currentWorld ?? 'sandbox'
+    this.#hasCustomPasswordHasher = options.passwordHasher !== undefined
     this.#operations = options.operations
     this.#operationsById = getOperationCatalogIndex(options.operations).byId
     this.#catalogHash = computeOperationCatalogHash(options.operations)
@@ -524,50 +532,79 @@ export class IdentityService implements IdentityPort {
       account => this.#repository.findUserIdByEmail(account.email) === undefined,
     )
     if (missingAccounts.length > 0) {
-      // Run sign-ups concurrently so Node's libuv threadpool parallelizes independent salted scrypt hashes.
-      await Promise.all(missingAccounts.map(async (account) => {
-        const response = await this.auth.handler(new Request(
-          new URL('/api/auth/sign-up/email', this.#trustedOrigin),
-          {
-            body: JSON.stringify({
-              email: account.email,
-              name: account.name,
-              password: input.password,
-            }),
-            headers: {
-              'content-type': 'application/json',
-              origin: this.#trustedOrigin,
-            },
-            method: 'POST',
-          },
-        ))
-        if (!response.ok) throw new Error(`Synthetic account seed failed for ${account.roleCode}`)
-      }))
+      let seededWithPrehash = false
+      if (
+        this.#currentWorld === 'sandbox'
+        && !this.#hasCustomPasswordHasher
+        && input.password === DEFAULT_DEMO_PASSWORD
+        && missingAccounts.length === syntheticAccounts.length
+        && this.#repository.countUsers() === 0
+      ) {
+        seededWithPrehash = this.#repository.seedPrehashedSyntheticAccounts({
+          accounts: syntheticAccounts.map(account => ({
+            accountRowId: randomUUID(),
+            email: account.email.toLowerCase(),
+            name: account.name,
+            passwordHash: DEFAULT_DEMO_ACCOUNT_SCRYPT_HASHES[account.email],
+            userId: randomUUID(),
+          })),
+          issuer: BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
+          nowMs: Math.trunc(this.#now().getTime()),
+          providerId: BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
+        })
+      }
+
+      if (!seededWithPrehash) {
+        const stillMissing = syntheticAccounts.filter(
+          account => this.#repository.findUserIdByEmail(account.email) === undefined,
+        )
+        if (stillMissing.length > 0) {
+          // Run sign-ups concurrently so Node's libuv threadpool parallelizes independent salted scrypt hashes.
+          await Promise.all(stillMissing.map(async (account) => {
+            const response = await this.auth.handler(new Request(
+              new URL('/api/auth/sign-up/email', this.#trustedOrigin),
+              {
+                body: JSON.stringify({
+                  email: account.email,
+                  name: account.name,
+                  password: input.password,
+                }),
+                headers: {
+                  'content-type': 'application/json',
+                  origin: this.#trustedOrigin,
+                },
+                method: 'POST',
+              },
+            ))
+            if (!response.ok) throw new Error(`Synthetic account seed failed for ${account.roleCode}`)
+          }))
+        }
+      }
     }
 
-    for (const account of syntheticAccounts) {
-      const userId = this.#repository.findUserIdByEmail(account.email)
-      if (userId === undefined) throw new Error(`Synthetic account was not persisted for ${account.roleCode}`)
-      const roleId = `practitioner-role-${account.roleCode}`
-      const membershipId = `membership-${account.roleCode}`
-      this.#repository.upsertSeededRoleAndMembership({
-        actorId: account.actorId,
-        createdAt: new Date().toISOString(),
-        locationId: ['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)
-          ? 'ward-general'
-          : `location-${account.roleCode}`,
-        membershipId,
-        organizationId: ['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)
-          ? 'organization-inpatient-medicine'
-          : 'organization-clinmesh',
-        practitionerId: account.practitionerId,
-        roleCode: account.roleCode,
-        roleId,
-        userId,
-        workspaceId: input.workspaceId,
-      })
-    }
-    this.#repository.grantAdministratorAllWorkspaceRoles(input.workspaceId)
+    const createdAt = this.#now().toISOString()
+    this.#repository.upsertSeededRolesAndMemberships({
+      accounts: syntheticAccounts.map((account) => {
+        const userId = this.#repository.findUserIdByEmail(account.email)
+        if (userId === undefined) throw new Error(`Synthetic account was not persisted for ${account.roleCode}`)
+        return {
+          actorId: account.actorId,
+          createdAt,
+          locationId: ['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)
+            ? 'ward-general'
+            : `location-${account.roleCode}`,
+          membershipId: `membership-${account.roleCode}`,
+          organizationId: ['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)
+            ? 'organization-inpatient-medicine'
+            : 'organization-clinmesh',
+          practitionerId: account.practitionerId,
+          roleCode: account.roleCode,
+          roleId: `practitioner-role-${account.roleCode}`,
+          userId,
+        }
+      }),
+      workspaceId: input.workspaceId,
+    })
   }
 
   async selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext> {
