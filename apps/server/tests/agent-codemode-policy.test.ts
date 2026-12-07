@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   fauxAssistantMessage,
@@ -8,6 +9,7 @@ import {
   fauxToolCall,
   type TranscriptContext,
 } from '@earendil-works/pi-ai'
+import { defineExtension } from '@earendil-works/pi-durable'
 import {
   agentCapabilitiesManifestSchema,
   isHisOperationCallableFromCodeExecution,
@@ -364,6 +366,9 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
                   'encounter_consultation_ask',
                   'encounter_clinical_document_sign',
                   'encounter_complete',
+                  'macro_clinical_briefing',
+                  'macro_safety_completion_audit',
+                  'macro_outpatient_write_preflight',
                   'macro_consultation_ask',
                   'propose_clinician_preference',
                 ];
@@ -381,6 +386,7 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
                 return {
                   patientName: caseDetail.patient?.name,
                   diagnosisCatalogCount: catalog.diagnoses?.length ?? 0,
+                  catalogMacroExposed: 'macro_search_clinical_catalog' in tools,
                   checks,
                 };
               `,
@@ -453,6 +459,7 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
     expect(listCapResultText).toContain('"codeExecutionEnabled":true')
     expect(listCapResultText).toContain('"codemode"')
     expect(codemodeResultText).toContain('张琴')
+    expect(codemodeResultText).toContain('"catalogMacroExposed":true')
     for (const forbidden of [
       'encounter_clinical_document_draft_set',
       'encounter_diagnosis_draft_set',
@@ -461,6 +468,9 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
       'encounter_consultation_ask',
       'encounter_clinical_document_sign',
       'encounter_complete',
+      'macro_clinical_briefing',
+      'macro_safety_completion_audit',
+      'macro_outpatient_write_preflight',
       'macro_consultation_ask',
       'propose_clinician_preference',
     ]) {
@@ -567,5 +577,223 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
     } finally {
       await enabledArm.cleanup()
     }
+  })
+
+  it('safely falls back to default-off without crashing or loading codemode when persisted execution-policy doc entries are corrupt', async () => {
+    const { runtime, databasePath } = await createRuntime(() => fauxAssistantMessage([fauxText('ok')]))
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password, origin)
+
+    // Seed a persisted execution-policy document first
+    const enableRes = await runtime.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(enableRes.status).toBe(200)
+
+    const idx = runtimes.indexOf(runtime)
+    if (idx >= 0) runtimes.splice(idx, 1)
+    await runtime.close()
+
+    // Corrupt the stored pi_document_revisions payload with null & invalid workspace entries
+    const db = new Database(databasePath)
+    try {
+      const docRow = db
+        .prepare(`SELECT id FROM pi_documents WHERE kind = ? LIMIT 1`)
+        .get(JSON.stringify('clinmesh.execution_policy_config')) as { id: number } | undefined
+      expect(docRow).toBeDefined()
+      db.prepare(`UPDATE pi_document_revisions SET content = ? WHERE document_id = ?`).run(
+        JSON.stringify({
+          byWorkspace: {
+            'workspace-demo': null,
+            'workspace-malformed': { codeExecutionEnabled: 'yes', updatedAt: 123, extra: true },
+          },
+        }),
+        docRow!.id,
+      )
+    } finally {
+      db.close()
+    }
+
+    let loaderCalls = 0
+    const spyLoader: CodemodeRuntimeLoader = async () => {
+      loaderCalls += 1
+      return loadDefaultCodemodeRuntime()
+    }
+
+    const { runtime: reopened } = await createRuntime(
+      () => fauxAssistantMessage([fauxText('ok')]),
+      { databasePath, codemodeRuntimeLoader: spyLoader },
+    )
+    expect(loaderCalls).toBe(0)
+
+    const reopenedAdminCookie = await signIn(reopened, 'admin@demo.clinmesh.local', password, origin)
+    const getRes = await reopened.app.request('/api/agents/execution-policy', {
+      headers: { cookie: reopenedAdminCookie },
+    })
+    expect(getRes.status).toBe(200)
+    const policy = agentExecutionPolicyResponseSchema.parse(await getRes.json())
+    expect(policy.policy).toEqual({ codeExecutionEnabled: false, updatedAt: null })
+
+    // Admin update cleanly recovers persisted document
+    const recoverRes = await reopened.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: reopenedAdminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(recoverRes.status).toBe(200)
+    expect(loaderCalls).toBe(1)
+  })
+
+  it('serializes concurrent PATCH(true) and PATCH(false) per workspace so slow cold import cannot overwrite newer disable', async () => {
+    let releaseLoader!: () => void
+    let loaderInvoked!: () => void
+    const loaderStarted = new Promise<void>((resolveStarted) => {
+      loaderInvoked = resolveStarted
+    })
+    const loaderGate = new Promise<void>((resolveGate) => {
+      releaseLoader = resolveGate
+    })
+
+    const slowLoader: CodemodeRuntimeLoader = async () => {
+      loaderInvoked()
+      await loaderGate
+      return loadDefaultCodemodeRuntime()
+    }
+
+    const { runtime, databasePath } = await createRuntime(
+      () => fauxAssistantMessage([fauxText('ok')]),
+      { codemodeRuntimeLoader: slowLoader },
+    )
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password, origin)
+
+    const enablePromise = runtime.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    await loaderStarted
+
+    let disableSettled = false
+    const disablePromise = Promise.resolve(runtime.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: false }),
+    })).then((res) => {
+      disableSettled = true
+      return res
+    })
+
+    // Give the event loop several ticks to confirm PATCH(false) is serialized behind PATCH(true)
+    await new Promise(resolveTick => setTimeout(resolveTick, 40))
+    expect(disableSettled).toBe(false)
+
+    releaseLoader()
+    const [enableRes, disableRes] = await Promise.all([enablePromise, disablePromise])
+    expect(enableRes.status).toBe(200)
+    expect(disableRes.status).toBe(200)
+
+    const currentRes = await runtime.app.request('/api/agents/execution-policy', {
+      headers: { cookie: adminCookie },
+    })
+    expect(agentExecutionPolicyResponseSchema.parse(await currentRes.json()).policy.codeExecutionEnabled).toBe(false)
+
+    // Verify SQLite persisted state matches false after restart
+    const idx = runtimes.indexOf(runtime)
+    if (idx >= 0) runtimes.splice(idx, 1)
+    await runtime.close()
+
+    const { runtime: restarted } = await createRuntime(
+      () => fauxAssistantMessage([fauxText('ok')]),
+      { databasePath },
+    )
+    const restartedAdminCookie = await signIn(restarted, 'admin@demo.clinmesh.local', password, origin)
+    const persistedRes = await restarted.app.request('/api/agents/execution-policy', {
+      headers: { cookie: restartedAdminCookie },
+    })
+    expect(agentExecutionPolicyResponseSchema.parse(await persistedRes.json()).policy.codeExecutionEnabled).toBe(false)
+  })
+
+  it('closes and discards an in-flight codemode runtime when close() runs before cold dynamic import settles, and cleans up on open() failure', async () => {
+    let releaseLoader!: () => void
+    let loaderInvoked!: () => void
+    const loaderStarted = new Promise<void>((resolveStarted) => {
+      loaderInvoked = resolveStarted
+    })
+    const loaderGate = new Promise<void>((resolveGate) => {
+      releaseLoader = resolveGate
+    })
+
+    let inFlightClosedCount = 0
+    const deferredStubLoader: CodemodeRuntimeLoader = async () => {
+      loaderInvoked()
+      await loaderGate
+      return {
+        extension: defineExtension({ name: 'test-codemode-in-flight', tools: [] }),
+        tools: [],
+        close: async () => {
+          inFlightClosedCount += 1
+        },
+      }
+    }
+
+    const { runtime, databasePath } = await createRuntime(
+      () => fauxAssistantMessage([fauxText('ok')]),
+      { codemodeRuntimeLoader: deferredStubLoader },
+    )
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password, origin)
+
+    const enablePromise = runtime.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    await loaderStarted
+
+    const idx = runtimes.indexOf(runtime)
+    if (idx >= 0) runtimes.splice(idx, 1)
+    const closePromise = runtime.close()
+
+    releaseLoader()
+    const [enableRes] = await Promise.all([enablePromise, closePromise])
+    expect(enableRes.status).toBe(409)
+    expect(inFlightClosedCount).toBe(1)
+
+    // Verify open() catch path also releases initialCodemodeRuntime if startup fails after loading it
+    const { runtime: seedRuntime } = await createRuntime(
+      () => fauxAssistantMessage([fauxText('ok')]),
+      { databasePath },
+    )
+    const seedAdminCookie = await signIn(seedRuntime, 'admin@demo.clinmesh.local', password, origin)
+    const seedEnable = await seedRuntime.app.request('/api/agents/execution-policy', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: seedAdminCookie, origin },
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(seedEnable.status).toBe(200)
+    const seedIdx = runtimes.indexOf(seedRuntime)
+    if (seedIdx >= 0) runtimes.splice(seedIdx, 1)
+    await seedRuntime.close()
+
+    let failedOpenClosedCount = 0
+    const invalidExtensionLoader: CodemodeRuntimeLoader = async () => ({
+      // Invalid section key forces registry.install(...) to throw in open() after initialCodemodeRuntime is created
+      extension: defineExtension({
+        name: 'test-invalid-codemode-extension',
+        sections: [{ key: 'INVALID SECTION KEY!', render: () => '' }],
+      }),
+      tools: [],
+      close: async () => {
+        failedOpenClosedCount += 1
+      },
+    })
+
+    await expect(
+      createRuntime(
+        () => fauxAssistantMessage([fauxText('ok')]),
+        { databasePath, codemodeRuntimeLoader: invalidExtensionLoader },
+      ),
+    ).rejects.toThrow()
+    expect(failedOpenClosedCount).toBe(1)
   })
 })

@@ -1113,8 +1113,19 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       expect(tool!.callers, `callers mismatch for ${op.id} (${op.mode}/${op.risk})`).toEqual(expectedCallers)
     }
 
-    const consultationMacro = bundle.macroTools.find(tool => tool.name === 'macro_consultation_ask')
-    expect(consultationMacro?.callers).toEqual(['model'])
+    const macroByName = new Map(bundle.macroTools.map(tool => [tool.name, tool]))
+    for (const modelOnlyMacro of [
+      'macro_clinical_briefing',
+      'macro_safety_completion_audit',
+      'macro_outpatient_write_preflight',
+      'macro_consultation_ask',
+      'read_clinical_playbook',
+      'batch_confirm_clinical_orders',
+    ]) {
+      expect(macroByName.get(modelOnlyMacro)?.callers, `macro ${modelOnlyMacro} must be model-only`).toEqual(['model'])
+    }
+    expect(macroByName.get('macro_search_clinical_catalog')?.callers).toEqual(['model', 'tools'])
+    expect(macroByName.get('list_agent_capabilities')?.callers).toEqual(['model', 'tools'])
   })
 
   it('requires approval to switch a disease pack off for a patient, while running the exam stays read-only', () => {

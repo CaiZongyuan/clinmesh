@@ -3,6 +3,7 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentQueryKeys } from '../assistant/index.ts'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
@@ -131,6 +132,11 @@ describe('ModelsSettingsPage workspace code execution policy toggle', () => {
     const toggle = await screen.findByRole('switch', { name: '代码执行' })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.getByText(/仅允许编排只读查询/)).toBeTruthy()
+    expect(screen.getByTestId('agent-execution-policy-card').hasAttribute('data-agent-hidden')).toBe(true)
+    expect(toggle.hasAttribute('data-agent-hidden')).toBe(true)
+
+    const snapshot = createAgent().snapshot()
+    expect(snapshot.some(entry => entry.label === '代码执行')).toBe(false)
 
     await user.click(toggle)
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
@@ -185,6 +191,52 @@ describe('ModelsSettingsPage workspace code execution policy toggle', () => {
 
     expect(await screen.findByText(/仅管理员可修改工作区代码执行策略/)).toBeTruthy()
     expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('disables the switch and displays an explicit error alert when loading execution policy fails', async () => {
+    const user = userEvent.setup()
+    let patchCalls = 0
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/agents/providers/status') {
+        return Response.json({ serverDefaultConfigured: false, serverDefaultProvider: null, serverDefaultModel: null })
+      }
+      if (url.pathname === '/api/agents/providers/catalog') {
+        return Response.json({
+          discoveryEnabled: false,
+          scannedAt: '2026-12-07T18:00:00.000Z',
+          serverDefault: { serverDefaultConfigured: false, serverDefaultProvider: null, serverDefaultModel: null },
+          localProviders: [],
+        })
+      }
+      if (url.pathname === '/api/voice/config') {
+        return Response.json({ configured: false, mode: 'browser-fallback', model: null, baseUrlHost: null, wsPath: '/api/voice/ws' })
+      }
+      if (url.pathname === '/api/agents/execution-policy' && method === 'GET') {
+        return Response.json(
+          { error: { code: 'INTERNAL_ERROR', message: '策略存储暂时不可用。' } },
+          { status: 500 },
+        )
+      }
+      if (url.pathname === '/api/agents/execution-policy' && method === 'PATCH') {
+        patchCalls += 1
+        return Response.json({ policy: { codeExecutionEnabled: true, updatedAt: '2026-12-07T18:10:00.000Z' } })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
+    }))
+
+    renderWithQuery(<ModelsSettingsPage locale="zh-CN" session={adminSession} />)
+
+    expect(await screen.findByText('执行策略读取失败')).toBeTruthy()
+    expect(screen.getByText('读取失败')).toBeTruthy()
+    expect(screen.getByText(/策略存储暂时不可用/)).toBeTruthy()
+
+    const toggle = screen.getByRole('switch', { name: '代码执行' })
+    expect(toggle.hasAttribute('disabled') || toggle.getAttribute('aria-disabled') === 'true').toBe(true)
+    await user.click(toggle)
+    expect(patchCalls).toBe(0)
   })
 
   it('hides the code execution toggle and skips fetching execution-policy for non-administrator roles', async () => {

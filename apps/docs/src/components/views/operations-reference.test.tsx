@@ -27,6 +27,7 @@ vi.mock('@rspress/core/runtime', () => ({
 }))
 
 import { OperationsReference } from './operations-reference.tsx'
+import { OperationDetailPanel } from './operations/operation-detail-panel.tsx'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../../..')
 
@@ -167,5 +168,28 @@ describe('OperationsReference', () => {
     expect(
       screen.getByRole('region', { name: 'Operation 参考详情：encounter.complete' }),
     ).toBeTruthy()
+  })
+
+  it('prioritizes deny tier guidance over read-only query codemode text for denied operations', () => {
+    const sampleReadOp = projection.operations.find(op => op.mode === 'query' && op.risk === 'read')
+    expect(sampleReadOp).toBeDefined()
+    const deniedReadOp = { ...sampleReadOp!, agentTier: 'deny' as const }
+    const roleByCode = new Map(projection.roles.map(role => [role.code, role]))
+
+    render(
+      <OperationDetailPanel
+        op={deniedReadOp}
+        sources={projection.sources}
+        roleByCode={roleByCode}
+        siblings={[deniedReadOp]}
+        meta={TEST_META}
+        onSelectOp={() => undefined}
+      />,
+    )
+
+    const detail = screen.getByRole('region', { name: `Operation 参考详情：${deniedReadOp.id}` })
+    expect(within(detail).getByText('硬黑名单禁止调用')).toBeTruthy()
+    expect(within(detail).getByText(/硬黑名单边界：内置助手永久禁止调用/)).toBeTruthy()
+    expect(within(detail).queryByText(/允许只读编排/)).toBeNull()
   })
 })

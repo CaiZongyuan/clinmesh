@@ -253,6 +253,12 @@ export function ModelsSettingsPage({
     }))
   }
 
+  const executionPolicyLoadError = executionPolicyQuery.isError
+    ? (executionPolicyQuery.error instanceof Error
+        ? executionPolicyQuery.error.message
+        : (zh ? '无法读取工作区代码执行策略，请稍后重试。' : 'Failed to load workspace code execution policy.'))
+    : null
+
   return (
     <WorkspaceCardLayout id="settings-models-provider" locale={locale}>
       <section aria-labelledby="settings-models-heading" className="max-w-3xl space-y-4">
@@ -803,57 +809,76 @@ export function ModelsSettingsPage({
         </WorkspaceCard>
 
         {isAdministrator ? (
-          <WorkspaceCard
-            actions={
-              <Badge variant={executionPolicyQuery.data?.policy.codeExecutionEnabled ? 'default' : 'secondary'}>
-                {executionPolicyQuery.data?.policy.codeExecutionEnabled
-                  ? (zh ? '已开启 · 仅只读查询' : 'Enabled · Read-only queries')
-                  : (zh ? '默认关闭' : 'Off by default')}
-              </Badge>
-            }
-            description={
-              zh
-                ? '工作区级智能体执行策略（仅管理员可配置）。默认关闭且运行期不加载代码执行模块。'
-                : 'Workspace-level agent execution policy (administrator only). Off by default and unloaded while disabled.'
-            }
-            title={zh ? '智能体执行策略' : 'Agent Execution Policy'}
-          >
-            <div className="space-y-3">
-              <FieldSet className="rounded-md border bg-muted/20 p-3">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <FieldLabel htmlFor="agent-code-execution-switch">
-                      {zh ? '代码执行' : 'Code execution'}
-                    </FieldLabel>
-                    <FieldDescription>
-                      {zh
-                        ? '可选只读执行策略（默认关闭）。关闭时助手会话不挂载代码执行工具且不注入相关提示词；开启后仅允许编排只读查询（mode: query），所有草稿、预检、命令写入、问诊宏与偏好记忆提议均只允许模型直接调用。'
-                        : 'Optional read-only execution policy (off by default). When disabled, no code execution tool or prompt instructions are exposed. When enabled, scripts may only orchestrate read-only queries (mode: query); drafts, previews, commands, consultation macros, and preference proposals remain model-direct only.'}
-                    </FieldDescription>
+          <div data-agent-hidden="" data-testid="agent-execution-policy-card">
+            <WorkspaceCard
+              actions={
+                executionPolicyQuery.isError ? (
+                  <Badge variant="destructive">
+                    {zh ? '读取失败' : 'Load failed'}
+                  </Badge>
+                ) : (
+                  <Badge variant={executionPolicyQuery.data?.policy.codeExecutionEnabled ? 'default' : 'secondary'}>
+                    {executionPolicyQuery.data?.policy.codeExecutionEnabled
+                      ? (zh ? '已开启 · 仅只读查询' : 'Enabled · Read-only queries')
+                      : (zh ? '默认关闭' : 'Off by default')}
+                  </Badge>
+                )
+              }
+              description={
+                zh
+                  ? '工作区级智能体执行策略（仅管理员可配置）。默认关闭且运行期不加载代码执行模块。'
+                  : 'Workspace-level agent execution policy (administrator only). Off by default and unloaded while disabled.'
+              }
+              title={zh ? '智能体执行策略' : 'Agent Execution Policy'}
+            >
+              <div className="space-y-3">
+                <FieldSet className="rounded-md border bg-muted/20 p-3">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <FieldLabel htmlFor="agent-code-execution-switch">
+                        {zh ? '代码执行' : 'Code execution'}
+                      </FieldLabel>
+                      <FieldDescription>
+                        {zh
+                          ? '可选只读执行策略（默认关闭）。关闭时助手会话不挂载代码执行工具且不注入相关提示词；开启后仅允许编排只读查询（mode: query），所有草稿、预检、命令写入、问诊宏与偏好记忆提议均只允许模型直接调用。'
+                          : 'Optional read-only execution policy (off by default). When disabled, no code execution tool or prompt instructions are exposed. When enabled, scripts may only orchestrate read-only queries (mode: query); drafts, previews, commands, consultation macros, and preference proposals remain model-direct only.'}
+                      </FieldDescription>
+                    </div>
+                    <Switch
+                      aria-label={zh ? '代码执行' : 'Code execution'}
+                      checked={executionPolicyQuery.data?.policy.codeExecutionEnabled === true}
+                      data-agent-hidden=""
+                      disabled={executionPolicyQuery.isLoading || executionPolicyQuery.isError || updateExecutionPolicyMutation.isPending}
+                      id="agent-code-execution-switch"
+                      onCheckedChange={(checked) => {
+                        updateExecutionPolicyMutation.mutate(checked)
+                      }}
+                    />
                   </div>
-                  <Switch
-                    aria-label={zh ? '代码执行' : 'Code execution'}
-                    checked={executionPolicyQuery.data?.policy.codeExecutionEnabled === true}
-                    disabled={executionPolicyQuery.isLoading || updateExecutionPolicyMutation.isPending}
-                    id="agent-code-execution-switch"
-                    onCheckedChange={(checked) => {
-                      updateExecutionPolicyMutation.mutate(checked)
-                    }}
-                  />
-                </div>
-              </FieldSet>
+                </FieldSet>
 
-              {executionPolicyError !== null ? (
-                <div aria-live="polite" role="alert">
-                  <Alert variant="destructive">
-                    <CircleAlertIcon aria-hidden="true" />
-                    <AlertTitle>{zh ? '执行策略更新失败' : 'Failed to update execution policy'}</AlertTitle>
-                    <AlertDescription>{executionPolicyError}</AlertDescription>
-                  </Alert>
-                </div>
-              ) : null}
-            </div>
-          </WorkspaceCard>
+                {executionPolicyLoadError !== null ? (
+                  <div aria-live="polite" role="alert">
+                    <Alert variant="destructive">
+                      <CircleAlertIcon aria-hidden="true" />
+                      <AlertTitle>{zh ? '执行策略读取失败' : 'Failed to load execution policy'}</AlertTitle>
+                      <AlertDescription>{executionPolicyLoadError}</AlertDescription>
+                    </Alert>
+                  </div>
+                ) : null}
+
+                {executionPolicyError !== null ? (
+                  <div aria-live="polite" role="alert">
+                    <Alert variant="destructive">
+                      <CircleAlertIcon aria-hidden="true" />
+                      <AlertTitle>{zh ? '执行策略更新失败' : 'Failed to update execution policy'}</AlertTitle>
+                      <AlertDescription>{executionPolicyError}</AlertDescription>
+                    </Alert>
+                  </div>
+                ) : null}
+              </div>
+            </WorkspaceCard>
+          </div>
         ) : null}
 
         <VoiceSettingsCard locale={locale} />

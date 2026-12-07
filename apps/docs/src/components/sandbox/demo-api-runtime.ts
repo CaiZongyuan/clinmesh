@@ -1,23 +1,24 @@
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
-import type {
-  AgentContentBlock,
-  AgentDevReflectionListItem,
-  AgentDevReflectionSettings,
-  AgentExecutionPolicy,
-  AgentPendingApproval,
-  AgentSessionDetail,
-  AgentSessionMessage,
-  AgentSessionSseEvent,
-  AgentSessionSummary,
-  ClinicalEntitiesResponse,
-  ClinicianMemoryItem,
-  LlmProviderCatalogResponse,
-  LlmProviderStatusResponse,
-  ModelCallDetail,
-  ModelCallSummary,
-  SessionContextResponse,
-  SideChatResponse,
-  TestLlmProviderResponse,
+import {
+  updateAgentExecutionPolicyRequestSchema,
+  type AgentContentBlock,
+  type AgentDevReflectionListItem,
+  type AgentDevReflectionSettings,
+  type AgentExecutionPolicy,
+  type AgentPendingApproval,
+  type AgentSessionDetail,
+  type AgentSessionMessage,
+  type AgentSessionSseEvent,
+  type AgentSessionSummary,
+  type ClinicalEntitiesResponse,
+  type ClinicianMemoryItem,
+  type LlmProviderCatalogResponse,
+  type LlmProviderStatusResponse,
+  type ModelCallDetail,
+  type ModelCallSummary,
+  type SessionContextResponse,
+  type SideChatResponse,
+  type TestLlmProviderResponse,
 } from '@clinmesh/contracts/agent-sessions'
 import {
   WIDGET_RUNTIME_VERSION,
@@ -1581,12 +1582,16 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       if (state.session.actor.roleCode !== 'administrator') {
         return errorResponse(403, 'AGENT_SESSION_FORBIDDEN', '仅管理员可修改工作区代码执行策略。')
       }
-      const body = parseJsonBody(init)
-      if (typeof body.codeExecutionEnabled !== 'boolean') {
-        return errorResponse(400, 'INVALID_INPUT', 'codeExecutionEnabled must be a boolean')
+      const parsed = updateAgentExecutionPolicyRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(
+          400,
+          'INVALID_INPUT',
+          parsed.error.issues.map(issue => issue.message).join('; ') || 'Invalid execution policy payload',
+        )
       }
       state.executionPolicy = {
-        codeExecutionEnabled: body.codeExecutionEnabled,
+        codeExecutionEnabled: parsed.data.codeExecutionEnabled,
         updatedAt: nowIso(),
       }
       return jsonResponse({ policy: state.executionPolicy })

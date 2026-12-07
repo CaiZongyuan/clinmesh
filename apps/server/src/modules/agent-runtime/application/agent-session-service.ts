@@ -40,6 +40,7 @@ import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-searc
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import {
   LLM_RUNTIME_HEADERS,
+  agentExecutionPolicySchema,
   deriveAgentSessionCareSetting,
   type AgentCompactionState,
   type AgentContentBlock,
@@ -1143,6 +1144,7 @@ export class AgentSessionService {
   readonly #toolSearchTools: readonly ToolRegistration[]
   readonly #codemodeRuntimeLoader: CodemodeRuntimeLoader
   readonly #executionPolicyByWorkspace: Map<string, StoredWorkspaceExecutionPolicy>
+  readonly #executionPolicyUpdateQueue = new Map<string, Promise<void>>()
   #codemodeRuntime: LoadedCodemodeRuntime | undefined
   #codemodeLoadPromise: Promise<LoadedCodemodeRuntime> | undefined
   readonly #hisBundle: ProductionHisToolsBundle
@@ -1230,6 +1232,7 @@ export class AgentSessionService {
   static async open(options: AgentSessionServiceOptions): Promise<AgentSessionService> {
     const adapter = BetterSqliteAdapter.openForDatabase(options.database)
     let harnessRef: Harness | undefined
+    let initialCodemodeRuntime: LoadedCodemodeRuntime | undefined
     try {
       const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
       const registry = createRegistry()
@@ -1688,15 +1691,34 @@ export class AgentSessionService {
       openArtifact.applyConfig(savedOpenArtifactConfig.overrides)
     }
     const savedExecutionPolicy = await harness.snapshot(ClinMeshExecutionPolicyConfigDoc, BACKGROUND_CONTEXT)
-    if (savedExecutionPolicy?.byWorkspace !== undefined) {
-      for (const [workspaceId, policy] of Object.entries(savedExecutionPolicy.byWorkspace)) {
-        executionPolicyByWorkspace.set(workspaceId, {
-          codeExecutionEnabled: policy.codeExecutionEnabled === true,
-          updatedAt: policy.updatedAt ?? null,
-        })
+    const rawByWorkspace = savedExecutionPolicy?.byWorkspace
+    if (
+      rawByWorkspace !== null
+      && rawByWorkspace !== undefined
+      && typeof rawByWorkspace === 'object'
+      && !Array.isArray(rawByWorkspace)
+    ) {
+      for (const [workspaceId, rawPolicy] of Object.entries(rawByWorkspace as Record<string, unknown>)) {
+        const parsedPolicy = agentExecutionPolicySchema.safeParse(rawPolicy)
+        if (parsedPolicy.success) {
+          executionPolicyByWorkspace.set(workspaceId, {
+            codeExecutionEnabled: parsedPolicy.data.codeExecutionEnabled,
+            updatedAt: parsedPolicy.data.updatedAt,
+          })
+        } else {
+          options.onReport?.(`execution-policy:invalid-doc-entry:${workspaceId}`, parsedPolicy.error)
+          executionPolicyByWorkspace.set(workspaceId, {
+            codeExecutionEnabled: false,
+            updatedAt: null,
+          })
+        }
       }
+    } else if (rawByWorkspace !== undefined) {
+      options.onReport?.(
+        'execution-policy:invalid-doc-root',
+        new Error('Persisted ClinMeshExecutionPolicyConfigDoc.byWorkspace is not a plain object'),
+      )
     }
-    let initialCodemodeRuntime: LoadedCodemodeRuntime | undefined
     if ([...executionPolicyByWorkspace.values()].some(policy => policy.codeExecutionEnabled)) {
       initialCodemodeRuntime = await codemodeRuntimeLoader()
       registry.install(initialCodemodeRuntime.extension)
@@ -1737,6 +1759,7 @@ export class AgentSessionService {
       return service
     } catch (error) {
       await harnessRef?.close(BACKGROUND_CONTEXT).catch(() => undefined)
+      await initialCodemodeRuntime?.close().catch(() => undefined)
       await adapter.close().catch(() => undefined)
       throw error
     }
@@ -2053,8 +2076,18 @@ export class AgentSessionService {
     this.#queuedBindingBySubmission.clear()
     await this.#providers.close()
     this.#openArtifact.close()
-    await this.#codemodeRuntime?.close().catch(() => undefined)
     await this.#harness.close(BACKGROUND_CONTEXT)
+    const pendingCodemodeLoad = this.#codemodeLoadPromise
+    this.#codemodeLoadPromise = undefined
+    if (pendingCodemodeLoad !== undefined) {
+      await pendingCodemodeLoad.then(
+        loaded => (loaded === this.#codemodeRuntime ? undefined : loaded.close().catch(() => undefined)),
+        () => undefined,
+      )
+    }
+    const activeCodemodeRuntime = this.#codemodeRuntime
+    this.#codemodeRuntime = undefined
+    await activeCodemodeRuntime?.close().catch(() => undefined)
     await this.#adapter.close()
   }
 
@@ -3251,18 +3284,28 @@ export class AgentSessionService {
   }
 
   async #ensureCodemodeRuntimeLoaded(): Promise<LoadedCodemodeRuntime> {
+    if (this.#closed) {
+      throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
+    }
     if (this.#codemodeRuntime !== undefined) {
       return this.#codemodeRuntime
     }
     if (this.#codemodeLoadPromise === undefined) {
-      this.#codemodeLoadPromise = this.#codemodeRuntimeLoader().then((loaded) => {
+      const loadPromise = this.#codemodeRuntimeLoader().then(async (loaded) => {
+        if (this.#closed) {
+          await loaded.close().catch(() => undefined)
+          throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
+        }
         this.#registry.install(loaded.extension)
         this.#codemodeRuntime = loaded
         return loaded
       }).catch((error) => {
-        this.#codemodeLoadPromise = undefined
+        if (this.#codemodeLoadPromise === loadPromise) {
+          this.#codemodeLoadPromise = undefined
+        }
         throw error
       })
+      this.#codemodeLoadPromise = loadPromise
     }
     return this.#codemodeLoadPromise
   }
@@ -3272,19 +3315,45 @@ export class AgentSessionService {
     body: UpdateAgentExecutionPolicyRequest,
   ): Promise<AgentExecutionPolicy> {
     this.#assertAdministrator(actor, '仅管理员可修改工作区代码执行策略。')
-    if (body.codeExecutionEnabled) {
-      await this.#ensureCodemodeRuntimeLoaded()
+    if (this.#closed) {
+      throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
     }
-    const next: StoredWorkspaceExecutionPolicy = {
-      codeExecutionEnabled: body.codeExecutionEnabled,
-      updatedAt: new Date().toISOString(),
+    const previous = this.#executionPolicyUpdateQueue.get(actor.workspaceId) ?? Promise.resolve()
+    let release!: () => void
+    const currentTail = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.#executionPolicyUpdateQueue.set(actor.workspaceId, currentTail)
+    try {
+      await previous
+      if (this.#closed) {
+        throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
+      }
+      if (body.codeExecutionEnabled) {
+        await this.#ensureCodemodeRuntimeLoaded()
+        if (this.#closed) {
+          throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
+        }
+      }
+      const next: StoredWorkspaceExecutionPolicy = {
+        codeExecutionEnabled: body.codeExecutionEnabled,
+        updatedAt: new Date().toISOString(),
+      }
+      await this.#harness.commit(async (tx) => {
+        const doc = await tx.doc(ClinMeshExecutionPolicyConfigDoc)
+        if (doc.byWorkspace === null || typeof doc.byWorkspace !== 'object' || Array.isArray(doc.byWorkspace)) {
+          doc.byWorkspace = {}
+        }
+        doc.byWorkspace[actor.workspaceId] = { ...next }
+      }, BACKGROUND_CONTEXT)
+      this.#executionPolicyByWorkspace.set(actor.workspaceId, next)
+      return { ...next }
+    } finally {
+      release()
+      if (this.#executionPolicyUpdateQueue.get(actor.workspaceId) === currentTail) {
+        this.#executionPolicyUpdateQueue.delete(actor.workspaceId)
+      }
     }
-    await this.#harness.commit(async (tx) => {
-      const doc = await tx.doc(ClinMeshExecutionPolicyConfigDoc)
-      doc.byWorkspace[actor.workspaceId] = { ...next }
-    }, BACKGROUND_CONTEXT)
-    this.#executionPolicyByWorkspace.set(actor.workspaceId, next)
-    return { ...next }
   }
 
   async updateDevReflectionSettings(

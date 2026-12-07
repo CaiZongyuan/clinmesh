@@ -105,6 +105,34 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
       body: JSON.stringify({ codeExecutionEnabled: true }),
     })
     expect(nonAdminPatch?.status).toBe(403)
+
+    // Switch to administrator role to test strict Zod validation & policy toggle
+    const session = sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context'))
+    const adminRole = session.availableRoles.find(role => role.code === 'administrator')
+    if (adminRole !== undefined) {
+      await fetchJson(runtime, '/api/auth/role', {
+        method: 'POST',
+        body: JSON.stringify({ practitionerRoleId: adminRole.id }),
+      })
+      const invalidExtraField = await runtime.handleFetch('/api/agents/execution-policy', {
+        method: 'PATCH',
+        body: JSON.stringify({ codeExecutionEnabled: true, unexpected: 'x' }),
+      })
+      expect(invalidExtraField?.status).toBe(400)
+
+      const enabledPolicy = agentExecutionPolicyResponseSchema.parse(await fetchJson(
+        runtime,
+        '/api/agents/execution-policy',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ codeExecutionEnabled: true }),
+        },
+      ))
+      expect(enabledPolicy.policy.codeExecutionEnabled).toBe(true)
+
+      const enabledCaps = agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities'))
+      expect(enabledCaps.codeExecutionEnabled).toBe(true)
+    }
   })
 
   it('streams interactive messages, triggers high-risk approval, approves cleanly, and supports mid-turn stop', async () => {

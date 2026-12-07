@@ -1617,7 +1617,7 @@ export function createProductionHisToolsBundle(
         },
         additionalProperties: false,
       },
-      callers: ['model', 'tools'],
+      callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
@@ -1662,7 +1662,7 @@ export function createProductionHisToolsBundle(
         },
         additionalProperties: false,
       },
-      callers: ['model', 'tools'],
+      callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
@@ -1711,7 +1711,7 @@ export function createProductionHisToolsBundle(
         },
         additionalProperties: false,
       },
-      callers: ['model', 'tools'],
+      callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
