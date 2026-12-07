@@ -135,19 +135,32 @@ describe('CI checks selected for a pull request', () => {
     ])
   })
 
-  it('routes pure agent-mirage changes to checks, server unit shards, and agent-mirage tests without browser or E2E', () => {
-    const plan = createCiPlan('pull_request', [
+  it('routes pure agent-mirage changes with docs to checks, server unit shards, agent-mirage and docs portal tests without browser or E2E', () => {
+    const withDocsPlan = createCiPlan('pull_request', [
       { status: 'M', path: 'packages/agent-mirage/src/vfs.ts' },
       { status: 'M', path: 'apps/server/tests/m7-agent-mirage-module.test.ts' },
       { status: 'M', path: 'docs/DATA.md' },
     ])
 
-    expect(plan.mode).toBe('backend-packages')
-    expect(plan.packages).toEqual(['@clinmesh/agent-mirage'])
-    expect(plan.docsPortal).toBe(true)
-    expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit'])
-    expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
-    expect(ciCommands(plan, 'unit')).toEqual([
+    expect(withDocsPlan.mode).toBe('backend-packages')
+    expect(withDocsPlan.packages).toEqual(['@clinmesh/agent-mirage'])
+    expect(withDocsPlan.docsPortal).toBe(true)
+    expect(requiredStages(withDocsPlan)).toEqual(['checks', 'unit-server', 'unit'])
+    expect(ciCommands(withDocsPlan, 'checks')).toContainEqual(['build'])
+    expect(ciCommands(withDocsPlan, 'unit')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage', '--filter=@clinmesh/docs'],
+      ['test:scripts:docs'],
+    ])
+
+    const purePlan = createCiPlan('pull_request', [
+      { status: 'M', path: 'packages/agent-mirage/src/vfs.ts' },
+      { status: 'M', path: 'apps/server/tests/m7-agent-mirage-module.test.ts' },
+    ])
+    expect(purePlan.mode).toBe('backend-packages')
+    expect(purePlan.packages).toEqual(['@clinmesh/agent-mirage'])
+    expect(purePlan.docsPortal).toBe(false)
+    expect(requiredStages(purePlan)).toEqual(['checks', 'unit-server', 'unit'])
+    expect(ciCommands(purePlan, 'unit')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage'],
     ])
   })
@@ -383,7 +396,7 @@ describe('CI docs portal and ontology path-based splitting', () => {
     ])
     expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],
-      ['test:scripts', '--shard=1/2'],
+      ['test:scripts:core', '--shard=1/2'],
     ])
 
     const inpatientFrontendPlan = createCiPlan('pull_request', [
@@ -394,6 +407,9 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(inpatientFrontendPlan.docsPortal).toBe(false)
     expect(ciCommands(inpatientFrontendPlan, 'checks')).toContainEqual(skippedDocsBuild)
     expect(ciCommands(inpatientFrontendPlan, 'checks')).not.toContainEqual(['build'])
+    expect(ciCommands(inpatientFrontendPlan, 'unit', '1/2')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=1/2'],
+    ])
     expect(ciCommands(inpatientFrontendPlan, 'unit', '2/2')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=2/2'],
     ])
@@ -405,6 +421,9 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(backendPackagePlan.docsPortal).toBe(false)
     expect(ciCommands(backendPackagePlan, 'checks')).toContainEqual(skippedDocsBuild)
     expect(ciCommands(backendPackagePlan, 'checks')).not.toContainEqual(['build'])
+    expect(ciCommands(backendPackagePlan, 'unit')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/data-foundation'],
+    ])
 
     for (const businessPath of [
       'packages/core/src/platform.ts',
@@ -458,6 +477,10 @@ describe('CI docs portal and ontology path-based splitting', () => {
     if (expectedMode === 'frontend') {
       expect(unitCommands).toEqual([
         ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=1/2'],
+        ['test:scripts:docs'],
+      ])
+      expect(ciCommands(plan, 'unit', '2/2')).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=2/2'],
       ])
     } else {
       expect(unitCommands).toEqual([
@@ -465,6 +488,20 @@ describe('CI docs portal and ontology path-based splitting', () => {
         ['test:scripts', '--shard=1/2'],
       ])
     }
+  })
+
+  it('includes docs portal unit tests and docs script tests for backend-packages PRs touching documentation', () => {
+    const plan = createCiPlan('pull_request', [
+      { status: 'M', path: 'packages/data-foundation/src/catalog.ts' },
+      { status: 'M', path: 'docs/DATA.md' },
+    ])
+    expect(plan.mode).toBe('backend-packages')
+    expect(plan.docsPortal).toBe(true)
+    expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
+    expect(ciCommands(plan, 'unit')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/data-foundation', '--filter=@clinmesh/docs'],
+      ['test:scripts:docs'],
+    ])
   })
 
   it('fails closed to full docs build and docs unit tests for mainline push, unavailable diff, unsafe paths, and unexpected statuses', () => {
@@ -478,11 +515,14 @@ describe('CI docs portal and ontology path-based splitting', () => {
       expect(plan.mode).toBe('full')
       expect(plan.docsPortal).toBe(true)
       expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
-      expect(ciCommands(plan, 'unit', '1/2')[0]).not.toContain('--filter=!@clinmesh/docs')
+      expect(ciCommands(plan, 'unit', '1/2')).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
+        ['test:scripts', '--shard=1/2'],
+      ])
     }
   })
 
-  it('keeps local pnpm check running full workspace tests and builds', () => {
+  it('keeps local pnpm check and test:scripts running full workspace tests and builds while partitioning core vs docs scripts cleanly', () => {
     const rootPackage = JSON.parse(readFileSync('package.json', 'utf8')) as {
       scripts: Record<string, string>
     }
@@ -490,6 +530,20 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(rootPackage.scripts.check).toContain('pnpm test')
     expect(rootPackage.scripts.check).toContain('pnpm build')
     expect(rootPackage.scripts.check).not.toContain('--filter=!@clinmesh/docs')
+
+    const parseVitestFiles = (script: string | undefined): string[] => {
+      expect(script).toBeDefined()
+      const parts = script!.trim().split(/\s+/)
+      expect(parts.slice(0, 2)).toEqual(['vitest', 'run'])
+      return parts.slice(2)
+    }
+    const allScripts = parseVitestFiles(rootPackage.scripts['test:scripts'])
+    const coreScripts = parseVitestFiles(rootPackage.scripts['test:scripts:core'])
+    const docsScripts = parseVitestFiles(rootPackage.scripts['test:scripts:docs'])
+
+    expect(docsScripts).toEqual(['apps/docs/scripts/project-doc-site.spec.ts'])
+    expect(coreScripts.some(file => file.startsWith('apps/docs/'))).toBe(false)
+    expect(allScripts).toEqual([...coreScripts, ...docsScripts])
   })
 })
 

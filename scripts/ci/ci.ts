@@ -305,13 +305,24 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
     if (plan.mode === 'frontend') {
       const filters = ['--filter=@clinmesh/ui', '--filter=@clinmesh/web',
         ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : [])]
-      return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs]]
+      return [
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs],
+        ...(plan.docsPortal && (shard === '1/1' || shard.startsWith('1/')) ? [['test:scripts:docs']] : []),
+      ]
     }
     if (plan.mode === 'backend-packages') {
-      return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...(plan.packages ?? []).map(name => `--filter=${name}`)]]
+      const filters = [
+        ...(plan.packages ?? []).map(name => `--filter=${name}`),
+        ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : []),
+      ]
+      return [
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters],
+        ...(plan.docsPortal ? [['test:scripts:docs']] : []),
+      ]
     }
     const filters = ['--filter=!@clinmesh/server', ...(plan.docsPortal ? [] : ['--filter=!@clinmesh/docs'])]
-    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs], ['test:scripts', ...shardArgs]]
+    const scriptsTask = plan.docsPortal ? 'test:scripts' : 'test:scripts:core'
+    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs], [scriptsTask, ...shardArgs]]
   }
   if (plan.mode === 'tests') return [
     [...PLAYWRIGHT_INSTALL_ARGS],

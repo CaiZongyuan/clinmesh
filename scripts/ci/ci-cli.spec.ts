@@ -349,16 +349,43 @@ describe('CI command execution boundary', () => {
     })).code).toBe(0)
     expect(unitFixture.calls().map(call => call.args)).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],
-      ['test:scripts', '--shard=1/2'],
+      ['test:scripts:core', '--shard=1/2'],
     ])
 
     const frontendBusinessPlan = { mode: 'frontend', tests: [], docs: true, docsPortal: false, reason: 'synthetic inpatient frontend' }
     const frontendUnitFixture = commands()
-    expect((await run(frontendUnitFixture.directory, ['run', 'unit', '2/2'], {
+    expect((await run(frontendUnitFixture.directory, ['run', 'unit', '1/2'], {
       ...frontendUnitFixture.env, CI_PLAN: JSON.stringify(frontendBusinessPlan),
     })).code).toBe(0)
     expect(frontendUnitFixture.calls().map(call => call.args)).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=2/2'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=1/2'],
+    ])
+
+    const frontendDocsPlan = { mode: 'frontend', tests: [], docs: true, docsPortal: true, reason: 'synthetic ui frontend' }
+    const frontendDocsShard1 = commands()
+    expect((await run(frontendDocsShard1.directory, ['run', 'unit', '1/2'], {
+      ...frontendDocsShard1.env, CI_PLAN: JSON.stringify(frontendDocsPlan),
+    })).code).toBe(0)
+    expect(frontendDocsShard1.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=1/2'],
+      ['test:scripts:docs'],
+    ])
+
+    const backendDocsPlan = {
+      mode: 'backend-packages',
+      tests: [],
+      packages: ['@clinmesh/agent-mirage'],
+      docs: true,
+      docsPortal: true,
+      reason: 'synthetic agent-mirage with docs',
+    }
+    const backendDocsUnitFixture = commands()
+    expect((await run(backendDocsUnitFixture.directory, ['run', 'unit'], {
+      ...backendDocsUnitFixture.env, CI_PLAN: JSON.stringify(backendDocsPlan),
+    })).code).toBe(0)
+    expect(backendDocsUnitFixture.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage', '--filter=@clinmesh/docs'],
+      ['test:scripts:docs'],
     ])
   })
 
