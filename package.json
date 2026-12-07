@@ -35,6 +35,7 @@
     "guidelines:prepare": "pnpm --filter @clinmesh/server guidelines:prepare",
     "guidelines:package": "pnpm --filter @clinmesh/server guidelines:package",
     "guidelines:local-sync": "pnpm --filter @clinmesh/server guidelines:local-sync",
+    "init:reference-data": "pnpm --filter @clinmesh/server init:reference-data",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck && tsc --noEmit -p tsconfig.browser.json && tsc --noEmit -p tsconfig.ci.json",
     "clinmesh": "pnpm --filter @clinmesh/cli clinmesh",

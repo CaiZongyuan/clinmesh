@@ -114,8 +114,8 @@ if (process.env.CI_TEST_FAIL_ON && args.includes(process.env.CI_TEST_FAIL_ON)) p
       ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [] }
 }
 
-const fullPlan = { mode: 'full', tests: [], docs: true, reason: 'synthetic full verification' }
-const testsPlan = { mode: 'tests', tests: [serverTest, browserTest, e2eTest], docs: false, reason: 'synthetic existing tests' }
+const fullPlan = { mode: 'full', tests: [], docs: true, docsPortal: true, reason: 'synthetic full verification' }
+const testsPlan = { mode: 'tests', tests: [serverTest, browserTest, e2eTest], docs: false, docsPortal: false, reason: 'synthetic existing tests' }
 
 describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
   it('prints the documentation plan and matching required-stage outputs', async () => {
@@ -167,6 +167,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
       mode: 'backend-packages',
       packages: ['@clinmesh/data-foundation'],
       docs: true,
+      docsPortal: false,
     })
     const outputs = readFileSync(fixture.outputPath, 'utf8')
     expect(outputs).toContain('checks=true\n')
@@ -176,6 +177,32 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     expect(outputs).toContain('e2e=true\n')
     expect(outputs).toContain('unit_server_shards=["1/4","2/4","3/4","4/4"]\n')
     expect(outputs).toContain('e2e_shards=["1/1"]\n')
+  })
+
+  it('plans docsPortal: false for pure business PRs and docsPortal: true when touching docs portal dependency paths', async () => {
+    const serverOnly = pullRequest([
+      { 'apps/server/src/runtime.ts': 'export const runtime = 2\n' },
+    ], { 'apps/server/src/runtime.ts': 'export const runtime = 1\n' })
+    expect(readPlan(await run(serverOnly.directory, ['plan'], serverOnly.env)))
+      .toMatchObject({ mode: 'full', tests: [], docs: true, docsPortal: false })
+
+    const inpatientOnly = pullRequest([
+      { 'apps/web/src/features/inpatient/ward-board.tsx': 'export const board = 2\n' },
+    ], { 'apps/web/src/features/inpatient/ward-board.tsx': 'export const board = 1\n' })
+    expect(readPlan(await run(inpatientOnly.directory, ['plan'], inpatientOnly.env)))
+      .toMatchObject({ mode: 'frontend', tests: [], docs: true, docsPortal: false })
+
+    const contractsOps = pullRequest([
+      { 'packages/contracts/src/his-operations.ts': 'export const ops = 2\n' },
+    ], { 'packages/contracts/src/his-operations.ts': 'export const ops = 1\n' })
+    expect(readPlan(await run(contractsOps.directory, ['plan'], contractsOps.env)))
+      .toMatchObject({ mode: 'full', tests: [], docs: true, docsPortal: true })
+
+    const docsPortalSource = pullRequest([
+      { 'apps/docs/src/components/landing-page.tsx': 'export const landing = 2\n' },
+    ], { 'apps/docs/src/components/landing-page.tsx': 'export const landing = 1\n' })
+    expect(readPlan(await run(docsPortalSource.directory, ['plan'], docsPortalSource.env)))
+      .toMatchObject({ mode: 'full', tests: [], docs: true, docsPortal: true })
   })
 
   it('can plan from the same depth-two checkout used by Actions', async () => {
@@ -273,14 +300,14 @@ describe('CI command execution boundary', () => {
   it('does not prepare UI artifacts for a documentation-only runner', async () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['prepare'], {
-      ...fixture.env, CI_PLAN: JSON.stringify({ mode: 'docs', tests: [], docs: true, reason: 'documentation' }),
+      ...fixture.env, CI_PLAN: JSON.stringify({ mode: 'docs', tests: [], docs: true, docsPortal: true, reason: 'documentation' }),
     })).code).toBe(0)
     expect(fixture.calls()).toEqual([])
   })
 
   it('keeps a documentation-only stage limited to documentation checks', async () => {
     const fixture = commands()
-    const plan = { mode: 'docs', tests: [], docs: true, reason: 'synthetic documentation only' }
+    const plan = { mode: 'docs', tests: [], docs: true, docsPortal: true, reason: 'synthetic documentation only' }
     expect((await run(fixture.directory, ['run', 'checks'], { ...fixture.env, CI_PLAN: JSON.stringify(plan) })).code).toBe(0)
     const scripts = fixture.calls().map(call => call.args[0])
     expect(scripts.length).toBeGreaterThan(0)
@@ -303,6 +330,49 @@ describe('CI command execution boundary', () => {
     expect(fixture.calls().map(call => call.args)).toEqual([
       ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'], ['build'],
     ])
+  })
+
+  it('skips docs/ontology builds and docs unit tests via CLI when docsPortal is false', async () => {
+    const businessFullPlan = { ...fullPlan, docsPortal: false }
+    const checksFixture = commands()
+    expect((await run(checksFixture.directory, ['run', 'checks'], {
+      ...checksFixture.env, CI_PLAN: JSON.stringify(businessFullPlan),
+    })).code).toBe(0)
+    expect(checksFixture.calls().map(call => call.args)).toEqual([
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'],
+      ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology'],
+    ])
+
+    const unitFixture = commands()
+    expect((await run(unitFixture.directory, ['run', 'unit', '1/2'], {
+      ...unitFixture.env, CI_PLAN: JSON.stringify(businessFullPlan),
+    })).code).toBe(0)
+    expect(unitFixture.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],
+      ['test:scripts', '--shard=1/2'],
+    ])
+
+    const frontendBusinessPlan = { mode: 'frontend', tests: [], docs: true, docsPortal: false, reason: 'synthetic inpatient frontend' }
+    const frontendUnitFixture = commands()
+    expect((await run(frontendUnitFixture.directory, ['run', 'unit', '2/2'], {
+      ...frontendUnitFixture.env, CI_PLAN: JSON.stringify(frontendBusinessPlan),
+    })).code).toBe(0)
+    expect(frontendUnitFixture.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=2/2'],
+    ])
+  })
+
+  it('rejects a CI plan missing docsPortal or disabling docsPortal in docs mode', async () => {
+    const fixture = commands()
+    const missingField = { mode: 'full', tests: [], docs: true, reason: 'legacy plan without docsPortal' }
+    const invalidDocsMode = { mode: 'docs', tests: [], docs: true, docsPortal: false, reason: 'invalid docs plan' }
+    for (const plan of [missingField, invalidDocsMode]) {
+      const result = await run(fixture.directory, ['run', 'checks'], {
+        ...fixture.env, CI_PLAN: JSON.stringify(plan),
+      })
+      expect(result.code).not.toBe(0)
+      expect(fixture.calls()).toEqual([])
+    }
   })
 
   it.each([
@@ -532,9 +602,24 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     expect(afterTailwindInServer.browser).not.toBe(before.browser)
   })
 
-  it('reruns only documentation checks after an ordinary documentation edit', async () => {
+  it('reruns checks and unit while reusing unit-server, browser, and e2e when a pure business PR adds a documentation change', async () => {
     const before = await keys(reusable([sourceChange]))
     const after = await keys(reusable([sourceChange, {
+      'docs/guide.md': '# 指南\n\n补充一段普通说明。\n', 'docs/new-note.md': '# 新说明\n\n仅有中文正文。\n',
+    }]))
+    expect(after.checks).not.toBe(before.checks)
+    expect(after.unit).not.toBe(before.unit)
+    expect({
+      'unit-server': after['unit-server'], browser: after.browser, e2e: after.e2e,
+    }).toEqual({
+      'unit-server': before['unit-server'], browser: before.browser, e2e: before.e2e,
+    })
+  })
+
+  it('reruns only documentation checks after a subsequent ordinary documentation edit when docsPortal is already active', async () => {
+    const initialDocsChange = { 'docs/guide.md': '# 指南\n\n第一版说明。\n' }
+    const before = await keys(reusable([sourceChange, initialDocsChange]))
+    const after = await keys(reusable([sourceChange, initialDocsChange, {
       'docs/guide.md': '# 指南\n\n补充一段普通说明。\n', 'docs/new-note.md': '# 新说明\n\n仅有中文正文。\n',
     }]))
     expect(after.checks).not.toBe(before.checks)

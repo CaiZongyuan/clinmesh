@@ -119,6 +119,23 @@ describe('development database preparation', () => {
     }
   })
 
+  it('decouples production server start from reference-data initialization and exposes root init:reference-data forwarding', async () => {
+    const serverPackageJson = JSON.parse(await readFile(join(process.cwd(), 'package.json'), 'utf8')) as {
+      scripts: Record<string, string>
+    }
+    const rootPackageJson = JSON.parse(await readFile(join(process.cwd(), '../../package.json'), 'utf8')) as {
+      scripts: Record<string, string>
+    }
+
+    expect(serverPackageJson.scripts.start).toBe('node dist/index.js')
+    expect(serverPackageJson.scripts['init:reference-data']).toBe(
+      'node dist/drg-reference-sync.js && node dist/guideline-prepare.js',
+    )
+    expect(rootPackageJson.scripts['init:reference-data']).toBe(
+      'pnpm --filter @clinmesh/server init:reference-data',
+    )
+  })
+
   it('shares the Web build cache between startup and root builds while tracking the Vite build mode and shared TypeScript config', async () => {
     const turbo = createRequire(import.meta.url).resolve('turbo')
     const planSchema = z.object({

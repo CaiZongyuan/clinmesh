@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  DOCS_PORTAL_TRIGGER_PATHS,
   ciCommands,
   createCiPlan,
   readPlaywrightVersion,
@@ -11,6 +12,62 @@ import {
   stageShards,
   verifyResults,
 } from './ci.ts'
+
+function parseDocsWorkflowPullRequestPaths(workflowContent: string): string[] {
+  const lines = workflowContent.replaceAll('\r', '').split('\n')
+  let inOn = false
+  let onChildIndent: number | undefined
+  let inPullRequest = false
+  let prChildIndent: number | undefined
+  let inPaths = false
+  let pathsItemIndent: number | undefined
+  const paths: string[] = []
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    const indent = rawLine.length - rawLine.trimStart().length
+
+    if (!inOn) {
+      if (indent === 0 && trimmed === 'on:') inOn = true
+      continue
+    }
+    if (indent === 0) break
+
+    if (!inPullRequest) {
+      onChildIndent ??= indent
+      if (indent === onChildIndent && trimmed === 'pull_request:') inPullRequest = true
+      continue
+    }
+    if (indent <= onChildIndent!) break
+
+    if (!inPaths) {
+      prChildIndent ??= indent
+      if (indent === prChildIndent && trimmed === 'paths:') inPaths = true
+      continue
+    }
+    if (indent <= prChildIndent!) break
+
+    pathsItemIndent ??= indent
+    if (indent !== pathsItemIndent || !trimmed.startsWith('-')) {
+      throw new Error(`Unexpected line inside on.pull_request.paths: ${rawLine}`)
+    }
+    const rawValue = trimmed.slice(1).trim()
+    let parsed: string
+    if (rawValue.startsWith("'") && rawValue.includes("'", 1)) {
+      parsed = rawValue.slice(1, rawValue.indexOf("'", 1))
+    } else if (rawValue.startsWith('"') && rawValue.includes('"', 1)) {
+      parsed = rawValue.slice(1, rawValue.indexOf('"', 1))
+    } else {
+      parsed = rawValue.replace(/\s+#.*$/, '').trim()
+    }
+    if (parsed === '') throw new Error(`Empty path entry inside on.pull_request.paths: ${rawLine}`)
+    paths.push(parsed)
+  }
+
+  if (paths.length === 0) throw new Error('Failed to parse on.pull_request.paths from .github/workflows/docs.yml')
+  return paths
+}
 
 describe('CI checks selected for a pull request', () => {
   it('checks ordinary documentation without starting business tests', () => {
@@ -87,7 +144,9 @@ describe('CI checks selected for a pull request', () => {
 
     expect(plan.mode).toBe('backend-packages')
     expect(plan.packages).toEqual(['@clinmesh/agent-mirage'])
+    expect(plan.docsPortal).toBe(true)
     expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit'])
+    expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
     expect(ciCommands(plan, 'unit')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage'],
     ])
@@ -301,6 +360,136 @@ describe('CI stage execution contracts', () => {
         'packages/agent-mirage/tests/vfs-and-hide.test.ts',
       ],
     ])
+  })
+})
+
+describe('CI docs portal and ontology path-based splitting', () => {
+  const skippedDocsBuild = ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology']
+
+  it('keeps DOCS_PORTAL_TRIGGER_PATHS identical to .github/workflows/docs.yml on.pull_request.paths', () => {
+    const docsYml = readFileSync('.github/workflows/docs.yml', 'utf8')
+    const workflowPaths = parseDocsWorkflowPullRequestPaths(docsYml)
+
+    expect([...DOCS_PORTAL_TRIGGER_PATHS]).toEqual(workflowPaths)
+  })
+
+  it('skips docs portal/ontology builds and docs unit tests for pure business code PRs across full, frontend, and backend-packages modes', () => {
+    const serverPlan = createCiPlan('pull_request', [{ status: 'M', path: 'apps/server/src/runtime.ts' }])
+    expect(serverPlan.mode).toBe('full')
+    expect(serverPlan.docsPortal).toBe(false)
+    expect(ciCommands(serverPlan, 'checks')).toEqual([
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
+      ['doc-sync'], skippedDocsBuild,
+    ])
+    expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],
+      ['test:scripts', '--shard=1/2'],
+    ])
+
+    const inpatientFrontendPlan = createCiPlan('pull_request', [
+      { status: 'M', path: 'apps/web/src/features/inpatient/ward-board.tsx' },
+      { status: 'M', path: 'apps/web/src/shell/app-rail.tsx' },
+    ])
+    expect(inpatientFrontendPlan.mode).toBe('frontend')
+    expect(inpatientFrontendPlan.docsPortal).toBe(false)
+    expect(ciCommands(inpatientFrontendPlan, 'checks')).toContainEqual(skippedDocsBuild)
+    expect(ciCommands(inpatientFrontendPlan, 'checks')).not.toContainEqual(['build'])
+    expect(ciCommands(inpatientFrontendPlan, 'unit', '2/2')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=2/2'],
+    ])
+
+    const backendPackagePlan = createCiPlan('pull_request', [
+      { status: 'M', path: 'packages/data-foundation/src/catalog.ts' },
+    ])
+    expect(backendPackagePlan.mode).toBe('backend-packages')
+    expect(backendPackagePlan.docsPortal).toBe(false)
+    expect(ciCommands(backendPackagePlan, 'checks')).toContainEqual(skippedDocsBuild)
+    expect(ciCommands(backendPackagePlan, 'checks')).not.toContainEqual(['build'])
+
+    for (const businessPath of [
+      'packages/core/src/platform.ts',
+      'packages/contracts/src/his.ts',
+      'packages/contracts/src/his-operations/nested.ts',
+      'apps/cli/src/index.ts',
+      'apps/server/package.json',
+      'apps/server/AGENTS.md',
+    ]) {
+      const plan = createCiPlan('pull_request', [{ status: 'M', path: businessPath }])
+      expect(plan.docsPortal, businessPath).toBe(false)
+      expect(ciCommands(plan, 'checks'), businessPath).toContainEqual(skippedDocsBuild)
+    }
+  })
+
+  it.each([
+    { pattern: 'README.md', path: 'README.md', companion: 'apps/server/src/runtime.ts', expectedMode: 'full' as const },
+    { pattern: 'AGENTS.md', path: 'AGENTS.md', expectedMode: 'full' as const },
+    { pattern: 'GLOSSARY-MAP.md', path: 'GLOSSARY-MAP.md', expectedMode: 'full' as const },
+    { pattern: 'docs/**', path: 'docs/ARCHITECTURE.md', companion: 'apps/server/src/runtime.ts', expectedMode: 'full' as const },
+    { pattern: 'docs/** (ontology)', path: 'docs/ontology/outpatient/bindings.yaml', expectedMode: 'full' as const },
+    { pattern: 'packages/ontology/**', path: 'packages/ontology/src/validator.ts', expectedMode: 'full' as const },
+    { pattern: 'packages/contracts/src/his-operations*.ts', path: 'packages/contracts/src/his-operations.ts', expectedMode: 'full' as const },
+    { pattern: 'packages/contracts/src/his-operations*.ts (suffix)', path: 'packages/contracts/src/his-operations-catalog.ts', expectedMode: 'full' as const },
+    { pattern: 'packages/ui/**', path: 'packages/ui/src/components/input.tsx', expectedMode: 'frontend' as const },
+    { pattern: 'apps/docs/**', path: 'apps/docs/src/components/landing-page.tsx', expectedMode: 'full' as const },
+    { pattern: 'apps/docs/scripts/**', path: 'apps/docs/scripts/project-doc-site.ts', expectedMode: 'full' as const },
+    { pattern: 'apps/web/package.json', path: 'apps/web/package.json', expectedMode: 'full' as const },
+    { pattern: 'apps/web/src/features/outpatient/**', path: 'apps/web/src/features/outpatient/patient-summary.tsx', expectedMode: 'frontend' as const },
+    { pattern: 'apps/web/src/shell/workspace-i18n.ts', path: 'apps/web/src/shell/workspace-i18n.ts', expectedMode: 'frontend' as const },
+    { pattern: 'package.json', path: 'package.json', expectedMode: 'full' as const },
+    { pattern: 'pnpm-lock.yaml', path: 'pnpm-lock.yaml', expectedMode: 'full' as const },
+    { pattern: 'pnpm-workspace.yaml', path: 'pnpm-workspace.yaml', expectedMode: 'full' as const },
+    { pattern: 'scripts/verify/verify-docs.ts', path: 'scripts/verify/verify-docs.ts', expectedMode: 'full' as const },
+    { pattern: 'scripts/verify/verify-ontology.ts', path: 'scripts/verify/verify-ontology.ts', expectedMode: 'full' as const },
+    { pattern: 'scripts/verify/verify-agent-note-format.ts', path: 'scripts/verify/verify-agent-note-format.ts', expectedMode: 'full' as const },
+    { pattern: 'scripts/verify/agent-note-tree.ts', path: 'scripts/verify/agent-note-tree.ts', expectedMode: 'full' as const },
+    { pattern: '.github/workflows/docs.yml', path: '.github/workflows/docs.yml', expectedMode: 'full' as const },
+  ])('includes full build and docs unit tests when touching $pattern ($path)', ({ path, companion, expectedMode }) => {
+    const changes = companion
+      ? [{ status: 'M', path: companion }, { status: 'M', path }]
+      : [{ status: 'M', path }]
+    const plan = createCiPlan('pull_request', changes)
+
+    expect(plan.mode).toBe(expectedMode)
+    expect(plan.docsPortal).toBe(true)
+    expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
+    expect(ciCommands(plan, 'checks')).not.toContainEqual(skippedDocsBuild)
+
+    const unitCommands = ciCommands(plan, 'unit', '1/2')
+    if (expectedMode === 'frontend') {
+      expect(unitCommands).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=1/2'],
+      ])
+    } else {
+      expect(unitCommands).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
+        ['test:scripts', '--shard=1/2'],
+      ])
+    }
+  })
+
+  it('fails closed to full docs build and docs unit tests for mainline push, unavailable diff, unsafe paths, and unexpected statuses', () => {
+    for (const plan of [
+      createCiPlan('push', [{ status: 'M', path: 'apps/server/src/runtime.ts' }]),
+      createCiPlan('pull_request', undefined),
+      createCiPlan('pull_request', []),
+      createCiPlan('pull_request', [{ status: 'M', path: 'docs/../apps/server/src/runtime.ts' }]),
+      createCiPlan('pull_request', [{ status: 'R100', path: 'apps/server/src/runtime.ts' }]),
+    ]) {
+      expect(plan.mode).toBe('full')
+      expect(plan.docsPortal).toBe(true)
+      expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
+      expect(ciCommands(plan, 'unit', '1/2')[0]).not.toContain('--filter=!@clinmesh/docs')
+    }
+  })
+
+  it('keeps local pnpm check running full workspace tests and builds', () => {
+    const rootPackage = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      scripts: Record<string, string>
+    }
+    expect(rootPackage.scripts.build).toBe('turbo run build')
+    expect(rootPackage.scripts.check).toContain('pnpm test')
+    expect(rootPackage.scripts.check).toContain('pnpm build')
+    expect(rootPackage.scripts.check).not.toContain('--filter=!@clinmesh/docs')
   })
 })
 

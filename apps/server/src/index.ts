@@ -5,87 +5,95 @@ import { readServerConfig, readServerEnvironment } from './config.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 import { createSupervisedRestartController, startServer } from './server.ts'
 
-const moduleDirectory = dirname(fileURLToPath(import.meta.url))
-const config = readServerConfig(readServerEnvironment(process.env))
-const defaultWebRoot = resolve(moduleDirectory, '../../web/dist')
-const webRoot = resolve(config.webRoot ?? defaultWebRoot)
-const databasePath = resolve(config.databasePath)
-await mkdir(dirname(databasePath), { recursive: true })
-const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
-  ? createSupervisedRestartController()
-  : undefined
-const runtime = await createClinMeshRuntime({
-  ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
-  ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
-  ...(config.ai === undefined ? {} : { ai: config.ai }),
-  ...(config.referenceReleaseId === undefined
-    ? {}
-    : { activeReferenceReleaseId: config.referenceReleaseId }),
-  authBaseUrl: config.authBaseUrl,
-  authSecret: config.authSecret,
-  autoDispatchIntervalMs: 250,
-  cursorSecret: config.cursorSecret,
-  ...(supervisedRestart === undefined ? {} : {
-    dataGovernance: {
-      onSupervisedRestart: () => {
-        supervisedRestart.schedule()
+async function main(): Promise<void> {
+  const moduleDirectory = dirname(fileURLToPath(import.meta.url))
+  const config = readServerConfig(readServerEnvironment(process.env))
+  const defaultWebRoot = resolve(moduleDirectory, '../../web/dist')
+  const webRoot = resolve(config.webRoot ?? defaultWebRoot)
+  const databasePath = resolve(config.databasePath)
+  await mkdir(dirname(databasePath), { recursive: true })
+  const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
+    ? createSupervisedRestartController()
+    : undefined
+  const runtime = await createClinMeshRuntime({
+    ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
+    ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
+    ...(config.ai === undefined ? {} : { ai: config.ai }),
+    ...(config.referenceReleaseId === undefined
+      ? {}
+      : { activeReferenceReleaseId: config.referenceReleaseId }),
+    authBaseUrl: config.authBaseUrl,
+    authSecret: config.authSecret,
+    autoDispatchIntervalMs: 250,
+    cursorSecret: config.cursorSecret,
+    ...(supervisedRestart === undefined ? {} : {
+      dataGovernance: {
+        onSupervisedRestart: () => {
+          supervisedRestart.schedule()
+        },
       },
-    },
-  }),
-  databasePath,
-  guidelineDatabasePath: config.guidelineDatabasePath,
-  guidelineNonCommercialUse: config.guidelineNonCommercialUse,
-  guidelineDeploymentPolicy: config.guidelineDeploymentPolicy,
-  guidelineLocalEvaluation: config.guidelineLocalEvaluation,
-  demoPassword: config.demoPassword,
-  ...(config.drgRulesDirectory === undefined ? {} : {
-    drgRulesDirectory: resolve(config.drgRulesDirectory),
-    drgRulesReviewPath: resolve(config.drgRulesReviewPath!),
-  }),
-  imagingAssetDirectory: resolve(config.imagingAssetDirectory),
-  imagingCatalogDirectory: resolve(config.imagingCatalogDirectory),
-  pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
-  pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
-  localProviders: { enabled: config.localCliProvidersEnabled },
-  llmAllowPrivateHosts: config.llmAllowPrivateHosts,
-  migrationMode: 'verify',
-  ...(config.referenceDatabasePath === undefined
-    ? {}
-    : {
-        referenceDatabasePath: config.referenceDatabasePath,
-        referenceDatabaseVerifyMode: config.referenceVerifyMode,
-      }),
-  trustedOrigins: config.trustedOrigins,
-  ...(config.voice === undefined ? {} : { voice: config.voice }),
-  voiceLimits: config.voiceLimits,
-  webRoot,
-})
-const server = startServer({
-  app: runtime.app,
-  hostname: config.hostname,
-  identity: runtime.identity,
-  port: config.port,
-  voice: runtime.voice,
-})
-supervisedRestart?.bind({ server, runtime })
-
-server.once('close', () => {
-  if (supervisedRestart?.isRestarting() === true) return
-  void runtime.close().catch(() => {
-    console.error('ClinMesh runtime shutdown failed')
+    }),
+    databasePath,
+    guidelineDatabasePath: config.guidelineDatabasePath,
+    guidelineNonCommercialUse: config.guidelineNonCommercialUse,
+    guidelineDeploymentPolicy: config.guidelineDeploymentPolicy,
+    guidelineLocalEvaluation: config.guidelineLocalEvaluation,
+    demoPassword: config.demoPassword,
+    ...(config.drgRulesDirectory === undefined ? {} : {
+      drgRulesDirectory: resolve(config.drgRulesDirectory),
+      drgRulesReviewPath: resolve(config.drgRulesReviewPath!),
+    }),
+    imagingAssetDirectory: resolve(config.imagingAssetDirectory),
+    imagingCatalogDirectory: resolve(config.imagingCatalogDirectory),
+    pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
+    pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
+    localProviders: { enabled: config.localCliProvidersEnabled },
+    llmAllowPrivateHosts: config.llmAllowPrivateHosts,
+    migrationMode: 'verify',
+    ...(config.referenceDatabasePath === undefined
+      ? {}
+      : {
+          referenceDatabasePath: config.referenceDatabasePath,
+          referenceDatabaseVerifyMode: config.referenceVerifyMode,
+        }),
+    trustedOrigins: config.trustedOrigins,
+    ...(config.voice === undefined ? {} : { voice: config.voice }),
+    voiceLimits: config.voiceLimits,
+    webRoot,
   })
-})
+  const server = startServer({
+    app: runtime.app,
+    hostname: config.hostname,
+    identity: runtime.identity,
+    port: config.port,
+    voice: runtime.voice,
+  })
+  supervisedRestart?.bind({ server, runtime })
 
-server.once('listening', () => {
-  const address = server.address()
-  const port = typeof address === 'object' && address !== null ? address.port : config.port
-  console.info(`ClinMesh listening on http://${config.hostname}:${port}`)
-})
+  server.once('close', () => {
+    if (supervisedRestart?.isRestarting() === true) return
+    void runtime.close().catch(() => {
+      console.error('ClinMesh runtime shutdown failed')
+    })
+  })
 
-const shutdown = (): void => {
-  if (supervisedRestart?.isRestarting() === true) return
-  server.close()
+  server.once('listening', () => {
+    const address = server.address()
+    const port = typeof address === 'object' && address !== null ? address.port : config.port
+    console.info(`ClinMesh listening on http://${config.hostname}:${port}`)
+  })
+
+  const shutdown = (): void => {
+    if (supervisedRestart?.isRestarting() === true) return
+    server.close()
+  }
+
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
 }
 
-process.once('SIGINT', shutdown)
-process.once('SIGTERM', shutdown)
+// 避免模块顶层 await 与生产 bundle 懒加载可选模块回引入口 chunk 形成 ESM 死锁。
+main().catch((error: unknown) => {
+  console.error(error)
+  process.exitCode = 1
+})
