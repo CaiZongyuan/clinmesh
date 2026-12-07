@@ -433,6 +433,24 @@ export class IdentityRepository {
     return row?.id
   }
 
+  #inWriteTransaction<T>(work: (abort: () => void) => T): T {
+    const ownsTransaction = !this.#database.driver.inTransaction
+    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
+    let aborted = false
+    try {
+      const result = work(() => { aborted = true })
+      if (ownsTransaction && this.#database.driver.inTransaction) {
+        this.#database.driver.exec(aborted ? 'ROLLBACK' : 'COMMIT')
+      }
+      return result
+    } catch (error) {
+      if (ownsTransaction && this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      throw error
+    }
+  }
+
   seedPrehashedSyntheticAccounts(input: {
     readonly accounts: ReadonlyArray<{
       readonly accountRowId: string
@@ -445,11 +463,9 @@ export class IdentityRepository {
     readonly nowMs: number
     readonly providerId: string
   }): boolean {
-    const ownsTransaction = !this.#database.driver.inTransaction
-    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
-    try {
+    return this.#inWriteTransaction((abort) => {
       if (this.countUsers() > 0) {
-        if (ownsTransaction) this.#database.driver.exec('COMMIT')
+        abort()
         return false
       }
       const insertUser = this.#database.driver.prepare(`
@@ -481,14 +497,8 @@ export class IdentityRepository {
           input.nowMs,
         )
       }
-      if (ownsTransaction) this.#database.driver.exec('COMMIT')
       return true
-    } catch (error) {
-      if (ownsTransaction && this.#database.driver.inTransaction) {
-        this.#database.driver.exec('ROLLBACK')
-      }
-      throw error
-    }
+    })
   }
 
   upsertSeededRolesAndMemberships(input: {
@@ -505,9 +515,7 @@ export class IdentityRepository {
     }>
     readonly workspaceId: string
   }): void {
-    const ownsTransaction = !this.#database.driver.inTransaction
-    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
-    try {
+    this.#inWriteTransaction(() => {
       const insertRoleBinding = this.#database.driver.prepare(`
         INSERT OR IGNORE INTO practitioner_role_binding (
           workspace_id, practitioner_role_id, practitioner_id, role_code,
@@ -547,13 +555,7 @@ export class IdentityRepository {
         )
       }
       this.grantAdministratorAllWorkspaceRoles(input.workspaceId)
-      if (ownsTransaction) this.#database.driver.exec('COMMIT')
-    } catch (error) {
-      if (ownsTransaction && this.#database.driver.inTransaction) {
-        this.#database.driver.exec('ROLLBACK')
-      }
-      throw error
-    }
+    })
   }
 
   grantAdministratorAllWorkspaceRoles(workspaceId: string): void {

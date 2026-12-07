@@ -71,17 +71,26 @@ describe('sandbox synthetic accounts prehashed scrypt seed', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
+    let firstError: unknown
     for (const cleanup of cleanups.splice(0).reverse()) {
-      await cleanup()
+      try {
+        await cleanup()
+      } catch (error) {
+        firstError ??= error
+      }
     }
+    if (firstError !== undefined) throw firstError
   })
 
-  it('keeps DEFAULT_DEMO_PASSWORD aligned with .env.example and docs/guides/deployment.md', () => {
+  it('keeps DEFAULT_DEMO_PASSWORD aligned with .env.example, docs/guides/deployment.md, and README.md', () => {
     const envExample = parseEnv(readFileSync(join(REPO_ROOT, '.env.example'), 'utf8'))
     expect(envExample.CLINMESH_DEMO_PASSWORD).toBe(DEFAULT_DEMO_PASSWORD)
 
     const deploymentGuide = readFileSync(join(REPO_ROOT, 'docs/guides/deployment.md'), 'utf8')
     expect(deploymentGuide).toContain(`\`${DEFAULT_DEMO_PASSWORD}\``)
+
+    const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
+    expect(readme).toContain(`\`${DEFAULT_DEMO_PASSWORD}\``)
   })
 
   it('seeds all 10 sandbox synthetic accounts in one transaction with 0 scrypt calls, 10 distinct salts, and full real better-auth sign-in compatibility', async () => {
@@ -236,8 +245,12 @@ describe('sandbox synthetic accounts prehashed scrypt seed', () => {
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
-    const beforeHash = canonicalStateHash(initial.database)
-    await initial.close()
+    let beforeHash: string
+    try {
+      beforeHash = canonicalStateHash(initial.database)
+    } finally {
+      await initial.close()
+    }
 
     scryptProbe.reset()
     const restarted = await createClinMeshRuntime({

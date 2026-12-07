@@ -528,11 +528,17 @@ export class IdentityService implements IdentityPort {
   }
 
   async seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void> {
-    const missingAccounts = syntheticAccounts.filter(
-      account => this.#repository.findUserIdByEmail(account.email) === undefined,
-    )
+    const userIdsByEmail = new Map<string, string>()
+    const missingAccounts: Array<(typeof syntheticAccounts)[number]> = []
+    for (const account of syntheticAccounts) {
+      const existingUserId = this.#repository.findUserIdByEmail(account.email)
+      if (existingUserId === undefined) missingAccounts.push(account)
+      else userIdsByEmail.set(account.email, existingUserId)
+    }
+
     if (missingAccounts.length > 0) {
       let seededWithPrehash = false
+      let attemptedPrehash = false
       if (
         this.#currentWorld === 'sandbox'
         && !this.#hasCustomPasswordHasher
@@ -540,27 +546,40 @@ export class IdentityService implements IdentityPort {
         && missingAccounts.length === syntheticAccounts.length
         && this.#repository.countUsers() === 0
       ) {
+        attemptedPrehash = true
+        const prehashedEntries = syntheticAccounts.map(account => ({
+          accountRowId: randomUUID(),
+          email: account.email.toLowerCase(),
+          name: account.name,
+          passwordHash: DEFAULT_DEMO_ACCOUNT_SCRYPT_HASHES[account.email],
+          userId: randomUUID(),
+        }))
         seededWithPrehash = this.#repository.seedPrehashedSyntheticAccounts({
-          accounts: syntheticAccounts.map(account => ({
-            accountRowId: randomUUID(),
-            email: account.email.toLowerCase(),
-            name: account.name,
-            passwordHash: DEFAULT_DEMO_ACCOUNT_SCRYPT_HASHES[account.email],
-            userId: randomUUID(),
-          })),
+          accounts: prehashedEntries,
           issuer: BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
           nowMs: Math.trunc(this.#now().getTime()),
           providerId: BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
         })
+        if (seededWithPrehash) {
+          for (const entry of prehashedEntries) {
+            userIdsByEmail.set(entry.email, entry.userId)
+          }
+        }
       }
 
       if (!seededWithPrehash) {
-        const stillMissing = syntheticAccounts.filter(
-          account => this.#repository.findUserIdByEmail(account.email) === undefined,
-        )
-        if (stillMissing.length > 0) {
+        let accountsToSignUp = missingAccounts
+        if (attemptedPrehash) {
+          accountsToSignUp = []
+          for (const account of syntheticAccounts) {
+            const existingUserId = this.#repository.findUserIdByEmail(account.email)
+            if (existingUserId === undefined) accountsToSignUp.push(account)
+            else userIdsByEmail.set(account.email, existingUserId)
+          }
+        }
+        if (accountsToSignUp.length > 0) {
           // Run sign-ups concurrently so Node's libuv threadpool parallelizes independent salted scrypt hashes.
-          await Promise.all(stillMissing.map(async (account) => {
+          await Promise.all(accountsToSignUp.map(async (account) => {
             const response = await this.auth.handler(new Request(
               new URL('/api/auth/sign-up/email', this.#trustedOrigin),
               {
@@ -578,6 +597,10 @@ export class IdentityService implements IdentityPort {
             ))
             if (!response.ok) throw new Error(`Synthetic account seed failed for ${account.roleCode}`)
           }))
+          for (const account of accountsToSignUp) {
+            const userId = this.#repository.findUserIdByEmail(account.email)
+            if (userId !== undefined) userIdsByEmail.set(account.email, userId)
+          }
         }
       }
     }
@@ -585,7 +608,7 @@ export class IdentityService implements IdentityPort {
     const createdAt = this.#now().toISOString()
     this.#repository.upsertSeededRolesAndMemberships({
       accounts: syntheticAccounts.map((account) => {
-        const userId = this.#repository.findUserIdByEmail(account.email)
+        const userId = userIdsByEmail.get(account.email)
         if (userId === undefined) throw new Error(`Synthetic account was not persisted for ${account.roleCode}`)
         return {
           actorId: account.actorId,
