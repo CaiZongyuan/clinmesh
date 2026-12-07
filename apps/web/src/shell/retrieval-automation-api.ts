@@ -283,6 +283,19 @@ export function deleteRadarSubscription(subscriptionId: string) {
   )
 }
 
+export function bootstrapDefaultRadarSubscriptions() {
+  return requestJson(
+    '/api/research/v1/radar/bootstrap-defaults',
+    z.object({
+      created: z.number().int().nonnegative(),
+      seededFeedItems: z.number().int().nonnegative().optional(),
+      digestCreated: z.boolean().optional(),
+      subscriptions: z.array(researchSubscriptionSchema),
+    }),
+    { method: 'POST', body: JSON.stringify({}) },
+  )
+}
+
 export function syncRadarSources(sourceId?: string) {
   return requestJson(
     '/api/research/v1/radar/sync',

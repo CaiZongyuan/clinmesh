@@ -21,6 +21,7 @@ import {
   KeyRoundIcon,
   PlusIcon,
   RefreshCwIcon,
+  SparklesIcon,
   Trash2Icon,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -39,6 +40,74 @@ const SOURCE_KINDS: readonly DataSourceKind[] = [
   's3',
   'huggingface',
   'physionet-local',
+]
+
+interface StarterSourcePreset {
+  readonly id: string
+  readonly kind: DataSourceKind
+  readonly labelZh: string
+  readonly labelEn: string
+  readonly descZh: string
+  readonly descEn: string
+  readonly titleZh: string
+  readonly titleEn: string
+  readonly rootDir?: string | undefined
+  readonly baseUrl?: string | undefined
+  readonly defaultRelativePath?: string | undefined
+  readonly physioSlug?: string | undefined
+  readonly physioVersion?: string | undefined
+}
+
+const STARTER_SOURCE_PRESETS: readonly StarterSourcePreset[] = [
+  {
+    id: 'cdc-nhanes-public',
+    kind: 'http',
+    labelZh: 'CDC NHANES 糖尿病与肾病',
+    labelEn: 'CDC NHANES Diabetes & CKD',
+    descZh: '公开脱敏抽样调查队列',
+    descEn: 'Public de-identified survey',
+    titleZh: 'CDC NHANES 2021-2023 公开队列源',
+    titleEn: 'CDC NHANES 2021-2023 Public Source',
+    baseUrl: 'https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles',
+    defaultRelativePath: 'DEMO_L.xpt',
+  },
+  {
+    id: 'uci-heart-cleveland',
+    kind: 'http',
+    labelZh: 'UCI Cleveland 心脏病队列',
+    labelEn: 'UCI Cleveland Heart Cohort',
+    descZh: '经典心血管公开教学/科研集',
+    descEn: 'Classic cardiovascular benchmark',
+    titleZh: 'UCI Cleveland 心脏病公开数据',
+    titleEn: 'UCI Cleveland Heart Dataset',
+    baseUrl: 'https://archive.ics.uci.edu/ml/machine-learning-databases/heart-disease',
+    defaultRelativePath: 'processed.cleveland.data',
+  },
+  {
+    id: 'mimic-iv-demo-local',
+    kind: 'physionet-local',
+    labelZh: 'MIMIC-IV Demo 2.2 本机包',
+    labelEn: 'MIMIC-IV Demo 2.2 Local',
+    descZh: 'PhysioNet 授权本地目录',
+    descEn: 'Local PhysioNet directory',
+    titleZh: 'MIMIC-IV Demo 2.2 本机脱敏目录',
+    titleEn: 'MIMIC-IV Demo 2.2 Local Directory',
+    rootDir: '.data/imports/mimic-iv-demo-2.2',
+    physioSlug: 'mimic-iv-demo',
+    physioVersion: '2.2',
+  },
+  {
+    id: 'hospital-research-nas',
+    kind: 'local',
+    labelZh: '院内科研共享目录 (NAS)',
+    labelEn: 'Hospital Research NAS',
+    descZh: '本地 Parquet / CSV 脱敏目录',
+    descEn: 'Local Parquet / CSV folder',
+    titleZh: '院内临床科研脱敏数据共享库',
+    titleEn: 'Hospital De-identified Research NAS',
+    rootDir: '.data/imports/hospital-cohorts',
+    defaultRelativePath: 'cohorts/diabetes_ckd.parquet',
+  },
 ]
 
 function isDataSourceKind(value: string): value is DataSourceKind {
@@ -268,11 +337,50 @@ export function SourcesTab({
           </div>
           <CardDescription className="text-xs">
             {zh
-              ? '所有远端密钥均为只写加密存储（不回传明文），同步时自动计算 SHA-256 并登记入 Zone 2 Data Catalog。'
-              : 'Credentials are write-only (never echoed back); sync computes SHA-256 digests and registers immutable Zone 2 catalog assets.'}
+              ? '可直接点选下方常用医学科研数据源一键预填模板，所有远端密钥均为只写加密存储（不回传明文），同步时自动计算 SHA-256 并登记入目录。'
+              : 'Pick a starter medical dataset template below or enter custom settings. Credentials are write-only and synced files are SHA-256 verified.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
+          {/* Starter Source Presets — Zero Blank-Wall Onboarding */}
+          <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3" data-testid="source-starter-presets">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <SparklesIcon aria-hidden="true" className="size-3.5 text-primary" />
+              <span>{zh ? '一键预填常用医学数据源模板' : 'Quick-Fill Medical Data Source Presets'}</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {STARTER_SOURCE_PRESETS.map(preset => (
+                <Button
+                  className="h-auto flex-col items-start justify-start gap-0.5 px-2.5 py-2 text-left"
+                  data-testid={`source-preset-${preset.id}`}
+                  disabled={!isAdmin}
+                  key={preset.id}
+                  onClick={() => {
+                    setKind(preset.kind)
+                    setSourceId(preset.id)
+                    setTitle(zh ? preset.titleZh : preset.titleEn)
+                    setRootDir(preset.rootDir ?? '')
+                    setBaseUrl(preset.baseUrl ?? '')
+                    setDefaultRelativePath(preset.defaultRelativePath ?? '')
+                    if (preset.physioSlug) setPhysioSlug(preset.physioSlug)
+                    if (preset.physioVersion) setPhysioVersion(preset.physioVersion)
+                    setFormError(null)
+                  }}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <span className="text-xs font-medium text-foreground">
+                    {zh ? preset.labelZh : preset.labelEn}
+                  </span>
+                  <span className="text-[10px] font-normal text-muted-foreground">
+                    {zh ? preset.descZh : preset.descEn}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </div>
+
           <FieldGroup className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <Field>
               <FieldLabel htmlFor="ds-source-kind">{zh ? '源类型' : 'Source Kind'}</FieldLabel>
@@ -287,11 +395,11 @@ export function SourcesTab({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="local">local</SelectItem>
-                  <SelectItem value="http">http</SelectItem>
-                  <SelectItem value="s3">s3</SelectItem>
-                  <SelectItem value="huggingface">huggingface</SelectItem>
-                  <SelectItem value="physionet-local">physionet-local</SelectItem>
+                  <SelectItem value="local">{zh ? '本机目录 (local)' : 'Local Directory'}</SelectItem>
+                  <SelectItem value="http">{zh ? 'HTTP 开放数据 (http)' : 'HTTP(S) Open Data'}</SelectItem>
+                  <SelectItem value="s3">{zh ? '对象存储 (s3)' : 'S3 Object Storage'}</SelectItem>
+                  <SelectItem value="huggingface">{zh ? 'Hugging Face 数据集' : 'Hugging Face'}</SelectItem>
+                  <SelectItem value="physionet-local">{zh ? 'PhysioNet 本地脱敏包' : 'PhysioNet Local'}</SelectItem>
                 </SelectContent>
               </Select>
             </Field>

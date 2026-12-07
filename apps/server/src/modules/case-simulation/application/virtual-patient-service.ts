@@ -1815,4 +1815,94 @@ export class VirtualPatientService {
       exportedAt,
     })
   }
+
+  /**
+   * Idempotently seeds 3 curated, 100%-synthetic Chinese clinical teaching virtual patients
+   * (Cardiology NSTEMI/PCI, Endocrinology T2DM+CKD, Pulmonology CAP) when a workspace has 0 cases.
+   */
+  seedStarterCases(workspaceId: string): { readonly created: number; readonly total: number } {
+    const existing = this.#repo.list(workspaceId, {})
+    if (existing.length > 0) {
+      return { created: 0, total: existing.length }
+    }
+
+    const systemAdmin: ActorContext = {
+      actorId: 'system-starter-seed',
+      workspaceId,
+      epoch: 'epoch-1',
+      organizationId: 'org-clinmesh',
+      locationId: 'loc-admin',
+      practitionerId: 'prac-system',
+      practitionerRoleId: 'pr-admin',
+      roleCode: 'administrator',
+      scenarioRunId: 'starter-seed',
+    }
+
+    const starters: ReadonlyArray<{
+      readonly id: string
+      readonly title: string
+      readonly description: string
+      readonly specialtyTags: readonly string[]
+      readonly rawText: string
+      readonly seed: string
+    }> = [
+      {
+        id: 'vp-starter-cardio-nstemi',
+        title: '心血管内科 · 急性非 ST 段抬高型心肌梗死（NSTEMI / PCI 评估）',
+        description: '预置示范教学虚拟患者（纯合成三段式病例）：劳力性胸痛加重伴高敏肌钙蛋白升高，用于冠脉造影与双联抗血小板临床训练。',
+        specialtyTags: ['心血管内科', '急性冠脉综合征'],
+        seed: 'starter-cardio-nstemi-v1',
+        rawText: '64-year-old male presenting with exertional chest tightness and diaphoresis for 2 days. Past medical history of essential hypertension and dyslipidemia. Blood pressure 152/92 mmHg, heart rate 88 bpm. Labs: High-sensitivity troponin I 412 ng/L, LDL-C 3.9 mmol/L, Serum creatinine 92 umol/L, Potassium 4.1 mmol/L. Primary diagnosis: Non-ST-elevation myocardial infarction (I21.4).',
+      },
+      {
+        id: 'vp-starter-endo-t2dm-ckd',
+        title: '内分泌与肾内科 · 2 型糖尿病合并慢性肾脏病（CKD 3b 期）',
+        description: '预置示范教学虚拟患者（纯合成三段式病例）：血糖控制欠佳伴蛋白尿与 eGFR 下降，用于 SGLT2i / GLP-1RA 心肾保护用药调整训练。',
+        specialtyTags: ['内分泌科', '肾脏内科'],
+        seed: 'starter-endo-t2dm-ckd-v1',
+        rawText: '58-year-old female with 10-year history of type 2 diabetes mellitus presenting with foamy urine and mild bilateral ankle edema for 3 weeks. Blood pressure 146/86 mmHg, BMI 28.4 kg/m2. Labs: HbA1c 8.4%, Fasting glucose 9.8 mmol/L, eGFR 41 mL/min/1.73m2, UACR 320 mg/g, Serum potassium 4.5 mmol/L. Primary diagnosis: Type 2 diabetes mellitus with diabetic chronic kidney disease (E11.22).',
+      },
+      {
+        id: 'vp-starter-resp-cap-fever',
+        title: '呼吸与危重症 · 社区获得性肺炎（高热门诊首诊评估）',
+        description: '预置示范教学虚拟患者（纯合成三段式病例）：高热、咳嗽咳黄痰 4 天伴白细胞及 CRP 升高，用于 CURB-65 评分与经验性抗感染决策训练。',
+        specialtyTags: ['呼吸内科', '发热门诊'],
+        seed: 'starter-resp-cap-fever-v1',
+        rawText: '46-year-old male presenting with fever up to 39.2 C, productive cough with yellow sputum, and right-sided pleuritic chest pain for 4 days. Respiratory rate 22/min, SpO2 95% on room air, Blood pressure 124/78 mmHg. Labs: WBC 14.6 x10^9/L, Neutrophils 84%, CRP 96 mg/L, Procalcitonin 1.4 ng/mL. Primary diagnosis: Community-acquired pneumonia (J18.9).',
+      },
+    ]
+
+    let created = 0
+    for (const starter of starters) {
+      if (this.#repo.get(workspaceId, starter.id) !== undefined) continue
+      try {
+        const draft = draftVirtualPatientOverlay({
+          origin: 'authored-synthetic',
+          title: starter.title,
+          specialtyTags: [...starter.specialtyTags],
+          rawText: starter.rawText,
+          seed: starter.seed,
+        })
+        this.create(systemAdmin, {
+          id: starter.id,
+          title: starter.title,
+          description: starter.description,
+          backbone: draft.backbone,
+          localization: draft.localization,
+          interactiveTruth: draft.interactiveTruth,
+        })
+        created += 1
+      } catch {
+        // Non-fatal: skip if already exists or schema check rejects
+      }
+    }
+
+    return { created, total: this.#repo.list(workspaceId, {}).length }
+  }
+
+  bootstrapStarterCases(actor: ActorContext): VirtualPatientListResponse {
+    assertAdministrator(actor, '初始化示范虚拟患者')
+    this.seedStarterCases(actor.workspaceId)
+    return this.list(actor, {})
+  }
 }

@@ -68,7 +68,7 @@ export function ResearchSpace({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-4 py-2 sm:px-6">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-4 py-1.5 sm:px-6">
         <SegmentedControl
           aria-label={zh ? '科研空间视图切换' : 'Research workspace view'}
           data-testid="research-space-section-switch"
@@ -80,20 +80,20 @@ export function ResearchSpace({
           value={section}
         >
           <SegmentedControlItem data-testid="research-section-intelligence" value="intelligence">
-            {zh ? '论文与指南情报' : 'Literature & Guidelines'}
+            {zh ? '医学前沿与课题研究' : 'Evidence & Studies'}
           </SegmentedControlItem>
           <SegmentedControlItem data-testid="research-section-cohort" value="cohort">
-            {zh ? '院内合成队列' : 'Synthetic Cohort'}
+            {zh ? '院内患者队列' : 'Hospital Cohort'}
           </SegmentedControlItem>
         </SegmentedControl>
-        <Badge className="text-[11px]" variant="outline">
-          {zh ? '科研探索域 · 严禁直写临床诊疗' : 'Exploratory Research · Clinical Firewall On'}
-        </Badge>
+        <span className="text-[11px] text-muted-foreground">
+          {zh ? '科研探索域 · 与临床诊疗决策规则隔离' : 'Exploratory Research · Isolated from Clinical Rules'}
+        </span>
       </div>
 
       {section === 'intelligence' ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          <div className="mx-auto max-w-6xl pb-12">
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="pb-10">
             <ResearchIntelligenceWorkspace
               locale={locale}
               onNavigate={onNavigate}
@@ -383,11 +383,11 @@ function SyntheticCohortSection({
           {/* Interactive SaaS Cohort DataTable */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">{zh ? '工作区合成患者队列明细' : 'Workspace Synthetic Cohort Table'}</CardTitle>
+              <CardTitle className="text-sm">{zh ? '院内患者队列明细' : 'Hospital Cohort Table'}</CardTitle>
               <CardDescription className="text-xs">
                 {zh
-                  ? '支持点击表头排序、自定义显隐列、多选批量导出 CSV 或将选中子队列一键送入全屏聊天页由 pi-durable 深入分析。'
-                  : 'Sortable columns, display column toggles, row selection, CSV export, and one-click handoff to full-screen pi-durable chat.'}
+                  ? '支持点击表头排序、自定义显隐列、多选批量导出 CSV，或将选中队列一键送入科研助手深入分析。'
+                  : 'Sortable columns, display column toggles, row selection, CSV export, and one-click handoff to research assistant.'}
               </CardDescription>
             </CardHeader>
             <CardContent>

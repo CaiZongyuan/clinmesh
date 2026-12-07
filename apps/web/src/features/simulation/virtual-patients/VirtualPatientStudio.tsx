@@ -31,6 +31,7 @@ import {
   CircleAlertIcon,
   SearchIcon,
   ShieldAlertIcon,
+  SparklesIcon,
   Trash2Icon,
   UsersIcon,
   Wand2Icon,
@@ -39,6 +40,7 @@ import { useMemo, useState } from 'react'
 import { getWorkspaceErrorMessage } from '../../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
 import {
+  bootstrapStarterVirtualPatients,
   deleteVirtualPatient,
   getVirtualPatient,
   listVirtualPatients,
@@ -134,6 +136,13 @@ export function VirtualPatientStudio({
     },
   })
 
+  const bootstrapStartersMutation = useMutation({
+    mutationFn: () => bootstrapStarterVirtualPatients(),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: virtualPatientKeys.all })
+    },
+  })
+
   const availableSpecialties = useMemo(() => {
     const tags = new Set<string>()
     for (const item of items) {
@@ -183,9 +192,9 @@ export function VirtualPatientStudio({
         ) : null}
       </header>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(300px,360px)_minmax(0,1fr)]">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(280px,340px)_minmax(0,1fr)]">
         {/* Left Master List */}
-        <aside className="flex flex-col gap-3 rounded-lg border bg-card p-3">
+        <aside className="flex min-w-0 flex-col gap-3 overflow-hidden rounded-lg border bg-card p-3">
           <div className="relative">
             <SearchIcon className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
             <Input
@@ -317,30 +326,42 @@ export function VirtualPatientStudio({
                   </EmptyDescription>
                 </EmptyHeader>
                 {isAdmin ? (
-                  <EmptyContent>
+                  <EmptyContent className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      data-testid="bootstrap-starter-virtual-patients-btn"
+                      disabled={bootstrapStartersMutation.isPending}
+                      onClick={() => bootstrapStartersMutation.mutate()}
+                      size="sm"
+                      type="button"
+                    >
+                      <SparklesIcon data-icon="inline-start" />
+                      {bootstrapStartersMutation.isPending
+                        ? (zh ? '载入中…' : 'Loading…')
+                        : (zh ? '一键载入 3 例示范虚拟患者' : 'Load 3 Starter Patients')}
+                    </Button>
                     <Button onClick={() => setImportOpen(true)} size="sm" type="button" variant="outline">
                       <Wand2Icon data-icon="inline-start" />
-                      {zh ? '智能起草首例虚拟患者' : 'Draft First Virtual Patient'}
+                      {zh ? '智能起草自定义病例' : 'Import & Draft Custom'}
                     </Button>
                   </EmptyContent>
                 ) : null}
               </Empty>
             ) : (
-              <ul className="grid gap-2">
+              <ul className="flex min-w-0 flex-col gap-2">
                 {items.map((item) => {
                   const isSelected = item.id === effectiveSelectedId
                   return (
                     <li
                       aria-current={isSelected ? 'true' : undefined}
                       className={cn(
-                        'grid gap-2 rounded-lg border p-3 transition-colors',
+                        'flex min-w-0 flex-col gap-2 overflow-hidden rounded-lg border p-3 transition-colors',
                         isSelected ? 'border-primary bg-muted/50' : 'border-border bg-card',
                       )}
                       key={item.id}
                     >
                       <Button
                         aria-pressed={isSelected}
-                        className="flex h-auto w-full flex-col items-stretch gap-2 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+                        className="flex h-auto w-full min-w-0 flex-col items-stretch gap-2 overflow-hidden p-0 text-left font-normal whitespace-normal hover:bg-transparent"
                         onClick={() => {
                           deleteMutation.reset()
                           setSelectedId(item.id)
@@ -348,22 +369,22 @@ export function VirtualPatientStudio({
                         type="button"
                         variant="ghost"
                       >
-                        <span className="flex items-start justify-between gap-2">
+                        <span className="flex w-full min-w-0 items-start justify-between gap-2">
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-semibold text-foreground">{item.title}</span>
-                            <span className="mt-0.5 block text-xs text-muted-foreground">
+                            <span className="line-clamp-2 block text-sm leading-snug font-semibold text-foreground">{item.title}</span>
+                            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                               {item.displayName} · {item.sex === 'male' ? (zh ? '男' : 'M') : (zh ? '女' : 'F')} {item.ageYears}{zh ? '岁' : 'y'} · <span className="font-mono">{item.mrn}</span>
                             </span>
                           </span>
                           {item.personaLeaks ? (
-                            <Badge variant="destructive">
+                            <Badge className="shrink-0" variant="destructive">
                               <ShieldAlertIcon className="size-3" />
                               {zh ? '泄露警告' : 'Leak'}
                             </Badge>
                           ) : null}
                         </span>
 
-                        <span className="flex flex-wrap items-center gap-1.5">
+                        <span className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
                           <Badge variant={item.nature === 'mixed' ? 'info' : 'secondary'}>
                             {item.nature}
                           </Badge>
@@ -374,12 +395,12 @@ export function VirtualPatientStudio({
                         </span>
                       </Button>
 
-                      <div className="grid gap-1">
-                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                           <span>{zh ? '覆盖完整度' : 'Coverage'}</span>
-                          <span className="tabular-nums">{item.coverageScore}%</span>
+                          <span className="shrink-0 tabular-nums">{item.coverageScore}%</span>
                         </div>
-                        <Progress aria-label={zh ? '覆盖完整度' : 'Coverage'} value={item.coverageScore} />
+                        <Progress aria-label={zh ? '覆盖完整度' : 'Coverage'} className="w-full min-w-0" value={item.coverageScore} />
                       </div>
                     </li>
                   )

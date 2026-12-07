@@ -69,6 +69,18 @@ export function registerResearchRadarRoutes(options: {
     }
   })
 
+  router.post('/api/research/v1/radar/bootstrap-defaults', async (context) => {
+    context.header('Cache-Control', 'private, no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const result = await radar.bootstrapDefaultSubscriptions(actor)
+      return context.json(result, result.created > 0 || result.seededFeedItems > 0 ? 201 : 200)
+    } catch (error) {
+      return handleError(context, error)
+    }
+  })
+
   router.patch('/api/research/v1/radar/subscriptions/:id', async (context) => {
     context.header('Cache-Control', 'private, no-store')
     try {

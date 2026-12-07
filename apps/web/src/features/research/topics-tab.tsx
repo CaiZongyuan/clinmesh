@@ -24,7 +24,7 @@ import {
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { PlusIcon, RefreshCwIcon, Settings2Icon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
-import type { ResearchLocale } from './source-config-sheet.tsx'
+import type { ResearchLocale } from './types.ts'
 
 const TOPIC_SOURCE_OPTIONS: readonly {
   readonly kind: AcademicApiSourceKind

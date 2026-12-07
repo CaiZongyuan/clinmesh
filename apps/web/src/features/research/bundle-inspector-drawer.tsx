@@ -26,7 +26,7 @@ import {
   SparklesIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import type { ResearchLocale } from './source-config-sheet.tsx'
+import type { ResearchLocale } from './types.ts'
 
 const PREFERRED_FILE_ORDER: readonly string[] = [
   'study.json',

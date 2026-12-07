@@ -176,6 +176,7 @@ export default function PerspectiveExplorer({
   const workerRef = useRef<PerspectiveClient | null>(null)
   const workerPromiseRef = useRef<Promise<PerspectiveClient> | null>(null)
   const tableRef = useRef<PerspectiveTable | null>(null)
+  const mountTaskRef = useRef<Promise<void> | null>(null)
   const mountedRef = useRef(true)
   const coldStartReportedRef = useRef(false)
   const onTelemetryRef = useRef(onTelemetry)
@@ -367,7 +368,12 @@ export default function PerspectiveExplorer({
       }
     }
 
-    void mountViewer()
+    const task = mountViewer().finally(() => {
+      if (mountTaskRef.current === task) {
+        mountTaskRef.current = null
+      }
+    })
+    mountTaskRef.current = task
 
     return () => {
       disposed = true
@@ -378,14 +384,20 @@ export default function PerspectiveExplorer({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      const viewer = viewerElRef.current
-      const table = tableRef.current
-      const worker = workerRef.current
-      viewerElRef.current = null
-      tableRef.current = null
-      workerRef.current = null
-      workerPromiseRef.current = null
+      const pendingMount = mountTaskRef.current
       void (async () => {
+        try {
+          await pendingMount
+        } catch {
+          // Ignore in-flight mount errors during teardown
+        }
+        const viewer = viewerElRef.current
+        const table = tableRef.current
+        const worker = workerRef.current
+        viewerElRef.current = null
+        tableRef.current = null
+        workerRef.current = null
+        workerPromiseRef.current = null
         try {
           await viewer?.delete()
         } catch {

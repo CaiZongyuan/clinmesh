@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   listAnalyticsDatasetsResponseSchema,
   type AnalyticsColumn,
@@ -19,7 +20,13 @@ import {
   dataClassificationSchema,
 } from '@clinmesh/contracts/data-foundation'
 import { dataNatureSchema } from '@clinmesh/contracts/data-policy'
-import { profileableDatasetFormatSchema } from '@clinmesh/contracts/data-sources'
+import {
+  DATASET_PROFILE_SCHEMA_VERSION,
+  datasetProfileReportSchema,
+  profileableDatasetFormatSchema,
+  type ColumnProfileMetrics,
+  type DatasetProfileReport,
+} from '@clinmesh/contracts/data-sources'
 import type { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import { inferEffectiveDataNature } from '@clinmesh/data-foundation/policy-evaluator'
 import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
@@ -73,6 +80,152 @@ function parseBenchmarkRowCountFromSnapshotId(snapshotId: string | undefined): n
   if (match === null) return undefined
   const parsed = Number(match[1])
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined
+}
+
+const IDENTIFIER_COLUMN_PATTERN = /(?:^|_)(?:id|mrn|patient|encounter|identifier|phone|mobile|email|name|resident|ssn)$/i
+
+function quantileFromSorted(sorted: readonly number[], q: number): number {
+  if (sorted.length === 0) return 0
+  const idx = (sorted.length - 1) * q
+  const lo = Math.floor(idx)
+  const hi = Math.ceil(idx)
+  const loVal = sorted[lo] ?? 0
+  const hiVal = sorted[hi] ?? loVal
+  return lo === hi ? loVal : loVal + (hiVal - loVal) * (idx - lo)
+}
+
+function buildColumnProfile(
+  name: string,
+  colType: AnalyticsColumn['type'],
+  values: readonly (string | number | boolean | null)[],
+): ColumnProfileMetrics {
+  const rowCount = values.length
+  let nullCount = 0
+  const nonNull: (string | number | boolean)[] = []
+  const distinctSet = new Set<string>()
+
+  for (const val of values) {
+    if (val === null || val === undefined || (typeof val === 'string' && val.trim().length === 0)) {
+      nullCount += 1
+    } else {
+      nonNull.push(val)
+      distinctSet.add(String(val))
+    }
+  }
+
+  const distinctCount = distinctSet.size
+  const missingRate = rowCount > 0 ? nullCount / rowCount : 0
+  const uniqueRate = nonNull.length > 0 ? distinctCount / nonNull.length : 0
+  const duckdbType = colType === 'number' ? 'DOUBLE' : colType === 'boolean' ? 'BOOLEAN' : colType === 'date' ? 'TIMESTAMP' : 'VARCHAR'
+
+  if (colType === 'number') {
+    const nums = nonNull
+      .map(v => (typeof v === 'number' ? v : Number(v)))
+      .filter(n => Number.isFinite(n))
+      .sort((a, b) => a - b)
+
+    if (nums.length > 0) {
+      const min = nums[0]!
+      const max = nums[nums.length - 1]!
+      const mean = nums.reduce((acc, n) => acc + n, 0) / nums.length
+      const variance = nums.reduce((acc, n) => acc + (n - mean) ** 2, 0) / nums.length
+      const stddev = Math.sqrt(variance)
+      const p25 = quantileFromSorted(nums, 0.25)
+      const p50 = quantileFromSorted(nums, 0.5)
+      const p75 = quantileFromSorted(nums, 0.75)
+      const iqr = p75 - p25
+      const lowerFence = p25 - 1.5 * iqr
+      const upperFence = p75 + 1.5 * iqr
+      const iqrOutlierCount = iqr > 0
+        ? nums.filter(n => n < lowerFence || n > upperFence).length
+        : 0
+
+      const binCount = 8
+      const span = max - min
+      const bins = Array.from({ length: binCount }, (_, binIndex) => ({
+        binIndex,
+        lowerBound: span > 0 ? min + (span * binIndex) / binCount : min,
+        upperBound: span > 0 ? min + (span * (binIndex + 1)) / binCount : max,
+        count: 0,
+      }))
+      for (const n of nums) {
+        const idx = span > 0 ? Math.min(binCount - 1, Math.floor(((n - min) / span) * binCount)) : 0
+        bins[idx]!.count += 1
+      }
+
+      return {
+        name,
+        duckdbType,
+        rowCount,
+        nullCount,
+        missingRate,
+        distinctCount,
+        uniqueRate,
+        min,
+        max,
+        mean,
+        stddev,
+        p25,
+        p50,
+        p75,
+        histogramBins: bins,
+        iqrOutlierCount,
+        topValuesRedactedReason: 'numeric-column',
+      }
+    }
+  }
+
+  if (IDENTIFIER_COLUMN_PATTERN.test(name)) {
+    return {
+      name,
+      duckdbType,
+      rowCount,
+      nullCount,
+      missingRate,
+      distinctCount,
+      uniqueRate,
+      topValuesRedactedReason: 'identifier-column',
+    }
+  }
+
+  if (distinctCount > 50 && uniqueRate > 0.7) {
+    return {
+      name,
+      duckdbType,
+      rowCount,
+      nullCount,
+      missingRate,
+      distinctCount,
+      uniqueRate,
+      topValuesRedactedReason: 'high-cardinality',
+    }
+  }
+
+  const freq = new Map<string, number>()
+  for (const val of nonNull) {
+    const key = String(val).slice(0, 256)
+    freq.set(key, (freq.get(key) ?? 0) + 1)
+  }
+  const topValues = [...freq.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .filter(([, count]) => count >= 2 || nonNull.length <= 5)
+    .map(([value, count]) => ({
+      value,
+      count,
+      ratio: nonNull.length > 0 ? count / nonNull.length : 0,
+    }))
+
+  return {
+    name,
+    duckdbType,
+    rowCount,
+    nullCount,
+    missingRate,
+    distinctCount,
+    uniqueRate,
+    ...(topValues.length > 0 ? { topValues } : { topValuesRedactedReason: 'k-anonymity' as const }),
+  }
 }
 
 export interface AnalyticsServiceOptions {
@@ -492,6 +645,63 @@ export class AnalyticsService implements AnalyticsPort {
       ...(input.version !== undefined ? { version: input.version } : {}),
       ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {}),
     })
+  }
+
+  async profileDataset(
+    actor: AnalyticsActorContext,
+    datasetKey: string,
+    options?: { readonly forceRefresh?: boolean | undefined },
+  ): Promise<DatasetProfileReport> {
+    assertAnalyticsRoleAllowed(actor)
+    const key = datasetKey.trim()
+    const parsedModel = analyticalModelIdSchema.safeParse(key)
+    if (parsedModel.success) {
+      const start = Date.now()
+      const executed = await this.#engine.executePerspectiveVirtual(actor, {
+        target: { modelId: parsedModel.data },
+        viewConfig: {
+          groupBy: [],
+          splitBy: [],
+          columns: [],
+          aggregates: {},
+          filters: [],
+          sort: [],
+          limit: 5_000,
+          offset: 0,
+        },
+        format: 'columnar-json',
+      })
+      const columns = executed.response.schema.map(col =>
+        buildColumnProfile(col.name, col.type, executed.response.columns[col.name] ?? []),
+      )
+      const safeAssetId = parsedModel.data.replaceAll('_', '-')
+      const sha256 = createHash('sha256')
+        .update(`${parsedModel.data}:${executed.response.rowCount}:${columns.map(c => `${c.name}:${c.distinctCount}`).join(',')}`)
+        .digest('hex')
+      return datasetProfileReportSchema.parse({
+        schemaVersion: DATASET_PROFILE_SCHEMA_VERSION,
+        assetId: safeAssetId,
+        version: 'live-v1',
+        sha256,
+        format: 'parquet',
+        rowCount: executed.response.rowCount,
+        columnCount: columns.length,
+        columns,
+        profiledAt: new Date().toISOString(),
+        durationMs: Math.max(0, Date.now() - start),
+        cached: executed.response.cacheHit,
+      })
+    }
+
+    const atIdx = key.lastIndexOf('@')
+    const assetId = atIdx > 0 ? key.slice(0, atIdx) : key
+    const version = atIdx > 0 ? key.slice(atIdx + 1) : undefined
+    const raw = await this.profileAsset(actor, {
+      assetId,
+      ...(version !== undefined ? { version } : {}),
+      ...(options?.forceRefresh !== undefined ? { forceRefresh: options.forceRefresh } : {}),
+    })
+    return datasetProfileReportSchema.parse(raw)
   }
 
   async close(): Promise<void> {

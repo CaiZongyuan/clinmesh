@@ -1,3 +1,4 @@
+import type { AnalyticsDatasetDescriptor } from '@clinmesh/contracts/analytics'
 import type { DataClassification } from '@clinmesh/contracts/data-foundation'
 import type { DataNature, PolicyEnforcementMode } from '@clinmesh/contracts/data-policy'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -13,10 +14,11 @@ import {
   BarChart3Icon,
   CircleAlertIcon,
   CompassIcon,
-  DatabaseIcon,
+  FlaskConicalIcon,
   RefreshCwIcon,
   SearchIcon,
   ShieldCheckIcon,
+  Table2Icon,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -29,6 +31,7 @@ import {
   updateWorkspaceDataPolicy,
   type DataStudioCatalogAsset,
 } from './api.ts'
+import { AssetWorkbenchPanel, type AssetInspectorSection } from './asset-workbench-panel.tsx'
 
 type NatureFilter = 'all' | DataNature
 
@@ -43,35 +46,62 @@ function resolveAssetNature(asset: DataStudioCatalogAsset): DataNature {
   return 'simulated'
 }
 
-function natureBadgeVariant(nature: DataNature): 'default' | 'secondary' | 'outline' {
-  if (nature === 'observed') return 'default'
+function natureBadgeVariant(nature: DataNature): 'success' | 'secondary' | 'outline' {
+  if (nature === 'observed') return 'success'
   if (nature === 'reference') return 'secondary'
   return 'outline'
 }
 
-function classificationLabel(classification: DataClassification, zh: boolean): string {
+function natureLabel(nature: string, zh: boolean): string {
+  switch (nature) {
+    case 'observed':
+      return zh ? '真实观测' : 'Observed'
+    case 'reference':
+      return zh ? '医学参考' : 'Reference'
+    case 'mixed':
+      return zh ? '混合数据' : 'Mixed'
+    default:
+      return zh ? '教学模拟' : 'Simulated'
+  }
+}
+
+function classificationLabel(classification: DataClassification | string, zh: boolean): string {
   switch (classification) {
     case 'synthetic':
-      return zh ? '合成 (synthetic)' : 'synthetic'
+      return zh ? '纯合成数据' : 'Synthetic'
     case 'public-deidentified':
-      return zh ? '公开脱敏 (public-deidentified)' : 'public-deidentified'
+      return zh ? '公开脱敏' : 'Public De-identified'
     case 'controlled-deidentified':
-      return zh ? '受控脱敏 (controlled-deidentified)' : 'controlled-deidentified'
+      return zh ? '受控脱敏' : 'Controlled De-identified'
     case 'reference-licensed':
-      return zh ? '授权参考 (reference-licensed)' : 'reference-licensed'
+      return zh ? '授权参考' : 'Licensed Reference'
+    default:
+      return classification
   }
 }
 
 export function OverviewCatalogTab({
+  advancedMode = false,
+  initialInspectorSection = 'sample',
   locale,
+  onLaunchResearchStudy,
   onOpenAssetInExplorer,
   onOpenAssetProfile,
+  onOpenClinicalExports,
+  onSelectDatasetKey,
+  selectedDataset,
   session,
 }: {
+  readonly advancedMode?: boolean | undefined
+  readonly initialInspectorSection?: AssetInspectorSection | undefined
   readonly locale: WorkspaceLocale
   readonly session: SessionContext
+  readonly selectedDataset?: AnalyticsDatasetDescriptor | undefined
+  readonly onSelectDatasetKey?: ((datasetKey: string) => void) | undefined
   readonly onOpenAssetProfile: (assetId: string, version: string) => void
   readonly onOpenAssetInExplorer: (datasetKey: string) => void
+  readonly onLaunchResearchStudy: (dataset: AnalyticsDatasetDescriptor) => void
+  readonly onOpenClinicalExports: () => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const isAdmin = session.actor.roleCode === 'administrator'
@@ -116,23 +146,26 @@ export function OverviewCatalogTab({
 
   const allAssets = assetsQuery.data?.items ?? []
   const explorableDatasets = datasetsQuery.data?.datasets ?? []
+  const activeDataset = selectedDataset ?? explorableDatasets[0]
   const policyMode = policyQuery.data?.enforcementMode ?? 'advisory'
 
   const stats = useMemo(() => {
+    const sourceList = isAdmin && allAssets.length > 0
+      ? allAssets.map(a => resolveAssetNature(a))
+      : explorableDatasets.map(d => d.nature)
     let observedCount = 0
     let simulatedCount = 0
-    for (const asset of allAssets) {
-      const nature = resolveAssetNature(asset)
+    for (const nature of sourceList) {
       if (nature === 'observed') observedCount += 1
       else if (nature === 'simulated' || nature === 'mixed') simulatedCount += 1
     }
     return {
-      totalAssets: allAssets.length,
+      totalAssets: isAdmin ? allAssets.length : explorableDatasets.length,
       observedCount,
       simulatedCount,
       explorableCount: explorableDatasets.length,
     }
-  }, [allAssets, explorableDatasets.length])
+  }, [allAssets, explorableDatasets, isAdmin])
 
   const filteredAssets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -149,10 +182,23 @@ export function OverviewCatalogTab({
     })
   }, [allAssets, natureFilter, searchQuery])
 
-  const columns = useMemo<readonly DataTableColumn<DataStudioCatalogAsset>[]>(() => [
+  const filteredClinicianDatasets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return explorableDatasets.filter(ds => {
+      if (natureFilter !== 'all' && ds.nature !== natureFilter) return false
+      if (q.length === 0) return true
+      return (
+        ds.datasetKey.toLowerCase().includes(q)
+        || ds.title.toLowerCase().includes(q)
+        || (ds.description?.toLowerCase().includes(q) ?? false)
+      )
+    })
+  }, [explorableDatasets, natureFilter, searchQuery])
+
+  const adminColumns = useMemo<readonly DataTableColumn<DataStudioCatalogAsset>[]>(() => [
     {
       id: 'assetId',
-      header: zh ? '资产 ID / 版本' : 'Asset / Version',
+      header: zh ? '资产名称 / 标识' : 'Asset / Version',
       sortValue: row => row.assetId,
       hideable: false,
       cell: row => (
@@ -166,35 +212,37 @@ export function OverviewCatalogTab({
     },
     {
       id: 'nature',
-      header: 'Data Nature',
+      header: zh ? '数据性质' : 'Data Nature',
       sortValue: row => resolveAssetNature(row),
       cell: row => {
         const nature = resolveAssetNature(row)
-        return <Badge variant={natureBadgeVariant(nature)}>{nature}</Badge>
+        return <Badge variant={natureBadgeVariant(nature)}>{natureLabel(nature, zh)}</Badge>
       },
     },
     {
       id: 'classification',
-      header: 'Classification',
+      header: zh ? '脱敏分级' : 'Classification',
       sortValue: row => row.manifest.classification,
       cell: row => (
-        <Badge className="font-mono text-[10px]" variant="outline">
+        <Badge className="text-[10px]" variant="outline">
           {classificationLabel(row.manifest.classification, zh)}
         </Badge>
       ),
     },
     {
-      id: 'packKind',
-      header: zh ? '类型' : 'Pack Kind',
-      sortValue: row => row.manifest.packKind,
-      cellClassName: 'font-mono text-xs text-muted-foreground',
-      cell: row => row.manifest.packKind,
-    },
-    {
       id: 'actions',
-      header: zh ? '快捷流转' : 'Actions',
+      header: zh ? '操作流转' : 'Actions',
       cell: row => (
         <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            onClick={() => onSelectDatasetKey?.(`${row.assetId}@${row.version}`)}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            <Table2Icon aria-hidden="true" className="size-3" />
+            <span>{zh ? '检视' : 'Inspect'}</span>
+          </Button>
           <Button
             data-testid={`catalog-profile-btn-${row.assetId}`}
             onClick={() => onOpenAssetProfile(row.assetId, row.version)}
@@ -203,7 +251,7 @@ export function OverviewCatalogTab({
             variant="outline"
           >
             <BarChart3Icon aria-hidden="true" className="size-3" />
-            <span>{zh ? '查看画像' : 'Profile'}</span>
+            <span>{zh ? '质量体检' : 'Profile'}</span>
           </Button>
           <Button
             data-asset-version={row.version}
@@ -214,31 +262,115 @@ export function OverviewCatalogTab({
             variant="secondary"
           >
             <CompassIcon aria-hidden="true" className="size-3" />
-            <span>{zh ? '在 Explorer 中打开' : 'Open in Explorer'}</span>
+            <span>{zh ? '探索分析' : 'Explore'}</span>
           </Button>
         </div>
       ),
     },
-  ], [onOpenAssetInExplorer, onOpenAssetProfile, zh])
+  ], [onOpenAssetInExplorer, onOpenAssetProfile, onSelectDatasetKey, zh])
+
+  const clinicianColumns = useMemo<readonly DataTableColumn<AnalyticsDatasetDescriptor>[]>(() => [
+    {
+      id: 'title',
+      header: zh ? '数据集名称' : 'Dataset',
+      sortValue: row => row.title,
+      hideable: false,
+      cell: row => (
+        <div className="flex flex-col">
+          <span className="font-medium text-foreground">{row.title}</span>
+          <span className="font-mono text-[11px] text-muted-foreground">{row.datasetKey}</span>
+        </div>
+      ),
+    },
+    {
+      id: 'nature',
+      header: zh ? '数据性质' : 'Nature',
+      sortValue: row => row.nature,
+      cell: row => (
+        <Badge variant={row.nature === 'observed' ? 'success' : 'secondary'}>
+          {natureLabel(row.nature, zh)}
+        </Badge>
+      ),
+    },
+    {
+      id: 'rows',
+      header: zh ? '样本量' : 'Rows',
+      sortValue: row => row.rowCountEstimate ?? 0,
+      cell: row => (
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          {row.rowCountEstimate !== undefined ? row.rowCountEstimate.toLocaleString() : '—'}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: zh ? '快速流转' : 'Actions',
+      cell: row => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            onClick={() => onSelectDatasetKey?.(row.datasetKey)}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            <Table2Icon aria-hidden="true" className="size-3" />
+            <span>{zh ? '样本与血缘' : 'Inspect'}</span>
+          </Button>
+          <Button
+            onClick={() => onOpenAssetInExplorer(row.datasetKey)}
+            size="xs"
+            type="button"
+            variant="secondary"
+          >
+            <CompassIcon aria-hidden="true" className="size-3" />
+            <span>{zh ? '探索与 Table 1' : 'Explore'}</span>
+          </Button>
+          <Button
+            onClick={() => onLaunchResearchStudy(row)}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <FlaskConicalIcon aria-hidden="true" className="size-3" />
+            <span>{zh ? '发起课题' : 'Start Study'}</span>
+          </Button>
+        </div>
+      ),
+    },
+  ], [onLaunchResearchStudy, onOpenAssetInExplorer, onSelectDatasetKey, zh])
 
   return (
-    <div className="flex flex-col gap-4" data-testid="data-studio-overview-tab">
-      {/* KPI Summary Row */}
+    <div className="flex flex-col gap-5" data-testid="data-studio-overview-tab">
+      {/* Compact Data Governance Health Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="text-xs">{zh ? '已登记目录资产' : 'Registered Assets'}</CardDescription>
+          <CardHeader className="pb-1.5">
+            <CardDescription className="text-xs">
+              {isAdmin ? (zh ? '已登记目录资产' : 'Catalog Assets') : (zh ? '可用临床科研数据集' : 'Available Datasets')}
+            </CardDescription>
             <CardTitle className="text-2xl tabular-nums">{stats.totalAssets}</CardTitle>
           </CardHeader>
           <CardContent className="text-[11px] text-muted-foreground">
-            {zh ? '跨 Epoch 不可变 Data Catalog' : 'Cross-epoch immutable Data Catalog'}
+            {zh ? '统一挂载，开箱可预览与体检' : 'Ready for instant sample & quality checks'}
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="text-xs">{zh ? 'Policy 网关模式' : 'Policy Gateway Mode'}</CardDescription>
-            <CardTitle className="flex items-center gap-2 text-lg">
+          <CardHeader className="pb-1.5">
+            <CardDescription className="text-xs">{zh ? '真实观测 / 模拟隔离' : 'Observed / Simulated'}</CardDescription>
+            <CardTitle className="text-2xl tabular-nums">
+              {stats.observedCount} / {stats.simulatedCount}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-[11px] text-muted-foreground">
+            {zh ? '教学模拟数据自动阻断进入科研' : 'Simulated data barred from observed studies'}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-1.5">
+            <CardDescription className="text-xs">{zh ? '合规外发策略门禁' : 'Policy Gateway Mode'}</CardDescription>
+            <CardTitle className="flex items-center gap-2 text-base">
               <ShieldCheckIcon aria-hidden="true" className="size-4 text-info" />
               <Badge variant={policyMode === 'strict' ? 'default' : 'secondary'}>
                 {policyMode}
@@ -246,7 +378,7 @@ export function OverviewCatalogTab({
             </CardTitle>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span>{policyMode === 'strict' ? (zh ? '受限外发硬拦截' : 'Strict egress block') : (zh ? '标徽 + 审计不阻塞' : 'Advisory + audit')}</span>
+            <span>{policyMode === 'strict' ? (zh ? '受限外发硬拦截' : 'Strict egress block') : (zh ? '提醒审计模式' : 'Advisory audit')}</span>
             {isAdmin ? (
               <Button
                 data-agent-confirm=""
@@ -257,47 +389,24 @@ export function OverviewCatalogTab({
                 type="button"
                 variant="outline"
               >
-                {policyMode === 'advisory' ? (zh ? '切 Strict' : 'Switch Strict') : (zh ? '切 Advisory' : 'Switch Advisory')}
+                {policyMode === 'advisory' ? (zh ? '切严格模式' : 'Switch Strict') : (zh ? '切审计模式' : 'Switch Advisory')}
               </Button>
             ) : null}
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="text-xs">{zh ? '真实观测 vs 模拟资产' : 'Observed vs Simulated'}</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">
-              {stats.observedCount} / {stats.simulatedCount}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-[11px] text-muted-foreground">
-            {zh ? '严禁模拟数据静默流入真实科研' : 'Simulated data barred from observed-only studies'}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="text-xs">{zh ? '可探索数据集' : 'Explorable Datasets'}</CardDescription>
+          <CardHeader className="pb-1.5">
+            <CardDescription className="text-xs">{zh ? '可交互探索表' : 'Explorable Tables'}</CardDescription>
             <CardTitle className="text-2xl tabular-nums">{stats.explorableCount}</CardTitle>
           </CardHeader>
           <CardContent className="text-[11px] text-muted-foreground">
-            {zh ? '统一挂载于 Analytics Gateway' : 'Available in 4-engine Analytics Explorer'}
+            {zh ? '支持样本预览、质量画像与 Table 1' : 'Sample preview, profiling & Table 1'}
           </CardContent>
         </Card>
       </div>
 
-      {!isAdmin ? (
-        <Alert>
-          <DatabaseIcon aria-hidden="true" />
-          <AlertTitle>{zh ? '当前岗位仅可查看共享探索数据集' : 'Catalog management requires Administrator role'}</AlertTitle>
-          <AlertDescription className="text-xs">
-            {zh
-              ? '目录资产注册、数据源接入与 Policy 模式切换需要管理员岗位。您仍可直接在「多引擎数据探索对比」中浏览共享观测数据集，或在「临床数据导出」查看授权导出包。'
-              : 'Catalog administration requires the administrator role. You can still explore shared datasets in Explorer and inspect authorized clinical exports.'}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
+      {/* Error Alerts */}
       {assetsQuery.isError ? (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
@@ -311,7 +420,7 @@ export function OverviewCatalogTab({
       {policyMutation.isError ? (
         <Alert data-testid="policy-update-error" variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
-          <AlertTitle>{zh ? 'Policy 模式切换失败' : 'Policy Mode Update Failed'}</AlertTitle>
+          <AlertTitle>{zh ? '策略模式切换失败' : 'Policy Mode Update Failed'}</AlertTitle>
           <AlertDescription className="text-xs">
             {policyMutation.error instanceof Error ? policyMutation.error.message : String(policyMutation.error)}
           </AlertDescription>
@@ -328,16 +437,37 @@ export function OverviewCatalogTab({
         </Alert>
       ) : null}
 
-      {/* Interactive Asset Catalog */}
+      {/* Databricks Unity Catalog Style Active Asset Workbench */}
+      {activeDataset ? (
+        <AssetWorkbenchPanel
+          advancedMode={advancedMode}
+          dataset={activeDataset}
+          initialSection={initialInspectorSection}
+          locale={locale}
+          onLaunchResearchStudy={onLaunchResearchStudy}
+          onOpenClinicalExports={onOpenClinicalExports}
+          onOpenInExplorer={onOpenAssetInExplorer}
+        />
+      ) : null}
+
+      {/* Unified Asset Registry Table (Admin full catalog / Clinician accessible datasets — ZERO empty desert!) */}
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle className="text-sm">{zh ? '统一数据资产目录（Data Catalog）' : 'Unified Data Asset Catalog'}</CardTitle>
+              <CardTitle className="text-sm">
+                {isAdmin
+                  ? (zh ? '统一数据资产目录台账（Data Catalog）' : 'Unified Data Asset Catalog')
+                  : (zh ? '全院授权可探索数据表清单' : 'Authorized Clinical & Research Datasets')}
+              </CardTitle>
               <CardDescription className="text-xs">
-                {zh
-                  ? '查看资产 Data Nature、Classification、存储格式，并一键跳转至 DuckDB 数据画像或多引擎 Explorer。'
-                  : 'Inspect Data Nature, Classification, and storage format, then jump directly to Data Profiler or Explorer.'}
+                {isAdmin
+                  ? (zh
+                      ? '按数据性质与脱敏分级统一治理，支持一键扫描同步、字段质量体检或直接进入队列探索。'
+                      : 'Manage catalog assets by Data Nature and Classification, sync local files, or jump to Profile / Explorer.')
+                  : (zh
+                      ? '点击任意数据集即可在上方检视真实脱敏样本、字段质量分布与数据血缘，或直接发起临床科研课题。'
+                      : 'Select any dataset to inspect sample rows, quality distributions, and lineage, or launch a clinical study.')}
               </CardDescription>
             </div>
             {isAdmin ? (
@@ -356,45 +486,80 @@ export function OverviewCatalogTab({
           </div>
         </CardHeader>
         <CardContent>
-          <DataTable
-            ariaLabel={zh ? '统一数据资产目录' : 'Unified data asset catalog'}
-            columns={columns}
-            emptyState={isAdmin
-              ? (zh ? '当前筛选条件下暂无已登记资产。' : 'No catalog assets match your filter.')
-              : (zh ? '请切换至管理员岗位查看完整目录资产。' : 'Switch to administrator role to manage catalog assets.')}
-            getRowId={row => `${row.assetId}@${row.version}`}
-            loading={isAdmin && assetsQuery.isLoading}
-            loadingText={zh ? '正在加载目录资产…' : 'Loading catalog assets…'}
-            pageSize={10}
-            rows={filteredAssets}
-            toolbarLeading={(
-              <>
-                <div className="relative w-56">
-                  <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    aria-label={zh ? '搜索目录资产' : 'Search catalog assets'}
-                    className="h-8 pl-8 text-xs"
-                    onChange={e => setSearchQuery(e.currentTarget.value)}
-                    placeholder={zh ? '按资产 ID、标题或分级搜索…' : 'Search by ID, title, classification…'}
-                    value={searchQuery}
-                  />
-                </div>
-                <SegmentedControl
-                  aria-label={zh ? '按 Data Nature 筛选' : 'Filter by Data Nature'}
-                  onValueChange={val => {
-                    if (isNatureFilter(val)) setNatureFilter(val)
-                  }}
-                  value={natureFilter}
-                >
-                  <SegmentedControlItem value="all">{zh ? '全部' : 'All'}</SegmentedControlItem>
-                  <SegmentedControlItem value="observed">observed</SegmentedControlItem>
-                  <SegmentedControlItem value="mixed">mixed</SegmentedControlItem>
-                  <SegmentedControlItem value="simulated">simulated</SegmentedControlItem>
-                  <SegmentedControlItem value="reference">reference</SegmentedControlItem>
-                </SegmentedControl>
-              </>
-            )}
-          />
+          {isAdmin ? (
+            <DataTable
+              ariaLabel={zh ? '统一数据资产目录' : 'Unified data asset catalog'}
+              columns={adminColumns}
+              emptyState={zh ? '当前筛选条件下暂无已登记资产。' : 'No catalog assets match your filter.'}
+              getRowId={row => `${row.assetId}@${row.version}`}
+              loading={assetsQuery.isLoading}
+              loadingText={zh ? '正在加载目录资产…' : 'Loading catalog assets…'}
+              pageSize={10}
+              rows={filteredAssets}
+              toolbarLeading={(
+                <>
+                  <div className="relative w-56">
+                    <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      aria-label={zh ? '搜索目录资产' : 'Search catalog assets'}
+                      className="h-8 pl-8 text-xs"
+                      onChange={e => setSearchQuery(e.currentTarget.value)}
+                      placeholder={zh ? '按资产名称、标识或分级搜索…' : 'Search by ID, title, classification…'}
+                      value={searchQuery}
+                    />
+                  </div>
+                  <SegmentedControl
+                    aria-label={zh ? '按数据性质筛选' : 'Filter by Data Nature'}
+                    onValueChange={val => {
+                      if (isNatureFilter(val)) setNatureFilter(val)
+                    }}
+                    value={natureFilter}
+                  >
+                    <SegmentedControlItem value="all">{zh ? '全部' : 'All'}</SegmentedControlItem>
+                    <SegmentedControlItem value="observed">{zh ? '真实观测' : 'Observed'}</SegmentedControlItem>
+                    <SegmentedControlItem value="simulated">{zh ? '模拟' : 'Simulated'}</SegmentedControlItem>
+                    <SegmentedControlItem value="reference">{zh ? '参考' : 'Reference'}</SegmentedControlItem>
+                  </SegmentedControl>
+                </>
+              )}
+            />
+          ) : (
+            <DataTable
+              ariaLabel={zh ? '可用临床科研数据集' : 'Available clinical datasets'}
+              columns={clinicianColumns}
+              emptyState={zh ? '当前筛选条件下暂无数据集。' : 'No datasets match your filter.'}
+              getRowId={row => row.datasetKey}
+              loading={datasetsQuery.isLoading}
+              loadingText={zh ? '正在加载数据集…' : 'Loading datasets…'}
+              pageSize={10}
+              rows={filteredClinicianDatasets}
+              toolbarLeading={(
+                <>
+                  <div className="relative w-56">
+                    <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      aria-label={zh ? '搜索可用数据集' : 'Search datasets'}
+                      className="h-8 pl-8 text-xs"
+                      onChange={e => setSearchQuery(e.currentTarget.value)}
+                      placeholder={zh ? '搜索数据集名称或关键词…' : 'Search datasets…'}
+                      value={searchQuery}
+                    />
+                  </div>
+                  <SegmentedControl
+                    aria-label={zh ? '按数据性质筛选' : 'Filter by Data Nature'}
+                    onValueChange={val => {
+                      if (isNatureFilter(val)) setNatureFilter(val)
+                    }}
+                    value={natureFilter}
+                  >
+                    <SegmentedControlItem value="all">{zh ? '全部' : 'All'}</SegmentedControlItem>
+                    <SegmentedControlItem value="observed">{zh ? '真实观测' : 'Observed'}</SegmentedControlItem>
+                    <SegmentedControlItem value="simulated">{zh ? '模拟队列' : 'Simulated'}</SegmentedControlItem>
+                  </SegmentedControl>
+                </>
+              )}
+            />
+          )}
         </CardContent>
       </Card>
     </div>

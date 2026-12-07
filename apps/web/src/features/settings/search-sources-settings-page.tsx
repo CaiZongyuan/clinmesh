@@ -205,18 +205,40 @@ export function SearchSourcesSettingsPage({
   const diagnostics = providersQuery.data?.diagnostics
   const webhooks = webhooksQuery.data?.webhooks ?? []
   const policyMode = policyQuery.data?.enforcementMode ?? 'advisory'
+  const clinicalEnabledCount = providers.filter(p => p.enabled && p.scenarios.clinical).length
+  const researchEnabledCount = providers.filter(p => p.enabled && p.scenarios.research).length
+
+  const formatWebhookTemplate = (tpl: string): string => {
+    if (!zh) return tpl
+    if (tpl === 'feishu') return '飞书机器人'
+    if (tpl === 'wecom') return '企业微信'
+    if (tpl === 'generic-json') return '通用 JSON'
+    return tpl
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-6" data-testid="search-sources-settings-page">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-xl font-semibold tracking-tight">
-          {zh ? '搜索与知识源管理' : 'Search & Knowledge Sources'}
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          {zh
-            ? '自由决定门诊问答和临床科研各自参考哪些医学知识库；所有公开检索会自动剥离患者隐私信息。'
-            : 'Control which guidelines, medical literature, and open drug APIs serve clinical Q&A and research.'}
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-xl font-semibold tracking-tight">
+            {zh ? '搜索与知识源管理' : 'Search & Knowledge Sources'}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {zh
+              ? '已默认预置免费权威医学知识源，可按需开关门诊问答与科研检索范围；公开检索会自动剥离患者隐私。'
+              : 'Free authoritative medical knowledge sources are pre-enabled out of the box; adjust clinical and research scope anytime.'}
+          </p>
+        </div>
+        {providers.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Badge variant="secondary">
+              {zh ? `门诊问答已启用 ${clinicalEnabledCount} 项` : `Clinical: ${clinicalEnabledCount}`}
+            </Badge>
+            <Badge variant="outline">
+              {zh ? `科研检索已启用 ${researchEnabledCount} 项` : `Research: ${researchEnabledCount}`}
+            </Badge>
+          </div>
+        ) : null}
       </div>
 
       {feedback ? (
@@ -253,7 +275,11 @@ export function SearchSourcesSettingsPage({
                             <Badge variant="secondary">{zh ? '已配 Key' : 'Key set'}</Badge>
                           ) : null}
                         </div>
-                        <p className="text-xs leading-relaxed text-muted-foreground">{provider.descriptionZh}</p>
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          {zh
+                            ? provider.descriptionZh
+                            : `${provider.nameEn} · ${provider.jurisdiction} (${provider.defaultLicense})`}
+                        </p>
                         {probe ? (
                           <p className={`text-xs ${probe.ok ? 'text-success' : 'text-destructive'}`}>
                             {probe.message}
@@ -332,7 +358,7 @@ export function SearchSourcesSettingsPage({
                       <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2">
                         <div className="space-y-1.5">
                           <Label htmlFor={`key-${provider.providerId}`}>
-                            {zh ? 'API Key（仅保存在本机 0600 密钥文件，不入库）' : 'API Key (stored in 0600 local file only)'}
+                            {zh ? 'API Key（仅加密保存在本机凭据库，不入库不回传）' : 'API Key (stored safely in local credentials only)'}
                           </Label>
                           <Input
                             data-agent-secret="true"
@@ -441,7 +467,7 @@ export function SearchSourcesSettingsPage({
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium">{wh.name}</span>
-                      <Badge variant="outline">{wh.template}</Badge>
+                      <Badge variant="outline">{formatWebhookTemplate(wh.template)}</Badge>
                       {wh.lastDeliveryStatus === 'ok' ? (
                         <Badge variant="secondary">{zh ? '推送正常' : 'OK'}</Badge>
                       ) : wh.lastDeliveryStatus === 'error' ? (

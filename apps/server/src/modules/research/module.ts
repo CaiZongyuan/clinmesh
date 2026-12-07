@@ -56,7 +56,7 @@ export interface CreateResearchModuleOptions {
 export function createResearchModule(options: CreateResearchModuleOptions): ModuleDefinition {
   return {
     ...RESEARCH_MODULE_METADATA,
-    register(context) {
+    async register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       const dataGovernance = context.ports.has(DATA_GOVERNANCE_PORT)
         ? context.ports.resolve(DATA_GOVERNANCE_PORT)
@@ -90,6 +90,47 @@ export function createResearchModule(options: CreateResearchModuleOptions): Modu
         automation,
       })
       radar.registerAutomationHandlers()
+
+      // Provision out-of-the-box starter clinical frontier, library, PICO evidence, and wiki note
+      // for the demo workspace so clinicians never land on blank pages (idempotent).
+      try {
+        service.seedStarterEvidenceAndNotes('workspace-demo')
+      } catch {
+        // Non-fatal in minimal test databases without full schema
+      }
+      if (retrieval && automation) {
+        const starterActors = [
+          {
+            actorId: 'actor-outpatient-doctor',
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            roleCode: 'outpatient-doctor' as const,
+            displayName: '合成门诊医生',
+          },
+          {
+            actorId: 'actor-inpatient-doctor',
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            roleCode: 'inpatient-doctor' as const,
+            displayName: '合成住院医生',
+          },
+          {
+            actorId: 'actor-administrator',
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            roleCode: 'administrator' as const,
+            displayName: '合成管理员',
+          },
+        ]
+        for (const actor of starterActors) {
+          try {
+            await radar.bootstrapDefaultSubscriptions(actor)
+          } catch {
+            // Non-fatal if automation/retrieval tables are mocked
+          }
+        }
+      }
+
       context.ports.register(RESEARCH_PORT, service, { providerModuleId: 'research' })
       const router = createResearchRouter({ identity, research: service, radar })
       context.mountRoutes('/', router)

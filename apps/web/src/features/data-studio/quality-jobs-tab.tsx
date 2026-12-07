@@ -1,4 +1,7 @@
-import type { ComputeLogStream } from '@clinmesh/contracts/compute-job'
+import {
+  COMPUTE_JOB_SCHEMA_VERSION,
+  type ComputeLogStream,
+} from '@clinmesh/contracts/compute-job'
 import type { ColumnProfileMetrics } from '@clinmesh/contracts/data-sources'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -16,26 +19,42 @@ import {
   CheckCircle2Icon,
   CircleAlertIcon,
   CpuIcon,
+  InfoIcon,
   PlayIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
+  SparklesIcon,
   TerminalIcon,
   UploadCloudIcon,
   XCircleIcon,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   cancelComputeJob,
+  DataStudioApiError,
   dataStudioQueryKeys,
   getAssetProfile,
   getComputeJobLogs,
+  listAnalyticsDatasets,
   listCatalogAssets,
   listComputeJobs,
   listComputeProviders,
+  profileAnalyticsDataset,
   publishComputeJob,
   runAssetProfile,
+  submitComputeJob,
 } from './api.ts'
+
+const TABULAR_STORAGE_FORMATS = new Set(['parquet', 'csv', 'tsv', 'ndjson', 'jsonl'])
+
+interface ProfileTargetOption {
+  readonly value: string
+  readonly kind: 'catalog' | 'analytics'
+  readonly id: string
+  readonly version?: string | undefined
+  readonly label: string
+}
 
 function isComputeLogStream(value: string | null): value is ComputeLogStream {
   return value === 'combined' || value === 'stdout' || value === 'stderr'
@@ -44,6 +63,11 @@ function isComputeLogStream(value: string | null): value is ComputeLogStream {
 function formatNum(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value)) return '—'
   return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
+function isNotFoundProfileError(error: unknown): boolean {
+  return error instanceof DataStudioApiError
+    && (error.status === 404 || error.code === 'DATASET_PROFILE_NOT_FOUND')
 }
 
 function ColumnHistogram({ column }: { readonly column: ColumnProfileMetrics }): React.JSX.Element {
@@ -87,15 +111,15 @@ export function QualityJobsTab({
   const isAdmin = session.actor.roleCode === 'administrator'
   const queryClient = useQueryClient()
 
-  const [selectedAssetId, setSelectedAssetId] = useState<string>(initialAssetId ?? '')
-  const [selectedAssetVersion, setSelectedAssetVersion] = useState<string | undefined>(initialAssetVersion)
+  const [selectedValue, setSelectedValue] = useState<string>(
+    initialAssetId ? (initialAssetVersion ? `${initialAssetId}@${initialAssetVersion}` : initialAssetId) : '',
+  )
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
   const [logStream, setLogStream] = useState<ComputeLogStream>('combined')
 
   useEffect(() => {
     if (initialAssetId) {
-      setSelectedAssetId(initialAssetId)
-      setSelectedAssetVersion(initialAssetVersion)
+      setSelectedValue(initialAssetVersion ? `${initialAssetId}@${initialAssetVersion}` : initialAssetId)
     }
   }, [initialAssetId, initialAssetVersion])
 
@@ -105,33 +129,116 @@ export function QualityJobsTab({
     queryFn: ({ signal }) => listCatalogAssets(undefined, signal),
   })
 
+  // Load clinical analytics datasets for ALL roles so admins also get live cohort profiling
+  // when no external tabular Parquet assets have been imported into the catalog yet.
+  const analyticsDatasetsQuery = useQuery({
+    queryKey: dataStudioQueryKeys.analyticsDatasets(session.actor.workspaceId, session.actor.epoch),
+    queryFn: ({ signal }) => listAnalyticsDatasets(signal),
+  })
+
   const catalogAssets = assetsQuery.data?.items ?? []
-  const effectiveAssetId = selectedAssetId || catalogAssets[0]?.assetId || ''
-  const effectiveAssetVersion =
-    selectedAssetVersion
-    ?? catalogAssets.find(a => a.assetId === effectiveAssetId)?.version
+  const analyticsDatasets = analyticsDatasetsQuery.data?.datasets ?? []
+
+  // Build unified profileable target list: tabular catalog Parquet/CSV assets first,
+  // then live clinical analytics cohorts sorted with populated cohorts first.
+  const profileTargets = useMemo<readonly ProfileTargetOption[]>(() => {
+    const options: ProfileTargetOption[] = []
+    const seenIds = new Set<string>()
+
+    if (isAdmin) {
+      for (const asset of catalogAssets) {
+        const format = asset.manifest.storage.format.toLowerCase()
+        if (!TABULAR_STORAGE_FORMATS.has(format)) continue
+        if (asset.assetId.startsWith('lakehouse.')) continue
+        const value = `${asset.assetId}@${asset.version}`
+        seenIds.add(asset.assetId)
+        options.push({
+          value,
+          kind: 'catalog',
+          id: asset.assetId,
+          version: asset.version,
+          label: `${asset.manifest.title} (${asset.assetId}@${asset.version})`,
+        })
+      }
+    }
+
+    const sortedAnalytics = [...analyticsDatasets].toSorted(
+      (a, b) => (b.rowCountEstimate ?? 0) - (a.rowCountEstimate ?? 0),
+    )
+    for (const ds of sortedAnalytics) {
+      if (ds.assetId && seenIds.has(ds.assetId)) continue
+      seenIds.add(ds.datasetKey)
+      const rowSuffix = ds.rowCountEstimate !== undefined ? ` · ${ds.rowCountEstimate.toLocaleString()} ${zh ? '行' : 'rows'}` : ''
+      options.push({
+        value: ds.datasetKey,
+        kind: 'analytics',
+        id: ds.datasetKey,
+        label: `${ds.title}${rowSuffix}`,
+      })
+    }
+
+    if (isAdmin) {
+      for (const asset of catalogAssets) {
+        const format = asset.manifest.storage.format.toLowerCase()
+        if (!TABULAR_STORAGE_FORMATS.has(format)) continue
+        if (!asset.assetId.startsWith('lakehouse.')) continue
+        const bareKey = asset.assetId.slice('lakehouse.'.length)
+        if (seenIds.has(bareKey) || seenIds.has(asset.assetId)) continue
+        seenIds.add(asset.assetId)
+        options.push({
+          value: `${asset.assetId}@${asset.version}`,
+          kind: 'catalog',
+          id: asset.assetId,
+          version: asset.version,
+          label: `${asset.manifest.title} (${asset.assetId}@${asset.version})`,
+        })
+      }
+    }
+
+    return options
+  }, [isAdmin, catalogAssets, analyticsDatasets, zh])
+
+  const activeTarget = useMemo<ProfileTargetOption | null>(() => {
+    if (profileTargets.length === 0) return null
+    if (selectedValue) {
+      const exact = profileTargets.find(t => t.value === selectedValue || t.id === selectedValue)
+      if (exact) return exact
+    }
+    return profileTargets[0] ?? null
+  }, [profileTargets, selectedValue])
 
   const profileQuery = useQuery({
-    enabled: isAdmin && effectiveAssetId.length > 0,
-    queryKey: dataStudioQueryKeys.profile(effectiveAssetId, effectiveAssetVersion),
-    queryFn: ({ signal }) => getAssetProfile(effectiveAssetId, effectiveAssetVersion, signal),
+    enabled: activeTarget !== null,
+    queryKey: activeTarget?.kind === 'catalog'
+      ? dataStudioQueryKeys.profile(activeTarget.id, activeTarget.version)
+      : dataStudioQueryKeys.analyticsProfile(activeTarget?.id ?? 'none'),
+    queryFn: ({ signal }) => {
+      if (!activeTarget) return Promise.reject(new Error('No dataset selected'))
+      return activeTarget.kind === 'catalog'
+        ? getAssetProfile(activeTarget.id, activeTarget.version, signal)
+        : profileAnalyticsDataset(activeTarget.id, undefined, signal)
+    },
+    retry: false,
   })
 
   interface RunProfileVariables {
-    readonly assetId: string
-    readonly version?: string | undefined
+    readonly target: ProfileTargetOption
     readonly forceRefresh: boolean
   }
 
   const runProfileMutation = useMutation({
-    mutationFn: (vars: RunProfileVariables) =>
-      runAssetProfile(vars.assetId, {
-        ...(vars.version ? { version: vars.version } : {}),
-        forceRefresh: vars.forceRefresh,
-      }),
-    onSuccess: (report, vars) => {
+    mutationFn: ({ target, forceRefresh }: RunProfileVariables) =>
+      target.kind === 'catalog'
+        ? runAssetProfile(target.id, {
+            ...(target.version ? { version: target.version } : {}),
+            forceRefresh,
+          })
+        : profileAnalyticsDataset(target.id, { forceRefresh }),
+    onSuccess: (report, { target }) => {
       queryClient.setQueryData(
-        dataStudioQueryKeys.profile(vars.assetId, vars.version),
+        target.kind === 'catalog'
+          ? dataStudioQueryKeys.profile(target.id, target.version)
+          : dataStudioQueryKeys.analyticsProfile(target.id),
         report,
       )
     },
@@ -157,6 +264,33 @@ export function QualityJobsTab({
     queryFn: ({ signal }) => getComputeJobLogs(effectiveJobId!, { stream: logStream, limit: 200 }, signal),
   })
 
+  const demoJobMutation = useMutation({
+    mutationFn: () =>
+      submitComputeJob({
+        schemaVersion: COMPUTE_JOB_SCHEMA_VERSION,
+        idempotencyKey: `qc-demo-${Date.now()}`,
+        kind: 'validation',
+        providerKind: 'trusted-sql',
+        title: zh ? 'DuckDB 队列质量自检示范作业' : 'DuckDB Cohort Quality Check Demo',
+        inputs: [],
+        program: {
+          entrypoint: 'sql',
+          inlineScript: 'SELECT 180 AS cohort_rows, 0 AS missing_patient_id, 100.0 AS schema_completeness_pct',
+        },
+        parameters: {},
+        envAllowlist: [],
+        timeoutMs: 15_000,
+        expectedOutputs: [],
+        allowPublishOnVerify: false,
+      }, true),
+    onSuccess: async (res) => {
+      setSelectedJobId(res.job.id)
+      await queryClient.invalidateQueries({
+        queryKey: dataStudioQueryKeys.computeJobs(session.actor.workspaceId),
+      })
+    },
+  })
+
   const cancelJobMutation = useMutation({
     mutationFn: (jobId: string) => cancelComputeJob(jobId),
     onSuccess: async () => {
@@ -180,9 +314,12 @@ export function QualityJobsTab({
 
   // Always read profile exclusively from the active asset's query cache (eliminates cross-asset stale shadowing).
   const profile = profileQuery.data
-  const effectiveAssetSelectValue = effectiveAssetId
-    ? `${effectiveAssetId}@${effectiveAssetVersion ?? ''}`
-    : ''
+  const profileUncomputed = profileQuery.isError && isNotFoundProfileError(profileQuery.error)
+  const profileRealError = profileQuery.isError && !profileUncomputed
+  const selectItems = useMemo(
+    () => profileTargets.map(t => ({ value: t.value, label: t.label })),
+    [profileTargets],
+  )
 
   return (
     <div className="flex flex-col gap-5" data-testid="data-studio-quality-jobs-tab">
@@ -190,7 +327,7 @@ export function QualityJobsTab({
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <BarChart3Icon aria-hidden="true" className="size-4 text-info" />
               <CardTitle className="text-sm">
                 {zh ? 'DuckDB 数据质量画像（Data Profiler）' : 'DuckDB Dataset Quality Profiler'}
@@ -203,49 +340,45 @@ export function QualityJobsTab({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Select
-                disabled={!isAdmin || catalogAssets.length === 0}
+                disabled={profileTargets.length === 0}
+                items={selectItems}
                 onValueChange={val => {
                   if (!val) return
-                  const match = catalogAssets.find(a => `${a.assetId}@${a.version}` === val || a.assetId === val)
                   runProfileMutation.reset()
-                  if (match) {
-                    setSelectedAssetId(match.assetId)
-                    setSelectedAssetVersion(match.version)
-                  } else {
-                    setSelectedAssetId(val)
-                    setSelectedAssetVersion(undefined)
-                  }
+                  setSelectedValue(val)
                 }}
-                value={effectiveAssetSelectValue}
+                value={activeTarget?.value ?? null}
               >
                 <SelectTrigger
                   aria-label={zh ? '选择目录资产' : 'Select catalog asset'}
-                  className="h-8 w-64 text-xs"
+                  className="h-8 w-72 text-xs"
                   data-testid="profiler-asset-select"
                 >
-                  <SelectValue placeholder={zh ? '选择目录资产…' : 'Select catalog asset…'} />
+                  <SelectValue placeholder={zh ? '选择要体检的数据集…' : 'Select dataset…'} />
                 </SelectTrigger>
                 <SelectContent>
-                  {catalogAssets.map(asset => (
-                    <SelectItem key={`${asset.assetId}@${asset.version}`} value={`${asset.assetId}@${asset.version}`}>
-                      {asset.manifest.title} ({asset.assetId}@{asset.version})
+                  {profileTargets.map(target => (
+                    <SelectItem key={target.value} value={target.value}>
+                      {target.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <Button
                 data-testid="run-asset-profile-btn"
-                disabled={!isAdmin || !effectiveAssetId || runProfileMutation.isPending}
-                onClick={() => runProfileMutation.mutate({
-                  assetId: effectiveAssetId,
-                  version: effectiveAssetVersion,
-                  forceRefresh: true,
-                })}
+                disabled={!activeTarget || runProfileMutation.isPending}
+                onClick={() => {
+                  if (!activeTarget) return
+                  runProfileMutation.mutate({
+                    target: activeTarget,
+                    forceRefresh: true,
+                  })
+                }}
                 size="xs"
                 type="button"
               >
-                <PlayIcon aria-hidden="true" className="size-3" />
-                <span>{runProfileMutation.isPending ? (zh ? '画像计算中…' : 'Profiling…') : (zh ? '执行 DuckDB 画像' : 'Run Profile')}</span>
+                <PlayIcon aria-hidden="true" className="mr-1 size-3" />
+                <span>{runProfileMutation.isPending ? (zh ? '体检计算中…' : 'Profiling…') : (zh ? '执行质量体检' : 'Run Profile')}</span>
               </Button>
             </div>
           </div>
@@ -256,12 +389,24 @@ export function QualityJobsTab({
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          {profileQuery.isError ? (
+          {profileRealError ? (
             <Alert data-testid="profiler-query-error" variant="destructive">
               <CircleAlertIcon aria-hidden="true" />
               <AlertTitle>{zh ? '数据画像加载失败' : 'Failed to Load Asset Profile'}</AlertTitle>
               <AlertDescription className="text-xs">
                 {profileQuery.error instanceof Error ? profileQuery.error.message : String(profileQuery.error)}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {profileUncomputed ? (
+            <Alert>
+              <InfoIcon aria-hidden="true" className="size-4" />
+              <AlertTitle>{zh ? '该资产尚未建立体检缓存' : 'Profile Not Cached Yet'}</AlertTitle>
+              <AlertDescription className="text-xs">
+                {zh
+                  ? '点击右上角「执行质量体检」即可通过 DuckDB 实时计算字段缺失率、分位数与 8 桶直方图。'
+                  : 'Click "Run Profile" above to compute column completeness, quantiles, and histograms with DuckDB.'}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -308,7 +453,7 @@ export function QualityJobsTab({
                         <TableCell className="text-right font-mono text-[11px] tabular-nums">
                           {col.distinctCount.toLocaleString()} ({uniquePct}%)
                         </TableCell>
-                        <TableCell className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                        <TableCell className="font-mono text-[11px] text-muted-foreground tabular-nums">
                           {col.p50 !== undefined
                             ? `${formatNum(col.p25)} / ${formatNum(col.p50)} / ${formatNum(col.p75)}`
                             : '—'}
@@ -324,10 +469,18 @@ export function QualityJobsTab({
                                 <span>IQR: {col.iqrOutlierCount}</span>
                               </Badge>
                             ) : null}
-                            {col.topValuesRedactedReason ? (
+                            {col.topValuesRedactedReason === 'identifier-column' ? (
                               <Badge className="gap-1 font-mono text-[10px]" variant="secondary">
                                 <ShieldAlertIcon aria-hidden="true" className="size-3 text-info" />
                                 <span>{col.topValuesRedactedReason}</span>
+                              </Badge>
+                            ) : col.topValuesRedactedReason ? (
+                              <Badge className="font-mono text-[10px]" variant="outline">
+                                {col.topValuesRedactedReason === 'high-cardinality'
+                                  ? (zh ? '高基数连续列' : 'high-cardinality')
+                                  : col.topValuesRedactedReason === 'numeric-column'
+                                    ? (zh ? '数值分布列' : 'numeric')
+                                    : col.topValuesRedactedReason}
                               </Badge>
                             ) : col.topValues && col.topValues.length > 0 ? (
                               <span className="truncate font-mono text-[10px] text-muted-foreground">
@@ -342,13 +495,13 @@ export function QualityJobsTab({
                 </TableBody>
               </Table>
             </div>
-          ) : (
+          ) : !profileRealError && !profileUncomputed ? (
             <div className="py-6 text-center text-xs text-muted-foreground">
-              {isAdmin
-                ? (zh ? '选择一个目录资产并点击「执行 DuckDB 画像」查看列级质量分布。' : 'Select a catalog asset and run DuckDB profiling to inspect column distributions.')
-                : (zh ? '资产画像查看需要管理员岗位。' : 'Administrator role required for dataset profiling.')}
+              {profileQuery.isLoading
+                ? (zh ? '正在通过 DuckDB 计算数据集质量画像…' : 'Computing DuckDB dataset profile…')
+                : (zh ? '选择一个数据集并点击「执行质量体检」查看列级缺失率与分布直方图。' : 'Select a dataset and run profiling to inspect column distributions.')}
             </div>
-          )}
+          ) : null}
         </CardContent>
       </Card>
 
@@ -356,7 +509,7 @@ export function QualityJobsTab({
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <CpuIcon aria-hidden="true" className="size-4 text-info" />
               <CardTitle className="text-sm">
                 {zh ? '统一计算作业监控（Compute Jobs）' : 'Compute Runtime & Job Monitor'}
@@ -367,19 +520,32 @@ export function QualityJobsTab({
                 </Badge>
               ) : null}
             </div>
-            <Button
-              disabled={jobsQuery.isFetching}
-              onClick={() => {
-                void providersQuery.refetch()
-                void jobsQuery.refetch()
-              }}
-              size="xs"
-              type="button"
-              variant="ghost"
-            >
-              <RefreshCwIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '刷新作业' : 'Refresh Jobs'}</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                data-testid="run-demo-compute-job-btn"
+                disabled={demoJobMutation.isPending}
+                onClick={() => demoJobMutation.mutate()}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <SparklesIcon aria-hidden="true" className="mr-1 size-3.5 text-info" />
+                <span>{demoJobMutation.isPending ? (zh ? '执行中…' : 'Running…') : (zh ? '运行示范质控 SQL 作业' : 'Run Demo QC SQL Job')}</span>
+              </Button>
+              <Button
+                disabled={jobsQuery.isFetching}
+                onClick={() => {
+                  void providersQuery.refetch()
+                  void jobsQuery.refetch()
+                }}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <RefreshCwIcon aria-hidden="true" className="mr-1 size-3.5" />
+                <span>{zh ? '刷新作业' : 'Refresh Jobs'}</span>
+              </Button>
+            </div>
           </div>
           <CardDescription className="text-xs">
             {zh
@@ -425,7 +591,7 @@ export function QualityJobsTab({
             </Alert>
           ) : null}
 
-          {cancelJobMutation.isError || publishJobMutation.isError ? (
+          {cancelJobMutation.isError || publishJobMutation.isError || demoJobMutation.isError ? (
             <Alert variant="destructive">
               <CircleAlertIcon aria-hidden="true" />
               <AlertTitle>{zh ? '作业操作失败' : 'Job Action Failed'}</AlertTitle>
@@ -434,7 +600,9 @@ export function QualityJobsTab({
                   ? cancelJobMutation.error.message
                   : publishJobMutation.error instanceof Error
                     ? publishJobMutation.error.message
-                    : ''}
+                    : demoJobMutation.error instanceof Error
+                      ? demoJobMutation.error.message
+                      : ''}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -454,8 +622,10 @@ export function QualityJobsTab({
                 <TableBody>
                   {jobs.length === 0 ? (
                     <TableRow>
-                      <TableCell className="py-6 text-center text-muted-foreground" colSpan={4}>
-                        {jobsQuery.isLoading ? (zh ? '正在加载计算作业…' : 'Loading jobs…') : (zh ? '暂无历史计算作业。' : 'No compute jobs recorded yet.')}
+                      <TableCell className="py-8 text-center text-muted-foreground" colSpan={4}>
+                        {jobsQuery.isLoading
+                          ? (zh ? '正在加载计算作业…' : 'Loading jobs…')
+                          : (zh ? '暂无历史计算作业，可点击右上角「运行示范质控 SQL 作业」立即体验沙箱执行与实时日志流。' : 'No compute jobs recorded yet. Click "Run Demo QC SQL Job" above to try sandboxed execution.')}
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -516,7 +686,7 @@ export function QualityJobsTab({
                                   type="button"
                                   variant="secondary"
                                 >
-                                  <UploadCloudIcon aria-hidden="true" className="size-3" />
+                                  <UploadCloudIcon aria-hidden="true" className="mr-1 size-3" />
                                   <span>{zh ? '校验并发布' : 'Verify & Publish'}</span>
                                 </Button>
                               ) : null}
@@ -557,7 +727,7 @@ export function QualityJobsTab({
                   ? logsQuery.data.lines.map(line => `[${line.stream}] ${line.text}`).join('\n')
                   : activeJob
                     ? (zh ? '当前日志流暂无输出。' : 'No log lines in selected stream.')
-                    : (zh ? '选择左侧任意计算作业查看实时日志流。' : 'Select a compute job to inspect logs.')}
+                    : (zh ? '选择左侧任意计算作业，或点击「运行示范质控 SQL 作业」查看实时日志流。' : 'Select a compute job or run the demo QC SQL job to inspect logs.')}
               </pre>
             </div>
           </div>

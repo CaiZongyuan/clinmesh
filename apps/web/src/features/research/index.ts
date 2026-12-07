@@ -10,7 +10,7 @@ export {
   ProjectsStudioTab,
   type ProjectsStudioTabProps,
 } from './projects-studio-tab.tsx'
-export type { ResearchLocale } from './source-config-sheet.tsx'
+export type { ResearchLocale } from './types.ts'
 export {
   acquireResearchWebDocument,
   createEvidenceRecord,

@@ -28,11 +28,13 @@ import {
   PlayIcon,
   PlusIcon,
   ShieldAlertIcon,
+  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
 import { useState } from 'react'
 import {
+  bootstrapDefaultRadarSubscriptions,
   createAutomationSchedule,
   deleteAutomationSchedule,
   listAutomationSchedules,
@@ -160,6 +162,23 @@ export function RemindersSettingsPage({
       })
       void queryClient.invalidateQueries({ queryKey: ['automation-tasks-blocked', workspaceId] })
       void queryClient.invalidateQueries({ queryKey: ['actor-inbox', workspaceId] })
+    },
+  })
+
+  const bootstrapDefaultsMutation = useMutation({
+    mutationFn: () => bootstrapDefaultRadarSubscriptions(),
+    onSuccess: (res) => {
+      setBanner({
+        ok: true,
+        text: zh
+          ? `已启用默认医学前沿早报与每周撤稿核查计划（共 ${res.subscriptions.length} 项默认期刊订阅，新增 ${res.created} 项）。`
+          : `Default briefings & retraction checks activated (${res.subscriptions.length} subscriptions, ${res.created} newly created).`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['automation-schedules', workspaceId] })
+      void queryClient.invalidateQueries({ queryKey: ['retrieval-sources-diagnostics', workspaceId] })
+    },
+    onError: (err) => {
+      setBanner({ ok: false, text: err instanceof Error ? err.message : String(err) })
     },
   })
 
@@ -327,9 +346,38 @@ export function RemindersSettingsPage({
         </CardHeader>
         <CardContent className="pt-0">
           {schedules.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              {zh ? '暂无定时提醒。您可以在「临床科研」关注期刊自动生成，或点击右上角“新建定时提醒”。' : 'No schedules yet. Subscribe to a journal or create a reminder above.'}
-            </p>
+            <div className="flex flex-col items-center gap-3 py-6 text-center" data-testid="reminders-starter-empty">
+              <p className="max-w-md text-sm text-muted-foreground">
+                {zh
+                  ? '尚未开启定时早报或撤稿核查。点击下方按钮一键启用默认医学配置（NEJM / Nature Medicine 早报 + 每周撤稿核查），或新建自定义提醒。'
+                  : 'No active reminders yet. Enable starter medical briefings & weekly retraction checks in one click, or create a custom schedule.'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  data-testid="bootstrap-default-reminders-btn"
+                  disabled={bootstrapDefaultsMutation.isPending}
+                  onClick={() => bootstrapDefaultsMutation.mutate()}
+                  size="sm"
+                  type="button"
+                >
+                  <SparklesIcon aria-hidden="true" className="mr-1.5 size-3.5" />
+                  <span>
+                    {bootstrapDefaultsMutation.isPending
+                      ? (zh ? '正在启用默认计划…' : 'Setting up…')
+                      : (zh ? '一键启用默认早报与撤稿核查' : 'Enable Starter Briefings & Retraction Checks')}
+                  </span>
+                </Button>
+                <Button
+                  onClick={() => setCreateOpen(true)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <PlusIcon aria-hidden="true" className="mr-1.5 size-3.5" />
+                  <span>{zh ? '自定义提醒' : 'Custom Reminder'}</span>
+                </Button>
+              </div>
+            </div>
           ) : (
             <div className="divide-y divide-border">
               {schedules.map(schedule => (
@@ -413,7 +461,11 @@ export function RemindersSettingsPage({
                       </div>
                       <div className="flex items-center gap-2">
                         <Badge variant={src.lastStatus === 'error' ? 'destructive' : 'outline'}>
-                          {src.lastStatus}
+                          {src.lastStatus === 'ok'
+                            ? (zh ? '正常' : 'OK')
+                            : src.lastStatus === 'error'
+                              ? (zh ? '异常' : 'Error')
+                              : (zh ? '待同步' : 'Idle')}
                         </Badge>
                         {src.lastSuccessWatermark ? (
                           <span className="font-mono text-[11px] text-muted-foreground">

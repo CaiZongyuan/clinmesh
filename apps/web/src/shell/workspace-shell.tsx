@@ -20,6 +20,7 @@ import { Field, FieldGroup, FieldLabel, FieldSet } from '@clinmesh/ui/components
 import { HighlightText } from '@clinmesh/ui/components/highlight-text'
 import { Input } from '@clinmesh/ui/components/input'
 import { Kbd } from '@clinmesh/ui/components/kbd'
+import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import {
   Sheet,
   SheetContent,
@@ -129,6 +130,7 @@ export {
   type WorkspaceTheme,
 }
 
+const ADMIN_GOVERNANCE_SETTINGS_KEYS = new Set<string>(['modulesAndPacks', 'artifactRemotes'])
 const DEVELOPER_SETTINGS_KEYS = new Set<string>(['uiComponents', 'devReflections', 'openArtifactStudio'])
 
 interface WorkspaceShellProps {
@@ -416,8 +418,17 @@ function UserMenu({
             <DatabaseIcon aria-hidden="true" />{messages.dataSpace}
           </DropdownMenuItem>
           <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <BellIcon aria-hidden="true" data-icon="inline-start" />
+              <span>{messages.notifications}</span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-52">
+              <DropdownMenuLabel>{messages.notifications}</DropdownMenuLabel>
+              <DropdownMenuItem disabled>{messages.noNotifications}</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
-          <NotificationsMenu messages={messages} />
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
@@ -463,23 +474,6 @@ function UserMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
-}
-
-function NotificationsMenu({ messages }: { messages: ReturnType<typeof getWorkspaceMessages> }): React.JSX.Element {
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <BellIcon aria-hidden="true" data-icon="inline-start" />
-        {messages.notifications}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="min-w-56">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{messages.notificationsTitle}</DropdownMenuLabel>
-          <DropdownMenuItem disabled>{messages.noNotifications}</DropdownMenuItem>
-        </DropdownMenuGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   )
 }
 
@@ -754,6 +748,8 @@ export function WorkspaceShell({
   const spaceLastUrls = useSpaceNavigationStore(s => s.spaceLastUrls)
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
+  const experienceMode = useSpaceNavigationStore(s => s.experienceMode)
+  const setExperienceMode = useSpaceNavigationStore(s => s.setExperienceMode)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
@@ -775,6 +771,11 @@ export function WorkspaceShell({
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
   const activeSpace = sectionToAppSpace(activeSection)
+  const researchOrDataSpace = activeSpace === 'research' || activeSpace === 'data'
+  const assistantSupported = clinicalMode || researchOrDataSpace
+  const isAdmin = session.actor.roleCode === 'administrator'
+  const assistantNounZh = activeSpace === 'research' ? '科研助手' : activeSpace === 'data' ? '数据助手' : '临床助手'
+  const assistantNounEn = activeSpace === 'research' ? 'research assistant' : activeSpace === 'data' ? 'data assistant' : 'clinician assistant'
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
 
@@ -879,18 +880,37 @@ export function WorkspaceShell({
               </Badge>
             </Link>
           ) : null}
-          {clinicalMode ? (
+          {researchOrDataSpace ? (
+            <SegmentedControl
+              aria-label={zh ? '临床模式与科研高级模式切换' : 'Clinical vs Research Advanced mode'}
+              className="hidden sm:inline-flex"
+              data-testid="experience-mode-switch"
+              onValueChange={val => {
+                if (val === 'clinical' || val === 'advanced') setExperienceMode(val)
+              }}
+              value={experienceMode}
+            >
+              <SegmentedControlItem data-testid="experience-mode-clinical" value="clinical">
+                {zh ? '临床模式' : 'Clinical'}
+              </SegmentedControlItem>
+              <SegmentedControlItem data-testid="experience-mode-advanced" value="advanced">
+                {zh ? '科研高级模式' : 'Advanced'}
+              </SegmentedControlItem>
+            </SegmentedControl>
+          ) : null}
+          {assistantSupported ? (
             <Button
               aria-expanded={assistantOpen}
               aria-label={locale === 'zh-CN'
-                ? (assistantOpen ? '收起临床助手' : '展开临床助手')
-                : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
+                ? (assistantOpen ? `收起${assistantNounZh}` : `展开${assistantNounZh}`)
+                : (assistantOpen ? `Hide ${assistantNounEn}` : `Show ${assistantNounEn}`)}
               className="relative"
+              data-testid="workspace-assistant-toggle"
               onClick={() => setAssistantOpen(open => !open)}
               size="icon"
               title={locale === 'zh-CN'
-                ? (assistantOpen ? '收起临床助手' : '展开临床助手')
-                : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
+                ? (assistantOpen ? `收起${assistantNounZh}` : `展开${assistantNounZh}`)
+                : (assistantOpen ? `Hide ${assistantNounEn}` : `Show ${assistantNounEn}`)}
               type="button"
               variant="ghost"
             >
@@ -965,7 +985,7 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
-      onToggleAssistant={clinicalMode ? () => setAssistantOpen(open => !open) : undefined}
+      onToggleAssistant={assistantSupported ? () => setAssistantOpen(open => !open) : undefined}
       open={commandOpen}
     />
   )
@@ -1006,14 +1026,14 @@ export function WorkspaceShell({
                 ) : null}
                 {content}
               </main>
-              {clinicalMode ? (
+              {assistantSupported ? (
                 <SectionErrorBoundary
                   agentHidden
                   className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}
                   locale={locale}
                   onDismiss={() => setAssistantOpen(false)}
                   resetKey={`${assistantOpen}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
-                  sectionLabel={zh ? '临床助手侧栏' : 'Clinician Assistant'}
+                  sectionLabel={zh ? `${assistantNounZh}侧栏` : assistantNounEn}
                   testId="assistant-sidebar-error-boundary"
                   variant={assistantOpen ? 'panel' : 'silent'}
                 >
@@ -1091,22 +1111,46 @@ export function WorkspaceShell({
                       <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
                       <SidebarGroupContent>
                         <SidebarMenu>
-                          {settingsRoutes.filter(item => !DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
-                            <SidebarMenuItem key={item.key}>
-                              <SidebarMenuButton
-                                aria-current={item.key === activeSection ? 'page' : undefined}
-                                isActive={item.key === activeSection}
-                                render={<Link to={item.path} />}
-                                tooltip={messages[item.key]}
-                              >
-                                <item.icon aria-hidden="true" />
-                                <span>{messages[item.key]}</span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          ))}
+                          {settingsRoutes
+                            .filter(item => !DEVELOPER_SETTINGS_KEYS.has(item.key) && !ADMIN_GOVERNANCE_SETTINGS_KEYS.has(item.key))
+                            .map(item => (
+                              <SidebarMenuItem key={item.key}>
+                                <SidebarMenuButton
+                                  aria-current={item.key === activeSection ? 'page' : undefined}
+                                  isActive={item.key === activeSection}
+                                  render={<Link to={item.path} />}
+                                  tooltip={messages[item.key]}
+                                >
+                                  <item.icon aria-hidden="true" />
+                                  <span>{messages[item.key]}</span>
+                                </SidebarMenuButton>
+                              </SidebarMenuItem>
+                            ))}
                         </SidebarMenu>
                       </SidebarGroupContent>
                     </SidebarGroup>
+                    {isAdmin || ADMIN_GOVERNANCE_SETTINGS_KEYS.has(activeSection) ? (
+                      <SidebarGroup>
+                        <SidebarGroupLabel>{zh ? '系统与数据治理' : 'System & Governance'}</SidebarGroupLabel>
+                        <SidebarGroupContent>
+                          <SidebarMenu>
+                            {settingsRoutes.filter(item => ADMIN_GOVERNANCE_SETTINGS_KEYS.has(item.key)).map(item => (
+                              <SidebarMenuItem key={item.key}>
+                                <SidebarMenuButton
+                                  aria-current={item.key === activeSection ? 'page' : undefined}
+                                  isActive={item.key === activeSection}
+                                  render={<Link to={item.path} />}
+                                  tooltip={messages[item.key]}
+                                >
+                                  <item.icon aria-hidden="true" />
+                                  <span>{messages[item.key]}</span>
+                                </SidebarMenuButton>
+                              </SidebarMenuItem>
+                            ))}
+                          </SidebarMenu>
+                        </SidebarGroupContent>
+                      </SidebarGroup>
+                    ) : null}
                     <SidebarGroup>
                       <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
                       <SidebarGroupContent>

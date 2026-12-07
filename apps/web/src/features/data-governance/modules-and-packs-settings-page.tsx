@@ -100,6 +100,8 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   'case-simulation': { zh: '病例仿真与患者代理引擎', en: 'Case Simulation & Personas' },
   analytics: { zh: '统一 DuckDB 语义分析网关', en: 'Shared DuckDB Analytics Gateway' },
   'clinical-data': { zh: '跨世代病历快照与轨迹投影', en: 'Patient Record & Trajectory Projector' },
+  retrieval: { zh: '统一医学检索引擎与前沿雷达', en: 'Unified Medical Retrieval & Radar' },
+  automation: { zh: '持久化定时简报与提醒引擎', en: 'Durable Briefings & Automation' },
   'agent-runtime': { zh: '临床助手与持久化智能体', en: 'Clinician Agent Runtime' },
   voice: { zh: '实时语音听写与播报', en: 'Realtime Voice STT/TTS' },
   'fhir-interop': { zh: 'FHIR R5 互操作门面', en: 'FHIR R5 Interoperability' },
@@ -118,25 +120,25 @@ const TIER_META: readonly {
   readonly descriptionEn: string
 }[] = [
   {
+    tier: 'optional',
+    titleZh: '可选扩展模块（Optional · 按需启停）',
+    titleEn: 'Optional Extensions (Toggleable)',
+    descriptionZh: '按科室或部署场景自由启停的扩展能力（DRG 测算、实时语音、FHIR 互操作、湖仓分析等）；保存后经安全重启生效。',
+    descriptionEn: 'On-demand extension modules (DRG-CN, Voice, FHIR R5, Lakehouse, Mirage); persisted locally and activated on restart.',
+  },
+  {
     tier: 'core',
-    titleZh: '核心基础层（Core · 核心必选）',
+    titleZh: '核心基础内核（Core · 系统锁定）',
     titleEn: 'Core Foundation (Core Locked)',
     descriptionZh: '支撑身份认证、医院配置包与数据治理目录的必需内核模块，锁定开启不可停用。',
     descriptionEn: 'Mandatory L1 kernel modules for authentication, hospital pack resolution, and data governance. Locked ON.',
   },
   {
     tier: 'domain',
-    titleZh: '业务领域层（Domain · 标准运行域）',
+    titleZh: '标准临床与业务域（Domain · 默认加载）',
     titleEn: 'Clinical & Domain Modules (Required Domain)',
-    descriptionZh: '服务端运行时默认必需加载的临床与业务领域模块（锁定开启）；点击依赖标签可交互检查完整依赖拓扑。',
-    descriptionEn: 'Standard clinical and domain modules unconditionally booted by the server runtime (locked ON). Click dependency chips to inspect the full dependency DAG.',
-  },
-  {
-    tier: 'optional',
-    titleZh: '可选扩展层（Optional · 按需启停）',
-    titleEn: 'Optional Extensions (Toggleable)',
-    descriptionZh: '按需启停的重型扩展能力（DRG-CN、语音、FHIR R5、DuckLake 湖仓与 Mirage）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
-    descriptionEn: 'On-demand extension modules (DRG-CN, Voice, FHIR R5, Lakehouse, Mirage); persisted in .data/runtime-assembly.json and activated on restart.',
+    descriptionZh: '门诊、住院、检验检查、药房、计费与临床助手等标准运行域（锁定开启）；点击依赖标签可交互检查拓扑链路。',
+    descriptionEn: 'Standard clinical and domain modules booted by the runtime (locked ON). Click dependency chips to highlight the DAG.',
   },
 ]
 
@@ -856,8 +858,8 @@ export function ModulesAndPacksSettingsPage({
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {zh
-                ? '管理模块化单体的代码模块拓扑（保存至 .data/runtime-assembly.json 并支持一键安全重启），以及按 Epoch 冻结版本的六类声明式数据包。'
-                : 'Configure modular-monolith code module topology (saved to .data/runtime-assembly.json with supervised safe restart) and manage all 6 layered data pack classes with per-Epoch version freeze.'}
+                ? '按需启停系统可选扩展模块（支持一键安全重启生效），并统一管理按 Epoch 冻结版本的七类声明式数据包。'
+                : 'Toggle optional platform extension modules with supervised safe restart, and manage all 7 layered data pack classes with per-Epoch version freeze.'}
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -890,6 +892,45 @@ export function ModulesAndPacksSettingsPage({
             </Button>
           </div>
         </header>
+
+        {/* At-a-glance Governance Overview Strip */}
+        {modules.length > 0 ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="modules-summary-strip">
+            <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+              <div className="text-[11px] text-muted-foreground">{zh ? '可选扩展已启用' : 'Optional Enabled'}</div>
+              <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                {modules.filter(m => m.tier === 'optional' && effectiveDraftSet.has(m.id)).length}
+                <span className="text-xs font-normal text-muted-foreground">
+                  {' / '}{modules.filter(m => m.tier === 'optional').length}
+                </span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+              <div className="text-[11px] text-muted-foreground">{zh ? '核心与标准域锁定' : 'Locked Baseline'}</div>
+              <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                {modules.filter(m => m.tier !== 'optional').length}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+              <div className="text-[11px] text-muted-foreground">{zh ? '七类数据包已登记' : 'Registered Packs'}</div>
+              <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                {packGroups.reduce((sum, g) => sum + g.entries.length, 0)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+              <div className="text-[11px] text-muted-foreground">{zh ? '当前运行态' : 'Runtime Status'}</div>
+              <div className="mt-1">
+                <Badge variant={safeMode ? 'destructive' : pendingRestart ? 'warning' : 'success'}>
+                  {safeMode
+                    ? (zh ? '安全回退中' : 'Safe Mode')
+                    : pendingRestart
+                      ? (zh ? '有待重启变更' : 'Restart Pending')
+                      : (zh ? '健康运行中' : 'Healthy')}
+                </Badge>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {/* Safe-Mode Rollback Diagnostics Banner */}
         {safeMode ? (
@@ -1382,8 +1423,8 @@ export function ModulesAndPacksSettingsPage({
         <SettingsSection
           description={
             zh
-              ? '六类声明式数据包彼此独立版本化；鼠标悬停在任意数据包分类、状态徽章或操作按钮上，均可查看详细解释、数据示例与使用方式。'
-              : 'All 6 layered pack classes are independently versioned. Hover over any pack category, status badge, or action button for examples and usage instructions.'
+              ? '七类声明式数据包彼此独立版本化；鼠标悬停在任意数据包分类、状态徽章或操作按钮上，均可查看详细解释、数据示例与使用方式。'
+              : 'All 7 layered pack classes are independently versioned. Hover over any pack category, status badge, or action button for examples and usage instructions.'
           }
           title={(
             <div className="flex flex-wrap items-center gap-2">

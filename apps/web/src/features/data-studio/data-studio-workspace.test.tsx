@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { DataStudioWorkspace } from './DataStudioWorkspace.tsx'
 import { ClinMeshMosaicSandboxConnector } from './explorers/mosaic/MosaicExplorer.tsx'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 
 const recordBodySchema = z.object({
   version: z.string().optional(),
@@ -687,6 +688,34 @@ describe('DataStudioWorkspace', () => {
       if (path === '/api/analytics/v1/datasets' && method === 'GET') {
         return Response.json(MOCK_DATASETS)
       }
+      if (path.startsWith('/api/analytics/v1/datasets/') && path.endsWith('/profile') && method === 'GET') {
+        return Response.json(MOCK_PROFILE_REPORT)
+      }
+      if (path.startsWith('/api/analytics/v1/datasets/') && path.endsWith('/inspect') && method === 'GET') {
+        return Response.json({
+          kind: 'semantic-model',
+          datasetKey: 'specialty_cardiovascular_cohort',
+          title: 'UCI Cleveland Heart Cohort',
+          description: 'Real observed heart disease cohort',
+          nature: 'observed',
+          classification: 'public-deidentified',
+          license: 'CC-BY-4.0',
+          attribution: 'UCI ML Repository',
+          storageFormat: 'parquet',
+          usagePolicy: {
+            read: 'allow',
+            analysis: 'allow',
+            llmEgress: 'confirm',
+            remoteCompute: 'deny',
+            modelTraining: 'confirm',
+            export: 'allow',
+            redistribution: 'allow',
+          },
+          columns: MOCK_DATASETS.datasets[0]!.columns,
+          upstreamLineage: ['uci-heart-cleveland'],
+          downstreamLineage: ['research-study-protocol', 'analytics-explorer-table1'],
+        })
+      }
       if (path === '/api/analytics/v1/semantic/batch' && method === 'POST') {
         return Response.json(MOCK_SEMANTIC_BATCH_RESPONSE)
       }
@@ -1071,5 +1100,63 @@ describe('DataStudioWorkspace', () => {
     expect(completedEntries).toHaveLength(1)
     expect(completedEntries[0]!.durationMs).toBeGreaterThan(0)
     expect(completedEntries[0]!.rowCount).toBe(2)
+  })
+
+  it('delivers Databricks Unity Catalog workflow (tree, sample, clinical profile, lineage, Table 1, research handoff) for non-admin doctors', async () => {
+    const user = userEvent.setup()
+    const onNavigate = vi.fn()
+    useSpaceNavigationStore.getState().setPendingResearchStudySeed(null)
+
+    const DOCTOR_SESSION: SessionContext = {
+      ...ADMIN_SESSION,
+      actor: {
+        ...ADMIN_SESSION.actor,
+        roleCode: 'outpatient-doctor',
+      },
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DataStudioWorkspace
+          locale="zh-CN"
+          onNavigate={onNavigate}
+          session={DOCTOR_SESSION}
+          virtualPatientsSlot={<div data-testid="mock-virtual-patient-studio">Mock Slot</div>}
+        />
+      </QueryClientProvider>,
+    )
+
+    // 1. Left Databricks Unity Catalog tree + Asset Workbench Sample preview (zero admin lock)
+    expect(await screen.findByTestId('databricks-catalog-tree')).toBeTruthy()
+    expect(await screen.findByTestId('databricks-asset-workbench')).toBeTruthy()
+    expect(await screen.findByTestId('asset-sample-preview-panel')).toBeTruthy()
+
+    // 2. Switch to Schema & Quality (uses clinical /api/analytics/v1/datasets/:key/profile, no admin 403)
+    await user.click(screen.getByTestId('asset-subtab-schema'))
+    expect(await screen.findByTestId('asset-schema-quality-panel')).toBeTruthy()
+    expect(await screen.findByText('cholesterol')).toBeTruthy()
+
+    // 3. Switch to Lineage SVG graph
+    await user.click(screen.getByTestId('asset-subtab-lineage'))
+    expect(await screen.findByTestId('asset-lineage-graph')).toBeTruthy()
+
+    // 4. Switch to Governance & Policy matrix
+    await user.click(screen.getByTestId('asset-subtab-governance'))
+    expect(await screen.findByTestId('asset-governance-policy-panel')).toBeTruthy()
+
+    // 5. Explore & Table 1 renders automatic Table 1 card
+    await user.click(screen.getByTestId('workbench-open-explorer-btn'))
+    expect(await screen.findByTestId('clinical-table-one-card')).toBeTruthy()
+    expect(screen.getByTestId('copy-table-one-tsv-btn')).toBeTruthy()
+
+    // 6. Launch Research Study hands off seed and navigates to /research
+    await user.click(screen.getByTestId('data-studio-tab-overview'))
+    await user.click(await screen.findByTestId('workbench-launch-study-btn'))
+    expect(onNavigate).toHaveBeenCalledWith('/research')
+    expect(useSpaceNavigationStore.getState().pendingResearchStudySeed?.datasetKey).toBe('specialty_cardiovascular_cohort')
   })
 })

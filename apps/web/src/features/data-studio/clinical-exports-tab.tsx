@@ -15,8 +15,10 @@ import {
   GitBranchIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
+  UsersIcon,
 } from 'lucide-react'
 import { useState } from 'react'
+import { z } from 'zod'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   dataStudioQueryKeys,
@@ -32,6 +34,37 @@ type ExportViewMode = 'records' | 'trajectories'
 
 function isExportViewMode(value: string | null): value is ExportViewMode {
   return value === 'records' || value === 'trajectories'
+}
+
+const hisPatientPickerResponseSchema = z.object({
+  patients: z.array(z.object({
+    id: z.string(),
+    fullName: z.string().optional(),
+    displayName: z.string().optional(),
+    name: z.string().optional(),
+  })).optional(),
+  items: z.array(z.object({
+    id: z.string(),
+    fullName: z.string().optional(),
+    displayName: z.string().optional(),
+    name: z.string().optional(),
+  })).optional(),
+})
+
+function triggerJsonDownload(filename: string, payload: unknown): void {
+  try {
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  } catch {
+    // Ignore download errors in non-browser environments
+  }
 }
 
 export function ClinicalExportsTab({
@@ -51,6 +84,42 @@ export function ClinicalExportsTab({
   const [selectedRecordExportId, setSelectedRecordExportId] = useState<string | null>(null)
   const [selectedTrajectoryExportId, setSelectedTrajectoryExportId] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [hisPatients, setHisPatients] = useState<readonly { readonly id: string; readonly label: string }[]>([])
+  const [hisPatientsNotice, setHisPatientsNotice] = useState<string | null>(null)
+  const [loadingPatients, setLoadingPatients] = useState(false)
+
+  const handleLoadHisPatients = async () => {
+    setLoadingPatients(true)
+    setHisPatientsNotice(null)
+    try {
+      const res = await fetch('/api/his/v1/patients?pageSize=12', { credentials: 'include' })
+      if (!res.ok) {
+        setHisPatientsNotice(
+          zh
+            ? '当前岗位无法直接浏览门诊患者花名册，请切换临床医生岗位选取，或在上方手动输入 Patient ID。'
+            : 'Switch to a clinician role to browse outpatient records, or enter a Patient ID directly.',
+        )
+        return
+      }
+      const json: unknown = await res.json()
+      const parsed = hisPatientPickerResponseSchema.safeParse(json)
+      if (!parsed.success) return
+      const list = parsed.data.patients ?? parsed.data.items ?? []
+      if (list.length === 0) {
+        setHisPatientsNotice(
+          zh
+            ? '当前空间尚无在诊 HIS 患者，可在「虚拟患者与合成」物化一例患者或前往门诊接诊后导出。'
+            : 'No active HIS patients yet; materialize a virtual patient or start an outpatient visit first.',
+        )
+        return
+      }
+      setHisPatients(list.map(p => ({ id: p.id, label: p.fullName ?? p.displayName ?? p.name ?? p.id })))
+    } catch {
+      setHisPatientsNotice(zh ? '加载患者列表失败，可直接手动输入 Patient ID。' : 'Unable to load patients.')
+    } finally {
+      setLoadingPatients(false)
+    }
+  }
 
   const recordsQuery = useQuery({
     queryKey: dataStudioQueryKeys.clinicalRecords(session.actor.workspaceId),
@@ -237,6 +306,50 @@ export function ClinicalExportsTab({
             </div>
           </FieldGroup>
 
+          {/* Visual Quick-Select Patient Bar (eliminates hand-typing patient-001) */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <Button
+              disabled={loadingPatients}
+              onClick={() => void handleLoadHisPatients()}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <UsersIcon aria-hidden="true" className="size-3" />
+              <span>{loadingPatients ? (zh ? '加载本院患者…' : 'Loading…') : (zh ? '从本院患者列表选取' : 'Pick from HIS Patients')}</span>
+            </Button>
+            {hisPatients.map(p => (
+              <Button
+                key={p.id}
+                onClick={() => setPatientIdInput(p.id)}
+                size="xs"
+                type="button"
+                variant={patientIdInput === p.id ? 'secondary' : 'ghost'}
+              >
+                {p.label} ({p.id})
+              </Button>
+            ))}
+            {hisPatients.length === 0 && recordItems.length > 0 ? (
+              <>
+                <span className="text-[11px] text-muted-foreground">{zh ? '快速填入已有患者：' : 'Recent patients:'}</span>
+                {Array.from(new Set(recordItems.map(r => r.patientId))).slice(0, 4).map(pid => (
+                  <Button
+                    key={pid}
+                    onClick={() => setPatientIdInput(pid)}
+                    size="xs"
+                    type="button"
+                    variant={patientIdInput === pid ? 'secondary' : 'ghost'}
+                  >
+                    {pid}
+                  </Button>
+                ))}
+              </>
+            ) : null}
+            {hisPatientsNotice ? (
+              <span className="text-[11px] text-muted-foreground">{hisPatientsNotice}</span>
+            ) : null}
+          </div>
+
           {formError ? (
             <Alert variant="destructive">
               <CircleAlertIcon aria-hidden="true" />
@@ -292,8 +405,10 @@ export function ClinicalExportsTab({
                   {viewMode === 'records' ? (
                     recordItems.length === 0 ? (
                       <TableRow>
-                        <TableCell className="py-6 text-center text-muted-foreground" colSpan={4}>
-                          {zh ? '暂无 Patient Record Snapshot 导出记录。' : 'No patient record exports yet.'}
+                        <TableCell className="py-8 text-center whitespace-normal leading-relaxed text-muted-foreground" colSpan={4}>
+                          {zh
+                            ? '暂无已导出的患者纵览快照。点击上方「从本院患者列表选取」选择患者，或输入 Patient ID 一键生成脱敏归档包。'
+                            : 'No patient record exports yet. Click "Pick from HIS Patients" above or enter a Patient ID to export.'}
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -329,7 +444,7 @@ export function ClinicalExportsTab({
                     )
                   ) : trajectoryItems.length === 0 ? (
                     <TableRow>
-                      <TableCell className="py-6 text-center text-muted-foreground" colSpan={4}>
+                      <TableCell className="py-8 text-center whitespace-normal leading-relaxed text-muted-foreground" colSpan={4}>
                         {zh ? '暂无 Collaboration Trajectory 导出记录。' : 'No trajectory exports yet.'}
                       </TableCell>
                     </TableRow>
@@ -373,11 +488,36 @@ export function ClinicalExportsTab({
         {/* Manifest, Payload Files & Redaction Inspector */}
         <Card className="lg:col-span-6">
           <CardHeader className="pb-2">
-            <div className="flex items-center gap-2">
-              <GitBranchIcon aria-hidden="true" className="size-4 text-info" />
-              <CardTitle className="text-sm">
-                {zh ? 'Manifest 校验、Parquet/NDJSON 清单与脱敏审计' : 'Manifest, Payload Files & Redaction Audit'}
-              </CardTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <GitBranchIcon aria-hidden="true" className="size-4 text-info" />
+                <CardTitle className="text-sm">
+                  {zh ? 'Manifest 校验、归档文件清单与脱敏审计' : 'Manifest, Payload Files & Redaction Audit'}
+                </CardTitle>
+              </div>
+              {viewMode === 'records' && recordDetailQuery.data ? (
+                <Button
+                  data-testid="download-export-manifest-btn"
+                  onClick={() => triggerJsonDownload(`${recordDetailQuery.data.assetId}-${recordDetailQuery.data.assetVersion}.manifest.json`, recordDetailQuery.data)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <DownloadIcon aria-hidden="true" className="size-3" />
+                  <span>{zh ? '下载脱敏归档 (.json)' : 'Download JSON'}</span>
+                </Button>
+              ) : viewMode === 'trajectories' && trajectoryDetailQuery.data ? (
+                <Button
+                  data-testid="download-export-manifest-btn"
+                  onClick={() => triggerJsonDownload(`${trajectoryDetailQuery.data.assetId}-${trajectoryDetailQuery.data.assetVersion}.trajectory.json`, trajectoryDetailQuery.data)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <DownloadIcon aria-hidden="true" className="size-3" />
+                  <span>{zh ? '下载轨迹归档 (.json)' : 'Download JSON'}</span>
+                </Button>
+              ) : null}
             </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 text-xs">
@@ -473,8 +613,15 @@ export function ClinicalExportsTab({
                 </div>
               </>
             ) : (
-              <div className="py-8 text-center text-muted-foreground">
-                {zh ? '从左侧选择一条导出记录以检查 Manifest 哈希、文件与脱敏统计。' : 'Select an export from the list to inspect its manifest, files, and redaction stats.'}
+              <div className="space-y-2.5 rounded-lg border border-dashed border-border bg-muted/20 p-5 text-xs text-muted-foreground">
+                <div className="font-medium text-foreground">
+                  {zh ? '脱敏归档导出的 3 个步骤' : 'How to Export a De-identified Package'}
+                </div>
+                <ol className="list-decimal space-y-1 pl-4 leading-relaxed">
+                  <li>{zh ? '点击上方「从本院患者列表选取」一键填入本院在诊/历史患者 ID' : 'Click "Pick from HIS Patients" above to choose a patient'}</li>
+                  <li>{zh ? '点击「导出患者记录快照」或切换至协作轨迹包，系统自动剥离 Case Truth 与密钥' : 'Export snapshot or trajectory — Case Truth and secrets are stripped automatically'}</li>
+                  <li>{zh ? '导出完成后在此核验 SHA-256 清单、Parquet/NDJSON 文件清单并一键下载归档' : 'Inspect SHA-256 manifest, Parquet/NDJSON payloads, and download here'}</li>
+                </ol>
               </div>
             )}
           </CardContent>

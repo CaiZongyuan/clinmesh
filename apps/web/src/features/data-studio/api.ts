@@ -28,6 +28,7 @@ import {
   getComputeJobResponseSchema,
   listComputeJobsResponseSchema,
   publishComputeJobResponseSchema,
+  submitComputeJobResponseSchema,
   type CancelComputeJobResponse,
   type ComputeJobLogBatch,
   type ComputeLogStream,
@@ -35,6 +36,8 @@ import {
   type GetComputeJobResponse,
   type ListComputeJobsResponse,
   type PublishComputeJobResponse,
+  type SubmitComputeJobRequest,
+  type SubmitComputeJobResponse,
 } from '@clinmesh/contracts/compute-job'
 import {
   clinMeshAssetManifestSchema,
@@ -192,6 +195,8 @@ export const dataStudioQueryKeys = {
   trajectories: (workspaceId: string) => ['data-studio', 'trajectories', workspaceId] as const,
   trajectoryDetail: (exportId: string) => ['data-studio', 'trajectory', exportId] as const,
   analyticsDatasets: (workspaceId: string, epoch: string) => ['data-studio', 'analytics-datasets', workspaceId, epoch] as const,
+  analyticsInspect: (datasetKey: string) => ['data-studio', 'analytics-inspect', datasetKey] as const,
+  analyticsProfile: (datasetKey: string) => ['data-studio', 'analytics-profile', datasetKey] as const,
   computeProviders: (workspaceId: string) => ['data-studio', 'compute-providers', workspaceId] as const,
   computeJobs: (workspaceId: string) => ['data-studio', 'compute-jobs', workspaceId] as const,
   computeJobLogs: (jobId: string, stream: ComputeLogStream) => ['data-studio', 'compute-job-logs', jobId, stream] as const,
@@ -204,6 +209,51 @@ export function listAnalyticsDatasets(signal?: AbortSignal): Promise<ListAnalyti
     '/api/analytics/v1/datasets',
     { method: 'GET', ...(signal ? { signal } : {}) },
     listAnalyticsDatasetsResponseSchema,
+  )
+}
+
+export const analyticsDatasetInspectSchema = z.object({
+  kind: z.enum(['catalog-asset', 'semantic-model']),
+  datasetKey: z.string(),
+  title: z.string(),
+  description: z.string().optional(),
+  nature: z.string(),
+  classification: z.string(),
+  license: z.string().optional(),
+  attribution: z.string().optional(),
+  storageFormat: z.string().optional(),
+  usagePolicy: z.unknown().optional(),
+  columns: z.array(z.object({
+    name: z.string(),
+    type: z.string(),
+    label: z.string().optional(),
+  })),
+  upstreamLineage: z.array(z.string()).optional(),
+  downstreamLineage: z.array(z.string()).optional(),
+})
+export type AnalyticsDatasetInspect = z.infer<typeof analyticsDatasetInspectSchema>
+
+export function inspectAnalyticsDataset(
+  datasetKey: string,
+  signal?: AbortSignal,
+): Promise<AnalyticsDatasetInspect> {
+  return requestJson(
+    `/api/analytics/v1/datasets/${encodeURIComponent(datasetKey)}/inspect`,
+    { method: 'GET', ...(signal ? { signal } : {}) },
+    analyticsDatasetInspectSchema,
+  )
+}
+
+export function profileAnalyticsDataset(
+  datasetKey: string,
+  options?: { readonly forceRefresh?: boolean },
+  signal?: AbortSignal,
+): Promise<DatasetProfileReport> {
+  const qs = options?.forceRefresh ? '?forceRefresh=true' : ''
+  return requestJson(
+    `/api/analytics/v1/datasets/${encodeURIComponent(datasetKey)}/profile${qs}`,
+    { method: 'GET', ...(signal ? { signal } : {}) },
+    datasetProfileReportSchema,
   )
 }
 
@@ -444,6 +494,18 @@ export function listComputeJobs(
     `/api/compute/v1/jobs?limit=${limit}`,
     { method: 'GET', ...(signal ? { signal } : {}) },
     listComputeJobsResponseSchema,
+  )
+}
+
+export function submitComputeJob(
+  body: SubmitComputeJobRequest,
+  wait = true,
+): Promise<SubmitComputeJobResponse> {
+  const qs = wait ? '?wait=true' : ''
+  return requestJson(
+    `/api/compute/v1/jobs${qs}`,
+    { method: 'POST', body: JSON.stringify(body) },
+    submitComputeJobResponseSchema,
   )
 }
 

@@ -15,8 +15,10 @@ import {
   dataStudioQueryKeys,
   listAnalyticsDatasets,
   materializeSyntheticBenchmarkTable,
+  profileAnalyticsDataset,
 } from './api.ts'
 import { ExplorerComparisonPanel } from './explorer-comparison-panel.tsx'
+import { TableOneCard } from './table-one-card.tsx'
 import type { ExplorerTelemetrySample } from './types.ts'
 
 // Strictly lazy-loaded Explorer Engine Adapters — ZERO static imports of Vega, Perspective, or Mosaic
@@ -57,12 +59,16 @@ function natureBadgeVariant(nature: AnalyticsDatasetDescriptor['nature']): 'defa
 }
 
 export function ExplorerTab({
+  advancedMode = false,
   initialDatasetKey,
   locale,
+  onSelectDatasetKey,
   session,
 }: {
+  readonly advancedMode?: boolean | undefined
   readonly initialDatasetKey?: string | undefined
   readonly locale: WorkspaceLocale
+  readonly onSelectDatasetKey?: ((datasetKey: string) => void) | undefined
   readonly session: SessionContext
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -94,8 +100,19 @@ export function ExplorerTab({
       )
       if (exact) return exact
     }
-    return datasets[0]
+    return (
+      datasets.find(d => d.nature === 'observed' && (d.rowCountEstimate ?? 0) > 0)
+      ?? datasets.find(d => (d.rowCountEstimate ?? 0) > 0)
+      ?? datasets[0]
+    )
   }, [datasets, selectedDatasetKey])
+
+  const activeProfileQuery = useQuery({
+    enabled: activeDataset !== undefined,
+    queryKey: dataStudioQueryKeys.analyticsProfile(activeDataset?.datasetKey ?? 'none'),
+    queryFn: ({ signal }) => profileAnalyticsDataset(activeDataset!.datasetKey, undefined, signal),
+    retry: false,
+  })
 
   const benchmarkMutation = useMutation({
     mutationFn: (rowCount: BenchmarkRowCount) =>
@@ -135,7 +152,9 @@ export function ExplorerTab({
             <div className="flex items-center gap-2">
               <DatabaseIcon aria-hidden="true" className="size-4 text-info" />
               <CardTitle className="text-sm">
-                {zh ? '多引擎数据探索对比工作台（React.lazy 按需拆包）' : 'Multi-Engine Explorer Comparison Workbench'}
+                {advancedMode
+                  ? (zh ? '多引擎数据探索对比工作台（React.lazy 按需拆包）' : 'Multi-Engine Explorer Comparison Workbench')
+                  : (zh ? '临床队列交互探索与 Table 1 基线分析' : 'Clinical Cohort Explorer & Table 1')}
               </CardTitle>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -198,9 +217,13 @@ export function ExplorerTab({
             </div>
           </div>
           <CardDescription className="text-xs">
-            {zh
-              ? '四个探索引擎（Chart.js 基线 / Vega-Lite / Perspective / Mosaic）共享统一 /api/analytics/v1/* 服务端网关，支持真实公开模型、Catalog Parquet/CSV 资产及 10 万行合成压测表。'
-              : 'All four lazy-loaded engines share /api/analytics/v1/* across semantic models, Catalog Parquet/CSV assets, and synthetic 100k benchmark tables.'}
+            {advancedMode
+              ? (zh
+                  ? '四个探索引擎（Chart.js / Vega-Lite / Perspective / Mosaic DuckDB）共享统一 /api/analytics/v1/* 服务端网关，支持真实观测队列、Catalog Parquet/CSV 资产与大表基准压测。'
+                  : 'All four lazy-loaded engines share /api/analytics/v1/* across semantic models, Catalog Parquet/CSV assets, and synthetic benchmarks.')
+              : (zh
+                  ? '选择数据集后即可自动生成 Table 1 临床基线表，并按需切换分组对比图、分布散点图、多维透视表或联动钻取视图。'
+                  : 'Inspect auto-generated Table 1 baseline characteristics and explore distributions across charts and pivot views.')}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
@@ -211,7 +234,10 @@ export function ExplorerTab({
               </span>
               <Select
                 onValueChange={v => {
-                  if (v) setSelectedDatasetKey(v)
+                  if (v) {
+                    setSelectedDatasetKey(v)
+                    onSelectDatasetKey?.(v)
+                  }
                 }}
                 value={activeDataset?.datasetKey ?? ''}
               >
@@ -248,7 +274,7 @@ export function ExplorerTab({
             </div>
 
             <SegmentedControl
-              aria-label={zh ? '探索引擎切换' : 'Explorer engine selector'}
+              aria-label={zh ? '探索视图切换' : 'Explorer view selector'}
               data-testid="explorer-engine-switcher"
               onValueChange={val => {
                 if (isAnalyticsEngineKind(val)) setActiveEngine(val)
@@ -256,16 +282,16 @@ export function ExplorerTab({
               value={activeEngine}
             >
               <SegmentedControlItem data-testid="explorer-engine-tab-chartjs" value="chartjs">
-                {zh ? 'Chart.js 基线' : 'Chart.js'}
+                {advancedMode ? (zh ? 'Chart.js 基线' : 'Chart.js') : (zh ? '分组对比图' : 'Bar / Line')}
               </SegmentedControlItem>
               <SegmentedControlItem data-testid="explorer-engine-tab-vegalite" value="vegalite">
-                Vega-Lite
+                {advancedMode ? 'Vega-Lite' : (zh ? '分布与散点' : 'Distributions')}
               </SegmentedControlItem>
               <SegmentedControlItem data-testid="explorer-engine-tab-perspective" value="perspective">
-                Perspective
+                {advancedMode ? 'Perspective' : (zh ? '多维透视表' : 'Pivot Table')}
               </SegmentedControlItem>
               <SegmentedControlItem data-testid="explorer-engine-tab-mosaic" value="mosaic">
-                Mosaic
+                {advancedMode ? 'Mosaic' : (zh ? '高维联动钻取' : 'Cross-Filter')}
               </SegmentedControlItem>
             </SegmentedControl>
           </div>
@@ -354,14 +380,35 @@ export function ExplorerTab({
         </Suspense>
       )}
 
-      {/* Built-In Side-by-Side Comparison Telemetry Panel */}
-      <ExplorerComparisonPanel
-        activeEngine={activeEngine}
-        locale={locale}
-        onClearSamples={() => setTelemetrySamples([])}
-        onSelectEngine={setActiveEngine}
-        samples={telemetrySamples}
-      />
+      {/* Auto-Computed Clinical Table 1 Baseline Summary */}
+      {activeDataset ? (
+        <TableOneCard
+          dataset={activeDataset}
+          locale={locale}
+          profile={activeProfileQuery.data}
+        />
+      ) : null}
+
+      {/* Built-In Side-by-Side Comparison Telemetry Panel (collapsed cleanly in Clinical Mode, expanded in Advanced Mode) */}
+      <details
+        className="rounded-lg border border-border bg-card/60 px-3 py-2"
+        open={advancedMode}
+      >
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none">
+          {zh
+            ? `引擎查询延迟与对比遥测（已记录 ${telemetrySamples.length} 条采样 · 科研高级视图）`
+            : `Engine Telemetry & Benchmark Comparison (${telemetrySamples.length} samples)`}
+        </summary>
+        <div className="pt-3">
+          <ExplorerComparisonPanel
+            activeEngine={activeEngine}
+            locale={locale}
+            onClearSamples={() => setTelemetrySamples([])}
+            onSelectEngine={setActiveEngine}
+            samples={telemetrySamples}
+          />
+        </div>
+      </details>
     </div>
   )
 }

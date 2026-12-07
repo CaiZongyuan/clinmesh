@@ -1,4 +1,8 @@
 import {
+  listAnalyticsDatasetsResponseSchema,
+  type ListAnalyticsDatasetsResponse,
+} from '@clinmesh/contracts/analytics'
+import {
   listResearchExperimentsResponseSchema,
   listResearchModelsResponseSchema,
   listResearchProjectsResponseSchema,
@@ -33,6 +37,14 @@ import {
 } from '@clinmesh/contracts/research-studio'
 import { z } from 'zod'
 import { requestResearchJson } from './api.ts'
+
+export function listStudioAvailableDatasets(signal?: AbortSignal): Promise<ListAnalyticsDatasetsResponse> {
+  return requestResearchJson(
+    '/api/analytics/v1/datasets',
+    { method: 'GET', ...(signal ? { signal } : {}) },
+    listAnalyticsDatasetsResponseSchema,
+  )
+}
 
 export function listResearchProjects(signal?: AbortSignal): Promise<ListResearchProjectsResponse> {
   return requestResearchJson(

@@ -242,7 +242,7 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
         expect(screen.getByTestId('research-intelligence-workspace')).toBeTruthy()
       })
       expect(requestedUrls.some(url => url.includes('/api/his/v1/patients'))).toBe(false)
-      expect(requestedUrls.some(url => url.includes('/api/research/v1/sources/config'))).toBe(true)
+      expect(requestedUrls.some(url => url.includes('/api/research/v1/radar/feed') || url.includes('/api/research/v1/papers'))).toBe(true)
     } finally {
       unmount()
       queryClient.clear()

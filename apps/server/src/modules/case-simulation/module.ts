@@ -132,6 +132,11 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
               catalogStore: dataGovernance.catalog,
             }))
       if (virtualPatients !== undefined) {
+        try {
+          virtualPatients.seedStarterCases('workspace-demo')
+        } catch {
+          // Non-fatal in minimal test harness without demo workspace seeded yet
+        }
         context.mountRoutes('/', createVirtualPatientRouter({
           identity,
           virtualPatients,
@@ -224,6 +229,11 @@ export const caseSimulationModule: ModuleDefinition = {
         blobStore: dataGovernance.blobStore,
         catalogStore: dataGovernance.catalog,
       })
+      try {
+        virtualPatients.seedStarterCases('workspace-demo')
+      } catch {
+        // Non-fatal in minimal test harness without demo workspace seeded yet
+      }
       context.mountRoutes('/', createVirtualPatientRouter({
         identity,
         virtualPatients,

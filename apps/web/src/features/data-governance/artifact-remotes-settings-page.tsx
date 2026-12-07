@@ -55,6 +55,7 @@ import {
   SearchIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   Trash2Icon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
@@ -648,6 +649,28 @@ export function ArtifactRemotesSettingsPage({
           </div>
         </header>
 
+        {/* 3-Step Visual Distribution Lifecycle Strip */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3" data-testid="remotes-lifecycle-strip">
+          <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+            <div className="text-xs font-semibold text-foreground">{zh ? '① 连接存储仓库' : '1. Connect Storage'}</div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {zh ? `当前已配置 ${remotes.length} 个仓库，支持本机 NAS、S3/R2、HF Hub 与 HTTPS 镜像。` : `${remotes.length} remote(s) connected across Local, S3/R2, HF Hub, and HTTPS.`}
+            </p>
+          </div>
+          <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+            <div className="text-xs font-semibold text-foreground">{zh ? '② 发现与校验拉取' : '2. Discover & Pull'}</div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {zh ? '按仓库浏览远端版本，SHA-256 完整性校验通过后自动登记入目录。' : 'Browse remote pack versions and pull with SHA-256 verification into Catalog.'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+            <div className="text-xs font-semibold text-foreground">{zh ? '③ 红线守卫与推送' : '3. Guarded Push'}</div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {zh ? `本地可推送包 ${localPushablePacks.length} 项；自动拦截受控脱敏资产流入公开仓。` : `${localPushablePacks.length} local pack(s); public push auto-blocked for restricted data.`}
+            </p>
+          </div>
+        </div>
+
         {remoteNotice ? (
           <Alert data-testid="remote-notice-alert">
             <CheckCircle2Icon aria-hidden="true" className="text-success" />
@@ -694,13 +717,79 @@ export function ArtifactRemotesSettingsPage({
             </SettingsCard>
           ) : remotes.length === 0 ? (
             <SettingsCard>
-              <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-muted-foreground">
+              <div className="flex flex-col items-center gap-3 px-4 py-7 text-center text-xs text-muted-foreground">
                 <HardDriveIcon aria-hidden="true" className="size-6 opacity-60" />
                 <p>
                   {zh
-                    ? '尚未配置任何 Artifact Remote 仓库。点击右上角“新增远端仓库”接入 Local/NAS、S3/R2 或 Hugging Face Hub。'
-                    : 'No artifact remotes configured yet. Click "Add Remote" to connect Local/NAS, S3/R2, Hugging Face Hub, or HTTPS Release.'}
+                    ? '尚未配置任何远端仓库。可直接选用下方常用模板快速接入，或点击右上角“新增远端仓库”。'
+                    : 'No artifact remotes configured yet. Pick a starter preset below or click "Add Remote".'}
                 </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1" data-testid="remote-starter-presets">
+                  <Button
+                    onClick={() => {
+                      setForm({
+                        ...DEFAULT_FORM_STATE,
+                        id: 'hospital-local-nas',
+                        label: zh ? '院内 NAS 私有数据包仓' : 'Hospital Local NAS',
+                        kind: 'local',
+                        visibility: 'private',
+                        rootDir: '.data/remotes/hospital-nas',
+                      })
+                      setFormError(null)
+                      setDialogOpen(true)
+                    }}
+                    size="xs"
+                    type="button"
+                    variant="outline"
+                  >
+                    <SparklesIcon aria-hidden="true" className="size-3 text-primary" />
+                    <span>{zh ? '预填：院内 NAS 本地仓' : 'Preset: Local NAS'}</span>
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setForm({
+                        ...DEFAULT_FORM_STATE,
+                        id: 'r2-private-archive',
+                        label: zh ? 'S3 / R2 私有归档仓' : 'Private S3 / R2 Archive',
+                        kind: 's3',
+                        visibility: 'private',
+                        endpoint: 'https://<account-id>.r2.cloudflarestorage.com',
+                        bucket: 'clinmesh-packs',
+                        region: 'auto',
+                      })
+                      setFormError(null)
+                      setDialogOpen(true)
+                    }}
+                    size="xs"
+                    type="button"
+                    variant="outline"
+                  >
+                    <SparklesIcon aria-hidden="true" className="size-3 text-primary" />
+                    <span>{zh ? '预填：S3 / R2 私有仓' : 'Preset: S3 / R2'}</span>
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setForm({
+                        ...DEFAULT_FORM_STATE,
+                        id: 'hf-open-packs',
+                        label: zh ? 'Hugging Face 公开参考仓' : 'Hugging Face Open Packs',
+                        kind: 'huggingface',
+                        visibility: 'public',
+                        repoId: 'clinmesh/open-reference-packs',
+                        repoType: 'dataset',
+                        branch: 'main',
+                      })
+                      setFormError(null)
+                      setDialogOpen(true)
+                    }}
+                    size="xs"
+                    type="button"
+                    variant="outline"
+                  >
+                    <SparklesIcon aria-hidden="true" className="size-3 text-primary" />
+                    <span>{zh ? '预填：Hugging Face 数据集' : 'Preset: HF Hub'}</span>
+                  </Button>
+                </div>
               </div>
             </SettingsCard>
           ) : (

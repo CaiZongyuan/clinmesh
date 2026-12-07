@@ -121,6 +121,31 @@ export function createAnalyticsRouter(options: {
     }
   })
 
+  router.get('/api/analytics/v1/datasets/:datasetKey/inspect', async (context) => {
+    context.header('Cache-Control', 'private, no-store')
+    try {
+      const actor = await resolveActor(context)
+      const datasetKey = decodeURIComponent(context.req.param('datasetKey'))
+      const result = await analytics.inspectDataset(actor, { datasetKey })
+      return context.json(result)
+    } catch (error) {
+      return handleAnalyticsError(context, error)
+    }
+  })
+
+  router.get('/api/analytics/v1/datasets/:datasetKey/profile', async (context) => {
+    context.header('Cache-Control', 'private, no-store')
+    try {
+      const actor = await resolveActor(context)
+      const datasetKey = decodeURIComponent(context.req.param('datasetKey'))
+      const forceRefresh = context.req.query('forceRefresh') === 'true'
+      const result = await analytics.profileDataset(actor, datasetKey, { forceRefresh })
+      return context.json(result)
+    } catch (error) {
+      return handleAnalyticsError(context, error)
+    }
+  })
+
   router.post('/api/analytics/v1/semantic/batch', async (context) => {
     context.header('Cache-Control', 'private, no-store')
     try {

@@ -104,6 +104,17 @@ export function createVirtualPatientRouter(deps: VirtualPatientRouterDeps): Hono
     }
   })
 
+  router.post('/api/sim/v1/virtual-patients/bootstrap-starters', async (context) => {
+    context.header('Cache-Control', 'private, no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      return context.json(virtualPatients.bootstrapStarterCases(actor), 201)
+    } catch (error) {
+      return virtualPatientErrorResponse(context, error, 'Failed to bootstrap starter virtual patients')
+    }
+  })
+
   router.post('/api/sim/v1/virtual-patients/localize-preview', async (context) => {
     context.header('Cache-Control', 'private, no-store')
     try {

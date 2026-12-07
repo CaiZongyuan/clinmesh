@@ -3,7 +3,6 @@ export { getModelUsageOverview, getModelUsageRequests, getModelUsageRetention } 
 export { ModelUsageCorrections } from './model-usage-corrections.tsx'
 export { modelUsageMessages } from './model-usage-i18n.ts'
 export { RemindersSettingsPage } from './reminders-settings-page.tsx'
-export { ResearchSourcesSettingsCard } from './research-sources-settings-card.tsx'
 export { SearchSourcesSettingsPage } from './search-sources-settings-page.tsx'
 export { retentionPeriod } from './model-usage-retention.tsx'
 export { SettingsWorkspace } from './settings-workspace.tsx'

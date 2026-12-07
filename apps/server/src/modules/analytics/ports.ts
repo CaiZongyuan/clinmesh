@@ -191,6 +191,11 @@ export interface AnalyticsPort {
       readonly forceRefresh?: boolean | undefined
     },
   ): Promise<unknown>
+  profileDataset(
+    actor: AnalyticsActorContext,
+    datasetKey: string,
+    options?: { readonly forceRefresh?: boolean | undefined },
+  ): Promise<unknown>
   close(): Promise<void>
 }
 

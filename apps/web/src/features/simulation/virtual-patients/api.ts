@@ -31,7 +31,13 @@ import {
   type VirtualPatientPersonaLeakCheck,
   type VirtualPatientReadiness,
 } from '@clinmesh/contracts/virtual-patient'
+import { z } from 'zod'
 import { apiGet, apiMutation, newIdempotencyKey } from '../../../shell/api-client.ts'
+
+const bootstrapStarterVirtualPatientsResponseSchema = z.object({
+  created: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+})
 
 export const virtualPatientKeys = {
   all: ['virtual-patients'] as const,
@@ -182,6 +188,15 @@ export function exportVirtualPatientRecordSnapshot(
     `/api/sim/v1/virtual-patients/${encodeURIComponent(id)}/export-patient-record`,
     exportVirtualPatientRecordResponseSchema,
     payload,
+    { method: 'POST' },
+  )
+}
+
+export function bootstrapStarterVirtualPatients(): Promise<{ readonly created: number; readonly total: number }> {
+  return apiMutation(
+    '/api/sim/v1/virtual-patients/bootstrap-starters',
+    bootstrapStarterVirtualPatientsResponseSchema,
+    {},
     { method: 'POST' },
   )
 }
