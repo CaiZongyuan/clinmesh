@@ -58,6 +58,12 @@ test('keeps one complete visit number across registration, triage and the doctor
   expect(triage?.patient).toMatchObject({ id: patient.id, identifier: patient.identifier })
   await copy(triagePatient, item.registrationNumber)
   await assessment.getByLabel('主诉', { exact: true }).fill('头晕三天，合成号码核对场景。')
+  await assessment.getByLabel('体温（°C）', { exact: true }).fill('36.8')
+  await assessment.getByLabel('脉搏（次/分）', { exact: true }).fill('82')
+  await assessment.getByLabel('呼吸（次/分）', { exact: true }).fill('18')
+  await assessment.getByLabel('收缩压（mmHg）', { exact: true }).fill('124')
+  await assessment.getByLabel('舒张压（mmHg）', { exact: true }).fill('76')
+  await assessment.getByLabel('血氧饱和度（%）', { exact: true }).fill('99')
   await assessment.getByRole('group', { name: '分诊级别', exact: true }).getByRole('button', { name: '三级 · 急症', exact: true }).click()
   await page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '完成分诊', exact: true }).click()
   await expect(page.getByRole('region', { name: '当前操作', exact: true })).toContainText('分诊完成')
@@ -69,6 +75,7 @@ test('keeps one complete visit number across registration, triage and the doctor
   const banner = page.getByRole('region', { name: '当前患者', exact: true })
   await expect(banner.locator('[data-registration-number-value]')).toHaveText(item.registrationNumber)
   await expect(banner).toContainText('主诉：头晕三天，合成号码核对场景。')
+  await expect(banner).toContainText('体温 36.8℃ · 脉搏 82 · 呼吸 18 · 血压 124/76 · 血氧 99%')
   await copy(banner, item.registrationNumber)
   await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true,
     value: () => Promise.reject(new DOMException('Denied', 'NotAllowedError')) }))
@@ -76,6 +83,13 @@ test('keeps one complete visit number across registration, triage and the doctor
   await expect(banner.getByRole('alert')).toHaveText('复制失败，请手动选择门诊号复制')
   const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/doctor/cases/${item.caseId}`)).json())
   expect(detail.registrationNumber).toBe(item.registrationNumber)
+  expect(detail.triage).toMatchObject({
+    bloodPressure: { diastolicMmHg: 76, systolicMmHg: 124 },
+    oxygenSaturationPct: 99,
+    pulseBpm: 82,
+    respirationBpm: 18,
+    temperatureC: 36.8,
+  })
   const bounds = await banner.evaluate(element => ({ width: element.clientWidth, scrollWidth: element.scrollWidth }))
   expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.width + 1)
 })

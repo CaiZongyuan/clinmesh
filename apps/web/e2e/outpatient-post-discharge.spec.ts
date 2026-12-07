@@ -89,6 +89,11 @@ test('出院患者从既有档案办理独立门诊问诊并读取有日期和�
   await page.getByLabel('主诉', { exact: true }).fill('冠脉介入出院后按约复诊，复查恢复情况。')
   await page.getByRole('group', { name: '分诊级别', exact: true }).getByRole('button', { name: '四级 · 非急症', exact: true }).click()
   await page.getByLabel('体温（°C）', { exact: true }).fill('36.7')
+  await page.getByLabel('脉搏（次/分）', { exact: true }).fill('76')
+  await page.getByLabel('呼吸（次/分）', { exact: true }).fill('17')
+  await page.getByLabel('收缩压（mmHg）', { exact: true }).fill('124')
+  await page.getByLabel('舒张压（mmHg）', { exact: true }).fill('76')
+  await page.getByLabel('血氧饱和度（%）', { exact: true }).fill('99')
   await page.getByRole('button', { name: '完成分诊', exact: true }).click()
   await expect(page.getByText('分诊完成', { exact: true })).toBeVisible()
 
@@ -96,6 +101,7 @@ test('出院患者从既有档案办理独立门诊问诊并读取有日期和�
   await signIn(page, app, 'doctor', '/consultation')
   await page.getByRole('tab', { name: '待诊', exact: true }).click()
   await page.getByText(patient.name, { exact: true }).first().click()
+  await expect(page.getByRole('region', { name: '当前患者', exact: true })).toContainText('体温 36.7℃ · 脉搏 76 · 呼吸 17 · 血压 124/76 · 血氧 99%')
   await page.getByRole('button', { name: '开始首诊', exact: true }).click()
   await openWorkspaceTab(page, '问诊记录')
   await expect(page.getByRole('textbox', { name: '向患者提问', exact: true })).toBeEditable()
@@ -103,6 +109,13 @@ test('出院患者从既有档案办理独立门诊问诊并读取有日期和�
   const outpatient = doctorQueue.items.find(item => item.encounterId === registered.encounterId)!
   const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${app.origin}/api/his/v1/doctor/cases/${outpatient.caseId}`)).json())
   expect(detail.patient.id).toBe(stay.patientId)
+  expect(detail.triage).toMatchObject({
+    bloodPressure: { diastolicMmHg: 76, systolicMmHg: 124 },
+    oxygenSaturationPct: 99,
+    pulseBpm: 76,
+    respirationBpm: 17,
+    temperatureC: 36.7,
+  })
   expect(detail.consultation).toMatchObject({ turns: [], version: 1 })
   expect(historyRequests).toEqual([])
 
