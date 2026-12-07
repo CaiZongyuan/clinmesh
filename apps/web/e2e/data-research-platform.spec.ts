@@ -103,7 +103,7 @@ test('end-to-end Data & Research Platform (M0-M6 & M8): /data 6th Space + 4-Engi
     await expect(researchRailBtn).toBeVisible({ timeout: 10_000 })
     await researchRailBtn.click()
     await expect(page.getByTestId('research-intelligence-workspace')).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByText('探索性科研知识（与临床规则隔离）')).toBeVisible()
+    await expect(page.getByTestId('radar-today-tab')).toBeVisible()
 
     // Switch to Projects & Bundles Studio tab
     await page.getByTestId('research-tab-projects').click()

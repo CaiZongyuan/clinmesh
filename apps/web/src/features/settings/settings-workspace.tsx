@@ -9,6 +9,8 @@ import { DevReflectionsSettingsPage } from './dev-reflections-settings-page.tsx'
 import { ModelUsageWorkspace } from './model-usage-workspace.tsx'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
 import { OpenArtifactSettingsPage } from './open-artifact-settings-page.tsx'
+import { RemindersSettingsPage } from './reminders-settings-page.tsx'
+import { SearchSourcesSettingsPage } from './search-sources-settings-page.tsx'
 import type { FontSizePreference } from '../../shell/preferences.ts'
 import { ShortcutsSettingsPage } from './shortcuts-settings-page.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -39,6 +41,14 @@ export function SettingsWorkspace({
 
   if (activeSection === 'modelsProvider') {
     return <ModelsSettingsPage locale={locale} session={session} />
+  }
+
+  if (activeSection === 'searchSources') {
+    return <SearchSourcesSettingsPage locale={locale} session={session} />
+  }
+
+  if (activeSection === 'remindersAndBriefs') {
+    return <RemindersSettingsPage locale={locale} session={session} />
   }
 
   if (activeSection === 'modelUsage') {

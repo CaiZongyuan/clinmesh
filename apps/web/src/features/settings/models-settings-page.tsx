@@ -7,7 +7,7 @@ import type {
 } from '@clinmesh/contracts/agent-sessions'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
-import { Button } from '@clinmesh/ui/components/button'
+import { Button, buttonVariants } from '@clinmesh/ui/components/button'
 import {
   Field,
   FieldDescription,
@@ -19,6 +19,7 @@ import {
 import { Input } from '@clinmesh/ui/components/input'
 import { Switch } from '@clinmesh/ui/components/switch'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
   CheckCircle2Icon,
   CircleAlertIcon,
@@ -49,7 +50,6 @@ import { WorkspaceCard, WorkspaceCardLayout } from '../../shell/workspace-card-l
 import { VoiceSettingsCard } from '../voice/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
-import { ResearchSourcesSettingsCard } from './research-sources-settings-card.tsx'
 
 const PROVIDER_ITEMS: Array<{ value: LiveLlmProviderKind; labelZh: string; labelEn: string }> = [
   { value: 'openai-compatible', labelZh: 'OpenAI 兼容接口（自定义 Base URL）', labelEn: 'OpenAI-compatible (custom Base URL)' },
@@ -75,7 +75,7 @@ const THINKING_MODE_ITEMS: Array<{ value: LlmThinkingMode; labelZh: string; labe
 
 export function ModelsSettingsPage({
   locale,
-  session,
+  session: _session,
 }: {
   locale: WorkspaceLocale
   session?: SessionContext | undefined
@@ -774,7 +774,23 @@ export function ModelsSettingsPage({
         </WorkspaceCard>
 
         <VoiceSettingsCard locale={locale} />
-        <ResearchSourcesSettingsCard locale={locale} session={session} />
+        <WorkspaceCard
+          description={locale === 'zh-CN'
+            ? '离线临床指南、PubMed / Europe PMC / Crossref、FDA 药品说明书、RSS 订阅与外部推送通道已统一整合至独立设置页。'
+            : 'Clinical guidelines, academic literature, open FDA drug labels, RSS feeds, and external webhooks are now managed in Search & Sources.'}
+          title={locale === 'zh-CN' ? '搜索与知识源' : 'Search & Knowledge Sources'}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">
+              {locale === 'zh-CN'
+                ? '按门诊问答与科研检索场景分别开关检索源，密钥仅保存在本机 0600 文件。'
+                : 'Toggle providers independently for clinical Q&A and research workflows.'}
+            </p>
+            <Link className={buttonVariants({ size: 'sm', variant: 'outline' })} to="/settings/search-sources">
+              {locale === 'zh-CN' ? '前往搜索与知识源设置' : 'Open Search & Sources'}
+            </Link>
+          </div>
+        </WorkspaceCard>
       </section>
     </WorkspaceCardLayout>
   )

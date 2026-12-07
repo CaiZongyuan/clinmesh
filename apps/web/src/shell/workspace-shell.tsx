@@ -82,6 +82,7 @@ import { useAppearance } from './appearance-context.tsx'
 import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import { GlobalCommandPalette } from './command-palette.tsx'
+import { InboxBellPopover } from './inbox-bell-popover.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
@@ -901,6 +902,12 @@ export function WorkspaceShell({
               ) : null}
             </Button>
           ) : null}
+          <InboxBellPopover
+            actorId={session.actor.actorId}
+            locale={locale}
+            onNavigate={path => handleNavigate(path)}
+            workspaceId={session.actor.workspaceId}
+          />
           <StandaloneDisplayButton locale={locale} />
           <UserMenu
             locale={locale}

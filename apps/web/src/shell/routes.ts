@@ -2,6 +2,7 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import {
   ActivityIcon,
+  BellIcon,
   BlocksIcon,
   BotIcon,
   ChartNoAxesCombinedIcon,
@@ -19,6 +20,7 @@ import {
   PaletteIcon,
   PillIcon,
   ReceiptTextIcon,
+  SearchIcon,
   StethoscopeIcon,
 } from 'lucide-react'
 
@@ -51,6 +53,8 @@ export const settingsRoutes = [
   { key: 'settingsGeneral', path: '/settings', icon: PaletteIcon },
   { key: 'settingsShortcuts', path: '/settings/shortcuts', icon: KeyboardIcon },
   { key: 'modelsProvider', path: '/settings/models', icon: CpuIcon },
+  { key: 'searchSources', path: '/settings/search-sources', icon: SearchIcon },
+  { key: 'remindersAndBriefs', path: '/settings/reminders', icon: BellIcon },
   { key: 'modelUsage', path: '/settings/model-usage', icon: ChartNoAxesCombinedIcon },
   { key: 'modulesAndPacks', path: '/settings/modules', icon: BlocksIcon },
   { key: 'artifactRemotes', path: '/settings/remotes', icon: CloudUploadIcon },
