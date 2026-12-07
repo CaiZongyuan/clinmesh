@@ -3,6 +3,11 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  agentSessionDetailSchema,
+  clinicalEntitiesResponseSchema,
+  LLM_RUNTIME_HEADERS,
+} from '@clinmesh/contracts/agent-sessions'
+import {
   apiErrorSchema,
   clinicalSignPreviewResponseSchema,
   confirmDiagnosisResponseSchema,
@@ -20,6 +25,8 @@ import {
   startVisitResponseSchema,
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { DEFAULT_ENABLED_MODULE_IDS } from '../src/modules/data-governance/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { satisfyOutpatientOrderPrerequisites, signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
 import {
@@ -43,7 +50,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
 
   afterEach(cleanup)
 
-  async function setupRuntime(prefix: string) {
+  async function setupRuntime(prefix: string, extra?: { withMirage?: boolean }) {
     const directory = await mkdtemp(join(tmpdir(), prefix))
     temporaryDirectories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -55,6 +62,9 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(directory, 'clinmesh.sqlite'),
       demoPassword: password,
+      ...(extra?.withMirage === true
+        ? { enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'agent-mirage'] as const }
+        : {}),
       investigationModel: 'fake-investigation-model',
       migrationMode: 'apply',
       patientPersonaModel: 'fake-persona-model',
@@ -868,5 +878,155 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
     expect(apiErrorSchema.parse(await otherSignAndComplete.json())).toMatchObject({
       error: { code: 'ROLE_NOT_ALLOWED' },
     })
+  })
+
+  it('propagates real actor identity to clinician assistant and Mirage so only the responsible doctor can read assigned case summaries', async () => {
+    const mirageExecSchema = z.object({
+      stdout: z.string(),
+      stderr: z.string(),
+      exitCode: z.number(),
+    })
+
+    const { password, runtime } = await setupRuntime('clinmesh-w0-2a-agent-read-', {
+      withMirage: true,
+    })
+    const triaged = await createTriagedCase(runtime, password)
+    const otherDoctorCookie = await selectAdditionalDoctorRole(runtime, password)
+
+    // Responsible doctor A accepts the visit and binds case responsibility.
+    const startResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${triaged.registration.encounterId}/actions/start-first-visit`,
+      {
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${triaged.registration.encounterId}`]: '2',
+            [`Task/${triaged.triage.doctorTaskId}`]: '1',
+          },
+          input: {},
+        }),
+        headers: commandHeaders(triaged.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(startResponse.status).toBe(200)
+
+    const ownerCaseDetail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${triaged.caseId}`,
+      { headers: { cookie: triaged.doctorCookie } },
+    )).json())
+    const patientName = ownerCaseDetail.patient.name
+    const chiefComplaint = ownerCaseDetail.triage?.chiefComplaint ?? ''
+    expect(patientName.length).toBeGreaterThan(0)
+    expect(chiefComplaint.length).toBeGreaterThan(0)
+
+    const execMirageSummary = async (cookie: string) => {
+      const response = await runtime.app.request('/api/agent/mirage/v1/exec', {
+        method: 'POST',
+        headers: {
+          cookie,
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          command: 'cat /clinical/read-view/summary.md',
+          caseId: triaged.caseId,
+          encounterId: triaged.registration.encounterId,
+        }),
+      })
+      expect(response.status).toBe(200)
+      return mirageExecSchema.parse(await response.json())
+    }
+
+    const waitForIdle = async (cookie: string, sessionId: string) => {
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const res = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+          headers: { cookie },
+        })
+        expect(res.status).toBe(200)
+        const detail = agentSessionDetailSchema.parse(await res.json())
+        if (detail.session.status !== 'running') return detail
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      throw new Error(`Timed out waiting for session ${sessionId} to become idle`)
+    }
+
+    // 1. Agent Mirage VFS read: responsible doctor A succeeds; non-responsible doctor B fails closed.
+    const ownerMirage = await execMirageSummary(triaged.doctorCookie)
+    expect(ownerMirage.exitCode).toBe(0)
+    expect(ownerMirage.stdout).toContain(patientName)
+    expect(ownerMirage.stdout).toContain(chiefComplaint)
+
+    const otherMirage = await execMirageSummary(otherDoctorCookie)
+    expect(otherMirage.exitCode).toBe(0)
+    expect(otherMirage.stdout).toContain('无法读取当前病例的医生可见摘要')
+    expect(otherMirage.stdout).not.toContain(patientName)
+    expect(otherMirage.stdout).not.toContain(chiefComplaint)
+
+    // 2. Clinical entities mention endpoint: responsible doctor A sees entities; doctor B gets empty list.
+    const entitiesUrl = `/api/agents/clinical-entities?encounterId=${encodeURIComponent(triaged.registration.encounterId)}&caseId=${encodeURIComponent(triaged.caseId)}`
+    const ownerEntities = clinicalEntitiesResponseSchema.parse(await (await runtime.app.request(entitiesUrl, {
+      headers: { cookie: triaged.doctorCookie },
+    })).json())
+    expect(ownerEntities.entities.length).toBeGreaterThan(0)
+
+    const otherEntities = clinicalEntitiesResponseSchema.parse(await (await runtime.app.request(entitiesUrl, {
+      headers: { cookie: otherDoctorCookie },
+    })).json())
+    expect(otherEntities.entities).toHaveLength(0)
+
+    // 3. Clinician Assistant session & read_visible_case_summary tool: responsible doctor A reads real summary; doctor B is denied.
+    const createAssistantSession = async (cookie: string) => {
+      const res = await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: {
+          cookie,
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          caseId: triaged.caseId,
+          encounterId: triaged.registration.encounterId,
+        }),
+      })
+      expect(res.status).toBe(201)
+      return agentSessionDetailSchema.parse(await res.json())
+    }
+
+    const sendMockSummaryPrompt = async (cookie: string, sessionId: string) => {
+      const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          cookie,
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        },
+        body: JSON.stringify({ content: '请帮我整理当前病例摘要' }),
+      })
+      expect(sendRes.status).toBe(202)
+      return waitForIdle(cookie, sessionId)
+    }
+
+    const ownerSession = await createAssistantSession(triaged.doctorCookie)
+    expect(ownerSession.session.patientName).toBe(patientName)
+    const ownerIdle = await sendMockSummaryPrompt(triaged.doctorCookie, ownerSession.session.sessionId)
+    const ownerToolOutputs = ownerIdle.messages
+      .flatMap(message => message.blocks)
+      .flatMap(block => (block.type === 'tool-call' && block.name === 'read_visible_case_summary' ? [block.output ?? ''] : []))
+      .join('\n')
+    expect(ownerToolOutputs).toContain(patientName)
+    expect(ownerToolOutputs).toContain(chiefComplaint)
+
+    const otherSession = await createAssistantSession(otherDoctorCookie)
+    expect(otherSession.session.patientName).toBeNull()
+    const otherIdle = await sendMockSummaryPrompt(otherDoctorCookie, otherSession.session.sessionId)
+    const otherToolOutputs = otherIdle.messages
+      .flatMap(message => message.blocks)
+      .flatMap(block => (block.type === 'tool-call' && block.name === 'read_visible_case_summary' ? [block.output ?? ''] : []))
+      .join('\n')
+    expect(otherToolOutputs).toContain('无法读取当前病例的医生可见摘要')
+    expect(otherToolOutputs).not.toContain(patientName)
+    expect(otherToolOutputs).not.toContain(chiefComplaint)
   })
 })

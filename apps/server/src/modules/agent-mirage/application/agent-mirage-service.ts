@@ -394,6 +394,10 @@ export class AgentMirageService implements AgentMiragePort {
       roleCode: actor.roleCode,
       encounterId: parsedRequest.encounterId ?? null,
       caseId: parsedRequest.caseId ?? null,
+      actorId: actor.actorId,
+      practitionerId: actor.practitionerId ?? null,
+      practitionerRoleId: actor.practitionerRoleId ?? null,
+      scenarioRunId: actor.scenarioRunId,
     }
 
     const isAdmin = actor.roleCode === 'administrator'
