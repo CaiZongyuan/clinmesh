@@ -72,11 +72,45 @@ import type {
   DraftAssistResponse,
 } from '@clinmesh/contracts/virtual-patient'
 import type {
+  ActorInboxItem,
+  ActorInboxState,
   AutomationSchedule,
   CreateAutomationScheduleRequest,
 } from '@clinmesh/contracts/automation'
 import type {
+  MosaicQueryRequest,
+  MosaicQueryResponse,
+  PerspectiveVirtualRequest,
+  PerspectiveVirtualResponse,
+} from '@clinmesh/contracts/analytics'
+import type {
+  CancelComputeJobResponse,
+  ComputeJobLogBatch,
+  ComputeJobSpecInput,
+  ComputeLogStream,
+  ComputeProvidersResponse,
+  GetComputeJobResponse,
+  ListComputeJobsQuery,
+  ListComputeJobsResponse,
+  SubmitComputeJobResponse,
+} from '@clinmesh/contracts/compute-job'
+import type {
+  TrajectoryDetail,
+  TrajectoryListResponse,
+} from '@clinmesh/contracts/clinical-trajectory'
+import type {
+  ExportPatientRecordRequest,
+  PatientRecordListResponse,
+  PatientRecordSnapshotDetail,
+} from '@clinmesh/contracts/patient-record'
+import type {
+  ActorFeedStatus,
   ContentRightsEvaluationResult,
+  CreateResearchSubscriptionRequest,
+  ResearchActorFeedItem,
+  ResearchDigest,
+  ResearchPushMode,
+  ResearchSubscription,
   RetrievalIdentifiers,
   RetrievalItem,
   RetrievalProviderId,
@@ -87,7 +121,10 @@ import type {
   AcademicApiSourceKind,
   CreateEvidenceRecordRequest,
   EvidenceRecord,
+  LlmWikiPage,
+  LlmWikiSearchHit,
   UnifiedResearchSearchResult,
+  UpsertLlmWikiPageRequest,
 } from '@clinmesh/contracts/research'
 import type {
   CreateResearchExperimentRequest,
@@ -768,6 +805,20 @@ export interface AgentDataStudioToolBridgePort {
     actor: AgentDataStudioActor,
     input: DraftAssistRequest,
   ): Promise<DraftAssistResponse>
+  executePerspectiveVirtual?(
+    actor: AgentDataStudioActor,
+    input: PerspectiveVirtualRequest,
+  ): Promise<PerspectiveVirtualResponse>
+  executeMosaicQuery?(
+    actor: AgentDataStudioActor,
+    input: MosaicQueryRequest,
+  ): Promise<MosaicQueryResponse>
+  listDataSources?(
+    actor: AgentDataStudioActor,
+  ): Promise<unknown> | unknown
+  getWorkspacePolicy?(
+    actor: AgentDataStudioActor,
+  ): Promise<unknown> | unknown
 }
 
 export interface AgentResearchStudioActor {
@@ -851,6 +902,117 @@ export interface AgentResearchStudioToolBridgePort {
     actor: AgentResearchStudioActor,
     experimentId: string,
   ): Promise<ResearchOpenArtifactHandoffResponse>
+  // Radar & LLM Wiki optional bridge methods
+  listRadarFeed?(
+    actor: AgentResearchStudioActor,
+    options?: { readonly status?: ActorFeedStatus | 'all' | undefined; readonly limit?: number | undefined },
+  ): readonly ResearchActorFeedItem[] | Promise<readonly ResearchActorFeedItem[]>
+  listRadarSubscriptions?(
+    actor: AgentResearchStudioActor,
+  ): readonly ResearchSubscription[] | Promise<readonly ResearchSubscription[]>
+  createRadarSubscription?(
+    actor: AgentResearchStudioActor,
+    input: CreateResearchSubscriptionRequest,
+  ): ResearchSubscription | Promise<ResearchSubscription>
+  updateRadarSubscription?(
+    actor: AgentResearchStudioActor,
+    subscriptionId: string,
+    patch: {
+      readonly enabled?: boolean | undefined
+      readonly pushMode?: ResearchPushMode | undefined
+      readonly filterKeywords?: readonly string[] | undefined
+      readonly cadence?: string | undefined
+    },
+  ): ResearchSubscription | Promise<ResearchSubscription>
+  deleteRadarSubscription?(
+    actor: AgentResearchStudioActor,
+    subscriptionId: string,
+  ): { readonly deleted: boolean; readonly subscriptionId: string } | Promise<{ readonly deleted: boolean; readonly subscriptionId: string }>
+  listRadarDigests?(
+    actor: AgentResearchStudioActor,
+  ): readonly ResearchDigest[] | Promise<readonly ResearchDigest[]>
+  generateRadarDigest?(
+    actor: AgentResearchStudioActor,
+    period: 'daily' | 'weekly',
+  ): Promise<ResearchDigest>
+  listWikiPages?(
+    actor: AgentResearchStudioActor,
+    query?: string,
+  ): { readonly pages: readonly LlmWikiPage[]; readonly hits?: readonly LlmWikiSearchHit[] | undefined } | Promise<{ readonly pages: readonly LlmWikiPage[]; readonly hits?: readonly LlmWikiSearchHit[] | undefined }>
+  getWikiPage?(
+    actor: AgentResearchStudioActor,
+    slug: string,
+  ): LlmWikiPage | Promise<LlmWikiPage>
+  upsertWikiPage?(
+    actor: AgentResearchStudioActor,
+    slug: string,
+    input: UpsertLlmWikiPageRequest,
+  ): LlmWikiPage | Promise<LlmWikiPage>
+}
+
+export interface AgentComputeActor {
+  readonly actorId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly roleCode: string
+}
+
+export interface AgentComputeToolBridgePort {
+  listProviders(actor: AgentComputeActor): Promise<ComputeProvidersResponse>
+  listJobs(actor: AgentComputeActor, query?: ListComputeJobsQuery): ListComputeJobsResponse
+  getJob(actor: AgentComputeActor, jobId: string): GetComputeJobResponse
+  getJobLogs(
+    actor: AgentComputeActor,
+    jobId: string,
+    options?: { readonly cursor?: number; readonly limit?: number; readonly stream?: ComputeLogStream },
+  ): Promise<ComputeJobLogBatch>
+  submitJob(
+    actor: AgentComputeActor,
+    spec: ComputeJobSpecInput,
+    options?: { readonly waitForCompletion?: boolean },
+  ): Promise<SubmitComputeJobResponse>
+  cancelJob(actor: AgentComputeActor, jobId: string): Promise<CancelComputeJobResponse>
+}
+
+export interface AgentClinicalDataActor {
+  readonly actorId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly roleCode: string
+  readonly patientId?: string | null | undefined
+  readonly encounterId?: string | null | undefined
+}
+
+export interface AgentClinicalDataToolBridgePort {
+  listPatientRecords(
+    actor: AgentClinicalDataActor,
+    filter?: {
+      readonly patientId?: string | undefined
+      readonly encounterId?: string | undefined
+      readonly sourceEpoch?: string | undefined
+    },
+  ): PatientRecordListResponse
+  inspectPatientRecord(
+    actor: AgentClinicalDataActor,
+    exportId: string,
+  ): Promise<PatientRecordSnapshotDetail>
+  exportPatientRecord(
+    actor: AgentClinicalDataActor,
+    input: ExportPatientRecordRequest,
+  ): Promise<PatientRecordSnapshotDetail>
+  listTrajectories(
+    actor: AgentClinicalDataActor,
+    filter?: {
+      readonly runId?: string | undefined
+      readonly patientId?: string | undefined
+      readonly encounterId?: string | undefined
+      readonly sourceEpoch?: string | undefined
+    },
+  ): TrajectoryListResponse
+  inspectTrajectory(
+    actor: AgentClinicalDataActor,
+    exportId: string,
+  ): Promise<TrajectoryDetail>
 }
 
 export interface AgentSessionsRouterPort {
@@ -923,6 +1085,8 @@ export interface AgentSessionsRouterPort {
   attachResearchStudioBridge?(bridge: AgentResearchStudioToolBridgePort | undefined): void
   attachRetrievalBridge?(bridge: AgentRetrievalToolBridgePort | undefined): void
   attachAutomationBridge?(bridge: AgentAutomationToolBridgePort | undefined): void
+  attachComputeBridge?(bridge: AgentComputeToolBridgePort | undefined): void
+  attachClinicalDataBridge?(bridge: AgentClinicalDataToolBridgePort | undefined): void
   close(): Promise<void>
 }
 
@@ -1064,6 +1228,38 @@ export interface AgentAutomationToolBridgePort {
     actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
     input: CreateAutomationScheduleRequest,
   ): AutomationSchedule
+  listSchedules?(
+    workspaceId: string,
+    options?: { readonly actorId?: string | undefined },
+  ): readonly AutomationSchedule[]
+  pauseSchedule?(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    scheduleId: string,
+  ): AutomationSchedule
+  resumeSchedule?(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    scheduleId: string,
+  ): AutomationSchedule
+  deleteSchedule?(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    scheduleId: string,
+  ): { readonly deleted: boolean; readonly scheduleId: string }
+  listInbox?(
+    workspaceId: string,
+    actorId: string,
+    options?: { readonly state?: ActorInboxState | 'all' | undefined; readonly limit?: number | undefined },
+  ): readonly ActorInboxItem[]
+  unreadInboxCount?(workspaceId: string, actorId: string): number
+  markInboxState?(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    inboxItemId: string,
+    state: ActorInboxState,
+  ): ActorInboxItem
+  snoozeInboxItem?(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    inboxItemId: string,
+    minutes: number,
+  ): ActorInboxItem
 }
 
 export interface AgentRuntimePort {
@@ -1081,6 +1277,8 @@ export interface AgentRuntimePort {
   attachResearchStudioBridge?(bridge: AgentResearchStudioToolBridgePort | undefined): void
   attachRetrievalBridge?(bridge: AgentRetrievalToolBridgePort | undefined): void
   attachAutomationBridge?(bridge: AgentAutomationToolBridgePort | undefined): void
+  attachComputeBridge?(bridge: AgentComputeToolBridgePort | undefined): void
+  attachClinicalDataBridge?(bridge: AgentClinicalDataToolBridgePort | undefined): void
   close(): Promise<void>
 }
 

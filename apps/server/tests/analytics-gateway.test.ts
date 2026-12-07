@@ -1484,6 +1484,9 @@ describe('L3 Analytics Gateway, DuckDB Neo Read/Write Split, Perspective & Mosai
         'data_profile',
         'virtual_patient_draft',
         'explorer_generate_view',
+        'data_query_preview',
+        'data_list_sources',
+        'data_get_policy',
       ])
 
       const toolByName = new Map(bundle.tools.map(t => [t.name, t]))

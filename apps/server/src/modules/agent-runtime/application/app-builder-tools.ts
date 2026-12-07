@@ -139,6 +139,7 @@ export function createAppBuilderToolsBundle(options: {
       required: ['appId'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {
@@ -228,6 +229,7 @@ export function createAppBuilderToolsBundle(options: {
       required: ['appId', 'manifest'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'unsafe',
     execute: async (raw, api) => {
@@ -275,6 +277,7 @@ export function createAppBuilderToolsBundle(options: {
       required: ['appId'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {
@@ -300,6 +303,7 @@ export function createAppBuilderToolsBundle(options: {
       required: ['sourceFiles'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {

@@ -36,8 +36,20 @@ import {
   type ToolRegistration,
   type ToolSlot,
 } from '@earendil-works/pi-durable'
-import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search'
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
+import { createPlatformToolSearchExtension } from './platform-tool-search.ts'
+import {
+  createComputeToolsBundle,
+  type ComputeToolsBundle,
+} from './compute-tools.ts'
+import {
+  createClinicalDataToolsBundle,
+  type ClinicalDataToolsBundle,
+} from './clinical-data-tools.ts'
+import {
+  createResearchRadarWikiToolsBundle,
+  type ResearchRadarWikiToolsBundle,
+} from './research-radar-wiki-tools.ts'
 import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import {
@@ -192,6 +204,8 @@ import {
   ArtifactServiceError,
   type AgentApplicationsToolBridgePort,
   type AgentAutomationToolBridgePort,
+  type AgentClinicalDataToolBridgePort,
+  type AgentComputeToolBridgePort,
   type AgentDataStudioToolBridgePort,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
@@ -1246,7 +1260,10 @@ export class AgentSessionService {
   readonly #appBuilderBundle: AppBuilderToolsBundle
   readonly #dataStudioBundle: DataStudioToolsBundle
   readonly #researchStudioBundle: ResearchStudioToolsBundle
+  readonly #researchRadarWikiBundle: ResearchRadarWikiToolsBundle
   readonly #retrievalAutomationBundle: RetrievalAutomationToolsBundle
+  readonly #computeBundle: ComputeToolsBundle
+  readonly #clinicalDataBundle: ClinicalDataToolsBundle
   readonly #devReflection: DevReflectionRuntime
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
@@ -1256,6 +1273,8 @@ export class AgentSessionService {
   readonly #researchStudioBridgeRef: { current?: AgentResearchStudioToolBridgePort | undefined }
   readonly #retrievalBridgeRef: { current?: AgentRetrievalToolBridgePort | undefined }
   readonly #automationBridgeRef: { current?: AgentAutomationToolBridgePort | undefined }
+  readonly #computeBridgeRef: { current?: AgentComputeToolBridgePort | undefined }
+  readonly #clinicalDataBridgeRef: { current?: AgentClinicalDataToolBridgePort | undefined }
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
@@ -1291,7 +1310,10 @@ export class AgentSessionService {
     appBuilderBundle: AppBuilderToolsBundle,
     dataStudioBundle: DataStudioToolsBundle,
     researchStudioBundle: ResearchStudioToolsBundle,
+    researchRadarWikiBundle: ResearchRadarWikiToolsBundle,
     retrievalAutomationBundle: RetrievalAutomationToolsBundle,
+    computeBundle: ComputeToolsBundle,
+    clinicalDataBundle: ClinicalDataToolsBundle,
     devReflection: DevReflectionRuntime,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
@@ -1301,6 +1323,8 @@ export class AgentSessionService {
     researchStudioBridgeRef: { current?: AgentResearchStudioToolBridgePort | undefined },
     retrievalBridgeRef: { current?: AgentRetrievalToolBridgePort | undefined },
     automationBridgeRef: { current?: AgentAutomationToolBridgePort | undefined },
+    computeBridgeRef: { current?: AgentComputeToolBridgePort | undefined },
+    clinicalDataBridgeRef: { current?: AgentClinicalDataToolBridgePort | undefined },
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
@@ -1327,7 +1351,10 @@ export class AgentSessionService {
     this.#appBuilderBundle = appBuilderBundle
     this.#dataStudioBundle = dataStudioBundle
     this.#researchStudioBundle = researchStudioBundle
+    this.#researchRadarWikiBundle = researchRadarWikiBundle
     this.#retrievalAutomationBundle = retrievalAutomationBundle
+    this.#computeBundle = computeBundle
+    this.#clinicalDataBundle = clinicalDataBundle
     this.#devReflection = devReflection
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
@@ -1337,6 +1364,8 @@ export class AgentSessionService {
     this.#researchStudioBridgeRef = researchStudioBridgeRef
     this.#retrievalBridgeRef = retrievalBridgeRef
     this.#automationBridgeRef = automationBridgeRef
+    this.#computeBridgeRef = computeBridgeRef
+    this.#clinicalDataBridgeRef = clinicalDataBridgeRef
     this.#hisAuthByConversation = hisAuthByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
@@ -1438,17 +1467,66 @@ export class AgentSessionService {
             roleCode: liveActor?.roleCode ?? meta.roleCode,
           }
         },
+        assertLlmEgressAllowed: async (conversationId, datasetKey, classification) => {
+          if (options.policyGateway === undefined || harnessRef === undefined) return
+          if (classification === 'synthetic' || classification === 'public-deidentified') return
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
+          const providerDoc = await harnessRef.snapshot(ProviderDoc, conversationId, BACKGROUND_CONTEXT)
+          const activeTurn = providerDoc?.sessionId !== undefined
+            ? options.providers.peekActiveTurnConfig(providerDoc.sessionId)
+            : undefined
+          if (!meta || !activeTurn) return
+          const liveActor = activeActorContextByConversation.get(conversationId)
+          const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId ?? 'unknown'
+          const assetId = datasetKey.includes('@') ? datasetKey.slice(0, datasetKey.indexOf('@')) : datasetKey
+          assertAgentAssetEgressAllowed({
+            workspaceId: liveActor?.workspaceId ?? meta.workspaceId,
+            actorId,
+            provider: activeTurn,
+            asset: { assetId },
+            policyGateway: options.policyGateway,
+          })
+        },
       })
+
+      const resolveResearchActor = async (conversationId: ConversationId) => {
+        if (harnessRef === undefined) {
+          throw new Error('AGENT_SESSION_NOT_READY')
+        }
+        const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
+        if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
+          throw new Error('RESEARCH_FORBIDDEN: 仅临床助手会话可调用科研工作室工具。')
+        }
+        const liveActor = activeActorContextByConversation.get(conversationId)
+        const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
+        return {
+          actorId: actorId || 'unknown',
+          workspaceId: liveActor?.workspaceId ?? meta.workspaceId,
+          epoch: liveActor?.epoch ?? meta.epoch,
+          roleCode: liveActor?.roleCode ?? meta.roleCode,
+        }
+      }
 
       const researchStudioBundle = createResearchStudioToolsBundle({
         bridgeRef: researchStudioBridgeRef,
+        resolveActor: resolveResearchActor,
+      })
+
+      const researchRadarWikiBundle = createResearchRadarWikiToolsBundle({
+        bridgeRef: researchStudioBridgeRef,
+        resolveActor: resolveResearchActor,
+      })
+
+      const computeBridgeRef: { current?: AgentComputeToolBridgePort | undefined } = {}
+      const computeBundle = createComputeToolsBundle({
+        bridgeRef: computeBridgeRef,
         resolveActor: async (conversationId) => {
           if (harnessRef === undefined) {
             throw new Error('AGENT_SESSION_NOT_READY')
           }
           const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
           if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
-            throw new Error('RESEARCH_FORBIDDEN: 仅临床助手会话可调用科研工作室工具。')
+            throw new Error('COMPUTE_FORBIDDEN: 仅临床助手会话可调用计算作业工具。')
           }
           const liveActor = activeActorContextByConversation.get(conversationId)
           const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
@@ -1457,6 +1535,30 @@ export class AgentSessionService {
             workspaceId: liveActor?.workspaceId ?? meta.workspaceId,
             epoch: liveActor?.epoch ?? meta.epoch,
             roleCode: liveActor?.roleCode ?? meta.roleCode,
+          }
+        },
+      })
+
+      const clinicalDataBridgeRef: { current?: AgentClinicalDataToolBridgePort | undefined } = {}
+      const clinicalDataBundle = createClinicalDataToolsBundle({
+        bridgeRef: clinicalDataBridgeRef,
+        resolveActor: async (conversationId) => {
+          if (harnessRef === undefined) {
+            throw new Error('AGENT_SESSION_NOT_READY')
+          }
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
+          if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
+            throw new Error('CLINICAL_DATA_FORBIDDEN: 仅临床助手会话可调用病历快照与轨迹工具。')
+          }
+          const liveActor = activeActorContextByConversation.get(conversationId)
+          const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
+          return {
+            actorId: actorId || 'unknown',
+            workspaceId: liveActor?.workspaceId ?? meta.workspaceId,
+            epoch: liveActor?.epoch ?? meta.epoch,
+            roleCode: liveActor?.roleCode ?? meta.roleCode,
+            patientId: meta.patientId,
+            encounterId: meta.encounterId,
           }
         },
       })
@@ -1828,7 +1930,7 @@ export class AgentSessionService {
       readVitalTrendsTool,
       proposeClinicianPreferenceTool,
     ]
-    const toolSearchExtension = createToolSearchExtension()
+    const toolSearchExtension = createPlatformToolSearchExtension()
     const codemodeSandbox = new CodemodeSandbox()
     const codemodeExtension = createCodemodeExtension({
       sandbox: codemodeSandbox,
@@ -1855,7 +1957,10 @@ export class AgentSessionService {
       appBuilderBundle.extension,
       dataStudioBundle.extension,
       researchStudioBundle.extension,
+      researchRadarWikiBundle.extension,
       retrievalAutomationBundle.extension,
+      computeBundle.extension,
+      clinicalDataBundle.extension,
     ]) {
       registry.install(ext)
     }
@@ -1921,7 +2026,10 @@ export class AgentSessionService {
         appBuilderBundle,
         dataStudioBundle,
         researchStudioBundle,
+        researchRadarWikiBundle,
         retrievalAutomationBundle,
+        computeBundle,
+        clinicalDataBundle,
         devReflection,
         httpDispatcherRef,
         mirageBridgeRef,
@@ -1931,6 +2039,8 @@ export class AgentSessionService {
         researchStudioBridgeRef,
         retrievalBridgeRef,
         automationBridgeRef,
+        computeBridgeRef,
+        clinicalDataBridgeRef,
         hisAuthByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
@@ -1980,6 +2090,14 @@ export class AgentSessionService {
     this.#automationBridgeRef.current = bridge
   }
 
+  attachComputeBridge(bridge: AgentComputeToolBridgePort | undefined): void {
+    this.#computeBridgeRef.current = bridge
+  }
+
+  attachClinicalDataBridge(bridge: AgentClinicalDataToolBridgePort | undefined): void {
+    this.#clinicalDataBridgeRef.current = bridge
+  }
+
   #clinicianAgentConfig(
     meta: StoredSessionMeta,
     approvedMemories: readonly StoredClinicianMemoryItem[],
@@ -2009,7 +2127,7 @@ export class AgentSessionService {
       && ANALYTICS_ALLOWED_ROLES.has(meta.roleCode)
     const dataStudioTools = dataStudioActive
       ? this.#dataStudioBundle.tools.filter(
-          tool => tool.name !== 'virtual_patient_draft' || meta.roleCode === 'administrator',
+          tool => (tool.name !== 'virtual_patient_draft' && tool.name !== 'data_list_sources') || meta.roleCode === 'administrator',
         )
       : []
     const researchStudioActive = this.#researchStudioBridgeRef.current !== undefined
@@ -2024,8 +2142,20 @@ export class AgentSessionService {
           ) || researchMutationAllowed,
         )
       : []
+    const researchRadarWikiTools = researchStudioActive
+      ? this.#researchRadarWikiBundle.tools.filter(
+          tool => (
+            tool.name !== 'research_radar_generate_digest'
+            && tool.name !== 'research_wiki_upsert'
+          ) || researchMutationAllowed,
+        )
+      : []
     const retrievalActive = this.#retrievalBridgeRef.current !== undefined
     const automationActive = this.#automationBridgeRef.current !== undefined
+    const computeActive = this.#computeBridgeRef.current !== undefined
+      && (meta.roleCode === 'administrator' || meta.roleCode === 'outpatient-doctor' || meta.roleCode === 'inpatient-doctor' || meta.roleCode === 'medical-records')
+    const clinicalDataActive = this.#clinicalDataBridgeRef.current !== undefined
+      && (meta.roleCode === 'administrator' || meta.roleCode === 'outpatient-doctor' || meta.roleCode === 'inpatient-doctor' || meta.roleCode === 'medical-records' || meta.roleCode === 'triage-nurse' || meta.roleCode === 'ward-nurse')
     const allowedTools: ToolRegistration[] = [
       ...this.#baseAssistantTools,
       ...this.#toolSearchTools,
@@ -2042,8 +2172,11 @@ export class AgentSessionService {
       ...(appBuilderActive ? this.#appBuilderBundle.tools : []),
       ...dataStudioTools,
       ...researchStudioTools,
+      ...researchRadarWikiTools,
       ...(retrievalActive ? this.#retrievalAutomationBundle.retrievalTools : []),
       ...(automationActive ? this.#retrievalAutomationBundle.automationTools : []),
+      ...(computeActive ? this.#computeBundle.tools : []),
+      ...(clinicalDataActive ? this.#clinicalDataBundle.tools : []),
       ...roleHisTools,
     ]
     const extensions: readonly Extension[] = [
@@ -2056,8 +2189,10 @@ export class AgentSessionService {
       ...(lakehouseActive ? [this.#optionalExplorationBundle.lakehouseExtension] : []),
       ...(appBuilderActive ? [this.#appBuilderBundle.extension] : []),
       ...(dataStudioActive ? [this.#dataStudioBundle.extension] : []),
-      ...(researchStudioActive ? [this.#researchStudioBundle.extension] : []),
+      ...(researchStudioActive ? [this.#researchStudioBundle.extension, this.#researchRadarWikiBundle.extension] : []),
       ...(retrievalActive || automationActive ? [this.#retrievalAutomationBundle.extension] : []),
+      ...(computeActive ? [this.#computeBundle.extension] : []),
+      ...(clinicalDataActive ? [this.#clinicalDataBundle.extension] : []),
     ]
     const presentationGuidance = presentationActive
       ? [
@@ -2077,8 +2212,15 @@ export class AgentSessionService {
         ? [this.#dataStudioBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]
         : []),
       ...(researchStudioActive
-        ? [this.#researchStudioBundle.buildSystemPromptGuidance({ canMutate: researchMutationAllowed })]
+        ? [
+            this.#researchStudioBundle.buildSystemPromptGuidance({ canMutate: researchMutationAllowed }),
+            this.#researchRadarWikiBundle.buildSystemPromptGuidance({ canMutate: researchMutationAllowed }),
+          ]
         : []),
+      ...(computeActive
+        ? [this.#computeBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]
+        : []),
+      ...(clinicalDataActive ? [this.#clinicalDataBundle.buildSystemPromptGuidance()] : []),
       ...(retrievalGuidance.length > 0 ? [retrievalGuidance] : []),
     ]
     const domainToolsGuidance = domainGuidanceParts.length > 0

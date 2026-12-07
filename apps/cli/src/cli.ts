@@ -31,6 +31,9 @@ import { registerClinicalDataCommands } from './clinical-data-cli.ts'
 import { registerComputeCommands } from './compute-cli.ts'
 import { registerResearchCommands } from './research-cli.ts'
 import { registerRetrievalAndRadarCommands } from './retrieval-cli.ts'
+import { registerAppsCommands } from './apps-cli.ts'
+import { registerAnalyticsCommands } from './analytics-cli.ts'
+import { registerAutomationCommands } from './automation-cli.ts'
 
 interface WritableStream {
   write(chunk: string): unknown
@@ -359,7 +362,7 @@ async function humanRequest<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
   dependencies: CliDependencies | undefined,
-  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST' | 'DELETE' },
+  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' },
 ): Promise<z.infer<Schema>> {
   assertHumanMode(dependencies)
   const profile = await profileStore(dependencies).load(profileName)
@@ -368,7 +371,7 @@ async function humanRequest<Schema extends z.ZodType>(
   }
   const request = dependencies?.fetch ?? globalThis.fetch
   const mutation = options.method !== 'GET'
-  const hasBody = options.method === 'POST' && options.body !== undefined
+  const hasBody = (options.method === 'POST' || options.method === 'PUT' || options.method === 'PATCH') && options.body !== undefined
   const execution = options.idempotencyKey === undefined
     ? undefined
     : { idempotencyKey: options.idempotencyKey }
@@ -406,6 +409,34 @@ async function humanMutation<Schema extends z.ZodType>(
     body,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     method: 'POST',
+  })
+}
+
+async function humanPut<Schema extends z.ZodType>(
+  profileName: string,
+  operationId: string,
+  path: string,
+  body: unknown,
+  schema: Schema,
+  dependencies: CliDependencies | undefined,
+): Promise<z.infer<Schema>> {
+  return humanRequest(profileName, operationId, path, schema, dependencies, {
+    body,
+    method: 'PUT',
+  })
+}
+
+async function humanPatch<Schema extends z.ZodType>(
+  profileName: string,
+  operationId: string,
+  path: string,
+  body: unknown,
+  schema: Schema,
+  dependencies: CliDependencies | undefined,
+): Promise<z.infer<Schema>> {
+  return humanRequest(profileName, operationId, path, schema, dependencies, {
+    body,
+    method: 'PATCH',
   })
 }
 
@@ -954,6 +985,34 @@ export function createCliProgram(
       schema,
       dependencies,
     ),
+    humanPut: <Schema extends z.ZodType>(
+      profileName: string,
+      operationId: string,
+      path: string,
+      body: unknown,
+      schema: Schema,
+    ) => humanPut(
+      profileName,
+      operationId,
+      path,
+      body,
+      schema,
+      dependencies,
+    ),
+    humanPatch: <Schema extends z.ZodType>(
+      profileName: string,
+      operationId: string,
+      path: string,
+      body: unknown,
+      schema: Schema,
+    ) => humanPatch(
+      profileName,
+      operationId,
+      path,
+      body,
+      schema,
+      dependencies,
+    ),
     humanDelete: <Schema extends z.ZodType>(
       profileName: string,
       operationId: string,
@@ -966,6 +1025,7 @@ export function createCliProgram(
       schema,
       dependencies,
     ),
+    readStructuredInput: (source: string) => readStructuredInput(source, dependencies ?? {}),
     ...(dependencies?.cwd === undefined ? {} : { cwd: dependencies.cwd }),
     ...(dependencies?.readStdin === undefined ? {} : { readStdin: dependencies.readStdin }),
     writeSuccess,
@@ -976,6 +1036,9 @@ export function createCliProgram(
   registerComputeCommands(program, governanceBridge)
   registerResearchCommands(program, governanceBridge)
   registerRetrievalAndRadarCommands(program, governanceBridge)
+  registerAppsCommands(program, governanceBridge)
+  registerAnalyticsCommands(program, governanceBridge)
+  registerAutomationCommands(program, governanceBridge)
 
   for (const operation of listHisOperations()) {
     registerOperation(program, operation, writeSuccess, dependencies)

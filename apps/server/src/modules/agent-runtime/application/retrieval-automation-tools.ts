@@ -1,4 +1,5 @@
 import {
+  actorInboxStateSchema,
   automationCadenceKindSchema,
   type AutomationSchedule,
   type CreateAutomationScheduleRequest,
@@ -57,7 +58,7 @@ export function buildRetrievalAutomationGuidance(options: {
   if (options.automationActive) {
     lines.push(
       '## 医生定时提醒与前沿简报调度',
-      '- 当医生用自然语言要求定时提醒或定期简报（如「每天早上8点发一份卒中前沿简报」「明天上午提醒我复查凝血功能」）时，调用 `automation_schedule_create` 创建持久化定时任务，并清晰反馈已设定的触发频率与提醒方式。',
+      '- 当医生要求定时提醒或定期简报时，直接调用 `automation_schedule_create` 创建持久化定时任务；如需查看/暂停/恢复/删除定时任务或处理待办收件箱（标记已读/忽略/延后），调用 `tool_search({ domain: "automation" })` 装载全部调度与收件箱工具。',
     )
   }
   return lines.join('\n')
@@ -98,6 +99,22 @@ const createScheduleArgsSchema = z.object({
   payload: z.record(z.string(), z.unknown()).optional(),
 }).strict()
 
+const toggleScheduleArgsSchema = z.object({
+  scheduleId: z.string().trim().min(1).max(128),
+  action: z.enum(['pause', 'resume', 'delete']),
+}).strict()
+
+const listInboxArgsSchema = z.object({
+  state: z.union([actorInboxStateSchema, z.literal('all')]).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+}).strict()
+
+const ackInboxArgsSchema = z.object({
+  inboxItemId: z.string().trim().min(1).max(128),
+  action: z.enum(['read', 'dismiss', 'snooze']),
+  snoozeMinutes: z.number().int().min(5).max(10_080).optional(),
+}).strict()
+
 export function createRetrievalAutomationToolsBundle(options: {
   readonly retrievalBridgeRef: { readonly current?: AgentRetrievalToolBridgePort | undefined }
   readonly automationBridgeRef: { readonly current?: AgentAutomationToolBridgePort | undefined }
@@ -118,6 +135,8 @@ export function createRetrievalAutomationToolsBundle(options: {
       required: ['query'],
       additionalProperties: false,
     } as const,
+    callers: ['model'],
+    replay: 'safe',
     execute: async (rawArgs, api) => {
       const bridge = options.retrievalBridgeRef.current
       if (!bridge) {
@@ -155,6 +174,9 @@ export function createRetrievalAutomationToolsBundle(options: {
       },
       additionalProperties: false,
     } as const,
+    deferred: true,
+    callers: ['model'],
+    replay: 'safe',
     execute: async (rawArgs, api) => {
       const bridge = options.retrievalBridgeRef.current
       if (!bridge) {
@@ -185,6 +207,9 @@ export function createRetrievalAutomationToolsBundle(options: {
       },
       additionalProperties: false,
     } as const,
+    deferred: true,
+    callers: ['model'],
+    replay: 'unsafe',
     execute: async (rawArgs, api) => {
       const bridge = options.retrievalBridgeRef.current
       if (!bridge) {
@@ -220,6 +245,9 @@ export function createRetrievalAutomationToolsBundle(options: {
       required: ['itemId'],
       additionalProperties: false,
     } as const,
+    deferred: true,
+    callers: ['model'],
+    replay: 'safe',
     execute: async (rawArgs, api) => {
       const bridge = options.retrievalBridgeRef.current
       if (!bridge) {
@@ -259,6 +287,8 @@ export function createRetrievalAutomationToolsBundle(options: {
       required: ['title'],
       additionalProperties: false,
     } as const,
+    callers: ['model'],
+    replay: 'unsafe',
     execute: async (rawArgs, api) => {
       const bridge = options.automationBridgeRef.current
       if (!bridge) {
@@ -288,13 +318,158 @@ export function createRetrievalAutomationToolsBundle(options: {
     },
   })
 
+  const automationListSchedulesTool = defineTool({
+    name: 'automation_schedule_list',
+    description: '列出当前医生名下的持久化定时提醒与周期简报任务及其下次触发时间与状态（只读）。',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    } as const,
+    deferred: true,
+    callers: ['model'],
+    replay: 'safe',
+    execute: async (_rawArgs, api) => {
+      const bridge = options.automationBridgeRef.current
+      if (!bridge || !bridge.listSchedules) {
+        return { output: [{ type: 'text', text: '定时提醒查询服务暂未启用。' }], isError: true }
+      }
+      const actor = await options.resolveActor(api.conversationId)
+      const schedules = bridge.listSchedules(actor.workspaceId, { actorId: actor.actorId })
+      return {
+        output: [{ type: 'text', text: JSON.stringify({ schedules, count: schedules.length }, null, 2) }],
+      }
+    },
+  })
+
+  const automationToggleScheduleTool = defineTool({
+    name: 'automation_schedule_toggle',
+    description: '暂停（pause）、恢复（resume）或删除（delete）当前医生的一条持久化定时提醒/简报任务。',
+    parameters: {
+      type: 'object',
+      properties: {
+        scheduleId: { type: 'string', description: '定时任务 ID' },
+        action: { type: 'string', enum: ['pause', 'resume', 'delete'], description: '操作动作：pause / resume / delete' },
+      },
+      required: ['scheduleId', 'action'],
+      additionalProperties: false,
+    } as const,
+    deferred: true,
+    callers: ['model'],
+    replay: 'unsafe',
+    execute: async (rawArgs, api) => {
+      const bridge = options.automationBridgeRef.current
+      if (!bridge) {
+        return { output: [{ type: 'text', text: '定时提醒引擎暂未启用。' }], isError: true }
+      }
+      const actor = await options.resolveActor(api.conversationId)
+      const parsed = toggleScheduleArgsSchema.parse(rawArgs)
+      if (parsed.action === 'pause') {
+        if (!bridge.pauseSchedule) {
+          return { output: [{ type: 'text', text: '暂停定时任务能力未挂载。' }], isError: true }
+        }
+        const updated = bridge.pauseSchedule(actor, parsed.scheduleId)
+        return { output: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] }
+      }
+      if (parsed.action === 'resume') {
+        if (!bridge.resumeSchedule) {
+          return { output: [{ type: 'text', text: '恢复定时任务能力未挂载。' }], isError: true }
+        }
+        const updated = bridge.resumeSchedule(actor, parsed.scheduleId)
+        return { output: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] }
+      }
+      if (!bridge.deleteSchedule) {
+        return { output: [{ type: 'text', text: '删除定时任务能力未挂载。' }], isError: true }
+      }
+      const deleted = bridge.deleteSchedule(actor, parsed.scheduleId)
+      return { output: [{ type: 'text', text: JSON.stringify(deleted, null, 2) }] }
+    },
+  })
+
+  const automationListInboxTool = defineTool({
+    name: 'automation_inbox_list',
+    description: '读取当前医生的个人提醒与简报收件箱条目及未读数量（支持按 unread/read/snoozed/archived/all 筛选，只读）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        state: { type: 'string', enum: ['all', 'unread', 'read', 'snoozed', 'archived'] },
+        limit: { type: 'number', description: '返回上限（1-50，默认 20）' },
+      },
+      additionalProperties: false,
+    } as const,
+    deferred: true,
+    callers: ['model'],
+    replay: 'safe',
+    execute: async (rawArgs, api) => {
+      const bridge = options.automationBridgeRef.current
+      if (!bridge || !bridge.listInbox) {
+        return { output: [{ type: 'text', text: '个人提醒收件箱服务暂未启用。' }], isError: true }
+      }
+      const actor = await options.resolveActor(api.conversationId)
+      const parsed = listInboxArgsSchema.parse(rawArgs ?? {})
+      const items = bridge.listInbox(actor.workspaceId, actor.actorId, {
+        state: parsed.state ?? 'unread',
+        limit: parsed.limit ?? 20,
+      })
+      const unreadCount = bridge.unreadInboxCount?.(actor.workspaceId, actor.actorId) ?? items.length
+      return {
+        output: [{ type: 'text', text: JSON.stringify({ unreadCount, items }, null, 2) }],
+      }
+    },
+  })
+
+  const automationAckInboxTool = defineTool({
+    name: 'automation_inbox_ack',
+    description: '处理当前医生收件箱中的一条提醒或简报：标记已读（read）、归档忽略（dismiss -> archived）或延后提醒（snooze）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        inboxItemId: { type: 'string', description: '收件箱条目 ID' },
+        action: { type: 'string', enum: ['read', 'dismiss', 'snooze'] },
+        snoozeMinutes: { type: 'number', description: 'action=snooze 时的延后分钟数（默认 60）' },
+      },
+      required: ['inboxItemId', 'action'],
+      additionalProperties: false,
+    } as const,
+    deferred: true,
+    callers: ['model'],
+    replay: 'unsafe',
+    execute: async (rawArgs, api) => {
+      const bridge = options.automationBridgeRef.current
+      if (!bridge) {
+        return { output: [{ type: 'text', text: '个人提醒收件箱服务暂未启用。' }], isError: true }
+      }
+      const actor = await options.resolveActor(api.conversationId)
+      const parsed = ackInboxArgsSchema.parse(rawArgs)
+      if (parsed.action === 'snooze') {
+        if (!bridge.snoozeInboxItem) {
+          return { output: [{ type: 'text', text: '延后提醒能力未挂载。' }], isError: true }
+        }
+        const updated = bridge.snoozeInboxItem(actor, parsed.inboxItemId, parsed.snoozeMinutes ?? 60)
+        return { output: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] }
+      }
+      if (!bridge.markInboxState) {
+        return { output: [{ type: 'text', text: '更新收件箱状态能力未挂载。' }], isError: true }
+      }
+      const nextState = parsed.action === 'dismiss' ? 'archived' : 'read'
+      const updated = bridge.markInboxState(actor, parsed.inboxItemId, nextState)
+      return { output: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] }
+    },
+  })
+
   const retrievalTools: readonly ToolRegistration[] = [
     retrievalSearchTool,
     retrievalFetchTool,
     retrievalRetainTool,
     retrievalGetTool,
   ]
-  const automationTools: readonly ToolRegistration[] = [automationCreateScheduleTool]
+  const automationTools: readonly ToolRegistration[] = [
+    automationCreateScheduleTool,
+    automationListSchedulesTool,
+    automationToggleScheduleTool,
+    automationListInboxTool,
+    automationAckInboxTool,
+  ]
 
   const extension = defineExtension({
     name: 'clinmesh-retrieval-automation-tools',

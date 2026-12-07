@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   analyticsEngineKindSchema,
   explorerGeneratedViewSpecSchema,
@@ -18,6 +19,8 @@ import {
   defineTool,
   type ConversationId,
   type Extension,
+  type JsonValue,
+  type ToolPark,
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
 import { z } from 'zod'
@@ -27,6 +30,10 @@ import {
   validateMosaicSandboxSql,
 } from '../../analytics/ports.ts'
 import { draftVirtualPatientOverlay } from '../../case-simulation/index.ts'
+import {
+  ClinMeshUiBridgeDoc,
+  UiBridgeResultSignal,
+} from './agent-his-tools.ts'
 import type { AgentDataStudioActor, AgentDataStudioToolBridgePort } from '../ports.ts'
 
 export type DataStudioToolsActor = AgentDataStudioActor
@@ -70,7 +77,22 @@ const explorerGenerateViewArgsSchema = z.object({
   colorField: z.string().trim().min(1).max(128).optional(),
   aggregate: perspectiveAggregateOpSchema.default('avg'),
   limit: z.number().int().min(1).max(2_000).default(200),
+  pushToExplorer: z.boolean().optional(),
 }).strict()
+
+const dataQueryPreviewArgsSchema = z.object({
+  datasetKey: z.string().trim().min(1).max(256),
+  mode: z.enum(['perspective', 'mosaic']).default('perspective'),
+  viewConfig: perspectiveViewConfigSchema.optional(),
+  sql: z.string().trim().min(1).max(8_000).optional(),
+  limit: z.number().int().min(1).max(50).default(25),
+}).strict().superRefine((val, ctx) => {
+  if (val.mode === 'mosaic' && !val.sql) {
+    ctx.addIssue({ code: 'custom', message: 'mode="mosaic" 必须提供只读 SELECT sql。' })
+  }
+})
+
+const EXPLORER_PUSH_TIMEOUT_MS = 4_000
 
 export interface DataStudioToolsBundle {
   readonly extension: Extension
@@ -82,11 +104,10 @@ export interface DataStudioToolsBundle {
 export function buildDataStudioSystemPromptGuidance(options: { readonly isAdmin: boolean }): string {
   return [
     '## 数据工作室智能体工具（Data Studio · `/data`）',
-    '- 资产发现与体检：先用 `data_search` 检索 Data Catalog 资产与共享分析数据集（区分 `nature: observed | simulated | mixed | reference`），再用 `data_inspect` 查看字段 schema/血缘/用途策略，用 `data_profile` 获取 DuckDB 缺失率、分位数与 IQR 异常值报告。',
-    ...(options.isAdmin
-      ? ['- 虚拟患者起草（仅管理员）：`virtual_patient_draft` 仅生成只读的三段式中文本土化虚拟患者草稿预览（自动附带覆盖率与防泄漏校验），绝不直接改写当前 Epoch。']
-      : []),
-    '- 多引擎视图生成：`explorer_generate_view` 基于真实字段 schema 为 Chart.js / Vega-Lite / Perspective / Mosaic 生成经过后端编译器与安全守卫校验的探索视图规范（禁止捏造字段名或生成非 `SELECT` SQL）。',
+    '- 资产发现：先用 `data_search` 检索 Data Catalog 资产与共享分析数据集（区分 `nature: observed | simulated | mixed | reference`）。如需深度检查/质量体检/安全查询预览/多引擎视图推送或查看策略，先调用 `tool_search({ domain: "data_studio" })` 装载 `data_inspect`、`data_profile`、`data_query_preview`、`data_get_policy`、`explorer_generate_view`'
+      + (options.isAdmin ? '、`data_list_sources` 与 `virtual_patient_draft`' : '')
+      + '。',
+    '- 多引擎视图推送：`explorer_generate_view` 支持传入 `pushToExplorer: true` 直接通过 `ui_open_space` 跳转到 `/data` 队列探索页并应用引擎与视图规范。',
   ].join('\n')
 }
 
@@ -289,6 +310,7 @@ export function buildValidatedExplorerViewSpec(input: {
 export function createDataStudioToolsBundle(options: {
   readonly bridgeRef: { current?: AgentDataStudioToolBridgePort | undefined }
   readonly resolveActor: (conversationId: ConversationId) => Promise<DataStudioToolsActor>
+  readonly assertLlmEgressAllowed?: (conversationId: ConversationId, datasetKey: string, classification: string) => Promise<void> | void
 }): DataStudioToolsBundle {
   const requireBridge = (): AgentDataStudioToolBridgePort => {
     const bridge = options.bridgeRef.current
@@ -348,6 +370,7 @@ export function createDataStudioToolsBundle(options: {
       },
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {
@@ -375,6 +398,7 @@ export function createDataStudioToolsBundle(options: {
       required: ['assetId'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {
@@ -407,6 +431,7 @@ export function createDataStudioToolsBundle(options: {
       },
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {
@@ -426,9 +451,14 @@ export function createDataStudioToolsBundle(options: {
     },
   })
 
-  const explorerGenerateViewTool = defineTool({
+  type ExplorerPushCheckpoint = {
+    requestId: string
+    viewSpec: JsonValue
+  }
+
+  const explorerGenerateViewTool = defineTool<Record<string, unknown>, ExplorerPushCheckpoint>({
     name: 'explorer_generate_view',
-    description: '基于指定数据集的真实字段 schema 生成并校验多引擎探索视图规范（支持 chartjs / vegalite / perspective / mosaic），其中 Perspective 配置经编译器验证、Mosaic SQL 经只读安全守卫校验。',
+    description: '基于指定数据集的真实字段 schema 生成并校验多引擎探索视图规范（chartjs / vegalite / perspective / mosaic）。设置 pushToExplorer: true 可一键跳转到数据工作室前端探索区并应用视图。',
     parameters: {
       type: 'object',
       properties: {
@@ -442,16 +472,43 @@ export function createDataStudioToolsBundle(options: {
         colorField: { type: 'string', description: '可选颜色 / 拆分维度字段名' },
         aggregate: { type: 'string', enum: ['count', 'sum', 'avg', 'min', 'max', 'distinct count'] },
         limit: { type: 'number', description: '最大返回行数（1-2000，默认 200）' },
+        pushToExplorer: { type: 'boolean', description: '是否同时跳转并推送到前端 /data 队列探索页（默认 false）' },
       },
       required: ['engine', 'datasetKey'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
-    execute: async (raw, api) => {
+    execute: async (raw, api, context) => {
       const bridge = requireBridge()
       const actor = await options.resolveActor(api.conversationId)
       assertAnalyticsActorAllowed(actor)
+
+      // Woken from optional pushToExplorer UI bridge park
+      if (api.checkpoint !== undefined) {
+        const checkpoint = api.checkpoint
+        await api.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshUiBridgeDoc, api.conversationId)
+          doc.requests = doc.requests.filter(r => r.requestId !== checkpoint.requestId)
+        }, context)
+        const signalState = await api.readSignal(UiBridgeResultSignal, checkpoint.requestId, context)
+        const pushedToUi = signalState !== undefined && signalState.kind !== 'expired' && signalState.value.ok
+        const baseSpec = (checkpoint.viewSpec && typeof checkpoint.viewSpec === 'object' && !Array.isArray(checkpoint.viewSpec))
+          ? checkpoint.viewSpec as Record<string, unknown>
+          : { viewSpec: checkpoint.viewSpec }
+        return {
+          output: [{
+            type: 'text',
+            text: formatJsonOutput({
+              ...baseSpec,
+              pushedToUi,
+              ...(pushedToUi ? {} : { pushFallbackReason: signalState?.kind === 'expired' ? 'UI_BRIDGE_TIMEOUT' : (signalState?.value.error ?? 'UI_NOT_CONNECTED') }),
+            }),
+          }],
+        }
+      }
+
       const args = explorerGenerateViewArgsSchema.parse(raw)
       const inspected = await bridge.inspectDataset(actor, { datasetKey: args.datasetKey })
       const columns: AnalyticsColumn[] = inspected.columns.map(col => ({
@@ -473,8 +530,169 @@ export function createDataStudioToolsBundle(options: {
         aggregate: args.aggregate,
         limit: args.limit,
       })
+
+      if (args.pushToExplorer === true && typeof api.commit === 'function') {
+        const requestId = `uibridge-explorer-${randomUUID().slice(0, 12)}`
+        const payloadJson = JSON.stringify({
+          space: 'data',
+          openAssistantDrawer: true,
+          dataStudioTarget: {
+            datasetKey: inspected.datasetKey,
+            tab: 'explorer',
+            explorerEngine: args.engine,
+            explorerViewSpec: viewSpec,
+          },
+        })
+        await api.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshUiBridgeDoc, api.conversationId)
+          doc.requests = [
+            ...doc.requests.filter(r => r.requestId !== requestId),
+            {
+              requestId,
+              turnId: api.turnId,
+              toolCallId: api.toolCallId,
+              toolName: 'explorer_generate_view',
+              action: 'openSpace',
+              payloadJson,
+              createdAt: new Date().toISOString(),
+            },
+          ]
+        }, context)
+        const park: ToolPark<ExplorerPushCheckpoint> = {
+          kind: 'sleep',
+          signals: [UiBridgeResultSignal.key(requestId)],
+          until: Date.now() + EXPLORER_PUSH_TIMEOUT_MS,
+          checkpoint: {
+            requestId,
+            viewSpec: viewSpec as unknown as JsonValue,
+          },
+        }
+        return park
+      }
+
       return {
         output: [{ type: 'text', text: formatJsonOutput(viewSpec) }],
+      }
+    },
+  })
+
+  const dataQueryPreviewTool = defineTool({
+    name: 'data_query_preview',
+    description: '对指定数据集执行受控只读聚合/抽样查询预览（强制最多 50 行与 12KB 输出截断，经过 Policy Gateway 与 LLM 数据出境护栏校验）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        datasetKey: { type: 'string', description: '目标数据集标识（如 specialty_diabetes_cohort 或 assetId@version）' },
+        mode: { type: 'string', enum: ['perspective', 'mosaic'], description: 'perspective（声明式配置）或 mosaic（只读 SELECT dataset SQL）' },
+        viewConfig: { type: 'object', description: 'mode=perspective 时的 PerspectiveViewConfig' },
+        sql: { type: 'string', description: 'mode=mosaic 时的只读 SELECT ... FROM dataset SQL' },
+        limit: { type: 'number', description: '返回行数上限（1-50，默认 25）' },
+      },
+      required: ['datasetKey'],
+      additionalProperties: false,
+    },
+    deferred: true,
+    callers: ['model'],
+    replay: 'safe',
+    execute: async (raw, api) => {
+      const bridge = requireBridge()
+      const actor = await options.resolveActor(api.conversationId)
+      assertAnalyticsActorAllowed(actor)
+      const args = dataQueryPreviewArgsSchema.parse(raw)
+      const inspected = await bridge.inspectDataset(actor, { datasetKey: args.datasetKey })
+      await options.assertLlmEgressAllowed?.(api.conversationId, inspected.datasetKey, inspected.classification)
+
+      const atIdx = inspected.datasetKey.indexOf('@')
+      const target = inspected.kind === 'catalog-asset' && atIdx > 0
+        ? {
+            assetId: inspected.datasetKey.slice(0, atIdx),
+            version: inspected.datasetKey.slice(atIdx + 1),
+          }
+        : { modelId: inspected.datasetKey }
+
+      if (args.mode === 'mosaic') {
+        if (!bridge.executeMosaicQuery) {
+          throw new Error('DATA_STUDIO_MOSAIC_UNAVAILABLE: Mosaic 只读 SQL 预览通道未挂载。')
+        }
+        const validated = validateMosaicSandboxSql(args.sql!)
+        const res = await bridge.executeMosaicQuery(actor, {
+          target,
+          sql: validated.safeSql,
+          format: 'json',
+          limit: args.limit,
+        })
+        return {
+          output: [{ type: 'text', text: formatJsonOutput(res, 12_000) }],
+        }
+      }
+
+      if (!bridge.executePerspectiveVirtual) {
+        throw new Error('DATA_STUDIO_PERSPECTIVE_UNAVAILABLE: Perspective 聚合预览通道未挂载。')
+      }
+      const viewConfig = perspectiveViewConfigSchema.parse({
+        ...(args.viewConfig ?? {}),
+        limit: Math.min(args.limit, args.viewConfig?.limit ?? args.limit),
+        offset: args.viewConfig?.offset ?? 0,
+      })
+      const res = await bridge.executePerspectiveVirtual(actor, {
+        target,
+        view: viewConfig,
+        format: 'json',
+      })
+      return {
+        output: [{ type: 'text', text: formatJsonOutput(res, 12_000) }],
+      }
+    },
+  })
+
+  const dataListSourcesTool = defineTool({
+    name: 'data_list_sources',
+    description: '列出数据工作室已接入的数据源与远程/本地同步配方状态（仅管理员可用，自动脱敏凭证）。',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    deferred: true,
+    callers: ['model'],
+    replay: 'safe',
+    execute: async (_raw, api) => {
+      const bridge = requireBridge()
+      const actor = await options.resolveActor(api.conversationId)
+      if (actor.roleCode !== 'administrator') {
+        throw new Error('DATA_SOURCES_ADMIN_ONLY: 数据源列表（data_list_sources）仅限管理员角色调用。')
+      }
+      if (!bridge.listDataSources) {
+        throw new Error('DATA_SOURCES_UNAVAILABLE: 数据源查询能力未挂载。')
+      }
+      const sources = await bridge.listDataSources(actor)
+      return {
+        output: [{ type: 'text', text: formatJsonOutput(sources, 12_000) }],
+      }
+    },
+  })
+
+  const dataGetPolicyTool = defineTool({
+    name: 'data_get_policy',
+    description: '读取当前工作区的数据治理策略与 LLM 出境保护规则摘要（只读，按角色分级脱敏）。',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    deferred: true,
+    callers: ['model'],
+    replay: 'safe',
+    execute: async (_raw, api) => {
+      const bridge = requireBridge()
+      const actor = await options.resolveActor(api.conversationId)
+      assertAnalyticsActorAllowed(actor)
+      if (!bridge.getWorkspacePolicy) {
+        throw new Error('DATA_POLICY_UNAVAILABLE: 数据治理策略查询能力未挂载。')
+      }
+      const policy = await bridge.getWorkspacePolicy(actor)
+      return {
+        output: [{ type: 'text', text: formatJsonOutput(policy, 10_000) }],
       }
     },
   })
@@ -485,6 +703,9 @@ export function createDataStudioToolsBundle(options: {
     dataProfileTool,
     virtualPatientDraftTool,
     explorerGenerateViewTool,
+    dataQueryPreviewTool,
+    dataListSourcesTool,
+    dataGetPolicyTool,
   ]
 
   const extension = defineExtension({

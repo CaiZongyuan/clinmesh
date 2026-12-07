@@ -1197,9 +1197,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           ...(options.dataGovernance?.dataDir === undefined ? {} : { dataDir: options.dataGovernance.dataDir }),
           onAttach: (port) => {
             compute = port
+            agentRuntime.attachComputeBridge?.(port)
           },
           onDetach: () => {
             compute = undefined
+            agentRuntime.attachComputeBridge?.(undefined)
           },
         })
       }],
@@ -1306,6 +1308,20 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
               ),
               handoffAppDraft: (actor, experimentId) => port.handoffAppDraft(actor, experimentId),
               handoffOpenArtifact: (actor, experimentId) => port.handoffOpenArtifact(actor, experimentId),
+              ...(port.radar === undefined
+                ? {}
+                : {
+                    listRadarFeed: (actor, opts) => port.radar!.listActorFeed(actor, opts),
+                    listRadarSubscriptions: actor => port.radar!.listSubscriptions(actor),
+                    createRadarSubscription: (actor, input) => port.radar!.createSubscription(actor, input),
+                    updateRadarSubscription: (actor, subId, patch) => port.radar!.updateSubscription(actor, subId, patch),
+                    deleteRadarSubscription: (actor, subId) => port.radar!.deleteSubscription(actor, subId),
+                    listRadarDigests: actor => port.radar!.listDigests(actor),
+                    generateRadarDigest: (actor, period) => port.radar!.generateDigest(actor.workspaceId, actor.actorId, period),
+                  }),
+              listWikiPages: (actor, query) => port.listWikiPages(actor, query),
+              getWikiPage: (actor, slug) => port.getWikiPage(actor, slug),
+              upsertWikiPage: (actor, slug, input) => port.upsertWikiPage(actor, slug, input),
             })
           },
           onDetach: () => {
@@ -1554,7 +1570,17 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           ],
           onAttach: (port) => {
             analytics = port
-            agentRuntime.attachDataStudioBridge(port)
+            agentRuntime.attachDataStudioBridge({
+              searchDatasets: (actor, input) => port.searchDatasets(actor, input),
+              inspectDataset: (actor, input) => port.inspectDataset(actor, input),
+              profileAsset: (actor, input) => port.profileAsset(actor, input),
+              executePerspectiveVirtual: (actor, input) => port.executePerspectiveVirtual(actor, input),
+              executeMosaicQuery: (actor, input) => port.executeMosaicQuery(actor, input),
+              listDataSources: () => dataGovernance.listDataSources(),
+              getWorkspacePolicy: actor => dataGovernance.getWorkspacePolicy(actor.workspaceId, {
+                includeAuditEvents: actor.roleCode === 'administrator',
+              }),
+            })
           },
           onDetach: () => {
             analytics = undefined
@@ -1567,9 +1593,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           ...clockOptions,
           onAttach: (port) => {
             clinicalData = port
+            agentRuntime.attachClinicalDataBridge?.(port)
           },
           onDetach: () => {
             clinicalData = undefined
+            agentRuntime.attachClinicalDataBridge?.(undefined)
           },
         }),
         createRetrievalModule({
@@ -1658,6 +1686,16 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       agentMirage = undefined
       agentRuntime.attachMirageBridge(undefined)
       staleMirage.close()
+    }
+    if (!moduleHost.bootedModules.includes('applications') && applications !== undefined) {
+      applications = undefined
+      agentRuntime.attachApplicationsBridge?.(undefined)
+    }
+    if (!moduleHost.bootedModules.includes('compute') && compute !== undefined) {
+      const staleCompute = compute
+      compute = undefined
+      agentRuntime.attachComputeBridge?.(undefined)
+      await staleCompute.close()
     }
     if (!moduleHost.bootedModules.includes('research') && research !== undefined) {
       const staleResearch = research

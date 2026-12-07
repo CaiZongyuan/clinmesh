@@ -243,6 +243,7 @@ export function createResearchStudioToolsBundle(options: {
       required: ['mode'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'unsafe',
     execute: async (raw, api) => {
@@ -276,6 +277,7 @@ export function createResearchStudioToolsBundle(options: {
       properties: {},
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {
@@ -312,6 +314,7 @@ export function createResearchStudioToolsBundle(options: {
       required: ['projectId'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {
@@ -369,6 +372,7 @@ export function createResearchStudioToolsBundle(options: {
       },
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'unsafe',
     execute: async (raw, api) => {
@@ -406,6 +410,7 @@ export function createResearchStudioToolsBundle(options: {
       required: ['title', 'protocol'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'unsafe',
     execute: async (raw, api) => {
@@ -436,6 +441,7 @@ export function createResearchStudioToolsBundle(options: {
       required: ['projectId', 'title', 'analysisScript'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'unsafe',
     execute: async (raw, api) => {
@@ -491,6 +497,7 @@ export function createResearchStudioToolsBundle(options: {
       required: ['experimentId'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'unsafe',
     execute: async (raw, api) => {
@@ -534,6 +541,7 @@ export function createResearchStudioToolsBundle(options: {
       required: ['experimentId', 'target'],
       additionalProperties: false,
     },
+    deferred: true,
     callers: ['model'],
     replay: 'safe',
     execute: async (raw, api) => {

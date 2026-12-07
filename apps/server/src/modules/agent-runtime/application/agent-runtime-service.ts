@@ -1,5 +1,7 @@
 import type {
   AgentApplicationsToolBridgePort,
+  AgentClinicalDataToolBridgePort,
+  AgentComputeToolBridgePort,
   AgentDataStudioToolBridgePort,
   AgentAutomationToolBridgePort,
   AgentLakehouseToolBridgePort,
@@ -72,6 +74,14 @@ export class AgentRuntimeService implements AgentRuntimePort {
 
   attachAutomationBridge(bridge: AgentAutomationToolBridgePort | undefined): void {
     this.agentSessions.attachAutomationBridge?.(bridge)
+  }
+
+  attachComputeBridge(bridge: AgentComputeToolBridgePort | undefined): void {
+    this.agentSessions.attachComputeBridge?.(bridge)
+  }
+
+  attachClinicalDataBridge(bridge: AgentClinicalDataToolBridgePort | undefined): void {
+    this.agentSessions.attachClinicalDataBridge?.(bridge)
   }
 
   async close(): Promise<void> {
