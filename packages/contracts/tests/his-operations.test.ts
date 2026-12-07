@@ -3,6 +3,8 @@ import {
   excludedHisRoutes,
   getHisOperation,
   type HisOperationDefinition,
+  hisOperationIdentitySchema,
+  hisOperationWorldSchema,
   listHisOperations,
   matchHisOperation,
 } from '@clinmesh/contracts/his-operations'
@@ -201,7 +203,7 @@ describe('HIS operation catalog', () => {
         id: 'patient.create',
         mode: 'command',
         requirements: { expectedVersions: false, idempotency: 'required' },
-        risk: 'write',
+        risk: 'high-risk-write',
         roles: ['registrar'],
       },
       {
@@ -215,7 +217,7 @@ describe('HIS operation catalog', () => {
         id: 'registration.create',
         mode: 'command',
         requirements: { expectedVersions: true, idempotency: 'required' },
-        risk: 'write',
+        risk: 'high-risk-write',
         roles: ['registrar'],
       },
       {
@@ -475,7 +477,7 @@ describe('HIS operation catalog', () => {
       ['encounter.imaging-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-request.retry', 'command', 'write', ['outpatient-doctor']],
-      ['imaging-report.acknowledge', 'command', 'write', ['outpatient-doctor']],
+      ['imaging-report.acknowledge', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -509,7 +511,7 @@ describe('HIS operation catalog', () => {
       ['encounter.pathology-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-request.retry', 'command', 'write', ['outpatient-doctor']],
-      ['pathology-report.acknowledge', 'command', 'write', ['outpatient-doctor']],
+      ['pathology-report.acknowledge', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -550,7 +552,7 @@ describe('HIS operation catalog', () => {
       ['encounter.laboratory-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-request.retry-generation', 'command', 'write', ['outpatient-doctor']],
-      ['laboratory-report.acknowledge', 'command', 'write', ['outpatient-doctor']],
+      ['laboratory-report.acknowledge', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -856,6 +858,93 @@ describe('HIS operation catalog', () => {
     expect(getHisOperation('fhir.metadata.read').handlerOwner).toBe('FhirCapabilities')
     expect(getHisOperation('fhir.resource.search').handlerOwner).toBe('FhirRepository')
     expect(getHisOperation('patient.create').handlerOwner).toBe('WorkflowService')
+  })
+
+  it('publishes system identity enum, single-list identity invariants, sandbox-only worlds, 12 high-risk upgrades, and 3 financial preview corrections', () => {
+    expect(hisOperationIdentitySchema.options).toEqual(['agent', 'human', 'system'])
+    expect(hisOperationWorldSchema.options).toEqual(['sandbox', 'live'])
+
+    const operations = listHisOperations()
+
+    // W0-3a expand-before-tighten: existing operations keep ['agent', 'human'], never expose 'system',
+    // and never declare a second per-world identity list.
+    for (const operation of operations) {
+      expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+      expect(operation.identities, operation.id).not.toContain('system')
+      if (operation.mode === 'draft' || operation.risk === 'high-risk-write') {
+        expect(operation.identities, `system forbidden on ${operation.id}`).not.toContain('system')
+      }
+      const identityLikeKeys = Object.keys(operation).filter(key => /identit/i.test(key))
+      expect(identityLikeKeys, operation.id).toEqual(['identities'])
+      expect(operation.worlds.length, operation.id).toBeGreaterThan(0)
+      expect([...new Set(operation.worlds)], operation.id).toEqual(operation.worlds)
+      for (const world of operation.worlds) {
+        expect(hisOperationWorldSchema.safeParse(world).success, `${operation.id}: ${world}`).toBe(true)
+      }
+    }
+
+    const expectedSandboxOnlyIds = [
+      'admin.authored-case-pack.prepare',
+      'admin.authored-case-pack.read',
+      'admin.pci-case.prepare',
+      'encounter.consultation.ask',
+      'encounter.consultation.reply.retry',
+      'registration.synthetic-case.list',
+      'registration.synthetic-case.start',
+      'registration.synthetic-case.start-inpatient',
+    ] as const
+    const actualSandboxOnlyIds = operations
+      .filter(operation => operation.worlds.length === 1 && operation.worlds[0] === 'sandbox')
+      .map(operation => operation.id)
+      .toSorted()
+    expect(actualSandboxOnlyIds).toEqual([...expectedSandboxOnlyIds])
+    for (const operation of operations) {
+      if ((expectedSandboxOnlyIds as readonly string[]).includes(operation.id)) {
+        expect(operation.worlds, operation.id).toEqual(['sandbox'])
+      } else {
+        expect(operation.worlds, operation.id).toEqual(['sandbox', 'live'])
+      }
+    }
+
+    // 12 clinical/identity write operations upgraded to high-risk-write
+    const upgradedHighRiskIds = [
+      'patient.create',
+      'registration.create',
+      'doctor.case.bedside-questionnaire.record',
+      'encounter.risk-assessment.record',
+      'laboratory-report.acknowledge',
+      'examination-report.acknowledge',
+      'imaging-report.acknowledge',
+      'pathology-report.acknowledge',
+      'inpatient.investigation.acknowledge',
+      'inpatient.vital-signs.record',
+      'inpatient.risk-assessment.record',
+      'inpatient.bedside-questionnaire.record',
+    ] as const
+    for (const id of upgradedHighRiskIds) {
+      expect(getHisOperation(id).risk, id).toBe('high-risk-write')
+    }
+
+    // sign.cancel stays write (withdraws an unconsumed signing preparation only)
+    expect(getHisOperation(clinicalDocumentOperationIds.cancelSign)).toMatchObject({
+      identities: ['agent', 'human'],
+      mode: 'command',
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })
+
+    // 3 inpatient post-settlement financial preview operations corrected from command to preview (risk stays write)
+    for (const id of [
+      'inpatient.financial.payment.preview',
+      'inpatient.financial.refund.preview',
+      'inpatient.financial.insurance.preview',
+    ] as const) {
+      expect(getHisOperation(id), id).toMatchObject({
+        mode: 'preview',
+        risk: 'write',
+        worlds: ['sandbox', 'live'],
+      })
+    }
   })
 })
 

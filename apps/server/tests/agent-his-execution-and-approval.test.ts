@@ -1085,6 +1085,33 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(requiresClinicianConfirmation(operation('doctor.case.disease-packs.toggle'))).toBe(true)
     expect(requiresClinicianConfirmation(operation('inpatient.disease-packs.toggle'))).toBe(true)
     expect(requiresClinicianConfirmation(operation('admin.disease-packs.exam.run'))).toBe(false)
+
+    // W0-3a: 12 newly upgraded operations require clinician approval; sign.cancel & 3 financial previews do not
+    for (const id of [
+      'patient.create',
+      'registration.create',
+      'doctor.case.bedside-questionnaire.record',
+      'encounter.risk-assessment.record',
+      'laboratory-report.acknowledge',
+      'examination-report.acknowledge',
+      'imaging-report.acknowledge',
+      'pathology-report.acknowledge',
+      'inpatient.investigation.acknowledge',
+      'inpatient.vital-signs.record',
+      'inpatient.risk-assessment.record',
+      'inpatient.bedside-questionnaire.record',
+    ] as const) {
+      expect(requiresClinicianConfirmation(operation(id)), id).toBe(true)
+    }
+    expect(requiresClinicianConfirmation(operation('encounter.clinical-document.sign.cancel'))).toBe(false)
+    for (const id of [
+      'inpatient.financial.payment.preview',
+      'inpatient.financial.refund.preview',
+      'inpatient.financial.insurance.preview',
+    ] as const) {
+      expect(operation(id).mode, id).toBe('preview')
+      expect(requiresClinicianConfirmation(operation(id)), id).toBe(false)
+    }
   })
 
   it('parks administrator disease pack activation behind approval: reject keeps the draft, approve activates and records the activation', async () => {

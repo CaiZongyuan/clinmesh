@@ -1,3 +1,4 @@
+export { computeOperationCatalogHash } from './domain/accounts.ts'
 export {
   IdentityService,
   type IdentityServiceOptions,

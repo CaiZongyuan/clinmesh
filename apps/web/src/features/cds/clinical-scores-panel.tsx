@@ -247,7 +247,7 @@ function ClinicalScoresBody({
           ))}
           {canEditRisk ? (
             <div className="flex items-end">
-              <Button className="w-full" disabled={!canEditEffective || savingRisk || anginaInvalid} size="sm" type="submit" variant="outline">
+              <Button className="w-full" data-agent-confirm={t('保存风险评估', 'Save risk assessment')} disabled={!canEditEffective || savingRisk || anginaInvalid} size="sm" type="submit" variant="outline">
                 {savingRisk ? t('保存中…', 'Saving…') : t('保存风险评估', 'Save risk assessment')}
               </Button>
             </div>
@@ -572,7 +572,7 @@ export function InpatientVitalsAndScoresDisclosure({
           ))}
           {canEdit ? (
             <div className="col-span-2 flex justify-end sm:col-span-4">
-              <Button disabled={!vitalsValid || write.blocked} size="sm" type="submit" variant="outline">{t('记录生命体征', 'Record vital signs')}</Button>
+              <Button data-agent-confirm={t('记录生命体征', 'Record vital signs')} disabled={!vitalsValid || write.blocked} size="sm" type="submit" variant="outline">{t('记录生命体征', 'Record vital signs')}</Button>
             </div>
           ) : null}
         </form>

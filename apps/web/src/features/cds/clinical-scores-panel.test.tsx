@@ -162,7 +162,9 @@ describe('ClinicalScoresPanel disclosures', () => {
     const user = userEvent.setup()
     await chooseSelectOption(user, 'Killip 分级', 'Killip II')
     await chooseSelectOption(user, '吸烟状态', '当前吸烟')
-    fireEvent.click(screen.getByRole('button', { name: '保存风险评估' }))
+    const saveRiskButton = screen.getByRole('button', { name: '保存风险评估' })
+    expect(saveRiskButton.getAttribute('data-agent-confirm')).toBe('保存风险评估')
+    fireEvent.click(saveRiskButton)
 
     await waitFor(() => {
       expect(calls.some(call => call.method === 'PUT')).toBe(true)
@@ -319,7 +321,9 @@ describe('ClinicalScoresPanel disclosures', () => {
     const vitalsDetails = screen.getByText('护理生命体征').closest('details')!
     vitalsDetails.open = true
     // First save is disabled until required vital measurements are explicitly entered (never prefilled with fabricated normals)
-    expect((screen.getByRole('button', { name: '记录生命体征' }) as HTMLButtonElement).disabled).toBe(true)
+    const recordVitalsButton = screen.getByRole('button', { name: '记录生命体征' }) as HTMLButtonElement
+    expect(recordVitalsButton.getAttribute('data-agent-confirm')).toBe('记录生命体征')
+    expect(recordVitalsButton.disabled).toBe(true)
     fireEvent.change(screen.getByLabelText('体温 (°C)'), { target: { value: '36.8' } })
     fireEvent.change(screen.getByLabelText('心率 (次/分)'), { target: { value: '76' } })
     fireEvent.change(screen.getByLabelText('呼吸 (次/分)'), { target: { value: '18' } })
@@ -355,7 +359,9 @@ describe('ClinicalScoresPanel disclosures', () => {
     const spontaneousOption = await screen.findByRole('option', { name: '有自发性出血（需医疗救治/干预）' })
     expect(spontaneousOption).toBeTruthy()
     await user.click(spontaneousOption)
-    fireEvent.click(screen.getByRole('button', { name: '保存风险评估' }))
+    const inpatientSaveRiskButton = screen.getByRole('button', { name: '保存风险评估' })
+    expect(inpatientSaveRiskButton.getAttribute('data-agent-confirm')).toBe('保存风险评估')
+    fireEvent.click(inpatientSaveRiskButton)
     await waitFor(() => {
       expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({
         input: expect.objectContaining({

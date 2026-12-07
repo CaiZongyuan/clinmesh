@@ -39,7 +39,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 | 权限层级 | 范围与语义 | 典型对象 |
 | --- | --- | --- |
 | 硬黑名单（`deny`） | 前后端永久禁止调用或读取，任何提示词不可放宽 | `auth.*`（认证与切岗）、`agent.*`（会话与密钥管理）、`[data-agent-hidden]`（隐藏真值与助手侧栏）、`[data-agent-secret]`（密钥口令字段） |
-| 高危确认红线（`confirm`） | 自动 Park 挂起并生成结构化审批卡片，必须经登录医生一键批准后方可执行且物理排除出 `codemode` | 严格以 `hisOperationCatalog` 的 `risk === 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（涵盖门诊病历签署/诊断确诊/检查检验开立/处方签发/完诊、分诊提交、管理员目录发布以及住院登记接诊分床/诊断确认/医嘱开立与停嘱/发药给药/手术与耗材/冲正/住院检查/转科/出院结算/病案归档/DRG 核定等全部不可逆正式提交） |
+| 高危确认红线（`confirm`） | 自动 Park 挂起并生成结构化审批卡片，必须经登录医生一键批准后方可执行且物理排除出 `codemode` | 严格以 `hisOperationCatalog` 的 `risk === 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（涵盖患者建档与门诊挂号、门诊病历签署/诊断确诊/检查检验开立/报告已阅确认/床旁问答与风险评估/处方签发/完诊、分诊提交、管理员目录发布以及住院登记接诊分床/诊断确认/医嘱开立与停嘱/发药给药/手术与耗材/冲正/住院检查开立送检取消与报告已阅/住院护理生命体征与风险评估及床旁问答/转科/出院结算/病案归档/DRG 核定等全部不可逆正式提交） |
 | 默认放行（`allow`） | 其余当前岗位已授权的只读查询、页面导航、草稿保存、预检宏与沙箱计算 | `tool_search`、QuickJS `codemode`、`read_clinical_playbook`、`list_agent_capabilities`、五大确定性临床宏、UI 导航／读屏／起草／撤销及常规草稿与预检操作 |
 
 后端 HIS 工具统一从单一权威 [`hisOperationCatalog`](../../packages/contracts/src/his-operations.ts) 按当前角色延迟投影（`deferred` 按需发现），辅以 QuickJS `codemode` 沙箱执行并行只读／草稿／预览编排、五大确定性临床工作流宏（`macro_clinical_briefing`、`macro_consultation_ask`、`macro_search_clinical_catalog`、`macro_outpatient_write_preflight`、`macro_safety_completion_audit`）与统一批量确认工具 `batch_confirm_clinical_orders`，不提供任意 SQL、URL、FHIR write、Bundle 或通用逃生口。
@@ -82,9 +82,9 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 ### HIS Operation Catalog
 
-`packages/contracts/src/his-operations.ts` 导出的 `hisOperationCatalog` 是 CLI、Capability Grant 与内置临床助手后端操作投影的唯一权威合同 owner。每项 operation 显式声明稳定 ID、版本、`cliPath`、`query/draft/preview/command` mode、输入／输出／错误 Zod schema、HTTP method/path adapter、唯一 handler owner、human/agent identity、岗位 allowlist、风险分级（`Clinical Risk Tier`）、幂等、expected version 与 preview token 要求；既有 Command 的持久 operation 名称不同时，Catalog 还保存 receipt adapter 名称。Catalog 不依赖 Hono、Node.js、环境变量或 handler。
+`packages/contracts/src/his-operations.ts` 导出的 `hisOperationCatalog` 是 CLI、Capability Grant 与内置临床助手后端操作投影的唯一权威合同 owner。每项 operation 显式声明稳定 ID、版本、`cliPath`、`query/draft/preview/command` mode、输入／输出／错误 Zod schema、HTTP method/path adapter、唯一 handler owner、适用世界 `worlds`（`sandbox` / `live` 子集，默认 `['sandbox', 'live']`，8 项仿真准备、合成病例挂号与虚拟患者对话操作仅标为 `['sandbox']`）、允许主体身份 `identities`（枚举为 `agent` / `human` / `system`，不设按世界区分的第二份身份名单；现有操作保持 `['agent', 'human']` 且契约不变量永久禁止 `system` 出现在 `draft` 与 `high-risk-write` 操作上）、岗位 allowlist、风险分级（`Clinical Risk Tier`）、幂等、expected version 与 preview token 要求；既有 Command 的持久 operation 名称不同时，Catalog 还保存 receipt adapter 名称。Catalog 不依赖 Hono、Node.js、环境变量或 handler。
 
-CLI 命令树、`operations list/schema`、服务端 Agent route matching、Grant 的 Catalog hash、内置临床助手工具投影、门诊本体 `Implementation Binding` 和 Skill 命令示例测试均读取同一 Catalog。HIS route coverage test 要求每条 `/api/his/v1` route 恰好属于 canonical operation 或带原因的 `excludedHisRoutes` 排除项；管理员仿真病例准备入口（含固定 PCI 准备 `admin.pci-case.prepare` 及多病例专病包 `admin.authored-case-pack.read`、`admin.authored-case-pack.prepare`）同样在 `hisOperationCatalog` 登记，并与管理员页面持久写意图共用 `command.receipt.get` 恢复。管理员 Laboratory Service 候选搜索、发布和 job 查询属于 `clinmesh-administrator`；医生病例级目录属于 `clinmesh-doctor`，只返回可开立 `Hospital Service`。FHIR 部分只投影 metadata、read、vread、instance history 和资源能力注册表允许的 search；包括 metadata 在内的每个 FHIR 入口都先解析受信身份，Agent 还必须在 Grant allowlist 中拥有对应 operation。
+CLI 命令树、`operations list/schema`、服务端 Agent route matching、Grant 的 Catalog hash（`computeOperationCatalogHash()` 覆盖 `worlds` 与 `identities`）、内置临床助手工具投影、门诊本体 `Implementation Binding` 和 Skill 命令示例测试均读取同一 Catalog。HIS route coverage test 要求每条 `/api/his/v1` route 恰好属于 canonical operation 或带原因的 `excludedHisRoutes` 排除项，并对全部目录操作（含 `/fhir/R5/*` 与 `/api/sim/v1/*`）按路由注册文件所属模块对照 `CLINMESH_MODULE_CATALOG` 校验 `worlds` 一致性（除 26 项暂驻 `case-simulation` 的显式过渡例外外，操作 `worlds` 严禁超出所属模块支持的世界）；管理员仿真病例准备入口（含固定 PCI 准备 `admin.pci-case.prepare` 及多病例专病包 `admin.authored-case-pack.read`、`admin.authored-case-pack.prepare`）同样在 `hisOperationCatalog` 登记，并与管理员页面持久写意图共用 `command.receipt.get` 恢复。管理员 Laboratory Service 候选搜索、发布和 job 查询属于 `clinmesh-administrator`；医生病例级目录属于 `clinmesh-doctor`，只返回可开立 `Hospital Service`。FHIR 部分只投影 metadata、read、vread、instance history 和资源能力注册表允许的 search；包括 metadata 在内的每个 FHIR 入口都先解析受信身份，Agent 还必须在 Grant allowlist 中拥有对应 operation。
 
 CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHIR write 或 Bundle write。兼容组合 route 不进入命令树，Agent 使用独立 diagnosis、prescription、laboratory request、clinical document 和 Encounter Completion 生命周期。
 
@@ -102,7 +102,7 @@ CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHI
 
 Human mode 使用 Better Auth profile。登录密码只从 stdin 读取，不进入 argv 或 profile；profile 只保存 Server origin 和 session cookie，配置目录使用 `0700`，文件通过同目录原子替换并保持 `0600`。human write 发送同源 `Origin`，高风险命令还要求本地显式 `--yes`；服务端仍重新执行岗位、状态与版本授权。
 
-Operation Catalog 将住院首次及后续收退款的确认、原尝试恢复、结算后费用更正与首次封账声明为 `high-risk-write`，由 CLI 统一执行人工确认。首次封账包含默认现金结清兼容路径，同样要求 `--yes`；读取与预览沿用原风险分级。
+Operation Catalog 将住院首次及后续收退款的确认、原尝试恢复、结算后费用更正与首次封账声明为 `high-risk-write`，由 CLI 统一执行人工确认。首次封账包含默认现金结清兼容路径，同样要求 `--yes`；结算后收款、退款与替代医保预览（`inpatient.financial.{payment,refund,insurance}.preview`）归属 `mode: 'preview'`，与读取及常规预览一同沿用原风险分级。
 
 Human administrator 通过 `/api/agent/v1` 和对应 CLI 命令创建、查看、禁用 `Agent Client`，创建、查看和撤销 `Agent Capability Grant`。账户拥有 administrator 岗位不自动授权控制面；请求时选中的 Acting Practitioner Role 必须是 administrator，并以该岗位审计。每个控制面 mutation 使用幂等键并通过共享 CommandExecutor 原子写 receipt、AuditEvent 和 Action Trace；控制面响应丢失或返回 5xx 时 CLI 返回 ambiguous 并要求先检查当前状态。Grant 创建的原 token 只返回一次，持久 receipt 脱敏且重放被拒绝；若创建结果未知，管理员必须检查并撤销可能已经创建的 Grant，再用新幂等键签发替代 Grant。SQLite 只保存 token SHA-256。Grant 主事实以 Workspace/Epoch/Grant 复合键保存，operation allowlist 使用同一隔离键下的关系行，operation ID 在 contracts 边界按当前 Catalog 验证。每个 Grant 绑定一个 Agent Client、Workspace、Epoch、Scenario Run、一个 Practitioner Role、Catalog hash、Workspace policy version 和真实过期时间；write allowlist 自动加入 receipt 查询。
 

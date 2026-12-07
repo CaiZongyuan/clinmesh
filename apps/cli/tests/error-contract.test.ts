@@ -133,12 +133,35 @@ describe('clinmesh error contract', () => {
         name: '合成患者',
       }))
       await symlink(outsidePath, join(workspace, 'patient.json'))
+      const unconfirmedStdout = captureStream()
+      const unconfirmedStderr = captureStream()
+      const execute = vi.fn()
+
+      const unconfirmedExitCode = await runCli([
+        'patient', 'create',
+        '--input', '@patient.json',
+        '--idempotency-key', 'patient-symlink-input-1',
+      ], { stderr: unconfirmedStderr.stream, stdout: unconfirmedStdout.stream }, { cwd: workspace, execute })
+
+      expect(unconfirmedExitCode).toBe(10)
+      expect(unconfirmedStdout.value()).toBe('')
+      expect(execute).not.toHaveBeenCalled()
+      expect(JSON.parse(unconfirmedStderr.value())).toMatchObject({
+        error: {
+          code: 'confirmation_required',
+          outcome: 'definitely_not_sent',
+          retryable: false,
+          type: 'confirmation',
+        },
+        ok: false,
+      })
+
       const stdout = captureStream()
       const stderr = captureStream()
-      const execute = vi.fn()
 
       const exitCode = await runCli([
         'patient', 'create',
+        '--yes',
         '--input', '@patient.json',
         '--idempotency-key', 'patient-symlink-input-1',
       ], { stderr: stderr.stream, stdout: stdout.stream }, { cwd: workspace, execute })

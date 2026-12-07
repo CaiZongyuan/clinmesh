@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { listHisOperations } from '@clinmesh/contracts/his-operations'
+import { listHisOperations, type HisOperationDefinition } from '@clinmesh/contracts/his-operations'
 import { z } from 'zod'
 
 export const DOCTOR_TASK_CONTEXT_OPERATIONS = [
@@ -94,10 +94,15 @@ export class IdentityError extends Error {
 
 let cachedOperationCatalogHash: string | undefined
 
-export function computeOperationCatalogHash(): string {
-  if (cachedOperationCatalogHash !== undefined) return cachedOperationCatalogHash
-  cachedOperationCatalogHash = createHash('sha256').update(JSON.stringify(
-    listHisOperations().map(operation => ({
+export function computeOperationCatalogHash(
+  operations?: readonly HisOperationDefinition[],
+): string {
+  if (operations === undefined && cachedOperationCatalogHash !== undefined) {
+    return cachedOperationCatalogHash
+  }
+  const source = operations ?? listHisOperations()
+  const hash = createHash('sha256').update(JSON.stringify(
+    source.map(operation => ({
       cliPath: operation.cliPath,
       commandOperation: operation.commandOperation,
       error: z.toJSONSchema(operation.error),
@@ -114,9 +119,13 @@ export function computeOperationCatalogHash(): string {
       roles: operation.roles,
       skill: operation.skill,
       version: operation.version,
+      worlds: operation.worlds,
     })),
   )).digest('hex')
-  return cachedOperationCatalogHash
+  if (operations === undefined) {
+    cachedOperationCatalogHash = hash
+  }
+  return hash
 }
 
 export function parseBearerAgentToken(authorization: string | null): string | undefined {

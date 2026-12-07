@@ -119,7 +119,7 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 
 ### HIS Command API
 
-全部可执行 HIS 与仿真操作的 canonical operation ID、HTTP 方法与路径、`cliPath`、输入／输出 Zod schema、岗位 allowlist、风险分级及幂等／expectedVersion 合同，均由 [`packages/contracts/src/his-operations.ts`](../../packages/contracts/src/his-operations.ts) 的 `hisOperationCatalog` 与 `excludedHisRoutes` 唯一权威拥有，并由路由覆盖测试校验。
+全部可执行 HIS 与仿真操作的 canonical operation ID、HTTP 方法与路径、`cliPath`、输入／输出 Zod schema、适用世界（`worlds`）、允许主体身份（`identities`）、岗位 allowlist、风险分级及幂等／expectedVersion 合同，均由 [`packages/contracts/src/his-operations.ts`](../../packages/contracts/src/his-operations.ts) 的 `hisOperationCatalog` 与 `excludedHisRoutes` 唯一权威拥有，并由路由覆盖与跨包世界一致性测试校验。
 
 普通挂号、合成病例开始（`GET /api/his/v1/registration/synthetic-cases` 仅允许挂号员分页读取同 Workspace `brief-ready` 且未开始病例的安全人口学与版本投影，不含 `Case Truth` 或来源历史）及 Epoch 重放共用门诊发号边界，发行状态、Registration、`Encounter.identifier` 与回执原子提交；异常返回 `REGISTRATION_NUMBER_*` 并保留原意图，持久性见[存储与事务](storage.md#94-标识符)。
 

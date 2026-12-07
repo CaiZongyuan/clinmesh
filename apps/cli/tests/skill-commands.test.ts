@@ -1382,18 +1382,48 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
   }
 
   const sharedSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8')
+  const doctorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   const inpatientSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+  const registrationSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-registration/SKILL.md'), 'utf8')
   const triageSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-triage/SKILL.md'), 'utf8')
   const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
 
   for (const [name, content] of [
     ['clinmesh-shared', sharedSkill],
+    ['clinmesh-doctor', doctorSkill],
     ['clinmesh-inpatient', inpatientSkill],
+    ['clinmesh-registration', registrationSkill],
     ['clinmesh-triage', triageSkill],
     ['clinmesh-administrator', adminSkill],
   ] as const) {
     expect(content, `${name} should document high-risk-write`).toContain('high-risk-write')
     expect(content, `${name} should document --yes human CLI confirmation`).toContain('--yes')
+  }
+
+  expect(doctorSkill).not.toContain("而 `doctor.case.bedside-questionnaire.record` 与 `encounter.risk-assessment.record` 保持 `risk: 'write'`")
+  for (const term of [
+    'doctor.case.bedside-questionnaire.record',
+    'encounter.risk-assessment.record',
+    'laboratory-report.acknowledge',
+    'examination-report.acknowledge',
+    'imaging-report.acknowledge',
+    'pathology-report.acknowledge',
+  ]) {
+    expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
+  }
+
+  expect(inpatientSkill).not.toContain('检查重试/已阅与体征/风险评估及床旁问答录入')
+  for (const term of [
+    'inpatient.investigation.acknowledge',
+    'inpatient.vital-signs.record',
+    'inpatient.risk-assessment.record',
+    'inpatient.bedside-questionnaire.record',
+  ]) {
+    expect(inpatientSkill, `clinmesh-inpatient should document ${term}`).toContain(term)
+  }
+
+  for (const term of ['patient.create', 'registration.create']) {
+    expect(registrationSkill, `clinmesh-registration should document ${term}`).toContain(term)
   }
 
   for (const opId of [
@@ -1403,6 +1433,18 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
     'inpatient.execution.dispense',
     'inpatient.charge.reverse',
     'inpatient.surgery.execute',
+    'patient.create',
+    'registration.create',
+    'doctor.case.bedside-questionnaire.record',
+    'encounter.risk-assessment.record',
+    'laboratory-report.acknowledge',
+    'examination-report.acknowledge',
+    'imaging-report.acknowledge',
+    'pathology-report.acknowledge',
+    'inpatient.investigation.acknowledge',
+    'inpatient.vital-signs.record',
+    'inpatient.risk-assessment.record',
+    'inpatient.bedside-questionnaire.record',
   ]) {
     expect(getHisOperation(opId).risk, opId).toBe('high-risk-write')
   }

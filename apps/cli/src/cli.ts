@@ -219,6 +219,7 @@ function serializableOperation(operation: ReturnType<typeof listHisOperations>[n
     skill: operation.skill,
     summary: operation.summary,
     version: operation.version,
+    worlds: operation.worlds,
   }
 }
 
