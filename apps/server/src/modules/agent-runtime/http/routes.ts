@@ -14,6 +14,7 @@ import {
   submitAgentUiBridgeResultRequestSchema,
   testLlmProviderRequestSchema,
   updateAgentDevReflectionSettingsRequestSchema,
+  updateAgentExecutionPolicyRequestSchema,
   updateClinicianMemoryRequestSchema,
   type AgentSessionSseEvent,
 } from '@clinmesh/contracts/agent-sessions'
@@ -299,9 +300,36 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     context.header('Cache-Control', 'no-store')
     try {
       const actor = await resolveAgentActor(context)
-      return context.json(buildRoleAgentCapabilitiesManifest(actor.roleCode))
+      return context.json(buildRoleAgentCapabilitiesManifest(actor.roleCode, {
+        codeExecutionEnabled: agentSessions.isCodeExecutionEnabled(actor.workspaceId),
+      }))
     } catch (error) {
       return agentRuntimeErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/agents/execution-policy', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await resolveAgentActor(context)
+      return context.json({
+        policy: agentSessions.getExecutionPolicy(actor),
+      })
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error)
+    }
+  })
+
+  router.patch('/api/agents/execution-policy', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveAgentActor(context)
+      const body = updateAgentExecutionPolicyRequestSchema.parse(await context.req.json())
+      const policy = await agentSessions.updateExecutionPolicy(actor, body)
+      return context.json({ policy })
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error, 'The agent execution policy payload is invalid')
     }
   })
 

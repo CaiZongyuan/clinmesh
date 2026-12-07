@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { createOutpatientBenchmarkFixture } from './clinical-fixture.ts'
-import { buildBackendArm, BACKEND_ARM_CATALOG } from './backend-arms.ts'
+import { buildBackendArm, BACKEND_ARM_CATALOG, type BuildBackendArmOptions } from './backend-arms.ts'
 import { BACKEND_TASK_CATALOG, BACKEND_TASKS } from './backend-tasks.ts'
 import {
   FRONTEND_ARM_CATALOG,
@@ -50,13 +50,17 @@ async function runOneBackend(
   taskId: BackendTaskId,
   effort: ThinkingEffort,
   armMetaMap: Map<string, ArmMeta>,
+  armOptions: BuildBackendArmOptions = {},
 ): Promise<BenchmarkRunReceipt> {
   const spec = BACKEND_TASKS[taskId]
   const startedAt = new Date().toISOString()
   const runId = `${armId}__${taskId}__${effort}__${randomUUID().slice(0, 6)}`
   const fixture = await createOutpatientBenchmarkFixture(spec.fixtureOptions)
-  const arm = await buildBackendArm(armId, fixture)
+  const arm = await buildBackendArm(armId, fixture, armOptions)
   armMetaMap.set(armId, arm.meta)
+  if (armId === 'B6-hybrid-codemode' && arm.codeExecutionActive === false && arm.disabledReason) {
+    console.warn(`[WARN] ${armId} | ${taskId}: ${arm.disabledReason}`)
+  }
 
   try {
     const userPrompt = spec.buildUserPrompt(fixture)
@@ -148,6 +152,9 @@ async function main(): Promise<void> {
     parseArg('out', '.data/benchmarks/agent-harness/results/latest.json'),
   )
   const stopOnProviderError = parseArg('stop-on-error', 'true') !== 'false'
+  const codemodePolicyArg = parseArg('codemode-policy', 'auto-enable')
+  const codemodeWorkspacePolicy: BuildBackendArmOptions['codemodeWorkspacePolicy'] =
+    codemodePolicyArg === 'respect-workspace' ? 'respect-workspace' : 'auto-enable'
   const resumeMode = process.argv.includes('--resume') || parseArg('resume', 'false') === 'true'
 
   const git = gitInfo()
@@ -221,7 +228,7 @@ async function main(): Promise<void> {
             console.log(`[SKIP] ${armId.padEnd(23)} | ${taskId.padEnd(32)} | effort=${effort} (already completed)`)
             continue
           }
-          const receipt = await runOneBackend(armId, taskId, effort, armMetaMap)
+          const receipt = await runOneBackend(armId, taskId, effort, armMetaMap, { codemodeWorkspacePolicy })
           runs.push(receipt)
           logRunLine(receipt)
           await persistProgress()

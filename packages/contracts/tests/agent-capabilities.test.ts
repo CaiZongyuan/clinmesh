@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import * as agentCapabilities from '@clinmesh/contracts/agent-capabilities'
 import {
   AGENT_ACTIVITY_EVENT_CATALOG,
+  agentCapabilitiesManifestSchema,
   buildRoleAgentCapabilitiesManifest,
   classifyHisOperationPermission,
+  isHisOperationCallableFromCodeExecution,
   requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
@@ -214,5 +216,47 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       .toSorted()
 
     expect(actualAllowedNonDraftWrites).toEqual(allowlistedIds)
+  })
+
+  it('defaults codeExecutionEnabled to false with zero codemode exposure, and exposes read-only codemode only when enabled', () => {
+    const defaultManifest = agentCapabilitiesManifestSchema.parse(
+      buildRoleAgentCapabilitiesManifest('outpatient-doctor'),
+    )
+    expect(defaultManifest.codeExecutionEnabled).toBe(false)
+    const defaultComputeEvent = defaultManifest.events.find(event => event.id === 'event.compute')
+    expect(defaultComputeEvent).toBeDefined()
+    expect(defaultComputeEvent?.tools).not.toContain('codemode')
+    expect(JSON.stringify(defaultManifest)).not.toMatch(/codemode|QuickJS|代码执行|沙箱/i)
+
+    const enabledManifest = agentCapabilitiesManifestSchema.parse(
+      buildRoleAgentCapabilitiesManifest('outpatient-doctor', { codeExecutionEnabled: true }),
+    )
+    expect(enabledManifest.codeExecutionEnabled).toBe(true)
+    const enabledComputeEvent = enabledManifest.events.find(event => event.id === 'event.compute')
+    expect(enabledComputeEvent?.tools).toContain('codemode')
+    expect(enabledComputeEvent?.descriptionZh).toContain('只读查询')
+    expect(enabledComputeEvent?.descriptionZh).not.toContain('草稿/预览')
+  })
+
+  it('restricts code execution catalog callability strictly to non-blacklisted read-only query operations', () => {
+    const queryOps = hisOperationCatalog.filter(op => op.mode === 'query')
+    expect(queryOps.length).toBeGreaterThan(0)
+
+    for (const op of hisOperationCatalog) {
+      const expected = !op.id.startsWith('auth.') && !op.id.startsWith('agent.') && op.mode === 'query' && op.risk === 'read'
+      expect(isHisOperationCallableFromCodeExecution(op), `${op.id} (${op.mode}/${op.risk})`).toBe(expected)
+    }
+
+    for (const excludedId of [
+      ['encounter', 'clinical-document', 'draft', 'set'].join('.'),
+      'encounter.diagnosis.draft.set',
+      'encounter.completion.preview',
+      ['encounter', 'clinical-document', 'sign', 'preview'].join('.'),
+      'encounter.consultation.ask',
+      ['encounter', 'clinical-document', 'sign'].join('.'),
+      'encounter.complete',
+    ]) {
+      expect(isHisOperationCallableFromCodeExecution(getHisOperation(excludedId)), excludedId).toBe(false)
+    }
   })
 })

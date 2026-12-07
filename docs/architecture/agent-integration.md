@@ -39,10 +39,10 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 | 权限层级 | 范围与语义 | 典型对象 |
 | --- | --- | --- |
 | 硬黑名单（`deny`） | 前后端永久禁止调用或读取，任何提示词不可放宽 | `auth.*`（认证与切岗）、`agent.*`（会话与密钥管理）、`[data-agent-hidden]`（隐藏真值与助手侧栏）、`[data-agent-secret]`（密钥口令字段） |
-| 高危确认红线（`confirm`） | 自动 Park 挂起并生成结构化审批卡片，必须经登录医生一键批准后方可执行且物理排除出 `codemode` | 严格以 `hisOperationCatalog` 的 `risk === 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（涵盖患者建档与门诊挂号、门诊病历签署/诊断确诊/检查检验开立/报告已阅确认/床旁问答与风险评估/处方签发/完诊、分诊提交、管理员目录发布以及住院登记接诊分床/诊断确认/医嘱开立与停嘱/发药给药/手术与耗材/冲正/住院检查开立送检取消与报告已阅/住院护理生命体征与风险评估及床旁问答/转科/出院结算/病案归档/DRG 核定等全部不可逆正式提交） |
-| 默认放行（`allow`） | 其余当前岗位已授权的只读查询、页面导航、草稿保存、预检宏与沙箱计算 | `tool_search`、QuickJS `codemode`、`read_clinical_playbook`、`list_agent_capabilities`、五大确定性临床宏、UI 导航／读屏／起草／撤销及常规草稿与预检操作 |
+| 高危确认红线（`confirm`） | 自动 Park 挂起并生成结构化审批卡片，必须经登录医生一键批准后方可执行（仅允许模型直接调用） | 严格以 `hisOperationCatalog` 的 `risk === 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（涵盖患者建档与门诊挂号、门诊病历签署/诊断确诊/检查检验开立/报告已阅确认/床旁问答与风险评估/处方签发/完诊、分诊提交、管理员目录发布以及住院登记接诊分床/诊断确认/医嘱开立与停嘱/发药给药/手术与耗材/冲正/住院检查开立送检取消与报告已阅/住院护理生命体征与风险评估及床旁问答/转科/出院结算/病案归档/DRG 核定等全部不可逆正式提交） |
+| 默认放行（`allow`） | 其余当前岗位已授权的只读查询、页面导航、草稿保存与预检宏（可选只读代码执行默认关闭） | `tool_search`、`read_clinical_playbook`、`list_agent_capabilities`、五大确定性临床宏、UI 导航／读屏／起草／撤销、常规草稿与预检操作，以及管理员开启后的可选只读代码执行（`codemode`，仅编排 `mode: 'query'`） |
 
-后端 HIS 工具统一从单一权威 [`hisOperationCatalog`](../../packages/contracts/src/his-operations.ts) 按当前角色延迟投影（`deferred` 按需发现），辅以 QuickJS `codemode` 沙箱执行并行只读／草稿／预览编排、五大确定性临床工作流宏（`macro_clinical_briefing`、`macro_consultation_ask`、`macro_search_clinical_catalog`、`macro_outpatient_write_preflight`、`macro_safety_completion_audit`）与统一批量确认工具 `batch_confirm_clinical_orders`，不提供任意 SQL、URL、FHIR write、Bundle 或通用逃生口。
+后端 HIS 工具统一从单一权威 [`hisOperationCatalog`](../../packages/contracts/src/his-operations.ts) 按当前角色延迟投影（`deferred` 按需发现），辅以五大确定性临床工作流宏（`macro_clinical_briefing`、`macro_consultation_ask`、`macro_search_clinical_catalog`、`macro_outpatient_write_preflight`、`macro_safety_completion_audit`）与统一批量确认工具 `batch_confirm_clinical_orders`，不提供任意 SQL、URL、FHIR write、Bundle 或通用逃生口。工作区级可选只读代码执行策略（`ClinMeshExecutionPolicyConfigDoc`，经 `GET /api/agents/execution-policy` 读取、仅 `administrator` 可经 `PATCH /api/agents/execution-policy` 或「设置 → 模型与服务商」切换）默认关闭：关闭时零挂载 `codemode` 工具、零提示词与指引暴露且运行期不加载 `@earendil-works/pi-durable/codemode` 与 `@earendil-works/pi-codemode`；开启后按需动态加载并仅允许在代码执行内编排只读查询（`mode: 'query'`），所有 `draft`、`preview`、`command`、问诊宏（`macro_consultation_ask`）与偏好记忆提议（`propose_clinician_preference`）均只允许模型直接调用（`callers: ['model']`），详见[已实施 Note：可选只读代码执行策略](../decisions/implemented/architecture/2026-12-07-codemode-optional-readonly-policy.md)。
 
 <a id="74-execution-proof-与调用记录"></a>
 

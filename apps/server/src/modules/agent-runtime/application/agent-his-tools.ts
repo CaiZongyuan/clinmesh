@@ -14,6 +14,7 @@ import {
 import {
   buildRoleAgentCapabilitiesManifest,
   isHardBlacklistedHisOperation,
+  isHisOperationCallableFromCodeExecution,
   requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
@@ -139,8 +140,8 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   ].join('\n'),
   'inpatient-workflow': [
     '# 住院工作流自动化 Playbook',
-    '1. 使用 `tool_search` 或 `codemode`（`searchTools("inpatient ...")`）按需检索住院查询、草稿与医嘱工具。',
-    '2. 只读查询、草稿保存与费用推演/准备工具可自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，禁止在 `codemode` 中嵌套调用，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。',
+    '1. 使用 `tool_search` 按需检索住院查询、草稿与医嘱工具。',
+    '2. 只读查询、草稿保存与费用推演/准备工具可由模型直接自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，调用后会自动弹出【医生确认卡片】待人工确认后生效。',
   ].join('\n'),
   'frontend-ui-collab': [
     '# 前端工作台导航与未保存表单协同 Playbook（默认放行制）',
@@ -149,6 +150,17 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '3. **批量预填表单草稿**：调用 `ui_stage_form_draft({ changes })` 实时写入屏幕表单；内置手改锁会自动跳过医生刚手改的字段绝不覆写，并支持医生一键撤销。',
     '4. **通用界面交互**：调用 `ui_act_workspace({ steps })` 可执行任意非黑名单控件的合法动作（`setValue`、`press`、`setOpen`、`open`、`close`、`toggle`、`setChecked` 等）；仅命中带 `data-agent-confirm` 的高危提交按钮时会被门禁拦截，此时请改用对应的后端审批工具以弹出医生一键确认卡片。',
   ].join('\n'),
+}
+
+function getDomainPlaybook(name: string, codeExecutionEnabled: boolean): string {
+  if (name === 'inpatient-workflow' && codeExecutionEnabled) {
+    return [
+      '# 住院工作流自动化 Playbook',
+      '1. 使用 `tool_search` 按需检索住院查询、草稿与医嘱工具；当前工作区已开启可选只读代码执行，仅允许在 `codemode` 中并行编排只读查询（`mode: "query"`）。',
+      '2. 草稿保存、预检与费用推演/准备工具仅允许模型直接自主调用；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。',
+    ].join('\n')
+  }
+  return DOMAIN_PLAYBOOKS[name] ?? 'Unknown playbook'
 }
 
 export function requiresClinicianApproval(op: HisOperationDefinition): boolean {
@@ -950,6 +962,7 @@ export interface HisToolsBundleOptions {
   readonly getDispatcher: () => OperationClient | undefined
   readonly getAuthContext: (conversationId: number) => EphemeralHisAuthContext | undefined
   readonly onMutationCommitted: (conversationId: number, operationId: string) => Promise<void>
+  readonly isCodeExecutionEnabled?: (workspaceId: string) => boolean
   readonly devReflection?: DevReflectionRuntime
   readonly scopeResolver?: AgentScopeResolverPort | undefined
 }
@@ -1388,7 +1401,7 @@ export function createProductionHisToolsBundle(
   const nsMeta: Record<string, { desc: string; instructions: string }> = {
     clinical_case: {
       desc: '门诊/住院病例详情、病历草稿/预签/签署、完诊预览与完诊',
-      instructions: '读病例用 doctor_case_get({ caseId })；草稿和预签可直接在 codemode 内执行；正式签署和完诊需经 tool_search 加载后由模型直接调用以弹出医生确认卡片。',
+      instructions: '读病例用 doctor_case_get({ caseId })；病历草稿与预签预览可经 tool_search 加载后由模型直接自主调用；正式签署和完诊需由模型直接调用以弹出医生确认卡片。',
     },
     diagnostics: {
       desc: '检验、影像、功能检查、病理申请草稿与报告已阅确认',
@@ -1400,7 +1413,7 @@ export function createProductionHisToolsBundle(
     },
     cds: {
       desc: '专病临床评分、指南主题、医嘱组草稿、风险评估与临床质控门禁',
-      instructions: '均为只读或低风险评估工具，可在 codemode 内用 Promise.all 并行读取。',
+      instructions: '专病临床评分、指南主题与质控读取可按需查询；风险评估记录等写入操作遵循统一角色权限与确认红线。',
     },
     finance: {
       desc: '临床诊断/药品/服务参考目录、挂号与收费退款预览确认',
@@ -1428,7 +1441,7 @@ export function createProductionHisToolsBundle(
       parameters: schema,
       structuredOutputSchema: { type: 'object' },
       deferred: true,
-      callers: needsApproval ? ['model'] : ['model', 'tools'],
+      callers: isHisOperationCallableFromCodeExecution(op) ? ['model', 'tools'] : ['model'],
       replay: op.risk === 'read' ? 'safe' : 'unsafe',
       execute: async (rawArgs, api: ToolExecutionApi<JsonValue, ApprovalCheckpoint>, context) => {
         const auth = options.getAuthContext(api.conversationId)
@@ -1604,7 +1617,7 @@ export function createProductionHisToolsBundle(
         },
         additionalProperties: false,
       },
-      callers: ['model', 'tools'],
+      callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
@@ -1649,7 +1662,7 @@ export function createProductionHisToolsBundle(
         },
         additionalProperties: false,
       },
-      callers: ['model', 'tools'],
+      callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
@@ -1698,7 +1711,7 @@ export function createProductionHisToolsBundle(
         },
         additionalProperties: false,
       },
-      callers: ['model', 'tools'],
+      callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
@@ -1752,14 +1765,16 @@ export function createProductionHisToolsBundle(
       },
       callers: ['model'],
       replay: 'safe',
-      execute: async (raw) => {
+      execute: async (raw, api) => {
         const { name } = raw as { name: string }
-        return { output: [{ type: 'text', text: DOMAIN_PLAYBOOKS[name] ?? 'Unknown playbook' }] }
+        const auth = options.getAuthContext(api.conversationId)
+        const codeExecutionEnabled = auth !== undefined && (options.isCodeExecutionEnabled?.(auth.workspaceId) ?? false)
+        return { output: [{ type: 'text', text: getDomainPlaybook(name, codeExecutionEnabled) }] }
       },
     }),
     defineTool({
       name: 'list_agent_capabilities',
-      description: '查看当前角色的「黑名单默认放行」权限策略、可执行的全部事件清单（感知/切栏导航/起草填表/沙箱检索/安全核验/高危确认/撤销）以及需医生确认的高危操作清单。',
+      description: '查看当前角色的「黑名单默认放行」权限策略、可执行的全部事件清单（感知/切栏导航/起草填表/目录发现/安全核验/高危确认/撤销）以及需医生确认的高危操作清单。',
       parameters: {
         type: 'object',
         properties: {},
@@ -1769,7 +1784,10 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (_raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
-        const manifest = buildRoleAgentCapabilitiesManifest(auth?.roleCode ?? 'outpatient-doctor')
+        const codeExecutionEnabled = auth !== undefined && (options.isCodeExecutionEnabled?.(auth.workspaceId) ?? false)
+        const manifest = buildRoleAgentCapabilitiesManifest(auth?.roleCode ?? 'outpatient-doctor', {
+          codeExecutionEnabled,
+        })
         return {
           output: [{ type: 'text', text: JSON.stringify(manifest) }],
         }
@@ -1788,7 +1806,7 @@ export function createProductionHisToolsBundle(
         required: ['message'],
         additionalProperties: false,
       },
-      callers: ['model', 'tools'],
+      callers: ['model'],
       replay: 'unsafe',
       execute: async (raw, api) => {
         const auth = options.getAuthContext(api.conversationId)

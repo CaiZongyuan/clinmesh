@@ -107,6 +107,12 @@ function createStubAgentRuntimePort(): { port: AgentRuntimePort; closedCount: ()
       listDevReflections: async () => ({ reflections: [], settings: {} } as never),
       updateDevReflectionSettings: async () => ({} as never),
       resetDevReflectionSettings: async () => ({} as never),
+      isCodeExecutionEnabled: () => false,
+      getExecutionPolicy: () => ({ codeExecutionEnabled: false, updatedAt: null }),
+      updateExecutionPolicy: async (_actor, body) => ({
+        codeExecutionEnabled: body.codeExecutionEnabled,
+        updatedAt: new Date(0).toISOString(),
+      }),
       resolveDevReflection: async () => ({} as never),
       forkClinicianSession: async () => { throw new Error('stub') },
       watchClinicianSession: async () => undefined,

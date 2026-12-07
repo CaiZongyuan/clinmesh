@@ -601,6 +601,22 @@ export type AgentDevReflectionSettings = z.infer<typeof agentDevReflectionSettin
 export const updateAgentDevReflectionSettingsRequestSchema = agentDevReflectionSettingsSchema.partial().strict()
 export type UpdateAgentDevReflectionSettingsRequest = z.infer<typeof updateAgentDevReflectionSettingsRequestSchema>
 
+export const agentExecutionPolicySchema = z.object({
+  codeExecutionEnabled: z.boolean(),
+  updatedAt: z.string().nullable(),
+}).strict()
+export type AgentExecutionPolicy = z.infer<typeof agentExecutionPolicySchema>
+
+export const updateAgentExecutionPolicyRequestSchema = z.object({
+  codeExecutionEnabled: z.boolean(),
+}).strict()
+export type UpdateAgentExecutionPolicyRequest = z.infer<typeof updateAgentExecutionPolicyRequestSchema>
+
+export const agentExecutionPolicyResponseSchema = z.object({
+  policy: agentExecutionPolicySchema,
+}).strict()
+export type AgentExecutionPolicyResponse = z.infer<typeof agentExecutionPolicyResponseSchema>
+
 export const agentDevReflectionListItemSchema = agentDevReflectionSchema.extend({
   sessionId: z.string().min(1),
   sessionTitle: z.string(),

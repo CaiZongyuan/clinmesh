@@ -1,5 +1,6 @@
 import type {
   AgentDevReflectionSettings,
+  AgentExecutionPolicy,
   ClinicalEntitiesResponse,
   ClinicalEntityMention,
   CompactAgentSessionRequest,
@@ -21,6 +22,7 @@ import type {
   SideChatResponse,
   SubmitAgentUiBridgeResultRequest,
   UpdateAgentDevReflectionSettingsRequest,
+  UpdateAgentExecutionPolicyRequest,
   UpdateClinicianMemoryRequest,
   AgentSessionDetail,
   AgentSessionSseEvent,
@@ -603,6 +605,9 @@ export interface AgentSessionsRouterPort {
   listDevReflections(actor: AgentSessionActor, query: { status: 'all' | 'pending' | 'saved' | 'dismissed' }): Promise<ListAgentDevReflectionsResponse>
   updateDevReflectionSettings(actor: AgentSessionActor, body: UpdateAgentDevReflectionSettingsRequest): Promise<AgentDevReflectionSettings>
   resetDevReflectionSettings(actor: AgentSessionActor): Promise<AgentDevReflectionSettings>
+  isCodeExecutionEnabled(workspaceId: string): boolean
+  getExecutionPolicy(actor: AgentSessionActor): AgentExecutionPolicy
+  updateExecutionPolicy(actor: AgentSessionActor, body: UpdateAgentExecutionPolicyRequest): Promise<AgentExecutionPolicy>
   resolveDevReflection(actor: AgentSessionActor, sessionId: string, reflectionId: string, body: ResolveAgentDevReflectionRequest): Promise<ResolveAgentDevReflectionResponse>
   forkClinicianSession(actor: AgentSessionActor, sessionId: string, body: ForkAgentSessionRequest): Promise<AgentSessionDetail>
   watchClinicianSession(actor: AgentSessionActor, sessionId: string, signal: AbortSignal, onEvent: (event: AgentSessionSseEvent) => void): Promise<void>

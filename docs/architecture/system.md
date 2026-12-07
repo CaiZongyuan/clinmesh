@@ -42,7 +42,7 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
 5. **单 Node.js 进程与本地四类存储隔离。** Hono 在单进程内服务 API、SSE/WebSocket 与 Web 静态产物；`Operational SQLite` 独占可变 HIS 业务事实，`Data Catalog SQLite` 统一管理资产目录与契约，可选 `DuckLake` Parquet 湖仓（`@duckdb/node-api`）与 `BlobStorePort`（本地 `.data/blobs/` 或 S3/R2 兼容对象存储）按需承载分析宽表与离仓大对象，独立只读 Reference SQLite 与 Guideline SQLite 提供参考目录与指南检索。多端原生壳、远程主业务数据库和多实例并发写入均不在当前实现范围（远期规划见[演进路线图](../ROADMAP.md)）。
 6. **仿真与来源中性病例是一等领域，评测 Runner 后置。** 每个 `Case Run` / `Scenario Run` 绑定 `Workspace`/`Epoch`（冻结当期医院配置包与参考库版本）、虚拟时钟、来源中性 `Case Source -> Golden Case / Case Pack`、私有 `Case Truth`、`Patient Persona`、冻结的 `Investigation Result Snapshot` 和 `Action Trace`；标准化无头评测评分框架列于[演进路线图](../ROADMAP.md)。
 7. **一个 Encounter 贯穿单次门诊，住院多维状态分立。** 门诊结构化病历签署前置为现代门诊开单门禁并独立于 Encounter 完诊，药品支付与发药在完诊后推进 Scenario Run；住院的行政在院、财务结算、清床与病案归档彼此独立。
-8. **内置智能体与 CLI 共用同一业务内核。** 内置 `Clinician Assistant` 运行在服务端 `pi-durable` 运行时中，通过 `hisOperationCatalog`、`GET /api/agents/capabilities` 黑名单默认放行策略、QuickJS `codemode` 与 `@ui-sdk/react` UI 桥接协同工作，高风险正式提交挂起等待人类一键确认；`clinmesh` CLI 从同一 Operation Catalog 生成命令树并受短期单岗位 `Agent Capability Grant` 约束。
+8. **内置智能体与 CLI 共用同一业务内核。** 内置 `Clinician Assistant` 运行在服务端 `pi-durable` 运行时中，通过 `hisOperationCatalog`、`GET /api/agents/capabilities` 黑名单默认放行策略、按需工具发现（默认关闭的可选只读代码执行仅在管理员开启后编排 `mode: 'query'` 查询）与 `@ui-sdk/react` UI 桥接协同工作，高风险正式提交挂起等待人类一键确认；`clinmesh` CLI 从同一 Operation Catalog 生成命令树并受短期单岗位 `Agent Capability Grant` 约束。
 
 <a id="1-背景与目标"></a>
 

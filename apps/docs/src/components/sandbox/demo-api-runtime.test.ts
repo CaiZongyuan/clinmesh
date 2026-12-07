@@ -1,5 +1,6 @@
 import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
 import {
+  agentExecutionPolicyResponseSchema,
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
   clinicalEntitiesResponseSchema,
@@ -65,6 +66,7 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     const payloads = [
       sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context')),
       agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities')),
+      agentExecutionPolicyResponseSchema.parse(await fetchJson(runtime, '/api/agents/execution-policy')),
       llmProviderStatusResponseSchema.parse(await fetchJson(runtime, '/api/agents/providers/status')),
       llmProviderCatalogResponseSchema.parse(await fetchJson(runtime, '/api/agents/providers/catalog')),
       listAgentSessionsResponseSchema.parse(await fetchJson(runtime, '/api/agents/sessions')),
@@ -92,6 +94,44 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     const serialized = JSON.stringify(payloads)
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
       expect(rule.pattern.test(serialized), `Forbidden pattern matched: ${rule.label}`).toBe(false)
+    }
+
+    const capabilities = agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities'))
+    expect(capabilities.codeExecutionEnabled).toBe(false)
+    expect(capabilities.events.flatMap(ev => ev.tools)).not.toContain('codemode')
+
+    const nonAdminPatch = await runtime.handleFetch('/api/agents/execution-policy', {
+      method: 'PATCH',
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(nonAdminPatch?.status).toBe(403)
+
+    // Switch to administrator role to test strict Zod validation & policy toggle
+    const session = sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context'))
+    const adminRole = session.availableRoles.find(role => role.code === 'administrator')
+    if (adminRole !== undefined) {
+      await fetchJson(runtime, '/api/auth/role', {
+        method: 'POST',
+        body: JSON.stringify({ practitionerRoleId: adminRole.id }),
+      })
+      const invalidExtraField = await runtime.handleFetch('/api/agents/execution-policy', {
+        method: 'PATCH',
+        body: JSON.stringify({ codeExecutionEnabled: true, unexpected: 'x' }),
+      })
+      expect(invalidExtraField?.status).toBe(400)
+
+      const enabledPolicy = agentExecutionPolicyResponseSchema.parse(await fetchJson(
+        runtime,
+        '/api/agents/execution-policy',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ codeExecutionEnabled: true }),
+        },
+      ))
+      expect(enabledPolicy.policy.codeExecutionEnabled).toBe(true)
+
+      const enabledCaps = agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities'))
+      expect(enabledCaps.codeExecutionEnabled).toBe(true)
     }
   })
 

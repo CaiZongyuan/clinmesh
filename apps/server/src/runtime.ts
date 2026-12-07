@@ -76,6 +76,7 @@ import {
   modelControlWaitingCount,
   modelTaskOutcomeUnknown,
   modelUsageControlFailure,
+  type CodemodeRuntimeLoader,
   type DevReflectionConfig,
   type ModelTaskWaitingReadPort,
   type ModelUsageScopeReadPort,
@@ -161,6 +162,8 @@ export interface CreateClinMeshRuntimeOptions {
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
+  /** Test-only lazy codemode runtime loader override. */
+  codemodeRuntimeLoader?: CodemodeRuntimeLoader
   openArtifact?: OpenArtifactServiceOptions
   llmAllowPrivateHosts?: readonly string[]
   activeReferenceReleaseId?: string
@@ -757,6 +760,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       visibleCaseReader,
       scopeResolver,
       ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
+      ...(options.codemodeRuntimeLoader === undefined ? {} : { codemodeRuntimeLoader: options.codemodeRuntimeLoader }),
       onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
     })
     if (options.databaseSynchronous !== undefined) {

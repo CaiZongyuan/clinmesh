@@ -82,7 +82,7 @@ Agent 是 ClinMesh 的一等用户，但不拥有第二套业务内核。内置�
 内置临床助手（pi-durable + @ui-sdk/react）
   登录会话直连 /api/agents/*（SSE 推送状态快照 + POST 审批与 UI 桥接结果）
   黑名单默认放行（GET /api/agents/capabilities）：硬禁 auth.* / agent.* / hidden / secret
-  按当前岗位延迟发现 hisOperationCatalog（tool_search + QuickJS codemode + 临床宏）
+  按当前岗位延迟发现 hisOperationCatalog（tool_search + 临床宏 + 默认关闭的可选只读代码执行）
   前端 UI 桥接（ui_read/navigate/stage/act/undo）+ Agent Presence 特效层
   高危正式提交自动 Park 挂起 ─> 医生一键审阅确认 ─> 共享 CommandExecutor 留痕提交
 
