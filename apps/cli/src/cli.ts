@@ -853,7 +853,7 @@ export function createCliProgram(
     .requiredOption('--idempotency-key <key>', 'Stable key for this control-plane intent')
     .addOption(
       new Option('--purpose <purpose>', 'Grant purpose')
-        .choices(['assist', 'evaluation'])
+        .choices([...agentCapabilityGrantPurposeSchema.options])
         .default('assist'),
     )
     .addOption(

@@ -276,7 +276,7 @@ export class CommandExecutor {
   }
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
-  #hasAgentGrantColumnsCache = false
+  #agentGrantColumnsCache: { readonly present: boolean; readonly schemaVersion: number } | undefined
   readonly #now: () => Date
   readonly #workspaces: WorkspaceRepository
 
@@ -292,18 +292,21 @@ export class CommandExecutor {
   }
 
   #hasAgentGrantColumns(): boolean {
-    if (this.#hasAgentGrantColumnsCache) return true
+    const schemaVersion = z.number().int().parse(
+      this.#database.driver.pragma('schema_version', { simple: true }),
+    )
+    if (this.#agentGrantColumnsCache?.schemaVersion === schemaVersion) {
+      return this.#agentGrantColumnsCache.present
+    }
     const hasReceiptColumn = z.array(tableInfoColumnSchema)
       .parse(this.#database.driver.pragma('table_info(command_receipt)'))
       .some(column => column.name === 'agent_grant_id')
     const hasAuditColumn = z.array(tableInfoColumnSchema)
       .parse(this.#database.driver.pragma('table_info(audit_log)'))
       .some(column => column.name === 'agent_grant_id')
-    if (hasReceiptColumn && hasAuditColumn) {
-      this.#hasAgentGrantColumnsCache = true
-      return true
-    }
-    return false
+    const present = hasReceiptColumn && hasAuditColumn
+    this.#agentGrantColumnsCache = { present, schemaVersion }
+    return present
   }
 
   auditRead(context: ActorContext, operation: string, input: unknown, outcome: 'failed' | 'success'): void {

@@ -272,6 +272,18 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
       grantId: assistGrant.grantId,
       purpose: 'assist',
     })
+
+    // An evaluation grant created in sandbox is reported as invalidated in live and rejected by /context
+    expect(await liveIdentity.getAgentGrant(adminHeaders, evalGrant.grantId)).toMatchObject({
+      grantId: evalGrant.grantId,
+      purpose: 'evaluation',
+      status: 'invalidated',
+    })
+    await expect(liveIdentity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${evalGrant.token}`,
+    }))).rejects.toSatisfy(
+      expectIdentityError('AGENT_TOKEN_INVALID', 401),
+    )
   })
 
   it('aligns async task re-authorization (isActorContextAuthorized) with grant purpose and current world', async () => {
@@ -343,5 +355,15 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
     expect(liveIdentity.modelTaskContextStatus(doctorActor, ['consultation.ask-question'])).toBe('inactive')
     expect(liveIdentity.modelTaskContextStatus(doctorActor, ['reference.diagnoses.search'])).toBe('active')
     expect(liveIdentity.doctorTaskContextStatus(doctorActor)).toBe('active')
+
+    // System actors in workspace_actor safely evaluate as inactive without throwing ZodError
+    runtime.database.driver.prepare(`
+      INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+      VALUES ('workspace-demo', 'actor-system-worker', 'system', 'active', '2026-12-07T00:00:00.000Z')
+    `).run()
+    expect(identity.modelTaskContextStatus({
+      ...doctorActor,
+      actorId: 'actor-system-worker',
+    }, ['reference.diagnoses.search'])).toBe('inactive')
   })
 })

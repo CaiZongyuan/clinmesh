@@ -5,13 +5,16 @@ import {
 import { roleCodeSchema } from '@clinmesh/contracts/his'
 import {
   hisOperationIdSchema,
-  listHisOperations,
   type HisOperationDefinition,
   type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
 import { z } from 'zod'
 import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
-import { isOperationAuthorizedForActor } from '../domain/accounts.ts'
+import {
+  getOperationCatalogIndex,
+  isOperationAuthorizedForActor,
+  resolveIndexedOperation,
+} from '../domain/accounts.ts'
 
 const agentClientRowSchema = z.object({
   actor_id: z.string().min(1),
@@ -64,7 +67,7 @@ const activeAgentTokenRowSchema = z.object({
 export type ActiveAgentTokenRow = z.infer<typeof activeAgentTokenRowSchema>
 
 const actorKindRowSchema = z.object({
-  kind: z.enum(['agent', 'human']),
+  kind: z.enum(['agent', 'human', 'system']),
 })
 
 const authorizedAgentGrantOperationRowSchema = z.object({
@@ -136,17 +139,9 @@ export class IdentityRepository {
       context.organizationId ?? '',
       context.locationId ?? '',
     ))
-    if (actorRow === undefined) return false
+    if (actorRow === undefined || actorRow.kind === 'system') return false
 
-    const catalog = input.operationsCatalog ?? listHisOperations()
-    const operationsById = new Map<string, HisOperationDefinition>()
-    const operationsByCommand = new Map<string, HisOperationDefinition>()
-    for (const operation of catalog) {
-      operationsById.set(operation.id, operation)
-      if (operation.commandOperation !== undefined) {
-        operationsByCommand.set(operation.commandOperation, operation)
-      }
-    }
+    const catalogIndex = getOperationCatalogIndex(input.operationsCatalog)
 
     if (actorRow.kind === 'human') {
       const membershipRow = this.#database.driver.prepare(`
@@ -163,7 +158,7 @@ export class IdentityRepository {
       if (membershipRow === undefined) return false
       if (input.operations.length === 0) return true
       return input.operations.some((operationId) => {
-        const operation = operationsById.get(operationId) ?? operationsByCommand.get(operationId)
+        const operation = resolveIndexedOperation(catalogIndex, operationId)
         if (operation === undefined) return true
         return isOperationAuthorizedForActor({
           actorKind: 'human',
@@ -176,7 +171,7 @@ export class IdentityRepository {
 
     if (input.operations.length === 0 || context.agentGrantId === undefined) return false
     const candidateOperationIds = [...new Set(input.operations.map(operationId => (
-      (operationsById.get(operationId) ?? operationsByCommand.get(operationId))?.id ?? operationId
+      resolveIndexedOperation(catalogIndex, operationId)?.id ?? operationId
     )))]
     const grantRows = z.array(authorizedAgentGrantOperationRowSchema).parse(
       this.#database.driver.prepare(`
@@ -206,7 +201,7 @@ export class IdentityRepository {
       ),
     )
     return grantRows.some((grantRow) => {
-      const operation = operationsById.get(grantRow.operation_id)
+      const operation = catalogIndex.byId.get(grantRow.operation_id)
       if (operation === undefined) return false
       return isOperationAuthorizedForActor({
         actorKind: 'agent',

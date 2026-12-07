@@ -102,6 +102,50 @@ export class IdentityError extends Error {
 
 let cachedOperationCatalogHash: string | undefined
 
+export interface OperationCatalogIndex {
+  readonly byCommandOperation: ReadonlyMap<string, HisOperationDefinition>
+  readonly byId: ReadonlyMap<string, HisOperationDefinition>
+}
+
+let cachedDefaultCatalogIndex: OperationCatalogIndex | undefined
+const cachedCustomCatalogIndexes = new WeakMap<readonly HisOperationDefinition[], OperationCatalogIndex>()
+
+function buildOperationCatalogIndex(
+  operations: readonly HisOperationDefinition[],
+): OperationCatalogIndex {
+  const byId = new Map<string, HisOperationDefinition>()
+  const byCommandOperation = new Map<string, HisOperationDefinition>()
+  for (const operation of operations) {
+    byId.set(operation.id, operation)
+    if (operation.commandOperation !== undefined) {
+      byCommandOperation.set(operation.commandOperation, operation)
+    }
+  }
+  return { byCommandOperation, byId }
+}
+
+export function getOperationCatalogIndex(
+  operations?: readonly HisOperationDefinition[],
+): OperationCatalogIndex {
+  if (operations === undefined) {
+    cachedDefaultCatalogIndex ??= buildOperationCatalogIndex(listHisOperations())
+    return cachedDefaultCatalogIndex
+  }
+  let index = cachedCustomCatalogIndexes.get(operations)
+  if (index === undefined) {
+    index = buildOperationCatalogIndex(operations)
+    cachedCustomCatalogIndexes.set(operations, index)
+  }
+  return index
+}
+
+export function resolveIndexedOperation(
+  index: OperationCatalogIndex,
+  operationId: string,
+): HisOperationDefinition | undefined {
+  return index.byId.get(operationId) ?? index.byCommandOperation.get(operationId)
+}
+
 export function computeOperationCatalogHash(
   operations?: readonly HisOperationDefinition[],
 ): string {

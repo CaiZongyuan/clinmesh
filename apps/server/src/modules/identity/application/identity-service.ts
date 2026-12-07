@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
 import {
-  listHisOperations,
   matchHisOperation,
   type HisOperationDefinition,
   type HisOperationWorld,
@@ -28,6 +27,7 @@ import {
   IdentityError,
   computeOperationCatalogHash,
   evaluateAgentGrantStatus,
+  getOperationCatalogIndex,
   hashAgentToken,
   isAgentGrantOperationIdentityAllowed,
   parseBearerAgentToken,
@@ -105,7 +105,7 @@ export class IdentityService implements IdentityPort {
   readonly #currentWorld: HisOperationWorld
   readonly #fhir: FhirRepository
   readonly #now: () => Date
-  readonly #operations: readonly HisOperationDefinition[]
+  readonly #operations: readonly HisOperationDefinition[] | undefined
   readonly #operationsById: ReadonlyMap<string, HisOperationDefinition>
   readonly #repository: IdentityRepository
   readonly #trustedOrigin: string
@@ -118,8 +118,8 @@ export class IdentityService implements IdentityPort {
     this.#fhir = options.fhir ?? new FhirRepository(database, options.now === undefined ? {} : { now: options.now })
     this.#commands = options.commands
     this.#currentWorld = options.currentWorld ?? 'sandbox'
-    this.#operations = options.operations ?? listHisOperations()
-    this.#operationsById = new Map(this.#operations.map(operation => [operation.id, operation]))
+    this.#operations = options.operations
+    this.#operationsById = getOperationCatalogIndex(options.operations).byId
     this.#catalogHash = computeOperationCatalogHash(options.operations)
     this.#now = options.now ?? (() => new Date())
     this.#trustedOrigin = options.trustedOrigins[0] ?? new URL(options.authBaseUrl).origin
@@ -169,7 +169,7 @@ export class IdentityService implements IdentityPort {
       currentWorld: this.#currentWorld,
       nowIso: this.#now().toISOString(),
       operations,
-      operationsCatalog: this.#operations,
+      ...(this.#operations === undefined ? {} : { operationsCatalog: this.#operations }),
       workspacePolicyVersion: workspace.policyVersion,
     })
     return authorized ? 'active' : 'inactive'
@@ -727,15 +727,23 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
     }
     const workspace = this.#workspaces.getWorkspaceState(row.workspace_id)
-    const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id)
-    if (
-      workspace === undefined
-      || runStatus !== 'active'
-      || row.expires_at <= this.#now().toISOString()
-      || workspace.activeEpoch !== row.epoch
-      || row.catalog_hash !== this.#catalogHash
-      || row.policy_version !== workspace.policyVersion
-    ) {
+    const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id) ?? null
+    const status = evaluateAgentGrantStatus({
+      activeEpoch: workspace?.activeEpoch ?? null,
+      catalogHash: row.catalog_hash,
+      clientStatus: row.status,
+      currentWorld: this.#currentWorld,
+      expectedCatalogHash: this.#catalogHash,
+      expiresAt: row.expires_at,
+      grantEpoch: row.epoch,
+      nowIso: this.#now().toISOString(),
+      policyVersion: row.policy_version,
+      purpose: row.purpose,
+      revokedAt: null,
+      runStatus,
+      workspacePolicyVersion: workspace?.policyVersion ?? -1,
+    })
+    if (status !== 'active') {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
     }
     return row
