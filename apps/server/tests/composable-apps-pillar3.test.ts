@@ -532,4 +532,144 @@ export default function ComposableCardiorenalApp() {
     expect(compiled.bundleBytes).toBeGreaterThan(0)
     expect(compiled.bundleBytes).toBeLessThan(512 * 1024)
   })
+
+  it('closes query/batch capability bypass, enforces allowExternalProviders=false on retrieval, and validates radar scopes', async () => {
+    const { runtime } = await createRuntime()
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local', demoPassword, origin)
+
+    // 1. Create an app restricted to specialty_diabetes_cohort with requireObservedOnly=true and allowExternalProviders=false
+    const restrictedRes = await runtime.app.request('/api/apps/v1/apps', {
+      method: 'POST',
+      headers: jsonHeaders(cookie),
+      body: JSON.stringify({
+        title: '权限收紧回归应用',
+        manifest: buildComposableManifest({
+          slug: 'strict-capability-regression',
+          capabilities: {
+            analytics: {
+              enabled: true,
+              allowedDatasetKeys: ['specialty_diabetes_cohort'],
+              allowMosaicSql: false,
+              requireObservedOnly: true,
+            },
+            research: {
+              enabled: true,
+              scopes: ['evidence'],
+              allowedProjectIds: ['proj-allowed-only'],
+            },
+            retrieval: {
+              enabled: true,
+              allowedModes: ['fast'],
+              allowExternalProviders: false,
+              allowedProviders: ['local-guidelines', 'local-library'],
+            },
+            compute: {
+              enabled: false,
+              scopes: [],
+            },
+          },
+          pages: [
+            {
+              id: 'p-radar',
+              title: '雷达权限校验页',
+              icon: 'book',
+              blocks: [
+                {
+                  id: 'b-radar-without-scope',
+                  type: 'retrieval-feed',
+                  title: '前沿雷达流（缺少 radar scope）',
+                  source: 'radar-feed',
+                  allowUserQuery: false,
+                  mode: 'fast',
+                  scenario: 'research',
+                  radarStatus: 'all',
+                  limit: 5,
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+    })
+    expect(restrictedRes.status).toBe(201)
+    const restrictedDetail = appDetailResponseSchema.parse(await restrictedRes.json())
+    const restrictedAppId = restrictedDetail.app.appId
+
+    // Validator must flag missing capabilities.research.scopes "radar" for source="radar-feed"
+    expect(restrictedDetail.validation.issues.some(i => i.code === 'radar-capability-required')).toBe(true)
+
+    // 2. POST /api/apps/v1/query/batch with appId must block dataset outside allowedDatasetKeys (403)
+    const batchDisallowedDs = await runtime.app.request('/api/apps/v1/query/batch', {
+      method: 'POST',
+      headers: jsonHeaders(cookie),
+      body: JSON.stringify({
+        appId: restrictedAppId,
+        queries: [{
+          id: 'q_disallowed',
+          title: 'Disallowed cohort',
+          model: 'specialty_ckd_cohort',
+          dimensions: [],
+          measures: [{ id: 'n', label: 'N', agg: 'count' }],
+          filters: [],
+          orderBy: [],
+          limit: 5,
+        }],
+      }),
+    })
+    expect(batchDisallowedDs.status).toBe(403)
+
+    // 3. POST /api/apps/v1/query/batch with appId must enforce requireObservedOnly (simulated cohort -> 403)
+    const batchSimulated = await runtime.app.request('/api/apps/v1/query/batch', {
+      method: 'POST',
+      headers: jsonHeaders(cookie),
+      body: JSON.stringify({
+        appId: restrictedAppId,
+        queries: [{
+          id: 'q_sim',
+          title: 'Simulated cohort',
+          model: 'specialty_diabetes_cohort',
+          dimensions: [],
+          measures: [{ id: 'n', label: 'N', agg: 'count' }],
+          filters: [],
+          orderBy: [],
+          limit: 5,
+        }],
+      }),
+    })
+    expect(batchSimulated.status).toBe(403)
+
+    // 4. Platform retrieval with allowExternalProviders=false must reject explicit external provider (403)
+    const externalProviderDenied = await runtime.app.request(`/api/apps/v1/apps/${restrictedAppId}/platform/retrieval`, {
+      method: 'POST',
+      headers: jsonHeaders(cookie),
+      body: JSON.stringify({
+        operation: {
+          kind: 'search',
+          query: 'diabetes SGLT2',
+          mode: 'fast',
+          scenario: 'clinical',
+          providers: ['pubmed'],
+          limit: 5,
+        },
+      }),
+    })
+    expect(externalProviderDenied.status).toBe(403)
+
+    // 5. Platform retrieval with local provider succeeds cleanly
+    const localProviderOk = await runtime.app.request(`/api/apps/v1/apps/${restrictedAppId}/platform/retrieval`, {
+      method: 'POST',
+      headers: jsonHeaders(cookie),
+      body: JSON.stringify({
+        operation: {
+          kind: 'search',
+          query: '糖尿病',
+          mode: 'fast',
+          scenario: 'clinical',
+          providers: ['local-guidelines'],
+          limit: 5,
+        },
+      }),
+    })
+    expect(localProviderOk.status).toBe(200)
+  })
 })

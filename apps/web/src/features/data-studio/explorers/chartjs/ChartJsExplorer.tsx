@@ -88,6 +88,7 @@ export default function ChartJsExplorer({
   dataset,
   locale,
   onTelemetry,
+  pushedViewSpec,
 }: DataExplorerEngineProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const defaults = useMemo(() => pickDefaultFields(dataset.columns), [dataset.columns])
@@ -115,10 +116,21 @@ export default function ChartJsExplorer({
 
   useEffect(() => {
     const next = pickDefaultFields(dataset.columns)
+    const hasCol = (col: string | undefined): col is string =>
+      Boolean(col && dataset.columns.some(c => c.name === col))
+    if (pushedViewSpec) {
+      if (pushedViewSpec.chartType === 'line' || pushedViewSpec.chartType === 'bar') {
+        setChartKind(pushedViewSpec.chartType)
+      }
+      setXField(hasCol(pushedViewSpec.xField) ? pushedViewSpec.xField : next.xField)
+      setYField(hasCol(pushedViewSpec.yField) ? pushedViewSpec.yField : (next.yField ?? next.xField))
+      setAggregate(pushedViewSpec.aggregate ?? (next.yField ? 'avg' : 'count'))
+      return
+    }
     setXField(next.xField)
     setYField(next.yField ?? next.xField)
     setAggregate(next.yField ? 'avg' : 'count')
-  }, [dataset.columns, dataset.datasetKey])
+  }, [dataset.columns, dataset.datasetKey, pushedViewSpec])
 
   useEffect(() => {
     if (dataset.modelId === undefined && sourceMode === 'semantic') {

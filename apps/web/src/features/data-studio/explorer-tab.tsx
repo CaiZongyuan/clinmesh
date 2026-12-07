@@ -415,6 +415,11 @@ export function ExplorerTab({
               key={activeDataset.datasetKey}
               locale={locale}
               onTelemetry={handleTelemetry}
+              pushedViewSpec={
+                pushedViewSpec?.engine === 'chartjs' && pushedViewSpec.datasetKey === activeDataset.datasetKey
+                  ? pushedViewSpec
+                  : null
+              }
             />
           ) : activeEngine === 'vegalite' ? (
             <LazyVegaLiteExplorer
@@ -422,6 +427,11 @@ export function ExplorerTab({
               key={activeDataset.datasetKey}
               locale={locale}
               onTelemetry={handleTelemetry}
+              pushedViewSpec={
+                pushedViewSpec?.engine === 'vegalite' && pushedViewSpec.datasetKey === activeDataset.datasetKey
+                  ? pushedViewSpec
+                  : null
+              }
             />
           ) : activeEngine === 'perspective' ? (
             <LazyPerspectiveExplorer
@@ -429,6 +439,11 @@ export function ExplorerTab({
               key={activeDataset.datasetKey}
               locale={locale}
               onTelemetry={handleTelemetry}
+              pushedViewSpec={
+                pushedViewSpec?.engine === 'perspective' && pushedViewSpec.datasetKey === activeDataset.datasetKey
+                  ? pushedViewSpec
+                  : null
+              }
             />
           ) : (
             <LazyMosaicExplorer
@@ -436,6 +451,11 @@ export function ExplorerTab({
               key={activeDataset.datasetKey}
               locale={locale}
               onTelemetry={handleTelemetry}
+              pushedViewSpec={
+                pushedViewSpec?.engine === 'mosaic' && pushedViewSpec.datasetKey === activeDataset.datasetKey
+                  ? pushedViewSpec
+                  : null
+              }
             />
           )}
         </Suspense>

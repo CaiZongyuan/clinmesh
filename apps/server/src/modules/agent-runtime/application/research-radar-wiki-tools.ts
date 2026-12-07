@@ -116,11 +116,11 @@ export function createResearchRadarWikiToolsBundle(options: {
 
   const radarFeedTool = defineTool({
     name: 'research_radar_feed',
-    description: '读取当前医生的「今日前沿」医学期刊/专题雷达推送流（支持按 unread/read/saved/archived/all 筛选，只读）。',
+    description: '读取当前医生的「今日前沿」医学期刊/专题雷达推送流（支持按 all/unread/read/starred/dismissed 筛选，只读）。',
     parameters: {
       type: 'object',
       properties: {
-        status: { type: 'string', enum: ['all', 'unread', 'read', 'saved', 'archived'] },
+        status: { type: 'string', enum: ['all', 'unread', 'read', 'starred', 'dismissed'] },
         limit: { type: 'number', description: '返回上限（1-50，默认 20）' },
       },
       additionalProperties: false,

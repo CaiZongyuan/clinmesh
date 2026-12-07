@@ -129,7 +129,7 @@ export function resolveSafeSpaceDestination(
       || raw.includes('://')
       || raw.includes('\\')
       || raw.includes('..')
-      || /[\s\u0000-\u001F\u007F]/.test(raw)
+      || /[\s\p{Cc}]/u.test(raw)
       || /(?:javascript|data|vbscript):/i.test(raw)
     ) {
       return { ok: false, error: `目标路径「${raw}」不在站内安全白名单中。` }

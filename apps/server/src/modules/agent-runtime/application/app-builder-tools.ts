@@ -63,7 +63,7 @@ export interface AppBuilderToolsBundle {
 export const APP_BUILDER_SYSTEM_PROMPT_GUIDANCE = [
   '## 自定义临床应用构建器（App Builder · `/apps`）',
   '- 闭环流程：先读 `clinmesh-app-builder` Skill（或 `read_clinical_playbook` 读 `app-builder-manifest-authoring` / `app-builder-sandbox-tsx` / 专病队列）→ 创建或更新草稿后必跑 `app_validate_draft`（`sandbox-tsx` 另跑 `app_compile_tsx`）自愈至零 error。',
-  '- 可组合数据与科研能力：在 `manifest.capabilities` 中显式声明 `analytics`（含 `allowCatalogDatasets` / `allowMosaicSql`）、`research`（只读 `exploratory-research-only`）、`retrieval`（自动脱敏，默认 `allowExternalProviders: false`）与 `compute`（严格只读作业/日志）。支持 `datasetKey`（内置 7 个语义模型或任意 Data Catalog `assetId@version`），支持 `dataset-explorer`、`research-evidence`、`retrieval-feed` 块与 `@clinmesh/app-sdk` 的 `useDatasetQuery` / `useResearchData` / `useRetrievalSearch` / `useComputeJobs` / `AppTabs` / `AppMetricGrid` / `AppEvidenceList` / `AppLineChart`。',
+  '- 可组合数据与科研能力：在 `manifest.capabilities` 中显式声明 `analytics`（含 `allowedDatasetKeys` / `allowMosaicSql` / `requireObservedOnly`）、`research`（只读 `exploratory-research-only`）、`retrieval`（自动脱敏，默认 `allowExternalProviders: false`）与 `compute`（严格只读作业/日志）。支持 `datasetKey`（内置 7 个语义模型或任意 Data Catalog `assetId@version`），支持 `dataset-explorer`、`research-evidence`、`retrieval-feed` 块与 `@clinmesh/app-sdk` 的 `useDatasetQuery` / `useResearchData` / `useRetrievalSearch` / `useComputeJobs` / `AppTabs` / `AppMetricGrid` / `AppEvidenceList` / `AppLineChart`。',
   '- 安全红线：应用默认只读；禁绕过 `Clinical Risk Tier` 写医嘱、禁改 `Disease Pack`、禁 TSX 中 `fetch`/`eval`/外链或访问 `Case Truth`。',
 ].join('\n')
 

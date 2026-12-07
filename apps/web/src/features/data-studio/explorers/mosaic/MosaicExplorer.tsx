@@ -236,15 +236,17 @@ export default function MosaicExplorer({
   dataset,
   locale,
   onTelemetry,
+  pushedViewSpec,
 }: DataExplorerEngineProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const defaultSql = useMemo(
     () => buildDefaultMosaicSql(dataset.columns),
     [dataset.columns],
   )
+  const effectiveSql = pushedViewSpec?.mosaicSql?.trim() || defaultSql
   const fields = useMemo(() => pickDefaultFields(dataset.columns), [dataset.columns])
 
-  const [sqlText, setSqlText] = useState<string>(defaultSql)
+  const [sqlText, setSqlText] = useState<string>(effectiveSql)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [response, setResponse] = useState<MosaicQueryResponse | null>(null)
@@ -257,9 +259,9 @@ export default function MosaicExplorer({
   onTelemetryRef.current = onTelemetry
 
   useEffect(() => {
-    setSqlText(defaultSql)
+    setSqlText(effectiveSql)
     setSqlLogs([])
-  }, [dataset.datasetKey, defaultSql])
+  }, [dataset.datasetKey, effectiveSql])
 
   const appendLog = useCallback((entry: SandboxSqlLogEntry) => {
     setSqlLogs(prev => [entry, ...prev].slice(0, 8))
@@ -316,9 +318,9 @@ export default function MosaicExplorer({
 
   useEffect(() => {
     const controller = new AbortController()
-    void runSql(defaultSql, controller.signal)
+    void runSql(effectiveSql, controller.signal)
     return () => controller.abort()
-  }, [defaultSql, runSql])
+  }, [effectiveSql, runSql])
 
   const handleConnectorQueryCompleted = useCallback((entry: SandboxSqlLogEntry) => {
     appendLog(entry)

@@ -545,7 +545,7 @@ export function createDataStudioToolsBundle(options: {
             explorerViewSpec: viewSpec,
           },
         })
-        const nowMs = Date.now()
+        const nowMs = api.now()
         const expiresAtMs = nowMs + EXPLORER_PUSH_TIMEOUT_MS
         await api.commit(async (tx) => {
           const doc = await tx.doc(ClinMeshUiBridgeDoc, api.conversationId)
@@ -628,7 +628,7 @@ export function createDataStudioToolsBundle(options: {
         throw new Error('DATA_STUDIO_PERSPECTIVE_UNAVAILABLE: Perspective 聚合预览通道未挂载。')
       }
       const viewConfig = perspectiveViewConfigSchema.parse({
-        ...(args.viewConfig ?? {}),
+        ...args.viewConfig,
         limit: Math.min(args.limit, args.viewConfig?.limit ?? args.limit),
         offset: args.viewConfig?.offset ?? 0,
       })

@@ -106,7 +106,7 @@ export function registerAppsCommands(
       const cmd = actionCommand(args, 'apps get')
       const appId = String(args[0] ?? '')
       const opts = cmd.opts<{ versionNumber?: string; profile: string }>()
-      const qs = opts.versionNumber ? `?versionNumber=${encodeURIComponent(opts.versionNumber)}` : ''
+      const qs = opts.versionNumber ? `?version=${encodeURIComponent(opts.versionNumber)}` : ''
       const data = await bridge.humanQuery(
         opts.profile,
         'apps.get',
@@ -265,7 +265,7 @@ export function registerAppsCommands(
       const appId = String(args[0] ?? '')
       const opts = cmd.opts<{ format: 'package' | 'source'; versionNumber?: string; profile: string }>()
       const suffix = opts.format === 'source' ? 'export-source' : 'export-package'
-      const qs = opts.versionNumber ? `?versionNumber=${encodeURIComponent(opts.versionNumber)}` : ''
+      const qs = opts.versionNumber ? `?version=${encodeURIComponent(opts.versionNumber)}` : ''
       const data = await bridge.humanQuery(
         opts.profile,
         `apps.${suffix}`,

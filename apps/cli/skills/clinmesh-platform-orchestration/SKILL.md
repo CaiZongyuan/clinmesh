@@ -44,8 +44,8 @@ Orchestrate work across all ClinMesh spaces (`/chat`, clinical workbench, `/rese
 
 <!-- surface:builtin-only -->
 1. **先识别状态再操作**：调用 `ui_get_platform_state({})` 读取当前 `space`、`path`、`activeTab`、`availableTabs`、`entities`（如 `datasetKey`、`projectId`、`appId`、`encounterId`）及可见控件摘要。
-2. **跨空间无缝跳转与抽屉接力**：当用户处于全屏 `/chat` 且要求查看或操作临床工作台、数据工作室、临床科研、自定义应用、个人 Agent 或系统设置时，调用 `ui_open_space` 传目标 `space` 与可选深链载荷（`dataStudioTarget`、`researchTarget`、`appsTarget`、`clinicalSection`、`settingsAnchor`），并保持 `openAssistantDrawer: true`（默认），系统会自动将当前会话钉选到目标空间的右侧助手抽屉并等待目标视图就绪后继续对话。
-3. **领域工具按需加载**：遇到非当前默认挂载的后端工具时，先调用 `tool_search({ domain: "data-studio" | "research" | "compute" | "apps" | "retrieval-automation" | "clinical-data" })` 一次载入整组领域工具，再按需阅读对应平台 Skill（`read_platform_skill`）。
+2. **跨空间无缝跳转与抽屉接力**：当用户处于全屏 `/chat` 且要求查看或操作临床工作台、数据工作室、临床科研、自定义应用、个人 Agent 或系统设置时，调用 `ui_open_space` 传目标 `space` 与可选深链载荷（`tab`、`dataStudioTarget`、`researchTarget`、`appsTarget`、`settingsTarget`），并保持 `openAssistantDrawer: true`（默认），系统会自动将当前会话钉选到目标空间的右侧助手抽屉并等待目标视图就绪后继续对话。
+3. **领域工具按需加载**：遇到非当前默认挂载的后端工具时，先调用 `tool_search({ domain: "his" | "data_studio" | "research_studio" | "compute" | "clinical_data" | "app_builder" | "automation" | "retrieval" })` 一次载入整组领域工具，再按需阅读对应平台 Skill（`read_platform_skill`）。
 4. **安全与降级边界**：`ui_open_space` 仅允许站内白名单空间路径；若浏览器未连接（无头模式返回 `UI_BRIDGE_UNAVAILABLE`），直接改用后端只读或草稿工具完成任务并如实告知用户。
 <!-- /surface:builtin-only -->
 

@@ -289,4 +289,38 @@ describe('ui-bridge-runner full-platform control & cross-space handoff', () => {
       searchQuery: 'SGLT2',
     })
   })
+
+  it('preserves child-before-parent reportSpaceView state when switching spaces', () => {
+    const store = useSpaceNavigationStore.getState()
+    store.syncShellPlatformView({
+      space: 'chat',
+      path: '/chat',
+      sectionKey: 'chat',
+      experienceMode: 'clinical',
+    })
+
+    // Child DataStudio effect fires BEFORE parent WorkspaceShell effect updates space to 'data'
+    store.reportSpaceView('data', {
+      activeTab: 'explorer',
+      availableTabs: [
+        { value: 'overview', label: '概览', active: false },
+        { value: 'explorer', label: '队列探索', active: true },
+      ],
+      entities: { datasetKey: 'specialty_diabetes_cohort', explorerEngine: 'perspective' },
+    })
+
+    store.syncShellPlatformView({
+      space: 'data',
+      path: '/data',
+      sectionKey: 'data',
+      experienceMode: 'clinical',
+    })
+
+    const snap = useSpaceNavigationStore.getState().getPlatformViewSnapshot()
+    expect(snap.space).toBe('data')
+    expect(snap.activeTab).toBe('explorer')
+    expect(snap.availableTabs).toHaveLength(2)
+    expect(snap.entities.datasetKey).toBe('specialty_diabetes_cohort')
+    expect(snap.entities.explorerEngine).toBe('perspective')
+  })
 })

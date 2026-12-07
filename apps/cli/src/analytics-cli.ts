@@ -1,5 +1,6 @@
 import {
   analyticalBatchQueryResponseSchema,
+  analyticalModelIdSchema,
   listAnalyticsDatasetsResponseSchema,
   mosaicQueryResponseSchema,
   perspectiveVirtualResponseSchema,
@@ -19,14 +20,18 @@ function actionCommand(args: unknown[], name: string): Command {
 const genericJsonSchema = z.record(z.string(), z.unknown())
 
 function buildTargetFromDatasetKey(datasetKey: string): { assetId: string; version?: string } | { modelId: string } {
+  if (analyticalModelIdSchema.safeParse(datasetKey).success) {
+    return { modelId: datasetKey }
+  }
   const atIndex = datasetKey.indexOf('@')
   if (atIndex > 0) {
+    const version = datasetKey.slice(atIndex + 1).trim()
     return {
       assetId: datasetKey.slice(0, atIndex),
-      version: datasetKey.slice(atIndex + 1),
+      ...(version.length > 0 ? { version } : {}),
     }
   }
-  return { modelId: datasetKey }
+  return { assetId: datasetKey }
 }
 
 export function registerAnalyticsCommands(
@@ -124,7 +129,7 @@ export function registerAnalyticsCommands(
         ? await bridge.readStructuredInput(opts.input)
         : {
             target: buildTargetFromDatasetKey(opts.dataset ?? 'specialty_diabetes_cohort'),
-            view: {
+            viewConfig: {
               groupBy: [],
               splitBy: [],
               columns: [],
@@ -134,7 +139,7 @@ export function registerAnalyticsCommands(
               limit: Number.parseInt(opts.limit, 10) || 50,
               offset: 0,
             },
-            format: 'json',
+            format: 'columnar-json',
           }
       const data = await bridge.humanMutation(
         opts.profile,
@@ -165,7 +170,7 @@ export function registerAnalyticsCommands(
           target: buildTargetFromDatasetKey(opts.dataset),
           sql: opts.sql,
           format: opts.format,
-          limit: Number.parseInt(opts.limit, 10) || 100,
+          maxRows: Number.parseInt(opts.limit, 10) || 100,
         },
         mosaicQueryResponseSchema,
       )

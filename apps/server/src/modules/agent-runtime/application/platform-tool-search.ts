@@ -2,7 +2,6 @@ import {
   defineExtension,
   defineTool,
   type Extension,
-  type ToolRegistration,
 } from '@earendil-works/pi-durable'
 import { z } from 'zod'
 
@@ -88,11 +87,23 @@ function collectSchemaText(schema: unknown, parts: string[], depth = 0): void {
   if (rec.items) collectSchemaText(rec.items, parts, depth + 1)
 }
 
-function scoreToolCandidate(
-  tool: { readonly name: string; readonly description: string; readonly parameters?: unknown },
-  queryTokens: readonly string[],
-  rawQueryLower: string,
-): number {
+const BM25_K1 = 1.2
+const BM25_B = 0.75
+
+interface IndexedToolDocument {
+  readonly name: string
+  readonly nameLower: string
+  readonly nameTokens: ReadonlySet<string>
+  readonly haystack: string
+  readonly termFreqs: ReadonlyMap<string, number>
+  readonly docLength: number
+}
+
+function indexToolDocument(tool: {
+  readonly name: string
+  readonly description: string
+  readonly parameters?: unknown
+}): IndexedToolDocument {
   const domain = classifyToolDomain(tool.name)
   const nameLower = tool.name.toLowerCase()
   const schemaParts: string[] = []
@@ -104,23 +115,62 @@ function scoreToolCandidate(
     schemaParts.join(' ').toLowerCase(),
     DOMAIN_SEARCH_KEYWORDS[domain],
   ].join(' ')
+  const tokens = tokenize(haystack)
+  const termFreqs = new Map<string, number>()
+  for (const token of tokens) {
+    termFreqs.set(token, (termFreqs.get(token) ?? 0) + 1)
+  }
+  return {
+    name: tool.name,
+    nameLower,
+    nameTokens: new Set(tokenize(nameLower)),
+    haystack,
+    termFreqs,
+    docLength: Math.max(1, tokens.length),
+  }
+}
 
-  let score = 0
-  if (rawQueryLower.length > 0 && nameLower.includes(rawQueryLower)) {
-    score += 20
-  }
-  const haystackTokens = new Set(tokenize(haystack))
-  const nameTokens = new Set(tokenize(nameLower))
-  for (const token of queryTokens) {
-    if (nameTokens.has(token)) {
-      score += 6
-    } else if (haystackTokens.has(token)) {
-      score += 2.5
-    } else if (haystack.includes(token)) {
-      score += 1
+function rankToolsWithBm25(
+  candidates: readonly { readonly name: string; readonly description: string; readonly parameters?: unknown }[],
+  queryTokens: readonly string[],
+  rawQueryLower: string,
+): Array<{ readonly name: string; readonly score: number }> {
+  if (candidates.length === 0) return []
+  const docs = candidates.map(indexToolDocument)
+  const nDocs = docs.length
+  const avgDocLen = docs.reduce((acc, doc) => acc + doc.docLength, 0) / nDocs
+  const uniqueQueryTokens = [...new Set(queryTokens)]
+
+  const docFreq = new Map<string, number>()
+  for (const token of uniqueQueryTokens) {
+    let df = 0
+    for (const doc of docs) {
+      if (doc.termFreqs.has(token)) df += 1
     }
+    docFreq.set(token, df)
   }
-  return score
+
+  return docs.map((doc) => {
+    let score = 0
+    if (rawQueryLower.length > 0 && doc.nameLower.includes(rawQueryLower)) {
+      score += 20
+    }
+    for (const token of uniqueQueryTokens) {
+      const tf = doc.termFreqs.get(token) ?? 0
+      if (tf > 0) {
+        const df = docFreq.get(token) ?? 0
+        const idf = Math.log(1 + (nDocs - df + 0.5) / (df + 0.5))
+        const tfNorm = (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * (doc.docLength / avgDocLen)))
+        score += idf * tfNorm * 4
+        if (doc.nameTokens.has(token)) {
+          score += 5
+        }
+      } else if (doc.haystack.includes(token)) {
+        score += 0.75
+      }
+    }
+    return { name: doc.name, score }
+  })
 }
 
 const platformToolSearchArgsSchema = z.object({
@@ -181,11 +231,7 @@ export function createPlatformToolSearchExtension(): Extension {
       if (args.query && args.query.length > 0) {
         const rawQueryLower = args.query.toLowerCase()
         const queryTokens = tokenize(args.query)
-        selectedNames = domainFiltered
-          .map(tool => ({
-            name: tool.name,
-            score: scoreToolCandidate(tool, queryTokens, rawQueryLower),
-          }))
+        selectedNames = rankToolsWithBm25(domainFiltered, queryTokens, rawQueryLower)
           .filter(entry => entry.score > 0)
           .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
           .slice(0, max)

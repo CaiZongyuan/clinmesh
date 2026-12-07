@@ -10,6 +10,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Input } from '@clinmesh/ui/components/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@clinmesh/ui/components/popover'
+import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { useQuery } from '@tanstack/react-query'
@@ -408,6 +409,11 @@ function DatasetExplorerBlockCard({
 }): React.JSX.Element {
   const zh = ctx.locale === 'zh-CN'
   const [selectedDatasetKey, setSelectedDatasetKey] = useState(block.datasetKey)
+  const allowedViews = block.allowedViews.length > 0 ? block.allowedViews : [block.defaultView]
+  const [activeView, setActiveView] = useState<Extract<AppBlock, { type: 'dataset-explorer' }>['defaultView']>(
+    allowedViews.includes(block.defaultView) ? block.defaultView : allowedViews[0]!,
+  )
+  const isOriginalDataset = selectedDatasetKey === block.datasetKey
 
   const canSwitchDataset = block.switchableDatasetKeys.length > 0
   const datasetsQuery = useQuery({
@@ -422,9 +428,9 @@ function DatasetExplorerBlockCard({
   })
 
   const explorerQuery = useQuery({
-    queryKey: ['app-dataset-explorer', ctx.appId, ctx.workspaceId, ctx.epoch, block.id, selectedDatasetKey, block.defaultView],
+    queryKey: ['app-dataset-explorer', ctx.appId, ctx.workspaceId, ctx.epoch, block.id, selectedDatasetKey, activeView],
     queryFn: ({ signal }) => {
-      if (block.defaultView === 'mosaic' && block.mosaicSql) {
+      if (activeView === 'mosaic' && isOriginalDataset && block.mosaicSql) {
         return executeAppPlatformAnalytics(
           ctx.appId,
           {
@@ -438,22 +444,27 @@ function DatasetExplorerBlockCard({
           signal,
         )
       }
+      // Only send dataset-specific perspectiveConfig for the originally configured datasetKey;
+      // switching to another cohort uses a schema-agnostic default preview to avoid UNKNOWN_COLUMN 400s.
+      const effectiveViewConfig = isOriginalDataset && block.perspectiveConfig
+        ? block.perspectiveConfig
+        : {
+            groupBy: [],
+            splitBy: [],
+            columns: [],
+            aggregates: {},
+            filters: [],
+            sort: [],
+            limit: 50,
+            offset: 0,
+          }
       return executeAppPlatformAnalytics(
         ctx.appId,
         {
           operation: {
             kind: 'perspective',
             datasetKey: selectedDatasetKey,
-            viewConfig: block.perspectiveConfig ?? {
-              groupBy: [],
-              splitBy: [],
-              columns: [],
-              aggregates: {},
-              filters: [],
-              sort: [],
-              limit: 50,
-              offset: 0,
-            },
+            viewConfig: effectiveViewConfig,
           },
         },
         signal,
@@ -502,6 +513,41 @@ function DatasetExplorerBlockCard({
     return { columns: [], rows: [], nature: undefined, totalRows: 0 }
   }, [explorerQuery.data])
 
+  const chartPayload = useMemo(() => {
+    if (activeView !== 'chart' || tableData.rows.length === 0 || tableData.columns.length === 0) {
+      return null
+    }
+    const configuredX = isOriginalDataset ? block.chartConfig?.xField : undefined
+    const configuredY = isOriginalDataset ? block.chartConfig?.yField : undefined
+    const xCol = (configuredX && tableData.columns.includes(configuredX))
+      ? configuredX
+      : tableData.columns.find(col => tableData.rows.some(r => typeof r[col] === 'string')) ?? tableData.columns[0]!
+    const yCol = (configuredY && tableData.columns.includes(configuredY))
+      ? configuredY
+      : tableData.columns.find(col => col !== xCol && tableData.rows.some(r => typeof r[col] === 'number' && Number.isFinite(r[col])))
+    if (!yCol) return null
+    const sliced = tableData.rows.slice(0, 24)
+    return {
+      kind: (block.chartConfig?.kind ?? 'bar') as 'bar' | 'line',
+      labels: sliced.map(r => String(r[xCol] ?? '未记录')),
+      series: [{
+        label: yCol,
+        unit: isOriginalDataset ? block.chartConfig?.yUnit : undefined,
+        values: sliced.map(r => (typeof r[yCol] === 'number' && Number.isFinite(r[yCol]) ? r[yCol] : null)),
+      }],
+      yUnit: isOriginalDataset ? block.chartConfig?.yUnit : undefined,
+      referenceLines: isOriginalDataset ? block.chartConfig?.referenceLines : undefined,
+    }
+  }, [activeView, block.chartConfig, isOriginalDataset, tableData.columns, tableData.rows])
+
+  const viewLabel = (view: typeof activeView): string => {
+    if (view === 'perspective') return zh ? '多维透视' : 'Pivot'
+    if (view === 'chart') return zh ? '图表' : 'Chart'
+    if (view === 'table') return zh ? '明细表' : 'Table'
+    if (view === 'mosaic') return zh ? 'SQL 沙箱' : 'Mosaic'
+    return 'Vega-Lite'
+  }
+
   return (
     <Card data-cm-app-block={block.id} data-testid={`app-block-dataset-explorer-${block.id}`}>
       <CardHeader className="pb-2.5">
@@ -527,21 +573,41 @@ function DatasetExplorerBlockCard({
             </Button>
           </div>
         </div>
-        {canSwitchDataset && switchOptions.length > 1 ? (
-          <div className="mt-2 flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">{zh ? '切换数据集' : 'Dataset'}</span>
-            <Select onValueChange={v => { if (v) setSelectedDatasetKey(v) }} value={selectedDatasetKey}>
-              <SelectTrigger className="h-7 w-72 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {switchOptions.map(ds => (
-                  <SelectItem key={ds.datasetKey} value={ds.datasetKey}>
-                    {ds.title} ({ds.nature})
-                  </SelectItem>
+        {(canSwitchDataset && switchOptions.length > 1) || allowedViews.length > 1 ? (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            {canSwitchDataset && switchOptions.length > 1 ? (
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">{zh ? '切换数据集' : 'Dataset'}</span>
+                <Select onValueChange={v => { if (v) setSelectedDatasetKey(v) }} value={selectedDatasetKey}>
+                  <SelectTrigger className="h-7 w-72 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {switchOptions.map(ds => (
+                      <SelectItem key={ds.datasetKey} value={ds.datasetKey}>
+                        {ds.title} ({ds.nature})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : <span />}
+            {allowedViews.length > 1 ? (
+              <SegmentedControl
+                aria-label={zh ? '切换数据集探索视图' : 'Switch explorer view'}
+                onValueChange={val => {
+                  const matched = allowedViews.find(v => v === val)
+                  if (matched) setActiveView(matched)
+                }}
+                value={activeView}
+              >
+                {allowedViews.map(view => (
+                  <SegmentedControlItem key={view} value={view}>
+                    {viewLabel(view)}
+                  </SegmentedControlItem>
                 ))}
-              </SelectContent>
-            </Select>
+              </SegmentedControl>
+            ) : null}
           </div>
         ) : null}
       </CardHeader>
@@ -558,6 +624,22 @@ function DatasetExplorerBlockCard({
           <div className="py-6 text-center text-xs text-muted-foreground">
             {zh ? '正在经共享分析网关加载队列探索视图…' : 'Loading dataset explorer via shared analytics gateway…'}
           </div>
+        ) : activeView === 'chart' && chartPayload !== null ? (
+          <Suspense
+            fallback={
+              <div className="flex h-56 items-center justify-center text-xs text-muted-foreground">
+                {zh ? '正在按需加载图表引擎…' : 'Loading chart renderer…'}
+              </div>
+            }
+          >
+            <LazyAppChartCanvas
+              kind={chartPayload.kind}
+              labels={chartPayload.labels}
+              referenceLines={chartPayload.referenceLines}
+              series={chartPayload.series}
+              yUnit={chartPayload.yUnit}
+            />
+          </Suspense>
         ) : (
           <div className="overflow-x-auto rounded-lg border" style={{ maxHeight: block.heightPx }}>
             <Table className="text-xs">
@@ -643,9 +725,40 @@ function ResearchEvidenceBlockCard({
     retry: false,
   })
 
-  const items = useMemo<Array<{ id: string; title: string; subtitle: string; badge?: string }>>(() => {
+  const items = useMemo<
+    Array<{
+      readonly id: string
+      readonly title: string
+      readonly subtitle: string
+      readonly badge?: string
+      readonly pico?: {
+        readonly population?: string | undefined
+        readonly intervention?: string | undefined
+        readonly comparator?: string | undefined
+        readonly outcome?: string | undefined
+      } | undefined
+    }>
+  >(() => {
     const raw = researchQuery.data?.data
     if (!raw) return []
+    if (
+      !Array.isArray(raw)
+      && typeof raw === 'object'
+      && 'manifest' in (raw as Record<string, unknown>)
+      && (raw as { manifest?: Record<string, unknown> }).manifest
+    ) {
+      const m = (raw as { manifest: Record<string, unknown> }).manifest
+      const assetRef = `${String(m.bundleAssetId ?? 'bundle')}@${String(m.bundleVersion ?? 'v1')}`
+      const hashPrefix = typeof m.reproducibilityHash === 'string' ? m.reproducibilityHash.slice(0, 12) : ''
+      const lockedCount = Array.isArray(m.datasetLock) ? m.datasetLock.length : 0
+      const fileCount = Array.isArray(m.files) ? m.files.length : 0
+      return [{
+        id: String(m.experimentId ?? m.bundleAssetId ?? 'bundle'),
+        title: String(m.title ?? assetRef),
+        subtitle: `${assetRef} · ${String(m.studyDesign ?? 'research')} · ${lockedCount} datasets · ${fileCount} files${hashPrefix ? ` · SHA ${hashPrefix}…` : ''}`,
+        badge: m.layer1Passed === true ? 'Layer 1 Verified' : 'Bundle',
+      }]
+    }
     const list = Array.isArray(raw)
       ? raw
       : (raw && typeof raw === 'object' && Array.isArray((raw as { pages?: unknown[] }).pages))
@@ -655,11 +768,18 @@ function ResearchEvidenceBlockCard({
               : []
     return list.slice(0, block.limit).map((entry, idx) => {
       const rec = entry as Record<string, unknown>
+      const picoRaw = (rec.pico && typeof rec.pico === 'object' ? rec.pico : rec) as Record<string, unknown>
+      const population = typeof picoRaw.population === 'string' && picoRaw.population.trim() ? picoRaw.population.trim() : undefined
+      const intervention = typeof picoRaw.intervention === 'string' && picoRaw.intervention.trim() ? picoRaw.intervention.trim() : undefined
+      const comparator = typeof picoRaw.comparator === 'string' && picoRaw.comparator.trim() ? picoRaw.comparator.trim() : undefined
+      const outcome = typeof picoRaw.outcome === 'string' && picoRaw.outcome.trim() ? picoRaw.outcome.trim() : undefined
+      const hasPico = Boolean(population || intervention || comparator || outcome)
       return {
         id: String(rec.id ?? rec.slug ?? idx),
         title: String(rec.title ?? rec.claim ?? rec.slug ?? '未命名科研记录'),
-        subtitle: String(rec.summary ?? rec.description ?? rec.population ?? rec.sourceLocator ?? '').slice(0, 180),
+        subtitle: String(rec.summary ?? rec.description ?? rec.sourceLocator ?? '').slice(0, 180),
         ...(rec.status || rec.reviewStatus ? { badge: String(rec.status ?? rec.reviewStatus) } : {}),
+        ...(hasPico ? { pico: { population, intervention, comparator, outcome } } : {}),
       }
     })
   }, [block.limit, researchQuery.data?.data])
@@ -707,12 +827,28 @@ function ResearchEvidenceBlockCard({
         ) : (
           <div className="divide-y rounded-lg border">
             {items.map(item => (
-              <div className="space-y-1 p-3" key={item.id}>
+              <div className="space-y-1.5 p-3" key={item.id}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">{item.title}</span>
                   {item.badge ? <Badge className="text-[10px]" variant="secondary">{item.badge}</Badge> : null}
                 </div>
                 {item.subtitle ? <p className="text-[11px] text-muted-foreground">{item.subtitle}</p> : null}
+                {block.showPicoDetails && item.pico ? (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5 text-[10px]">
+                    {item.pico.population ? (
+                      <Badge className="font-normal" variant="outline">P: {item.pico.population.slice(0, 48)}</Badge>
+                    ) : null}
+                    {item.pico.intervention ? (
+                      <Badge className="font-normal" variant="outline">I: {item.pico.intervention.slice(0, 48)}</Badge>
+                    ) : null}
+                    {item.pico.comparator ? (
+                      <Badge className="font-normal" variant="outline">C: {item.pico.comparator.slice(0, 48)}</Badge>
+                    ) : null}
+                    {item.pico.outcome ? (
+                      <Badge className="font-normal" variant="outline">O: {item.pico.outcome.slice(0, 48)}</Badge>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>

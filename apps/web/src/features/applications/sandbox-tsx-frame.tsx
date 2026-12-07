@@ -1,3 +1,4 @@
+import { uiOpenSpacePayloadSchema } from '@clinmesh/contracts/agent-sessions'
 import {
   APP_BRIDGE_CHANNEL,
   APP_BRIDGE_PROTOCOL_VERSION,
@@ -9,11 +10,13 @@ import {
   type AppPlatformAvailability,
   type AppPlatformCapabilities,
 } from '@clinmesh/contracts/applications'
+import { isSafeOpenUiNavPath } from '@clinmesh/contracts/openui'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { AlertTriangleIcon, ShieldCheckIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { applySafeDeepLinkQuery } from '../../shell/space-navigation-store.ts'
+import { applySafeDeepLinkQuery, useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
+import { resolveSafeSpaceDestination } from '../../shell/ui-bridge-runner.ts'
 import { readHostWidgetThemeSnapshot } from '../../shell/widget-runtime-protocol.ts'
 import {
   ApplicationsApiError,
@@ -261,16 +264,37 @@ export function SandboxTsxAppFrame({
           return
         }
 
-        if (msg.method === 'clinmesh/navigate' || msg.method === 'clinmesh/openSpace') {
-          const rawPath = typeof msg.params?.path === 'string'
-            ? msg.params.path
-            : typeof msg.params?.space === 'string'
-              ? `/${msg.params.space}`
-              : ''
-          if (rawPath.startsWith('/') && !rawPath.startsWith('//') && !/https?:/i.test(rawPath) && !rawPath.includes('..')) {
-            const clean = applySafeDeepLinkQuery(rawPath)
-            callbacksRef.current.onNavigateWorkspace?.(clean)
+        if (msg.method === 'clinmesh/navigate') {
+          const rawPath = typeof msg.params?.path === 'string' ? msg.params.path.trim() : ''
+          if (!rawPath || !isSafeOpenUiNavPath(rawPath)) {
+            replyErr(-32003, '目标导航路径不在 ClinMesh 站内安全白名单内。')
+            return
           }
+          const clean = applySafeDeepLinkQuery(rawPath)
+          callbacksRef.current.onNavigateWorkspace?.(clean)
+          replyOk({ navigated: true, path: clean })
+          return
+        }
+
+        if (msg.method === 'clinmesh/openSpace') {
+          const parsed = uiOpenSpacePayloadSchema.safeParse(msg.params ?? {})
+          if (!parsed.success) {
+            replyErr(-32003, '空间跳转参数不合法或包含未授权字段。')
+            return
+          }
+          const dest = resolveSafeSpaceDestination(parsed.data, { clinicalHomePath: '/' })
+          if (!dest.ok) {
+            replyErr(-32003, dest.error)
+            return
+          }
+          useSpaceNavigationStore.getState().applyOpenSpaceTargets({
+            dataStudioTarget: parsed.data.dataStudioTarget,
+            researchTarget: parsed.data.researchTarget,
+            appsTarget: parsed.data.appsTarget,
+          })
+          const clean = applySafeDeepLinkQuery(dest.path)
+          callbacksRef.current.onNavigateWorkspace?.(clean)
+          replyOk({ navigated: true, space: dest.space, path: clean })
           return
         }
 

@@ -149,6 +149,7 @@ export default function PerspectiveExplorer({
   dataset,
   locale,
   onTelemetry,
+  pushedViewSpec,
 }: DataExplorerEngineProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const defaults = useMemo(() => pickDefaultFields(dataset.columns), [dataset.columns])
@@ -184,6 +185,27 @@ export default function PerspectiveExplorer({
 
   useEffect(() => {
     const next = pickDefaultFields(dataset.columns)
+    const hasCol = (col: string | undefined): col is string =>
+      Boolean(col && dataset.columns.some(c => c.name === col))
+    if (pushedViewSpec) {
+      const vc = pushedViewSpec.perspectiveViewConfig
+      const firstGroup = vc?.groupBy[0] ?? pushedViewSpec.xField
+      const firstSplit = vc?.splitBy[0] ?? pushedViewSpec.colorField
+      const aggEntries = vc?.aggregates ? Object.entries(vc.aggregates) : []
+      const firstAggCol = aggEntries[0]?.[0] ?? pushedViewSpec.yField
+      const firstAggOp = aggEntries[0]?.[1] ?? pushedViewSpec.aggregate
+      setGroupByCol(hasCol(firstGroup) ? firstGroup : next.xField)
+      setSplitByCol(hasCol(firstSplit) && firstSplit !== firstGroup ? firstSplit : '__none__')
+      setMetricCol(hasCol(firstAggCol) ? firstAggCol : (next.yField ?? next.xField))
+      setAggregateOp(firstAggOp ?? (next.yField ? 'avg' : 'count'))
+      setDraftFilterCol(hasCol(firstGroup) ? firstGroup : next.xField)
+      setFilters(vc?.filters ? [...vc.filters] : [])
+      if (vc?.limit && vc.limit >= 1 && vc.limit <= 5000) {
+        setLimit(vc.limit)
+      }
+      setFilterError(null)
+      return
+    }
     setGroupByCol(next.xField)
     setSplitByCol('__none__')
     setMetricCol(next.yField ?? next.xField)
@@ -191,7 +213,7 @@ export default function PerspectiveExplorer({
     setDraftFilterCol(next.xField)
     setFilters([])
     setFilterError(null)
-  }, [dataset.columns, dataset.datasetKey])
+  }, [dataset.columns, dataset.datasetKey, pushedViewSpec])
 
   const fetchSlice = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)

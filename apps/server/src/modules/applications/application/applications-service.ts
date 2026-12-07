@@ -35,11 +35,11 @@ import {
 import type { ArtifactSource } from '@clinmesh/contracts/artifacts'
 import { AUTHORIZED_COMPUTE_ROLE_CODES } from '@clinmesh/contracts/compute-job'
 import { OPENUI_LIBRARY_VERSION } from '@clinmesh/contracts/openui'
+import type { RetrievalProviderId } from '@clinmesh/contracts/retrieval'
 import type { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 import {
   AnalyticsError,
-  isBuiltInSemanticModelId,
   resolveDatasetKeyToTarget,
   validateMosaicSandboxSql,
   type AnalyticsPort,
@@ -79,6 +79,11 @@ export class ApplicationsError extends Error {
 }
 
 const AUTHORIZED_COMPUTE_ROLES = new Set<string>(AUTHORIZED_COMPUTE_ROLE_CODES)
+const LOCAL_ONLY_RETRIEVAL_PROVIDERS: readonly RetrievalProviderId[] = [
+  'local-guidelines',
+  'local-library',
+]
+const LOCAL_ONLY_RETRIEVAL_PROVIDER_SET = new Set<string>(LOCAL_ONLY_RETRIEVAL_PROVIDERS)
 const RESEARCH_READ_ROLES = new Set<string>([
   'administrator',
   'outpatient-doctor',
@@ -1034,12 +1039,30 @@ export class ApplicationsService implements ApplicationsPort {
     },
   ): Promise<AnalyticalBatchQueryResponse> {
     let canRecordAppTelemetry = false
+    let appCapabilities: AppPlatformCapabilities | undefined
     if (input.appId) {
-      try {
-        this.#assertCanReadApp(actor, input.appId)
-        canRecordAppTelemetry = true
-      } catch {
-        canRecordAppTelemetry = false
+      const resolved = this.#resolveReadableAppManifest(actor, input.appId)
+      appCapabilities = resolved.capabilities
+      canRecordAppTelemetry = true
+      if (!appCapabilities.analytics.enabled) {
+        throw new ApplicationsError(
+          'APP_CAPABILITY_DENIED',
+          `应用 "${input.appId}" 未声明 capabilities.analytics.enabled 权限。`,
+          403,
+        )
+      }
+      if (appCapabilities.analytics.allowedDatasetKeys.length > 0) {
+        const allowedSet = new Set(appCapabilities.analytics.allowedDatasetKeys)
+        for (const q of input.queries) {
+          const dsKey = resolveAnalyticalQueryDatasetKey(q)
+          if (!allowedSet.has(dsKey)) {
+            throw new ApplicationsError(
+              'APP_CAPABILITY_DENIED',
+              `数据集 "${dsKey}" 不在应用 "${input.appId}" 的 allowedDatasetKeys 白名单内。`,
+              403,
+            )
+          }
+        }
       }
     }
     try {
@@ -1049,6 +1072,17 @@ export class ApplicationsService implements ApplicationsPort {
             includeProfile: input.includeProfile ?? false,
           })
         : await this.#fallbackEngine!.executeBatch(actor, input.queries, input.includeProfile ?? false)
+      if (appCapabilities?.analytics.requireObservedOnly) {
+        for (const res of Object.values(response.results)) {
+          if (res.lineage.nature !== 'observed') {
+            throw new ApplicationsError(
+              'OBSERVED_ONLY_REQUIRED',
+              `应用 "${input.appId}" 仅允许真实观测数据，查询 "${res.queryId}" 命中非观测数据集（${res.lineage.nature ?? 'unknown'}）。`,
+              403,
+            )
+          }
+        }
+      }
       if (input.appId && canRecordAppTelemetry) {
         this.#repo.recordTelemetry(actor.workspaceId, input.appId, {
           eventKind: 'query_ok',
@@ -1060,10 +1094,13 @@ export class ApplicationsService implements ApplicationsPort {
       if (input.appId && canRecordAppTelemetry) {
         this.#repo.recordTelemetry(actor.workspaceId, input.appId, {
           eventKind: 'query_error',
-          errorCode: error instanceof SemanticCompileError || error instanceof AnalyticsError
+          errorCode: error instanceof ApplicationsError || error instanceof SemanticCompileError || error instanceof AnalyticsError
             ? error.code
             : 'QUERY_FAILED',
         })
+      }
+      if (error instanceof ApplicationsError) {
+        throw error
       }
       if (error instanceof SemanticCompileError) {
         throw new ApplicationsError(error.code, error.message, 400)
@@ -1639,7 +1676,30 @@ export class ApplicationsService implements ApplicationsPort {
           : {}),
       }
     } else if (op.kind === 'bundles.summary') {
-      data = await bridge.getExperimentBundle(actor, op.experimentId)
+      const bundle = await bridge.getExperimentBundle(actor, op.experimentId)
+      if (allowedProjects !== null) {
+        const rec = (bundle && typeof bundle === 'object' ? bundle : {}) as {
+          manifest?: { projectId?: unknown }
+          projectId?: unknown
+          experiment?: { projectId?: unknown }
+        }
+        const projectIdCandidate =
+          typeof rec.manifest?.projectId === 'string'
+            ? rec.manifest.projectId
+            : typeof rec.projectId === 'string'
+              ? rec.projectId
+              : typeof rec.experiment?.projectId === 'string'
+                ? rec.experiment.projectId
+                : null
+        if (!projectIdCandidate || !allowedProjects.has(projectIdCandidate)) {
+          throw new ApplicationsError(
+            'APP_CAPABILITY_DENIED',
+            `实验复现包 "${op.experimentId}" 所属科研项目不在应用白名单内。`,
+            403,
+          )
+        }
+      }
+      data = bundle
     } else if (op.kind === 'evidence.list') {
       const rows = await bridge.listEvidence(actor, {
         ...(op.paperId ? { paperId: op.paperId } : {}),
@@ -1713,7 +1773,54 @@ export class ApplicationsService implements ApplicationsPort {
     if (sanitizedQuery.length === 0) {
       throw new ApplicationsError('INVALID_RETRIEVAL_QUERY', '去标识化清洗后检索词为空，请输入有效的医学或疾病关键词。', 400)
     }
-    // Enforce allowExternalProviders: when false, restrict to local fast mode
+    // Enforce allowedProviders and allowExternalProviders fail-closed before calling RetrievalEngine
+    const allowedProvidersSet = capabilities.retrieval.allowedProviders.length > 0
+      ? new Set<string>(capabilities.retrieval.allowedProviders)
+      : null
+    if (op.providers && op.providers.length > 0) {
+      if (allowedProvidersSet !== null) {
+        for (const provider of op.providers) {
+          if (!allowedProvidersSet.has(provider)) {
+            throw new ApplicationsError(
+              'APP_CAPABILITY_DENIED',
+              `检索源 "${provider}" 不在应用 "${appId}" 的 allowedProviders 白名单内。`,
+              403,
+            )
+          }
+        }
+      }
+      if (!capabilities.retrieval.allowExternalProviders) {
+        for (const provider of op.providers) {
+          if (!LOCAL_ONLY_RETRIEVAL_PROVIDER_SET.has(provider)) {
+            throw new ApplicationsError(
+              'APP_CAPABILITY_DENIED',
+              `应用 "${appId}" 未开启 allowExternalProviders，禁止调用外部检索源 "${provider}"。`,
+              403,
+            )
+          }
+        }
+      }
+    }
+
+    let effectiveProviders: RetrievalProviderId[] | undefined =
+      op.providers && op.providers.length > 0
+        ? [...op.providers]
+        : capabilities.retrieval.allowedProviders.length > 0
+          ? [...capabilities.retrieval.allowedProviders]
+          : undefined
+
+    if (!capabilities.retrieval.allowExternalProviders) {
+      const localBase = effectiveProviders ?? [...LOCAL_ONLY_RETRIEVAL_PROVIDERS]
+      effectiveProviders = localBase.filter(p => LOCAL_ONLY_RETRIEVAL_PROVIDER_SET.has(p))
+      if (effectiveProviders.length === 0) {
+        throw new ApplicationsError(
+          'APP_CAPABILITY_DENIED',
+          `应用 "${appId}" 未开启 allowExternalProviders 且无可用本地检索源。`,
+          403,
+        )
+      }
+    }
+
     const effectiveMode = !capabilities.retrieval.allowExternalProviders && op.mode !== 'fast'
       ? 'fast'
       : op.mode
@@ -1721,7 +1828,7 @@ export class ApplicationsService implements ApplicationsPort {
       query: sanitizedQuery,
       mode: effectiveMode,
       scenario: op.scenario,
-      ...(op.providers ? { providers: op.providers } : {}),
+      ...(effectiveProviders ? { providers: effectiveProviders } : {}),
       ...(op.kinds ? { kinds: op.kinds } : {}),
       limit: op.limit,
     })

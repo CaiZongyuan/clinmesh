@@ -1,6 +1,7 @@
 import type {
   AnalyticsDatasetDescriptor,
   AnalyticsEngineKind,
+  ExplorerGeneratedViewSpec,
   ExplorerTelemetryRecord,
 } from '@clinmesh/contracts/analytics'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -30,6 +31,7 @@ export interface DataExplorerEngineProps {
   readonly dataset: AnalyticsDatasetDescriptor
   readonly locale: WorkspaceLocale
   readonly onTelemetry: (sample: ExplorerTelemetrySample) => void
+  readonly pushedViewSpec?: ExplorerGeneratedViewSpec | null | undefined
 }
 
 export interface DataStudioWorkspaceProps {

@@ -1108,7 +1108,8 @@ export class AnalyticsQueryEngine {
             const lineageMeta = spec.sourceKind === 'catalog-asset'
               ? {
                   classification: spec.classification,
-                  nature: spec.nature ?? 'observed',
+                  // Never silently promote missing catalog nature to 'observed'
+                  nature: spec.nature ?? 'reference',
                   license: spec.license,
                   attribution: spec.attribution,
                 }

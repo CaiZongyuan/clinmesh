@@ -286,8 +286,7 @@ export function createClinicalDataToolsBundle(options: {
       if (
         actor.patientId
         && actor.roleCode !== 'administrator'
-        && detail.manifest.patientId
-        && detail.manifest.patientId !== actor.patientId
+        && (!detail.manifest.patientId || detail.manifest.patientId !== actor.patientId)
       ) {
         throw new Error(`PATIENT_SCOPE_MISMATCH: 该协同轨迹不属于当前会话绑定患者 ${actor.patientId}。`)
       }

@@ -134,6 +134,17 @@ interface SpaceNavigationState {
   pendingAppsTarget: AppsTargetHandoff | null
   /** Live non-sensitive client view snapshot reported by WorkspaceShell + active space. */
   activePlatformView: PlatformViewContext
+  /** Per-space cached sub-view reports so child-before-parent mount order never drops tab/entity state. */
+  spaceViewsBySpace: Partial<
+    Record<
+      AppSpaceId,
+      {
+        readonly activeTab?: string | null | undefined
+        readonly availableTabs?: readonly PlatformViewTab[] | undefined
+        readonly entities?: Partial<PlatformViewEntities> | undefined
+      }
+    >
+  >
   /** Global cross-route assistant drawer & handoff session pinning state. */
   assistantDrawer: AssistantDrawerState
   recordVisit: (visit: RecentVisit) => void
@@ -200,6 +211,7 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>((set, get) =
     ...DEFAULT_PLATFORM_VIEW,
     experienceMode: loadPersistedExperienceMode(),
   },
+  spaceViewsBySpace: {},
   assistantDrawer: DEFAULT_ASSISTANT_DRAWER,
   recordVisit: visit => {
     set(state => {
@@ -258,7 +270,10 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>((set, get) =
     set(state => {
       const prev = state.activePlatformView
       const spaceChanged = prev.space !== input.space
-      const baseEntities: PlatformViewEntities = spaceChanged ? {} : { ...prev.entities }
+      const cached = spaceChanged ? state.spaceViewsBySpace[input.space] : undefined
+      const baseEntities: PlatformViewEntities = spaceChanged
+        ? { ...cached?.entities }
+        : { ...prev.entities }
       const nextEntities: PlatformViewEntities = {
         ...baseEntities,
         ...(input.space === 'settings' && input.settingsSection
@@ -271,11 +286,15 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>((set, get) =
           ? { clinicalSection: input.clinicalSection }
           : {}),
       }
+      const nextActiveTab = spaceChanged ? (cached?.activeTab ?? null) : prev.activeTab
+      const nextAvailableTabs = spaceChanged ? [...(cached?.availableTabs ?? [])] : prev.availableTabs
       if (
         !spaceChanged
         && prev.path === safePath
         && prev.sectionKey === input.sectionKey
         && prev.experienceMode === input.experienceMode
+        && prev.activeTab === nextActiveTab
+        && JSON.stringify(prev.availableTabs) === JSON.stringify(nextAvailableTabs)
         && JSON.stringify(prev.entities) === JSON.stringify(nextEntities)
       ) {
         return state
@@ -285,8 +304,8 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>((set, get) =
           space: input.space,
           path: safePath,
           sectionKey: input.sectionKey,
-          activeTab: spaceChanged ? null : prev.activeTab,
-          availableTabs: spaceChanged ? [] : prev.availableTabs,
+          activeTab: nextActiveTab,
+          availableTabs: nextAvailableTabs,
           experienceMode: input.experienceMode,
           entities: nextEntities,
           updatedAt: new Date().toISOString(),
@@ -296,21 +315,38 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>((set, get) =
   },
   reportSpaceView: (space, patch) => {
     set(state => {
+      const prevCached = state.spaceViewsBySpace[space]
+      const mergedCached = {
+        activeTab: patch.activeTab !== undefined ? patch.activeTab : prevCached?.activeTab,
+        availableTabs: patch.availableTabs !== undefined ? [...patch.availableTabs] : prevCached?.availableTabs,
+        entities: patch.entities
+          ? { ...prevCached?.entities, ...patch.entities }
+          : prevCached?.entities,
+      }
+      const cachedChanged = JSON.stringify(prevCached ?? null) !== JSON.stringify(mergedCached)
+      const nextSpaceViews = cachedChanged
+        ? { ...state.spaceViewsBySpace, [space]: mergedCached }
+        : state.spaceViewsBySpace
+
       const prev = state.activePlatformView
-      if (prev.space !== space) return state
+      if (prev.space !== space) {
+        return cachedChanged ? { spaceViewsBySpace: nextSpaceViews } : state
+      }
       const nextEntities: PlatformViewEntities = patch.entities
         ? { ...prev.entities, ...patch.entities }
         : prev.entities
       const nextActiveTab = patch.activeTab !== undefined ? patch.activeTab : prev.activeTab
       const nextTabs = patch.availableTabs !== undefined ? [...patch.availableTabs] : prev.availableTabs
       if (
-        nextActiveTab === prev.activeTab
+        !cachedChanged
+        && nextActiveTab === prev.activeTab
         && JSON.stringify(nextTabs) === JSON.stringify(prev.availableTabs)
         && JSON.stringify(nextEntities) === JSON.stringify(prev.entities)
       ) {
         return state
       }
       return {
+        spaceViewsBySpace: nextSpaceViews,
         activePlatformView: {
           ...prev,
           activeTab: nextActiveTab,

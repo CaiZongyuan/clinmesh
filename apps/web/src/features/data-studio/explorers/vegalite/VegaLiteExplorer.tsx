@@ -209,6 +209,7 @@ export default function VegaLiteExplorer({
   dataset,
   locale,
   onTelemetry,
+  pushedViewSpec,
 }: DataExplorerEngineProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const defaults = useMemo(() => pickDefaultFields(dataset.columns), [dataset.columns])
@@ -261,11 +262,27 @@ export default function VegaLiteExplorer({
 
   useEffect(() => {
     const next = pickDefaultFields(dataset.columns)
+    const hasCol = (col: string | undefined): col is string =>
+      Boolean(col && dataset.columns.some(c => c.name === col))
+    if (pushedViewSpec) {
+      const nextMark: VegaMarkKind =
+        pushedViewSpec.chartType === 'scatter'
+          ? 'point'
+          : pushedViewSpec.chartType === 'line'
+            ? 'line'
+            : 'bar'
+      setMark(nextMark)
+      setXField(hasCol(pushedViewSpec.xField) ? pushedViewSpec.xField : next.xField)
+      setYField(hasCol(pushedViewSpec.yField) ? pushedViewSpec.yField : (next.yField ?? '__count__'))
+      setAggregateOp(pushedViewSpec.aggregate ?? (next.yField ? 'avg' : 'count'))
+      setColorField(hasCol(pushedViewSpec.colorField) ? pushedViewSpec.colorField : (next.colorField ?? '__none__'))
+      return
+    }
     setXField(next.xField)
     setYField(next.yField ?? '__count__')
     setAggregateOp(next.yField ? 'avg' : 'count')
     setColorField(next.colorField ?? '__none__')
-  }, [dataset.columns, dataset.datasetKey])
+  }, [dataset.columns, dataset.datasetKey, pushedViewSpec])
 
   useEffect(() => {
     setActiveEditableSpec(generatedEditableSpec)

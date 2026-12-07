@@ -247,12 +247,12 @@ export function createComputeToolsBundle(options: {
 
   const getLogsTool = defineTool({
     name: 'compute_get_logs',
-    description: '分页读取指定计算作业的 stdout / stderr / system 日志片段（只读，有界截断）。',
+    description: '分页读取指定计算作业的 combined / stdout / stderr 日志片段（只读，有界截断）。',
     parameters: {
       type: 'object',
       properties: {
         jobId: { type: 'string', description: '计算作业 ID' },
-        stream: { type: 'string', enum: ['stdout', 'stderr', 'system'] },
+        stream: { type: 'string', enum: ['combined', 'stdout', 'stderr'] },
         cursor: { type: 'number', description: '日志分页起始游标' },
         limit: { type: 'number', description: '单次返回行数上限（1-200，默认 100）' },
       },
@@ -358,7 +358,7 @@ export function createComputeToolsBundle(options: {
         // local-uv requires explicit human approval card via ClinicianApprovalSignal
         if (args.providerKind === 'local-uv') {
           const approvalId = `appr-compute-${randomUUID().slice(0, 12)}`
-          const nowMs = Date.now()
+          const nowMs = api.now()
           const expiresAtMs = nowMs + APPROVAL_TIMEOUT_MS
           const preview = JSON.stringify({
             title: specInput.title,

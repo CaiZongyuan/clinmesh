@@ -181,6 +181,24 @@ describe('Platform CLI: apps / analytics / automation', () => {
           headers: { 'content-type': 'application/json' },
         })
       }
+      if (url.endsWith('/api/analytics/v1/perspective/virtual')) {
+        return new Response(
+          JSON.stringify({
+            datasetKey: 'custom-catalog-asset',
+            nature: 'observed',
+            classification: 'public-deidentified',
+            schema: [{ name: 'patient_id', type: 'string' }],
+            columns: { patient_id: ['p1'] },
+            rowCount: 1,
+            totalRowsEstimate: 1,
+            truncated: false,
+            transport: 'columnar-json',
+            durationMs: 3,
+            cacheHit: false,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
       if (url.endsWith('/api/analytics/v1/mosaic/query')) {
         return new Response(
           JSON.stringify({
@@ -217,7 +235,13 @@ describe('Platform CLI: apps / analytics / automation', () => {
     })).toBe(0)
 
     expect(await runCli(
-      ['analytics', 'mosaic', '--dataset', 'specialty_diabetes_cohort', '--sql', 'SELECT COUNT(*) AS n FROM dataset'],
+      ['analytics', 'mosaic', '--dataset', 'specialty_diabetes_cohort', '--sql', 'SELECT COUNT(*) AS n FROM dataset', '--limit', '42'],
+      { stdout: out.stream, stderr: err.stream },
+      { fetch: fetchMock, profiles: fakeProfiles() },
+    )).toBe(0)
+
+    expect(await runCli(
+      ['analytics', 'perspective', '--dataset', 'custom-catalog-asset', '--limit', '25'],
       { stdout: out.stream, stderr: err.stream },
       { fetch: fetchMock, profiles: fakeProfiles() },
     )).toBe(0)
@@ -226,6 +250,125 @@ describe('Platform CLI: apps / analytics / automation', () => {
       'GET /api/analytics/v1/datasets',
       'GET /api/analytics/v1/datasets/specialty_diabetes_cohort/inspect',
       'POST /api/analytics/v1/mosaic/query',
+      'POST /api/analytics/v1/perspective/virtual',
+    ])
+
+    const mosaicBody = JSON.parse(calls[2]!.body!) as Record<string, unknown>
+    expect(mosaicBody).toMatchObject({
+      target: { modelId: 'specialty_diabetes_cohort' },
+      maxRows: 42,
+      format: 'json',
+    })
+    expect('limit' in mosaicBody).toBe(false)
+
+    const perspBody = JSON.parse(calls[3]!.body!) as Record<string, unknown>
+    expect(perspBody).toMatchObject({
+      target: { assetId: 'custom-catalog-asset' },
+      format: 'columnar-json',
+      viewConfig: { limit: 25, offset: 0 },
+    })
+    expect('view' in perspBody).toBe(false)
+  })
+
+  it('uses ?version= query param for apps get and apps export', async () => {
+    const urls: string[] = []
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.includes('/export-package')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify({
+          app: {
+            appId: 'app-1',
+            slug: 'demo-app',
+            workspaceId: 'ws-1',
+            title: 'Demo App',
+            description: '',
+            specialty: 'general',
+            tags: [],
+            runtimeMode: 'host-native',
+            shareScope: 'personal',
+            ownerActorId: 'actor-1',
+            allowedRoles: ['outpatient-doctor'],
+            forkedFromAppId: null,
+            publishedVersionNumber: 2,
+            latestVersionNumber: 2,
+            hasUnpublishedDraft: false,
+            pageCount: 1,
+            queryCount: 0,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+          activeVersion: {
+            versionId: 'v-2',
+            appId: 'app-1',
+            versionNumber: 2,
+            status: 'published',
+            changeSummary: 'v2',
+            contentHash: '0123456789abcdef0123456789abcdef',
+            authoredByActorId: 'actor-1',
+            authoredByKind: 'human',
+            hasCompiledBundle: false,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            publishedAt: '2026-01-01T00:00:00.000Z',
+          },
+          manifest: {
+            schemaVersion: 'clinmesh.app.v1',
+            slug: 'demo-app',
+            title: 'Demo App',
+            specialty: 'general',
+            runtimeMode: 'host-native',
+            queries: [],
+            pages: [{ id: 'p1', title: 'Overview', blocks: [{ id: 'b1', type: 'markdown', content: 'Hi' }] }],
+          },
+          sourceFiles: {},
+          compiledBundleHtml: null,
+          validation: {
+            ok: true,
+            errorCount: 0,
+            warningCount: 0,
+            checkedAt: '2026-01-01T00:00:00.000Z',
+            issues: [],
+            impact: [],
+            diffFromPublished: [],
+            effectiveAllowedOperations: [],
+          },
+          versions: [],
+          telemetry: {
+            appId: 'app-1',
+            totalViews: 0,
+            totalQueries: 0,
+            queryErrorCount: 0,
+            queryErrorRate: 0,
+            avgQueryDurationMs: 0,
+            renderErrorCount: 0,
+            agentEditCount: 0,
+            rollbackCount: 0,
+            lastViewedAt: null,
+          },
+          matchedDiseasePacks: [],
+          canEdit: true,
+          canPublishPersonal: true,
+          canPublishWorkspace: false,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    })
+    const out = captureStream()
+    const err = captureStream()
+    expect(await runCli(['apps', 'get', 'app-1', '--version-number', '2'], { stdout: out.stream, stderr: err.stream }, {
+      fetch: fetchMock,
+      profiles: fakeProfiles(),
+    })).toBe(0)
+    expect(await runCli(['apps', 'export', 'app-1', '--version-number', '2'], { stdout: out.stream, stderr: err.stream }, {
+      fetch: fetchMock,
+      profiles: fakeProfiles(),
+    })).toBe(0)
+    expect(urls.map(u => `${new URL(u).pathname}${new URL(u).search}`)).toEqual([
+      '/api/apps/v1/apps/app-1?version=2',
+      '/api/apps/v1/apps/app-1/export-package?version=2',
     ])
   })
 

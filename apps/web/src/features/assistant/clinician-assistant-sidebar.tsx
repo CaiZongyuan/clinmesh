@@ -31,7 +31,7 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useAgentPresenceStore } from '../../shell/agent-presence-store.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
-import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
+import { applySafeDeepLinkQuery, useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
 import { clearAgentDraftMarks, describeToolPresence, readElementRect } from '../../shell/ui-bridge-presence.ts'
 import { useUiBridgeDispatcher } from '../../shell/ui-bridge-runner.ts'
@@ -897,7 +897,10 @@ export function ClinicianAssistantSidebar({
                                   setComposerText(prompt)
                                   focusComposer()
                                 }}
-                                onNavigate={path => { void navigate({ to: path }) }}
+                                onNavigate={path => {
+                                  const clean = applySafeDeepLinkQuery(path)
+                                  void navigate({ to: clean })
+                                }}
                                 onOpenArtifact={handleOpenArtifact}
                                 onOpenInFullChat={() => handleOpenInFullChat()}
                                 presentationEnabled={effectivePresentationEnabled}

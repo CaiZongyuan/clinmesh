@@ -845,6 +845,9 @@ export function WorkspaceShell({
       navigate: handleNavigate,
       getClinicalHomePath: () => clinicalHomePath,
     })
+    return () => {
+      registerUiBridgeHost(null)
+    }
   }, [clinicalHomePath, handleNavigate])
 
   const handleSelectSpace = useCallback((space: AppSpaceId) => {

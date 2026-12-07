@@ -125,6 +125,7 @@ import {
   type ArtifactSource,
   type WidgetContentResponse,
 } from '@clinmesh/contracts/artifacts'
+import { AUTHORIZED_COMPUTE_ROLE_CODES } from '@clinmesh/contracts/compute-job'
 import {
   OPENUI_BUDGETS,
   OPENUI_LIBRARY_VERSION,
@@ -415,8 +416,8 @@ function resolveGenUiMode(meta: StoredSessionMeta): GenUiMode {
 function sanitizePromptToken(raw: string, maxLen = 120): string {
   return raw
     .replaceAll(CLINICAL_CONTEXT_MARKER, '')
-    .replaceAll(/[\r\n\t\u0000-\u001F\u007F]+/g, ' ')
-    .replaceAll(/[【】\[\]<>]/g, '')
+    .replaceAll(/[\r\n\t\p{Cc}]+/gu, ' ')
+    .replaceAll(/[【】[\]<>]/g, '')
     .trim()
     .slice(0, maxLen)
 }
@@ -1476,14 +1477,24 @@ export class AgentSessionService {
           }
         },
         assertLlmEgressAllowed: async (conversationId, datasetKey, classification) => {
-          if (options.policyGateway === undefined || harnessRef === undefined) return
           if (classification === 'synthetic' || classification === 'public-deidentified') return
+          if (options.policyGateway === undefined || harnessRef === undefined) {
+            if (classification === 'controlled-deidentified') {
+              throw new Error('LLM_EGRESS_POLICY_UNAVAILABLE: 受控去标识化数据集必须经由 Policy Gateway 核验 LLM 出境策略，当前校验器未挂载。')
+            }
+            return
+          }
           const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
           const providerDoc = await harnessRef.snapshot(ProviderDoc, conversationId, BACKGROUND_CONTEXT)
           const activeTurn = providerDoc?.sessionId !== undefined
             ? options.providers.peekActiveTurnConfig(providerDoc.sessionId)
             : undefined
-          if (!meta || !activeTurn) return
+          if (!meta || !activeTurn) {
+            if (classification === 'controlled-deidentified') {
+              throw new Error('LLM_EGRESS_CONTEXT_UNAVAILABLE: 受控去标识化数据集缺少当前会话或模型出境配置上下文，已按 fail-closed 拦截。')
+            }
+            return
+          }
           const liveActor = activeActorContextByConversation.get(conversationId)
           const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId ?? 'unknown'
           const assetId = datasetKey.includes('@') ? datasetKey.slice(0, datasetKey.indexOf('@')) : datasetKey
@@ -2174,7 +2185,7 @@ export class AgentSessionService {
     const retrievalActive = this.#retrievalBridgeRef.current !== undefined
     const automationActive = this.#automationBridgeRef.current !== undefined
     const computeActive = this.#computeBridgeRef.current !== undefined
-      && (meta.roleCode === 'administrator' || meta.roleCode === 'outpatient-doctor' || meta.roleCode === 'inpatient-doctor' || meta.roleCode === 'medical-records')
+      && (AUTHORIZED_COMPUTE_ROLE_CODES as readonly string[]).includes(meta.roleCode)
     const clinicalDataActive = this.#clinicalDataBridgeRef.current !== undefined
       && (meta.roleCode === 'administrator' || meta.roleCode === 'outpatient-doctor' || meta.roleCode === 'inpatient-doctor' || meta.roleCode === 'medical-records' || meta.roleCode === 'triage-nurse' || meta.roleCode === 'ward-nurse')
     const allowedTools: ToolRegistration[] = [

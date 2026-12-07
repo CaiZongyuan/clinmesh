@@ -437,7 +437,17 @@ export function validateClinicalApp(input: ValidateAppInput): AppValidationRepor
           })
         }
       } else if (block.type === 'retrieval-feed') {
-        if (!capabilities.retrieval.enabled) {
+        if (block.source === 'radar-feed' || block.source === 'radar-digests') {
+          if (!capabilities.research.enabled || !capabilities.research.scopes.includes('radar')) {
+            issues.push({
+              severity: 'error',
+              category: 'permissions',
+              code: 'radar-capability-required',
+              message: `前沿雷达区块 "${block.title}" 需显式声明 capabilities.research.enabled = true 且 scopes 包含 "radar"。`,
+              path: `pages.${page.id}.blocks.${block.id}`,
+            })
+          }
+        } else if (!capabilities.retrieval.enabled) {
           issues.push({
             severity: 'error',
             category: 'permissions',
