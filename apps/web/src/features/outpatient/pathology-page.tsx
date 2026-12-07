@@ -1,6 +1,6 @@
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import type { DoctorRecommendationSuggestion } from '@clinmesh/contracts/doctor-recommendations'
-import type { PathologyReport, PathologyRequest, PathologyServiceSnapshot } from '@clinmesh/contracts/his'
+import type { PathologyReport, PathologyRequest, PathologyServiceSnapshot, SessionContext } from '@clinmesh/contracts/his'
 import { pathologyPurposeSchema, savePathologyRequestDraftRequestSchema } from '@clinmesh/contracts/his'
 import type { PathologySourceProcedure } from '@clinmesh/contracts/pathology'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -13,16 +13,19 @@ import { FieldDescription, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlusIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ApiClientError,
   correctPathologyReport,
   deletePathologyRequestDraft,
   getCasePathologyServices,
   getImagingStudy,
   getImagingStudyBlock,
   newIdempotencyKey,
+  runWithAdministratorRole,
+  sessionQueryKey,
 } from '../../shell/api-client.ts'
 import { ImagingViewer, type ImagingViewerSource } from '../diagnostics/index.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -55,6 +58,7 @@ export interface PathologyPageActions {
   /** 把报告摘要插入未签病历或进行中就诊的病历修订草稿；只读时不提供。 */
   onInsertSummary?: ((request: PathologyRequest, report: PathologyReport) => ImagingSummaryInsertion) | undefined
   onNavigateToRecord?: (() => void) | undefined
+  session?: SessionContext | undefined
   /** 阅片状态与放射共用同一种结构，按申请和报告标识区分。 */
   view: ImagingViewState
 }
@@ -107,23 +111,34 @@ export function ReportText({ locale, report }: { locale: WorkspaceLocale; report
 }
 
 /** 管理员更正表单：只选择同一切片素材另一份已复核发布的报告内容修订，不接受自由改写。 */
-function PathologyReportCorrection({ locale, onChanged, report, request }: {
+function PathologyReportCorrection({ locale, onChanged, report, request, session }: {
   locale: WorkspaceLocale
   onChanged: () => Promise<unknown> | void
   report: PathologyReport
   request: PathologyRequest
+  session?: SessionContext | undefined
 }) {
   const zh = locale === 'zh-CN'
   const messages = getWorkspaceMessages(locale)
+  const queryClient = useQueryClient()
   const [reportRevision, setReportRevision] = useState('')
   const [reason, setReason] = useState('')
   const correction = useMutation({
-    mutationFn: () => correctPathologyReport(
-      request,
-      report,
-      { reason: reason.trim(), reportRevision: Number(reportRevision) },
-      newIdempotencyKey(),
-    ),
+    mutationFn: () => {
+      if (session === undefined) {
+        return Promise.reject(new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required'))
+      }
+      return runWithAdministratorRole(
+        session,
+        () => correctPathologyReport(
+          request,
+          report,
+          { reason: reason.trim(), reportRevision: Number(reportRevision) },
+          newIdempotencyKey(),
+        ),
+        () => queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
+      )
+    },
     onSettled: () => onChanged(),
   })
   const idPrefix = `pathology-correction-${request.id}`
@@ -266,7 +281,7 @@ function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, re
             </details>
           )}
           {actions.canCorrect
-            ? <PathologyReportCorrection locale={locale} onChanged={onChanged} report={request.report} request={request} />
+            ? <PathologyReportCorrection locale={locale} onChanged={onChanged} report={request.report} request={request} session={actions.session} />
             : null}
         </>
       )}

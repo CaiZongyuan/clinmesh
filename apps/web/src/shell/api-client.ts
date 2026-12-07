@@ -400,6 +400,61 @@ export function selectRole(practitionerRoleId: string): Promise<SessionContext> 
     { practitionerRoleId },
   )
 }
+
+/**
+ * Temporarily switch an administrator-capable doctor session to the administrator role
+ * for an explicit administrator-only action, then restore the original role before returning.
+ * Keeps `sessionQueryKey` untouched on the happy path so the active workspace stays mounted;
+ * invalidates `sessionQueryKey` via `onRestoreFailed` if restoring the original role fails.
+ */
+export async function runWithAdministratorRole<Result>(
+  session: SessionContext,
+  action: () => Promise<Result>,
+  onRestoreFailed?: () => Promise<unknown> | void,
+): Promise<Result> {
+  if (session.actor.roleCode === 'administrator') {
+    return action()
+  }
+  const administratorRole = session.availableRoles.find(role => role.code === 'administrator')
+  if (administratorRole === undefined) {
+    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required')
+  }
+  const previousRoleId = session.actor.practitionerRoleId
+  if (typeof previousRoleId !== 'string' || previousRoleId.length === 0) {
+    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'Unable to restore the active Practitioner Role')
+  }
+  const switched = await selectRole(administratorRole.id)
+  if (switched.actor.roleCode !== 'administrator') {
+    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required')
+  }
+  let actionResult: Result
+  let actionError: unknown
+  let hasActionError = false
+  try {
+    actionResult = await action()
+  } catch (error) {
+    actionError = error
+    hasActionError = true
+  }
+  try {
+    await selectRole(previousRoleId)
+  } catch (restoreError) {
+    try {
+      await onRestoreFailed?.()
+    } catch {
+      // Preserve the restore or action error if session invalidation throws.
+    }
+    if (hasActionError) {
+      throw actionError
+    }
+    throw restoreError
+  }
+  if (hasActionError) {
+    throw actionError
+  }
+  return actionResult!
+}
+
 export function getCurrentScenario(signal?: AbortSignal): Promise<ScenarioState> {
   return apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal)
 }

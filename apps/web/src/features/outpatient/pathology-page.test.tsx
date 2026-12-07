@@ -76,6 +76,43 @@ const actionSession: SessionContext = {
     practitionerId: 'practitioner-doctor', organizationId: 'organization-outpatient', locationId: 'location-outpatient', roleCode: 'outpatient-doctor' },
   user: { id: 'account-doctor', name: '合成医生', email: 'doctor@demo.clinmesh.local' }, availableRoles: [],
 }
+const adminAsDoctorSession: SessionContext = {
+  ...actionSession,
+  actor: { ...actionSession.actor, practitionerRoleId: 'practitioner-role-outpatient-doctor', roleCode: 'outpatient-doctor' },
+  availableRoles: [
+    {
+      code: 'administrator',
+      id: 'practitioner-role-administrator',
+      locationId: 'location-administrator',
+      organizationId: 'organization-outpatient',
+      practitionerId: 'practitioner-administrator',
+      practitionerName: '合成管理员',
+    },
+    {
+      code: 'outpatient-doctor',
+      id: 'practitioner-role-outpatient-doctor',
+      locationId: 'location-outpatient',
+      organizationId: 'organization-outpatient',
+      practitionerId: 'practitioner-doctor',
+      practitionerName: '合成医生',
+    },
+  ],
+}
+function sessionForRole(practitionerRoleId: string): SessionContext {
+  const role = adminAsDoctorSession.availableRoles.find(item => item.id === practitionerRoleId)
+  if (role === undefined) throw new Error(`Unknown role ${practitionerRoleId}`)
+  return {
+    ...adminAsDoctorSession,
+    actor: {
+      ...adminAsDoctorSession.actor,
+      locationId: role.locationId,
+      organizationId: role.organizationId,
+      practitionerId: role.practitionerId,
+      practitionerRoleId: role.id,
+      roleCode: role.code,
+    },
+  }
+}
 const actionContext = { session: actionSession, caseId: 'case-1', patientId: 'patient-1', encounterId: 'encounter-1', patientName: '合成检查患者', onChanged: () => undefined }
 function actionCase(kind: 'imaging' | 'pathology', requests: ImagingRequest[] | PathologyRequest[]) {
   return { registrationNumber: null, allergies: [], caseId: 'case-1', consultation: { turns: [], version: 1 },
@@ -108,7 +145,7 @@ function renderPage(element: React.JSX.Element) {
 }
 
 /** 像医生工作台一样由调用方持有阅片状态。 */
-function Page({ actionContext: batchContext, active = true, canCorrect = false, editDraft = false, locale = 'zh-CN', onChanged, onInsertSummary, onSelectRequest, readOnly = false, selectedReportId, state }: {
+function Page({ actionContext: batchContext, active = true, canCorrect = false, editDraft = false, locale = 'zh-CN', onChanged, onInsertSummary, onSelectRequest, readOnly = false, selectedReportId, session, state }: {
   actionContext?: typeof actionContext
   active?: boolean
   canCorrect?: boolean
@@ -119,12 +156,13 @@ function Page({ actionContext: batchContext, active = true, canCorrect = false, 
   onSelectRequest?: (requestId: string) => void
   readOnly?: boolean
   selectedReportId?: string
+  session?: SessionContext | undefined
   state: Parameters<typeof PathologyPage>[0]['state']
 }) {
   const view = useImagingViewState('case-1')
   return (
     <PathologyPage
-      actions={{ canCorrect, onChanged, onInsertSummary, view }}
+      actions={{ canCorrect, onChanged, onInsertSummary, session, view }}
       actionContext={batchContext}
       active={active}
       caseId="case-1"
@@ -573,13 +611,22 @@ describe('doctor pathology consultation page', () => {
   })
 
   it('offers retry and cancel for a consultation without a result and correction only to an administrator', async () => {
+    let activeRoleCode: SessionContext['actor']['roleCode'] = 'outpatient-doctor'
     const failedRequest = request({ generationError: { code: 'PATHOLOGY_RESULT_UNAVAILABLE', message: 'unavailable' }, status: 'generation-failed' })
     const requests = [failedRequest, request({ id: 'request-2', report: { ...report, acknowledgement: { acknowledgedAt: report.issuedAt, acknowledgedBy: 'practitioner-1', id: 'acknowledgement-1' } }, status: 'acknowledged', version: 5 })]
-    const calls = stubFetch(({ method, path }) => {
+    const calls = stubFetch(({ body, method, path }) => {
       if (path === '/api/auth/context') return Response.json(actionSession)
       if (path === '/api/his/v1/doctor/cases/case-1') return Response.json(actionCase('pathology', requests))
       if (path.endsWith('/pathology-services')) return Response.json(services)
+      if (method === 'POST' && path === '/api/auth/role') {
+        const next = sessionForRole((body as { practitionerRoleId: string }).practitionerRoleId)
+        activeRoleCode = next.actor.roleCode
+        return Response.json(next)
+      }
       if (method === 'POST' && path.endsWith('/actions/correct')) {
+        if (activeRoleCode !== 'administrator') {
+          return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: 'An administrator role is required' } }, { status: 403 })
+        }
         return Response.json(commandResponse({
           diagnosticReportId: 'report-2',
           previousDiagnosticReportId: 'report-1',
@@ -600,6 +647,7 @@ describe('doctor pathology consultation page', () => {
         actionContext={actionContext}
         canCorrect
         onChanged={onChanged}
+        session={adminAsDoctorSession}
         state={{ draftVersion: 2, requests }}
       />,
     )
@@ -618,6 +666,7 @@ describe('doctor pathology consultation page', () => {
     expect(calls.find(call => call.path.endsWith('/actions/retry'))).toEqual({ body: { expectedVersions: { 'Task/task-1': '4' }, input: { expectedRequestVersion: 4 } },
       method: 'POST', path: '/api/his/v1/pathology-requests/request-1/actions/retry' })
 
+    const postCountBeforeCorrection = calls.filter(call => call.method === 'POST').length
     await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*医生已阅/ }))
     const acknowledged = screen.getByRole('region', { name: '申请详情' })
     expect(within(acknowledged).getByText('医生已阅')).toBeTruthy()
@@ -626,13 +675,89 @@ describe('doctor pathology consultation page', () => {
     await user.type(within(acknowledged).getByLabelText('报告内容修订号'), '2')
     await user.type(within(acknowledged).getByLabelText('更正原因'), '更正镜下所见措辞')
     await user.click(within(acknowledged).getByRole('button', { name: '提交更正' }))
-    await waitFor(() => expect(calls.find(call => call.path.endsWith('/actions/correct'))).toEqual({
-      body: {
-        expectedVersions: { 'DiagnosticReport/report-1': '1' },
-        input: { expectedRequestVersion: 5, reason: '更正镜下所见措辞', reportRevision: 2 },
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(activeRoleCode).toBe('outpatient-doctor')
+    expect(calls.filter(call => call.method === 'POST').slice(postCountBeforeCorrection)).toEqual([
+      {
+        body: { practitionerRoleId: 'practitioner-role-administrator' },
+        method: 'POST',
+        path: '/api/auth/role',
       },
-      method: 'POST',
-      path: '/api/his/v1/pathology-requests/request-2/reports/report-1/actions/correct',
-    }))
+      {
+        body: {
+          expectedVersions: { 'DiagnosticReport/report-1': '1' },
+          input: { expectedRequestVersion: 5, reason: '更正镜下所见措辞', reportRevision: 2 },
+        },
+        method: 'POST',
+        path: '/api/his/v1/pathology-requests/request-2/reports/report-1/actions/correct',
+      },
+      {
+        body: { practitionerRoleId: 'practitioner-role-outpatient-doctor' },
+        method: 'POST',
+        path: '/api/auth/role',
+      },
+    ])
+  })
+
+  it('restores the doctor role and displays the error when pathology report correction fails', async () => {
+    let activeRoleCode: SessionContext['actor']['roleCode'] = 'outpatient-doctor'
+    const reportedRequest = request({ id: 'request-2', report, status: 'reported', version: 5 })
+    const calls = stubFetch(({ body, method, path }) => {
+      if (path.endsWith('/pathology-services')) return Response.json(services)
+      if (method === 'POST' && path === '/api/auth/role') {
+        const next = sessionForRole((body as { practitionerRoleId: string }).practitionerRoleId)
+        activeRoleCode = next.actor.roleCode
+        return Response.json(next)
+      }
+      if (method === 'POST' && path.endsWith('/actions/correct')) {
+        return Response.json({ error: { code: 'CONFLICT', message: '病理报告版本已变更' } }, { status: 409 })
+      }
+      return new Response('{}', { status: 404 })
+    })
+    const onChangedRoles: Array<SessionContext['actor']['roleCode']> = []
+    const onChanged = vi.fn(() => {
+      onChangedRoles.push(activeRoleCode)
+    })
+    const user = userEvent.setup()
+    renderPage(
+      <Page
+        canCorrect
+        onChanged={onChanged}
+        session={adminAsDoctorSession}
+        state={{ draftVersion: 2, requests: [reportedRequest] }}
+      />,
+    )
+
+    const detail = await screen.findByRole('region', { name: '申请详情' })
+    await user.click(within(detail).getByText('更正报告（管理员）'))
+    await user.type(within(detail).getByLabelText('报告内容修订号'), '2')
+    await user.type(within(detail).getByLabelText('更正原因'), '更正镜下所见措辞')
+    await user.click(within(detail).getByRole('button', { name: '提交更正' }))
+
+    expect(await within(detail).findByText('报告未更正')).toBeTruthy()
+    expect(within(detail).getByRole('alert').textContent).toContain('当前业务状态或前置条件不满足')
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+    expect(onChangedRoles).toEqual(['outpatient-doctor'])
+    expect(activeRoleCode).toBe('outpatient-doctor')
+    expect(calls.filter(call => call.method === 'POST')).toEqual([
+      {
+        body: { practitionerRoleId: 'practitioner-role-administrator' },
+        method: 'POST',
+        path: '/api/auth/role',
+      },
+      {
+        body: {
+          expectedVersions: { 'DiagnosticReport/report-1': '1' },
+          input: { expectedRequestVersion: 5, reason: '更正镜下所见措辞', reportRevision: 2 },
+        },
+        method: 'POST',
+        path: '/api/his/v1/pathology-requests/request-2/reports/report-1/actions/correct',
+      },
+      {
+        body: { practitionerRoleId: 'practitioner-role-outpatient-doctor' },
+        method: 'POST',
+        path: '/api/auth/role',
+      },
+    ])
   })
 })

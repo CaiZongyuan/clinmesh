@@ -1,6 +1,6 @@
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import type { DoctorRecommendationSuggestion } from '@clinmesh/contracts/doctor-recommendations'
-import type { ImagingReport, ImagingRequest, ImagingServiceSnapshot } from '@clinmesh/contracts/his'
+import type { ImagingReport, ImagingRequest, ImagingServiceSnapshot, SessionContext } from '@clinmesh/contracts/his'
 import { imagingIndicationSchema } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -13,16 +13,19 @@ import { FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlusIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ApiClientError,
   correctImagingReport,
   deleteImagingRequestDraft,
   getCaseImagingServices,
   getImagingStudy,
   getImagingStudyBlock,
   newIdempotencyKey,
+  runWithAdministratorRole,
+  sessionQueryKey,
 } from '../../shell/api-client.ts'
 import { ImagingViewer, type ImagingViewerSource } from '../diagnostics/index.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -85,6 +88,7 @@ export interface ImagingPageActions {
   /** 把报告摘要插入未签病历或进行中就诊的病历修订草稿；只读时不提供。 */
   onInsertSummary?: ((request: ImagingRequest, report: ImagingReport) => ImagingSummaryInsertion) | undefined
   onNavigateToRecord?: (() => void) | undefined
+  session?: SessionContext | undefined
   view: ImagingViewState
 }
 
@@ -105,23 +109,34 @@ const statusLabels: Record<ImagingRequest['status'], [string, string]> = {
 }
 
 /** 管理员更正表单：只选择同一素材另一份已复核发布的报告内容修订，不接受自由改写。 */
-function ImagingReportCorrection({ locale, onChanged, report, request }: {
+function ImagingReportCorrection({ locale, onChanged, report, request, session }: {
   locale: WorkspaceLocale
   onChanged: () => Promise<unknown> | void
   report: ImagingReport
   request: ImagingRequest
+  session?: SessionContext | undefined
 }) {
   const zh = locale === 'zh-CN'
   const messages = getWorkspaceMessages(locale)
+  const queryClient = useQueryClient()
   const [reportRevision, setReportRevision] = useState('')
   const [reason, setReason] = useState('')
   const correction = useMutation({
-    mutationFn: () => correctImagingReport(
-      request,
-      report,
-      { reason: reason.trim(), reportRevision: Number(reportRevision) },
-      newIdempotencyKey(),
-    ),
+    mutationFn: () => {
+      if (session === undefined) {
+        return Promise.reject(new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required'))
+      }
+      return runWithAdministratorRole(
+        session,
+        () => correctImagingReport(
+          request,
+          report,
+          { reason: reason.trim(), reportRevision: Number(reportRevision) },
+          newIdempotencyKey(),
+        ),
+        () => queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
+      )
+    },
     onSettled: () => onChanged(),
   })
   const idPrefix = `imaging-correction-${request.id}`
@@ -260,7 +275,7 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
             </details>
           )}
           {actions.canCorrect
-            ? <ImagingReportCorrection locale={locale} onChanged={onChanged} report={request.report} request={request} />
+            ? <ImagingReportCorrection locale={locale} onChanged={onChanged} report={request.report} request={request} session={actions.session} />
             : null}
         </>
       )}

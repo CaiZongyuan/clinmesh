@@ -506,6 +506,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                 hasSignedRecord: (detail.data.clinicalDocument?.signed.length ?? 0) > 0,
                 onChanged: () => refreshCaseById(detail.data.caseId),
                 onNavigateToRecord: () => setActiveCaseSection('record'),
+                session,
                 // 进行中就诊允许插入病历草稿；已签署首版病历时写入修订草稿，完诊前须提交修订签名或放弃修订草稿。
                 ...(detail.data.encounter.status !== 'in-progress'
                   ? {}
@@ -538,6 +539,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                 hasSignedRecord: (detail.data.clinicalDocument?.signed.length ?? 0) > 0,
                 onChanged: () => refreshCaseById(detail.data.caseId),
                 onNavigateToRecord: () => setActiveCaseSection('record'),
+                session,
                 ...(detail.data.encounter.status !== 'in-progress'
                   ? {}
                   : {
