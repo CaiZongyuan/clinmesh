@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  getHisOperation,
   listHisOperations,
   type HisOperationDefinition,
   type HisOperationWorld,
@@ -11,6 +12,7 @@ import { CommandExecutor } from '../src/kernel/index.ts'
 import {
   IdentityError,
   IdentityService,
+  assertOperationGatewayPolicy,
 } from '../src/modules/identity/index.ts'
 import {
   FAST_TEST_PASSWORD_HASHER,
@@ -287,12 +289,12 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
   })
 
   it('aligns async task re-authorization (isActorContextAuthorized) with grant purpose and current world', async () => {
-    const humanOnlyCatalog = withModifiedOperations({
-      'encounter.diagnosis.draft.set': { identities: ['human'] },
+    const customCatalog = withModifiedOperations({
+      'encounter.consultation.ask': { identities: ['agent', 'human'] },
     })
     const { adminHeaders, buildIdentity, client, identity, runtime, signIn } = await createHarness({
       currentWorld: 'sandbox',
-      operations: humanOnlyCatalog,
+      operations: customCatalog,
     })
 
     const evalGrant = await identity.createAgentGrant(adminHeaders, {
@@ -341,7 +343,7 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
     // In live:
     const liveIdentity = buildIdentity({
       currentWorld: 'live',
-      operations: humanOnlyCatalog,
+      operations: customCatalog,
     })
     // - evaluation grant is never active in live (even for live + agent operations)
     expect(liveIdentity.modelTaskContextStatus(evalActor, ['reference.diagnoses.search'])).toBe('inactive')
@@ -365,5 +367,68 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
       ...doctorActor,
       actorId: 'actor-system-worker',
     }, ['reference.diagnoses.search'])).toBe('inactive')
+  })
+
+  it('rejects human Cookie and evaluation Agent requests to system-only operations at Step 3 before Step 4 role checks', async () => {
+    const systemOnlyCatalog = withModifiedOperations({
+      'patient.create': { identities: ['system'] },
+    })
+    const { adminHeaders, client, identity, runtime, signIn } = await createHarness({
+      currentWorld: 'sandbox',
+      operations: systemOnlyCatalog,
+    })
+    const [registrarCookie, doctorCookie] = await Promise.all([
+      signIn('registrar@demo.clinmesh.local'),
+      signIn('doctor@demo.clinmesh.local'),
+    ])
+
+    // Matching-role human Cookie -> 403 OPERATION_IDENTITY_NOT_ALLOWED
+    await expect(
+      identity.resolveActorContext(new Headers({ cookie: registrarCookie }), 'patient.create'),
+    ).rejects.toSatisfy(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403))
+
+    // Wrong-role human Cookie -> STILL 403 OPERATION_IDENTITY_NOT_ALLOWED (Step 3 precedes Step 4 Role)
+    await expect(
+      identity.resolveActorContext(new Headers({ cookie: doctorCookie }), 'patient.create'),
+    ).rejects.toSatisfy(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403))
+
+    // Evaluation Agent with injected system-only allowlist row -> 403 OPERATION_IDENTITY_NOT_ALLOWED
+    const evalGrant = await identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['patient.search'],
+      practitionerRoleId: 'practitioner-role-registrar',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'grant-eval-sys-step3-1')
+    runtime.database.driver.prepare(`
+      INSERT INTO agent_grant_operation (workspace_id, epoch, grant_id, operation_id)
+      VALUES ('workspace-demo', 'epoch-1', ?, 'patient.create')
+    `).run(evalGrant.grantId)
+    await expect(
+      identity.resolveActorContext(
+        new Headers({ authorization: `Bearer ${evalGrant.token}` }),
+        'patient.create',
+      ),
+    ).rejects.toSatisfy(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403))
+  })
+
+  it('rejects evaluation purpose in live world directly inside assertOperationGatewayPolicy for defense in depth', () => {
+    for (const operationId of ['patient.create', 'patient.search'] as const) {
+      const operation = getHisOperation(operationId)
+      let caught: unknown
+      try {
+        assertOperationGatewayPolicy({
+          actorKind: 'agent',
+          currentWorld: 'live',
+          grantPurpose: 'evaluation',
+          isAllowlisted: () => true,
+          operation,
+          roleCode: 'registrar',
+        })
+      } catch (error) {
+        caught = error
+      }
+      expect(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403)(caught), operationId).toBe(true)
+    }
   })
 })

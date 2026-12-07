@@ -85,6 +85,7 @@ export interface HisOperationDefinition extends HisOperationRuntimeDefinition {
 interface HisOperationCliMetadata {
   cliPath: readonly [string, ...string[]]
   id: string
+  identities?: ReadonlyArray<z.infer<typeof hisOperationIdentitySchema>>
   mode: z.infer<typeof hisOperationModeSchema>
   requirements: {
     expectedVersions: boolean
@@ -941,6 +942,8 @@ const operationCliMetadataList = [
   {
     cliPath: ['encounter', 'clinical-document', 'sign', 'cancel'],
     id: clinicalDocumentOperationIds.cancelSign,
+    // Sole registered command exception kept callable by assist Agent Grants for cancel-only recovery.
+    identities: ['agent', 'human'],
     mode: 'command',
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'write',
@@ -3113,8 +3116,11 @@ function handlerOwnerFor(
   return 'WorkflowService'
 }
 
-const DEFAULT_HIS_OPERATION_IDENTITIES: ReadonlyArray<z.infer<typeof hisOperationIdentitySchema>> = [
+const AGENT_AND_HUMAN_IDENTITIES: ReadonlyArray<z.infer<typeof hisOperationIdentitySchema>> = [
   'agent',
+  'human',
+]
+const HUMAN_ONLY_IDENTITIES: ReadonlyArray<z.infer<typeof hisOperationIdentitySchema>> = [
   'human',
 ]
 const DEFAULT_HIS_OPERATION_WORLDS: ReadonlyArray<z.infer<typeof hisOperationWorldSchema>> = [
@@ -3138,7 +3144,11 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
     : undefined
   const skill = runtime.id.startsWith('inpatient.') ? 'clinmesh-inpatient' : operationSkills[runtime.id]
   if (skill === undefined) throw new Error(`HIS operation has no Agent Skill: ${runtime.id}`)
-  const identities = DEFAULT_HIS_OPERATION_IDENTITIES
+  const identities = cli.identities ?? (
+    cli.mode === 'query' || cli.mode === 'preview'
+      ? AGENT_AND_HUMAN_IDENTITIES
+      : HUMAN_ONLY_IDENTITIES
+  )
   assertHisOperationIdentityInvariants({
     id: runtime.id,
     identities,

@@ -48,16 +48,16 @@ describe('computeOperationCatalogHash', () => {
   it('changes when any operation identities metadata changes without polluting the default cache', () => {
     const baseline = computeOperationCatalogHash()
 
-    const humanOnly = computeOperationCatalogHash(
-      withModifiedOperation('patient.create', { identities: ['human'] }),
+    const widenedCommand = computeOperationCatalogHash(
+      withModifiedOperation('patient.create', { identities: ['agent', 'human'] }),
     )
-    expect(humanOnly).not.toBe(baseline)
+    expect(widenedCommand).not.toBe(baseline)
 
     const withSystem = computeOperationCatalogHash(
       withModifiedOperation('patient.search', { identities: ['agent', 'human', 'system'] }),
     )
     expect(withSystem).not.toBe(baseline)
-    expect(withSystem).not.toBe(humanOnly)
+    expect(withSystem).not.toBe(widenedCommand)
 
     expect(computeOperationCatalogHash()).toBe(baseline)
   })

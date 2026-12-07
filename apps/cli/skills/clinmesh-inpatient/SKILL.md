@@ -5,7 +5,7 @@ description: ClinMesh 住院登记、诊断、医嘱校对执行、发药给药�
 
 # ClinMesh 住院
 
-先读 [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md)。以受信岗位读取目录和住院事实；住院医生与病区护士只操作自己科室、病区。跨岗位交接必须使用对应 Grant。
+先读 [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md)。以受信岗位读取目录和住院事实；住院医生与病区护士只操作自己科室、病区。跨岗位写交接必须使用对应岗位在 `sandbox` 下的 `evaluation` Grant（或人类会话）。
 
 ## DSH 页面助手
 
@@ -30,7 +30,7 @@ description: ClinMesh 住院登记、诊断、医嘱校对执行、发药给药�
 
 ## CLI 通用入口
 
-住院临床与财务正式提交均以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（覆盖住院登记/接诊/换床/互换床位、住院证开立、住院诊断确认、医嘱开立/校对/停嘱、发药/给药/护理执行/PRN、手术全链路与耗材/台内药记录及 PCI 选型/术前耗材清单确认、住院检查开立/送检/取消/已阅确认 `inpatient.investigation.acknowledge`、住院护理生命体征 `inpatient.vital-signs.record`、住院专病风险评估 `inpatient.risk-assessment.record`、住院床旁问答录入 `inpatient.bedside-questionnaire.record`、转科全链路、出院/出区/召回/清床/结算、病案提交/审核/归档、DRG 医保核定、费用冲正、全部住院收退款/结算后财务更正以及住院临床事实核实 `inpatient.clinical-fact-verification.record`、专病包手动启停 `inpatient.disease-packs.toggle` 与提示卡忽略 `inpatient.clinical-prompts.dismiss`）：human mode CLI 执行任一 `high-risk-write` 命令须传 `--yes`（下方财务示例显式给出 `--yes`）；Agent mode CLI 省略 `--yes`，按 shared Skill 的受信 Capability Grant 规则执行；内置 Clinician Assistant 调用此类操作会自动 Park 挂起弹出人工确认卡片且禁止在 `codemode` 沙箱内嵌套调用。草稿保存（`save-*`）、收费/退款/医保预览（含 `inpatient.financial.{payment,refund,insurance}.preview`，`mode: 'preview'`）、费用推演/预留规划（`drg.reservation.*`、`material-estimate.request/cancel`）、术后待办交接、检查重试（`inpatient.investigation.retry`）与 PCI 资料准备保持 `risk: 'write'`。
+住院临床与财务正式提交均以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（覆盖住院登记/接诊/换床/互换床位、住院证开立、住院诊断确认、医嘱开立/校对/停嘱、发药/给药/护理执行/PRN、手术全链路与耗材/台内药记录及 PCI 选型/术前耗材清单确认、住院检查开立/送检/取消/已阅确认 `inpatient.investigation.acknowledge`、住院护理生命体征 `inpatient.vital-signs.record`、住院专病风险评估 `inpatient.risk-assessment.record`、住院床旁问答录入 `inpatient.bedside-questionnaire.record`、转科全链路、出院/出区/召回/清床/结算、病案提交/审核/归档、DRG 医保核定、费用冲正、全部住院收退款/结算后财务更正以及住院临床事实核实 `inpatient.clinical-fact-verification.record`、专病包手动启停 `inpatient.disease-packs.toggle` 与提示卡忽略 `inpatient.clinical-prompts.dismiss`），且住院全部 `mode: 'command'` 与 `mode: 'draft'` 写操作的 `identities` 均为 `['human']`：human mode CLI 执行任一 `high-risk-write` 命令须传 `--yes`（下方财务示例显式给出 `--yes`）；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` Capability Grant 直接写入并省略 `--yes`（`assist` 授权签发或清单内写操作返回 `403 OPERATION_IDENTITY_NOT_ALLOWED`，清单外调用返回 `403 OPERATION_NOT_ALLOWED`，`evaluation` 令牌在 `live` 世界失效返回 `401 AGENT_TOKEN_INVALID`）；内置 Clinician Assistant 调用 `high-risk-write` 操作会自动 Park 挂起弹出人工确认卡片且禁止在 `codemode` 沙箱内嵌套调用。草稿保存（`save-*`）、收费/退款/医保预览（含 `inpatient.financial.{payment,refund,insurance}.preview`，`mode: 'preview'`，保留 `identities: ['agent', 'human']`）、费用推演/预留规划（`drg.reservation.*`、`material-estimate.request/cancel`）、术后待办交接、检查重试（`inpatient.investigation.retry`）与 PCI 资料准备保持 `risk: 'write'`（其中 `mode: 'command'` / `mode: 'draft'` 写操作同样仅限 `sandbox` 下的 `evaluation` 授权直接写入）。
 
 ```bash
 clinmesh inpatient catalog

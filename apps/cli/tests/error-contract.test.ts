@@ -395,4 +395,49 @@ describe('clinmesh error contract', () => {
       ok: false,
     })
   })
+
+  it.each([
+    { code: 'OPERATION_IDENTITY_NOT_ALLOWED', message: 'Operation encounter.diagnosis.draft.set is not allowed for assist Agent Grants' },
+    { code: 'OPERATION_WORLD_NOT_ALLOWED', message: 'Operation admin.authored-case-pack.read is not available in the live world' },
+  ] as const)('classifies gateway 403 $code as non-retryable authorization failure', async ({ code, message }) => {
+    const stdout = captureStream()
+    const stderr = captureStream()
+    const fetch = vi.fn().mockResolvedValue(Response.json({
+      error: { code, message },
+    }, { status: 403 }))
+    const execute = createHttpExecutor({
+      baseUrl: 'http://127.0.0.1:51868',
+      credential: { kind: 'agent', token: 'cma_secret_task_token_00000000000000000000' },
+      fetch,
+    })
+
+    const exitCode = await runCli([
+      'encounter', 'diagnosis', 'draft', 'set',
+      '--input', '-',
+      '--idempotency-key', 'diagnosis-draft-gateway-403',
+    ], { stderr: stderr.stream, stdout: stdout.stream }, {
+      authMode: 'agent',
+      execute,
+      readStdin: async () => JSON.stringify({
+        encounterId: 'encounter-1',
+        encounterVersion: '3',
+        entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+        expectedDraftVersion: 0,
+      }),
+    })
+
+    expect(exitCode).toBe(3)
+    expect(stdout.value()).toBe('')
+    expect(JSON.parse(stderr.value())).toMatchObject({
+      error: {
+        code,
+        message,
+        operationId: 'encounter.diagnosis.draft.set',
+        outcome: 'definitely_not_sent',
+        retryable: false,
+        type: 'authorization',
+      },
+      ok: false,
+    })
+  })
 })

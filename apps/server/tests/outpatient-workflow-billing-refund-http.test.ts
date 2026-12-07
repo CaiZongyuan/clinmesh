@@ -523,7 +523,7 @@ describe('outpatient workflow HTTP contract: billing and refunds', () => {
     })
     const client = agentClientSchema.parse(await (await control('/api/agent/v1/clients', { name: '合成门诊退款验收Agent' })).json())
     const grant = agentCapabilityGrantSchema.parse(await (await control('/api/agent/v1/grants', {
-      agentClientId: client.agentClientId, practitionerRoleId: 'practitioner-role-cashier', ttlSeconds: 3600,
+      agentClientId: client.agentClientId, practitionerRoleId: 'practitioner-role-cashier', purpose: 'evaluation', ttlSeconds: 3600,
       operationIds: ['refund.recover'],
     })).json())
     const prescription = pharmacyQueueSchema.parse(await (await runtime.app.request('/api/his/v1/pharmacy/queue?pageSize=20', {

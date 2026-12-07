@@ -1,4 +1,7 @@
-export { computeOperationCatalogHash } from './domain/accounts.ts'
+export {
+  assertOperationGatewayPolicy,
+  computeOperationCatalogHash,
+} from './domain/accounts.ts'
 export {
   IdentityService,
   type IdentityServiceOptions,

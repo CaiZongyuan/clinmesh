@@ -828,7 +828,8 @@ describe('HIS operation catalog', () => {
 
   it('publishes identity, error, preview, and server handler ownership metadata', () => {
     expect(listHisOperations().every(operation => (
-      operation.identities.join(',') === 'agent,human'
+      operation.identities.length > 0
+      && operation.identities.every(identity => hisOperationIdentitySchema.safeParse(identity).success)
       && operation.error.safeParse({
         code: 'example',
         message: 'Example error',
@@ -867,10 +868,23 @@ describe('HIS operation catalog', () => {
 
     const operations = listHisOperations()
 
-    // W0-3a expand-before-tighten: existing operations keep ['agent', 'human'] (no 'system'),
-    // satisfy permanent identity invariants, and never declare a second per-world identity list.
+    // W0-3c: tighten all existing command & draft writes to ['human'] except the single registered
+    // recovery exception clinicalDocumentOperationIds.cancelSign (['agent', 'human']), keep all
+    // query & preview operations at ['agent', 'human'], satisfy permanent identity invariants,
+    // and never declare a second per-world identity list.
     for (const operation of operations) {
-      expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+      expect(operation.identities.length, operation.id).toBeGreaterThan(0)
+      expect([...new Set(operation.identities)], operation.id).toEqual(operation.identities)
+      for (const identity of operation.identities) {
+        expect(hisOperationIdentitySchema.safeParse(identity).success, `${operation.id}: ${identity}`).toBe(true)
+      }
+      if (operation.mode === 'query' || operation.mode === 'preview') {
+        expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+      } else if (operation.id === clinicalDocumentOperationIds.cancelSign) {
+        expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+      } else {
+        expect(operation.identities, operation.id).toEqual(['human'])
+      }
       expect(() => assertHisOperationIdentityInvariants(operation), operation.id).not.toThrow()
       const identityLikeKeys = Object.keys(operation).filter(key => /identit/i.test(key))
       expect(identityLikeKeys, operation.id).toEqual(['identities'])
@@ -880,6 +894,17 @@ describe('HIS operation catalog', () => {
         expect(hisOperationWorldSchema.safeParse(world).success, `${operation.id}: ${world}`).toBe(true)
       }
     }
+
+    expect(
+      operations
+        .filter(operation => (operation.mode === 'command' || operation.mode === 'draft') && operation.identities.includes('agent'))
+        .map(operation => operation.id),
+    ).toEqual([clinicalDocumentOperationIds.cancelSign])
+    expect(
+      operations
+        .filter(operation => operation.mode === 'query' || operation.mode === 'preview')
+        .every(operation => operation.identities.includes('agent')),
+    ).toBe(true)
 
     const expectedSandboxOnlyIds = [
       'admin.authored-case-pack.prepare',

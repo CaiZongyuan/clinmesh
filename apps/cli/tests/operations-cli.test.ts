@@ -52,6 +52,30 @@ describe('clinmesh operations', () => {
       identities: ['agent', 'human'],
       worlds: ['sandbox'],
     })
+    expect(envelope.data.operations.find((operation: { id: string }) => operation.id === 'patient.create')).toMatchObject({
+      id: 'patient.create',
+      identities: ['human'],
+      mode: 'command',
+      worlds: ['sandbox', 'live'],
+    })
+    expect(envelope.data.operations.find((operation: { id: string }) => operation.id === 'encounter.diagnosis.draft.set')).toMatchObject({
+      id: 'encounter.diagnosis.draft.set',
+      identities: ['human'],
+      mode: 'draft',
+      worlds: ['sandbox', 'live'],
+    })
+    expect(envelope.data.operations.find((operation: { id: string }) => operation.id === 'encounter.clinical-document.sign.cancel')).toMatchObject({
+      id: 'encounter.clinical-document.sign.cancel',
+      identities: ['agent', 'human'],
+      mode: 'command',
+      worlds: ['sandbox', 'live'],
+    })
+    expect(envelope.data.operations.find((operation: { id: string }) => operation.id === 'payment.preview')).toMatchObject({
+      id: 'payment.preview',
+      identities: ['agent', 'human'],
+      mode: 'preview',
+      worlds: ['sandbox', 'live'],
+    })
   })
 
   it('renders machine-readable input and output schemas without exposing the raw route', async () => {
@@ -95,6 +119,26 @@ describe('clinmesh operations', () => {
       schemaVersion: 1,
     })
     expect(stdout.value()).not.toContain('/api/his/v1')
+
+    const writeStdout = captureStream()
+    const writeStderr = captureStream()
+    const writeExitCode = await runCli(
+      ['operations', 'schema', 'patient.create'],
+      { stderr: writeStderr.stream, stdout: writeStdout.stream },
+    )
+    expect(writeExitCode).toBe(0)
+    expect(writeStderr.value()).toBe('')
+    expect(JSON.parse(writeStdout.value())).toMatchObject({
+      data: {
+        operation: {
+          id: 'patient.create',
+          identities: ['human'],
+          mode: 'command',
+          worlds: ['sandbox', 'live'],
+        },
+      },
+      ok: true,
+    })
   })
 
   it('renders successful human discovery as an ASCII table on request', async () => {

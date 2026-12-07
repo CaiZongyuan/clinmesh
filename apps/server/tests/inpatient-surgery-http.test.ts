@@ -1100,7 +1100,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(clientResponse.status).toBe(200)
     const client = await clientResponse.json()
     const grantResponse = await control('/api/agent/v1/grants',{agentClientId:client.agentClientId,operationIds:['inpatient.surgery.request'],
-      practitionerRoleId:'practitioner-role-inpatient-doctor',ttlSeconds:3600})
+      practitionerRoleId:'practitioner-role-inpatient-doctor',purpose:'evaluation',ttlSeconds:3600})
     expect(grantResponse.status).toBe(200)
     const grant = await grantResponse.json()
     const requested = await s.runtime.app.request(`${s.path}/surgeries/request`, { method:'POST',headers:{authorization:`Bearer ${grant.token}`,
