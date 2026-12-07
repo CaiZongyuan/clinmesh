@@ -1,0 +1,369 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  listHisOperations,
+  type HisOperationDefinition,
+  type HisOperationWorld,
+} from '@clinmesh/contracts/his-operations'
+import { CommandExecutor } from '../src/kernel/index.ts'
+import {
+  IdentityError,
+  IdentityService,
+} from '../src/modules/identity/index.ts'
+import {
+  FAST_TEST_PASSWORD_HASHER,
+  createTestClinMeshRuntime,
+} from './fixtures/test-runtime.ts'
+
+function withModifiedOperations(
+  patches: Readonly<Record<string, Partial<Pick<HisOperationDefinition, 'identities' | 'roles' | 'worlds'>>>>,
+): HisOperationDefinition[] {
+  const matched = new Set<string>()
+  const next = listHisOperations().map((operation) => {
+    const patch = patches[operation.id]
+    if (patch === undefined) return operation
+    matched.add(operation.id)
+    return {
+      ...operation,
+      ...patch,
+    }
+  })
+  for (const operationId of Object.keys(patches)) {
+    if (!matched.has(operationId)) {
+      throw new Error(`Expected operation in catalog: ${operationId}`)
+    }
+  }
+  return next
+}
+
+function expectIdentityError(code: string, status: 401 | 403 | 404) {
+  return (error: unknown) => (
+    error instanceof IdentityError
+    && error.code === code
+    && error.status === status
+  )
+}
+
+describe('IdentityService evaluation grant policy, context decoupling, and task re-authorization', () => {
+  const cleanups: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
+  })
+
+  async function createHarness(options: {
+    readonly currentWorld?: HisOperationWorld
+    readonly operations?: readonly HisOperationDefinition[]
+  } = {}) {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-identity-eval-grant-'))
+    const password = 'synthetic-identity-eval-grant-password'
+    const authBaseUrl = 'http://localhost'
+    const authSecret = 'synthetic-identity-eval-grant-secret-32'
+    const runtime = await createTestClinMeshRuntime({
+      authBaseUrl,
+      authSecret,
+      cursorSecret: 'synthetic-identity-eval-grant-cursor-32',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(async () => {
+      await runtime.close()
+      await rm(directory, { force: true, recursive: true })
+    })
+    const commands = new CommandExecutor(runtime.database, runtime.fhir)
+    const buildIdentity = (overrides: {
+      readonly currentWorld?: HisOperationWorld
+      readonly operations?: readonly HisOperationDefinition[]
+    } = {}) => new IdentityService(runtime.database, {
+      authBaseUrl,
+      authSecret,
+      commands,
+      ...(overrides.currentWorld === undefined ? {} : { currentWorld: overrides.currentWorld }),
+      ...(overrides.operations === undefined ? {} : { operations: overrides.operations }),
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: ['http://localhost'],
+    })
+    const identity = buildIdentity(options)
+
+    const signIn = async (email: string) => {
+      const response = await identity.handle(new Request('http://localhost/api/auth/sign-in/email', {
+        body: JSON.stringify({ email, password }),
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+        },
+        method: 'POST',
+      }))
+      expect(response.status).toBe(200)
+      return response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+    }
+
+    const adminCookie = await signIn('admin@demo.clinmesh.local')
+    const adminHeaders = new Headers({
+      cookie: adminCookie,
+      origin: 'http://localhost',
+    })
+    const client = await identity.createAgentClient(
+      adminHeaders,
+      { name: 'Evaluation grant test agent' },
+      'eval-grant-client-1',
+    )
+
+    return {
+      adminHeaders,
+      buildIdentity,
+      client,
+      identity,
+      runtime,
+      signIn,
+    }
+  }
+
+  it('enforces purpose, world, and operation identity rules when issuing Agent Grants', async () => {
+    const humanOnlyCatalog = withModifiedOperations({
+      'encounter.diagnosis.draft.set': { identities: ['human'] },
+      'patient.create': { identities: ['system'] },
+    })
+    const { adminHeaders, buildIdentity, client, identity } = await createHarness({
+      currentWorld: 'sandbox',
+      operations: humanOnlyCatalog,
+    })
+
+    // assist grant rejects human-only operations with 403 OPERATION_IDENTITY_NOT_ALLOWED
+    await expect(identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.diagnosis.draft.set'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    }, 'grant-assist-human-only-1')).rejects.toSatisfy(
+      expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403),
+    )
+
+    // default purpose (omitted) also behaves as assist and rejects human-only operations
+    await expect(identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.diagnosis.draft.set'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      ttlSeconds: 3_600,
+    }, 'grant-default-human-only-1')).rejects.toSatisfy(
+      expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403),
+    )
+
+    // evaluation grant in sandbox allows human-only operations
+    const evalGrant = await identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.diagnosis.draft.set'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'grant-eval-human-only-1')
+    expect(evalGrant.purpose).toBe('evaluation')
+    expect(await identity.getAgentGrant(adminHeaders, evalGrant.grantId)).toMatchObject({
+      grantId: evalGrant.grantId,
+      purpose: 'evaluation',
+      status: 'active',
+    })
+
+    // evaluation grant in sandbox still rejects system-only operations
+    await expect(identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['patient.create'],
+      practitionerRoleId: 'practitioner-role-registrar',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'grant-eval-system-only-1')).rejects.toSatisfy(
+      expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403),
+    )
+
+    // live world rejects evaluation grant issuance and sandbox-only operations
+    const liveIdentity = buildIdentity({
+      currentWorld: 'live',
+      operations: humanOnlyCatalog,
+    })
+    await expect(liveIdentity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'grant-live-eval-1')).rejects.toSatisfy(
+      expectIdentityError('EVALUATION_GRANT_NOT_ALLOWED', 403),
+    )
+    await expect(liveIdentity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.consultation.ask'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    }, 'grant-live-sandbox-op-1')).rejects.toSatisfy(
+      expectIdentityError('OPERATION_WORLD_NOT_ALLOWED', 403),
+    )
+  })
+
+  it('decouples /api/agent/v1/context token validation from the first operation in the allowlist', async () => {
+    const customCatalog = withModifiedOperations({
+      'encounter.diagnosis.draft.set': { identities: ['human'] },
+    })
+    const { adminHeaders, buildIdentity, client, identity, runtime } = await createHarness({
+      currentWorld: 'sandbox',
+      operations: customCatalog,
+    })
+
+    const evalGrant = await identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.diagnosis.draft.set'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'grant-context-decouple-1')
+
+    // Even if the first operation in agent_grant_operation is not callable by the grant's role,
+    // resolveAgentCapabilityContext must validate token lifecycle without probing operationIds[0].
+    runtime.database.driver.prepare(`
+      INSERT INTO agent_grant_operation (workspace_id, epoch, grant_id, operation_id)
+      VALUES ('workspace-demo', 'epoch-1', ?, 'admin.authored-case-pack.read')
+    `).run(evalGrant.grantId)
+
+    const context = await identity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${evalGrant.token}`,
+    }))
+    expect(context).toMatchObject({
+      actor: {
+        actorId: client.actorId,
+        practitionerRoleId: 'practitioner-role-outpatient-doctor',
+        roleCode: 'outpatient-doctor',
+      },
+      agent: {
+        agentClientId: client.agentClientId,
+        name: 'Evaluation grant test agent',
+      },
+      grant: {
+        grantId: evalGrant.grantId,
+        operationIds: [
+          'admin.authored-case-pack.read',
+          'command.receipt.get',
+          'encounter.diagnosis.draft.set',
+        ],
+        purpose: 'evaluation',
+      },
+    })
+
+    // Also succeeds when the server runs in live and operationIds[0] is sandbox-only on an assist grant
+    const assistGrant = await identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['admin.authored-case-pack.read', 'reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-administrator',
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    }, 'grant-context-live-sandbox-first-1')
+    const liveIdentity = buildIdentity({
+      currentWorld: 'live',
+      operations: customCatalog,
+    })
+    const liveContext = await liveIdentity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${assistGrant.token}`,
+    }))
+    expect(liveContext.grant).toMatchObject({
+      grantId: assistGrant.grantId,
+      purpose: 'assist',
+    })
+
+    // An evaluation grant created in sandbox is reported as invalidated in live and rejected by /context
+    expect(await liveIdentity.getAgentGrant(adminHeaders, evalGrant.grantId)).toMatchObject({
+      grantId: evalGrant.grantId,
+      purpose: 'evaluation',
+      status: 'invalidated',
+    })
+    await expect(liveIdentity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${evalGrant.token}`,
+    }))).rejects.toSatisfy(
+      expectIdentityError('AGENT_TOKEN_INVALID', 401),
+    )
+  })
+
+  it('aligns async task re-authorization (isActorContextAuthorized) with grant purpose and current world', async () => {
+    const humanOnlyCatalog = withModifiedOperations({
+      'encounter.diagnosis.draft.set': { identities: ['human'] },
+    })
+    const { adminHeaders, buildIdentity, client, identity, runtime, signIn } = await createHarness({
+      currentWorld: 'sandbox',
+      operations: humanOnlyCatalog,
+    })
+
+    const evalGrant = await identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.diagnosis.draft.set', 'reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'grant-async-eval-1')
+    const assistGrant = await identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.consultation.ask', 'reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    }, 'grant-async-assist-1')
+
+    // Simulate a legacy assist grant row that still holds a now human-only operation in agent_grant_operation
+    runtime.database.driver.prepare(`
+      INSERT INTO agent_grant_operation (workspace_id, epoch, grant_id, operation_id)
+      VALUES ('workspace-demo', 'epoch-1', ?, 'encounter.diagnosis.draft.set')
+    `).run(assistGrant.grantId)
+
+    const evalActor = await identity.resolveActorContext(
+      new Headers({ authorization: `Bearer ${evalGrant.token}` }),
+      'reference.diagnoses.search',
+    )
+    const assistActor = await identity.resolveActorContext(
+      new Headers({ authorization: `Bearer ${assistGrant.token}` }),
+      'reference.diagnoses.search',
+    )
+    const doctorCookie = await signIn('doctor@demo.clinmesh.local')
+    const doctorActor = (await identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
+
+    // In sandbox:
+    // - evaluation grant is authorized for human-only operation
+    expect(identity.modelTaskContextStatus(evalActor, ['encounter.diagnosis.draft.set'])).toBe('active')
+    // - assist grant is NOT authorized for human-only operation
+    expect(identity.modelTaskContextStatus(assistActor, ['encounter.diagnosis.draft.set'])).toBe('inactive')
+    // - assist grant IS authorized for agent-allowed sandbox operation (including commandOperation alias)
+    expect(identity.modelTaskContextStatus(assistActor, ['consultation.ask-question'])).toBe('active')
+    expect(identity.modelTaskContextStatus(assistActor, ['reference.diagnoses.search'])).toBe('active')
+    // - human doctor IS authorized for sandbox consultation operation
+    expect(identity.modelTaskContextStatus(doctorActor, ['consultation.ask-question'])).toBe('active')
+
+    // In live:
+    const liveIdentity = buildIdentity({
+      currentWorld: 'live',
+      operations: humanOnlyCatalog,
+    })
+    // - evaluation grant is never active in live (even for live + agent operations)
+    expect(liveIdentity.modelTaskContextStatus(evalActor, ['reference.diagnoses.search'])).toBe('inactive')
+    expect(liveIdentity.modelTaskContextStatus(evalActor, ['encounter.diagnosis.draft.set'])).toBe('inactive')
+    // - assist grant is inactive for sandbox-only operation in live, active for live operation
+    expect(liveIdentity.modelTaskContextStatus(assistActor, ['encounter.consultation.ask'])).toBe('inactive')
+    expect(liveIdentity.modelTaskContextStatus(assistActor, ['consultation.ask-question'])).toBe('inactive')
+    expect(liveIdentity.modelTaskContextStatus(assistActor, ['reference.diagnoses.search'])).toBe('active')
+    // - human doctor is inactive for sandbox-only operation in live, active for live operations
+    expect(liveIdentity.modelTaskContextStatus(doctorActor, ['encounter.consultation.ask'])).toBe('inactive')
+    expect(liveIdentity.modelTaskContextStatus(doctorActor, ['consultation.ask-question'])).toBe('inactive')
+    expect(liveIdentity.modelTaskContextStatus(doctorActor, ['reference.diagnoses.search'])).toBe('active')
+    expect(liveIdentity.doctorTaskContextStatus(doctorActor)).toBe('active')
+
+    // System actors in workspace_actor safely evaluate as inactive without throwing ZodError
+    runtime.database.driver.prepare(`
+      INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+      VALUES ('workspace-demo', 'actor-system-worker', 'system', 'active', '2026-12-07T00:00:00.000Z')
+    `).run()
+    expect(identity.modelTaskContextStatus({
+      ...doctorActor,
+      actorId: 'actor-system-worker',
+    }, ['reference.diagnoses.search'])).toBe('inactive')
+  })
+})

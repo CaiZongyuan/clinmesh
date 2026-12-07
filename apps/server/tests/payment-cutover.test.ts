@@ -209,14 +209,21 @@ describe('explicit synthetic payment cutover', () => {
       expect.objectContaining({ table: 'synthetic_patient_profile', count: 1, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) }),
       expect.objectContaining({ table: 'investigation_result_snapshot', count: 1 }),
     ]) } })
+    const rowList = z.array(z.record(z.string(), z.unknown()))
     for (const [table, original] of originals) {
       const current = db.driver.prepare(`SELECT * FROM ${table}${table === 'audit_head' ? " WHERE epoch='epoch-1'" : ''} ORDER BY rowid`).all()
-      expect(current, table).toEqual(original)
+      expect(current, table).toEqual(
+        table === 'audit_log'
+          ? rowList.parse(original).map(row => ({ ...row, agent_grant_id: null }))
+          : original,
+      )
     }
     const readyCase = db.driver.prepare('SELECT * FROM synthetic_case_instance WHERE case_id=?').get(source.case.caseId) as Record<string, unknown>
     expect(readyCase).toEqual({ ...originalCase, status: 'brief-ready', revision: Number(originalCase.revision) + 1, updated_at: expect.any(String) })
     expect(snapshotRepository.getById(context.workspaceId, snapshot.snapshotId)).toEqual(snapshot)
-    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation LIKE 'model-usage.%'").all()).toEqual(originalPolicyReceipt)
+    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation LIKE 'model-usage.%'").all()).toEqual(
+      rowList.parse(originalPolicyReceipt).map(row => ({ ...row, agent_grant_id: null })),
+    )
     expect(usage.updateRetention({ ...context, epoch: 'epoch-2', scenarioRunId: 'scenario-run-2' }, { days: null, expectedVersion: 1 }, 'retain-metering-policy')).toEqual(retention)
     const state = canonicalStateHash(db)
     expect(() => outbox.complete(claim, 'completed', { maxAttempts: 3, maxRetryDelayMs: 1000, now: new Date(), retryDelayMs: 10 })).toThrow('lease is no longer owned')
@@ -254,6 +261,8 @@ describe('explicit synthetic payment cutover', () => {
     const pci = new PciCaseSource(commands, new SyntheticPatientProfileRepository(db), cases, new PatientPersonaRepository(db, cases))
     expect(pci.prepare(current, { expectedEpoch: context.epoch }, 'synthetic-legacy-source').data).toEqual(source)
     expect(canonicalStateHash(db)).toBe(before)
-    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation IN ('scenario.install','synthetic-case.pci-source.prepare') ORDER BY operation").all()).toEqual(receipts)
+    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation IN ('scenario.install','synthetic-case.pci-source.prepare') ORDER BY operation").all()).toEqual(
+      z.array(z.record(z.string(), z.unknown())).parse(receipts).map(row => ({ ...row, agent_grant_id: null })),
+    )
   }, 90000)
 })

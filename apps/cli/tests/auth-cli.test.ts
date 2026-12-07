@@ -299,6 +299,7 @@ describe('clinmesh auth', () => {
         grantId: '22222222-2222-4222-8222-222222222222',
         operationIds: ['doctor.queue.list'],
         policyVersion: 1,
+        purpose: 'assist',
       },
     }
     const stdout = captureStream()

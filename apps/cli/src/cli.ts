@@ -6,6 +6,7 @@ import {
 import { sessionContextSchema } from '@clinmesh/contracts/his'
 import {
   agentCapabilityContextSchema,
+  agentCapabilityGrantPurposeSchema,
   agentCapabilityGrantSchema,
   agentCapabilityGrantListSchema,
   agentCapabilityGrantViewSchema,
@@ -149,20 +150,28 @@ function tableCell(value: unknown): string {
   return JSON.stringify(value)
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function tableRows(data: unknown): Array<Record<string, unknown>> {
   let values: unknown[]
   if (Array.isArray(data)) {
     values = data
-  } else if (typeof data === 'object' && data !== null) {
-    values = Object.values(data as Record<string, unknown>).find(Array.isArray) ?? [data]
+  } else if (isRecord(data)) {
+    const entries = Object.values(data)
+    const nestedRows = entries.find(
+      (value): value is unknown[] => Array.isArray(value) && (
+        value.length === 0
+          ? Object.keys(data).length === 1
+          : value.every(isRecord)
+      ),
+    )
+    values = nestedRows ?? [data]
   } else {
     values = [data]
   }
-  return values.map(value => (
-    typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? value as Record<string, unknown>
-      : { value }
-  ))
+  return values.map(value => (isRecord(value) ? value : { value }))
 }
 
 function writeTable(stream: WritableStream, data: unknown): void {
@@ -843,6 +852,11 @@ export function createCliProgram(
     .requiredOption('--practitioner-role-id <id>', 'Practitioner Role ID')
     .requiredOption('--idempotency-key <key>', 'Stable key for this control-plane intent')
     .addOption(
+      new Option('--purpose <purpose>', 'Grant purpose')
+        .choices([...agentCapabilityGrantPurposeSchema.options])
+        .default('assist'),
+    )
+    .addOption(
       new Option('--operation <id>', 'Allowed HIS operation (repeatable)')
         .argParser(collect)
         .default([])
@@ -861,6 +875,7 @@ export function createCliProgram(
         operation: z.array(z.string()),
         practitionerRoleId: z.string(),
         profile: z.string().min(1),
+        purpose: agentCapabilityGrantPurposeSchema,
         ttlSeconds: z.number(),
       }).parse(invoked.opts())
       for (const operationId of options.operation) getHisOperation(operationId)
@@ -868,6 +883,7 @@ export function createCliProgram(
         agentClientId: options.agentClientId,
         operationIds: options.operation,
         practitionerRoleId: options.practitionerRoleId,
+        purpose: options.purpose,
         ttlSeconds: options.ttlSeconds,
       })
       const data = await humanMutation(

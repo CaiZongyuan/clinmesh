@@ -1,8 +1,10 @@
+import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { RepositoryContext } from '../infrastructure/sqlite/fhir-repository.ts'
 
 export interface AuditEventView {
   actorId: string
+  agentGrantId?: string
   auditId: string
   currentHash: string
   operation: string
@@ -10,6 +12,17 @@ export interface AuditEventView {
   previousHash: string
   sequence: number
 }
+
+const auditLogRowSchema = z.object({
+  actor_id: z.string(),
+  agent_grant_id: z.string().min(1).nullable(),
+  audit_id: z.string(),
+  current_hash: z.string(),
+  operation: z.string(),
+  outcome: z.string(),
+  previous_hash: z.string(),
+  sequence: z.number().int(),
+})
 
 export class AuditQuery {
   readonly #database: ClinMeshDatabase
@@ -19,22 +32,15 @@ export class AuditQuery {
   }
 
   list(context: RepositoryContext): AuditEventView[] {
-    const rows = this.#database.driver.prepare(`
-      SELECT audit_id, sequence, previous_hash, current_hash, actor_id, operation, outcome
+    const rows = z.array(auditLogRowSchema).parse(this.#database.driver.prepare(`
+      SELECT audit_id, sequence, previous_hash, current_hash, actor_id, agent_grant_id, operation, outcome
       FROM audit_log
       WHERE workspace_id = ? AND epoch = ?
       ORDER BY sequence
-    `).all(context.workspaceId, context.epoch) as Array<{
-      actor_id: string
-      audit_id: string
-      current_hash: string
-      operation: string
-      outcome: string
-      previous_hash: string
-      sequence: number
-    }>
+    `).all(context.workspaceId, context.epoch))
     return rows.map(row => ({
       actorId: row.actor_id,
+      ...(row.agent_grant_id === null ? {} : { agentGrantId: row.agent_grant_id }),
       auditId: row.audit_id,
       currentHash: row.current_hash,
       operation: row.operation,

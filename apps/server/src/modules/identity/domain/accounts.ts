@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import { listHisOperations, type HisOperationDefinition } from '@clinmesh/contracts/his-operations'
+import type { AgentCapabilityGrantPurpose } from '@clinmesh/contracts/agent'
+import {
+  listHisOperations,
+  type HisOperationDefinition,
+  type HisOperationWorld,
+} from '@clinmesh/contracts/his-operations'
 import { z } from 'zod'
 
 export const DOCTOR_TASK_CONTEXT_OPERATIONS = [
@@ -73,7 +78,10 @@ export type IdentityErrorCode =
   | 'AGENT_TOKEN_INVALID'
   | 'AUTHENTICATION_REQUIRED'
   | 'CSRF_REJECTED'
+  | 'EVALUATION_GRANT_NOT_ALLOWED'
+  | 'OPERATION_IDENTITY_NOT_ALLOWED'
   | 'OPERATION_NOT_ALLOWED'
+  | 'OPERATION_WORLD_NOT_ALLOWED'
   | 'ROLE_NOT_ALLOWED'
 
 export class IdentityError extends Error {
@@ -93,6 +101,50 @@ export class IdentityError extends Error {
 }
 
 let cachedOperationCatalogHash: string | undefined
+
+export interface OperationCatalogIndex {
+  readonly byCommandOperation: ReadonlyMap<string, HisOperationDefinition>
+  readonly byId: ReadonlyMap<string, HisOperationDefinition>
+}
+
+let cachedDefaultCatalogIndex: OperationCatalogIndex | undefined
+const cachedCustomCatalogIndexes = new WeakMap<readonly HisOperationDefinition[], OperationCatalogIndex>()
+
+function buildOperationCatalogIndex(
+  operations: readonly HisOperationDefinition[],
+): OperationCatalogIndex {
+  const byId = new Map<string, HisOperationDefinition>()
+  const byCommandOperation = new Map<string, HisOperationDefinition>()
+  for (const operation of operations) {
+    byId.set(operation.id, operation)
+    if (operation.commandOperation !== undefined) {
+      byCommandOperation.set(operation.commandOperation, operation)
+    }
+  }
+  return { byCommandOperation, byId }
+}
+
+export function getOperationCatalogIndex(
+  operations?: readonly HisOperationDefinition[],
+): OperationCatalogIndex {
+  if (operations === undefined) {
+    cachedDefaultCatalogIndex ??= buildOperationCatalogIndex(listHisOperations())
+    return cachedDefaultCatalogIndex
+  }
+  let index = cachedCustomCatalogIndexes.get(operations)
+  if (index === undefined) {
+    index = buildOperationCatalogIndex(operations)
+    cachedCustomCatalogIndexes.set(operations, index)
+  }
+  return index
+}
+
+export function resolveIndexedOperation(
+  index: OperationCatalogIndex,
+  operationId: string,
+): HisOperationDefinition | undefined {
+  return index.byId.get(operationId) ?? index.byCommandOperation.get(operationId)
+}
 
 export function computeOperationCatalogHash(
   operations?: readonly HisOperationDefinition[],
@@ -141,6 +193,34 @@ export function hashAgentToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
 }
 
+export function isAgentGrantOperationIdentityAllowed(
+  operation: Pick<HisOperationDefinition, 'identities'>,
+  purpose: AgentCapabilityGrantPurpose,
+  currentWorld: HisOperationWorld,
+): boolean {
+  if (operation.identities.includes('agent')) return true
+  return purpose === 'evaluation'
+    && currentWorld === 'sandbox'
+    && operation.identities.includes('human')
+}
+
+export function isOperationAuthorizedForActor(input: {
+  readonly actorKind: 'agent' | 'human'
+  readonly currentWorld: HisOperationWorld
+  readonly grantPurpose?: AgentCapabilityGrantPurpose
+  readonly operation: Pick<HisOperationDefinition, 'identities' | 'roles' | 'worlds'>
+  readonly roleCode: string
+}): boolean {
+  if (!input.operation.worlds.includes(input.currentWorld)) return false
+  if (!input.operation.roles.some(role => role === input.roleCode)) return false
+  if (input.actorKind === 'human') {
+    return input.operation.identities.includes('human')
+  }
+  const purpose = input.grantPurpose ?? 'assist'
+  if (purpose === 'evaluation' && input.currentWorld !== 'sandbox') return false
+  return isAgentGrantOperationIdentityAllowed(input.operation, purpose, input.currentWorld)
+}
+
 export function evaluateAgentGrantStatus(input: {
   readonly revokedAt: string | null
   readonly expiresAt: string
@@ -153,6 +233,8 @@ export function evaluateAgentGrantStatus(input: {
   readonly policyVersion: number
   readonly workspacePolicyVersion: number
   readonly runStatus: string | null
+  readonly purpose?: AgentCapabilityGrantPurpose
+  readonly currentWorld?: HisOperationWorld
 }): 'active' | 'expired' | 'invalidated' | 'revoked' {
   if (input.revokedAt !== null) return 'revoked'
   if (input.expiresAt <= input.nowIso) return 'expired'
@@ -162,6 +244,7 @@ export function evaluateAgentGrantStatus(input: {
     || input.catalogHash !== input.expectedCatalogHash
     || input.policyVersion !== input.workspacePolicyVersion
     || input.runStatus !== 'active'
+    || (input.purpose === 'evaluation' && input.currentWorld !== undefined && input.currentWorld !== 'sandbox')
   ) {
     return 'invalidated'
   }

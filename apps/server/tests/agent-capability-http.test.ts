@@ -11,10 +11,28 @@ import {
   agentClientSchema,
   revokedAgentCapabilityGrantSchema,
 } from '@clinmesh/contracts/agent'
-import { apiErrorSchema } from '@clinmesh/contracts/his'
-import { operationOutcomeSchema } from '@clinmesh/contracts/fhir'
+import {
+  apiErrorSchema,
+  createPatientResponseSchema,
+  registrationCatalogSchema,
+  registrationResponseSchema,
+  triageResponseSchema,
+} from '@clinmesh/contracts/his'
+import {
+  commandReceiptLookupSchema,
+  type HisOperationWorld,
+} from '@clinmesh/contracts/his-operations'
+import { fhirResourceSchema, operationOutcomeSchema } from '@clinmesh/contracts/fhir'
+import { z } from 'zod'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { AuditQuery } from '../src/kernel/index.ts'
+
+const fhirBundleSchema = z.object({
+  entry: z.array(z.object({
+    resource: fhirResourceSchema,
+  })),
+  resourceType: z.literal('Bundle'),
+})
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -22,12 +40,16 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
 })
 
-async function createRuntime(now?: () => Date) {
+async function createRuntime(
+  now?: () => Date,
+  options: { readonly currentWorld?: HisOperationWorld } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-agent-capability-'))
   const password = 'synthetic-agent-capability-password'
   const runtime = await createClinMeshRuntime({
     authBaseUrl: 'http://localhost',
     authSecret: 'synthetic-agent-capability-secret-32-bytes',
+    ...(options.currentWorld === undefined ? {} : { currentWorld: options.currentWorld }),
     cursorSecret: 'synthetic-agent-capability-cursor-secret',
     databasePath: join(directory, 'clinmesh.sqlite'),
     demoPassword: password,
@@ -42,9 +64,13 @@ async function createRuntime(now?: () => Date) {
   return { password, runtime }
 }
 
-async function signIn(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>, password: string) {
+async function signIn(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+  password: string,
+  email = 'admin@demo.clinmesh.local',
+) {
   const response = await runtime.app.request('/api/auth/sign-in/email', {
-    body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
+    body: JSON.stringify({ email, password }),
     headers: { 'content-type': 'application/json', origin: 'http://localhost' },
     method: 'POST',
   })
@@ -665,10 +691,328 @@ describe('Agent Capability Grant HTTP authentication', () => {
       { headers: { authorization: `Bearer ${fullGrant.token}` } },
     )
     expect(receiptRes.status).toBe(200)
-    expect(await receiptRes.json()).toMatchObject({
+    expect(commandReceiptLookupSchema.parse(await receiptRes.json())).toMatchObject({
+      agentGrantId: fullGrant.grantId,
       idempotencyKey: prepareKey,
       operationId: 'admin.authored-case-pack.prepare',
       status: 'completed',
+    })
+  })
+
+  it('issues assist and evaluation Grants in sandbox and records agentGrantId across receipts, audits, FHIR AuditEvent, and Provenance', async () => {
+    const { password, runtime } = await createRuntime()
+    const [adminCookie, registrarCookie] = await Promise.all([
+      signIn(runtime, password, 'admin@demo.clinmesh.local'),
+      signIn(runtime, password, 'registrar@demo.clinmesh.local'),
+    ])
+    const adminMutationHeaders = {
+      'content-type': 'application/json',
+      cookie: adminCookie,
+      origin: 'http://localhost',
+    }
+    const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
+      body: JSON.stringify({ name: 'Evaluation tracking synthetic agent' }),
+      headers: { ...adminMutationHeaders, 'idempotency-key': 'eval-track-client-1' },
+      method: 'POST',
+    })).json())
+
+    const assistGrant = agentCapabilityGrantSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['reference.diagnoses.search'],
+        practitionerRoleId: 'practitioner-role-outpatient-doctor',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...adminMutationHeaders, 'idempotency-key': 'eval-track-assist-grant-1' },
+      method: 'POST',
+    })).json())
+    expect(assistGrant.purpose).toBe('assist')
+
+    const evalGrant = agentCapabilityGrantSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['triage.record'],
+        practitionerRoleId: 'practitioner-role-triage-nurse',
+        purpose: 'evaluation',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...adminMutationHeaders, 'idempotency-key': 'eval-track-eval-grant-1' },
+      method: 'POST',
+    })).json())
+    expect(evalGrant.purpose).toBe('evaluation')
+
+    const grantsList = agentCapabilityGrantListSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(grantsList.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ grantId: assistGrant.grantId, purpose: 'assist' }),
+      expect.objectContaining({ grantId: evalGrant.grantId, purpose: 'evaluation' }),
+    ]))
+
+    const evalContext = agentCapabilityContextSchema.parse(await (await runtime.app.request('/api/agent/v1/context', {
+      headers: { authorization: `Bearer ${evalGrant.token}` },
+    })).json())
+    expect(evalContext.grant).toMatchObject({
+      grantId: evalGrant.grantId,
+      purpose: 'evaluation',
+    })
+
+    // Prepare a real outpatient visit via HTTP so the evaluation agent can execute triage.record (which creates Provenance).
+    const regCatalog = registrationCatalogSchema.parse(await (await runtime.app.request('/api/his/v1/catalogs/registration', {
+      headers: { cookie: registrarCookie },
+    })).json())
+    const registrarMutationHeaders = {
+      'content-type': 'application/json',
+      cookie: registrarCookie,
+      origin: 'http://localhost',
+    }
+    const createdPatient = createPatientResponseSchema.parse(await (await runtime.app.request('/api/his/v1/patients', {
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: {
+          birthDate: '1990-04-12',
+          gender: 'female',
+          identifier: 'SYN-EVAL-GRANT-001',
+          name: '合成评测授权患者',
+        },
+      }),
+      headers: { ...registrarMutationHeaders, 'idempotency-key': 'eval-track-patient-1' },
+      method: 'POST',
+    })).json())
+    const registration = registrationResponseSchema.parse(await (await runtime.app.request('/api/his/v1/registrations/actions/register', {
+      body: JSON.stringify({
+        expectedVersions: { [`Patient/${createdPatient.data.patient.id}`]: createdPatient.data.patient.versionId },
+        input: {
+          departmentId: regCatalog.departments[0]!.id,
+          locationId: regCatalog.locations[0]!.id,
+          patientId: createdPatient.data.patient.id,
+          visitDate: regCatalog.virtualDate,
+          visitTypeId: regCatalog.visitTypes[0]!.id,
+        },
+      }),
+      headers: { ...registrarMutationHeaders, 'idempotency-key': 'eval-track-reg-1' },
+      method: 'POST',
+    })).json())
+
+    const triageKey = 'eval-track-triage-1'
+    const triageResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${registration.data.encounterId}/actions/record-triage`,
+      {
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${registration.data.encounterId}`]: '1',
+            [`Task/${registration.data.queueTaskId}`]: '1',
+          },
+          input: {
+            acuityCode: 'level-3',
+            bloodPressure: { diastolicMmHg: 78, systolicMmHg: 118 },
+            chiefComplaint: '发热伴咽痛 1 天',
+            oxygenSaturationPct: 98,
+            pulseBpm: 86,
+            respirationBpm: 18,
+            temperatureC: 37.8,
+          },
+        }),
+        headers: {
+          authorization: `Bearer ${evalGrant.token}`,
+          'content-type': 'application/json',
+          'idempotency-key': triageKey,
+        },
+        method: 'POST',
+      },
+    )
+    expect(triageResponse.status).toBe(200)
+    const triageResult = triageResponseSchema.parse(await triageResponse.json())
+
+    // 1. Command receipt returns agentGrantId and resolves back to the evaluation grant purpose
+    const receiptRes = await runtime.app.request(
+      `/api/his/v1/command-receipts?operationId=triage.record&idempotencyKey=${triageKey}`,
+      { headers: { authorization: `Bearer ${evalGrant.token}` } },
+    )
+    expect(receiptRes.status).toBe(200)
+    const receipt = commandReceiptLookupSchema.parse(await receiptRes.json())
+    expect(receipt.agentGrantId).toBe(evalGrant.grantId)
+
+    const lookedUpGrant = agentCapabilityGrantViewSchema.parse(await (await runtime.app.request(
+      `/api/agent/v1/grants/${receipt.agentGrantId}`,
+      { headers: { cookie: adminCookie } },
+    )).json())
+    expect(lookedUpGrant.purpose).toBe('evaluation')
+
+    // 2. AuditQuery records agentGrantId and attributes the actor to the agent (not the nurse/doctor)
+    const triageAudit = new AuditQuery(runtime.database).list({
+      epoch: 'epoch-1',
+      workspaceId: 'workspace-demo',
+    }).find(event => event.auditId === triageResult.auditId)
+    expect(triageAudit).toMatchObject({
+      actorId: client.actorId,
+      agentGrantId: evalGrant.grantId,
+      operation: 'encounter.record-triage',
+      outcome: 'success',
+    })
+    expect(triageAudit?.actorId).not.toBe('actor-triage-nurse')
+
+    // 3. FHIR AuditEvent projection records agentGrantId on the agent requestor entry
+    const auditEventRes = await runtime.app.request(`/fhir/R5/AuditEvent/${triageResult.auditId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(auditEventRes.status).toBe(200)
+    expect(fhirResourceSchema.parse(await auditEventRes.json())).toMatchObject({
+      agent: [
+        expect.objectContaining({
+          extension: [{
+            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/agent-grant-id',
+            valueString: evalGrant.grantId,
+          }],
+          requestor: true,
+          type: { text: 'Authenticated actor' },
+          who: {
+            identifier: {
+              system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+              value: client.actorId,
+            },
+          },
+        }),
+        expect.objectContaining({
+          requestor: false,
+          type: { text: 'Acting practitioner' },
+        }),
+      ],
+    })
+
+    // 4. FHIR Provenance agent entry records agentGrantId and agent actor identity
+    const provenanceBundle = fhirBundleSchema.parse(await (await runtime.app.request(
+      `/fhir/R5/Provenance?target=${encodeURIComponent(`Observation/${triageResult.data.observationId}`)}`,
+      { headers: { cookie: adminCookie } },
+    )).json())
+    expect(provenanceBundle.entry).toHaveLength(1)
+    expect(provenanceBundle.entry[0]!.resource).toMatchObject({
+      agent: [
+        expect.objectContaining({
+          extension: [{
+            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/agent-grant-id',
+            valueString: evalGrant.grantId,
+          }],
+          type: { text: 'Authenticated actor' },
+          who: {
+            identifier: {
+              system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+              value: client.actorId,
+            },
+          },
+        }),
+        expect.objectContaining({
+          type: { text: 'Acting practitioner' },
+          who: { reference: 'Practitioner/practitioner-triage-nurse' },
+        }),
+      ],
+    })
+  })
+
+  it('rejects evaluation Grants and sandbox-only operations when currentWorld is live', async () => {
+    const { password, runtime } = await createRuntime(undefined, { currentWorld: 'live' })
+    const cookie = await signIn(runtime, password)
+    const headers = {
+      'content-type': 'application/json',
+      cookie,
+      origin: 'http://localhost',
+    }
+    const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
+      body: JSON.stringify({ name: 'Live world policy agent' }),
+      headers: { ...headers, 'idempotency-key': 'live-world-client-1' },
+      method: 'POST',
+    })).json())
+
+    const evalDenied = await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['reference.diagnoses.search'],
+        practitionerRoleId: 'practitioner-role-outpatient-doctor',
+        purpose: 'evaluation',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...headers, 'idempotency-key': 'live-world-eval-1' },
+      method: 'POST',
+    })
+    expect(evalDenied.status).toBe(403)
+    expect(await parseApiError(evalDenied)).toMatchObject({
+      error: { code: 'EVALUATION_GRANT_NOT_ALLOWED' },
+    })
+
+    const sandboxOpDenied = await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['admin.authored-case-pack.read'],
+        practitionerRoleId: 'practitioner-role-administrator',
+        purpose: 'assist',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...headers, 'idempotency-key': 'live-world-sandbox-op-1' },
+      method: 'POST',
+    })
+    expect(sandboxOpDenied.status).toBe(403)
+    expect(await parseApiError(sandboxOpDenied)).toMatchObject({
+      error: { code: 'OPERATION_WORLD_NOT_ALLOWED' },
+    })
+
+    const liveAllowed = await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['reference.diagnoses.search'],
+        practitionerRoleId: 'practitioner-role-outpatient-doctor',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...headers, 'idempotency-key': 'live-world-assist-ok-1' },
+      method: 'POST',
+    })
+    expect(liveAllowed.status).toBe(200)
+    expect(agentCapabilityGrantSchema.parse(await liveAllowed.json()).purpose).toBe('assist')
+  })
+
+  it('validates GET /api/agent/v1/context without coupling token verification to the first allowlisted operation', async () => {
+    const { password, runtime } = await createRuntime()
+    const cookie = await signIn(runtime, password)
+    const headers = {
+      'content-type': 'application/json',
+      cookie,
+      origin: 'http://localhost',
+    }
+    const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
+      body: JSON.stringify({ name: 'Decoupled context synthetic agent' }),
+      headers: { ...headers, 'idempotency-key': 'context-decouple-client-1' },
+      method: 'POST',
+    })).json())
+    const grant = agentCapabilityGrantSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['reference.diagnoses.search'],
+        practitionerRoleId: 'practitioner-role-outpatient-doctor',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...headers, 'idempotency-key': 'context-decouple-grant-1' },
+      method: 'POST',
+    })).json())
+
+    // Inject an operation outside the doctor role that sorts before reference.diagnoses.search.
+    runtime.database.driver.prepare(`
+      INSERT INTO agent_grant_operation (workspace_id, epoch, grant_id, operation_id)
+      VALUES ('workspace-demo', 'epoch-1', ?, 'admin.authored-case-pack.read')
+    `).run(grant.grantId)
+
+    const contextResponse = await runtime.app.request('/api/agent/v1/context', {
+      headers: { authorization: `Bearer ${grant.token}` },
+    })
+    expect(contextResponse.status).toBe(200)
+    expect(agentCapabilityContextSchema.parse(await contextResponse.json())).toMatchObject({
+      actor: {
+        actorId: client.actorId,
+        practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      },
+      grant: {
+        grantId: grant.grantId,
+        operationIds: ['admin.authored-case-pack.read', 'reference.diagnoses.search'],
+        purpose: 'assist',
+      },
     })
   })
 })
