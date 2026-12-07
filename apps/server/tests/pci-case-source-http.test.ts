@@ -407,3 +407,53 @@ it('保留患者库重置会重放直接住院，清空后准备新病例身份�
   expect(next.ready.caseId).not.toBe(original.ready.caseId)
   await start(next.ready, cleared.epoch)
 })
+
+it('老库存在旧无哈希 batch_id 的历史 PCI 归档档案时，重新准备固定 PCI 病例来源不触发 UNIQUE 约束 500', async () => {
+  const s = await setup()
+  const admin = await s.login('admin')
+  s.runtime.database.driver.prepare(`
+    INSERT INTO synthetic_patient_profile (
+      workspace_id, profile_id, batch_id, batch_name, source_patient_id,
+      revision, display_name, mrn, identity_json, demographics_json,
+      source_hash, raw_source_json, generation_json, provider_id, authoring_json,
+      created_by_actor_id, created_at, updated_at, archived_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    'workspace-demo',
+    'synthetic-patient-profile-legacy-pci-0001',
+    'clinmesh-inpatient-pci-case-source:2026-11-02.r1:case-source',
+    '固定 PCI 黄金病例来源',
+    'pci-patient',
+    1,
+    '合成冠脉病例甲',
+    'CMSYNLEGACYPCI1',
+    JSON.stringify({
+      address: '虚构测试地址 00000002 号',
+      displayName: '合成冠脉病例甲',
+      email: 'cmsynlegacypci1@example.test',
+      insuranceDisplay: '合成医疗保障',
+      mrn: 'CMSYNLEGACYPCI1',
+      nationalId: '99000019650101001X',
+      phone: '10000000002',
+    }),
+    JSON.stringify({ birthDate: '1965-01-01', gender: 'male' }),
+    'c'.repeat(64),
+    JSON.stringify({ entry: [], resourceType: 'Bundle', type: 'collection' }),
+    'null',
+    'clinmesh-authored',
+    JSON.stringify({
+      draftId: 'pci-case-source-v1',
+      packageId: 'clinmesh-inpatient-pci-case-source',
+      packageVersion: '2026-11-02.r1',
+    }),
+    'actor-administrator',
+    '2026-11-02T00:00:00.000Z',
+    '2026-12-04T05:37:36.000Z',
+    '2026-12-04T05:37:36.000Z',
+  )
+
+  const res = await s.post(admin, '/api/sim/v1/synthetic-cases/pci/prepare', { input: { expectedEpoch: 'epoch-1' } })
+  expect(res.status, await res.clone().text()).toBe(200)
+  const prepared = pciCaseSourceResponseSchema.parse(await res.json())
+  expect(prepared.data.case).toMatchObject({ status: 'brief-ready', activeBriefRevision: 1 })
+})
