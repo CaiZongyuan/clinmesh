@@ -17,11 +17,6 @@ import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-op
  * `risk: 'high-risk-write'` or explicitly categorized here with clinical rationale.
  */
 const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
-  financialReviewPreviews: [
-    'inpatient.financial.insurance.preview',
-    'inpatient.financial.payment.preview',
-    'inpatient.financial.refund.preview',
-  ],
   consultationAndPreviewCancel: [
     ['encounter', 'clinical-document', 'sign', 'cancel'].join('.'),
     'encounter.consultation.ask',
@@ -34,23 +29,7 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'laboratory-request.retry-generation',
     'pathology-request.retry',
   ],
-  reportAcknowledgements: [
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'inpatient.investigation.acknowledge',
-    'laboratory-report.acknowledge',
-    'pathology-report.acknowledge',
-  ],
-  bedsideObservationsAndRiskAssessment: [
-    'doctor.case.bedside-questionnaire.record',
-    'encounter.risk-assessment.record',
-    'inpatient.bedside-questionnaire.record',
-    'inpatient.risk-assessment.record',
-    'inpatient.vital-signs.record',
-  ],
-  nonFinancialRegistrationAndCaseStart: [
-    'patient.create',
-    'registration.create',
+  syntheticCaseStarts: [
     'registration.synthetic-case.start',
     'registration.synthetic-case.start-inpatient',
   ],
@@ -192,6 +171,19 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inpatient.disease-packs.toggle',
       'doctor.case.clinical-prompts.dismiss',
       'inpatient.clinical-prompts.dismiss',
+      // W0-3a upgraded clinical facts, report acknowledgements, and patient identity/registration
+      'patient.create',
+      'registration.create',
+      'doctor.case.bedside-questionnaire.record',
+      'encounter.risk-assessment.record',
+      'laboratory-report.acknowledge',
+      'examination-report.acknowledge',
+      'imaging-report.acknowledge',
+      'pathology-report.acknowledge',
+      'inpatient.investigation.acknowledge',
+      'inpatient.vital-signs.record',
+      'inpatient.risk-assessment.record',
+      'inpatient.bedside-questionnaire.record',
     ]
 
     for (const id of requiredHighRiskIds) {

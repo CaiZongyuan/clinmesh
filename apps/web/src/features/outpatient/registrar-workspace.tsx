@@ -552,7 +552,7 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
         {nextCase === undefined ? null : <Button type="button" onClick={() => { setCompletedReceipt(undefined); setSelection({ kind: 'synthetic-case', syntheticCase: nextCase }); queueView.setTab('cases') }}>{text(`下一位：${nextCase.name}`, `Next: ${nextCase.name}`)}</Button>}
       </>
         : creatingPatient
-        ? <Button type="submit" form="registration-patient-create" aria-disabled={createDisabled || undefined} className={cn(createDisabled && 'border border-dashed border-input bg-muted text-muted-foreground opacity-100')} disabled={createDisabled}><UserPlusIcon aria-hidden="true" data-icon="inline-start" />{messages.createTemporaryPatient}</Button>
+        ? <Button type="submit" form="registration-patient-create" aria-disabled={createDisabled || undefined} className={cn(createDisabled && 'border border-dashed border-input bg-muted text-muted-foreground opacity-100')} data-agent-confirm={messages.createTemporaryPatient} disabled={createDisabled}><UserPlusIcon aria-hidden="true" data-icon="inline-start" />{messages.createTemporaryPatient}</Button>
         : <Button type="button" aria-disabled={confirmDisabled || undefined} className={cn(confirmDisabled && 'border border-dashed border-input bg-muted text-muted-foreground opacity-100')} data-agent-confirm={messages.confirmRegistration} disabled={confirmDisabled} onClick={() => { if (registrationSubmission) submitRegistration.mutate(registrationSubmission) }}><ClipboardPlusIcon aria-hidden="true" data-icon="inline-start" />{messages.confirmRegistration}</Button>} />}>
     {registrationPanel}
     {recordsPanel}

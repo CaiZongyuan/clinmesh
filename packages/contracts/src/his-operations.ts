@@ -19,7 +19,8 @@ export {
 
 export const hisOperationModeSchema = z.enum(['query', 'draft', 'preview', 'command'])
 export const hisOperationRiskSchema = z.enum(['read', 'write', 'high-risk-write'])
-export const hisOperationIdentitySchema = z.enum(['agent', 'human'])
+export const hisOperationIdentitySchema = z.enum(['agent', 'human', 'system'])
+export const hisOperationWorldSchema = z.enum(['sandbox', 'live'])
 export const hisOperationHandlerOwnerSchema = z.enum([
   'FhirCapabilities',
   'FhirRepository',
@@ -76,6 +77,7 @@ export interface HisOperationDefinition extends HisOperationRuntimeDefinition {
   skill: z.infer<typeof hisOperationSkillSchema>
   summary: string
   version: number
+  worlds: ReadonlyArray<z.infer<typeof hisOperationWorldSchema>>
 }
 
 interface HisOperationCliMetadata {
@@ -90,6 +92,7 @@ interface HisOperationCliMetadata {
   roles: ReadonlyArray<z.infer<typeof roleCodeSchema>>
   summary: string
   version: number
+  worlds?: ReadonlyArray<z.infer<typeof hisOperationWorldSchema>>
 }
 
 const operationCliMetadataList = [
@@ -146,7 +149,7 @@ const operationCliMetadataList = [
   {
     cliPath: ['inpatient', 'preview-financial-refund'],
     id: 'inpatient.financial.refund.preview',
-    mode: 'command',
+    mode: 'preview',
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'write',
     roles: ['cashier'],
@@ -176,7 +179,7 @@ const operationCliMetadataList = [
   {
     cliPath: ['inpatient', 'preview-financial-payment'],
     id: 'inpatient.financial.payment.preview',
-    mode: 'command',
+    mode: 'preview',
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'write',
     roles: ['cashier'],
@@ -380,7 +383,7 @@ const operationCliMetadataList = [
       expectedVersions: false,
       idempotency: 'required',
     },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['registrar'],
     summary: 'Create a synthetic Patient Identity',
     version: 1,
@@ -406,7 +409,7 @@ const operationCliMetadataList = [
       expectedVersions: true,
       idempotency: 'required',
     },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['registrar'],
     summary: 'Register a patient with a durable dated outpatient number; REGISTRATION_NUMBER_STATE_INVALID, REGISTRATION_NUMBER_EXHAUSTED, or REGISTRATION_NUMBER_AUTHORITY_RETIRED requires administrator recovery, not a new intent or a guessed number',
     version: 2,
@@ -423,6 +426,7 @@ const operationCliMetadataList = [
     roles: ['registrar'],
     summary: 'List ready Synthetic Cases awaiting outpatient registration',
     version: 1,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['registration', 'synthetic-case', 'start'],
@@ -436,6 +440,7 @@ const operationCliMetadataList = [
     roles: ['administrator', 'registrar'],
     summary: 'Start an outpatient visit from a ready Synthetic Case Instance using the shared durable number allocator; REGISTRATION_NUMBER_STATE_INVALID, REGISTRATION_NUMBER_EXHAUSTED, or REGISTRATION_NUMBER_AUTHORITY_RETIRED requires administrator recovery, not a new intent or a guessed number',
     version: 2,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['identity-quarantine', 'list'],
@@ -586,7 +591,7 @@ const operationCliMetadataList = [
     id: 'doctor.case.bedside-questionnaire.record',
     mode: 'command',
     requirements: { expectedVersions: true, idempotency: 'required' },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: '按版本录入通用床旁专病问答答案（跨专病包去重并同步兼容既有 9 项风险评估与事实总账）',
     version: 1,
@@ -716,7 +721,7 @@ const operationCliMetadataList = [
     id: 'encounter.risk-assessment.record',
     mode: 'command',
     requirements: { expectedVersions: true, idempotency: 'required' },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: '按版本录入受审计门诊专病风险评估，未传项保持未记录',
     version: 1,
@@ -746,6 +751,7 @@ const operationCliMetadataList = [
     roles: ['outpatient-doctor'],
     summary: 'Send one free-text consultation message; overlapping ask and retry intents share the pending doctor turn execution; the same idempotency key waits for its original deadline or replays its saved reply, failed or unknown outcome without new inference, preserving the original CONSULTATION_CASE_NOT_FOUND or CONSULTATION_PERSONA_OUTDATED classification; MODEL_CONTROL_BLOCKED (409) retains the saved doctor question and exposes a blocked replyAttempt that resumes only while valid within the original deadline; read the case and original receipt instead of resending the question',
     version: 5,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['encounter', 'consultation', 'retry-reply'],
@@ -759,6 +765,7 @@ const operationCliMetadataList = [
     roles: ['outpatient-doctor'],
     summary: 'Explicitly retry the last unanswered patient reply; an executing or blocked attempt is joined with its original model and deadline; only a new manual intent after termination starts with current model settings; the same key replays failed or unknown outcomes without new inference, preserving the original CONSULTATION_CASE_NOT_FOUND or CONSULTATION_PERSONA_OUTDATED classification; MODEL_CONTROL_BLOCKED (409) retains the saved doctor question and exposes a blocked replyAttempt that resumes only while valid within the original deadline; unknown requests require an explicit clinician retry after termination',
     version: 5,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['encounter', 'clinical-quality', 'get'],
@@ -1025,7 +1032,7 @@ const operationCliMetadataList = [
       expectedVersions: true,
       idempotency: 'required',
     },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: 'Acknowledge the latest final laboratory report',
     version: 1,
@@ -1129,7 +1136,7 @@ const operationCliMetadataList = [
       expectedVersions: true,
       idempotency: 'required',
     },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: '确认已阅当前功能检查报告及其冻结的文字和结构化结果',
     version: 1,
@@ -1220,7 +1227,7 @@ const operationCliMetadataList = [
       expectedVersions: true,
       idempotency: 'required',
     },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: '确认已阅当前放射报告；影像不可读时以 IMAGING_STUDY_UNAVAILABLE 拒绝',
     version: 1,
@@ -1324,7 +1331,7 @@ const operationCliMetadataList = [
       expectedVersions: true,
       idempotency: 'required',
     },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: '确认已阅当前病理会诊报告；切片不可读时以 IMAGING_STUDY_UNAVAILABLE 拒绝',
     version: 1,
@@ -1663,7 +1670,7 @@ const operationCliMetadataList = [
   {
     cliPath: ['inpatient','financial-insurance','preview'],
     id: 'inpatient.financial.insurance.preview',
-    mode: 'command',
+    mode: 'preview',
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'write',
     roles: ['cashier'],
@@ -2355,7 +2362,7 @@ const operationCliMetadataList = [
     id:'inpatient.investigation.acknowledge',
     mode:'command',
     requirements:{expectedVersions:true,idempotency:'required'},
-    risk:'write',
+    risk:'high-risk-write',
     roles:['inpatient-doctor'],
     summary:'当前责任医生按原申请类型确认当前正式报告（含无像素 ECG/TTE、定量 critical 危急值标记与术后关联），影像须当前可读',
     version:5,
@@ -2459,6 +2466,7 @@ const operationCliMetadataList = [
     roles: ['administrator'],
     summary: '幂等准备固定 PCI 来源及有效患者档案，首次自动选用 Persona，保留人工修订和消费绑定；历史未选用病例终止排队生成，未完成生成阻止就绪交接并返回 PCI_SOURCE_PERSONA_RUNNING (409)；不调用模型、启动就诊或产生诊疗及费用',
     version: 1,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['admin', 'authored-case-pack', 'get'],
@@ -2469,6 +2477,7 @@ const operationCliMetadataList = [
     roles: ['administrator'],
     summary: '读取五例专病合成病例包的准备就绪状态、推荐入口与病例身份；不暴露 Case Truth',
     version: 1,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['admin', 'authored-case-pack', 'prepare'],
@@ -2479,6 +2488,7 @@ const operationCliMetadataList = [
     roles: ['administrator'],
     summary: '幂等准备五例专病合成病例包及有效患者档案，首次自动选用模板 Persona，保留人工修订与消费绑定；排队旧生成任务标为 PERSONA_JOB_SUPERSEDED，运行中生成返回 AUTHORED_CASE_PACK_PERSONA_RUNNING (409)，世代冲突返回 AUTHORED_CASE_PACK_EPOCH_CONFLICT (409)；不调用模型、启动就诊或产生诊疗及费用',
     version: 1,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['admin', 'disease-packs', 'exam-run'],
@@ -2519,6 +2529,7 @@ const operationCliMetadataList = [
     roles: ['registrar'],
     summary: '从已有选中 Persona 的合成病例直接登记住院；无门诊挂号、排队、收费，后续由病区接诊',
     version: 1,
+    worlds: ['sandbox'],
   },
   {
     cliPath: ['inpatient', 'catalog-search'],
@@ -2555,7 +2566,7 @@ const operationCliMetadataList = [
     id: 'inpatient.vital-signs.record',
     mode: 'command',
     requirements: { expectedVersions: true, idempotency: 'required' },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['ward-nurse', 'inpatient-doctor'],
     summary: '按版本录入受审计住院护理生命体征及可选体重身高（返回临床快照含药嘱routeCode）；修订冲突返回 INPATIENT_VITAL_SIGNS_CONFLICT',
     version: 3,
@@ -2565,7 +2576,7 @@ const operationCliMetadataList = [
     id: 'inpatient.risk-assessment.record',
     mode: 'command',
     requirements: { expectedVersions: true, idempotency: 'required' },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['inpatient-doctor', 'ward-nurse'],
     summary: '按版本录入受审计住院专病风险评估，未传项保持未记录（返回临床快照含药嘱routeCode）；修订冲突返回 INPATIENT_RISK_ASSESSMENT_CONFLICT',
     version: 3,
@@ -2595,7 +2606,7 @@ const operationCliMetadataList = [
     id: 'inpatient.bedside-questionnaire.record',
     mode: 'command',
     requirements: { expectedVersions: true, idempotency: 'required' },
-    risk: 'write',
+    risk: 'high-risk-write',
     roles: ['inpatient-doctor', 'ward-nurse'],
     summary: '按版本录入住院通用床旁专病问答答案（兼容既有 9 项风险评估并写入临床事实总账）',
     version: 1,
@@ -3100,6 +3111,23 @@ function handlerOwnerFor(
   return 'WorkflowService'
 }
 
+const DEFAULT_HIS_OPERATION_IDENTITIES: ReadonlyArray<z.infer<typeof hisOperationIdentitySchema>> = [
+  'agent',
+  'human',
+]
+const DEFAULT_HIS_OPERATION_WORLDS: ReadonlyArray<z.infer<typeof hisOperationWorldSchema>> = [
+  'sandbox',
+  'live',
+]
+
+export function assertHisOperationIdentityInvariants(
+  operation: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk' | 'identities'>,
+): void {
+  if ((operation.mode === 'draft' || operation.risk === 'high-risk-write') && operation.identities.includes('system')) {
+    throw new Error(`HIS operation cannot allow system identity: ${operation.id}`)
+  }
+}
+
 export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperationRuntimeCatalog.map((runtime) => {
   const cli = cliMetadataById.get(runtime.id)
   if (cli === undefined) throw new Error(`Missing CLI metadata for HIS operation: ${runtime.id}`)
@@ -3108,13 +3136,21 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
     : undefined
   const skill = runtime.id.startsWith('inpatient.') ? 'clinmesh-inpatient' : operationSkills[runtime.id]
   if (skill === undefined) throw new Error(`HIS operation has no Agent Skill: ${runtime.id}`)
+  const identities = DEFAULT_HIS_OPERATION_IDENTITIES
+  assertHisOperationIdentityInvariants({
+    id: runtime.id,
+    identities,
+    mode: cli.mode,
+    risk: cli.risk,
+  })
+  const worlds = cli.worlds ?? DEFAULT_HIS_OPERATION_WORLDS
   return {
     ...runtime,
     ...cli,
     ...(commandOperation === undefined ? {} : { commandOperation }),
     error: hisOperationErrorSchema,
     handlerOwner: handlerOwnerFor(runtime),
-    identities: hisOperationIdentitySchema.options,
+    identities,
     previewToken: runtime.id === clinicalDocumentOperationIds.sign
       || runtime.id === 'payment.confirm' || runtime.id === 'payment.multi-charge.confirm'
       || runtime.id === 'insurance.confirm' || runtime.id === 'refund.confirm'
@@ -3125,6 +3161,7 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
       ? 'required' as const
       : 'none' as const,
     skill,
+    worlds,
   }
 })
 
