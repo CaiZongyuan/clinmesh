@@ -339,6 +339,14 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
     expect(identity.modelTaskContextStatus(assistActor, ['reference.diagnoses.search'])).toBe('active')
     // - human doctor IS authorized for sandbox consultation operation
     expect(identity.modelTaskContextStatus(doctorActor, ['consultation.ask-question'])).toBe('active')
+    // - unknown non-catalog operation IDs fail closed for both human and agent actors
+    expect(identity.modelTaskContextStatus(doctorActor, ['unknown.nonexistent.operation'])).toBe('inactive')
+    expect(identity.modelTaskContextStatus(evalActor, ['unknown.nonexistent.operation'])).toBe('inactive')
+    expect(identity.modelTaskContextStatus(assistActor, ['unknown.nonexistent.operation'])).toBe('inactive')
+    // - empty operations list remains active for internal non-catalog human tasks, inactive for agents
+    expect(identity.modelTaskContextStatus(doctorActor)).toBe('active')
+    expect(identity.modelTaskContextStatus(evalActor)).toBe('inactive')
+    expect(identity.modelTaskContextStatus(assistActor)).toBe('inactive')
 
     // In live:
     const liveIdentity = buildIdentity({

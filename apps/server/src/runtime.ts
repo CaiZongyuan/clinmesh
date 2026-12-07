@@ -559,7 +559,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       referenceData,
       workflow,
       drgRules,
-      context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
+      context => identity.modelTaskContextStatus(context),
       (context, operations) => identity.modelTaskContextStatus(context, operations),
       guidelineCorpus,
     )
@@ -881,7 +881,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
           billing,
           rules: drgRules,
-          followupContextStatus: context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
+          followupContextStatus: context => identity.modelTaskContextStatus(context),
           explanationContextStatus: (context, operations) => identity.modelTaskContextStatus(context, operations),
           auxiliaryTasks: createDrgAuxiliaryTaskAdapter(inpatient),
         })
