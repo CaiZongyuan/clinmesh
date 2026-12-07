@@ -568,7 +568,7 @@ function VitalField({
   step?: number
   value: string
 }): React.JSX.Element {
-  const invalid = optional ? value.trim() !== '' && !validVital(value, { min, max, step }) : !validVital(value, { min, max, step })
+  const invalid = value.trim() !== '' && !validVital(value, { min, max, step })
   return (
     <AgentDraftField assisted={assisted} locale={locale}><Field data-invalid={invalid || undefined}>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>

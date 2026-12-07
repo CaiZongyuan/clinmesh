@@ -913,9 +913,14 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     const oxygenInput = screen.getByLabelText<HTMLInputElement>('血氧饱和度（%）')
     const weightInput = screen.getByLabelText<HTMLInputElement>('体重 (kg，选填)')
     const heightInput = screen.getByLabelText<HTMLInputElement>('身高 (cm，选填)')
-    for (const input of [temperatureInput, pulseInput, respirationInput, systolicInput, diastolicInput, oxygenInput, weightInput, heightInput]) {
+    const requiredVitalInputs = [temperatureInput, pulseInput, respirationInput, systolicInput, diastolicInput, oxygenInput]
+    for (const input of [...requiredVitalInputs, weightInput, heightInput]) {
       expect(input.value).toBe('')
     }
+    for (const input of requiredVitalInputs) {
+      expect(input.getAttribute('aria-invalid')).toBeNull()
+    }
+    expect(screen.queryByText(/请输入\d+–\d+范围内的有效数值/)).toBeNull()
 
     const completeButton = screen.getByRole<HTMLButtonElement>('button', { name: '完成分诊' })
     expect(completeButton.disabled).toBe(true)
@@ -931,6 +936,8 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     expect(completeButton.disabled).toBe(true)
 
     await user.type(temperatureInput, '46')
+    expect(temperatureInput.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByText('请输入30–45范围内的有效数值')).toBeTruthy()
     await user.type(pulseInput, '88')
     await user.type(respirationInput, '20')
     await user.type(systolicInput, '126')
@@ -942,6 +949,8 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
 
     await user.clear(temperatureInput)
     await user.type(temperatureInput, '38.2')
+    expect(temperatureInput.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.queryByText('请输入30–45范围内的有效数值')).toBeNull()
     expect(completeButton.disabled).toBe(false)
     await user.click(completeButton)
 
@@ -1015,9 +1024,16 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     const systolic = screen.getByLabelText<HTMLInputElement>('Systolic pressure (mmHg)')
     const diastolic = screen.getByLabelText<HTMLInputElement>('Diastolic pressure (mmHg)')
     const oxygen = screen.getByLabelText<HTMLInputElement>('Oxygen saturation (%)')
-    for (const input of [temperature, pulse, respiration, systolic, diastolic, oxygen]) {
+    const weight = screen.getByLabelText<HTMLInputElement>('Weight (kg, optional)')
+    const height = screen.getByLabelText<HTMLInputElement>('Height (cm, optional)')
+    const requiredInputs = [temperature, pulse, respiration, systolic, diastolic, oxygen]
+    for (const input of [...requiredInputs, weight, height]) {
       expect(input.value).toBe('')
     }
+    for (const input of requiredInputs) {
+      expect(input.getAttribute('aria-invalid')).toBeNull()
+    }
+    expect(screen.queryByText(/Enter a valid number from \d+ to \d+/)).toBeNull()
 
     const completeButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Complete triage' })
     expect(completeButton.disabled).toBe(true)
@@ -1026,7 +1042,13 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     await user.click(within(screen.getByRole('group', { name: 'Triage acuity' })).getByRole('button', { name: 'Level 3 · Urgent' }))
     expect(completeButton.disabled).toBe(true)
 
+    await user.type(temperature, '46')
+    expect(temperature.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByText('Enter a valid number from 30 to 45')).toBeTruthy()
+    await user.clear(temperature)
     await user.type(temperature, '36.9')
+    expect(temperature.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.queryByText('Enter a valid number from 30 to 45')).toBeNull()
     await user.type(pulse, '78')
     await user.type(respiration, '17')
     await user.type(systolic, '124')

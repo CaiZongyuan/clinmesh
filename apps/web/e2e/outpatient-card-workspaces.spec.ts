@@ -76,9 +76,16 @@ test('分诊体征在原位说明范围并阻止错误提交，完成后流程�
   const systolic = page.getByLabel('收缩压（mmHg）', { exact: true })
   const diastolic = page.getByLabel('舒张压（mmHg）', { exact: true })
   const oxygen = page.getByLabel('血氧饱和度（%）', { exact: true })
-  for (const field of [temperature, pulse, respiration, systolic, diastolic, oxygen]) {
+  const weight = page.getByLabel('体重 (kg，选填)', { exact: true })
+  const height = page.getByLabel('身高 (cm，选填)', { exact: true })
+  const requiredVitals = [temperature, pulse, respiration, systolic, diastolic, oxygen]
+  for (const field of [...requiredVitals, weight, height]) {
     await expect(field).toHaveValue('')
   }
+  for (const field of requiredVitals) {
+    await expect(field).not.toHaveAttribute('aria-invalid', 'true')
+  }
+  await expect(page.getByText(/请输入\d+–\d+范围内的有效数值/)).toHaveCount(0)
   await temperature.fill('46')
   await expect(temperature).toHaveAttribute('aria-invalid', 'true')
   await expect(temperature).toHaveAccessibleDescription(/请输入30–45范围内的有效数值/)
@@ -86,6 +93,7 @@ test('分诊体征在原位说明范围并阻止错误提交，完成后流程�
   await expect(complete).toBeDisabled()
   await temperature.fill('37.2')
   await expect(temperature).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(page.getByText('请输入30–45范围内的有效数值', { exact: true })).toHaveCount(0)
   await expect(complete).toBeDisabled()
   await pulse.fill('86')
   await respiration.fill('19')
