@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -552,6 +552,96 @@ describe('CommandExecutor', () => {
     expect(new AuditQuery(database).list(repositoryContext)).toMatchObject([
       { actorId: 'agent-actor-eval-1', agentGrantId: grantId, operation: 'encounter.confirm-diagnosis' },
       { actorId: 'agent-actor-eval-1', agentGrantId: grantId, operation: 'doctor.case.read' },
+    ])
+
+    database.close()
+  })
+
+  it('falls back cleanly on pre-0133 schemas without PRAGMA probes and seamlessly uses agent_grant_id once upgraded', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-command-pre-0133-'))
+    temporaryDirectories.push(directory)
+    const pre0133Migrations = join(directory, 'pre-0133-migrations')
+    await mkdir(pre0133Migrations)
+    const migrationFiles = (await readdir('drizzle')).filter(
+      file => file.endsWith('.sql') && file < '0133_agent-grant-purpose.sql',
+    )
+    await Promise.all(
+      migrationFiles.map(file => copyFile(join('drizzle', file), join(pre0133Migrations, file))),
+    )
+
+    const database = openClinMeshDatabase({
+      busyTimeoutMs: 5_000,
+      databasePath: join(directory, 'clinmesh.sqlite'),
+    })
+    applyMigrations(database, pre0133Migrations)
+    const repositoryContext = { epoch: 'epoch-001', workspaceId: 'workspace-001' }
+    new WorkspaceRepository(database).install({
+      ...repositoryContext,
+      scenarioId: 'pre-0133-fallback',
+      scenarioRunId: 'run-001',
+      workspaceName: '旧版升级回退工作区',
+    })
+    const executor = new CommandExecutor(database, new FhirRepository(database))
+    const humanContext = {
+      ...repositoryContext,
+      actorId: 'actor-registrar',
+      practitionerRoleId: 'role-registrar',
+      roleCode: 'registrar',
+      scenarioRunId: 'run-001',
+    }
+
+    const legacyResult = executor.execute({
+      context: humanContext,
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: 'legacy-write-001',
+      input: { step: 'before-0133' },
+      operation: 'patient.create-synthetic',
+    }, () => ({ data: { ok: true }, effects: [] }))
+
+    expect(executor.readReceipt(humanContext, 'patient.create-synthetic', 'legacy-write-001')).toEqual({
+      idempotencyKey: 'legacy-write-001',
+      operationId: 'patient.create-synthetic',
+      response: legacyResult,
+      status: 'completed',
+    })
+
+    const grantId = '66666666-6666-4666-8666-666666666666'
+    const agentContext = {
+      ...humanContext,
+      actorId: 'agent-actor-pre-0133',
+      agentGrantId: grantId,
+    }
+    expect(() => executor.execute({
+      context: agentContext,
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: 'agent-write-before-0133',
+      input: { step: 'blocked-before-0133' },
+      operation: 'patient.create-synthetic',
+    }, () => ({ data: { ok: true }, effects: [] }))).toThrow(/audit attempt could not be persisted/)
+
+    expect(applyMigrations(database).applied).toEqual(['0133_agent-grant-purpose.sql'])
+
+    const upgradedResult = executor.execute({
+      context: agentContext,
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: 'agent-write-after-0133',
+      input: { step: 'after-0133' },
+      operation: 'patient.create-synthetic',
+    }, () => ({ data: { ok: true }, effects: [] }))
+
+    expect(executor.readReceipt(agentContext, 'patient.create-synthetic', 'agent-write-after-0133')).toEqual({
+      agentGrantId: grantId,
+      idempotencyKey: 'agent-write-after-0133',
+      operationId: 'patient.create-synthetic',
+      response: upgradedResult,
+      status: 'completed',
+    })
+    expect(new AuditQuery(database).list(repositoryContext)).toMatchObject([
+      { actorId: 'actor-registrar', operation: 'patient.create-synthetic', outcome: 'success' },
+      { actorId: 'agent-actor-pre-0133', agentGrantId: grantId, operation: 'patient.create-synthetic', outcome: 'success' },
     ])
 
     database.close()

@@ -132,9 +132,13 @@ export class CommandReceiptNotFoundError extends Error {
   readonly status = 404
 }
 
-const tableInfoColumnSchema = z.object({
-  name: z.string(),
-})
+function isMissingAgentGrantColumnError(error: unknown): boolean {
+  return error instanceof Error
+    && (
+      error.message.includes('no column named agent_grant_id')
+      || error.message.includes('no such column: agent_grant_id')
+    )
+}
 
 const receiptLookupRowSchema = z.object({
   agent_grant_id: z.string().min(1).nullable(),
@@ -276,7 +280,6 @@ export class CommandExecutor {
   }
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
-  #agentGrantColumnsCache: { readonly present: boolean; readonly schemaVersion: number } | undefined
   readonly #now: () => Date
   readonly #workspaces: WorkspaceRepository
 
@@ -289,24 +292,6 @@ export class CommandExecutor {
     this.#fhir = fhir
     this.#now = options.now ?? (() => new Date())
     this.#workspaces = new WorkspaceRepository(database)
-  }
-
-  #hasAgentGrantColumns(): boolean {
-    const schemaVersion = z.number().int().parse(
-      this.#database.driver.pragma('schema_version', { simple: true }),
-    )
-    if (this.#agentGrantColumnsCache?.schemaVersion === schemaVersion) {
-      return this.#agentGrantColumnsCache.present
-    }
-    const hasReceiptColumn = z.array(tableInfoColumnSchema)
-      .parse(this.#database.driver.pragma('table_info(command_receipt)'))
-      .some(column => column.name === 'agent_grant_id')
-    const hasAuditColumn = z.array(tableInfoColumnSchema)
-      .parse(this.#database.driver.pragma('table_info(audit_log)'))
-      .some(column => column.name === 'agent_grant_id')
-    const present = hasReceiptColumn && hasAuditColumn
-    this.#agentGrantColumnsCache = { present, schemaVersion }
-    return present
   }
 
   auditRead(context: ActorContext, operation: string, input: unknown, outcome: 'failed' | 'success'): void {
@@ -496,7 +481,7 @@ export class CommandExecutor {
 
       invocation.authorize?.()
       this.#checkExpectedVersions(context, invocation.expectedVersions)
-      if (this.#hasAgentGrantColumns()) {
+      try {
         this.#database.driver.prepare(`
           INSERT INTO command_receipt (
             workspace_id, epoch, actor_id, practitioner_role_id, agent_grant_id, operation, idempotency_key,
@@ -514,9 +499,12 @@ export class CommandExecutor {
           now,
           now,
         )
-      } else {
+      } catch (error) {
+        if (!isMissingAgentGrantColumnError(error)) throw error
         if (context.agentGrantId !== undefined) {
-          throw new Error('command_receipt.agent_grant_id column is required when executing with an Agent Grant')
+          throw new Error('command_receipt.agent_grant_id column is required when executing with an Agent Grant', {
+            cause: error,
+          })
         }
         this.#database.driver.prepare(`
           INSERT INTO command_receipt (
@@ -624,20 +612,38 @@ export class CommandExecutor {
     operationId: string,
     idempotencyKey: string,
   ) {
-    const grantColumn = this.#hasAgentGrantColumns() ? 'agent_grant_id' : 'NULL AS agent_grant_id'
-    const row = receiptLookupRowSchema.optional().parse(this.#database.driver.prepare(`
-      SELECT ${grantColumn}, response_json, status
-      FROM command_receipt
-      WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
-        AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
-    `).get(
-      context.workspaceId,
-      context.epoch,
-      context.actorId,
-      context.practitionerRoleId ?? null,
-      operationId,
-      idempotencyKey,
-    ))
+    let rawRow: unknown
+    try {
+      rawRow = this.#database.driver.prepare(`
+        SELECT agent_grant_id, response_json, status
+        FROM command_receipt
+        WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+          AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
+      `).get(
+        context.workspaceId,
+        context.epoch,
+        context.actorId,
+        context.practitionerRoleId ?? null,
+        operationId,
+        idempotencyKey,
+      )
+    } catch (error) {
+      if (!isMissingAgentGrantColumnError(error)) throw error
+      rawRow = this.#database.driver.prepare(`
+        SELECT NULL AS agent_grant_id, response_json, status
+        FROM command_receipt
+        WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+          AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
+      `).get(
+        context.workspaceId,
+        context.epoch,
+        context.actorId,
+        context.practitionerRoleId ?? null,
+        operationId,
+        idempotencyKey,
+      )
+    }
+    const row = receiptLookupRowSchema.optional().parse(rawRow)
     if (row === undefined) {
       throw new CommandReceiptNotFoundError('The Command receipt was not found')
     }
@@ -716,7 +722,7 @@ export class CommandExecutor {
       sequence,
       timestamp,
     })
-    if (this.#hasAgentGrantColumns()) {
+    try {
       this.#database.driver.prepare(`
         INSERT INTO audit_log (
           workspace_id, epoch, audit_id, sequence, previous_hash, current_hash,
@@ -741,9 +747,12 @@ export class CommandExecutor {
         requestHash,
         context.agentGrantId ?? null,
       )
-    } else {
+    } catch (error) {
+      if (!isMissingAgentGrantColumnError(error)) throw error
       if (context.agentGrantId !== undefined) {
-        throw new Error('audit_log.agent_grant_id column is required when auditing with an Agent Grant')
+        throw new Error('audit_log.agent_grant_id column is required when auditing with an Agent Grant', {
+          cause: error,
+        })
       }
       this.#database.driver.prepare(`
         INSERT INTO audit_log (
