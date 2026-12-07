@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  ALLOWED_CROSS_MODULE_FOREIGN_KEY_TARGET_OWNERS,
+  LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST,
+  LEGACY_WORLD_IMPORT_ALLOWLIST,
+  SANDBOX_ONLY_SERVER_MODULES,
   extractSqlTableReferences,
   verifyPackageBoundaries,
 } from './verify-package-boundaries.ts'
@@ -127,12 +131,13 @@ export type { SimDeps } from './application/sim.ts'
 export interface AgentRuntimePort { run(): void }
 `,
       'apps/server/src/modules/agent-runtime/application/agent.ts': `
-import type { SimDeps } from '../../case-simulation/index.ts'
-export type AgentDeps = { sim: SimDeps }
+import type { VisitDeps } from '../../outpatient/index.ts'
+export type AgentDeps = { visit: VisitDeps }
 `,
       'apps/server/src/modules/agent-mirage/application/mirage.ts': `
 import type { AgentRuntimePort } from '../../agent-runtime/ports.ts'
-export type MirageDeps = { runtime: AgentRuntimePort }
+import type { SimDeps } from '../../case-simulation/index.ts'
+export type MirageDeps = { runtime: AgentRuntimePort; sim: SimDeps }
 `,
       'apps/server/src/app.ts': `
 import type { BillingPort } from './modules/billing/index.ts'
@@ -769,5 +774,319 @@ export async function loadMirage() {
       }, null, 2),
     })
     expect(verifyPackageBoundaries(cleanFixture).errors).toEqual([])
+  })
+
+  it('enforces cross-module SQL foreign key ratchet: allows L0/L1 and same-module targets, rejects new cross-business FKs (including 2nd FK on same table pair), and rejects stale allowlist entries', () => {
+    // (a) FKs pointing to L0 (kernel) and L1 (identity, hospital-catalog, data-governance) and same-module pass cleanly.
+    const allowedTargetsFixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE workspace (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE user (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE outpatient_catalog (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE data_pack_audit (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE charge_record (',
+        '  id TEXT PRIMARY KEY,',
+        '  workspace_id TEXT NOT NULL REFERENCES workspace(id),',
+        '  actor_id TEXT NOT NULL REFERENCES user(id),',
+        '  catalog_id TEXT NOT NULL REFERENCES outpatient_catalog(id),',
+        '  pack_id TEXT NOT NULL REFERENCES data_pack_audit(id)',
+        ') STRICT;',
+        'CREATE TABLE charge_detail (',
+        '  id TEXT PRIMARY KEY,',
+        '  charge_id TEXT NOT NULL REFERENCES charge_record(id)',
+        ') STRICT;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  workspace: { owner: 'kernel' },
+  user: { owner: 'identity' },
+  outpatient_catalog: { owner: 'hospital-catalog' },
+  data_pack_audit: { owner: 'data-governance' },
+  charge_record: { owner: 'billing' },
+  charge_detail: { owner: 'billing' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+    })
+    expect(verifyPackageBoundaries(allowedTargetsFixture).errors).toEqual([])
+
+    // (b) New cross-business FK fails; allowlisted FK passes; 2nd FK on same table pair with different column fails;
+    //     cross-subModule FK (billing -> drg-cn) also fails.
+    const businessFkFixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE outpatient_case (workspace_id TEXT NOT NULL, case_id TEXT NOT NULL, PRIMARY KEY (workspace_id, case_id)) STRICT;',
+        'CREATE TABLE inpatient_charge (workspace_id TEXT NOT NULL, charge_id TEXT NOT NULL, PRIMARY KEY (workspace_id, charge_id)) STRICT;',
+        'CREATE TABLE inpatient_drg_review (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE charge_record (',
+        '  id TEXT PRIMARY KEY,',
+        '  workspace_id TEXT NOT NULL,',
+        '  case_id TEXT NOT NULL,',
+        '  drg_review_id TEXT REFERENCES inpatient_drg_review(id),',
+        '  FOREIGN KEY (workspace_id, case_id) REFERENCES outpatient_case (workspace_id, case_id)',
+        ') STRICT;',
+        'CREATE TABLE inpatient_surgery_material_correction (',
+        '  id TEXT PRIMARY KEY,',
+        '  workspace_id TEXT NOT NULL,',
+        '  original_charge_id TEXT NOT NULL,',
+        '  reversal_charge_id TEXT NOT NULL,',
+        '  FOREIGN KEY (workspace_id, original_charge_id) REFERENCES inpatient_charge (workspace_id, charge_id),',
+        '  FOREIGN KEY (workspace_id, reversal_charge_id) REFERENCES inpatient_charge (workspace_id, charge_id)',
+        ') STRICT;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  outpatient_case: { owner: 'outpatient' },
+  inpatient_charge: { owner: 'billing' },
+  inpatient_drg_review: { owner: 'billing', subModule: 'drg-cn' },
+  charge_record: { owner: 'billing' },
+  inpatient_surgery_material_correction: { owner: 'inpatient' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+    })
+
+    // Without allowlist: all 4 cross-business FKs fail.
+    const unallowedResult = verifyPackageBoundaries(businessFkFixture)
+    expect(unallowedResult.errors).toHaveLength(4)
+    expect(unallowedResult.errors.some(e => e.includes('charge_record(workspace_id, case_id) -> outpatient_case'))).toBe(true)
+    expect(unallowedResult.errors.some(e => e.includes('charge_record(drg_review_id) -> inpatient_drg_review'))).toBe(true)
+    expect(unallowedResult.errors.some(e => e.includes('inpatient_surgery_material_correction(workspace_id, original_charge_id) -> inpatient_charge'))).toBe(true)
+    expect(unallowedResult.errors.some(e => e.includes('inpatient_surgery_material_correction(workspace_id, reversal_charge_id) -> inpatient_charge'))).toBe(true)
+
+    // Allowlisting only the 1st FK on (inpatient_surgery_material_correction -> inpatient_charge) still rejects the 2nd FK!
+    const partialAllowResult = verifyPackageBoundaries(businessFkFixture, {
+      crossModuleForeignKeyAllowlist: [
+        'charge_record(workspace_id, case_id) -> outpatient_case',
+        'charge_record(drg_review_id) -> inpatient_drg_review',
+        'inpatient_surgery_material_correction(workspace_id, original_charge_id) -> inpatient_charge',
+      ],
+    })
+    expect(partialAllowResult.errors).toHaveLength(1)
+    expect(partialAllowResult.errors[0]).toContain('inpatient_surgery_material_correction(workspace_id, reversal_charge_id) -> inpatient_charge')
+
+    // Allowlisting all 4 FKs passes cleanly.
+    const fullAllowResult = verifyPackageBoundaries(businessFkFixture, {
+      crossModuleForeignKeyAllowlist: [
+        'charge_record(workspace_id, case_id) -> outpatient_case',
+        'charge_record(drg_review_id) -> inpatient_drg_review',
+        'inpatient_surgery_material_correction(workspace_id, original_charge_id) -> inpatient_charge',
+        'inpatient_surgery_material_correction(workspace_id, reversal_charge_id) -> inpatient_charge',
+      ],
+    })
+    expect(fullAllowResult.errors).toEqual([])
+
+    // (c) Stale allowlist entries fail: both an FK dropped by a later migration rebuild and an entry whose target moved to kernel.
+    const rebuiltFixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE outpatient_case (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE shared_ctx (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE charge_record (id TEXT PRIMARY KEY, case_id TEXT REFERENCES outpatient_case(id), ctx_id TEXT REFERENCES shared_ctx(id)) STRICT;',
+      ].join('\n'),
+      'apps/server/drizzle/0001_drop-fk.sql': [
+        'CREATE TABLE charge_record_next (id TEXT PRIMARY KEY, case_id TEXT, ctx_id TEXT REFERENCES shared_ctx(id)) STRICT;',
+        'DROP TABLE charge_record;',
+        'ALTER TABLE charge_record_next RENAME TO charge_record;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  outpatient_case: { owner: 'outpatient' },
+  shared_ctx: { owner: 'kernel' },
+  charge_record: { owner: 'billing' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+    })
+    const staleResult = verifyPackageBoundaries(rebuiltFixture, {
+      crossModuleForeignKeyAllowlist: [
+        'charge_record(case_id) -> outpatient_case',
+        'charge_record(ctx_id) -> shared_ctx',
+      ],
+    })
+    expect(staleResult.errors).toHaveLength(2)
+    expect(staleResult.errors.some(e => e.includes('stale') && e.includes('charge_record(case_id) -> outpatient_case'))).toBe(true)
+    expect(staleResult.errors.some(e => e.includes('stale') && e.includes('charge_record(ctx_id) -> shared_ctx'))).toBe(true)
+  })
+
+  it('enforces world import ratchet: rejects live-capable modules and composition/ importing sandbox-only modules (value and import type), allows sandbox-only mutual imports, and rejects stale allowlist entries', () => {
+    // (a) live-capable module importing sandbox-only modules (value, import type, export type, ImportTypeNode, dynamic, agent-mirage ports) fails;
+    //     composition/ importing sandbox-only modules (value and import type) fails.
+    const violationFixture = createFixture({
+      'apps/server/src/modules/case-simulation/ports.ts': 'export interface SimPort { id: string }\n',
+      'apps/server/src/modules/case-simulation/index.ts': `
+export const simHelper = 1
+export interface SimDto { id: string }
+`,
+      'apps/server/src/modules/agent-mirage/ports.ts': 'export interface MiragePort { close(): void }\n',
+      'apps/server/src/modules/agent-runtime/application/value-leak.ts': `
+import { simHelper } from '../../case-simulation/index.ts'
+export const x = simHelper
+`,
+      'apps/server/src/modules/agent-runtime/application/type-leak.ts': `
+import type { SimDto } from '../../case-simulation/index.ts'
+export type { SimPort } from '../../case-simulation/ports.ts'
+export type InlineSim = import('../../case-simulation/index.ts').SimDto
+export type MirageOnly = import('../../agent-mirage/ports.ts').MiragePort
+export type Combined = [SimDto, InlineSim, MirageOnly]
+`,
+      'apps/server/src/modules/agent-runtime/application/dynamic-leak.ts': `
+export async function loadSim() {
+  return import('../../case-simulation/index.ts')
+}
+`,
+      'apps/server/src/composition/comp-value.ts': `
+import { simHelper } from '../modules/case-simulation/index.ts'
+export const compVal = simHelper
+`,
+      'apps/server/src/composition/comp-type.ts': `
+import type { SimDto } from '../modules/case-simulation/index.ts'
+export type CompDto = SimDto
+`,
+    })
+
+    const unallowed = verifyPackageBoundaries(violationFixture)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/value-leak.ts:') && e.includes('case-simulation'))).toBe(true)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/type-leak.ts:') && e.includes('case-simulation'))).toBe(true)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/type-leak.ts:') && e.includes('agent-mirage'))).toBe(true)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/dynamic-leak.ts:') && e.includes('case-simulation'))).toBe(true)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/composition/comp-value.ts:') && e.includes('case-simulation'))).toBe(true)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/composition/comp-type.ts:') && e.includes('case-simulation'))).toBe(true)
+
+    // Allowlisting only case-simulation on type-leak.ts still rejects its agent-mirage import!
+    const partialWorldAllow = verifyPackageBoundaries(violationFixture, {
+      worldImportAllowlist: [
+        'apps/server/src/modules/agent-runtime/application/value-leak.ts -> case-simulation',
+        'apps/server/src/modules/agent-runtime/application/type-leak.ts -> case-simulation',
+        'apps/server/src/modules/agent-runtime/application/dynamic-leak.ts -> case-simulation',
+        'apps/server/src/composition/comp-value.ts -> case-simulation',
+        'apps/server/src/composition/comp-type.ts -> case-simulation',
+      ],
+    })
+    expect(partialWorldAllow.errors).toHaveLength(1)
+    expect(partialWorldAllow.errors[0]).toContain('type-leak.ts')
+    expect(partialWorldAllow.errors[0]).toContain('agent-mirage')
+
+    // Allowlisting all pairs passes cleanly.
+    const fullWorldAllow = verifyPackageBoundaries(violationFixture, {
+      worldImportAllowlist: [
+        'apps/server/src/modules/agent-runtime/application/value-leak.ts -> case-simulation',
+        'apps/server/src/modules/agent-runtime/application/type-leak.ts -> case-simulation',
+        'apps/server/src/modules/agent-runtime/application/type-leak.ts -> agent-mirage',
+        'apps/server/src/modules/agent-runtime/application/dynamic-leak.ts -> case-simulation',
+        'apps/server/src/composition/comp-value.ts -> case-simulation',
+        'apps/server/src/composition/comp-type.ts -> case-simulation',
+      ],
+    })
+    expect(fullWorldAllow.errors).toEqual([])
+
+    // (b) Stale entries in worldImportAllowlist fail.
+    const cleanWorldFixture = createFixture({
+      'apps/server/src/modules/case-simulation/index.ts': 'export const sim = 1\n',
+      'apps/server/src/modules/outpatient/index.ts': 'export const op = 1\n',
+      'apps/server/src/modules/agent-runtime/ports.ts': 'export interface AgentPort { run(): void }\n',
+      'apps/server/src/modules/agent-runtime/application/clean.ts': `
+import { op } from '../../outpatient/index.ts'
+export const clean = op
+`,
+      // (c) Sandbox-only modules importing each other (agent-mirage -> case-simulation) and importing live modules pass!
+      'apps/server/src/modules/agent-mirage/application/mirage-sim.ts': `
+import { sim } from '../../case-simulation/index.ts'
+import type { AgentPort } from '../../agent-runtime/ports.ts'
+export const ok = sim
+export type OkPort = AgentPort
+`,
+      // Composition root (runtime.ts) may still wire sandbox modules directly.
+      'apps/server/src/runtime.ts': `
+import { sim } from './modules/case-simulation/index.ts'
+export const wired = sim
+`,
+    })
+    expect(verifyPackageBoundaries(cleanWorldFixture).errors).toEqual([])
+
+    const staleWorldResult = verifyPackageBoundaries(cleanWorldFixture, {
+      worldImportAllowlist: [
+        'apps/server/src/modules/agent-runtime/application/clean.ts -> case-simulation',
+        'apps/server/src/composition/removed-adapter.ts -> case-simulation',
+      ],
+    })
+    expect(staleWorldResult.errors).toHaveLength(2)
+    expect(staleWorldResult.errors.some(e => e.includes('stale') && e.includes('clean.ts -> case-simulation'))).toBe(true)
+    expect(staleWorldResult.errors.some(e => e.includes('stale') && e.includes('removed-adapter.ts -> case-simulation'))).toBe(true)
+
+    // (d) Type-only import of @clinmesh/agent-mirage workspace package from live module or composition/ also fails,
+    //     and duplicate allowlist entries are rejected for both ratchets.
+    const workspacePkgWorldFixture = createFixture({
+      'apps/server/drizzle/0000_init.sql': [
+        'CREATE TABLE outpatient_case (id TEXT PRIMARY KEY) STRICT;',
+        'CREATE TABLE charge_record (id TEXT PRIMARY KEY, case_id TEXT REFERENCES outpatient_case(id)) STRICT;',
+      ].join('\n'),
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  outpatient_case: { owner: 'outpatient' },
+  charge_record: { owner: 'billing' },
+  schema_migration: { owner: 'kernel', runtimeCreated: true },
+} as const
+`,
+      'apps/server/src/modules/agent-runtime/application/mirage-pkg-type.ts': `
+import type { VirtualCliResult } from '@clinmesh/agent-mirage/cli'
+export type Res = VirtualCliResult
+`,
+      'apps/server/src/composition/mirage-pkg-type.ts': `
+import type { MirageWorkspace } from '@clinmesh/agent-mirage/vfs'
+export type Ws = MirageWorkspace
+`,
+    })
+    const pkgWorldResult = verifyPackageBoundaries(workspacePkgWorldFixture, {
+      crossModuleForeignKeyAllowlist: [
+        'charge_record(case_id) -> outpatient_case',
+        'charge_record(case_id) -> outpatient_case',
+      ],
+      worldImportAllowlist: [
+        'apps/server/src/modules/agent-runtime/application/mirage-pkg-type.ts -> agent-mirage',
+        'apps/server/src/modules/agent-runtime/application/mirage-pkg-type.ts -> agent-mirage',
+      ],
+    })
+    expect(pkgWorldResult.errors.some(e => e.includes('duplicate cross-module foreign key allowlist entry'))).toBe(true)
+    expect(pkgWorldResult.errors.some(e => e.includes('duplicate world import allowlist entry'))).toBe(true)
+    expect(pkgWorldResult.errors.some(e => e.startsWith('apps/server/src/composition/mirage-pkg-type.ts:') && e.includes('agent-mirage'))).toBe(true)
+    expect(pkgWorldResult.errors.some(e => e.includes('stale'))).toBe(false)
+  })
+
+  it('registers exact W0-4 ratchet baseline metadata and allowlists without duplicates', () => {
+    expect([...ALLOWED_CROSS_MODULE_FOREIGN_KEY_TARGET_OWNERS].toSorted()).toEqual([
+      'data-governance',
+      'hospital-catalog',
+      'identity',
+      'kernel',
+    ])
+    expect([...SANDBOX_ONLY_SERVER_MODULES].toSorted()).toEqual([
+      'agent-mirage',
+      'case-simulation',
+    ])
+
+    // Cross-module FK allowlist: monotonic ceiling of 59 constraints across 58 distinct table pairs, zero duplicates.
+    expect(new Set(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).size).toBe(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.length)
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toHaveLength(59)
+    const distinctTablePairs = new Set(
+      LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.map((entry) => {
+        const match = /^([a-z0-9_]+)\([^)]+\) -> ([a-z0-9_]+)$/.exec(entry)
+        expect(match).not.toBeNull()
+        return `${match![1]} -> ${match![2]}`
+      }),
+    )
+    expect(distinctTablePairs.size).toBe(58)
+
+    // World import allowlist: 3 agent-runtime + 5 composition/ = 8 entries, zero duplicates.
+    expect(new Set(LEGACY_WORLD_IMPORT_ALLOWLIST).size).toBe(LEGACY_WORLD_IMPORT_ALLOWLIST.length)
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toHaveLength(8)
+    expect(
+      LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/modules/agent-runtime/')),
+    ).toHaveLength(3)
+    expect(
+      LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/composition/')),
+    ).toHaveLength(5)
   })
 })

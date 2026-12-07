@@ -3,6 +3,11 @@ import { builtinModules } from 'node:module'
 import { posix, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
+import { z } from 'zod'
+import {
+  applyMigrations,
+  openClinMeshDatabase,
+} from '../../apps/server/src/infrastructure/sqlite/database.ts'
 import {
   CLINMESH_MODULE_CATALOG,
   type ModuleLayer,
@@ -16,6 +21,8 @@ import {
   type TablePrefixOwnershipEntry,
 } from '../../apps/server/src/kernel/table-ownership.ts'
 import { findHardcodedPackIdViolations } from './verify-no-hardcoded-pack-ids.ts'
+
+const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../..')
 
 const BARE_NODE_BUILTINS = new Set(
   builtinModules
@@ -39,6 +46,117 @@ const ALLOWED_TABLE_OWNER_IDS: ReadonlySet<string> = new Set<string>([
   'kernel',
   ...CLINMESH_MODULE_CATALOG.map(entry => entry.id),
 ])
+
+export const ALLOWED_CROSS_MODULE_FOREIGN_KEY_TARGET_OWNERS: ReadonlySet<string> = new Set<string>([
+  'kernel',
+  ...CLINMESH_MODULE_CATALOG
+    .filter(entry => entry.layer === 1)
+    .map(entry => entry.id),
+])
+
+export const SANDBOX_ONLY_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
+  CLINMESH_MODULE_CATALOG
+    .filter(entry => !entry.worlds.includes('live'))
+    .map(entry => entry.id),
+)
+
+export const LIVE_CAPABLE_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
+  CLINMESH_MODULE_CATALOG
+    .filter(entry => entry.worlds.includes('live'))
+    .map(entry => entry.id),
+)
+
+/**
+ * Ratchet allowlist for legacy imports from live-capable server modules
+ * (`agent-runtime`: 3 files) and `apps/server/src/composition/` (5 files)
+ * into sandbox-only modules (`case-simulation`, `agent-mirage`).
+ * Keyed as `<relPath> -> <targetModuleId>` so adding a second sandbox-only
+ * target to an allowlisted file is still rejected.
+ *
+ * Monotonic decrease only: new world-crossing imports fail verification,
+ * and stale entries whose imports have been eliminated also fail.
+ */
+export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [
+  'apps/server/src/composition/diagnostics-context-adapter.ts -> case-simulation',
+  'apps/server/src/composition/dsap-bundle.ts -> case-simulation',
+  'apps/server/src/composition/dsap-read-adapter.ts -> case-simulation',
+  'apps/server/src/composition/inpatient-context-adapter.ts -> case-simulation',
+  'apps/server/src/composition/workflow-service.ts -> case-simulation',
+  'apps/server/src/modules/agent-runtime/application/agent-output-scorer-service.ts -> case-simulation',
+  'apps/server/src/modules/agent-runtime/application/consultation-dialogue-service.ts -> case-simulation',
+  'apps/server/src/modules/agent-runtime/module.ts -> case-simulation',
+] as const
+
+/**
+ * Ratchet allowlist for legacy cross-module SQL foreign keys pointing to
+ * business modules (L2–L4). Keyed per individual FK constraint as
+ * `source_table(col1, col2, ...) -> target_table` so adding a second FK
+ * between the same pair of tables is also rejected.
+ *
+ * Monotonic decrease only: new cross-module business FKs fail verification,
+ * and stale entries that no longer exist in active migrations also fail.
+ */
+export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
+  'charge_record(workspace_id, epoch, case_id) -> outpatient_case',
+  'clinical_request_context(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'clinical_request_context(workspace_id, epoch, outpatient_case_id) -> outpatient_case',
+  'clinical_risk_assessment(workspace_id, epoch, case_id) -> clinical_request_context',
+  'collection_transaction(workspace_id, epoch, owner_id, patient_id, encounter_id) -> clinical_request_context',
+  'diagnosis_catalog(workspace_id, epoch) -> scenario_epoch_state',
+  'inpatient_admission(workspace_id, epoch, source_case_id) -> synthetic_case_materialization',
+  'inpatient_angiography_report(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_angiography_report(workspace_id, epoch, procedure_id) -> inpatient_surgery_execution',
+  'inpatient_charge(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_deposit(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_agent_analysis(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_agent_plan(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_explanation(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_followup(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_payer_review(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_review(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_review_action(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_review_revision(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_drg_review_todo(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_financial_adjustment(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_financial_refund_preview(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_guideline_advice(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_guideline_advice(workspace_id, epoch, admission_id, request_id) -> inpatient_surgery_request',
+  'inpatient_insurance_adjustment(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_investigation(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_material_estimate(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_material_estimate(workspace_id, epoch, request_id) -> inpatient_surgery_request',
+  'inpatient_material_plan_confirmation(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_material_plan_confirmation(workspace_id, epoch, request_id) -> inpatient_surgery_request',
+  'inpatient_material_reservation(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_order(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_payment_allocation(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_payment_preview(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_postoperative_investigation(workspace_id, epoch, admission_id, surgery_execution_id) -> inpatient_surgery_execution',
+  'inpatient_postoperative_order(workspace_id, epoch, admission_id, surgery_execution_id) -> inpatient_surgery_execution',
+  'inpatient_refund_preview(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_settlement(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_settlement_transaction(workspace_id, epoch, admission_id) -> inpatient_admission',
+  'inpatient_surgery_catalog(workspace_id, epoch) -> scenario_epoch_state',
+  'inpatient_surgery_material(workspace_id, epoch, execution_id) -> inpatient_surgery_execution',
+  'inpatient_surgery_material_correction(workspace_id, epoch, original_charge_id) -> inpatient_charge',
+  'inpatient_surgery_material_correction(workspace_id, epoch, reversal_charge_id) -> inpatient_charge',
+  'inpatient_surgery_material_record(workspace_id, epoch, reservation_id) -> inpatient_material_reservation',
+  'inpatient_surgery_medication(workspace_id, epoch, execution_id) -> inpatient_surgery_execution',
+  'laboratory_request(workspace_id, result_snapshot_id) -> investigation_result_snapshot',
+  'model_reply_wait(workspace_id, epoch, attempt_id) -> consultation_reply_attempt',
+  'multi_charge_payment_preview(workspace_id, epoch, case_id) -> outpatient_case',
+  'no_medication_conclusion(workspace_id, epoch, case_id) -> outpatient_case',
+  'outpatient_case_source(workspace_id, epoch, source_case_id) -> synthetic_case_materialization',
+  'outpatient_catalog(workspace_id, epoch) -> scenario_epoch_state',
+  'outpatient_investigation_billing(workspace_id, epoch, case_id) -> outpatient_case',
+  'outpatient_investigation_billing(workspace_id, epoch, request_id) -> laboratory_request',
+  'pathology_request_state(workspace_id, epoch, case_id) -> outpatient_case',
+  'pathology_study(workspace_id, epoch, case_id) -> outpatient_case',
+  'payment_preview(workspace_id, epoch, case_id) -> outpatient_case',
+  'prescription(workspace_id, epoch, case_id) -> outpatient_case',
+  'prescription_draft_state(workspace_id, epoch, case_id) -> outpatient_case',
+  'synthetic_case_materialization(workspace_id, epoch, outpatient_case_id) -> outpatient_case',
+] as const
 
 export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
   'outpatient',
@@ -82,6 +200,11 @@ export interface ParsedOwnershipManifest {
   readonly tables: Readonly<Record<string, TableOwnershipEntry>>
   readonly prefixes: readonly TablePrefixOwnershipEntry[]
   readonly parseErrors: readonly string[]
+}
+
+export interface VerifyPackageBoundariesOptions {
+  readonly crossModuleForeignKeyAllowlist?: readonly string[]
+  readonly worldImportAllowlist?: readonly string[]
 }
 
 export interface BoundaryVerificationResult {
@@ -587,6 +710,142 @@ function lookupManifestOwner(
     }
   }
   return undefined
+}
+
+function resolveEffectiveTableOwner(entry: TableOwnershipEntry): string {
+  if (entry.subModule !== undefined && ALLOWED_TABLE_OWNER_IDS.has(entry.subModule)) {
+    return entry.subModule
+  }
+  return entry.owner
+}
+
+const sqliteTableRowSchema = z.object({
+  name: z.string(),
+})
+
+const sqliteForeignKeyRowSchema = z.object({
+  id: z.number().int(),
+  seq: z.number().int(),
+  table: z.string(),
+  from: z.string(),
+})
+
+interface ActiveForeignKeyConstraint {
+  readonly key: string
+  readonly sourceTable: string
+  readonly sourceColumns: readonly string[]
+  readonly targetTable: string
+}
+
+function extractActiveMigrationForeignKeys(drizzleDir: string): ActiveForeignKeyConstraint[] {
+  const database = openClinMeshDatabase({
+    busyTimeoutMs: 5_000,
+    databasePath: ':memory:',
+  })
+  try {
+    applyMigrations(database, drizzleDir)
+    const tables = z.array(sqliteTableRowSchema).parse(
+      database.driver.prepare(`
+        SELECT name FROM sqlite_schema
+        WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+        ORDER BY name
+      `).all(),
+    )
+
+    const constraints: ActiveForeignKeyConstraint[] = []
+    for (const { name } of tables) {
+      if (name === 'schema_migration') continue
+      const escaped = name.replaceAll('"', '""')
+      const rows = z.array(sqliteForeignKeyRowSchema).parse(
+        database.driver.prepare(`PRAGMA foreign_key_list("${escaped}")`).all(),
+      )
+      const byId = new Map<number, Array<z.infer<typeof sqliteForeignKeyRowSchema>>>()
+      for (const row of rows) {
+        const group = byId.get(row.id)
+        if (group !== undefined) {
+          group.push(row)
+        } else {
+          byId.set(row.id, [row])
+        }
+      }
+
+      const sourceTable = name.toLowerCase()
+      for (const group of byId.values()) {
+        const ordered = group.toSorted((left, right) => left.seq - right.seq)
+        const targetTable = ordered[0]!.table.toLowerCase()
+        const sourceColumns = ordered.map(row => row.from.toLowerCase())
+        const key = `${sourceTable}(${sourceColumns.join(', ')}) -> ${targetTable}`
+        constraints.push({ key, sourceTable, sourceColumns, targetTable })
+      }
+    }
+
+    return constraints.toSorted((left, right) => left.key.localeCompare(right.key))
+  } finally {
+    database.close()
+  }
+}
+
+function verifyCrossModuleForeignKeys(
+  drizzleDir: string,
+  ownershipManifest: ParsedOwnershipManifest,
+  allowlist: readonly string[],
+  errors: string[],
+): void {
+  const allowedSet = new Set<string>()
+  for (const entry of allowlist) {
+    if (allowedSet.has(entry)) {
+      errors.push(
+        `apps/server/drizzle: duplicate cross-module foreign key allowlist entry "${entry}"`,
+      )
+    }
+    allowedSet.add(entry)
+  }
+
+  let activeForeignKeys: ActiveForeignKeyConstraint[]
+  try {
+    activeForeignKeys = extractActiveMigrationForeignKeys(drizzleDir)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    errors.push(
+      `apps/server/drizzle: failed to replay Drizzle migrations for cross-module foreign key check (${detail})`,
+    )
+    return
+  }
+
+  const matchedAllowlist = new Set<string>()
+  for (const fk of activeForeignKeys) {
+    const sourceEntry = lookupManifestOwner(ownershipManifest, fk.sourceTable)
+    if (sourceEntry === undefined) continue
+
+    const targetEntry = lookupManifestOwner(ownershipManifest, fk.targetTable)
+    if (targetEntry === undefined) {
+      errors.push(
+        `apps/server/drizzle: foreign key "${fk.key}" references table "${fk.targetTable}" with no registered owner in table-ownership.ts`,
+      )
+      continue
+    }
+
+    const sourceOwner = resolveEffectiveTableOwner(sourceEntry)
+    const targetOwner = resolveEffectiveTableOwner(targetEntry)
+    if (sourceOwner === targetOwner) continue
+    if (ALLOWED_CROSS_MODULE_FOREIGN_KEY_TARGET_OWNERS.has(targetOwner)) continue
+
+    if (allowedSet.has(fk.key) && !matchedAllowlist.has(fk.key)) {
+      matchedAllowlist.add(fk.key)
+    } else {
+      errors.push(
+        `apps/server/drizzle: forbidden cross-module foreign key "${fk.key}" ("${sourceOwner}" -> "${targetOwner}"); only L0 (kernel) and L1 (identity, hospital-catalog, data-governance) tables may be referenced across modules`,
+      )
+    }
+  }
+
+  for (const entry of [...allowedSet].toSorted()) {
+    if (!matchedAllowlist.has(entry)) {
+      errors.push(
+        `apps/server/drizzle: stale cross-module foreign key allowlist entry "${entry}" is no longer an active cross-module business foreign key; remove it from LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST`,
+      )
+    }
+  }
 }
 
 type SqlTokenKind = 'word' | 'quoted' | 'string' | 'punct' | 'number'
@@ -1519,8 +1778,64 @@ function verifyPackageJsonDependencies(
   }
 }
 
-export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationResult {
+function resolveSandboxOnlyTargetModule(
+  specifier: string,
+  resolvedTarget: string | undefined,
+): string | undefined {
+  if (resolvedTarget !== undefined) {
+    const targetModule = parseServerModulePath(resolvedTarget)
+    if (targetModule !== undefined && SANDBOX_ONLY_SERVER_MODULES.has(targetModule.moduleId)) {
+      return targetModule.moduleId
+    }
+  }
+  for (const sandboxModuleId of SANDBOX_ONLY_SERVER_MODULES) {
+    if (isWorkspacePackageSpecifier(specifier, sandboxModuleId)) {
+      return sandboxModuleId
+    }
+  }
+  return undefined
+}
+
+function checkWorldImportBoundary(
+  relPath: string,
+  sourceLabel: string,
+  imp: ExtractedImport,
+  targetSandboxModule: string,
+  worldImportAllowedSet: ReadonlySet<string>,
+  matchedWorldImportAllowlist: Set<string>,
+  errors: string[],
+): void {
+  const allowlistKey = `${relPath} -> ${targetSandboxModule}`
+  if (worldImportAllowedSet.has(allowlistKey)) {
+    matchedWorldImportAllowlist.add(allowlistKey)
+    return
+  }
+  errors.push(
+    `${relPath}:${imp.line}: world boundary violation: ${sourceLabel} must not import sandbox-only module "${targetSandboxModule}" ("${imp.specifier}")`,
+  )
+}
+
+export function verifyPackageBoundaries(
+  rootDir: string,
+  options: VerifyPackageBoundariesOptions = {},
+): BoundaryVerificationResult {
   const errors: string[] = []
+  const isDefaultRepoRoot = resolve(rootDir) === DEFAULT_REPO_ROOT
+  const crossModuleForeignKeyAllowlist = options.crossModuleForeignKeyAllowlist
+    ?? (isDefaultRepoRoot ? LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST : [])
+  const worldImportAllowlist = options.worldImportAllowlist
+    ?? (isDefaultRepoRoot ? LEGACY_WORLD_IMPORT_ALLOWLIST : [])
+
+  const worldImportAllowedSet = new Set<string>()
+  for (const entry of worldImportAllowlist) {
+    if (worldImportAllowedSet.has(entry)) {
+      errors.push(
+        `apps/server/src: duplicate world import allowlist entry "${entry}"`,
+      )
+    }
+    worldImportAllowedSet.add(entry)
+  }
+  const matchedWorldImportAllowlist = new Set<string>()
 
   // Retired flat apps/server/src/application/ directory must not exist (catches empty dirs and non-TS files).
   const retiredApplicationDir = resolve(rootDir, 'apps/server/src/application')
@@ -1631,6 +1946,12 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
           )
         }
       }
+      verifyCrossModuleForeignKeys(
+        drizzleDir,
+        ownershipManifest,
+        crossModuleForeignKeyAllowlist,
+        errors,
+      )
     }
   }
 
@@ -1929,6 +2250,20 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     if (isOtherServerSource) {
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (isServerComposition) {
+          const sandboxTarget = resolveSandboxOnlyTargetModule(imp.specifier, resolved)
+          if (sandboxTarget !== undefined) {
+            checkWorldImportBoundary(
+              relPath,
+              'composition/',
+              imp,
+              sandboxTarget,
+              worldImportAllowedSet,
+              matchedWorldImportAllowlist,
+              errors,
+            )
+          }
+        }
         if (resolved === undefined) continue
         const targetModule = parseServerModulePath(resolved)
         if (targetModule === undefined) continue
@@ -1984,6 +2319,20 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
 
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (LIVE_CAPABLE_SERVER_MODULES.has(modA)) {
+          const sandboxTarget = resolveSandboxOnlyTargetModule(imp.specifier, resolved)
+          if (sandboxTarget !== undefined && sandboxTarget !== modA) {
+            checkWorldImportBoundary(
+              relPath,
+              `live-capable module "${modA}"`,
+              imp,
+              sandboxTarget,
+              worldImportAllowedSet,
+              matchedWorldImportAllowlist,
+              errors,
+            )
+          }
+        }
         if (resolved === undefined) continue
         const targetModule = parseServerModulePath(resolved)
         if (targetModule === undefined) continue
@@ -2139,6 +2488,15 @@ export function verifyPackageBoundaries(rootDir: string): BoundaryVerificationRe
     const hasFeature = cycle.some(node => node.startsWith('feature:'))
     if (hasShell && hasFeature) {
       errors.push(`apps/web/src/shell: cyclic dependency between shell and features: ${cycle.join(' -> ')}`)
+    }
+  }
+
+  // 8b. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
+  for (const entry of [...worldImportAllowedSet].toSorted()) {
+    if (!matchedWorldImportAllowlist.has(entry)) {
+      errors.push(
+        `apps/server/src: stale world import allowlist entry "${entry}" no longer exists; remove it from LEGACY_WORLD_IMPORT_ALLOWLIST`,
+      )
     }
   }
 
