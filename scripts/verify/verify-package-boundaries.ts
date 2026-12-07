@@ -102,7 +102,6 @@ export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
   'clinical_request_context(workspace_id, epoch, outpatient_case_id) -> outpatient_case',
   'clinical_risk_assessment(workspace_id, epoch, case_id) -> clinical_request_context',
   'collection_transaction(workspace_id, epoch, owner_id, patient_id, encounter_id) -> clinical_request_context',
-  'diagnosis_catalog(workspace_id, epoch) -> scenario_epoch_state',
   'inpatient_admission(workspace_id, epoch, source_case_id) -> synthetic_case_materialization',
   'inpatient_angiography_report(workspace_id, epoch, admission_id) -> inpatient_admission',
   'inpatient_angiography_report(workspace_id, epoch, procedure_id) -> inpatient_surgery_execution',
@@ -136,7 +135,6 @@ export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
   'inpatient_refund_preview(workspace_id, epoch, admission_id) -> inpatient_admission',
   'inpatient_settlement(workspace_id, epoch, admission_id) -> inpatient_admission',
   'inpatient_settlement_transaction(workspace_id, epoch, admission_id) -> inpatient_admission',
-  'inpatient_surgery_catalog(workspace_id, epoch) -> scenario_epoch_state',
   'inpatient_surgery_material(workspace_id, epoch, execution_id) -> inpatient_surgery_execution',
   'inpatient_surgery_material_correction(workspace_id, epoch, original_charge_id) -> inpatient_charge',
   'inpatient_surgery_material_correction(workspace_id, epoch, reversal_charge_id) -> inpatient_charge',
@@ -147,7 +145,6 @@ export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
   'multi_charge_payment_preview(workspace_id, epoch, case_id) -> outpatient_case',
   'no_medication_conclusion(workspace_id, epoch, case_id) -> outpatient_case',
   'outpatient_case_source(workspace_id, epoch, source_case_id) -> synthetic_case_materialization',
-  'outpatient_catalog(workspace_id, epoch) -> scenario_epoch_state',
   'outpatient_investigation_billing(workspace_id, epoch, case_id) -> outpatient_case',
   'outpatient_investigation_billing(workspace_id, epoch, request_id) -> laboratory_request',
   'pathology_request_state(workspace_id, epoch, case_id) -> outpatient_case',
@@ -155,6 +152,9 @@ export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
   'payment_preview(workspace_id, epoch, case_id) -> outpatient_case',
   'prescription(workspace_id, epoch, case_id) -> outpatient_case',
   'prescription_draft_state(workspace_id, epoch, case_id) -> outpatient_case',
+  // W1-1 (#706): `scenario_epoch_state` moved from `case-simulation` to `kernel` as Business Clock state;
+  // this legacy FK to `case-simulation.scenario_definition` is reclassified here and scheduled for removal in W2 (#688).
+  'scenario_epoch_state(scenario_id) -> scenario_definition',
   'synthetic_case_materialization(workspace_id, epoch, outpatient_case_id) -> outpatient_case',
 ] as const
 

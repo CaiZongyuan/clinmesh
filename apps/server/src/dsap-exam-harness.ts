@@ -8,6 +8,7 @@ import {
 import {
   applyMigrations,
   CommandExecutor,
+  createBusinessClock,
   FhirRepository,
   openClinMeshDatabase,
   WorkspaceRepository,
@@ -72,19 +73,17 @@ export function createEphemeralExamHarness(
     workspaceId: 'ws-exam',
     workspaceName: 'DSAP 离线评测空间',
   })
-  db.driver.prepare(`
-    INSERT INTO scenario_epoch_state (
-      workspace_id, epoch, scenario_run_id, scenario_id, deterministic_seed,
-      virtual_time, clock_revision, initial_state_hash
-    ) VALUES (?, ?, ?, ?, 1, ?, 1, ?)
-  `).run(
-    'ws-exam',
-    'epoch-exam',
-    'run-exam-1',
-    'dsap-exam-harness',
-    options.nowIso,
-    '0'.repeat(64),
-  )
+  const businessClock = createBusinessClock({ mode: 'virtual', database: db })
+  businessClock.state.seedEpochState({
+    workspaceId: 'ws-exam',
+    epoch: 'epoch-exam',
+    scenarioRunId: 'run-exam-1',
+    scenarioId: 'dsap-exam-harness',
+    deterministicSeed: 1,
+    virtualTime: options.nowIso,
+    clockRevision: 1,
+    initialStateHash: '0'.repeat(64),
+  })
   db.driver.prepare(`
     INSERT INTO outpatient_catalog (
       workspace_id, epoch, item_id, kind, code, name_zh, name_en, price_fen
@@ -109,7 +108,7 @@ export function createEphemeralExamHarness(
 
   const fixedNow = () => new Date(options.nowIso)
   const fhir = new FhirRepository(db, { cursorSecret: options.tokenSecret, now: fixedNow })
-  const commands = new CommandExecutor(db, fhir, { now: fixedNow })
+  const commands = new CommandExecutor(db, fhir, { businessClock, now: fixedNow })
 
   const outpatient: DsapOutpatientContext & CdsOutpatientDataPort = {
     assertRole(context, roles) {
@@ -211,8 +210,11 @@ export function createEphemeralExamHarness(
     confirmedDiagnosisCodes() {
       return []
     },
-    virtualTime() {
-      return options.nowIso
+    virtualTime(clockContext) {
+      return businessClock.now({
+        workspaceId: clockContext.workspaceId,
+        epoch: clockContext.epoch,
+      })
     },
     createConflictError(code, message) {
       return new WorkflowError(code, message)

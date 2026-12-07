@@ -60,6 +60,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   fhir_sp_string: { owner: 'kernel' },
   outbox_event: { owner: 'kernel' },
   runtime_metadata: { owner: 'kernel' },
+  scenario_epoch_state: { owner: 'kernel' }, // Business Clock 状态表（保留既有表名与列结构）
   scenario_run: { owner: 'kernel' },
   schema_migration: { owner: 'kernel', runtimeCreated: true },
   workspace: { owner: 'kernel' },
@@ -254,7 +255,6 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   patient_persona_job: { owner: 'case-simulation' },
   patient_persona_revision: { owner: 'case-simulation' },
   scenario_definition: { owner: 'case-simulation' },
-  scenario_epoch_state: { owner: 'case-simulation' },
   scenario_generation_job: { owner: 'case-simulation' },
   scenario_hidden_fact: { owner: 'case-simulation' },
   scenario_reveal_policy: { owner: 'case-simulation' },

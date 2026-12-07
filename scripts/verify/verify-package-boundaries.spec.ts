@@ -1079,9 +1079,14 @@ export const relVfs = vfs
       'case-simulation',
     ])
 
-    // Cross-module FK allowlist: monotonic ceiling of 59 constraints across 58 distinct table pairs, zero duplicates.
+    // Cross-module FK allowlist: W1-1 reclassified baseline of 57 constraints across 56 distinct table pairs
+    // (-3 L1 catalog -> kernel scenario_epoch_state, +1 kernel scenario_epoch_state -> case-simulation scenario_definition), zero duplicates.
     expect(new Set(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).size).toBe(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.length)
-    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toHaveLength(59)
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toHaveLength(57)
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('diagnosis_catalog(workspace_id, epoch) -> scenario_epoch_state')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('inpatient_surgery_catalog(workspace_id, epoch) -> scenario_epoch_state')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('outpatient_catalog(workspace_id, epoch) -> scenario_epoch_state')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toContain('scenario_epoch_state(scenario_id) -> scenario_definition')
     const distinctTablePairs = new Set(
       LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.map((entry) => {
         const match = /^([a-z0-9_]+)\([^)]+\) -> ([a-z0-9_]+)$/.exec(entry)
@@ -1089,7 +1094,7 @@ export const relVfs = vfs
         return `${match![1]} -> ${match![2]}`
       }),
     )
-    expect(distinctTablePairs.size).toBe(58)
+    expect(distinctTablePairs.size).toBe(56)
 
     // World import allowlist: 3 agent-runtime + 5 composition/ = 8 entries, zero duplicates.
     expect(new Set(LEGACY_WORLD_IMPORT_ALLOWLIST).size).toBe(LEGACY_WORLD_IMPORT_ALLOWLIST.length)

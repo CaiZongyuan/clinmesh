@@ -5,7 +5,12 @@ import type { ImagingAssetLibrary } from '../infrastructure/imaging-assets/imagi
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import { SyntheticCaseRepository } from '../infrastructure/sqlite/synthetic-case-repository.ts'
-import type { ActorContext, CommandTransaction } from '../kernel/index.ts'
+import {
+  createBusinessClock,
+  type ActorContext,
+  type BusinessClock,
+  type CommandTransaction,
+} from '../kernel/index.ts'
 import {
   BillingRepository,
   InpatientBilling,
@@ -109,9 +114,13 @@ const legacyCompletedCaseLabRowSchema = z.object({
   service_request_id: z.string().min(1).nullable(),
 }).strict()
 
-export function createDiagnosticsContextAdapter(database: ClinMeshDatabase): DiagnosticsContextPort {
+export function createDiagnosticsContextAdapter(
+  database: ClinMeshDatabase,
+  businessClock?: BusinessClock,
+): DiagnosticsContextPort {
   const syntheticCases = new SyntheticCaseRepository(database)
   const scenarioRepo = new ScenarioRepository(database)
+  const clock = businessClock ?? createBusinessClock({ mode: 'virtual', database })
 
   const readInpatientAdmissionOwner = (
     context: { workspaceId: string; epoch: string },
@@ -128,23 +137,14 @@ export function createDiagnosticsContextAdapter(database: ClinMeshDatabase): Dia
 
   return {
     virtualTime(context) {
-      const scenarioRunId = 'scenarioRunId' in context && typeof context.scenarioRunId === 'string'
-        ? context.scenarioRunId
-        : undefined
-      const row = scenarioRunId !== undefined
-        ? database.driver.prepare(`
-            SELECT virtual_time FROM scenario_epoch_state
-            WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
-          `).get(context.workspaceId, context.epoch, scenarioRunId) as { virtual_time: string } | undefined
-        : undefined
-      const resolved = row ?? (database.driver.prepare(`
-        SELECT virtual_time FROM scenario_epoch_state
-        WHERE workspace_id = ? AND epoch = ?
-      `).get(context.workspaceId, context.epoch) as { virtual_time: string } | undefined)
-      if (resolved === undefined) {
+      const value = clock.tryNow({
+        workspaceId: context.workspaceId,
+        epoch: context.epoch,
+      })
+      if (value === undefined) {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The active virtual clock is unavailable')
       }
-      return z.iso.datetime({ offset: true }).parse(resolved.virtual_time)
+      return value
     },
 
     listActiveWorkspaceEpochs() {

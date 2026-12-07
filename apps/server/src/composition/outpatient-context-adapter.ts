@@ -8,7 +8,11 @@ import type { RepositoryContext } from '../infrastructure/sqlite/fhir-repository
 import { allocateRegistrationNumber } from '../infrastructure/sqlite/registration-numbering.ts'
 import { SyntheticCaseRepository } from '../infrastructure/sqlite/synthetic-case-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
-import type { ActorContext } from '../kernel/index.ts'
+import {
+  createBusinessClock,
+  type ActorContext,
+  type BusinessClock,
+} from '../kernel/index.ts'
 import type {
   BillingPort,
   BillingRepository,
@@ -131,11 +135,13 @@ function readInpatientHistoryAdmissions(
 export function createOutpatientExternalContextAdapter(
   database: ClinMeshDatabase,
   options?: {
+    readonly businessClock?: BusinessClock
     readonly getInpatientPort?: () => InpatientPort | undefined
   },
 ): OutpatientExternalContextPort {
   const workspaces = new WorkspaceRepository(database)
   const syntheticCases = new SyntheticCaseRepository(database)
+  const clock = options?.businessClock ?? createBusinessClock({ mode: 'virtual', database })
 
   const hasActiveInpatientAdmission = (
     context: RepositoryContext,
@@ -153,17 +159,15 @@ export function createOutpatientExternalContextAdapter(
 
   return {
     virtualTime(context) {
-      const row = z.object({ virtual_time: z.iso.datetime({ offset: true }) }).optional().parse(
-        database.driver.prepare(`
-          SELECT virtual_time
-          FROM scenario_epoch_state
-          WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
-        `).get(context.workspaceId, context.epoch, context.scenarioRunId),
-      )
-      if (row === undefined) {
+      const value = clock.tryNow({
+        workspaceId: context.workspaceId,
+        epoch: context.epoch,
+        scenarioRunId: context.scenarioRunId,
+      })
+      if (value === undefined) {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The active Scenario Run virtual time was not found')
       }
-      return row.virtual_time
+      return value
     },
 
     assertCurrentWorkspaceContext(context) {

@@ -1,6 +1,7 @@
 import { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
+import { createBusinessClock, type BusinessClock } from './business-clock.ts'
 import { CommandExecutor } from './command-executor.ts'
 
 export {
@@ -61,6 +62,7 @@ export interface UnitOfWork {
   readonly fhir: FhirRepository
   readonly workspaces: WorkspaceRepository
   readonly commands: CommandExecutor
+  readonly businessClock: BusinessClock
   inTransaction(): boolean
   runInTransaction<T>(work: () => SyncTransactionResult<T>): T
 }
@@ -70,6 +72,7 @@ export interface CreateSqliteUnitOfWorkOptions {
   readonly fhir?: FhirRepository
   readonly workspaces?: WorkspaceRepository
   readonly commands?: CommandExecutor
+  readonly businessClock?: BusinessClock
   readonly cursorSecret?: string
   readonly now?: () => Date
 }
@@ -96,17 +99,25 @@ export class SqliteUnitOfWork implements UnitOfWork {
   readonly fhir: FhirRepository
   readonly workspaces: WorkspaceRepository
   readonly commands: CommandExecutor
+  readonly businessClock: BusinessClock
   #savepointSequence = 0
 
   constructor(options: CreateSqliteUnitOfWorkOptions) {
     this.database = options.database
+    this.businessClock = options.businessClock ?? createBusinessClock({
+      mode: 'virtual',
+      database: options.database,
+    })
     const fhirOptions = {
       ...(options.cursorSecret === undefined ? {} : { cursorSecret: options.cursorSecret }),
       ...(options.now === undefined ? {} : { now: options.now }),
     }
     this.fhir = options.fhir ?? new FhirRepository(options.database, fhirOptions)
     this.workspaces = options.workspaces ?? new WorkspaceRepository(options.database)
-    const commandOptions = options.now === undefined ? {} : { now: options.now }
+    const commandOptions = {
+      businessClock: this.businessClock,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    }
     this.commands = options.commands ?? new CommandExecutor(options.database, this.fhir, commandOptions)
   }
 
