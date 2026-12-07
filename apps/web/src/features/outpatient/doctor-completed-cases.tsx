@@ -393,6 +393,7 @@ export function DoctorCompletedCaseLibrary({
             onImagingChanged={() => detail.refetch()}
             onOpenCorrection={onOpenCorrection}
             scope={scope}
+            session={session}
           />
         )}
       </section>
@@ -414,7 +415,7 @@ function CompletedCaseError({ error, fallbackTitle, messages }: {
   )
 }
 
-function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, onImagingChanged, onOpenCorrection, scope }: {
+function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, onImagingChanged, onOpenCorrection, scope, session }: {
   canCorrectReports: boolean
   catalog?: ClinicalCatalog | undefined
   detail: DoctorCompletedCaseDetail
@@ -422,6 +423,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
   onImagingChanged: () => Promise<unknown>
   onOpenCorrection: (caseId: string, target: CompletedCaseCorrectionTarget) => void
   scope: unknown
+  session: SessionContext
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const imagingView = useImagingViewState(detail.caseId)
@@ -538,7 +540,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
       {detail.imagingRequests.length === 0 ? null : (
         <CompletedCaseSection heading={locale === 'zh-CN' ? '放射检查' : 'Imaging'}>
           <ImagingRequestList
-            actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, view: imagingView }}
+            actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, session, view: imagingView }}
             locale={locale}
             readOnly
             requests={detail.imagingRequests}
@@ -576,7 +578,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
       {detail.pathologyRequests.length === 0 ? null : (
         <CompletedCaseSection heading={locale === 'zh-CN' ? '病理会诊' : 'Pathology consultation'}>
           <PathologyRequestList
-            actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, view: imagingView }}
+            actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, session, view: imagingView }}
             locale={locale}
             readOnly
             requests={detail.pathologyRequests}

@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
 import {
   getHisOperation,
+  listHisOperations,
   matchHisOperation,
+  type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
 import {
   agentCapabilityContextSchema,
@@ -72,6 +74,10 @@ interface ResolvedRoleEntry {
   readonly scenarioRunId: string
   readonly workspaceId: string
 }
+
+const hisOperationsById: ReadonlyMap<string, HisOperationDefinition> = new Map(
+  listHisOperations().map(operation => [operation.id, operation]),
+)
 
 function parseResourceJson(raw: string | undefined): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined
@@ -337,7 +343,11 @@ export class IdentityService implements IdentityPort {
 
   async resolveActorContext(headers: Headers, operationId: string): Promise<ActorContext> {
     const token = parseBearerAgentToken(headers.get('authorization'))
-    if (token === undefined) return (await this.resolveSessionContext(headers)).actor
+    if (token === undefined) {
+      const { actor } = await this.resolveSessionContext(headers)
+      this.#assertHumanOperationAllowed(actor, operationId, { auditDeniedRead: true })
+      return actor
+    }
     const row = this.#repository.findActiveAgentTokenGrant(hashAgentToken(token))
     if (row === undefined) {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
@@ -380,10 +390,13 @@ export class IdentityService implements IdentityPort {
     method: string,
     pathname: string,
   ): Promise<ActorContext> {
-    if (parseBearerAgentToken(headers.get('authorization')) === undefined) {
-      return (await this.resolveSessionContext(headers)).actor
-    }
     const operation = matchHisOperation(method, pathname)
+    if (parseBearerAgentToken(headers.get('authorization')) === undefined) {
+      if (operation === undefined) {
+        return (await this.resolveSessionContext(headers)).actor
+      }
+      return this.resolveActorContext(headers, operation.id)
+    }
     if (operation === undefined) {
       throw new IdentityError('OPERATION_NOT_ALLOWED', 'The request is not an allowed Agent operation')
     }
@@ -397,8 +410,13 @@ export class IdentityService implements IdentityPort {
     targetOperationId: string,
   ): Promise<ActorContext> {
     const actor = await this.resolveRequestActor(headers, method, pathname)
+    const canonicalTargetOperationId = targetOperationId === 'synthetic-case.authored-pack.prepare'
+      ? 'admin.authored-case-pack.prepare'
+      : targetOperationId
     if (parseBearerAgentToken(headers.get('authorization')) !== undefined) {
-      await this.resolveActorContext(headers, targetOperationId)
+      await this.resolveActorContext(headers, canonicalTargetOperationId)
+    } else {
+      this.#assertHumanOperationAllowed(actor, canonicalTargetOperationId, { auditDeniedRead: false })
     }
     return actor
   }
@@ -408,18 +426,11 @@ export class IdentityService implements IdentityPort {
     method: string,
     pathname: string,
   ): Promise<ActorContext> {
-    if (parseBearerAgentToken(headers.get('authorization')) !== undefined) {
-      const actor = await this.resolveRequestActor(headers, method, pathname)
-      if (actor.roleCode !== 'administrator') {
-        throw new IdentityError('ROLE_NOT_ALLOWED', 'An administrator role is required')
-      }
-      return actor
+    const actor = await this.resolveRequestActor(headers, method, pathname)
+    if (actor.roleCode !== 'administrator') {
+      throw new IdentityError('ROLE_NOT_ALLOWED', 'An administrator role is required')
     }
-    const session = await this.resolveSessionContext(headers)
-    if (!session.availableRoles.some(role => role.code === 'administrator')) {
-      throw new IdentityError('ROLE_NOT_ALLOWED', 'An administrator account is required')
-    }
-    return session.actor
+    return actor
   }
 
   async resolveAgentCapabilityContext(headers: Headers) {
@@ -681,6 +692,30 @@ export class IdentityService implements IdentityPort {
       revokedAt: row.revoked_at,
       status,
     })
+  }
+
+  #assertHumanOperationAllowed(
+    actor: ActorContext,
+    operationId: string,
+    options: { readonly auditDeniedRead: boolean },
+  ): void {
+    const operation = hisOperationsById.get(operationId)
+    if (operation === undefined) {
+      throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not a recognized HIS operation`)
+    }
+    if (!operation.roles.some(role => role === actor.roleCode)) {
+      if (options.auditDeniedRead && operation.risk === 'read') {
+        try {
+          this.#commands.auditRead(actor, operation.id, { roleCode: actor.roleCode }, 'failed')
+        } catch {
+          // Preserve the original ROLE_NOT_ALLOWED rejection if audit storage is unavailable.
+        }
+      }
+      throw new IdentityError(
+        'ROLE_NOT_ALLOWED',
+        `Operation ${operationId} is not available to Practitioner Role ${actor.roleCode}`,
+      )
+    }
   }
 
   async #administratorSession(

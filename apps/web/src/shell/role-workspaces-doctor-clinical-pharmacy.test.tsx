@@ -14,6 +14,7 @@ import type {
   DoctorCaseDetail,
   DoctorCompletedCaseDetail,
   LaboratoryRequest,
+  SessionContext,
 } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -2614,6 +2615,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       taskId: 'task-doctor-completed-correction-1',
       taskVersion: '2',
     }
+    let activeRoleCode: SessionContext['actor']['roleCode'] = 'outpatient-doctor'
+    const laboratoryCorrectionSequence: Array<{ path: string; practitionerRoleId?: string }> = []
     stubDoctorCompletedCaseLibrary({
       list: {
         items: [{
@@ -2626,6 +2629,29 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         ...pagination(1),
       },
       onRequest: (url, init) => {
+        if (url.pathname === '/api/auth/role' && init?.method === 'POST') {
+          const { practitionerRoleId } = JSON.parse(String(init.body)) as { practitionerRoleId: string }
+          const nextRole = administratorAsDoctorSession.availableRoles.find(item => item.id === practitionerRoleId)
+          if (nextRole === undefined) {
+            return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: 'Unknown role' } }, { status: 403 })
+          }
+          activeRoleCode = nextRole.code
+          laboratoryCorrectionSequence.push({ path: url.pathname, practitionerRoleId })
+          return Response.json({
+            ...administratorAsDoctorSession,
+            actor: {
+              ...administratorAsDoctorSession.actor,
+              locationId: nextRole.locationId,
+              organizationId: nextRole.organizationId,
+              practitionerId: nextRole.practitionerId,
+              practitionerRoleId: nextRole.id,
+              roleCode: nextRole.code,
+            },
+          })
+        }
+        if (url.pathname.startsWith('/api/his/v1/doctor/') && activeRoleCode !== 'outpatient-doctor') {
+          return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: 'Doctor role required' } }, { status: 403 })
+        }
         if (url.pathname === '/api/his/v1/catalogs/clinical') {
           return Response.json({
             diagnoses: [{
@@ -2866,6 +2892,10 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           url.pathname
           === '/api/his/v1/laboratory-requests/laboratory-request-correction-1/reports/diagnostic-report-correction-1/actions/correct'
         ) {
+          if (activeRoleCode !== 'administrator') {
+            return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: 'An administrator role is required' } }, { status: 403 })
+          }
+          laboratoryCorrectionSequence.push({ path: url.pathname })
           laboratoryCorrectionRequest = JSON.parse(String(init?.body))
           const revisedLaboratoryRequest: LaboratoryRequest = {
             ...laboratoryRequest,
@@ -3057,7 +3087,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           results: [{ code: '1988-5', value: 29.1 }],
         },
       })
+      expect(laboratoryCorrectionSequence).toEqual([
+        { path: '/api/auth/role', practitionerRoleId: 'practitioner-role-administrator' },
+        { path: '/api/his/v1/laboratory-requests/laboratory-request-correction-1/reports/diagnostic-report-correction-1/actions/correct' },
+        { path: '/api/auth/role', practitionerRoleId: 'practitioner-role-outpatient-doctor' },
+      ])
     })
+    expect(activeRoleCode).toBe('outpatient-doctor')
 
     await user.click(screen.getByRole('tab', { name: '完诊' }))
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))

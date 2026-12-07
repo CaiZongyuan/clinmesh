@@ -1209,7 +1209,7 @@ describe('outpatient workflow HTTP contract: clinical documents and consultation
       error: {
         correlationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
         code: 'ROLE_NOT_ALLOWED',
-        message: 'The active Practitioner Role cannot perform this action',
+        message: 'Operation encounter.consultation.ask is not available to Practitioner Role registrar',
       },
     })
     const detailResponse = await runtime.app.request(

@@ -1162,27 +1162,47 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
       actorId: 'actor-administrator',
       roleCode: 'outpatient-doctor',
     })
-    const correctionResponse = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${originalRequest.id}/reports/${originalRequest.report.diagnosticReportId}/actions/correct`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${originalRequest.report.diagnosticReportId}`]: originalRequest.report.diagnosticReportVersion,
-          },
-          input: {
-            conclusion: '复核后白细胞计数位于参考范围内。',
-            expectedRequestVersion: originalRequest.version,
-            reason: '复核仪器原始数据后更正白细胞计数。',
-            results: originalRequest.report.results.map(result => ({
-              code: result.code,
-              value: result.code === '6690-2' ? 9.4 : result.value,
-            })),
-          },
-        }),
-        headers: commandHeaders(administratorCookie),
-        method: 'POST',
+    const correctionBody = JSON.stringify({
+      expectedVersions: {
+        [`DiagnosticReport/${originalRequest.report.diagnosticReportId}`]: originalRequest.report.diagnosticReportVersion,
       },
-    )
+      input: {
+        conclusion: '复核后白细胞计数位于参考范围内。',
+        expectedRequestVersion: originalRequest.version,
+        reason: '复核仪器原始数据后更正白细胞计数。',
+        results: originalRequest.report.results.map(result => ({
+          code: result.code,
+          value: result.code === '6690-2' ? 9.4 : result.value,
+        })),
+      },
+    })
+    const correctionPath = `/api/his/v1/laboratory-requests/${originalRequest.id}/reports/${originalRequest.report.diagnosticReportId}/actions/correct`
+    const deniedCorrectionResponse = await runtime.app.request(correctionPath, {
+      body: correctionBody,
+      headers: commandHeaders(administratorCookie),
+      method: 'POST',
+    })
+    expect(deniedCorrectionResponse.status).toBe(403)
+    expect(apiErrorSchema.parse(await deniedCorrectionResponse.json())).toMatchObject({
+      error: { code: 'ROLE_NOT_ALLOWED' },
+    })
+
+    const actingAdministratorResponse = await runtime.app.request('/api/auth/role', {
+      body: JSON.stringify({ practitionerRoleId: 'practitioner-role-administrator' }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: administratorCookie,
+        origin: 'http://localhost',
+      },
+      method: 'POST',
+    })
+    expect(actingAdministratorResponse.status).toBe(200)
+    const correctionResponse = await runtime.app.request(correctionPath, {
+      body: correctionBody,
+      headers: commandHeaders(administratorCookie),
+      method: 'POST',
+    })
+    expect(correctionResponse.status).toBe(200)
     const correction = correctLaboratoryReportResponseSchema.parse(
       await correctionResponse.json(),
     ).data
@@ -1431,7 +1451,7 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
       error: {
         correlationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
         code: 'ROLE_NOT_ALLOWED',
-        message: 'The active Practitioner Role cannot perform this action',
+        message: 'Operation encounter.complete is not available to Practitioner Role cashier',
       },
     })
   })

@@ -626,7 +626,9 @@ it('幂等准备五例专病病例包，保持角色/世代/人工修订/兼容�
   expect(commandReceiptLookupSchema.parse(await receiptRes.json())).toMatchObject({
     idempotencyKey: key, operationId: 'admin.authored-case-pack.prepare', status: 'completed',
   })
-  expect((await s.get('doctor', `/api/his/v1/command-receipts?operationId=admin.authored-case-pack.prepare&idempotencyKey=${encodeURIComponent(key)}`)).status).toBe(404)
+  const doctorReceiptRes = await s.get('doctor', `/api/his/v1/command-receipts?operationId=admin.authored-case-pack.prepare&idempotencyKey=${encodeURIComponent(key)}`)
+  expect(doctorReceiptRes.status).toBe(403)
+  expect(apiErrorSchema.parse(await doctorReceiptRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
   for (const item of first.data.cases) {
     expect(item.case).toMatchObject({ activeBriefRevision: 1, revision: 2, status: 'brief-ready' })
     const revisions = patientPersonaRevisionListSchema.parse(
