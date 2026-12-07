@@ -7,6 +7,7 @@ import {
   CommandConflictError,
   CommandExecutor,
   CommandReceiptNotFoundError,
+  provenanceAgents,
 } from '../src/kernel/index.ts'
 import { AuditQuery } from '../src/kernel/index.ts'
 import { OutboxRepository } from '../src/infrastructure/sqlite/outbox-repository.ts'
@@ -403,6 +404,156 @@ describe('CommandExecutor', () => {
       'AuditEvent',
       new URLSearchParams('_total=accurate'),
     )).toMatchObject({ total: 1 })
+    database.close()
+  })
+
+  it('persists and projects agentGrantId into command receipts, audit logs, FHIR AuditEvent, and Provenance without impersonating practitioners', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-command-agent-grant-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({
+      busyTimeoutMs: 5_000,
+      databasePath: join(directory, 'clinmesh.sqlite'),
+    })
+    applyMigrations(database)
+    const repositoryContext = { epoch: 'epoch-001', workspaceId: 'workspace-001' }
+    new WorkspaceRepository(database).install({
+      ...repositoryContext,
+      scenarioId: 'agent-grant-audit',
+      scenarioRunId: 'run-001',
+      workspaceName: '智能体授权追踪工作区',
+    })
+    const fhirRepository = new FhirRepository(database, {
+      now: () => new Date('2026-12-07T02:00:00.000Z'),
+    })
+    fhirRepository.create(repositoryContext, {
+      resourceType: 'Organization',
+      id: 'organization-clinmesh',
+      name: '合成医院',
+    })
+    fhirRepository.create(repositoryContext, {
+      resourceType: 'Practitioner',
+      id: 'practitioner-outpatient-doctor',
+      name: [{ text: '合成门诊医生' }],
+    })
+    fhirRepository.create(repositoryContext, {
+      resourceType: 'Encounter',
+      id: 'encounter-001',
+      status: 'in-progress',
+    })
+    const executor = new CommandExecutor(database, fhirRepository, {
+      now: () => new Date('2026-12-07T02:00:00.000Z'),
+    })
+    const grantId = '55555555-5555-4555-8555-555555555555'
+    const agentContext = {
+      ...repositoryContext,
+      actorId: 'agent-actor-eval-1',
+      agentGrantId: grantId,
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-outpatient-doctor',
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      roleCode: 'outpatient-doctor',
+      scenarioRunId: 'run-001',
+    }
+
+    const result = executor.execute({
+      context: agentContext,
+      dataSchema: z.object({ provenanceId: z.string().min(1) }),
+      expectedVersions: {},
+      idempotencyKey: 'agent-grant-write-001',
+      input: { note: 'Synthetic evaluation write' },
+      operation: 'encounter.confirm-diagnosis',
+    }, (transaction) => {
+      const provenance = transaction.fhir.createImmutable(agentContext, {
+        resourceType: 'Provenance',
+        id: 'prov-agent-grant-1',
+        recorded: '2026-12-07T02:00:00.000Z',
+        target: [{ reference: 'Encounter/encounter-001' }],
+        agent: provenanceAgents(agentContext, 'Diagnosis confirmer'),
+      })
+      return {
+        data: { provenanceId: provenance.id },
+        effects: [{
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        }],
+      }
+    })
+
+    expect(executor.readReceipt(agentContext, 'encounter.confirm-diagnosis', 'agent-grant-write-001')).toEqual({
+      agentGrantId: grantId,
+      idempotencyKey: 'agent-grant-write-001',
+      operationId: 'encounter.confirm-diagnosis',
+      response: result,
+      status: 'completed',
+    })
+    expect(new AuditQuery(database).list(repositoryContext)).toMatchObject([{
+      actorId: 'agent-actor-eval-1',
+      agentGrantId: grantId,
+      auditId: result.auditId,
+      operation: 'encounter.confirm-diagnosis',
+      outcome: 'success',
+    }])
+
+    const auditEvent = fhirRepository.read(repositoryContext, 'AuditEvent', result.auditId)
+    expect(auditEvent).toMatchObject({
+      agent: [
+        {
+          extension: [{
+            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/agent-grant-id',
+            valueString: grantId,
+          }],
+          requestor: true,
+          type: { text: 'Authenticated actor' },
+          who: {
+            identifier: {
+              system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+              value: 'agent-actor-eval-1',
+            },
+          },
+        },
+        {
+          requestor: false,
+          type: { text: 'Acting practitioner' },
+          who: {
+            identifier: {
+              system: 'https://caizongyuan.github.io/clinmesh/identifier/practitioner',
+              value: 'practitioner-outpatient-doctor',
+            },
+          },
+        },
+      ],
+    })
+
+    const provenance = fhirRepository.read(repositoryContext, 'Provenance', 'prov-agent-grant-1')
+    expect(provenance).toMatchObject({
+      agent: [
+        {
+          extension: [{
+            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/agent-grant-id',
+            valueString: grantId,
+          }],
+          type: { text: 'Authenticated actor' },
+          who: {
+            identifier: {
+              system: 'https://caizongyuan.github.io/clinmesh/identifier/actor',
+              value: 'agent-actor-eval-1',
+            },
+          },
+        },
+        {
+          type: { text: 'Acting practitioner' },
+          who: { reference: 'Practitioner/practitioner-outpatient-doctor' },
+        },
+      ],
+    })
+
+    executor.auditRead(agentContext, 'doctor.case.read', { caseId: 'case-1' }, 'success')
+    expect(new AuditQuery(database).list(repositoryContext)).toMatchObject([
+      { actorId: 'agent-actor-eval-1', agentGrantId: grantId, operation: 'encounter.confirm-diagnosis' },
+      { actorId: 'agent-actor-eval-1', agentGrantId: grantId, operation: 'doctor.case.read' },
+    ])
+
     database.close()
   })
 })

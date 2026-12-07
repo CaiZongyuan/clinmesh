@@ -773,6 +773,7 @@ export const commandReceiptLookupInputSchema = z.object({
 }).strict()
 
 export const commandReceiptLookupSchema = z.object({
+  agentGrantId: z.uuid().optional(),
   idempotencyKey: z.string().min(8).max(128),
   operationId: z.string().min(1).max(128),
   response: z.unknown().optional(),

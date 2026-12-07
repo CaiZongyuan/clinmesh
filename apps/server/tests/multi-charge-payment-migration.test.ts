@@ -96,11 +96,14 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
       '0130_pack-exit-state.sql',
       '0131_disease-pack-activation.sql',
       '0132_drop-dsh-agent-dead-tables.sql',
+      '0133_agent-grant-purpose.sql',
     ])
     preservedTables.forEach((table, index) => expect(database.driver.prepare(`SELECT * FROM ${table}`).all()).toEqual(
       table === 'charge_record'
-        ? (originalRows[index] as Array<Record<string, unknown>>).map(row => ({ ...row, coverage_json: null }))
-        : originalRows[index],
+        ? rowList.parse(originalRows[index]).map(row => ({ ...row, coverage_json: null }))
+        : table === 'command_receipt'
+          ? rowList.parse(originalRows[index]).map(row => ({ ...row, agent_grant_id: null }))
+          : originalRows[index],
     ))
     expect(database.driver.prepare('SELECT * FROM outpatient_refund_preview ORDER BY preview_id').all())
       .toEqual(previews.map(preview => ({ ...preview, charge_item_id: 'charge' })))

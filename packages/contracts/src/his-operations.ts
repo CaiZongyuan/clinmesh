@@ -20,7 +20,9 @@ export {
 export const hisOperationModeSchema = z.enum(['query', 'draft', 'preview', 'command'])
 export const hisOperationRiskSchema = z.enum(['read', 'write', 'high-risk-write'])
 export const hisOperationIdentitySchema = z.enum(['agent', 'human', 'system'])
+export type HisOperationIdentity = z.infer<typeof hisOperationIdentitySchema>
 export const hisOperationWorldSchema = z.enum(['sandbox', 'live'])
+export type HisOperationWorld = z.infer<typeof hisOperationWorldSchema>
 export const hisOperationHandlerOwnerSchema = z.enum([
   'FhirCapabilities',
   'FhirRepository',

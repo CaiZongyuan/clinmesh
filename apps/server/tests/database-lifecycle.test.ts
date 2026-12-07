@@ -291,7 +291,7 @@ describe('SQLite lifecycle', () => {
         '0096_inpatient-drg-followup.sql',
         '0097_model-usage-task-dimensions.sql',
         '0098_inpatient-drg-agent.sql',
-        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql',
+        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })
@@ -469,7 +469,7 @@ describe('SQLite lifecycle', () => {
         '0096_inpatient-drg-followup.sql',
         '0097_model-usage-task-dimensions.sql',
         '0098_inpatient-drg-agent.sql',
-        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql',
+        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })
@@ -2157,7 +2157,7 @@ describe('SQLite lifecycle', () => {
       '0096_inpatient-drg-followup.sql',
       '0097_model-usage-task-dimensions.sql',
       '0098_inpatient-drg-agent.sql',
-      '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql',
+      '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql',
     ])
     expect(existsSync(migrationResult.preMigrationBackup.path)).toBe(true)
     await expect(runDatabaseCli([
@@ -2326,7 +2326,7 @@ describe('SQLite lifecycle', () => {
 
       const preUpgradeHash = canonicalStateHash(legacyDb)
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [dropMigration],
+        applied: [dropMigration, '0133_agent-grant-purpose.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       expect(querySchemaObjects(legacyDb, 'table', deadTables)).toEqual([])
@@ -2366,6 +2366,204 @@ describe('SQLite lifecycle', () => {
       expect(new FhirRepository(restoredDb).read(context, 'Patient', 'patient-drop-0043')).toMatchObject({
         name: [{ text: '合成确定性患者' }],
       })
+    } finally {
+      for (const db of opened) {
+        if (db.driver.open) db.close()
+      }
+    }
+  })
+
+  it('adds grant purpose and nullable agent_grant_id columns with deterministic canonicalStateHash across fresh, upgrade, and backup/restore paths', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-agent-grant-purpose-'))
+    temporaryDirectories.push(directory)
+    const migrationFile = '0133_agent-grant-purpose.sql'
+    const context = { epoch: 'epoch-grant-purpose', workspaceId: 'workspace-grant-purpose' }
+    const fixedTimestamp = '2026-12-07T00:00:00.000Z'
+    const expiresAt = '2026-12-07T01:00:00.000Z'
+    const grantId = '33333333-3333-4333-8333-333333333333'
+    const clientId = '44444444-4444-4444-8444-444444444444'
+    const tokenHash = 'a'.repeat(64)
+    const catalogHash = 'b'.repeat(64)
+    const requestHash = 'c'.repeat(64)
+    const historicalAuditHash = canonicalJsonHash({
+      actorId: 'actor-legacy-doctor',
+      auditId: 'audit-legacy-1',
+      operation: 'patient.create-synthetic',
+      practitionerId: 'practitioner-outpatient-doctor',
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      previousHash: '0'.repeat(64),
+      requestHash,
+      roleCode: 'outpatient-doctor',
+      sequence: 1,
+      timestamp: fixedTimestamp,
+    })
+
+    const tableColumnSchema = z.array(z.object({
+      dflt_value: z.string().nullable(),
+      name: z.string(),
+      notnull: z.number().int(),
+    }))
+    const readColumns = (
+      database: ReturnType<typeof openClinMeshDatabase>,
+      table: 'agent_capability_grant' | 'audit_log' | 'command_receipt',
+    ) => tableColumnSchema.parse(database.driver.pragma(`table_info(${table})`))
+
+    const seedCommonFacts = (database: ReturnType<typeof openClinMeshDatabase>) => {
+      database.driver.prepare(
+        "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000133' WHERE singleton = 1",
+      ).run()
+      database.driver.prepare(`
+        INSERT INTO workspace (workspace_id, name, active_epoch, created_at)
+        VALUES (?, '评测授权迁移确定性验证', ?, ?)
+      `).run(context.workspaceId, context.epoch, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO workspace_epoch (workspace_id, epoch, state, scenario_id, created_at, activated_at)
+        VALUES (?, ?, 'active', 'grant-purpose-contract', ?, ?)
+      `).run(context.workspaceId, context.epoch, fixedTimestamp, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO scenario_run (workspace_id, epoch, scenario_run_id, scenario_id, status, started_at)
+        VALUES (?, ?, 'run-grant-purpose', 'grant-purpose-contract', 'active', ?)
+      `).run(context.workspaceId, context.epoch, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO practitioner_role_binding (
+          workspace_id, practitioner_role_id, practitioner_id, role_code,
+          organization_id, location_id, active
+        ) VALUES (?, 'practitioner-role-outpatient-doctor', 'practitioner-outpatient-doctor',
+          'outpatient-doctor', 'organization-clinmesh', 'location-outpatient-doctor', 1)
+      `).run(context.workspaceId)
+      database.driver.prepare(`
+        INSERT INTO agent_client (
+          workspace_id, agent_client_id, actor_id, name, status, created_by_actor_id, created_at
+        ) VALUES (?, ?, 'agent-legacy-1', 'Legacy agent', 'active', 'actor-administrator', ?)
+      `).run(context.workspaceId, clientId, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO agent_capability_grant (
+          workspace_id, epoch, grant_id, token_hash, agent_client_id,
+          scenario_run_id, practitioner_role_id, catalog_hash, policy_version,
+          expires_at, created_by_actor_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'run-grant-purpose', 'practitioner-role-outpatient-doctor',
+          ?, 1, ?, 'actor-administrator', ?)
+      `).run(context.workspaceId, context.epoch, grantId, tokenHash, clientId, catalogHash, expiresAt, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO agent_grant_operation (workspace_id, epoch, grant_id, operation_id)
+        VALUES (?, ?, ?, 'patient.search')
+      `).run(context.workspaceId, context.epoch, grantId)
+      database.driver.prepare(`
+        INSERT INTO audit_head (workspace_id, epoch, sequence, hash)
+        VALUES (?, ?, 1, ?)
+      `).run(context.workspaceId, context.epoch, historicalAuditHash)
+      database.driver.prepare(`
+        INSERT INTO audit_log (
+          workspace_id, epoch, audit_id, sequence, previous_hash, current_hash,
+          real_timestamp, actor_id, practitioner_id, practitioner_role_id,
+          role_code, scenario_run_id, operation, outcome, request_hash
+        ) VALUES (?, ?, 'audit-legacy-1', 1, ?, ?, ?, 'actor-legacy-doctor',
+          'practitioner-outpatient-doctor', 'practitioner-role-outpatient-doctor',
+          'outpatient-doctor', 'run-grant-purpose', 'patient.create-synthetic', 'success', ?)
+      `).run(context.workspaceId, context.epoch, '0'.repeat(64), historicalAuditHash, fixedTimestamp, requestHash)
+      database.driver.prepare(`
+        INSERT INTO command_receipt (
+          workspace_id, epoch, actor_id, practitioner_role_id, operation, idempotency_key,
+          request_hash, status, response_json, created_at, updated_at
+        ) VALUES (?, ?, 'actor-legacy-doctor', 'practitioner-role-outpatient-doctor',
+          'patient.create-synthetic', 'legacy-receipt-key-1', ?, 'completed',
+          '{"auditId":"audit-legacy-1"}', ?, ?)
+      `).run(context.workspaceId, context.epoch, requestHash, fixedTimestamp, fixedTimestamp)
+    }
+
+    const freshPath = join(directory, 'fresh.sqlite')
+    const legacyPath = join(directory, 'legacy.sqlite')
+    const backupPath = join(directory, 'backup.sqlite')
+    const restoredPath = join(directory, 'restored.sqlite')
+    const legacyMigrationDirectory = join(directory, 'pre-0133-migrations')
+    await mkdir(legacyMigrationDirectory)
+    const preMigrations = (await readdir(join(process.cwd(), 'drizzle')))
+      .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file) && file < migrationFile)
+      .toSorted()
+    await Promise.all(preMigrations.map(file => copyFile(
+      join(process.cwd(), 'drizzle', file),
+      join(legacyMigrationDirectory, file),
+    )))
+
+    const opened: Array<ReturnType<typeof openClinMeshDatabase>> = []
+    try {
+      // Path 1: Fresh database
+      const freshDb = openClinMeshDatabase({ databasePath: freshPath, busyTimeoutMs: 5_000 })
+      opened.push(freshDb)
+      const freshMigration = applyMigrations(freshDb)
+      expect(freshMigration.schemaVersion).toBe(expectedSchemaVersion())
+      expect(freshMigration.applied).toContain(migrationFile)
+      expect(readColumns(freshDb, 'agent_capability_grant')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ dflt_value: "'assist'", name: 'purpose', notnull: 1 }),
+      ]))
+      expect(readColumns(freshDb, 'command_receipt')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'agent_grant_id', notnull: 0 }),
+      ]))
+      expect(readColumns(freshDb, 'audit_log')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'agent_grant_id', notnull: 0 }),
+      ]))
+      seedCommonFacts(freshDb)
+      expect(() => freshDb.driver.prepare(`
+        UPDATE agent_capability_grant SET purpose = 'invalid' WHERE grant_id = ?
+      `).run(grantId)).toThrow(/CHECK constraint failed/)
+      const freshHash = canonicalStateHash(freshDb)
+      freshDb.close()
+
+      // Path 2: Pre-0133 legacy database upgraded to latest
+      const legacyDb = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
+      opened.push(legacyDb)
+      expect(applyMigrations(legacyDb, legacyMigrationDirectory).schemaVersion).toBe(preMigrations.length)
+      expect(readColumns(legacyDb, 'agent_capability_grant').map(column => column.name)).not.toContain('purpose')
+      expect(readColumns(legacyDb, 'command_receipt').map(column => column.name)).not.toContain('agent_grant_id')
+      expect(readColumns(legacyDb, 'audit_log').map(column => column.name)).not.toContain('agent_grant_id')
+      seedCommonFacts(legacyDb)
+
+      expect(applyMigrations(legacyDb)).toEqual({
+        applied: [migrationFile],
+        schemaVersion: expectedSchemaVersion(),
+      })
+      expect(z.object({ purpose: z.string() }).parse(legacyDb.driver.prepare(`
+        SELECT purpose FROM agent_capability_grant WHERE grant_id = ?
+      `).get(grantId))).toEqual({ purpose: 'assist' })
+      expect(z.object({ agent_grant_id: z.string().nullable() }).parse(legacyDb.driver.prepare(`
+        SELECT agent_grant_id FROM command_receipt WHERE idempotency_key = 'legacy-receipt-key-1'
+      `).get())).toEqual({ agent_grant_id: null })
+      expect(z.object({
+        agent_grant_id: z.string().nullable(),
+        current_hash: z.string(),
+      }).parse(legacyDb.driver.prepare(`
+        SELECT agent_grant_id, current_hash FROM audit_log WHERE audit_id = 'audit-legacy-1'
+      `).get())).toEqual({
+        agent_grant_id: null,
+        current_hash: historicalAuditHash,
+      })
+      const upgradedHash = canonicalStateHash(legacyDb)
+      expect(upgradedHash).toBe(freshHash)
+
+      // Path 3: Backup and restore from upgraded database
+      expect(await backupDatabase(legacyDb, backupPath)).toMatchObject({
+        canonicalStateHash: upgradedHash,
+        integrity: 'ok',
+        schemaVersion: expectedSchemaVersion(),
+      })
+      expect(await restoreDatabase({
+        authorityDatabasePath: legacyPath,
+        backupPath,
+        busyTimeoutMs: 5_000,
+        destinationPath: restoredPath,
+        expectedSchemaVersion: expectedSchemaVersion(),
+      })).toMatchObject({
+        canonicalStateHash: upgradedHash,
+        integrity: 'ok',
+        schemaVersion: expectedSchemaVersion(),
+      })
+
+      const restoredDb = openClinMeshDatabase({ databasePath: restoredPath, busyTimeoutMs: 5_000 })
+      opened.push(restoredDb)
+      expect(canonicalStateHash(restoredDb)).toBe(freshHash)
+      expect(z.object({ purpose: z.string() }).parse(restoredDb.driver.prepare(`
+        SELECT purpose FROM agent_capability_grant WHERE grant_id = ?
+      `).get(grantId))).toEqual({ purpose: 'assist' })
     } finally {
       for (const db of opened) {
         if (db.driver.open) db.close()

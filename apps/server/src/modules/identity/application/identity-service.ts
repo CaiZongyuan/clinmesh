@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
 import {
-  getHisOperation,
   listHisOperations,
   matchHisOperation,
   type HisOperationDefinition,
+  type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
 import {
   agentCapabilityContextSchema,
@@ -29,6 +29,7 @@ import {
   computeOperationCatalogHash,
   evaluateAgentGrantStatus,
   hashAgentToken,
+  isAgentGrantOperationIdentityAllowed,
   parseBearerAgentToken,
   syntheticAccounts,
 } from '../domain/accounts.ts'
@@ -38,6 +39,7 @@ import {
 } from '../infra/better-auth-adapter.ts'
 import {
   IdentityRepository,
+  type ActiveAgentTokenRow,
   type AgentClientRow,
   type AgentGrantBaseRow,
 } from '../infra/identity-repository.ts'
@@ -52,9 +54,13 @@ export interface IdentityServiceOptions {
   authBaseUrl: string
   authSecret: string
   commands: CommandExecutor
+  /** Current world override for tests; defaults to `'sandbox'` in W0. */
+  currentWorld?: HisOperationWorld
   fhir?: FhirRepository
   workspaces?: WorkspaceRepository
   now?: () => Date
+  /** Test-only operation catalog override for unit-testing world/identity policy rules. */
+  operations?: readonly HisOperationDefinition[]
   /** Test-only password hasher override; omitted in production and auth-security tests to preserve standard scrypt. */
   passwordHasher?: BetterAuthPasswordHasher
   trustedOrigins: string[]
@@ -74,10 +80,6 @@ interface ResolvedRoleEntry {
   readonly scenarioRunId: string
   readonly workspaceId: string
 }
-
-const hisOperationsById: ReadonlyMap<string, HisOperationDefinition> = new Map(
-  listHisOperations().map(operation => [operation.id, operation]),
-)
 
 function parseResourceJson(raw: string | undefined): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined
@@ -100,8 +102,11 @@ export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
+  readonly #currentWorld: HisOperationWorld
   readonly #fhir: FhirRepository
   readonly #now: () => Date
+  readonly #operations: readonly HisOperationDefinition[]
+  readonly #operationsById: ReadonlyMap<string, HisOperationDefinition>
   readonly #repository: IdentityRepository
   readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
@@ -112,7 +117,10 @@ export class IdentityService implements IdentityPort {
     this.#workspaces = options.workspaces ?? new WorkspaceRepository(database)
     this.#fhir = options.fhir ?? new FhirRepository(database, options.now === undefined ? {} : { now: options.now })
     this.#commands = options.commands
-    this.#catalogHash = computeOperationCatalogHash()
+    this.#currentWorld = options.currentWorld ?? 'sandbox'
+    this.#operations = options.operations ?? listHisOperations()
+    this.#operationsById = new Map(this.#operations.map(operation => [operation.id, operation]))
+    this.#catalogHash = computeOperationCatalogHash(options.operations)
     this.#now = options.now ?? (() => new Date())
     this.#trustedOrigin = options.trustedOrigins[0] ?? new URL(options.authBaseUrl).origin
     this.#trustedOrigins = new Set(options.trustedOrigins)
@@ -158,8 +166,10 @@ export class IdentityService implements IdentityPort {
     const authorized = this.#repository.isActorContextAuthorized({
       catalogHash: this.#catalogHash,
       context,
+      currentWorld: this.#currentWorld,
       nowIso: this.#now().toISOString(),
       operations,
+      operationsCatalog: this.#operations,
       workspacePolicyVersion: workspace.policyVersion,
     })
     return authorized ? 'active' : 'inactive'
@@ -254,15 +264,34 @@ export class IdentityService implements IdentityPort {
     if (role === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The Practitioner Role is not granted to this administrator')
     }
+    const purpose = input.purpose ?? 'assist'
+    if (purpose === 'evaluation' && this.#currentWorld !== 'sandbox') {
+      throw new IdentityError(
+        'EVALUATION_GRANT_NOT_ALLOWED',
+        'Evaluation Agent Grants are only allowed in the sandbox world',
+      )
+    }
     const requestedOperations = [...new Set(input.operationIds)]
     const operationIds = [...new Set([
       ...requestedOperations,
-      ...(requestedOperations.some(operationId => getHisOperation(operationId).mode !== 'query')
+      ...(requestedOperations.some(operationId => this.#requireOperation(operationId).mode !== 'query')
         ? ['command.receipt.get']
         : []),
     ])].toSorted()
     for (const operationId of operationIds) {
-      const operation = getHisOperation(operationId)
+      const operation = this.#requireOperation(operationId)
+      if (!operation.worlds.includes(this.#currentWorld)) {
+        throw new IdentityError(
+          'OPERATION_WORLD_NOT_ALLOWED',
+          `Operation ${operationId} is not available in the ${this.#currentWorld} world`,
+        )
+      }
+      if (!isAgentGrantOperationIdentityAllowed(operation, purpose, this.#currentWorld)) {
+        throw new IdentityError(
+          'OPERATION_IDENTITY_NOT_ALLOWED',
+          `Operation ${operationId} is not allowed for ${purpose} Agent Grants`,
+        )
+      }
       if (!operation.roles.includes(role.code)) {
         throw new IdentityError(
           'OPERATION_NOT_ALLOWED',
@@ -279,7 +308,7 @@ export class IdentityService implements IdentityPort {
       dataSchema: agentCapabilityGrantSchema,
       expectedVersions: {},
       idempotencyKey,
-      input: { ...input, operationIds },
+      input: { ...input, operationIds, purpose },
       operation: 'agent-grant.create',
       replay: 'reject',
       storedResponse: response => ({
@@ -290,6 +319,7 @@ export class IdentityService implements IdentityPort {
           grantId: response.data.grantId,
           operationIds: response.data.operationIds,
           practitionerRoleId: response.data.practitionerRoleId,
+          purpose: response.data.purpose,
         },
       }),
     }, () => {
@@ -308,6 +338,7 @@ export class IdentityService implements IdentityPort {
         operationIds,
         policyVersion: workspace.policyVersion,
         practitionerRoleId: input.practitionerRoleId,
+        purpose,
         scenarioRunId: session.actor.scenarioRunId,
         tokenHash: hashAgentToken(token),
         workspaceId: session.actor.workspaceId,
@@ -319,6 +350,7 @@ export class IdentityService implements IdentityPort {
           grantId,
           operationIds,
           practitionerRoleId: input.practitionerRoleId,
+          purpose,
           token,
         },
         effects: [{ kind: 'created' as const, reference: `AgentGrant/${grantId}`, versionId: '1' }],
@@ -348,26 +380,11 @@ export class IdentityService implements IdentityPort {
       this.#assertHumanOperationAllowed(actor, operationId, { auditDeniedRead: true })
       return actor
     }
-    const row = this.#repository.findActiveAgentTokenGrant(hashAgentToken(token))
-    if (row === undefined) {
-      throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
-    }
-    const workspace = this.#workspaces.getWorkspaceState(row.workspace_id)
-    const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id)
-    if (
-      workspace === undefined
-      || runStatus !== 'active'
-      || row.expires_at <= this.#now().toISOString()
-      || workspace.activeEpoch !== row.epoch
-      || row.catalog_hash !== this.#catalogHash
-      || row.policy_version !== workspace.policyVersion
-    ) {
-      throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
-    }
+    const row = this.#resolveValidatedAgentToken(token)
     if (!this.#repository.hasAgentGrantOperation(row.workspace_id, row.epoch, row.grant_id, operationId)) {
       throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not allowed by this Agent Grant`)
     }
-    const operation = getHisOperation(operationId)
+    const operation = this.#requireOperation(operationId)
     if (!operation.roles.includes(row.role_code)) {
       throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not available to this role`)
     }
@@ -438,27 +455,34 @@ export class IdentityService implements IdentityPort {
     if (token === undefined) {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'A valid Agent Capability Grant is required')
     }
-    const row = this.#repository.findAgentContextGrant(hashAgentToken(token))
-    if (row === undefined) {
-      throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
-    }
+    const row = this.#resolveValidatedAgentToken(token)
     const operationIds = this.#repository.listAgentGrantOperationIds(
       row.workspace_id,
       row.epoch,
       row.grant_id,
     )
-    const { agentGrantId, ...actor } = await this.resolveActorContext(headers, operationIds[0]!)
     return agentCapabilityContextSchema.parse({
-      actor,
+      actor: {
+        actorId: row.actor_id,
+        epoch: row.epoch,
+        locationId: row.location_id,
+        organizationId: row.organization_id,
+        practitionerId: row.practitioner_id,
+        practitionerRoleId: row.practitioner_role_id,
+        roleCode: row.role_code,
+        scenarioRunId: row.scenario_run_id,
+        workspaceId: row.workspace_id,
+      },
       agent: {
         agentClientId: row.agent_client_id,
-        name: row.name,
+        name: row.client_name,
       },
       grant: {
         expiresAt: row.expires_at,
-        grantId: agentGrantId,
+        grantId: row.grant_id,
         operationIds,
         policyVersion: row.policy_version,
+        purpose: row.purpose,
       },
     })
   }
@@ -673,11 +697,13 @@ export class IdentityService implements IdentityPort {
       activeEpoch: workspace?.activeEpoch ?? null,
       catalogHash: row.catalog_hash,
       clientStatus: row.client_status,
+      currentWorld: this.#currentWorld,
       expectedCatalogHash: this.#catalogHash,
       expiresAt: row.expires_at,
       grantEpoch: row.epoch,
       nowIso: this.#now().toISOString(),
       policyVersion: row.policy_version,
+      purpose: row.purpose,
       revokedAt: row.revoked_at,
       runStatus,
       workspacePolicyVersion: workspace?.policyVersion ?? -1,
@@ -689,9 +715,38 @@ export class IdentityService implements IdentityPort {
       grantId: row.grant_id,
       operationIds: this.#repository.listAgentGrantOperationIds(row.workspace_id, row.epoch, row.grant_id),
       practitionerRoleId: row.practitioner_role_id,
+      purpose: row.purpose,
       revokedAt: row.revoked_at,
       status,
     })
+  }
+
+  #resolveValidatedAgentToken(token: string): ActiveAgentTokenRow {
+    const row = this.#repository.findActiveAgentTokenGrant(hashAgentToken(token))
+    if (row === undefined) {
+      throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
+    }
+    const workspace = this.#workspaces.getWorkspaceState(row.workspace_id)
+    const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id)
+    if (
+      workspace === undefined
+      || runStatus !== 'active'
+      || row.expires_at <= this.#now().toISOString()
+      || workspace.activeEpoch !== row.epoch
+      || row.catalog_hash !== this.#catalogHash
+      || row.policy_version !== workspace.policyVersion
+    ) {
+      throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
+    }
+    return row
+  }
+
+  #requireOperation(operationId: string): HisOperationDefinition {
+    const operation = this.#operationsById.get(operationId)
+    if (operation === undefined) {
+      throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not a recognized HIS operation`)
+    }
+    return operation
   }
 
   #assertHumanOperationAllowed(
@@ -699,7 +754,7 @@ export class IdentityService implements IdentityPort {
     operationId: string,
     options: { readonly auditDeniedRead: boolean },
   ): void {
-    const operation = hisOperationsById.get(operationId)
+    const operation = this.#operationsById.get(operationId)
     if (operation === undefined) {
       throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not a recognized HIS operation`)
     }

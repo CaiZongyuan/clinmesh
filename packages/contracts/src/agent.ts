@@ -26,12 +26,16 @@ export const createAgentClientInputSchema = z.object({
   name: z.string().trim().min(2).max(100),
 }).strict()
 
+export const agentCapabilityGrantPurposeSchema = z.enum(['assist', 'evaluation'])
+export type AgentCapabilityGrantPurpose = z.infer<typeof agentCapabilityGrantPurposeSchema>
+
 export const agentCapabilityGrantSchema = z.object({
   agentClientId: z.uuid(),
   expiresAt: z.iso.datetime({ offset: true }),
   grantId: z.uuid(),
   operationIds: z.array(hisOperationIdSchema).min(1),
   practitionerRoleId: z.string().min(1),
+  purpose: agentCapabilityGrantPurposeSchema,
   token: z.string().regex(/^cma_[a-f0-9]{40}$/),
 }).strict()
 
@@ -42,6 +46,7 @@ export const agentCapabilityGrantViewSchema = z.object({
   grantId: z.uuid(),
   operationIds: z.array(hisOperationIdSchema).min(1),
   practitionerRoleId: z.string().min(1),
+  purpose: agentCapabilityGrantPurposeSchema,
   revokedAt: z.iso.datetime({ offset: true }).nullable(),
   status: z.enum(['active', 'expired', 'invalidated', 'revoked']),
 }).strict()
@@ -54,6 +59,7 @@ export const createAgentCapabilityGrantInputSchema = z.object({
   agentClientId: z.uuid(),
   operationIds: z.array(hisOperationIdSchema).min(1),
   practitionerRoleId: z.string().min(1),
+  purpose: agentCapabilityGrantPurposeSchema.default('assist'),
   ttlSeconds: z.number().int().min(60).max(86_400),
 }).strict()
 
@@ -84,5 +90,6 @@ export const agentCapabilityContextSchema = z.object({
     grantId: z.uuid(),
     operationIds: z.array(hisOperationIdSchema).min(1),
     policyVersion: z.number().int().positive(),
+    purpose: agentCapabilityGrantPurposeSchema,
   }).strict(),
 }).strict()

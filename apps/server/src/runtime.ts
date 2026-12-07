@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
+import type { HisOperationWorld } from '@clinmesh/contracts/his-operations'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
@@ -176,6 +177,8 @@ export interface CreateClinMeshRuntimeOptions {
   authBaseUrl: string
   authSecret: string
   autoDispatchIntervalMs?: number
+  /** Current world override for tests; defaults to `'sandbox'` in W0. */
+  currentWorld?: HisOperationWorld
   cursorSecret: string
   dataGovernance?: {
     readonly catalogDatabasePath?: string
@@ -797,6 +800,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       authBaseUrl: options.authBaseUrl,
       authSecret: options.authSecret,
       commands,
+      ...(options.currentWorld === undefined ? {} : { currentWorld: options.currentWorld }),
       ...clockOptions,
       ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
       trustedOrigins: options.trustedOrigins,
