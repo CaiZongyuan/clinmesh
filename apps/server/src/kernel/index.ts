@@ -4,6 +4,31 @@ export {
 } from './audit-query.ts'
 
 export {
+  BusinessClockError,
+  DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS,
+  SqliteEpochClockStateStore,
+  VirtualBusinessClock,
+  WallBusinessClock,
+  createBusinessClock,
+  createEpochClockStateStore,
+  type BusinessClock,
+  type BusinessClockAdvanceResult,
+  type BusinessClockContext,
+  type BusinessClockErrorCode,
+  type BusinessClockMode,
+  type BusinessClockOptions,
+  type BusinessClockStateStore,
+  type BusinessClockTickEvent,
+  type BusinessClockTickListener,
+  type DueScanInput,
+  type DueScanner,
+  type EpochClockState,
+  type SeedEpochClockStateInput,
+  type VirtualBusinessClockOptions,
+  type WallBusinessClockOptions,
+} from './business-clock.ts'
+
+export {
   canonicalJsonHash,
 } from './canonical-json.ts'
 

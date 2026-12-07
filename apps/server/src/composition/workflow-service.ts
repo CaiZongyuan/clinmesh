@@ -7,6 +7,7 @@ import type { GuidelineCorpus } from '../infrastructure/sqlite/guideline-corpus.
 import {
   CommandReceiptNotFoundError,
   type ActorContext,
+  type BusinessClock,
   type CommandEffect,
   type CommandExecutor,
   type CommandTransaction,
@@ -152,6 +153,7 @@ export class WorkflowService {
   readonly diagnosticsOutpatientHost: DiagnosticsOutpatientHostPort
   readonly diagnosticsEvents: DiagnosticsEventPublisher
   readonly pharmacyRepository: PharmacyRepository
+  readonly businessClock: BusinessClock
   readonly pharmacyContextPort: PharmacyContextPort
   readonly pharmacyEvents: PharmacyEventPublisher
   readonly #prescriptions: OutpatientPrescriptionService
@@ -178,6 +180,7 @@ export class WorkflowService {
     fhir: FhirRepository,
     commands: CommandExecutor,
     options: {
+      businessClock?: BusinessClock
       createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory
       diseasePacks?: readonly unknown[]
       diseasePackDirs?: readonly string[]
@@ -208,8 +211,9 @@ export class WorkflowService {
   ) {
     this.#commands = commands
     this.#now = options.now ?? (() => new Date())
+    this.businessClock = options.businessClock ?? commands.businessClock
     const billingRepository = new BillingRepository(database)
-    const billingContextPort = createBillingContextAdapter(database)
+    const billingContextPort = createBillingContextAdapter(database, this.businessClock)
     const billingOutpatientContext = createBillingOutpatientContextAdapter(database)
     const billingSimulator = createBillingSimulatorAdapter(database)
     this.#payments = new PaymentLedger(billingRepository)
@@ -227,13 +231,14 @@ export class WorkflowService {
 
     // 1. Diagnostics & Billing shared kernels
     this.diagnosticsRepository = new DiagnosticsRepository(database)
-    this.diagnosticsContextPort = createDiagnosticsContextAdapter(database)
+    this.diagnosticsContextPort = createDiagnosticsContextAdapter(database, this.businessClock)
     this.diagnosticsEvents = new DiagnosticsEventPublisher()
     const diagnosticsBilling = createDiagnosticsBillingAdapter(
       database,
       fhir,
       this.#outpatientBilling,
       () => this.#billingInvestigationPort,
+      this.businessClock,
     )
     this.#requests = new ClinicalRequestKernel({
       repository: this.diagnosticsRepository,
@@ -245,6 +250,7 @@ export class WorkflowService {
     // 2. Outpatient module repositories, context & standalone L2 ports (upgraded via attachRuntimePorts in runtime.ts)
     const outpatientEvents = new OutpatientEventPublisher()
     const outpatientExternalContext = createOutpatientExternalContextAdapter(database, {
+      businessClock: this.businessClock,
       getInpatientPort: () => this.#inpatientPort,
     })
     const outpatientCatalog = createOutpatientCatalogAdapter(hospitalCatalogRepository, options.referenceData)
@@ -437,12 +443,13 @@ export class WorkflowService {
       requests: this.#requests,
     })
     this.pharmacyRepository = new PharmacyRepository(database)
-    this.pharmacyContextPort = createPharmacyContextAdapter(database)
+    this.pharmacyContextPort = createPharmacyContextAdapter(database, this.businessClock)
     this.pharmacyEvents = new PharmacyEventPublisher()
     const pharmacyBilling = createPharmacyBillingAdapter(
       database,
       fhir,
       () => this.#billingPharmacyPort,
+      this.businessClock,
     )
     const pharmacyOutpatientContext = createPharmacyOutpatientContextAdapter(
       database,

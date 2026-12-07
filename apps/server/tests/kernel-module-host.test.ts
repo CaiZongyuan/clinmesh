@@ -89,6 +89,7 @@ describe('table-ownership manifest', () => {
 
   it('resolves exact table owners including all 19 reconciled owners, drg-cn sub-capability, runtime tables, and pi_* prefix', () => {
     expect(getTableOwner('workspace')).toBe('kernel')
+    expect(getTableOwner('scenario_epoch_state')).toBe('kernel')
     expect(getTableOwner('schema_migration')).toBe('kernel')
     expect(getTableOwner('USER')).toBe('identity')
     expect(getTableOwner('outpatient_case')).toBe('outpatient')

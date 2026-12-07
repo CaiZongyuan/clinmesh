@@ -3,7 +3,12 @@ import type { JsonChatCompletionsProvider } from '../infrastructure/ai/openai-ch
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import { FhirRepository, type RepositoryContext } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceContextError, WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
-import { CommandTransaction, type ActorContext } from '../kernel/index.ts'
+import {
+  CommandTransaction,
+  createBusinessClock,
+  type ActorContext,
+  type BusinessClock,
+} from '../kernel/index.ts'
 import {
   modelTaskOutcomeUnknown,
   ModelUsageControlError,
@@ -18,7 +23,6 @@ import {
   pciSelectionAlternatives,
   pciSelectionEvidence,
   pciSelectionEvidencePackage,
-  ScenarioRepository,
 } from '../modules/case-simulation/index.ts'
 import type {
   CdsInpatientDataPort,
@@ -129,9 +133,10 @@ function createStandalonePortProxy<T extends object>(portName: string, partial: 
 export function createInpatientExternalContextAdapter(
   database: ClinMeshDatabase,
   fhir: FhirRepository,
+  businessClock?: BusinessClock,
 ): InpatientExternalContextPort {
   const workspaces = new WorkspaceRepository(database)
-  const scenarioRepo = new ScenarioRepository(database)
+  const clock = businessClock ?? createBusinessClock({ mode: 'virtual', database })
   return {
     assertWorkspaceActive(context) {
       workspaces.assertActive(context, context.scenarioRunId)
@@ -142,15 +147,24 @@ export function createInpatientExternalContextAdapter(
     },
 
     virtualTime(context) {
-      return z.object({ virtual_time: z.iso.datetime({ offset: true }) }).parse(
-        database.driver.prepare(
-          'SELECT virtual_time FROM scenario_epoch_state WHERE workspace_id = ? AND epoch = ?',
-        ).get(context.workspaceId, context.epoch),
-      ).virtual_time
+      return clock.now({
+        workspaceId: context.workspaceId,
+        epoch: context.epoch,
+      })
     },
 
-    advanceVirtualTimeClock(context, targetIso, changed) {
-      return scenarioRepo.advanceVirtualTimeClock(context, targetIso, changed)
+    advanceVirtualTimeClock(context, targetIso, _changed) {
+      const scenarioRunId = 'scenarioRunId' in context && typeof context.scenarioRunId === 'string'
+        ? context.scenarioRunId
+        : undefined
+      return clock.advanceTo(
+        {
+          workspaceId: context.workspaceId,
+          epoch: context.epoch,
+          ...(scenarioRunId === undefined ? {} : { scenarioRunId }),
+        },
+        targetIso,
+      ).clockRevision
     },
 
     findSyntheticCaseMaterializationIds(context, patientId, sourceEncounterId) {

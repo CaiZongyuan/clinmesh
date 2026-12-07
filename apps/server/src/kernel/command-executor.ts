@@ -11,6 +11,7 @@ import {
   type RepositoryContext,
 } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
+import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from './business-clock.ts'
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
@@ -118,6 +119,7 @@ interface EnqueueInput {
 }
 
 interface CommandExecutorOptions {
+  businessClock?: BusinessClock
   now?: () => Date
 }
 
@@ -145,10 +147,6 @@ const receiptLookupRowSchema = z.object({
   response_json: z.string().nullable(),
   status: z.enum(['completed', 'executing']),
 })
-
-const virtualTimeRowSchema = z.object({
-  virtual_time: z.iso.datetime({ offset: true }),
-}).strict()
 
 const storedCommandResponseSchema = z.object({
   auditId: z.string().min(1),
@@ -278,6 +276,7 @@ export class CommandExecutor {
     this.#listeners.add(listener)
     return () => { this.#listeners.delete(listener) }
   }
+  readonly #businessClock: BusinessClock
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
   readonly #now: () => Date
@@ -288,10 +287,15 @@ export class CommandExecutor {
     fhir: FhirRepository,
     options: CommandExecutorOptions = {},
   ) {
+    this.#businessClock = options.businessClock ?? createBusinessClock({ mode: 'virtual', database })
     this.#database = database
     this.#fhir = fhir
     this.#now = options.now ?? (() => new Date())
     this.#workspaces = new WorkspaceRepository(database)
+  }
+
+  get businessClock(): BusinessClock {
+    return this.#businessClock
   }
 
   auditRead(context: ActorContext, operation: string, input: unknown, outcome: 'failed' | 'success'): void {
@@ -432,7 +436,15 @@ export class CommandExecutor {
     ] as const
     const now = this.#now().toISOString()
 
+    const virtualClock = this.#businessClock instanceof VirtualBusinessClock
+      ? this.#businessClock
+      : undefined
+    let tickScopeOpen = false
     this.#database.driver.exec('BEGIN IMMEDIATE')
+    if (virtualClock !== undefined) {
+      virtualClock.beginTransactionTickScope()
+      tickScopeOpen = true
+    }
     try {
       const existing = invocation.idempotencyScope === 'workspace'
         ? this.#database.driver.prepare(`
@@ -468,6 +480,10 @@ export class CommandExecutor {
           data: invocation.dataSchema,
         }).parse(JSON.parse(existing.response_json))
         this.#database.driver.exec('COMMIT')
+        if (tickScopeOpen) {
+          tickScopeOpen = false
+          virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+        }
         return response
       }
 
@@ -581,6 +597,10 @@ export class CommandExecutor {
         ...receiptKey,
       )
       this.#database.driver.exec('COMMIT')
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+      }
       for (const callback of onCommitCallbacks) {
         // Best-effort post-commit hooks cannot turn a committed Command into a failure.
         try {
@@ -596,6 +616,10 @@ export class CommandExecutor {
       return response
     } catch (error) {
       if (this.#database.driver.inTransaction) this.#database.driver.exec('ROLLBACK')
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.rollbackTransactionTickScope()
+      }
       this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
       if (
         error instanceof ExpectedVersionConflictError
@@ -855,13 +879,10 @@ export class CommandExecutor {
     outcome: 'failed' | 'success',
     requestId?: string,
   ): string {
-    const virtualTime = virtualTimeRowSchema.optional().parse(
-      this.#database.driver.prepare(`
-        SELECT virtual_time FROM scenario_epoch_state
-        WHERE workspace_id = ? AND epoch = ?
-      `).get(context.workspaceId, context.epoch),
-    )
-    const virtualTimestamp = virtualTime?.virtual_time ?? timestamp
+    const virtualTimestamp = this.#businessClock.tryNow({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+    }) ?? timestamp
     const row = this.#database.driver.prepare(`
       SELECT COALESCE(MAX(sequence), 0) AS sequence
       FROM action_trace

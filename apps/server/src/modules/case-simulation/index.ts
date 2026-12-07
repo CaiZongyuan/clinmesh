@@ -188,8 +188,8 @@ export {
 // ── Infra Repositories (strictly 22 `case-simulation`-owned tables) ─────────
 export {
   ScenarioRepository,
+  type ScenarioDefinitionRecord,
   type ScenarioDefinitionSeedRow,
-  type ScenarioEpochStateWithDefinitionRow,
 } from './infra/scenario-repository.ts'
 export {
   SyntheticCaseRepository,

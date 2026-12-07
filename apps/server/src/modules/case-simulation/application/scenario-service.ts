@@ -9,12 +9,17 @@ import { z } from 'zod'
 import {
   CommandExecutor,
   OutboxRepository,
+  VirtualBusinessClock,
   WorkspaceRepository,
+  createEpochClockStateStore,
   type ActorContext,
+  type BusinessClock,
+  type BusinessClockStateStore,
   type ClinMeshDatabase,
   type CommandResponse,
   type CommandTransaction,
   type DomainEventBus,
+  type EpochClockState,
   type FhirRepository,
 } from '../../../kernel/index.ts'
 import {
@@ -35,7 +40,7 @@ import {
 } from '../domain/reference-coding-package.ts'
 import {
   ScenarioRepository,
-  type ScenarioEpochStateWithDefinitionRow,
+  type ScenarioDefinitionRecord,
 } from '../infra/scenario-repository.ts'
 import {
   SCENARIO_EPOCH_RESET_EVENT,
@@ -290,6 +295,8 @@ export interface ReplaySyntheticCasesInput {
 }
 
 export interface ScenarioServiceOptions {
+  businessClock?: BusinessClock
+  clockState?: BusinessClockStateStore
   hospitalCatalog?: HospitalCatalogPort
   hospitalCatalogRepository?: HospitalCatalogRepository
   outboxRepository?: OutboxRepository
@@ -317,6 +324,8 @@ type HospitalBaselineSource =
 
 export class ScenarioService {
   readonly #baselineSource: HospitalBaselineSource
+  readonly #businessClock: BusinessClock
+  readonly #clockState: BusinessClockStateStore
   readonly #commands: CommandExecutor
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
@@ -345,6 +354,12 @@ export class ScenarioService {
     this.#commands = commands
     this.#database = database
     this.#fhir = fhir
+    const defaultClock = options.businessClock ?? commands.businessClock
+    this.#businessClock = defaultClock
+    this.#clockState = options.clockState
+      ?? (defaultClock instanceof VirtualBusinessClock
+        ? defaultClock.state
+        : createEpochClockStateStore(database))
     this.#medicationProducts = medicationProducts
     this.#medicalServices = medicalServices
     this.#valueSetEntries = valueSetEntries
@@ -406,7 +421,7 @@ export class ScenarioService {
   }): void {
     this.#installDefinitions()
     const activeEpoch = this.#workspaceRepo.getWorkspaceState(input.workspaceId)?.activeEpoch ?? null
-    const existingEpoch = activeEpoch !== null && this.#scenarioRepo.hasEpochState(input.workspaceId, activeEpoch)
+    const existingEpoch = activeEpoch !== null && this.#clockState.hasEpochState(input.workspaceId, activeEpoch)
       ? activeEpoch
       : undefined
     if (existingEpoch !== undefined) {
@@ -464,11 +479,11 @@ export class ScenarioService {
   }
 
   virtualTime(context: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>): string {
-    const value = this.#scenarioRepo.findVirtualTime(
-      context.workspaceId,
-      context.epoch,
-      context.scenarioRunId,
-    )
+    const value = this.#businessClock.tryNow({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      scenarioRunId: context.scenarioRunId,
+    })
     if (value === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
@@ -484,15 +499,19 @@ export class ScenarioService {
     if (runStatus === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
-    const row = this.#scenarioRepo.findEpochStateWithDefinition(
-      context.workspaceId,
-      context.epoch,
-      context.scenarioRunId,
-    )
-    if (row === undefined) {
+    const epochState = this.#clockState.readEpochState({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      scenarioRunId: context.scenarioRunId,
+    })
+    if (epochState === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
-    return this.#mapState(row, runStatus)
+    const definition = this.#scenarioRepo.findDefinition(epochState.scenarioId)
+    if (definition === undefined) {
+      throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
+    }
+    return this.#mapState(epochState, definition, runStatus, context)
   }
 
   reset(input: {
@@ -652,7 +671,13 @@ export class ScenarioService {
       scenarioRunId,
       seed: blueprint.seed,
       status: 'active',
-      virtualTime: blueprint.virtualTime,
+      virtualTime: this.#businessClock.mode === 'virtual'
+        ? blueprint.virtualTime
+        : this.#businessClock.now({
+            workspaceId: context.workspaceId,
+            epoch,
+            scenarioRunId,
+          }),
       workspaceId: context.workspaceId,
     }
     return {
@@ -676,22 +701,26 @@ export class ScenarioService {
   }
 
   #mapState(
-    row: ScenarioEpochStateWithDefinitionRow,
+    epochState: EpochClockState,
+    definition: ScenarioDefinitionRecord,
     status: ScenarioState['status'],
+    context: ActorContext,
   ): ScenarioState {
     return {
-      clinicalReview: row.clinical_review_json === null
+      clinicalReview: definition.clinicalReviewJson === null
         ? null
-        : clinicalReviewSchema.parse(JSON.parse(row.clinical_review_json)),
-      epoch: row.epoch,
-      initialStateHash: row.initial_state_hash,
-      kind: row.kind,
-      scenarioId: row.scenario_id,
-      scenarioRunId: row.scenario_run_id,
-      seed: row.seed,
+        : clinicalReviewSchema.parse(JSON.parse(definition.clinicalReviewJson)),
+      epoch: epochState.epoch,
+      initialStateHash: epochState.initialStateHash,
+      kind: definition.kind,
+      scenarioId: epochState.scenarioId,
+      scenarioRunId: epochState.scenarioRunId,
+      seed: epochState.deterministicSeed,
       status,
-      virtualTime: row.virtual_time,
-      workspaceId: row.workspace_id,
+      virtualTime: this.#businessClock.mode === 'virtual'
+        ? epochState.virtualTime
+        : this.#businessClock.now(context),
+      workspaceId: epochState.workspaceId,
     }
   }
 
@@ -702,14 +731,18 @@ export class ScenarioService {
     workspaceId: string
   }): void {
     const { blueprint } = input
-    this.#scenarioRepo.seedEpochScenarioRows({
+    this.#clockState.seedEpochState({
       workspaceId: input.workspaceId,
       epoch: input.epoch,
       scenarioRunId: input.scenarioRunId,
       scenarioId: blueprint.scenarioId,
-      seed: blueprint.seed,
+      deterministicSeed: blueprint.seed,
       virtualTime: blueprint.virtualTime,
       initialStateHash: blueprintHash(blueprint),
+    })
+    this.#scenarioRepo.seedEpochScenarioRows({
+      workspaceId: input.workspaceId,
+      epoch: input.epoch,
       hiddenFacts: blueprint.hiddenFacts,
       revealPolicies: blueprint.revealPolicies,
       simulatorRules: blueprint.simulatorRules,

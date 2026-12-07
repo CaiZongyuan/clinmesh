@@ -366,7 +366,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     return { databasePath, directory, login, mutate, options, password, runtime }
   }
 
-  it('enforces pure domain/, strict 33-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
+  it('enforces pure domain/, strict 32-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
     // 1. Repository boundary verification gate passes cleanly
     const repoRoot = resolve(SERVER_SRC_DIR, '../../..')
     const boundaryResult = verifyPackageBoundaries(repoRoot)
@@ -386,9 +386,10 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       expect(source, `domain/${rel} must not read process.env`).not.toMatch(/\bprocess\.env\b/)
     }
 
-    // 3. Strict 33-table SQL ownership in infra/ ONLY
+    // 3. Strict 32-table SQL ownership in infra/ ONLY (scenario_epoch_state owned by kernel as Business Clock state)
     const ownedTables = getTablesByOwner('case-simulation')
-    expect(ownedTables).toHaveLength(33)
+    expect(ownedTables).toHaveLength(32)
+    expect(ownedTables).not.toContain('scenario_epoch_state')
     const ownedSet = new Set<string>(ownedTables)
 
     const infraFiles = globSync('**/*.ts', {
@@ -507,7 +508,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       ok: true,
       message: 'Case simulation module ready',
       details: {
-        ownedTableCount: 33,
+        ownedTableCount: 32,
         domainEventCount: 3,
         outboxHandlerCount: 15,
       },
@@ -525,7 +526,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       ok: true,
       message: 'Case simulation module ready',
       details: {
-        ownedTableCount: 33,
+        ownedTableCount: 32,
         domainEventCount: 3,
         outboxHandlerCount: 15,
       },

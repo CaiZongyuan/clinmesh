@@ -158,14 +158,14 @@ export class InpatientService {
   ) {
     const billingRepository = new BillingRepository(database)
     const inpatientBillingRepository = new InpatientBillingRepository(database)
-    const billingContext = createBillingContextAdapter(database)
+    const billingContext = createBillingContextAdapter(database, workflow.businessClock)
     const simulator = createBillingSimulatorAdapter(database)
     const modelTasks = createBillingModelTaskAdapter(database)
     const inpatientContext = createBillingInpatientContextAdapter(this)
 
     const hospitalCatalogRepository = new HospitalCatalogRepository(database)
     const pharmacyInpatientContext = createPharmacyInpatientContextAdapter(this)
-    const pharmacyBilling = createPharmacyBillingAdapter(database, fhir, () => this.billingService)
+    const pharmacyBilling = createPharmacyBillingAdapter(database, fhir, () => this.billingService, workflow.businessClock)
     const inpatientOrdersCds = createInpatientOrdersCdsAdapter({
       clinicalQuality: workflow.clinicalQuality,
       clinicalScores: workflow.clinicalScores,
@@ -362,7 +362,7 @@ export class InpatientService {
       diagnostics: this.#diagnosticsPortHandle.port,
       pharmacy: this.#pharmacyPortHandle.port,
       outpatient: this.#outpatientPortHandle.port,
-      external: createInpatientExternalContextAdapter(database, fhir),
+      external: createInpatientExternalContextAdapter(database, fhir, workflow.businessClock),
       events: new InpatientEventPublisher(),
       estimateContextStatus,
       catalogSearch: this.catalogSearch,

@@ -1,21 +1,15 @@
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 
-const epochStateWithDefinitionRowSchema = z.object({
+const scenarioDefinitionRowSchema = z.object({
   clinical_review_json: z.string().nullable(),
-  epoch: z.string().min(1),
-  initial_state_hash: z.string().min(1),
   kind: z.enum(['candidate', 'density', 'golden']),
   scenario_id: z.string().min(1),
-  scenario_run_id: z.string().min(1),
-  seed: z.number().int(),
-  virtual_time: z.iso.datetime({ offset: true }),
-  workspace_id: z.string().min(1),
+  schema_version: z.string().min(1),
+  version: z.string().min(1),
 }).strict()
 
-export type ScenarioEpochStateWithDefinitionRow = z.infer<typeof epochStateWithDefinitionRowSchema>
-
-export interface ScenarioDefinitionSeedRow {
+export interface ScenarioDefinitionRecord {
   readonly clinicalReviewJson: string | null
   readonly kind: 'candidate' | 'density' | 'golden'
   readonly scenarioId: string
@@ -23,12 +17,14 @@ export interface ScenarioDefinitionSeedRow {
   readonly version: string
 }
 
+export type ScenarioDefinitionSeedRow = ScenarioDefinitionRecord
+
 /**
  * Infrastructure SQLite repository strictly scoped to `case-simulation`-owned
  * scenario lifecycle & reset tables:
- * `scenario_definition`, `scenario_epoch_state`, `scenario_hidden_fact`,
- * `scenario_reveal_policy`, `scenario_simulator_rule`, `scenario_generation_job`,
- * `patient_persona_job`, `synthetic_patient_profile`, `synthetic_case_instance`.
+ * `scenario_definition`, `scenario_hidden_fact`, `scenario_reveal_policy`,
+ * `scenario_simulator_rule`, `scenario_generation_job`, `patient_persona_job`,
+ * `synthetic_patient_profile`, `synthetic_case_instance`.
  */
 export class ScenarioRepository {
   readonly #database: ClinMeshDatabase
@@ -54,59 +50,26 @@ export class ScenarioRepository {
     }
   }
 
-  hasEpochState(workspaceId: string, epoch: string): boolean {
-    return this.#database.driver.prepare(`
-      SELECT 1
-      FROM scenario_epoch_state
-      WHERE workspace_id = ? AND epoch = ?
-      LIMIT 1
-    `).get(workspaceId, epoch) !== undefined
-  }
-
-  findEpochStateWithDefinition(
-    workspaceId: string,
-    epoch: string,
-    scenarioRunId: string,
-  ): ScenarioEpochStateWithDefinitionRow | undefined {
-    const row = this.#database.driver.prepare(`
-      SELECT
-        state.workspace_id,
-        state.epoch,
-        state.scenario_run_id,
-        state.scenario_id,
-        definition.kind,
-        definition.clinical_review_json,
-        state.deterministic_seed AS seed,
-        state.virtual_time,
-        state.initial_state_hash
-      FROM scenario_epoch_state AS state
-      JOIN scenario_definition AS definition
-        ON definition.scenario_id = state.scenario_id
-      WHERE state.workspace_id = ?
-        AND state.epoch = ?
-        AND state.scenario_run_id = ?
-    `).get(workspaceId, epoch, scenarioRunId)
-    return row === undefined ? undefined : epochStateWithDefinitionRowSchema.parse(row)
-  }
-
-  findVirtualTime(workspaceId: string, epoch: string, scenarioRunId: string): string | undefined {
-    return z.object({ virtual_time: z.iso.datetime({ offset: true }) }).optional().parse(
-      this.#database.driver.prepare(`
-        SELECT virtual_time
-        FROM scenario_epoch_state
-        WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
-      `).get(workspaceId, epoch, scenarioRunId),
-    )?.virtual_time
+  findDefinition(scenarioId: string): ScenarioDefinitionRecord | undefined {
+    const rawRow = this.#database.driver.prepare(`
+      SELECT scenario_id, version, kind, schema_version, clinical_review_json
+      FROM scenario_definition
+      WHERE scenario_id = ?
+    `).get(scenarioId)
+    if (rawRow === undefined) return undefined
+    const row = scenarioDefinitionRowSchema.parse(rawRow)
+    return {
+      clinicalReviewJson: row.clinical_review_json,
+      kind: row.kind,
+      scenarioId: row.scenario_id,
+      schemaVersion: row.schema_version,
+      version: row.version,
+    }
   }
 
   seedEpochScenarioRows(input: {
     readonly workspaceId: string
     readonly epoch: string
-    readonly scenarioRunId: string
-    readonly scenarioId: string
-    readonly seed: number
-    readonly virtualTime: string
-    readonly initialStateHash: string
     readonly hiddenFacts: ReadonlyArray<{ readonly code: string; readonly value: unknown }>
     readonly revealPolicies: ReadonlyArray<{
       readonly code: string
@@ -119,20 +82,6 @@ export class ScenarioRepository {
       readonly simulator: string
     }>
   }): void {
-    this.#database.driver.prepare(`
-      INSERT INTO scenario_epoch_state (
-        workspace_id, epoch, scenario_run_id, scenario_id, deterministic_seed,
-        virtual_time, initial_state_hash
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      input.workspaceId,
-      input.epoch,
-      input.scenarioRunId,
-      input.scenarioId,
-      input.seed,
-      input.virtualTime,
-      input.initialStateHash,
-    )
     const insertFact = this.#database.driver.prepare(`
       INSERT INTO scenario_hidden_fact (
         workspace_id, epoch, fact_code, value_json
@@ -208,20 +157,5 @@ export class ScenarioRepository {
       `).get(context.workspaceId, context.epoch, factCode),
     )
     return row?.value_json
-  }
-
-  advanceVirtualTimeClock(
-    context: { readonly workspaceId: string; readonly epoch: string },
-    targetIso: string,
-    changed: boolean,
-  ): number {
-    return z.object({ clock_revision: z.number().int().positive() }).parse(
-      this.#database.driver.prepare(`
-        UPDATE scenario_epoch_state
-        SET virtual_time = ?, clock_revision = clock_revision + ?
-        WHERE workspace_id = ? AND epoch = ?
-        RETURNING clock_revision
-      `).get(targetIso, changed ? 1 : 0, context.workspaceId, context.epoch),
-    ).clock_revision
   }
 }
