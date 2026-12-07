@@ -46,6 +46,14 @@ import type {
   VerifyAndBundleExperimentRequest,
   VerifyAndBundleExperimentResponse,
 } from '@clinmesh/contracts/research-studio'
+import type {
+  ActorFeedStatus,
+  CreateResearchSubscriptionRequest,
+  ResearchActorFeedItem,
+  ResearchDigest,
+  ResearchPushMode,
+  ResearchSubscription,
+} from '@clinmesh/contracts/retrieval'
 import { createPortToken, type PortToken } from '../../kernel/index.ts'
 
 export interface ResearchActorContext {
@@ -158,7 +166,45 @@ export interface ResearchProjectDetailView {
   readonly clinicalFirewallNotice: typeof RESEARCH_CLINICAL_FIREWALL_NOTICE
 }
 
+export interface ResearchRadarPort {
+  listActorFeed(
+    actor: ResearchActorContext,
+    options?: { readonly status?: ActorFeedStatus | 'all' | undefined; readonly limit?: number | undefined },
+  ): readonly ResearchActorFeedItem[]
+  updateActorFeedItem(
+    actor: ResearchActorContext,
+    feedItemId: string,
+    patch: { readonly status?: ActorFeedStatus | undefined; readonly starred?: boolean | undefined },
+  ): ResearchActorFeedItem
+  listSubscriptions(actor: ResearchActorContext): readonly ResearchSubscription[]
+  createSubscription(
+    actor: ResearchActorContext,
+    input: CreateResearchSubscriptionRequest,
+  ): ResearchSubscription
+  updateSubscription(
+    actor: ResearchActorContext,
+    subscriptionId: string,
+    patch: {
+      readonly enabled?: boolean | undefined
+      readonly pushMode?: ResearchPushMode | undefined
+      readonly filterKeywords?: readonly string[] | undefined
+      readonly cadence?: string | undefined
+    },
+  ): ResearchSubscription
+  deleteSubscription(
+    actor: ResearchActorContext,
+    subscriptionId: string,
+  ): { readonly deleted: boolean; readonly subscriptionId: string }
+  listDigests(actor: ResearchActorContext): readonly ResearchDigest[]
+  generateDigest(
+    workspaceId: string,
+    actorId: string,
+    period: 'daily' | 'weekly',
+  ): Promise<ResearchDigest>
+}
+
 export interface ResearchPort {
+  readonly radar?: ResearchRadarPort | undefined
   getSourceConfig(actor: ResearchActorContext): ResearchSourceConfig
   updateSourceConfig(
     actor: ResearchActorContext,

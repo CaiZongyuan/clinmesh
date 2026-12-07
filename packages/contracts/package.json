@@ -77,7 +77,8 @@
     "./research-studio": "./src/research-studio.ts",
     "./clinical-benchmark": "./src/clinical-benchmark.ts",
     "./retrieval": "./src/retrieval.ts",
-    "./automation": "./src/automation.ts"
+    "./automation": "./src/automation.ts",
+    "./platform-skills": "./src/platform-skills.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

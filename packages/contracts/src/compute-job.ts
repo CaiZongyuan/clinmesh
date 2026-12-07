@@ -12,6 +12,14 @@ export const COMPUTE_JOB_SCHEMA_VERSION = 'clinmesh.job.v1' as const
 export const COMPUTE_JOB_OUTPUT_SCHEMA_VERSION = 'clinmesh.job-output.v1' as const
 export const DEFAULT_COMPUTE_TRUST_PROFILE = 'local-trusted' as const
 
+export const AUTHORIZED_COMPUTE_ROLE_CODES = [
+  'administrator',
+  'outpatient-doctor',
+  'inpatient-doctor',
+  'medical-records',
+] as const
+export type AuthorizedComputeRoleCode = (typeof AUTHORIZED_COMPUTE_ROLE_CODES)[number]
+
 export const computeJobKindSchema = z.enum([
   'ingestion',
   'transformation',

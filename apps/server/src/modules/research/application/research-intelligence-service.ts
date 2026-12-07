@@ -92,6 +92,7 @@ import type {
   ResearchGuidelineReadPort,
   ResearchPort,
   ResearchProjectDetailView,
+  ResearchRadarPort,
   ResearchSecretsPort,
   UnifiedResearchSearchOptions,
 } from '../ports.ts'
@@ -147,6 +148,7 @@ const DEFAULT_NOOP_GUIDELINE_PORT: ResearchGuidelineReadPort = {
 }
 
 export class ResearchIntelligenceService implements ResearchPort {
+  radar?: ResearchRadarPort | undefined
   readonly #repo: ResearchRepository
   readonly #guidelinePort: ResearchGuidelineReadPort
   readonly #secretsPort: ResearchSecretsPort

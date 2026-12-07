@@ -1,22 +1,18 @@
-import type {
-  ComputeAttemptStatus,
-  ComputeJobLogBatch,
-  ComputeJobSpec,
-  ComputeLogStream,
-  ComputeProviderCapability,
-  ComputeProviderKind,
-  ComputeTrustProfileConfig,
+import {
+  AUTHORIZED_COMPUTE_ROLE_CODES,
+  type ComputeAttemptStatus,
+  type ComputeJobLogBatch,
+  type ComputeJobSpec,
+  type ComputeLogStream,
+  type ComputeProviderCapability,
+  type ComputeProviderKind,
+  type ComputeTrustProfileConfig,
 } from '@clinmesh/contracts/compute-job'
 import type { DataClassification, DataNature } from '@clinmesh/contracts/data-foundation'
 
-export type ComputeErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 500 | 503
+export { AUTHORIZED_COMPUTE_ROLE_CODES }
 
-export const AUTHORIZED_COMPUTE_ROLE_CODES = [
-  'administrator',
-  'outpatient-doctor',
-  'inpatient-doctor',
-  'medical-records',
-] as const
+export type ComputeErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 500 | 503
 
 export const DEFAULT_MAX_RETAINED_ATTEMPTS = 200
 

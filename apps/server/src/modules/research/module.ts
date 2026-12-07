@@ -131,6 +131,7 @@ export function createResearchModule(options: CreateResearchModuleOptions): Modu
         }
       }
 
+      service.radar = radar
       context.ports.register(RESEARCH_PORT, service, { providerModuleId: 'research' })
       const router = createResearchRouter({ identity, research: service, radar })
       context.mountRoutes('/', router)

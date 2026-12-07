@@ -1,6 +1,92 @@
 import { z } from 'zod'
+import {
+  ANALYTICS_MAX_BATCH_QUERIES,
+  ANALYTICS_MAX_QUERY_LIMIT,
+  analyticalBatchQueryRequestSchema,
+  analyticalBatchQueryResponseSchema,
+  analyticalColumnMetaSchema,
+  analyticalColumnNameSchema,
+  analyticalFilterOpSchema,
+  analyticalFilterSchema,
+  analyticalFilterValueSchema,
+  analyticalMeasureAggSchema,
+  analyticalMeasureIdSchema,
+  analyticalMeasureSchema,
+  analyticalModelDescriptorSchema,
+  analyticalModelIdSchema,
+  analyticalOrderBySchema,
+  analyticalQueryDefinitionSchema,
+  analyticalQueryLineageSchema,
+  analyticalQueryProfileSchema,
+  analyticalQueryResultSchema,
+  analyticsColumnSchema,
+  analyticsDatasetDescriptorSchema,
+  datasetKeySchema,
+  mosaicQueryResponseSchema,
+  perspectiveAggregateOpSchema,
+  perspectiveViewConfigSchema,
+  perspectiveVirtualResponseSchema,
+  resolveAnalyticalQueryDatasetKey,
+  type AnalyticalBatchQueryRequest,
+  type AnalyticalBatchQueryResponse,
+  type AnalyticalColumnMeta,
+  type AnalyticalFilter,
+  type AnalyticalMeasure,
+  type AnalyticalModelDescriptor,
+  type AnalyticalModelId,
+  type AnalyticalOrderBy,
+  type AnalyticalQueryDefinition,
+  type AnalyticalQueryLineage,
+  type AnalyticalQueryProfile,
+  type AnalyticalQueryResult,
+  type DatasetKey,
+} from './analytics.ts'
 import { artifactSourceSchema } from './artifacts.ts'
+import { computeJobKindSchema, computeJobStatusSchema, computeProviderKindSchema } from './compute-job.ts'
+import { dataNatureSchema } from './data-policy.ts'
 import { OPENUI_LIBRARY_VERSION } from './openui.ts'
+import {
+  actorFeedStatusSchema,
+  retrievalItemKindSchema,
+  retrievalProviderIdSchema,
+  retrievalQueryModeSchema,
+  retrievalScenarioSchema,
+} from './retrieval.ts'
+
+export {
+  analyticalBatchQueryRequestSchema,
+  analyticalBatchQueryResponseSchema,
+  analyticalColumnMetaSchema,
+  analyticalColumnNameSchema,
+  analyticalFilterOpSchema,
+  analyticalFilterSchema,
+  analyticalFilterValueSchema,
+  analyticalMeasureAggSchema,
+  analyticalMeasureIdSchema,
+  analyticalMeasureSchema,
+  analyticalModelDescriptorSchema,
+  analyticalModelIdSchema,
+  analyticalOrderBySchema,
+  analyticalQueryDefinitionSchema,
+  analyticalQueryLineageSchema,
+  analyticalQueryProfileSchema,
+  analyticalQueryResultSchema,
+  datasetKeySchema,
+  resolveAnalyticalQueryDatasetKey,
+  type AnalyticalBatchQueryRequest,
+  type AnalyticalBatchQueryResponse,
+  type AnalyticalColumnMeta,
+  type AnalyticalFilter,
+  type AnalyticalMeasure,
+  type AnalyticalModelDescriptor,
+  type AnalyticalModelId,
+  type AnalyticalOrderBy,
+  type AnalyticalQueryDefinition,
+  type AnalyticalQueryLineage,
+  type AnalyticalQueryProfile,
+  type AnalyticalQueryResult,
+  type DatasetKey,
+}
 
 export const APP_MANIFEST_SCHEMA_VERSION = 'clinmesh.app.v1' as const
 export const APP_PACKAGE_SCHEMA_VERSION = 'clinmesh.app-package.v1' as const
@@ -14,8 +100,8 @@ export const APP_BUDGETS = {
   maxSourceFiles: 12,
   maxSourceBytes: 128 * 1024,
   maxCompiledBundleBytes: 512 * 1024,
-  maxQueryLimit: 500,
-  maxBatchQueries: 12,
+  maxQueryLimit: ANALYTICS_MAX_QUERY_LIMIT,
+  maxBatchQueries: ANALYTICS_MAX_BATCH_QUERIES,
   maxActionButtons: 12,
   maxDeclaredOperations: 16,
 } as const
@@ -26,89 +112,111 @@ export const appRuntimeModeSchema = z.enum(['host-native', 'sandbox-tsx'])
 export const appShareScopeSchema = z.enum(['built-in', 'personal', 'workspace'])
 export const appVersionStatusSchema = z.enum(['draft', 'published', 'archived'])
 
-export const analyticalModelIdSchema = z.enum([
-  'his_encounters',
-  'his_observations',
-  'his_diagnoses',
-  'his_medications',
-  'specialty_diabetes_cohort',
-  'specialty_cardiovascular_cohort',
-  'specialty_ckd_cohort',
-])
+// ── Composable Platform Capability Grants (Minimal-Privilege Defaults) ───────
 
-export const analyticalMeasureAggSchema = z.enum([
-  'count',
-  'count_distinct',
-  'sum',
-  'avg',
-  'min',
-  'max',
-  'ratio',
-])
+export const APP_PLATFORM_CAPABILITY_KINDS = ['analytics', 'research', 'retrieval', 'compute'] as const
+export const appPlatformCapabilityKindSchema = z.enum(APP_PLATFORM_CAPABILITY_KINDS)
+export type AppPlatformCapabilityKind = z.infer<typeof appPlatformCapabilityKindSchema>
 
-export const analyticalFilterOpSchema = z.enum([
-  'eq',
-  'neq',
-  'gt',
-  'gte',
-  'lt',
-  'lte',
-  'in',
-  'contains',
-  'is_null',
-  'not_null',
-])
+export const APP_RESEARCH_READ_SCOPES = ['projects', 'bundles', 'evidence', 'wiki', 'radar'] as const
+export const appResearchReadScopeSchema = z.enum(APP_RESEARCH_READ_SCOPES)
+export type AppResearchReadScope = z.infer<typeof appResearchReadScopeSchema>
 
-export const analyticalFilterValueSchema = z.union([
-  z.string().max(200),
-  z.number().finite(),
-  z.boolean(),
-  z.array(z.union([z.string().max(120), z.number().finite()])).max(50),
-])
+export const APP_COMPUTE_READ_SCOPES = ['jobs', 'artifacts', 'logs'] as const
+export const appComputeReadScopeSchema = z.enum(APP_COMPUTE_READ_SCOPES)
+export type AppComputeReadScope = z.infer<typeof appComputeReadScopeSchema>
 
-export const analyticalFilterSchema = z.object({
-  field: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-  op: analyticalFilterOpSchema,
-  value: analyticalFilterValueSchema.optional(),
+export const appAnalyticsCapabilitySchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Empty array allows all role/policy-permitted datasets; non-empty restricts to explicit allowlist. */
+  allowedDatasetKeys: z.array(datasetKeySchema).max(32).default([]),
+  /** Default false; must be explicitly granted to execute Mosaic read-only SQL sandbox queries. */
+  allowMosaicSql: z.boolean().default(false),
+  /** When true, rejects simulated/mixed datasets and permits only `nature === 'observed'`. */
+  requireObservedOnly: z.boolean().default(false),
 }).strict()
 
-export const analyticalMeasureSchema = z.object({
-  id: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-  label: z.string().min(1).max(120),
-  agg: analyticalMeasureAggSchema,
-  field: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/).optional(),
-  /** For `ratio` measures: deterministic SUM(numerator) / NULLIF(SUM(denominator), 0). */
-  numeratorField: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/).optional(),
-  denominatorField: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/).optional(),
-  /** Optional condition for conditional rate/ratio numerator (e.g. `hba1c_pct < 7.0`). */
-  numeratorEquals: z.union([z.string().max(120), z.number().finite(), z.boolean()]).optional(),
-  numeratorThresholdOp: z.enum(['lt', 'lte', 'gt', 'gte']).optional(),
-  numeratorThresholdValue: z.number().finite().optional(),
-  unit: z.string().max(32).optional(),
-  precision: z.number().int().min(0).max(4).optional(),
+export const appResearchCapabilitySchema = z.object({
+  enabled: z.boolean().default(false),
+  scopes: z.array(appResearchReadScopeSchema).max(5).default([]),
+  allowedProjectIds: z.array(z.string().trim().min(1).max(128)).max(24).default([]),
 }).strict()
 
-export const analyticalOrderBySchema = z.object({
-  field: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-  direction: z.enum(['asc', 'desc']).default('desc'),
+export const appRetrievalCapabilitySchema = z.object({
+  enabled: z.boolean().default(false),
+  allowedModes: z.array(retrievalQueryModeSchema).max(3).default(['fast']),
+  allowExternalProviders: z.boolean().default(false),
+  allowedProviders: z.array(retrievalProviderIdSchema).max(16).default([]),
 }).strict()
 
-export const analyticalQueryDefinitionSchema = z.object({
-  id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
-  title: z.string().min(1).max(160),
-  description: z.string().max(500).optional(),
-  model: analyticalModelIdSchema,
-  dimensions: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).max(6).default([]),
-  measures: z.array(analyticalMeasureSchema).max(12).default([]),
-  selectFields: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).max(20).optional(),
-  filters: z.array(analyticalFilterSchema).max(16).default([]),
-  orderBy: z.array(analyticalOrderBySchema).max(4).default([]),
-  limit: z.number().int().min(1).max(APP_BUDGETS.maxQueryLimit).default(100),
+export const appComputeCapabilitySchema = z.object({
+  enabled: z.boolean().default(false),
+  /** Strictly read-only inspection scopes; job submission/cancellation/publication are forbidden from apps. */
+  scopes: z.array(appComputeReadScopeSchema).max(3).default([]),
 }).strict()
+
+export const DEFAULT_APP_PLATFORM_CAPABILITIES = {
+  analytics: {
+    enabled: true,
+    allowedDatasetKeys: [] as string[],
+    allowMosaicSql: false,
+    requireObservedOnly: false,
+  },
+  research: {
+    enabled: false,
+    scopes: [] as AppResearchReadScope[],
+    allowedProjectIds: [] as string[],
+  },
+  retrieval: {
+    enabled: false,
+    allowedModes: ['fast' as const],
+    allowExternalProviders: false,
+    allowedProviders: [] as z.infer<typeof retrievalProviderIdSchema>[],
+  },
+  compute: {
+    enabled: false,
+    scopes: [] as AppComputeReadScope[],
+  },
+} as const
+
+export const appPlatformCapabilitiesSchema = z.object({
+  analytics: appAnalyticsCapabilitySchema.default(() => ({
+    enabled: true,
+    allowedDatasetKeys: [],
+    allowMosaicSql: false,
+    requireObservedOnly: false,
+  })),
+  research: appResearchCapabilitySchema.default(() => ({
+    enabled: false,
+    scopes: [],
+    allowedProjectIds: [],
+  })),
+  retrieval: appRetrievalCapabilitySchema.default(() => ({
+    enabled: false,
+    allowedModes: ['fast' as const],
+    allowExternalProviders: false,
+    allowedProviders: [],
+  })),
+  compute: appComputeCapabilitySchema.default(() => ({
+    enabled: false,
+    scopes: [],
+  })),
+}).strict()
+export type AppPlatformCapabilities = z.infer<typeof appPlatformCapabilitiesSchema>
+
+export const appPlatformAvailabilitySchema = z.object({
+  analytics: z.boolean(),
+  research: z.boolean(),
+  retrieval: z.boolean(),
+  compute: z.boolean(),
+}).strict()
+export type AppPlatformAvailability = z.infer<typeof appPlatformAvailabilitySchema>
+
+// ── Host-Native Declarative Blocks ──────────────────────────────────────────
 
 export const appKpiItemSchema = z.object({
   label: z.string().min(1).max(80),
-  field: z.string().min(1).max(64),
+  field: z.string().min(1).max(128),
   unit: z.string().max(32).optional(),
   tone: z.enum(['default', 'info', 'success', 'warning', 'danger']).optional(),
   targetHint: z.string().max(80).optional(),
@@ -116,7 +224,7 @@ export const appKpiItemSchema = z.object({
 }).strict()
 
 export const appChartSeriesSchema = z.object({
-  field: z.string().min(1).max(64),
+  field: z.string().min(1).max(128),
   label: z.string().min(1).max(80),
   unit: z.string().max(32).optional(),
 }).strict()
@@ -128,7 +236,7 @@ export const appChartRefLineSchema = z.object({
 }).strict()
 
 export const appTableColumnSchema = z.object({
-  key: z.string().min(1).max(64),
+  key: z.string().min(1).max(128),
   label: z.string().min(1).max(80),
   unit: z.string().max(32).optional(),
   align: z.enum(['left', 'right', 'center']).optional(),
@@ -143,6 +251,95 @@ export const appActionItemSchema = z.object({
   prompt: z.string().max(1_000).optional(),
   variant: z.enum(['default', 'secondary', 'outline']).optional(),
   description: z.string().max(240).optional(),
+}).strict()
+
+const pivotBlockSchema = z.object({
+  id: z.string().min(1).max(64),
+  type: z.literal('pivot'),
+  title: z.string().min(1).max(160),
+  description: z.string().max(400).optional(),
+  model: analyticalModelIdSchema.optional(),
+  datasetKey: datasetKeySchema.optional(),
+  defaultRowDimension: analyticalColumnNameSchema,
+  defaultColDimension: analyticalColumnNameSchema.optional(),
+  defaultMeasure: analyticalMeasureSchema,
+  allowedDimensions: z.array(analyticalColumnNameSchema).min(1).max(8),
+  allowedMeasures: z.array(analyticalMeasureSchema).min(1).max(8),
+}).strict().superRefine((val, ctx) => {
+  if (val.model === undefined && val.datasetKey === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['datasetKey'],
+      message: '透视表区块必须指定 model 或 datasetKey 之一。',
+    })
+  }
+  if (val.model !== undefined && val.datasetKey !== undefined && val.model !== val.datasetKey) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['datasetKey'],
+      message: '透视表区块同时指定 model 与 datasetKey 时必须一致。',
+    })
+  }
+})
+
+export const datasetExplorerBlockSchema = z.object({
+  id: z.string().min(1).max(64),
+  type: z.literal('dataset-explorer'),
+  title: z.string().min(1).max(160),
+  description: z.string().max(400).optional(),
+  datasetKey: datasetKeySchema,
+  switchableDatasetKeys: z.array(datasetKeySchema).max(8).default([]),
+  defaultView: z.enum(['table', 'perspective', 'chart', 'vegalite', 'mosaic']).default('perspective'),
+  allowedViews: z.array(z.enum(['table', 'perspective', 'chart', 'vegalite', 'mosaic'])).min(1).max(5).default(['perspective', 'chart', 'table']),
+  perspectiveConfig: perspectiveViewConfigSchema.optional(),
+  chartConfig: z.object({
+    kind: z.enum(['bar', 'line']),
+    xField: analyticalColumnNameSchema,
+    yField: analyticalColumnNameSchema,
+    aggregate: perspectiveAggregateOpSchema.default('avg'),
+    yUnit: z.string().max(32).optional(),
+    referenceLines: z.array(appChartRefLineSchema).max(4).optional(),
+  }).strict().optional(),
+  vegaLiteSpec: z.object({
+    mark: z.enum(['bar', 'line', 'point']),
+    xField: analyticalColumnNameSchema,
+    xType: z.enum(['nominal', 'ordinal', 'quantitative', 'temporal']).default('nominal'),
+    yField: analyticalColumnNameSchema,
+    yType: z.enum(['quantitative', 'nominal']).default('quantitative'),
+    colorField: analyticalColumnNameSchema.optional(),
+  }).strict().optional(),
+  mosaicSql: z.string().trim().min(1).max(4_096).optional(),
+  heightPx: z.number().int().min(220).max(900).default(380),
+}).strict()
+
+export const researchEvidenceBlockSchema = z.object({
+  id: z.string().min(1).max(64),
+  type: z.literal('research-evidence'),
+  title: z.string().min(1).max(160),
+  description: z.string().max(400).optional(),
+  mode: z.enum(['evidence-list', 'bundle-summary', 'project-overview', 'wiki-notes']),
+  query: z.string().max(256).optional(),
+  reviewStatus: z.enum(['draft', 'reviewed', 'rejected']).optional(),
+  projectId: z.string().trim().min(1).max(128).optional(),
+  experimentId: z.string().trim().min(1).max(128).optional(),
+  limit: z.number().int().min(1).max(30).default(8),
+  showPicoDetails: z.boolean().default(true),
+}).strict()
+
+export const retrievalFeedBlockSchema = z.object({
+  id: z.string().min(1).max(64),
+  type: z.literal('retrieval-feed'),
+  title: z.string().min(1).max(160),
+  description: z.string().max(400).optional(),
+  source: z.enum(['search', 'radar-feed', 'radar-digests']).default('search'),
+  defaultQuery: z.string().max(256).optional(),
+  allowUserQuery: z.boolean().default(true),
+  mode: retrievalQueryModeSchema.default('fast'),
+  scenario: retrievalScenarioSchema.default('clinical'),
+  providers: z.array(retrievalProviderIdSchema).max(16).optional(),
+  kinds: z.array(retrievalItemKindSchema).max(8).optional(),
+  radarStatus: z.union([actorFeedStatusSchema, z.literal('all')]).default('all'),
+  limit: z.number().int().min(1).max(30).default(8),
 }).strict()
 
 export const appBlockSchema = z.discriminatedUnion('type', [
@@ -160,7 +357,7 @@ export const appBlockSchema = z.discriminatedUnion('type', [
     description: z.string().max(400).optional(),
     queryId: z.string().min(1).max(64),
     kind: z.enum(['line', 'bar']),
-    xField: z.string().min(1).max(64),
+    xField: z.string().min(1).max(128),
     series: z.array(appChartSeriesSchema).min(1).max(4),
     yUnit: z.string().max(32).optional(),
     referenceLines: z.array(appChartRefLineSchema).max(4).optional(),
@@ -175,18 +372,7 @@ export const appBlockSchema = z.discriminatedUnion('type', [
     searchable: z.boolean().default(true),
     emptyText: z.string().max(160).optional(),
   }).strict(),
-  z.object({
-    id: z.string().min(1).max(64),
-    type: z.literal('pivot'),
-    title: z.string().min(1).max(160),
-    description: z.string().max(400).optional(),
-    model: analyticalModelIdSchema,
-    defaultRowDimension: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-    defaultColDimension: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/).optional(),
-    defaultMeasure: analyticalMeasureSchema,
-    allowedDimensions: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).min(1).max(8),
-    allowedMeasures: z.array(analyticalMeasureSchema).min(1).max(8),
-  }).strict(),
+  pivotBlockSchema,
   z.object({
     id: z.string().min(1).max(64),
     type: z.literal('openui'),
@@ -218,6 +404,9 @@ export const appBlockSchema = z.discriminatedUnion('type', [
     entryFile: z.string().regex(/^src\/[A-Za-z0-9_/-]+\.tsx$/).default('src/App.tsx'),
     minHeightPx: z.number().int().min(180).max(1_600).default(440),
   }).strict(),
+  datasetExplorerBlockSchema,
+  researchEvidenceBlockSchema,
+  retrievalFeedBlockSchema,
 ])
 
 export const appPageSchema = z.object({
@@ -232,6 +421,7 @@ export const appDependenciesSchema = z.object({
   openUiLibraryVersion: z.string().min(1).max(64).default(OPENUI_LIBRARY_VERSION),
   hospitalPackMinVersion: z.string().max(64).optional(),
   datasetModels: z.array(analyticalModelIdSchema).max(12).default([]),
+  catalogDatasets: z.array(datasetKeySchema).max(24).default([]),
   diseasePackSpecialties: z.array(z.string().min(1).max(64)).max(8).default([]),
   playbookIds: z.array(z.string().min(1).max(80)).max(12).default([]),
 }).strict()
@@ -252,18 +442,232 @@ export const appManifestSchema = z.object({
   runtimeMode: appRuntimeModeSchema.default('host-native'),
   allowedRoles: z.array(z.string().min(1).max(64)).max(12).default([]),
   declaredOperations: z.array(z.string().min(1).max(120)).max(APP_BUDGETS.maxDeclaredOperations).default([]),
+  capabilities: appPlatformCapabilitiesSchema.default(() => ({
+    analytics: {
+      enabled: true,
+      allowedDatasetKeys: [],
+      allowMosaicSql: false,
+      requireObservedOnly: false,
+    },
+    research: {
+      enabled: false,
+      scopes: [],
+      allowedProjectIds: [],
+    },
+    retrieval: {
+      enabled: false,
+      allowedModes: ['fast' as const],
+      allowExternalProviders: false,
+      allowedProviders: [],
+    },
+    compute: {
+      enabled: false,
+      scopes: [],
+    },
+  })),
   clinicalDisclaimer: z.string().min(1).max(400).default(
     '本临床分析应用仅用于仿真教学与辅助决策分析，不替代正式临床诊断、医嘱签发或生产医疗软件。',
   ),
-  dependencies: appDependenciesSchema.default({
+  dependencies: appDependenciesSchema.default(() => ({
     openUiLibraryVersion: OPENUI_LIBRARY_VERSION,
     datasetModels: [],
+    catalogDatasets: [],
     diseasePackSpecialties: [],
     playbookIds: [],
-  }),
+  })),
   queries: z.array(analyticalQueryDefinitionSchema).max(APP_BUDGETS.maxQueries).default([]),
   pages: z.array(appPageSchema).min(1).max(APP_BUDGETS.maxPages),
 }).strict()
+
+// ── Runtime Composable Platform Proxy Contracts ─────────────────────────────
+
+export const appPlatformAnalyticsOperationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('list-datasets'),
+    nature: dataNatureSchema.optional(),
+    query: z.string().trim().max(200).optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('inspect-dataset'),
+    datasetKey: datasetKeySchema,
+  }).strict(),
+  z.object({
+    kind: z.literal('semantic'),
+    queries: z.array(analyticalQueryDefinitionSchema).min(1).max(APP_BUDGETS.maxBatchQueries),
+    includeProfile: z.boolean().default(false),
+  }).strict(),
+  z.object({
+    kind: z.literal('perspective'),
+    datasetKey: datasetKeySchema,
+    viewConfig: perspectiveViewConfigSchema.default(() => ({
+      groupBy: [],
+      splitBy: [],
+      columns: [],
+      aggregates: {},
+      filters: [],
+      sort: [],
+      limit: 500,
+      offset: 0,
+    })),
+  }).strict(),
+  z.object({
+    kind: z.literal('mosaic'),
+    datasetKey: datasetKeySchema,
+    sql: z.string().trim().min(1).max(8_192),
+    maxRows: z.number().int().min(1).max(2_000).default(500),
+  }).strict(),
+])
+
+export const appPlatformAnalyticsRequestSchema = z.object({
+  versionNumber: z.number().int().positive().optional(),
+  operation: appPlatformAnalyticsOperationSchema,
+}).strict()
+export type AppPlatformAnalyticsRequest = z.infer<typeof appPlatformAnalyticsRequestSchema>
+
+export const appPlatformAnalyticsResponseSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('list-datasets'),
+    datasets: z.array(analyticsDatasetDescriptorSchema),
+  }).strict(),
+  z.object({
+    kind: z.literal('inspect-dataset'),
+    dataset: analyticsDatasetDescriptorSchema.extend({
+      license: z.string().optional(),
+      attribution: z.string().optional(),
+      columns: z.array(analyticsColumnSchema),
+    }),
+  }).strict(),
+  z.object({
+    kind: z.literal('semantic'),
+    batch: analyticalBatchQueryResponseSchema,
+  }).strict(),
+  z.object({
+    kind: z.literal('perspective'),
+    result: perspectiveVirtualResponseSchema,
+  }).strict(),
+  z.object({
+    kind: z.literal('mosaic'),
+    result: mosaicQueryResponseSchema,
+  }).strict(),
+])
+export type AppPlatformAnalyticsResponse = z.infer<typeof appPlatformAnalyticsResponseSchema>
+
+export const appPlatformResearchOperationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('projects.list'),
+  }).strict(),
+  z.object({
+    kind: z.literal('projects.detail'),
+    projectId: z.string().trim().min(1).max(128),
+  }).strict(),
+  z.object({
+    kind: z.literal('bundles.summary'),
+    experimentId: z.string().trim().min(1).max(128),
+  }).strict(),
+  z.object({
+    kind: z.literal('evidence.list'),
+    paperId: z.string().trim().min(1).max(256).optional(),
+    reviewStatus: z.enum(['draft', 'reviewed', 'rejected']).optional(),
+    query: z.string().trim().max(256).optional(),
+    limit: z.number().int().min(1).max(50).default(20),
+  }).strict(),
+  z.object({
+    kind: z.literal('wiki.list'),
+    query: z.string().trim().max(256).optional(),
+    limit: z.number().int().min(1).max(30).default(12),
+  }).strict(),
+  z.object({
+    kind: z.literal('wiki.get'),
+    slug: z.string().trim().min(1).max(128),
+  }).strict(),
+  z.object({
+    kind: z.literal('radar.feed'),
+    status: z.union([actorFeedStatusSchema, z.literal('all')]).default('all'),
+    limit: z.number().int().min(1).max(50).default(15),
+  }).strict(),
+  z.object({
+    kind: z.literal('radar.digests'),
+    limit: z.number().int().min(1).max(20).default(10),
+  }).strict(),
+])
+
+export const appPlatformResearchRequestSchema = z.object({
+  versionNumber: z.number().int().positive().optional(),
+  operation: appPlatformResearchOperationSchema,
+}).strict()
+export type AppPlatformResearchRequest = z.infer<typeof appPlatformResearchRequestSchema>
+
+export const appPlatformResearchResponseSchema = z.object({
+  kind: z.string(),
+  clinicalFirewallNotice: z.literal('exploratory-research-only'),
+  data: z.unknown(),
+}).strict()
+export type AppPlatformResearchResponse = z.infer<typeof appPlatformResearchResponseSchema>
+
+export const appPlatformRetrievalOperationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('search'),
+    query: z.string().trim().min(1).max(512),
+    mode: retrievalQueryModeSchema.default('fast'),
+    scenario: retrievalScenarioSchema.default('clinical'),
+    providers: z.array(retrievalProviderIdSchema).max(16).optional(),
+    kinds: z.array(retrievalItemKindSchema).max(8).optional(),
+    limit: z.number().int().min(1).max(30).default(10),
+  }).strict(),
+  z.object({
+    kind: z.literal('get-section'),
+    itemId: z.string().trim().min(1).max(256),
+    locator: z.string().trim().min(1).max(256).optional(),
+  }).strict(),
+])
+
+export const appPlatformRetrievalRequestSchema = z.object({
+  versionNumber: z.number().int().positive().optional(),
+  operation: appPlatformRetrievalOperationSchema,
+}).strict()
+export type AppPlatformRetrievalRequest = z.infer<typeof appPlatformRetrievalRequestSchema>
+
+export const appPlatformRetrievalResponseSchema = z.object({
+  kind: z.enum(['search', 'get-section']),
+  sanitizedQuery: z.string().optional(),
+  data: z.unknown(),
+}).strict()
+export type AppPlatformRetrievalResponse = z.infer<typeof appPlatformRetrievalResponseSchema>
+
+export const appPlatformComputeOperationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('jobs.list'),
+    status: computeJobStatusSchema.optional(),
+    kindFilter: computeJobKindSchema.optional(),
+    providerKind: computeProviderKindSchema.optional(),
+    limit: z.number().int().min(1).max(50).default(20),
+  }).strict(),
+  z.object({
+    kind: z.literal('jobs.detail'),
+    jobId: z.string().trim().min(1).max(128),
+  }).strict(),
+  z.object({
+    kind: z.literal('jobs.logs'),
+    jobId: z.string().trim().min(1).max(128),
+    cursor: z.number().int().min(0).default(0),
+    limit: z.number().int().min(1).max(200).default(80),
+    stream: z.enum(['combined', 'stdout', 'stderr']).default('combined'),
+  }).strict(),
+])
+
+export const appPlatformComputeRequestSchema = z.object({
+  versionNumber: z.number().int().positive().optional(),
+  operation: appPlatformComputeOperationSchema,
+}).strict()
+export type AppPlatformComputeRequest = z.infer<typeof appPlatformComputeRequestSchema>
+
+export const appPlatformComputeResponseSchema = z.object({
+  kind: z.enum(['jobs.list', 'jobs.detail', 'jobs.logs']),
+  data: z.unknown(),
+}).strict()
+export type AppPlatformComputeResponse = z.infer<typeof appPlatformComputeResponseSchema>
+
+// ── Validation, Telemetry, Versioning & Packaging ───────────────────────────
 
 export const appValidationSeveritySchema = z.enum(['error', 'warning', 'info'])
 
@@ -282,8 +686,8 @@ export const appVersionDiffItemSchema = z.object({
 }).strict()
 
 export const appImpactWarningSchema = z.object({
-  dependencyKind: z.enum(['openui-library', 'dataset-model', 'disease-pack', 'playbook', 'operation']),
-  dependencyId: z.string().min(1).max(120),
+  dependencyKind: z.enum(['openui-library', 'dataset-model', 'catalog-dataset', 'platform-module', 'disease-pack', 'playbook', 'operation']),
+  dependencyId: z.string().min(1).max(256),
   status: z.enum(['ok', 'degraded', 'broken']),
   message: z.string().min(1).max(400),
 }).strict()
@@ -365,81 +769,10 @@ export const appDetailResponseSchema = z.object({
     version: z.string(),
     status: z.string(),
   }).strict()),
+  platformAvailability: appPlatformAvailabilitySchema.optional(),
   canEdit: z.boolean(),
   canPublishPersonal: z.boolean(),
   canPublishWorkspace: z.boolean(),
-}).strict()
-
-export const analyticalColumnMetaSchema = z.object({
-  name: z.string(),
-  type: z.enum(['string', 'number', 'boolean', 'date']),
-  label: z.string(),
-  unit: z.string().optional(),
-  description: z.string().optional(),
-  isDimension: z.boolean(),
-  isMetric: z.boolean(),
-}).strict()
-
-export const analyticalModelDescriptorSchema = z.object({
-  id: analyticalModelIdSchema,
-  title: z.string(),
-  description: z.string(),
-  sourceKind: z.enum(['his-live-view', 'duckdb-lakehouse-cohort']),
-  grain: z.string(),
-  classification: z.enum(['synthetic', 'public-deidentified']),
-  license: z.string(),
-  attribution: z.string(),
-  available: z.boolean(),
-  rowCount: z.number().int().nonnegative(),
-  snapshotId: z.string(),
-  columns: z.array(analyticalColumnMetaSchema),
-}).strict()
-
-export const analyticalQueryLineageSchema = z.object({
-  model: analyticalModelIdSchema,
-  sourceKind: z.enum(['his-live-view', 'duckdb-lakehouse-cohort']),
-  tableName: z.string(),
-  workspaceId: z.string(),
-  epoch: z.string(),
-  snapshotId: z.string(),
-  classification: z.enum(['synthetic', 'public-deidentified']),
-  license: z.string(),
-  attribution: z.string(),
-  executedAt: z.iso.datetime({ offset: true }),
-}).strict()
-
-export const analyticalQueryProfileSchema = z.object({
-  durationMs: z.number().nonnegative(),
-  cacheHit: z.boolean(),
-  cacheKey: z.string(),
-  consolidatedGroupSize: z.number().int().positive(),
-  sampleSizeN: z.number().int().nonnegative(),
-  returnedRowCount: z.number().int().nonnegative(),
-  missingCounts: z.record(z.string(), z.number().int().nonnegative()),
-  compiledSqlPreview: z.string(),
-  explainPlan: z.string().optional(),
-}).strict()
-
-export const analyticalQueryResultSchema = z.object({
-  queryId: z.string(),
-  columns: z.array(z.string()),
-  rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))),
-  lineage: analyticalQueryLineageSchema,
-  profile: analyticalQueryProfileSchema,
-}).strict()
-
-export const analyticalBatchQueryRequestSchema = z.object({
-  queries: z.array(analyticalQueryDefinitionSchema).min(1).max(APP_BUDGETS.maxBatchQueries),
-  includeProfile: z.boolean().default(false),
-  appId: appIdSchema.optional(),
-}).strict()
-
-export const analyticalBatchQueryResponseSchema = z.object({
-  results: z.record(z.string(), analyticalQueryResultSchema),
-  totalDurationMs: z.number().nonnegative(),
-  physicalScans: z.number().int().nonnegative(),
-  requestedQueries: z.number().int().positive(),
-  cacheHits: z.number().int().nonnegative(),
 }).strict()
 
 export const appPackagePayloadSchema = z.object({
@@ -574,14 +907,9 @@ export const clinicalPlaybookSummarySchema = z.object({
 export type AppRuntimeMode = z.infer<typeof appRuntimeModeSchema>
 export type AppShareScope = z.infer<typeof appShareScopeSchema>
 export type AppVersionStatus = z.infer<typeof appVersionStatusSchema>
-export type AnalyticalModelId = z.infer<typeof analyticalModelIdSchema>
-export type AnalyticalMeasure = z.infer<typeof analyticalMeasureSchema>
-export type AnalyticalFilter = z.infer<typeof analyticalFilterSchema>
-export type AnalyticalQueryDefinition = z.infer<typeof analyticalQueryDefinitionSchema>
 export type AppBlock = z.infer<typeof appBlockSchema>
 export type AppPage = z.infer<typeof appPageSchema>
 export type AppManifest = z.infer<typeof appManifestSchema>
-export type AnalyticalColumnMeta = z.infer<typeof analyticalColumnMetaSchema>
 export type AppImpactWarning = z.infer<typeof appImpactWarningSchema>
 export type AppVersionDiffItem = z.infer<typeof appVersionDiffItemSchema>
 export type AppTelemetryEventRequest = z.infer<typeof appTelemetryEventRequestSchema>
@@ -591,9 +919,6 @@ export type AppTelemetrySummary = z.infer<typeof appTelemetrySummarySchema>
 export type AppVersionSummary = z.infer<typeof appVersionSummarySchema>
 export type AppSummary = z.infer<typeof appSummarySchema>
 export type AppDetailResponse = z.infer<typeof appDetailResponseSchema>
-export type AnalyticalModelDescriptor = z.infer<typeof analyticalModelDescriptorSchema>
-export type AnalyticalQueryResult = z.infer<typeof analyticalQueryResultSchema>
-export type AnalyticalBatchQueryResponse = z.infer<typeof analyticalBatchQueryResponseSchema>
 export type AppPackagePayload = z.infer<typeof appPackagePayloadSchema>
 export type AppPackageImportPreflightResponse = z.infer<typeof appPackageImportPreflightResponseSchema>
 export type CompileAppTsxResponse = z.infer<typeof compileAppTsxResponseSchema>

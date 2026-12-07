@@ -1,11 +1,18 @@
 import { z } from 'zod'
 
-export const OPENUI_LIBRARY_VERSION = 'cm-openui-v1' as const
-export type OpenUiLibraryVersion = typeof OPENUI_LIBRARY_VERSION
+export const OPENUI_LIBRARY_V1 = 'cm-openui-v1' as const
+export const OPENUI_LIBRARY_V2 = 'cm-openui-v2' as const
+export const OPENUI_LIBRARY_VERSION = OPENUI_LIBRARY_V2
 
-export const SUPPORTED_OPENUI_LIBRARY_VERSIONS: readonly string[] = [
-  OPENUI_LIBRARY_VERSION,
-]
+export const SUPPORTED_OPENUI_LIBRARY_VERSIONS = [
+  OPENUI_LIBRARY_V1,
+  OPENUI_LIBRARY_V2,
+] as const
+export type OpenUiLibraryVersion = (typeof SUPPORTED_OPENUI_LIBRARY_VERSIONS)[number]
+
+export function isSupportedOpenUiLibraryVersion(version: string): version is OpenUiLibraryVersion {
+  return version === OPENUI_LIBRARY_V1 || version === OPENUI_LIBRARY_V2
+}
 
 export const widgetFormatSchema = z.enum(['html', 'openui'])
 export type WidgetFormat = z.infer<typeof widgetFormatSchema>
@@ -26,9 +33,16 @@ export const OPENUI_BUDGETS = {
   maxTableColumns: 12,
   maxTableRows: 200,
   maxTimelineItems: 100,
+  maxTabItems: 8,
+  maxAccordionItems: 16,
+  maxKeyValueItems: 40,
+  maxListItems: 50,
+  maxSafeActionButtons: 8,
+  maxAssistantPromptChars: 400,
+  maxNavPathChars: 256,
 } as const
 
-export const CLINMESH_OPENUI_ALLOWED_COMPONENTS = [
+export const CLINMESH_OPENUI_V1_ALLOWED_COMPONENTS = [
   'Col',
   'Row',
   'Grid',
@@ -48,11 +62,48 @@ export const CLINMESH_OPENUI_ALLOWED_COMPONENTS = [
   'Checkbox',
   'Button',
 ] as const
+export type ClinMeshOpenUiV1ComponentName = (typeof CLINMESH_OPENUI_V1_ALLOWED_COMPONENTS)[number]
+
+export const CLINMESH_OPENUI_V2_EXTRA_COMPONENTS = [
+  'Tabs',
+  'TabItem',
+  'Accordion',
+  'AccordionItem',
+  'Progress',
+  'KeyValue',
+  'List',
+  'EvidenceCard',
+  'NavButton',
+  'AskAssistantButton',
+] as const
+export type ClinMeshOpenUiV2ExtraComponentName = (typeof CLINMESH_OPENUI_V2_EXTRA_COMPONENTS)[number]
+
+export const CLINMESH_OPENUI_ALLOWED_COMPONENTS = [
+  ...CLINMESH_OPENUI_V1_ALLOWED_COMPONENTS,
+  ...CLINMESH_OPENUI_V2_EXTRA_COMPONENTS,
+] as const
 export type ClinMeshOpenUiComponentName = (typeof CLINMESH_OPENUI_ALLOWED_COMPONENTS)[number]
+
+export const CLINMESH_OPENUI_V1_ALLOWED_COMPONENT_SET: ReadonlySet<string> = new Set(
+  CLINMESH_OPENUI_V1_ALLOWED_COMPONENTS,
+)
 
 export const CLINMESH_OPENUI_ALLOWED_COMPONENT_SET: ReadonlySet<string> = new Set(
   CLINMESH_OPENUI_ALLOWED_COMPONENTS,
 )
+
+export function getOpenUiAllowedComponentsForVersion(
+  version: OpenUiLibraryVersion,
+): ReadonlySet<string> {
+  return version === OPENUI_LIBRARY_V1
+    ? CLINMESH_OPENUI_V1_ALLOWED_COMPONENT_SET
+    : CLINMESH_OPENUI_ALLOWED_COMPONENT_SET
+}
+
+export const CLINMESH_OPENUI_SAFE_ACTION_COMPONENT_SET: ReadonlySet<string> = new Set([
+  'NavButton',
+  'AskAssistantButton',
+])
 
 export const CLINMESH_OPENUI_ALLOWED_FUNCTIONS = [
   'Count',
@@ -148,6 +199,20 @@ export const CLINMESH_OPENUI_FORBIDDEN_LEGACY_ACTION_TYPES: ReadonlySet<string> 
   'run',
 ])
 
+/**
+ * Allowlist regex for in-app navigation paths permitted in `NavButton` (cm-openui-v2).
+ * Explicitly excludes `/api/*`, `/fhir/*`, external URLs, double-slashes, and traversal.
+ */
+export const CLINMESH_OPENUI_SAFE_NAV_PATH_RE =
+  /^\/(clinical|outpatient|consultation|inpatient|registration|triage|billing|pharmacy|scenario-data|research|data|apps|agents|chat|settings)(?:\/[a-zA-Z0-9._-]+)*(?:\?[a-zA-Z0-9_=&%.-]+)?$/
+
+export function isSafeOpenUiNavPath(raw: string): boolean {
+  if (raw.length === 0 || raw.length > OPENUI_BUDGETS.maxNavPathChars) return false
+  if (!CLINMESH_OPENUI_SAFE_NAV_PATH_RE.test(raw)) return false
+  if (raw.includes('..') || raw.includes('//') || /%2e|%2f|%5c/i.test(raw)) return false
+  return true
+}
+
 export const openUiGapSchema = z.enum(['xs', 'sm', 'md', 'lg'])
 export type OpenUiGap = z.infer<typeof openUiGapSchema>
 
@@ -179,12 +244,26 @@ export const openUiChartColorSchema = z.enum([
 ])
 export type OpenUiChartColor = z.infer<typeof openUiChartColorSchema>
 
+export const openUiChartKindV1Schema = z.enum(['line', 'bar'])
+export const openUiChartKindV2Schema = z.enum(['line', 'bar', 'pie', 'doughnut'])
+export type OpenUiChartKind = z.infer<typeof openUiChartKindV2Schema>
+
 export const openUiChartSeriesItemSchema = z.object({
   name: z.string(),
   values: z.array(z.number().nullable()),
   colorToken: openUiChartColorSchema.optional(),
+  yAxisId: z.enum(['y', 'y1']).optional(),
+  seriesType: z.enum(['line', 'bar']).optional(),
 })
 export type OpenUiChartSeriesItem = z.infer<typeof openUiChartSeriesItemSchema>
+
+export const openUiChartOptionsV2Schema = z.object({
+  secondaryUnit: z.string().max(32).optional(),
+  stacked: z.boolean().optional(),
+  showReferenceBand: z.boolean().optional(),
+  referenceBandLabel: z.string().max(48).optional(),
+})
+export type OpenUiChartOptionsV2 = z.infer<typeof openUiChartOptionsV2Schema>
 
 export const openUiTableColumnSchema = z.object({
   key: z.string(),
@@ -218,12 +297,61 @@ export const openUiSelectOptionSchema = z.object({
 })
 export type OpenUiSelectOption = z.infer<typeof openUiSelectOptionSchema>
 
+export const openUiKeyValueItemSchema = z.object({
+  label: z.string(),
+  value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+  unit: z.string().optional(),
+  tone: openUiToneSchema.optional(),
+  mono: z.boolean().optional(),
+})
+export type OpenUiKeyValueItem = z.infer<typeof openUiKeyValueItemSchema>
+
+export const openUiListItemSchema = z.object({
+  title: z.string(),
+  subtitle: z.string().optional(),
+  meta: z.string().optional(),
+  badge: z.string().optional(),
+  tone: openUiToneSchema.optional(),
+})
+export type OpenUiListItem = z.infer<typeof openUiListItemSchema>
+
+export const openUiEvidenceJurisdictionSchema = z.enum([
+  'cn-guideline',
+  'intl-guideline',
+  'pubmed',
+  'preprint',
+  'fda-label',
+  'clinical-trial',
+  'local-wiki',
+])
+export type OpenUiEvidenceJurisdiction = z.infer<typeof openUiEvidenceJurisdictionSchema>
+
+export const openUiEvidencePicoSchema = z.object({
+  population: z.string().optional(),
+  intervention: z.string().optional(),
+  comparator: z.string().optional(),
+  outcome: z.string().optional(),
+})
+export type OpenUiEvidencePico = z.infer<typeof openUiEvidencePicoSchema>
+
+export const openUiEvidenceFirewallTagSchema = z.enum([
+  'exploratory-research',
+  'verified-guideline',
+  'reference-only',
+])
+export type OpenUiEvidenceFirewallTag = z.infer<typeof openUiEvidenceFirewallTagSchema>
+
+export const openUiButtonVariantSchema = z.enum(['default', 'secondary', 'outline', 'ghost'])
+export type OpenUiButtonVariant = z.infer<typeof openUiButtonVariantSchema>
+
 export interface OpenUiComponentSchemaDeps {
   readonly markReactive: <T extends z.ZodType>(schema: T) => T
   readonly actionSchema: z.ZodType
+  readonly version?: OpenUiLibraryVersion | undefined
 }
 
 export function createClinMeshOpenUiLeafSchemas(deps: OpenUiComponentSchemaDeps) {
+  const version = deps.version ?? OPENUI_LIBRARY_VERSION
   const reactiveString = deps.markReactive(z.string())
   const reactiveNumber = deps.markReactive(z.number())
   const reactiveBoolean = deps.markReactive(z.boolean())
@@ -259,15 +387,26 @@ export function createClinMeshOpenUiLeafSchemas(deps: OpenUiComponentSchemaDeps)
       delta: z.string().optional(),
       tone: openUiToneSchema.optional(),
     }),
-    Chart: z.object({
-      title: z.string(),
-      kind: z.enum(['line', 'bar']),
-      labels: z.array(z.string()),
-      series: z.array(openUiChartSeriesItemSchema),
-      unit: z.string().optional(),
-      referenceLow: z.number().optional(),
-      referenceHigh: z.number().optional(),
-    }),
+    Chart: version === OPENUI_LIBRARY_V1
+      ? z.object({
+          title: z.string(),
+          kind: openUiChartKindV1Schema,
+          labels: z.array(z.string()),
+          series: z.array(openUiChartSeriesItemSchema),
+          unit: z.string().optional(),
+          referenceLow: z.number().optional(),
+          referenceHigh: z.number().optional(),
+        })
+      : z.object({
+          title: z.string(),
+          kind: openUiChartKindV2Schema,
+          labels: z.array(z.string()),
+          series: z.array(openUiChartSeriesItemSchema),
+          unit: z.string().optional(),
+          referenceLow: z.number().optional(),
+          referenceHigh: z.number().optional(),
+          options: openUiChartOptionsV2Schema.optional(),
+        }),
     Table: z.object({
       columns: z.array(openUiTableColumnSchema),
       rows: z.array(z.record(z.string(), openUiTableCellValueSchema)),
@@ -297,12 +436,68 @@ export function createClinMeshOpenUiLeafSchemas(deps: OpenUiComponentSchemaDeps)
     Button: z.object({
       label: z.string(),
       action: deps.actionSchema,
-      variant: z.enum(['default', 'secondary', 'outline', 'ghost']).optional(),
+      variant: openUiButtonVariantSchema.optional(),
+    }),
+    // ── cm-openui-v2 leaf & safe-action components ──
+    Progress: z.object({
+      label: z.string(),
+      value: z.number(),
+      max: z.number().optional(),
+      displayValue: z.string().optional(),
+      tone: openUiToneSchema.optional(),
+      helperText: z.string().optional(),
+    }),
+    KeyValue: z.object({
+      items: z.array(openUiKeyValueItemSchema),
+      columns: z.number().int().min(1).max(3).optional(),
+      compact: z.boolean().optional(),
+    }),
+    List: z.object({
+      items: z.array(openUiListItemSchema),
+      emptyText: z.string().optional(),
+      ordered: z.boolean().optional(),
+    }),
+    EvidenceCard: z.object({
+      title: z.string(),
+      source: z.string(),
+      summary: z.string(),
+      jurisdiction: openUiEvidenceJurisdictionSchema.optional(),
+      evidenceLevel: z.string().optional(),
+      pico: openUiEvidencePicoSchema.optional(),
+      locator: z.string().optional(),
+      firewallTag: openUiEvidenceFirewallTagSchema.optional(),
+    }),
+    NavButton: z.object({
+      label: z.string(),
+      path: z.string(),
+      variant: openUiButtonVariantSchema.optional(),
+    }),
+    AskAssistantButton: z.object({
+      label: z.string(),
+      prompt: z.string(),
+      variant: openUiButtonVariantSchema.optional(),
     }),
   }
 }
 
-export function createClinMeshOpenUiContainerSchemas<ChildRef extends z.ZodType>(childRef: ChildRef) {
+export interface OpenUiContainerSchemaDeps<ChildRef extends z.ZodType> {
+  readonly childRef: ChildRef
+  readonly tabItemRef?: z.ZodType | undefined
+  readonly accordionItemRef?: z.ZodType | undefined
+  readonly markReactive?: (<T extends z.ZodType>(schema: T) => T) | undefined
+}
+
+export function createClinMeshOpenUiContainerSchemas<ChildRef extends z.ZodType>(
+  input: ChildRef | OpenUiContainerSchemaDeps<ChildRef>,
+) {
+  const isDepsObj = typeof input === 'object' && input !== null && 'childRef' in input
+  const childRef = isDepsObj ? input.childRef : input
+  const tabItemRef = isDepsObj ? (input.tabItemRef ?? childRef) : childRef
+  const accordionItemRef = isDepsObj ? (input.accordionItemRef ?? childRef) : childRef
+  const reactiveOptString = isDepsObj && input.markReactive
+    ? input.markReactive(z.string()).optional()
+    : z.string().optional()
+
   return {
     Col: z.object({
       children: z.array(childRef),
@@ -323,6 +518,29 @@ export function createClinMeshOpenUiContainerSchemas<ChildRef extends z.ZodType>
       children: z.array(childRef),
       subtitle: z.string().optional(),
     }),
+    TabItem: z.object({
+      value: z.string(),
+      label: z.string(),
+      children: z.array(childRef),
+      badge: z.string().optional(),
+    }),
+    Tabs: z.object({
+      items: z.array(tabItemRef),
+      value: reactiveOptString,
+      variant: z.enum(['default', 'line']).optional(),
+    }),
+    AccordionItem: z.object({
+      value: z.string(),
+      title: z.string(),
+      children: z.array(childRef),
+      subtitle: z.string().optional(),
+      badge: z.string().optional(),
+    }),
+    Accordion: z.object({
+      items: z.array(accordionItemRef),
+      defaultOpen: z.array(z.string()).optional(),
+      multiple: z.boolean().optional(),
+    }),
   }
 }
 
@@ -338,13 +556,23 @@ export const CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS: Readonly<Record<ClinMeshOpe
   Divider: 'Horizontal section separator with optional centered label. Args: (label?)',
   Callout: 'Prominent clinical notice or scenario assumption disclaimer. Args: (title, body, tone?)',
   Metric: 'High-density clinical KPI card with tabular numerals. Args: (label, value, unit?, delta?, tone?)',
-  Chart: 'Interactive clinical trend line or comparison bar chart (Chart.js). Args: (title, kind, labels, series, unit?, referenceLow?, referenceHigh?)',
+  Chart: 'Interactive clinical trend/comparison/composition chart (Chart.js: line, bar, pie, doughnut; dual Y-axis & reference band in v2). Args: (title, kind, labels, series, unit?, referenceLow?, referenceHigh?, options?)',
   Table: 'Structured clinical data table preserving units, missing values, and abnormal flags. Args: (columns, rows, emptyText?)',
   Timeline: 'Chronological clinical course or follow-up event timeline. Args: (items, emptyText?)',
   Select: 'Local reactive dropdown filter bound to a $var. Args: ($value, options, label?)',
   Slider: 'Local reactive numeric slider bound to a $var. Args: ($value, min, max, label?, step?, unit?)',
   Checkbox: 'Local reactive boolean toggle bound to a $var. Args: ($checked, label)',
   Button: 'Local state action button (ONLY @Set / @Reset / Action([...]) allowed; never formal clinical submission). Args: (label, action, variant?)',
+  Tabs: 'Multi-tab interactive container (bind optional $tab var or use local state). Args: (items: TabItem[], value?, variant?)',
+  TabItem: 'Single tab panel inside Tabs. Args: (value, label, children, badge?)',
+  Accordion: 'Collapsible detail sections for protocols, evidence excerpts, or criteria. Args: (items: AccordionItem[], defaultOpen?, multiple?)',
+  AccordionItem: 'Single collapsible section inside Accordion. Args: (value, title, children, subtitle?, badge?)',
+  Progress: 'Labeled progress/attainment bar (e.g. target rate, cohort completion, verifier gates). Args: (label, value, max?, displayValue?, tone?, helperText?)',
+  KeyValue: 'High-density key-value attribute grid (null renders as 暂无记录). Args: (items, columns?, compact?)',
+  List: 'Structured summary list with optional ordering and status badges. Args: (items, emptyText?, ordered?)',
+  EvidenceCard: 'Clinical/research evidence card with jurisdiction badge, PICO summary, locator, and mandatory clinical firewall notice. Args: (title, source, summary, jurisdiction?, evidenceLevel?, pico?, locator?, firewallTag?)',
+  NavButton: 'Safe in-app navigation button (allowlisted internal paths only: /data, /research, /apps/..., /consultation, /settings/...). Args: (label, path, variant?)',
+  AskAssistantButton: 'Guided follow-up button that prefills the assistant input for clinician review (never auto-submits writes). Args: (label, prompt, variant?)',
 }
 
 export const openUiValidationIssueSchema = z.object({
@@ -352,5 +580,10 @@ export const openUiValidationIssueSchema = z.object({
   message: z.string().min(1),
   component: z.string().optional(),
   statementId: z.string().optional(),
+  line: z.number().int().positive().optional(),
+  argIndex: z.number().int().positive().optional(),
+  argName: z.string().optional(),
+  expectedSignature: z.string().optional(),
+  suggestion: z.string().optional(),
 }).strict()
 export type OpenUiValidationIssue = z.infer<typeof openUiValidationIssueSchema>

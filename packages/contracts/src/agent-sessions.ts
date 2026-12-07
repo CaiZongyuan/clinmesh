@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { analyticsEngineKindSchema, explorerGeneratedViewSpecSchema } from './analytics.ts'
 import {
   ARTIFACT_MAX_TITLE_LENGTH,
   artifactKindSchema,
@@ -501,7 +502,140 @@ export const resolveAgentApprovalRequestSchema = z.object({
 }).strict()
 export type ResolveAgentApprovalRequest = z.infer<typeof resolveAgentApprovalRequestSchema>
 
+export const platformSpaceIdSchema = z.enum([
+  'clinical',
+  'chat',
+  'agents',
+  'research',
+  'apps',
+  'data',
+  'settings',
+])
+export type PlatformSpaceId = z.infer<typeof platformSpaceIdSchema>
+
+export const platformExperienceModeSchema = z.enum(['clinical', 'advanced'])
+export type PlatformExperienceMode = z.infer<typeof platformExperienceModeSchema>
+
+export const platformViewTabSchema = z.object({
+  value: z.string().trim().min(1).max(80),
+  label: z.string().trim().min(1).max(80),
+  active: z.boolean(),
+}).strict()
+export type PlatformViewTab = z.infer<typeof platformViewTabSchema>
+
+/**
+ * Strict allowlist of non-sensitive active workspace entity references.
+ * Never carries credentials, `[data-agent-secret]`, `[data-agent-hidden]`, or hidden Case Truth.
+ */
+export const platformViewEntitiesSchema = z.object({
+  clinicalSection: z.string().trim().min(1).max(64).optional(),
+  encounterId: z.string().trim().min(1).max(128).nullable().optional(),
+  caseId: z.string().trim().min(1).max(128).nullable().optional(),
+  patientId: z.string().trim().min(1).max(128).nullable().optional(),
+  datasetKey: z.string().trim().min(1).max(256).nullable().optional(),
+  inspectorSection: z.enum(['sample', 'schema', 'lineage', 'governance']).optional(),
+  explorerEngine: analyticsEngineKindSchema.optional(),
+  researchSection: z.enum(['intelligence', 'cohort']).optional(),
+  projectId: z.string().trim().min(1).max(128).nullable().optional(),
+  experimentId: z.string().trim().min(1).max(128).nullable().optional(),
+  articleId: z.string().trim().min(1).max(256).nullable().optional(),
+  articleTitle: z.string().trim().min(1).max(160).nullable().optional(),
+  appRouteMode: z.enum(['gallery', 'host', 'studio']).optional(),
+  appId: z.string().trim().min(1).max(128).nullable().optional(),
+  appPageId: z.string().trim().min(1).max(128).nullable().optional(),
+  studioTab: z.enum(['manifest', 'tsx', 'builder', 'health', 'versions']).optional(),
+  agentSpaceTab: z.enum(['profiles', 'artifacts', 'open-artifact', 'memory', 'skills']).optional(),
+  settingsSection: z.string().trim().min(1).max(64).optional(),
+  settingsAnchor: z.string().trim().min(1).max(80).nullable().optional(),
+}).strict()
+export type PlatformViewEntities = z.infer<typeof platformViewEntitiesSchema>
+
+export const platformViewContextSchema = z.object({
+  space: platformSpaceIdSchema,
+  path: z.string().trim().min(1).max(256).regex(/^\/[A-Za-z0-9/._-]*$/),
+  sectionKey: z.string().trim().min(1).max(64),
+  activeTab: z.string().trim().min(1).max(80).nullable().optional(),
+  availableTabs: z.array(platformViewTabSchema).max(24).optional(),
+  experienceMode: platformExperienceModeSchema,
+  entities: platformViewEntitiesSchema,
+  updatedAt: z.string().max(64).optional(),
+}).strict()
+export type PlatformViewContext = z.infer<typeof platformViewContextSchema>
+
+export const uiOpenSpaceDataTargetSchema = z.object({
+  datasetKey: z.string().trim().min(1).max(256).optional(),
+  tab: z.enum(['overview', 'explorer', 'quality-jobs', 'clinical-exports', 'sources', 'virtual-patients']).optional(),
+  inspectorSection: z.enum(['sample', 'schema', 'lineage', 'governance']).optional(),
+  explorerEngine: analyticsEngineKindSchema.optional(),
+  explorerViewSpec: explorerGeneratedViewSpecSchema.optional(),
+}).strict()
+export type UiOpenSpaceDataTarget = z.infer<typeof uiOpenSpaceDataTargetSchema>
+
+export const uiOpenSpaceResearchTargetSchema = z.object({
+  section: z.enum(['intelligence', 'cohort']).optional(),
+  tab: z.enum(['today', 'following', 'library', 'evidence-wiki', 'projects']).optional(),
+  projectId: z.string().trim().min(1).max(128).optional(),
+  searchQuery: z.string().trim().min(1).max(200).optional(),
+  studySeed: z.object({
+    datasetKey: z.string().trim().min(1).max(256).optional(),
+    datasetTitle: z.string().trim().min(1).max(160).optional(),
+    assetId: z.string().trim().min(1).max(128).optional(),
+    assetVersion: z.string().trim().min(1).max(64).optional(),
+    articleTitle: z.string().trim().min(1).max(160).optional(),
+    articleSummary: z.string().trim().min(1).max(300).optional(),
+    articleDoi: z.string().trim().min(1).max(128).optional(),
+  }).strict().optional(),
+}).strict()
+export type UiOpenSpaceResearchTarget = z.infer<typeof uiOpenSpaceResearchTargetSchema>
+
+export const uiOpenSpaceAppsTargetSchema = z.object({
+  mode: z.enum(['gallery', 'host', 'studio']).optional(),
+  appId: z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9._-]+$/).optional(),
+  pageId: z.string().trim().min(1).max(128).optional(),
+  studioTab: z.enum(['manifest', 'tsx', 'builder', 'health', 'versions']).optional(),
+}).strict()
+export type UiOpenSpaceAppsTarget = z.infer<typeof uiOpenSpaceAppsTargetSchema>
+
+export const uiOpenSpaceSettingsTargetSchema = z.object({
+  section: z.enum([
+    'settingsGeneral',
+    'settingsShortcuts',
+    'modelsProvider',
+    'searchSources',
+    'remindersAndBriefs',
+    'modelUsage',
+    'modulesAndPacks',
+    'artifactRemotes',
+    'uiComponents',
+    'devReflections',
+    'openArtifactStudio',
+  ]).optional(),
+  anchor: z.string().trim().min(1).max(80).regex(/^[A-Za-z0-9_-]+$/).optional(),
+}).strict()
+export type UiOpenSpaceSettingsTarget = z.infer<typeof uiOpenSpaceSettingsTargetSchema>
+
+export const uiOpenSpacePayloadSchema = z.object({
+  space: platformSpaceIdSchema.optional(),
+  path: z.string().trim().min(1).max(256).optional(),
+  tab: z.string().trim().min(1).max(80).optional(),
+  dataStudioTarget: uiOpenSpaceDataTargetSchema.optional(),
+  researchTarget: uiOpenSpaceResearchTargetSchema.optional(),
+  appsTarget: uiOpenSpaceAppsTargetSchema.optional(),
+  settingsTarget: uiOpenSpaceSettingsTargetSchema.optional(),
+  openAssistantDrawer: z.boolean().optional(),
+}).strict().superRefine((val, ctx) => {
+  if (val.space === undefined && val.path === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: '必须指定 space 或 path 中的至少一项。',
+    })
+  }
+})
+export type UiOpenSpacePayload = z.infer<typeof uiOpenSpacePayloadSchema>
+
 export const agentUiBridgeActionSchema = z.enum([
+  'getPlatformState',
+  'openSpace',
   'scopedSnapshot',
   'navigate',
   'query',
@@ -658,6 +792,7 @@ export const sendAgentMessageRequestSchema = z.object({
   whenBusy: z.enum(['reject', 'steer', 'followUp']).optional(),
   focusedArtifact: focusedArtifactContextSchema.nullable().optional(),
   referencedAssetIds: z.array(z.string().trim().min(1).max(256)).max(32).optional(),
+  platformView: platformViewContextSchema.nullable().optional(),
 }).strict()
 export type SendAgentMessageRequest = z.infer<typeof sendAgentMessageRequestSchema>
 
