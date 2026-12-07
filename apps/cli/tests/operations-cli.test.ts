@@ -45,6 +45,12 @@ describe('clinmesh operations', () => {
       skill: 'clinmesh-administrator',
       summary: '查询默认启用的 laboratory-cn 单项与组合；其他来源须显式指定',
       version: 3,
+      worlds: ['sandbox', 'live'],
+    })
+    expect(envelope.data.operations.find((operation: { id: string }) => operation.id === 'admin.authored-case-pack.read')).toMatchObject({
+      id: 'admin.authored-case-pack.read',
+      identities: ['agent', 'human'],
+      worlds: ['sandbox'],
     })
   })
 

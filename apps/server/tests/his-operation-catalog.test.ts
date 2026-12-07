@@ -5,30 +5,119 @@ import {
   excludedHisRoutes,
   listHisOperations,
 } from '@clinmesh/contracts/his-operations'
+import {
+  CLINMESH_MODULE_CATALOG_BY_ID,
+  isClinMeshModuleId,
+  type ClinMeshModuleId,
+  type ModuleWorld,
+} from '../src/kernel/module-catalog.ts'
 
 function routeKey(method: string, path: string): string {
   return `${method.toUpperCase()} ${path}`
 }
 
-function registeredHisRoutes(): string[] {
+type RouteOwner = 'kernel' | ClinMeshModuleId
+
+interface RegisteredRouteEntry {
+  readonly file: string
+  readonly owner: RouteOwner
+  readonly route: string
+}
+
+const KERNEL_WORLDS: readonly ModuleWorld[] = ['sandbox', 'live']
+
+/**
+ * 显式过渡例外清单（26 项）：目标世界为 ['sandbox', 'live']，但路由在 W0 阶段暂仍注册于
+ * modules/case-simulation/http/dsap-routes.ts（case-simulation 模块仅支持 ['sandbox']）。
+ * W2 将对应路由迁出 case-simulation 后，必须逐个从此清单删除（双向棘轮守卫）。
+ */
+const CASE_SIMULATION_WORLD_TRANSITION_EXCEPTIONS = [
+  // 专病包（15）：门诊 6 + 住院 6 + 管理员 2 + 目录 1
+  'admin.disease-packs.activate',
+  'admin.disease-packs.exam.run',
+  'catalog.disease-packs.list',
+  'doctor.case.disease-pack-knowledge.read',
+  'doctor.case.disease-pack-task-facts.read',
+  'doctor.case.disease-pack-task-readiness.read',
+  'doctor.case.disease-pack-tools.authorize',
+  'doctor.case.disease-packs.read',
+  'doctor.case.disease-packs.toggle',
+  'inpatient.disease-pack-knowledge.read',
+  'inpatient.disease-pack-task-facts.read',
+  'inpatient.disease-pack-task-readiness.read',
+  'inpatient.disease-pack-tools.authorize',
+  'inpatient.disease-packs.read',
+  'inpatient.disease-packs.toggle',
+  // 临床提示（4）：门诊 2 + 住院 2
+  'doctor.case.clinical-prompts.dismiss',
+  'doctor.case.clinical-prompts.read',
+  'inpatient.clinical-prompts.dismiss',
+  'inpatient.clinical-prompts.read',
+  // 临床事实总账（4）：门诊 2 + 住院 2
+  'doctor.case.clinical-fact-ledger.read',
+  'doctor.case.clinical-fact-verification.record',
+  'inpatient.clinical-fact-ledger.read',
+  'inpatient.clinical-fact-verification.record',
+  // 概念词表（1）
+  'catalog.concept-vocabulary.read',
+  // 外院资料身份隔离（2）
+  'identity-quarantine.confirm-merge',
+  'identity-quarantine.list',
+] as const
+
+const EXPECTED_SANDBOX_ONLY_OPERATIONS = [
+  'admin.authored-case-pack.prepare',
+  'admin.authored-case-pack.read',
+  'admin.pci-case.prepare',
+  'encounter.consultation.ask',
+  'encounter.consultation.reply.retry',
+  'registration.synthetic-case.list',
+  'registration.synthetic-case.start',
+  'registration.synthetic-case.start-inpatient',
+] as const
+
+function scanRegisteredRouteEntries(): RegisteredRouteEntry[] {
   const srcRoot = fileURLToPath(new URL('../src', import.meta.url))
-  const files = [
-    fileURLToPath(new URL('../src/app.ts', import.meta.url)),
-    ...globSync('modules/*/http/*.ts', { cwd: srcRoot }).map(rel => (
-      fileURLToPath(new URL(`../src/${rel.replaceAll('\\', '/')}`, import.meta.url))
-    )),
-  ]
-  const routes: string[] = []
-  for (const file of files) {
-    const source = readFileSync(file, 'utf8')
-    for (const match of source.matchAll(/(?:app|router)\.(get|post|put|delete)\(\s*['"]([^'"]+)/g)) {
-      const route = routeKey(match[1]!, match[2]!)
-      if (route.includes(' /api/his/v1/')) {
-        routes.push(route)
+  const targets: Array<{ file: string; owner: RouteOwner; relPath: string }> = [
+    {
+      file: fileURLToPath(new URL('../src/app.ts', import.meta.url)),
+      owner: 'kernel',
+      relPath: 'app.ts',
+    },
+    ...globSync('modules/*/http/*.ts', { cwd: srcRoot }).map((rawRel) => {
+      const relPath = rawRel.replaceAll('\\', '/')
+      const match = /^modules\/([^/]+)\/http\//.exec(relPath)
+      const moduleId = match?.[1]
+      if (moduleId === undefined || !isClinMeshModuleId(moduleId)) {
+        throw new Error(`Route file does not belong to a known ClinMesh module: ${relPath}`)
       }
+      return {
+        file: fileURLToPath(new URL(`../src/${relPath}`, import.meta.url)),
+        owner: moduleId,
+        relPath,
+      }
+    }),
+  ]
+
+  const entries: RegisteredRouteEntry[] = []
+  for (const target of targets) {
+    const source = readFileSync(target.file, 'utf8')
+    for (const match of source.matchAll(/(?:app|router)\.(get|post|put|delete)\(\s*['"]([^'"]+)/g)) {
+      entries.push({
+        file: target.relPath,
+        owner: target.owner,
+        route: routeKey(match[1]!, match[2]!),
+      })
     }
   }
-  return routes.toSorted()
+  return entries
+}
+
+function registeredHisRoutes(): string[] {
+  return scanRegisteredRouteEntries()
+    .map(entry => entry.route)
+    .filter(route => route.includes(' /api/his/v1/'))
+    .toSorted()
 }
 
 describe('HIS operation route coverage', () => {
@@ -113,5 +202,66 @@ describe('HIS operation route coverage', () => {
       .map(operation => operation.id)).toEqual([])
     expect(excludedHisRoutes.every(route => route.reason.length > 0)).toBe(true)
     expect([...canonicalRoutes, ...excludedRoutes].toSorted()).toEqual(registeredHisRoutes())
+  })
+
+  it('verifies worlds consistency across all catalog operations (including /fhir/R5/* and /api/sim/v1/*) against owning module worlds with the 26 transitional exceptions', () => {
+    const allOperations = listHisOperations()
+    const entriesByRoute = new Map<string, RegisteredRouteEntry[]>()
+    for (const entry of scanRegisteredRouteEntries()) {
+      const existing = entriesByRoute.get(entry.route) ?? []
+      existing.push(entry)
+      entriesByRoute.set(entry.route, existing)
+    }
+
+    // Covers /api/his/v1/*, /fhir/R5/*, and /api/sim/v1/* without prefix filtering
+    expect(allOperations.some(op => op.http.path.startsWith('/fhir/R5/'))).toBe(true)
+    expect(allOperations.some(op => op.http.path.startsWith('/api/sim/v1/'))).toBe(true)
+
+    const actualSandboxOnly = allOperations
+      .filter(op => op.worlds.length === 1 && op.worlds[0] === 'sandbox')
+      .map(op => op.id)
+      .toSorted()
+    expect(actualSandboxOnly).toEqual([...EXPECTED_SANDBOX_ONLY_OPERATIONS].toSorted())
+
+    const exceedingOperations: Array<{
+      file: string
+      id: string
+      moduleWorlds: readonly ModuleWorld[]
+      operationWorlds: readonly ModuleWorld[]
+      owner: RouteOwner
+    }> = []
+
+    for (const operation of allOperations) {
+      const key = routeKey(operation.http.method, operation.http.path)
+      const matched = entriesByRoute.get(key)
+      expect(matched, `No registered route found for catalog operation ${operation.id} (${key})`).toBeDefined()
+      expect(matched, `Duplicate route registrations for ${operation.id} (${key})`).toHaveLength(1)
+
+      const { file, owner } = matched![0]!
+      const moduleWorlds = owner === 'kernel'
+        ? KERNEL_WORLDS
+        : CLINMESH_MODULE_CATALOG_BY_ID[owner].worlds
+      const exceedsModuleWorlds = operation.worlds.some(world => !moduleWorlds.includes(world))
+      if (exceedsModuleWorlds) {
+        exceedingOperations.push({
+          file,
+          id: operation.id,
+          moduleWorlds,
+          operationWorlds: operation.worlds,
+          owner,
+        })
+      }
+    }
+
+    expect(CASE_SIMULATION_WORLD_TRANSITION_EXCEPTIONS).toHaveLength(26)
+    expect(exceedingOperations.map(item => item.id).toSorted()).toEqual(
+      [...CASE_SIMULATION_WORLD_TRANSITION_EXCEPTIONS].toSorted(),
+    )
+    for (const item of exceedingOperations) {
+      expect(item.owner, item.id).toBe('case-simulation')
+      expect(item.file, item.id).toBe('modules/case-simulation/http/dsap-routes.ts')
+      expect(item.moduleWorlds, item.id).toEqual(['sandbox'])
+      expect(item.operationWorlds, item.id).toEqual(['sandbox', 'live'])
+    }
   })
 })

@@ -7,7 +7,7 @@ description: ClinMesh registrar CLI workflows for finding or creating synthetic 
 
 Read [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md) first.
 
-Start with the registration catalog, then search by the strongest available synthetic identifier before creating a Patient Identity. A new patient and a new Registration are separate intents with separate idempotency keys. Use the returned Patient and Encounter versions rather than inventing them.
+Start with the registration catalog, then search by the strongest available synthetic identifier before creating a Patient Identity. A new patient and a new Registration are separate intents with separate idempotency keys. Use the returned Patient and Encounter versions rather than inventing them. `patient.create` and `registration.create` are classified as `risk: 'high-risk-write'` in `hisOperationCatalog` (human mode CLI requires `--yes`; Agent mode CLI uses a server-bound Capability Grant without `--yes`; built-in Clinician Assistant parks for explicit confirmation and excludes them from `codemode`), whereas `registration.synthetic-case.start` and `registration.synthetic-case.start-inpatient` remain `risk: 'write'` and `worlds: ['sandbox']`.
 
 ```bash
 clinmesh catalog registration get

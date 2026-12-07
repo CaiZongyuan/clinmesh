@@ -252,9 +252,35 @@ describe('Agent-ready UI SDK contracts', () => {
     await waitFor(() => expect(onReset).toHaveBeenCalledWith(true))
   })
 
-  it('lets an agent read and update clinical risk selects inside OutpatientClinicalScoresDisclosure', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  it('lets an agent read and update clinical risk selects inside OutpatientClinicalScoresDisclosure while gating save behind data-agent-confirm', async () => {
+    let riskPutCount = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (method === 'PUT' && url.pathname === '/api/his/v1/encounters/enc-1/risk-assessment') {
+        riskPutCount += 1
+        return Response.json(commandResponse({
+          encounterVersion: '3',
+          riskAssessment: {
+            effectiveStSegmentDeviation: null,
+            observationId: 'obs-agent-1',
+            observationVersion: '1',
+            provenanceId: 'prov-agent-1',
+            recordedAt: '2026-10-25T10:05:00+08:00',
+            recordedBy: 'actor-outpatient-doctor',
+            revision: 1,
+            values: {
+              anginaEpisodes24h: null,
+              aspirinUsedLast7Days: null,
+              cardiacArrestOnAdmission: null,
+              killipClass: 'II',
+              priorBleedingHistory: null,
+              smokingStatus: null,
+              stSegmentDeviation: null,
+            },
+          },
+        }))
+      }
       if (url.pathname === '/api/his/v1/doctor/cases/case-1/clinical-scores') {
         return Response.json({
           encounterId: 'enc-1',
@@ -336,6 +362,20 @@ describe('Agent-ready UI SDK contracts', () => {
     })
     expect(selectResult.ok, selectResult.error?.message).toBe(true)
     expect(screen.getByRole('combobox', { name: 'Killip 分级' }).textContent).toContain('Killip II')
+
+    const deniedSave = await agent.act({
+      steps: [{ action: 'press', ref: '保存风险评估' }],
+    })
+    expect(deniedSave.ok).toBe(false)
+    expect(confirmPrompts).toContain('保存风险评估')
+    expect(riskPutCount).toBe(0)
+
+    allowConfirm = true
+    const approvedSave = await agent.act({
+      steps: [{ action: 'press', ref: '保存风险评估' }],
+    })
+    expect(approvedSave.ok, approvedSave.error?.message).toBe(true)
+    await waitFor(() => expect(riskPutCount).toBe(1))
   })
 
   it('operates TriageWorkspace controls via agent.act and blocks/permits completeTriage via data-agent-confirm', { timeout: 15_000 }, async () => {
