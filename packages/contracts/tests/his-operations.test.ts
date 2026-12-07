@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assertHisOperationIdentityInvariants,
   excludedHisRoutes,
   getHisOperation,
   type HisOperationDefinition,
@@ -866,14 +867,11 @@ describe('HIS operation catalog', () => {
 
     const operations = listHisOperations()
 
-    // W0-3a expand-before-tighten: existing operations keep ['agent', 'human'], never expose 'system',
-    // and never declare a second per-world identity list.
+    // W0-3a expand-before-tighten: existing operations keep ['agent', 'human'] (no 'system'),
+    // satisfy permanent identity invariants, and never declare a second per-world identity list.
     for (const operation of operations) {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
-      expect(operation.identities, operation.id).not.toContain('system')
-      if (operation.mode === 'draft' || operation.risk === 'high-risk-write') {
-        expect(operation.identities, `system forbidden on ${operation.id}`).not.toContain('system')
-      }
+      expect(() => assertHisOperationIdentityInvariants(operation), operation.id).not.toThrow()
       const identityLikeKeys = Object.keys(operation).filter(key => /identit/i.test(key))
       expect(identityLikeKeys, operation.id).toEqual(['identities'])
       expect(operation.worlds.length, operation.id).toBeGreaterThan(0)
@@ -945,6 +943,64 @@ describe('HIS operation catalog', () => {
         worlds: ['sandbox', 'live'],
       })
     }
+  })
+
+  it('enforces that system identity is rejected on draft and high-risk-write operations while allowed on non-draft read/write operations', () => {
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.draft.save',
+      identities: ['human', 'system'],
+      mode: 'draft',
+      risk: 'write',
+    })).toThrow(/cannot allow system identity: synthetic\.draft\.save/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.commit.high-risk',
+      identities: ['system'],
+      mode: 'command',
+      risk: 'high-risk-write',
+    })).toThrow(/cannot allow system identity: synthetic\.commit\.high-risk/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.draft.high-risk',
+      identities: ['agent', 'system'],
+      mode: 'draft',
+      risk: 'high-risk-write',
+    })).toThrow(/cannot allow system identity: synthetic\.draft\.high-risk/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.inbound.sync',
+      identities: ['system'],
+      mode: 'command',
+      risk: 'write',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.catalog.read',
+      identities: ['agent', 'human', 'system'],
+      mode: 'query',
+      risk: 'read',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.preview.write',
+      identities: ['human', 'system'],
+      mode: 'preview',
+      risk: 'write',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.draft.human-only',
+      identities: ['human'],
+      mode: 'draft',
+      risk: 'write',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.commit.human-only',
+      identities: ['human'],
+      mode: 'command',
+      risk: 'high-risk-write',
+    })).not.toThrow()
   })
 })
 

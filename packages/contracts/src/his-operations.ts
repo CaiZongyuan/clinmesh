@@ -3120,6 +3120,14 @@ const DEFAULT_HIS_OPERATION_WORLDS: ReadonlyArray<z.infer<typeof hisOperationWor
   'live',
 ]
 
+export function assertHisOperationIdentityInvariants(
+  operation: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk' | 'identities'>,
+): void {
+  if ((operation.mode === 'draft' || operation.risk === 'high-risk-write') && operation.identities.includes('system')) {
+    throw new Error(`HIS operation cannot allow system identity: ${operation.id}`)
+  }
+}
+
 export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperationRuntimeCatalog.map((runtime) => {
   const cli = cliMetadataById.get(runtime.id)
   if (cli === undefined) throw new Error(`Missing CLI metadata for HIS operation: ${runtime.id}`)
@@ -3129,9 +3137,12 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
   const skill = runtime.id.startsWith('inpatient.') ? 'clinmesh-inpatient' : operationSkills[runtime.id]
   if (skill === undefined) throw new Error(`HIS operation has no Agent Skill: ${runtime.id}`)
   const identities = DEFAULT_HIS_OPERATION_IDENTITIES
-  if ((cli.mode === 'draft' || cli.risk === 'high-risk-write') && identities.includes('system')) {
-    throw new Error(`HIS operation cannot allow system identity: ${runtime.id}`)
-  }
+  assertHisOperationIdentityInvariants({
+    id: runtime.id,
+    identities,
+    mode: cli.mode,
+    risk: cli.risk,
+  })
   const worlds = cli.worlds ?? DEFAULT_HIS_OPERATION_WORLDS
   return {
     ...runtime,
