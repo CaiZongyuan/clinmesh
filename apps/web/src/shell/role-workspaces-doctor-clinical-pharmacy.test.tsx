@@ -251,12 +251,15 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           kind: 'diagnosis', draftVersion: diagnosisVersion, encounterVersion, recordIds: [confirmation.id],
         }))
       }
+      if (url.pathname === '/api/his/v1/outpatient/cases/case-independent-diagnosis/disease-packs') {
+        return Response.json({ evaluatedAt: '2026-08-24T09:00:00+08:00', packs: [], subjectId: 'case-independent-diagnosis', subjectKind: 'outpatient' })
+      }
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
     const user = userEvent.setup()
     render(<WebApp />)
 
-    expect(await screen.findByRole('region', { name: '当前患者' })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: '当前患者' }, { timeout: 5_000 })).toBeTruthy()
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('heading', { name: '用药结论' })).toBeNull()
     expect(screen.queryByLabelText('诊断编码')).toBeNull()
@@ -303,7 +306,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await waitFor(() => expect((screen.getByRole('button', { name: /^确认选中诊断/ }) as HTMLButtonElement).disabled).toBe(false))
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
-  }, 10_000)
+  })
 
   it('keeps each patient clinical record while aligning the consultation workbench', async () => {
     const questionText = '什么时候开始不舒服？'
