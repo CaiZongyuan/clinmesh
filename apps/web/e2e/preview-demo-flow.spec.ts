@@ -153,7 +153,7 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await expect(activePackButton).toBeVisible()
   await expect(specialtyDock.locator('[data-testid^="assistant-specialty-pill-"]').first()).toBeVisible()
 
-  // 在中部 DiseasePackPopover 关闭专病包 -> 右侧助手专病区实时同步为“无启用专病” -> 重新启用实时恢复
+  // 在中部 DiseasePackPopover 关闭专病包 -> 右侧助手专病区实时同步为“无启用专病” -> 恢复自动实时恢复
   await activePackButton.click()
   const packDialog = page.getByRole('dialog', { name: '专病包' })
   await expect(packDialog).toBeVisible()
@@ -165,7 +165,7 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
 
   await page.getByRole('button', { name: /^专病包 0$/ }).click()
   await expect(packDialog).toBeVisible()
-  await packDialog.getByRole('button', { name: '重新启用' }).first().click()
+  await packDialog.getByRole('button', { name: '恢复自动' }).first().click()
   await page.keyboard.press('Escape')
   await expect(packDialog).toBeHidden()
   await expect(specialtyDock.locator('[data-testid^="assistant-specialty-pill-"]').first()).toBeVisible()
