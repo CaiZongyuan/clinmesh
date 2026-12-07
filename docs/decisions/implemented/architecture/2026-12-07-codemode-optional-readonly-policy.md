@@ -20,7 +20,7 @@ ClinMesh 内置临床助手早期默认常开 QuickJS `codemode` 沙箱，并允
    - 通过 `GET /api/agents/execution-policy` 读取当前工作区策略，仅 `administrator` 岗位可经 `PATCH /api/agents/execution-policy` 修改（非管理员返回 `403`）；前端仅在「设置 → 模型与服务商」向管理员渲染并切换「代码执行」开关。
 2. **关闭时零挂载、零提示词暴露与运行期懒加载**：
    - 工作区开关关闭时，临床助手会话既不注册 `codemode` 扩展也不挂载 `codemode` 工具；系统提示词、临床 Playbook、工具命名空间说明与能力清单均不出现代码执行或沙箱引导。
-   - `@earendil-works/pi-durable/codemode` 与 `@earendil-works/pi-codemode` 保留包依赖声明，运行期改为仅在存在已开启工作区（启动恢复或管理员开启）时通过动态 `import()` 懒加载并向运行时注册表动态安装，关闭状态下运行期零加载。
+   - `@earendil-works/pi-durable/codemode` 与 `@earendil-works/pi-codemode` 保留包依赖声明，运行期改为仅在存在已开启工作区（启动恢复或管理员开启）时通过动态 `import()` 懒加载并向运行时注册表动态安装。单进程内从未开启过代码执行时零加载上游模块；任一工作区开启后 ESM 模块驻留于 Node 模块缓存，再次关闭时立即从所有会话卸载工具、提示词与能力暴露。
 3. **开启后严格限定只读查询（`mode: 'query'`）**：
    - 在 `packages/contracts/src/agent-capabilities.ts` 定义统一判定 `isHisOperationCallableFromCodeExecution(op)`（仅非硬黑名单且 `mode === 'query'` 且 `risk === 'read'` 的目录操作返回 `true`）。
    - `hisOperationCatalog` 工具的可调用方收紧为：仅满足上述只读查询条件的操作设置 `callers: ['model', 'tools']`；全部 `draft`、`preview`、`command`（含常规写与高危写）均设置 `callers: ['model']`。

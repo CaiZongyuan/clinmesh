@@ -167,7 +167,7 @@ export class IdentityRepository {
       if (input.operations.length === 0) return true
       return input.operations.some((operationId) => {
         const operation = resolveIndexedOperation(catalogIndex, operationId)
-        if (operation === undefined) return true
+        if (operation === undefined) return false
         return isOperationAuthorizedForActor({
           actorKind: 'human',
           currentWorld,

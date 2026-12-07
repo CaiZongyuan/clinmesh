@@ -426,12 +426,13 @@ describe('CI docs portal and ontology path-based splitting', () => {
     ])
 
     for (const businessPath of [
-      'packages/core/src/platform.ts',
-      'packages/contracts/src/his.ts',
-      'packages/contracts/src/his-operations/nested.ts',
+      'apps/server/src/runtime.ts',
       'apps/cli/src/index.ts',
       'apps/server/package.json',
       'apps/server/AGENTS.md',
+      'packages/agent-mirage/src/vfs.ts',
+      'packages/data-foundation/src/catalog.ts',
+      'apps/web/src/features/inpatient/ward-board.tsx',
     ]) {
       const plan = createCiPlan('pull_request', [{ status: 'M', path: businessPath }])
       expect(plan.docsPortal, businessPath).toBe(false)
@@ -446,8 +447,10 @@ describe('CI docs portal and ontology path-based splitting', () => {
     { pattern: 'docs/**', path: 'docs/ARCHITECTURE.md', companion: 'apps/server/src/runtime.ts', expectedMode: 'full' as const },
     { pattern: 'docs/** (ontology)', path: 'docs/ontology/outpatient/bindings.yaml', expectedMode: 'full' as const },
     { pattern: 'packages/ontology/**', path: 'packages/ontology/src/validator.ts', expectedMode: 'full' as const },
-    { pattern: 'packages/contracts/src/his-operations*.ts', path: 'packages/contracts/src/his-operations.ts', expectedMode: 'full' as const },
-    { pattern: 'packages/contracts/src/his-operations*.ts (suffix)', path: 'packages/contracts/src/his-operations-catalog.ts', expectedMode: 'full' as const },
+    { pattern: 'packages/contracts/src/**', path: 'packages/contracts/src/his-operations.ts', expectedMode: 'full' as const },
+    { pattern: 'packages/contracts/src/** (agent-capabilities)', path: 'packages/contracts/src/agent-capabilities.ts', expectedMode: 'full' as const },
+    { pattern: 'packages/contracts/src/** (agent-sessions)', path: 'packages/contracts/src/agent-sessions.ts', expectedMode: 'full' as const },
+    { pattern: 'packages/core/src/**', path: 'packages/core/src/index.ts', expectedMode: 'full' as const },
     { pattern: 'packages/ui/**', path: 'packages/ui/src/components/input.tsx', expectedMode: 'frontend' as const },
     { pattern: 'apps/docs/**', path: 'apps/docs/src/components/landing-page.tsx', expectedMode: 'full' as const },
     { pattern: 'apps/docs/scripts/**', path: 'apps/docs/scripts/project-doc-site.ts', expectedMode: 'full' as const },

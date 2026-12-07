@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录关于模块清单静态分布与第 4 节早期 AST 门禁范围的条款，已由[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)扩展并部分取代（现行实现统一由 `CLINMESH_MODULE_CATALOG` 派生模块元数据、移除 `agent-mirage` 幽灵依赖，并在 `pnpm verify:boundaries` 新增跨模块 SQLite 外键棘轮与跨世界导入棘轮门禁）；本记录确立的双层模块化单体拓扑、单库表所有权、双轨包管理与 `last-known-good` 受管安全重启决策继续有效。
+
 在早期演进中，ClinMesh 虽在[系统范围与拓扑](../../../architecture/system.md#31-模块化单体)声明采用模块化单体，但源码层尚未形成可机械守卫的真实模块边界：
 
 1. **后端业务服务与路由高度平铺耦合**：百余个服务端业务与场景文件平铺在原 `apps/server/src/application/`，单文件 `workflow-service.ts` 直连数十个同级服务与 SQLite 模块，住院子文件间存在双向循环引用，原单体 `apps/server/src/app.ts` 集中承载数百条路由，`apps/server/src/runtime.ts` 通过手工回调与内联 SQL 编排跨领域联动。
