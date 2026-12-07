@@ -5,7 +5,7 @@ description: ClinMesh cashier CLI workflow for reading bills, reviewing syntheti
 
 # ClinMesh Billing
 
-Read [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md) first.
+Read [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md) first. Billing reads (`mode: 'query'`) and payment/refund/insurance previews (`mode: 'preview'`) retain `identities: ['agent', 'human']`, whereas all billing `mode: 'command'` writes (`payment.{confirm,recover}`, `payment.multi-charge.{confirm,recover}`, `billing.charge.adjust`, `refund.{confirm,recover}`, `insurance.{confirm,cancel}`) have `identities: ['human']`: human high-risk CLI commands require `--yes`, while direct Agent CLI writes are permitted only under an explicit `evaluation` Capability Grant in `sandbox` without `--yes` (`assist` Grants and `live` reject direct Agent writes with `OPERATION_IDENTITY_NOT_ALLOWED`).
 
 Read the queue, then the selected case's unified bill. The bill includes registration, laboratory, imaging, pathology, functional examination and medication charges, their paid and remaining amounts, and payment attempts with their current versions. Registration charges remain unpaid and read-only in this workflow. For an independent investigation, review its original `requestId`, `sourceReference`, frozen `price` and `chargeItemId`; two charges in the same case and category remain separate payment targets.
 
@@ -117,7 +117,7 @@ clinmesh command receipt get --operation-id refund.recover --idempotency-key <re
 
 Preview input binds `paymentId`, `amountFen`, `expectedSourceVersion`, `chargeItemId`, `chargeVersion` and `simulatorRule`; confirm preserves its `previewId`, `commitToken` and original ChargeItem version. Query recovery uses the original `refundId`, `expectedRefundVersion` and latest ChargeItem version. Never supply an outcome to recovery or replace an unknown refund with a fresh refund. After response loss inspect the original Command receipt and reuse the original key and payload. A stale preview requires explicit review of a new preview. New corrections, previews and confirmations require an active Scenario Run. Only `refund.recover` permits a current-Epoch human cashier to query an existing refund in a completed Scenario Run; closed Run and completed Agent Grant are rejected. Definite decline releases the original reservation. This exception does not authorize new post-settlement or archived-account correction.
 
-Payment does not complete the clinical Encounter. Confirm the bill's remaining amounts and queue state before handing off a fully paid medication charge to a pharmacist Grant or continuing the original laboratory, imaging or pathology request. Historical `legacy-unbilled` independent requests keep their original behavior; do not create retrospective charges. New request retries and report corrections preserve the original frozen fee rather than creating another charge.
+Payment does not complete the clinical Encounter. Confirm the bill's remaining amounts and queue state before handing off a fully paid medication charge to a pharmacist `evaluation` Grant in `sandbox` (or human pharmacist session) or continuing the original laboratory, imaging or pathology request. Historical `legacy-unbilled` independent requests keep their original behavior; do not create retrospective charges. New request retries and report corrections preserve the original frozen fee rather than creating another charge.
 
 ## Synthetic patient insurance
 

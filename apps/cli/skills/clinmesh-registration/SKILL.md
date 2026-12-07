@@ -7,7 +7,7 @@ description: ClinMesh registrar CLI workflows for finding or creating synthetic 
 
 Read [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md) first.
 
-Start with the registration catalog, then search by the strongest available synthetic identifier before creating a Patient Identity. A new patient and a new Registration are separate intents with separate idempotency keys. Use the returned Patient and Encounter versions rather than inventing them. `patient.create` and `registration.create` are classified as `risk: 'high-risk-write'` in `hisOperationCatalog` (human mode CLI requires `--yes`; Agent mode CLI uses a server-bound Capability Grant without `--yes`; built-in Clinician Assistant parks for explicit confirmation and excludes them from `codemode`), whereas `registration.synthetic-case.start` and `registration.synthetic-case.start-inpatient` remain `risk: 'write'` and `worlds: ['sandbox']`.
+Start with the registration catalog, then search by the strongest available synthetic identifier before creating a Patient Identity. A new patient and a new Registration are separate intents with separate idempotency keys. Use the returned Patient and Encounter versions rather than inventing them. `patient.create` and `registration.create` are classified as `risk: 'high-risk-write'` in `hisOperationCatalog` (human mode CLI requires `--yes`; direct Agent mode CLI writes require an explicit `evaluation` Capability Grant in `sandbox` without `--yes`, while `assist` Grants and `live` reject them with `OPERATION_IDENTITY_NOT_ALLOWED`; built-in Clinician Assistant parks for explicit confirmation and excludes them from `codemode`), whereas `registration.synthetic-case.start` and `registration.synthetic-case.start-inpatient` remain `risk: 'write'`, `identities: ['human']`, and `worlds: ['sandbox']` (direct Agent writes likewise require a `sandbox` `evaluation` Grant).
 
 ```bash
 clinmesh catalog registration get
@@ -26,7 +26,7 @@ clinmesh registration synthetic-case start --input @case-start.json --idempotenc
 
 The ordinary and Synthetic Case paths converge on the same Registration, Encounter, and triage Queue Task. After a conflict, refresh the Synthetic Case queue before forming a new intent.
 
-`registrationNumber` identifies this outpatient visit; `patient.identifier` identifies the patient. After either registration command, including an idempotent replay, use its returned `registrationId` or `encounterId` to find the matching row in `registration list`, paging as needed. Command receipts supply those references; the matching list row supplies `registrationNumber`. Registration work is complete when that row confirms the visit; hand its references and complete number to a triage-nurse Grant and stop acting as registrar. Keep the date and full serial value, including historical formats.
+`registrationNumber` identifies this outpatient visit; `patient.identifier` identifies the patient. After either registration command, including an idempotent replay, use its returned `registrationId` or `encounterId` to find the matching row in `registration list`, paging as needed. Command receipts supply those references; the matching list row supplies `registrationNumber`. Registration work is complete when that row confirms the visit; hand its references and complete number to a triage-nurse `evaluation` Grant in `sandbox` (or human triage session) and stop acting as registrar. Keep the date and full serial value, including historical formats.
 
 For `REGISTRATION_NUMBER_STATE_INVALID`, `REGISTRATION_NUMBER_EXHAUSTED`, or `REGISTRATION_NUMBER_AUTHORITY_RETIRED`, stop issuance and ask the administrator to preserve and verify the authority database using the [storage and recovery contract](../../../../docs/architecture/storage.md#94-标识符). Keep the original intent and key for retry after recovery. Do not replace the date, manufacture a number, reset the Scenario, or send a new intent to bypass the error.
 
@@ -45,7 +45,7 @@ clinmesh command receipt get --operation-id registration.synthetic-case.start-in
 
 ## 本院跨系统患者认人隔离区
 
-当本院第二套 LIS 等院内辅检来源以不同外部患者编号接入，但身份证号与出生日期匹配而电话/姓名细节存在偏差、置信度低于自动合并阈值时，来件记录会先进入认人隔离区，不会写入患者临床事实台账或评分；同姓同名但出生日期不同的患者始终视为不同患者并拒绝合并。由管理员或登记员核对后执行确认并档或判定不同患者，所有操作计入 `AuditEvent` 与 `ActionTrace`。`identity-quarantine.confirm-merge` 在 `hisOperationCatalog` 中归类为 `risk: 'high-risk-write'`：human mode CLI 执行须传 `--yes`；Agent mode CLI 依据受信 Capability Grant 规则执行且不传 `--yes`；内置临床助手调用会自动 Park 挂起等待操作员明确确认，禁止在 `codemode` 内调用。
+当本院第二套 LIS 等院内辅检来源以不同外部患者编号接入，但身份证号与出生日期匹配而电话/姓名细节存在偏差、置信度低于自动合并阈值时，来件记录会先进入认人隔离区，不会写入患者临床事实台账或评分；同姓同名但出生日期不同的患者始终视为不同患者并拒绝合并。由管理员或登记员核对后执行确认并档或判定不同患者，所有操作计入 `AuditEvent` 与 `ActionTrace`。`identity-quarantine.confirm-merge` 在 `hisOperationCatalog` 中归类为 `risk: 'high-risk-write'` 且 `identities: ['human']`：human mode CLI 执行须传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入且不传 `--yes`（`assist` 授权及 `live` 返回 `OPERATION_IDENTITY_NOT_ALLOWED`）；内置临床助手调用会自动 Park 挂起等待操作员明确确认，禁止在 `codemode` 内调用。
 
 ```bash
 clinmesh identity-quarantine list

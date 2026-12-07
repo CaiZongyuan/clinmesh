@@ -863,6 +863,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
           agentClientId: agentClient.agentClientId,
           operationIds,
           practitionerRoleId: session.actor.practitionerRoleId,
+          purpose: 'evaluation',
           ttlSeconds: 3_600,
         }),
         headers: { 'content-type': 'application/json', cookie: adminCookie, 'idempotency-key': randomUUID(), origin: 'http://localhost' },

@@ -126,7 +126,7 @@ async function financialGrant(s: Setup) {
   const clientResponse = await control('/api/agent/v1/clients', { name: '合成财务验收Agent' })
   expect(clientResponse.status).toBe(200)
   const client = agentClientSchema.parse(await clientResponse.json())
-  const grantResponse = await control('/api/agent/v1/grants', { agentClientId: client.agentClientId, practitionerRoleId: 'practitioner-role-cashier', ttlSeconds: 3600,
+  const grantResponse = await control('/api/agent/v1/grants', { agentClientId: client.agentClientId, practitionerRoleId: 'practitioner-role-cashier', purpose: 'evaluation', ttlSeconds: 3600,
     operationIds: ['inpatient.financial.read', 'inpatient.financial.adjust', 'inpatient.financial.refund.preview', 'inpatient.financial.refund.confirm', 'inpatient.financial.refund.recover',
       'inpatient.financial.payment.preview', 'inpatient.financial.payment.confirm', 'inpatient.financial.payment.recover'] })
   expect(grantResponse.status, JSON.stringify(await grantResponse.clone().json())).toBe(200)

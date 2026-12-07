@@ -243,7 +243,7 @@ describe('住院出院与结算公共 HTTP', () => {
       'content-type':'application/json','idempotency-key':randomUUID()},body:JSON.stringify(input) })
     const client = await (await control('/api/agent/v1/clients',{name:'合成出院Agent'})).json()
     const grantResponse = await control('/api/agent/v1/grants',{agentClientId:client.agentClientId,operationIds:['inpatient.discharge.issue'],
-      practitionerRoleId:'practitioner-role-inpatient-doctor',ttlSeconds:3600})
+      practitionerRoleId:'practitioner-role-inpatient-doctor',purpose:'evaluation',ttlSeconds:3600})
     expect(grantResponse.status).toBe(200)
     const grant = await grantResponse.json(), key = randomUUID()
     const requested = await s.runtime.app.request(`${s.path}/discharge/issue`, { method:'POST',headers:{authorization:`Bearer ${grant.token}`,

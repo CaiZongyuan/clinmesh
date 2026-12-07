@@ -25,6 +25,7 @@ import {
 import {
   DOCTOR_TASK_CONTEXT_OPERATIONS,
   IdentityError,
+  assertOperationGatewayPolicy,
   computeOperationCatalogHash,
   evaluateAgentGrantStatus,
   getOperationCatalogIndex,
@@ -381,25 +382,8 @@ export class IdentityService implements IdentityPort {
       return actor
     }
     const row = this.#resolveValidatedAgentToken(token)
-    if (!this.#repository.hasAgentGrantOperation(row.workspace_id, row.epoch, row.grant_id, operationId)) {
-      throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not allowed by this Agent Grant`)
-    }
-    const operation = this.#requireOperation(operationId)
-    if (!operation.roles.includes(row.role_code)) {
-      throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not available to this role`)
-    }
-    return {
-      actorId: row.actor_id,
-      agentGrantId: row.grant_id,
-      epoch: row.epoch,
-      locationId: row.location_id,
-      organizationId: row.organization_id,
-      practitionerId: row.practitioner_id,
-      practitionerRoleId: row.practitioner_role_id,
-      roleCode: row.role_code,
-      scenarioRunId: row.scenario_run_id,
-      workspaceId: row.workspace_id,
-    }
+    this.#assertAgentOperationAllowed(row, operationId)
+    return this.#agentActorContext(row)
   }
 
   async resolveRequestActor(
@@ -426,16 +410,23 @@ export class IdentityService implements IdentityPort {
     pathname: string,
     targetOperationId: string,
   ): Promise<ActorContext> {
-    const actor = await this.resolveRequestActor(headers, method, pathname)
+    const token = parseBearerAgentToken(headers.get('authorization'))
     const canonicalTargetOperationId = targetOperationId === 'synthetic-case.authored-pack.prepare'
       ? 'admin.authored-case-pack.prepare'
       : targetOperationId
-    if (parseBearerAgentToken(headers.get('authorization')) !== undefined) {
-      await this.resolveActorContext(headers, canonicalTargetOperationId)
-    } else {
+    if (token === undefined) {
+      const actor = await this.resolveRequestActor(headers, method, pathname)
       this.#assertHumanOperationAllowed(actor, canonicalTargetOperationId, { auditDeniedRead: false })
+      return actor
     }
-    return actor
+    const requestOperation = matchHisOperation(method, pathname)
+    if (requestOperation === undefined) {
+      throw new IdentityError('OPERATION_NOT_ALLOWED', 'The request is not an allowed Agent operation')
+    }
+    const row = this.#resolveValidatedAgentToken(token)
+    this.#assertAgentOperationAllowed(row, requestOperation.id)
+    this.#assertAgentOperationAllowed(row, canonicalTargetOperationId)
+    return this.#agentActorContext(row)
   }
 
   async resolveAdministratorActor(
@@ -757,28 +748,59 @@ export class IdentityService implements IdentityPort {
     return operation
   }
 
+  #agentActorContext(row: ActiveAgentTokenRow): ActorContext {
+    return {
+      actorId: row.actor_id,
+      agentGrantId: row.grant_id,
+      epoch: row.epoch,
+      locationId: row.location_id,
+      organizationId: row.organization_id,
+      practitionerId: row.practitioner_id,
+      practitionerRoleId: row.practitioner_role_id,
+      roleCode: row.role_code,
+      scenarioRunId: row.scenario_run_id,
+      workspaceId: row.workspace_id,
+    }
+  }
+
+  #assertAgentOperationAllowed(row: ActiveAgentTokenRow, operationId: string): void {
+    const operation = this.#requireOperation(operationId)
+    assertOperationGatewayPolicy({
+      actorKind: 'agent',
+      currentWorld: this.#currentWorld,
+      grantPurpose: row.purpose,
+      isAllowlisted: () => this.#repository.hasAgentGrantOperation(
+        row.workspace_id,
+        row.epoch,
+        row.grant_id,
+        operation.id,
+      ),
+      operation,
+      roleCode: row.role_code,
+    })
+  }
+
   #assertHumanOperationAllowed(
     actor: ActorContext,
     operationId: string,
     options: { readonly auditDeniedRead: boolean },
   ): void {
-    const operation = this.#operationsById.get(operationId)
-    if (operation === undefined) {
-      throw new IdentityError('OPERATION_NOT_ALLOWED', `Operation ${operationId} is not a recognized HIS operation`)
-    }
-    if (!operation.roles.some(role => role === actor.roleCode)) {
-      if (options.auditDeniedRead && operation.risk === 'read') {
-        try {
-          this.#commands.auditRead(actor, operation.id, { roleCode: actor.roleCode }, 'failed')
-        } catch {
-          // Preserve the original ROLE_NOT_ALLOWED rejection if audit storage is unavailable.
+    const operation = this.#requireOperation(operationId)
+    assertOperationGatewayPolicy({
+      actorKind: 'human',
+      currentWorld: this.#currentWorld,
+      onRoleDenied: () => {
+        if (options.auditDeniedRead && operation.risk === 'read') {
+          try {
+            this.#commands.auditRead(actor, operation.id, { roleCode: actor.roleCode }, 'failed')
+          } catch {
+            // Preserve the original ROLE_NOT_ALLOWED rejection if audit storage is unavailable.
+          }
         }
-      }
-      throw new IdentityError(
-        'ROLE_NOT_ALLOWED',
-        `Operation ${operationId} is not available to Practitioner Role ${actor.roleCode}`,
-      )
-    }
+      },
+      operation,
+      roleCode: actor.roleCode,
+    })
   }
 
   async #administratorSession(

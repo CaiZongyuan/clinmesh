@@ -284,7 +284,7 @@ describe('clinmesh Agent control commands', () => {
         agentClientId: '11111111-1111-4111-8111-111111111111',
         expiresAt: '2026-08-31T01:00:00.000Z',
         grantId: '22222222-2222-4222-8222-222222222222',
-        operationIds: ['command.receipt.get', 'encounter.diagnosis.draft.set'],
+        operationIds: ['command.receipt.get', 'encounter.clinical-document.sign.cancel'],
         practitionerRoleId: 'practitioner-role-outpatient-doctor',
         purpose: 'assist',
         token: `cma_${'a'.repeat(40)}`,
@@ -298,7 +298,7 @@ describe('clinmesh Agent control commands', () => {
         '--profile', 'admin',
         '--agent-client-id', response.agentClientId,
         '--practitioner-role-id', response.practitionerRoleId,
-        '--operation', 'encounter.diagnosis.draft.set',
+        '--operation', 'encounter.clinical-document.sign.cancel',
         '--ttl-seconds', '3600',
         '--idempotency-key', 'agent-grant-create-1',
       ], { stderr: stderr.stream, stdout: stdout.stream }, { fetch, profiles })
@@ -310,7 +310,7 @@ describe('clinmesh Agent control commands', () => {
         expect.objectContaining({
           body: JSON.stringify({
             agentClientId: response.agentClientId,
-            operationIds: ['encounter.diagnosis.draft.set'],
+            operationIds: ['encounter.clinical-document.sign.cancel'],
             practitionerRoleId: response.practitionerRoleId,
             purpose: 'assist',
             ttlSeconds: 3600,

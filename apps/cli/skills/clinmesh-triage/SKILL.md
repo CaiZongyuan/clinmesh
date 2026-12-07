@@ -7,7 +7,7 @@ description: ClinMesh triage CLI workflow for reading the triage queue and recor
 
 Read [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md) first.
 
-Take Encounter and Task versions from the current pending queue item. Record one structured triage intent with those exact versions; a conflict means the queue item changed and must be read again. Do not infer vitals or acuity from a diagnosis that has not been established. `triage.record` is classified as `risk: 'high-risk-write'` in `hisOperationCatalog`: human CLI invocations require `--yes`, Agent CLI invocations use a server-bound Capability Grant without `--yes`, and the built-in Clinician Assistant parks for explicit clinician confirmation (never callable inside `codemode`).
+Take Encounter and Task versions from the current pending queue item. Record one structured triage intent with those exact versions; a conflict means the queue item changed and must be read again. Do not infer vitals or acuity from a diagnosis that has not been established. `triage.record` is classified as `risk: 'high-risk-write'` and `identities: ['human']` in `hisOperationCatalog`: human CLI invocations require `--yes`, direct Agent CLI writes are permitted only under an explicit `evaluation` Capability Grant in `sandbox` without `--yes` (`assist` Grants and `live` reject it with `OPERATION_IDENTITY_NOT_ALLOWED`), and the built-in Clinician Assistant parks for explicit clinician confirmation (never callable inside `codemode`).
 
 ```bash
 clinmesh triage queue list --status pending
@@ -15,4 +15,4 @@ clinmesh operations schema triage.record
 clinmesh triage record --input @triage.json --idempotency-key <key>
 ```
 
-Success creates structured vital-sign Observations (including optional `weightKg` and `heightCm` when measured) with `Provenance` and moves work to the doctor queue. Confirm the item leaves the pending triage queue, hand the Encounter to an outpatient-doctor Grant, and stop. Triage does not diagnose, order treatment, or complete the Encounter.
+Success creates structured vital-sign Observations (including optional `weightKg` and `heightCm` when measured) with `Provenance` and moves work to the doctor queue. Confirm the item leaves the pending triage queue, hand the Encounter to an outpatient-doctor `evaluation` Grant in `sandbox` (or human doctor session), and stop. Triage does not diagnose, order treatment, or complete the Encounter.

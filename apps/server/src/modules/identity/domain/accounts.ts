@@ -204,6 +204,56 @@ export function isAgentGrantOperationIdentityAllowed(
     && operation.identities.includes('human')
 }
 
+export function assertOperationGatewayPolicy(input: {
+  readonly actorKind: 'agent' | 'human'
+  readonly currentWorld: HisOperationWorld
+  readonly grantPurpose?: AgentCapabilityGrantPurpose
+  readonly isAllowlisted?: () => boolean
+  readonly onRoleDenied?: () => void
+  readonly operation: Pick<HisOperationDefinition, 'id' | 'identities' | 'roles' | 'worlds'>
+  readonly roleCode: string
+}): void {
+  // 1. World
+  if (!input.operation.worlds.includes(input.currentWorld)) {
+    throw new IdentityError(
+      'OPERATION_WORLD_NOT_ALLOWED',
+      `Operation ${input.operation.id} is not available in the ${input.currentWorld} world`,
+    )
+  }
+  // 2. Agent Grant allowlist (Bearer agent only)
+  if (input.actorKind === 'agent' && !(input.isAllowlisted?.() ?? false)) {
+    throw new IdentityError(
+      'OPERATION_NOT_ALLOWED',
+      `Operation ${input.operation.id} is not allowed by this Agent Grant`,
+    )
+  }
+  // 3. Identity / sandbox evaluation grant
+  if (input.actorKind === 'human') {
+    if (!input.operation.identities.includes('human')) {
+      throw new IdentityError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        `Operation ${input.operation.id} is not allowed for human identity`,
+      )
+    }
+  } else {
+    const purpose = input.grantPurpose ?? 'assist'
+    if (!isAgentGrantOperationIdentityAllowed(input.operation, purpose, input.currentWorld)) {
+      throw new IdentityError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        `Operation ${input.operation.id} is not allowed for ${purpose} Agent Grants`,
+      )
+    }
+  }
+  // 4. Role
+  if (!input.operation.roles.some(role => role === input.roleCode)) {
+    input.onRoleDenied?.()
+    throw new IdentityError(
+      'ROLE_NOT_ALLOWED',
+      `Operation ${input.operation.id} is not available to Practitioner Role ${input.roleCode}`,
+    )
+  }
+}
+
 export function isOperationAuthorizedForActor(input: {
   readonly actorKind: 'agent' | 'human'
   readonly currentWorld: HisOperationWorld

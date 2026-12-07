@@ -276,7 +276,7 @@ it('窄 Agent Grant 按本次预计操作授权，显式重算续跑不额外要
     headers: { cookie: admin, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() }, body: JSON.stringify(input) })
   const client = agentClientSchema.parse(await (await control('/api/agent/v1/clients', { name: '合成单次预计窄授权验收' })).json())
   const grant = async (operation: string) => agentCapabilityGrantSchema.parse(await (await control('/api/agent/v1/grants', {
-    agentClientId: client.agentClientId, operationIds: [operation], practitionerRoleId: 'practitioner-role-inpatient-doctor', ttlSeconds: 3600,
+    agentClientId: client.agentClientId, operationIds: [operation], practitionerRoleId: 'practitioner-role-inpatient-doctor', purpose: 'evaluation', ttlSeconds: 3600,
   })).json())
   const write = (token: string, action: string, input: unknown) => s.fixture.runtime.app.request(`${s.stay.path}/material-estimates/${action}`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }, body: JSON.stringify({ input }),
