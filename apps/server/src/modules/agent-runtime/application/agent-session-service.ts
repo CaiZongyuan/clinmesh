@@ -144,6 +144,10 @@ import {
   type ResearchStudioToolsBundle,
 } from './research-studio-tools.ts'
 import {
+  createRetrievalAutomationToolsBundle,
+  type RetrievalAutomationToolsBundle,
+} from './retrieval-automation-tools.ts'
+import {
   createPresentationToolsBundle,
   foldPresentationToolArgumentsForTrace,
   parseVerifiedArtifactReceipt,
@@ -186,10 +190,12 @@ import {
   AgentSessionError,
   ArtifactServiceError,
   type AgentApplicationsToolBridgePort,
+  type AgentAutomationToolBridgePort,
   type AgentDataStudioToolBridgePort,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentResearchStudioToolBridgePort,
+  type AgentRetrievalToolBridgePort,
   type AgentScopeResolverPort,
   type AgentSessionActor,
   type AgentSessionErrorCode,
@@ -1143,6 +1149,7 @@ export class AgentSessionService {
   readonly #appBuilderBundle: AppBuilderToolsBundle
   readonly #dataStudioBundle: DataStudioToolsBundle
   readonly #researchStudioBundle: ResearchStudioToolsBundle
+  readonly #retrievalAutomationBundle: RetrievalAutomationToolsBundle
   readonly #devReflection: DevReflectionRuntime
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
@@ -1150,6 +1157,8 @@ export class AgentSessionService {
   readonly #applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined }
   readonly #dataStudioBridgeRef: { current?: AgentDataStudioToolBridgePort | undefined }
   readonly #researchStudioBridgeRef: { current?: AgentResearchStudioToolBridgePort | undefined }
+  readonly #retrievalBridgeRef: { current?: AgentRetrievalToolBridgePort | undefined }
+  readonly #automationBridgeRef: { current?: AgentAutomationToolBridgePort | undefined }
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
@@ -1184,6 +1193,7 @@ export class AgentSessionService {
     appBuilderBundle: AppBuilderToolsBundle,
     dataStudioBundle: DataStudioToolsBundle,
     researchStudioBundle: ResearchStudioToolsBundle,
+    retrievalAutomationBundle: RetrievalAutomationToolsBundle,
     devReflection: DevReflectionRuntime,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
@@ -1191,6 +1201,8 @@ export class AgentSessionService {
     applicationsBridgeRef: { current?: AgentApplicationsToolBridgePort | undefined },
     dataStudioBridgeRef: { current?: AgentDataStudioToolBridgePort | undefined },
     researchStudioBridgeRef: { current?: AgentResearchStudioToolBridgePort | undefined },
+    retrievalBridgeRef: { current?: AgentRetrievalToolBridgePort | undefined },
+    automationBridgeRef: { current?: AgentAutomationToolBridgePort | undefined },
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
@@ -1217,6 +1229,7 @@ export class AgentSessionService {
     this.#appBuilderBundle = appBuilderBundle
     this.#dataStudioBundle = dataStudioBundle
     this.#researchStudioBundle = researchStudioBundle
+    this.#retrievalAutomationBundle = retrievalAutomationBundle
     this.#devReflection = devReflection
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
@@ -1224,6 +1237,8 @@ export class AgentSessionService {
     this.#applicationsBridgeRef = applicationsBridgeRef
     this.#dataStudioBridgeRef = dataStudioBridgeRef
     this.#researchStudioBridgeRef = researchStudioBridgeRef
+    this.#retrievalBridgeRef = retrievalBridgeRef
+    this.#automationBridgeRef = automationBridgeRef
     this.#hisAuthByConversation = hisAuthByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
@@ -1336,6 +1351,30 @@ export class AgentSessionService {
           const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
           if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
             throw new Error('RESEARCH_FORBIDDEN: 仅临床助手会话可调用科研工作室工具。')
+          }
+          const liveActor = activeActorContextByConversation.get(conversationId)
+          const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
+          return {
+            actorId: actorId || 'unknown',
+            workspaceId: liveActor?.workspaceId ?? meta.workspaceId,
+            epoch: liveActor?.epoch ?? meta.epoch,
+            roleCode: liveActor?.roleCode ?? meta.roleCode,
+          }
+        },
+      })
+
+      const retrievalBridgeRef: { current?: AgentRetrievalToolBridgePort | undefined } = {}
+      const automationBridgeRef: { current?: AgentAutomationToolBridgePort | undefined } = {}
+      const retrievalAutomationBundle = createRetrievalAutomationToolsBundle({
+        retrievalBridgeRef,
+        automationBridgeRef,
+        resolveActor: async (conversationId) => {
+          if (harnessRef === undefined) {
+            throw new Error('AGENT_SESSION_NOT_READY')
+          }
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
+          if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') {
+            throw new Error('RETRIEVAL_FORBIDDEN: 仅临床助手会话可调用医学检索与定时提醒工具。')
           }
           const liveActor = activeActorContextByConversation.get(conversationId)
           const actorId = liveActor?.actorId ?? activeActorByConversation.get(conversationId) ?? meta.actorId
@@ -1718,6 +1757,7 @@ export class AgentSessionService {
       appBuilderBundle.extension,
       dataStudioBundle.extension,
       researchStudioBundle.extension,
+      retrievalAutomationBundle.extension,
     ]) {
       registry.install(ext)
     }
@@ -1783,6 +1823,7 @@ export class AgentSessionService {
         appBuilderBundle,
         dataStudioBundle,
         researchStudioBundle,
+        retrievalAutomationBundle,
         devReflection,
         httpDispatcherRef,
         mirageBridgeRef,
@@ -1790,6 +1831,8 @@ export class AgentSessionService {
         applicationsBridgeRef,
         dataStudioBridgeRef,
         researchStudioBridgeRef,
+        retrievalBridgeRef,
+        automationBridgeRef,
         hisAuthByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
@@ -1829,6 +1872,14 @@ export class AgentSessionService {
 
   attachResearchStudioBridge(bridge: AgentResearchStudioToolBridgePort | undefined): void {
     this.#researchStudioBridgeRef.current = bridge
+  }
+
+  attachRetrievalBridge(bridge: AgentRetrievalToolBridgePort | undefined): void {
+    this.#retrievalBridgeRef.current = bridge
+  }
+
+  attachAutomationBridge(bridge: AgentAutomationToolBridgePort | undefined): void {
+    this.#automationBridgeRef.current = bridge
   }
 
   #clinicianAgentConfig(
@@ -1875,6 +1926,8 @@ export class AgentSessionService {
           ) || researchMutationAllowed,
         )
       : []
+    const retrievalActive = this.#retrievalBridgeRef.current !== undefined
+    const automationActive = this.#automationBridgeRef.current !== undefined
     const allowedTools: ToolRegistration[] = [
       ...this.#baseAssistantTools,
       ...this.#toolSearchTools,
@@ -1891,6 +1944,8 @@ export class AgentSessionService {
       ...(appBuilderActive ? this.#appBuilderBundle.tools : []),
       ...dataStudioTools,
       ...researchStudioTools,
+      ...(retrievalActive ? this.#retrievalAutomationBundle.retrievalTools : []),
+      ...(automationActive ? this.#retrievalAutomationBundle.automationTools : []),
       ...roleHisTools,
     ]
     const extensions: readonly Extension[] = [
@@ -1904,21 +1959,30 @@ export class AgentSessionService {
       ...(appBuilderActive ? [this.#appBuilderBundle.extension] : []),
       ...(dataStudioActive ? [this.#dataStudioBundle.extension] : []),
       ...(researchStudioActive ? [this.#researchStudioBundle.extension] : []),
+      ...(retrievalActive || automationActive ? [this.#retrievalAutomationBundle.extension] : []),
     ]
-    const combinedPresentationGuidance = presentationActive
+    const retrievalGuidance = (retrievalActive || automationActive)
+      ? this.#retrievalAutomationBundle.buildSystemPromptGuidance({ retrievalActive, automationActive })
+      : ''
+    const combinedPresentationGuidance = (presentationActive || retrievalGuidance.length > 0)
       ? [
-          this.#presentationBundle.buildSystemPromptGuidance({
-            genUiMode: effectiveGenUiMode,
-            openArtifactEnabled: openArtifactActive,
-          }),
-          ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
-          ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
-          ...(dataStudioActive
-            ? [this.#dataStudioBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]
+          ...(presentationActive
+            ? [
+                this.#presentationBundle.buildSystemPromptGuidance({
+                  genUiMode: effectiveGenUiMode,
+                  openArtifactEnabled: openArtifactActive,
+                }),
+                ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
+                ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
+                ...(dataStudioActive
+                  ? [this.#dataStudioBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]
+                  : []),
+                ...(researchStudioActive
+                  ? [this.#researchStudioBundle.buildSystemPromptGuidance({ canMutate: researchMutationAllowed })]
+                  : []),
+              ]
             : []),
-          ...(researchStudioActive
-            ? [this.#researchStudioBundle.buildSystemPromptGuidance({ canMutate: researchMutationAllowed })]
-            : []),
+          ...(retrievalGuidance.length > 0 ? [retrievalGuidance] : []),
         ].join('\n\n')
       : undefined
     const optionalExplorationGuidance = buildOptionalExplorationGuidance({

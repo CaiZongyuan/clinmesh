@@ -30,6 +30,7 @@ import { registerDataCommands } from './data-commands.ts'
 import { registerClinicalDataCommands } from './clinical-data-cli.ts'
 import { registerComputeCommands } from './compute-cli.ts'
 import { registerResearchCommands } from './research-cli.ts'
+import { registerRetrievalAndRadarCommands } from './retrieval-cli.ts'
 
 interface WritableStream {
   write(chunk: string): unknown
@@ -974,6 +975,7 @@ export function createCliProgram(
   registerClinicalDataCommands(program, governanceBridge)
   registerComputeCommands(program, governanceBridge)
   registerResearchCommands(program, governanceBridge)
+  registerRetrievalAndRadarCommands(program, governanceBridge)
 
   for (const operation of listHisOperations()) {
     registerOperation(program, operation, writeSuccess, dependencies)

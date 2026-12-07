@@ -72,6 +72,18 @@ import type {
   DraftAssistResponse,
 } from '@clinmesh/contracts/virtual-patient'
 import type {
+  AutomationSchedule,
+  CreateAutomationScheduleRequest,
+} from '@clinmesh/contracts/automation'
+import type {
+  ContentRightsEvaluationResult,
+  RetrievalIdentifiers,
+  RetrievalItem,
+  RetrievalProviderId,
+  RetrievalSearchRequest,
+  RetrievalSearchResponse,
+} from '@clinmesh/contracts/retrieval'
+import type {
   AcademicApiSourceKind,
   CreateEvidenceRecordRequest,
   EvidenceRecord,
@@ -909,6 +921,8 @@ export interface AgentSessionsRouterPort {
   attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
   attachDataStudioBridge?(bridge: AgentDataStudioToolBridgePort | undefined): void
   attachResearchStudioBridge?(bridge: AgentResearchStudioToolBridgePort | undefined): void
+  attachRetrievalBridge?(bridge: AgentRetrievalToolBridgePort | undefined): void
+  attachAutomationBridge?(bridge: AgentAutomationToolBridgePort | undefined): void
   close(): Promise<void>
 }
 
@@ -1016,6 +1030,42 @@ export interface AgentOutputScorerRouterPort {
   }): unknown
 }
 
+export interface AgentRetrievalToolBridgePort {
+  search(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    request: RetrievalSearchRequest,
+  ): Promise<RetrievalSearchResponse>
+  fetchItem(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    input: {
+      readonly itemId?: string | undefined
+      readonly identifiers?: RetrievalIdentifiers | undefined
+      readonly url?: string | undefined
+      readonly providerId?: RetrievalProviderId | undefined
+    },
+  ): Promise<{ readonly item: RetrievalItem; readonly fromCache: boolean }>
+  retainItem(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    input: {
+      readonly itemId?: string | undefined
+      readonly identifiers?: RetrievalIdentifiers | undefined
+      readonly url?: string | undefined
+    },
+  ): Promise<{ readonly retained: boolean; readonly item: RetrievalItem; readonly rightsDecision: ContentRightsEvaluationResult }>
+  getItemSection(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    itemId: string,
+    locator?: string,
+  ): { readonly item: RetrievalItem; readonly locator: string; readonly heading: string; readonly text: string } | undefined
+}
+
+export interface AgentAutomationToolBridgePort {
+  createSchedule(
+    actor: { readonly actorId: string; readonly workspaceId: string; readonly epoch: string; readonly roleCode: string },
+    input: CreateAutomationScheduleRequest,
+  ): AutomationSchedule
+}
+
 export interface AgentRuntimePort {
   readonly agentSessions: AgentSessionsRouterPort
   readonly artifacts?: ArtifactsRouterPort | undefined
@@ -1029,6 +1079,8 @@ export interface AgentRuntimePort {
   attachApplicationsBridge?(bridge: AgentApplicationsToolBridgePort | undefined): void
   attachDataStudioBridge?(bridge: AgentDataStudioToolBridgePort | undefined): void
   attachResearchStudioBridge?(bridge: AgentResearchStudioToolBridgePort | undefined): void
+  attachRetrievalBridge?(bridge: AgentRetrievalToolBridgePort | undefined): void
+  attachAutomationBridge?(bridge: AgentAutomationToolBridgePort | undefined): void
   close(): Promise<void>
 }
 

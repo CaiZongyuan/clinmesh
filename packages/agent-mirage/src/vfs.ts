@@ -35,6 +35,25 @@ export const CLINMESH_MIRAGE_MOUNTS = [
 
 export type ClinMeshMirageMountPath = (typeof CLINMESH_MIRAGE_MOUNTS)[number]
 
+export const CLINMESH_MIRAGE_OPTIONAL_RETRIEVAL_MOUNT = '/retrieval' as const
+
+export interface ClinMeshRetrievalVfsItem {
+  readonly id: string
+  readonly kind: string
+  readonly title: string
+  readonly abstract: string
+  readonly journal?: string | undefined
+  readonly publishedAt?: string | undefined
+  readonly jurisdiction: string
+  readonly retention: string
+  readonly identifiers: Record<string, string | undefined>
+  readonly fullTextSections?: readonly { readonly heading: string; readonly locator: string; readonly text: string }[] | undefined
+}
+
+export interface ClinMeshRetrievalVfsProvider {
+  listRetainedItems(): Promise<readonly ClinMeshRetrievalVfsItem[]> | readonly ClinMeshRetrievalVfsItem[]
+}
+
 const FORBIDDEN_HIDE_DIRECTORIES = [
   'truth',
   'hidden',
@@ -693,6 +712,8 @@ export interface CreateClinMeshMirageWorkspaceOptions {
   readonly lakehouseRestricted?: ClinMeshLakehouseRestrictedNotice
   readonly cases?: ClinMeshCasesVfsProvider
   readonly clinicalReadView?: ClinMeshClinicalReadViewProvider
+  /** Optional read-only projection of retained medical literature & guideline items at `/retrieval`. */
+  readonly retrieval?: ClinMeshRetrievalVfsProvider
   /**
    * Optional raw files injected directly into `/data/cases` before Mirage's
    * hide profile & `preVfs` policy execute (used for direct defense-in-depth
@@ -1043,6 +1064,55 @@ async function buildClinicalReadViewFiles(
   }
 }
 
+async function buildRetrievalFiles(
+  provider: ClinMeshRetrievalVfsProvider,
+): Promise<Record<string, string>> {
+  const items = await Promise.resolve(provider.listRetainedItems())
+  const scrubbed = items.slice(0, 200).map(item => scrubHiddenFields(item))
+  const files: Record<string, string> = {
+    '/README.md': [
+      '# ClinMesh Retained Medical Literature & Guidelines (Read-Only)',
+      '',
+      '- `index.json`: Retained item metadata, identifiers, and jurisdiction tags.',
+      '- `<itemId>/metadata.json`: Full metadata for a retained item.',
+      '- `<itemId>/content.md`: Readable abstract and retained sections.',
+      '',
+    ].join('\n'),
+    '/index.json': formatJson(
+      scrubbed.map(item => ({
+        id: item.id,
+        kind: item.kind,
+        title: item.title,
+        journal: item.journal ?? null,
+        publishedAt: item.publishedAt ?? null,
+        jurisdiction: item.jurisdiction,
+        identifiers: item.identifiers,
+      })),
+    ),
+  }
+
+  for (const item of scrubbed) {
+    const safeId = sanitizeFileSegment(item.id)
+    files[`/${safeId}/metadata.json`] = formatJson(item)
+    const sectionBlocks = (item.fullTextSections ?? []).map(
+      s => `## ${s.heading} (${s.locator})\n\n${s.text}`,
+    )
+    files[`/${safeId}/content.md`] = [
+      `# ${item.title}`,
+      '',
+      item.journal ? `- 来源：${item.journal}` : null,
+      item.publishedAt ? `- 日期：${item.publishedAt}` : null,
+      `- 法域：${item.jurisdiction}`,
+      '',
+      item.abstract ? `## 摘要\n\n${item.abstract}` : null,
+      ...sectionBlocks,
+      '',
+    ].filter((line): line is string => line !== null).join('\n')
+  }
+
+  return files
+}
+
 /**
  * Builds a hardened read-only Mirage `Workspace` mounting all 6 ClinMesh
  * projection paths with `MountMode.READ`, `network: false`, hard `Case Truth`
@@ -1116,15 +1186,32 @@ export function createClinMeshMirageWorkspace(
     ...(options.extraPolicies ?? []),
   ]
 
+  const mounts: Record<string, [BaseVFS, MountMode]> = {
+    '/data/catalog': [catalogVfs, MountMode.READ],
+    '/data/reference': [referenceVfs, MountMode.READ],
+    '/data/guidelines': [guidelinesVfs, MountMode.READ],
+    '/data/lakehouse': [lakehouseVfs, MountMode.READ],
+    '/data/cases': [casesVfs, MountMode.READ],
+    '/clinical/read-view': [clinicalReadViewVfs, MountMode.READ],
+  }
+
+  if (options.retrieval !== undefined) {
+    const retrievalProvider = options.retrieval
+    mounts[CLINMESH_MIRAGE_OPTIONAL_RETRIEVAL_MOUNT] = [
+      new ClinMeshReadOnlyVFS(
+        () => buildRetrievalFiles(retrievalProvider),
+        {
+          name: 'clinmesh-retrieval',
+          vfsMd: 'Read-only projection of retained medical literature and guideline items (`index.json`, `<itemId>/content.md`).',
+          modifiedAt,
+        },
+      ),
+      MountMode.READ,
+    ]
+  }
+
   const workspace = new Workspace(
-    {
-      '/data/catalog': [catalogVfs, MountMode.READ],
-      '/data/reference': [referenceVfs, MountMode.READ],
-      '/data/guidelines': [guidelinesVfs, MountMode.READ],
-      '/data/lakehouse': [lakehouseVfs, MountMode.READ],
-      '/data/cases': [casesVfs, MountMode.READ],
-      '/clinical/read-view': [clinicalReadViewVfs, MountMode.READ],
-    },
+    mounts,
     {
       mode: MountMode.READ,
       network: false,

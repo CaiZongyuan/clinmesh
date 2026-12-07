@@ -1605,9 +1605,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           ...clockOptions,
           onAttach: (port) => {
             retrieval = port
+            agentRuntime.attachRetrievalBridge(port)
           },
           onDetach: () => {
             retrieval = undefined
+            agentRuntime.attachRetrievalBridge(undefined)
           },
         }),
         createAutomationModule({
@@ -1617,9 +1619,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           ...clockOptions,
           onAttach: (port) => {
             automation = port
+            agentRuntime.attachAutomationBridge(port)
           },
           onDetach: () => {
             automation = undefined
+            agentRuntime.attachAutomationBridge(undefined)
           },
         }),
         createAgentRuntimeModule({

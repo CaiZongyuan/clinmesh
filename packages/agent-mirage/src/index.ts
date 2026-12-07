@@ -1,6 +1,7 @@
 export {
   CLINMESH_MIRAGE_HIDE_PATTERNS,
   CLINMESH_MIRAGE_MOUNTS,
+  CLINMESH_MIRAGE_OPTIONAL_RETRIEVAL_MOUNT,
   ClinMeshReadOnlyVFS,
   FORBIDDEN_PROJECTION_FIELD_NAMES,
   createClinMeshMiragePolicy,
@@ -24,6 +25,8 @@ export {
   type ClinMeshReadOnlyVfsOptions,
   type ClinMeshReferenceEntryProjection,
   type ClinMeshReferenceVfsProvider,
+  type ClinMeshRetrievalVfsItem,
+  type ClinMeshRetrievalVfsProvider,
   type CreateClinMeshMirageWorkspaceOptions,
 } from './vfs.ts'
 

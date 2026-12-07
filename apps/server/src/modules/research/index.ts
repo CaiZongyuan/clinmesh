@@ -38,6 +38,10 @@ export {
   type ResearchIntelligenceServiceOptions,
 } from './application/research-intelligence-service.ts'
 export {
+  ResearchRadarService,
+  type ResearchRadarServiceOptions,
+} from './application/research-radar-service.ts'
+export {
   parseCsvTextToRows,
   ResearchStudioService,
   type ResearchStudioServiceOptions,
@@ -104,6 +108,7 @@ export {
   tokenizeWikiQuery,
 } from './domain/wiki-search.ts'
 export { createResearchRouter } from './http/routes.ts'
+export { registerResearchRadarRoutes } from './http/radar-routes.ts'
 export { registerResearchStudioRoutes } from './http/studio-routes.ts'
 export { ClinicalTrialsConnector } from './infra/connectors/clinicaltrials-connector.ts'
 export {

@@ -1,9 +1,12 @@
 import type { ClinMeshDatabase, ModuleDefinition } from '../../kernel/index.ts'
 import { ANALYTICS_PORT } from '../analytics/ports.ts'
+import { AUTOMATION_PORT } from '../automation/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
+import { RETRIEVAL_PORT } from '../retrieval/ports.ts'
 import type { IsolatedResearchReviewerLlmPort } from './application/independent-verifier-service.ts'
 import { ResearchIntelligenceService } from './application/research-intelligence-service.ts'
+import { ResearchRadarService } from './application/research-radar-service.ts'
 import { createResearchRouter } from './http/routes.ts'
 import type { FetchLike } from './infra/connectors/types.ts'
 import type { DnsLookupLike } from './infra/firecrawl-adapter.ts'
@@ -21,6 +24,8 @@ export const RESEARCH_MODULE_METADATA = {
   tier: 'optional',
   dependsOn: ['identity', 'data-governance', 'analytics'],
   ownedTables: [
+    'research_actor_feed_item',
+    'research_digest',
     'research_evidence_record',
     'research_experiment',
     'research_model_registry',
@@ -28,6 +33,7 @@ export const RESEARCH_MODULE_METADATA = {
     'research_paper_collection',
     'research_project',
     'research_source_config',
+    'research_subscription',
     'research_topic',
     'research_wiki_page',
   ],
@@ -58,6 +64,12 @@ export function createResearchModule(options: CreateResearchModuleOptions): Modu
       const analytics = context.ports.has(ANALYTICS_PORT)
         ? context.ports.resolve(ANALYTICS_PORT)
         : undefined
+      const retrieval = context.ports.has(RETRIEVAL_PORT)
+        ? context.ports.resolve(RETRIEVAL_PORT)
+        : undefined
+      const automation = context.ports.has(AUTOMATION_PORT)
+        ? context.ports.resolve(AUTOMATION_PORT)
+        : undefined
       const secretsPort = options.secretsPort
         ?? (options.runtimeDataDir
           ? createLocalResearchSecretsPort({ runtimeDataDir: options.runtimeDataDir })
@@ -72,8 +84,14 @@ export function createResearchModule(options: CreateResearchModuleOptions): Modu
         fetchImpl: options.fetchImpl,
         dnsLookup: options.dnsLookup,
       })
+      const radar = new ResearchRadarService({
+        database: options.database,
+        retrieval,
+        automation,
+      })
+      radar.registerAutomationHandlers()
       context.ports.register(RESEARCH_PORT, service, { providerModuleId: 'research' })
-      const router = createResearchRouter({ identity, research: service })
+      const router = createResearchRouter({ identity, research: service, radar })
       context.mountRoutes('/', router)
       options.onAttach?.(service)
       return {

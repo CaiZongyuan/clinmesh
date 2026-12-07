@@ -19,7 +19,9 @@ import { z, ZodError } from 'zod'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import { ResearchError } from '../domain/errors.ts'
 import { slugifyWikiTitle } from '../domain/wiki-search.ts'
+import type { ResearchRadarService } from '../application/research-radar-service.ts'
 import type { ResearchActorContext, ResearchPort } from '../ports.ts'
+import { registerResearchRadarRoutes } from './radar-routes.ts'
 import { registerResearchStudioRoutes } from './studio-routes.ts'
 
 const booleanQueryFlagSchema = z.enum(['true', 'false']).transform(v => v === 'true')
@@ -122,9 +124,10 @@ function handleResearchError(context: Context, error: unknown) {
 export function createResearchRouter(options: {
   readonly identity: IdentityPort
   readonly research: ResearchPort
+  readonly radar?: ResearchRadarService | undefined
 }): Hono {
   const router = new Hono()
-  const { identity, research } = options
+  const { identity, research, radar } = options
 
   async function resolveActor(context: Context): Promise<ResearchActorContext> {
     const resolved = await identity.resolveRequestActor(
@@ -480,6 +483,16 @@ export function createResearchRouter(options: {
     resolveActor,
     handleError: handleResearchError,
   })
+
+  if (radar) {
+    registerResearchRadarRoutes({
+      router,
+      identity,
+      radar,
+      resolveActor,
+      handleError: handleResearchError,
+    })
+  }
 
   return router
 }
