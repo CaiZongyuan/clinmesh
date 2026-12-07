@@ -320,7 +320,7 @@ export class CasePackMaterializerService {
           packageId: req.packId,
           packageVersion: req.version,
         },
-        batchId: `case-pack:${req.packId}@${req.version}`,
+        batchId: `case-pack:${req.packId}@${req.version}:${sourceHash.slice(0, 12)}`,
         batchName: casePack.title,
         createdAt: now,
         sources: [{

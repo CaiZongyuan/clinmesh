@@ -490,4 +490,79 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     )
     expect(status2.bootstrapped).toBe(true)
   }, 60_000)
+
+  it('管理员重置 Preview 演示时，老库存在同 pack.version 旧 source_hash 归档档案也不触发唯一约束 500 且能完整恢复 4 个剧本', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-preview-legacy-pack-'))
+    tempDirs.push(dir)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createTestClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      previewMode: true,
+      skipPreviewDemoBootstrap: true,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(runtime)
+
+    // 模拟跨 #680 升级前的历史归档档案：旧版 batch_id 不带内容哈希、旧 profile_id/source_hash，但 source_patient_id 相同
+    runtime.database.driver.prepare(`
+      INSERT INTO synthetic_patient_profile (
+        workspace_id, profile_id, batch_id, batch_name, source_patient_id,
+        revision, display_name, mrn, identity_json, demographics_json,
+        source_hash, raw_source_json, generation_json, provider_id, authoring_json,
+        created_by_actor_id, created_at, updated_at, archived_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'workspace-demo',
+      'synthetic-patient-profile-legacy-pre-680-hash0001',
+      'clinmesh-cardiorenal-authored-case-pack:2026-11-19.r1',
+      '心血管与肾脏专病合成病例包',
+      'authored-cardio-nstemi-01',
+      1,
+      '陈志远',
+      'CMSYNLEGACY001',
+      JSON.stringify({
+        address: '虚构测试地址 00000001 号',
+        displayName: '陈志远',
+        email: 'cmsynlegacy001@example.test',
+        insuranceDisplay: '合成医疗保障',
+        mrn: 'CMSYNLEGACY001',
+        nationalId: '99000019680512001X',
+        phone: '10000000001',
+      }),
+      JSON.stringify({ birthDate: '1968-05-12', gender: 'male' }),
+      'a'.repeat(64),
+      JSON.stringify({ entry: [], resourceType: 'Bundle', type: 'collection' }),
+      'null',
+      'clinmesh-authored',
+      JSON.stringify({
+        draftId: 'cardio-nstemi-chest-pain-v1',
+        packageId: 'clinmesh-cardiorenal-authored-case-pack',
+        packageVersion: '2026-11-19.r1',
+      }),
+      'actor-administrator',
+      '2026-12-04T05:37:36.000Z',
+      '2026-12-07T02:19:05.137Z',
+      '2026-12-07T02:19:05.137Z',
+    )
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    await selectRole(runtime, adminCookie, 'practitioner-role-administrator')
+    const resetRes = await runtime.app.request('/api/sim/v1/preview/reset', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        'idempotency-key': randomUUID(),
+        origin: 'http://localhost',
+      },
+    })
+    expect(resetRes.status, await resetRes.clone().text()).toBe(200)
+    const resetBody = previewDemoResetResponseSchema.parse(await resetRes.json())
+    expect(resetBody.cases).toHaveLength(4)
+  }, 60_000)
 })

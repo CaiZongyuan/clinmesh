@@ -789,16 +789,18 @@ export function compileAuthoredCasePack(rawPack: AuthoredCasePackDefinitionInput
 export function buildAuthoredCaseProfile(input: {
   compiledCase: CompiledAuthoredCase
   createdAt: string
-  pack: Pick<CompiledAuthoredCasePack, 'id' | 'name' | 'version'>
+  pack: Pick<CompiledAuthoredCasePack, 'id' | 'name' | 'version'> & { readonly contentHash?: string }
   workspaceId: string
 }): SyntheticPatientProfile {
+  // batchId 与 profileId 同样按内容寻址：同 pack.version 下修复病例编码时避免撞上老库历史归档记录的 UNIQUE(workspace_id, batch_id, source_patient_id)。
+  const contentTag = (input.pack.contentHash ?? input.compiledCase.source.hash).slice(0, 12)
   return createSyntheticPatientProfiles({
     authoring: {
       draftId: input.compiledCase.definition.id,
       packageId: input.pack.id,
       packageVersion: input.pack.version,
     },
-    batchId: `${input.pack.id}:${input.pack.version}`,
+    batchId: `${input.pack.id}:${input.pack.version}:${contentTag}`,
     batchName: input.pack.name,
     createdAt: input.createdAt,
     sources: [input.compiledCase.source],

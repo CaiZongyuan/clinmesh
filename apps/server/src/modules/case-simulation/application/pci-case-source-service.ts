@@ -52,7 +52,7 @@ export class PciCaseSource {
       },
     }, () => {
       const fixedProfile = createSyntheticPatientProfiles({
-        batchId: `${PCI_CASE_SOURCE_PACKAGE.id}:${PCI_CASE_SOURCE_PACKAGE.version}:case-source`,
+        batchId: `${PCI_CASE_SOURCE_PACKAGE.id}:${PCI_CASE_SOURCE_PACKAGE.version}:case-source:${source.hash.slice(0, 12)}`,
         batchName: '固定 PCI 黄金病例来源',
         createdAt: new Date().toISOString(),
         sources: [source],
