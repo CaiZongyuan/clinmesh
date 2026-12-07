@@ -30,6 +30,7 @@ import {
   SparklesIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import {
   createAgentSession,
   getAgentSession,
@@ -68,6 +69,9 @@ export function AppStudioView({
 }: AppStudioViewProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
+  const pendingAppsTarget = useSpaceNavigationStore(s => s.pendingAppsTarget)
+  const consumePendingAppsTarget = useSpaceNavigationStore(s => s.consumePendingAppsTarget)
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
 
   const detailQuery = useQuery({
     queryKey: ['clinical-app-studio-detail', appId, session.actor.workspaceId],
@@ -107,6 +111,33 @@ export function AppStudioView({
       setTab('tsx')
     }
   }, [activeDetail?.activeVersion.versionId])
+
+  useEffect(() => {
+    if (!pendingAppsTarget?.studioTab) return
+    if (pendingAppsTarget.appId && pendingAppsTarget.appId !== appId) return
+    const target = consumePendingAppsTarget()
+    if (target?.studioTab) {
+      setTab(target.studioTab)
+    }
+  }, [appId, consumePendingAppsTarget, pendingAppsTarget])
+
+  useEffect(() => {
+    reportSpaceView('apps', {
+      activeTab: tab,
+      availableTabs: [
+        { value: 'manifest', label: 'Manifest JSON', active: tab === 'manifest' },
+        { value: 'tsx', label: 'React 19 TSX', active: tab === 'tsx' },
+        { value: 'builder', label: zh ? 'AI 构建助手' : 'AI Builder', active: tab === 'builder' },
+        { value: 'health', label: zh ? '体检 & Diff' : 'Health', active: tab === 'health' },
+        { value: 'versions', label: zh ? '版本' : 'Versions', active: tab === 'versions' },
+      ],
+      entities: {
+        appRouteMode: 'studio',
+        appId,
+        studioTab: tab,
+      },
+    })
+  }, [appId, reportSpaceView, tab, zh])
 
   const parsedManifest = useMemo(() => {
     if (!manifestText.trim()) return activeDetail?.manifest ?? null
@@ -381,20 +412,24 @@ export function AppStudioView({
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
         {/* Left Authoring Column */}
         <div className="flex min-h-0 flex-col overflow-hidden">
-          <div className="flex flex-wrap items-center gap-1 border-b bg-muted/30 px-3 py-1.5">
-            <Button onClick={() => setTab('manifest')} size="xs" type="button" variant={tab === 'manifest' ? 'secondary' : 'ghost'}>
+          <div
+            aria-label={zh ? 'App Studio 编辑区切换' : 'App Studio editor tabs'}
+            className="flex flex-wrap items-center gap-1 border-b bg-muted/30 px-3 py-1.5"
+            role="tablist"
+          >
+            <Button aria-selected={tab === 'manifest'} data-agent-nav-tab="manifest" onClick={() => setTab('manifest')} role="tab" size="xs" type="button" variant={tab === 'manifest' ? 'secondary' : 'ghost'}>
               <FileCode2Icon aria-hidden="true" className="size-3.5" />
               <span>Manifest JSON</span>
             </Button>
-            <Button onClick={() => setTab('tsx')} size="xs" type="button" variant={tab === 'tsx' ? 'secondary' : 'ghost'}>
+            <Button aria-selected={tab === 'tsx'} data-agent-nav-tab="tsx" onClick={() => setTab('tsx')} role="tab" size="xs" type="button" variant={tab === 'tsx' ? 'secondary' : 'ghost'}>
               <Code2Icon aria-hidden="true" className="size-3.5" />
               <span>React 19 TSX</span>
             </Button>
-            <Button data-testid="studio-tab-builder" onClick={() => setTab('builder')} size="xs" type="button" variant={tab === 'builder' ? 'secondary' : 'ghost'}>
+            <Button aria-selected={tab === 'builder'} data-agent-nav-tab="builder" data-testid="studio-tab-builder" onClick={() => setTab('builder')} role="tab" size="xs" type="button" variant={tab === 'builder' ? 'secondary' : 'ghost'}>
               <BotIcon aria-hidden="true" className="size-3.5" />
               <span>{zh ? 'AI 构建助手' : 'AI Builder'}</span>
             </Button>
-            <Button onClick={() => setTab('health')} size="xs" type="button" variant={tab === 'health' ? 'secondary' : 'ghost'}>
+            <Button aria-selected={tab === 'health'} data-agent-nav-tab="health" onClick={() => setTab('health')} role="tab" size="xs" type="button" variant={tab === 'health' ? 'secondary' : 'ghost'}>
               {activeDetail.validation.ok ? (
                 <CheckCircle2Icon aria-hidden="true" className="size-3.5 text-success" />
               ) : (
@@ -402,7 +437,7 @@ export function AppStudioView({
               )}
               <span>{zh ? `体检 & Diff (${activeDetail.validation.errorCount})` : `Health (${activeDetail.validation.errorCount})`}</span>
             </Button>
-            <Button data-testid="studio-tab-versions" onClick={() => setTab('versions')} size="xs" type="button" variant={tab === 'versions' ? 'secondary' : 'ghost'}>
+            <Button aria-selected={tab === 'versions'} data-agent-nav-tab="versions" data-testid="studio-tab-versions" onClick={() => setTab('versions')} role="tab" size="xs" type="button" variant={tab === 'versions' ? 'secondary' : 'ghost'}>
               <HistoryIcon aria-hidden="true" className="size-3.5" />
               <span>{zh ? `版本 (${activeDetail.versions.length})` : `Versions (${activeDetail.versions.length})`}</span>
             </Button>

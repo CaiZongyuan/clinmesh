@@ -51,10 +51,12 @@ import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
 import { SettingsWorkspace } from '../features/settings/index.ts'
+import { applySafeDeepLinkQuery } from './space-navigation-store.ts'
 import { AppsSpace } from './spaces/apps-space.tsx'
 import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
 import { ResearchSpace } from './spaces/research-space.tsx'
+import { registerUiBridgeRouter } from './ui-bridge-runner.ts'
 import { WebRuntimeProvider, type WebRuntimeOptions } from './web-runtime.tsx'
 
 const LazyDataSpace = lazy(() => import('./spaces/data-space.tsx'))
@@ -123,7 +125,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
 
   const handleJump = useCallback((path: string, anchor?: string) => {
     setHighlightAnchor(anchor ?? null)
-    void navigate({ to: path })
+    const cleanPath = applySafeDeepLinkQuery(path)
+    void navigate({ to: cleanPath })
   }, [navigate])
 
   if (session.isPending) {
@@ -394,11 +397,15 @@ const routeTree = rootRoute.addChildren([
 ])
 
 export function createWebRouter(history?: RouterHistory): ReturnType<typeof createRouter<typeof routeTree>> {
-  return createRouter({
+  const router = createRouter({
     disableGlobalCatchBoundary: true,
     routeTree,
     ...(history === undefined ? {} : { history }),
   })
+  registerUiBridgeRouter({
+    navigate: ({ to, replace }) => router.navigate({ to, ...(replace !== undefined ? { replace } : {}) }),
+  })
+  return router
 }
 
 type WebRouter = ReturnType<typeof createWebRouter>

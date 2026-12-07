@@ -1,4 +1,8 @@
-import type { AnalyticsDatasetDescriptor, AnalyticsEngineKind } from '@clinmesh/contracts/analytics'
+import type {
+  AnalyticsDatasetDescriptor,
+  AnalyticsEngineKind,
+  ExplorerGeneratedViewSpec,
+} from '@clinmesh/contracts/analytics'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -10,6 +14,7 @@ import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlertIcon, DatabaseIcon, FlaskConicalIcon, RefreshCwIcon, ZapIcon } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   dataStudioQueryKeys,
@@ -61,22 +66,30 @@ function natureBadgeVariant(nature: AnalyticsDatasetDescriptor['nature']): 'defa
 export function ExplorerTab({
   advancedMode = false,
   initialDatasetKey,
+  initialEngine,
+  initialViewSpec,
   locale,
+  onConsumeHandoff,
   onSelectDatasetKey,
   session,
 }: {
   readonly advancedMode?: boolean | undefined
   readonly initialDatasetKey?: string | undefined
+  readonly initialEngine?: AnalyticsEngineKind | undefined
+  readonly initialViewSpec?: ExplorerGeneratedViewSpec | null | undefined
   readonly locale: WorkspaceLocale
+  readonly onConsumeHandoff?: (() => void) | undefined
   readonly onSelectDatasetKey?: ((datasetKey: string) => void) | undefined
   readonly session: SessionContext
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const isAdmin = session.actor.roleCode === 'administrator'
   const queryClient = useQueryClient()
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
 
-  const [activeEngine, setActiveEngine] = useState<AnalyticsEngineKind>('chartjs')
+  const [activeEngine, setActiveEngine] = useState<AnalyticsEngineKind>(initialEngine ?? 'chartjs')
   const [selectedDatasetKey, setSelectedDatasetKey] = useState<string | undefined>(initialDatasetKey)
+  const [pushedViewSpec, setPushedViewSpec] = useState<ExplorerGeneratedViewSpec | null>(initialViewSpec ?? null)
   const [benchmarkRowCount, setBenchmarkRowCount] = useState<BenchmarkRowCount>(100_000)
   const [telemetrySamples, setTelemetrySamples] = useState<ExplorerTelemetrySample[]>([])
 
@@ -93,6 +106,19 @@ export function ExplorerTab({
     }
   }, [initialDatasetKey])
 
+  useEffect(() => {
+    if (!initialEngine && !initialViewSpec) return
+    if (initialEngine) {
+      setActiveEngine(initialEngine)
+    } else if (initialViewSpec?.engine) {
+      setActiveEngine(initialViewSpec.engine)
+    }
+    if (initialViewSpec) {
+      setPushedViewSpec(initialViewSpec)
+    }
+    onConsumeHandoff?.()
+  }, [initialEngine, initialViewSpec, onConsumeHandoff])
+
   const activeDataset = useMemo<AnalyticsDatasetDescriptor | undefined>(() => {
     if (selectedDatasetKey !== undefined) {
       const exact = datasets.find(
@@ -106,6 +132,15 @@ export function ExplorerTab({
       ?? datasets[0]
     )
   }, [datasets, selectedDatasetKey])
+
+  useEffect(() => {
+    reportSpaceView('data', {
+      entities: {
+        explorerEngine: activeEngine,
+        datasetKey: activeDataset?.datasetKey ?? selectedDatasetKey ?? null,
+      },
+    })
+  }, [activeDataset?.datasetKey, activeEngine, reportSpaceView, selectedDatasetKey])
 
   const activeProfileQuery = useQuery({
     enabled: activeDataset !== undefined,
@@ -332,6 +367,32 @@ export function ExplorerTab({
           ) : null}
         </CardContent>
       </Card>
+
+      {pushedViewSpec ? (
+        <Alert data-testid="explorer-pushed-view-banner">
+          <FlaskConicalIcon aria-hidden="true" />
+          <AlertTitle className="flex items-center justify-between gap-2">
+            <span>
+              {zh ? '智能体已推送探索视图：' : 'Agent pushed explorer view: '}
+              {pushedViewSpec.title}
+            </span>
+            <Button
+              onClick={() => setPushedViewSpec(null)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              {zh ? '关闭提示' : 'Dismiss'}
+            </Button>
+          </AlertTitle>
+          <AlertDescription className="text-xs">
+            <span>{pushedViewSpec.rationale}</span>
+            <span className="ml-2 font-mono text-[11px] text-muted-foreground">
+              [{pushedViewSpec.engine} · {pushedViewSpec.datasetKey}]
+            </span>
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       {/* Active Lazy-Loaded Engine */}
       {datasetsQuery.isLoading ? (

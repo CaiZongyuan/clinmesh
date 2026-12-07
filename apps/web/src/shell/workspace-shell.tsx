@@ -46,7 +46,7 @@ import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { TooltipProvider } from '@clinmesh/ui/components/tooltip'
 import type { SessionContext } from '@clinmesh/contracts/his'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   ArrowLeftIcon,
   BellIcon,
@@ -88,6 +88,7 @@ import { useLlmSettings } from './llm-settings-storage.ts'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
+import { registerUiBridgeHost } from './ui-bridge-runner.ts'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
 import {
@@ -750,7 +751,11 @@ export function WorkspaceShell({
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
   const experienceMode = useSpaceNavigationStore(s => s.experienceMode)
   const setExperienceMode = useSpaceNavigationStore(s => s.setExperienceMode)
-  const [assistantOpen, setAssistantOpen] = useState(false)
+  const syncShellPlatformView = useSpaceNavigationStore(s => s.syncShellPlatformView)
+  const assistantOpen = useSpaceNavigationStore(s => s.assistantDrawer.open)
+  const setAssistantOpen = useSpaceNavigationStore(s => s.setAssistantDrawerOpen)
+  const toggleAssistantOpen = useSpaceNavigationStore(s => s.toggleAssistantDrawer)
+  const currentRouterPath = useRouterState({ select: state => state.location.pathname })
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -772,10 +777,32 @@ export function WorkspaceShell({
   const clinicalMode = !settingsMode && !platformSpaceMode
   const activeSpace = sectionToAppSpace(activeSection)
   const researchOrDataSpace = activeSpace === 'research' || activeSpace === 'data'
-  const assistantSupported = clinicalMode || researchOrDataSpace
+  const assistantSupported = activeSpace !== 'chat'
   const isAdmin = session.actor.roleCode === 'administrator'
-  const assistantNounZh = activeSpace === 'research' ? '科研助手' : activeSpace === 'data' ? '数据助手' : '临床助手'
-  const assistantNounEn = activeSpace === 'research' ? 'research assistant' : activeSpace === 'data' ? 'data assistant' : 'clinician assistant'
+  const assistantNounZh =
+    activeSpace === 'research'
+      ? '科研助手'
+      : activeSpace === 'data'
+        ? '数据助手'
+        : activeSpace === 'apps'
+          ? '应用助手'
+          : activeSpace === 'agents'
+            ? '智能体助手'
+            : activeSpace === 'settings'
+              ? '配置助手'
+              : '临床助手'
+  const assistantNounEn =
+    activeSpace === 'research'
+      ? 'research assistant'
+      : activeSpace === 'data'
+        ? 'data assistant'
+        : activeSpace === 'apps'
+          ? 'app assistant'
+          : activeSpace === 'agents'
+            ? 'agent assistant'
+            : activeSpace === 'settings'
+              ? 'settings assistant'
+              : 'clinician assistant'
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
 
@@ -800,6 +827,25 @@ export function WorkspaceShell({
       void navigate({ to: path })
     }
   }, [navigate, onJumpToSettingsAnchor])
+
+  // Sync live shell space/route state to PlatformViewContext & keep global UI bridge host attached
+  useEffect(() => {
+    syncShellPlatformView({
+      space: activeSpace,
+      path: currentRouterPath || clinicalHomePath,
+      sectionKey: activeSection,
+      experienceMode,
+      ...(settingsMode ? { settingsSection: activeSection } : {}),
+      ...(clinicalMode ? { clinicalSection: activeSection } : {}),
+    })
+  }, [activeSection, activeSpace, clinicalHomePath, clinicalMode, currentRouterPath, experienceMode, settingsMode, syncShellPlatformView])
+
+  useEffect(() => {
+    registerUiBridgeHost({
+      navigate: handleNavigate,
+      getClinicalHomePath: () => clinicalHomePath,
+    })
+  }, [clinicalHomePath, handleNavigate])
 
   const handleSelectSpace = useCallback((space: AppSpaceId) => {
     const home =
@@ -985,7 +1031,7 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
-      onToggleAssistant={assistantSupported ? () => setAssistantOpen(open => !open) : undefined}
+      onToggleAssistant={assistantSupported ? () => toggleAssistantOpen() : undefined}
       open={commandOpen}
     />
   )
@@ -1019,7 +1065,7 @@ export function WorkspaceShell({
             >
               <NavigationProgress sectionKey={activeSection} />
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {clinicalMode ? (
+                {activeSpace !== 'chat' ? (
                   <SectionErrorBoundary locale={locale} resetKey={activeSection} variant="silent">
                     <AgentPresenceOverlay locale={locale} />
                   </SectionErrorBoundary>
@@ -1189,9 +1235,35 @@ export function WorkspaceShell({
                   </Button>
                 </SidebarFooter>
               </Sidebar>
-              <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-                {content}
-              </SidebarInset>
+              <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                <SidebarInset className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <SectionErrorBoundary locale={locale} resetKey={activeSection} variant="silent">
+                    <AgentPresenceOverlay locale={locale} />
+                  </SectionErrorBoundary>
+                  {content}
+                </SidebarInset>
+                {assistantSupported ? (
+                  <SectionErrorBoundary
+                    agentHidden
+                    className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}
+                    locale={locale}
+                    onDismiss={() => setAssistantOpen(false)}
+                    resetKey={`${assistantOpen}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
+                    sectionLabel={zh ? `${assistantNounZh}侧栏` : assistantNounEn}
+                    testId="assistant-sidebar-error-boundary"
+                    variant={assistantOpen ? 'panel' : 'silent'}
+                  >
+                    <ClinicianAssistantSidebar
+                      locale={locale}
+                      onCollapse={() => setAssistantOpen(false)}
+                      onExpand={() => setAssistantOpen(true)}
+                      onRunningChange={setAssistantRunning}
+                      open={assistantOpen}
+                      session={session}
+                    />
+                  </SectionErrorBoundary>
+                ) : null}
+              </div>
             </ResponsiveSidebarProvider>
           </div>
         </div>

@@ -1,4 +1,8 @@
-import type { AnalyticsDatasetDescriptor } from '@clinmesh/contracts/analytics'
+import type {
+  AnalyticsDatasetDescriptor,
+  AnalyticsEngineKind,
+  ExplorerGeneratedViewSpec,
+} from '@clinmesh/contracts/analytics'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
@@ -41,12 +45,17 @@ export function DataStudioWorkspace({
   const pendingDataStudioTarget = useSpaceNavigationStore(state => state.pendingDataStudioTarget)
   const consumePendingDataStudioTarget = useSpaceNavigationStore(state => state.consumePendingDataStudioTarget)
   const setPendingResearchStudySeed = useSpaceNavigationStore(state => state.setPendingResearchStudySeed)
+  const reportSpaceView = useSpaceNavigationStore(state => state.reportSpaceView)
   const advancedMode = experienceMode === 'advanced'
 
   const [activeTab, setActiveTab] = useState<DataStudioTab>(initialTab)
   const [selectedDatasetKey, setSelectedDatasetKey] = useState<string | undefined>(undefined)
   const [inspectorSection, setInspectorSection] = useState<AssetInspectorSection>('sample')
   const [catalogTreeOpen, setCatalogTreeOpen] = useState(true)
+  const [pendingExplorerHandoff, setPendingExplorerHandoff] = useState<{
+    readonly engine?: AnalyticsEngineKind | undefined
+    readonly viewSpec?: ExplorerGeneratedViewSpec | null | undefined
+  } | null>(null)
   const [profileTarget, setProfileTarget] = useState<{
     readonly assetId: string
     readonly version: string
@@ -59,14 +68,24 @@ export function DataStudioWorkspace({
 
   const datasets = datasetsQuery.data?.datasets ?? []
 
-  // Consume cross-space handoffs (e.g. from Research Projects Studio -> Data Studio)
+  // Consume cross-space handoffs (e.g. from Research Projects Studio or Agent ui_open_space -> Data Studio)
   useEffect(() => {
     if (!pendingDataStudioTarget) return
     const target = consumePendingDataStudioTarget()
     if (!target) return
-    setSelectedDatasetKey(target.datasetKey)
-    if (target.tab === 'explore') {
+    if (target.datasetKey) {
+      setSelectedDatasetKey(target.datasetKey)
+    }
+    if (target.explorerEngine || target.explorerViewSpec) {
+      setPendingExplorerHandoff({
+        engine: target.explorerEngine,
+        viewSpec: target.explorerViewSpec ?? null,
+      })
+    }
+    if (target.tab === 'explore' || target.tab === 'explorer') {
       setActiveTab('explorer')
+    } else if (target.tab === 'quality-jobs' || target.tab === 'clinical-exports' || target.tab === 'sources' || target.tab === 'virtual-patients') {
+      setActiveTab(target.tab)
     } else if (target.tab === 'schema') {
       setActiveTab('overview')
       setInspectorSection('schema')
@@ -76,9 +95,11 @@ export function DataStudioWorkspace({
     } else if (target.tab === 'governance') {
       setActiveTab('overview')
       setInspectorSection('governance')
+    } else if (target.explorerEngine || target.explorerViewSpec) {
+      setActiveTab('explorer')
     } else {
       setActiveTab('overview')
-      setInspectorSection('sample')
+      setInspectorSection(target.inspectorSection ?? 'sample')
     }
   }, [pendingDataStudioTarget, consumePendingDataStudioTarget])
 
@@ -95,6 +116,24 @@ export function DataStudioWorkspace({
       ?? datasets[0]
     )
   }, [datasets, selectedDatasetKey])
+
+  useEffect(() => {
+    reportSpaceView('data', {
+      activeTab,
+      availableTabs: [
+        { value: 'overview', label: zh ? '数据目录与资产' : 'Catalog & Assets', active: activeTab === 'overview' },
+        { value: 'explorer', label: zh ? '队列探索与 Table 1' : 'Explore & Table 1', active: activeTab === 'explorer' },
+        { value: 'quality-jobs', label: zh ? '质量体检与作业' : 'Quality & Jobs', active: activeTab === 'quality-jobs' },
+        { value: 'clinical-exports', label: zh ? '脱敏导出' : 'Clinical Exports', active: activeTab === 'clinical-exports' },
+        { value: 'sources', label: zh ? '数据源接入' : 'Sources', active: activeTab === 'sources' },
+        { value: 'virtual-patients', label: zh ? '虚拟患者与合成' : 'Virtual Patients', active: activeTab === 'virtual-patients' },
+      ],
+      entities: {
+        datasetKey: selectedDataset?.datasetKey ?? selectedDatasetKey ?? null,
+        inspectorSection,
+      },
+    })
+  }, [activeTab, inspectorSection, reportSpaceView, selectedDataset?.datasetKey, selectedDatasetKey, zh])
 
   const handleSelectCatalogDataset = useCallback((dataset: AnalyticsDatasetDescriptor) => {
     setSelectedDatasetKey(dataset.datasetKey)
@@ -240,7 +279,10 @@ export function DataStudioWorkspace({
                 <ExplorerTab
                   advancedMode={advancedMode}
                   initialDatasetKey={selectedDataset?.datasetKey}
+                  initialEngine={pendingExplorerHandoff?.engine}
+                  initialViewSpec={pendingExplorerHandoff?.viewSpec}
                   locale={locale}
+                  onConsumeHandoff={() => setPendingExplorerHandoff(null)}
                   onSelectDatasetKey={setSelectedDatasetKey}
                   session={session}
                 />

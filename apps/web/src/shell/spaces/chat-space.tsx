@@ -63,6 +63,7 @@ import {
   PendingUiBridgeBanner,
   RetryCountdownBanner,
   searchAgentSessions,
+  submitAgentUiBridgeResult,
   subscribeOpenArtifactEvents,
   updateAgentSession,
   useClinicianChatController,
@@ -75,6 +76,8 @@ import {
   WorkspaceHeaderLead,
   WorkspaceHeaderPatient,
 } from '../workspace-card-layout.tsx'
+import { useSpaceNavigationStore } from '../space-navigation-store.ts'
+import { useUiBridgeDispatcher } from '../ui-bridge-runner.ts'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore, type ChatHandoffScope } from './chat-handoff.ts'
 import {
@@ -171,6 +174,7 @@ export function ChatSpace({
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const consumeHandoff = useChatHandoffStore(s => s.consumeHandoff)
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
   const llmSettings = useLlmSettings()
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -534,6 +538,26 @@ export function ChatSpace({
     }),
     [availableRoleCodes, session.actor.roleCode, tabStats.inpatient.count, tabStats.outpatient.count],
   )
+
+  // Report /chat active filter to PlatformViewContext
+  useEffect(() => {
+    reportSpaceView('chat', {
+      activeTab: filter,
+      availableTabs: visibleTabs.map(tab => ({
+        value: tab,
+        label: tab,
+        active: tab === filter,
+      })),
+    })
+  }, [filter, reportSpaceView, visibleTabs])
+
+  // Execute parked full-platform UI Bridge requests directly from /chat (ui_get_platform_state, ui_open_space -> auto-handoff)
+  useUiBridgeDispatcher({
+    sessionId: selectedSessionId,
+    requests: pendingUiRequests,
+    surface: 'chat',
+    submitResult: submitAgentUiBridgeResult,
+  })
 
   // Keep filter valid if the active role switches and hides a previously selected tab
   useEffect(() => {

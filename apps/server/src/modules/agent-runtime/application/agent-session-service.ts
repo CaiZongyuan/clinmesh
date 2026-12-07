@@ -67,6 +67,7 @@ import {
   type LlmThinkingMode,
   type ModelCallDetail,
   type ModelCallSummary,
+  type PlatformViewContext,
   type RenameAgentSessionRequest,
   type ResetAgentSessionRequest,
   type ResolveAgentApprovalRequest,
@@ -392,12 +393,106 @@ function resolveGenUiMode(meta: StoredSessionMeta): GenUiMode {
   return 'auto'
 }
 
+function sanitizePromptToken(raw: string, maxLen = 120): string {
+  return raw
+    .replaceAll(CLINICAL_CONTEXT_MARKER, '')
+    .replaceAll(/[\r\n\t\u0000-\u001F\u007F]+/g, ' ')
+    .replaceAll(/[【】\[\]<>]/g, '')
+    .trim()
+    .slice(0, maxLen)
+}
+
+function sanitizePlatformViewForPrompt(view: PlatformViewContext): PlatformViewContext {
+  const cleanEntities: PlatformViewContext['entities'] = {
+    ...(view.entities.clinicalSection ? { clinicalSection: sanitizePromptToken(view.entities.clinicalSection, 64) } : {}),
+    ...(view.entities.encounterId !== undefined
+      ? { encounterId: view.entities.encounterId ? sanitizePromptToken(view.entities.encounterId, 128) : null }
+      : {}),
+    ...(view.entities.caseId !== undefined
+      ? { caseId: view.entities.caseId ? sanitizePromptToken(view.entities.caseId, 128) : null }
+      : {}),
+    ...(view.entities.patientId !== undefined
+      ? { patientId: view.entities.patientId ? sanitizePromptToken(view.entities.patientId, 128) : null }
+      : {}),
+    ...(view.entities.datasetKey !== undefined
+      ? { datasetKey: view.entities.datasetKey ? sanitizePromptToken(view.entities.datasetKey, 256) : null }
+      : {}),
+    ...(view.entities.inspectorSection ? { inspectorSection: view.entities.inspectorSection } : {}),
+    ...(view.entities.explorerEngine ? { explorerEngine: view.entities.explorerEngine } : {}),
+    ...(view.entities.researchSection ? { researchSection: view.entities.researchSection } : {}),
+    ...(view.entities.projectId !== undefined
+      ? { projectId: view.entities.projectId ? sanitizePromptToken(view.entities.projectId, 128) : null }
+      : {}),
+    ...(view.entities.experimentId !== undefined
+      ? { experimentId: view.entities.experimentId ? sanitizePromptToken(view.entities.experimentId, 128) : null }
+      : {}),
+    ...(view.entities.articleId !== undefined
+      ? { articleId: view.entities.articleId ? sanitizePromptToken(view.entities.articleId, 256) : null }
+      : {}),
+    ...(view.entities.articleTitle !== undefined
+      ? { articleTitle: view.entities.articleTitle ? sanitizePromptToken(view.entities.articleTitle, 160) : null }
+      : {}),
+    ...(view.entities.appRouteMode ? { appRouteMode: view.entities.appRouteMode } : {}),
+    ...(view.entities.appId !== undefined
+      ? { appId: view.entities.appId ? sanitizePromptToken(view.entities.appId, 128) : null }
+      : {}),
+    ...(view.entities.appPageId !== undefined
+      ? { appPageId: view.entities.appPageId ? sanitizePromptToken(view.entities.appPageId, 128) : null }
+      : {}),
+    ...(view.entities.studioTab ? { studioTab: view.entities.studioTab } : {}),
+    ...(view.entities.agentSpaceTab ? { agentSpaceTab: view.entities.agentSpaceTab } : {}),
+    ...(view.entities.settingsSection ? { settingsSection: sanitizePromptToken(view.entities.settingsSection, 64) } : {}),
+    ...(view.entities.settingsAnchor !== undefined
+      ? { settingsAnchor: view.entities.settingsAnchor ? sanitizePromptToken(view.entities.settingsAnchor, 80) : null }
+      : {}),
+  }
+  return {
+    space: view.space,
+    path: sanitizePromptToken(view.path, 256) || '/',
+    sectionKey: sanitizePromptToken(view.sectionKey, 64) || 'overview',
+    ...(view.activeTab !== undefined
+      ? { activeTab: view.activeTab ? sanitizePromptToken(view.activeTab, 80) : null }
+      : {}),
+    ...(view.availableTabs !== undefined
+      ? {
+          availableTabs: view.availableTabs.slice(0, 16).map(tab => ({
+            value: sanitizePromptToken(tab.value, 64),
+            label: sanitizePromptToken(tab.label, 64),
+            active: tab.active,
+          })),
+        }
+      : {}),
+    experienceMode: view.experienceMode,
+    entities: cleanEntities,
+    ...(view.updatedAt ? { updatedAt: sanitizePromptToken(view.updatedAt, 64) } : {}),
+  }
+}
+
+function formatPlatformViewPromptLines(view: PlatformViewContext): string[] {
+  const entityPairs = Object.entries(view.entities)
+    .filter(([, val]) => val !== undefined && val !== null && val !== '')
+    .map(([k, val]) => `${k}=${String(val)}`)
+  const tabList = (view.availableTabs ?? [])
+    .slice(0, 10)
+    .map(t => `${t.label}[${t.value}]${t.active ? '*' : ''}`)
+    .join('、')
+  return [
+    '【当前前端平台视图（客户端只读导航提示，权限与数据范围仍以服务端身份和会话作用域为准）】',
+    `- 当前空间：${view.space}（路径：${view.path} · 模式：${view.experienceMode}）`,
+    ...(view.activeTab ? [`- 当前页签：${view.activeTab}${tabList ? `（可选：${tabList}）` : ''}`] : (tabList ? [`- 可选页签：${tabList}`] : [])),
+    ...(entityPairs.length > 0 ? [`- 当前选中实体：${entityPairs.join(' · ')}`] : []),
+    '- 跨空间操控：如需查看或切换到临床科研（`/research`）、数据工作室（`/data`）、自定义应用（`/apps`）、临床工作台或设置，直接调用 `ui_open_space`（从全屏 `/chat` 跳转会自动展开右侧协同抽屉无缝接力）；如需实时复核当前页面状态，调用 `ui_get_platform_state`。',
+  ]
+}
+
 function clinicianAssistantSystemPrompt(
   meta: StoredSessionMeta,
   approvedMemories: readonly StoredClinicianMemoryItem[] = [],
   presentationGuidance?: string,
   focusedArtifact?: VerifiedFocusedArtifactPrompt,
   optionalExplorationGuidance?: string,
+  domainToolsGuidance?: string,
+  platformView?: PlatformViewContext,
 ): string {
   const scopeLines = [
     CLINICAL_CONTEXT_MARKER,
@@ -405,17 +500,19 @@ function clinicianAssistantSystemPrompt(
     `工作区：${meta.workspaceId}（纪元 ${meta.epoch}）`,
     ...(meta.encounterId ? [`当前接诊 Encounter ID：${meta.encounterId}`] : []),
     ...(meta.caseId ? [`当前病例 ID：${meta.caseId}`] : []),
+    ...(platformView ? ['', ...formatPlatformViewPromptLines(platformView)] : []),
   ]
   const customInstructions = meta.customInstructions?.trim() ?? ''
   return [
-    '你是 ClinMesh 中国公立医院仿真 HIS 的可执行临床助手（Clinician Assistant），可直接自主完成读取、工作台导航、草稿起草与质控审计，所有高危正式提交均自动弹出【医生确认卡片】待人工批准。',
+    '你是 ClinMesh 中国公立医院仿真 HIS 的可执行全平台智能助手（Clinician Assistant），可直接自主完成临床读取、全平台跨空间导航与状态感知、数据与科研分析、自定义应用构建、草稿起草与质控审计；所有高危正式临床与财务提交均自动弹出【医生确认卡片】待人工批准。',
     '',
     '## 权限与跨工具工作准则',
     '- **黑名单（禁止）**：`auth.*`、`agent.*`、`[data-agent-hidden]`、`[data-agent-secret]`。',
     '- **高危确认红线**：正式签署/确诊/开方/开立检验检查/完诊/分诊/住院医嘱出院/收费退款已物理禁止在 `codemode` 执行，须由 `tool_search` 加载后直接调用触发确认卡片；医生拒绝后严禁重试。',
-    '- **默认放行与高效路由**：其余读取、界面导航/预填（`ui_*`）、草稿与质控均可自主执行；向患者问诊直接用 `macro_consultation_ask`；多项检验/检查/签署/确诊先查齐目录再打包一次 `batch_confirm_clinical_orders`（严禁逐项 `*_issue` 反复弹窗）；并行只读/草稿可用 `codemode`，但**严禁循环试探版本号**（直接从 `doctor_case_get` 或预检宏读取）；不熟悉流程查 `read_clinical_playbook`。',
+    '- **默认放行与高效路由**：其余读取、跨空间跳转与页内操作（`ui_get_platform_state` / `ui_open_space` / `ui_navigate_workspace` / `ui_read_workspace` / `ui_stage_form_draft` / `ui_act_workspace`）、草稿与质控均可自主执行；向患者问诊直接用 `macro_consultation_ask`；多项检验/检查/签署/确诊先查齐目录再打包一次 `batch_confirm_clinical_orders`（严禁逐项 `*_issue` 反复弹窗）；并行只读/草稿可用 `codemode`，但**严禁循环试探版本号**（直接从 `doctor_case_get` 或预检宏读取）；不熟悉流程查 `read_clinical_playbook`。',
     '- **隐私与真值红线**：严禁臆造未报告结果，严禁假设或泄露未向医生公开的隐藏病例真值。',
     ...(presentationGuidance ? ['', presentationGuidance] : []),
+    ...(domainToolsGuidance ? ['', domainToolsGuidance] : []),
     ...(optionalExplorationGuidance ? ['', optionalExplorationGuidance] : []),
     '回答保持清晰、结构化，汇报实际写入的草稿/ID/待确认项。',
     ...(approvedMemories.length > 0 ? [
@@ -1165,6 +1262,7 @@ export class AgentSessionService {
   readonly #activeActorContextByConversation: Map<number, ActorContext>
   readonly #activeActorRolesByConversation: Map<number, readonly string[]>
   readonly #lastTurnModelBySession = new Map<string, LastTurnModelMetadata>()
+  readonly #latestPlatformViewByConversation = new Map<ConversationId, PlatformViewContext>()
   readonly #queuedBindingBySubmission = new Map<number, { providerSessionId: string; bindingToken: string }>()
   readonly #compactingConversations = new Set<ConversationId>()
   readonly #submittingCounts = new Map<ConversationId, number>()
@@ -1886,6 +1984,7 @@ export class AgentSessionService {
     meta: StoredSessionMeta,
     approvedMemories: readonly StoredClinicianMemoryItem[],
     focusedArtifact?: VerifiedFocusedArtifactPrompt,
+    platformView?: PlatformViewContext,
   ) {
     const isOutpatientDoctor = meta.roleCode === 'outpatient-doctor'
     const roleMacros = isOutpatientDoctor
@@ -1904,17 +2003,16 @@ export class AgentSessionService {
     const modelReflectionActive = this.#devReflection.isModelSelfReflectionActive()
     const mirageActive = this.#mirageBridgeRef.current !== undefined
     const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
-    const appBuilderActive = presentationActive && this.#applicationsBridgeRef.current !== undefined
-    const dataStudioActive = presentationActive
-      && this.#dataStudioBridgeRef.current !== undefined
+    // Domain tools depend solely on module enablement + role RBAC, decoupled from `presentationEnabled`
+    const appBuilderActive = this.#applicationsBridgeRef.current !== undefined
+    const dataStudioActive = this.#dataStudioBridgeRef.current !== undefined
       && ANALYTICS_ALLOWED_ROLES.has(meta.roleCode)
     const dataStudioTools = dataStudioActive
       ? this.#dataStudioBundle.tools.filter(
           tool => tool.name !== 'virtual_patient_draft' || meta.roleCode === 'administrator',
         )
       : []
-    const researchStudioActive = presentationActive
-      && this.#researchStudioBridgeRef.current !== undefined
+    const researchStudioActive = this.#researchStudioBridgeRef.current !== undefined
       && RESEARCH_TOOL_READ_ROLES.has(meta.roleCode)
     const researchMutationAllowed = RESEARCH_TOOL_MUTATION_ROLES.has(meta.roleCode)
     const researchStudioTools = researchStudioActive
@@ -1961,29 +2059,30 @@ export class AgentSessionService {
       ...(researchStudioActive ? [this.#researchStudioBundle.extension] : []),
       ...(retrievalActive || automationActive ? [this.#retrievalAutomationBundle.extension] : []),
     ]
+    const presentationGuidance = presentationActive
+      ? [
+          this.#presentationBundle.buildSystemPromptGuidance({
+            genUiMode: effectiveGenUiMode,
+            openArtifactEnabled: openArtifactActive,
+          }),
+          ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
+        ].join('\n\n')
+      : undefined
     const retrievalGuidance = (retrievalActive || automationActive)
       ? this.#retrievalAutomationBundle.buildSystemPromptGuidance({ retrievalActive, automationActive })
       : ''
-    const combinedPresentationGuidance = (presentationActive || retrievalGuidance.length > 0)
-      ? [
-          ...(presentationActive
-            ? [
-                this.#presentationBundle.buildSystemPromptGuidance({
-                  genUiMode: effectiveGenUiMode,
-                  openArtifactEnabled: openArtifactActive,
-                }),
-                ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
-                ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
-                ...(dataStudioActive
-                  ? [this.#dataStudioBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]
-                  : []),
-                ...(researchStudioActive
-                  ? [this.#researchStudioBundle.buildSystemPromptGuidance({ canMutate: researchMutationAllowed })]
-                  : []),
-              ]
-            : []),
-          ...(retrievalGuidance.length > 0 ? [retrievalGuidance] : []),
-        ].join('\n\n')
+    const domainGuidanceParts = [
+      ...(appBuilderActive ? [this.#appBuilderBundle.systemPromptGuidance] : []),
+      ...(dataStudioActive
+        ? [this.#dataStudioBundle.buildSystemPromptGuidance({ isAdmin: meta.roleCode === 'administrator' })]
+        : []),
+      ...(researchStudioActive
+        ? [this.#researchStudioBundle.buildSystemPromptGuidance({ canMutate: researchMutationAllowed })]
+        : []),
+      ...(retrievalGuidance.length > 0 ? [retrievalGuidance] : []),
+    ]
+    const domainToolsGuidance = domainGuidanceParts.length > 0
+      ? domainGuidanceParts.join('\n\n')
       : undefined
     const optionalExplorationGuidance = buildOptionalExplorationGuidance({
       roleCode: meta.roleCode,
@@ -1996,9 +2095,11 @@ export class AgentSessionService {
       instructions: clinicianAssistantSystemPrompt(
         meta,
         approvedMemories,
-        combinedPresentationGuidance,
+        presentationGuidance,
         presentationActive ? focusedArtifact : undefined,
         optionalExplorationGuidance,
+        domainToolsGuidance,
+        platformView,
       ),
       compaction: { enabled: meta.autoCompact ?? true },
     }
@@ -2221,6 +2322,7 @@ export class AgentSessionService {
     this.#activeActorByConversation.delete(conversationId)
     this.#activeActorContextByConversation.delete(conversationId)
     this.#activeActorRolesByConversation.delete(conversationId)
+    this.#latestPlatformViewByConversation.delete(conversationId)
     if (providerSessionId !== undefined) {
       this.#providers.clearSession(providerSessionId)
       for (const [subId, entry] of this.#queuedBindingBySubmission) {
@@ -2257,6 +2359,7 @@ export class AgentSessionService {
     this.#activeActorContextByConversation.clear()
     this.#activeActorRolesByConversation.clear()
     this.#lastTurnModelBySession.clear()
+    this.#latestPlatformViewByConversation.clear()
     this.#queuedBindingBySubmission.clear()
     await this.#providers.close()
     this.#openArtifact.close()
@@ -2650,12 +2753,20 @@ export class AgentSessionService {
         void this.#openArtifact.attachSession(metaWithActor.sessionId, metaWithActor.title, 'running').catch(() => undefined)
       }
 
+      if (input.platformView !== undefined && input.platformView !== null) {
+        this.#latestPlatformViewByConversation.set(
+          conversation.id,
+          sanitizePlatformViewForPrompt(input.platformView),
+        )
+      }
+      const activePlatformView = this.#latestPlatformViewByConversation.get(conversation.id)
+
       try {
         if (!isBusy) {
           await conversation.configure({
             model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
             thinkingLevel: resolved.thinkingLevel,
-            ...this.#clinicianAgentConfig(metaWithActor, approvedMemories, verifiedFocusedArtifact),
+            ...this.#clinicianAgentConfig(metaWithActor, approvedMemories, verifiedFocusedArtifact, activePlatformView),
           }, BACKGROUND_CONTEXT)
         }
 

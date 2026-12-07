@@ -12,6 +12,7 @@ import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, Spa
 import { useEffect, useMemo, useState } from 'react'
 import { ResearchIntelligenceWorkspace } from '../../features/research/index.ts'
 import { getCurrentScenario, getSyntheticPatientProfiles, searchPatients } from '../api-client.ts'
+import { useSpaceNavigationStore } from '../space-navigation-store.ts'
 import { getWorkspaceErrorMessage } from '../workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
@@ -65,6 +66,36 @@ export function ResearchSpace({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [section, setSection] = useState<ResearchSpaceSection>(initialSection)
+  const pendingResearchTarget = useSpaceNavigationStore(s => s.pendingResearchTarget)
+  const consumePendingResearchTarget = useSpaceNavigationStore(s => s.consumePendingResearchTarget)
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
+
+  useEffect(() => {
+    if (!pendingResearchTarget) return
+    if (pendingResearchTarget.section === 'cohort') {
+      consumePendingResearchTarget()
+      setSection('cohort')
+      return
+    }
+    if (pendingResearchTarget.section === 'intelligence' || pendingResearchTarget.tab || pendingResearchTarget.projectId || pendingResearchTarget.searchQuery || pendingResearchTarget.studySeed) {
+      setSection('intelligence')
+    }
+  }, [pendingResearchTarget, consumePendingResearchTarget])
+
+  useEffect(() => {
+    reportSpaceView('research', {
+      entities: { researchSection: section },
+      ...(section === 'cohort'
+        ? {
+            activeTab: 'cohort',
+            availableTabs: [
+              { value: 'intelligence', label: zh ? '医学前沿与课题研究' : 'Evidence & Studies', active: false },
+              { value: 'cohort', label: zh ? '院内患者队列' : 'Hospital Cohort', active: true },
+            ],
+          }
+        : {}),
+    })
+  }, [reportSpaceView, section, zh])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">

@@ -190,6 +190,9 @@ export function ResearchIntelligenceWorkspace({
   const setExperienceMode = useSpaceNavigationStore(s => s.setExperienceMode)
   const pendingResearchStudySeed = useSpaceNavigationStore(s => s.pendingResearchStudySeed)
   const consumePendingResearchStudySeed = useSpaceNavigationStore(s => s.consumePendingResearchStudySeed)
+  const pendingResearchTarget = useSpaceNavigationStore(s => s.pendingResearchTarget)
+  const consumePendingResearchTarget = useSpaceNavigationStore(s => s.consumePendingResearchTarget)
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
   const advancedMode = experienceMode === 'advanced'
 
   const [activeTab, setActiveTab] = useState<ResearchTabValue>('today')
@@ -201,6 +204,7 @@ export function ResearchIntelligenceWorkspace({
   const [advancedTopicsOpen, setAdvancedTopicsOpen] = useState(false)
   const [webAcquireUrl, setWebAcquireUrl] = useState('')
   const [studySeed, setStudySeed] = useState<ResearchStudySeed | null>(null)
+  const [targetProjectId, setTargetProjectId] = useState<string | null>(null)
 
   // Smart "+ 关注期刊 / 专题" dialog with auto-discovery (no hand-typed ISSN required!)
   const [subscribeOpen, setSubscribeOpen] = useState(false)
@@ -231,6 +235,48 @@ export function ResearchIntelligenceWorkspace({
       setActiveTab('projects')
     }
   }, [pendingResearchStudySeed, consumePendingResearchStudySeed])
+
+  // Pick up Agent / deep-link cross-space handoff target
+  useEffect(() => {
+    if (!pendingResearchTarget) return
+    const target = consumePendingResearchTarget()
+    if (!target) return
+    if (target.studySeed) {
+      setStudySeed(target.studySeed)
+      setActiveTab('projects')
+    }
+    if (target.projectId) {
+      setTargetProjectId(target.projectId)
+      setActiveTab('projects')
+    }
+    if (target.tab) {
+      setActiveTab(target.tab)
+    }
+    if (target.searchQuery && target.searchQuery.trim().length > 0) {
+      const q = target.searchQuery.trim()
+      setSearchInput(q)
+      setSubmittedSearch({ query: q, nonce: Date.now() })
+      if (!target.tab) setActiveTab('today')
+    }
+  }, [pendingResearchTarget, consumePendingResearchTarget])
+
+  useEffect(() => {
+    reportSpaceView('research', {
+      activeTab,
+      availableTabs: [
+        { value: 'today', label: zh ? '今日前沿' : 'Today', active: activeTab === 'today' },
+        { value: 'following', label: zh ? '我的关注' : 'Following', active: activeTab === 'following' },
+        { value: 'library', label: zh ? '我的文献库' : 'Library', active: activeTab === 'library' },
+        { value: 'evidence-wiki', label: zh ? '证据与笔记' : 'Evidence & Notes', active: activeTab === 'evidence-wiki' },
+        { value: 'projects', label: zh ? '临床研究' : 'Studies', active: activeTab === 'projects' },
+      ],
+      entities: {
+        researchSection: 'intelligence',
+        articleId: readerOpen ? (readerArticle?.id ?? null) : null,
+        articleTitle: readerOpen ? (readerArticle?.title ?? null) : null,
+      },
+    })
+  }, [activeTab, readerArticle?.id, readerArticle?.title, readerOpen, reportSpaceView, zh])
 
   // Radar & Retrieval Queries
   const radarFeedQuery = useQuery({
@@ -1198,8 +1244,10 @@ export function ResearchIntelligenceWorkspace({
           <ProjectsStudioTab
             advancedMode={advancedMode}
             evidenceRecords={evidenceRecords}
+            initialProjectId={targetProjectId}
             initialSeed={studySeed}
             locale={locale}
+            onConsumeProjectId={() => setTargetProjectId(null)}
             onConsumeSeed={() => setStudySeed(null)}
             onNavigate={onNavigate}
             savedPapers={savedPapers}

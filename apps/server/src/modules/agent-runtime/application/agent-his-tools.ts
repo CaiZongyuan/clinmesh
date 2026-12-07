@@ -22,9 +22,10 @@ import {
   hisOperationCatalog,
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
-import type {
-  AgentUiBridgeAction,
-  AgentUiBridgeRequest,
+import {
+  uiOpenSpacePayloadSchema,
+  type AgentUiBridgeAction,
+  type AgentUiBridgeRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
 import type {
@@ -2568,12 +2569,17 @@ export function createProductionHisToolsBundle(
 
   // Frontend UI-SDK Park Bridge Extension
   type UiCheckpoint = { requestId: string; action: AgentUiBridgeAction }
+  const UI_BRIDGE_OPEN_SPACE_TIMEOUT_MS = 20_000
 
   const makeUiBridgeTool = <S extends Record<string, unknown>>(
     name: string,
     description: string,
     action: AgentUiBridgeAction,
     parameters: S,
+    toolOptions?: {
+      readonly timeoutMs?: number
+      readonly validatePayload?: (rawArgs: unknown) => Record<string, unknown>
+    },
   ) => defineTool<S, JsonValue, UiCheckpoint>({
     name,
     description,
@@ -2582,15 +2588,33 @@ export function createProductionHisToolsBundle(
     replay: 'unsafe',
     execute: async (rawArgs, api: ToolExecutionApi<JsonValue, UiCheckpoint>, context) => {
       if (api.wake === undefined) {
+        let normalizedArgs: Record<string, unknown>
+        try {
+          normalizedArgs = toolOptions?.validatePayload
+            ? toolOptions.validatePayload(rawArgs ?? {})
+            : ((rawArgs ?? {}) as Record<string, unknown>)
+        } catch (error) {
+          return {
+            isError: true,
+            output: [{
+              type: 'text',
+              text: JSON.stringify({
+                ok: false,
+                code: 'INVALID_UI_BRIDGE_ARGS',
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            }],
+          }
+        }
         const requestId = `uibr-${randomUUID().slice(0, 12)}`
         const nowMs = api.now()
-        const expiresAtMs = nowMs + UI_BRIDGE_TIMEOUT_MS
+        const expiresAtMs = nowMs + (toolOptions?.timeoutMs ?? UI_BRIDGE_TIMEOUT_MS)
         const reqRecord: AgentUiBridgeRequest = {
           requestId,
           taskId: api.taskId,
           callId: api.callId,
           action,
-          payloadJson: JSON.stringify(rawArgs ?? {}),
+          payloadJson: JSON.stringify(normalizedArgs),
           createdAt: new Date(nowMs).toISOString(),
           expiresAt: new Date(expiresAtMs).toISOString(),
         }
@@ -2661,6 +2685,69 @@ export function createProductionHisToolsBundle(
   })
 
   const uiBridgeTools: ToolRegistration[] = [
+    makeUiBridgeTool(
+      'ui_get_platform_state',
+      '【全平台状态感知（默认放行）】实时读取浏览器当前所处平台空间（clinical/chat/agents/research/apps/data/settings）、当前路由、活跃页签、可用页签列表、选中实体（encounterId/datasetKey/projectId/appId/articleId）、临床/科研高级模式与精简可见控件摘要（自动物理隔离隐藏真值与密钥字段）。',
+      'getPlatformState',
+      {
+        type: 'object',
+        properties: {
+          includeControlsSummary: {
+            type: 'boolean',
+            description: '是否附带当前页面可见控件精简摘要（默认 true）。',
+          },
+        },
+        additionalProperties: false,
+      },
+    ),
+    makeUiBridgeTool(
+      'ui_open_space',
+      '【全平台跨空间跳转与无缝接力（默认放行）】跳转到 ClinMesh 任意授权主空间或子视图（clinical 临床工作台 / chat 全屏聊天 / agents 个人智能体 / research 临床科研 / data 数据工作室 / apps 自定义应用 / settings 设置中心），支持直达目标页签、数据集、探索视图、科研课题或应用 Studio；从全屏聊天 /chat 跳转至业务空间时自动展开右侧协同抽屉并携带当前会话续跑后续界面操作。',
+      'openSpace',
+      {
+        type: 'object',
+        properties: {
+          space: {
+            type: 'string',
+            enum: ['clinical', 'chat', 'agents', 'research', 'apps', 'data', 'settings'],
+            description: '目标主空间 ID（与 path 至少提供一项）。',
+          },
+          path: {
+            type: 'string',
+            description: '可选站内白名单路径（如 /data、/research、/apps/app-id/studio、/settings/models），严禁外部 URL。',
+          },
+          tab: {
+            type: 'string',
+            description: '可选目标页签或栏位名称（跳转后自动切换，如 病历记录 / explorer / projects / today）。',
+          },
+          dataStudioTarget: {
+            type: 'object',
+            description: '可选数据工作室子目标（datasetKey, tab, inspectorSection, explorerEngine, explorerViewSpec）。',
+          },
+          researchTarget: {
+            type: 'object',
+            description: '可选临床科研子目标（section, tab, projectId, searchQuery, studySeed）。',
+          },
+          appsTarget: {
+            type: 'object',
+            description: '可选自定义应用子目标（mode: gallery|host|studio, appId, pageId, studioTab）。',
+          },
+          settingsTarget: {
+            type: 'object',
+            description: '可选设置中心子目标（section, anchor）。',
+          },
+          openAssistantDrawer: {
+            type: 'boolean',
+            description: '跳转至非 /chat 空间时是否保持/展开右侧协同抽屉接力当前会话（默认 true）。',
+          },
+        },
+        additionalProperties: false,
+      },
+      {
+        timeoutMs: UI_BRIDGE_OPEN_SPACE_TIMEOUT_MS,
+        validatePayload: raw => uiOpenSpacePayloadSchema.parse(raw) as unknown as Record<string, unknown>,
+      },
+    ),
     makeUiBridgeTool(
       'ui_read_workspace',
       '【前端 UI-SDK 感知】读取医生浏览器当前工作区的可见控件（含 ref、component、label、actions、items、value、confirm）与医生手改未保存字段清单（humanEditedLabels），侧边栏与隐藏真值已物理隔离。',

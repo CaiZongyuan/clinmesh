@@ -17,9 +17,11 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   read_vital_trends: { zh: '读取生命体征与问诊', en: 'Read vitals & consultation' },
   propose_clinician_preference: { zh: '提议医生偏好记忆', en: 'Propose clinician preference' },
 
-  // Discovery, sandbox & playbooks
-  tool_search: { zh: '按需检索临床能力目录', en: 'Search clinical tool catalog' },
+  // Discovery, sandbox & playbooks / platform skills
+  tool_search: { zh: '按需检索全平台能力目录', en: 'Search platform tool catalog' },
   codemode: { zh: '沙箱并行核查与计算', en: 'Sandboxed parallel query' },
+  list_platform_skills: { zh: '浏览平台领域 Skill 目录', en: 'List platform skills' },
+  read_platform_skill: { zh: '读取平台领域操作 Skill', en: 'Read platform skill' },
   read_clinical_playbook: { zh: '查阅临床操作指引', en: 'Read clinical playbook' },
   list_agent_capabilities: { zh: '核查当前岗位能力清单', en: 'List role capabilities' },
   dev_reflect_friction: { zh: '记录开发期摩擦反思', en: 'Record dev friction reflection' },
@@ -37,11 +39,43 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   },
 
   // UI-SDK Park+Signal workspace bridge tools
+  ui_get_platform_state: { zh: '识别当前平台空间与页面状态', en: 'Read platform space & view state' },
+  ui_open_space: { zh: '跨空间跳转并接力协同视图', en: 'Open platform space & hand off' },
   ui_read_workspace: { zh: '感知当前工作区界面与草稿', en: 'Read workspace UI & draft' },
-  ui_navigate_workspace: { zh: '切换临床工作区页签', en: 'Navigate workspace tab' },
+  ui_navigate_workspace: { zh: '切换工作区栏位与页签', en: 'Navigate workspace tab' },
   ui_stage_form_draft: { zh: '预填当前页面表单草稿', en: 'Stage form draft in workspace' },
   ui_act_workspace: { zh: '执行工作区交互动作', en: 'Act on workspace control' },
   ui_undo_agent_edits: { zh: '撤销助手表单修改', en: 'Undo assistant form edits' },
+
+  // Compute Runtime tools
+  compute_list_providers: { zh: '查看计算运行时与信任档位', en: 'List compute providers' },
+  compute_list_jobs: { zh: '列举计算作业列表', en: 'List compute jobs' },
+  compute_get_job: { zh: '查看计算作业状态与产物', en: 'Inspect compute job' },
+  compute_get_logs: { zh: '读取计算作业日志', en: 'Read compute job logs' },
+  compute_submit_job: { zh: '提交受控计算作业', en: 'Submit compute job' },
+  compute_cancel_job: { zh: '取消运行中计算作业', en: 'Cancel compute job' },
+
+  // Clinical Data Projection tools
+  clinical_records_list: { zh: '列举患者纵向病历快照', en: 'List patient record snapshots' },
+  clinical_record_get: { zh: '读取患者纵向病历快照', en: 'Inspect patient record snapshot' },
+  clinical_record_create_snapshot: { zh: '生成不可变患者病历快照', en: 'Create patient record snapshot' },
+  clinical_trajectories_list: { zh: '列举人机协作轨迹', en: 'List collaboration trajectories' },
+  clinical_trajectory_get: { zh: '读取协作轨迹与编辑 Diff', en: 'Inspect collaboration trajectory' },
+
+  // Research Radar & Wiki + Data Studio & Automation extensions
+  research_radar_feed: { zh: '读取科研雷达今日前沿', en: 'Read Research Radar feed' },
+  research_radar_subscriptions: { zh: '管理科研期刊与专题订阅', en: 'Manage Radar subscriptions' },
+  research_radar_generate_digest: { zh: '生成医学前沿简报', en: 'Generate research digest' },
+  research_wiki_list: { zh: '检索科研知识笔记 Wiki', en: 'Search LLM Wiki pages' },
+  research_wiki_get: { zh: '读取科研知识笔记正文', en: 'Read LLM Wiki page' },
+  research_wiki_upsert: { zh: '整理更新科研知识笔记', en: 'Update LLM Wiki page' },
+  automation_schedule_list: { zh: '列举定时提醒与简报任务', en: 'List automation schedules' },
+  automation_schedule_toggle: { zh: '暂停/恢复/删除定时任务', en: 'Toggle automation schedule' },
+  automation_inbox_list: { zh: '查看顶栏提醒与简报信箱', en: 'List actor inbox items' },
+  automation_inbox_ack: { zh: '标记已读/归档或稍后提醒', en: 'Acknowledge inbox item' },
+  data_query_preview: { zh: '执行受控数据集聚合预览', en: 'Preview dataset aggregation' },
+  data_list_sources: { zh: '查看数据工作室数据源', en: 'List Data Studio sources' },
+  data_get_policy: { zh: '核查工作区数据治理策略', en: 'Inspect workspace data policy' },
 
   // Presentation / GenUI & Artifacts tools (Slice B)
   load_ui_guidelines: {

@@ -128,6 +128,8 @@ export interface ProjectsStudioTabProps {
   readonly advancedMode?: boolean | undefined
   readonly savedPapers: readonly ResearchPaper[]
   readonly evidenceRecords: readonly EvidenceRecord[]
+  readonly initialProjectId?: string | null | undefined
+  readonly onConsumeProjectId?: (() => void) | undefined
   readonly initialSeed?: ResearchStudySeed | null | undefined
   readonly onConsumeSeed?: (() => void) | undefined
   readonly onNavigate?: ((path: string) => void) | undefined
@@ -139,6 +141,8 @@ export function ProjectsStudioTab({
   advancedMode = false,
   savedPapers,
   evidenceRecords,
+  initialProjectId = null,
+  onConsumeProjectId,
   initialSeed = null,
   onConsumeSeed,
   onNavigate,
@@ -147,6 +151,7 @@ export function ProjectsStudioTab({
   const queryClient = useQueryClient()
   const workspaceId = session.actor.workspaceId
   const setPendingDataStudioTarget = useSpaceNavigationStore(state => state.setPendingDataStudioTarget)
+  const reportSpaceView = useSpaceNavigationStore(state => state.reportSpaceView)
 
   // Selected project, composer mode & experiment
   const [selectedProjectId, setSelectedProjectId] = useState<string>('')
@@ -222,6 +227,18 @@ export function ProjectsStudioTab({
   const projects = projectsQuery.data?.projects ?? []
 
   useEffect(() => {
+    if (!initialProjectId) return
+    if (projects.some(p => p.id === initialProjectId)) {
+      setSelectedProjectId(initialProjectId)
+      setComposerOpen(false)
+      onConsumeProjectId?.()
+    } else if (!projectsQuery.isLoading) {
+      setSelectedProjectId(initialProjectId)
+      onConsumeProjectId?.()
+    }
+  }, [initialProjectId, onConsumeProjectId, projects, projectsQuery.isLoading])
+
+  useEffect(() => {
     if (projects.length === 0) {
       setSelectedProjectId('')
       return
@@ -230,6 +247,14 @@ export function ProjectsStudioTab({
       setSelectedProjectId(projects[0]!.id)
     }
   }, [projects, selectedProjectId])
+
+  useEffect(() => {
+    reportSpaceView('research', {
+      entities: {
+        projectId: selectedProjectId || null,
+      },
+    })
+  }, [reportSpaceView, selectedProjectId])
 
   const projectDetailQuery = useQuery({
     queryKey: ['research-studio-project-detail', workspaceId, selectedProjectId],

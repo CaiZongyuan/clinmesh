@@ -33,6 +33,7 @@ import {
   updateAgentSession,
 } from './agent-sessions-api.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -135,6 +136,10 @@ export interface UseClinicianChatControllerOptions {
   readonly focusedArtifact: FocusedArtifactContext | null
   /** Container ref queried by `jumpToTurnAnchor` for `[data-turn-anchor="..."]`. */
   readonly anchorContainerRef: RefObject<HTMLElement | null>
+  /** Optional cross-space handoff session pinned so encounter scope changes never evict it. */
+  readonly pinnedSessionId?: string | null | undefined
+  /** Called when the user explicitly starts a new draft or selects a different session. */
+  readonly onReleasePinnedSession?: (() => void) | undefined
   /** Optional shell extension hooks. */
   readonly onApprovalResolved?: ((variables: { approvalId: string; approved: boolean }) => string | null | void) | undefined
   readonly onReadyArtifactBlock?: ((block: ReadyArtifactBlock) => void) | undefined
@@ -199,6 +204,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     pollBackgroundRunningSessions = false,
     focusedArtifact,
     anchorContainerRef,
+    pinnedSessionId = null,
+    onReleasePinnedSession,
     onApprovalResolved,
     onReadyArtifactBlock,
     onScopeReset,
@@ -256,8 +263,12 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const prevUserCountRef = useRef(0)
   const lastSyncedArtifactCallIdRef = useRef<string | null>(null)
   const prevScopeResetKeyRef = useRef<string | undefined>(scopeResetKey)
+  const pinnedSessionIdRef = useRef<string | null>(pinnedSessionId)
+  pinnedSessionIdRef.current = pinnedSessionId
 
   // Latest callbacks in refs to avoid re-subscribing effects on inline closures.
+  const onReleasePinnedSessionRef = useRef(onReleasePinnedSession)
+  onReleasePinnedSessionRef.current = onReleasePinnedSession
   const onScopeResetRef = useRef(onScopeReset)
   onScopeResetRef.current = onScopeReset
   const onReadyArtifactBlockRef = useRef(onReadyArtifactBlock)
@@ -341,10 +352,19 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     })
   }, [actorScope, queryClient])
 
-  // Reset active state ONLY when scopeResetKey actually changes (never on initial mount).
+  // Honor cross-space handoff pinned session immediately on mount or update
+  useEffect(() => {
+    if (pinnedSessionId !== null) {
+      setSelectedSessionId(pinnedSessionId)
+      setComposingNewSession(false)
+    }
+  }, [pinnedSessionId])
+
+  // Reset active state ONLY when scopeResetKey actually changes (never on initial mount, never while pinned).
   useEffect(() => {
     if (prevScopeResetKeyRef.current === scopeResetKey) return
     prevScopeResetKeyRef.current = scopeResetKey
+    if (pinnedSessionIdRef.current !== null) return
     setSelectedSessionId(null)
     setComposingNewSession(false)
     setDraftCustomInstructions(null)
@@ -408,6 +428,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   // Sidebar scope-list auto-selection
   useEffect(() => {
     if (autoSelectMode !== 'scope-list') return
+    if (pinnedSessionId !== null && selectedSessionId === pinnedSessionId) return
     if (sessions.length === 0) {
       if (selectedSessionId !== null && !sessionsQuery.isFetching) {
         setSelectedSessionId(null)
@@ -418,7 +439,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     if (selectedSessionId === null || !sessions.some(item => item.sessionId === selectedSessionId)) {
       setSelectedSessionId(sessions[0]!.sessionId)
     }
-  }, [autoSelectMode, composingNewSession, selectedSessionId, sessions, sessionsQuery.isFetching])
+  }, [autoSelectMode, composingNewSession, pinnedSessionId, selectedSessionId, sessions, sessionsQuery.isFetching])
 
   const detailQuery = useQuery({
     queryKey: agentQueryKeys.sessionDetail(selectedSessionId),
@@ -590,11 +611,13 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
         targetSessionId = createdFreshBaseline.sessionId
       }
 
+      const platformView = useSpaceNavigationStore.getState().getPlatformViewSnapshot()
       try {
         return await sendAgentMessage(targetSessionId, {
           content,
           ...(whenBusy ? { whenBusy } : {}),
           ...(focusedArtifact !== null ? { focusedArtifact } : {}),
+          platformView,
         })
       } catch (error) {
         if (createdFreshBaseline !== null) {

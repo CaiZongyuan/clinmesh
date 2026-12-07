@@ -69,6 +69,7 @@ import {
 } from '../../features/assistant/index.ts'
 import { openArtifactTypeIcon } from '../../features/assistant/index.ts'
 import { useLlmSettings } from '../llm-settings-storage.ts'
+import { useSpaceNavigationStore } from '../space-navigation-store.ts'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
 
@@ -136,6 +137,7 @@ export function PersonalAgentSpace({
   const queryClient = useQueryClient()
   const llmSettings = useLlmSettings()
   const setChatHandoff = useChatHandoffStore(s => s.setHandoff)
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
   const [tab, setTab] = useState<AgentTab>('profiles')
   const [newMemoryText, setNewMemoryText] = useState('')
   const [artifactSearch, setArtifactSearch] = useState('')
@@ -148,6 +150,22 @@ export function PersonalAgentSpace({
     title: string
   } | null>(null)
   const [exportingId, setExportingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    reportSpaceView('agents', {
+      activeTab: tab,
+      availableTabs: [
+        { value: 'profiles', label: zh ? '我的智能体与模型' : 'Agents & Models', active: tab === 'profiles' },
+        { value: 'artifacts', label: zh ? '我的产物' : 'Artifacts', active: tab === 'artifacts' },
+        { value: 'open-artifact', label: zh ? '协作画布' : 'Canvas', active: tab === 'open-artifact' },
+        { value: 'memory', label: zh ? '偏好记忆' : 'Memory', active: tab === 'memory' },
+        { value: 'skills', label: zh ? '技能与安全边界' : 'Skills & Guardrails', active: tab === 'skills' },
+      ],
+      entities: {
+        agentSpaceTab: tab,
+      },
+    })
+  }, [reportSpaceView, tab, zh])
 
   useEffect(() => {
     const trimmed = artifactSearch.trim()
@@ -342,21 +360,21 @@ export function PersonalAgentSpace({
             value={[tab]}
             variant="outline"
           >
-            <ToggleGroupItem value="profiles">
+            <ToggleGroupItem data-agent-nav-tab="profiles" value="profiles">
               {zh ? '我的智能体与模型' : 'Agents & Models'}
             </ToggleGroupItem>
-            <ToggleGroupItem value="artifacts">
+            <ToggleGroupItem data-agent-nav-tab="artifacts" value="artifacts">
               {zh ? `我的产物 (${artifactTotal})` : `Artifacts (${artifactTotal})`}
             </ToggleGroupItem>
-            <ToggleGroupItem data-testid="agents-tab-open-artifact" value="open-artifact">
+            <ToggleGroupItem data-agent-nav-tab="open-artifact" data-testid="agents-tab-open-artifact" value="open-artifact">
               {zh
                 ? `协作画布${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`
                 : `Canvas${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`}
             </ToggleGroupItem>
-            <ToggleGroupItem value="memory">
+            <ToggleGroupItem data-agent-nav-tab="memory" value="memory">
               {zh ? `偏好记忆 (${memories.length})` : `Memory (${memories.length})`}
             </ToggleGroupItem>
-            <ToggleGroupItem value="skills">
+            <ToggleGroupItem data-agent-nav-tab="skills" value="skills">
               {zh ? '技能与安全边界' : 'Skills & Guardrails'}
             </ToggleGroupItem>
           </ToggleGroup>

@@ -1,11 +1,13 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { useQuery } from '@tanstack/react-query'
+import { useEffect } from 'react'
 import {
   AppGalleryView,
   AppHostView,
   AppStudioView,
   listClinicalApps,
 } from '../../features/applications/index.ts'
+import { useSpaceNavigationStore } from '../space-navigation-store.ts'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
 
@@ -36,7 +38,19 @@ export function AppsSpace({
   onNavigate,
 }: AppsSpaceProps): React.JSX.Element {
   const setChatHandoff = useChatHandoffStore(s => s.setHandoff)
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
   const route = parseAppsSubroute(currentPath)
+
+  useEffect(() => {
+    reportSpaceView('apps', {
+      ...(route.mode === 'gallery' ? { activeTab: 'gallery', availableTabs: [] } : {}),
+      entities: {
+        appRouteMode: route.mode,
+        appId: route.mode === 'gallery' ? null : route.appId,
+        ...(route.mode === 'gallery' ? { appPageId: null, studioTab: null } : {}),
+      },
+    })
+  }, [reportSpaceView, route.mode, route.mode === 'gallery' ? '' : route.appId])
 
   const listQuery = useQuery({
     queryKey: ['clinical-apps-list', session.actor.workspaceId, session.actor.epoch],

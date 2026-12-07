@@ -304,7 +304,14 @@ const COMMIT_ACTION_KEYWORDS = [
   '下达',
 ]
 
+const NAVIGABLE_SWITCH_COMPONENTS = new Set([
+  'tabs',
+  'segmented-control',
+  'toggle-group',
+])
+
 const SECTION_SYNONYM_GROUPS: ReadonlyArray<readonly string[]> = [
+  // ── Clinical Workbench ──
   ['consultation', '问诊记录', '问诊对话', '患者对话', '患者问诊', '问诊', '对话', '接诊对话'],
   ['record', '病历记录', '结构化病历', '门诊病历', '病历文书', '病历', 'medical record', 'clinical document'],
   ['diagnosis', '诊断', '临床诊断', '初步诊断'],
@@ -312,6 +319,57 @@ const SECTION_SYNONYM_GROUPS: ReadonlyArray<readonly string[]> = [
   ['prescription', '处方', '用药', '门诊处方', '开药', '药物治疗'],
   ['orders', '医嘱', '医嘱管理', '长期医嘱', '临时医嘱'],
   ['discharge', '出院', '出院办理', '出院小结'],
+
+  // ── Data Studio (/data) ──
+  ['overview', '数据目录与资产', 'catalog & assets', '数据目录', '资产目录', '目录'],
+  ['explorer', 'explore', '队列探索与 table 1', '队列探索与table1', 'explore & table 1', '队列探索', 'table 1', '数据探索', '探索'],
+  ['quality-jobs', '质量体检与作业', 'quality & jobs', '质量体检', '体检作业', '数据体检', '作业'],
+  ['clinical-exports', '脱敏导出', 'clinical exports', '数据导出', '导出'],
+  ['sources', '数据源接入', '数据源', '接入', 'data sources'],
+  ['virtual-patients', '虚拟患者与合成', 'virtual patients', '虚拟患者', '合成患者', '合成'],
+  ['sample', '概览与样本数据', 'sample data', '样本数据', '样本预览'],
+  ['schema', '字段与质量体检', 'schema & quality', '字段结构', '字段schema'],
+  ['lineage', '数据血缘', '血缘', '血缘图'],
+  ['governance', '合规与权限策略', '合规策略', '权限策略', '数据治理'],
+  ['chartjs', 'chart.js', 'chart.js 基线', '分组对比图', 'bar / line', '柱状图'],
+  ['vegalite', 'vega-lite', '分布与散点', 'distributions', '散点图'],
+  ['perspective', '多维透视表', 'pivot table', '透视表'],
+  ['mosaic', '高维联动钻取', 'cross-filter', '联动钻取', 'duckdb'],
+
+  // ── Research (/research) ──
+  ['intelligence', '医学前沿与课题研究', 'evidence & studies', '前沿研究', '科研情报'],
+  ['cohort', '院内患者队列', 'hospital cohort', '患者队列', '合成队列'],
+  ['today', '今日前沿', '今日雷达', '医学早报', '前沿动态'],
+  ['following', '我的关注', '期刊关注', '订阅管理', '关注列表', 'topics'],
+  ['library', '我的文献库', '文献库', '统一文献库', '已存文献'],
+  ['evidence-wiki', '证据与笔记', 'evidence & notes', '证据笔记', 'pico', 'llm wiki', 'wiki'],
+  ['projects', '临床研究', 'studies', '科研项目', '课题研究', '研究课题', '实验'],
+
+  // ── Apps (/apps) ──
+  ['manifest', 'manifest json', '清单配置', '应用清单'],
+  ['tsx', 'react 19 tsx', 'tsx 源码', '代码编辑'],
+  ['builder', 'ai 构建助手', 'ai builder', '构建助手'],
+  ['health', '静态体检', '体检与观测', 'health & impact', '应用体检'],
+  ['versions', '版本', '版本历史', '版本回滚'],
+
+  // ── Personal Agents (/agents) ──
+  ['profiles', '智能体画像', '助手配置', 'profiles'],
+  ['artifacts', '我的产物', '产物库', 'artifacts'],
+  ['open-artifact', '协作画布', 'canvas', '画布'],
+  ['memory', '临床偏好记忆', '偏好记忆', '记忆'],
+  ['skills', '能力与边界', '权限清单', 'skills'],
+
+  // ── Settings (/settings/*) ──
+  ['settingsGeneral', '外观与主题', 'appearance', '主题皮肤', '常规设置'],
+  ['settingsShortcuts', '快捷键', 'shortcuts', '热键'],
+  ['modelsProvider', '模型与服务商', 'models', 'byok', '模型配置'],
+  ['searchSources', '搜索与知识源', 'search sources', '知识源', '检索源'],
+  ['remindersAndBriefs', '定时与简报', 'reminders', 'briefings', '定时简报', '提醒'],
+  ['modelUsage', '模型用量', 'model usage', 'token 用量'],
+  ['modulesAndPacks', '模块与数据包', 'modules', 'packs', '模块装配'],
+  ['artifactRemotes', '远端分发仓库', 'remotes', '远端仓库'],
+  ['devReflections', '开发反思', 'reflections', '摩擦探针'],
+  ['openArtifactStudio', '协作画布设置', 'canvas settings'],
 ]
 
 function normalizeNavText(raw: string): string {
@@ -410,7 +468,7 @@ function findVisibleElementInMain(targetText: string, preferRole?: 'tab' | 'fiel
   }
 
   if (preferRole === 'tab') {
-    const tab = checkCandidates('[role="tab"]')
+    const tab = checkCandidates('[role="tab"], [role="radio"][data-slot="segmented-control-item"], [role="tablist"] button, [data-agent-nav-tab]')
     if (tab) return tab
   }
 
@@ -432,7 +490,7 @@ function findVisibleElementInMain(targetText: string, preferRole?: 'tab' | 'fiel
   }
 
   return (
-    checkCandidates('[role="tab"]')
+    checkCandidates('[role="tab"], [role="radio"][data-slot="segmented-control-item"], [data-agent-nav-tab]')
     ?? checkCandidates('input, textarea, select, [role="combobox"], [role="switch"], [role="checkbox"]')
     ?? checkCandidates('button, a, [role="button"]')
   )
@@ -445,7 +503,7 @@ function findMatchingTabStep(
 ): { tabs: AgentComponent; value: string; label: string; score: number } | null {
   const aliases = expandTargetAliases(target)
   const containerNorm = container ? normalizeNavText(container) : ''
-  const tabsComponents = snapshot.filter(entry => entry.component === 'tabs')
+  const tabsComponents = snapshot.filter(entry => NAVIGABLE_SWITCH_COMPONENTS.has(entry.component))
   let best: { tabs: AgentComponent; value: string; label: string; score: number } | null = null
 
   for (const tabs of tabsComponents) {
@@ -461,10 +519,10 @@ function findMatchingTabStep(
     }
   }
 
-  // Fallback: inspect live [role="tab"] elements in DOM if ui-sdk snapshot omitted items (e.g. >10 items or overflow)
+  // Fallback: inspect live tab/segmented-control elements in DOM if ui-sdk snapshot omitted items
   if ((best === null || best.score < 60) && typeof document !== 'undefined' && tabsComponents.length > 0) {
     const root: ParentNode = document.querySelector('main') ?? document.body
-    for (const tabEl of root.querySelectorAll<HTMLElement>('[role="tab"]')) {
+    for (const tabEl of root.querySelectorAll<HTMLElement>('[role="tab"], [role="radio"][data-slot="segmented-control-item"], [data-agent-nav-tab]')) {
       if (isHiddenFromAgent(tabEl)) continue
       const aria = tabEl.getAttribute('aria-label')?.trim() ?? ''
       const visibleText = (tabEl.textContent ?? '').trim().slice(0, 60)
@@ -691,8 +749,8 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
       if (txt && txt.length <= 80) labelsInScope.add(txt.toLowerCase())
     }
     const filtered = all.filter(entry => {
-      // Always retain workspace tabs so the assistant can see and switch sections immediately
-      if (entry.component === 'tabs') return true
+      // Always retain workspace tabs & segmented controls so the assistant can see and switch sections immediately
+      if (NAVIGABLE_SWITCH_COMPONENTS.has(entry.component)) return true
       if (!entry.label) return false
       const lower = entry.label.toLowerCase()
       return labelsInScope.has(lower) || [...labelsInScope].some(l => l.includes(lower) || lower.includes(l))
@@ -710,7 +768,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     const snap = agent.snapshot().filter(entry => !entry.offPage)
     const matchedComp = snap.find(entry => entry.ref === ref || entry.label === ref)
     const searchLabel = matchedComp?.label ?? ref
-    const preferRole = matchedComp?.component === 'tabs'
+    const preferRole = matchedComp && NAVIGABLE_SWITCH_COMPONENTS.has(matchedComp.component)
       ? 'tab'
       : matchedComp && ['input', 'textarea', 'select', 'combobox', 'number-input'].includes(matchedComp.component)
         ? 'field'
@@ -775,7 +833,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     }
 
     const availableTargets = snap
-      .filter(entry => entry.component === 'tabs')
+      .filter(entry => NAVIGABLE_SWITCH_COMPONENTS.has(entry.component))
       .flatMap(entry => extractTabItems(entry).map(item => `${item.label} (${item.value})`))
 
     return {

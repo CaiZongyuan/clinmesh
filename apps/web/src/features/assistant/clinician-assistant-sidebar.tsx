@@ -1,5 +1,3 @@
-import type { AgentActivityEventCategory } from '@clinmesh/contracts/agent-capabilities'
-import type { AgentUiBridgeRequest } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -30,10 +28,13 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
-import { useAgentPresenceStore, type AgentPresenceRect } from '../../shell/agent-presence-store.ts'
+import { useAgentPresenceStore } from '../../shell/agent-presence-store.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
+import { clearAgentDraftMarks, describeToolPresence, readElementRect } from '../../shell/ui-bridge-presence.ts'
+import { useUiBridgeDispatcher } from '../../shell/ui-bridge-runner.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { isAgentSessionQueryKey } from './agent-query-keys.ts'
 import { submitAgentUiBridgeResult } from './agent-sessions-api.ts'
@@ -106,343 +107,6 @@ const STARTER_PROMPTS = [
     enPrompt: 'Audit completion blockers, clinical quality checks, scores, and missing items.',
   },
 ] as const
-
-function readElementRect(el: HTMLElement | null | undefined): AgentPresenceRect | null {
-  if (!el || typeof el.getBoundingClientRect !== 'function') return null
-  const r = el.getBoundingClientRect()
-  if (r.width <= 0 || r.height <= 0) return null
-  return { top: r.top, left: r.left, width: r.width, height: r.height }
-}
-
-function shouldDelayVisualBeat(): boolean {
-  if (typeof window === 'undefined') return false
-  if (useAgentPresenceStore.getState().effectsPaused) return false
-  if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    return false
-  }
-  // Skip visual pacing delay in synthetic jsdom environments (no real layout rect)
-  const mainRect = document.querySelector('main')?.getBoundingClientRect()
-  return Boolean(mainRect && mainRect.width > 0 && mainRect.height > 0)
-}
-
-function waitVisualBeat(ms: number): Promise<void> {
-  if (!shouldDelayVisualBeat()) return Promise.resolve()
-  return new Promise(resolve => window.setTimeout(resolve, ms))
-}
-
-function serializeSnapshotEntry(entry: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    ref: entry.ref,
-    component: entry.component,
-    label: entry.label,
-  }
-  if ('actions' in entry && Array.isArray(entry.actions)) out.actions = entry.actions
-  if ('value' in entry) out.value = entry.value
-  if ('checked' in entry) out.checked = entry.checked
-  if ('open' in entry) out.open = entry.open
-  if ('disabled' in entry && entry.disabled) out.disabled = entry.disabled
-  if ('confirm' in entry && entry.confirm) out.confirm = entry.confirm
-  if ('items' in entry && Array.isArray(entry.items)) out.items = entry.items.slice(0, 30)
-  if ('more' in entry && typeof entry.more === 'number' && entry.more > 0) out.more = entry.more
-  return out
-}
-
-function clearAgentDraftMarks(): void {
-  if (typeof document === 'undefined') return
-  for (const el of document.querySelectorAll('[data-agent-draft="true"]')) {
-    el.removeAttribute('data-agent-draft')
-  }
-}
-
-async function executeBrowserUiBridgeRequest(request: AgentUiBridgeRequest): Promise<{
-  ok: boolean
-  resultJson?: string
-  error?: string
-}> {
-  const bridge = typeof window !== 'undefined' ? window.__clinmeshAgent : undefined
-  if (bridge === undefined) {
-    return { ok: false, error: 'ClinMesh UI-SDK bridge is not mounted in this window.' }
-  }
-  let payload: Record<string, unknown> = {}
-  try {
-    payload = request.payloadJson ? JSON.parse(request.payloadJson) as Record<string, unknown> : {}
-  } catch {
-    return { ok: false, error: 'Invalid UI bridge payload JSON.' }
-  }
-
-  const presence = useAgentPresenceStore.getState()
-
-  try {
-    if (request.action === 'scopedSnapshot') {
-      const selector = typeof payload.selector === 'string' && payload.selector.trim().length > 0
-        ? payload.selector.trim()
-        : 'main, form, section[aria-labelledby]'
-      presence.beginUiAction({
-        category: 'perceive',
-        headline: '正在感知当前工作区控件与未保存表单',
-        badge: '感知工作区',
-        scan: true,
-      })
-      const entries = bridge.scopedSnapshot(selector).map(entry =>
-        serializeSnapshotEntry(entry as unknown as Record<string, unknown>),
-      )
-      presence.finishUiAction(900)
-      return {
-        ok: true,
-        resultJson: JSON.stringify({
-          entries,
-          humanEditedLabels: bridge.getHumanEditedLabels(),
-          recentHumanChanges: bridge.drainHumanChanges().map(c => ({
-            label: c.label,
-            ref: c.ref,
-            value: c.value,
-            source: c.source,
-          })),
-        }),
-      }
-    }
-
-    if (request.action === 'navigate') {
-      const target = typeof payload.target === 'string' ? payload.target.trim() : ''
-      const container = typeof payload.container === 'string' && payload.container.trim().length > 0
-        ? payload.container.trim()
-        : undefined
-      if (!target) {
-        return { ok: false, error: 'Missing required target parameter for ui_navigate_workspace.' }
-      }
-      const previewEl = typeof bridge.findTargetElement === 'function'
-        ? bridge.findTargetElement(target, target)
-        : null
-      if (previewEl && typeof previewEl.scrollIntoView === 'function') {
-        previewEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-      }
-      presence.beginUiAction({
-        category: 'navigate',
-        headline: `正在切换至「${target}」`,
-        badge: `切换 · ${target}`,
-        targetRect: readElementRect(previewEl),
-        triggerClickRipple: true,
-      })
-      await waitVisualBeat(180)
-      const navRes = await bridge.navigate(target, container)
-      if (navRes.ok && navRes.targetElement) {
-        presence.beginUiAction({
-          category: 'navigate',
-          headline: `已切换至「${navRes.matchedLabel ?? target}」`,
-          badge: `已切换 · ${navRes.matchedLabel ?? target}`,
-          targetRect: readElementRect(navRes.targetElement),
-          triggerClickRipple: true,
-        })
-      }
-      presence.finishUiAction(1_200)
-      return {
-        ok: navRes.ok,
-        resultJson: JSON.stringify({
-          ok: navRes.ok,
-          matchedLabel: navRes.matchedLabel,
-          matchedValue: navRes.matchedValue,
-          previousValue: navRes.previousValue,
-          tabsRef: navRes.tabsRef,
-          tabsLabel: navRes.tabsLabel,
-          availableTargets: navRes.availableTargets,
-        }),
-        ...(navRes.ok ? {} : { error: navRes.error ?? `无法切换到「${target}」` }),
-      }
-    }
-
-    if (request.action === 'query') {
-      const queried = await bridge.query(payload as never)
-      return {
-        ok: !('error' in queried),
-        resultJson: JSON.stringify(queried),
-        ...('error' in queried ? { error: String(queried.error) } : {}),
-      }
-    }
-
-    if (request.action === 'stage') {
-      const changes = Array.isArray(payload.changes)
-        ? payload.changes as Array<{ ref: string; key?: string; value: unknown }>
-        : []
-      const firstRef = changes[0]?.ref ?? '表单草稿'
-      const firstEl = typeof bridge.findTargetElement === 'function'
-        ? bridge.findTargetElement(firstRef)
-        : null
-      if (firstEl && typeof firstEl.scrollIntoView === 'function') {
-        firstEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-      }
-      presence.beginUiAction({
-        category: 'draft',
-        headline: changes.length > 1
-          ? `正在预填 ${changes.length} 项表单草稿（${firstRef} 等）`
-          : `正在预填「${firstRef}」`,
-        badge: `预填 · ${firstRef}`,
-        targetRect: readElementRect(firstEl),
-      })
-      await waitVisualBeat(160)
-      const staged = await bridge.stage(changes, { protectHumanEdits: true })
-      if (typeof bridge.findTargetElement === 'function') {
-        for (const applied of staged.applied) {
-          const el = bridge.findTargetElement(applied.ref)
-          el?.setAttribute('data-agent-draft', 'true')
-        }
-      }
-      presence.finishUiAction(1_250)
-      return {
-        ok: true,
-        resultJson: JSON.stringify({
-          appliedCount: staged.applied.length,
-          appliedRefs: staged.applied.map(a => a.ref),
-          skippedHumanEdited: staged.skippedHumanEdited,
-        }),
-      }
-    }
-
-    if (request.action === 'act') {
-      const steps = Array.isArray(payload.steps)
-        ? payload.steps as Array<{ ref: string; action: string; args?: unknown[] }>
-        : []
-      const firstStep = steps[0]
-      const targetHint = firstStep
-        ? (typeof firstStep.args?.[0] === 'string' && firstStep.action === 'setValue' ? firstStep.args[0] : firstStep.ref)
-        : '页面控件'
-      const targetEl = firstStep && typeof bridge.findTargetElement === 'function'
-        ? bridge.findTargetElement(firstStep.ref, typeof firstStep.args?.[0] === 'string' ? firstStep.args[0] : undefined)
-        : null
-      if (targetEl && typeof targetEl.scrollIntoView === 'function') {
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-      }
-      const isNavigation = firstStep?.action === 'setValue' || firstStep?.action === 'press' || firstStep?.action === 'setOpen'
-      presence.beginUiAction({
-        category: isNavigation ? 'navigate' : 'draft',
-        headline: `正在操作界面控件「${targetHint}」`,
-        badge: `操作 · ${targetHint}`,
-        targetRect: readElementRect(targetEl),
-        triggerClickRipple: firstStep?.action === 'press' || firstStep?.action === 'setValue' || firstStep?.action === 'toggle',
-      })
-      await waitVisualBeat(160)
-      bridge.setConfirmPolicy('deny')
-      const res = await bridge.act({ steps: steps as never }, { protectHumanEdits: true })
-      presence.finishUiAction(1_150)
-      if (!res.result.ok && res.needsClinicianConfirm) {
-        return {
-          ok: false,
-          resultJson: JSON.stringify(res),
-          error: `该控件命中高危医生确认红线（${res.needsClinicianConfirm.confirmMessage}），前端禁止直接静默点击；请改用对应的后端高危 HIS 工具以弹出【医生确认卡片】，或请医生本人确认。`,
-        }
-      }
-      return {
-        ok: res.result.ok,
-        resultJson: JSON.stringify(res),
-        ...(res.result.ok ? {} : { error: res.result.error?.message ?? 'UI action failed' }),
-      }
-    }
-
-    if (request.action === 'undoAgent') {
-      presence.beginUiAction({
-        category: 'revert',
-        headline: '正在撤销助手填写的表单草稿',
-        badge: '撤销助手修改',
-      })
-      await bridge.undoAgent()
-      clearAgentDraftMarks()
-      presence.finishUiAction(900)
-      return { ok: true, resultJson: JSON.stringify({ ok: true, undone: true }) }
-    }
-
-    return { ok: false, error: `Unsupported UI bridge action: ${String(request.action)}` }
-  } catch (error) {
-    presence.finishUiAction(600)
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
-  }
-}
-
-function describeToolPresence(toolName: string, zh: boolean): {
-  phase: AgentActivityEventCategory
-  headline: string
-  sectionHint?: string
-  scanning?: boolean
-} {
-  if (toolName === 'macro_consultation_ask' || toolName.includes('consultation')) {
-    return {
-      phase: 'draft',
-      headline: zh ? '正在向患者发起补充问诊' : 'Asking patient follow-up question',
-      sectionHint: '问诊记录',
-    }
-  }
-  if (toolName === 'batch_confirm_clinical_orders') {
-    return {
-      phase: 'approval',
-      headline: zh ? '正在整理批量临床确认清单' : 'Preparing batch clinical confirmation',
-    }
-  }
-  if (toolName === 'macro_search_clinical_catalog') {
-    return {
-      phase: 'compute',
-      headline: zh ? '正在并行检索临床目录项目' : 'Searching clinical service catalog',
-    }
-  }
-  if (toolName === 'ui_read_workspace') {
-    return { phase: 'perceive', headline: zh ? '正在扫描当前工作区控件与表单' : 'Scanning workspace controls', scanning: true }
-  }
-  if (toolName === 'ui_navigate_workspace') {
-    return { phase: 'navigate', headline: zh ? '正在切换工作区栏位' : 'Switching workspace tab' }
-  }
-  if (toolName === 'ui_stage_form_draft') {
-    return { phase: 'draft', headline: zh ? '正在实时预填页面表单草稿' : 'Staging live form draft' }
-  }
-  if (toolName === 'ui_act_workspace') {
-    return { phase: 'navigate', headline: zh ? '正在协同操作工作台控件' : 'Operating workspace control' }
-  }
-  if (toolName === 'ui_undo_agent_edits') {
-    return { phase: 'revert', headline: zh ? '正在撤销助手填写内容' : 'Reverting assistant edits' }
-  }
-  if (toolName.includes('clinical_document')) {
-    return {
-      phase: toolName.includes('preview') ? 'verify' : toolName.endsWith('_sign') ? 'approval' : 'draft',
-      headline: toolName.includes('preview')
-        ? (zh ? '正在执行病历签署预检' : 'Running sign preview')
-        : toolName.endsWith('_sign')
-          ? (zh ? '准备签署病历（等待医生确认）' : 'Awaiting clinician signature')
-          : (zh ? '正在起草结构化病历' : 'Drafting structured medical record'),
-      sectionHint: '病历记录',
-    }
-  }
-  if (toolName.includes('diagnosis')) {
-    return {
-      phase: toolName.includes('confirm') ? 'approval' : 'draft',
-      headline: toolName.includes('confirm')
-        ? (zh ? '准备确认临床诊断（等待医生确认）' : 'Awaiting diagnosis confirmation')
-        : (zh ? '正在起草临床诊断' : 'Drafting clinical diagnosis'),
-      sectionHint: '诊断',
-    }
-  }
-  if (toolName.includes('prescription') || toolName.includes('medication')) {
-    return {
-      phase: toolName.includes('issue') || toolName.includes('confirm') ? 'approval' : 'draft',
-      headline: toolName.includes('issue') || toolName.includes('confirm')
-        ? (zh ? '准备签发处方/用药结论（等待医生确认）' : 'Awaiting prescription approval')
-        : (zh ? '正在起草用药与处方方案' : 'Drafting prescription'),
-      sectionHint: '处方',
-    }
-  }
-  if (toolName.includes('laboratory') || toolName.includes('imaging') || toolName.includes('pathology') || toolName.includes('examination')) {
-    return {
-      phase: toolName.includes('read') || toolName.includes('get') ? 'perceive' : 'draft',
-      headline: toolName.includes('read') || toolName.includes('get')
-        ? (zh ? '正在核对检验检查报告' : 'Reviewing lab & imaging reports')
-        : (zh ? '正在起草检验检查申请' : 'Drafting investigation request'),
-      sectionHint: '检验检查',
-      scanning: toolName.includes('read') || toolName.includes('get'),
-    }
-  }
-  if (toolName.includes('audit') || toolName.includes('preview') || toolName.includes('quality')) {
-    return { phase: 'verify', headline: zh ? '正在执行临床安全与完诊质控核验' : 'Running clinical safety audit', scanning: true }
-  }
-  if (toolName === 'codemode' || toolName === 'tool_search' || toolName === 'read_clinical_playbook' || toolName === 'list_agent_capabilities') {
-    return { phase: 'compute', headline: zh ? '正在沙箱并行检索与编排临床操作' : 'Running parallel HIS orchestration' }
-  }
-  return { phase: 'perceive', headline: zh ? '正在读取当前病例临床资料' : 'Reading visible clinical case', scanning: true }
-}
 
 export interface ClinicianAssistantSidebarProps {
   locale: WorkspaceLocale
@@ -521,7 +185,9 @@ export function ClinicianAssistantSidebar({
 
   const dragStartRef = useRef<{ x: number; width: number } | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
-  const handledUiBridgeIdsRef = useRef(new Set<string>())
+  const pinnedSessionId = useSpaceNavigationStore(s => s.assistantDrawer.pinnedSessionId)
+  const pinnedFromSpace = useSpaceNavigationStore(s => s.assistantDrawer.pinnedFromSpace)
+  const releasePinnedSession = useSpaceNavigationStore(s => s.releasePinnedSession)
   const lastMutationVersionRef = useRef<{ sessionId: string | null; version: number }>({
     sessionId: null,
     version: 0,
@@ -542,6 +208,8 @@ export function ClinicianAssistantSidebar({
     pollBackgroundRunningSessions: false,
     focusedArtifact,
     anchorContainerRef: sidebarRef,
+    pinnedSessionId,
+    onReleasePinnedSession: releasePinnedSession,
     onApprovalResolved: (variables) => (
       variables.approved
         ? (zh ? '已确认执行高危临床操作，工作台将自动刷新。' : 'Approved action; workspace will refresh.')
@@ -566,11 +234,15 @@ export function ClinicianAssistantSidebar({
       setSideChatQuestion(null)
     },
     onStartNewDraft: () => {
+      releasePinnedSession()
       setActiveArtifact(null)
       setFocusedArtifact(null)
       setContextOpen(false)
     },
-    onSessionSelected: () => {
+    onSessionSelected: (nextId) => {
+      if (pinnedSessionId !== null && nextId !== pinnedSessionId) {
+        releasePinnedSession()
+      }
       setActiveArtifact(null)
       setFocusedArtifact(null)
     },
@@ -693,27 +365,14 @@ export function ClinicianAssistantSidebar({
     }
   }, [activeMutationVersion, queryClient, selectedSessionId])
 
-  // Execute parked frontend UI-SDK Park Bridge requests live in the open browser window
-  useEffect(() => {
-    if (selectedSessionId === null || pendingUiRequests.length === 0) return
-    for (const req of pendingUiRequests) {
-      if (handledUiBridgeIdsRef.current.has(req.requestId)) continue
-      handledUiBridgeIdsRef.current.add(req.requestId)
-      const targetSessionId = selectedSessionId
-      void executeBrowserUiBridgeRequest(req)
-        .then(async (result) => {
-          if (result.ok && (req.action === 'stage' || req.action === 'act')) {
-            setHasAgentUiEdits(true)
-          } else if (result.ok && req.action === 'undoAgent') {
-            setHasAgentUiEdits(false)
-          }
-          await submitAgentUiBridgeResult(targetSessionId, req.requestId, result)
-        })
-        .catch(() => {
-          // Ignore transient network errors; server park deadline handles fallback cleanly.
-        })
-    }
-  }, [pendingUiRequests, selectedSessionId])
+  // Execute parked frontend UI-SDK Park Bridge requests via module-level singleton runner (deduped across route transitions)
+  useUiBridgeDispatcher({
+    sessionId: selectedSessionId,
+    requests: pendingUiRequests,
+    surface: 'sidebar',
+    submitResult: submitAgentUiBridgeResult,
+    onAgentUiEditsChange: setHasAgentUiEdits,
+  })
 
   const stopRunRef = useRef<() => void>(() => {})
   stopRunRef.current = () => {
@@ -797,7 +456,9 @@ export function ClinicianAssistantSidebar({
   }, [activeDetail?.messages, isRunning, pendingApprovals, zh])
 
   useEffect(() => () => {
-    useAgentPresenceStore.getState().clearPresence()
+    if (!useSpaceNavigationStore.getState().assistantDrawer.handoffInFlight) {
+      useAgentPresenceStore.getState().clearPresence()
+    }
   }, [])
 
   const openSideChatOverlay = useCallback((options?: { quote?: string | null; question?: string | null }) => {
@@ -1112,6 +773,42 @@ export function ClinicianAssistantSidebar({
             </Button>
           </div>
         </header>
+
+        {pinnedSessionId !== null ? (
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-accent/35 px-3 py-1.5 text-[11px]"
+            data-testid="assistant-pinned-handoff-banner"
+          >
+            <span className="truncate text-foreground">
+              {zh
+                ? `已跨空间承接${pinnedFromSpace === 'chat' ? '全屏聊天' : '原工作区'}会话，操作将在此连续同步`
+                : `Continuing handoff session from ${pinnedFromSpace ?? 'previous space'}`}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {pinnedFromSpace === 'chat' ? (
+                <Button
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => handleOpenInFullChat()}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '返回全屏' : 'Full Chat'}
+                </Button>
+              ) : null}
+              <Button
+                className="h-6 px-2 text-[11px]"
+                data-testid="assistant-unpin-handoff-btn"
+                onClick={releasePinnedSession}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                {zh ? '解除锁定' : 'Unpin'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
         {/* Continuous Claude Desktop-style conversation stream */}
         <div className="relative flex min-h-0 flex-1 flex-col">

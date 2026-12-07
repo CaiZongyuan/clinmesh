@@ -125,7 +125,7 @@ export const AGENT_ACTIVITY_EVENT_CATALOG: readonly AgentEventDefinition[] = [
     category: 'navigate',
     surface: 'frontend',
     permission: 'allow',
-    titleZh: '跨空间跳转与切换工作区栏位',
+    titleZh: '切换工作区栏位与界面导航',
     titleEn: 'Open spaces & navigate workspace panels',
     descriptionZh: '在临床工作台、全屏聊天、临床科研、数据工作室、自定义应用与设置中心间跨空间跳转，并在各空间页签与面板之间自由切换、展开与筛选。',
     descriptionEn: 'Navigate across clinical, chat, research, data studio, apps, and settings spaces, and switch tabs or expand panels in place.',

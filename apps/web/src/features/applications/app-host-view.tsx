@@ -22,6 +22,7 @@ import {
   ShieldCheckIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import {
   downloadAppPackageFile,
   downloadNativeSourceBundle,
@@ -62,6 +63,9 @@ export function AppHostView({
 }: AppHostViewProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
+  const pendingAppsTarget = useSpaceNavigationStore(s => s.pendingAppsTarget)
+  const consumePendingAppsTarget = useSpaceNavigationStore(s => s.consumePendingAppsTarget)
+  const reportSpaceView = useSpaceNavigationStore(s => s.reportSpaceView)
   const [activePageId, setActivePageId] = useState<string>('')
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null)
@@ -78,6 +82,27 @@ export function AppHostView({
     () => pages.find(p => p.id === activePageId) ?? pages[0],
     [activePageId, pages],
   )
+
+  useEffect(() => {
+    if (!pendingAppsTarget?.pageId) return
+    if (pendingAppsTarget.appId && pendingAppsTarget.appId !== appId) return
+    const target = consumePendingAppsTarget()
+    if (target?.pageId) {
+      setActivePageId(target.pageId)
+    }
+  }, [appId, consumePendingAppsTarget, pendingAppsTarget])
+
+  useEffect(() => {
+    reportSpaceView('apps', {
+      activeTab: currentPage?.id ?? null,
+      availableTabs: pages.map(p => ({ value: p.id, label: p.title, active: p.id === currentPage?.id })),
+      entities: {
+        appRouteMode: 'host',
+        appId,
+        appPageId: currentPage?.id ?? null,
+      },
+    })
+  }, [appId, currentPage?.id, pages, reportSpaceView])
 
   useEffect(() => {
     if (detail) {
