@@ -869,7 +869,7 @@ describe('HIS operation catalog', () => {
     const operations = listHisOperations()
 
     // W0-3c: tighten all existing command & draft writes to ['human'] except the single registered
-    // recovery exception encounter.clinical-document.sign.cancel (['agent', 'human']), keep all
+    // recovery exception clinicalDocumentOperationIds.cancelSign (['agent', 'human']), keep all
     // query & preview operations at ['agent', 'human'], satisfy permanent identity invariants,
     // and never declare a second per-world identity list.
     for (const operation of operations) {
