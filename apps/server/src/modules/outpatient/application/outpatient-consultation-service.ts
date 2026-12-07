@@ -779,6 +779,7 @@ export class OutpatientConsultationService {
   }): CommandResponse<{ encounterVersion: string; status: 'first-visit'; taskVersion: string }> {
     let eventPayload: OutpatientConsultationStartedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => this.#context.assertRole(input.context, ['outpatient-doctor']),
       context: input.context,
       dataSchema: startVisitResponseSchema.shape.data.extend({ status: z.literal('first-visit') }),
       expectedVersions: input.expectedVersions,
@@ -907,9 +908,15 @@ export class OutpatientConsultationService {
     idempotencyKey: string
     message: string
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
     let startedEvent: OutpatientConsultationStartedPayload | undefined
     const response = this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        if (outpatientCase.status !== 'awaiting-doctor') {
+          this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        }
+      },
       context: input.context,
       dataSchema: appendConsultationTurnResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -995,8 +1002,14 @@ export class OutpatientConsultationService {
     message: string
     personaRevision: number
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        if (outpatientCase.status !== 'awaiting-doctor') {
+          this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        }
+      },
       context: input.context,
       dataSchema: appendConsultationTurnResponseSchema.shape.data,
       expectedVersions: {},

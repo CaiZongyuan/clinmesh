@@ -163,6 +163,7 @@ export class InpatientAdmissionService {
 
   issueReferral(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientReferralInputSchema.parse(raw)
+    let responsiblePatientId: string | undefined
     return this.#unit.commands.execute({
       context,
       input,
@@ -170,9 +171,19 @@ export class InpatientAdmissionService {
       operation: 'inpatient.referral.issue',
       expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
       dataSchema: inpatientReferralResponseSchema.shape.data,
-      authorize: () => this.#unit.assertRole(context, ['outpatient-doctor']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['outpatient-doctor'])
+        responsiblePatientId = this.#unit.outpatient.findResponsibleEncounterPatientId(
+          context,
+          input.encounterId,
+          context.practitionerRoleId ?? '',
+        )
+        if (responsiblePatientId === undefined) {
+          throw new InpatientError('INPATIENT_REFERRAL_FORBIDDEN', '仅负责门诊医生可开具住院证', 403)
+        }
+      },
     }, () => {
-      const patientId = this.#unit.outpatient.findResponsibleEncounterPatientId(
+      const patientId = responsiblePatientId ?? this.#unit.outpatient.findResponsibleEncounterPatientId(
         context,
         input.encounterId,
         context.practitionerRoleId ?? '',

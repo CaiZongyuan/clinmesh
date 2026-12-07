@@ -16,6 +16,7 @@ import {
   issuePrescriptionResponseSchema,
   laboratoryRequestDraftResponseSchema,
   prescriptionDraftResponseSchema,
+  revisitDraftResponseSchema,
   startVisitResponseSchema,
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -125,7 +126,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
     const triaged = await createTriagedCase(runtime, password)
     const otherDoctorCookie = await selectAdditionalDoctorRole(runtime, password)
 
-    // Unassigned (awaiting-doctor) encounter must reject completion preview and completion with 403 ROLE_NOT_ALLOWED.
+    // Unassigned (awaiting-doctor) encounter must reject completion preview, completion (including empty/wrong expectedVersions), and representative outpatient writes with 403 ROLE_NOT_ALLOWED.
     const unassignedPreview = await runtime.app.request(
       `/api/his/v1/encounters/${triaged.registration.encounterId}/completion`,
       { headers: { cookie: triaged.doctorCookie } },
@@ -135,21 +136,77 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
       error: { code: 'ROLE_NOT_ALLOWED' },
     })
 
-    const unassignedComplete = await runtime.app.request(
-      `/api/his/v1/encounters/${triaged.registration.encounterId}/actions/complete`,
+    for (const expectedVersions of [
+      { [`Encounter/${triaged.registration.encounterId}`]: '2' },
+      { 'Encounter/other-encounter': '1' },
+    ]) {
+      const unassignedComplete = await runtime.app.request(
+        `/api/his/v1/encounters/${triaged.registration.encounterId}/actions/complete`,
+        {
+          body: JSON.stringify({
+            expectedVersions,
+            input: {},
+          }),
+          headers: commandHeaders(triaged.doctorCookie),
+          method: 'POST',
+        },
+      )
+      expect(unassignedComplete.status).toBe(403)
+      expect(apiErrorSchema.parse(await unassignedComplete.json())).toMatchObject({
+        error: { code: 'ROLE_NOT_ALLOWED' },
+      })
+    }
+
+    const unassignedWrites = [
       {
-        body: JSON.stringify({
+        body: {
           expectedVersions: { [`Encounter/${triaged.registration.encounterId}`]: '2' },
-          input: {},
-        }),
-        headers: commandHeaders(triaged.doctorCookie),
-        method: 'POST',
+          input: {
+            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+            expectedDraftVersion: 0,
+          },
+        },
+        method: 'PUT',
+        path: `/api/his/v1/encounters/${triaged.registration.encounterId}/diagnosis/draft`,
       },
-    )
-    expect(unassignedComplete.status).toBe(403)
-    expect(apiErrorSchema.parse(await unassignedComplete.json())).toMatchObject({
-      error: { code: 'ROLE_NOT_ALLOWED' },
-    })
+      {
+        body: {
+          expectedVersions: { [`Encounter/${triaged.registration.encounterId}`]: '2' },
+          input: {
+            expectedDraftVersion: 0,
+            items: [{
+              catalogItemId: 'medication-oseltamivir',
+              courseDays: 5,
+              doseText: '75 mg',
+              frequencyCode: 'BID',
+              quantity: 10,
+              routeCode: 'PO',
+            }],
+          },
+        },
+        method: 'PUT',
+        path: `/api/his/v1/encounters/${triaged.registration.encounterId}/prescription/draft`,
+      },
+      {
+        body: {
+          expectedVersions: { [`Encounter/${triaged.registration.encounterId}`]: '2' },
+          input: { document: structuredClinicalDocument, expectedDraftVersion: 0 },
+        },
+        method: 'PUT',
+        path: `/api/his/v1/encounters/${triaged.registration.encounterId}/clinical-document/draft`,
+      },
+    ] as const
+    for (const write of unassignedWrites) {
+      const response = await runtime.app.request(write.path, {
+        body: JSON.stringify(write.body),
+        headers: commandHeaders(triaged.doctorCookie),
+        method: write.method,
+      })
+      expect(response.status, `expected 403 for awaiting-doctor write ${write.path}`).toBe(403)
+      expect(apiErrorSchema.parse(await response.json())).toMatchObject({
+        error: { code: 'ROLE_NOT_ALLOWED' },
+      })
+    }
 
     // Completion-ready consultation owned by doctor A.
     const ready = await createCompletionReadyConsultation(runtime, password)
@@ -165,13 +222,17 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
       error: { code: 'ROLE_NOT_ALLOWED' },
     })
 
-    // Non-responsible doctor B is blocked on complete (both current and stale expectedVersions) with zero side effects.
-    for (const version of [ready.encounterVersion, '999']) {
+    // Non-responsible doctor B is blocked on complete (current, stale, or wrong-key expectedVersions) with zero side effects.
+    for (const expectedVersions of [
+      { [`Encounter/${encounterId}`]: ready.encounterVersion },
+      { [`Encounter/${encounterId}`]: '999' },
+      { 'Encounter/other-encounter': '1' },
+    ]) {
       const otherComplete = await runtime.app.request(
         `/api/his/v1/encounters/${encounterId}/actions/complete`,
         {
           body: JSON.stringify({
-            expectedVersions: { [`Encounter/${encounterId}`]: version },
+            expectedVersions,
             input: {},
           }),
           headers: commandHeaders(otherDoctorCookie),
@@ -183,6 +244,27 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
         error: { code: 'ROLE_NOT_ALLOWED' },
       })
     }
+
+    // Non-responsible doctor B issuing an inpatient referral with stale encounterVersion must get 403 INPATIENT_REFERRAL_FORBIDDEN (not 409).
+    const otherReferral = await runtime.app.request(
+      '/api/his/v1/inpatient/referrals',
+      {
+        body: JSON.stringify({
+          input: {
+            encounterId,
+            encounterVersion: '999',
+            reason: '非责任医生越权开具住院证',
+            wardId: 'ward-general',
+          },
+        }),
+        headers: commandHeaders(otherDoctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(otherReferral.status).toBe(403)
+    expect(apiErrorSchema.parse(await otherReferral.json())).toMatchObject({
+      error: { code: 'INPATIENT_REFERRAL_FORBIDDEN' },
+    })
 
     // Encounter remains in-progress and responsible doctor A can preview & complete normally.
     const ownerDetailBefore = doctorCaseDetailSchema.parse(await (await runtime.app.request(
@@ -732,14 +814,12 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
       },
     )
     expect(ownerDraftResponse.status).toBe(200)
-    const ownerDraft = (await ownerDraftResponse.json()) as {
-      data: { conditionId: string; medicationRequestIds: string[] }
-    }
+    const ownerDraft = revisitDraftResponseSchema.parse(await ownerDraftResponse.json()).data
     const signExpectedVersions: Record<string, string> = {
       [revEncRef]: '6',
       [`Task/${reported.report.taskId}`]: '2',
-      [`Condition/${ownerDraft.data.conditionId}`]: '1',
-      ...Object.fromEntries(ownerDraft.data.medicationRequestIds.map(id => [`MedicationRequest/${id}`, '1'])),
+      [`Condition/${ownerDraft.conditionId}`]: '1',
+      ...Object.fromEntries(ownerDraft.medicationRequestIds.map(id => [`MedicationRequest/${id}`, '1'])),
     }
 
     const otherPreviewSign = await runtime.app.request(

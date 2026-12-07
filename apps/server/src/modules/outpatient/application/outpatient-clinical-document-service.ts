@@ -211,23 +211,22 @@ export class OutpatientClinicalDocumentService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
     const expectedReference = `Encounter/${input.encounterId}`
-    if (
-      Object.keys(input.expectedVersions).length !== 1
-      || input.expectedVersions[expectedReference] === undefined
-    ) {
-      throw new WorkflowError(
-        'WORKFLOW_CONFLICT',
-        `Expected versions must contain only ${expectedReference}`,
-      )
-    }
     let eventPayload: OutpatientEncounterCompletedPayload | undefined
     const response = this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
         this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        if (
+          Object.keys(input.expectedVersions).length !== 1
+          || input.expectedVersions[expectedReference] === undefined
+        ) {
+          throw new WorkflowError(
+            'WORKFLOW_CONFLICT',
+            `Expected versions must contain only ${expectedReference}`,
+          )
+        }
       },
       context: input.context,
       dataSchema: encounterCompletionResponseSchema.shape.data,
