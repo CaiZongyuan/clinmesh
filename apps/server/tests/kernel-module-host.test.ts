@@ -99,6 +99,15 @@ describe('table-ownership manifest', () => {
     expect(getTableOwner('clinical_risk_assessment')).toBe('cds')
     expect(getTableOwner('synthetic_case_truth')).toBe('case-simulation')
     expect(getTableOwner('agent_artifacts')).toBe('agent-runtime')
+    for (const retiredTable of [
+      'agent_page_context',
+      'agent_tool_call',
+      'agent_proposal',
+      'agent_review_decision',
+    ]) {
+      expect(getTableOwner(retiredTable)).toBeUndefined()
+      expect(getTablesByOwner('agent-runtime')).not.toContain(retiredTable)
+    }
     expect(getTableOwner('nonexistent_table_xyz')).toBeUndefined()
 
     // Reconciled table ownership assignments

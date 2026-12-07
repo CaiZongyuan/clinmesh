@@ -269,13 +269,9 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile_batch: { owner: 'case-simulation' },
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
 
-  // L4: agent-runtime (artifacts, agent workflow proposals/calls, model bindings, usage & task recovery)
+  // L4: agent-runtime (artifacts, model bindings, usage & task recovery)
   agent_artifact_versions: { owner: 'agent-runtime' },
   agent_artifacts: { owner: 'agent-runtime' },
-  agent_page_context: { owner: 'agent-runtime' },
-  agent_proposal: { owner: 'agent-runtime' },
-  agent_review_decision: { owner: 'agent-runtime' },
-  agent_tool_call: { owner: 'agent-runtime' },
   ai_model_binding: { owner: 'agent-runtime' },
   model_host_wait: { owner: 'agent-runtime' },
   model_reply_wait: { owner: 'agent-runtime' },

@@ -210,7 +210,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       expect(source, `kernel/${rel} must never import retired application/**`).not.toMatch(/from\s+['"][^'"]*application\//)
     }
 
-    // 5. agent-runtime strict SQL ownership (20 owned tables, SQL ONLY in infra/), pure domain/
+    // 5. agent-runtime strict SQL ownership (16 owned tables, SQL ONLY in infra/), pure domain/
     const agentRuntimeDir = resolve(SERVER_SRC_DIR, 'modules/agent-runtime')
     const agentRuntimeFiles = globSync('**/*.ts', { cwd: agentRuntimeDir }).map(f => f.replaceAll('\\', '/')).sort()
     expect(agentRuntimeFiles.some(f => f.startsWith('domain/'))).toBe(true)
@@ -222,7 +222,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(agentRuntimeFiles).toContain('index.ts')
 
     const ownedAgentTables = getTablesByOwner('agent-runtime')
-    expect(ownedAgentTables).toHaveLength(20)
+    expect(ownedAgentTables).toHaveLength(16)
     for (const rel of agentRuntimeFiles) {
       const source = readFileSync(resolve(agentRuntimeDir, rel), 'utf8')
       if (rel.startsWith('domain/')) {

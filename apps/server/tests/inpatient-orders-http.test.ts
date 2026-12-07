@@ -1,5 +1,5 @@
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
-import { isRetiredCapturedPaymentTable, prePaymentCutoverMigrations } from './fixtures/historical-payment-schema.ts'
+import { isRetiredCapturedTable, prePaymentCutoverMigrations } from './fixtures/historical-payment-schema.ts'
 import { apiErrorSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
 import type { ReferenceConcept } from '@clinmesh/contracts/reference-data'
 import { applyMigrations, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -1318,7 +1318,7 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
       const tables=z.array(z.object({name:z.string()})).parse(legacy.driver.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='schema_migration'").all())
       legacy.driver.exec('BEGIN')
       for(const {name} of tables) {
-        if (isRetiredCapturedPaymentTable(legacy, name)) continue
+        if (isRetiredCapturedTable(legacy, name)) continue
         const quoted=`"${name.replaceAll('"','""')}"`,columns=z.array(z.object({name:z.string()})).parse(legacy.driver.pragma(`table_info(${quoted})`)),list=columns.map(column=>`"${column.name.replaceAll('"','""')}"`).join(',')
         // 医保办岗位是 81 迁移新增，77 旧枚举不容纳；升级回归只搬 77 已有岗位行。
         const source=name==='practitioner_role_binding'?"(SELECT * FROM captured.practitioner_role_binding WHERE role_code NOT IN ('medical-insurance'))":`captured.${quoted}`
