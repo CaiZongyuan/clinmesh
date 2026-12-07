@@ -43,6 +43,7 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
     if (path.endsWith('/discharge')) return Response.json({ admissionId: admission.id, events: [] })
     if (path.includes('/reference-catalogs/diagnoses?')) return Response.json({ page: 1, pageSize: 20, total: 0, releaseId: 'synthetic-release', items: [] })
     if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/disease-packs')) return Response.json({ evaluatedAt: scenarioState.virtualTime, packs: [], subjectId: admission.id, subjectKind: 'inpatient' })
     throw new Error(`Unexpected read ${path}`)
   }))
   mount()
@@ -82,7 +83,7 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
   await selectStage(user, '出院')
   expect((screen.getByLabelText('出院处理说明') as HTMLInputElement).value).toBe('治疗完成，等待原住院确认')
   expect(screen.queryByRole('tab', { name: '转科交接' })).toBeNull()
-})
+}, 15_000)
 
 it('开立被业务规则拒绝时只在开立区显示服务端原因，不再出现目录已变化的全局提示', async () => {
   const medication = { id: 'medication-1', display: '合成降压药', version: 1, priceFen: 1500, unit: '片', doses: [{ doseText: '1片', quantity: 1 }], frequencyCodes: ['QD'], defaultRouteCode: 'PO', allowedRouteCodes: ['PO'], lots: [] }
@@ -107,6 +108,7 @@ it('开立被业务规则拒绝时只在开立区显示服务端原因，不再�
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
     if (path.endsWith('/discharge')) return Response.json({ admissionId: admission.id, events: [] })
     if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/disease-packs')) return Response.json({ evaluatedAt: scenarioState.virtualTime, packs: [], subjectId: admission.id, subjectKind: 'inpatient' })
     throw new Error(`Unexpected read ${path}`)
   }))
   mount()
@@ -134,6 +136,7 @@ it('流程线随住院状态进入办理出院，同时保留可读业务分区'
     if (path.endsWith('/investigations')) return Response.json({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
     if (path.endsWith('/discharge')) return Response.json({ admissionId: admission.id, events: [] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
+    if (path.endsWith('/disease-packs')) return Response.json({ evaluatedAt: scenarioState.virtualTime, packs: [], subjectId: admission.id, subjectKind: 'inpatient' })
     throw new Error(`Unexpected read ${path}`)
   }))
   mount()

@@ -56,6 +56,9 @@ import {
   startGoldenOutpatientVisit,
 } from './fixtures/dsap-browser.ts'
 
+/** Packs are listed by id, so new packs can sort ahead of coronary-cad; always look it up by id. */
+const coronaryPack = <P extends { packId: string }>(bundle: { packs: ReadonlyArray<P> }) => bundle.packs.find(pack => pack.packId === 'coronary-cad')
+
 type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
 
 const demoPassword = 'Synthetic-Demo-Password-2026!'
@@ -228,9 +231,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const epiFactsDbg = runtime.database.driver.prepare(
       "SELECT resource_type, resource_id, substr(json_extract(content_json, '$.code'), 1, 200) AS code FROM fhir_resource WHERE resource_type IN ('Condition','ServiceRequest','DiagnosticReport','Observation') ORDER BY rowid DESC LIMIT 20",
     ).all()
-    expect(packsAfterEcg.packs[0]?.activationStatus, JSON.stringify({ packsAfterEcg, promptsAfterEcg, epiFactsDbg })).toBe('active')
-    expect(packsAfterEcg.packs[0]?.exited).not.toBe(true)
-    expect(packsAfterEcg.packs[0]?.matchedTriggers[0]?.factSummaryZh).toBeTruthy()
+    expect(coronaryPack(packsAfterEcg)?.activationStatus, JSON.stringify({ packsAfterEcg, promptsAfterEcg, epiFactsDbg })).toBe('active')
+    expect(coronaryPack(packsAfterEcg)?.exited).not.toBe(true)
+    expect(coronaryPack(packsAfterEcg)?.matchedTriggers[0]?.factSummaryZh).toBeTruthy()
 
     const ruleOutAfterEcg = promptsAfterEcg.cards.find(c => c.category === 'rule-out-checklist')
     expect(ruleOutAfterEcg).toBeDefined()
@@ -285,8 +288,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    expect(packsAfter1Trop.packs[0]?.activationStatus).toBe('active')
-    expect(packsAfter1Trop.packs[0]?.exited).not.toBe(true)
+    expect(coronaryPack(packsAfter1Trop)?.activationStatus).toBe('active')
+    expect(coronaryPack(packsAfter1Trop)?.exited).not.toBe(true)
 
     // Complete 2nd normal troponin AND normal D-dimer -> triggers automatic audited pack exit!
     const trop2 = await orderAndCompleteLab(
@@ -325,7 +328,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    const exitEntry = packsAfterExit.packs[0]!
+    const exitEntry = coronaryPack(packsAfterExit)!
     expect(exitEntry.exited).toBe(true)
     expect(exitEntry.activationReason).toBe('pack-exited')
     expect(exitEntry.activationStatus).toBe('inactive')
@@ -365,8 +368,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    expect(afterRestartPacks.packs[0]?.exited).toBe(true)
-    expect(afterRestartPacks.packs[0]?.activationReason).toBe('pack-exited')
+    expect(coronaryPack(afterRestartPacks)?.exited).toBe(true)
+    expect(coronaryPack(afterRestartPacks)?.activationReason).toBe('pack-exited')
 
     const afterRestartPrompts = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
@@ -380,7 +383,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs/${exitEntry.packId}/toggle`,
       cookies.doctor,
       {
-        expectedVersion: afterRestartPacks.packs[0]!.manualOverrideVersion,
+        expectedVersion: coronaryPack(afterRestartPacks)!.manualOverrideVersion,
         note: '患者上腹痛加重，临床医生手动重新开启专病评估',
         overrideMode: 'enabled',
       },
@@ -422,9 +425,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/outpatient/cases/${pregVisit.outpatientCaseId}/disease-packs`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    expect(pregPacks.packs[0]?.activationStatus).toBe('inapplicable')
-    expect(pregPacks.packs[0]?.matchedInapplicableIds).toContain('pregnancy-inapplicable')
-    const pregnancyCondition = pregPacks.packs[0]?.matchedInapplicables.find(item => item.id === 'pregnancy-inapplicable')
+    expect(coronaryPack(pregPacks)?.activationStatus).toBe('inapplicable')
+    expect(coronaryPack(pregPacks)?.matchedInapplicableIds).toContain('pregnancy-inapplicable')
+    const pregnancyCondition = coronaryPack(pregPacks)?.matchedInapplicables.find(item => item.id === 'pregnancy-inapplicable')
     expect(pregnancyCondition?.descriptionZh).toContain('妊娠')
     expect(pregnancyCondition?.basedOnFactVersions.length).toBeGreaterThan(0)
 
@@ -711,8 +714,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `${inpPath}/disease-packs`,
       { headers: { cookie: inpatientDocCookie } },
     )).json())
-    expect(inpatientPacks.packs[0]?.activationStatus).toBe('active')
-    expect(inpatientPacks.packs[0]?.exited).not.toBe(true)
+    expect(coronaryPack(inpatientPacks)?.activationStatus).toBe('active')
+    expect(coronaryPack(inpatientPacks)?.exited).not.toBe(true)
 
     const surgeryCatalog = inpatientSurgeryCatalogSchema.parse(await (await runtime.app.request(
       '/api/his/v1/inpatient/surgery-catalog',

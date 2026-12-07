@@ -23,7 +23,8 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import { CheckIcon, SparklesIcon } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@clinmesh/ui/components/dropdown-menu'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { DiseasePackPopover, useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { InpatientClinical } from './inpatient-clinical.tsx'
 import { InpatientDoctorReminders } from './inpatient-doctor-reminders.tsx'
 import { InpatientNumber } from '../../shell/inpatient-number.tsx'
@@ -126,7 +127,13 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   const role = session.actor.roleCode, nurse = role === 'ward-nurse', doctor = role === 'inpatient-doctor', cashier = role === 'cashier'
   const drgQuery = useInpatientDrgQuery({ admission, session, active: doctor })
   const careOpen = (doctor || nurse) && admission.recordStatus !== 'archived'
-  const scope = inpatientScopeKey(session)
+  const scope = useMemo(
+    () => inpatientScopeKey(session),
+    [session.actor.epoch, session.actor.practitionerRoleId, session.actor.workspaceId],
+  )
+  const canViewDiseasePacks = doctor || nurse || role === 'medical-records'
+  const canWriteDiseasePacks = doctor && admission.recordStatus !== 'archived' && admission.status === 'admitted'
+  const diseasePackTarget = useMemo(() => ({ admissionId: admission.id, kind: 'inpatient' as const }), [admission.id])
   const settled = admission.financialStatus === 'settled'
   const funds = useQuery({ queryKey: [...scope, admission.id, 'payments'], enabled: cashier && !settled,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/payments`, inpatientPaymentsSchema, signal) })
@@ -169,6 +176,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   const selectedStage = chosen.success && tabs.some(tab => tab.value === chosen.data) ? chosen.data : undefined
   const defaultStage = inpatientDefaultStage(activity, tabs)
   const active = selectedStage ?? defaultStage
+  useRefetchDiseasePacksOnChange(diseasePackTarget, scope, canViewDiseasePacks ? active : '')
   const [usageOpen, setUsageOpen] = useState(false)
   const [usageTarget, setUsageTarget] = useState<{ taskId?: string | undefined; taskKind?: 'estimate' | 'followup' | 'explanation' | 'guideline' | undefined }>({})
   const defaultReady = !scenario.isPending && (!careOpen || !clinical.isPending && !investigations.isPending && !surgery.isPending && (!allowTransfers || !transfers.isPending))
@@ -341,7 +349,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   </InpatientPatientHeader></section>
   const reportedResults = investigations.error === null ? investigations.data?.laboratoryRequests.flatMap(request => request.report?.results.map(result => ({ request, result })) ?? []) ?? [] : []
   const abnormalResults = reportedResults.filter(({ result }) => ['high', 'low', 'abnormal'].includes(result.interpretation)).length
-  const alerts = <div className="clinmesh-inpatient-head-alerts">{doctor ? <InpatientDoctorReminders admission={admission} admissions={admissions} session={session} locale={locale} activeStage={active} /> : null}<InpatientAssistantPrepared
+  const alerts = <div className="clinmesh-inpatient-head-alerts">{canViewDiseasePacks ? <DiseasePackPopover canWrite={canWriteDiseasePacks} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal border-info/40 bg-background/80 text-info" locale={locale} scope={scope} target={diseasePackTarget} /> : null}{doctor ? <InpatientDoctorReminders admission={admission} admissions={admissions} session={session} locale={locale} activeStage={active} /> : null}<InpatientAssistantPrepared
     locale={locale} pci={pciPreparation} activeStage={active} onOpenSurgery={() => changeStage('surgery')} />{(nurse || doctor) && careOpen && (investigations.error || reportedResults.length > 0) ? <section aria-label={t('检查检验结果', 'Investigation results')}>
     {investigations.error ? <p role="alert" className="text-sm">{t('检验结果读取失败：', 'Test results failed to load: ')}{getWorkspaceErrorMessage(investigations.error, getWorkspaceMessages(locale))}<Button variant="outline" size="sm" onClick={() => void investigations.refetch()}>{t('重试检验结果', 'Retry test results')}</Button></p> : null}
     {reportedResults.length > 0 ? <Button type="button" variant="outline" size="sm" className={cn(abnormalResults > 0 && 'border-warning/40 bg-warning/10 text-warning')} onClick={() => changeStage('investigations')}>

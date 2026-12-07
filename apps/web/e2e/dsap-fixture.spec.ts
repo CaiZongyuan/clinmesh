@@ -14,7 +14,9 @@ test('DSAP 夹具：门诊双包病例与住院病例可进入，专病包已启
   expect(outpatient.prompts.cards.some(card => card.category === 'rule-out-checklist')).toBe(true)
 
   const replay = await readDsapPacksAndPrompts(page, dsapApp, highRiskNstemi, `timing=encounter-open&asOf=${replayAsOf}`)
-  expect(replay.prompts.historicalReplay?.baselineSnapshotVersions).toEqual({ 'coronary-cad': '2026.06.v1' })
+  // Other packs may also have knowledge effective by then; t2dm-renal-care only takes effect on 2026-08-01.
+  expect(replay.prompts.historicalReplay?.baselineSnapshotVersions).toMatchObject({ 'coronary-cad': '2026.06.v1' })
+  expect(replay.prompts.historicalReplay?.baselineSnapshotVersions).not.toHaveProperty('t2dm-renal-care')
   expect(replay.prompts.cards.length).toBeGreaterThan(0)
 
   await openDsapScenario(page, dsapApp, highRiskNstemiInpatient)

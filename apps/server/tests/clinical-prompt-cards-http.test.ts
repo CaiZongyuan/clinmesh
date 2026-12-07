@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
@@ -73,13 +74,15 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
 
   async function setupFixture(options: {
     onModelCall?: (schemaName: string, payload: unknown, modelCallCount: number) => unknown
+    syntheticPackDir?: string
     withGuidelineCorpus?: boolean
     withSyntheticPack?: boolean
   } = {}) {
     const prepared = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     if (options.withSyntheticPack) {
-      prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
+      prepared.options.diseasePackDirs = [options.syntheticPackDir ?? SYNTHETIC_PACK_DIR]
+      if (options.syntheticPackDir !== undefined) prepared.options.diseasePackVerifyFingerprint = false
       prepared.options.registeredClinicianReviewers = [{
         licenseVerified: true,
         nameZh: '合成测试审核人',
@@ -665,6 +668,32 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(pciPrompts.cards.filter(c => c.category === 'quality-gate').length).toBe(
       expectedPciQuality.redLines.length + expectedPciQuality.alerts.length,
     )
+  })
+
+  it('skips packs whose knowledge is not yet effective at the virtual clock when replaying asOf history', async () => {
+    const futurePackDir = await mkdtemp(join(tmpdir(), 'clinmesh-future-knowledge-'))
+    cleanups.push(() => rm(futurePackDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, futurePackDir, { recursive: true })
+    const knowledgePath = join(futurePackDir, 'knowledge.json')
+    const knowledge = await readFile(knowledgePath, 'utf8')
+    await writeFile(knowledgePath, knowledge.replaceAll(/"effectiveFrom": "[^"]+"/g, '"effectiveFrom": "2026-12-01T00:00:00Z"'))
+    const { fixture } = await setupFixture({ syntheticPackDir: futurePackDir, withGuidelineCorpus: true, withSyntheticPack: true })
+    const visit = await createOutpatientVisit(fixture, 'PCI 术后门诊复诊二级预防评估')
+    insertCondition(fixture, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visit.encounterId,
+      patientId: visit.patientId,
+      recordedDate: '2026-06-10T09:00:00Z',
+    })
+
+    const replay = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open&asOf=2026-06-15T00:00:00Z`,
+      clinicalPromptBundleSchema,
+    )
+    expect(replay.historicalReplay?.latestSnapshotVersions['coronary-cad']).toBe('2026.08.v2')
+    expect(replay.historicalReplay?.latestSnapshotVersions).not.toHaveProperty('synthetic-test-syndrome')
   })
 
   it('replays historical knowledge snapshot asOf 2026-06-15 (2026.06.v1), diffs against 2026.08.v2 on reevaluation, and hides retired claims', async () => {
@@ -1522,5 +1551,68 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     expect(missingItemRes.status).toBe(404)
     expect(apiErrorSchema.parse(await missingItemRes.json()).error.code).toBe('CLINICAL_PROMPT_RULE_OUT_ITEM_NOT_FOUND')
+  })
+
+  it('deduplicates guideline readReferences within a single prompt request and never caches across requests when an in-memory proxy retracts a source', async () => {
+    const { fixture } = await setupFixture({ withGuidelineCorpus: true })
+    const visit = await createOutpatientVisit(fixture, '胸闷胸痛待查', 'male')
+    const { epoch, virtualTime, workspaceId } = currentScope(fixture)
+    const scope = { epoch, workspaceId } as const
+    const baselineIso = new Date(Date.parse(virtualTime) - 3_600_000).toISOString()
+
+    fixture.runtime.fhir.create(scope, {
+      clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/condition-clinical' }] },
+      code: { coding: [{ code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', system: 'http://hl7.org/fhir/sid/icd-10' }], text: '冠状动脉粥样硬化性心脏病' },
+      encounter: { reference: `Encounter/${visit.encounterId}` },
+      id: `cond-dedupe-${randomUUID()}`,
+      recordedDate: baselineIso,
+      resourceType: 'Condition',
+      subject: { reference: `Patient/${visit.patientId}` },
+      verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status' }] },
+    })
+
+    const originalReadReferences = GuidelineCorpus.prototype.readReferences
+    const seenKeys: string[] = []
+    let simulateRetracted = false
+    const spy = vi.spyOn(GuidelineCorpus.prototype, 'readReferences').mockImplementation(function (this: GuidelineCorpus, references, options) {
+      for (const ref of references) {
+        seenKeys.push(JSON.stringify([options?.population ?? null, ref.sourceId, ref.version, ref.sha256, ref.page]))
+      }
+      if (simulateRetracted) {
+        return {
+          guidelines: [],
+          missing: references.map(ref => ({ page: ref.page, reason: 'simulated-in-memory-retraction', sourceId: ref.sourceId, status: 'withheld' as const })),
+          revision: 'simulated-retracted',
+        }
+      }
+      return originalReadReferences.call(this, references, options)
+    })
+
+    try {
+      // Request 1: historical replay + reevaluateWithLatestKnowledge triggers multiple verification passes inside one request
+      const firstBundle = await fixture.read(
+        'doctor',
+        `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open&asOf=${encodeURIComponent(baselineIso)}&reevaluateWithLatestKnowledge=true`,
+        clinicalPromptBundleSchema,
+      )
+      expect(seenKeys.length).toBeGreaterThan(0)
+      // Every unique (population, sourceId, version, sha256, page) must be read at most ONCE within the single request
+      expect(seenKeys.length).toBe(new Set(seenKeys).size)
+      expect(firstBundle.cards.some(card => card.packId === 'coronary-cad')).toBe(true)
+
+      // Request 2: flip in-memory retraction WITHOUT touching SQLite -> must take effect immediately (no cross-request app cache)
+      const callsBeforeRetract = seenKeys.length
+      simulateRetracted = true
+      const secondBundle = await fixture.read(
+        'doctor',
+        `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+        clinicalPromptBundleSchema,
+      )
+      expect(seenKeys.length).toBeGreaterThan(callsBeforeRetract)
+      // Cited knowledge cards must be blocked when the in-memory proxy simulates retraction
+      expect(secondBundle.cards.every(card => card.source.citation === undefined)).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

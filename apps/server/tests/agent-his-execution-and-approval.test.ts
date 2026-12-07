@@ -8,7 +8,7 @@ import {
   fauxText,
   fauxToolCall,
 } from '@earendil-works/pi-ai'
-import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
+import { agentCapabilitiesManifestSchema, requiresClinicianConfirmation } from '@clinmesh/contracts/agent-capabilities'
 import {
   agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
@@ -1079,6 +1079,87 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       }
     }
   })
+
+  it('requires approval to switch a disease pack off for a patient, while running the exam stays read-only', () => {
+    const operation = (id: string) => hisOperationCatalog.find(op => op.id === id)!
+    expect(requiresClinicianConfirmation(operation('doctor.case.disease-packs.toggle'))).toBe(true)
+    expect(requiresClinicianConfirmation(operation('inpatient.disease-packs.toggle'))).toBe(true)
+    expect(requiresClinicianConfirmation(operation('admin.disease-packs.exam.run'))).toBe(false)
+  })
+
+  it('parks administrator disease pack activation behind approval: reject keeps the draft, approve activates and records the activation', async () => {
+    expect(hisOperationCatalog.find(op => op.id === 'admin.disease-packs.exam.run')?.risk).toBe('read')
+    const packId = 'familial-hypercholesterolemia'
+    const toolName = hisOpToToolName('admin.disease-packs.activate')
+    let step = 0
+    let rejectedObserved = false
+    const runtime = await createRuntime((context) => {
+      step += 1
+      const toolResult = context.messages.findLast(m => m.role === 'toolResult')
+      const lastText = toolResult?.role === 'toolResult'
+        ? toolResult.content.filter((p): p is { type: 'text'; text: string } => p.type === 'text').map(p => p.text).join('\n')
+        : ''
+      if (step === 1) return fauxAssistantMessage([fauxToolCall('tool_search', { query: toolName })], { stopReason: 'toolUse' })
+      if (step === 2 || step === 3) {
+        if (step === 3 && (lastText.includes('DOCTOR_REJECTED') || lastText.includes('拒绝'))) rejectedObserved = true
+        return fauxAssistantMessage([fauxToolCall(toolName, { packId, note: '考卷通过，申请上线' })], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('已启用专病包')])
+    })
+    const registry = runtime.workflow.diseasePacks.registry
+    registry.demotePackToDraft(packId, ['模拟随版本发布的草稿包'])
+    const activationRows = () => runtime.database.driver
+      .prepare('SELECT activated_by_actor_id FROM disease_pack_registry_activation WHERE pack_id = ?')
+      .all(packId)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+      body: JSON.stringify({}),
+    })).json())
+    const sessionId = created.session.sessionId
+    const sendResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin, [LLM_RUNTIME_HEADERS.mode]: 'mock' },
+      body: JSON.stringify({ content: '启用家族性高胆固醇血症专病包' }),
+    })
+    expect(sendResp.status).toBe(202)
+
+    const decide = async (approvalId: string, approved: boolean) => {
+      const res = await runtime.app.request(`/api/agents/sessions/${sessionId}/approvals/${approvalId}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie, origin },
+        body: JSON.stringify(approved ? { approved } : { approved, reason: '先看考卷报告' }),
+      })
+      expect(res.status).toBe(200)
+    }
+
+    const parked1 = await waitForCondition(runtime, adminCookie, sessionId, d => (d.pendingApprovals?.length ?? 0) === 1)
+    const card1 = parked1.pendingApprovals![0]!
+    expect(card1.operationId).toBe('admin.disease-packs.activate')
+    expect(card1.risk).toBe('high-risk-write')
+    expect(card1.title).toBe(APPROVAL_TITLE_MAP['admin.disease-packs.activate'])
+    expect(registry.getEffective(packId).pack.manifest.status).toBe('draft')
+    expect(activationRows()).toEqual([])
+
+    await decide(card1.approvalId, false)
+    const parked2 = await waitForCondition(
+      runtime,
+      adminCookie,
+      sessionId,
+      d => (d.pendingApprovals?.length ?? 0) === 1 && d.pendingApprovals![0]!.approvalId !== card1.approvalId,
+    )
+    expect(rejectedObserved).toBe(true)
+    expect(registry.getEffective(packId).pack.manifest.status).toBe('draft')
+    expect(activationRows()).toEqual([])
+
+    await decide(parked2.pendingApprovals![0]!.approvalId, true)
+    const settled = await waitForCondition(runtime, adminCookie, sessionId, d => d.session.status !== 'running', 60_000)
+    expect(settled.pendingApprovals).toEqual([])
+    expect(registry.getEffective(packId).pack.manifest.status).toBe('active')
+    expect(activationRows()).toEqual([{ activated_by_actor_id: expect.any(String) }])
+  }, 120_000)
 
   it('parks inpatient order issue, dispense, surgery execute, and charge reverse behind clinician approval and excludes all four from codemode', async () => {
     type RoleTurnPlan = {

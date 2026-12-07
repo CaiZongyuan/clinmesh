@@ -136,7 +136,6 @@ const labCatalog = {
   },
   inr: {
     codings: [
-      { code: '0500203A', display: '凝血酶原时间国际标准化比值', system: wst886, version: '2026' },
       { code: '6301-6', display: '组织因子诱导型凝血过程.INR:相对时间:时间点:贫血小板血浆:定量型:凝血功能分析', system: loinc, version: '2.83' },
     ],
     unit: '1',

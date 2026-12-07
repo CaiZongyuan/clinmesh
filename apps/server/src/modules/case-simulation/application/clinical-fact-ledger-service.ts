@@ -26,6 +26,7 @@ import {
   type ActivePackPromptItemInput,
   type BedsideQuestionnaireExtraAnswerInput,
   type FhirAllergyIntoleranceLike,
+  type FhirCodeableConceptLike,
   type FhirConditionLike,
   type FhirDiagnosticReportLike,
   type FhirMedicationLike,
@@ -69,6 +70,29 @@ const ingestedFhirObservationSchema = z.object({
   meta: z.object({ versionId: z.string().optional() }).loose().optional(),
   status: z.string(),
 }).loose()
+
+const medicationCodingSchema = z.object({
+  code: z.string().optional(),
+  display: z.string().optional(),
+  system: z.string().optional(),
+}).loose()
+const medicationConceptSchema = z.object({
+  coding: z.array(medicationCodingSchema).optional(),
+  text: z.string().optional(),
+}).loose()
+const ledgerMedicationSchema = z.object({
+  id: z.string(),
+  medication: z.object({
+    concept: medicationConceptSchema.optional(),
+    reference: z.object({ display: z.string().optional(), reference: z.string().optional() }).loose().optional(),
+  }).loose().optional(),
+  resourceType: z.enum(['MedicationRequest', 'MedicationAdministration', 'MedicationDispense']),
+  status: z.string(),
+}).loose()
+const catalogDrugConceptConfigSchema = z.object({
+  drugConcept: z.object({ code: z.string().min(1), display: z.string().optional(), system: z.string().min(1) }).loose().optional(),
+}).loose()
+const medicationResourceCodeSchema = z.object({ code: medicationConceptSchema.optional() }).loose()
 
 const ingestedProvenancePayloadSchema = z.object({
   resourceType: z.literal('Provenance'),
@@ -117,6 +141,14 @@ export interface ClinicalFactLedgerReadPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     admissionId: string,
   ): string | undefined
+  /** Includes inactive items so historical orders still resolve. */
+  listMedicationCatalogItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlyArray<{
+    readonly config_json: string
+    readonly item_id: string
+    readonly name_zh: string
+  }>
   listPatientAllergyHistoryRows(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     patientId: string,
@@ -954,7 +986,7 @@ export class ClinicalFactLedgerService {
       diagnosticReports,
       conditions,
       allergyIntolerances,
-      medications: [...medicationRequests, ...medicationAdmins, ...medicationDispenses] as unknown as FhirMedicationLike[],
+      medications: this.#resolveMedicationConcepts(context, [...medicationRequests, ...medicationAdmins, ...medicationDispenses]),
       procedures,
       orderedAtByObservationId,
       orderedAtByReportId,
@@ -965,6 +997,39 @@ export class ClinicalFactLedgerService {
       sourceSystemIdByObservationId,
       ingestedAtByObservationId,
     })
+  }
+
+  /** R5 orders reference Medication/<catalogItemId>; record the catalog drug concept, else the Medication resource code. */
+  #resolveMedicationConcepts(context: RepositoryContext, resources: readonly Record<string, unknown>[]): FhirMedicationLike[] {
+    const medications = resources.map(resource => ledgerMedicationSchema.parse(resource))
+    let catalogConcepts: Map<string, FhirCodeableConceptLike> | undefined
+    return medications.map((medication) => {
+      const reference = medication.medication?.reference?.reference
+      if (medication.medication?.concept !== undefined || !reference?.startsWith('Medication/')) return medication
+      const medicationId = reference.slice('Medication/'.length)
+      catalogConcepts ??= this.#medicationCatalogConcepts(context)
+      const concept = catalogConcepts.get(medicationId) ?? this.#medicationResourceCode(context, medicationId)
+      return concept === undefined ? medication : { ...medication, medication: { ...medication.medication, concept } }
+    })
+  }
+
+  #medicationCatalogConcepts(context: RepositoryContext): Map<string, FhirCodeableConceptLike> {
+    const concepts = new Map<string, FhirCodeableConceptLike>()
+    for (const row of this.#readPort?.listMedicationCatalogItems(context) ?? []) {
+      const parsed = catalogDrugConceptConfigSchema.safeParse(JSON.parse(row.config_json))
+      const drugConcept = parsed.success ? parsed.data.drugConcept : undefined
+      if (drugConcept === undefined) continue
+      concepts.set(row.item_id, {
+        coding: [{ code: drugConcept.code, display: row.name_zh, system: drugConcept.system }],
+        text: row.name_zh,
+      })
+    }
+    return concepts
+  }
+
+  #medicationResourceCode(context: RepositoryContext, medicationId: string): FhirCodeableConceptLike | undefined {
+    if (!this.#fhir.exists(context, 'Medication', medicationId)) return undefined
+    return medicationResourceCodeSchema.parse(this.#fhir.read(context, 'Medication', medicationId)).code
   }
 
   #listAllIngestedObservationVersionKeys(context: RepositoryContext, patientId: string): Set<string> {

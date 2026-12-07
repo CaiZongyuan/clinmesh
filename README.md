@@ -65,10 +65,11 @@ cp .env.example .env
 
 | 使用场景 | 启动命令 | 访问地址 | 说明与依赖关系 |
 | --- | --- | --- | --- |
-| **一键体验 / 后端开发** | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行 `db:prepare`（迁移并同步离线目录与指南），随后启动 Hono 服务并 seed 演示账号；**单终端即可完整使用**，前端无热更新 |
-| **前端开发（热更新联调）** | 终端 1 `pnpm dev:server`<br>终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 运行 Vite HMR 并将 `/api`、`/fhir` 代理至 `51868`，**不能脱离 `dev:server` 独立启动** |
+| **一键体验 / 后端开发** | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行 `db:prepare`（迁移并完整核验／同步离线目录与指南），随后以 `tsx watch` 启动 Hono 服务并 seed 演示账号；**单终端即可完整使用**，前端无热更新 |
+| **后端日常快速热重启** | `pnpm dev:server:fast` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移检查（`db:prepare --migrations-only`）并以 `tsx watch` 启动后端，跳过离线目录与指南重复核验；适合离线资料已就绪后的日常开发重启 |
+| **前端开发（热更新联调）** | 终端 1 `pnpm dev:server`（或 `pnpm dev:server:fast`）<br>终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 运行 Vite HMR 并将 `/api`、`/fhir` 代理至 `51868`，**不能脱离后端服务独立启动** |
 | **局域网体验（一体化）** | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端同时拉起后端与 Vite（`0.0.0.0:51888`）并注入 `CLINMESH_TRUSTED_ORIGINS`，多网卡/WSL 可设 `CLINMESH_LAN_IP`；**勿与 `dev:server` 同时运行** |
-| **二次快速重启后端** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），适合离线资料已就绪后的日常重启 |
+| **二次快速重启后端（无 watch）** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），供 `dev:lan` 或无需热重载的受控重启复用 |
 | **生产构建直跑** | `pnpm build`<br>`pnpm --filter @clinmesh/server db:migrate`<br>`pnpm --filter @clinmesh/server start` | `http://127.0.0.1:51868/` | `start` 仅校验 schema 不自动迁移，必须先执行 `db:migrate` |
 | **本地文档门户预览** | `pnpm docs:dev` | 终端打印地址 | 本地预览 Rspress 交互式产品与文档门户（线上版见 [caizongyuan.github.io/clinmesh](https://caizongyuan.github.io/clinmesh/)） |
 

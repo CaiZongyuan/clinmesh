@@ -82,6 +82,7 @@ function fixture(mode: 'receive' | 'draft' | 'clock' | 'usage' | 'follow-stop' |
     } : null })
     if (url.pathname === '/api/model-usage/overview') return Response.json(usageOverview)
     if (url.pathname === '/api/model-usage/retention') return Response.json({ days: 90, version: 1, compactedRequests: 0, lastCompactedAt: null })
+    if (url.pathname.endsWith('/disease-packs')) return Response.json({ evaluatedAt: time, packs: [], subjectId: url.pathname.split('/')[5] ?? admissions[0]!.id, subjectKind: 'inpatient' })
     if (mode === 'usage' || mode === 'follow-stop') return Response.json({ error: { code: 'SYNTHETIC_READ_FAILURE', message: '合成场景未提供此资料' } }, { status: 503 })
     throw new Error(`Unexpected request ${path}`)
   }))

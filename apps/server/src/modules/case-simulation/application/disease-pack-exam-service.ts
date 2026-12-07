@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, globSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { z } from 'zod'
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
@@ -292,6 +292,8 @@ export interface DiseasePackExamServiceOptions {
   database?: ClinMeshDatabase
   diseasePacks: DiseasePackRuntimeService
   now?: () => Date
+  /** Only pack directories under this root may be named by exam run or activation; defaults to the shipped `disease-packs`. */
+  packDirRoot?: string
   readPort?: DiseasePackExamReadPort
   referenceData?: ReferenceDataService
   sourceScanRoot?: string
@@ -456,6 +458,7 @@ export class DiseasePackExamService {
   readonly #diseasePacks: DiseasePackRuntimeService
   readonly #dsap: DsapRepository | undefined
   readonly #now: () => Date
+  readonly #packDirRoot: string
   readonly #readPort: DiseasePackExamReadPort | undefined
   readonly #referenceData: ReferenceDataService | undefined
   readonly #sourceScanRoot: string
@@ -471,6 +474,7 @@ export class DiseasePackExamService {
     this.#diseasePacks = options.diseasePacks
     this.#dsap = options.database === undefined ? undefined : new DsapRepository(options.database)
     this.#now = options.now ?? (() => new Date())
+    this.#packDirRoot = options.packDirRoot ?? resolveServerPackageAsset('disease-packs')
     this.#readPort = options.readPort
     this.#referenceData = options.referenceData
     this.#sourceScanRoot = options.sourceScanRoot ?? resolve(import.meta.dirname, '../../../../../..')
@@ -660,7 +664,8 @@ export class DiseasePackExamService {
   }
 
   async runExamSuite(context: ActorContext, rawInput: unknown): Promise<DsapExamRunResponse> {
-    const input: AdminDiseasePackExamRunInput = adminDiseasePackExamRunInputSchema.parse(rawInput ?? {})
+    const parsedInput: AdminDiseasePackExamRunInput = adminDiseasePackExamRunInputSchema.parse(rawInput ?? {})
+    const input = { ...parsedInput, packDir: this.#allowedPackDir(parsedInput.packDir) }
     try {
       if (context.roleCode !== 'administrator') {
         throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '仅管理员可执行专病包离线回归评测门禁', 403)
@@ -776,7 +781,8 @@ export class DiseasePackExamService {
     rawInput: unknown,
     idempotencyKey: string,
   ): DiseasePackActivationGateResponse {
-    const input: AdminDiseasePackActivateInput = adminDiseasePackActivateInputSchema.parse(rawInput)
+    const parsedInput: AdminDiseasePackActivateInput = adminDiseasePackActivateInputSchema.parse(rawInput)
+    const input = { ...parsedInput, packDir: this.#allowedPackDir(parsedInput.packDir) }
     if (context.roleCode !== 'administrator') {
       throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '仅管理员可执行专病包上线激活门禁', 403)
     }
@@ -910,6 +916,21 @@ export class DiseasePackExamService {
     })
 
     return commandResult.data
+  }
+
+  #allowedPackDir(packDir: string | undefined): string | undefined {
+    if (packDir === undefined) return undefined
+    const root = realpathSync(this.#packDirRoot)
+    let resolved: string | undefined
+    try {
+      resolved = realpathSync(resolve(root, packDir))
+    } catch {
+      resolved = undefined
+    }
+    if (resolved === undefined || !resolved.startsWith(`${root}${sep}`)) {
+      throw new DiseasePackRuntimeError('PACK_DIR_NOT_ALLOWED', '专病包目录必须是随版本发布的 apps/server/disease-packs/ 下已有的包目录', 400)
+    }
+    return resolved
   }
 
   #resolveEvaluationRegistry(input: {

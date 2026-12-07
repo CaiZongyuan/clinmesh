@@ -1492,6 +1492,7 @@ export class DiseasePackRuntimeService {
       }
     }
 
+    const manualOverrideNote = override?.note?.trim()
     return diseasePackRuntimeEntrySchema.parse({
       activationReason: activation.activationReason,
       activationStatus: activation.activationStatus,
@@ -1502,6 +1503,7 @@ export class DiseasePackRuntimeService {
       forbiddenActions: [...effective.effectiveForbiddenActions],
       localizations: effective.localizations,
       manualOverride: override?.override_mode ?? null,
+      ...(manualOverrideNote ? { manualOverrideNote } : {}),
       manualOverrideVersion: override?.version ?? 0,
       matchedInapplicableIds: activation.matchedInapplicableIds,
       matchedInapplicables: activation.matchedInapplicables.map(withFactRefs),
