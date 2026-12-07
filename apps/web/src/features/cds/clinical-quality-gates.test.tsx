@@ -249,8 +249,14 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
     expect(region.textContent).not.toContain('internal-rule')
     expect(region.textContent).not.toContain('DiagnosticReport/dr-1')
     expect(within(region).getByLabelText('受控越权原因')).toBeTruthy()
-    await userEvent.setup().click(within(region).getByRole('button', { name: '登记说明并重新提交' }))
+    const submitBtn = within(region).getByRole('button', { name: '登记说明并重新提交' })
+    expect(submitBtn.getAttribute('data-agent-confirm')).toBe('登记说明并重新提交')
+    await userEvent.setup().click(submitBtn)
     expect(onSubmitOverride).not.toHaveBeenCalled()
+
+    cleanup()
+    render(<ClinicalQualityBanner check={check} locale="zh-CN" onSubmitOverride={onSubmitOverride} submitLabel="   " />)
+    expect(screen.getByRole('button').getAttribute('data-agent-confirm')).toBe('登记说明并重新提交')
   })
 
   it('Gate 1 (Outpatient PrescriptionPage): renders non-overridable red-line block and inline override resubmission on 409 alert', async () => {

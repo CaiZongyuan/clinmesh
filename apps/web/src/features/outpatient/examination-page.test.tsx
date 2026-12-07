@@ -161,7 +161,9 @@ it('功能检查目录与指征保存为当前就诊草稿，开立使用最新�
   await user.click(screen.getByRole('button', { name: '保存功能检查草稿' }))
   await vi.waitFor(() => expect(writes).toHaveLength(1))
   view.rerender(props())
-  await user.click(await screen.findByRole('button', { name: '开立功能检查' }))
+  const issueExamBtn = await screen.findByRole('button', { name: '开立功能检查' })
+  expect(issueExamBtn.getAttribute('data-agent-confirm')).toBe('开立功能检查')
+  await user.click(issueExamBtn)
   await vi.waitFor(() => expect(writes).toHaveLength(2))
   expect(writes[0]!.body).toEqual({
     expectedVersions: { 'Encounter/encounter-1': '3' },

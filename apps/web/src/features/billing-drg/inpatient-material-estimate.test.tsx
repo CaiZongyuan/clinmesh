@@ -100,7 +100,9 @@ it('报告带入参数与待确认清单同屏展示，一次确认只派发整�
   const user = userEvent.setup()
   await user.click(screen.getByRole('checkbox', { name: '已核对选型参数、材料、数量、费用、依据及原预留处理' }))
   expect(screen.getByRole('region', { name: '当前操作' }).getAttribute('data-tone')).toBe('assistant')
-  await user.click(screen.getByRole('button', { name: '确认选型、清单与预留' }))
+  const confirmSelectionButton = screen.getByRole('button', { name: '确认选型、清单与预留' })
+  expect(confirmSelectionButton.getAttribute('data-agent-confirm')).toBe('确认选型、清单与预留')
+  await user.click(confirmSelectionButton)
   await screen.findByRole('button', { name: '本版耗材清单已确认' })
   expect(posts).toEqual(['/api/his/v1/inpatient/admissions/admission-1/material-estimates/confirm'])
 })
@@ -528,6 +530,7 @@ it('后台核对最新资料时说明确认暂停原因，核对完成后恢复�
   const { client } = mount()
   await userEvent.setup().click(await screen.findByRole('checkbox', { name: '已核对材料、数量、依据及以上原预留处理' }))
   const confirm = screen.getByRole('button', { name: '确认整批预留' })
+  expect(confirm.getAttribute('data-agent-confirm')).toBe('确认整批预留')
   expect(confirm.hasAttribute('disabled')).toBe(false)
   const fetch = globalThis.fetch
   let release!: () => void

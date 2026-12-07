@@ -659,6 +659,7 @@ describe('doctor imaging page', () => {
 
     await user.click(within(item).getByText('更正报告（管理员）'))
     const submit = within(item).getByRole('button', { name: '提交更正' }) as HTMLButtonElement
+    expect(submit.getAttribute('data-agent-confirm')).toBe('提交更正')
     expect(submit.disabled).toBe(true)
     await user.type(within(item).getByLabelText('报告内容修订号'), '2')
     await user.type(within(item).getByLabelText('更正原因'), '报告内容已重新核对')

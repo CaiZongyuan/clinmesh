@@ -460,6 +460,7 @@ it('护士仍可核对当前计划，但不出现医生开始、整台补录或�
   const nurse: SessionContext = { ...session, actor: { ...session.actor, actorId: 'nurse', practitionerRoleId: 'role-nurse', roleCode: 'ward-nurse' } }
   mount([plan], nurse)
   const check = await screen.findByRole('button', { name: '术前核对' })
+  expect(check.getAttribute('data-agent-confirm')).toBe('术前核对')
   expect(check.hasAttribute('disabled')).toBe(true)
   expect(screen.queryByRole('combobox', { name: '实际术式' })).toBeNull()
   expect(screen.queryByRole('button', { name: '开始手术' })).toBeNull()
@@ -479,7 +480,8 @@ it('手术进行中隐藏术前耗材预计并显示本台耗材与逐笔登记�
   await user.click(await screen.findByRole('button', { name: '登记计划外的其他耗材' }))
   expect(await screen.findByRole('combobox', { name: '耗材' })).toBeDefined()
   expect(screen.getByRole('row', { name: '合成钛夹 × 2枚' }).textContent).toContain('3 枚')
-  expect(screen.getByRole('button', { name: '登记这笔' })).toBeDefined()
+  const recordMaterialBtn = screen.getByRole('button', { name: '登记这笔' })
+  expect(recordMaterialBtn.getAttribute('data-agent-confirm')).toBe('登记这笔')
   expect(screen.getByRole('region', { name: '本台耗材' })).toBeDefined()
   expect(screen.queryByRole('region', { name: '术前耗材预计' })).toBeNull()
   expect(screen.queryByRole('region', { name: '当前手术计划' })).toBeNull()
@@ -495,7 +497,9 @@ it('手术进行中隐藏术前耗材预计并显示本台耗材与逐笔登记�
   await user.click(await screen.findByRole('option', { name: /预留 1 · 合成钛夹.*另退回原用量/ }))
   await user.type(screen.getByRole('textbox', { name: '逐项更正依据 合成钛夹 × 2' }), '核实实际仅用一枚，保留原预留关联')
   await user.click(screen.getByRole('button', { name: '集中核对更正' }))
-  await user.click(screen.getByRole('button', { name: '确认更正' }))
+  const confirmCorrectionBtn = screen.getByRole('button', { name: '确认更正' })
+  expect(confirmCorrectionBtn.getAttribute('data-agent-confirm')).toBe('确认更正')
+  await user.click(confirmCorrectionBtn)
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toMatchObject({ path: '/api/his/v1/inpatient/admissions/admission-1/surgeries/correct-material',
     body: { input: { materialUseId: 'use-1', replacement: { materialId: material.id, catalogVersion: 1, quantity: 1, reservationId: 'reservation-1', expectedReservationVersion: 4 } } } })
@@ -570,7 +574,8 @@ it('有后续待做手术时仍可选择原已完成手术补登记', async () =
   selector.focus(); await user.keyboard('{Enter}')
   await user.click((await screen.findAllByRole('option'))[0]!)
   expect(within(dialog).getByLabelText('补登记依据').id).toContain(original.id)
-  expect(within(dialog).getByRole('button', { name: '确认补登记' })).toBeDefined()
+  const supplementBtn = within(dialog).getByRole('button', { name: '确认补登记' })
+  expect(supplementBtn.getAttribute('data-agent-confirm')).toBe('确认补登记')
 })
 
 it('已完成手术保留最终汇总，术后更正和历史按需在弹窗内查看', async () => {
@@ -656,7 +661,9 @@ it('第 ② 步编辑耗材清单后先保存未提交输入并以新 revision �
   await user.type(qtyInput, '2')
   const noteInput = within(stepTwo).getByRole('textbox', { name: '耗材清单说明' })
   await user.type(noteInput, '医生核对后更新说明')
-  await user.click(screen.getByRole('button', { name: '确认手术耗材' }))
+  const confirmStepTwoBtn = screen.getByRole('button', { name: '确认手术耗材' })
+  expect(confirmStepTwoBtn.getAttribute('data-agent-confirm')).toBe('确认手术耗材')
+  await user.click(confirmStepTwoBtn)
   await waitFor(() => expect(posts).toHaveLength(2))
   expect(posts[0]).toMatchObject({
     path: '/api/his/v1/inpatient/admissions/admission-1/material-estimates/save',

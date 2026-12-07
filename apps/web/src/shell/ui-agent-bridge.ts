@@ -62,6 +62,7 @@ export interface ClinMeshUiAgentBridge {
 let confirmPolicy: ConfirmPolicyMode = 'deny'
 const confirmLog: Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }> = []
 const pendingConfirmations = new Map<string, PendingUiConfirmation>()
+let approvedStepDecisions = new WeakSet<AgentAction>()
 const recentHumanChanges: ObservedChange[] = []
 const humanEditedByLabel = new Map<string, { ref: string; value: unknown }>()
 const humanEditedByRef = new Map<string, { label: string; value: unknown }>()
@@ -278,7 +279,10 @@ function isStepTargetingHumanEdit(ref: string, snapshot: AgentComponent[]): { la
 async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
   // Blacklist-first default-allow: ONLY controls explicitly marked data-agent-confirm require gating
   if (!step.confirm) return true
+  if (signal.aborted) return false
+  if (approvedStepDecisions.has(step)) return true
   if (confirmPolicy === 'allow') {
+    approvedStepDecisions.add(step)
     confirmLog.push({ confirm: step.confirm, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: true })
     return true
   }
@@ -288,16 +292,25 @@ async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal 
   }
   return new Promise<boolean>((resolve) => {
     const id = `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    let settled = false
     const cleanup = () => {
       pendingConfirmations.delete(id)
       signal.removeEventListener('abort', onAbort)
     }
     const finish = (approved: boolean) => {
+      if (settled) return
+      settled = true
       cleanup()
+      if (approved) approvedStepDecisions.add(step)
       confirmLog.push({ confirm: step.confirm!, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved })
       resolve(approved)
     }
-    const onAbort = () => finish(false)
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(false)
+    }
     signal.addEventListener('abort', onAbort, { once: true })
     pendingConfirmations.set(id, {
       id,
@@ -315,7 +328,7 @@ const agent = createAgent({ allow: handleAllow })
 const history = createHistory(agent)
 agent.subscribe(recordHumanChange)
 
-const unregisterWebMcp = registerTools(agent, { allow: () => true })
+const unregisterWebMcp = registerTools(agent, { allow: handleAllow })
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     unregisterWebMcp()
@@ -542,6 +555,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
   },
   setConfirmPolicy(mode: ConfirmPolicyMode) {
     confirmPolicy = mode
+    approvedStepDecisions = new WeakSet<AgentAction>()
   },
   getConfirmLog() {
     return [...confirmLog]

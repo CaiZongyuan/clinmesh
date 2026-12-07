@@ -147,6 +147,7 @@ it.each(['正常恢复', '坏稿遮蔽', '只读回执', '只读缺失回执', '
   original.unmount(); const restored = mount()
   await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
   const recovery = screen.getByRole('button', { name: '恢复原已阅' })
+  expect(recovery.getAttribute('data-agent-confirm')).toBe('恢复原已阅')
   expect(recovery).toHaveProperty('disabled', false)
   const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.outpatient-report-reader:'))!, raw = sessionStorage.getItem(key)
   let held = false, release: () => void = () => undefined

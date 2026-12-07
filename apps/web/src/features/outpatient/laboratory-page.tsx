@@ -880,6 +880,7 @@ function LaboratoryReportCorrectionForm({ action, itemName, messages, report, re
           <AlertDialogFooter>
             <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
             <AlertDialogAction
+              data-agent-confirm={messages.confirmLaboratoryReportCorrection}
               disabled={action.pending}
               onClick={() => {
                 if (preview === undefined) return

@@ -73,7 +73,7 @@ export function InpatientChargeList({ data, locale, write }: { data: z.infer<typ
           <FieldLabel htmlFor="inpatient-reversal-reason">{t('退费理由', 'Charge correction reason')}</FieldLabel>
           <div className="flex gap-2">
             <Input id="inpatient-reversal-reason" placeholder={t('填写退费原因后退费', 'Enter reason for reversal')} value={reason} onChange={event => setReason(event.currentTarget.value)} />
-            <Button variant="outline" disabled={write.blocked || !targetCharge || !reason.trim()}
+            <Button variant="outline" data-agent-confirm={t('退费', 'Correct charge')} disabled={write.blocked || !targetCharge || !reason.trim()}
               onClick={() => { if (targetCharge) write.mutation.mutate({ operation: 'inpatient.charge.reverse', input: { admissionId: data.admissionId, chargeId: targetCharge.id, expectedChargeVersion: targetCharge.version, reason } }) }}>{t('退费', 'Correct charge')}</Button>
           </div>
         </Field>

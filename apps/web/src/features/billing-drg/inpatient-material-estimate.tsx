@@ -391,7 +391,7 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
         : pciDraft ? t('一次确认选型、术前清单与本计划预留', 'Confirm selection, preoperative list and this plan’s reservations together') : t('确认术前清单与本计划预留', 'Confirm the preoperative list and this plan’s reservations')}
       busy={finalizing ? t('正在确认清单与预留', 'Confirming material list and reservations') : undefined} onKeyDown={confirmation.onKeyDown}
       action={<><Button variant="outline" disabled={finalizing} onClick={() => setReviewed(null)}>{t('返回修改', 'Return to editing')}</Button>
-        <Button ref={confirmation.confirmRef} disabled={confirmDisabled} onClick={() => { void confirm() }}>{pciDraft ? t('确认选型、清单与预留', 'Confirm selection, material list and reservations') : t('确认整批预留', 'Confirm reservation batch')}</Button></>} />
+        <Button ref={confirmation.confirmRef} data-agent-confirm={pciDraft ? t('确认选型、清单与预留', 'Confirm selection, material list and reservations') : t('确认整批预留', 'Confirm reservation batch')} disabled={confirmDisabled} onClick={() => { void confirm() }}>{pciDraft ? t('确认选型、清单与预留', 'Confirm selection, material list and reservations') : t('确认整批预留', 'Confirm reservation batch')}</Button></>} />
     </InpatientPrimaryAction> : null}
   </article>
 }

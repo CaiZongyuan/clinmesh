@@ -47,7 +47,7 @@ export function PackExternalVerify({ codes, locale, pack }: { codes: readonly st
     {done.map(fact => <p key={fact.factId}>{zh ? `${subject(fact)}已核实` : `${subject(fact)} verified`}</p>)}
     {pending.map(fact => <p className="flex flex-wrap items-center gap-x-1" key={fact.factId}>
       <span>{zh ? `${fact.summary}，核实前不参与评分` : `${fact.summary}; not scored until verified`}</span>
-      <Button className="h-auto p-0 text-xs text-info" disabled={pack.verify.isPending} onClick={() => pack.verify.run(fact)} size="sm" type="button" variant="link">
+      <Button className="h-auto p-0 text-xs text-info" data-agent-confirm={zh ? `核实${subject(fact)}` : `Verify ${subject(fact).toLowerCase()}`} disabled={pack.verify.isPending} onClick={() => pack.verify.run(fact)} size="sm" type="button" variant="link">
         {zh ? `核实${subject(fact)}` : `Verify ${subject(fact).toLowerCase()}`}
       </Button>
       {pack.verify.failedFactId === fact.factId && pack.verify.error !== null ? <span className="text-destructive" role="alert">{getWorkspaceErrorMessage(pack.verify.error, getWorkspaceMessages(locale))}</span> : null}

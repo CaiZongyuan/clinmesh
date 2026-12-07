@@ -130,7 +130,7 @@ export function InpatientDrgPayer({ admission, session, locale, write, onBeforeR
         reason={review ? (reason.trim() ? t('核对病组、核定金额及说明后提交；不会自动收退款。', 'Check the group, assessment amount and note before submitting. This does not collect or refund patient funds.') : t('还差：填写核定说明。', 'Enter the assessment note.')) : t('先审阅归档病组与模拟核定预览。', 'Review the archived grouping and assessment preview.')}
         action={review ? <div className="flex flex-wrap gap-2" onKeyDown={event => {
           if (event.key === 'Escape' && !write.mutation.isPending) { event.preventDefault(); setReview(undefined) }
-        }}><Button variant="outline" disabled={write.mutation.isPending} onClick={() => setReview(undefined)}>{t('返回', 'Back')}</Button><Button ref={reviewConfirm} disabled={write.blocked || draft.error || !queueReady || !reason.trim()} onClick={submitReview}>{t('提交模拟核定', 'Submit assessment')}</Button></div>
+        }}><Button variant="outline" disabled={write.mutation.isPending} onClick={() => setReview(undefined)}>{t('返回', 'Back')}</Button><Button ref={reviewConfirm} data-agent-confirm={t('提交模拟核定', 'Submit assessment')} disabled={write.blocked || draft.error || !queueReady || !reason.trim()} onClick={submitReview}>{t('提交模拟核定', 'Submit assessment')}</Button></div>
           : <Button ref={reviewTrigger} disabled={!canStartReview} onClick={() => { if (preview.data) setReview({ preview: preview.data }) }}>{t('审阅模拟核定', 'Review assessment')}</Button>} />}</InpatientPrimaryAction> : null}
   </section>
 }

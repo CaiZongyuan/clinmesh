@@ -231,6 +231,7 @@ export function ExaminationPage({
                 <PendingIndicationLine target={{ caseId: detail.caseId, kind: 'outpatient' }} catalogItemId={state.draft.service.id} revision={detail.encounter.versionId} scope={recommendationScope} />
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
+                    data-agent-confirm={zh ? '开立功能检查' : 'Issue examination'}
                     data-unavailable={effectiveOrderGate.blocked ? '' : undefined}
                     disabled={readOnly || mutation.isPending || effectiveOrderGate.blocked}
                     onClick={() => mutation.mutate({ action: 'issue' })}

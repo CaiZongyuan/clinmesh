@@ -297,7 +297,7 @@ export function InpatientInvestigationComposer({ open, onOpenChange, items, surg
                     ? t('结果待确认，请恢复原操作', 'Result unconfirmed; recover the original operation')
                     : t('请核对信息后重试', 'Review before retrying')}
                 </>}</p> : null}
-              {row.attempt ? <Button size="sm" disabled={running} onClick={() => void run(row)}>{t(`恢复原开立：${row.item.display}`, `Recover original order: ${row.item.display}`)}</Button> : null}
+              {row.attempt ? <Button size="sm" data-agent-confirm={t(`恢复原开立：${row.item.display}`, `Recover original order: ${row.item.display}`)} disabled={running} onClick={() => void run(row)}>{t(`恢复原开立：${row.item.display}`, `Recover original order: ${row.item.display}`)}</Button> : null}
             </section>)}
             {rows.length > pageSize ? <div className="flex items-center gap-2"><Button variant="outline" size="sm" disabled={rowPage === 1} onClick={() => setDraftPage(rowPage - 1)}>{t('待开上一页', 'Previous drafts')}</Button><span>{rowPage} / {Math.ceil(rows.length / pageSize)}</span><Button variant="outline" size="sm" disabled={rowPage * pageSize >= rows.length} onClick={() => setDraftPage(rowPage + 1)}>{t('待开下一页', 'Next drafts')}</Button></div> : null}
             {draft.rows.length === 0 ? <p className="text-sm text-muted-foreground">{t('暂无待开项目，请从目录连续添加', 'No draft items; add items from the catalog')}</p> : null}
@@ -307,7 +307,7 @@ export function InpatientInvestigationComposer({ open, onOpenChange, items, surg
         {storageError || notice ? <Alert variant="destructive"><AlertDescription>{storageError ? t('待开清单无法保存或读取，已停止开立。请确认后清空待开清单再试。', 'Draft storage unavailable; ordering stopped. Confirm discarding drafts to retry.') : notice}</AlertDescription></Alert> : null}
         <OrderComposerFooter hint={running ? t('正在逐项开立，请稍候…', 'Issuing each item…') : disabledReason ?? (selected.some(problem) ? t('还差：请修正所选项目的问题', 'Complete: fix the selected items') : t(`本次仅开立所选${kindName} ${selected.length} 项`, `Issue only ${selected.length} selected ${kindName} items`))}>
           <DialogClose render={<Button variant="outline" />}>{t('关闭', 'Close')}</DialogClose>
-          <Button aria-busy={running || undefined} data-busy={running || undefined} disabled={locked || loading || error !== undefined || selected.length === 0 || selected.some(problem)} onClick={() => void run()}>
+          <Button aria-busy={running || undefined} data-busy={running || undefined} data-agent-confirm={t(`开立所选${kindName}`, `Issue selected ${kindName}`)} disabled={locked || loading || error !== undefined || selected.length === 0 || selected.some(problem)} onClick={() => void run()}>
             {running ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{running ? t('正在开立…', 'Issuing…') : t(`开立所选${kindName}（${selected.length}）`, `Issue selected ${kindName} (${selected.length})`)}
           </Button>
         </OrderComposerFooter>

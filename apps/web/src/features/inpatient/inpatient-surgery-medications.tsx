@@ -729,6 +729,7 @@ export function IntraoperativeMedicationsSection({
                       type="button"
                       variant="outline"
                       size="sm"
+                      data-agent-confirm={`${t('套用套餐：', 'Apply package: ')}${label}`}
                       disabled={blocked || !hasAvailable}
                       onClick={() => {
                         void applyIntraoperativePackage(pkg)
@@ -846,7 +847,7 @@ export function IntraoperativeMedicationsSection({
                 onChange={event => setNote(event.currentTarget.value)}
               />
             </Field>
-            <Button type="button" size="sm" disabled={!canSubmit} onClick={submit}>
+            <Button type="button" size="sm" data-agent-confirm={t('登记台内药', 'Record medication')} disabled={!canSubmit} onClick={submit}>
               {t('登记台内药', 'Record medication')}
             </Button>
           </FieldGroup>
