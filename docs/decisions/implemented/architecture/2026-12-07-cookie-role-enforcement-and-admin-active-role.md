@@ -32,4 +32,4 @@ Status: implemented
 ## Consequences
 
 - 全部纳入 `hisOperationCatalog` 的 HTTP／FHIR 接口及 `command.receipt.get` 在人类 Cookie 与智能体 Bearer 两条路径上强制执行一致的激活岗位拦截，管理员目录路由与 `#administratorSession` 仅认可当前激活 `administrator` 岗位；`model-usage` `reconcile`／`reprice` 作为唯一非目录双权既有例外显式留痕，防止日后被误判为权限回退。
-- **`runWithAdministratorRole` 的过渡代价与后续演进方向**：由于 `selectRole` 会临时修改当前浏览器会话在服务端的全局激活岗位，在切岗提交至恢复完成的短暂窗口内，同一会话下的并发请求（如其他标签页、后台轮询或内置临床助手经 Cookie 发起的调用）会观察到临时 `administrator` 岗位并据此放行或被拒；若恢复原岗位请求因网络中断失败，会话会停留在 `administrator` 岗位直至会话失效刷新同步状态。后续演进应评估改为显式确认的管理员切岗入口，或为临床报告更正设计独立的窄权限操作授权，以彻底退役前端临时切岗机制。
+- **`runWithAdministratorRole` 的运行期权衡**：由于 `selectRole` 会临时修改当前浏览器会话在服务端的全局激活岗位，在切岗提交至恢复完成的短暂窗口内，同一会话下的并发请求（如其他标签页、后台轮询或内置临床助手经 Cookie 发起的调用）会观察到临时 `administrator` 岗位并据此放行或被拒；若恢复原岗位请求因网络中断失败，会话会停留在 `administrator` 岗位直至会话失效刷新同步状态。
