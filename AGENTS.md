@@ -35,6 +35,8 @@ pnpm dev:server
 pnpm dev:server:fast
 pnpm dev:web
 pnpm dev:lan
+pnpm init:reference-data
+pnpm --filter @clinmesh/server start
 pnpm verify:boundaries
 pnpm typecheck
 pnpm lint
@@ -44,7 +46,7 @@ pnpm doc-sync
 pnpm check
 ```
 
-只报告实际运行的检查。迭代时运行覆盖变更的最小检查；跨包接口、构建配置、文档投影或发布路径变化运行 `pnpm check`。纯文档、本体、设计资产或 PR 媒体变更只运行对应检查（如 `pnpm verify:docs`、`pnpm verify:agent-notes`、`pnpm verify:ontology`、`pnpm docs:check`），不重跑仍有效的证据。
+生产构建直跑与离线参考数据初始化见[部署指南](docs/guides/deployment.md#生产构建与-nodejs-直跑)。只报告实际运行的检查。迭代时运行覆盖变更的最小检查；跨包接口、构建配置、文档投影或发布路径变化运行 `pnpm check`。纯文档、本体、设计资产或 PR 媒体变更只运行对应检查（如 `pnpm verify:docs`、`pnpm verify:agent-notes`、`pnpm verify:ontology`、`pnpm docs:check`），不重跑仍有效的证据。
 
 ## Standing orders
 

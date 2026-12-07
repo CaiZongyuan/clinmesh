@@ -10,6 +10,7 @@ export default defineConfig({
       external: [
         'better-sqlite3',
         /^@duckdb\//,
+        /^@earendil-works\/pi-ai(?:\/|$)/,
         /^@struktoai\/mirage-(?:core|node|pi-durable)(?:\/|$)/,
       ],
       input: {
