@@ -1,0 +1,1082 @@
+import {
+  externalReportReceiptSchema,
+  ingestExternalReportInputSchema,
+  ingestExternalReportResponseSchema,
+  listExternalReportReceiptsQuerySchema,
+  listExternalReportReceiptsResponseSchema,
+  type ExternalReportCategory,
+  type ExternalReportReceipt,
+  type IngestExternalReportInput,
+  type IngestExternalReportResponse,
+  type ListExternalReportReceiptsQuery,
+  type ListExternalReportReceiptsResponse,
+} from '@clinmesh/contracts/external-reports'
+import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
+import {
+  DEFAULT_LOCAL_INGESTION_HOSPITAL_ID,
+  DEFAULT_PATIENT_MATCH_CONFIDENCE_THRESHOLD,
+  type PatientIdentityCandidate,
+} from '@clinmesh/contracts/local-source-ingestion'
+import type { DiagnosticReportFeedEnvelope } from '@clinmesh/contracts/narrow-ports'
+import {
+  matchSourcePatientIdentity,
+  type LocalPatientIndexEntry,
+} from '@clinmesh/core/local-source-ingestion'
+import { v7 as uuidv7 } from 'uuid'
+import { z } from 'zod'
+import {
+  FhirRepositoryError,
+  resolveActorKind,
+  type ActorContext,
+  type ClinMeshDatabase,
+  type CommandEffect,
+  type CommandExecutor,
+  type FhirRepository,
+  type RepositoryContext,
+} from '../../../kernel/index.ts'
+import {
+  ExternalReportIdempotencyConflictError,
+  ExternalReportIngestionError,
+  ExternalReportPatientUnmatchedError,
+} from '../domain/errors.ts'
+import {
+  classifyOutOfOrderArrival,
+  computeExternalReportContentSha256,
+  expectedSystemRoleForReportCategory,
+  isNonIngestedReportStatus,
+  isOrphanQueueEligible,
+  resolveExternalReportSourceRevision,
+} from '../domain/external-report-rules.ts'
+import {
+  ClinicalEvidenceRepository,
+  type ExternalReportReceiptDbRow,
+} from '../infra/clinical-evidence-repository.ts'
+import type { DsapOutpatientContext } from '../ports.ts'
+import type { LocalSourceIngestionReadPort } from './local-source-ingestion-service.ts'
+
+const fhirPatientContentSchema = z.object({
+  id: z.string(),
+  birthDate: z.string().optional(),
+  name: z.array(z.object({
+    text: z.string().optional(),
+    family: z.string().optional(),
+    given: z.array(z.string()).optional(),
+  }).loose()).optional(),
+  identifier: z.array(z.object({
+    system: z.string().optional(),
+    value: z.string().optional(),
+    type: z.object({
+      coding: z.array(z.object({
+        code: z.string().optional(),
+      }).loose()).optional(),
+    }).loose().optional(),
+  }).loose()).optional(),
+  telecom: z.array(z.object({
+    system: z.string().optional(),
+    value: z.string().optional(),
+  }).loose()).optional(),
+}).loose()
+
+const subjectRefSchema = z.object({
+  subject: z.object({
+    reference: z.string().optional(),
+  }).loose().optional(),
+}).loose()
+
+const LIST_ALLOWED_ROLES = new Set(['administrator', 'outpatient-doctor', 'inpatient-doctor'])
+
+function normalizeSlug(raw: string): string {
+  const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return cleaned.length > 0 ? cleaned.slice(0, 64) : 'external-source'
+}
+
+function extractPatientDemographics(rawContent: unknown): {
+  fullName: string | null
+  birthDate: string | null
+  nationalId: string | null
+  phone: string | null
+} {
+  const p = fhirPatientContentSchema.parse(rawContent)
+  const nameEntry = p.name?.[0]
+  const fullName = nameEntry?.text?.trim()
+    || [nameEntry?.family ?? '', ...(nameEntry?.given ?? [])].join('').trim()
+    || null
+  const birthDate = p.birthDate ?? null
+
+  let nationalId: string | null = null
+  for (const ident of p.identifier ?? []) {
+    if (!ident.value) continue
+    const system = ident.system ?? ''
+    const hasNiCoding = ident.type?.coding?.some(c => c.code === 'NNCHN' || c.code === 'NI') ?? false
+    if (
+      system === 'urn:oid:1.2.156.112605.1.1'
+      || system === 'urn:cn-health-data:simulated-resident-id'
+      || system.endsWith('national-id')
+      || system.endsWith('resident-id')
+      || hasNiCoding
+    ) {
+      nationalId = ident.value.trim()
+      break
+    }
+  }
+  if (nationalId === null) {
+    const residentFallback = (p.identifier ?? []).find(
+      ident => typeof ident.value === 'string' && /^\d{17}[\dXx]$/.test(ident.value.trim()),
+    )
+    if (residentFallback?.value) {
+      nationalId = residentFallback.value.trim()
+    }
+  }
+  const phone = p.telecom?.find(t => t.system === 'phone' && typeof t.value === 'string')?.value?.trim() ?? null
+  return { fullName, birthDate, nationalId, phone }
+}
+
+function mapReceiptRow(row: ExternalReportReceiptDbRow): ExternalReportReceipt {
+  return externalReportReceiptSchema.parse({
+    receiptId: row.receipt_id,
+    patientId: row.patient_id,
+    ingestionChannel: row.ingestion_channel,
+    sourceSystem: row.source_system,
+    fillerReportNo: row.filler_report_no,
+    sourceRevision: row.source_revision,
+    reportStatus: row.report_status,
+    diagnosticReportId: row.diagnostic_report_id,
+    diagnosticReportVersion: row.diagnostic_report_version,
+    serviceRequestId: row.service_request_id,
+    supersedesReceiptId: row.supersedes_receipt_id,
+    contentSha256: row.content_sha256,
+    sourceIssuedAt: row.source_issued_at,
+    receivedAt: row.received_at,
+    orphanQueued: isOrphanQueueEligible(row.ingestion_channel, row.service_request_id),
+  })
+}
+
+function fhirCategoryForExternalReport(category: ExternalReportCategory): {
+  readonly obsCode: string
+  readonly drCode: string
+  readonly drDisplay: string
+  readonly defaultReportDisplay: string
+} {
+  switch (category) {
+    case 'laboratory':
+      return { obsCode: 'laboratory', drCode: 'LAB', drDisplay: 'Laboratory', defaultReportDisplay: '外部检验报告' }
+    case 'imaging':
+      return { obsCode: 'imaging', drCode: 'RAD', drDisplay: 'Radiology', defaultReportDisplay: '外部影像报告' }
+    case 'pathology':
+      return { obsCode: 'exam', drCode: 'PAT', drDisplay: 'Pathology', defaultReportDisplay: '外部病理报告' }
+    case 'examination':
+      return { obsCode: 'exam', drCode: 'EXAM', drDisplay: 'Examination', defaultReportDisplay: '外部检查报告' }
+  }
+}
+
+export interface ExternalReportIngestionServiceOptions {
+  readonly commands: CommandExecutor
+  readonly database: ClinMeshDatabase
+  readonly fhir: FhirRepository
+  readonly outpatientContext: DsapOutpatientContext
+  readonly readPort?: LocalSourceIngestionReadPort | undefined
+}
+
+/**
+ * Implements `evidence.external-report.ingest` and `evidence.external-report.list`:
+ * - Writes report content as FHIR R5 `DiagnosticReport` + `Observation` (and optional `DocumentReference`)
+ * - Tracks linear, non-branching revision chains in `external_report_receipt` without overwriting v1
+ * - Enforces `(ingestion_channel, source_system, filler_report_no, source_revision)` idempotency & conflict detection
+ * - Audits out-of-order late arrivals and acknowledges them so inbound feed cursors advance normally
+ * - Isolates unmatched patient demographics via existing `local_ingestion_quarantine`
+ * - Routes unlinked reports to the orphan queue strictly for `diagnostic-report-feed`
+ */
+export class ExternalReportIngestionService {
+  readonly #commands: CommandExecutor
+  readonly #evidence: ClinicalEvidenceRepository
+  readonly #fhir: FhirRepository
+  readonly #outpatient: DsapOutpatientContext
+  readonly #readPort: LocalSourceIngestionReadPort | undefined
+
+  constructor(options: ExternalReportIngestionServiceOptions) {
+    this.#commands = options.commands
+    this.#evidence = new ClinicalEvidenceRepository(options.database)
+    this.#fhir = options.fhir
+    this.#outpatient = options.outpatientContext
+    this.#readPort = options.readPort
+  }
+
+  ingestExternalReport(input: {
+    readonly context: ActorContext
+    readonly body: IngestExternalReportInput
+    readonly idempotencyKey: string
+  }): IngestExternalReportResponse {
+    const parsed = ingestExternalReportInputSchema.parse(input.body)
+    return this.#commands.execute({
+      authorize: () => this.#assertIngestAuthorized(input.context, parsed.category),
+      context: input.context,
+      dataSchema: ingestExternalReportResponseSchema.shape.data,
+      expectedVersions: {},
+      idempotencyKey: input.idempotencyKey,
+      input: parsed,
+      operation: 'evidence.external-report.ingest',
+    }, () => {
+      const now = this.#outpatient.virtualTime(input.context)
+
+      // 1. `cancelled` and `unknown` never post into `external_report_receipt` or FHIR.
+      if (isNonIngestedReportStatus(parsed.reportStatus)) {
+        this.#commands.recordAuditEventInCurrentTransaction(
+          input.context,
+          'evidence.external-report.ingest.ignored-status',
+          {
+            fillerReportNo: parsed.fillerReportNo,
+            ingestionChannel: parsed.ingestionChannel,
+            reportStatus: parsed.reportStatus,
+            sourceSystem: parsed.sourceSystem,
+          },
+          'success',
+          {
+            action: 'E',
+            details: [
+              { type: 'ingestionChannel', value: parsed.ingestionChannel },
+              { type: 'sourceSystem', value: parsed.sourceSystem },
+              { type: 'fillerReportNo', value: parsed.fillerReportNo },
+              { type: 'reportStatus', value: parsed.reportStatus },
+            ],
+            entityReference: `ExternalReport/${parsed.sourceSystem}/${parsed.fillerReportNo}`,
+            entityRole: 'ignored-status',
+          },
+        )
+        return {
+          data: {
+            outcome: 'ignored-status',
+            ingested: false,
+            acknowledged: true,
+            receipt: null,
+            headReceipt: null,
+            diagnosticReportId: null,
+            diagnosticReportVersion: null,
+            documentReferenceId: null,
+            observationIds: [],
+            orphanQueued: false,
+            reason: `报告状态 "${parsed.reportStatus}" 不入账`,
+            identityCandidate: null,
+          },
+          effects: [],
+        }
+      }
+
+      const receiptStatus = parsed.reportStatus
+      const contentSha256 = computeExternalReportContentSha256(parsed)
+      const effectiveSourceRevision = resolveExternalReportSourceRevision(
+        parsed.sourceRevision,
+        contentSha256,
+      )
+
+      // 2. Check exact idempotency key (channel, source_system, filler_report_no, source_revision).
+      const existingByIdemKey = this.#evidence.findExternalReportReceiptByIdempotencyKey(
+        input.context,
+        {
+          fillerReportNo: parsed.fillerReportNo,
+          ingestionChannel: parsed.ingestionChannel,
+          sourceRevision: effectiveSourceRevision,
+          sourceSystem: parsed.sourceSystem,
+        },
+      )
+      if (existingByIdemKey !== undefined) {
+        const samePayload = existingByIdemKey.content_sha256 === contentSha256
+          && existingByIdemKey.report_status === receiptStatus
+        if (!samePayload) {
+          const shouldDeadLetter = parsed.ingestionChannel === 'diagnostic-report-feed'
+          throw new ExternalReportIdempotencyConflictError(
+            `外部报告幂等键冲突（channel=${parsed.ingestionChannel}, source=${parsed.sourceSystem}, fillerReportNo=${parsed.fillerReportNo}, revision=${effectiveSourceRevision}）：内容或状态与已入账回执不一致`,
+            {
+              deadLetterFailureKind: 'idempotency-conflict',
+              existingContentSha256: existingByIdemKey.content_sha256,
+              existingReceiptId: existingByIdemKey.receipt_id,
+              existingReportStatus: existingByIdemKey.report_status,
+              fillerReportNo: parsed.fillerReportNo,
+              incomingContentSha256: contentSha256,
+              incomingReportStatus: receiptStatus,
+              ingestionChannel: parsed.ingestionChannel,
+              shouldDeadLetter,
+              sourceRevision: effectiveSourceRevision,
+              sourceSystem: parsed.sourceSystem,
+            },
+          )
+        }
+        const mappedExisting = mapReceiptRow(existingByIdemKey)
+        return {
+          data: {
+            outcome: 'duplicate',
+            ingested: false,
+            acknowledged: true,
+            receipt: mappedExisting,
+            headReceipt: mappedExisting,
+            diagnosticReportId: mappedExisting.diagnosticReportId,
+            diagnosticReportVersion: mappedExisting.diagnosticReportVersion,
+            documentReferenceId: null,
+            observationIds: [],
+            orphanQueued: mappedExisting.orphanQueued,
+            reason: '命中外部报告幂等键且内容一致，跳过重复入账',
+            identityCandidate: null,
+          },
+          effects: [],
+        }
+      }
+
+      // 3. Resolve local patient identity; demographic mismatch routes into existing identity quarantine.
+      const patientResolution = this.#resolveOrQuarantinePatient(
+        input.context,
+        parsed,
+        effectiveSourceRevision,
+        now,
+      )
+      if (patientResolution.status === 'quarantined') {
+        this.#commands.recordAuditEventInCurrentTransaction(
+          input.context,
+          'evidence.external-report.ingest.patient-quarantined',
+          {
+            candidateId: patientResolution.candidate.candidateId,
+            fillerReportNo: parsed.fillerReportNo,
+            ingestionChannel: parsed.ingestionChannel,
+            sourceSystem: parsed.sourceSystem,
+          },
+          'success',
+          {
+            action: 'E',
+            details: [
+              { type: 'candidateId', value: patientResolution.candidate.candidateId },
+              { type: 'decision', value: patientResolution.candidate.decision },
+              { type: 'resolutionStatus', value: patientResolution.candidate.resolutionStatus },
+            ],
+            entityReference: `IdentityQuarantine/${patientResolution.candidate.candidateId}`,
+            entityRole: 'quarantined-patient',
+          },
+        )
+        return {
+          data: {
+            outcome: 'quarantined-patient-mismatch',
+            ingested: false,
+            acknowledged: true,
+            receipt: null,
+            headReceipt: null,
+            diagnosticReportId: null,
+            diagnosticReportVersion: null,
+            documentReferenceId: null,
+            observationIds: [],
+            orphanQueued: false,
+            reason: '患者身份不匹配，已转入既有身份隔离队列',
+            identityCandidate: patientResolution.candidate,
+          },
+          effects: patientResolution.effects,
+        }
+      }
+      const resolvedPatientId = patientResolution.patientId
+
+      // 4. Validate optional ServiceRequest and Encounter references belong to the resolved patient.
+      const resolvedServiceRequestId = this.#validateOptionalServiceRequest(
+        input.context,
+        parsed.serviceRequestId,
+        resolvedPatientId,
+      )
+      const resolvedEncounterId = this.#validateOptionalEncounter(
+        input.context,
+        parsed.encounterId,
+        resolvedPatientId,
+      )
+
+      // 5. Inspect existing linear revision chain for (channel, source_system, filler_report_no).
+      const chainReceipts = this.#evidence.listExternalReportReceiptsByReportKey(
+        input.context,
+        {
+          fillerReportNo: parsed.fillerReportNo,
+          ingestionChannel: parsed.ingestionChannel,
+          sourceSystem: parsed.sourceSystem,
+        },
+      )
+      const head = chainReceipts.at(-1)
+
+      if (head !== undefined) {
+        if (head.patient_id !== resolvedPatientId) {
+          throw new ExternalReportIngestionError(
+            'EXTERNAL_REPORT_PATIENT_MISMATCH',
+            `外部报告 ${parsed.sourceSystem}/${parsed.fillerReportNo} 修订患者 (${resolvedPatientId}) 与原链头患者 (${head.patient_id}) 不一致`,
+            409,
+          )
+        }
+
+        const outOfOrder = classifyOutOfOrderArrival({
+          explicitIncomingRevision: parsed.sourceRevision,
+          head: {
+            contentSha256: head.content_sha256,
+            reportStatus: head.report_status,
+            sourceIssuedAt: head.source_issued_at,
+            sourceRevision: head.source_revision,
+          },
+          incomingIssuedAt: parsed.issuedAt,
+          incomingStatus: receiptStatus,
+          knownSourceRevisions: new Set(chainReceipts.map(row => row.source_revision)),
+          supersedesSourceRevision: parsed.supersedesSourceRevision,
+        })
+
+        if (outOfOrder.stale) {
+          this.#commands.recordAuditEventInCurrentTransaction(
+            input.context,
+            'evidence.external-report.ingest.stale-ignored',
+            {
+              fillerReportNo: parsed.fillerReportNo,
+              headReceiptId: head.receipt_id,
+              headSourceIssuedAt: head.source_issued_at,
+              headSourceRevision: head.source_revision,
+              incomingIssuedAt: parsed.issuedAt ?? null,
+              incomingSourceRevision: effectiveSourceRevision,
+              ingestionChannel: parsed.ingestionChannel,
+              reason: outOfOrder.reason,
+              sourceSystem: parsed.sourceSystem,
+            },
+            'success',
+            {
+              action: 'E',
+              details: [
+                { type: 'reason', value: outOfOrder.reason },
+                { type: 'incomingSourceRevision', value: effectiveSourceRevision },
+                { type: 'headSourceRevision', value: head.source_revision },
+                { type: 'headReceiptId', value: head.receipt_id },
+              ],
+              entityReference: `DiagnosticReport/${head.diagnostic_report_id}`,
+              entityRole: 'stale-revision-ignored',
+            },
+          )
+          const mappedHead = mapReceiptRow(head)
+          return {
+            data: {
+              outcome: 'stale-ignored',
+              ingested: false,
+              acknowledged: true,
+              receipt: null,
+              headReceipt: mappedHead,
+              diagnosticReportId: mappedHead.diagnosticReportId,
+              diagnosticReportVersion: mappedHead.diagnosticReportVersion,
+              documentReferenceId: null,
+              observationIds: [],
+              orphanQueued: false,
+              reason: `乱序晚到报告不入链（${outOfOrder.reason}），已记审计并确认游标前进`,
+              identityCandidate: null,
+            },
+            effects: [],
+          }
+        }
+      }
+
+      // 6. Write FHIR R5 Observation(s), optional DocumentReference, and DiagnosticReport (v1 or next version).
+      const effects: CommandEffect[] = []
+      const effectiveServiceRequestId = resolvedServiceRequestId ?? head?.service_request_id ?? null
+      const categoryMeta = fhirCategoryForExternalReport(parsed.category)
+
+      const observationIds: string[] = []
+      for (const item of parsed.observations) {
+        const obsId = `ext-obs-${uuidv7()}`
+        const obsStatus = receiptStatus === 'entered-in-error' ? 'entered-in-error' : item.status
+        const obsResource = fhirResourceSchema.parse({
+          resourceType: 'Observation',
+          id: obsId,
+          status: obsStatus,
+          category: [{
+            coding: [{
+              code: categoryMeta.obsCode,
+              system: 'http://terminology.hl7.org/CodeSystem/observation-category',
+            }],
+          }],
+          code: {
+            coding: [{
+              code: item.code,
+              display: item.display,
+              system: item.codeSystem ?? (parsed.category === 'laboratory' ? 'http://loinc.org' : 'urn:clinmesh:external-report'),
+            }],
+            text: item.display,
+          },
+          subject: { reference: `Patient/${resolvedPatientId}` },
+          ...(resolvedEncounterId === undefined ? {} : { encounter: { reference: `Encounter/${resolvedEncounterId}` } }),
+          ...(effectiveServiceRequestId === null ? {} : { basedOn: [{ reference: `ServiceRequest/${effectiveServiceRequestId}` }] }),
+          effectiveDateTime: item.effectiveAt ?? parsed.effectiveAt ?? parsed.issuedAt ?? now,
+          issued: parsed.issuedAt ?? now,
+          ...(item.valueQuantity === undefined
+            ? {}
+            : {
+                valueQuantity: {
+                  value: item.valueQuantity.value,
+                  ...(item.valueQuantity.unit === undefined
+                    ? {}
+                    : { unit: item.valueQuantity.unit, code: item.valueQuantity.unit }),
+                },
+              }),
+          ...(item.valueString === undefined ? {} : { valueString: item.valueString }),
+          ...(item.valueBoolean === undefined ? {} : { valueBoolean: item.valueBoolean }),
+          ...(item.valueCodeableConcept === undefined
+            ? {}
+            : {
+                valueCodeableConcept: {
+                  coding: [{
+                    code: item.valueCodeableConcept.code,
+                    display: item.valueCodeableConcept.display,
+                    ...(item.valueCodeableConcept.system === undefined
+                      ? {}
+                      : { system: item.valueCodeableConcept.system }),
+                  }],
+                  text: item.valueCodeableConcept.display,
+                },
+              }),
+          ...(item.interpretation === undefined
+            ? {}
+            : {
+                interpretation: [{
+                  coding: [{ code: item.interpretation }],
+                  text: item.interpretation,
+                }],
+              }),
+          ...(item.referenceRangeText === undefined
+            ? {}
+            : { referenceRange: [{ text: item.referenceRangeText }] }),
+          ...(item.bodySite === undefined
+            ? {}
+            : {
+                bodySite: {
+                  coding: [{
+                    code: item.bodySite.code,
+                    display: item.bodySite.display,
+                    ...(item.bodySite.system === undefined ? {} : { system: item.bodySite.system }),
+                  }],
+                  text: item.bodySite.display,
+                },
+              }),
+        })
+        const committedObs = this.#fhir.create(input.context, obsResource)
+        observationIds.push(committedObs.id)
+        effects.push({
+          kind: 'created',
+          reference: `Observation/${committedObs.id}`,
+          versionId: committedObs.meta?.versionId ?? '1',
+        })
+      }
+
+      let documentReferenceId: string | null = null
+      if (parsed.documentReference !== undefined) {
+        const docId = parsed.documentReference.documentId ?? `ext-doc-${uuidv7()}`
+        const docResource = fhirResourceSchema.parse({
+          resourceType: 'DocumentReference',
+          id: docId,
+          status: receiptStatus === 'entered-in-error' ? 'entered-in-error' : 'current',
+          subject: { reference: `Patient/${resolvedPatientId}` },
+          ...(resolvedEncounterId === undefined ? {} : { context: [{ reference: `Encounter/${resolvedEncounterId}` }] }),
+          date: parsed.documentReference.createdAt ?? parsed.issuedAt ?? now,
+          description: parsed.documentReference.description ?? parsed.documentReference.title,
+          content: [{
+            attachment: {
+              contentType: parsed.documentReference.contentType,
+              title: parsed.documentReference.title,
+              ...(parsed.documentReference.url === undefined ? {} : { url: parsed.documentReference.url }),
+              ...(parsed.documentReference.size === undefined ? {} : { size: parsed.documentReference.size }),
+              ...(parsed.documentReference.hashSha256 === undefined
+                ? {}
+                : { hash: Buffer.from(parsed.documentReference.hashSha256, 'hex').toString('base64') }),
+            },
+          }],
+        })
+        const existingDoc = this.#fhir.tryRead(input.context, 'DocumentReference', docId)
+        const committedDoc = existingDoc === undefined
+          ? this.#fhir.create(input.context, docResource)
+          : this.#fhir.update(input.context, docResource, existingDoc.meta?.versionId ?? '1')
+        documentReferenceId = committedDoc.id
+        effects.push({
+          kind: existingDoc === undefined ? 'created' : 'updated',
+          reference: `DocumentReference/${committedDoc.id}`,
+          versionId: committedDoc.meta?.versionId ?? '1',
+        })
+      }
+
+      const diagnosticReportId = head?.diagnostic_report_id ?? `ext-dr-${uuidv7()}`
+      const reportResource = fhirResourceSchema.parse({
+        resourceType: 'DiagnosticReport',
+        id: diagnosticReportId,
+        identifier: [{
+          system: `urn:clinmesh:external-report:${parsed.ingestionChannel}:${parsed.sourceSystem}`,
+          value: parsed.fillerReportNo,
+        }],
+        status: receiptStatus,
+        category: [{
+          coding: [{
+            code: categoryMeta.drCode,
+            display: categoryMeta.drDisplay,
+            system: 'http://terminology.hl7.org/CodeSystem/v2-0074',
+          }],
+        }],
+        code: parsed.reportCode === undefined
+          ? {
+              coding: [{
+                code: `${parsed.category}-report`,
+                display: categoryMeta.defaultReportDisplay,
+                system: 'urn:clinmesh:external-report',
+              }],
+              text: categoryMeta.defaultReportDisplay,
+            }
+          : {
+              coding: [{
+                code: parsed.reportCode.code,
+                display: parsed.reportCode.display,
+                system: parsed.reportCode.system ?? 'urn:clinmesh:external-report',
+              }],
+              text: parsed.reportCode.display,
+            },
+        subject: { reference: `Patient/${resolvedPatientId}` },
+        ...(resolvedEncounterId === undefined ? {} : { encounter: { reference: `Encounter/${resolvedEncounterId}` } }),
+        ...(effectiveServiceRequestId === null ? {} : { basedOn: [{ reference: `ServiceRequest/${effectiveServiceRequestId}` }] }),
+        effectiveDateTime: parsed.effectiveAt ?? parsed.issuedAt ?? now,
+        issued: parsed.issuedAt ?? now,
+        ...(observationIds.length > 0
+          ? { result: observationIds.map(id => ({ reference: `Observation/${id}` })) }
+          : {}),
+        ...(parsed.conclusionText === undefined ? {} : { conclusion: parsed.conclusionText }),
+      })
+
+      const committedReport = head === undefined
+        ? this.#fhir.create(input.context, reportResource)
+        : this.#fhir.update(input.context, reportResource, String(head.diagnostic_report_version))
+      const diagnosticReportVersion = Number.parseInt(committedReport.meta?.versionId ?? '1', 10)
+      effects.push({
+        kind: head === undefined ? 'created' : 'updated',
+        reference: `DiagnosticReport/${committedReport.id}`,
+        versionId: String(diagnosticReportVersion),
+      })
+
+      const receiptId = uuidv7()
+      this.#evidence.insertExternalReportReceipt(input.context, {
+        contentSha256,
+        diagnosticReportId: committedReport.id,
+        diagnosticReportVersion,
+        fillerReportNo: parsed.fillerReportNo,
+        ingestionChannel: parsed.ingestionChannel,
+        patientId: resolvedPatientId,
+        receiptId,
+        receivedAt: now,
+        reportStatus: receiptStatus,
+        serviceRequestId: effectiveServiceRequestId,
+        sourceIssuedAt: parsed.issuedAt ?? null,
+        sourceRevision: effectiveSourceRevision,
+        sourceSystem: parsed.sourceSystem,
+        supersedesReceiptId: head?.receipt_id ?? null,
+      })
+
+      const receipt = externalReportReceiptSchema.parse({
+        receiptId,
+        patientId: resolvedPatientId,
+        ingestionChannel: parsed.ingestionChannel,
+        sourceSystem: parsed.sourceSystem,
+        fillerReportNo: parsed.fillerReportNo,
+        sourceRevision: effectiveSourceRevision,
+        reportStatus: receiptStatus,
+        diagnosticReportId: committedReport.id,
+        diagnosticReportVersion,
+        serviceRequestId: effectiveServiceRequestId,
+        supersedesReceiptId: head?.receipt_id ?? null,
+        contentSha256,
+        sourceIssuedAt: parsed.issuedAt ?? null,
+        receivedAt: now,
+        orphanQueued: isOrphanQueueEligible(parsed.ingestionChannel, effectiveServiceRequestId),
+      })
+
+      effects.push({
+        kind: 'created',
+        reference: `ExternalReportReceipt/${receiptId}`,
+        versionId: String(diagnosticReportVersion),
+      })
+
+      return {
+        data: {
+          outcome: head === undefined ? 'created' : 'superseded',
+          ingested: true,
+          acknowledged: true,
+          receipt,
+          headReceipt: head === undefined ? null : mapReceiptRow(head),
+          diagnosticReportId: committedReport.id,
+          diagnosticReportVersion,
+          documentReferenceId,
+          observationIds,
+          orphanQueued: receipt.orphanQueued,
+          reason: null,
+          identityCandidate: null,
+        },
+        effects,
+      }
+    })
+  }
+
+  /**
+   * Typed inbound adapter entry point bridging W2-10 `DiagnosticReportFeedEnvelope`
+   * directly into `evidence.external-report.ingest` for W2-11 kernel inbound pipeline wiring.
+   */
+  ingestFromDiagnosticReportFeed(input: {
+    readonly context: ActorContext
+    readonly envelope: DiagnosticReportFeedEnvelope
+    readonly idempotencyKey?: string | undefined
+  }): IngestExternalReportResponse {
+    if (input.envelope.eventKind !== 'event') {
+      throw new ExternalReportIngestionError(
+        'INVALID_FEED_ENVELOPE',
+        `Expected diagnostic-report-feed event envelope, received "${input.envelope.eventKind}"`,
+        400,
+      )
+    }
+    const { payload, revision } = input.envelope
+    const body: IngestExternalReportInput = ingestExternalReportInputSchema.parse({
+      category: payload.category,
+      ...(payload.conclusionText === undefined ? {} : { conclusionText: payload.conclusionText }),
+      ...(payload.externalEncounterId === undefined ? {} : { encounterId: payload.externalEncounterId }),
+      externalPatientId: payload.externalPatientId,
+      fillerReportNo: payload.fillerReportNo,
+      ingestionChannel: 'diagnostic-report-feed',
+      ...(payload.issuedAt ?? revision?.sourceIssuedAt
+        ? { issuedAt: payload.issuedAt ?? revision?.sourceIssuedAt }
+        : {}),
+      observations: payload.observations.map(item => ({
+        code: item.code,
+        ...(item.codeSystem === undefined ? {} : { codeSystem: item.codeSystem }),
+        display: item.display,
+        ...(item.interpretation === undefined ? {} : { interpretation: item.interpretation }),
+        ...(item.observationId === undefined ? {} : { observationId: item.observationId }),
+        ...(item.referenceRangeText === undefined ? {} : { referenceRangeText: item.referenceRangeText }),
+        status: item.status,
+        ...(item.valueQuantity === undefined ? {} : { valueQuantity: item.valueQuantity }),
+        ...(item.valueString === undefined ? {} : { valueString: item.valueString }),
+      })),
+      ...(payload.placerOrderNo === undefined ? {} : { placerOrderNo: payload.placerOrderNo }),
+      reportStatus: payload.reportStatus,
+      ...(payload.serviceRequestId === undefined ? {} : { serviceRequestId: payload.serviceRequestId }),
+      ...(payload.sourceRevision ?? revision?.sourceRevision
+        ? { sourceRevision: payload.sourceRevision ?? revision?.sourceRevision }
+        : {}),
+      sourceSystem: payload.sourceSystem,
+      ...(payload.supersedesSourceRevision ?? revision?.supersedesSourceRevision
+        ? { supersedesSourceRevision: payload.supersedesSourceRevision ?? revision?.supersedesSourceRevision }
+        : {}),
+    })
+
+    const contentSha256 = computeExternalReportContentSha256(body)
+    const effectiveRevision = resolveExternalReportSourceRevision(body.sourceRevision, contentSha256)
+    const idempotencyKey = input.idempotencyKey
+      ?? `feed:${body.sourceSystem}:${body.fillerReportNo}:${effectiveRevision}:${contentSha256}`
+
+    return this.ingestExternalReport({
+      body,
+      context: input.context,
+      idempotencyKey,
+    })
+  }
+
+  listExternalReportReceipts(
+    context: ActorContext,
+    rawQuery: ListExternalReportReceiptsQuery = {},
+  ): ListExternalReportReceiptsResponse {
+    const query = listExternalReportReceiptsQuerySchema.parse(rawQuery)
+    try {
+      if (!LIST_ALLOWED_ROLES.has(context.roleCode)) {
+        throw new ExternalReportIngestionError(
+          'ROLE_NOT_ALLOWED',
+          `Role "${context.roleCode}" cannot query external report receipts`,
+          403,
+        )
+      }
+      const rows = this.#evidence.listExternalReportReceipts(context, query)
+      const orphanCount = this.#evidence.countActiveOrphanExternalReportReceipts(context)
+      const response = listExternalReportReceiptsResponseSchema.parse({
+        items: rows.map(mapReceiptRow),
+        orphanCount,
+        totalCount: rows.length,
+      })
+      this.#commands.auditRead(context, 'evidence.external-report.list', query, 'success')
+      return response
+    } catch (error) {
+      try {
+        this.#commands.auditRead(context, 'evidence.external-report.list', query, 'failed')
+      } catch {
+        /* preserve original error */
+      }
+      throw error
+    }
+  }
+
+  #assertIngestAuthorized(context: ActorContext, category: ExternalReportCategory): void {
+    const actorKind = resolveActorKind(context)
+    if (actorKind === 'system') {
+      const requiredRole = expectedSystemRoleForReportCategory(category)
+      if (context.roleCode !== requiredRole) {
+        throw new ExternalReportIngestionError(
+          'ROLE_NOT_ALLOWED',
+          `报告类别 "${category}" 必须由系统主体 "${requiredRole}" 入账，当前主体角色为 "${context.roleCode}"`,
+          403,
+        )
+      }
+      return
+    }
+    if (actorKind === 'human') {
+      if (context.roleCode !== 'administrator') {
+        throw new ExternalReportIngestionError(
+          'ROLE_NOT_ALLOWED',
+          `Role "${context.roleCode}" is not allowed to ingest external reports`,
+          403,
+        )
+      }
+      return
+    }
+    throw new ExternalReportIngestionError(
+      'OPERATION_IDENTITY_NOT_ALLOWED',
+      'Agent identity cannot execute evidence.external-report.ingest directly',
+      403,
+    )
+  }
+
+  #resolveOrQuarantinePatient(
+    context: ActorContext,
+    input: IngestExternalReportInput,
+    effectiveSourceRevision: string,
+    now: string,
+  ):
+    | { readonly status: 'matched'; readonly patientId: string }
+    | {
+        readonly status: 'quarantined'
+        readonly candidate: PatientIdentityCandidate
+        readonly effects: CommandEffect[]
+      } {
+    if (input.patientRef !== undefined) {
+      const localPatients = this.#loadLocalPatientIndex(context)
+      const slugSourceSystem = normalizeSlug(input.sourceSystem)
+      const batchId = `ext-rpt:${slugSourceSystem}:${input.fillerReportNo}:${effectiveSourceRevision.slice(0, 16)}`
+      const candidateId = uuidv7()
+      const matched = matchSourcePatientIdentity({
+        batchId,
+        candidateId,
+        confidenceThreshold: DEFAULT_PATIENT_MATCH_CONFIDENCE_THRESHOLD,
+        localPatients,
+        patientPayload: input.patientRef,
+        sourceSystemId: slugSourceSystem,
+      })
+
+      const explicitPatientMismatch = input.patientId !== undefined
+        && matched.matchedLocalPatientId !== null
+        && input.patientId !== matched.matchedLocalPatientId
+
+      if (
+        matched.resolutionStatus === 'auto-matched'
+        && matched.matchedLocalPatientId !== null
+        && !explicitPatientMismatch
+      ) {
+        return { status: 'matched', patientId: matched.matchedLocalPatientId }
+      }
+
+      const quarantineCandidate: PatientIdentityCandidate = explicitPatientMismatch
+        ? {
+            ...matched,
+            decision: 'quarantined',
+            matchedLocalPatientId: null,
+            mismatchReasons: [...new Set([...matched.mismatchReasons, 'explicit-patient-id-conflict'])],
+            resolutionStatus: 'pending-review',
+          }
+        : matched
+
+      const existingBatch = this.#evidence.findLocalIngestionBatch(context, batchId)
+      if (existingBatch === undefined) {
+        this.#evidence.insertLocalIngestionBatch(context, {
+          batchId,
+          createdAt: now,
+          expectedCount: 1,
+          hospitalId: DEFAULT_LOCAL_INGESTION_HOSPITAL_ID,
+          sourceSystemId: slugSourceSystem,
+        })
+      }
+
+      const existingQuarantine = this.#evidence.findLocalIngestionQuarantineByExternalKey(
+        context,
+        batchId,
+        slugSourceSystem,
+        input.patientRef.externalPatientId,
+      )
+      let finalCandidate = quarantineCandidate
+      const effects: CommandEffect[] = []
+      if (existingQuarantine === undefined) {
+        this.#evidence.insertLocalIngestionQuarantine(context, {
+          batchId,
+          candidateId: quarantineCandidate.candidateId,
+          confidenceScore: quarantineCandidate.confidenceScore,
+          createdAt: now,
+          decision: quarantineCandidate.decision,
+          externalPatientId: input.patientRef.externalPatientId,
+          mismatchReasonsJson: JSON.stringify(quarantineCandidate.mismatchReasons),
+          note: quarantineCandidate.auditNote,
+          patientPayloadJson: JSON.stringify(quarantineCandidate.patientPayload),
+          resolutionStatus: quarantineCandidate.resolutionStatus,
+          resolvedAt: quarantineCandidate.resolvedAt,
+          resolvedByActorId: quarantineCandidate.resolvedByActorId,
+          resolvedByPractitionerId: null,
+          sourceSystemId: slugSourceSystem,
+          targetPatientId: quarantineCandidate.matchedLocalPatientId,
+          threshold: quarantineCandidate.confidenceThreshold,
+        })
+        effects.push({
+          kind: 'created',
+          reference: `IdentityQuarantine/${quarantineCandidate.candidateId}`,
+          versionId: '1',
+        })
+      } else {
+        finalCandidate = {
+          ...quarantineCandidate,
+          candidateId: existingQuarantine.candidate_id,
+        }
+      }
+
+      return {
+        candidate: finalCandidate,
+        effects,
+        status: 'quarantined',
+      }
+    }
+
+    if (input.patientId !== undefined) {
+      if (this.#fhir.exists(context, 'Patient', input.patientId)) {
+        return { status: 'matched', patientId: input.patientId }
+      }
+    }
+
+    if (input.externalPatientId !== undefined) {
+      const slugSourceSystem = normalizeSlug(input.sourceSystem)
+      const linked = this.#evidence.listLinkedExternalPatientIds(context).find(
+        row =>
+          (row.source_system_id === input.sourceSystem || row.source_system_id === slugSourceSystem)
+          && row.external_patient_id === input.externalPatientId,
+      )
+      if (linked !== undefined && this.#fhir.exists(context, 'Patient', linked.target_patient_id)) {
+        return { status: 'matched', patientId: linked.target_patient_id }
+      }
+      if (this.#fhir.exists(context, 'Patient', input.externalPatientId)) {
+        return { status: 'matched', patientId: input.externalPatientId }
+      }
+      const matchedByIdentifier = this.#fhir.searchAll(
+        context,
+        'Patient',
+        new URLSearchParams({ identifier: input.externalPatientId }),
+      )
+      if (matchedByIdentifier.length === 1 && matchedByIdentifier[0] !== undefined) {
+        return { status: 'matched', patientId: matchedByIdentifier[0].id }
+      }
+    }
+
+    throw new ExternalReportPatientUnmatchedError(
+      `外部报告 ${input.sourceSystem}/${input.fillerReportNo} 无法匹配本地有效患者`,
+      {
+        deadLetterFailureKind: 'patient-unmatched',
+        ...(input.externalPatientId === undefined ? {} : { externalPatientId: input.externalPatientId }),
+        fillerReportNo: input.fillerReportNo,
+        ingestionChannel: input.ingestionChannel,
+        ...(input.patientId === undefined ? {} : { patientId: input.patientId }),
+        shouldDeadLetter: input.ingestionChannel === 'diagnostic-report-feed',
+        sourceSystem: input.sourceSystem,
+      },
+    )
+  }
+
+  #validateOptionalServiceRequest(
+    context: RepositoryContext,
+    serviceRequestId: string | undefined,
+    resolvedPatientId: string,
+  ): string | undefined {
+    if (serviceRequestId === undefined) return undefined
+    let srResource: unknown
+    try {
+      srResource = this.#fhir.read(context, 'ServiceRequest', serviceRequestId)
+    } catch (error) {
+      if (error instanceof FhirRepositoryError && error.code === 'NOT_FOUND') {
+        throw new ExternalReportIngestionError(
+          'SERVICE_REQUEST_NOT_FOUND',
+          `ServiceRequest/${serviceRequestId} was not found`,
+          404,
+        )
+      }
+      throw error
+    }
+    const parsedSr = subjectRefSchema.parse(srResource)
+    if (
+      parsedSr.subject?.reference !== undefined
+      && parsedSr.subject.reference !== `Patient/${resolvedPatientId}`
+    ) {
+      throw new ExternalReportIngestionError(
+        'EXTERNAL_REPORT_SERVICE_REQUEST_PATIENT_MISMATCH',
+        `ServiceRequest/${serviceRequestId} belongs to ${parsedSr.subject.reference}, not Patient/${resolvedPatientId}`,
+        409,
+      )
+    }
+    return serviceRequestId
+  }
+
+  #validateOptionalEncounter(
+    context: RepositoryContext,
+    encounterId: string | undefined,
+    resolvedPatientId: string,
+  ): string | undefined {
+    if (encounterId === undefined) return undefined
+    let encResource: unknown
+    try {
+      encResource = this.#fhir.read(context, 'Encounter', encounterId)
+    } catch (error) {
+      if (error instanceof FhirRepositoryError && error.code === 'NOT_FOUND') {
+        throw new ExternalReportIngestionError(
+          'ENCOUNTER_NOT_FOUND',
+          `Encounter/${encounterId} was not found`,
+          404,
+        )
+      }
+      throw error
+    }
+    const parsedEnc = subjectRefSchema.parse(encResource)
+    if (
+      parsedEnc.subject?.reference !== undefined
+      && parsedEnc.subject.reference !== `Patient/${resolvedPatientId}`
+    ) {
+      throw new ExternalReportIngestionError(
+        'EXTERNAL_REPORT_ENCOUNTER_PATIENT_MISMATCH',
+        `Encounter/${encounterId} belongs to ${parsedEnc.subject.reference}, not Patient/${resolvedPatientId}`,
+        409,
+      )
+    }
+    return encounterId
+  }
+
+  #loadLocalPatientIndex(context: RepositoryContext): LocalPatientIndexEntry[] {
+    const linkedRows = this.#evidence.listLinkedExternalPatientIds(context)
+    const linksByPatient = new Map<string, Array<{ sourceSystemId: string; externalPatientId: string }>>()
+    for (const link of linkedRows) {
+      const list = linksByPatient.get(link.target_patient_id)
+      const entry = {
+        externalPatientId: link.external_patient_id,
+        sourceSystemId: link.source_system_id,
+      }
+      if (list) list.push(entry)
+      else linksByPatient.set(link.target_patient_id, [entry])
+    }
+
+    const entries: LocalPatientIndexEntry[] = []
+    const rows = this.#readPort !== undefined
+      ? this.#readPort.listActivePatientRecords(context)
+      : this.#fhir.listActiveByType(context, 'Patient').map(p => ({
+          content_json: JSON.stringify(p),
+          id: p.id,
+        }))
+
+    for (const row of rows) {
+      const demographics = extractPatientDemographics(JSON.parse(row.content_json))
+      if (!demographics.fullName || !demographics.birthDate) continue
+      entries.push({
+        birthDate: demographics.birthDate,
+        fullName: demographics.fullName,
+        linkedExternalIds: linksByPatient.get(row.id) ?? [],
+        localPatientId: row.id,
+        nationalId: demographics.nationalId,
+        phone: demographics.phone,
+      })
+    }
+    return entries
+  }
+}

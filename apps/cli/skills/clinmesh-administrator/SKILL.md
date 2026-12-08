@@ -79,6 +79,20 @@ clinmesh command receipt get --operation-id catalog.concept-mappings.approve --i
 
 常见冲突与恢复：`CONCEPT_MAPPING_PENDING_CONFLICT`（409）表示同映射键已存在待审项；`CONCEPT_MAPPING_REVISION_CONFLICT`（409）表示被取代旧行已非当前生效版本，须刷新列表后重新提出改版；`CONCEPT_MAPPING_STATE_CONFLICT`（409）表示目标记录状态不允许当前流转；传输结果未知时沿原 `operation-id` 与原 `idempotency-key` 先查询 `command receipt get`。
 
+## 外部报告入账与修订链回执（`evidence.external-report.*`）
+
+外院上传（`external-evidence-source`）与院内诊断报告入站流（`diagnostic-report-feed`）统一通过 `evidence.external-report.ingest`（`POST /api/his/v1/evidence/external-reports/ingest`，`risk: 'write'`、`identities: ['human', 'system']`、`worlds: ['sandbox', 'live']`）入账为 FHIR R5 `DiagnosticReport`、`Observation`（及可选 `DocumentReference`），并在 `external_report_receipt` 记录不可覆盖的线性修订链回执；系统主体按报告类别隔离授权（检验 `lis-system`、影像／检查 `ris-system`、病理 `pathology-system`）。
+
+```bash
+clinmesh evidence external-report ingest --input @external-report.json --idempotency-key <key>
+clinmesh evidence external-report list --orphan-only
+clinmesh command receipt get --operation-id evidence.external-report.ingest --idempotency-key <key>
+```
+
+- **幂等与冲突**：按 `(ingestionChannel, sourceSystem, fillerReportNo, sourceRevision)` 判重；未提供 `sourceRevision` 时以规范化报告内容（含 `reportStatus`）的 SHA-256 作为修订号。重复投递返回 `outcome: 'duplicate'`；命中幂等键但内容或状态不一致返回 `409 EXTERNAL_REPORT_IDEMPOTENCY_CONFLICT`（`diagnostic-report-feed` 通道标记为可转 `idempotency-conflict` 死信，`external-evidence-source` 通道直接向调用方返回冲突错误）。
+- **修订链与撤回**：终审后 `amended`、`corrected`、`appended`、`entered-in-error` 各自新增一行回执（`supersedesReceiptId`）及 `DiagnosticReport` 新版本，原版永不覆盖且链不分叉；`cancelled` 与 `unknown` 状态不入账；修订号或签发时间早于当前链头的乱序晚到消息不入链，记审计并返回 `acknowledged: true` 让入站游标正常前进。
+- **孤儿队列与身份隔离**：无关联 `ServiceRequest` 的报告仅在 `diagnostic-report-feed` 通道进入孤儿队列（可用 `clinmesh evidence external-report list --orphan-only` 排查）；外院上传（`external-evidence-source`）不进孤儿队列。患者人口学信息不匹配时转入既有身份隔离队列（`local_ingestion_quarantine`），不落账 `external_report_receipt`。
+
 ## 专病包回归考卷与上线激活门禁
 
 管理员可使用纯机器离线回归考卷与 7 类公共陷阱套件验证任意专病包（零模型调用、零 `Case Truth` 泄漏），并在上线激活前强制执行机器门禁（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：

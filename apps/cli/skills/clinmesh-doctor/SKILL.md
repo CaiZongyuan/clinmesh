@@ -297,3 +297,42 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
   }
 }
 ```
+
+## 患者级临床事实总账与跨期病灶定锚
+
+临床事实总账支持五类主体（`outpatient`、`inpatient`、`patient`、`care-plan`、`diagnostic-closure`）；跨就诊或无单次就诊上下文时可通过 `evidence.patient.clinical-fact-ledger.read`（`GET /api/his/v1/patients/:patientId/clinical-fact-ledger`）按患者读取含 `DiagnosticReport` 修订覆盖链与 `entered-in-error` 立即撤销语义的事实总账（支持 `--subject-kind patient|care-plan|diagnostic-closure` 与 `--as-of`）。
+
+跨期病灶关联（`clinical_finding_link`）用于记录前后两次不同 `Observation` 之间的确认同一病灶（`confirmed-same`）或明确不同病灶（`distinct`）定锚关系。查询入口 `evidence.finding-link.list`（`GET /api/his/v1/patients/:patientId/finding-links`）对医生与管理员开放只读；写入／改判（`evidence.finding-link.record`）与撤销（`evidence.finding-link.revoke`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'` 且 `identities: ['human']`，**仅限执业医生本人（`outpatient-doctor` / `inpatient-doctor`）在工作区确认**，所有智能体与非执业医生角色均会被服务端拒绝（403）。同一对 `Observation`（无论先后顺序）同时最多存在一条 `active` 定锚；改判须传入 `supersedesLinkId`，由服务端在同一事务内先将旧行置为 `superseded` 再插入新 `active` 行。
+
+```bash
+clinmesh evidence patient clinical-fact-ledger get --patient-id <patient-id> --subject-kind patient --as-of 2026-08-24T10:00:00+08:00
+clinmesh evidence finding-link list --patient-id <patient-id>
+clinmesh evidence finding-link record --input @finding-link.json --idempotency-key <key>
+clinmesh evidence finding-link revoke --input @finding-link-revoke.json --idempotency-key <key>
+clinmesh command receipt get --operation-id evidence.finding-link.record --idempotency-key <key>
+```
+
+`finding-link.json` 合成示例（来源引用支持 `DiagnosticReport/<id>` 或 `DocumentReference/<id>`；改判已有定锚时附带 `supersedesLinkId`）：
+
+```json
+{
+  "patientId": "<patient-id>",
+  "bodySiteConceptCode": "44029006",
+  "earlierObservationId": "<earlier-observation-id>",
+  "laterObservationId": "<later-observation-id>",
+  "earlierSourceRef": "DocumentReference/<external-doc-id>",
+  "laterSourceRef": "DiagnosticReport/<local-report-id>",
+  "decision": "confirmed-same",
+  "note": "左肺上叶同一结节 6 个月复查对照，直径由 6mm 增至 8mm"
+}
+```
+
+`finding-link-revoke.json` 合成示例：
+
+```json
+{
+  "patientId": "<patient-id>",
+  "linkId": "<link-id>",
+  "note": "复核薄层重建后确认前后两处结节位于不同肺段，撤销原定锚"
+}
+```

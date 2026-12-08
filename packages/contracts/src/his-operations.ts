@@ -44,6 +44,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'InpatientService',
   'IdentityService',
   'LocalSourceIngestionService',
+  'ClinicalEvidenceService',
 ])
 export const hisOperationSkillSchema = z.enum([
   'clinmesh-administrator',
@@ -694,6 +695,85 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['administrator'],
     summary: 'Create a staff account with mandatory department scope (and mandatory ward for inpatient-doctor/ward-nurse) and issue a one-time 24-hour SHA-256-hashed activation code; human administrator only',
+    version: 1,
+  },
+  {
+    cliPath: ['evidence', 'external-report', 'ingest'],
+    id: 'evidence.external-report.ingest',
+    identities: ['human', 'system'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: 'Ingest an external or diagnostic-feed report into FHIR R5 DiagnosticReport/Observation with linear revision-chain receipts, out-of-order late-arrival auditing, patient identity isolation, and channel-scoped orphan queue classification',
+    version: 1,
+  },
+  {
+    cliPath: ['evidence', 'external-report', 'list'],
+    id: 'evidence.external-report.list',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
+    summary: 'List external report ingestion receipts with optional patient, ServiceRequest, channel, revision-chain, and diagnostic-report-feed orphan-queue filters',
+    version: 1,
+  },
+  {
+    cliPath: ['evidence', 'patient', 'clinical-fact-ledger', 'get'],
+    id: 'evidence.patient.clinical-fact-ledger.read',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'triage-nurse', 'pharmacist', 'administrator'],
+    summary: 'Read the patient-scoped Clinical Fact Ledger (subjectKind: patient, care-plan, or diagnostic-closure) with DiagnosticReport revision coverage and retraction propagation',
+    version: 1,
+  },
+  {
+    cliPath: ['evidence', 'finding-link', 'list'],
+    id: 'evidence.finding-link.list',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['outpatient-doctor', 'inpatient-doctor', 'administrator'],
+    summary: 'List cross-period lesion/finding observation anchors for a patient with optional status, body-site concept, or observation filters',
+    version: 1,
+  },
+  {
+    cliPath: ['evidence', 'finding-link', 'record'],
+    id: 'evidence.finding-link.record',
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: 'Record or atomically supersede a clinician-confirmed cross-period lesion/finding anchor between two distinct Observation resources (licensed human doctor in workspace only; agents and non-doctors rejected)',
+    version: 1,
+  },
+  {
+    cliPath: ['evidence', 'finding-link', 'revoke'],
+    id: 'evidence.finding-link.revoke',
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: 'Revoke an active cross-period lesion/finding anchor (licensed human doctor in workspace only; agents and non-doctors rejected)',
     version: 1,
   },
   {
@@ -3400,6 +3480,12 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'identity-quarantine.confirm-merge': 'clinmesh-registration',
   'identity.staff-account.list': 'clinmesh-administrator',
   'identity.staff-account.create': 'clinmesh-administrator',
+  'evidence.external-report.ingest': 'clinmesh-administrator',
+  'evidence.external-report.list': 'clinmesh-administrator',
+  'evidence.patient.clinical-fact-ledger.read': 'clinmesh-doctor',
+  'evidence.finding-link.list': 'clinmesh-doctor',
+  'evidence.finding-link.record': 'clinmesh-doctor',
+  'evidence.finding-link.revoke': 'clinmesh-doctor',
   'admin.pci-case.prepare': 'clinmesh-administrator',
   'admin.authored-case-pack.read': 'clinmesh-administrator',
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
@@ -3453,6 +3539,9 @@ function handlerOwnerFor(
   if (operation.id.startsWith('inbound.')) return 'InboundReliabilityService'
   if (operation.id.startsWith('identity-quarantine.') || operation.id.startsWith('local-ingestion.')) {
     return 'LocalSourceIngestionService'
+  }
+  if (operation.id.startsWith('evidence.')) {
+    return 'ClinicalEvidenceService'
   }
   return 'WorkflowService'
 }
@@ -3539,6 +3628,12 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'local-ingestion.batch.ingest': 'clinical-evidence',
   'identity-quarantine.list': 'clinical-evidence',
   'identity-quarantine.confirm-merge': 'clinical-evidence',
+  'evidence.external-report.ingest': 'clinical-evidence',
+  'evidence.external-report.list': 'clinical-evidence',
+  'evidence.patient.clinical-fact-ledger.read': 'clinical-evidence',
+  'evidence.finding-link.list': 'clinical-evidence',
+  'evidence.finding-link.record': 'clinical-evidence',
+  'evidence.finding-link.revoke': 'clinical-evidence',
   'doctor.case.clinical-fact-ledger.read': 'clinical-evidence',
   'doctor.case.clinical-fact-verification.record': 'clinical-evidence',
   'doctor.case.disease-packs.read': 'clinical-evidence',

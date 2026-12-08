@@ -58,7 +58,20 @@ import {
   inpatientClinicalFactVerificationInputSchema,
   outpatientClinicalFactLedgerQuerySchema,
   outpatientClinicalFactVerificationInputSchema,
+  patientClinicalFactLedgerQuerySchema,
 } from './clinical-fact-ledger.ts'
+import {
+  ingestExternalReportInputSchema,
+  ingestExternalReportResponseSchema,
+  listClinicalFindingLinksInputSchema,
+  listClinicalFindingLinksResponseSchema,
+  listExternalReportReceiptsQuerySchema,
+  listExternalReportReceiptsResponseSchema,
+  recordClinicalFindingLinkInputSchema,
+  recordClinicalFindingLinkResponseSchema,
+  revokeClinicalFindingLinkInputSchema,
+  revokeClinicalFindingLinkResponseSchema,
+} from './external-reports.ts'
 import {
   confirmIdentityQuarantineMergeInputSchema,
   confirmIdentityQuarantineMergeResponseSchema,
@@ -1573,6 +1586,72 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity-quarantine.confirm-merge',
     input: confirmIdentityQuarantineMergeInputSchema,
     output: confirmIdentityQuarantineMergeResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/evidence/external-reports/ingest',
+      encodeBody: (raw) => {
+        const input = ingestExternalReportInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.external-report.ingest',
+    input: ingestExternalReportInputSchema,
+    output: ingestExternalReportResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/evidence/external-reports',
+    },
+    id: 'evidence.external-report.list',
+    input: listExternalReportReceiptsQuerySchema,
+    output: listExternalReportReceiptsResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/patients/:patientId/clinical-fact-ledger',
+    },
+    id: 'evidence.patient.clinical-fact-ledger.read',
+    input: patientClinicalFactLedgerQuerySchema,
+    output: clinicalFactLedgerSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/patients/:patientId/finding-links',
+    },
+    id: 'evidence.finding-link.list',
+    input: listClinicalFindingLinksInputSchema,
+    output: listClinicalFindingLinksResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/patients/:patientId/finding-links',
+      encodeBody: (raw) => {
+        const { patientId: _patientId, ...input } = recordClinicalFindingLinkInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.finding-link.record',
+    input: recordClinicalFindingLinkInputSchema,
+    output: recordClinicalFindingLinkResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/patients/:patientId/finding-links/:linkId/revoke',
+      encodeBody: (raw) => {
+        const { patientId: _patientId, linkId: _linkId, ...input } = revokeClinicalFindingLinkInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.finding-link.revoke',
+    input: revokeClinicalFindingLinkInputSchema,
+    output: revokeClinicalFindingLinkResponseSchema,
   },
   {
     http: {

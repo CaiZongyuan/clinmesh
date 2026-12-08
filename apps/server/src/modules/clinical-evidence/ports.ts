@@ -1,8 +1,22 @@
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
+  ClinicalFactSubjectKind,
+  PatientClinicalFactSubjectKind,
   RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
+import type {
+  IngestExternalReportInput,
+  IngestExternalReportResponse,
+  ListClinicalFindingLinksQuery,
+  ListClinicalFindingLinksResponse,
+  ListExternalReportReceiptsQuery,
+  ListExternalReportReceiptsResponse,
+  RecordClinicalFindingLinkBody,
+  RecordClinicalFindingLinkResponse,
+  RevokeClinicalFindingLinkBody,
+  RevokeClinicalFindingLinkResponse,
+} from '@clinmesh/contracts/external-reports'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type {
@@ -24,6 +38,7 @@ import type {
 } from '@clinmesh/contracts/local-source-ingestion'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
 import type {
+  DiagnosticReportFeedEnvelope,
   ExternalEvidenceQueryInputContract,
   ExternalEvidenceQueryResultStrict,
   ExternalEvidenceQueryScope,
@@ -49,21 +64,39 @@ import {
 } from './application/guideline-anchor-verifier.ts'
 import {
   ClinicalFactLedgerError,
+  ClinicalFindingLinkError,
   DiseasePackExamGateError,
   DiseasePackRuntimeError,
+  ExternalReportIdempotencyConflictError,
+  ExternalReportIngestionError,
+  ExternalReportPatientUnmatchedError,
   KnowledgePipelineError,
   KnowledgeSemanticError,
   LocalSourceIngestionError,
+  type ExternalReportIdempotencyConflictDetails,
+  type ExternalReportPatientUnmatchedDetails,
 } from './domain/errors.ts'
+import {
+  expectedSystemActorIdForReportCategory,
+  expectedSystemRoleForReportCategory,
+} from './domain/external-report-rules.ts'
 
 export {
   ClinicalFactLedgerError,
+  ClinicalFindingLinkError,
   DiseasePackExamGateError,
   DiseasePackRuntimeError,
+  ExternalReportIdempotencyConflictError,
+  ExternalReportIngestionError,
+  ExternalReportPatientUnmatchedError,
   KnowledgePipelineError,
   KnowledgeSemanticError,
   LocalSourceIngestionError,
   createRequestScopedPassageVerifier,
+  expectedSystemActorIdForReportCategory,
+  expectedSystemRoleForReportCategory,
+  type ExternalReportIdempotencyConflictDetails,
+  type ExternalReportPatientUnmatchedDetails,
   type RequestGuidelineReadCache,
 }
 
@@ -350,7 +383,7 @@ export interface EphemeralExamScorerDeps {
   readonly factLedger: {
     buildInternalLedger(
       context: ActorContext,
-      subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+      subject: { readonly id: string; readonly kind: ClinicalFactSubjectKind; readonly patientId: string },
       options?: {
         readonly asOf?: string | undefined
         readonly categories?: readonly ClinicalFactCategory[] | undefined
@@ -432,7 +465,7 @@ export interface ClinicalEvidenceFactLedgerPort {
   ): Set<string>
   buildInternalLedger(
     context: ActorContext,
-    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    subject: { readonly id: string; readonly kind: ClinicalFactSubjectKind; readonly patientId: string },
     options?: {
       readonly asOf?: string | undefined
       readonly categories?: readonly ClinicalFactCategory[] | undefined
@@ -513,7 +546,49 @@ export interface ClinicalEvidenceFactQueryFilter {
   readonly itemCodes?: readonly string[] | undefined
 }
 
+export interface ClinicalEvidencePatientFactQueryFilter extends ClinicalEvidenceFactQueryFilter {
+  readonly subjectId?: string | undefined
+  readonly subjectKind?: PatientClinicalFactSubjectKind | undefined
+}
+
 export interface ClinicalEvidenceRouterPort {
+  readPatientClinicalFactLedger(
+    context: ActorContext,
+    patientId: string,
+    filter: ClinicalEvidencePatientFactQueryFilter,
+  ): ClinicalFactLedger
+  ingestExternalReport(input: {
+    readonly context: ActorContext
+    readonly body: IngestExternalReportInput
+    readonly idempotencyKey: string
+  }): IngestExternalReportResponse
+  ingestFromDiagnosticReportFeed(input: {
+    readonly context: ActorContext
+    readonly envelope: DiagnosticReportFeedEnvelope
+    readonly idempotencyKey?: string | undefined
+  }): IngestExternalReportResponse
+  listExternalReportReceipts(
+    context: ActorContext,
+    query: ListExternalReportReceiptsQuery,
+  ): ListExternalReportReceiptsResponse
+  listClinicalFindingLinks(
+    context: ActorContext,
+    patientId: string,
+    query: ListClinicalFindingLinksQuery,
+  ): ListClinicalFindingLinksResponse
+  recordClinicalFindingLink(input: {
+    readonly context: ActorContext
+    readonly patientId: string
+    readonly body: RecordClinicalFindingLinkBody
+    readonly idempotencyKey: string
+  }): RecordClinicalFindingLinkResponse
+  revokeClinicalFindingLink(input: {
+    readonly context: ActorContext
+    readonly patientId: string
+    readonly linkId: string
+    readonly body: RevokeClinicalFindingLinkBody
+    readonly idempotencyKey: string
+  }): RevokeClinicalFindingLinkResponse
   readOutpatientClinicalFactLedger(
     context: ActorContext,
     caseId: string,

@@ -61,6 +61,9 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'inbound.backfill.trigger',
     'inbound.dead-letter.retry',
   ],
+  systemInboundEvidenceIngestion: [
+    'evidence.external-report.ingest',
+  ],
 }
 
 const KNOWN_NON_CATALOG_AGENT_TOOLS = new Set([
@@ -202,6 +205,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inpatient.vital-signs.record',
       'inpatient.risk-assessment.record',
       'inpatient.bedside-questionnaire.record',
+      'evidence.finding-link.record',
+      'evidence.finding-link.revoke',
     ]
 
     for (const id of requiredHighRiskIds) {

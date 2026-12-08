@@ -633,6 +633,8 @@ describe('CommandExecutor', () => {
       '0139_hospital-concept-mapping.sql',
       '0140_outpatient-intake-and-payment-policies.sql',
       '0141_inbound-reliability-and-system-background.sql',
+
+      '0142_external-report-receipt-and-finding-link.sql',
     ])
 
     const upgradedResult = executor.execute({

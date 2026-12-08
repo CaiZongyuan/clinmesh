@@ -39,6 +39,12 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'doctor.case.disease-pack-tools.authorize',
   'doctor.case.disease-packs.read',
   'doctor.case.disease-packs.toggle',
+  'evidence.external-report.ingest',
+  'evidence.external-report.list',
+  'evidence.finding-link.list',
+  'evidence.finding-link.record',
+  'evidence.finding-link.revoke',
+  'evidence.patient.clinical-fact-ledger.read',
   'identity-quarantine.confirm-merge',
   'identity-quarantine.list',
   'inpatient.clinical-fact-ledger.read',
@@ -124,11 +130,17 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(270)
+    expect(operations).toHaveLength(276)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/identity/staff-accounts',
       'POST /api/his/v1/identity/staff-accounts',
       'POST /api/his/v1/outpatient/cases/actions/direct-intake',
+      'POST /api/his/v1/evidence/external-reports/ingest',
+      'GET /api/his/v1/evidence/external-reports',
+      'GET /api/his/v1/patients/:patientId/clinical-fact-ledger',
+      'GET /api/his/v1/patients/:patientId/finding-links',
+      'POST /api/his/v1/patients/:patientId/finding-links',
+      'POST /api/his/v1/patients/:patientId/finding-links/:linkId/revoke',
       'GET /api/his/v1/workspace/clock',
       'GET /api/his/v1/admin/deployment-policy',
       'PUT /api/his/v1/admin/deployment-policy',

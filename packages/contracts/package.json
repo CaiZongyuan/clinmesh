@@ -52,6 +52,7 @@
     "./clinical-scores": "./src/clinical-scores.ts",
     "./clinical-quality": "./src/clinical-quality.ts",
     "./clinical-fact-ledger": "./src/clinical-fact-ledger.ts",
+    "./external-reports": "./src/external-reports.ts",
     "./local-source-ingestion": "./src/local-source-ingestion.ts",
     "./disease-pack": "./src/disease-pack.ts",
     "./disease-pack-exam": "./src/disease-pack-exam.ts",

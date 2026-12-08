@@ -3,17 +3,20 @@ import {
   clinicalFactLedgerFilterQuerySchema,
   clinicalFactVerificationResponseSchema,
   DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
+  patientClinicalFactSubjectKindSchema,
   type ClinicalFactCategory,
   type ClinicalFactLedger,
   type ClinicalFactSubjectKind,
   type ClinicalFactVerificationRecord,
   type ClinicalFactVerificationResponse,
+  type PatientClinicalFactSubjectKind,
   type RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import { bedsideQuestionnaireValueInputSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   applyApprovedExactConceptMappingToCandidate,
+  diagnosticReportVersionKey,
   evaluateClinicalFactLedger,
   LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS,
   normalizeBedsideItemCode,
@@ -266,6 +269,15 @@ export interface ClinicalFactLedgerServiceOptions {
 
 const patientSexSchema = z.enum(['male', 'female', 'other', 'unknown'])
 
+const PATIENT_LEDGER_ALLOWED_ROLES = [
+  'outpatient-doctor',
+  'inpatient-doctor',
+  'ward-nurse',
+  'triage-nurse',
+  'pharmacist',
+  'administrator',
+] as const
+
 function parseCommaList(raw: string | readonly string[] | undefined): string[] | undefined {
   if (raw === undefined) return undefined
   const entries = (Array.isArray(raw) ? raw : [raw])
@@ -463,6 +475,50 @@ export class ClinicalFactLedgerService {
     }
   }
 
+  readPatientLedger(
+    context: ActorContext,
+    patientId: string,
+    options?: ClinicalFactLedgerQueryOptions & {
+      readonly subjectKind?: PatientClinicalFactSubjectKind | undefined
+      readonly subjectId?: string | undefined
+    },
+  ): ClinicalFactLedger {
+    const subjectKind = options?.subjectKind === undefined
+      ? 'patient'
+      : patientClinicalFactSubjectKindSchema.parse(options.subjectKind)
+    const subjectId = options?.subjectId ?? patientId
+    const auditInput = {
+      patientId,
+      subjectKind,
+      subjectId,
+      ...(options?.asOf === undefined ? {} : { asOf: options.asOf }),
+      ...(options?.categories === undefined ? {} : { categories: options.categories }),
+      ...(options?.includeSuperseded === undefined ? {} : { includeSuperseded: options.includeSuperseded }),
+      ...(options?.itemCodes === undefined ? {} : { itemCodes: options.itemCodes }),
+    }
+    try {
+      this.#outpatient.assertRole(context, PATIENT_LEDGER_ALLOWED_ROLES)
+      if (!this.#fhir.exists(context, 'Patient', patientId)) {
+        throw new ClinicalFactLedgerError('PATIENT_NOT_FOUND', `Patient/${patientId} was not found`, 404)
+      }
+      const asOf = options?.asOf ?? this.#outpatient.virtualTime(context)
+      const ledger = this.buildInternalLedger(
+        context,
+        { kind: subjectKind, id: subjectId, patientId },
+        { ...options, asOf },
+      )
+      this.#commands.auditRead(context, 'evidence.patient.clinical-fact-ledger.read', auditInput, 'success')
+      return ledger
+    } catch (error) {
+      try {
+        this.#commands.auditRead(context, 'evidence.patient.clinical-fact-ledger.read', auditInput, 'failed')
+      } catch {
+        /* preserve original error */
+      }
+      throw error
+    }
+  }
+
   recordOutpatientVerification(input: {
     context: ActorContext
     caseId: string
@@ -532,7 +588,7 @@ export class ClinicalFactLedgerService {
   #persistVerification(
     transaction: CommandTransaction,
     context: ActorContext,
-    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+    subject: { kind: 'outpatient' | 'inpatient'; id: string; patientId: string },
     body: RecordClinicalFactVerificationBody,
     now: string,
   ) {
@@ -984,6 +1040,36 @@ export class ClinicalFactLedgerService {
       }
     }
 
+    const receiptRows = this.#evidence.listExternalReportReceiptsByPatient(context, patientId)
+    const receiptById = new Map(receiptRows.map(row => [row.receipt_id, row]))
+    const supersedesReportVersionKey: Record<string, string> = {}
+    const sourceSystemIdByReportKey: Record<string, string> = {}
+    const ingestedAtByReportKey: Record<string, string> = {}
+    const institutionScopeByReportKey: Record<string, 'local' | 'external'> = {}
+    for (const row of receiptRows) {
+      const reportKey = diagnosticReportVersionKey(row.diagnostic_report_id, String(row.diagnostic_report_version))
+      sourceSystemIdByReportKey[reportKey] = row.source_system
+      ingestedAtByReportKey[reportKey] = row.received_at
+      institutionScopeByReportKey[reportKey] = row.ingestion_channel === 'external-evidence-source'
+        ? 'external'
+        : 'local'
+      if (row.service_request_id !== null) {
+        const srOrderedAt = orderedAtByRequestRef[`ServiceRequest/${row.service_request_id}`]
+        if (srOrderedAt !== undefined && orderedAtByReportId[row.diagnostic_report_id] === undefined) {
+          orderedAtByReportId[row.diagnostic_report_id] = srOrderedAt
+        }
+      }
+      if (row.supersedes_receipt_id !== null) {
+        const superseded = receiptById.get(row.supersedes_receipt_id)
+        if (superseded !== undefined) {
+          supersedesReportVersionKey[reportKey] = diagnosticReportVersionKey(
+            superseded.diagnostic_report_id,
+            String(superseded.diagnostic_report_version),
+          )
+        }
+      }
+    }
+
     const supersedesObservationId: Record<string, string> = {}
     const vitalRevRows = this.#readPort?.listPatientInpatientVitalRevisions(context, patientId) ?? []
     let prevVitalAdmission: string | null = null
@@ -1034,8 +1120,12 @@ export class ClinicalFactLedgerService {
       specimenLabelById,
       supersedesObservationId,
       supersedesReportId,
+      supersedesReportVersionKey,
       sourceSystemIdByObservationId,
+      sourceSystemIdByReportKey,
       ingestedAtByObservationId,
+      ingestedAtByReportKey,
+      institutionScopeByReportKey,
     })
   }
 
@@ -1098,7 +1188,7 @@ export class ClinicalFactLedgerService {
     const queryResult = this.#externalEvidenceSource.queryPatientEvidence({
       context: { workspaceId: context.workspaceId, epoch: context.epoch },
       scope: 'ingested-only',
-      subject: { kind: 'outpatient', id: patientId, patientId },
+      subject: { kind: 'patient', id: patientId, patientId },
       ...(asOf === undefined ? {} : { asOf }),
     })
     if (queryResult.status !== 'ready') {
@@ -1210,7 +1300,7 @@ export class ClinicalFactLedgerService {
           revisitSourceCaseId = this.#readPort?.findOutpatientCaseSourceId?.(scope, subject.id)
         }
       }
-    } else {
+    } else if (subject.kind === 'inpatient') {
       sourceCaseId = this.#inpatientSubjectResolver?.resolveInpatientSubject(scope, subject.id)?.sourceCaseId
         ?? this.#readPort?.findInpatientAdmissionSourceCaseId(scope, subject.id)
     }

@@ -1,0 +1,1582 @@
+import { randomUUID } from 'node:crypto'
+import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  ingestExternalReportResponseSchema,
+  listClinicalFindingLinksResponseSchema,
+  listExternalReportReceiptsResponseSchema,
+  recordClinicalFindingLinkResponseSchema,
+  revokeClinicalFindingLinkResponseSchema,
+} from '@clinmesh/contracts/external-reports'
+import { capabilityStatementSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
+import { apiErrorSchema } from '@clinmesh/contracts/his'
+import { listIdentityQuarantineResponseSchema } from '@clinmesh/contracts/local-source-ingestion'
+import { Hono } from 'hono'
+import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { createReferenceDiagnosticReportFeedAdapter } from '../src/adapters/index.ts'
+import {
+  backupDatabase,
+  canonicalStateHash,
+  expectedSchemaVersion,
+  restoreDatabase,
+} from '../src/infrastructure/sqlite/database.ts'
+import {
+  CommandExecutor,
+  FhirRepository,
+  InTransactionHookRegistry,
+  ModuleHost,
+  SqliteUnitOfWork,
+  WorkspaceRepository,
+  applyMigrations,
+  createBusinessClock,
+  getTableOwner,
+  getTablesByOwner,
+  openClinMeshDatabase,
+} from '../src/kernel/index.ts'
+import {
+  CLINICAL_EVIDENCE_PORT,
+  ExternalReportIdempotencyConflictError,
+  ExternalReportPatientUnmatchedError,
+  createClinicalEvidenceModule,
+  expectedSystemActorIdForReportCategory,
+  type ClinicalEvidencePort,
+} from '../src/modules/clinical-evidence/index.ts'
+import { createFhirInteropModule } from '../src/modules/fhir-interop/index.ts'
+import {
+  HospitalPackService,
+  ReferenceDataService,
+  SqliteReferenceProvider,
+  createHospitalCatalogModule,
+} from '../src/modules/hospital-catalog/index.ts'
+import {
+  IdentityService,
+  createIdentityModule,
+} from '../src/modules/identity/index.ts'
+
+const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
+const ORIGIN = 'http://localhost'
+const TEST_SECRET = 'w2-12-external-reports-secret-with-at-least-32-chars'
+const TEST_PASSWORD = 'W2-12-Test-Password-2026!'
+
+const auditLogRowSchema = z.object({
+  operation: z.string(),
+  outcome: z.string(),
+})
+
+const bundleEntrySchema = z.object({
+  resourceType: z.literal('Bundle'),
+  entry: z.array(z.object({
+    resource: fhirResourceSchema,
+  })).optional(),
+})
+
+interface RuntimeHarness {
+  readonly app: Hono
+  readonly clinicalEvidence: ClinicalEvidencePort
+  readonly database: ReturnType<typeof openClinMeshDatabase>
+  readonly fhir: FhirRepository
+  readonly identity: IdentityService
+  readonly advanceClock: (iso: string) => void
+  readonly signIn: (email: string) => Promise<string>
+  readonly createPatient: (input: {
+    id: string
+    name: string
+    birthDate: string
+    gender?: 'male' | 'female'
+    nationalId?: string
+    phone?: string
+  }) => string
+  readonly createServiceRequest: (patientId: string, id: string, authoredOn: string) => string
+}
+
+async function bootMinimalRuntime(
+  cleanups: Array<() => Promise<void> | void>,
+  initialIso = '2026-08-24T09:00:00+08:00',
+): Promise<RuntimeHarness> {
+  const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-12-runtime-'))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+  const database = openClinMeshDatabase({
+    busyTimeoutMs: 5_000,
+    databasePath: join(dir, 'clinmesh.sqlite'),
+  })
+  cleanups.push(() => { if (database.driver.open) database.close() })
+  applyMigrations(database)
+
+  let currentIso = initialIso
+  let clockRevision = 1
+  const nowFn = () => new Date(currentIso)
+  const businessClock = createBusinessClock({ mode: 'virtual', database })
+  const inTransactionHooks = new InTransactionHookRegistry({ database })
+  const fhir = new FhirRepository(database, { cursorSecret: TEST_SECRET, now: nowFn })
+  const commands = new CommandExecutor(database, fhir, {
+    businessClock,
+    inTransactionHooks,
+    now: nowFn,
+  })
+  const workspaces = new WorkspaceRepository(database)
+  const unitOfWork = new SqliteUnitOfWork({
+    businessClock,
+    commands,
+    database,
+    fhir,
+    inTransactionHooks,
+    now: nowFn,
+    workspaces,
+  })
+
+  workspaces.install({
+    workspaceId: 'workspace-demo',
+    workspaceName: 'W2-12 Test Workspace',
+    epoch: 'epoch-1',
+    scenarioId: 'w2-12-standalone',
+    scenarioRunId: 'run-1',
+  })
+  businessClock.state.seedEpochState({
+    workspaceId: 'workspace-demo',
+    epoch: 'epoch-1',
+    scenarioRunId: 'run-1',
+    scenarioId: 'w2-12-standalone',
+    deterministicSeed: 756,
+    virtualTime: currentIso,
+    clockRevision,
+    initialStateHash: '0'.repeat(64),
+  })
+
+  const identity = new IdentityService(database, {
+    authBaseUrl: ORIGIN,
+    authSecret: TEST_SECRET,
+    commands,
+    now: nowFn,
+    trustedOrigins: [ORIGIN],
+  })
+  await identity.seedSyntheticAccounts({
+    password: TEST_PASSWORD,
+    workspaceId: 'workspace-demo',
+  })
+
+  const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+  for (const roleSeed of [
+    {
+      locationId: 'location-administrator',
+      locationName: '信息科',
+      practitionerId: 'practitioner-administrator',
+      practitionerName: '合成管理员',
+      roleCode: 'administrator',
+      roleId: 'practitioner-role-administrator',
+    },
+    {
+      locationId: 'location-outpatient-doctor',
+      locationName: '心血管内科门诊',
+      practitionerId: 'practitioner-outpatient-doctor',
+      practitionerName: '合成门诊医生',
+      roleCode: 'outpatient-doctor',
+      roleId: 'practitioner-role-outpatient-doctor',
+    },
+    {
+      locationId: 'ward-general',
+      locationName: '心血管内科病区',
+      practitionerId: 'practitioner-inpatient-doctor',
+      practitionerName: '合成住院医生',
+      roleCode: 'inpatient-doctor',
+      roleId: 'practitioner-role-inpatient-doctor',
+    },
+    {
+      locationId: 'ward-nurse-station',
+      locationName: '病区护士站',
+      practitionerId: 'practitioner-ward-nurse',
+      practitionerName: '合成病区护士',
+      roleCode: 'ward-nurse',
+      roleId: 'practitioner-role-ward-nurse',
+    },
+    {
+      locationId: 'location-pharmacy',
+      locationName: '门诊药房',
+      practitionerId: 'practitioner-pharmacist',
+      practitionerName: '合成药师',
+      roleCode: 'pharmacist',
+      roleId: 'practitioner-role-pharmacist',
+    },
+  ]) {
+    fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Practitioner',
+      id: roleSeed.practitionerId,
+      name: [{ text: roleSeed.practitionerName }],
+    }))
+    fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Location',
+      id: roleSeed.locationId,
+      name: roleSeed.locationName,
+    }))
+    fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'PractitionerRole',
+      id: roleSeed.roleId,
+      active: true,
+      practitioner: { reference: `Practitioner/${roleSeed.practitionerId}` },
+      location: [{ reference: `Location/${roleSeed.locationId}` }],
+      code: [{ coding: [{ code: roleSeed.roleCode, system: 'https://clinmesh.local/roles' }] }],
+    }))
+  }
+
+  const referenceProvider = new SqliteReferenceProvider()
+  const referenceData = new ReferenceDataService()
+  const hospitalCatalog = new HospitalPackService({ referenceProvider })
+
+  // Intentionally boot WITHOUT outpatient / inpatient / diagnostics / case-simulation
+  const host = await ModuleHost.boot({
+    modules: [
+      createIdentityModule({ identity }),
+      createHospitalCatalogModule({
+        hospitalPackService: hospitalCatalog,
+        referenceData,
+      }),
+      createClinicalEvidenceModule({
+        now: nowFn,
+        skipStartupExamVerification: true,
+        tokenSecret: TEST_SECRET,
+      }),
+      createFhirInteropModule(),
+    ],
+    unitOfWork,
+  })
+  cleanups.push(() => host.shutdown())
+
+  const app = new Hono()
+  host.mountRoutes(app)
+  const clinicalEvidence = host.ports.resolve(CLINICAL_EVIDENCE_PORT)
+
+  const signIn = async (email: string): Promise<string> => {
+    const res = await app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ email, password: TEST_PASSWORD }),
+    })
+    expect(res.status, `sign-in failed for ${email}`).toBe(200)
+    return res.headers.getSetCookie().map(c => c.split(';')[0]!).join('; ')
+  }
+
+  const advanceClock = (iso: string) => {
+    currentIso = iso
+    clockRevision += 1
+    database.driver.prepare(`
+      UPDATE scenario_epoch_state
+      SET virtual_time = ?, clock_revision = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1'
+    `).run(iso, clockRevision)
+  }
+
+  const createPatient = (input: {
+    id: string
+    name: string
+    birthDate: string
+    gender?: 'male' | 'female'
+    nationalId?: string
+    phone?: string
+  }): string => {
+    fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Patient',
+      id: input.id,
+      active: true,
+      name: [{ text: input.name }],
+      gender: input.gender ?? 'male',
+      birthDate: input.birthDate,
+      ...(input.nationalId === undefined
+        ? {}
+        : {
+            identifier: [{
+              system: 'urn:oid:1.2.156.112605.1.1',
+              value: input.nationalId,
+            }],
+          }),
+      ...(input.phone === undefined
+        ? {}
+        : {
+            telecom: [{ system: 'phone', value: input.phone }],
+          }),
+    }))
+    return input.id
+  }
+
+  const createServiceRequest = (patientId: string, id: string, authoredOn: string): string => {
+    fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'ServiceRequest',
+      id,
+      status: 'active',
+      intent: 'order',
+      subject: { reference: `Patient/${patientId}` },
+      authoredOn,
+      code: {
+        concept: {
+          coding: [{ code: '2823-3', display: '血清钾', system: 'http://loinc.org' }],
+          text: '血清钾',
+        },
+      },
+    }))
+    return id
+  }
+
+  return {
+    advanceClock,
+    app,
+    clinicalEvidence,
+    createPatient,
+    createServiceRequest,
+    database,
+    fhir,
+    identity,
+    signIn,
+  }
+}
+
+function authedHeaders(cookie: string, idempotencyKey?: string): Record<string, string> {
+  return {
+    'content-type': 'application/json',
+    cookie,
+    origin: ORIGIN,
+    ...(idempotencyKey === undefined ? {} : { 'idempotency-key': idempotencyKey }),
+  }
+}
+
+describe('W2-12 (#756): external report receipts, revision chain, patient fact ledger, DocumentReference & clinical_finding_link', () => {
+  const cleanups: Array<() => Promise<void> | void> = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  it('applies migration 0142 with exact DDL constraints, registers authoritative clinical-evidence ownership, and keeps canonicalStateHash identical across fresh, upgrade, and backup/restore paths', async () => {
+    expect(getTableOwner('external_report_receipt')).toBe('clinical-evidence')
+    expect(getTableOwner('clinical_finding_link')).toBe('clinical-evidence')
+    expect(getTablesByOwner('clinical-evidence')).toContain('external_report_receipt')
+    expect(getTablesByOwner('clinical-evidence')).toContain('clinical_finding_link')
+
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-12-migration-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const targetMigration = '0142_external-report-receipt-and-finding-link.sql'
+    const fixedTimestamp = '2026-12-08T10:00:00.000Z'
+
+    const seedBaseAndW212Rows = (database: ReturnType<typeof openClinMeshDatabase>) => {
+      database.driver.prepare(
+        "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000142' WHERE singleton = 1",
+      ).run()
+      database.driver.prepare(`
+        INSERT INTO workspace (workspace_id, name, active_epoch, policy_version, created_at)
+        VALUES ('ws-0142', 'Migration 0142 Workspace', 'epoch-1', 1, ?)
+      `).run(fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO workspace_epoch (workspace_id, epoch, state, scenario_id, created_at)
+        VALUES ('ws-0142', 'epoch-1', 'active', 'scenario-0142', ?)
+      `).run(fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+        VALUES ('ws-0142', 'actor-doc-1', 'human', 'active', ?)
+      `).run(fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO practitioner_role_binding (
+          workspace_id, practitioner_role_id, practitioner_id, role_code, organization_id, location_id, active
+        ) VALUES ('ws-0142', 'role-1', 'prac-1', 'outpatient-doctor', 'org-1', 'loc-1', 1)
+      `).run()
+    }
+
+    const seedAuthoritativeW212Tables = (database: ReturnType<typeof openClinMeshDatabase>) => {
+      database.driver.prepare(`
+        INSERT INTO external_report_receipt (
+          workspace_id, epoch, receipt_id, patient_id, ingestion_channel, source_system,
+          filler_report_no, source_revision, report_status, diagnostic_report_id,
+          diagnostic_report_version, service_request_id, supersedes_receipt_id,
+          content_sha256, source_issued_at, received_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'rcpt-1', 'pat-1', 'diagnostic-report-feed', 'lis-main',
+          'LIS-001', 'rev-1', 'final', 'dr-1', 1, 'sr-1', NULL,
+          ?, ?, ?
+        )
+      `).run('a'.repeat(64), fixedTimestamp, fixedTimestamp)
+
+      database.driver.prepare(`
+        INSERT INTO external_report_receipt (
+          workspace_id, epoch, receipt_id, patient_id, ingestion_channel, source_system,
+          filler_report_no, source_revision, report_status, diagnostic_report_id,
+          diagnostic_report_version, service_request_id, supersedes_receipt_id,
+          content_sha256, source_issued_at, received_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'rcpt-2', 'pat-1', 'diagnostic-report-feed', 'lis-main',
+          'LIS-001', 'rev-2', 'amended', 'dr-1', 2, 'sr-1', 'rcpt-1',
+          ?, ?, ?
+        )
+      `).run('b'.repeat(64), fixedTimestamp, fixedTimestamp)
+
+      database.driver.prepare(`
+        INSERT INTO clinical_finding_link (
+          workspace_id, epoch, link_id, patient_id, body_site_concept_code,
+          earlier_observation_id, later_observation_id, earlier_source_ref, later_source_ref,
+          decision, status, supersedes_link_id, note,
+          actor_id, practitioner_id, practitioner_role_id, decided_at,
+          revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'lnk-1', 'pat-1', '44029006',
+          'obs-a', 'obs-b', 'DocumentReference/doc-1', 'DiagnosticReport/dr-1',
+          'confirmed-same', 'active', NULL, '左肺上叶结节对照',
+          'actor-doc-1', 'prac-1', 'role-1', ?,
+          NULL, NULL, NULL, ?
+        )
+      `).run(fixedTimestamp, fixedTimestamp)
+    }
+
+    const preDir = join(dir, 'pre-0142')
+    await mkdir(preDir)
+    const preFiles = (await readdir(DRIZZLE_DIR))
+      .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file) && file < targetMigration)
+      .toSorted()
+    await Promise.all(preFiles.map(file => copyFile(join(DRIZZLE_DIR, file), join(preDir, file))))
+
+    // Path 1: Fresh database + strict DDL constraint verification
+    const freshPath = join(dir, 'fresh.sqlite')
+    const freshDb = openClinMeshDatabase({ databasePath: freshPath, busyTimeoutMs: 5_000 })
+    cleanups.push(() => { if (freshDb.driver.open) freshDb.close() })
+    const freshResult = applyMigrations(freshDb)
+    expect(freshResult.applied).toContain(targetMigration)
+    expect(freshResult.schemaVersion).toBe(expectedSchemaVersion())
+    seedBaseAndW212Rows(freshDb)
+    seedAuthoritativeW212Tables(freshDb)
+    const freshHash = canonicalStateHash(freshDb)
+
+    // Verify CHECK & UNIQUE constraints directly on SQLite DDL
+    // 1. external_report_receipt rejects cancelled / unknown
+    for (const forbiddenStatus of ['cancelled', 'unknown']) {
+      expect(() => {
+        freshDb.driver.prepare(`
+          INSERT INTO external_report_receipt (
+            workspace_id, epoch, receipt_id, patient_id, ingestion_channel, source_system,
+            filler_report_no, source_revision, report_status, diagnostic_report_id,
+            diagnostic_report_version, service_request_id, supersedes_receipt_id,
+            content_sha256, source_issued_at, received_at
+          ) VALUES (
+            'ws-0142', 'epoch-1', ?, 'pat-1', 'diagnostic-report-feed', 'lis-main',
+            'LIS-FORBID', 'rev-1', ?, 'dr-forbid', 1, NULL, NULL,
+            ?, ?, ?
+          )
+        `).run(`rcpt-${forbiddenStatus}`, forbiddenStatus, 'c'.repeat(64), fixedTimestamp, fixedTimestamp)
+      }).toThrow(/CHECK constraint failed/)
+    }
+    // 2. external_report_receipt rejects self-supersede
+    expect(() => {
+      freshDb.driver.prepare(`
+        INSERT INTO external_report_receipt (
+          workspace_id, epoch, receipt_id, patient_id, ingestion_channel, source_system,
+          filler_report_no, source_revision, report_status, diagnostic_report_id,
+          diagnostic_report_version, service_request_id, supersedes_receipt_id,
+          content_sha256, source_issued_at, received_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'rcpt-self', 'pat-1', 'diagnostic-report-feed', 'lis-main',
+          'LIS-SELF', 'rev-1', 'final', 'dr-self', 1, NULL, 'rcpt-self',
+          ?, ?, ?
+        )
+      `).run('d'.repeat(64), fixedTimestamp, fixedTimestamp)
+    }).toThrow(/CHECK constraint failed/)
+    // 3. clinical_finding_link rejects reversed unordered active pair (obs-b, obs-a)
+    expect(() => {
+      freshDb.driver.prepare(`
+        INSERT INTO clinical_finding_link (
+          workspace_id, epoch, link_id, patient_id, body_site_concept_code,
+          earlier_observation_id, later_observation_id, earlier_source_ref, later_source_ref,
+          decision, status, supersedes_link_id, note,
+          actor_id, practitioner_id, practitioner_role_id, decided_at,
+          revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'lnk-rev-dup', 'pat-1', '44029006',
+          'obs-b', 'obs-a', 'DiagnosticReport/dr-1', 'DocumentReference/doc-1',
+          'distinct', 'active', NULL, NULL,
+          'actor-doc-1', 'prac-1', 'role-1', ?,
+          NULL, NULL, NULL, ?
+        )
+      `).run(fixedTimestamp, fixedTimestamp)
+    }).toThrow(/UNIQUE constraint failed/)
+    // 4. clinical_finding_link rejects identical observations, bad source ref, and invalid revoked columns
+    expect(() => {
+      freshDb.driver.prepare(`
+        INSERT INTO clinical_finding_link (
+          workspace_id, epoch, link_id, patient_id, body_site_concept_code,
+          earlier_observation_id, later_observation_id, earlier_source_ref, later_source_ref,
+          decision, status, supersedes_link_id, note,
+          actor_id, practitioner_id, practitioner_role_id, decided_at,
+          revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'lnk-same-obs', 'pat-1', '44029006',
+          'obs-x', 'obs-x', 'DiagnosticReport/dr-1', 'DiagnosticReport/dr-1',
+          'confirmed-same', 'active', NULL, NULL,
+          'actor-doc-1', 'prac-1', 'role-1', ?,
+          NULL, NULL, NULL, ?
+        )
+      `).run(fixedTimestamp, fixedTimestamp)
+    }).toThrow(/CHECK constraint failed/)
+    expect(() => {
+      freshDb.driver.prepare(`
+        INSERT INTO clinical_finding_link (
+          workspace_id, epoch, link_id, patient_id, body_site_concept_code,
+          earlier_observation_id, later_observation_id, earlier_source_ref, later_source_ref,
+          decision, status, supersedes_link_id, note,
+          actor_id, practitioner_id, practitioner_role_id, decided_at,
+          revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'lnk-bad-ref', 'pat-1', '44029006',
+          'obs-c', 'obs-d', 'Observation/obs-c', 'DiagnosticReport/dr-1',
+          'confirmed-same', 'active', NULL, NULL,
+          'actor-doc-1', 'prac-1', 'role-1', ?,
+          NULL, NULL, NULL, ?
+        )
+      `).run(fixedTimestamp, fixedTimestamp)
+    }).toThrow(/CHECK constraint failed/)
+    expect(() => {
+      freshDb.driver.prepare(`
+        INSERT INTO clinical_finding_link (
+          workspace_id, epoch, link_id, patient_id, body_site_concept_code,
+          earlier_observation_id, later_observation_id, earlier_source_ref, later_source_ref,
+          decision, status, supersedes_link_id, note,
+          actor_id, practitioner_id, practitioner_role_id, decided_at,
+          revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        ) VALUES (
+          'ws-0142', 'epoch-1', 'lnk-bad-revoke', 'pat-1', '44029006',
+          'obs-e', 'obs-f', 'DiagnosticReport/dr-1', 'DocumentReference/doc-1',
+          'confirmed-same', 'revoked', NULL, NULL,
+          'actor-doc-1', 'prac-1', 'role-1', ?,
+          NULL, NULL, NULL, ?
+        )
+      `).run(fixedTimestamp, fixedTimestamp)
+    }).toThrow(/CHECK constraint failed/)
+    expect(freshDb.driver.pragma('foreign_key_check')).toEqual([])
+    expect(freshDb.diagnostics().integrity).toBe('ok')
+    freshDb.close()
+
+    // Path 2: Legacy pre-0142 DB upgraded to latest
+    const legacyPath = join(dir, 'legacy.sqlite')
+    const legacyDb = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
+    cleanups.push(() => { if (legacyDb.driver.open) legacyDb.close() })
+    expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
+    seedBaseAndW212Rows(legacyDb)
+    expect(applyMigrations(legacyDb)).toEqual({
+      applied: [targetMigration],
+      schemaVersion: expectedSchemaVersion(),
+    })
+    seedAuthoritativeW212Tables(legacyDb)
+    expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
+    expect(legacyDb.diagnostics().integrity).toBe('ok')
+    const upgradedHash = canonicalStateHash(legacyDb)
+    expect(upgradedHash).toBe(freshHash)
+
+    // Path 3: Backup and restore from upgraded DB
+    const backupPath = join(dir, 'backup.sqlite')
+    const restoredPath = join(dir, 'restored.sqlite')
+    expect(await backupDatabase(legacyDb, backupPath)).toMatchObject({
+      canonicalStateHash: upgradedHash,
+      integrity: 'ok',
+      schemaVersion: expectedSchemaVersion(),
+    })
+    legacyDb.close()
+
+    expect(await restoreDatabase({
+      authorityDatabasePath: legacyPath,
+      backupPath,
+      busyTimeoutMs: 5_000,
+      destinationPath: restoredPath,
+      expectedSchemaVersion: expectedSchemaVersion(),
+    })).toMatchObject({
+      canonicalStateHash: upgradedHash,
+      integrity: 'ok',
+      schemaVersion: expectedSchemaVersion(),
+    })
+    const restoredDb = openClinMeshDatabase({ databasePath: restoredPath, busyTimeoutMs: 5_000 })
+    cleanups.push(() => { if (restoredDb.driver.open) restoredDb.close() })
+    expect(restoredDb.driver.pragma('foreign_key_check')).toEqual([])
+    expect(restoredDb.diagnostics().integrity).toBe('ok')
+    expect(canonicalStateHash(restoredDb)).toBe(freshHash)
+  })
+
+  it('ingests external & feed reports with idempotency, conflict signaling, linear non-branching revision chains, late-arrival auditing, ignored cancelled/unknown, channel-scoped orphan queue, and identity quarantine', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T09:00:00+08:00')
+    const adminCookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const patientId = runtime.createPatient({
+      id: 'pat-ext-01',
+      name: '张建国',
+      birthDate: '1965-04-12',
+      nationalId: '110101196504120015',
+      phone: '13800138001',
+    })
+    const srId = runtime.createServiceRequest(patientId, 'sr-lab-01', '2026-08-24T08:30:00+08:00')
+
+    const resolveSystemForCategory = (category: 'laboratory' | 'imaging' | 'pathology' | 'examination') =>
+      runtime.identity.resolveSystemActor({
+        actorId: expectedSystemActorIdForReportCategory(category),
+        epoch: 'epoch-1',
+        operation: 'evidence.external-report.ingest',
+        resource: 'external-report',
+        scenarioRunId: 'run-1',
+        workspaceId: 'workspace-demo',
+      })
+
+    // 1. System principal category isolation: ris-system cannot ingest laboratory report
+    expect(() => runtime.clinicalEvidence.ingestExternalReport({
+      context: resolveSystemForCategory('imaging'),
+      idempotencyKey: `wrong-actor-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-WRONG-ACTOR',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [{ code: '2823-3', display: '血清钾', status: 'final', valueQuantity: { value: 4.1, unit: 'mmol/L' } }],
+      },
+    })).toThrow(/lis-system/)
+
+    // 2. Drive feed ingestion via W2-10 createReferenceDiagnosticReportFeedAdapter (final -> duplicate -> conflict -> amended -> corrected -> appended -> entered-in-error)
+    const feed = createReferenceDiagnosticReportFeedAdapter({
+      defaultSourceSystem: 'lis-main',
+      now: () => new Date('2026-08-24T09:00:00+08:00'),
+    })
+    feed.emitReportRevision({
+      action: 'create',
+      sourceRevision: 'rev-1',
+      payload: {
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        externalPatientId: patientId,
+        serviceRequestId: srId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-08-24T09:00:00+08:00',
+        conclusionText: '初次终审结果',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'final', valueQuantity: { value: 4.2, unit: 'mmol/L' } },
+        ],
+      },
+    })
+    const batch1 = await feed.pullEvents({ sourceSystem: 'lis-main' })
+    expect(batch1.status).toBe('ready')
+    if (batch1.status !== 'ready') throw new Error('expected ready')
+    const envV1 = batch1.events[0]!
+    if (envV1.eventKind !== 'event') throw new Error('expected event envelope')
+
+    const lisActor = resolveSystemForCategory('laboratory')
+    const v1Res = runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+      context: lisActor,
+      envelope: envV1,
+    })
+    expect(v1Res.data.outcome).toBe('created')
+    expect(v1Res.data.ingested).toBe(true)
+    expect(v1Res.data.acknowledged).toBe(true)
+    expect(v1Res.data.diagnosticReportVersion).toBe(1)
+    expect(v1Res.data.orphanQueued).toBe(false)
+    expect(v1Res.data.receipt?.supersedesReceiptId).toBeNull()
+    const drId = v1Res.data.diagnosticReportId!
+    const rcpt1Id = v1Res.data.receipt!.receiptId
+
+    // Duplicate delivery (same revision + same payload) -> duplicate, acknowledged, zero extra receipts
+    const dupRes = runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+      context: lisActor,
+      envelope: envV1,
+      idempotencyKey: `dup-different-cmd-key-${randomUUID()}`,
+    })
+    expect(dupRes.data.outcome).toBe('duplicate')
+    expect(dupRes.data.ingested).toBe(false)
+    expect(dupRes.data.acknowledged).toBe(true)
+    expect(dupRes.data.receipt?.receiptId).toBe(rcpt1Id)
+
+    // Same idempotency key (rev-1) with DIFFERENT content on diagnostic-report-feed -> ExternalReportIdempotencyConflictError (dead-letter marker)
+    let feedConflict: unknown
+    try {
+      runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+        context: lisActor,
+        envelope: {
+          ...envV1,
+          messageId: 'msg-conflict-1',
+          sequence: 999,
+          payload: {
+            ...envV1.payload,
+            conclusionText: '篡改后内容',
+          },
+        },
+      })
+    } catch (error) {
+      feedConflict = error
+    }
+    expect(feedConflict).toBeInstanceOf(ExternalReportIdempotencyConflictError)
+    const typedConflict = feedConflict as ExternalReportIdempotencyConflictError
+    expect(typedConflict.status).toBe(409)
+    expect(typedConflict.code).toBe('EXTERNAL_REPORT_IDEMPOTENCY_CONFLICT')
+    expect(typedConflict.details).toMatchObject({
+      deadLetterFailureKind: 'idempotency-conflict',
+      fillerReportNo: 'LIS-2026-100',
+      ingestionChannel: 'diagnostic-report-feed',
+      shouldDeadLetter: true,
+      sourceRevision: 'rev-1',
+      sourceSystem: 'lis-main',
+    })
+
+    // Same idempotency key with DIFFERENT status on diagnostic-report-feed -> also conflict
+    expect(() => runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+      context: lisActor,
+      envelope: {
+        ...envV1,
+        messageId: 'msg-conflict-status',
+        sequence: 1000,
+        payload: {
+          ...envV1.payload,
+          reportStatus: 'amended',
+        },
+      },
+    })).toThrow(ExternalReportIdempotencyConflictError)
+
+    // Linear post-final revision chain: amended (v2) -> corrected (v3) -> appended (v4) -> entered-in-error (v5)
+    runtime.advanceClock('2026-08-24T09:10:00+08:00')
+    const v2Res = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `rev-2-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        sourceRevision: 'rev-2',
+        supersedesSourceRevision: 'rev-1',
+        patientId,
+        serviceRequestId: srId,
+        category: 'laboratory',
+        reportStatus: 'amended',
+        issuedAt: '2026-08-24T09:10:00+08:00',
+        conclusionText: '修订结果',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'amended', valueQuantity: { value: 5.1, unit: 'mmol/L' } },
+        ],
+      },
+    })
+    expect(v2Res.data.outcome).toBe('superseded')
+    expect(v2Res.data.diagnosticReportId).toBe(drId)
+    expect(v2Res.data.diagnosticReportVersion).toBe(2)
+    expect(v2Res.data.receipt?.supersedesReceiptId).toBe(rcpt1Id)
+    const rcpt2Id = v2Res.data.receipt!.receiptId
+
+    // Out-of-order late arrival 1: rev-0 (older revision than rev-2) -> stale-ignored, audited, acknowledged: true
+    const staleOldRev = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `stale-rev0-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        sourceRevision: 'rev-0',
+        patientId,
+        serviceRequestId: srId,
+        category: 'laboratory',
+        reportStatus: 'preliminary',
+        issuedAt: '2026-08-24T08:50:00+08:00',
+        observations: [{ code: '2823-3', display: '血清钾', status: 'preliminary', valueQuantity: { value: 3.9, unit: 'mmol/L' } }],
+      },
+    })
+    expect(staleOldRev.data.outcome).toBe('stale-ignored')
+    expect(staleOldRev.data.ingested).toBe(false)
+    expect(staleOldRev.data.acknowledged).toBe(true)
+    expect(staleOldRev.data.receipt).toBeNull()
+    expect(staleOldRev.data.headReceipt?.receiptId).toBe(rcpt2Id)
+
+    // Out-of-order late arrival 2: superseding non-head (rev-1 instead of rev-2) -> stale-ignored, NO branching!
+    const staleBranchAttempt = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `stale-branch-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        sourceRevision: 'rev-2b',
+        supersedesSourceRevision: 'rev-1',
+        patientId,
+        serviceRequestId: srId,
+        category: 'laboratory',
+        reportStatus: 'corrected',
+        issuedAt: '2026-08-24T09:15:00+08:00',
+        observations: [{ code: '2823-3', display: '血清钾', status: 'corrected', valueQuantity: { value: 4.8, unit: 'mmol/L' } }],
+      },
+    })
+    expect(staleBranchAttempt.data.outcome).toBe('stale-ignored')
+    expect(staleBranchAttempt.data.acknowledged).toBe(true)
+
+    // Out-of-order late arrival 3: earlier source_issued_at than head (without explicit earlier revision) -> stale-ignored
+    const staleEarlierIssued = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `stale-time-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        patientId,
+        serviceRequestId: srId,
+        category: 'laboratory',
+        reportStatus: 'amended',
+        issuedAt: '2026-08-24T09:05:00+08:00',
+        observations: [{ code: '2823-3', display: '血清钾', status: 'amended', valueQuantity: { value: 4.5, unit: 'mmol/L' } }],
+      },
+    })
+    expect(staleEarlierIssued.data.outcome).toBe('stale-ignored')
+    expect(staleEarlierIssued.data.acknowledged).toBe(true)
+
+    // Verify stale-ignored audit logs were persisted
+    const staleAudits = z.array(auditLogRowSchema).parse(
+      runtime.database.driver.prepare(`
+        SELECT operation, outcome
+        FROM audit_log
+        WHERE workspace_id = 'workspace-demo' AND operation = 'evidence.external-report.ingest.stale-ignored'
+      `).all(),
+    )
+    expect(staleAudits.length).toBe(3)
+    expect(staleAudits.every(row => row.outcome === 'success')).toBe(true)
+
+    // Continue linear chain: corrected (v3) -> appended (v4) -> entered-in-error (v5)
+    runtime.advanceClock('2026-08-24T09:20:00+08:00')
+    const v3Res = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `rev-3-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        sourceRevision: 'rev-3',
+        supersedesSourceRevision: 'rev-2',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'corrected',
+        issuedAt: '2026-08-24T09:20:00+08:00',
+        conclusionText: '更正结果',
+        observations: [{ code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'corrected', valueQuantity: { value: 5.0, unit: 'mmol/L' } }],
+      },
+    })
+    expect(v3Res.data.diagnosticReportVersion).toBe(3)
+    expect(v3Res.data.receipt?.supersedesReceiptId).toBe(rcpt2Id)
+
+    runtime.advanceClock('2026-08-24T09:30:00+08:00')
+    const v4Res = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `rev-4-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        sourceRevision: 'rev-4',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'appended',
+        issuedAt: '2026-08-24T09:30:00+08:00',
+        conclusionText: '补充说明：标本无溶血',
+        observations: [{ code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'final', valueQuantity: { value: 5.0, unit: 'mmol/L' } }],
+      },
+    })
+    expect(v4Res.data.diagnosticReportVersion).toBe(4)
+    expect(v4Res.data.receipt?.supersedesReceiptId).toBe(v3Res.data.receipt!.receiptId)
+
+    runtime.advanceClock('2026-08-24T09:40:00+08:00')
+    const v5Res = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `rev-5-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        sourceRevision: 'rev-5',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'entered-in-error',
+        issuedAt: '2026-08-24T09:40:00+08:00',
+        conclusionText: '采血标本错误，作废',
+        observations: [],
+      },
+    })
+    expect(v5Res.data.diagnosticReportVersion).toBe(5)
+    expect(v5Res.data.receipt?.supersedesReceiptId).toBe(v4Res.data.receipt!.receiptId)
+
+    // Verify DiagnosticReport v1 is NEVER overwritten and full 5-version history exists via FHIR R5 HTTP
+    const vread1 = await runtime.app.request(`/fhir/R5/DiagnosticReport/${drId}/_history/1`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(vread1.status).toBe(200)
+    const drV1 = fhirResourceSchema.parse(await vread1.json())
+    expect(drV1['status']).toBe('final')
+    expect(drV1['conclusion']).toBe('初次终审结果')
+
+    const historyRes = await runtime.app.request(`/fhir/R5/DiagnosticReport/${drId}/_history`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(historyRes.status).toBe(200)
+    const historyBundle = bundleEntrySchema.parse(await historyRes.json())
+    expect(historyBundle.entry).toHaveLength(5)
+
+    // 3. Omitted sourceRevision derives SHA-256 including reportStatus; external-evidence-source conflict returns HTTP 409 directly
+    const uploadBase = {
+      ingestionChannel: 'external-evidence-source' as const,
+      sourceSystem: 'outside-hospital-pacs',
+      fillerReportNo: 'EXT-CT-001',
+      patientId,
+      category: 'imaging' as const,
+      reportStatus: 'preliminary' as const,
+      issuedAt: '2026-08-24T09:45:00+08:00',
+      conclusionText: '左肺上叶 6mm 磨玻璃结节',
+      observations: [{ code: 'CT-NODULE', display: '肺结节大小', status: 'preliminary' as const, valueQuantity: { value: 6, unit: 'mm' } }],
+    }
+    const upload1 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ext-upload-1-${randomUUID()}`),
+      body: JSON.stringify(uploadBase),
+    })
+    expect(upload1.status).toBe(200)
+    const upload1Parsed = ingestExternalReportResponseSchema.parse(await upload1.json())
+    expect(upload1Parsed.data.outcome).toBe('created')
+    expect(upload1Parsed.data.orphanQueued).toBe(false) // external-evidence-source NEVER enters orphan queue
+    const derivedHashRev1 = upload1Parsed.data.receipt!.sourceRevision
+    expect(derivedHashRev1).toMatch(/^[a-f0-9]{64}$/)
+
+    // Same payload without sourceRevision -> duplicate
+    const upload1Dup = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ext-upload-1-dup-${randomUUID()}`),
+      body: JSON.stringify(uploadBase),
+    })
+    expect(upload1Dup.status).toBe(200)
+    expect(ingestExternalReportResponseSchema.parse(await upload1Dup.json()).data.outcome).toBe('duplicate')
+
+    // Same payload with ONLY reportStatus changed (preliminary -> final) -> different derived SHA-256 revision -> supersedes cleanly!
+    runtime.advanceClock('2026-08-24T09:50:00+08:00')
+    const upload2 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ext-upload-2-${randomUUID()}`),
+      body: JSON.stringify({
+        ...uploadBase,
+        reportStatus: 'final',
+        issuedAt: '2026-08-24T09:50:00+08:00',
+      }),
+    })
+    expect(upload2.status).toBe(200)
+    const upload2Parsed = ingestExternalReportResponseSchema.parse(await upload2.json())
+    expect(upload2Parsed.data.outcome).toBe('superseded')
+    expect(upload2Parsed.data.receipt!.sourceRevision).not.toBe(derivedHashRev1)
+    expect(upload2Parsed.data.receipt!.supersedesReceiptId).toBe(upload1Parsed.data.receipt!.receiptId)
+
+    // External upload with EXPLICIT sourceRevision hitting conflict -> HTTP 409 with shouldDeadLetter: false
+    const extRevConflict1 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ext-conf-1-${randomUUID()}`),
+      body: JSON.stringify({
+        ...uploadBase,
+        fillerReportNo: 'EXT-CT-CONFLICT',
+        sourceRevision: 'v1',
+        reportStatus: 'final',
+      }),
+    })
+    expect(extRevConflict1.status).toBe(200)
+    const extRevConflict2 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ext-conf-2-${randomUUID()}`),
+      body: JSON.stringify({
+        ...uploadBase,
+        fillerReportNo: 'EXT-CT-CONFLICT',
+        sourceRevision: 'v1',
+        reportStatus: 'final',
+        conclusionText: '外院重复上传但正文被修改',
+      }),
+    })
+    expect(extRevConflict2.status).toBe(409)
+    const conflictBody = apiErrorSchema.parse(await extRevConflict2.json())
+    expect(conflictBody.error.code).toBe('EXTERNAL_REPORT_IDEMPOTENCY_CONFLICT')
+
+    // 4. cancelled & unknown never post (0 receipts, 0 DiagnosticReports)
+    for (const ignoredStatus of ['cancelled', 'unknown'] as const) {
+      const ignoredRes = runtime.clinicalEvidence.ingestExternalReport({
+        context: lisActor,
+        idempotencyKey: `ignored-${ignoredStatus}-${randomUUID()}`,
+        body: {
+          ingestionChannel: 'diagnostic-report-feed',
+          sourceSystem: 'lis-main',
+          fillerReportNo: `LIS-IGN-${ignoredStatus}`,
+          patientId,
+          category: 'laboratory',
+          reportStatus: ignoredStatus,
+          observations: [],
+        },
+      })
+      expect(ignoredRes.data.outcome).toBe('ignored-status')
+      expect(ignoredRes.data.ingested).toBe(false)
+      expect(ignoredRes.data.acknowledged).toBe(true)
+      expect(ignoredRes.data.receipt).toBeNull()
+      expect(ignoredRes.data.diagnosticReportId).toBeNull()
+    }
+    const ignoredCount = runtime.database.driver.prepare(`
+      SELECT COUNT(*) AS count FROM external_report_receipt
+      WHERE filler_report_no LIKE 'LIS-IGN-%'
+    `).get() as { count: number }
+    expect(ignoredCount.count).toBe(0)
+
+    // 5. Orphan queue: ONLY diagnostic-report-feed without serviceRequestId enters orphan queue
+    const orphanFeedRes = runtime.clinicalEvidence.ingestExternalReport({
+      context: resolveSystemForCategory('pathology'),
+      idempotencyKey: `orphan-path-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'pathology-main',
+        fillerReportNo: 'PATH-ORPHAN-01',
+        patientId,
+        category: 'pathology',
+        reportStatus: 'final',
+        issuedAt: '2026-08-24T09:55:00+08:00',
+        conclusionText: '无申请单病理报告',
+        observations: [],
+      },
+    })
+    expect(orphanFeedRes.data.orphanQueued).toBe(true)
+
+    const orphanListHttp = await runtime.app.request('/api/his/v1/evidence/external-reports?orphanOnly=true', {
+      headers: { cookie: adminCookie },
+    })
+    expect(orphanListHttp.status).toBe(200)
+    const orphanList = listExternalReportReceiptsResponseSchema.parse(await orphanListHttp.json())
+    expect(orphanList.orphanCount).toBe(1)
+    expect(orphanList.items.map(item => item.fillerReportNo)).toEqual(['PATH-ORPHAN-01'])
+
+    // 6. Patient identity mismatch routes into existing local_ingestion_quarantine (0 receipt rows)
+    const quarantineHttp = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `quarantine-mismatch-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'outside-clinic-a',
+        fillerReportNo: 'EXT-MISMATCH-01',
+        patientRef: {
+          externalPatientId: 'OUTSIDE-PAT-999',
+          fullName: '张建国',
+          birthDate: '1970-01-01',
+          nationalId: '110101197001019999',
+        },
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      }),
+    })
+    expect(quarantineHttp.status).toBe(200)
+    const quarantineRes = ingestExternalReportResponseSchema.parse(await quarantineHttp.json())
+    expect(quarantineRes.data.outcome).toBe('quarantined-patient-mismatch')
+    expect(quarantineRes.data.ingested).toBe(false)
+    expect(quarantineRes.data.receipt).toBeNull()
+    expect(quarantineRes.data.identityCandidate).not.toBeNull()
+
+    const quarantineListHttp = await runtime.app.request('/api/his/v1/identity-quarantine', {
+      headers: { cookie: adminCookie },
+    })
+    expect(quarantineListHttp.status).toBe(200)
+    const quarantineList = listIdentityQuarantineResponseSchema.parse(await quarantineListHttp.json())
+    expect(quarantineList.items.some(c => c.externalPatientId === 'OUTSIDE-PAT-999')).toBe(true)
+
+    // Unmatched externalPatientId without demographics -> 422 ExternalReportPatientUnmatchedError
+    expect(() => runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `unmatched-ext-id-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-NO-PATIENT',
+        externalPatientId: 'UNKNOWN-PAT-404',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      },
+    })).toThrow(ExternalReportPatientUnmatchedError)
+  })
+
+  it('supports patient-level Clinical Fact Ledger subjects (patient/care-plan/diagnostic-closure), immediate entered-in-error retraction, and FHIR R5 DocumentReference without premature resources', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T10:00:00+08:00')
+    const adminCookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const doctorCookie = await runtime.signIn('doctor@demo.clinmesh.local')
+    const patientId = runtime.createPatient({
+      id: 'pat-ledger-01',
+      name: '李梅',
+      birthDate: '1972-09-15',
+      gender: 'female',
+    })
+
+    // Ingest v1 final at 10:00 with attached DocumentReference
+    const upload1 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ledger-v1-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'outside-hospital-b',
+        fillerReportNo: 'EXT-LAB-77',
+        sourceRevision: 'v1',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-08-24T10:00:00+08:00',
+        conclusionText: '血钾 4.2 mmol/L',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'final', valueQuantity: { value: 4.2, unit: 'mmol/L' } },
+        ],
+        documentReference: {
+          contentType: 'application/pdf',
+          title: '外院检验报告原件.pdf',
+          hashSha256: '1'.repeat(64),
+          size: 24576,
+        },
+      }),
+    })
+    expect(upload1.status).toBe(200)
+    const upload1Body = ingestExternalReportResponseSchema.parse(await upload1.json())
+    const docRefId = upload1Body.data.documentReferenceId!
+    expect(docRefId).toBeTruthy()
+
+    // Ingest v2 amended at 10:30
+    runtime.advanceClock('2026-08-24T10:30:00+08:00')
+    const upload2 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ledger-v2-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'outside-hospital-b',
+        fillerReportNo: 'EXT-LAB-77',
+        sourceRevision: 'v2',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'amended',
+        issuedAt: '2026-08-24T10:30:00+08:00',
+        conclusionText: '复测修订血钾 5.3 mmol/L',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'amended', valueQuantity: { value: 5.3, unit: 'mmol/L' } },
+        ],
+      }),
+    })
+    expect(upload2.status).toBe(200)
+
+    // Ingest v3 entered-in-error retraction at 11:00 (with empty observations)
+    runtime.advanceClock('2026-08-24T11:00:00+08:00')
+    const upload3 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `ledger-v3-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'outside-hospital-b',
+        fillerReportNo: 'EXT-LAB-77',
+        sourceRevision: 'v3',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'entered-in-error',
+        issuedAt: '2026-08-24T11:00:00+08:00',
+        observations: [],
+      }),
+    })
+    expect(upload3.status).toBe(200)
+
+    // Check asOf = 10:15 -> v1 active (4.2 mmol/L), subjectKind = patient
+    const ledgerT1Res = await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=patient&asOf=${encodeURIComponent('2026-08-24T10:15:00+08:00')}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(ledgerT1Res.status).toBe(200)
+    const ledgerT1 = clinicalFactLedgerSchema.parse(await ledgerT1Res.json())
+    expect(ledgerT1.subjectKind).toBe('patient')
+    expect(ledgerT1.subjectId).toBe(patientId)
+    const kT1 = ledgerT1.facts.filter(f => f.itemCode.code === '2823-3')
+    expect(kT1).toHaveLength(1)
+    expect(kT1[0]!.value.normalizedValue).toEqual({ value: 4.2, unit: 'mmol/L' })
+    expect(kT1[0]!.institutionScope).toBe('external')
+    expect(kT1[0]!.provenance.sourceSystemId).toBe('outside-hospital-b')
+
+    // Check asOf = 10:45 with subjectKind = care-plan & subjectId = cp-001 -> v2 active (5.3 mmol/L)
+    const ledgerT2Res = await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=care-plan&subjectId=cp-001&asOf=${encodeURIComponent('2026-08-24T10:45:00+08:00')}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(ledgerT2Res.status).toBe(200)
+    const ledgerT2 = clinicalFactLedgerSchema.parse(await ledgerT2Res.json())
+    expect(ledgerT2.subjectKind).toBe('care-plan')
+    expect(ledgerT2.subjectId).toBe('cp-001')
+    const kT2 = ledgerT2.facts.filter(f => f.itemCode.code === '2823-3')
+    expect(kT2).toHaveLength(1)
+    expect(kT2[0]!.value.normalizedValue).toEqual({ value: 5.3, unit: 'mmol/L' })
+    expect(kT2[0]!.recordStatus).toBe('amended')
+
+    // Check asOf = 11:05 with subjectKind = diagnostic-closure -> old potassium facts immediately revoked!
+    const ledgerT3Res = await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=diagnostic-closure&subjectId=dc-001&asOf=${encodeURIComponent('2026-08-24T11:05:00+08:00')}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(ledgerT3Res.status).toBe(200)
+    const ledgerT3 = clinicalFactLedgerSchema.parse(await ledgerT3Res.json())
+    expect(ledgerT3.subjectKind).toBe('diagnostic-closure')
+    expect(ledgerT3.subjectId).toBe('dc-001')
+    const kActiveNonError = ledgerT3.facts.filter(f => f.itemCode.code === '2823-3' && f.recordStatus !== 'entered-in-error')
+    expect(kActiveNonError).toEqual([])
+    const kRetracted = ledgerT3.facts.filter(f => f.itemCode.code === '2823-3' && f.recordStatus === 'entered-in-error')
+    expect(kRetracted).toHaveLength(1)
+    expect(kRetracted[0]!.relation.supersedesFactId).toBeTruthy()
+
+    // Verify FHIR R5 DocumentReference read, vread, search, and CapabilityStatement boundaries
+    const docRead = await runtime.app.request(`/fhir/R5/DocumentReference/${docRefId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(docRead.status).toBe(200)
+    const docResource = fhirResourceSchema.parse(await docRead.json())
+    expect(docResource.resourceType).toBe('DocumentReference')
+
+    const docVread = await runtime.app.request(`/fhir/R5/DocumentReference/${docRefId}/_history/1`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(docVread.status).toBe(200)
+
+    const docSearch = await runtime.app.request(
+      `/fhir/R5/DocumentReference?patient=${encodeURIComponent(`Patient/${patientId}`)}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(docSearch.status).toBe(200)
+    const docBundle = bundleEntrySchema.parse(await docSearch.json())
+    expect(docBundle.entry?.map(e => e.resource.id)).toContain(docRefId)
+
+    const metadataRes = await runtime.app.request('/fhir/R5/metadata', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(metadataRes.status).toBe(200)
+    const cap = capabilityStatementSchema.parse(await metadataRes.json())
+    const declaredTypes = cap.rest[0]!.resource?.map(r => r.type) ?? []
+    expect(declaredTypes).toContain('DocumentReference')
+    expect(declaredTypes).not.toContain('BodyStructure')
+    expect(declaredTypes).not.toContain('QuestionnaireResponse')
+    expect(declaredTypes).not.toContain('RequestOrchestration')
+  })
+
+  it('enforces unordered uniqueness, atomic single-transaction re-adjudication, revocation, and licensed human doctor exclusivity on clinical_finding_link', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T12:00:00+08:00')
+    const adminCookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const outpatientDocCookie = await runtime.signIn('doctor@demo.clinmesh.local')
+    const inpatientDocCookie = await runtime.signIn('inpatient-doctor@demo.clinmesh.local')
+    const nurseCookie = await runtime.signIn('ward-nurse@demo.clinmesh.local')
+    const pharmacistCookie = await runtime.signIn('pharmacist@demo.clinmesh.local')
+    const patientId = runtime.createPatient({
+      id: 'pat-lesion-01',
+      name: '王强',
+      birthDate: '1960-02-20',
+    })
+
+    // Create two cross-period imaging reports with observations & a DocumentReference
+    const r1 = ingestExternalReportResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports/ingest',
+      {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `lesion-r1-${randomUUID()}`),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'outside-ct-center',
+          fillerReportNo: 'CT-2026-01',
+          patientId,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-02-01T10:00:00+08:00',
+          observations: [{ code: 'PULM-NODULE', display: '肺结节', status: 'final', valueQuantity: { value: 6, unit: 'mm' } }],
+          documentReference: { contentType: 'application/pdf', title: '2月外院胸部CT.pdf' },
+        }),
+      },
+    )).json())
+    const r2 = ingestExternalReportResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports/ingest',
+      {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `lesion-r2-${randomUUID()}`),
+        body: JSON.stringify({
+          ingestionChannel: 'diagnostic-report-feed',
+          sourceSystem: 'ris-main',
+          fillerReportNo: 'CT-2026-08',
+          patientId,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-08-24T11:30:00+08:00',
+          observations: [{ code: 'PULM-NODULE', display: '肺结节', status: 'final', valueQuantity: { value: 8, unit: 'mm' } }],
+        }),
+      },
+    )).json())
+    const obsEarly = r1.data.observationIds[0]!
+    const obsLate = r2.data.observationIds[0]!
+    const earlierRef = `DocumentReference/${r1.data.documentReferenceId!}`
+    const laterRef = `DiagnosticReport/${r2.data.diagnosticReportId!}`
+
+    // 1. Licensed human outpatient-doctor records active link
+    const rec1Http = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(outpatientDocCookie, `fl-rec-1-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsEarly,
+        laterObservationId: obsLate,
+        earlierSourceRef: earlierRef,
+        laterSourceRef: laterRef,
+        decision: 'confirmed-same',
+        note: '左肺上叶同一结节由 6mm 增至 8mm',
+      }),
+    })
+    expect(rec1Http.status).toBe(200)
+    const rec1 = recordClinicalFindingLinkResponseSchema.parse(await rec1Http.json())
+    expect(rec1.data.link.status).toBe('active')
+    expect(rec1.data.link.decision).toBe('confirmed-same')
+    expect(rec1.data.supersededLink).toBeNull()
+    const link1Id = rec1.data.link.linkId
+
+    // 2. Duplicate active link in SAME order -> 409
+    const dupSameHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(outpatientDocCookie, `fl-dup-same-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsEarly,
+        laterObservationId: obsLate,
+        earlierSourceRef: earlierRef,
+        laterSourceRef: laterRef,
+        decision: 'distinct',
+      }),
+    })
+    expect(dupSameHttp.status).toBe(409)
+    expect(apiErrorSchema.parse(await dupSameHttp.json()).error.code).toBe('FINDING_LINK_ACTIVE_CONFLICT')
+
+    // 3. Duplicate active link in REVERSED order (obsLate, obsEarly) -> ALSO 409!
+    const dupRevHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(inpatientDocCookie, `fl-dup-rev-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsLate,
+        laterObservationId: obsEarly,
+        earlierSourceRef: laterRef,
+        laterSourceRef: earlierRef,
+        decision: 'distinct',
+      }),
+    })
+    expect(dupRevHttp.status).toBe(409)
+    expect(apiErrorSchema.parse(await dupRevHttp.json()).error.code).toBe('FINDING_LINK_ACTIVE_CONFLICT')
+
+    // 4. Atomic re-adjudication by inpatient-doctor (passing supersedesLinkId, even in reversed order)
+    runtime.advanceClock('2026-08-24T12:15:00+08:00')
+    const rec2Http = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(inpatientDocCookie, `fl-readj-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsLate,
+        laterObservationId: obsEarly,
+        earlierSourceRef: laterRef,
+        laterSourceRef: earlierRef,
+        decision: 'distinct',
+        supersedesLinkId: link1Id,
+        note: '薄层重建复核判定为不同肺段结节',
+      }),
+    })
+    expect(rec2Http.status).toBe(200)
+    const rec2 = recordClinicalFindingLinkResponseSchema.parse(await rec2Http.json())
+    expect(rec2.data.link.status).toBe('active')
+    expect(rec2.data.link.decision).toBe('distinct')
+    expect(rec2.data.link.supersedesLinkId).toBe(link1Id)
+    expect(rec2.data.supersededLink?.linkId).toBe(link1Id)
+    expect(rec2.data.supersededLink?.status).toBe('superseded')
+    const link2Id = rec2.data.link.linkId
+
+    // status=active query returns only link2; unfiltered query returns both link1 (superseded) and link2 (active); administrator can read
+    const activeList = listClinicalFindingLinksResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/finding-links?status=active`,
+      { headers: { cookie: adminCookie } },
+    )).json())
+    expect(activeList.activeCount).toBe(1)
+    expect(activeList.items.map(i => i.linkId)).toEqual([link2Id])
+
+    const fullList = listClinicalFindingLinksResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/finding-links`,
+      { headers: { cookie: outpatientDocCookie } },
+    )).json())
+    expect(fullList.totalCount).toBe(2)
+    expect(fullList.activeCount).toBe(1)
+    expect(fullList.items.map(i => ({ id: i.linkId, status: i.status }))).toEqual([
+      { id: link1Id, status: 'superseded' },
+      { id: link2Id, status: 'active' },
+    ])
+
+    // 5. Rejections: non-doctors (administrator, ward-nurse, pharmacist) -> 403
+    for (const nonDoctorCookie of [adminCookie, nurseCookie, pharmacistCookie]) {
+      const writeReject = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+        method: 'POST',
+        headers: authedHeaders(nonDoctorCookie, `fl-non-doc-${randomUUID()}`),
+        body: JSON.stringify({
+          bodySiteConceptCode: '44029006',
+          earlierObservationId: obsEarly,
+          laterObservationId: obsLate,
+          earlierSourceRef: earlierRef,
+          laterSourceRef: laterRef,
+          decision: 'distinct',
+        }),
+      })
+      expect(writeReject.status).toBe(403)
+      expect(apiErrorSchema.parse(await writeReject.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
+      const revokeReject = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links/${link2Id}/revoke`, {
+        method: 'POST',
+        headers: authedHeaders(nonDoctorCookie, `fl-rev-non-doc-${randomUUID()}`),
+        body: JSON.stringify({ note: '尝试越权撤销' }),
+      })
+      expect(revokeReject.status).toBe(403)
+      expect(apiErrorSchema.parse(await revokeReject.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    }
+
+    // 6. Rejections: Agent Bearer Grants — BOTH assist AND sandbox evaluation grants MUST be rejected 403!
+    const doctorCtx = z.object({
+      actor: z.object({ practitionerRoleId: z.string() }).loose(),
+    }).loose().parse(await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: outpatientDocCookie },
+    })).json())
+
+    const agentClientRes = await runtime.app.request('/api/agent/v1/clients', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `agent-client-${randomUUID()}`),
+      body: JSON.stringify({ name: 'lesion-eval-agent' }),
+    })
+    expect(agentClientRes.status).toBe(200)
+    const agentClientId = z.object({ agentClientId: z.string() })
+      .loose()
+      .parse(await agentClientRes.json())
+      .agentClientId
+
+    // Issuing an assist grant with finding-link write operation is rejected at issuance (403)
+    const assistWriteGrantRes = await runtime.app.request('/api/agent/v1/grants', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `grant-assist-write-${randomUUID()}`),
+      body: JSON.stringify({
+        agentClientId,
+        operationIds: ['evidence.finding-link.record'],
+        practitionerRoleId: doctorCtx.actor.practitionerRoleId,
+        purpose: 'assist',
+        ttlSeconds: 900,
+      }),
+    })
+    expect(assistWriteGrantRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await assistWriteGrantRes.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+
+    // Issuing a sandbox evaluation grant containing finding-link ops succeeds at gateway,
+    // yet the finding-link service STILL blocks write/revoke (403 OPERATION_IDENTITY_NOT_ALLOWED) while allowing read!
+    const evalGrantRes = await runtime.app.request('/api/agent/v1/grants', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `grant-eval-${randomUUID()}`),
+      body: JSON.stringify({
+        agentClientId,
+        operationIds: [
+          'evidence.finding-link.list',
+          'evidence.finding-link.record',
+          'evidence.finding-link.revoke',
+        ],
+        practitionerRoleId: doctorCtx.actor.practitionerRoleId,
+        purpose: 'evaluation',
+        ttlSeconds: 900,
+      }),
+    })
+    expect(evalGrantRes.status).toBe(200)
+    const evalGrantToken = z.object({ token: z.string() })
+      .loose()
+      .parse(await evalGrantRes.json())
+      .token
+
+    // Agent CAN read finding links
+    const agentListHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      headers: { authorization: `Bearer ${evalGrantToken}` },
+    })
+    expect(agentListHttp.status).toBe(200)
+
+    // Agent CANNOT record or revoke finding links even with sandbox evaluation grant!
+    const agentRecordHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${evalGrantToken}`,
+        'content-type': 'application/json',
+        'idempotency-key': `agent-rec-${randomUUID()}`,
+      },
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsEarly,
+        laterObservationId: obsLate,
+        earlierSourceRef: earlierRef,
+        laterSourceRef: laterRef,
+        decision: 'confirmed-same',
+        supersedesLinkId: link2Id,
+      }),
+    })
+    expect(agentRecordHttp.status).toBe(403)
+    expect(apiErrorSchema.parse(await agentRecordHttp.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+
+    const agentRevokeHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links/${link2Id}/revoke`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${evalGrantToken}`,
+        'content-type': 'application/json',
+        'idempotency-key': `agent-rev-${randomUUID()}`,
+      },
+      body: JSON.stringify({ note: 'agent attempt' }),
+    })
+    expect(agentRevokeHttp.status).toBe(403)
+    expect(apiErrorSchema.parse(await agentRevokeHttp.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+
+    // System actor calling finding link write directly -> rejected 403
+    const risSystemActor = runtime.identity.resolveSystemActor({
+      actorId: 'actor-ris-system',
+      epoch: 'epoch-1',
+      operation: 'evidence.external-report.ingest',
+      resource: 'external-report',
+      scenarioRunId: 'run-1',
+      workspaceId: 'workspace-demo',
+    })
+    expect(() => runtime.clinicalEvidence.recordClinicalFindingLink({
+      context: risSystemActor,
+      patientId,
+      idempotencyKey: `sys-fl-${randomUUID()}`,
+      body: {
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsEarly,
+        laterObservationId: obsLate,
+        earlierSourceRef: earlierRef,
+        laterSourceRef: laterRef,
+        decision: 'confirmed-same',
+      },
+    })).toThrow(/执业医生/)
+
+    // 7. Licensed human doctor revokes active link, freeing the pair for a fresh active anchor
+    runtime.advanceClock('2026-08-24T12:30:00+08:00')
+    const revokeHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links/${link2Id}/revoke`, {
+      method: 'POST',
+      headers: authedHeaders(outpatientDocCookie, `fl-revoke-${randomUUID()}`),
+      body: JSON.stringify({ note: 'MDT 复核决定重新评估' }),
+    })
+    expect(revokeHttp.status).toBe(200)
+    const revoked = revokeClinicalFindingLinkResponseSchema.parse(await revokeHttp.json())
+    expect(revoked.data.link.status).toBe('revoked')
+    expect(revoked.data.link.revokedAt).toBe('2026-08-24T12:30:00+08:00')
+    expect(revoked.data.link.revokedByActorId).toBeTruthy()
+    expect(revoked.data.link.revokedByPractitionerRoleId).toBeTruthy()
+
+    // Re-creating a fresh active anchor on the same pair now succeeds
+    const rec3Http = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(outpatientDocCookie, `fl-rec-3-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsEarly,
+        laterObservationId: obsLate,
+        earlierSourceRef: earlierRef,
+        laterSourceRef: laterRef,
+        decision: 'distinct',
+        note: '建议 3 个月后薄层 CT 复查再判',
+      }),
+    })
+    expect(rec3Http.status).toBe(200)
+    expect(recordClinicalFindingLinkResponseSchema.parse(await rec3Http.json()).data.link.status).toBe('active')
+  })
+})

@@ -844,4 +844,211 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     )
     expect(vitalTrigger.matched).toBe(true)
   })
+
+  it('supports all 5 unified ClinicalFactSubjectKind values including patient, care-plan, and diagnostic-closure', () => {
+    for (const kind of ['outpatient', 'inpatient', 'patient', 'care-plan', 'diagnostic-closure'] as const) {
+      const ledger = evaluateClinicalFactLedger({
+        patientId: 'pat-5',
+        subjectKind: kind,
+        subjectId: `${kind}-sub-1`,
+        evaluatedAsOf: '2026-08-24T10:00:00+08:00',
+        candidates: [],
+      })
+      expect(ledger.subjectKind).toBe(kind)
+      expect(ledger.subjectId).toBe(`${kind}-sub-1`)
+    }
+  })
+
+  it('derives DiagnosticReport multi-version revision & append chains and immediately revokes all prior facts on entered-in-error without future asOf leakage', () => {
+    const candidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-ext-1',
+          status: 'final',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-PANEL', display: '心梗标志物' }] },
+          effectiveDateTime: '2026-08-24T08:00:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          result: [{ reference: 'Observation/obs-ext-v1-trop' }],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+        {
+          id: 'dr-ext-1',
+          status: 'amended',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-PANEL', display: '心梗标志物' }] },
+          effectiveDateTime: '2026-08-24T08:00:00+08:00',
+          issued: '2026-08-24T10:00:00+08:00',
+          result: [{ reference: 'Observation/obs-ext-v2-trop' }],
+          meta: { versionId: '2', lastUpdated: '2026-08-24T10:00:00+08:00' },
+        },
+        {
+          id: 'dr-ext-1',
+          status: 'appended',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-PANEL', display: '心梗标志物' }] },
+          effectiveDateTime: '2026-08-24T08:00:00+08:00',
+          issued: '2026-08-24T11:00:00+08:00',
+          result: [{ reference: 'Observation/obs-ext-v3-crea' }],
+          meta: { versionId: '3', lastUpdated: '2026-08-24T11:00:00+08:00' },
+        },
+        {
+          id: 'dr-ext-1',
+          status: 'entered-in-error',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-PANEL', display: '心梗标志物' }] },
+          effectiveDateTime: '2026-08-24T08:00:00+08:00',
+          issued: '2026-08-24T12:00:00+08:00',
+          result: [],
+          meta: { versionId: '4', lastUpdated: '2026-08-24T12:00:00+08:00' },
+        },
+      ],
+      observations: [
+        {
+          id: 'obs-ext-v1-trop',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '89579-7', system: 'http://loinc.org', display: '高敏肌钙蛋白I' }] },
+          effectiveDateTime: '2026-08-24T08:00:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          valueQuantity: { value: 45, unit: 'ng/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+        {
+          id: 'obs-ext-v2-trop',
+          status: 'amended',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '89579-7', system: 'http://loinc.org', display: '高敏肌钙蛋白I' }] },
+          effectiveDateTime: '2026-08-24T08:00:00+08:00',
+          issued: '2026-08-24T10:00:00+08:00',
+          valueQuantity: { value: 18, unit: 'ng/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T10:00:00+08:00' },
+        },
+        {
+          id: 'obs-ext-v3-crea',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2160-0', system: 'http://loinc.org', display: '血清肌酐' }] },
+          effectiveDateTime: '2026-08-24T08:00:00+08:00',
+          issued: '2026-08-24T11:00:00+08:00',
+          valueQuantity: { value: 88.4, unit: 'umol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T11:00:00+08:00' },
+        },
+      ],
+    })
+
+    // T1 (09:30): v1 final troponin is active and eligible
+    const atT1 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T09:30:00+08:00',
+      candidates,
+    })
+    expect(atT1.facts).toHaveLength(1)
+    expect(atT1.facts[0]?.value.normalizedValue).toEqual({ value: 45, unit: 'ng/L' })
+    expect(atT1.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
+
+    // T2 (10:30): v2 amended supersedes v1
+    const atT2 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T10:30:00+08:00',
+      candidates,
+    })
+    expect(atT2.facts).toHaveLength(1)
+    expect(atT2.facts[0]?.value.normalizedValue).toEqual({ value: 18, unit: 'ng/L' })
+    expect(atT2.facts[0]?.recordStatus).toBe('amended')
+    expect(atT2.facts[0]?.relation.supersedesFactId).toContain('obs-ext-v1-trop')
+    expect(atT2.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
+
+    // T3 (11:30): v3 appended adds creatinine while keeping v2 troponin active
+    const atT3 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T11:30:00+08:00',
+      candidates,
+    })
+    expect(atT3.facts.filter(f => f.eligibleForScoringAndRedLine)).toHaveLength(2)
+    expect(atT3.facts.map(f => f.itemCode.code).sort()).toEqual(['2160-0', '89579-7'])
+
+    // T4 (12:30): v4 entered-in-error immediately revokes BOTH prior active facts
+    const atT4 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'diagnostic-closure',
+      subjectId: 'closure-1',
+      evaluatedAsOf: '2026-08-24T12:30:00+08:00',
+      candidates,
+    })
+    expect(atT4.facts.filter(f => f.eligibleForScoringAndRedLine)).toHaveLength(0)
+    expect(atT4.facts.every(f => f.recordStatus === 'entered-in-error')).toBe(true)
+    expect(atT4.facts.every(f => f.ineligibleReasons.includes('entered-in-error'))).toBe(true)
+  })
+
+  it('derives revision coverage across distinct DiagnosticReport IDs via ServiceRequest basedOn and revokes exam conclusion on empty entered-in-error', () => {
+    const candidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-img-1',
+          status: 'final',
+          category: [{ coding: [{ code: 'RAD', display: 'Radiology' }] }],
+          code: { coding: [{ code: 'CT-CHEST', display: '胸部CT平扫', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+          basedOn: [{ reference: 'ServiceRequest/sr-ct-1' }],
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:30:00+08:00',
+          conclusion: '右肺上叶见6mm实性结节',
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:30:00+08:00' },
+        },
+        {
+          id: 'dr-img-2',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'RAD', display: 'Radiology' }] }],
+          code: { coding: [{ code: 'CT-CHEST', display: '胸部CT平扫', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+          basedOn: [{ reference: 'ServiceRequest/sr-ct-1' }],
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T10:30:00+08:00',
+          conclusion: '右肺上叶见8mm部分实性结节',
+          meta: { versionId: '1', lastUpdated: '2026-08-24T10:30:00+08:00' },
+        },
+        {
+          id: 'dr-img-3',
+          status: 'entered-in-error',
+          category: [{ coding: [{ code: 'RAD', display: 'Radiology' }] }],
+          code: { coding: [{ code: 'CT-CHEST', display: '胸部CT平扫', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+          basedOn: [{ reference: 'ServiceRequest/sr-ct-1' }],
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T11:30:00+08:00',
+          conclusion: '',
+          meta: { versionId: '1', lastUpdated: '2026-08-24T11:30:00+08:00' },
+        },
+      ],
+    })
+
+    const atCorrection = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'care-plan',
+      subjectId: 'plan-1',
+      evaluatedAsOf: '2026-08-24T11:00:00+08:00',
+      candidates,
+    })
+    expect(atCorrection.facts).toHaveLength(1)
+    expect(atCorrection.facts[0]?.provenance.recordId).toBe('dr-img-2')
+    expect(atCorrection.facts[0]?.value.rawText).toBe('右肺上叶见8mm部分实性结节')
+    expect(atCorrection.facts[0]?.relation.supersedesFactId).toContain('dr-img-1')
+
+    const atRetraction = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'care-plan',
+      subjectId: 'plan-1',
+      evaluatedAsOf: '2026-08-24T12:00:00+08:00',
+      candidates,
+    })
+    expect(atRetraction.facts).toHaveLength(1)
+    expect(atRetraction.facts[0]?.provenance.recordId).toBe('dr-img-3')
+    expect(atRetraction.facts[0]?.recordStatus).toBe('entered-in-error')
+    expect(atRetraction.facts[0]?.eligibleForScoringAndRedLine).toBe(false)
+    expect(atRetraction.facts[0]?.relation.supersedesFactId).toContain('dr-img-2')
+  })
 })

@@ -24,6 +24,7 @@ import {
   ClinicalFactLedgerService,
   type ClinicalFactLedgerReadPort,
 } from './application/clinical-fact-ledger-service.ts'
+import { ClinicalFindingLinkService } from './application/clinical-finding-link-service.ts'
 import {
   DiseasePackExamService,
   type DiseasePackExamReadPort,
@@ -37,6 +38,7 @@ import {
 import {
   createInternalExternalEvidenceSourceProvider,
 } from './application/external-evidence-source.ts'
+import { ExternalReportIngestionService } from './application/external-report-ingestion-service.ts'
 import {
   KnowledgePipelineService,
   type KnowledgePipelineReadPort,
@@ -323,6 +325,19 @@ export function createClinicalEvidenceModule(
           outpatientContext,
           readPort: localIngestionReadPort,
         })
+        const externalReports = new ExternalReportIngestionService({
+          commands,
+          database,
+          fhir,
+          outpatientContext,
+          readPort: localIngestionReadPort,
+        })
+        const findingLinks = new ClinicalFindingLinkService({
+          commands,
+          database,
+          fhir,
+          outpatientContext,
+        })
         const combinedDiseasePacks = [
           ...(options.diseasePacks ?? []),
           ...(mergedPrivateOps?.diseasePacks ?? []),
@@ -354,16 +369,24 @@ export function createClinicalEvidenceModule(
               : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
           }),
         })
-        clinicalFactLedger.setActivePromptsResolver((actorContext, subject, baseLedger, asOf) => (
-          diseasePacks
-            .activeRuntimeSummaryForSubject(actorContext, subject, asOf, baseLedger)
+        clinicalFactLedger.setActivePromptsResolver((actorContext, subject, baseLedger, asOf) => {
+          if (subject.kind !== 'outpatient' && subject.kind !== 'inpatient') {
+            return []
+          }
+          return diseasePacks
+            .activeRuntimeSummaryForSubject(
+              actorContext,
+              { id: subject.id, kind: subject.kind, patientId: subject.patientId },
+              asOf,
+              baseLedger,
+            )
             .activeQuestionnaireItems
             .map(item => ({
               code: item.code,
               labelZh: item.labelZh,
               ...(item.unit === undefined ? {} : { unit: item.unit }),
             }))
-        ))
+        })
         const resolvedBaselineProvider = options.baselineProvider ?? mergedPrivateOps?.baselineProvider
         const diseasePackExam = new DiseasePackExamService({
           commands,
@@ -411,7 +434,9 @@ export function createClinicalEvidenceModule(
           diseasePackExam,
           diseasePacks,
           externalEvidenceSource,
+          externalReports,
           factLedger: clinicalFactLedger,
+          findingLinks,
           knowledgePipeline,
           knowledgeSemantics,
           localIngestion,

@@ -1519,7 +1519,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
     } else if (operation.id === 'encounter.clinical-document.sign.cancel') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
-    } else if (operation.id === 'outpatient.case.direct-intake') {
+    } else if (operation.id === 'outpatient.case.direct-intake' || operation.id === 'evidence.external-report.ingest') {
       expect(operation.identities, operation.id).toEqual(['human', 'system'])
     } else {
       expect(operation.identities, operation.id).toEqual(['human'])
@@ -1914,5 +1914,72 @@ it('documents admin.integration-assessment.* (query/propose/probe/confirm) in cl
     'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
   ]) {
     expect(adminSkill).toContain(code)
+  }
+})
+
+it('documents external-report ingestion, patient fact ledger, and cross-period finding-link operations under clinmesh-administrator and clinmesh-doctor', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [adminSkill, doctorSkill] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
+  ])
+
+  const ingestOp = getHisOperation('evidence.external-report.ingest')
+  expect(ingestOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/evidence/external-reports/ingest' })
+  expect(ingestOp.risk).toBe('write')
+  expect(ingestOp.identities).toEqual(['human', 'system'])
+  expect(ingestOp.ownerModule).toBe('clinical-evidence')
+  expect(ingestOp.skill).toBe('clinmesh-administrator')
+
+  const listOp = getHisOperation('evidence.external-report.list')
+  expect(listOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/evidence/external-reports' })
+  expect(listOp.risk).toBe('read')
+  expect(listOp.ownerModule).toBe('clinical-evidence')
+  expect(listOp.skill).toBe('clinmesh-administrator')
+
+  for (const [opId, cmdPrefix] of [
+    ['evidence.external-report.ingest', 'clinmesh evidence external-report ingest'],
+    ['evidence.external-report.list', 'clinmesh evidence external-report list'],
+  ] as const) {
+    const line = commandLines(adminSkill).find(item => item.startsWith(cmdPrefix))
+    expect(line, opId).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(opId)
+  }
+  expect(adminSkill).toContain('EXTERNAL_REPORT_IDEMPOTENCY_CONFLICT')
+
+  const patientLedgerOp = getHisOperation('evidence.patient.clinical-fact-ledger.read')
+  expect(patientLedgerOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/patients/:patientId/clinical-fact-ledger' })
+  expect(patientLedgerOp.risk).toBe('read')
+  expect(patientLedgerOp.ownerModule).toBe('clinical-evidence')
+  expect(patientLedgerOp.skill).toBe('clinmesh-doctor')
+
+  const findingListOp = getHisOperation('evidence.finding-link.list')
+  expect(findingListOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/patients/:patientId/finding-links' })
+  expect(findingListOp.risk).toBe('read')
+  expect(findingListOp.skill).toBe('clinmesh-doctor')
+
+  const findingRecordOp = getHisOperation('evidence.finding-link.record')
+  expect(findingRecordOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/patients/:patientId/finding-links' })
+  expect(findingRecordOp.risk).toBe('high-risk-write')
+  expect(findingRecordOp.identities).toEqual(['human'])
+  expect(findingRecordOp.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+  expect(findingRecordOp.skill).toBe('clinmesh-doctor')
+
+  const findingRevokeOp = getHisOperation('evidence.finding-link.revoke')
+  expect(findingRevokeOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/patients/:patientId/finding-links/:linkId/revoke' })
+  expect(findingRevokeOp.risk).toBe('high-risk-write')
+  expect(findingRevokeOp.identities).toEqual(['human'])
+  expect(findingRevokeOp.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+  expect(findingRevokeOp.skill).toBe('clinmesh-doctor')
+
+  for (const [opId, cmdPrefix] of [
+    ['evidence.patient.clinical-fact-ledger.read', 'clinmesh evidence patient clinical-fact-ledger get'],
+    ['evidence.finding-link.list', 'clinmesh evidence finding-link list'],
+    ['evidence.finding-link.record', 'clinmesh evidence finding-link record'],
+    ['evidence.finding-link.revoke', 'clinmesh evidence finding-link revoke'],
+  ] as const) {
+    const line = commandLines(doctorSkill).find(item => item.startsWith(cmdPrefix))
+    expect(line, opId).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(opId)
   }
 })
