@@ -1254,7 +1254,7 @@ export function wire(inTransactionHooks: { register(token: unknown, opts: unknow
       && e.includes('"agent-runtime" (L4)'),
     )).toBe(true)
 
-    // (c) Same-layer hook cycles: self-loop (zero import cycle) and 3-node same-layer cycle via composition/ (zero import cycle).
+    // (c) Same-layer hook cycles: self-loop (zero import cycle) and 3-node same-layer cycle across module declarations.
     const selfLoopFixture = createFixture({
       'apps/server/src/kernel/index.ts': kernelStub,
       'apps/server/src/modules/diagnostics/ports.ts': `
@@ -1403,6 +1403,198 @@ export function wire(
     expect(undeclaredResult.errors.some(e =>
       e.includes('composition/undeclared-wiring.ts')
       && e.includes('publish() must pass a statically analyzable InTransactionHookToken'),
+    )).toBe(true)
+  })
+
+  it('enforces lexical scoping, aliased token factories, private-field & computed calls, and imported hook array diagnostics in hook verification', () => {
+    const kernelStub = `
+export function createInTransactionHookToken<Payload>(
+  id: string,
+  options: { readonly publisherModuleId: string },
+) {
+  return { id, publisherModuleId: options.publisherModuleId } as { readonly id: string; readonly publisherModuleId: string; readonly __p?: Payload }
+}
+export class InTransactionHookRegistry {
+  register(_token: unknown, _options: unknown) {}
+  publish(_token: unknown, _payload: unknown, _options?: unknown) {}
+}
+`
+
+    // (a) Cross-function same-name local consts MUST stay lexically isolated; parameter shadowing & mutable let MUST NOT alias to declared tokens.
+    const scopingFixture = createFixture({
+      'apps/server/src/kernel/index.ts': kernelStub,
+      'apps/server/src/modules/diagnostics/ports.ts': `
+import { createInTransactionHookToken } from '../../kernel/index.ts'
+export const DECLARED_HOOK = createInTransactionHookToken<{ id: string }>('diagnostics.scoped.declared', {
+  publisherModuleId: 'diagnostics',
+})
+export const UNDECLARED_HOOK = createInTransactionHookToken<{ id: string }>('diagnostics.scoped.undeclared', {
+  publisherModuleId: 'diagnostics',
+})
+`,
+      'apps/server/src/modules/diagnostics/module.ts': `
+import { DECLARED_HOOK } from './ports.ts'
+export const diagnosticsModule = {
+  id: 'diagnostics',
+  publishesHooks: [DECLARED_HOOK],
+} as const
+`,
+      'apps/server/src/modules/diagnostics/application/scoping.ts': `
+import { DECLARED_HOOK, UNDECLARED_HOOK } from '../ports.ts'
+type Tx = { publishHook(token: unknown, payload: unknown): void }
+
+export function fnA(tx: Tx) {
+  const token = DECLARED_HOOK
+  tx.publishHook(token, { id: 'a' })
+}
+
+export function fnB(tx: Tx) {
+  const token = UNDECLARED_HOOK
+  tx.publishHook(token, { id: 'b' })
+}
+
+export function paramShadow(tx: Tx, DECLARED_HOOK: unknown) {
+  tx.publishHook(DECLARED_HOOK, { id: 'shadow' })
+}
+
+export function mutableLet(tx: Tx, dynamicFlag: boolean) {
+  let token = DECLARED_HOOK
+  if (dynamicFlag) {
+    token = UNDECLARED_HOOK
+  }
+  tx.publishHook(token, { id: 'let' })
+}
+`,
+    })
+    const scopingResult = verifyPackageBoundaries(scopingFixture)
+    expect(scopingResult.errors.some(e =>
+      e.includes('scoping.ts:12:')
+      && e.includes('undeclared in-transaction hook publication "diagnostics.scoped.undeclared"'),
+    )).toBe(true)
+    expect(scopingResult.errors.some(e =>
+      e.includes('scoping.ts:16:')
+      && e.includes('publishHook() must pass a statically analyzable InTransactionHookToken'),
+    )).toBe(true)
+    expect(scopingResult.errors.some(e =>
+      e.includes('scoping.ts:24:')
+      && e.includes('publishHook() must pass a statically analyzable InTransactionHookToken'),
+    )).toBe(true)
+    // fnA's valid scoped const publication must NOT produce any false positive.
+    expect(scopingResult.errors.some(e => e.includes('scoping.ts:7:'))).toBe(false)
+
+    // (b) Aliased & namespace createInTransactionHookToken imports, private #inTransactionHooks & typed aliases,
+    //     computed ['register']/['publishHook'], spread/const options, publish options.publisherModuleId,
+    //     import-then-export chains, and accurate imported array filePath:line reporting.
+    const aliasAndReceiverFixture = createFixture({
+      'apps/server/src/kernel/index.ts': kernelStub,
+      'apps/server/src/modules/diagnostics/ports.ts': `
+import { createInTransactionHookToken as makeHook } from '../../kernel/index.ts'
+import * as kernelHooks from '../../kernel/index.ts'
+export const ALIASED_DECLARED_HOOK = makeHook<{ id: string }>('diagnostics.aliased.declared', {
+  publisherModuleId: 'diagnostics',
+})
+export const NAMESPACE_UNDECLARED_HOOK = kernelHooks.createInTransactionHookToken<{ id: string }>('diagnostics.ns.undeclared', {
+  publisherModuleId: 'diagnostics',
+})
+export const REEXPORTED_HOOKS = [
+  ALIASED_DECLARED_HOOK,
+] as const
+`,
+      'apps/server/src/modules/diagnostics/barrel.ts': `
+import { ALIASED_DECLARED_HOOK, REEXPORTED_HOOKS } from './ports.ts'
+export { ALIASED_DECLARED_HOOK, REEXPORTED_HOOKS }
+`,
+      'apps/server/src/modules/diagnostics/index.ts': `
+export { ALIASED_DECLARED_HOOK, NAMESPACE_UNDECLARED_HOOK } from './ports.ts'
+`,
+      'apps/server/src/modules/diagnostics/module.ts': `
+import { REEXPORTED_HOOKS } from './barrel.ts'
+export const diagnosticsModule = {
+  id: 'diagnostics',
+  publishesHooks: REEXPORTED_HOOKS,
+} as const
+`,
+      'apps/server/src/modules/billing/ports.ts': `
+import { createInTransactionHookToken as makeHook } from '../../kernel/index.ts'
+export const BILLING_HOOK = makeHook<{ id: string }>('billing.imported.array', {
+  publisherModuleId: 'billing',
+})
+export const BAD_IDENTITY_SUBS = [
+  BILLING_HOOK,
+] as const
+`,
+      'apps/server/src/modules/billing/module.ts': `
+import { BILLING_HOOK } from './ports.ts'
+export const billingModule = {
+  id: 'billing',
+  publishesHooks: [BILLING_HOOK],
+} as const
+`,
+      'apps/server/src/modules/identity/module.ts': `
+import { BAD_IDENTITY_SUBS } from '../billing/ports.ts'
+export const identityModule = {
+  id: 'identity',
+  subscribesHooks: BAD_IDENTITY_SUBS,
+} as const
+`,
+      'apps/server/src/modules/diagnostics/application/computed.ts': `
+import type { InTransactionHookRegistry } from '../../../kernel/index.ts'
+import { ALIASED_DECLARED_HOOK, NAMESPACE_UNDECLARED_HOOK } from '../ports.ts'
+export function fireComputed(
+  tx: { publishHook(token: unknown, payload: unknown): void },
+  reg: InTransactionHookRegistry,
+) {
+  tx['publishHook'](NAMESPACE_UNDECLARED_HOOK, { id: '1' })
+  reg['publish'](ALIASED_DECLARED_HOOK, { id: '2' }, { publisherModuleId: 'outpatient' })
+}
+`,
+      'apps/server/src/composition/private-wiring.ts': `
+import type { InTransactionHookRegistry } from '../kernel/index.ts'
+import { ALIASED_DECLARED_HOOK } from '../modules/diagnostics/index.ts'
+export class PrivateFieldWirer {
+  readonly #inTransactionHooks: InTransactionHookRegistry
+  readonly #aliasReg: InTransactionHookRegistry
+  constructor(hooks: InTransactionHookRegistry) {
+    this.#inTransactionHooks = hooks
+    this.#aliasReg = hooks
+  }
+  wire(dynamicTok: unknown) {
+    const baseOpts = { subscriberModuleId: 'outpatient' } as const
+    const fullOpts = { ...baseOpts, handler: () => {} }
+    this.#inTransactionHooks['register'](ALIASED_DECLARED_HOOK, fullOpts)
+    this.#aliasReg.register(dynamicTok, {})
+  }
+}
+`,
+    })
+    const aliasResult = verifyPackageBoundaries(aliasAndReceiverFixture)
+    // Accurate imported hook array filePath:line (points to billing/ports.ts line 7, NOT identity/module.ts!)
+    expect(aliasResult.errors.some(e =>
+      e.includes('modules/billing/ports.ts:7:')
+      && e.includes('forbidden higher-to-lower in-transaction hook subscription')
+      && e.includes('"identity" (L1)')
+      && e.includes('"billing" (L2)'),
+    )).toBe(true)
+    // Computed ['publishHook'] catches namespace-imported undeclared hook.
+    expect(aliasResult.errors.some(e =>
+      e.includes('computed.ts:8:')
+      && e.includes('undeclared in-transaction hook publication "diagnostics.ns.undeclared"'),
+    )).toBe(true)
+    // publish() checks options.publisherModuleId mismatch.
+    expect(aliasResult.errors.some(e =>
+      e.includes('computed.ts:9:')
+      && e.includes('options.publisherModuleId "outpatient" conflicts with hook "diagnostics.aliased.declared" owner "diagnostics"'),
+    )).toBe(true)
+    // Private field #inTransactionHooks['register'] with spread/const opts catches undeclared outpatient subscription.
+    expect(aliasResult.errors.some(e =>
+      e.includes('private-wiring.ts:14:')
+      && e.includes('undeclared in-transaction hook registration for "diagnostics.aliased.declared"')
+      && e.includes('subscriber "outpatient" must declare it in subscribesHooks'),
+    )).toBe(true)
+    // Renamed private field typed InTransactionHookRegistry catches dynamic token registration.
+    expect(aliasResult.errors.some(e =>
+      e.includes('private-wiring.ts:15:')
+      && e.includes('in-transaction hook registration must pass a statically analyzable InTransactionHookToken'),
     )).toBe(true)
   })
 })

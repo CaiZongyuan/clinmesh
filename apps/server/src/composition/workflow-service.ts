@@ -137,6 +137,8 @@ export { WorkflowError } from '../modules/outpatient/index.ts'
  * and existing L2 sub-services (`cds`, `diagnostics`, `pharmacy`) until M3.6/M4 finish
  * migrating `inpatient` and `case-simulation`.
  */
+const workflowReportHookDisposers = new WeakMap<InTransactionHookRegistry, () => void>()
+
 export class WorkflowService {
   readonly refunds: OutpatientRefunds
   readonly insurance: InsuranceService
@@ -593,7 +595,9 @@ export class WorkflowService {
     if (!this.inTransactionHooks.hasModuleDeclaration('outpatient')) {
       this.inTransactionHooks.declareModule(outpatientModule)
     }
-    this.inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+    this.inTransactionHooks.validateDeclarations()
+    workflowReportHookDisposers.get(this.inTransactionHooks)?.()
+    const disposeReportHook = this.inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
       subscriberModuleId: 'outpatient',
       handler: (payload, hookContext) => {
         // 仅检验报告以报告卡形式注入门诊医患对话；功能检查、放射与病理报告不注入患者对话卡片。
@@ -609,6 +613,7 @@ export class WorkflowService {
         )
       },
     })
+    workflowReportHookDisposers.set(this.inTransactionHooks, disposeReportHook)
     this.diseasePackExam.restorePersistedActivations()
     if (!options.skipStartupExamVerification) {
       this.diseasePackExam.verifyStartupActivePacks()

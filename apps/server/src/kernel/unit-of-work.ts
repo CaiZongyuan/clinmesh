@@ -124,6 +124,9 @@ export class SqliteUnitOfWork implements UnitOfWork {
     this.inTransactionHooks = options.inTransactionHooks
       ?? options.commands?.inTransactionHooks
       ?? new InTransactionHookRegistry({ database: options.database })
+    if (this.inTransactionHooks.database !== options.database) {
+      throw new Error('SqliteUnitOfWork received an InTransactionHookRegistry bound to a different database instance')
+    }
     const fhirOptions = {
       ...(options.cursorSecret === undefined ? {} : { cursorSecret: options.cursorSecret }),
       ...(options.now === undefined ? {} : { now: options.now }),

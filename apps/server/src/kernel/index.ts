@@ -128,6 +128,7 @@ export {
   type PublishInTransactionHookOptions,
   type RegisterInTransactionHookOptions,
   type SameLayerHookCycle,
+  type SyncHookResult,
 } from './in-transaction-hooks.ts'
 
 export {

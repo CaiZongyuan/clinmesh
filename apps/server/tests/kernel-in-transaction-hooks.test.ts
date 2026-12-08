@@ -752,5 +752,248 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
       skipStartupExamVerification: true,
       tokenSecret: 'test-token-secret-for-tx-hooks-wiring',
     })).toThrow(/mismatched/)
+
+    // 在同一 CommandExecutor 上重复构造 WorkflowService 时不重复叠加 outpatient 监听者。
+    const secondWorkflow = new WorkflowService(harness.database, harness.fhir, harness.commands, {
+      inTransactionHooks: harness.hooks,
+      skipStartupExamVerification: true,
+      tokenSecret: 'test-token-secret-for-tx-hooks-wiring',
+    })
+    expect(secondWorkflow.inTransactionHooks).toBe(harness.hooks)
+    expect(
+      harness.hooks
+        .listRegistrations()
+        .filter(item => item.hookId === DIAGNOSTICS_REPORT_PUBLISHED_HOOK.id && item.subscriberModuleId === 'outpatient'),
+    ).toHaveLength(1)
+  })
+
+  it('allows acyclic nested hook publication (H_A -> H_B) and rejects active-hook reentrant cycles (H_A -> H_A and H_A -> H_B -> H_A) with full rollback', async () => {
+    const harness = await createTestHarness(tempDirs)
+    closeCallbacks.push(harness.close)
+
+    const HOOK_A = createInTransactionHookToken<{ readonly step: string }>('identity.test.nested-a', {
+      publisherModuleId: 'identity',
+    })
+    const HOOK_B = createInTransactionHookToken<{ readonly step: string }>('diagnostics.test.nested-b', {
+      publisherModuleId: 'diagnostics',
+    })
+
+    harness.hooks.declareModules([
+      { id: 'identity', layer: 1, publishesHooks: [HOOK_A] },
+      { id: 'diagnostics', layer: 2, publishesHooks: [HOOK_B], subscribesHooks: [HOOK_A] },
+      { id: 'outpatient', layer: 2, subscribesHooks: [HOOK_B] },
+    ])
+    harness.hooks.validateDeclarations()
+
+    const trace: string[] = []
+    let reentryMode: 'none' | 'self' | 'indirect' = 'none'
+
+    harness.hooks.register(HOOK_A, {
+      subscriberModuleId: 'diagnostics',
+      handler: (payload, hookCtx) => {
+        trace.push(`A:${payload.step}`)
+        hookCtx.database.driver.prepare(
+          'INSERT INTO runtime_metadata (key, value) VALUES (?, ?)',
+        ).run(`nested:A:${payload.step}`, 'ok')
+        if (reentryMode === 'self') {
+          hookCtx.transaction!.publishHook(HOOK_A, { step: 'self-loop' })
+          return
+        }
+        hookCtx.transaction!.publishHook(HOOK_B, { step: `${payload.step}->B` })
+      },
+    })
+    harness.hooks.register(HOOK_B, {
+      subscriberModuleId: 'outpatient',
+      handler: (payload, hookCtx) => {
+        trace.push(`B:${payload.step}`)
+        hookCtx.database.driver.prepare(
+          'INSERT INTO runtime_metadata (key, value) VALUES (?, ?)',
+        ).run(`nested:B:${payload.step}`, 'ok')
+        if (reentryMode === 'indirect') {
+          hookCtx.transaction!.publishHook(HOOK_A, { step: 'indirect-loop' })
+        }
+      },
+    })
+
+    // 1. 无环嵌套发布 H_A -> H_B 在同一事务内原子落库。
+    harness.commands.execute({
+      context: harness.context,
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: 'nested-acyclic-001',
+      input: { step: 'start' },
+      operation: 'identity.nested-acyclic',
+    }, (transaction) => {
+      transaction.publishHook(HOOK_A, { step: 'start' })
+      return { data: { ok: true }, effects: [] }
+    })
+    expect(trace).toEqual(['A:start', 'B:start->B'])
+    expect(
+      z.array(metadataRowSchema).parse(
+        harness.database.driver.prepare(`SELECT key, value FROM runtime_metadata WHERE key LIKE 'nested:%' ORDER BY key`).all(),
+      ),
+    ).toEqual([
+      { key: 'nested:A:start', value: 'ok' },
+      { key: 'nested:B:start->B', value: 'ok' },
+    ])
+
+    // 2. 直接自重入 H_A -> H_A 抛出 HOOK_REENTRY_CYCLE 并整事务回滚。
+    reentryMode = 'self'
+    expect(() => harness.commands.execute({
+      context: harness.context,
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: 'nested-self-002',
+      input: { step: 'self' },
+      operation: 'identity.nested-self',
+    }, (transaction) => {
+      transaction.publishHook(HOOK_A, { step: 'self' })
+      return { data: { ok: true }, effects: [] }
+    })).toThrowError(expect.objectContaining({
+      code: 'HOOK_REENTRY_CYCLE',
+      hookId: HOOK_A.id,
+    }))
+    expect(
+      harness.database.driver.prepare(`SELECT key FROM runtime_metadata WHERE key = 'nested:A:self'`).get(),
+    ).toBeUndefined()
+
+    // 3. 间接环重入 H_A -> H_B -> H_A 抛出 HOOK_REENTRY_CYCLE 并整事务回滚，且活跃集 cleanly 清理。
+    reentryMode = 'indirect'
+    expect(() => harness.commands.execute({
+      context: harness.context,
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: 'nested-indirect-003',
+      input: { step: 'indirect' },
+      operation: 'identity.nested-indirect',
+    }, (transaction) => {
+      transaction.publishHook(HOOK_A, { step: 'indirect' })
+      return { data: { ok: true }, effects: [] }
+    })).toThrowError(expect.objectContaining({
+      code: 'HOOK_REENTRY_CYCLE',
+      hookId: HOOK_A.id,
+    }))
+    expect(
+      harness.database.driver.prepare(`SELECT key FROM runtime_metadata WHERE key LIKE 'nested:%:indirect%'`).all(),
+    ).toEqual([])
+    expect(harness.hooks.isExecuting).toBe(false)
+    expect(isInTransactionHookExecuting(harness.database)).toBe(false)
+  })
+
+  it('skips listeners unsubscribed mid-publish (disposer & unregisterByModule) and returns executed count', async () => {
+    const harness = await createTestHarness(tempDirs)
+    closeCallbacks.push(harness.close)
+
+    const MID_UNSUB_HOOK = createInTransactionHookToken<{ readonly round: number }>('diagnostics.test.mid-unsub', {
+      publisherModuleId: 'diagnostics',
+    })
+    harness.hooks.declareModules([
+      { id: 'diagnostics', layer: 2, publishesHooks: [MID_UNSUB_HOOK] },
+      { id: 'outpatient', layer: 2, subscribesHooks: [MID_UNSUB_HOOK] },
+      { id: 'agent-runtime', layer: 4, subscribesHooks: [MID_UNSUB_HOOK] },
+    ])
+
+    const calls: string[] = []
+    let disposeSecond: (() => void) | undefined
+
+    harness.hooks.register(MID_UNSUB_HOOK, {
+      subscriberModuleId: 'outpatient',
+      handler: (payload) => {
+        calls.push(`outpatient-1:r${payload.round}`)
+        if (payload.round === 1) {
+          disposeSecond?.()
+        } else if (payload.round === 2) {
+          harness.hooks.unregisterByModule('agent-runtime')
+        }
+      },
+    })
+    disposeSecond = harness.hooks.register(MID_UNSUB_HOOK, {
+      subscriberModuleId: 'outpatient',
+      handler: (payload) => {
+        calls.push(`outpatient-2:r${payload.round}`)
+      },
+    })
+    harness.hooks.register(MID_UNSUB_HOOK, {
+      subscriberModuleId: 'agent-runtime',
+      handler: (payload) => {
+        calls.push(`agent-runtime:r${payload.round}`)
+      },
+    })
+
+    const count1 = harness.uow.runInTransaction(() => harness.hooks.publish(MID_UNSUB_HOOK, { round: 1 }))
+    expect(count1).toBe(2)
+    expect(calls).toEqual(['outpatient-1:r1', 'agent-runtime:r1'])
+
+    const count2 = harness.uow.runInTransaction(() => harness.hooks.publish(MID_UNSUB_HOOK, { round: 2 }))
+    expect(count2).toBe(1)
+    expect(calls).toEqual(['outpatient-1:r1', 'agent-runtime:r1', 'outpatient-1:r2'])
+  })
+
+  it('rejects mismatched database instances on CommandExecutor & SqliteUnitOfWork and prevents UnhandledPromiseRejection on rejected async hooks', async () => {
+    const harnessA = await createTestHarness(tempDirs)
+    const harnessB = await createTestHarness(tempDirs)
+    closeCallbacks.push(harnessA.close, harnessB.close)
+
+    // 1. 拒绝将绑定至不同数据库实例的 InTransactionHookRegistry 传入 CommandExecutor / SqliteUnitOfWork。
+    expect(() => new CommandExecutor(harnessA.database, harnessA.fhir, {
+      inTransactionHooks: harnessB.hooks,
+    })).toThrow(/different database/)
+
+    expect(() => new SqliteUnitOfWork({
+      database: harnessA.database,
+      inTransactionHooks: harnessB.hooks,
+    })).toThrow(/different database/)
+
+    // 2. 异步拒付钩子抛出 ASYNC_HOOK_FORBIDDEN 且不会产生未处理的 UnhandledPromiseRejection。
+    const REJECT_HOOK = createInTransactionHookToken<{ readonly id: string }>('diagnostics.test.rejected-async', {
+      publisherModuleId: 'diagnostics',
+    })
+    harnessA.hooks.declareModules([
+      { id: 'diagnostics', layer: 2, publishesHooks: [REJECT_HOOK] },
+      { id: 'outpatient', layer: 2, subscribesHooks: [REJECT_HOOK] },
+    ])
+
+    const rejectedHandler = () => Promise.reject(new Error('rejected async hook payload'))
+    harnessA.hooks.register(REJECT_HOOK, {
+      subscriberModuleId: 'outpatient',
+      handler: rejectedHandler as unknown as InTransactionHookHandler<{ readonly id: string }>,
+    })
+
+    const unhandledRejections: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      expect(() => harnessA.commands.execute({
+        context: harnessA.context,
+        dataSchema: z.object({ ok: z.boolean() }),
+        expectedVersions: {},
+        idempotencyKey: 'rejected-async-001',
+        input: {},
+        operation: 'diagnostics.rejected-async',
+      }, (transaction) => {
+        transaction.publishHook(REJECT_HOOK, { id: 'r1' })
+        return { data: { ok: true }, effects: [] }
+      })).toThrowError(expect.objectContaining({ code: 'ASYNC_HOOK_FORBIDDEN' }))
+
+      await new Promise(resolve => setImmediate(resolve))
+      expect(unhandledRejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+
+    // 3. 编译期类型门禁（NoInfer<Payload> 与 SyncHookResult）验证（不可达分支仅作静态类型检查）。
+    if (false as boolean) {
+      // @ts-expect-error NoInfer<Payload> rejects mismatched payload shape in publish()
+      harnessA.hooks.publish(REJECT_HOOK, { wrongField: 123 })
+      // @ts-expect-error SyncHookResult rejects async hook handlers at compile time
+      harnessA.hooks.register(REJECT_HOOK, { subscriberModuleId: 'outpatient', handler: async () => undefined })
+      harnessA.hooks.register(REJECT_HOOK, {
+        subscriberModuleId: 'outpatient',
+        // @ts-expect-error NoInfer<Payload> rejects mismatched handler parameter type
+        handler: (_payload: { wrongField: number }) => undefined,
+      })
+    }
   })
 })

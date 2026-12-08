@@ -256,7 +256,7 @@ export class CommandTransaction implements InTransactionHookTransactionView {
     this.#onCommit(callback)
   }
 
-  publishHook<Payload>(token: InTransactionHookToken<Payload>, payload: Payload): void {
+  publishHook<Payload>(token: InTransactionHookToken<Payload>, payload: NoInfer<Payload>): void {
     if (this.#inTransactionHooks === undefined) {
       throw new InTransactionHookError(
         'OUTSIDE_TRANSACTION',
@@ -314,6 +314,12 @@ export class CommandExecutor {
     options: CommandExecutorOptions = {},
   ) {
     this.#businessClock = options.businessClock ?? createBusinessClock({ mode: 'virtual', database })
+    if (
+      options.inTransactionHooks !== undefined
+      && options.inTransactionHooks.database !== database
+    ) {
+      throw new Error('CommandExecutor received an InTransactionHookRegistry bound to a different database instance')
+    }
     this.inTransactionHooks = options.inTransactionHooks ?? new InTransactionHookRegistry({ database })
     this.#database = database
     this.#fhir = fhir

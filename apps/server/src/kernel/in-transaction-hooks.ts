@@ -28,12 +28,14 @@ export interface InTransactionHookOutboxInput {
   readonly payload: unknown
 }
 
+export type SyncHookResult<T> = T extends PromiseLike<unknown> ? never : T
+
 /** 钩子运行期可访问的当前命令事务最小视图（结构上由 CommandTransaction 实现，避免内核文件环依赖）。 */
 export interface InTransactionHookTransactionView {
   readonly fhir: FhirRepository
   enqueue(input: InTransactionHookOutboxInput): void
   onCommit(callback: () => void): void
-  publishHook<Payload>(token: InTransactionHookToken<Payload>, payload: Payload): void
+  publishHook<Payload>(token: InTransactionHookToken<Payload>, payload: NoInfer<Payload>): void
 }
 
 export interface InTransactionHookContext {
@@ -41,10 +43,10 @@ export interface InTransactionHookContext {
   readonly transaction?: InTransactionHookTransactionView
 }
 
-export type InTransactionHookHandler<Payload = unknown> = (
+export type InTransactionHookHandler<Payload = unknown, Result = void> = (
   payload: Payload,
   context: InTransactionHookContext,
-) => void
+) => SyncHookResult<Result>
 
 export interface ModuleHookDeclaration {
   readonly id: ClinMeshModuleId
@@ -53,9 +55,9 @@ export interface ModuleHookDeclaration {
   readonly subscribesHooks?: readonly InTransactionHookToken<unknown>[]
 }
 
-export interface RegisterInTransactionHookOptions<Payload> {
+export interface RegisterInTransactionHookOptions<Payload, Result = void> {
   readonly subscriberModuleId: ClinMeshModuleId
-  readonly handler: InTransactionHookHandler<Payload>
+  readonly handler: InTransactionHookHandler<Payload, Result>
 }
 
 export interface PublishInTransactionHookOptions {
@@ -86,6 +88,7 @@ export type InTransactionHookErrorCode =
   | 'HOOK_NOT_DECLARED_FOR_SUBSCRIBE'
   | 'HOOK_DIRECTION_VIOLATION'
   | 'HOOK_SAME_LAYER_CYCLE'
+  | 'HOOK_REENTRY_CYCLE'
   | 'OUTSIDE_TRANSACTION'
   | 'IN_TRANSACTION_HOOK_COMMAND_REENTRY_FORBIDDEN'
   | 'ASYNC_HOOK_FORBIDDEN'
@@ -352,7 +355,8 @@ interface RegisteredHookEntry {
   readonly publisherModuleId: ClinMeshModuleId
   readonly subscriberModuleId: ClinMeshModuleId
   readonly subscriberLayer: ModuleLayer
-  readonly handler: InTransactionHookHandler<unknown>
+  readonly handler: InTransactionHookHandler<unknown, unknown>
+  active: boolean
 }
 
 function compareRegisteredEntries(left: RegisteredHookEntry, right: RegisteredHookEntry): number {
@@ -376,17 +380,17 @@ export interface InTransactionHookRegistryOptions {
  * 3. 执行钩子期间通过数据库级活跃深度守卫禁止重入 CommandExecutor。
  */
 export class InTransactionHookRegistry {
-  readonly #database: ClinMeshDatabase
+  readonly database: ClinMeshDatabase
   readonly #declaredModules = new Set<ClinMeshModuleId>()
   readonly #declaredPublishedTokens = new Map<string, InTransactionHookToken<unknown>>()
-  readonly #declaredPublishesByModule = new Map<ClinMeshModuleId, Set<string>>()
   readonly #declaredSubscribesByModule = new Map<ClinMeshModuleId, Map<string, InTransactionHookToken<unknown>>>()
   readonly #registrationsByHookId = new Map<string, readonly RegisteredHookEntry[]>()
+  readonly #activeHookIds = new Set<string>()
   #nextRegistrationId = 0
   #activeExecutionDepth = 0
 
   constructor(options: InTransactionHookRegistryOptions) {
-    this.#database = options.database
+    this.database = options.database
     if (options.declarations !== undefined) {
       this.declareModules(options.declarations)
     }
@@ -433,7 +437,7 @@ export class InTransactionHookRegistry {
 
     const publishedTokens = declaration.publishesHooks ?? []
     const subscribedTokens = declaration.subscribesHooks ?? []
-    const localPublishedIds = new Set<string>()
+    const localPublishedTokens = new Map<string, InTransactionHookToken<unknown>>()
     const localSubscribedMap = new Map<string, InTransactionHookToken<unknown>>()
 
     for (const token of publishedTokens) {
@@ -449,14 +453,14 @@ export class InTransactionHookRegistry {
           },
         )
       }
-      if (localPublishedIds.has(token.id) || this.#declaredPublishedTokens.has(token.id)) {
+      if (localPublishedTokens.has(token.id) || this.#declaredPublishedTokens.has(token.id)) {
         throw new InTransactionHookError(
           'DUPLICATE_HOOK_DECLARATION',
           `In-transaction hook "${token.id}" is declared more than once in publishesHooks`,
           { hookId: token.id, publisherModuleId: moduleId },
         )
       }
-      localPublishedIds.add(token.id)
+      localPublishedTokens.set(token.id, token)
     }
 
     const tentativeSameLayerEdges = this.#collectSameLayerEdges()
@@ -474,7 +478,7 @@ export class InTransactionHookRegistry {
           },
         )
       }
-      const existingPublished = this.#declaredPublishedTokens.get(token.id)
+      const existingPublished = localPublishedTokens.get(token.id) ?? this.#declaredPublishedTokens.get(token.id)
       if (existingPublished !== undefined && existingPublished.publisherModuleId !== token.publisherModuleId) {
         throw new InTransactionHookError(
           'PUBLISHER_MISMATCH',
@@ -513,9 +517,8 @@ export class InTransactionHookRegistry {
 
     // 全部校验通过后再原子写入内部声明表，避免失败留下半套状态。
     this.#declaredModules.add(moduleId)
-    this.#declaredPublishesByModule.set(moduleId, localPublishedIds)
     this.#declaredSubscribesByModule.set(moduleId, localSubscribedMap)
-    for (const token of publishedTokens) {
+    for (const token of localPublishedTokens.values()) {
       this.#declaredPublishedTokens.set(token.id, token)
     }
   }
@@ -524,39 +527,14 @@ export class InTransactionHookRegistry {
   validateDeclarations(): void {
     for (const [subscriberModuleId, subscribedMap] of this.#declaredSubscribesByModule) {
       for (const token of subscribedMap.values()) {
-        const declaredPublisherToken = this.#declaredPublishedTokens.get(token.id)
-        if (
-          declaredPublisherToken === undefined
-          || !this.#declaredPublishesByModule.get(token.publisherModuleId)?.has(token.id)
-        ) {
-          throw new InTransactionHookError(
-            'HOOK_NOT_DECLARED_FOR_PUBLISH',
-            `Module "${subscriberModuleId}" subscribes to hook "${token.id}", but publisher "${token.publisherModuleId}" has not declared it in publishesHooks`,
-            {
-              hookId: token.id,
-              publisherModuleId: token.publisherModuleId,
-              subscriberModuleId,
-            },
-          )
-        }
-        if (declaredPublisherToken.publisherModuleId !== token.publisherModuleId) {
-          throw new InTransactionHookError(
-            'PUBLISHER_MISMATCH',
-            `Hook "${token.id}" publisherModuleId "${token.publisherModuleId}" conflicts with declared publisher "${declaredPublisherToken.publisherModuleId}"`,
-            {
-              hookId: token.id,
-              publisherModuleId: token.publisherModuleId,
-              subscriberModuleId,
-            },
-          )
-        }
+        this.#assertPublishedHookDeclared(token, 'validate', subscriberModuleId)
       }
     }
   }
 
-  register<Payload>(
+  register<Payload, Result = void>(
     token: InTransactionHookToken<Payload>,
-    options: RegisterInTransactionHookOptions<Payload>,
+    options: RegisterInTransactionHookOptions<NoInfer<Payload>, Result>,
   ): () => void {
     this.#assertValidToken(token)
     const { subscriberModuleId, handler } = options
@@ -601,29 +579,7 @@ export class InTransactionHookRegistry {
     }
 
     // 3. 发布声明校验
-    const declaredPublisherToken = this.#declaredPublishedTokens.get(token.id)
-    if (declaredPublisherToken !== undefined && declaredPublisherToken.publisherModuleId !== token.publisherModuleId) {
-      throw new InTransactionHookError(
-        'PUBLISHER_MISMATCH',
-        `Hook "${token.id}" publisherModuleId "${token.publisherModuleId}" conflicts with declared publisher "${declaredPublisherToken.publisherModuleId}"`,
-        {
-          hookId: token.id,
-          publisherModuleId: token.publisherModuleId,
-          subscriberModuleId,
-        },
-      )
-    }
-    if (!this.#declaredPublishesByModule.get(token.publisherModuleId)?.has(token.id)) {
-      throw new InTransactionHookError(
-        'HOOK_NOT_DECLARED_FOR_PUBLISH',
-        `Cannot register subscriber "${subscriberModuleId}" for undeclared hook "${token.id}": module "${token.publisherModuleId}" must declare it in publishesHooks`,
-        {
-          hookId: token.id,
-          publisherModuleId: token.publisherModuleId,
-          subscriberModuleId,
-        },
-      )
-    }
+    this.#assertPublishedHookDeclared(token, 'register', subscriberModuleId)
 
     // 4. 订阅声明校验
     const subscribedToken = this.#declaredSubscribesByModule.get(subscriberModuleId)?.get(token.id)
@@ -657,7 +613,8 @@ export class InTransactionHookRegistry {
       publisherModuleId: token.publisherModuleId,
       subscriberModuleId,
       subscriberLayer,
-      handler: handler as InTransactionHookHandler<unknown>,
+      handler: handler as InTransactionHookHandler<unknown, unknown>,
+      active: true,
     }
 
     // 写时拷贝并按确定性顺序（层级升序、模块名升序、注册序升序）固化，发布热路径零排序零拷贝。
@@ -666,6 +623,7 @@ export class InTransactionHookRegistry {
     this.#registrationsByHookId.set(token.id, next)
 
     return () => {
+      entry.active = false
       const current = this.#registrationsByHookId.get(token.id)
       if (current === undefined) return
       const filtered = current.filter(item => item.registrationId !== entry.registrationId)
@@ -679,11 +637,11 @@ export class InTransactionHookRegistry {
 
   publish<Payload>(
     token: InTransactionHookToken<Payload>,
-    payload: Payload,
+    payload: NoInfer<Payload>,
     options?: PublishInTransactionHookOptions,
   ): number {
     this.#assertValidToken(token)
-    if (!this.#database.driver.inTransaction) {
+    if (!this.database.driver.inTransaction) {
       throw new InTransactionHookError(
         'OUTSIDE_TRANSACTION',
         `Cannot publish in-transaction hook "${token.id}" outside an active SQLite transaction`,
@@ -703,21 +661,11 @@ export class InTransactionHookRegistry {
         },
       )
     }
-    const declaredToken = this.#declaredPublishedTokens.get(token.id)
-    if (declaredToken !== undefined && declaredToken.publisherModuleId !== token.publisherModuleId) {
+    this.#assertPublishedHookDeclared(token, 'publish')
+    if (this.#activeHookIds.has(token.id)) {
       throw new InTransactionHookError(
-        'PUBLISHER_MISMATCH',
-        `Hook "${token.id}" publisherModuleId "${token.publisherModuleId}" conflicts with declared publisher "${declaredToken.publisherModuleId}"`,
-        {
-          hookId: token.id,
-          publisherModuleId: token.publisherModuleId,
-        },
-      )
-    }
-    if (!this.#declaredPublishesByModule.get(token.publisherModuleId)?.has(token.id)) {
-      throw new InTransactionHookError(
-        'HOOK_NOT_DECLARED_FOR_PUBLISH',
-        `Cannot publish undeclared hook "${token.id}": module "${token.publisherModuleId}" must declare it in publishesHooks`,
+        'HOOK_REENTRY_CYCLE',
+        `Reentrant publish of active in-transaction hook "${token.id}" is forbidden`,
         {
           hookId: token.id,
           publisherModuleId: token.publisherModuleId,
@@ -731,16 +679,25 @@ export class InTransactionHookRegistry {
     }
 
     const hookContext: InTransactionHookContext = Object.freeze({
-      database: this.#database,
+      database: this.database,
       ...(options?.transaction === undefined ? {} : { transaction: options.transaction }),
     })
 
-    enterInTransactionHookExecution(this.#database)
+    enterInTransactionHookExecution(this.database)
     this.#activeExecutionDepth += 1
+    this.#activeHookIds.add(token.id)
     try {
+      let invokedCount = 0
       for (const entry of entries) {
+        if (!entry.active) continue
+        invokedCount += 1
         const result: unknown = entry.handler(payload, hookContext)
         if (isThenable(result)) {
+          try {
+            void (result as PromiseLike<unknown>).then(undefined, () => undefined)
+          } catch {
+            // Ignore malformed custom thenables while preserving ASYNC_HOOK_FORBIDDEN.
+          }
           throw new InTransactionHookError(
             'ASYNC_HOOK_FORBIDDEN',
             `In-transaction hook "${token.id}" subscriber "${entry.subscriberModuleId}" returned a Promise/thenable; hooks must be synchronous`,
@@ -752,25 +709,30 @@ export class InTransactionHookRegistry {
           )
         }
       }
-      return entries.length
+      return invokedCount
     } finally {
+      this.#activeHookIds.delete(token.id)
       this.#activeExecutionDepth -= 1
-      leaveInTransactionHookExecution(this.#database)
+      leaveInTransactionHookExecution(this.database)
     }
   }
 
   unregisterByModule(subscriberModuleId: ClinMeshModuleId): number {
     let removed = 0
     for (const [hookId, entries] of this.#registrationsByHookId) {
-      const next = entries.filter(entry => entry.subscriberModuleId !== subscriberModuleId)
-      const delta = entries.length - next.length
-      if (delta > 0) {
-        removed += delta
-        if (next.length === 0) {
-          this.#registrationsByHookId.delete(hookId)
+      const next: RegisteredHookEntry[] = []
+      for (const entry of entries) {
+        if (entry.subscriberModuleId === subscriberModuleId) {
+          entry.active = false
+          removed += 1
         } else {
-          this.#registrationsByHookId.set(hookId, next)
+          next.push(entry)
         }
+      }
+      if (next.length === 0) {
+        this.#registrationsByHookId.delete(hookId)
+      } else if (next.length !== entries.length) {
+        this.#registrationsByHookId.set(hookId, next)
       }
     }
     return removed
@@ -811,11 +773,43 @@ export class InTransactionHookRegistry {
   }
 
   clear(): void {
+    for (const entries of this.#registrationsByHookId.values()) {
+      for (const entry of entries) {
+        entry.active = false
+      }
+    }
     this.#declaredModules.clear()
     this.#declaredPublishedTokens.clear()
-    this.#declaredPublishesByModule.clear()
     this.#declaredSubscribesByModule.clear()
     this.#registrationsByHookId.clear()
+  }
+
+  #assertPublishedHookDeclared(
+    token: InTransactionHookToken<unknown>,
+    operation: 'validate' | 'register' | 'publish',
+    subscriberModuleId?: ClinMeshModuleId,
+  ): void {
+    const details: InTransactionHookErrorDetails = {
+      hookId: token.id,
+      publisherModuleId: token.publisherModuleId,
+      ...(subscriberModuleId === undefined ? {} : { subscriberModuleId }),
+    }
+    const declaredToken = this.#declaredPublishedTokens.get(token.id)
+    if (declaredToken === undefined) {
+      const message = operation === 'validate'
+        ? `Module "${subscriberModuleId}" subscribes to hook "${token.id}", but publisher "${token.publisherModuleId}" has not declared it in publishesHooks`
+        : operation === 'register'
+          ? `Cannot register subscriber "${subscriberModuleId}" for undeclared hook "${token.id}": module "${token.publisherModuleId}" must declare it in publishesHooks`
+          : `Cannot publish undeclared hook "${token.id}": module "${token.publisherModuleId}" must declare it in publishesHooks`
+      throw new InTransactionHookError('HOOK_NOT_DECLARED_FOR_PUBLISH', message, details)
+    }
+    if (declaredToken.publisherModuleId !== token.publisherModuleId) {
+      throw new InTransactionHookError(
+        'PUBLISHER_MISMATCH',
+        `Hook "${token.id}" publisherModuleId "${token.publisherModuleId}" conflicts with declared publisher "${declaredToken.publisherModuleId}"`,
+        details,
+      )
+    }
   }
 
   #assertValidToken(token: InTransactionHookToken<unknown>): void {
@@ -865,16 +859,6 @@ export class InTransactionHookRegistry {
           edges.push({
             publisherModuleId: token.publisherModuleId,
             subscriberModuleId,
-          })
-        }
-      }
-    }
-    for (const entries of this.#registrationsByHookId.values()) {
-      for (const entry of entries) {
-        if (MODULE_LAYER_MAP[entry.publisherModuleId] === entry.subscriberLayer) {
-          edges.push({
-            publisherModuleId: entry.publisherModuleId,
-            subscriberModuleId: entry.subscriberModuleId,
           })
         }
       }
