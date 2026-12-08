@@ -418,6 +418,7 @@ interface StoredClinicalWriteEntry {
   readonly writeKind: ExternalClinicalWriteKind
   readonly patientId: string
   readonly downstreamStatus?: ExternalClinicalWriteDownstreamState | undefined
+  readonly versionAdvanced?: boolean | undefined
 }
 
 export function createReferenceExternalClinicalWriteAdapter(
@@ -554,6 +555,14 @@ export function createReferenceExternalClinicalWriteAdapter(
               updatedAt: recordedAt,
             }
           : undefined
+      const shouldAdvanceVersion =
+        outcome.submitStatus === 'submitted'
+        && existing.state !== 'submitted'
+        && existing.versionAdvanced !== true
+      const trackedVersion = patientVersions.get(existing.patientId)
+      if (shouldAdvanceVersion && trackedVersion !== undefined) {
+        patientVersions.set(existing.patientId, trackedVersion + 1)
+      }
       const updated: StoredClinicalWriteEntry = {
         ...existing,
         state: outcome.submitStatus,
@@ -562,6 +571,7 @@ export function createReferenceExternalClinicalWriteAdapter(
         ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
         recordedAt,
         ...(initialDownstreamStatus === undefined ? {} : { downstreamStatus: initialDownstreamStatus }),
+        ...(shouldAdvanceVersion || existing.versionAdvanced === true ? { versionAdvanced: true } : {}),
       }
       ledger.set(idempotencyKey, updated)
       if (initialDownstreamStatus !== undefined) {
@@ -722,9 +732,13 @@ export function createReferenceExternalClinicalWriteAdapter(
             writeKind: input.writeKind,
             patientId: input.patientId,
             downstreamStatus: initialDownstreamStatus,
+            versionAdvanced: true,
           }
           ledger.set(input.idempotencyKey, entry)
           recordStatusEnvelope(input.idempotencyKey, entry, initialDownstreamStatus)
+          if (currentVersion !== undefined) {
+            patientVersions.set(input.patientId, currentVersion + 1)
+          }
           return outboundWriteSubmitResultSchema.parse({
             status: 'unknown',
             provider: 'external-adapter',
@@ -805,6 +819,7 @@ export function createReferenceExternalClinicalWriteAdapter(
         writeKind: input.writeKind,
         patientId: input.patientId,
         downstreamStatus: initialDownstreamStatus,
+        versionAdvanced: true,
       }
       ledger.set(input.idempotencyKey, entry)
       recordStatusEnvelope(input.idempotencyKey, entry, initialDownstreamStatus)
@@ -916,11 +931,9 @@ export function createReferenceExternalClinicalWriteAdapter(
       }
       if (!capabilities.supportsStatusPush) {
         return externalClinicalWriteStatusPollResultSchema.parse({
-          status: 'ready',
-          provider: 'external-adapter',
-          sourceSystem: input.sourceSystem,
-          events: [],
-          hasMore: false,
+          status: 'unconnected',
+          provider: 'unconnected',
+          reason: '对端临床写入接口未声明支持状态流推送（supportsStatusPush=false）',
         })
       }
       const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)

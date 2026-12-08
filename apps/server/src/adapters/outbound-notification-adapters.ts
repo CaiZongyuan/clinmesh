@@ -51,7 +51,9 @@ export interface ReferencePatientChannelAdapter extends PatientChannelPort {
     readonly idempotencyKey: string
     readonly externalDeliveryId: string
     readonly kind: 'notification' | 'outbound-call'
+    readonly deliveryState: 'queued' | 'delivered' | 'failed'
   }[]
+  setDeliveryState(idempotencyKey: string, deliveryState: 'queued' | 'delivered' | 'failed'): void
 }
 
 export interface CreateReferencePatientChannelAdapterOptions {
@@ -95,6 +97,7 @@ export function createReferencePatientChannelAdapter(
     readonly externalDeliveryId: string
     readonly acceptedAt: string
     readonly kind: 'notification' | 'outbound-call'
+    deliveryState: 'queued' | 'delivered' | 'failed'
   }>()
   let seq = 0
 
@@ -125,7 +128,7 @@ export function createReferencePatientChannelAdapter(
         idempotencyKey,
         externalDeliveryId: existing.externalDeliveryId,
         acceptedAt: existing.acceptedAt,
-        deliveryState: 'delivered',
+        deliveryState: existing.deliveryState,
         replayed: true,
       })
     }
@@ -152,6 +155,7 @@ export function createReferencePatientChannelAdapter(
       externalDeliveryId,
       acceptedAt,
       kind,
+      deliveryState: 'queued',
     })
     return outboundNotificationDispatchResultSchema.parse({
       status: 'accepted',
@@ -196,7 +200,15 @@ export function createReferencePatientChannelAdapter(
         idempotencyKey,
         externalDeliveryId: entry.externalDeliveryId,
         kind: entry.kind,
+        deliveryState: entry.deliveryState,
       }))
+    },
+    setDeliveryState(idempotencyKey: string, deliveryState: 'queued' | 'delivered' | 'failed'): void {
+      const existing = dispatched.get(idempotencyKey)
+      if (existing === undefined) {
+        throw new Error(`No dispatched patient-channel record found for idempotencyKey "${idempotencyKey}"`)
+      }
+      existing.deliveryState = deliveryState
     },
     async sendNotification(
       rawInput: PatientChannelNotificationInput,

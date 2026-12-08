@@ -929,6 +929,10 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       status: 'unconnected',
       provider: 'unconnected',
     })
+    expect(await refWrite.pollStatusUpdates({ sourceSystem: 'hospital-his-write' })).toMatchObject({
+      status: 'unconnected',
+      provider: 'unconnected',
+    })
     refWrite.setCapabilities({ supportsStatusPush: true })
 
     const key1 = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '0'])
@@ -1081,6 +1085,42 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       submitStatus: 'submitted',
       externalReceiptId: 'HIS-REQ-777',
     })
+    // Settling the pending write advanced patient-1's version from 2 -> 3: stale v2 is rejected, fresh v3 succeeds!
+    const keyStaleAfterSettle = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '2b'])
+    expect(await refWrite.submitCommand({
+      ...baseCmd,
+      idempotencyKey: keyStaleAfterSettle,
+      stepIndex: 21,
+      expectedVersion: 2,
+    })).toMatchObject({ status: 'rejected', rejectionCode: 'EXPECTED_VERSION_MISMATCH' })
+
+    // `ambiguous-write-committed` ALSO advances tracked version immediately (3 -> 4)
+    const keyAmbiguousCommitted = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '2c'])
+    refWrite.faults.enqueueFault('submitCommand', { kind: 'ambiguous-write-committed' })
+    expect(await refWrite.submitCommand({
+      ...baseCmd,
+      idempotencyKey: keyAmbiguousCommitted,
+      stepIndex: 22,
+      expectedVersion: 3,
+    })).toMatchObject({ status: 'unknown', reconciliationState: 'reconciliation-frozen' })
+    expect(await refWrite.lookupReceipt({ idempotencyKey: keyAmbiguousCommitted })).toMatchObject({
+      status: 'found',
+      submitStatus: 'submitted',
+    })
+    const keyAfterCommitted = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '2d'])
+    expect(await refWrite.submitCommand({
+      ...baseCmd,
+      idempotencyKey: keyAfterCommitted,
+      stepIndex: 23,
+      expectedVersion: 3, // stale now that ambiguous-write-committed advanced 3 -> 4
+    })).toMatchObject({ status: 'rejected', rejectionCode: 'EXPECTED_VERSION_MISMATCH' })
+    const keyAfterCommittedValid = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '2e'])
+    expect(await refWrite.submitCommand({
+      ...baseCmd,
+      idempotencyKey: keyAfterCommittedValid,
+      stepIndex: 24,
+      expectedVersion: 4,
+    })).toMatchObject({ status: 'submitted' })
     expect(await refWrite.lookupReceipt({ idempotencyKey: keyAmbiguous })).toMatchObject({
       status: 'found',
       submitStatus: 'submitted',
@@ -1181,7 +1221,41 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       title: '报告已出',
       bodySummary: '您的检验报告已发布',
     })
-    expect(notif).toMatchObject({ status: 'accepted', provider: 'external-adapter' })
+    expect(notif).toMatchObject({ status: 'accepted', provider: 'external-adapter', deliveryState: 'queued' })
+    const notifReplay = await refChannel.sendNotification({
+      notificationId: 'n-2',
+      idempotencyKey: 'outbox:evt-2',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      channel: 'wechat-miniapp',
+      templateCode: 'RESULT_READY',
+      title: '报告已出',
+      bodySummary: '您的检验报告已发布',
+    })
+    expect(notifReplay).toMatchObject({
+      status: 'accepted',
+      provider: 'external-adapter',
+      deliveryState: 'queued',
+      replayed: true,
+    })
+    refChannel.setDeliveryState('outbox:evt-2', 'delivered')
+    const notifAfterDelivered = await refChannel.sendNotification({
+      notificationId: 'n-2',
+      idempotencyKey: 'outbox:evt-2',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      channel: 'wechat-miniapp',
+      templateCode: 'RESULT_READY',
+      title: '报告已出',
+      bodySummary: '您的检验报告已发布',
+    })
+    expect(notifAfterDelivered).toMatchObject({
+      status: 'accepted',
+      deliveryState: 'delivered',
+      replayed: true,
+    })
     const call = await refChannel.initiateOutboundCall({
       callId: 'c-1',
       idempotencyKey: 'outbox:call-1',
@@ -1190,7 +1264,15 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       patientId: 'patient-1',
       scriptCode: 'POST_DISCHARGE_DAY7',
     })
-    expect(call).toMatchObject({ status: 'accepted', provider: 'external-adapter' })
+    expect(call).toMatchObject({ status: 'accepted', provider: 'external-adapter', deliveryState: 'queued' })
+    expect(await refChannel.initiateOutboundCall({
+      callId: 'c-1',
+      idempotencyKey: 'outbox:call-1',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      scriptCode: 'POST_DISCHARGE_DAY7',
+    })).toMatchObject({ status: 'accepted', deliveryState: 'queued', replayed: true })
 
     // Inbound callback signature verification (Ed25519 default + key rotation + tampering + expiry)
     const rawBody = JSON.stringify({
