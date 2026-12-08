@@ -9,11 +9,9 @@ import {
   patientEncounterFeedPullResultSchema,
   serviceRequestAuthoritativeFetchResultSchema,
   serviceRequestFeedPullResultSchema,
-  type DiagnosticReportAuthoritativeFetchResult,
   type DiagnosticReportFeedEnvelope,
   type DiagnosticReportFeedPayload,
   type DiagnosticReportFeedPort,
-  type DiagnosticReportFeedPullResult,
   type InboundAuthoritativeFetchInput,
   type InboundAuthoritativeFetchResult,
   type InboundDataFeedPort,
@@ -24,16 +22,12 @@ import {
   type InboundFeedPullInput,
   type InboundFeedPullResult,
   type InboundRevisionMetadata,
-  type PatientEncounterAuthoritativeFetchResult,
   type PatientEncounterFeedEnvelope,
   type PatientEncounterFeedPayload,
   type PatientEncounterFeedPort,
-  type PatientEncounterFeedPullResult,
-  type ServiceRequestAuthoritativeFetchResult,
   type ServiceRequestFeedEnvelope,
   type ServiceRequestFeedPayload,
   type ServiceRequestFeedPort,
-  type ServiceRequestFeedPullResult,
 } from '@clinmesh/contracts/narrow-ports'
 import {
   ProgrammableFaultController,
@@ -320,8 +314,8 @@ export function createReferencePatientEncounterFeedAdapter(
     defaultSourceSystem: options.defaultSourceSystem ?? 'reference-hospital-empi',
     heartbeatIntervalMs: options.heartbeatIntervalMs,
     now: options.now,
-    parsePullResult: value => patientEncounterFeedPullResultSchema.parse(value) as PatientEncounterFeedPullResult,
-    parseFetchResult: value => patientEncounterAuthoritativeFetchResultSchema.parse(value) as PatientEncounterAuthoritativeFetchResult,
+    parsePullResult: value => patientEncounterFeedPullResultSchema.parse(value),
+    parseFetchResult: value => patientEncounterAuthoritativeFetchResultSchema.parse(value),
   })
 }
 
@@ -337,8 +331,8 @@ export function createReferenceServiceRequestFeedAdapter(
     defaultSourceSystem: options.defaultSourceSystem ?? 'reference-hospital-orders',
     heartbeatIntervalMs: options.heartbeatIntervalMs,
     now: options.now,
-    parsePullResult: value => serviceRequestFeedPullResultSchema.parse(value) as ServiceRequestFeedPullResult,
-    parseFetchResult: value => serviceRequestAuthoritativeFetchResultSchema.parse(value) as ServiceRequestAuthoritativeFetchResult,
+    parsePullResult: value => serviceRequestFeedPullResultSchema.parse(value),
+    parseFetchResult: value => serviceRequestAuthoritativeFetchResultSchema.parse(value),
   })
 }
 
@@ -365,8 +359,8 @@ export function createReferenceDiagnosticReportFeedAdapter(
     defaultSourceSystem: options.defaultSourceSystem ?? 'reference-hospital-lis',
     heartbeatIntervalMs: options.heartbeatIntervalMs,
     now: options.now,
-    parsePullResult: value => diagnosticReportFeedPullResultSchema.parse(value) as DiagnosticReportFeedPullResult,
-    parseFetchResult: value => diagnosticReportAuthoritativeFetchResultSchema.parse(value) as DiagnosticReportAuthoritativeFetchResult,
+    parsePullResult: value => diagnosticReportFeedPullResultSchema.parse(value),
+    parseFetchResult: value => diagnosticReportAuthoritativeFetchResultSchema.parse(value),
   })
 
   return {

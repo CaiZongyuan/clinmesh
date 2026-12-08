@@ -16,10 +16,13 @@ import {
   externalClinicalWriteDownstreamStateSchema,
   externalClinicalWriteStatusEnvelopeSchema,
   externalClinicalWriteSubmitInputSchema,
+  externalEvidenceQueryInputSchema,
   externalEvidenceQueryResultSchema,
   inboundCallbackSignatureInputSchema,
   inboundCallbackVerificationResultSchema,
   inboundFeedPullInputSchema,
+  inboundStatusHandshakeInputSchema,
+  inboundStatusHandshakeResultSchema,
   isInboundHeartbeatTimedOut,
   medicationListQueryResultSchema,
   narrowPortDescriptorSchema,
@@ -32,6 +35,7 @@ import {
   serviceRequestFeedEnvelopeSchema,
   staffIdentityQueryInputSchema,
   staffIdentityQueryResultSchema,
+  staffIdentityRecordSchema,
 } from '../src/narrow-ports.ts'
 
 describe('narrow-ports shared reliability contracts', () => {
@@ -58,6 +62,7 @@ describe('narrow-ports shared reliability contracts', () => {
       'service-request-feed',
       'diagnostic-report-feed',
       'critical-alert-status',
+      'external-clinical-write',
       'patient-channel',
     ])
   })
@@ -131,6 +136,77 @@ describe('narrow-ports shared reliability contracts', () => {
       reason: '未接入院外档案',
     })
     expect(evidenceUnconnected.status).toBe('unconnected')
+
+    // staffIdentityRecordSchema supports optional email
+    expect(staffIdentityRecordSchema.parse({
+      actorId: 'actor-1',
+      practitionerId: 'prac-1',
+      displayName: '林主任',
+      active: true,
+      email: 'lin@hospital.local',
+      roles: [],
+    }).email).toBe('lin@hospital.local')
+    expect(staffIdentityRecordSchema.safeParse({
+      actorId: 'actor-1',
+      practitionerId: 'prac-1',
+      displayName: '林主任',
+      active: true,
+      email: '   ',
+      roles: [],
+    }).success).toBe(false)
+
+    // externalEvidenceQueryInputSchema strict validation
+    const validEvidenceInput = externalEvidenceQueryInputSchema.parse({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: {
+        kind: 'outpatient',
+        id: 'case-1',
+        patientId: 'patient-1',
+        sourceCaseId: 'src-1',
+      },
+      asOf: '2026-12-08T10:00:00+08:00',
+      scope: 'all',
+      timeoutMs: 3_000,
+    })
+    expect(validEvidenceInput.subject.kind).toBe('outpatient')
+    expect(externalEvidenceQueryInputSchema.parse({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: { kind: 'inpatient', id: 'adm-1', patientId: 'patient-1' },
+      asOf: '2026-12-08',
+    }).asOf).toBe('2026-12-08')
+    expect(externalEvidenceQueryInputSchema.safeParse({
+      context: { workspaceId: '   ', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+    }).success).toBe(false)
+    expect(externalEvidenceQueryInputSchema.safeParse({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1', extra: 'nope' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+    }).success).toBe(false)
+    expect(externalEvidenceQueryInputSchema.safeParse({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: { kind: 'emergency', id: 'case-1', patientId: 'patient-1' },
+    }).success).toBe(false)
+    expect(externalEvidenceQueryInputSchema.safeParse({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+      asOf: 'not-a-timestamp',
+    }).success).toBe(false)
+    expect(externalEvidenceQueryInputSchema.safeParse({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+      timeoutMs: 0,
+    }).success).toBe(false)
+
+    // inboundStatusHandshake schemas aligned for critical-alert-status & external-clinical-write
+    expect(inboundStatusHandshakeInputSchema.parse({
+      sourceSystem: 'hospital-his',
+      cursorToken: 'seq:10',
+    }).sourceSystem).toBe('hospital-his')
+    expect(inboundStatusHandshakeResultSchema.parse({
+      status: 'unconnected',
+      provider: 'unconnected',
+      reason: '未接入',
+    }).status).toBe('unconnected')
   })
 
   it('validates inbound data feed envelopes, revision semantics, sequence gap detection, and heartbeat timeout', () => {

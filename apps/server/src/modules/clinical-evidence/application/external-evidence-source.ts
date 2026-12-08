@@ -1,3 +1,4 @@
+import { externalEvidenceQueryInputSchema } from '@clinmesh/contracts/narrow-ports'
 import { createUnconnectedExternalEvidenceSourceProvider } from '../../../kernel/index.ts'
 import type { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
 import type {
@@ -31,7 +32,8 @@ export function createInternalExternalEvidenceSourceProvider(
     attachVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void {
       visibleHistoryReader = reader
     },
-    queryPatientEvidence(input: ExternalEvidenceQueryInput): ExternalEvidenceQueryResult {
+    queryPatientEvidence(rawInput: ExternalEvidenceQueryInput): ExternalEvidenceQueryResult {
+      const input = externalEvidenceQueryInputSchema.parse(rawInput)
       const scope = input.scope ?? 'all'
       const rows = scope === 'visible-history-only'
         ? []

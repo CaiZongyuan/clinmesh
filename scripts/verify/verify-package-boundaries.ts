@@ -2863,7 +2863,8 @@ export function verifyPackageBoundaries(
     }
 
     // 5e. Reference external adapters / test doubles isolation gate (W2-10):
-    // kernel, business modules, and shared packages must not import from apps/server/src/adapters/**.
+    // - kernel, business modules, and shared packages must not import from apps/server/src/adapters/**.
+    // - apps/server/src/adapters/** must not import from apps/server/src/modules/** or apps/server/src/runtime.ts.
     if (
       (isServerKernel || serverModule !== undefined || /^packages\/[^/]+\/src\//.test(relPath))
       && !isTestFile(relPath)
@@ -2873,6 +2874,23 @@ export function verifyPackageBoundaries(
         if (resolved === 'apps/server/src/adapters' || resolved?.startsWith('apps/server/src/adapters/') === true) {
           errors.push(
             `${relPath}:${imp.line}: core/business module must not import reference adapters or test doubles "${resolved}" (plug external adapters via createClinMeshRuntime slice externalPorts instead)`,
+          )
+        }
+      }
+    }
+
+    if (relPath.startsWith('apps/server/src/adapters/') && !isTestFile(relPath)) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          resolved === 'apps/server/src/modules'
+          || resolved?.startsWith('apps/server/src/modules/') === true
+          || resolved === 'apps/server/src/runtime.ts'
+          || resolved === 'apps/server/src/runtime.js'
+          || resolved === 'apps/server/src/runtime'
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: reference adapter must not import "${resolved}" (adapters may depend only on @clinmesh/contracts and apps/server/src/kernel)`,
           )
         }
       }

@@ -129,10 +129,20 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     const refStaff = createReferenceStaffIdentityAdapter({
       initialStaff: [
         {
+          actorId: 'actor-no-email-first',
+          practitionerId: 'prac-no-email-first',
+          displayName: '王首条（无邮箱）',
+          active: true,
+          externalStaffId: 'EMP-0000',
+          sourceSystem: 'hospital-iam',
+          roles: [],
+        },
+        {
           actorId: 'actor-cardio-1',
           practitionerId: 'prac-cardio-1',
           displayName: '张心内',
           active: true,
+          email: 'Cardio.Zhang@Hospital.Local',
           externalStaffId: 'EMP-8801',
           sourceSystem: 'hospital-iam',
           roles: [
@@ -157,6 +167,29 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(staffReady.data.matched).toBe(true)
       expect(staffReady.data.staff?.active).toBe(true)
     }
+
+    // Email-only lookup matches case-insensitively and NEVER returns a non-matching first record
+    const staffByEmail = await refStaff.resolveStaffIdentity({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      email: '  cardio.zhang@hospital.local  ',
+    })
+    expect(staffByEmail.status).toBe('ready')
+    if (staffByEmail.status === 'ready') {
+      expect(staffByEmail.data.matched).toBe(true)
+      expect(staffByEmail.data.staff?.actorId).toBe('actor-cardio-1')
+    }
+
+    const staffByUnknownEmail = await refStaff.resolveStaffIdentity({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      email: 'unknown@hospital.local',
+    })
+    expect(staffByUnknownEmail).toMatchObject({
+      status: 'ready',
+      provider: 'external-adapter',
+      data: { matched: false, staff: null },
+    })
 
     // Deactivation preserves audit history with active: false (never physically deletes)
     refStaff.deactivateStaff('EMP-8801')
@@ -317,14 +350,22 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       requestId: 'req-paid-1',
     })).toMatchObject({ status: 'unknown', errorCode: 'timeout' })
 
-    // 4. external-evidence-source aligned with shared sync-query contract
+    // 4. external-evidence-source aligned with shared sync-query contract + strict Zod input validation
     const unconnectedEvidence = createUnconnectedExternalEvidenceSourceProvider()
     expect(unconnectedEvidence.queryPatientEvidence({
       context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
       subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
     })).toMatchObject({ status: 'unconnected', provider: 'unconnected' })
+    expect(() => unconnectedEvidence.queryPatientEvidence({
+      context: { workspaceId: '   ', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+    })).toThrow()
 
     const refEvidence = createReferenceExternalEvidenceSourceAdapter()
+    expect(() => refEvidence.queryPatientEvidence({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: '   ' },
+    })).toThrow()
     refEvidence.enqueueQueryFault({ kind: 'timeout' })
     expect(refEvidence.queryPatientEvidence({
       context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
@@ -334,7 +375,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
   })
 
   it('enforces inbound data-feed contracts across patient-encounter-feed, service-request-feed, and diagnostic-report-feed (duplicates, out-of-order, sequence gaps, backfill, heartbeat interruption, and post-final revisions/retractions)', async () => {
-    // Unconnected providers never disguise missing feeds as empty ready batches
+    // Unconnected providers never disguise missing feeds as empty ready batches AND enforce strict Zod input validation
     for (const unconnected of [
       createUnconnectedPatientEncounterFeedProvider(),
       createUnconnectedServiceRequestFeedProvider(),
@@ -343,6 +384,9 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(await unconnected.handshake({ sourceSystem: 'his-a' })).toMatchObject({ status: 'unconnected' })
       expect(await unconnected.pullEvents({ sourceSystem: 'his-a' })).toMatchObject({ status: 'unconnected' })
       expect(await unconnected.fetchById({ sourceSystem: 'his-a', sourceId: 'id-1' })).toMatchObject({ status: 'unconnected' })
+      await expect(unconnected.handshake({ sourceSystem: '   ' })).rejects.toThrow()
+      await expect(unconnected.pullEvents({ sourceSystem: 'his-a', fromSequence: 5, toSequence: 2 })).rejects.toThrow()
+      await expect(unconnected.fetchById({ sourceSystem: 'his-a', sourceId: '' })).rejects.toThrow()
     }
 
     // 1. patient-encounter-feed: merge + cancel + sequence gap + backfill
@@ -535,9 +579,13 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
 
   it('enforces inbound status-stream monotonicity and heartbeat interruption on critical-alert-status', async () => {
     const unconnected = createUnconnectedCriticalAlertStatusProvider()
+    expect(await unconnected.handshake({ sourceSystem: 'lis-alerts' })).toMatchObject({ status: 'unconnected' })
+    expect(await unconnected.pollStatusUpdates({ sourceSystem: 'lis-alerts' })).toMatchObject({ status: 'unconnected' })
     expect(await unconnected.queryCurrentStatus({ workspaceId: 'ws-1', epoch: 'epoch-1' })).toMatchObject({
       status: 'unconnected',
     })
+    await expect(unconnected.handshake({ sourceSystem: '   ' })).rejects.toThrow()
+    await expect(unconnected.pollStatusUpdates({ sourceSystem: 'lis-alerts', fromSequence: 10, toSequence: 3 })).rejects.toThrow()
 
     let currentNow = new Date('2026-12-08T10:00:00Z')
     const refAlerts = createReferenceCriticalAlertStatusAdapter({
@@ -683,7 +731,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       reconciliationState: 'reconciled',
     })
 
-    // external-clinical-write: capabilities, 4-state submit (submitted / rejected / unknown / unsupported), receipt lookup with downstream status, and monotonic status-stream push
+    // external-clinical-write: capabilities, 4-state submit (submitted / rejected / unknown / unsupported), receipt lookup with downstream status, and monotonic status-stream push + handshake
     const unconnectedWrite = createUnconnectedExternalClinicalWriteProvider()
     expect(await unconnectedWrite.getCapabilities()).toMatchObject({
       provider: 'unconnected',
@@ -691,23 +739,30 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       supportsStatusPush: false,
       readOnly: true,
     })
+    expect(await unconnectedWrite.handshake({ sourceSystem: 'hospital-his' })).toMatchObject({
+      status: 'unconnected',
+      provider: 'unconnected',
+    })
     expect(await unconnectedWrite.pollStatusUpdates({ sourceSystem: 'hospital-his' })).toMatchObject({
       status: 'unconnected',
       provider: 'unconnected',
     })
+    await expect(unconnectedWrite.handshake({ sourceSystem: '   ' })).rejects.toThrow()
+    await expect(unconnectedWrite.pollStatusUpdates({ sourceSystem: 'hospital-his', fromSequence: 9, toSequence: 2 })).rejects.toThrow()
 
-    const internalWrite = createInternalExternalClinicalWriteProvider({
+    // Built-in `internal` helper defaults `supportsStatusPush` to `false`: handshake & pollStatusUpdates return `unconnected`
+    const internalWriteNoPush = createInternalExternalClinicalWriteProvider({
       supportedWriteKinds: ['clinical-note-draft'],
       now: () => new Date('2026-12-08T10:05:00Z'),
     })
-    expect(await internalWrite.getCapabilities()).toMatchObject({
+    expect(await internalWriteNoPush.getCapabilities()).toMatchObject({
       provider: 'internal',
       supportedWriteKinds: ['clinical-note-draft'],
       supportsReceiptLookup: true,
       supportsStatusPush: false,
     })
     const internalWriteKey = buildDeterministicIdempotencyKey(['internal-cs', 'cs-0', 'step', '0'])
-    expect(await internalWrite.submitCommand({
+    expect(await internalWriteNoPush.submitCommand({
       idempotencyKey: internalWriteKey,
       changesetId: 'cs-0',
       stepIndex: 0,
@@ -717,18 +772,58 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       approvedAt: '2026-12-08T10:05:00Z',
       payload: { note: '门诊初诊病历草稿' },
     })).toMatchObject({ status: 'submitted', provider: 'internal' })
-    expect(await internalWrite.lookupReceipt({ idempotencyKey: internalWriteKey })).toMatchObject({
+    expect(await internalWriteNoPush.lookupReceipt({ idempotencyKey: internalWriteKey })).toMatchObject({
       status: 'found',
       provider: 'internal',
       submitStatus: 'submitted',
       downstreamStatus: { status: 'accepted', stateSequence: 1 },
     })
-    const internalPolled = await internalWrite.pollStatusUpdates({ sourceSystem: 'clinmesh-internal' })
+    expect(await internalWriteNoPush.handshake({ sourceSystem: 'clinmesh-internal' })).toMatchObject({
+      status: 'unconnected',
+      provider: 'unconnected',
+    })
+    expect(await internalWriteNoPush.pollStatusUpdates({ sourceSystem: 'clinmesh-internal' })).toMatchObject({
+      status: 'unconnected',
+      provider: 'unconnected',
+    })
+
+    // Built-in `internal` helper with `supportsStatusPush: true` supports handshake & filters events strictly by `sourceSystem`
+    const internalWriteWithPush = createInternalExternalClinicalWriteProvider({
+      supportedWriteKinds: ['clinical-note-draft'],
+      supportsStatusPush: true,
+      now: () => new Date('2026-12-08T10:05:00Z'),
+    })
+    expect(await internalWriteWithPush.submitCommand({
+      idempotencyKey: internalWriteKey,
+      changesetId: 'cs-0',
+      stepIndex: 0,
+      writeKind: 'clinical-note-draft',
+      patientId: 'patient-1',
+      approvedByActorId: 'actor-doc-1',
+      approvedAt: '2026-12-08T10:05:00Z',
+      payload: { note: '门诊初诊病历草稿' },
+    })).toMatchObject({ status: 'submitted', provider: 'internal' })
+    expect(await internalWriteWithPush.handshake({ sourceSystem: 'clinmesh-internal' })).toMatchObject({
+      status: 'ready',
+      provider: 'internal',
+      sourceSystem: 'clinmesh-internal',
+      subscriptionStatus: 'active',
+      latestSequence: 1,
+    })
+    const internalPolled = await internalWriteWithPush.pollStatusUpdates({ sourceSystem: 'clinmesh-internal' })
     expect(internalPolled.status).toBe('ready')
     if (internalPolled.status === 'ready') {
       expect(internalPolled.events).toHaveLength(1)
       expect(internalPolled.events[0]?.eventKind).toBe('status')
     }
+    const internalPolledWrongSource = await internalWriteWithPush.pollStatusUpdates({ sourceSystem: 'other-his' })
+    expect(internalPolledWrongSource).toMatchObject({
+      status: 'ready',
+      provider: 'internal',
+      sourceSystem: 'other-his',
+      events: [],
+      hasMore: false,
+    })
 
     const refWrite = createReferenceExternalClinicalWriteAdapter({
       sourceSystem: 'hospital-his-write',
@@ -744,6 +839,34 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       supportsReceiptLookup: true,
       supportsStatusPush: true,
     })
+    expect(await refWrite.handshake({ sourceSystem: 'hospital-his-write', cursorToken: 'seq:0' })).toMatchObject({
+      status: 'ready',
+      provider: 'external-adapter',
+      sourceSystem: 'hospital-his-write',
+      subscriptionStatus: 'active',
+      supportsFetchById: false,
+      supportsSequenceBackfill: true,
+      cursorToken: 'seq:0',
+    })
+    await expect(refWrite.handshake({ sourceSystem: '' })).rejects.toThrow()
+    refWrite.faults.enqueueFault('handshake', { kind: 'timeout' })
+    expect(await refWrite.handshake({ sourceSystem: 'hospital-his-write' })).toMatchObject({
+      status: 'unknown',
+      errorCode: 'timeout',
+      retryable: true,
+    })
+    refWrite.setHeartbeatInterrupted(true)
+    expect(await refWrite.handshake({ sourceSystem: 'hospital-his-write' })).toMatchObject({
+      status: 'ready',
+      subscriptionStatus: 'suspended',
+    })
+    refWrite.setHeartbeatInterrupted(false)
+    refWrite.setCapabilities({ supportsStatusPush: false })
+    expect(await refWrite.handshake({ sourceSystem: 'hospital-his-write' })).toMatchObject({
+      status: 'unconnected',
+      provider: 'unconnected',
+    })
+    refWrite.setCapabilities({ supportsStatusPush: true })
 
     const key1 = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '0'])
     const baseCmd = {
@@ -1130,13 +1253,17 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     const registeredMetaA = new Map(
       sliceA.moduleHost.ports.listRegistered().map(entry => [entry.id, entry.providerModuleId]),
     )
-    // Enabled implementing modules register ONLY their own `internal` capabilities:
+    // Enabled implementing modules register ONLY their own real `internal` capabilities:
     expect(registeredMetaA.get('staff-identity')).toBe('identity')
     expect(registeredMetaA.get('external-evidence-source')).toBe('clinical-evidence')
     expect(registeredMetaA.get('patient-encounter-feed')).toBe('outpatient')
-    expect(registeredMetaA.get('external-clinical-write')).toBe('outpatient')
-    expect(registeredMetaA.get('patient-channel')).toBe('outpatient')
-    // Disabled implementing modules (pharmacy, diagnostics, billing) are NEVER covered by outpatient/cds/agent-runtime — kernel fills them post-link:
+    // `external-clinical-write` and `patient-channel` are NOT auto-registered as RAM stubs by `outpatient`
+    // and fall through cleanly to kernel `unconnected` defaults unless externally bound;
+    // disabled implementing modules (pharmacy, diagnostics, billing) also resolve via kernel post-link `unconnected` defaults:
+    expect(registeredMetaA.get('external-clinical-write')).toBe('kernel')
+    expect(registeredMetaA.get('patient-channel')).toBe('kernel')
+    expect(sliceA.resolvePort(EXTERNAL_CLINICAL_WRITE_PORT).provider).toBe('unconnected')
+    expect(sliceA.resolvePort(PATIENT_CHANNEL_PORT).provider).toBe('unconnected')
     expect(registeredMetaA.get('medication-list')).toBe('kernel')
     expect(registeredMetaA.get('service-request-feed')).toBe('kernel')
     expect(registeredMetaA.get('diagnostic-report-feed')).toBe('kernel')
@@ -1212,13 +1339,18 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     expect(registeredMetaFull.get('medication-list')).toBe('pharmacy')
     expect(registeredMetaFull.get('payment-gate-policy')).toBe('billing')
     expect(registeredMetaFull.get('charge-capture')).toBe('billing')
-    expect(registeredMetaFull.get('external-clinical-write')).toBe('outpatient')
     expect(registeredMetaFull.get('external-evidence-source')).toBe('clinical-evidence')
-    expect(registeredMetaFull.get('patient-channel')).toBe('outpatient')
+    // Even with `outpatient` enabled, `external-clinical-write` and `patient-channel` resolve to kernel `unconnected` by default
+    expect(registeredMetaFull.get('external-clinical-write')).toBe('kernel')
+    expect(registeredMetaFull.get('patient-channel')).toBe('kernel')
 
     for (const portKey of CAPABILITY_PORT_KEYS) {
       const resolved = resolveAnyCapabilityPort(sliceFull, portKey)
-      expect(resolved.provider).toBe('internal')
+      const expectedProvider =
+        portKey === 'external-clinical-write' || portKey === 'patient-channel'
+          ? 'unconnected'
+          : 'internal'
+      expect(resolved.provider, portKey).toBe(expectedProvider)
     }
     expect(await sliceFull.resolvePort(PAYMENT_GATE_POLICY_PORT).evaluatePaymentGate({
       workspaceId: 'workspace-demo',

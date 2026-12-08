@@ -11,8 +11,8 @@ import {
   PAYMENT_GATE_POLICY_PORT,
   SERVICE_REQUEST_FEED_PORT,
   STAFF_IDENTITY_PORT,
+  type ExternalAdapterBinding,
 } from '../kernel/index.ts'
-import type { ExternalAdapterBinding } from '../runtime.ts'
 import {
   createReferenceDiagnosticReportFeedAdapter,
   createReferencePatientEncounterFeedAdapter,

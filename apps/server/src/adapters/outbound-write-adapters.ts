@@ -6,6 +6,8 @@ import {
   externalClinicalWriteStatusPollResultSchema,
   externalClinicalWriteSubmitInputSchema,
   inboundFeedPullInputSchema,
+  inboundStatusHandshakeInputSchema,
+  inboundStatusHandshakeResultSchema,
   outboundWriteReceiptLookupInputSchema,
   outboundWriteReceiptLookupResultSchema,
   outboundWriteSubmitResultSchema,
@@ -19,6 +21,8 @@ import {
   type ExternalClinicalWriteStatusPollResult,
   type ExternalClinicalWriteSubmitInput,
   type InboundFeedPullInput,
+  type InboundStatusHandshakeInput,
+  type InboundStatusHandshakeResult,
   type OutboundWriteReceiptLookupInput,
   type OutboundWriteReceiptLookupResult,
   type OutboundWriteSubmitResult,
@@ -871,6 +875,34 @@ export function createReferenceExternalClinicalWriteAdapter(
         ...(entry.reason === undefined ? {} : { reason: entry.reason }),
         reconciliationState: 'reconciled',
         ...(entry.downstreamStatus === undefined ? {} : { downstreamStatus: entry.downstreamStatus }),
+      })
+    },
+    async handshake(
+      rawInput: InboundStatusHandshakeInput,
+    ): Promise<InboundStatusHandshakeResult> {
+      const input = inboundStatusHandshakeInputSchema.parse(rawInput)
+      const fault = faults.consumeFault('handshake')
+      if (fault !== undefined) {
+        return inboundStatusHandshakeResultSchema.parse(faultToSyncQueryUnknown(fault))
+      }
+      if (!capabilities.supportsStatusPush) {
+        return inboundStatusHandshakeResultSchema.parse({
+          status: 'unconnected',
+          provider: 'unconnected',
+          reason: '对端临床写入接口未声明支持状态流推送（supportsStatusPush=false）',
+        })
+      }
+      return inboundStatusHandshakeResultSchema.parse({
+        status: 'ready',
+        provider: 'external-adapter',
+        sourceSystem: input.sourceSystem,
+        subscriptionStatus: heartbeatInterrupted ? 'suspended' : 'active',
+        heartbeatIntervalMs,
+        supportsFetchById: false,
+        supportsSequenceBackfill: true,
+        ...(streamSeq > 0 ? { latestSequence: streamSeq } : {}),
+        ...(input.cursorToken === undefined ? {} : { cursorToken: input.cursorToken }),
+        handshookAt: now().toISOString(),
       })
     },
     async pollStatusUpdates(

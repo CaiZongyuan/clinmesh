@@ -9,6 +9,8 @@ import {
   inboundFeedHandshakeInputSchema,
   inboundFeedHandshakeResultSchema,
   inboundFeedPullInputSchema,
+  inboundStatusHandshakeInputSchema,
+  inboundStatusHandshakeResultSchema,
   outboundNotificationDispatchResultSchema,
   outboundWriteReceiptLookupInputSchema,
   outboundWriteReceiptLookupResultSchema,
@@ -33,6 +35,8 @@ import {
   type InboundFeedHandshakeInput,
   type InboundFeedHandshakeResult,
   type InboundFeedPullInput,
+  type InboundStatusHandshakeInput,
+  type InboundStatusHandshakeResult,
   type OutboundNotificationDispatchResult,
   type OutboundWriteReceiptLookupInput,
   type OutboundWriteReceiptLookupResult,
@@ -259,10 +263,12 @@ export function createInternalPatientEncounterFeedProvider(
 }
 
 export interface InternalExternalClinicalWriteProviderOptions {
+  readonly sourceSystem?: string | undefined
   readonly supportedWriteKinds?: readonly ExternalClinicalWriteKind[] | undefined
   readonly supportsExpectedVersion?: boolean | undefined
   readonly supportsRevision?: boolean | undefined
   readonly supportsStatusPush?: boolean | undefined
+  readonly heartbeatIntervalMs?: number | undefined
   readonly maxBatchSize?: number | undefined
   readonly now?: (() => Date) | undefined
 }
@@ -278,16 +284,18 @@ interface StoredInternalWriteReceipt {
 }
 
 /**
- * Built-in `internal` provider for `external-clinical-write` owned by `outpatient`.
- * Declares capabilities derived from enabled internal clinical modules, enforces
- * deterministic idempotency-key deduplication & payload-conflict rejection,
- * tracks post-submission downstream status (`accepted` / `returned` / `cancelled` / `completed`)
- * on receipts looked up by the original `idempotencyKey`, and exposes monotonic
- * status-stream polling when queried.
+ * Built-in `internal` contract helper for `external-clinical-write` (NOT
+ * auto-registered by `outpatient` in runtime slices, where unbound ports fall
+ * through to the kernel `unconnected` default unless bound via `externalPorts`).
+ * Declares configured capabilities, enforces deterministic idempotency-key
+ * deduplication & payload-conflict rejection, tracks post-submission downstream
+ * status on receipts looked up by the original `idempotencyKey`, and exposes
+ * status-stream handshake & polling only when `supportsStatusPush` is enabled.
  */
 export function createInternalExternalClinicalWriteProvider(
   options: InternalExternalClinicalWriteProviderOptions = {},
 ): ExternalClinicalWritePort {
+  const sourceSystem = options.sourceSystem ?? 'clinmesh-internal'
   const supportedWriteKinds: ExternalClinicalWriteKind[] = [
     ...(options.supportedWriteKinds ?? [
       'clinical-note-draft',
@@ -299,6 +307,7 @@ export function createInternalExternalClinicalWriteProvider(
   const supportsExpectedVersion = options.supportsExpectedVersion ?? true
   const supportsRevision = options.supportsRevision ?? true
   const supportsStatusPush = options.supportsStatusPush ?? false
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_INTERNAL_HEARTBEAT_MS
   const maxBatchSize = options.maxBatchSize ?? 20
   const now = options.now ?? (() => new Date())
   const receipts = new Map<string, StoredInternalWriteReceipt>()
@@ -389,27 +398,29 @@ export function createInternalExternalClinicalWriteProvider(
         downstreamStatus: initialDownstreamStatus,
       })
 
-      streamSequence += 1
-      statusEvents.push({
-        portKey: 'external-clinical-write',
-        sourceSystem: 'clinmesh-internal',
-        messageId: `internal-write-status:${externalReceiptId}:seq-${streamSequence}`,
-        streamSequence,
-        cursorToken: `seq:${streamSequence}`,
-        occurredAt: recordedAt,
-        eventKind: 'status',
-        entityId: input.idempotencyKey,
-        stateSequence: initialDownstreamStatus.stateSequence,
-        payload: {
-          sourceSystem: 'clinmesh-internal',
-          idempotencyKey: input.idempotencyKey,
-          externalReceiptId,
-          changesetId: input.changesetId,
-          writeKind: input.writeKind,
-          patientId: input.patientId,
-          downstreamStatus: initialDownstreamStatus,
-        },
-      })
+      if (supportsStatusPush) {
+        streamSequence += 1
+        statusEvents.push({
+          portKey: 'external-clinical-write',
+          sourceSystem,
+          messageId: `internal-write-status:${externalReceiptId}:seq-${streamSequence}`,
+          streamSequence,
+          cursorToken: `seq:${streamSequence}`,
+          occurredAt: recordedAt,
+          eventKind: 'status',
+          entityId: input.idempotencyKey,
+          stateSequence: initialDownstreamStatus.stateSequence,
+          payload: {
+            sourceSystem,
+            idempotencyKey: input.idempotencyKey,
+            externalReceiptId,
+            changesetId: input.changesetId,
+            writeKind: input.writeKind,
+            patientId: input.patientId,
+            downstreamStatus: initialDownstreamStatus,
+          },
+        })
+      }
 
       return outboundWriteSubmitResultSchema.parse({
         status: 'submitted',
@@ -444,11 +455,47 @@ export function createInternalExternalClinicalWriteProvider(
         downstreamStatus: existing.downstreamStatus,
       })
     },
+    async handshake(
+      rawInput: InboundStatusHandshakeInput,
+    ): Promise<InboundStatusHandshakeResult> {
+      const input = inboundStatusHandshakeInputSchema.parse(rawInput)
+      if (!supportsStatusPush) {
+        return inboundStatusHandshakeResultSchema.parse({
+          status: 'unconnected',
+          provider: 'unconnected',
+          reason: '当前内置临床写入提供方未开启状态流推送（supportsStatusPush=false）',
+        })
+      }
+      const sourceEvents = statusEvents.filter(event => event.sourceSystem === input.sourceSystem)
+      const latestSequence = sourceEvents.length === 0
+        ? undefined
+        : sourceEvents[sourceEvents.length - 1]!.streamSequence
+      return inboundStatusHandshakeResultSchema.parse({
+        status: 'ready',
+        provider: 'internal',
+        sourceSystem: input.sourceSystem,
+        subscriptionStatus: 'active',
+        heartbeatIntervalMs,
+        supportsFetchById: false,
+        supportsSequenceBackfill: true,
+        ...(latestSequence === undefined ? {} : { latestSequence }),
+        ...(input.cursorToken === undefined ? {} : { cursorToken: input.cursorToken }),
+        handshookAt: now().toISOString(),
+      })
+    },
     async pollStatusUpdates(
       rawInput: InboundFeedPullInput,
     ): Promise<ExternalClinicalWriteStatusPollResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
-      const filtered = statusEvents.filter((event) => {
+      if (!supportsStatusPush) {
+        return externalClinicalWriteStatusPollResultSchema.parse({
+          status: 'unconnected',
+          provider: 'unconnected',
+          reason: '当前内置临床写入提供方未开启状态流推送（supportsStatusPush=false）',
+        })
+      }
+      const sourceEvents = statusEvents.filter(event => event.sourceSystem === input.sourceSystem)
+      const filtered = sourceEvents.filter((event) => {
         if (input.afterSequence !== undefined && event.streamSequence <= input.afterSequence) return false
         if (input.fromSequence !== undefined && event.streamSequence < input.fromSequence) return false
         if (input.toSequence !== undefined && event.streamSequence > input.toSequence) return false
@@ -457,9 +504,9 @@ export function createInternalExternalClinicalWriteProvider(
       const limit = input.limit ?? 100
       const page = filtered.slice(0, limit)
       const last = page[page.length - 1]
-      const latestSequence = statusEvents.length === 0
+      const latestSequence = sourceEvents.length === 0
         ? undefined
-        : statusEvents[statusEvents.length - 1]!.streamSequence
+        : sourceEvents[sourceEvents.length - 1]!.streamSequence
       return externalClinicalWriteStatusPollResultSchema.parse({
         status: 'ready',
         provider: 'internal',
@@ -486,8 +533,9 @@ interface StoredNotificationDispatch {
 }
 
 /**
- * Built-in `internal` provider for `patient-channel` owned by `outpatient`
- * (contract stub for W2; real patient channel sessions & delivery arrive in W4).
+ * Built-in `internal` contract helper for `patient-channel` (NOT auto-registered
+ * by `outpatient` in runtime slices, where unbound ports fall through to the
+ * kernel `unconnected` default unless bound via `externalPorts`).
  */
 export function createInternalPatientChannelProvider(
   options: InternalPatientChannelProviderOptions = {},

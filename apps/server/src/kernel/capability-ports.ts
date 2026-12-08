@@ -9,10 +9,16 @@ import {
   externalClinicalWriteCapabilitiesSchema,
   externalClinicalWriteStatusPollResultSchema,
   externalClinicalWriteSubmitInputSchema,
+  externalEvidenceQueryInputSchema,
   externalEvidenceQueryResultSchema,
+  inboundAuthoritativeFetchInputSchema,
   inboundCallbackSignatureInputSchema,
   inboundCallbackVerificationResultSchema,
+  inboundFeedHandshakeInputSchema,
   inboundFeedHandshakeResultSchema,
+  inboundFeedPullInputSchema,
+  inboundStatusHandshakeInputSchema,
+  inboundStatusHandshakeResultSchema,
   medicationListQueryInputSchema,
   medicationListQueryResultSchema,
   outboundNotificationDispatchResultSchema,
@@ -39,18 +45,28 @@ import {
   type CriticalAlertStatusPollResult,
   type CriticalAlertStatusPort,
   type CriticalAlertStatusQueryInput,
-  type DiagnosticReportAuthoritativeFetchResult,
+  type DiagnosticReportFeedPayload,
   type DiagnosticReportFeedPort,
-  type DiagnosticReportFeedPullResult,
   type ExternalClinicalWriteCapabilities,
   type ExternalClinicalWritePort,
   type ExternalClinicalWriteStatusPollResult,
   type ExternalClinicalWriteSubmitInput,
+  type ExternalEvidenceQueryInputContract,
   type ExternalEvidenceQueryResultStrict,
   type ExternalEvidenceSourcePort,
+  type InboundAuthoritativeFetchInput,
+  type InboundAuthoritativeFetchResult,
   type InboundCallbackSignatureInput,
   type InboundCallbackVerificationResult,
+  type InboundDataFeedPort,
+  type InboundDataFeedPortKey,
+  type InboundFeedEnvelope,
+  type InboundFeedHandshakeInput,
   type InboundFeedHandshakeResult,
+  type InboundFeedPullInput,
+  type InboundFeedPullResult,
+  type InboundStatusHandshakeInput,
+  type InboundStatusHandshakeResult,
   type MedicationListPort,
   type MedicationListQueryInput,
   type MedicationListQueryResult,
@@ -63,21 +79,25 @@ import {
   type PatientChannelNotificationInput,
   type PatientChannelOutboundCallInput,
   type PatientChannelPort,
-  type PatientEncounterAuthoritativeFetchResult,
+  type PatientEncounterFeedPayload,
   type PatientEncounterFeedPort,
-  type PatientEncounterFeedPullResult,
   type PaymentGatePolicyPort,
   type PaymentGatePolicyQueryInput,
   type PaymentGatePolicyQueryResult,
-  type ServiceRequestAuthoritativeFetchResult,
+  type ServiceRequestFeedPayload,
   type ServiceRequestFeedPort,
-  type ServiceRequestFeedPullResult,
   type StaffIdentityPort,
   type StaffIdentityQueryInput,
   type StaffIdentityQueryResult,
 } from '@clinmesh/contracts/narrow-ports'
 import type { CapabilityBindings } from './runtime-assembly.ts'
 import { createPortToken, type PortRegistry, type PortToken } from './unit-of-work.ts'
+
+export interface ExternalAdapterBinding<T = unknown> {
+  readonly token: PortToken<T>
+  readonly implementation: T
+  readonly providerModuleId?: string | undefined
+}
 
 // ── Single Kernel-Level Registry of the 11 Capability Port Tokens ────────────
 
@@ -208,94 +228,85 @@ export function createUnconnectedStaffIdentityProvider(
   }
 }
 
-export function createUnconnectedPatientEncounterFeedProvider(
-  reason = '未接入医院患者主索引与就诊入站数据流',
-): PatientEncounterFeedPort {
+function createUnconnectedInboundDataFeedProvider<
+  TPortKey extends InboundDataFeedPortKey,
+  TPayload,
+>(options: {
+  readonly portKey: TPortKey
+  readonly reason: string
+  readonly parsePullResult: (
+    value: unknown,
+  ) => InboundFeedPullResult<InboundFeedEnvelope<TPortKey, TPayload>>
+  readonly parseFetchResult: (
+    value: unknown,
+  ) => InboundAuthoritativeFetchResult<TPayload>
+}): InboundDataFeedPort<TPortKey, TPayload> {
+  const { portKey, reason, parsePullResult, parseFetchResult } = options
   return {
-    portKey: 'patient-encounter-feed',
+    portKey,
     provider: 'unconnected',
-    async handshake(): Promise<InboundFeedHandshakeResult> {
+    async handshake(rawInput: InboundFeedHandshakeInput): Promise<InboundFeedHandshakeResult> {
+      inboundFeedHandshakeInputSchema.parse(rawInput)
       return inboundFeedHandshakeResultSchema.parse({
         status: 'unconnected',
         provider: 'unconnected',
         reason,
       })
     },
-    async pullEvents(): Promise<PatientEncounterFeedPullResult> {
-      return patientEncounterFeedPullResultSchema.parse({
+    async pullEvents(
+      rawInput: InboundFeedPullInput,
+    ): Promise<InboundFeedPullResult<InboundFeedEnvelope<TPortKey, TPayload>>> {
+      inboundFeedPullInputSchema.parse(rawInput)
+      return parsePullResult({
         status: 'unconnected',
         provider: 'unconnected',
         reason,
       })
     },
-    async fetchById(): Promise<PatientEncounterAuthoritativeFetchResult> {
-      return patientEncounterAuthoritativeFetchResultSchema.parse({
+    async fetchById(
+      rawInput: InboundAuthoritativeFetchInput,
+    ): Promise<InboundAuthoritativeFetchResult<TPayload>> {
+      inboundAuthoritativeFetchInputSchema.parse(rawInput)
+      return parseFetchResult({
         status: 'unconnected',
         provider: 'unconnected',
         reason,
       })
     },
   }
+}
+
+export function createUnconnectedPatientEncounterFeedProvider(
+  reason = '未接入医院患者主索引与就诊入站数据流',
+): PatientEncounterFeedPort {
+  return createUnconnectedInboundDataFeedProvider<'patient-encounter-feed', PatientEncounterFeedPayload>({
+    portKey: 'patient-encounter-feed',
+    reason,
+    parsePullResult: value => patientEncounterFeedPullResultSchema.parse(value),
+    parseFetchResult: value => patientEncounterAuthoritativeFetchResultSchema.parse(value),
+  })
 }
 
 export function createUnconnectedServiceRequestFeedProvider(
   reason = '未接入医院检查检验申请单入站数据流',
 ): ServiceRequestFeedPort {
-  return {
+  return createUnconnectedInboundDataFeedProvider<'service-request-feed', ServiceRequestFeedPayload>({
     portKey: 'service-request-feed',
-    provider: 'unconnected',
-    async handshake(): Promise<InboundFeedHandshakeResult> {
-      return inboundFeedHandshakeResultSchema.parse({
-        status: 'unconnected',
-        provider: 'unconnected',
-        reason,
-      })
-    },
-    async pullEvents(): Promise<ServiceRequestFeedPullResult> {
-      return serviceRequestFeedPullResultSchema.parse({
-        status: 'unconnected',
-        provider: 'unconnected',
-        reason,
-      })
-    },
-    async fetchById(): Promise<ServiceRequestAuthoritativeFetchResult> {
-      return serviceRequestAuthoritativeFetchResultSchema.parse({
-        status: 'unconnected',
-        provider: 'unconnected',
-        reason,
-      })
-    },
-  }
+    reason,
+    parsePullResult: value => serviceRequestFeedPullResultSchema.parse(value),
+    parseFetchResult: value => serviceRequestAuthoritativeFetchResultSchema.parse(value),
+  })
 }
 
 export function createUnconnectedDiagnosticReportFeedProvider(
   reason = '未接入医院检验检查病理报告入站数据流',
 ): DiagnosticReportFeedPort {
-  return {
+  return createUnconnectedInboundDataFeedProvider<'diagnostic-report-feed', DiagnosticReportFeedPayload>({
     portKey: 'diagnostic-report-feed',
-    provider: 'unconnected',
-    async handshake(): Promise<InboundFeedHandshakeResult> {
-      return inboundFeedHandshakeResultSchema.parse({
-        status: 'unconnected',
-        provider: 'unconnected',
-        reason,
-      })
-    },
-    async pullEvents(): Promise<DiagnosticReportFeedPullResult> {
-      return diagnosticReportFeedPullResultSchema.parse({
-        status: 'unconnected',
-        provider: 'unconnected',
-        reason,
-      })
-    },
-    async fetchById(): Promise<DiagnosticReportAuthoritativeFetchResult> {
-      return diagnosticReportAuthoritativeFetchResultSchema.parse({
-        status: 'unconnected',
-        provider: 'unconnected',
-        reason,
-      })
-    },
-  }
+    reason,
+    parsePullResult: value => diagnosticReportFeedPullResultSchema.parse(value),
+    parseFetchResult: value => diagnosticReportAuthoritativeFetchResultSchema.parse(value),
+  })
 }
 
 export function createUnconnectedCriticalAlertStatusProvider(
@@ -304,14 +315,16 @@ export function createUnconnectedCriticalAlertStatusProvider(
   return {
     portKey: 'critical-alert-status',
     provider: 'unconnected',
-    async handshake(): Promise<InboundFeedHandshakeResult> {
+    async handshake(rawInput: InboundFeedHandshakeInput): Promise<InboundFeedHandshakeResult> {
+      inboundFeedHandshakeInputSchema.parse(rawInput)
       return inboundFeedHandshakeResultSchema.parse({
         status: 'unconnected',
         provider: 'unconnected',
         reason,
       })
     },
-    async pollStatusUpdates(): Promise<CriticalAlertStatusPollResult> {
+    async pollStatusUpdates(rawInput: InboundFeedPullInput): Promise<CriticalAlertStatusPollResult> {
+      inboundFeedPullInputSchema.parse(rawInput)
       return criticalAlertStatusPollResultSchema.parse({
         status: 'unconnected',
         provider: 'unconnected',
@@ -441,7 +454,18 @@ export function createUnconnectedExternalClinicalWriteProvider(
         reason,
       })
     },
-    async pollStatusUpdates(): Promise<ExternalClinicalWriteStatusPollResult> {
+    async handshake(rawInput: InboundStatusHandshakeInput): Promise<InboundStatusHandshakeResult> {
+      inboundStatusHandshakeInputSchema.parse(rawInput)
+      return inboundStatusHandshakeResultSchema.parse({
+        status: 'unconnected',
+        provider: 'unconnected',
+        reason,
+      })
+    },
+    async pollStatusUpdates(
+      rawInput: InboundFeedPullInput,
+    ): Promise<ExternalClinicalWriteStatusPollResult> {
+      inboundFeedPullInputSchema.parse(rawInput)
       return externalClinicalWriteStatusPollResultSchema.parse({
         status: 'unconnected',
         provider: 'unconnected',
@@ -457,7 +481,8 @@ export function createUnconnectedExternalEvidenceSourceProvider(
   return {
     portKey: 'external-evidence-source',
     provider: 'unconnected',
-    queryPatientEvidence(): ExternalEvidenceQueryResultStrict {
+    queryPatientEvidence(rawInput: ExternalEvidenceQueryInputContract): ExternalEvidenceQueryResultStrict {
+      externalEvidenceQueryInputSchema.parse(rawInput)
       return externalEvidenceQueryResultSchema.parse({
         status: 'unconnected',
         provider: 'unconnected',

@@ -191,6 +191,7 @@ export {
   registerUnconnectedCapabilityPortDefaults,
   shouldRegisterInternalCapabilityPort,
   type CapabilityPortTokenRegistry,
+  type ExternalAdapterBinding,
 } from './capability-ports.ts'
 
 export {

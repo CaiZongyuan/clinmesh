@@ -1,4 +1,5 @@
 import {
+  externalEvidenceQueryInputSchema,
   externalEvidenceQueryResultSchema,
   medicationListQueryInputSchema,
   medicationListQueryResultSchema,
@@ -92,10 +93,16 @@ export function createReferenceStaffIdentityAdapter(
       }
 
       const candidates = [...directory.values()]
+      const normalizedEmail = input.email?.trim().toLowerCase()
       const matched = candidates.find((record) => {
         if (input.actorId !== undefined && record.actorId !== input.actorId) return false
         if (input.practitionerId !== undefined && record.practitionerId !== input.practitionerId) return false
         if (input.externalStaffId !== undefined && record.externalStaffId !== input.externalStaffId) return false
+        if (normalizedEmail !== undefined) {
+          if (record.email === undefined || record.email.trim().toLowerCase() !== normalizedEmail) {
+            return false
+          }
+        }
         if (input.requestedRoleCode !== undefined && !record.roles.some(r => r.roleCode === input.requestedRoleCode)) {
           return false
         }
@@ -320,7 +327,8 @@ export function createReferenceExternalEvidenceSourceAdapter(
     enqueueQueryFault(fault: ProgrammedAdapterFault): void {
       faults.enqueueFault('queryPatientEvidence', fault)
     },
-    queryPatientEvidence(input: ExternalEvidenceQueryInputContract): ExternalEvidenceQueryResultStrict {
+    queryPatientEvidence(rawInput: ExternalEvidenceQueryInputContract): ExternalEvidenceQueryResultStrict {
+      const input = externalEvidenceQueryInputSchema.parse(rawInput)
       const fault = faults.consumeFault('queryPatientEvidence')
       if (fault !== undefined) {
         return externalEvidenceQueryResultSchema.parse(faultToSyncQueryUnknown(fault))

@@ -55,6 +55,7 @@ import {
   type CapabilityBindings,
   type CapabilityScope,
   type ClinMeshModuleId,
+  type ExternalAdapterBinding,
   type ExternalPortRegistration,
   type ModuleWorld,
   type OptionalModuleLoaderFn,
@@ -156,11 +157,7 @@ import {
 import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
-export interface ExternalAdapterBinding<T = unknown> {
-  readonly token: PortToken<T>
-  readonly implementation: T
-  readonly providerModuleId?: string | undefined
-}
+export type { ExternalAdapterBinding }
 
 export interface ClinMeshSliceAssemblyOptions {
   /** Explicit module subset to boot via `ModuleHost` (core modules are always included). */

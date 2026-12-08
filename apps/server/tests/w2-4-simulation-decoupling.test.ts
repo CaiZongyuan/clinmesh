@@ -41,6 +41,7 @@ import {
 import { BILLING_SIMULATOR_PORT } from '../src/modules/billing/index.ts'
 import {
   DIAGNOSTICS_OUTBOX_HANDLER_KINDS,
+  DiagnosticsRepository,
   createDiagnosticsRouter,
   type DiagnosticsPort,
 } from '../src/modules/diagnostics/index.ts'
@@ -777,5 +778,59 @@ describe('Preview W2-4: simulation decoupling, background processors, business c
       expect(response.status).toBe(404)
     }
     expect(called).toEqual([])
+  })
+
+  it('throws clean errors on missing clinical_request_context and ZodError on corrupted diagnostic rows without raw casts', () => {
+    const db = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    try {
+      applyMigrations(db)
+      const repo = new DiagnosticsRepository(db)
+      const scope = { workspaceId: 'ws-corrupt', epoch: 'epoch-1' }
+
+      // Missing clinical_request_context throws a clear Error (not an awkward ZodError from parse(undefined))
+      let missingContextError: unknown
+      try {
+        repo.findInpatientDispatchStatus(scope, 'req-missing', 'case-missing')
+      } catch (error) {
+        missingContextError = error
+      }
+      expect(missingContextError).toBeInstanceOf(Error)
+      expect(missingContextError).not.toBeInstanceOf(z.ZodError)
+      expect((missingContextError as Error).message).toContain('Clinical request context not found')
+
+      // Corrupted SQLite row (e.g. blank case_id / invalid fields) throws ZodError BEFORE requestContext lookup instead of returning undefined
+      db.driver.exec('PRAGMA foreign_keys = OFF')
+      db.driver.prepare(`
+        INSERT INTO laboratory_request (
+          workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id,
+          reference_json, service_snapshot_json, indication_code,
+          service_request_id, execution_task_id, status, version, authored_by, authored_at
+        ) VALUES (
+          'ws-corrupt', 'epoch-1', 'req-corrupt-lab', '', 'laboratory', 'lab-cbc',
+          '{}', NULL, '', 'sr-1', 'task-1', 'issued', 1, 'actor-doc', '2026-12-08T10:00:00Z'
+        )
+      `).run()
+      db.driver.prepare(`
+        INSERT INTO laboratory_request (
+          workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id,
+          reference_json, service_snapshot_json, indication_code,
+          service_request_id, execution_task_id, status, version, authored_by, authored_at
+        ) VALUES (
+          'ws-corrupt', 'epoch-1', 'req-corrupt-exam', '', 'examination', 'exam-ecg',
+          '{}', '{}', 'chest-pain', 'sr-2', 'task-2', 'issued', 1, 'actor-doc', '2026-12-08T10:00:00Z'
+        )
+      `).run()
+      db.driver.prepare(`
+        INSERT INTO examination_request_detail (
+          workspace_id, epoch, request_id, exam_code, indication
+        ) VALUES ('ws-corrupt', 'epoch-1', 'req-corrupt-exam', 'ecg-12-lead', '')
+      `).run()
+      db.driver.exec('PRAGMA foreign_keys = ON')
+
+      expect(() => repo.findLaboratoryRequestCommandRow(scope, 'req-corrupt-lab')).toThrow(z.ZodError)
+      expect(() => repo.findExaminationRequestRow(scope, 'req-corrupt-exam')).toThrow(z.ZodError)
+    } finally {
+      db.close()
+    }
   })
 })

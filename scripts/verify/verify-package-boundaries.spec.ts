@@ -2103,18 +2103,29 @@ export const edgeParser = hl7
     expect(verifyPackageBoundaries(allowedFixture).errors).toEqual([])
   })
 
-  it('enforces W2-10 isolation of reference adapters / test doubles: core and business modules must not import apps/server/src/adapters/**', () => {
+  it('enforces W2-10 bidirectional isolation of reference adapters: core/modules must not import adapters/** and adapters/** must not import modules/** or runtime.ts', () => {
     const validFixture = createFixture({
-      'apps/server/src/modules/cds/ports.ts': 'export interface MedicationListPort { readonly portKey: "medication-list" }\n',
+      'apps/server/src/kernel/capability-ports.ts': 'export interface ExternalAdapterBinding { readonly providerModuleId?: string }\n',
+      'apps/server/src/kernel/index.ts': 'export type { ExternalAdapterBinding } from "./capability-ports.ts"\n',
       'apps/server/src/adapters/sync-query-adapters.ts': `
-import type { MedicationListPort } from '../modules/cds/ports.ts'
-export const refAdapter: MedicationListPort = { portKey: 'medication-list' }
+import type { ExternalAdapterBinding } from '../kernel/index.ts'
+export const refAdapterBinding: ExternalAdapterBinding = { providerModuleId: 'reference-external-adapters' }
 `,
     })
     expect(verifyPackageBoundaries(validFixture).errors).toEqual([])
 
     const badFixture = createFixture({
+      'apps/server/src/runtime.ts': 'export const runtimeMarker = true\n',
+      'apps/server/src/modules/cds/ports.ts': 'export interface CdsPort { readonly ok: boolean }\n',
       'apps/server/src/adapters/sync-query-adapters.ts': 'export const refAdapter = { portKey: "medication-list" }\n',
+      'apps/server/src/adapters/bad-module-import.ts': `
+import type { CdsPort } from '../modules/cds/ports.ts'
+export type BadCds = CdsPort
+`,
+      'apps/server/src/adapters/bad-runtime-import.ts': `
+import { runtimeMarker } from '../runtime.ts'
+export const badRuntime = runtimeMarker
+`,
       'apps/server/src/modules/cds/application/leak-adapter.ts': `
 import { refAdapter } from '../../../adapters/sync-query-adapters.ts'
 export const leaked = refAdapter
@@ -2132,6 +2143,14 @@ export const leaked = refAdapter
     expect(badResult.errors.some(e =>
       e.startsWith('apps/server/src/kernel/leak-adapter.ts:2:')
       && e.includes('apps/server/src/adapters/sync-query-adapters.ts'),
+    )).toBe(true)
+    expect(badResult.errors.some(e =>
+      e.startsWith('apps/server/src/adapters/bad-module-import.ts:2:')
+      && e.includes('apps/server/src/modules/cds/ports.ts'),
+    )).toBe(true)
+    expect(badResult.errors.some(e =>
+      e.startsWith('apps/server/src/adapters/bad-runtime-import.ts:2:')
+      && e.includes('apps/server/src/runtime.ts'),
     )).toBe(true)
   })
 })

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ClinicalFactSubjectKind } from './clinical-fact-ledger.ts'
+import { clinicalFactSubjectKindSchema } from './clinical-fact-ledger.ts'
 import { visibleSourceClinicalSchema } from './doctor-history.ts'
 import {
   CAPABILITY_PORT_KEYS,
@@ -9,7 +9,6 @@ import {
   paymentGatePolicySchema,
   type CapabilityPortKey,
   type CapabilityProvider,
-  type ContractModuleId,
   type PaymentGatePolicy,
 } from './runtime-assembly.ts'
 
@@ -158,13 +157,12 @@ export const INBOUND_PIPELINE_PORT_KEYS = [
   'service-request-feed',
   'diagnostic-report-feed',
   'critical-alert-status',
+  'external-clinical-write',
   'patient-channel',
 ] as const satisfies readonly CapabilityPortKey[]
 
 export const inboundPipelinePortKeySchema = z.enum(INBOUND_PIPELINE_PORT_KEYS)
 export type InboundPipelinePortKey = z.infer<typeof inboundPipelinePortKeySchema>
-
-export type NarrowPortConsumerModuleMap = Readonly<Record<CapabilityPortKey, ContractModuleId>>
 
 // ── 1. Synchronous Query Reliability Contract ────────────────────────────────
 
@@ -558,6 +556,12 @@ export type InboundStatusSyncStatus = z.infer<typeof inboundStatusSyncStatusSche
 export const INBOUND_STATUS_STREAM_EVENT_KINDS = ['handshake', 'heartbeat', 'status'] as const
 export const inboundStatusStreamEventKindSchema = z.enum(INBOUND_STATUS_STREAM_EVENT_KINDS)
 export type InboundStatusStreamEventKind = z.infer<typeof inboundStatusStreamEventKindSchema>
+
+export const inboundStatusHandshakeInputSchema = inboundFeedHandshakeInputSchema
+export type InboundStatusHandshakeInput = InboundFeedHandshakeInput
+
+export const inboundStatusHandshakeResultSchema = inboundFeedHandshakeResultSchema
+export type InboundStatusHandshakeResult = InboundFeedHandshakeResult
 
 export function createInboundStatusStreamEnvelopeSchema<
   TPortKey extends z.ZodType<CapabilityPortKey>,
@@ -961,6 +965,7 @@ export const staffIdentityRecordSchema = z.object({
   practitionerId: nonBlankStringSchema,
   displayName: nonBlankStringSchema,
   active: z.boolean(),
+  email: nonBlankStringSchema.optional(),
   externalStaffId: nonBlankStringSchema.optional(),
   sourceSystem: nonBlankStringSchema.optional(),
   sourceVersion: nonBlankStringSchema.optional(),
@@ -1414,6 +1419,25 @@ export type ExternalClinicalWriteStatusPollResult = z.infer<
 export const externalEvidenceQueryScopeSchema = z.enum(['all', 'ingested-only', 'visible-history-only'])
 export type ExternalEvidenceQueryScope = z.infer<typeof externalEvidenceQueryScopeSchema>
 
+export const externalEvidenceQueryInputSchema = z.object({
+  context: z.object({
+    workspaceId: nonBlankStringSchema,
+    epoch: nonBlankStringSchema,
+  }).strict(),
+  subject: z.object({
+    kind: clinicalFactSubjectKindSchema,
+    id: nonBlankStringSchema,
+    patientId: nonBlankStringSchema,
+    sourceCaseId: nonBlankStringSchema.optional(),
+    revisitSourceCaseId: nonBlankStringSchema.optional(),
+  }).strict(),
+  asOf: z.union([isoDatetimeSchema, calendarDateSchema]).optional(),
+  scope: externalEvidenceQueryScopeSchema.optional(),
+  timeoutMs: z.number().int().positive().max(120_000).optional(),
+}).strict()
+
+export type ExternalEvidenceQueryInputContract = z.infer<typeof externalEvidenceQueryInputSchema>
+
 export const externalVisibleHistoryRecordSchema = z.object({
   entryId: nonBlankStringSchema,
   sourceReference: nonBlankStringSchema,
@@ -1533,23 +1557,6 @@ export type PatientChannelCallbackParseResult = z.infer<typeof patientChannelCal
 
 // ── Typed Capability Port Interfaces (1:1 with CAPABILITY_PORT_KEYS) ─────────
 
-export interface ExternalEvidenceQueryInputContract {
-  readonly context: {
-    readonly workspaceId: string
-    readonly epoch: string
-  }
-  readonly subject: {
-    readonly kind: ClinicalFactSubjectKind
-    readonly id: string
-    readonly patientId: string
-    readonly sourceCaseId?: string | undefined
-    readonly revisitSourceCaseId?: string | undefined
-  }
-  readonly asOf?: string | undefined
-  readonly scope?: ExternalEvidenceQueryScope | undefined
-  readonly timeoutMs?: number | undefined
-}
-
 export type ExternalEvidenceQueryResultStrict =
   | {
       readonly status: 'ready'
@@ -1615,6 +1622,7 @@ export interface ExternalClinicalWritePort {
   getCapabilities(): Promise<ExternalClinicalWriteCapabilities>
   submitCommand(input: ExternalClinicalWriteSubmitInput): Promise<OutboundWriteSubmitResult>
   lookupReceipt(input: OutboundWriteReceiptLookupInput): Promise<OutboundWriteReceiptLookupResult>
+  handshake(input: InboundStatusHandshakeInput): Promise<InboundStatusHandshakeResult>
   pollStatusUpdates(input: InboundFeedPullInput): Promise<ExternalClinicalWriteStatusPollResult>
 }
 

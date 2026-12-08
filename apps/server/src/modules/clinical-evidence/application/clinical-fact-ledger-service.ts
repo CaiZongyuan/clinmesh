@@ -1086,7 +1086,7 @@ export class ClinicalFactLedgerService {
     orderedAt: string | null
   }> {
     const queryResult = this.#externalEvidenceSource.queryPatientEvidence({
-      context,
+      context: { workspaceId: context.workspaceId, epoch: context.epoch },
       scope: 'ingested-only',
       subject: { kind: 'outpatient', id: patientId, patientId },
       ...(asOf === undefined ? {} : { asOf }),
